@@ -1,4 +1,4 @@
-//! The Windows lane's safety rules, ported from `desktop-mcp`, as pure functions over what the
+//! The Windows lane's safety rules, as pure functions over what the
 //! lane read of the desktop, each refusal with its wire code ([`Refusal::into_error`]).
 //!
 //! Before every event but the release of a pointer's button, which nothing holds back

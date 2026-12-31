@@ -14,7 +14,10 @@ use flui_foundation::geometry::{EdgeInsets, Offset};
 use flui_objects::{CrossAxisAlignment, RenderBackdropFilter, RenderClipRRect, RenderDecoratedBox};
 use flui_painting::DrawOp;
 use flui_painting::paint::{FilterLength, ImageFilter};
-use flui_painting::styling::{BorderRadius, BorderRadiusExt, BoxDecoration, BoxShadow, Color};
+use flui_painting::styling::{
+    Border, BorderDirectional, BorderRadius, BorderRadiusExt, BorderSide, BorderStyle,
+    BoxDecoration, BoxShadow, Color, DecorationGeometry,
+};
 use flui_painting::typography::TextStyle;
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::locator::Locator;
@@ -431,6 +434,41 @@ fn the_style_sizes_the_menu_and_its_items() {
     let csv = live.item(CSV);
     assert!((csv.height - 36.0).abs() < 0.5, "{csv:?}");
     assert!((csv.y - (menu.y + 4.0)).abs() < 0.5, "{csv:?} {menu:?}");
+}
+
+/// A surface with a rule at the start of its lines has it at the side the text of the page
+/// starts at.
+#[test]
+fn the_menus_surface_follows_the_text() {
+    let rule = Some(BorderSide::new(Color::GREEN, 4.0, BorderStyle::Solid));
+    let drawn = |direction, surface: DecorationGeometry| {
+        let mut scene = Scene::new().style(MenuStyle::new().surface(surface));
+        scene.direction = direction;
+        let mut live = scene.mount();
+        live.press_export();
+        assert!(live.menu().is_some(), "the press opened the menu");
+        let list = live.t.frame().draw_list();
+        list.iter().map(|command| format!("{command:?}")).collect()
+    };
+    let start = BorderDirectional::new(rule, None, None, None);
+    for (direction, physical, other) in [
+        (
+            TextDirection::Ltr,
+            Border::new(None, None, None, rule),
+            Border::new(None, rule, None, None),
+        ),
+        (
+            TextDirection::Rtl,
+            Border::new(None, rule, None, None),
+            Border::new(None, None, None, rule),
+        ),
+    ] {
+        let logical: Vec<String> =
+            drawn(direction, BoxDecoration::directional().border(start).into());
+        let of = |border| BoxDecoration::new().set_border(Some(border)).into();
+        assert_eq!(logical, drawn(direction, of(physical)), "{direction:?}");
+        assert_ne!(logical, drawn(direction, of(other)), "{direction:?}");
+    }
 }
 
 /// Unmounting the anchor closes its menu.

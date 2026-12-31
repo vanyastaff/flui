@@ -90,6 +90,8 @@ impl GpuReplay {
     /// Prepares the passes of `scene`, whose materials show `live_textures`:
     /// they stay out of the pool until the recording that samples them is
     /// ordered in the frame (ADR-0432). `key` names the image a slot may keep.
+    // Kept a function: CI's `size` job looks for its name in the counter (ADR-0594).
+    #[inline(never)]
     fn prepare_scene3d_passes(
         &self,
         scene: &Arc<Scene3d>,
@@ -328,7 +330,6 @@ fn record_draws(
         ),
         shadows.views(),
         drawn,
-        on.format.has_srgb_suffix() || matches!(on.format, wgpu::TextureFormat::Rgba16Float),
     );
     let region = scenes.frame_data.write(device, queue, region);
 

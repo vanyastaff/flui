@@ -27,6 +27,16 @@ pub(crate) struct Charges {
     pub(crate) elements: usize,
 }
 
+impl Charges {
+    /// What is left of these without `earlier`.
+    pub(crate) fn since(self, earlier: Self) -> Self {
+        Self {
+            bytes: self.bytes.saturating_sub(earlier.bytes),
+            elements: self.elements.saturating_sub(earlier.elements),
+        }
+    }
+}
+
 /// The fault of an open [`crate::painter::ChunkScope`]: its kind and, when
 /// an unregistered external texture caused it, that texture's id so the
 /// registry can owe its bounds to the slot's damage tracker once the texture
@@ -39,7 +49,7 @@ pub(crate) struct ScopeFault {
 
 /// The fault slot of an open [`crate::painter::ChunkScope`], carried by
 /// every segment the scope's recording branches off, so a fault raised in a
-/// layer's segment or a sibling's reaches the scope that owns it.
+/// layer's segment reaches the scope that owns it.
 #[derive(Debug, Clone)]
 enum FaultSlot {
     /// No scope is open: a layer-local error is the frame's.
@@ -116,7 +126,7 @@ impl RecordingBudget {
     }
 
     /// Takes `child`'s first failure, and its scope's first fault, when this
-    /// budget holds neither: a layer's segment or a discarded sibling hands
+    /// budget holds neither: a layer's segment hands
     /// both back to the segment it branched off.
     pub(crate) fn adopt_error_from(&mut self, child: &Self) {
         if self.error.is_none()
@@ -167,10 +177,9 @@ impl RecordingBudget {
     }
 
     /// Sets the charges to `to`, keeping the first failure and the fault
-    /// slot: a scope's rewind gives back what everything recorded since it
-    /// began charged, a sibling segment's included, whose charges a kept
-    /// sibling hands to this budget whole.
-    pub(crate) fn rewind_charges(&mut self, to: Charges) {
+    /// slot: a closed layer hands on what it charged beside all before it, and a scope's rewind gives
+    /// back what everything recorded since it began charged, the layers in it included.
+    pub(crate) fn set_charges(&mut self, to: Charges) {
         self.used_bytes = to.bytes;
         self.used_elements = to.elements;
     }

@@ -5,7 +5,7 @@ use bytemuck::{Pod, Zeroable};
 use flui_foundation::geometry::{RRect, RSuperellipse, Radius, Rect};
 use glam::{DMat4, DVec2, Vec2Swizzles, dvec2};
 
-use crate::record::{clip_contour::on_grid, ink::PixelBox};
+use crate::record::{clip_contour::on_grid, ink::PixelBox, pixel_shift::PixelShift};
 
 /// One rounded box, or [`ClipSlot::NONE`]: an entry of a segment's clip table,
 /// and the uniform of a path batch.
@@ -340,6 +340,43 @@ impl ClipSlot {
         self.kind & Self::ROUNDED == 0
     }
 
+    /// Whether it tells the centres of pixels, not the part of each it covers.
+    pub(crate) const fn is_hard(&self) -> bool {
+        self.kind & Self::HARD != 0
+    }
+
+    /// The shape `by` further right and down, each side within the rounding of an `f32`. A hard one tells a centre
+    /// on its side by that rounding, so it is not moved.
+    #[must_use]
+    pub(crate) fn shifted(self, by: PixelShift) -> Self {
+        debug_assert!(!self.is_hard(), "BUG: a hard shape is not moved");
+        if self.is_none() {
+            return self;
+        }
+        let [right, down] = by.parts();
+        let [across_x, down_x, across_y, down_y] = self.axes;
+        // How far it goes along each of its axes.
+        let along = [
+            across_x * right + across_y * down,
+            down_x * right + down_y * down,
+        ];
+        let moved = |sides: [f32; 2]| [sides[0] + along[0], sides[1] + along[1]];
+        let [scale_x, scale_y, offset_x, offset_y] = self.middle;
+        Self {
+            first: moved(self.first),
+            last: moved(self.last),
+            turn_down: self.turn_down.map(|turn| turn + along[1]),
+            turn_across: self.turn_across + along[0],
+            middle: [
+                scale_x,
+                scale_y,
+                offset_x - along[0] * scale_x,
+                offset_y - along[1] * scale_y,
+            ],
+            ..self
+        }
+    }
+
     /// Whether the shape covers each pixel of `drawn`, a box of whole pixels, so
     /// that it cuts nothing drawn within: a rounded box is convex, so it holds
     /// a box whose corners it holds. `false` for a box with an edge that is not finite.
@@ -601,8 +638,13 @@ mod tests {
 
     /// A side that leans by what a sine rounds off faces where a level one does.
     ///
-    /// Red-check: with the slope told by its sign alone, the leaning side opens
-    /// the other end.
+    /// Red-check: with the slope told by its sign alone, the leaning side opens the
+    /// other end.
+    /// ```diff
+    /// src/record/clip_slot.rs
+    /// -    let ahead = if axis.x.abs() > LEVEL { axis.x } else { axis.y };
+    /// +    let ahead = if axis.x != 0.0 { axis.x } else { axis.y };
+    /// ```
     #[test]
     fn a_side_that_leans_by_a_rounding_is_level() {
         let level = hard_sides(2.5, 6.5, dvec2(0.0, 1.0));
@@ -618,6 +660,12 @@ mod tests {
     ///
     /// Red-check: with the next `f32` past 0 taken as it is, the open ends are
     /// 1.4e-45 from it.
+    /// ```diff
+    /// src/record/clip_slot.rs
+    ///  fn next_past(side: f32) -> f32 {
+    /// -    if side == 0.0 {
+    /// +    if false {
+    /// ```
     #[test]
     fn a_side_through_the_origin_is_open_by_a_normal_number() {
         let ahead = hard_sides(-6.5, 0.0, dvec2(1.0, 0.0));
@@ -629,8 +677,12 @@ mod tests {
     /// A slot holds a box a shader can measure: one whose sides squared stay
     /// within an `f32`, and one with an area. A mask answers for the rest.
     ///
-    /// Red-check: with the bound left out, the boxes of 10^19 and of 10^39
-    /// have a slot, the second of infinite sides.
+    /// Red-check: with the bound left out, the box of 10^19 has a slot.
+    /// ```diff
+    /// src/record/clip_slot.rs
+    /// -        if !(size.min_element() as f32 > 0.0 && size.max_element() <= LONGEST) {
+    /// +        if !(size.min_element() as f32 > 0.0) {
+    /// ```
     #[test]
     fn a_slot_holds_no_box_its_shader_cannot_measure() {
         for (side, held) in [
@@ -662,9 +714,19 @@ mod tests {
     ///
     /// The pixels are asked a quarter of one off, as an interpolated place may be.
     ///
-    /// Red-check: with corners a third as deep, a middle that reaches under a corner holds
-    /// pixels the curve cuts; without the box between the corners of the longer sides, a pill
-    /// has too little of itself there.
+    /// Red-check: with corners a third as deep, a middle that reaches under a corner
+    /// holds pixels the curve cuts; without the boxes between the corners, a pill has
+    /// too little of itself there.
+    /// ```diff
+    /// src/record/clip_slot.rs
+    /// -    let under = [at_first, at_last].map(|corners| corners * curve.depth() + EDGE);
+    /// +    let under = [at_first, at_last].map(|corners| corners * (curve.depth() / 3.0) + EDGE);
+    /// ```
+    /// ```diff
+    /// src/record/clip_slot.rs
+    /// -    let (from, to) = [under, between(DVec2::X), between(DVec2::Y)]
+    /// +    let (from, to) = [under]
+    /// ```
     #[test]
     fn the_middle_of_a_shape_holds_whole_pixels_and_most_of_it() {
         use crate::tests::support::Numbers;
@@ -770,8 +832,16 @@ mod tests {
     /// A shape that goes on for any number of pixels past the screen has a middle that ends within
     /// the sides in view, by the shader's own `f32`, and holds what lies far from them.
     ///
-    /// Red-check: without `FARTHEST` the offset of a shape of 10^9 pixels is rounded by tens of them:
-    /// the middle passes a side of one here, and leaves out pixels far from the sides of the others.
+    /// Red-check: without `FARTHEST` the offset of a shape of 10^9 pixels is rounded by
+    /// tens of them: the middle passes a side of one here, and leaves out pixels far
+    /// from the sides of the others.
+    /// ```diff
+    /// src/record/clip_slot.rs
+    /// -                (first + in_first).max(DVec2::splat(-FARTHEST)),
+    /// -                (last - in_last).min(DVec2::splat(FARTHEST)),
+    /// +                first + in_first,
+    /// +                last - in_last,
+    /// ```
     #[test]
     fn the_middle_of_a_shape_of_any_size_ends_within_the_sides_in_view() {
         use flui_foundation::geometry::Point;
@@ -805,13 +875,73 @@ mod tests {
         }
     }
 
-    /// A shape holds a box of pixels exactly where it holds each point of it, whatever its
-    /// corners are and however it is turned: told against the shape itself, at the points a
-    /// tenth of a pixel inside the box and as far outside it.
+    /// A shape moved by whole pixels is the one recorded there, whatever its corners are and however it is turned.
     ///
-    /// Red-check: without the corners a box in one is held; with both corners of a side parted
-    /// at one height, or the last ones measured from the first side, boxes beside them are told
-    /// wrong.
+    /// Red-check: leave where the corners begin, or the middle, behind, or move it along the axes of the screen.
+    /// ```diff
+    /// src/record/clip_slot.rs
+    /// -turn_down: self.turn_down.map(|turn| turn + along[1]),
+    /// ```
+    /// ```diff
+    /// src/record/clip_slot.rs
+    /// -turn_across: self.turn_across + along[0],
+    /// ```
+    /// ```diff
+    /// src/record/clip_slot.rs
+    /// -offset_x - along[0] * scale_x,
+    /// +offset_x,
+    /// ```
+    /// ```diff
+    /// src/record/clip_slot.rs
+    /// -down_x * right + down_y * down,
+    /// +down,
+    /// ```
+    #[test]
+    fn a_shape_moves_by_whole_pixels() {
+        use crate::tests::support::Numbers;
+
+        let mut told = 0;
+        for seed in 1..=2000 {
+            let mut random = Numbers::new(seed);
+            let mut real = |bound: u32| f64::from(random.below(bound * 16)) / 16.0;
+            let bounds = Rect::from_ltrb(0.0, 0.0, 20.0 + real(60), 20.0 + real(60));
+            let [tl, tr, br, bl] = [(); 4].map(|()| Radius::elliptical(real(12), real(12)));
+            let turn = if real(2) < 1.0 { 0.0 } else { real(6) };
+            let squircle = real(2) < 0.5;
+            let by = [real(300).floor() - 150.0, real(300).floor() - 150.0];
+            let at = [real(99), real(99)];
+            let slot = |[x, y]: [f64; 2]| {
+                let place =
+                    DMat4::from_translation(glam::dvec3(x, y, 0.0)) * DMat4::from_rotation_z(turn);
+                if squircle {
+                    let shape = RSuperellipse::from_rect_and_corners(bounds, tl, tr, br, bl);
+                    ClipSlot::rsuperellipse(shape, &place, false)
+                } else {
+                    let shape = RRect::from_rect_and_corners(bounds, tl, tr, br, bl);
+                    ClipSlot::rrect(shape, &place, false)
+                }
+            };
+            let (Some(shift), Some(here), Some(there)) = (
+                PixelShift::by(by.map(|by| by as i64)),
+                slot(at),
+                slot([at[0] + by[0], at[1] + by[1]]),
+            ) else {
+                continue;
+            };
+            let moved = here.shifted(shift);
+            assert_eq!(moved.kind, there.kind);
+            let numbers = |slot: ClipSlot| bytemuck::cast::<ClipSlot, [f32; 24]>(slot);
+            for (at, (one, other)) in std::iter::zip(numbers(moved), numbers(there)).enumerate() {
+                assert!(
+                    one == other || (one - other).abs() <= 1e-3,
+                    "seed {seed}, number {at}: {one} for {other}\n{moved:?}\n{there:?}"
+                );
+            }
+            told += 1;
+        }
+        assert!(told > 300, "{told} shapes");
+    }
+
     #[test]
     fn a_shape_tells_the_part_of_a_box_it_covers() {
         let slot = |radii: [Radius; 4], turn: f64| {
@@ -841,6 +971,28 @@ mod tests {
         assert_eq!(turned.part_held(boxed([-30.0, -5.0, 45.0, 75.0])), None);
     }
 
+    /// A shape holds a box of pixels exactly where it holds each point of it, whatever its
+    /// corners are and however it is turned: told against the shape itself, at the points a
+    /// tenth of a pixel inside the box and as far outside it.
+    ///
+    /// Red-check: without the corners a box in one is held; with both corners of a
+    /// side parted at one height, or the last ones measured from the first side, boxes
+    /// beside them are told wrong.
+    /// ```diff
+    /// src/record/clip_slot.rs
+    /// -        if radii[0] <= 0.0 || past[0] <= 0.0 || past[1] <= 0.0 {
+    /// +        if true {
+    /// ```
+    /// ```diff
+    /// src/record/clip_slot.rs
+    /// -        let is_below = at[1] > self.turn_down[usize::from(is_last)];
+    /// +        let is_below = at[1] > self.turn_down[0];
+    /// ```
+    /// ```diff
+    /// src/record/clip_slot.rs
+    /// -                    within_last[0]
+    /// +                    within_first[0]
+    /// ```
     #[test]
     fn a_shape_holds_a_box_it_covers_whole_and_no_other() {
         use crate::tests::support::Numbers;

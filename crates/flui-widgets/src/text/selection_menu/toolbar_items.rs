@@ -17,9 +17,10 @@ use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, RebuildHandle, RebuildReason, View};
 
+use super::plain_button_look;
 use crate::interaction::{ExcludeFocus, GestureDetector};
 use crate::localization::{Directionality, WidgetsMessages};
-use crate::{ExcludeSemantics, Padding, Semantics, Text};
+use crate::{ExcludeSemantics, Semantics};
 use flui_semantics::SemanticsRole;
 
 /// Whether a [`ToolbarItems`] shows its left-over items in place of its row,
@@ -329,10 +330,7 @@ fn plain_button(controller: &ToolbarItemsController, ctx: &dyn BuildContext) -> 
             GestureDetector::new()
                 .behavior(HitTestBehavior::Opaque)
                 .on_tap(move |_ctx| controller.toggle())
-                .child(
-                    Padding::symmetric(12.0, 8.0)
-                        .child(ExcludeSemantics::new().child(Text::new(glyph))),
-                ),
+                .child(ExcludeSemantics::new().child(plain_button_look(glyph))),
         )
         .boxed()
 }

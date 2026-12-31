@@ -1,22 +1,13 @@
 //! `PageView` is a `Scrollable` with a page `SnapPolicy`: a release settles on
 //! a page, the scroll keys turn pages, the pager admits the device kinds its
 //! author names, and assistive technology reads which page is showing.
-//!
-//! The tests run on the scenario `Tester` except the ones whose read the
-//! Tester lacks, which keep the widget harness (the `lay_out` entry of
-//! `docs/gaps.md` lists the reads):
-//! `a_page_view_turns_pages_with_the_scroll_keys` asks the focus manager
-//! whether a key was handled and where the focus went,
-//! `assistive_technology_is_offered_only_the_turns_the_page_can_make` and
-//! `a_turn_withdrawn_from_the_offer_is_refused_to_an_agent_too` read and send
-//! a node's custom actions.
 
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::{Curve, SharedCurve, Vsync, curves};
+use flui_animation::{Curve, SharedCurve, curves};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Axis, Offset, Size, Vec2};
 use flui_interaction::events::{Code, Key, KeyPress, KeyState, Modifiers, NamedKey};
@@ -30,7 +21,6 @@ use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::{Gesture, Pointer, Wheel};
 use flui_testing::scenario::matcher::{exists, gone};
 use flui_testing::scenario::{Tester, find};
-use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, RebuildHandle, RebuildReason, StatefulView, ViewExt};
 use flui_widgets::{
@@ -38,7 +28,7 @@ use flui_widgets::{
     ViewportFraction,
 };
 
-use crate::common::{LaidOut, lay_out_animated, pager_alternatives, tight};
+use crate::common::pager_alternatives;
 use crate::gesture_settings::SettingsScope;
 use flui_testing::scenario::HeldPointer;
 
@@ -59,22 +49,9 @@ fn show(view: impl IntoView) -> Tester {
     Tester::mount(Constrain::tight(Size::new(PAGE, PAGE)).child(view))
 }
 
-fn mount(view: PageView) -> (LaidOut, Vsync) {
-    mount_tree(|vsync| VsyncScope::new(vsync, view).boxed())
-}
-
-fn mount_tree(build: impl FnOnce(Vsync) -> BoxedView) -> (LaidOut, Vsync) {
-    let vsync = Vsync::new();
-    let tree = build(vsync.clone());
-    (
-        lay_out_animated(tree, tight(PAGE, PAGE), vsync.clone()),
-        vsync,
-    )
-}
-
-fn settle(laid: &mut LaidOut) {
+fn settle(t: &mut Tester) {
     for _ in 0..120 {
-        laid.pump_for(Duration::from_millis(16));
+        t.pump_for(Duration::from_millis(16));
     }
 }
 
@@ -306,13 +283,13 @@ fn a_page_view_settles_onto_its_page_through_the_channel() {
 #[test]
 fn a_page_view_turns_pages_with_the_scroll_keys() {
     let controller = PageController::new();
-    let (mut laid, _vsync) = mount(
+    let mut t = show(
         PageView::new(pager_alternatives(), pages(4))
             .controller(controller.clone())
             .autofocus(true),
     );
-    laid.tick();
-    let keys = Keys(laid.focus_manager());
+    t.pump();
+    let keys = Keys(t.platform().focus_manager());
     let pixels = || controller.position().extents_snapshot().pixels;
 
     for (code, key, expected) in [
@@ -324,31 +301,35 @@ fn a_page_view_turns_pages_with_the_scroll_keys() {
         (Code::Home, NamedKey::Home, 0.0),
     ] {
         assert!(keys.press(code, key), "{code:?} is handled");
-        settle(&mut laid);
+        settle(&mut t);
         assert_eq!(pixels(), expected, "{code:?}");
     }
     controller.jump_to_page(3).expect("no build runs");
-    laid.tick();
+    t.pump();
     assert!(
         keys.press_key(Code::Space, Key::character(" "), Modifiers::SHIFT),
         "Shift+Space goes back a page"
     );
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(pixels(), 2.0 * PAGE);
 
     // A key the pager cannot act on bubbles past it: the enclosing focus
     // traversal takes it to the pager's alternatives, and no page turns.
-    let pager_focus = laid.focus_manager().primary_focus();
+    let pager_focus = t.platform().focus_manager().primary_focus();
     controller.jump_to_page(0).expect("no build runs");
-    laid.tick();
+    t.pump();
     keys.press(Code::ArrowLeft, NamedKey::ArrowLeft);
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(pixels(), 0.0, "before the first page, left moves nothing");
     assert_ne!(
-        laid.focus_manager().primary_focus().map(|node| node.id()),
+        t.platform()
+            .focus_manager()
+            .primary_focus()
+            .map(|node| node.id()),
         pager_focus.map(|node| node.id()),
         "and bubbles past the pager"
     );
+    t.finish();
 }
 
 #[test]
@@ -926,8 +907,8 @@ fn the_page_label_comes_from_the_scopes_messages() {
 
 /// The custom actions a page view's node offers, with the ids they are
 /// published under.
-fn offered_turns(laid: &LaidOut) -> Vec<(String, i32, flui_testing::a11y::NodeId)> {
-    let tree = laid.a11y_tree().expect("published semantics");
+fn offered_turns(t: &mut Tester) -> Vec<(String, i32, flui_testing::a11y::NodeId)> {
+    let tree = t.platform().accessibility_tree();
     tree.nodes()
         .flat_map(|node| {
             let id = node.id();
@@ -945,57 +926,55 @@ fn labels(offered: &[(String, i32, flui_testing::a11y::NodeId)]) -> Vec<&str> {
 }
 
 fn request_turn(
-    laid: &LaidOut,
+    t: &mut Tester,
     (_, id, node): &(String, i32, flui_testing::a11y::NodeId),
 ) -> Result<flui_widgets::ActionOutcome, flui_testing::a11y::InvokeActionError> {
-    laid.invoke_semantics_action(flui_testing::a11y::ActionRequest {
-        action: flui_testing::a11y::Action::CustomAction,
-        target_tree: flui_testing::a11y::TreeId::ROOT,
-        target_node: *node,
-        data: Some(flui_testing::a11y::ActionData::CustomAction(*id)),
-    })
+    t.platform()
+        .accessibility_action(flui_testing::a11y::ActionRequest {
+            action: flui_testing::a11y::Action::CustomAction,
+            target_tree: flui_testing::a11y::TreeId::ROOT,
+            target_node: *node,
+            data: Some(flui_testing::a11y::ActionData::CustomAction(*id)),
+        })
 }
 
 #[test]
 fn assistive_technology_is_offered_only_the_turns_the_page_can_make() {
     let controller = PageController::new();
-    let (mut laid, _vsync) =
-        mount(PageView::new(pager_alternatives(), pages(3)).controller(controller.clone()));
-    laid.enable_semantics();
-    laid.tick();
+    let mut t = show(PageView::new(pager_alternatives(), pages(3)).controller(controller.clone()));
+    t.pump();
     assert_eq!(
-        labels(&offered_turns(&laid)),
+        labels(&offered_turns(&mut t)),
         ["Next page"],
         "the first page has nothing before it"
     );
 
     controller.jump_to_page(1).expect("no build runs");
-    laid.tick();
-    laid.tick();
+    t.pump();
+    t.pump();
     assert_eq!(
-        labels(&offered_turns(&laid)),
+        labels(&offered_turns(&mut t)),
         ["Previous page", "Next page"],
         "a middle page turns both ways"
     );
 
     controller.jump_to_page(2).expect("no build runs");
-    laid.tick();
-    laid.tick();
+    t.pump();
+    t.pump();
     assert_eq!(
-        labels(&offered_turns(&laid)),
+        labels(&offered_turns(&mut t)),
         ["Previous page"],
         "the last page has nothing after it"
     );
+    t.finish();
 }
 
 /// What is offered follows the page shown: a turn stopped before it moved leaves no trace of the page it went to.
 #[test]
 fn a_turn_stopped_before_it_moved_leaves_the_offer_as_it_was() {
     let controller = PageController::new();
-    let (mut laid, _vsync) =
-        mount(PageView::new(pager_alternatives(), pages(2)).controller(controller.clone()));
-    laid.enable_semantics();
-    laid.tick();
+    let mut t = show(PageView::new(pager_alternatives(), pages(2)).controller(controller.clone()));
+    t.pump();
     controller
         .animate_to_page(
             1,
@@ -1003,23 +982,21 @@ fn a_turn_stopped_before_it_moved_leaves_the_offer_as_it_was() {
             SharedCurve::new(curves::LINEAR),
         )
         .expect("no build runs");
-    laid.tick();
-    laid.tick();
+    t.pump();
     assert_eq!(controller.page(), Some(0.0), "premise: it has not moved");
-    assert_eq!(labels(&offered_turns(&laid)), ["Next page"]);
+    assert_eq!(labels(&offered_turns(&mut t)), ["Next page"]);
     controller.jump_to_page(0).expect("no build runs");
-    laid.tick();
-    laid.tick();
-    assert_eq!(labels(&offered_turns(&laid)), ["Next page"]);
+    t.pump();
+    t.pump();
+    assert_eq!(labels(&offered_turns(&mut t)), ["Next page"]);
+    t.finish();
 }
 #[test]
 fn a_turn_withdrawn_from_the_offer_is_refused_to_an_agent_too() {
     let controller = PageController::with_params(1, ViewportFraction::FULL);
-    let (mut laid, _vsync) =
-        mount(PageView::new(pager_alternatives(), pages(3)).controller(controller.clone()));
-    laid.enable_semantics();
-    laid.tick();
-    let offered = offered_turns(&laid);
+    let mut t = show(PageView::new(pager_alternatives(), pages(3)).controller(controller.clone()));
+    t.pump();
+    let offered = offered_turns(&mut t);
     let next = offered
         .iter()
         .find(|(label, ..)| label == "Next page")
@@ -1029,7 +1006,7 @@ fn a_turn_withdrawn_from_the_offer_is_refused_to_an_agent_too() {
     // The page moves; the platform has not been told yet, so the request
     // still names an action it was shown. The gate refuses it at delivery.
     controller.jump_to_page(2).expect("no build runs");
-    let _ = request_turn(&laid, &next);
+    let _ = request_turn(&mut t, &next);
     assert_eq!(
         controller.page(),
         Some(2.0),
@@ -1037,13 +1014,14 @@ fn a_turn_withdrawn_from_the_offer_is_refused_to_an_agent_too() {
     );
 
     // Once the offer is republished, the request names nothing at all.
-    laid.tick();
-    laid.tick();
+    t.pump();
+    t.pump();
     assert!(
-        request_turn(&laid, &next).is_err(),
+        request_turn(&mut t, &next).is_err(),
         "an agent's request for a withdrawn turn does not resolve"
     );
     assert_eq!(controller.page(), Some(2.0));
+    t.finish();
 }
 
 /// Pages labelled `Page 0` to `Page {count - 1}`, each a button over its whole

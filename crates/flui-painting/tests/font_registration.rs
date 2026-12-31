@@ -11,7 +11,8 @@ use flui_foundation::TextDirection;
 use flui_painting::glyphs::FaceKey;
 use flui_painting::typography::{FontWeight, TextBaseline, TextSpan, TextStyle};
 use flui_painting::{
-    Canvas, DrawOp, FontCollection, HostFonts, ShapedParagraph, TextContext, TextPainter,
+    Canvas, DrawOp, FaceRef, FontCollection, HostFonts, ShapedParagraph, SystemFallback,
+    TextContext, TextPainter,
 };
 
 /// Wide enough for the probe text on one line, and finite: the painter
@@ -761,4 +762,34 @@ fn a_missing_icon_face_is_reported_once_per_collection_and_family() {
         heard, expected,
         "one report per collection and absent icon family, naming its feature"
     );
+}
+
+/// A font file the host names as a fallback is there to be drawn with, though
+/// no font directory of the host holds it: as Android's own answer names an
+/// emoji font it updated outside them.
+#[test]
+fn a_file_the_host_names_draws_as_a_registered_face_does() {
+    let width = |fonts: &FontCollection| {
+        let mut painter = probe_painter("iiWW");
+        painter
+            .layout(&mut TextContext::new(fonts), 0.0, WIDTH)
+            .expect("lays out");
+        caret_line_width(&painter)
+    };
+    let scanned = FontCollection::with_host_fonts(&HostFonts::scan());
+    let named = FontCollection::with_host_fonts(&HostFonts::scan_with(|locale| {
+        SystemFallback::none(locale).with_emoji(vec![FaceRef::File {
+            path: concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/assets/fonts/probe-mono-100.ttf"
+            )
+            .into(),
+            index: 0,
+        }])
+    }));
+    assert_ne!(width(&named), width(&scanned));
+    scanned
+        .register_font(PROBE_MONO)
+        .expect("the probe face loads");
+    assert_eq!(width(&named), width(&scanned));
 }

@@ -118,7 +118,7 @@ fn warm_hit_tests_reuse_their_result_storage() {
         )
         .expect("transform attaches");
     let row = owner
-        .insert_child_render_object(transform, Box::new(RenderFlex::row()))
+        .insert_child_render_object(transform, Box::new(Mounted::new(RenderFlex::row())))
         .expect("row attaches");
     let mut leaf = None;
     for _ in 0..4 {
@@ -320,7 +320,7 @@ fn a_warm_leader_watch_check_allocates_nothing() {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let (root, registry) = tree::mount(
             &mut owner,
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .child(
                     box_node(Mounted::new(RenderOpacity::new(0.5)))
                         .label("over the leader")
@@ -403,7 +403,7 @@ fn a_frame_lets_go_of_the_leaders_nobody_watches() {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let (root, registry) = tree::mount(
             &mut owner,
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .children(links.iter().map(leader))
                 .child(
                     box_node(Mounted::new(RenderOpacity::new(0.5)))
@@ -535,7 +535,8 @@ struct Repainted {
 impl Repainted {
     fn new(leaves: impl IntoIterator<Item = Lines>) -> Self {
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-        let column = owner.set_root_render_object(Box::new(flui_objects::RenderFlex::column()));
+        let column = owner
+            .set_root_render_object(Box::new(Mounted::new(flui_objects::RenderFlex::column())));
         let leaves = leaves
             .into_iter()
             .map(|leaf| {
@@ -697,8 +698,8 @@ impl flui_rendering::traits::RenderBox for Stated {
         Ok(size)
     }
 
-    fn paint_effects(&self, _: Size) -> flui_rendering::traits::PaintEffects {
-        self.0.clone()
+    fn paint_effects(&self, _: Size) -> Option<flui_rendering::traits::PaintEffects> {
+        Some(self.0.clone())
     }
 }
 
@@ -865,4 +866,214 @@ fn a_reading_place_grows_nothing() {
         let (spent, ()) = HeapCounts::during(|| place.enter_content_before(0, 0));
         assert_eq!(spent.allocations, 0, "into the content at depth {depth}");
     }
+}
+
+/// A box that draws over its child has recorded that before the child paints, so a warm repaint
+/// of such boxes in each other has as many runs on the way at once as there are boxes, each in a
+/// buffer of its own from the frame before.
+#[test]
+fn a_warm_repaint_of_boxes_that_draw_over_their_child_allocates_nothing() {
+    use flui_objects::{DecorationPosition, RenderDecoratedBox};
+    use flui_painting::styling::{
+        Border, BorderRadius, BorderRadiusExt as _, BorderSide, BorderStyle, BoxDecoration, Color,
+    };
+
+    for depth in 1..=4 {
+        let framed = || {
+            let decoration = BoxDecoration::default()
+                .set_border(Some(Border::all(BorderSide::new(
+                    Color::RED,
+                    1.0,
+                    BorderStyle::Solid,
+                ))))
+                .set_border_radius(Some(BorderRadius::circular(4.0)));
+            Box::new(Mounted::new(
+                RenderDecoratedBox::new(decoration).with_position(DecorationPosition::Foreground),
+            ))
+        };
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let root = owner.set_root_render_object(framed());
+        let mut parent = root;
+        for _ in 1..depth {
+            let inset = owner
+                .insert_child_render_object(parent, Box::new(Mounted::new(RenderPadding::all(2.0))))
+                .expect("the box is in the tree");
+            parent = owner
+                .insert_child_render_object::<BoxProtocol>(inset, framed())
+                .expect("the padding is in the tree");
+        }
+        owner
+            .insert_child_render_object(parent, Box::new(RenderColoredBox::red(40.0, 40.0)))
+            .expect("the innermost box is in the tree");
+        owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(80.0, 80.0))));
+        let mut scene = SceneHost::new();
+        let mut repaint = |owner: &mut PipelineOwner| {
+            owner.mark_needs_paint(root);
+            let (frame, _) = scene.apply(owner, PipelineOwner::run_frame);
+            frame.expect("the frame paints");
+            scene.shown();
+        };
+        for _ in 0..8 {
+            repaint(&mut owner);
+        }
+        let (spent, ()) = HeapCounts::during(|| repaint(&mut owner));
+        assert_eq!(
+            (spent.allocations, spent.reallocations),
+            (0, 0),
+            "{depth} boxes in each other"
+        );
+    }
+}
+
+/// A painter that takes the canvas and draws nothing leaves its room for the next one.
+#[test]
+fn a_warm_repaint_past_boxes_that_draw_nothing_allocates_nothing() {
+    use flui_objects::{DecorationPosition, RenderDecoratedBox};
+    use flui_painting::styling::{Border, BorderSide, BorderStyle, BoxDecoration, Color};
+
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let bare = || {
+        Box::new(Mounted::new(RenderDecoratedBox::new(
+            BoxDecoration::default(),
+        )))
+    };
+    let root = owner.set_root_render_object(bare());
+    let mut parent = root;
+    for _ in 0..8 {
+        parent = owner
+            .insert_child_render_object::<BoxProtocol>(parent, bare())
+            .expect("the box is in the tree");
+    }
+    let side = BorderSide::new(Color::RED, 1.0, BorderStyle::Solid);
+    let framed =
+        RenderDecoratedBox::new(BoxDecoration::default().set_border(Some(Border::all(side))))
+            .with_position(DecorationPosition::Foreground);
+    owner
+        .insert_child_render_object::<BoxProtocol>(parent, Box::new(Mounted::new(framed)))
+        .expect("the innermost box is in the tree");
+    owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(80.0, 80.0))));
+    let mut scene = SceneHost::new();
+    let mut repaint = |owner: &mut PipelineOwner| {
+        owner.mark_needs_paint(root);
+        let (frame, _) = scene.apply(owner, PipelineOwner::run_frame);
+        frame.expect("the frame paints");
+        scene.shown();
+    };
+    for _ in 0..8 {
+        repaint(&mut owner);
+    }
+    let (spent, ()) = HeapCounts::during(|| repaint(&mut owner));
+    assert_eq!((spent.allocations, spent.reallocations), (0, 0));
+}
+
+/// The first repaint after a page is built looks through none of what the page's paint left: every
+/// child of it shows. The look asks for room, so a page of many rows would cost more than one of few.
+///
+/// Red-check: look as soon as there is anything to look through.
+/// ```diff
+/// src/pipeline/owner/paint/stretches.rs
+/// -        self.next_drop = self.next_drop.max(2 * added);
+/// +        let _ = added;
+/// ```
+#[test]
+fn the_first_repaint_beside_500_built_rows_costs_the_same_beside_eight_rows() {
+    use flui_objects::RenderFlex;
+
+    let first_repaint_beside = |rows: u32| {
+        let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+        let root = owner.set_root_render_object(Box::new(Mounted::new(RenderFlex::column())));
+        let mut boundary = || {
+            owner
+                .insert_child_render_object::<BoxProtocol>(
+                    root,
+                    Box::new(Mounted::new(RenderRepaintBoundary)),
+                )
+                .expect("the root is in the tree")
+        };
+        let (caret, page) = (boundary(), boundary());
+        owner
+            .insert_child_render_object(caret, Box::new(RenderColoredBox::red(2.0, 10.0)))
+            .expect("the boundary is in the tree");
+        let column = owner
+            .insert_child_render_object::<BoxProtocol>(
+                page,
+                Box::new(Mounted::new(RenderFlex::column())),
+            )
+            .expect("the boundary is in the tree");
+        for _ in 0..rows {
+            owner
+                .insert_child_render_object(column, Box::new(RenderColoredBox::red(10.0, 0.01)))
+                .expect("the column is in the tree");
+        }
+        owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(100.0, 100.0))));
+        let mut scene = SceneHost::new();
+        let mut frame = |owner: &mut PipelineOwner| {
+            let (frame, _) = scene.apply(owner, PipelineOwner::run_frame);
+            frame.expect("the frame paints");
+            scene.shown();
+        };
+        frame(&mut owner);
+        owner.mark_needs_paint(caret);
+        let (spent, ()) = HeapCounts::during(|| frame(&mut owner));
+        (
+            spent.allocations,
+            spent.reallocations,
+            spent.allocated_bytes,
+        )
+    };
+    assert_eq!(first_repaint_beside(500), first_repaint_beside(8));
+}
+
+/// A page scrolled from end to end keeps what the paints left of about the rows that show. A row that
+/// scrolls out takes what was kept of the boxes inside it along, though they stay in the tree and no
+/// walk comes to them.
+#[test]
+fn a_page_scrolled_through_keeps_no_more_than_a_part_of_it() {
+    use flui_objects::{RenderFlex, RenderSingleChildViewport};
+    use flui_rendering::constraints::AxisDirection;
+    use flui_rendering::view::ScrollPosition;
+
+    const ROWS: u32 = 1_000;
+    const BOXES: u32 = 8;
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let window = owner.set_root_render_object(Box::new(RenderSingleChildViewport::new(
+        AxisDirection::TopToBottom,
+    )));
+    let page = owner
+        .insert_child_render_object(window, Box::new(Mounted::new(RenderFlex::column())))
+        .expect("the window is in the tree");
+    for _ in 0..ROWS {
+        let row = owner
+            .insert_child_render_object::<BoxProtocol>(
+                page,
+                Box::new(Mounted::new(RenderFlex::row())),
+            )
+            .expect("the page is in the tree");
+        for _ in 0..BOXES {
+            owner
+                .insert_child_render_object(row, Box::new(RenderColoredBox::red(10.0, 20.0)))
+                .expect("the row is in the tree");
+        }
+    }
+    owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(100.0, 100.0))));
+    let mut scene = SceneHost::new();
+    let mut scrolled_to = |row: u32| {
+        flui_rendering::testing::update_render_object::<RenderSingleChildViewport>(
+            &mut owner,
+            window,
+            |window| window.set_offset(ScrollPosition::fixed(f64::from(row) * 20.0)),
+        );
+        let (frame, _) = scene.apply(&mut owner, PipelineOwner::run_frame);
+        frame.expect("the frame paints");
+        scene.shown();
+        HeapCounts::now().live_bytes
+    };
+    // How far a box reaches is kept by its place in the tree, so the last row takes all that needs.
+    scrolled_to(ROWS - 5);
+    let mut live = (0..ROWS).step_by(5).map(&mut scrolled_to);
+    let after_a_tenth = live.nth(19).expect("the page has 200 screens");
+    let after_the_rest = live.last().expect("the page has 200 screens");
+    let grown = after_the_rest.saturating_sub(after_a_tenth);
+    // The records of 7 200 boxes would take 1.2 MB.
+    assert!(grown < 200_000, "{grown} bytes more after 900 more rows");
 }

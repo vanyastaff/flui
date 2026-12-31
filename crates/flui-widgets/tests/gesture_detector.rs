@@ -7,16 +7,22 @@ use flui_view::{LifecycleContext, Signal};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::common::{lay_out, tight};
+use crate::common::{in_window, mounted_views};
 use flui_foundation::geometry::Size;
 use flui_painting::styling::Color;
+use flui_protocol::audit::AuditRule;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::PointerButton;
 use flui_testing::fixture::Constrain;
+use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{HeldPointer, Tester};
 use flui_testing::widgets::SharedSignal;
 use flui_view::IntoView;
 use flui_widgets::{ColoredBox, DragSlot, GestureDetector, TransformSlot};
+
+/// Why a mounted subject of this file breaks a rule of the screen: it stands alone, and what
+/// answers for it (its name, its keys, the action beside the gesture) is the application's.
+const BARE: &str = "the subject stands alone, without what an application puts around it";
 
 /// `view` in a window of exactly `size`.
 fn mount(view: impl IntoView, size: Size) -> Tester {
@@ -26,6 +32,11 @@ fn mount(view: impl IntoView, size: Size) -> Tester {
 /// The touch contact a row holds between its steps.
 fn finger() -> HeldPointer {
     HeldPointer::touch()
+}
+
+/// A finger that touches at `from`, goes through `points` a frame each, and lifts.
+fn stroke(from: LogicalPoint, points: &[LogicalPoint]) -> Pointer {
+    Pointer::touch(from).down().through(points).up()
 }
 
 /// The mouse a row presses its secondary button with.
@@ -98,6 +109,8 @@ pub(crate) fn drag_motion_retains_root_units_under_scale_and_rotation() {
             (root_fling.dx - x).abs() < 1e-6 && (root_fling.dy - y).abs() < 1e-6,
             "the admitted local fling policy survives conversion to root units"
         );
+        t.expect_finding(AuditRule::NoAlternative, BARE);
+        t.finish();
     }
 }
 
@@ -105,7 +118,7 @@ pub(crate) fn binding_admits_distinct_drag_sequences_when_pointer_ids_are_reused
     use std::{cell::RefCell, rc::Rc};
     let admitted = Rc::new(RefCell::new(Vec::new()));
     let observed = admitted.clone();
-    let laid = lay_out(
+    let mut t = in_window(
         GestureDetector::new()
             .behavior(flui_interaction::pointer::HitTestBehavior::Opaque)
             .drag(
@@ -118,15 +131,16 @@ pub(crate) fn binding_admits_distinct_drag_sequences_when_pointer_ids_are_reused
                     .on_update(|_, _| {}),
             )
             .child(flui_widgets::SizedBox::new(100.0, 100.0)),
-        tight(100.0, 100.0),
+        100,
+        100,
     );
     for cancelled in [false, true, false] {
-        laid.dispatch_pointer_down(20.0, 20.0);
-        laid.dispatch_pointer_move(20.0, 70.0);
+        finger().press(&mut t, LogicalPoint::new(20.0, 20.0));
+        finger().move_to(&mut t, LogicalPoint::new(20.0, 70.0));
         if cancelled {
-            laid.dispatch_pointer_cancel();
+            finger().cancel(&mut t);
         } else {
-            laid.dispatch_pointer_up(20.0, 70.0);
+            finger().release(&mut t);
         }
     }
     let admitted = admitted.borrow();
@@ -135,6 +149,8 @@ pub(crate) fn binding_admits_distinct_drag_sequences_when_pointer_ids_are_reused
         admitted.windows(2).all(|pair| pair[0] < pair[1]),
         "reused pointer IDs must not alias an older sequence"
     );
+    t.expect_finding(AuditRule::NoAlternative, BARE);
+    t.finish();
 }
 
 pub(crate) fn nested_native_scale_loser_recovers_touch_after_winner_terminal() {
@@ -160,7 +176,7 @@ pub(crate) fn nested_native_scale_loser_recovers_touch_after_winner_terminal() {
             (outer.clone(), outer.clone(), outer.clone(), outer.clone());
         let (inner_start, inner_update, inner_end, inner_cancel) =
             (inner.clone(), inner.clone(), inner.clone(), inner.clone());
-        let laid = lay_out(
+        let mut t = in_window(
             GestureDetector::new()
                 .behavior(HitTestBehavior::Opaque)
                 .transform(
@@ -191,19 +207,21 @@ pub(crate) fn nested_native_scale_loser_recovers_touch_after_winner_terminal() {
                         ),
                     ),
                 ),
-            tight(200.0, 200.0),
+            200,
+            200,
         );
         let source = PointerSource::new(
             PointerId::try_from(500_u64).expect("nonzero native source"),
             PointerKind::Mouse,
         );
-        let send = |time, phase| {
-            laid.dispatch_pointer_event(&PointerEvent::PanZoom(PanZoomEvent::new(
-                source,
-                EventTime::from_nanos(time),
-                PointerPosition::try_new(Point::new(100.0, 100.0)).expect("finite focal point"),
-                phase,
-            )));
+        let send = |t: &mut Tester, time, phase| {
+            t.platform()
+                .pointer(PointerEvent::PanZoom(PanZoomEvent::new(
+                    source,
+                    EventTime::from_nanos(time),
+                    PointerPosition::try_new(Point::new(100.0, 100.0)).expect("finite focal point"),
+                    phase,
+                )));
         };
         let zoom = |scale| {
             PanZoomPhase::Update(
@@ -213,10 +231,10 @@ pub(crate) fn nested_native_scale_loser_recovers_touch_after_winner_terminal() {
         for round in 0_u64..2 {
             inner.borrow_mut().clear();
             outer.borrow_mut().clear();
-            send(round * 100, PanZoomPhase::Start);
-            send(round * 100 + 10, zoom(1.2));
-            send(round * 100 + 20, zoom(1.5));
-            send(round * 100 + 30, terminal);
+            send(&mut t, round * 100, PanZoomPhase::Start);
+            send(&mut t, round * 100 + 10, zoom(1.2));
+            send(&mut t, round * 100 + 20, zoom(1.5));
+            send(&mut t, round * 100 + 30, terminal);
             assert_eq!(
                 inner.borrow().as_slice(),
                 [
@@ -239,13 +257,13 @@ pub(crate) fn nested_native_scale_loser_recovers_touch_after_winner_terminal() {
             let second = PointerId::try_from(502_u64).expect("nonzero second touch");
             // Both contacts hit only the ancestor, above the centered leaf.
             for (pointer, x) in [(first, 20.0), (second, 80.0)] {
-                laid.dispatch_pointer_event(
-                    &make_down_event_for_id(pointer, Offset::new(x, 20.0), PointerKind::Touch)
+                t.platform().pointer(
+                    make_down_event_for_id(pointer, Offset::new(x, 20.0), PointerKind::Touch)
                         .expect("finite touch Down"),
                 );
             }
-            laid.dispatch_pointer_event(
-                &make_move_event_for_id(second, Offset::new(180.0, 20.0), PointerKind::Touch)
+            t.platform().pointer(
+                make_move_event_for_id(second, Offset::new(180.0, 20.0), PointerKind::Touch)
                     .expect("finite touch Move"),
             );
             assert_eq!(
@@ -254,8 +272,8 @@ pub(crate) fn nested_native_scale_loser_recovers_touch_after_winner_terminal() {
                 "losing native admission must not block a later two-contact gesture"
             );
             for (pointer, x) in [(first, 20.0), (second, 180.0)] {
-                laid.dispatch_pointer_event(
-                    &make_up_event_for_id(pointer, Offset::new(x, 20.0), PointerKind::Touch)
+                t.platform().pointer(
+                    make_up_event_for_id(pointer, Offset::new(x, 20.0), PointerKind::Touch)
                         .expect("finite touch Up"),
                 );
             }
@@ -273,6 +291,8 @@ pub(crate) fn nested_native_scale_loser_recovers_touch_after_winner_terminal() {
                 "touch recovery cannot alter the native winner"
             );
         }
+        t.expect_finding(AuditRule::NoAlternative, BARE);
+        t.finish();
     }
 }
 
@@ -306,6 +326,8 @@ pub(crate) fn pan_claim_region_keeps_the_pan_from_an_enclosing_drag() {
         finger().release(&mut t);
         let expected = if claim.is_some() { "pan" } else { "pager" };
         assert_eq!(calls.borrow().as_slice(), [expected], "{claim:?}");
+        t.expect_finding(AuditRule::NoAlternative, BARE);
+        t.finish();
     }
 }
 
@@ -318,8 +340,8 @@ pub(crate) fn a_composition_past_the_delay_ceiling_is_reported() {
     let tapped = Arc::clone(&taps);
     let settings = flui_interaction::gesture::GestureSettings::default()
         .with_double_tap_timeout(Duration::from_secs(2));
-    let (laid, log) = flui_testing::log_capture::capture(|| {
-        lay_out(
+    let (mut t, log) = flui_testing::log_capture::capture(|| {
+        in_window(
             crate::gesture_settings::SettingsScope::new(
                 settings,
                 GestureDetector::new()
@@ -329,7 +351,8 @@ pub(crate) fn a_composition_past_the_delay_ceiling_is_reported() {
                     .on_double_tap(|_| {})
                     .child(ColoredBox::new(Color::rgb(10, 20, 30))),
             ),
-            tight(100.0, 100.0),
+            100,
+            100,
         )
     });
     assert!(
@@ -340,10 +363,9 @@ pub(crate) fn a_composition_past_the_delay_ceiling_is_reported() {
         }),
         "the refusal is reported:\n{log}"
     );
-    laid.dispatch_pointer_down(50.0, 50.0);
-    laid.dispatch_pointer_up(50.0, 50.0);
-    let mut laid = laid;
-    laid.pump_for(Duration::from_secs(3));
+    finger().press(&mut t, LogicalPoint::new(50.0, 50.0));
+    finger().release(&mut t);
+    t.pump_for(Duration::from_secs(3));
     assert_eq!(taps.load(Ordering::SeqCst), 1, "the tap still works");
 }
 
@@ -351,69 +373,55 @@ pub(crate) fn a_composition_past_the_delay_ceiling_is_reported() {
 /// railed pan that starts near the horizontal axis moves on it alone, and a
 /// transform locked against rotation that begins as a pan does not turn.
 pub(crate) fn drag_and_transform_slots_carry_their_locks() {
-    use flui_foundation::geometry::Offset;
     use flui_interaction::gesture::{AxisLock, TransformLock};
-    use flui_testing::replay::TouchScript;
-    use std::time::Duration;
     use std::{cell::RefCell, rc::Rc};
 
-    let near_axis = {
-        let mut script = TouchScript::new("near-axis pan").down(1, Offset::new(50.0, 150.0));
-        for step in 1..=8 {
-            script = script.wait(Duration::from_millis(16)).move_to(
-                1,
-                Offset::new(50.0 + 10.0 * f64::from(step), 150.0 + 1.5 * f64::from(step)),
-            );
-        }
-        script
-            .wait(Duration::from_millis(16))
-            .up(1)
-            .build()
-            .expect("one finger")
-    };
+    // One finger, ten pixels right for each pixel and a half down.
+    let near_axis: Vec<LogicalPoint> = (1..=8)
+        .map(|step| {
+            let step = f64::from(step);
+            LogicalPoint::new(50.0 + 10.0 * step, 150.0 + 1.5 * step)
+        })
+        .collect();
     for (lock, railed) in [(AxisLock::Rails, true), (AxisLock::Free, false)] {
         let vertical = Rc::new(RefCell::new(0.0_f64));
         let moved = Rc::clone(&vertical);
-        let mut laid = lay_out(
+        let mut t = in_window(
             GestureDetector::new()
                 .drag(DragSlot::pan().axis_lock(lock).on_update(move |_, update| {
                     *moved.borrow_mut() += update.delta.dy;
                 }))
                 .child(ColoredBox::new(Color::rgb(10, 20, 30))),
-            tight(300.0, 300.0),
+            300,
+            300,
         );
-        laid.replay(&near_axis);
+        t.perform(
+            &Gesture::new()
+                .pointer(stroke(LogicalPoint::new(50.0, 150.0), &near_axis))
+                .build(),
+        );
         let dy = *vertical.borrow();
         assert_eq!(
             dy.abs() < f64::EPSILON,
             railed,
             "{lock:?}: vertical travel {dy}"
         );
+        t.expect_finding(AuditRule::NoAlternative, BARE);
+        t.finish();
     }
 
-    let pan_then_turn = {
-        let (mut a, mut b) = (Offset::new(50.0, 150.0), Offset::new(250.0, 150.0));
-        let mut script = TouchScript::new("pan, then turn").down(1, a).down(2, b);
-        for round in 0..20 {
-            let (a_by, b_by) = if round < 10 {
-                (Offset::new(4.0, 0.0), Offset::new(4.0, 0.0))
-            } else {
-                (Offset::new(0.0, -5.0), Offset::new(0.0, 5.0))
-            };
-            a += a_by;
-            b += b_by;
-            script = script
-                .wait(Duration::from_millis(8))
-                .move_to(1, a)
-                .wait(Duration::from_millis(8))
-                .move_to(2, b);
-        }
-        script
-            .wait(Duration::from_millis(16))
-            .up(1)
-            .up(2)
-            .build()
-            .expect("two fingers")
+    // Two fingers 200 pixels apart move right together, then turn about their middle.
+    let pan_then_turn = |x: f64, turn: f64| {
+        let points: Vec<LogicalPoint> = (1..=20)
+            .map(|round| {
+                let (panned, turned) = (round.min(10), (round - 10).max(0));
+                LogicalPoint::new(
+                    x + 4.0 * f64::from(panned),
+                    150.0 + turn * f64::from(turned),
+                )
+            })
+            .collect();
+        stroke(LogicalPoint::new(x, 150.0), &points)
     };
     for (lock, turns) in [
         (TransformLock::Rotation, false),
@@ -421,7 +429,7 @@ pub(crate) fn drag_and_transform_slots_carry_their_locks() {
     ] {
         let rotation = Rc::new(RefCell::new(0.0_f64));
         let turned = Rc::clone(&rotation);
-        let mut laid = lay_out(
+        let mut t = in_window(
             GestureDetector::new()
                 .transform(
                     TransformSlot::new()
@@ -429,39 +437,35 @@ pub(crate) fn drag_and_transform_slots_carry_their_locks() {
                         .on_update(move |_, update| *turned.borrow_mut() = update.rotation),
                 )
                 .child(ColoredBox::new(Color::rgb(10, 20, 30))),
-            tight(300.0, 300.0),
+            300,
+            300,
         );
-        laid.replay(&pan_then_turn);
+        t.perform(
+            &Gesture::new()
+                .pointer(pan_then_turn(50.0, -5.0))
+                .pointer(pan_then_turn(250.0, 5.0))
+                .build(),
+        );
         let rotation = *rotation.borrow();
         assert_eq!(rotation.abs() > 0.3, turns, "{lock:?}: rotation {rotation}");
+        t.expect_finding(AuditRule::NoAlternative, BARE);
+        t.finish();
     }
 
-    let two_near_axis = {
-        let (mut a, mut b) = (Offset::new(50.0, 150.0), Offset::new(150.0, 150.0));
-        let mut script = TouchScript::new("two-finger near-axis pan")
-            .down(1, a)
-            .down(2, b);
-        for _ in 0..40 {
-            let by = Offset::new(2.0, 0.3);
-            a += by;
-            b += by;
-            script = script
-                .wait(Duration::from_millis(8))
-                .move_to(1, a)
-                .wait(Duration::from_millis(8))
-                .move_to(2, b);
-        }
-        script
-            .wait(Duration::from_millis(16))
-            .up(1)
-            .up(2)
-            .build()
-            .expect("two fingers")
+    // Two fingers 100 pixels apart drift right, and down by three for each twenty.
+    let drift = |x: f64| {
+        let points: Vec<LogicalPoint> = (1..=40)
+            .map(|round| {
+                let round = f64::from(round);
+                LogicalPoint::new(x + 2.0 * round, 150.0 + 0.3 * round)
+            })
+            .collect();
+        stroke(LogicalPoint::new(x, 150.0), &points)
     };
     for (lock, railed) in [(AxisLock::Rails, true), (AxisLock::Free, false)] {
         let vertical = Rc::new(RefCell::new(0.0_f64));
         let moved = Rc::clone(&vertical);
-        let mut laid = lay_out(
+        let mut t = in_window(
             GestureDetector::new()
                 .transform(
                     TransformSlot::new()
@@ -471,15 +475,23 @@ pub(crate) fn drag_and_transform_slots_carry_their_locks() {
                         }),
                 )
                 .child(ColoredBox::new(Color::rgb(10, 20, 30))),
-            tight(300.0, 300.0),
+            300,
+            300,
         );
-        laid.replay(&two_near_axis);
+        t.perform(
+            &Gesture::new()
+                .pointer(drift(50.0))
+                .pointer(drift(150.0))
+                .build(),
+        );
         let dy = *vertical.borrow();
         assert_eq!(
             dy.abs() < f64::EPSILON,
             railed,
             "{lock:?}: focal vertical travel {dy}"
         );
+        t.expect_finding(AuditRule::NoAlternative, BARE);
+        t.finish();
     }
 }
 
@@ -582,6 +594,8 @@ pub(crate) fn recognizers_follow_a_changed_arena_scope() {
         ["pager", "pan"],
         "the pan joins the region its scope now declares"
     );
+    t.expect_finding(AuditRule::NoAlternative, BARE);
+    t.finish();
 
     let (created, rebuilt) = (
         Rc::new(std::cell::Cell::new(0_u32)),
@@ -607,6 +621,8 @@ pub(crate) fn recognizers_follow_a_changed_arena_scope() {
         1,
         "a rebuilt region is the same region: its recognizers stay"
     );
+    t.expect_finding(AuditRule::NoAlternative, BARE);
+    t.finish();
 }
 
 /// Builds a pan and counts how many it built.
@@ -675,6 +691,7 @@ pub(crate) fn a_retired_recognizer_panicking_on_cancel_leaves_the_kept_ones_upda
         2,
         "the kept tap took the rebuilt factory's configuration"
     );
+    t.finish();
 }
 
 /// Builds a pan whose cancellation panics.
@@ -764,44 +781,38 @@ impl std::fmt::Debug for RebuildingState {
 /// lone contact it does not take the motion from the pan; it used to, and the
 /// pan was cancelled on every one-contact drag while the scale never started.
 pub(crate) fn drag_and_transform_slots_split_one_contact_from_two() {
-    use flui_foundation::geometry::Offset;
-    use flui_testing::replay::{MouseScript, PointerScript, TouchScript};
-    use std::time::Duration;
+    use flui_protocol::input::ActionSequence;
     use std::{cell::RefCell, rc::Rc};
 
-    let one_finger = || {
-        let mut script = TouchScript::new("one finger").down(1, Offset::new(20.0, 50.0));
-        for step in 1..=10 {
-            script = script
-                .wait(Duration::from_millis(16))
-                .move_to(1, Offset::new(20.0 + 6.0 * f64::from(step), 50.0));
-        }
-        script
-            .wait(Duration::from_millis(16))
-            .up(1)
-            .build()
-            .expect("the finger lifts")
+    let across = |x: f64, step_by: f64| -> Vec<LogicalPoint> {
+        (1..=10)
+            .map(|step| LogicalPoint::new(x + step_by * f64::from(step), 50.0))
+            .collect()
     };
-    let mouse = || {
-        let mut script = MouseScript::new("mouse").press(Offset::new(20.0, 50.0));
-        for step in 1..=10 {
-            script = script
-                .wait(Duration::from_millis(16))
-                .move_to(Offset::new(20.0 + 6.0 * f64::from(step), 50.0));
-        }
-        script
-            .wait(Duration::from_millis(16))
-            .release()
+    let start = LogicalPoint::new(20.0, 50.0);
+    let alone = |pointer: Pointer| {
+        Gesture::new()
+            .pointer(pointer.down().through(&across(20.0, 6.0)).up())
             .build()
-            .expect("the button is released")
     };
-    let pinch = || PointerScript::pinch(Offset::new(50.0, 50.0), 20.0, 80.0, 8);
-    let cases: [(&str, PointerScript, &[&str]); 3] = [
-        ("one finger", one_finger(), &["pan start", "pan end"]),
-        ("mouse", mouse(), &["pan start", "pan end"]),
-        ("two-finger pinch", pinch(), &["scale start", "scale end"]),
+    let pinch = Gesture::new()
+        .pointer(stroke(LogicalPoint::new(40.0, 50.0), &across(40.0, -3.0)))
+        .pointer(stroke(LogicalPoint::new(60.0, 50.0), &across(60.0, 3.0)))
+        .build();
+    let cases: [(&str, ActionSequence, &[&str]); 3] = [
+        (
+            "one finger",
+            alone(Pointer::touch(start)),
+            &["pan start", "pan end"],
+        ),
+        (
+            "mouse",
+            alone(Pointer::mouse(start)),
+            &["pan start", "pan end"],
+        ),
+        ("two-finger pinch", pinch, &["scale start", "scale end"]),
     ];
-    for (name, script, expected) in cases {
+    for (name, gesture, expected) in cases {
         let calls = Rc::new(RefCell::new(Vec::new()));
         let record = |call: &'static str| {
             let calls = Rc::clone(&calls);
@@ -813,7 +824,7 @@ pub(crate) fn drag_and_transform_slots_split_one_contact_from_two() {
             record("scale start"),
             record("scale end"),
         );
-        let mut laid = lay_out(
+        let mut t = in_window(
             GestureDetector::new()
                 .drag(
                     DragSlot::pan()
@@ -826,11 +837,14 @@ pub(crate) fn drag_and_transform_slots_split_one_contact_from_two() {
                         .on_end(move |_, _| scale_end()),
                 )
                 .child(ColoredBox::new(Color::rgb(10, 20, 30))),
-            tight(100.0, 100.0),
+            100,
+            100,
         );
-        laid.replay(&script);
-        laid.pump_for(Duration::from_millis(16));
+        t.perform(&gesture);
+        t.pump();
         assert_eq!(calls.borrow().as_slice(), expected, "{name}");
+        t.expect_finding(AuditRule::NoAlternative, BARE);
+        t.finish();
     }
 }
 
@@ -901,6 +915,8 @@ pub(crate) fn a_detector_in_a_composed_scope_preserves_double_tap_timing() {
         t.pump_for(Duration::from_millis(400));
         assert_eq!(taps.load(Ordering::SeqCst), usize::from(!double));
         assert_eq!(doubles.load(Ordering::SeqCst), usize::from(double));
+        t.expect_finding(AuditRule::NoAlternative, BARE);
+        t.finish();
     }
 }
 
@@ -989,12 +1005,13 @@ pub(crate) fn scoped_estimator_controls_delivered_drag_velocity() {
                     }))
                 }
                 .child(ColoredBox::new(Color::rgb(10, 20, 30)));
-                let laid = lay_out(
+                let mut t = in_window(
                     ConfiguredGesture {
                         settings: GestureSettings::default().with_velocity_estimator(estimator),
                         detector,
                     },
-                    tight(150.0, 100.0),
+                    150,
+                    100,
                 );
                 let info =
                     PointerSource::new(PointerId::try_from(1_u64).expect("authored contact"), kind);
@@ -1005,17 +1022,17 @@ pub(crate) fn scoped_estimator_controls_delivered_drag_velocity() {
                     )
                 };
                 let held = PointerButtons::NONE.with(PointerButton::PRIMARY);
-                laid.dispatch_pointer_event(&PointerEvent::Down(PointerPress::new(
+                t.platform().pointer(PointerEvent::Down(PointerPress::new(
                     info,
                     PointerButton::PRIMARY,
                     PointerButtons::NONE,
                     sample(0, 10.0),
                 )));
-                laid.dispatch_pointer_event(&PointerEvent::Move(
+                t.platform().pointer(PointerEvent::Move(
                     PointerMove::new(info, held, sample(30, 70.0))
                         .with_coalesced(vec![sample(10, 40.0), sample(20, 60.0)]),
                 ));
-                laid.dispatch_pointer_event(&PointerEvent::Up(PointerRelease::new(
+                t.platform().pointer(PointerEvent::Up(PointerRelease::new(
                     info,
                     PointerButton::PRIMARY,
                     held,
@@ -1028,6 +1045,8 @@ pub(crate) fn scoped_estimator_controls_delivered_drag_velocity() {
                     (actual - expected).abs() < 1e-6,
                     "{estimator:?}, {kind:?}, horizontal={horizontal}: got {actual}, expected {expected}"
                 );
+                t.expect_finding(AuditRule::NoAlternative, BARE);
+                t.finish();
             }
         }
     }
@@ -1092,6 +1111,10 @@ pub(crate) fn scoped_settings_control_touch_recognition_thresholds() {
                     "the competing tap wins only below the drag threshold"
                 );
             }
+            if family != "tap" {
+                t.expect_finding(AuditRule::NoAlternative, BARE);
+            }
+            t.finish();
         }
     }
 }
@@ -1120,30 +1143,27 @@ pub(crate) fn scoped_settings_control_gesture_deadlines() {
             } else {
                 GestureSettings::default()
             };
-            let mut laid = lay_out(
-                ConfiguredGesture { settings, detector },
-                tight(100.0, 100.0),
-            );
+            let mut t = in_window(ConfiguredGesture { settings, detector }, 100, 100);
             let contacts = flui_testing::widgets::PointerContacts::new();
             let position = Offset::new(40.0, 40.0);
             let first = contacts.begin();
-            laid.dispatch_pointer_event(
-                &make_down_event_for_id(first, position, PointerKind::Touch).expect("finite Down"),
+            t.platform().pointer(
+                make_down_event_for_id(first, position, PointerKind::Touch).expect("finite Down"),
             );
             if family == "double tap" {
-                laid.dispatch_pointer_event(
-                    &make_up_event_for_id(first, position, PointerKind::Touch).expect("finite Up"),
+                t.platform().pointer(
+                    make_up_event_for_id(first, position, PointerKind::Touch).expect("finite Up"),
                 );
             }
-            laid.pump_for(Duration::from_millis(200));
+            t.pump_for(Duration::from_millis(200));
             if family == "double tap" {
                 let second = contacts.begin();
-                laid.dispatch_pointer_event(
-                    &make_down_event_for_id(second, position, PointerKind::Touch)
+                t.platform().pointer(
+                    make_down_event_for_id(second, position, PointerKind::Touch)
                         .expect("finite Down"),
                 );
-                laid.dispatch_pointer_event(
-                    &make_up_event_for_id(second, position, PointerKind::Touch).expect("finite Up"),
+                t.platform().pointer(
+                    make_up_event_for_id(second, position, PointerKind::Touch).expect("finite Up"),
                 );
             }
             let expected = if family == "long press" {
@@ -1156,6 +1176,10 @@ pub(crate) fn scoped_settings_control_gesture_deadlines() {
                 usize::from(expected),
                 "{family}, configured={configured}"
             );
+            if family == "double tap" {
+                t.expect_finding(AuditRule::NoAlternative, BARE);
+            }
+            t.finish();
         }
     }
 }
@@ -1198,15 +1222,15 @@ pub(crate) fn clearing_pan_callbacks_mid_drag_still_finishes_the_drag() {
         };
         detector.child(ColoredBox::new(Color::rgb(10, 20, 30)))
     });
-    let mut laid = lay_out(probe.view(), tight(100.0, 100.0));
+    let mut t = in_window(probe.view(), 100, 100);
     let contacts = flui_testing::widgets::PointerContacts::new();
     let pointer = contacts.begin();
-    laid.dispatch_pointer_event(
-        &make_down_event_for_id(pointer, Offset::new(50.0, 10.0), PointerKind::Mouse)
+    t.platform().pointer(
+        make_down_event_for_id(pointer, Offset::new(50.0, 10.0), PointerKind::Mouse)
             .expect("finite pointer fixture"),
     );
-    laid.dispatch_pointer_event(
-        &make_move_event_for_id(pointer, Offset::new(50.0, 50.0), PointerKind::Mouse)
+    t.platform().pointer(
+        make_move_event_for_id(pointer, Offset::new(50.0, 50.0), PointerKind::Mouse)
             .expect("finite pointer fixture"),
     );
     assert_eq!(starts.get(), 1);
@@ -1214,9 +1238,9 @@ pub(crate) fn clearing_pan_callbacks_mid_drag_still_finishes_the_drag() {
     probe
         .write(|ctx| signal.get().expect("mounted probe").set(ctx, 1))
         .expect("write");
-    laid.pump();
-    laid.dispatch_pointer_event(
-        &make_up_event_for_id(pointer, Offset::new(50.0, 50.0), PointerKind::Mouse)
+    t.pump();
+    t.platform().pointer(
+        make_up_event_for_id(pointer, Offset::new(50.0, 50.0), PointerKind::Mouse)
             .expect("finite pointer fixture"),
     );
     assert_eq!(ends.get(), 0, "removed callbacks are not invoked");
@@ -1224,12 +1248,12 @@ pub(crate) fn clearing_pan_callbacks_mid_drag_still_finishes_the_drag() {
     probe
         .write(|ctx| signal.get().expect("mounted probe").set(ctx, 2))
         .expect("write");
-    laid.pump();
+    t.pump();
     let before = updates.get();
     // Deliberately replay a stale sample for the released identity through the
     // public host boundary; the convenience Move helper requires a live Down.
-    laid.dispatch_pointer_event(
-        &make_move_event_for_id(pointer, Offset::new(50.0, 60.0), PointerKind::Mouse)
+    t.platform().pointer(
+        make_move_event_for_id(pointer, Offset::new(50.0, 60.0), PointerKind::Mouse)
             .expect("finite pointer fixture"),
     );
     assert_eq!(
@@ -1238,20 +1262,22 @@ pub(crate) fn clearing_pan_callbacks_mid_drag_still_finishes_the_drag() {
         "the released contact cannot resume when callbacks return"
     );
     let fresh = contacts.begin();
-    laid.dispatch_pointer_event(
-        &make_down_event_for_id(fresh, Offset::new(50.0, 10.0), PointerKind::Mouse)
+    t.platform().pointer(
+        make_down_event_for_id(fresh, Offset::new(50.0, 10.0), PointerKind::Mouse)
             .expect("finite pointer fixture"),
     );
-    laid.dispatch_pointer_event(
-        &make_move_event_for_id(fresh, Offset::new(50.0, 50.0), PointerKind::Mouse)
+    t.platform().pointer(
+        make_move_event_for_id(fresh, Offset::new(50.0, 50.0), PointerKind::Mouse)
             .expect("finite pointer fixture"),
     );
-    laid.dispatch_pointer_event(
-        &make_up_event_for_id(fresh, Offset::new(50.0, 50.0), PointerKind::Mouse)
+    t.platform().pointer(
+        make_up_event_for_id(fresh, Offset::new(50.0, 50.0), PointerKind::Mouse)
             .expect("finite pointer fixture"),
     );
     assert_eq!(starts.get(), 2);
     assert_eq!(ends.get(), 1);
+    t.expect_finding(AuditRule::NoAlternative, BARE);
+    t.finish();
 }
 
 pub(crate) fn mounted_drag_policy_replaces_targets_before_cancellation_and_recovers() {
@@ -1305,8 +1331,8 @@ pub(crate) fn mounted_drag_policy_replaces_targets_before_cancellation_and_recov
                 )
                 .child(ColoredBox::new(Color::rgb(10, 20, 30)))
         });
-        let mut laid = lay_out(probe.view(), tight(100.0, 100.0));
-        let send = |laid: &crate::common::LaidOut, id: u64, y, phase| {
+        let mut t = in_window(probe.view(), 100, 100);
+        let send = |t: &mut Tester, id: u64, y, phase| {
             let pointer = flui_interaction::ids::PointerId::try_from(id).expect("nonzero touch");
             let position = Offset::new(50.0, y);
             let event = match phase {
@@ -1316,10 +1342,10 @@ pub(crate) fn mounted_drag_policy_replaces_targets_before_cancellation_and_recov
                 _ => unreachable!("scripted phase"),
             }
             .expect("finite touch fixture");
-            laid.dispatch_pointer_event(&event);
+            t.platform().pointer(event);
         };
-        send(&laid, 2, 10.0, 0);
-        send(&laid, 2, 50.0, 1);
+        send(&mut t, 2, 10.0, 0);
+        send(&mut t, 2, 50.0, 1);
         assert_eq!(starts.get(), 1);
         policy.set(DragPointerStrategy::ContinueWithRemaining);
         probe
@@ -1328,7 +1354,7 @@ pub(crate) fn mounted_drag_policy_replaces_targets_before_cancellation_and_recov
         // Lifecycle update failures are recovered by substituting the failed
         // child, so this frame completes. Observe the host's contained report
         // rather than expecting a dropped-frame panic from the pump.
-        let ((), log) = flui_testing::log_capture::capture(|| laid.pump());
+        let ((), log) = flui_testing::log_capture::capture(|| t.pump());
         let reports: Vec<_> = log
             .records()
             .iter()
@@ -1350,7 +1376,7 @@ pub(crate) fn mounted_drag_policy_replaces_targets_before_cancellation_and_recov
             assert_eq!(reports[0].field("hook"), Some("Update"));
             assert_eq!(reports[0].field("internal_invariant"), Some("false"));
             assert_eq!(
-                laid.count_elements_by_view_type::<flui_widgets::RawGestureDetector>(),
+                mounted_views::<flui_widgets::RawGestureDetector>(&mut t),
                 0,
                 "the failed lifecycle actor, the raw detector owning the recognizers, is substituted"
             );
@@ -1359,13 +1385,10 @@ pub(crate) fn mounted_drag_policy_replaces_targets_before_cancellation_and_recov
                 reports.is_empty(),
                 "healthy policy replacement is not a lifecycle failure: {log}"
             );
-            assert_eq!(
-                laid.count_elements_by_view_type::<flui_widgets::RawGestureDetector>(),
-                1
-            );
+            assert_eq!(mounted_views::<flui_widgets::RawGestureDetector>(&mut t), 1);
         }
         assert_eq!(cancelled.get(), 1, "old accepted drag is cancelled once");
-        send(&laid, 2, 50.0, 2);
+        send(&mut t, 2, 50.0, 2);
         assert_eq!(
             completed.get(),
             0,
@@ -1378,31 +1401,30 @@ pub(crate) fn mounted_drag_policy_replaces_targets_before_cancellation_and_recov
             probe
                 .write(|ctx| signal.get().expect("mounted probe").set(ctx, 2))
                 .expect("rebuild after contained cancellation");
-            laid.pump();
-            assert_eq!(
-                laid.count_elements_by_view_type::<flui_widgets::RawGestureDetector>(),
-                1
-            );
+            t.pump();
+            assert_eq!(mounted_views::<flui_widgets::RawGestureDetector>(&mut t), 1);
         }
 
-        send(&laid, 2, 10.0, 0);
-        send(&laid, 2, 50.0, 1);
-        send(&laid, 3, 20.0, 0);
-        send(&laid, 3, 30.0, 1);
-        send(&laid, 2, 50.0, 2);
+        send(&mut t, 2, 10.0, 0);
+        send(&mut t, 2, 50.0, 1);
+        send(&mut t, 3, 20.0, 0);
+        send(&mut t, 3, 30.0, 1);
+        send(&mut t, 2, 50.0, 2);
         assert_eq!(
             completed.get(),
             0,
             "mounted listener must route to the new continuation mode"
         );
-        send(&laid, 3, 40.0, 1);
+        send(&mut t, 3, 40.0, 1);
         assert_eq!(
             updates.borrow().last(),
             Some(&10.0),
             "replacement survives old cancellation failure and rebases handoff"
         );
-        send(&laid, 3, 40.0, 2);
+        send(&mut t, 3, 40.0, 2);
         assert_eq!((starts.get(), cancelled.get(), completed.get()), (2, 1, 1));
+        t.expect_finding(AuditRule::NoAlternative, BARE);
+        t.finish();
     }
 }
 
@@ -1480,8 +1502,8 @@ fn authored_drag_owner_replacement(horizontal: bool) {
                     .child(ColoredBox::new(Color::rgb(10, 20, 30))),
             }
         });
-        let mut laid = lay_out(probe.view(), tight(100.0, 100.0));
-        let send = |laid: &crate::common::LaidOut, id: u64, y, phase| {
+        let mut t = in_window(probe.view(), 100, 100);
+        let send = |t: &mut Tester, id: u64, y, phase| {
             let pointer = flui_interaction::ids::PointerId::try_from(id).expect("nonzero touch");
             let position = if horizontal {
                 Offset::new(y, 50.0)
@@ -1495,10 +1517,10 @@ fn authored_drag_owner_replacement(horizontal: bool) {
                 _ => unreachable!("scripted phase"),
             }
             .expect("finite touch fixture");
-            laid.dispatch_pointer_event(&event);
+            t.platform().pointer(event);
         };
-        send(&laid, 2, 10.0, 0);
-        send(&laid, 2, 50.0, 1);
+        send(&mut t, 2, 10.0, 0);
+        send(&mut t, 2, 50.0, 1);
         assert_eq!(starts.get(), 1, "initial owner accepts the pan");
         if changes {
             threshold.set(60.0);
@@ -1506,7 +1528,7 @@ fn authored_drag_owner_replacement(horizontal: bool) {
         probe
             .write(|ctx| signal.get().expect("mounted probe").set(ctx, 1))
             .expect("rebuild authored scope");
-        let ((), log) = flui_testing::log_capture::capture(|| laid.pump());
+        let ((), log) = flui_testing::log_capture::capture(|| t.pump());
         assert_eq!(
             cancelled.get(),
             usize::from(changes),
@@ -1526,12 +1548,12 @@ fn authored_drag_owner_replacement(horizontal: bool) {
                 Some("authored settings cancellation")
             );
             assert_eq!(
-                laid.count_elements_by_view_type::<flui_widgets::RawGestureDetector>(),
+                mounted_views::<flui_widgets::RawGestureDetector>(&mut t),
                 0,
                 "the failed lifecycle actor, the raw detector owning the recognizers, is substituted"
             );
         }
-        send(&laid, 2, 50.0, 2);
+        send(&mut t, 2, 50.0, 2);
         assert_eq!(
             completed.get(),
             usize::from(!changes),
@@ -1541,19 +1563,21 @@ fn authored_drag_owner_replacement(horizontal: bool) {
             probe
                 .write(|ctx| signal.get().expect("mounted probe").set(ctx, 2))
                 .expect("remount after containment");
-            laid.pump();
+            t.pump();
         }
-        send(&laid, 3, 10.0, 0);
-        send(&laid, 3, 50.0, 1);
+        send(&mut t, 3, 10.0, 0);
+        send(&mut t, 3, 50.0, 1);
         assert_eq!(
             starts.get(),
             if changes { 1 } else { 2 },
             "fresh input obeys the replacement threshold"
         );
-        send(&laid, 3, 90.0, 1);
+        send(&mut t, 3, 90.0, 1);
         assert_eq!(starts.get(), 2);
-        send(&laid, 3, 90.0, 2);
+        send(&mut t, 3, 90.0, 2);
         assert_eq!(completed.get(), if changes { 1 } else { 2 });
+        t.expect_finding(AuditRule::NoAlternative, BARE);
+        t.finish();
     }
 }
 
@@ -1603,8 +1627,8 @@ fn authored_contact_owner_replacement(family: &'static str) {
             detector,
         }
     });
-    let mut laid = lay_out(probe.view(), tight(100.0, 100.0));
-    let send = |laid: &crate::common::LaidOut, id: u64, down| {
+    let mut t = in_window(probe.view(), 100, 100);
+    let send = |t: &mut Tester, id: u64, down| {
         let pointer = flui_interaction::ids::PointerId::try_from(id).expect("nonzero touch");
         let position = Offset::new(50.0, 50.0);
         let event = if down {
@@ -1613,52 +1637,57 @@ fn authored_contact_owner_replacement(family: &'static str) {
             make_up_event_for_id(pointer, position, PointerKind::Touch)
         }
         .expect("finite touch fixture");
-        laid.dispatch_pointer_event(&event);
+        t.platform().pointer(event);
     };
-    send(&laid, 1, true);
+    send(&mut t, 1, true);
     if family == "double tap" {
-        send(&laid, 1, false);
+        send(&mut t, 1, false);
     }
     changed.set(true);
     probe
         .write(|ctx| signal.get().expect("mounted probe").set(ctx, 1))
         .expect("replace authored contact profile");
-    laid.pump();
+    t.pump();
     if family == "long press" {
-        laid.pump_for(Duration::from_millis(200));
+        t.pump_for(Duration::from_millis(200));
     } else if family == "double tap" {
-        laid.pump_for(Duration::from_millis(50));
+        t.pump_for(Duration::from_millis(50));
     }
     if family != "double tap" {
-        send(&laid, 1, false);
+        send(&mut t, 1, false);
     }
     assert_eq!(
         calls.get(),
         0,
         "outgoing contact or candidate is retired: {family}"
     );
-    send(&laid, 2, true);
+    send(&mut t, 2, true);
     if family == "long press" {
-        laid.pump_for(Duration::from_millis(200));
+        t.pump_for(Duration::from_millis(200));
         assert_eq!(calls.get(), 0, "fresh hold uses the replacement timeout");
-        laid.pump_for(Duration::from_millis(250));
+        t.pump_for(Duration::from_millis(250));
     }
-    send(&laid, 2, false);
+    send(&mut t, 2, false);
     if family == "double tap" {
         assert_eq!(
             calls.get(),
             0,
             "the retired first tap cannot complete a double tap"
         );
-        laid.pump_for(Duration::from_millis(50));
-        send(&laid, 3, true);
-        send(&laid, 3, false);
+        t.pump_for(Duration::from_millis(50));
+        send(&mut t, 3, true);
+        send(&mut t, 3, false);
     }
     assert_eq!(
         calls.get(),
         1,
         "fresh owner delivers its callback: {family}"
     );
+    // A long press is a menu too, which a reader opens.
+    if family == "double tap" {
+        t.expect_finding(AuditRule::NoAlternative, BARE);
+    }
+    t.finish();
 }
 
 pub(crate) fn authored_settings_retire_native_scale_session_before_fresh_admission() {
@@ -1704,43 +1733,46 @@ pub(crate) fn authored_settings_retire_native_scale_session_before_fresh_admissi
                 .child(ColoredBox::new(Color::RED)),
         }
     });
-    let mut laid = lay_out(probe.view(), tight(100.0, 100.0));
-    let send = |laid: &crate::common::LaidOut, phase| {
-        laid.dispatch_pointer_event(&PointerEvent::PanZoom(PanZoomEvent::new(
-            PointerSource::new(
-                PointerId::try_from(1_u64).expect("nonzero pointer"),
-                PointerKind::Mouse,
-            ),
-            EventTime::from_nanos(1),
-            PointerPosition::try_new(Point::new(50.0, 50.0)).expect("finite position"),
-            phase,
-        )));
+    let mut t = in_window(probe.view(), 100, 100);
+    let send = |t: &mut Tester, phase| {
+        t.platform()
+            .pointer(PointerEvent::PanZoom(PanZoomEvent::new(
+                PointerSource::new(
+                    PointerId::try_from(1_u64).expect("nonzero pointer"),
+                    PointerKind::Mouse,
+                ),
+                EventTime::from_nanos(1),
+                PointerPosition::try_new(Point::new(50.0, 50.0)).expect("finite position"),
+                phase,
+            )));
     };
     let update =
         || PanZoomPhase::Update(PanZoomTransform::try_new(1.5, 0.0).expect("finite scale"));
-    send(&laid, PanZoomPhase::Start);
-    send(&laid, update());
+    send(&mut t, PanZoomPhase::Start);
+    send(&mut t, update());
     assert_eq!(starts.get(), 1);
     changed.set(true);
     probe
         .write(|ctx| signal.get().expect("mounted probe").set(ctx, 1))
         .expect("replace authored scale owner");
-    laid.pump();
+    t.pump();
     assert_eq!(
         cancelled.get(),
         1,
         "active native scale is retired exactly once"
     );
-    send(&laid, PanZoomPhase::End);
+    send(&mut t, PanZoomPhase::End);
     assert_eq!(
         completed.get(),
         0,
         "stale native terminal cannot complete a replacement"
     );
-    send(&laid, PanZoomPhase::Start);
-    send(&laid, update());
-    send(&laid, PanZoomPhase::End);
+    send(&mut t, PanZoomPhase::Start);
+    send(&mut t, update());
+    send(&mut t, PanZoomPhase::End);
     assert_eq!((starts.get(), cancelled.get(), completed.get()), (2, 1, 1));
+    t.expect_finding(AuditRule::NoAlternative, BARE);
+    t.finish();
 }
 
 pub(crate) fn mounted_native_begin_retains_estimator_before_first_claim() {
@@ -1762,7 +1794,7 @@ pub(crate) fn mounted_native_begin_retains_estimator_before_first_claim() {
     let starts = Rc::new(Cell::new(0));
     let velocity = Rc::new(Cell::new(None));
     let (started, terminal) = (starts.clone(), velocity.clone());
-    let laid = lay_out(
+    let mut t = in_window(
         SettingsScope::new(
             source.provider(),
             GestureDetector::new()
@@ -1773,21 +1805,23 @@ pub(crate) fn mounted_native_begin_retains_estimator_before_first_claim() {
                 )
                 .child(ColoredBox::new(Color::RED)),
         ),
-        tight(100.0, 100.0),
+        100,
+        100,
     );
     for (session, expected) in [(1_u64, 5.0), (2, 15.899_257_985_831_98)] {
-        let send = |millis, phase| {
-            laid.dispatch_pointer_event(&PointerEvent::PanZoom(PanZoomEvent::new(
-                PointerSource::new(
-                    PointerId::try_from(session).expect("nonzero pointer"),
-                    PointerKind::Mouse,
-                ),
-                EventTime::from_nanos((session * 100 + millis) * 1_000_000),
-                PointerPosition::try_new(Point::new(50.0, 50.0)).expect("finite position"),
-                phase,
-            )));
+        let send = |t: &mut Tester, millis, phase| {
+            t.platform()
+                .pointer(PointerEvent::PanZoom(PanZoomEvent::new(
+                    PointerSource::new(
+                        PointerId::try_from(session).expect("nonzero pointer"),
+                        PointerKind::Mouse,
+                    ),
+                    EventTime::from_nanos((session * 100 + millis) * 1_000_000),
+                    PointerPosition::try_new(Point::new(50.0, 50.0)).expect("finite position"),
+                    phase,
+                )));
         };
-        send(0, PanZoomPhase::Start);
+        send(&mut t, 0, PanZoomPhase::Start);
         assert_eq!(
             starts.get(),
             session as usize - 1,
@@ -1798,6 +1832,7 @@ pub(crate) fn mounted_native_begin_retains_estimator_before_first_claim() {
         }
         for (millis, scale) in [(10, 1.3), (20, 1.5), (30, 1.6)] {
             send(
+                &mut t,
                 millis,
                 PanZoomPhase::Update(PanZoomTransform::try_new(scale, 0.0).expect("finite scale")),
             );
@@ -1807,7 +1842,7 @@ pub(crate) fn mounted_native_begin_retains_estimator_before_first_claim() {
             session as usize,
             "first real update claims exactly once"
         );
-        send(30, PanZoomPhase::End);
+        send(&mut t, 30, PanZoomPhase::End);
         let actual = velocity.get().expect("claimed native session completes");
         assert!(
             (actual - expected).abs() < 1e-6,
@@ -1817,31 +1852,33 @@ pub(crate) fn mounted_native_begin_retains_estimator_before_first_claim() {
     for (session, terminal_phase) in [(3_u64, PanZoomPhase::End), (4, PanZoomPhase::Cancelled)] {
         source.replace(profile(VelocityEstimator::LeastSquares));
         velocity.set(None);
-        let send = |millis, phase| {
-            laid.dispatch_pointer_event(&PointerEvent::PanZoom(PanZoomEvent::new(
-                PointerSource::new(
-                    PointerId::try_from(session).expect("nonzero pointer"),
-                    PointerKind::Mouse,
-                ),
-                EventTime::from_nanos((session * 100 + millis) * 1_000_000),
-                PointerPosition::try_new(Point::new(50.0, 50.0)).expect("finite position"),
-                phase,
-            )));
+        let send = |t: &mut Tester, millis, phase| {
+            t.platform()
+                .pointer(PointerEvent::PanZoom(PanZoomEvent::new(
+                    PointerSource::new(
+                        PointerId::try_from(session).expect("nonzero pointer"),
+                        PointerKind::Mouse,
+                    ),
+                    EventTime::from_nanos((session * 100 + millis) * 1_000_000),
+                    PointerPosition::try_new(Point::new(50.0, 50.0)).expect("finite position"),
+                    phase,
+                )));
         };
-        send(0, PanZoomPhase::Start);
+        send(&mut t, 0, PanZoomPhase::Start);
         source.replace(profile(VelocityEstimator::Impulse));
-        send(10, PanZoomPhase::Update(PanZoomTransform::IDENTITY));
+        send(&mut t, 10, PanZoomPhase::Update(PanZoomTransform::IDENTITY));
         assert_eq!(
             starts.get(),
             session as usize - 1,
             "identity update leaves Begin unclaimed"
         );
-        send(20, terminal_phase);
+        send(&mut t, 20, terminal_phase);
         assert!(
             velocity.get().is_none(),
             "unclaimed terminal has no completion callback"
         );
         send(
+            &mut t,
             30,
             PanZoomPhase::Update(PanZoomTransform::try_new(1.3, 0.0).expect("finite scale")),
         );
@@ -1855,6 +1892,8 @@ pub(crate) fn mounted_native_begin_retains_estimator_before_first_claim() {
             "independent update completes after unclaimed terminal clears the staged Begin"
         );
     }
+    t.expect_finding(AuditRule::NoAlternative, BARE);
+    t.finish();
 }
 
 pub(crate) fn mounted_native_begin_refused_by_touch_cannot_claim_after_touch_terminal() {
@@ -1873,7 +1912,7 @@ pub(crate) fn mounted_native_begin_refused_by_touch_cannot_claim_after_touch_ter
     let starts = Rc::new(Cell::new(0));
     let ends = Rc::new(Cell::new(0));
     let (started, completed) = (starts.clone(), ends.clone());
-    let laid = lay_out(
+    let mut t = in_window(
         GestureDetector::new()
             .on_tap(|_| {})
             .transform(
@@ -1882,59 +1921,63 @@ pub(crate) fn mounted_native_begin_refused_by_touch_cannot_claim_after_touch_ter
                     .on_end(move |_, _| completed.set(completed.get() + 1)),
             )
             .child(ColoredBox::new(Color::RED)),
-        tight(100.0, 100.0),
+        100,
+        100,
     );
     let touch = PointerId::try_from(100_u64).expect("nonzero touch");
     let native = PointerSource::new(
         PointerId::try_from(200_u64).expect("nonzero native source"),
         PointerKind::Mouse,
     );
-    let send = |millis: u64, phase| {
-        laid.dispatch_pointer_event(&PointerEvent::PanZoom(PanZoomEvent::new(
-            native,
-            EventTime::from_nanos(millis * 1_000_000),
-            PointerPosition::try_new(Point::new(50.0, 50.0)).expect("finite position"),
-            phase,
-        )));
+    let send = |t: &mut Tester, millis: u64, phase| {
+        t.platform()
+            .pointer(PointerEvent::PanZoom(PanZoomEvent::new(
+                native,
+                EventTime::from_nanos(millis * 1_000_000),
+                PointerPosition::try_new(Point::new(50.0, 50.0)).expect("finite position"),
+                phase,
+            )));
     };
     let update =
         || PanZoomPhase::Update(PanZoomTransform::try_new(1.3, 0.0).expect("finite scale"));
-    laid.dispatch_pointer_event(
-        &make_down_event_for_id(touch, Offset::new(50.0, 50.0), PointerKind::Touch)
+    t.platform().pointer(
+        make_down_event_for_id(touch, Offset::new(50.0, 50.0), PointerKind::Touch)
             .expect("finite touch"),
     );
-    send(0, PanZoomPhase::Start);
+    send(&mut t, 0, PanZoomPhase::Start);
     assert_eq!(
         (starts.get(), ends.get()),
         (0, 0),
         "busy Begin cannot start native callbacks"
     );
-    laid.dispatch_pointer_event(
-        &make_up_event_for_id(touch, Offset::new(50.0, 50.0), PointerKind::Touch)
+    t.platform().pointer(
+        make_up_event_for_id(touch, Offset::new(50.0, 50.0), PointerKind::Touch)
             .expect("finite touch"),
     );
-    send(10, update());
+    send(&mut t, 10, update());
     assert_eq!(
         (starts.get(), ends.get()),
         (0, 0),
         "refused Begin cannot become a delayed native session after touch terminal"
     );
-    send(20, PanZoomPhase::End);
-    send(30, update());
+    send(&mut t, 20, PanZoomPhase::End);
+    send(&mut t, 30, update());
     assert_eq!(
         (starts.get(), ends.get()),
         (1, 1),
         "Update without Begin remains an independent completed step"
     );
-    send(40, PanZoomPhase::Start);
-    send(50, update());
+    send(&mut t, 40, PanZoomPhase::Start);
+    send(&mut t, 50, update());
     assert_eq!(
         (starts.get(), ends.get()),
         (2, 1),
         "a healthy new Begin admits a retained native session"
     );
-    send(60, PanZoomPhase::End);
+    send(&mut t, 60, PanZoomPhase::End);
     assert_eq!((starts.get(), ends.get()), (2, 2));
+    t.expect_finding(AuditRule::NoAlternative, BARE);
+    t.finish();
 }
 
 pub(crate) fn unmount_mid_drag_cancels_once_and_hands_the_arena_to_the_rival() {
@@ -2005,6 +2048,8 @@ pub(crate) fn unmount_mid_drag_cancels_once_and_hands_the_arena_to_the_rival() {
         1,
         "the cached terminal route cannot cancel the retired owner twice"
     );
+    t.expect_finding(AuditRule::NoAlternative, BARE);
+    t.finish();
 }
 
 pub(crate) fn gesture_detector_fires_on_tap_for_a_down_up_on_the_child() {
@@ -2032,6 +2077,7 @@ pub(crate) fn gesture_detector_fires_on_tap_for_a_down_up_on_the_child() {
         1,
         "a down+up on the child fires on_tap exactly once",
     );
+    t.finish();
 }
 
 /// A child that counts how often its state is created.
@@ -2082,6 +2128,7 @@ pub(crate) fn toggling_on_tap_keeps_the_child_state() {
     finger().press(&mut t, LogicalPoint::new(50.0, 50.0));
     finger().release(&mut t);
     assert_eq!(taps.load(Ordering::SeqCst), 1);
+    t.finish();
 }
 
 /// The gesture arena's rule is that the first member to accept, or the last
@@ -2151,6 +2198,8 @@ pub(crate) fn gesture_detector_recognizes_a_pan_and_suppresses_the_tap() {
         0,
         "a drag past the slop cancels the competing tap — they are mutually exclusive",
     );
+    t.expect_finding(AuditRule::NoAlternative, BARE);
+    t.finish();
 }
 
 /// Once a drag has won its arena, `PointerCancel` takes the accepted branch
@@ -2217,6 +2266,8 @@ pub(crate) fn horizontal_drag_pointer_cancel_after_acceptance_ends_and_does_not_
             flui_interaction::gesture::GestureEndReason::Completed
         ]
     );
+    t.expect_finding(AuditRule::NoAlternative, BARE);
+    t.finish();
 }
 
 // ============================================================================
@@ -2228,10 +2279,15 @@ pub(crate) mod event_context {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use crate::common::{LaidOut, ProbeSignals, SignalProbe, lay_out, tight};
+    use crate::common::{ProbeSignals, SignalProbe, in_window};
 
+    use super::BARE;
     use flui_painting::styling::Color;
-    use flui_testing::a11y::{A11yTree, Action, ActionRequest, TreeId};
+    use flui_protocol::audit::AuditRule;
+    use flui_protocol::geometry::LogicalPoint;
+    use flui_testing::a11y::{Action, ActionRequest, TreeId};
+    use flui_testing::scenario::Tester;
+    use flui_testing::scenario::gesture::tap_at;
     use flui_view::prelude::*;
     use flui_widgets::{ColoredBox, GestureDetector, Semantics, Text};
 
@@ -2240,9 +2296,8 @@ pub(crate) mod event_context {
     }
 
     /// A tap at the centre of a 100x100 detector.
-    fn tap(app: &LaidOut) {
-        app.dispatch_pointer_down(50.0, 50.0);
-        app.dispatch_pointer_up(50.0, 50.0);
+    fn tap(t: &mut Tester) {
+        t.perform(&tap_at(LogicalPoint::new(50.0, 50.0)));
     }
 
     pub(crate) fn a_tap_writes_a_signal_and_rebuilds_its_reader() {
@@ -2251,17 +2306,18 @@ pub(crate) mod event_context {
                 .on_tap(move |ctx| count.update(ctx, |n| *n += 1))
                 .child(target())
         });
-        let mut app = lay_out(probe.view(), tight(100.0, 100.0));
+        let mut t = in_window(probe.view(), 100, 100);
 
-        tap(&app);
+        tap(&mut t);
         assert_eq!(probe.value(), Ok(1));
-        app.tick();
+        t.pump();
 
         assert_eq!(
             probe.reads(),
             [0, 1],
             "the reader rebuilt once, with the new value"
         );
+        t.finish();
     }
 
     /// The detector wrapped so that its semantics actions merge into one
@@ -2272,20 +2328,22 @@ pub(crate) mod event_context {
             .child(detector.child(Text::new("Tap")))
     }
 
-    fn invoke_labelled_action(app: &LaidOut, tree: &A11yTree, action: Action) {
+    fn invoke_labelled_action(t: &mut Tester, action: Action) {
+        let tree = t.platform().accessibility_tree();
         let id = tree
             .find_by_label("Tap")
             .unwrap_or_else(|error| {
                 panic!("one node labelled \"Tap\": {error}\n{}", tree.describe())
             })
             .id();
-        app.invoke_semantics_action(ActionRequest {
-            action,
-            target_tree: TreeId::ROOT,
-            target_node: id,
-            data: None,
-        })
-        .expect("a click on a node advertising one resolves");
+        t.platform()
+            .accessibility_action(ActionRequest {
+                action,
+                target_tree: TreeId::ROOT,
+                target_node: id,
+                data: None,
+            })
+            .expect("a click on a node advertising one resolves");
     }
 
     pub(crate) fn repeated_assistive_taps_run_once_each_in_their_dispatch() {
@@ -2315,30 +2373,28 @@ pub(crate) mod event_context {
             };
             labelled(detector)
         });
-        let mut app = lay_out(probe.view(), tight(100.0, 100.0));
-        app.enable_semantics();
-        app.pump();
-        let tree = app.a11y_tree().expect("semantics enabled before the frame");
+        let mut t = in_window(probe.view(), 100, 100);
 
-        invoke_labelled_action(&app, &tree, action);
+        invoke_labelled_action(&mut t, action);
         assert_eq!(probe.value(), Ok(1), "the action ran in its own dispatch");
-        invoke_labelled_action(&app, &tree, action);
+        invoke_labelled_action(&mut t, action);
         assert_eq!(probe.value(), Ok(2), "a second request runs again");
 
-        app.tick();
+        t.pump();
         assert_eq!(probe.reads().last(), Some(&2), "the signal reader rebuilt");
-        app.tick();
+        t.pump();
         assert_eq!(probe.value(), Ok(2), "no frame replays either action");
 
-        let tree = app.a11y_tree().expect("semantics remains available");
-        invoke_labelled_action(&app, &tree, action);
+        invoke_labelled_action(&mut t, action);
         assert_eq!(probe.value(), Ok(3), "a later request still runs");
-        app.tick();
+        t.pump();
         assert_eq!(
             probe.reads().last(),
             Some(&3),
             "the later write also rebuilds"
         );
+        t.expect_finding(AuditRule::NoKeyboard, BARE);
+        t.finish();
     }
 
     /// A panicking assistive tap reaches its dispatcher and costs the next
@@ -2346,7 +2402,7 @@ pub(crate) mod event_context {
     pub(crate) fn a_panicking_assistive_action_leaves_the_next_one_deliverable() {
         let long_press_calls = Rc::new(Cell::new(0));
         let observed_long_press = Rc::clone(&long_press_calls);
-        let mut app = lay_out(
+        let mut t = in_window(
             labelled(
                 GestureDetector::new()
                     .on_tap(|_ctx| -> () { panic!("intentional assistive tap panic") })
@@ -2354,27 +2410,25 @@ pub(crate) mod event_context {
                         observed_long_press.set(observed_long_press.get() + 1);
                     }),
             ),
-            tight(100.0, 100.0),
+            100,
+            100,
         );
-        app.enable_semantics();
-        app.pump();
-        let tree = app.a11y_tree().expect("semantics enabled before the frame");
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            invoke_labelled_action(&app, &tree, Action::Click);
+            invoke_labelled_action(&mut t, Action::Click);
         }));
         assert!(
             panicked.is_err(),
             "the user callback panic still propagates"
         );
 
-        app.tick();
-        let tree = app.a11y_tree().expect("semantics remains available");
-        invoke_labelled_action(&app, &tree, Action::ShowContextMenu);
+        t.pump();
+        invoke_labelled_action(&mut t, Action::ShowContextMenu);
         assert_eq!(
             long_press_calls.get(),
             1,
             "the next request runs after the panic"
         );
+        t.finish_unchecked("the contained panic poisoned the tester");
     }
 }
 
@@ -2400,6 +2454,8 @@ pub(crate) fn viewer_reports_cancelled_then_completed_interactions() {
         *reasons.borrow(),
         [GestureEndReason::Cancelled, GestureEndReason::Completed]
     );
+    t.expect_finding(AuditRule::Unnamed, BARE);
+    t.finish();
 }
 
 fn target_for_viewer() -> ColoredBox {
@@ -2441,12 +2497,12 @@ impl TimedContact {
         }
     }
 
-    fn down(&self, laid: &crate::common::LaidOut, at: (u64, f64, f64), pressure: Option<f32>) {
+    fn down(&self, t: &mut Tester, at: (u64, f64, f64), pressure: Option<f32>) {
         use flui_platform::input::pointer::{
             PointerButton, PointerButtons, PointerEvent, PointerPress,
         };
         let (millis, x, y) = at;
-        laid.dispatch_pointer_event(&PointerEvent::Down(PointerPress::new(
+        t.platform().pointer(PointerEvent::Down(PointerPress::new(
             self.info,
             PointerButton::PRIMARY,
             PointerButtons::NONE,
@@ -2454,24 +2510,24 @@ impl TimedContact {
         )));
     }
 
-    fn moved(&self, laid: &crate::common::LaidOut, at: (u64, f64, f64), pressure: Option<f32>) {
+    fn moved(&self, t: &mut Tester, at: (u64, f64, f64), pressure: Option<f32>) {
         use flui_platform::input::pointer::{
             PointerButton, PointerButtons, PointerEvent, PointerMove,
         };
         let (millis, x, y) = at;
-        laid.dispatch_pointer_event(&PointerEvent::Move(PointerMove::new(
+        t.platform().pointer(PointerEvent::Move(PointerMove::new(
             self.info,
             PointerButtons::NONE.with(PointerButton::PRIMARY),
             Self::sample(millis, x, y, pressure),
         )));
     }
 
-    fn up(&self, laid: &crate::common::LaidOut, at: (u64, f64, f64)) {
+    fn up(&self, t: &mut Tester, at: (u64, f64, f64)) {
         use flui_platform::input::pointer::{
             PointerButton, PointerButtons, PointerEvent, PointerRelease,
         };
         let (millis, x, y) = at;
-        laid.dispatch_pointer_event(&PointerEvent::Up(PointerRelease::new(
+        t.platform().pointer(PointerEvent::Up(PointerRelease::new(
             self.info,
             PointerButton::PRIMARY,
             PointerButtons::NONE.with(PointerButton::PRIMARY),
@@ -2488,26 +2544,29 @@ pub(crate) fn a_vertical_drag_slot_claims_only_vertical_motion() {
 
     let starts = Rc::new(Cell::new(0));
     let started = Rc::clone(&starts);
-    let laid = lay_out(
+    let mut t = in_window(
         GestureDetector::new()
             .drag(DragSlot::vertical().on_start(move |_, _| started.set(started.get() + 1)))
             .child(ColoredBox::new(Color::rgb(10, 20, 30))),
-        tight(200.0, 200.0),
+        200,
+        200,
     );
     let across = TimedContact::new(1, PointerKind::Touch);
-    across.down(&laid, (0, 20.0, 100.0), None);
-    across.moved(&laid, (10, 120.0, 100.0), None);
-    across.up(&laid, (20, 120.0, 100.0));
+    across.down(&mut t, (0, 20.0, 100.0), None);
+    across.moved(&mut t, (10, 120.0, 100.0), None);
+    across.up(&mut t, (20, 120.0, 100.0));
     assert_eq!(
         starts.get(),
         0,
         "horizontal motion does not start a vertical drag"
     );
     let along = TimedContact::new(2, PointerKind::Touch);
-    along.down(&laid, (100, 100.0, 20.0), None);
-    along.moved(&laid, (110, 100.0, 120.0), None);
-    along.up(&laid, (120, 100.0, 120.0));
+    along.down(&mut t, (100, 100.0, 20.0), None);
+    along.moved(&mut t, (110, 100.0, 120.0), None);
+    along.up(&mut t, (120, 100.0, 120.0));
     assert_eq!(starts.get(), 1, "vertical motion starts it");
+    t.expect_finding(AuditRule::NoAlternative, BARE);
+    t.finish();
 }
 
 /// Two contacts down and released together fire the multi-contact tap with
@@ -2527,23 +2586,26 @@ pub(crate) fn two_contacts_released_together_fire_on_multi_tap() {
 
     let taps = Rc::new(RefCell::new(Vec::new()));
     let recorded = Rc::clone(&taps);
-    let laid = lay_out(
+    let mut t = in_window(
         GestureDetector::new()
             .on_multi_tap(count, move |_, details| {
                 recorded.borrow_mut().push(details.pointer_count);
             })
             .child(ColoredBox::new(Color::rgb(10, 20, 30))),
-        tight(200.0, 200.0),
+        200,
+        200,
     );
     let (first, second) = (
         TimedContact::new(1, PointerKind::Touch),
         TimedContact::new(2, PointerKind::Touch),
     );
-    first.down(&laid, (0, 60.0, 100.0), None);
-    second.down(&laid, (5, 140.0, 100.0), None);
-    first.up(&laid, (40, 60.0, 100.0));
-    second.up(&laid, (45, 140.0, 100.0));
+    first.down(&mut t, (0, 60.0, 100.0), None);
+    second.down(&mut t, (5, 140.0, 100.0), None);
+    first.up(&mut t, (40, 60.0, 100.0));
+    second.up(&mut t, (45, 140.0, 100.0));
     assert_eq!(taps.borrow().as_slice(), [2]);
+    t.expect_finding(AuditRule::NoAlternative, BARE);
+    t.finish();
 }
 
 /// A pen pressing past the start and then the peak pressure starts, peaks
@@ -2554,7 +2616,7 @@ pub(crate) fn a_pressure_contact_starts_peaks_and_ends_a_force_press() {
 
     let phases = Rc::new(RefCell::new(Vec::new()));
     let (start, peak, end) = (Rc::clone(&phases), Rc::clone(&phases), Rc::clone(&phases));
-    let laid = lay_out(
+    let mut t = in_window(
         GestureDetector::new()
             .force_press(
                 flui_widgets::ForcePressSlot::new()
@@ -2563,14 +2625,17 @@ pub(crate) fn a_pressure_contact_starts_peaks_and_ends_a_force_press() {
                     .on_end(move |_, _| end.borrow_mut().push("end")),
             )
             .child(ColoredBox::new(Color::rgb(10, 20, 30))),
-        tight(200.0, 200.0),
+        200,
+        200,
     );
     let pen = TimedContact::new(1, PointerKind::Pen { tool: PenTool::Tip });
-    pen.down(&laid, (0, 100.0, 100.0), Some(0.2));
-    pen.moved(&laid, (10, 100.0, 100.0), Some(0.5));
-    pen.moved(&laid, (20, 100.0, 100.0), Some(0.95));
-    pen.up(&laid, (30, 100.0, 100.0));
+    pen.down(&mut t, (0, 100.0, 100.0), Some(0.2));
+    pen.moved(&mut t, (10, 100.0, 100.0), Some(0.5));
+    pen.moved(&mut t, (20, 100.0, 100.0), Some(0.95));
+    pen.up(&mut t, (30, 100.0, 100.0));
     assert_eq!(phases.borrow().as_slice(), ["start", "peak", "end"]);
+    t.expect_finding(AuditRule::NoAlternative, BARE);
+    t.finish();
 }
 
 /// A scope whose settings select One Euro smoothing smooths the positions a
@@ -2584,7 +2649,7 @@ pub(crate) fn scoped_position_smoothing_reaches_drag_slot_updates() {
     let jitter = |smoothing: Option<OneEuroTuning>| {
         let positions = Rc::new(RefCell::new(Vec::new()));
         let recorded = Rc::clone(&positions);
-        let laid = lay_out(
+        let mut t = in_window(
             ConfiguredGesture {
                 settings: GestureSettings::default().with_position_smoothing(smoothing),
                 detector: GestureDetector::new()
@@ -2593,16 +2658,17 @@ pub(crate) fn scoped_position_smoothing_reaches_drag_slot_updates() {
                     }))
                     .child(ColoredBox::new(Color::rgb(10, 20, 30))),
             },
-            tight(200.0, 200.0),
+            200,
+            200,
         );
         let contact = TimedContact::new(1, PointerKind::Touch);
-        contact.down(&laid, (0, 100.0, 20.0), None);
-        contact.moved(&laid, (10, 100.0, 100.0), None);
+        contact.down(&mut t, (0, 100.0, 20.0), None);
+        contact.moved(&mut t, (10, 100.0, 100.0), None);
         for step in 0..40_u64 {
             let y = if step % 2 == 0 { 104.0 } else { 96.0 };
-            contact.moved(&laid, (20 + step * 10, 100.0, y), None);
+            contact.moved(&mut t, (20 + step * 10, 100.0, y), None);
         }
-        contact.up(&laid, (500, 100.0, 100.0));
+        contact.up(&mut t, (500, 100.0, 100.0));
         let positions = positions.borrow();
         let tail = &positions[positions.len() - 20..];
         let (low, high) = tail
@@ -2610,7 +2676,10 @@ pub(crate) fn scoped_position_smoothing_reaches_drag_slot_updates() {
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), &y| {
                 (low.min(y), high.max(y))
             });
-        high - low
+        let outcome = high - low;
+        t.expect_finding(AuditRule::NoAlternative, BARE);
+        t.finish();
+        outcome
     };
     let raw = jitter(None);
     let smoothed = jitter(Some(
@@ -2629,7 +2698,7 @@ pub(crate) fn scoped_position_smoothing_reaches_drag_slot_updates() {
 /// the cancel still mounts its tap, as Flutter's `GestureDetector` does for
 /// `onTapCancel` alone, and reports the cancel.
 pub(crate) fn a_tap_cancel_only_follows_a_tap_down() {
-    use flui_widgets::SizedBox;
+    use flui_widgets::{ExcludeSemantics, SizedBox};
     use std::{cell::RefCell, rc::Rc, time::Duration};
 
     #[derive(Clone, Copy)]
@@ -2661,10 +2730,13 @@ pub(crate) fn a_tap_cancel_only_follows_a_tap_down() {
                 .on_tap(move |_| tap());
         }
         let mut t = mount(
-            GestureDetector::new()
-                .behavior(flui_interaction::pointer::HitTestBehavior::Opaque)
-                .on_long_press(|_| {})
-                .child(inner.child(SizedBox::new(100.0, 100.0))),
+            // A reader meets a box with a menu, and asks a name of it.
+            ExcludeSemantics::new().child(
+                GestureDetector::new()
+                    .behavior(flui_interaction::pointer::HitTestBehavior::Opaque)
+                    .on_long_press(|_| {})
+                    .child(inner.child(SizedBox::new(100.0, 100.0))),
+            ),
             Size::new(100.0, 100.0),
         );
         finger().press(&mut t, LogicalPoint::new(50.0, 50.0));
@@ -2687,6 +2759,8 @@ pub(crate) fn a_tap_cancel_only_follows_a_tap_down() {
         }
         t.pump_for(Duration::from_millis(16));
         assert_eq!(*log.borrow(), expected);
+        t.expect_finding(AuditRule::NoAlternative, BARE);
+        t.finish();
     }
 }
 
@@ -2701,7 +2775,7 @@ pub(crate) fn a_tap_cancel_only_follows_a_tap_down() {
 /// admissions: the inner long press makes the group take a primary press, and
 /// its tap, wired for every button, then joins and wins it.
 pub(crate) fn a_detector_joins_the_arena_only_for_buttons_its_slots_act_on() {
-    use flui_widgets::SizedBox;
+    use flui_widgets::{ExcludeSemantics, SizedBox};
     use std::{cell::Cell, rc::Rc, time::Duration};
 
     #[derive(Debug, Clone, Copy)]
@@ -2738,7 +2812,8 @@ pub(crate) fn a_detector_joins_the_arena_only_for_buttons_its_slots_act_on() {
             ),
         };
         let mut t = mount(
-            outer.child(inner.child(SizedBox::new(100.0, 100.0))),
+            // A reader meets a box with a menu, and asks a name of it.
+            ExcludeSemantics::new().child(outer.child(inner.child(SizedBox::new(100.0, 100.0)))),
             Size::new(100.0, 100.0),
         );
         if secondary {
@@ -2760,6 +2835,8 @@ pub(crate) fn a_detector_joins_the_arena_only_for_buttons_its_slots_act_on() {
             1,
             "{row:?}: the press is the surrounding detector's"
         );
+        t.expect_finding(AuditRule::NoAlternative, BARE);
+        t.finish();
     }
 }
 
@@ -2806,6 +2883,8 @@ pub(crate) fn a_rotated_axial_drag_claims_motion_along_its_own_axis() {
         (true, 0),
         "the inner drag owns a motion along its own horizontal axis"
     );
+    t.expect_finding(AuditRule::NoAlternative, BARE);
+    t.finish();
 }
 
 /// A smart zoom goes to the innermost detector under the pointer that asks
@@ -2813,9 +2892,13 @@ pub(crate) fn a_rotated_axial_drag_claims_motion_along_its_own_axis() {
 /// reaches the outer one.
 pub(crate) fn a_smart_zoom_reaches_only_the_innermost_detector_under_it() {
     use flui_foundation::geometry::Offset;
+    use flui_foundation::geometry::Point;
     use flui_interaction::gesture::{SmartZoomDetails, SmartZoomSource};
     use flui_interaction::pointer::HitTestBehavior;
-    use flui_testing::replay::TrackpadScript;
+    use flui_platform::EventTime;
+    use flui_platform::input::pointer::{
+        PointerEvent, PointerId, PointerKind, PointerPosition, PointerSource, SmartZoomEvent,
+    };
     use flui_widgets::{Padding, SizedBox};
     use std::{cell::RefCell, rc::Rc};
 
@@ -2836,7 +2919,7 @@ pub(crate) fn a_smart_zoom_reaches_only_the_innermost_detector_under_it() {
         let inner = Rc::new(RefCell::new(Vec::<SmartZoomDetails>::new()));
         let outer = Rc::new(RefCell::new(Vec::<SmartZoomDetails>::new()));
         let (inner_log, outer_log) = (inner.clone(), outer.clone());
-        let mut laid = lay_out(
+        let mut t = in_window(
             GestureDetector::new()
                 .behavior(HitTestBehavior::Opaque)
                 .on_smart_zoom(move |_, details| outer_log.borrow_mut().push(details))
@@ -2848,13 +2931,18 @@ pub(crate) fn a_smart_zoom_reaches_only_the_innermost_detector_under_it() {
                             .child(SizedBox::new(50.0, 50.0)),
                     ),
                 ),
-            tight(100.0, 100.0),
+            100,
+            100,
         );
-        let script = TrackpadScript::new("smart zoom", at)
-            .smart_zoom()
-            .build()
-            .expect("one discrete event");
-        laid.replay(&script);
+        t.platform()
+            .pointer(PointerEvent::SmartZoom(SmartZoomEvent::new(
+                PointerSource::new(
+                    PointerId::try_from(1_u64).expect("nonzero trackpad"),
+                    PointerKind::Mouse,
+                ),
+                EventTime::from_nanos(0),
+                PointerPosition::try_new(Point::new(at.dx, at.dy)).expect("finite position"),
+            )));
 
         let (inner, outer) = (inner.borrow(), outer.borrow());
         assert_eq!(
@@ -2883,6 +2971,7 @@ pub(crate) fn a_smart_zoom_reaches_only_the_innermost_detector_under_it() {
             at - origin,
             "{name}: local to its detector"
         );
+        t.finish();
     }
 }
 
@@ -2949,19 +3038,20 @@ pub(crate) fn a_scope_without_settings_follows_the_scope_above() {
             }),
         )
     };
-    let mut laid = lay_out(tree(VelocityEstimator::LeastSquares), tight(100.0, 100.0));
+    let mut t = in_window(tree(VelocityEstimator::LeastSquares), 100, 100);
     assert_eq!(seen.borrow().as_slice(), [VelocityEstimator::LeastSquares]);
 
-    laid.pump_widget(tree(VelocityEstimator::LeastSquares));
+    t.replace_root(tree(VelocityEstimator::LeastSquares));
     assert_eq!(
         seen.borrow().len(),
         1,
         "equal settings are the same policy to a consumer"
     );
 
-    laid.pump_widget(tree(VelocityEstimator::Impulse));
+    t.replace_root(tree(VelocityEstimator::Impulse));
     assert_eq!(
         seen.borrow().as_slice(),
         [VelocityEstimator::LeastSquares, VelocityEstimator::Impulse]
     );
+    t.finish();
 }

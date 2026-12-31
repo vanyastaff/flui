@@ -105,11 +105,6 @@ impl StripedText {
                         place.cut(bounds);
                     }
                 }
-                DrawItem::AdvancedShape(shape) => {
-                    if lowers_alpha(shape.mode) {
-                        place.cut(PixelBox::EVERYWHERE);
-                    }
-                }
                 DrawItem::PathShadow(shadow) => {
                     if lowers_alpha(shadow.blend_mode) {
                         place.cut(PixelBox::EVERYWHERE);
@@ -123,7 +118,7 @@ impl StripedText {
                 }
                 // What a filter reads is not shown pixel for pixel, nor is a surface of a 3D
                 // scene, and both are composited over the target.
-                DrawItem::Filter(_) | DrawItem::Spatial(_) => {}
+                DrawItem::Filter(_) | DrawItem::PicturePart(_) | DrawItem::Spatial(_) => {}
             }
         }
         if last_reach.is_some() {
@@ -144,7 +139,6 @@ fn reach_of_mixed_channels(item: &DrawItem, later: &[PixelBox]) -> Option<PixelB
     let of_mode = |mode, reached| mixes_channels(mode).then_some(reached);
     match item {
         DrawItem::OpacityLayer(layer) => of_mode(layer.blend, whole_pixels(layer.bounds)),
-        DrawItem::AdvancedShape(shape) => of_mode(shape.mode, whole_pixels(shape.device_bounds)),
         DrawItem::PathShadow(shadow) => of_mode(shadow.blend_mode, PixelBox::EVERYWHERE),
         DrawItem::Backdrop(op) => {
             let keeps_apart = |pass: &ImageFilterPass| match pass {
@@ -163,7 +157,10 @@ fn reach_of_mixed_channels(item: &DrawItem, later: &[PixelBox]) -> Option<PixelB
                 Some(_) => (op.output_bounds, true),
                 None => (written, false),
             };
-            let mixes = bends || mixes_channels(op.blend) || !op.chain.iter().all(keeps_apart);
+            let mixes = bends
+                || mixes_channels(op.blend)
+                || !op.chain.iter().all(keeps_apart)
+                || op.coloring.is_some();
             if !mixes && !later.iter().any(|read| read.meets(whole_pixels(written))) {
                 return Some(PixelBox::EMPTY);
             }
@@ -175,7 +172,7 @@ fn reach_of_mixed_channels(item: &DrawItem, later: &[PixelBox]) -> Option<PixelB
             }))
         }
         DrawItem::Segment(segment) => segment.reach_of_mixed_channels(),
-        DrawItem::Filter(_) | DrawItem::Spatial(_) => None,
+        DrawItem::Filter(_) | DrawItem::PicturePart(_) | DrawItem::Spatial(_) => None,
     }
 }
 
@@ -364,8 +361,8 @@ impl DrawSegment {
     }
 
     /// Each run that makes a channel from all three of what it is drawn on, by its place in the
-    /// segment, with the pixels it reads. Images and programs over a shape are the draws of a
-    /// segment that can: any other shape in such a mode is a [`DrawItem::AdvancedShape`].
+    /// segment, with the pixels it reads. A program that masks a layer is the draw of a segment
+    /// that can: any other draw in such a mode is a layer of its own (`FramePainter::mix_apart`).
     fn mixing_runs(&self) -> impl Iterator<Item = (usize, PixelBox)> + '_ {
         self.runs.iter().enumerate().filter_map(move |(at, run)| {
             let DrawRun::ShaderFill(range) = &run.kind else {

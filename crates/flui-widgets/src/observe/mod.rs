@@ -15,6 +15,7 @@ mod leader;
 mod visibility;
 
 pub use geometry::{GeometryObserver, GeometryObserverState, ObservedGeometry};
+pub(crate) use leader::ObservedLeader;
 pub use visibility::{
     ObservedVisibility, VisibilityObserver, VisibilityObserverState, VisibilityThresholds,
     VisibilityThresholdsError,

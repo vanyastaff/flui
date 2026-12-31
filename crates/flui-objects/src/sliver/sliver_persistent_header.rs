@@ -695,7 +695,8 @@ impl RenderSliver for RenderSliverPinnedPersistentHeader {
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
-        ctx.paint_child();
+        // It stands still while the space around it scrolls (ADR-0622 §5).
+        ctx.paint_child_in_own_space();
     }
 
     fn hit_test(&self, ctx: &mut SliverHitTestContext<'_, Single, Self::ParentData>) -> bool {
@@ -1062,7 +1063,8 @@ impl<M: FloatingHeaderMode> RenderSliver for RenderSliverFloatingExtentHeader<M>
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
-        ctx.paint_child();
+        // It stands or slides while the space around it scrolls (ADR-0622 §5).
+        ctx.paint_child_in_own_space();
     }
 
     fn hit_test(&self, ctx: &mut SliverHitTestContext<'_, Single, Self::ParentData>) -> bool {

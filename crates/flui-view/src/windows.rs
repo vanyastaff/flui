@@ -107,7 +107,9 @@ impl Default for NewWindow {
 #[derive(Debug, Clone, thiserror::Error)]
 #[non_exhaustive]
 pub enum OpenError {
-    /// The application's loop has shut down.
+    /// The application's loop has shut down, its table of windows with it: a desktop
+    /// quit shuts it down before it disposes the widgets, so an open asked for
+    /// in a `dispose` it runs reads this.
     #[error("the application's loop has shut down")]
     LoopGone,
     /// The application is quitting: a new open is refused, and a quit cancels

@@ -13,7 +13,7 @@ use crate::record::command_ir::{
 use crate::record::glyph_quad::{GlyphInstance, GlyphQuad};
 use crate::record::ink::PixelBox;
 use crate::record::instancing::PlacedGlyphInstance;
-use crate::record::pixel_shift::{GridExtent, PixelOrigin, PixelShift, Shift};
+use crate::record::pixel_shift::{GridExtent, PixelOrigin, PixelShift, moved};
 
 /// The state a recording is spliced under: the scissor, SDF clip and clip
 /// chain the chunk is entered with.
@@ -587,17 +587,13 @@ impl DrawSegment {
             ),
         ] {
             for run in captured {
-                let mesh = run
-                    .mesh
-                    .as_ref()
-                    .map(|mesh| mesh.start + index_base..mesh.end + index_base);
                 Self::push_gradient_span(
                     budget,
                     runs,
                     scissor,
                     run.blend,
                     run.count,
-                    mesh,
+                    run.form.after_indices(index_base),
                     run.single_coverage,
                 );
             }
@@ -693,7 +689,7 @@ fn kept_count(kept: &[usize], range: std::ops::Range<usize>) -> u32 {
 
 /// Whether recording `glyph` under `scissor` would have left it out: the
 /// cull of `batches/text.rs`.
-fn outside_scissor(glyph: &impl GlyphQuad, scissor: ScissorRect) -> bool {
+pub(crate) fn outside_scissor(glyph: &impl GlyphQuad, scissor: ScissorRect) -> bool {
     glyph
         .device_box()
         .is_none_or(|(x, y, w, h)| crate::record::batches::outside_scissor(scissor, x, y, w, h))
@@ -705,14 +701,6 @@ fn holds(scissor: RootRect, extent: GridExtent) -> bool {
     // Whole pixels, exact in `f64`, as `outside_scissor` reads them.
     let [x, y, w, h] = extent.0.map(f64::from);
     scissor.holds(x, y, w, h)
-}
-
-/// `item` moved by `shift`, or as it is when there is none.
-fn moved<T: Shift>(item: T, shift: Option<PixelShift>) -> T {
-    match shift {
-        Some(by) => item.shifted(by),
-        None => item,
-    }
 }
 
 /// Appends `items`, each through `place`; a copy of them where they are the

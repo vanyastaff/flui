@@ -694,7 +694,7 @@ const fn effort(step: &Step) -> u32 {
     match &step.act {
         Act::On(_, Gesture::Tap) => 0,
         Act::On(_, Gesture::DoubleTap | Gesture::LongPress | Gesture::DragTo(_)) => 2,
-        Act::On(..) | Act::Press(_) => 1,
+        Act::On(..) | Act::Press(_) | Act::TextScale(_) => 1,
     }
 }
 

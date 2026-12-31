@@ -243,7 +243,7 @@ impl UiRuntime {
 
             let result = match attempt {
                 Ok(Ok(outcome)) => {
-                    super::text_preparation::finish(presentation);
+                    super::text_preparation::finish_laid_out(presentation);
                     // A terminal clean result resets only after every
                     // contained report from this attempt was delivered. A
                     // painted scene is not through yet: its sink's verdict
@@ -802,6 +802,7 @@ impl UiRuntime {
 
         // Phase 4: apply the patch and publish the version.
         presentation.enter_segment_phase(SegmentPhase::Scene);
+        presentation.tell_time_line(FrameFact::SceneBegan);
         let produced = scene.apply(target);
         let outcome = match produced {
             crate::presentation_scene::Produced::Applied { version, released } => {
@@ -829,6 +830,7 @@ impl UiRuntime {
                 FramePaintOutcome::Errored { retry }
             }
         };
+        presentation.tell_time_line(FrameFact::SceneEnded);
         phases.lap(FramePhase::Paint);
         Ok(outcome)
     }
@@ -1696,6 +1698,7 @@ impl UiRuntime {
             memory_offscreen_targets_bytes = held(MemoryHolderKind::OffscreenTargets),
             memory_scene_images_bytes = held(MemoryHolderKind::SceneImages),
             memory_pass_attachments_bytes = held(MemoryHolderKind::PassAttachments),
+            memory_line_meshes_bytes = held(MemoryHolderKind::LineMeshes),
             pipeline_builds = raster.map(|raster| u64::from(raster.pipeline_builds)),
             ktx2_levels_decoded = raster.map(|raster| raster.ktx2_levels_decoded),
             ktx2_images_refused = raster.map(|raster| raster.ktx2_images_refused),

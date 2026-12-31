@@ -80,7 +80,7 @@ fn has_action(bits: u64, action: SemanticsAction) -> bool {
 /// the size is read from the nearest ancestor the consumer keeps, and it keeps
 /// no [`Role::GenericContainer`]. A node that carries a label (a plain `Text`,
 /// a labelled `Semantics` wrapper) is a [`Role::Label`], static text. One
-/// without a label that offers custom actions is a [`Role::Group`]: on a node
+/// without a label that offers custom actions or its own menu, or has a tooltip, is a [`Role::Group`]: on a node
 /// that is looked through nobody is offered anything. A node with none of
 /// these becomes [`Role::GenericContainer`], present in the tree
 /// for structure but making no claim about what it is.
@@ -100,11 +100,19 @@ pub(crate) fn resolve_role(attrs: &SemanticsAttributes, actions: u64) -> Role {
     // beneath its regions (ADR-0214 §2 as amended).
     if attrs.text.is_some() || has_label(attrs) {
         Role::Label
-    } else if has_action(actions, SemanticsAction::CustomAction) {
+    } else if has_action(actions, SemanticsAction::CustomAction)
+        || has_action(actions, SemanticsAction::ShowContextMenu)
+        || tooltip(attrs).is_some()
+    {
         Role::Group
     } else {
         Role::GenericContainer
     }
+}
+
+/// The words a tooltip shows for the node, `None` where there are none.
+fn tooltip(attrs: &SemanticsAttributes) -> Option<&str> {
+    (attrs.rare().tooltip.as_deref()).filter(|words| !words.is_empty())
 }
 
 /// Whether assistive technology looks through a node of `config` to its
@@ -817,8 +825,8 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
         (Some(text), None) | (None, Some(text)) => node.set_description(text.as_str()),
         (None, None) => {}
     }
-    if let Some(tooltip) = &data.attrs.rare().tooltip {
-        node.set_tooltip(tooltip.as_str());
+    if let Some(tooltip) = tooltip(data.attrs) {
+        node.set_tooltip(tooltip);
     }
     if let Some(placeholder) = &data.attrs.rare().placeholder {
         node.set_placeholder(placeholder.as_str());
@@ -907,17 +915,12 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
 
     // The runs are among the children: `publish_view` lists them where they
     // are published, under the text or under the regions that hold them.
-    if let Some((content, identities)) = published_text(data.attrs)
+    if let Some(content) = published_text(data.attrs)
         && let Some(selection) = content.selection()
+        && let Some(anchor) = published_position(content, selection.anchor)
+        && let Some(focus) = published_position(content, selection.focus)
     {
-        let position = |at: crate::TextRunPosition| accesskit::TextPosition {
-            node: NodeId(identities[at.run].as_u64()),
-            character_index: at.character,
-        };
-        node.set_text_selection(accesskit::TextSelection {
-            anchor: position(selection.anchor),
-            focus: position(selection.focus),
-        });
+        node.set_text_selection(accesskit::TextSelection { anchor, focus });
     }
     // A document's selection lies in the runs of the texts beneath it; its
     // own runs, if it had any, would already have set one.
@@ -930,18 +933,26 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
     node
 }
 
-/// The text runs a node publishes, with their identities: a text field's,
+/// The text runs a node publishes, each with an identity: a text field's,
 /// and a selectable text's (ADR-0214), each only on a node whose role
 /// `accesskit_consumer` resolves text ranges on, and only once the pipeline
 /// has given the runs identities.
 pub(crate) fn published_text(
     attrs: &SemanticsAttributes,
-) -> Option<(&crate::TextContent, &[AccessibilityNodeId])> {
-    let content = attrs.text.as_deref()?;
-    if !supports_text_ranges(attrs) {
-        return None;
-    }
-    Some((content, content.run_identities()?))
+) -> Option<&std::sync::Arc<crate::TextContent>> {
+    let content = attrs.text.as_ref()?;
+    (supports_text_ranges(attrs) && content.run_identities().is_some()).then_some(content)
+}
+
+/// `at` in the published runs of `content`.
+pub(crate) fn published_position(
+    content: &crate::TextContent,
+    at: crate::TextRunPosition,
+) -> Option<accesskit::TextPosition> {
+    Some(accesskit::TextPosition {
+        node: NodeId(content.run_identity(at.run)?.as_u64()),
+        character_index: at.character,
+    })
 }
 
 /// Whether the node publishes as a role `accesskit_consumer` reads text
@@ -970,16 +981,16 @@ pub(crate) fn withholds_text(attrs: &SemanticsAttributes) -> bool {
         && supports_text_ranges(attrs)
 }
 
-/// The `TextRun` nodes of a field, in order. Runs of one visual line link to
-/// each other, so a line boundary is read only where the line ends.
-pub(crate) fn text_run_nodes(attrs: &SemanticsAttributes) -> Vec<(NodeId, Node)> {
-    let Some((content, identities)) = published_text(attrs) else {
-        return Vec::new();
-    };
-    let runs = content.runs();
-    runs.iter()
-        .enumerate()
-        .map(|(index, run)| {
+/// The `TextRun` nodes of a field, in order, but for those that are what they were while the field
+/// published `before`. Runs of one visual line link to each other, so a line boundary is read only
+/// where the line ends.
+pub(crate) fn text_run_nodes<'a>(
+    attrs: &'a SemanticsAttributes,
+    before: Option<&'a crate::TextContent>,
+) -> impl Iterator<Item = (NodeId, Node)> + 'a {
+    published_text(attrs).into_iter().flat_map(move |content| {
+        let id = |index| Some(NodeId(content.run_identity(index)?.as_u64()));
+        content.runs_since(before).filter_map(move |(index, run)| {
             let mut node = Node::new(Role::TextRun);
             node.set_value(run.text());
             node.set_character_lengths(run.character_lengths());
@@ -997,18 +1008,20 @@ pub(crate) fn text_run_nodes(attrs: &SemanticsAttributes) -> Vec<(NodeId, Node)>
                 x1: rect.right(),
                 y1: rect.bottom(),
             });
-            if index > 0 && runs[index - 1].line() == run.line() {
-                node.set_previous_on_line(NodeId(identities[index - 1].as_u64()));
+            // A line never goes on in another block, so a run links to no other's.
+            let on_line = |index: usize| {
+                let other = content.run(index)?;
+                (other.line() == run.line()).then(|| id(index)).flatten()
+            };
+            if let Some(previous) = index.checked_sub(1).and_then(on_line) {
+                node.set_previous_on_line(previous);
             }
-            if runs
-                .get(index + 1)
-                .is_some_and(|next| next.line() == run.line())
-            {
-                node.set_next_on_line(NodeId(identities[index + 1].as_u64()));
+            if let Some(next) = on_line(index + 1) {
+                node.set_next_on_line(next);
             }
-            (NodeId(identities[index].as_u64()), node)
+            Some((id(index)?, node))
         })
-        .collect()
+    })
 }
 /// A node as the adapter is handed it: [`to_node`], except that the root of a
 /// window's tree is a [`Role::Window`] when nothing gave it a role — no
@@ -1058,6 +1071,31 @@ pub(crate) fn to_published_node(
     let is_nothing_else = matches!(node.role(), Role::GenericContainer | Role::Group);
     if is_root && data.attrs.role == SemanticsRole::None && is_nothing_else {
         node.set_role(Role::Window);
+    }
+    // What the tooltip of a control says is its name where nothing else names it, as `title` is in
+    // HTML-AAM: an icon says nothing by itself. Words that are the name are not said again.
+    if let Some(tooltip) = tooltip(data.attrs) {
+        let is_leaf = data.children.is_empty();
+        let is_group = node.role() == Role::Group;
+        let is_named = node.label().is_some_and(|label| !label.is_empty())
+            || !node.labelled_by().is_empty()
+            || !(is_leaf || is_group)
+            || node.role() == Role::Label
+            || prohibits_name(data.attrs.role);
+        if !is_named {
+            node.set_label(tooltip);
+        }
+        // Something drawn that says no more than its tooltip: an icon, a dot of a status.
+        let of_the_tip =
+            SemanticsAction::ShowTooltip.value() | SemanticsAction::HideTooltip.value();
+        let is_drawn = data.attrs.role == SemanticsRole::None
+            && data.actions & !(of_the_tip | SemanticsAction::ScrollIntoView.value()) == 0;
+        if is_leaf && is_group && is_drawn {
+            node.set_role(Role::Image);
+        }
+        if node.label() == Some(tooltip) {
+            node.clear_tooltip();
+        }
     }
     // A group is not named by what is in it (ARIA 1.2, "name from: author"),
     // so one that holds presses or commands and has no name says nothing.
@@ -1470,7 +1508,7 @@ pub(crate) fn translate_tree<'t>(
             let node_id = NodeId(data.id.as_u64());
             let published =
                 to_published_node(&data, node_id == root_node_id, device_pixel_ratio, &anchors);
-            Some(std::iter::once((node_id, published)).chain(text_run_nodes(data.attrs)))
+            Some(std::iter::once((node_id, published)).chain(text_run_nodes(data.attrs, None)))
         })
         .flatten()
         .collect();

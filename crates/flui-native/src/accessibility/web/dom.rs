@@ -725,7 +725,7 @@ impl Page {
     }
 
     /// A `click`, `focusin` or `contextmenu` on an element of the host,
-    /// turned into the action its node supports.
+    /// turned into the action its node, or the nearest one over it, supports.
     fn node_event(&self, kind: &str, event: &web_sys::Event) {
         // A link's address is read, never followed: the node's action is
         // what a click on it does.
@@ -740,12 +740,9 @@ impl Page {
         let Ok(tree) = self.tree.try_borrow() else {
             return;
         };
-        let action = tree
-            .mirror
-            .node(node)
-            .and_then(|mirrored| aria::event_action(kind, mirrored));
+        let asked = tree.mirror.asked(kind, node);
         drop(tree);
-        let Some(action) = action else {
+        let Some((node, action)) = asked else {
             return;
         };
         if kind == "contextmenu" {

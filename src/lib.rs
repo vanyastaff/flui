@@ -100,6 +100,7 @@ returned request or poll `try_result` to obtain the window result."
 //! | `animation-diagnostics` | off | structured animation lifecycle events and CPU spans in `flui-animation` |
 //! | `material` | off | `flui::material` and the Material half of [`prelude`] |
 //! | `cupertino` | off | `flui::cupertino` |
+//! | `map` | off | `flui::map`: a map drawn by FLUI from the tiles of a server the application names, with `http` to load them |
 //! | `material-icons` | off | the Material Icons face in the binary, for an application that draws the family `"Material Icons"` with [`widgets::Icon`] without the `material` catalog, which brings the face itself |
 //! | `cupertino-icons` | off | the Cupertino Icons face (family `"CupertinoIcons"`) in the binary, for an application that draws that family with [`widgets::Icon`]; the `cupertino` catalog draws no glyph of it and does not bring it, as Flutter takes the face from the `cupertino_icons` package |
 //! | `system` | off | `flui::services::system`: `flui-system`'s OS shell services (dialogs, launching, sharing, shortcuts and the rest its crate documentation lists) |
@@ -187,6 +188,7 @@ fn main() -> Result<(), flui::LaunchError> {
 //! | [`app`] | `flui-app` | — | configuration, background work, close requests, frame failures |
 //! | `material` | `flui-material` | `material` | Material Design theming and widget catalog |
 //! | `cupertino` | `flui-cupertino` | `cupertino` | iOS-style theming and widget catalog |
+//! | `map` | `flui-map` | `map` | a map of tiles |
 //! | `native` | `flui-app` (`flui-native` behind it) | `native` | one operating system's window extensions |
 //! | `services` | `flui-system`, `flui-webview`, `flui-video` | `system`, `web-page`, `video` | OS services from capability crates; `services::system`, `services::web_page` and `services::video` |
 //! | `assets` | `flui-assets` | `images` | the decoded-image cache |
@@ -254,6 +256,10 @@ pub use flui_cupertino as cupertino;
 /// feature.
 #[cfg(feature = "devtools")]
 pub use flui_devtools as devtools;
+/// A map inside the interface, drawn from the tiles of a server (`flui-map`). Requires the `map`
+/// feature.
+#[cfg(feature = "map")]
+pub use flui_map as map;
 /// The values every layer shares: keys, listenables, the ids and errors the
 /// trees report, text direction and sizing, the application id and the typed
 /// self-description of a node.
@@ -397,38 +403,38 @@ pub mod platform {
     pub use flui_platform::{
         AdmissionError, AdmittedCommand, AppDataDir, AppTitleBar, ApplyError, AspectRatio,
         Availability, Brightness, BrowserException, CapabilityAbsence, CapabilityParts,
-        ClipboardEntryId, ClipboardError, ClipboardExpiry, ClipboardExpiryError, ClipboardRead,
-        ClipboardWrite, ClipboardWritten, ColorGamut, CommandRefusal, Concealment, ControlsOffset,
-        CopiedAside, Cursor, CursorError, CursorGrab, CursorImage, CursorImageError, DesktopOrigin,
-        DisplayBounds, DisplayColor, DisplayDescription, DisplayId, DisplayParts, DisplayRevision,
-        DisplayRevisionExhausted, DisplaySnapshot, Distance, DragDropEvent, DurationScale,
-        DxgiFrameStatistics, DxgiShown, DxgiStatistics, DynamicRange, EmptyPointerFrame,
-        Environment, ExpiryClearing, FlingSpeeds, FramePacing, FramePresented, FrameRateHint,
-        FrameRequest, GestureGeometry, GestureParts, GesturePreferences, HapticFeedback, Headroom,
-        HostNotice, HourCycle, IconImage, IconImageError, ImeEvent, InputLatency, InsetCurve,
-        InsetMotion, InvalidAppDataDir, InvalidControlsOffset, InvalidDisplayBounds,
-        InvalidGeometry, InvalidHeadroom, InvalidInsets, InvalidLocale, InvalidPreference,
-        InvalidRefreshPeriod, InvalidRegionalFormat, InvalidWindowOption, KeyboardPlacement,
-        Launch, LayerSurface, Locale, MAX_OPENED_URL_LEN, MAX_SURFACE_EXTENT, MeasurementSystem,
-        MotionPreference, NativeMouseGeometry, NativeTouchGeometry, NewSwapChain, NormalGeometry,
-        NumberingSystem, OpenTarget, Opened, OpenedFile, OpenedOverflow, OpeningGeometry,
-        OsRelease, PlacementError, PlacementOffset, PlatformFailure, PlatformInput,
-        PlatformSystemChrome, PlatformTextInput, PlatformWindow, PointerFrame, PortalParent,
-        PortalParentAnswer, PreferenceParts, PreferenceQueryError, PublicationMint,
-        RedrawRequester, RefreshPeriod, RegionOverride, RegionalFormats, RegionalParts,
-        ResolvedPlacement, RoomSignal, ScrollBarParts, ScrollBarPreferences, ScrollBarVisibility,
-        ScrollTrackClick, SessionEndAnswer, SessionEndBlock, SessionEndBlockError,
-        SessionEndRequest, SizeConstraints, SoftKeyboard, SrgbColor, Storage, StorageError,
-        StorageFuture, StorageName, Stored, StoredVersion, StoredVersionBuilder, SubmitError,
-        SurfaceColorSpace, SurfaceLayers, SurfaceTarget, SwapChainStatistics, SystemControls,
-        SystemFailure, SystemNotice, SystemPreferences, SystemUiOverlayStyle, TargetPlatform,
-        TextWeightPreference, Told, Unsupported, UnsupportedReason, Weekday, WheelParts,
-        WheelPreferences, WheelStep, WindowAt, WindowCapabilities, WindowCapability, WindowCommand,
-        WindowDisplay, WindowExecutionState, WindowExtent, WindowFocus, WindowFrame,
-        WindowGeometry, WindowIcon, WindowIconError, WindowId, WindowInsets, WindowInteraction,
-        WindowLevel, WindowMaterial, WindowMode, WindowOption, WindowOptions, WindowPlacement,
-        WindowPosition, WindowReveal, WindowRevision, WindowRevisionExhausted, WindowState,
-        WindowStateParts, WriteMode,
+        ClipboardAsk, ClipboardEntryId, ClipboardError, ClipboardExpiry, ClipboardExpiryError,
+        ClipboardFormat, ClipboardPayloadRead, ClipboardRead, ClipboardWrite, ClipboardWritten,
+        ColorGamut, CommandRefusal, Concealment, ControlsOffset, CopiedAside, Cursor, CursorError,
+        CursorGrab, CursorImage, CursorImageError, DesktopOrigin, DisplayBounds, DisplayColor,
+        DisplayDescription, DisplayId, DisplayParts, DisplayRevision, DisplayRevisionExhausted,
+        DisplaySnapshot, Distance, DragDropEvent, DurationScale, DxgiFrameStatistics, DxgiShown,
+        DxgiStatistics, DynamicRange, EmptyPointerFrame, Environment, ExpiryClearing, FlingSpeeds,
+        FramePacing, FramePresented, FrameRateHint, FrameRequest, GestureGeometry, GestureParts,
+        GesturePreferences, HapticFeedback, Headroom, HostNotice, HourCycle, IconImage,
+        IconImageError, ImeEvent, InputLatency, InsetCurve, InsetMotion, InvalidAppDataDir,
+        InvalidControlsOffset, InvalidDisplayBounds, InvalidGeometry, InvalidHeadroom,
+        InvalidInsets, InvalidLocale, InvalidPreference, InvalidRefreshPeriod,
+        InvalidRegionalFormat, InvalidWindowOption, KeyboardPlacement, Launch, LayerSurface,
+        Locale, MAX_OPENED_URL_LEN, MAX_SURFACE_EXTENT, MeasurementSystem, MotionPreference,
+        NativeMouseGeometry, NativeTouchGeometry, NewSwapChain, NormalGeometry, NumberingSystem,
+        OpenTarget, Opened, OpenedFile, OpenedOverflow, OpeningGeometry, OsRelease, PlacementError,
+        PlacementOffset, PlatformFailure, PlatformInput, PlatformSystemChrome, PlatformTextInput,
+        PlatformWindow, PointerFrame, PortalParent, PortalParentAnswer, PreferenceParts,
+        PreferenceQueryError, PublicationMint, RedrawRequester, RefreshPeriod, RegionOverride,
+        RegionalFormats, RegionalParts, ResolvedPlacement, RoomSignal, ScrollBarParts,
+        ScrollBarPreferences, ScrollBarVisibility, ScrollTrackClick, SessionEndAnswer,
+        SessionEndBlock, SessionEndBlockError, SessionEndRequest, SizeConstraints, SoftKeyboard,
+        SrgbColor, Storage, StorageError, StorageFuture, StorageName, Stored, StoredVersion,
+        StoredVersionBuilder, SubmitError, SurfaceColorSpace, SurfaceLayers, SurfaceTarget,
+        SwapChainStatistics, SystemControls, SystemFailure, SystemNotice, SystemPreferences,
+        SystemUiOverlayStyle, TargetPlatform, TextWeightPreference, Told, Unsupported,
+        UnsupportedReason, Weekday, WheelParts, WheelPreferences, WheelStep, WindowAt,
+        WindowCapabilities, WindowCapability, WindowCommand, WindowDisplay, WindowExecutionState,
+        WindowExtent, WindowFocus, WindowFrame, WindowGeometry, WindowIcon, WindowIconError,
+        WindowId, WindowInsets, WindowInteraction, WindowLevel, WindowMaterial, WindowMode,
+        WindowOption, WindowOptions, WindowPlacement, WindowPosition, WindowReveal, WindowRevision,
+        WindowRevisionExhausted, WindowState, WindowStateParts, WriteMode,
     };
     /// What makes a view of the system for
     /// [`NativeView`](crate::widgets::NativeView): a web page, a map.
@@ -503,9 +509,9 @@ pub mod platform {
     /// HTTP requests through the system's stack (ADR-0280).
     pub mod http {
         pub use flui_platform::http::{
-            BodySource, HeaderName, HeaderValue, Headers, Http, HttpAuthority, HttpClient,
-            HttpError, HttpFuture, HttpRequest, HttpResponse, HttpUrl, InvalidHeader, InvalidUrl,
-            Method, RequestBody, ResponseBody, StatusCode,
+            BodySource, HeaderName, HeaderValue, Headers, Http, HttpAuthority, HttpCapability,
+            HttpClient, HttpError, HttpFuture, HttpRequest, HttpResponse, HttpUrl, InvalidHeader,
+            InvalidUrl, Keep, Method, RequestBody, ResponseBody, StatusCode,
         };
     }
     /// The regions of a window the system treats as caption, buttons or resize edges.
@@ -522,7 +528,7 @@ pub mod platform {
     pub mod launch {
         pub use flui_platform::launch::{
             ExternalUri, InvalidUri, LaunchError, LaunchResult, Launcher, LauncherBackend,
-            MAX_EXTERNAL_URI_LEN, REFUSED_SCHEMES, Scheme,
+            LauncherCapability, MAX_EXTERNAL_URI_LEN, REFUSED_SCHEMES, Scheme,
         };
     }
     /// Pointer events as the host delivers them; the vocabulary widgets use is in `flui::interaction`.

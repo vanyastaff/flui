@@ -21,10 +21,16 @@ pub use flui_layer::{
     ColorTrack, CubicBezier, CubicBezierTrack, MotionTrack, TrackError, TrackTime, TransformTrack,
 };
 /// 3D scenes a `Scene3dView` paints and picks from (ADR-0436): meshes, PBR materials, lights,
-/// cameras, the `.glb` loader and the raycast a pick answers with.
+/// cameras, the loader of glTF files and the raycast a pick answers with.
 pub use flui_painting::scene3d;
 pub use flui_painting::{
     Alignment, AlignmentDirectional, AlignmentGeometry, BoxFit, BoxShape, FittedSizes, TextSizing,
+};
+/// Areas and lines a painter makes once and draws in any colour and width: [`Canvas::draw_area_mesh`]
+/// and [`Canvas::draw_line_mesh`].
+pub use flui_painting::{
+    AreaMesh, AreaMeshBuilder, AreaMeshError, LineMark, LineMesh, LineMeshBuilder, LineMeshError,
+    LinePattern, LinePatternError, LineStroke, LineWidth, WidthStops, WidthStopsError,
 };
 pub use flui_painting::{
     BlurSigma, BorderBand, BoxShadowSide, Canvas, DisplayList, DrawCommand, DrawCommandBuf,
@@ -38,7 +44,9 @@ pub use flui_painting::{
 };
 /// Paint, style and text values: paths, shaders, colours, borders, decorations, text styles.
 pub use flui_painting::{paint, styling, typography};
-pub use flui_rendering::delegates::{CustomPaintContext, CustomPainter, InkMotion};
+pub use flui_rendering::delegates::{
+    CustomPaintContext, CustomPainter, InkMotion, PainterLanguage,
+};
 pub use flui_semantics::{
     InterleavedRegion, SemanticsRegion, SemanticsRegionId, SemanticsRegionKey, SemanticsRegions,
 };

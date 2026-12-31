@@ -465,7 +465,7 @@ row that a swipe archives is archived for an agent by the same binding, with no 
 says no takes the label out of the list, and a label that is not in it is refused as `action_unsupported`
 before any handler runs. Two commands of one label are listed twice and refused as `ambiguous`, since whoever
 reads them cannot tell which is which. No id is on the wire: it says something to one run alone. A node that
-is nothing else, with no role and no label, is a `Group` while it offers one (`resolve_role`): the filter
+is nothing else, with no role and no label, is a `Group` while it offers one or a menu of its own (`resolve_role`): the filter
 leaves a `GenericContainer` out, and nobody would be offered what it has. A group is not named by what is in
 it, so whoever makes one of content it did not write gives it a `fallback_label`, published when neither the
 content merged into the node nor a relation names it; a `GestureAlternatives` gives its `target`
@@ -610,13 +610,16 @@ left.
 lays out a field's text declares it as a `TextContent`: `TextRun`s, each one stretch of one line
 in one direction of at most 256 AccessKit characters (`u8` byte lengths on `char` boundaries),
 covering the value from its first byte, on lines that never go back, and a `TextRunSelection` in
-`(run, character)` positions. `TextRun::try_new` and `TextContent::try_new` check that model. The
+`(run, character)` positions. `TextRun::try_new`, `TextBlock::try_new` and `TextContent::of_blocks` check that model. The
 pipeline moves the runs' geometry into the window's space and gives each run a synthetic
 identity, which it keeps through an edit
 ([ADR-0487](../../docs/adr/ADR-0487-a-text-run-keeps-its-identity-through-an-edit.md)): the runs are
 matched with the ones the field had by a diff of their texts and the edited ones between them in
 order, so only a run the edit added takes a new identity and only one it took away gives its own
-back. A text field publishes its runs as `TextRun` children after its own, linked
+back. The runs lie in blocks of whole lines (`TextBlock`), shared and never changed: a field of many lines
+describes again the block an edit falls in, and the owner compares the runs of the blocks that are new or
+have moved with the ones it published, and translates no run of another. A text field publishes its runs as
+`TextRun` children after its own, linked
 `next_on_line`/`previous_on_line` within a line, and its selection as `text_selection`; other
 roles publish none. Content without identities, as when the identity space is exhausted, is
 withheld whole, runs and selection together, and reported as `TextRunsWithheld`; the value
@@ -639,7 +642,9 @@ positions and editor bytes make a mix-up a type error.
 `a_direction_change_inside_a_line_reads_as_one_line`,
 `a_selection_is_read_only_from_the_fields_own_runs`,
 `runs_without_identities_are_withheld_and_reported`,
-`a_run_is_checked_against_accesskits_model` in `tests/text_runs.rs`;
+`a_run_is_checked_against_accesskits_model`,
+`an_edit_tells_of_the_runs_it_changed_and_of_the_ones_it_moved`,
+`a_text_that_comes_back_is_told_whole` in `tests/text_runs.rs`;
 `a_fields_runs_keep_their_identities_through_an_edit` in
 `crates/flui-widgets/tests/semantics.rs`; for `EditableText`, `a_screen_reader_moves_by_word_where_the_caret_steps`,
 `a_screen_reader_types_into_an_empty_field_and_selects_in_it`, `a_long_cluster_and_a_long_line_read_whole` and
@@ -737,16 +742,16 @@ password field's value is never read. A selection item reads `selected` as `Sele
 too, as Flutter 3.50.1's `SemanticsFlag.isSelected` belongs to no role; the normalized outline
 keeps only the first kind, which UI Automation can read. A heading reads its `level`, one-based
 where AccessKit's is zero-based. `wire_role` folds each AccessKit role to the wire role
-the desktop server reads for it on Windows: the control type `accesskit_windows` 0.35 gives it,
-through the desktop server's control-type table, with its ARIA restorations (cells, rows,
-headers, a switch, a heading) and its `IsPassword`/`IsDialog` refinements. `native_role` keeps the AccessKit
+a client of UI Automation reads for it on Windows: the control type `accesskit_windows` 0.35 gives it,
+by its name in ADR-0080, with the ARIA roles published beside it (cells, rows,
+headers, a switch, a heading) and `IsPassword`/`IsDialog`. `native_role` keeps the AccessKit
 name. `resolve_wire_action` refuses an action the node does not advertise *now*, so `expand` on
 an expanded node is `action_unsupported`.
 
-**Why.** One derivation for both backends: the desktop server reads the same AccessKit node
+**Why.** One derivation: the system reads the same AccessKit node
 through UI Automation, so a second derivation from FLUI's roles would drift from what the OS
 reports. The fold targets UIA rather than AccessKit's full role set because the wire
-vocabulary is the desktop server's, and ADR-0095 §4 compares the two backends after
+vocabulary (ADR-0080) is the one an outside reader has, and ADR-0095 §4 compares the two after
 normalization. The direction check reads the last committed tree, which lags the request as
 the adapter's copy does; that lag matters only for a click-only expandable node (mapping
 decision 5, Limit).
@@ -790,7 +795,7 @@ a window of 9,981 nodes.
 surface-relative physical pixels, reported as `surface_rect` with no screen `rect`: the UI runtime
 knows no window position, and a client that reads `rect` as screen pixels must find none rather
 than a misplaced one. `AlertDialog` and `Dialog` read as `dialog` (UIA's `Window` with `IsDialog`),
-and a `Keyboard` key or `TabPanel` as `pane`, as the desktop server would report them.
+and a `Keyboard` key or `TabPanel` as `pane`, as UI Automation reports them.
 
 **Test.** `src/agent/tests.rs`: `every_role_but_none_reads_as_a_wire_role`
 (ADR-0095 "Mapping pinned"; `none` is the documented exception),
@@ -1081,6 +1086,9 @@ panel), nor is one a clip hides whole, which is published hidden and no agent re
 An enabled element that takes no focus is `no_keyboard`, unless it publishes the keys that do the same, as a modal
 barrier names Escape, or a node above it publishes a menu and the key that opens it, as a selection toolbar does. A
 tab, an option or a check box with no handler is not judged.
+`same_name` and `covered` (`audit/crowding.rs`) compare controls with each other: by what is read of them, and
+by the room the ones over a control leave of it. Which of two is over the other the tree does not say where
+neither holds the other, so the caller answers it by a hit test.
 `no_alternative` (`audit_no_alternative`, ADR-0596) judges claims its caller reads from the detectors: an element, the
 gestures taken on it, and whether the detector holds it. The way from the element to the root answers each kind of
 gesture by the kinds of action it meets, up to a scroll view, a dialog or a popup, past which only a scroll answers.

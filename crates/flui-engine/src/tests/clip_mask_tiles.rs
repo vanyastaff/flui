@@ -186,11 +186,9 @@ fn resolve(links: &[Link], extent: (u32, u32)) -> (Vec<u8>, MaskTiles) {
 fn pixels(tiles: &MaskTiles, (width, height): (u32, u32)) -> Vec<u8> {
     let mut mask = vec![None; (width * height) as usize];
     for tile in tiles.tiles() {
-        let place = |at: f32, side: u32| (at.midpoint(1.0) * side as f32).round() as u32;
-        let [left, top, right, bottom] = tile.ends;
-        let columns = place(left, width)..place(right, width);
-        for y in place(-top, height)..place(-bottom, height) {
-            for x in columns.clone() {
+        let [left, top, right, bottom] = tile.ends.map(|at| at as u32);
+        for y in top..bottom {
+            for x in left..right {
                 let coverage = tile.coverage[y as usize % 4].to_le_bytes()[x as usize % 4];
                 let pixel = &mut mask[(y * width + x) as usize];
                 assert_eq!(
@@ -569,12 +567,13 @@ fn a_mask_read_back_holds_the_coverage_of_its_tiles() {
         let (expected, tiles) = resolve(&next.links(case), extent);
         let mut resources = GpuResources::new(Arc::clone(&domain));
         let mut encoder = FrameEncoder::new(&device, None);
+        let placed = tiles.tiles().iter().map(|tile| tile.placed([0; 2], extent));
         let mask = pipeline
             .draw(
                 PipelineSource::default().ahead(&device),
                 &mut resources,
                 &mut encoder,
-                &tiles,
+                &placed.collect::<Vec<_>>(),
                 extent,
             )
             .expect("a small mask is admitted");
@@ -663,6 +662,11 @@ fn the_work_of_a_mask_follows_its_contours() {
 ///
 /// Red-check: leave out `Cutter::hold`, and seventeen halvings hold two
 /// million edges each.
+/// ```diff
+/// src/replay/clip_mask/tiles.rs
+/// -        if requested > HELD_EDGES {
+/// +        if false {
+/// ```
 #[test]
 fn a_mask_holds_a_bounded_number_of_edges() {
     let mut knot = Path::new();

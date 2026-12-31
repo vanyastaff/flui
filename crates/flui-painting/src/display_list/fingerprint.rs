@@ -24,6 +24,7 @@ use rustc_hash::FxHasher;
 use super::border_band::BorderBand;
 use super::box_shadow::{BoxShadowSide, EdgePlacement};
 use super::command::{DrawCommand, DrawOp};
+use super::line_mesh::{DrawnLines, LineMark, LineMesh, LineStroke, LineWidth};
 use super::payload::{ImageRegionPlacement, NestedRRects, StoredPayload};
 use super::{DisplayList, GlyphFill, ShapedParagraph};
 use crate::paint::ColorFilter;
@@ -272,6 +273,24 @@ impl<S: Sink> Fingerprint<S> {
 
     pub(crate) fn len(&mut self, len: usize) {
         self.0.write_usize(len);
+    }
+
+    /// The points of `mesh`, and the triangles where it has some.
+    fn line_mesh(&mut self, mesh: &LineMesh) {
+        if S::COMPARES {
+            // The allocation holds them, and none changes once it is made.
+            self.0.write_usize(mesh.address());
+            return;
+        }
+        self.len(mesh.points().len());
+        for &[x, y] in mesh.points() {
+            self.f32(x);
+            self.f32(y);
+        }
+        self.len(mesh.triangles().len());
+        for &corner in mesh.triangles() {
+            self.0.write_u32(corner);
+        }
     }
 
     fn bytes(&mut self, bytes: &[u8]) {
@@ -648,6 +667,14 @@ impl<S: Sink> Fingerprint<S> {
             self.f32(glyph.x);
             self.f32(glyph.dy);
         }
+        self.bool(paragraph.turns.is_some());
+        if let Some(turns) = &paragraph.turns {
+            for turn in &turns.0 {
+                let (cos, sin) = turn.cos_sin();
+                self.f32(cos);
+                self.f32(sin);
+            }
+        }
     }
 
     fn stored(&mut self, payload: Option<&StoredPayload>) {
@@ -655,19 +682,21 @@ impl<S: Sink> Fingerprint<S> {
         let Some(payload) = payload else { return };
         self.tag(payload);
         match payload {
-            StoredPayload::Path(path) => path.fingerprint(self),
-            StoredPayload::RRect(rrect) => self.rrect(rrect),
-            StoredPayload::RSuperellipse(rse) => self.rsuperellipse(rse),
-            StoredPayload::NestedRRects(NestedRRects { outer, inner }) => {
+            StoredPayload::Path(path) => path.read().fingerprint(self),
+            StoredPayload::RRect(rrect) => self.rrect(rrect.read()),
+            StoredPayload::RSuperellipse(rse) => self.rsuperellipse(rse.read()),
+            StoredPayload::NestedRRects(rrects) => {
+                let NestedRRects { outer, inner } = rrects.read();
                 self.rrect(outer);
                 self.rrect(inner);
             }
-            StoredPayload::BorderBand(BorderBand {
-                outer,
-                widths,
-                colors,
-                edges,
-            }) => {
+            StoredPayload::BorderBand(band) => {
+                let BorderBand {
+                    outer,
+                    widths,
+                    colors,
+                    edges,
+                } = band.read();
                 self.rrect(outer);
                 for width in [widths.left, widths.top, widths.right, widths.bottom] {
                     self.f64(width);
@@ -677,13 +706,14 @@ impl<S: Sink> Fingerprint<S> {
                 }
                 self.bool(*edges == EdgePlacement::DeviceGrid);
             }
-            StoredPayload::ImageRegion(ImageRegionPlacement {
-                src,
-                dst,
-                tile,
-                repeat,
-                filter,
-            }) => {
+            StoredPayload::ImageRegion(region) => {
+                let ImageRegionPlacement {
+                    src,
+                    dst,
+                    tile,
+                    repeat,
+                    filter,
+                } = region.read();
                 self.rect(src);
                 self.rect(dst);
                 self.option_rect(tile.as_ref());
@@ -694,16 +724,19 @@ impl<S: Sink> Fingerprint<S> {
                 }
             }
             StoredPayload::ImageNineSlice(slice) => {
+                let slice = slice.read();
                 self.rect(&slice.center_slice);
                 self.rect(&slice.dst);
             }
             StoredPayload::Texture(placement) => {
+                let placement = placement.read();
                 self.rect(&placement.dst);
                 self.option_rect(placement.src.as_ref());
                 self.tag(&placement.filter_quality);
                 self.f64(placement.opacity);
             }
             StoredPayload::Vertices(mesh) => {
+                let mesh = mesh.read();
                 self.tag(&mesh.mode);
                 self.points(&mesh.vertices);
                 self.colors(mesh.colors.as_deref());
@@ -717,6 +750,7 @@ impl<S: Sink> Fingerprint<S> {
                 }
             }
             StoredPayload::MeshGradient(mesh) => {
+                let mesh = mesh.read();
                 self.len(mesh.columns());
                 self.tag(&mesh.color_space());
                 self.len(mesh.points().len());
@@ -739,7 +773,33 @@ impl<S: Sink> Fingerprint<S> {
                     }
                 }
             }
+            StoredPayload::Lines(lines) => {
+                let DrawnLines { mesh, stroke } = lines.read();
+                let LineStroke { width, pattern } = stroke;
+                self.line_mesh(mesh);
+                self.tag(width);
+                match width {
+                    LineWidth::Local(width) | LineWidth::Physical(width) => self.f64(*width),
+                    LineWidth::PhysicalByScale(stops) => {
+                        self.len(stops.stops().len());
+                        for &(scale, width) in stops.stops() {
+                            self.f64(scale);
+                            self.f64(width);
+                        }
+                    }
+                }
+                self.0.write_u8(u8::from(pattern.is_some()));
+                if let Some(pattern) = pattern {
+                    self.f64(pattern.every());
+                    self.tag(&pattern.mark());
+                    if let LineMark::Dash(on) = pattern.mark() {
+                        self.f64(on);
+                    }
+                }
+            }
+            StoredPayload::Areas(areas) => self.line_mesh(areas.read().outline()),
             StoredPayload::Atlas(atlas) => {
+                let atlas = atlas.read();
                 self.len(atlas.sprites.len());
                 for sprite in &atlas.sprites {
                     self.rect(sprite);
@@ -751,8 +811,9 @@ impl<S: Sink> Fingerprint<S> {
                 self.colors(atlas.colors.as_deref());
                 self.tag(&atlas.blend_mode);
             }
-            StoredPayload::ColorFilter(filter) => self.color_filter(filter),
+            StoredPayload::ColorFilter(filter) => self.color_filter(filter.read()),
             StoredPayload::Spatial(spatial) => {
+                let spatial = spatial.read();
                 self.tag(spatial);
                 match spatial {
                     super::payload::SpatialPlacement::Scene3d(scene) => {
@@ -866,7 +927,7 @@ impl<S: Sink> Fingerprint<S> {
                 pose,
                 weights,
             } = inst;
-            // A mesh never changes once built: its id names it, its joints and its targets, as an image's
+            // A mesh never changes once built: its id names it, its joints, its targets and its colours, as an image's
             // allocation names the image.
             self.0.write_u64(if S::COMPARES {
                 mesh.id().get()
@@ -903,6 +964,10 @@ impl<S: Sink> Fingerprint<S> {
                 occlusion_texture,
                 occlusion_strength,
                 alpha_mode,
+                wrap,
+                pixelated,
+                second_maps,
+                unlit,
                 double_sided,
             } = material;
             for &v in base_color {
@@ -917,6 +982,10 @@ impl<S: Sink> Fingerprint<S> {
             if let crate::scene3d::AlphaMode::Cutout { cutoff } = alpha_mode {
                 self.f32(*cutoff);
             }
+            wrap.hash(&mut self.0);
+            self.bool(*pixelated);
+            second_maps.hash(&mut self.0);
+            self.bool(*unlit);
             self.bool(*double_sided);
             self.0.write_u32(surface_size.0);
             self.0.write_u32(surface_size.1);
@@ -1202,6 +1271,9 @@ impl<S: Sink> Fingerprint<S> {
             } => {
                 self.rect(rect);
                 self.paint(paint);
+            }
+            DrawOp::LineMesh { lines: _, color } | DrawOp::AreaMesh { areas: _, color } => {
+                self.color(*color);
             }
             DrawOp::Color { color, blend_mode } => {
                 self.color(*color);

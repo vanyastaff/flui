@@ -1442,10 +1442,9 @@ impl TryConvert<&WindowObservation> for rec::WindowObservation {
                 keyboard: keyboard_to_wire(insets.keyboard())?.map(Box::new),
                 system_gestures: edges_to_wire(insets.system_gestures()),
             },
-            WindowObservation::Brightness(brightness) => Self::Brightness(match brightness {
-                Brightness::Light => rec::Brightness::Light,
-                Brightness::Dark => rec::Brightness::Dark,
-            }),
+            WindowObservation::Brightness(brightness) => {
+                Self::Brightness(brightness_to_wire(brightness))
+            }
             _ => return Err(unmirrored("WindowObservation")),
         })
     }
@@ -1494,12 +1493,47 @@ impl TryConvert<rec::WindowObservation> for WindowObservation {
                 )
                 .map_err(invalid)?,
             ),
-            rec::WindowObservation::Brightness(brightness) => Self::Brightness(match brightness {
-                rec::Brightness::Light => Brightness::Light,
-                rec::Brightness::Dark => Brightness::Dark,
-            }),
+            rec::WindowObservation::Brightness(brightness) => {
+                Self::Brightness(brightness_from_wire(brightness))
+            }
         })
     }
+}
+
+pub(crate) const fn brightness_to_wire(brightness: Brightness) -> rec::Brightness {
+    match brightness {
+        Brightness::Light => rec::Brightness::Light,
+        Brightness::Dark => rec::Brightness::Dark,
+    }
+}
+
+pub(crate) const fn brightness_from_wire(brightness: rec::Brightness) -> Brightness {
+    match brightness {
+        rec::Brightness::Light => Brightness::Light,
+        rec::Brightness::Dark => Brightness::Dark,
+    }
+}
+
+pub(crate) fn motion_to_wire(motion: MotionPreference) -> Result<wire::Motion> {
+    Ok(match motion {
+        MotionPreference::NoPreference => wire::Motion::NoPreference,
+        MotionPreference::Reduce => wire::Motion::Reduce,
+        MotionPreference::Scaled(scale) => wire::Motion::Scaled(scale.get()),
+        _ => return Err(unmirrored("MotionPreference")),
+    })
+}
+
+/// `motion` as the platform reports it: a scale of 0 is reduced motion and a scale of 1 no
+/// preference; one below 0 or not finite is invalid.
+pub(crate) fn motion_from_wire(motion: wire::Motion) -> Result<MotionPreference> {
+    Ok(match motion {
+        wire::Motion::NoPreference => MotionPreference::NoPreference,
+        wire::Motion::Reduce => MotionPreference::Reduce,
+        wire::Motion::Scaled(scale) => {
+            MotionPreference::from_duration_scale(scale).map_err(invalid)?
+        }
+        _ => return Err(unmirrored("native_recording::Motion")),
+    })
 }
 
 fn edges_to_wire(edges: EdgeInsets) -> [f64; 4] {
@@ -1819,16 +1853,7 @@ pub(crate) fn preferences_wire(values: SystemPreferences) -> Result<wire::Prefer
             })
             .transpose()?,
         text_scale,
-        motion: motion
-            .map(|motion| {
-                Ok(match motion {
-                    MotionPreference::NoPreference => wire::Motion::NoPreference,
-                    MotionPreference::Reduce => wire::Motion::Reduce,
-                    MotionPreference::Scaled(scale) => wire::Motion::Scaled(scale.get()),
-                    _ => return Err(unmirrored("MotionPreference")),
-                })
-            })
-            .transpose()?,
+        motion: motion.map(motion_to_wire).transpose()?,
         high_contrast,
         haptics,
         energy_saver,
@@ -2020,18 +2045,7 @@ fn preferences_from_wire(wire: wire::Preferences) -> Result<SystemPreferences> {
                 .transpose()?,
         },
         text_scale,
-        motion: motion
-            .map(|motion| {
-                Ok(match motion {
-                    wire::Motion::NoPreference => MotionPreference::NoPreference,
-                    wire::Motion::Reduce => MotionPreference::Reduce,
-                    wire::Motion::Scaled(scale) => {
-                        MotionPreference::from_duration_scale(scale).map_err(invalid)?
-                    }
-                    _ => return Err(unmirrored("native_recording::Motion")),
-                })
-            })
-            .transpose()?,
+        motion: motion.map(motion_from_wire).transpose()?,
         high_contrast,
         haptics,
         energy_saver,

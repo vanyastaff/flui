@@ -197,6 +197,8 @@ impl Reconciliation<'_> {
                     SemanticsChild::Kept(kept) => {
                         self.repeat(kept.facts.membership.as_ref(), below)?
                     }
+                    // None of its nodes has a place.
+                    SemanticsChild::Run(_) => continue,
                 };
                 found.any |= in_child.any;
                 found.withholds |= in_child.withholds;

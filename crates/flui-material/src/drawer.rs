@@ -45,8 +45,9 @@ use flui_sdk::view::handler::value_callback;
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{GlobalKey, impl_inherited_view};
 use flui_sdk::widgets::{
-    Align, ColoredBox, ConstrainedBox, Directionality, DragSlot, FadeTransition, GestureDetector,
-    LayoutBuilder, MessageText, Semantics, SizedBox, SlideTransition, Stack, WidgetsMessages,
+    Align, BlockSemantics, ColoredBox, ConstrainedBox, Directionality, DragSlot, FadeTransition,
+    GestureDetector, LayoutBuilder, MessageText, Semantics, SizedBox, SlideTransition, Stack,
+    WidgetsMessages,
 };
 
 use crate::drawer_focus::DrawerFocus;
@@ -193,10 +194,8 @@ fn end_rounded_shape(side: HorizontalSide) -> MaterialShape {
 /// ## Deferred, and named
 ///
 /// `DrawerTheme` (no such theme-extension slot exists yet in this crate — see
-/// `theme_data.rs`'s scope note), the `AppBar` auto-hamburger, the
-/// semantics of an open drawer (the panel is not wrapped in a
-/// [`flui_sdk::widgets::BlockSemantics`], so the page under it stays
-/// published), and local-history back-dismissal (`LocalHistoryEntry`: this
+/// `theme_data.rs`'s scope note), the `AppBar` auto-hamburger, and
+/// local-history back-dismissal (`LocalHistoryEntry`: this
 /// support has no `ModalRoute`-integrated history-entry mechanism to hang
 /// it on). `RepaintBoundary` is also skipped — a paint-layer optimization
 /// hint with no observable behavior difference for this crate's tests.
@@ -757,11 +756,17 @@ impl DrawerControllerCore {
     /// Reports the end the drawer now goes to and moves the focus there. A drag that only
     /// crosses the middle reports and leaves the focus: it may cross it again.
     fn settled(&self, opened: bool) {
+        let had_focus = self.focus.is_open();
         self.reported_open.set(opened);
         let mut failure = FirstPanic::new();
         failure.contain(|| self.notify_open_changed(opened));
         // The callback may have sent the drawer the other way.
         failure.contain(|| self.focus.follow(self.reported_open.get()));
+        if self.focus.is_open() != had_focus {
+            // A panel let go where it stands open starts no run that would rebuild it.
+            self.rebuild
+                .schedule(flui_sdk::view::RebuildReason::AnimationTick);
+        }
         failure.resume();
     }
 
@@ -958,7 +963,7 @@ fn drawer_surface(
     } else {
         detector
     };
-    Align::new(side.center_alignment()).child(
+    let surface = Align::new(side.center_alignment()).child(
         detector
             .drag(
                 DragSlot::horizontal()
@@ -982,7 +987,12 @@ fn drawer_surface(
                 HitTestBehavior::DeferToChild
             })
             .child(content),
-    )
+    );
+    // The page is not read while the panel has the focus. While a finger brings the panel out, and as it goes
+    // back, the focus is in the page.
+    BlockSemantics::new()
+        .blocking(core.focus.is_open())
+        .child(surface)
 }
 
 /// The open-state scrim and panel below the retained contact owner.

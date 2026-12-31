@@ -28,7 +28,7 @@ use flui_sdk::widgets::{ActivityArc, CustomPaint, Directionality, Localized, Wid
 
 use super::circular::determinate_arcs;
 use super::linear::{self, Bars, STILL_SPAN};
-use super::{Fraction, STROKE, moves, paint_linear_track, progress_semantics};
+use super::{Fraction, STROKE, moves, paint_bar, paint_linear_track, progress_semantics};
 use crate::theme::Theme;
 
 /// The wave travels one wavelength in this time.
@@ -485,18 +485,27 @@ impl CustomPainter for LinearWavePainter {
         paint_linear_track(canvas, width, height, spans, stop, self.track, self.rtl);
         let amplitude = LINEAR_AMPLITUDE.min(height / 2.0) * self.sample.amplitude();
         let phase = self.sample.phase();
-        let paint = Paint::stroke(self.active, STROKE).with_stroke_cap(StrokeCap::Butt);
+        let paint = Paint::stroke(self.active, STROKE).with_stroke_cap(StrokeCap::Round);
+        let wave = |x: f64| height / 2.0 + amplitude * (TAU * (x / wavelength - phase)).sin();
         for &(from, to) in spans {
             if to <= from {
                 continue;
             }
             let (from, to) = (from * width, to * width);
+            if to - from <= STROKE {
+                let left = if self.rtl { width - to } else { from };
+                let top = wave(f64::midpoint(from, to)) - STROKE / 2.0;
+                let bar = Rect::from_ltwh(left, top, to - from, STROKE);
+                paint_bar(canvas, bar, self.active);
+                continue;
+            }
+            // The round ends of the stroke lie within the span.
+            let (from, to) = (from + STROKE / 2.0, to - STROKE / 2.0);
             let steps = samples(to - from);
             let mut path = Path::new();
             for i in 0..=steps {
                 let x = from + (to - from) * (i as f64 / steps as f64);
-                let y = height / 2.0 + amplitude * (TAU * (x / wavelength - phase)).sin();
-                let point = Point::new(if self.rtl { width - x } else { x }, y);
+                let point = Point::new(if self.rtl { width - x } else { x }, wave(x));
                 if i == 0 {
                     path.move_to(point);
                 } else {

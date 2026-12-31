@@ -75,6 +75,7 @@ mod gradle_project;
 pub(crate) mod android_locales;
 /// The generated `AndroidManifest.xml`
 pub(crate) mod android_manifest;
+mod android_theme;
 
 pub(crate) mod platform;
 /// Platform scaffolding for new projects

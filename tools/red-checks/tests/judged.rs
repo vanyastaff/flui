@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use red_checks::{Sources, Tree, Verdict};
+use red_checks::{Break, Sources, Tree, Verdict};
 
 /// `sum` with a test of each kind: one that notices its break, one that does not, one whose break
 /// does not compile, and two cases of a table, of which the first fails for both.
@@ -57,16 +57,40 @@ fn each_test_is_judged_by_its_break_and_the_checkout_stays_whole() {
     let passed = tree
         .passes(&sources.package, &["notices", "table"])
         .expect("the code as it is passes");
-    let judged: Vec<(String, Verdict)> = sources
+    let breaks: Vec<(Break, String)> = sources
         .breaks()
         .expect("the diffs read")
         .into_iter()
         .map(|named| {
             let test = sources.test_of(&named.site).expect("a test runs it");
-            let verdict = tree.judge(&passed, &named, &test).expect("a run");
-            (named.site.function, verdict)
+            (named, test)
         })
         .collect();
+    let judged: Vec<(String, Verdict)> = breaks
+        .iter()
+        .map(|(named, test)| {
+            let verdict = tree.judge(&passed, named, test).expect("a run");
+            (named.site.function.clone(), verdict)
+        })
+        .collect();
+
+    let given: Vec<(&Break, &str)> = (breaks.iter())
+        .map(|(named, test)| (named, test.as_str()))
+        .collect();
+    let mut together = Vec::new();
+    let left = tree
+        .judge_together(&sources.package, &given, |place, verdict| {
+            together.push((place, verdict.clone()));
+        })
+        .expect("a build and its runs");
+    assert_eq!(left, [1, 2], "what passes and what does not build");
+    assert_eq!(
+        together,
+        [0, 3, 4].map(|place| (place, judged[place].1.clone())),
+        "one build says of each what a build of its own says"
+    );
+    let mended = std::fs::read_to_string(root.join("target/red-checks/src/lib.rs"));
+    assert_eq!(mended.expect("read"), LIB, "no switch is left behind");
 
     let [notices, too_little, no_build, first, second] = judged.as_slice() else {
         panic!("five breaks: {judged:?}");

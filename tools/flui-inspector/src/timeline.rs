@@ -332,6 +332,12 @@ impl PartialEq for Strip {
 }
 
 impl Strip {
+    /// How long the display shows a frame, as the last frame that knows it says.
+    pub(crate) fn period_us(&self) -> Option<u64> {
+        let mut last = self.frames.iter().rev();
+        last.find_map(|frame| frame.work?.period_us)
+    }
+
     /// The place of the frame `number`, or of the last one before it.
     pub(crate) fn place_of(&self, number: u64) -> Option<usize> {
         self.frames

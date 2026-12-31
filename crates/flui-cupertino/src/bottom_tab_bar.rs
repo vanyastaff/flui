@@ -10,7 +10,7 @@ use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::Size;
 use flui_sdk::painting::styling::{Border, BorderSide, BorderStyle, Color};
 use flui_sdk::rendering::HitTestBehavior;
-use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisAlignment};
+use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisAlignment, SurfaceOutline};
 use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::environment::MediaQuery;
@@ -25,7 +25,7 @@ use flui_sdk::widgets::{
 };
 
 use crate::bar_background::{BarBorder, bar_background, hairline_width};
-use crate::colors::{CupertinoColor, CupertinoColors, CupertinoDynamicColor};
+use crate::colors::{CupertinoColor, CupertinoColors};
 use crate::page_scaffold::ObstructingPreferredSizeView;
 use crate::{CupertinoTheme, ResolvedCupertinoTheme};
 use flui_sdk::view::handler::value_callback;
@@ -51,16 +51,6 @@ impl Action<ButtonActivateIntent> for SelectTab {
         (self.on_tap)(ctx, self.index);
         ActionOutcome::Performed
     }
-}
-
-/// The default border color, `0x4D000000` light / `0x29000000` dark: unlike the
-/// navigation bar's border color it depends on brightness, so it is resolved in
-/// `build` against the ambient brightness.
-fn default_border_color() -> CupertinoDynamicColor {
-    CupertinoDynamicColor::with_brightness(
-        Color::from_argb(0x4D00_0000),
-        Color::from_argb(0x2900_0000),
-    )
 }
 
 /// One tab's icon and label for a [`CupertinoTabBar`].
@@ -130,9 +120,9 @@ type TabTapCallback = Rc<dyn Fn(&mut flui_sdk::view::EventContext<'_>, usize)>;
 /// - The default height is `50.0` ([`height`](Self::height)).
 /// - The default top border is a one-device-pixel line
 ///   (`1 / device_pixel_ratio` logical pixels under the ambient
-///   `MediaQuery`, one logical pixel without one), `0x4D000000` in light and
-///   `0x29000000` in dark, resolved against the ambient brightness on each
-///   build.
+///   `MediaQuery`, one logical pixel without one), in
+///   [`CupertinoColors::SEPARATOR`], resolved against the ambient brightness
+///   on each build.
 /// - `inactive_color` defaults to `CupertinoColors::INACTIVE_GRAY` and
 ///   `active_color` to the theme's primary color; each item's icon and label
 ///   take the color for `current_index`.
@@ -420,7 +410,7 @@ impl StatelessView for CupertinoTabBar {
                             ActionBinding::shared::<ActivateIntent, SelectTab>(&select),
                             ActionBinding::shared::<ButtonActivateIntent, SelectTab>(&select),
                         ]))
-                        .focus_ring();
+                        .focus_ring(SurfaceOutline::RECTANGLE);
                 }
 
                 Expanded::new(node).boxed()
@@ -442,7 +432,7 @@ impl StatelessView for CupertinoTabBar {
         let border = self.border.resolve(|| {
             Border::new(
                 Some(BorderSide::new(
-                    CupertinoColor::Dynamic(default_border_color()).resolve(ctx),
+                    CupertinoColors::SEPARATOR.resolve_from(ctx),
                     hairline_width(ctx),
                     BorderStyle::Solid,
                 )),

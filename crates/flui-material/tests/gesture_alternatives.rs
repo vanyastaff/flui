@@ -3,37 +3,30 @@
 //! `TabBar` on the same controller, which registers on the controller's
 //! companion link while it is mounted.
 //!
-//! The kit's check ([`assert_gesture_alternatives`]) mounts its subject on the widget
-//! harness, which it drives with a `PointerScript` of its own; and the window's tree lists no
-//! custom actions, which the tester cannot invoke either, so the two tests that step through
-//! assistive technology's custom actions stay on the widget harness, each doc naming it. The
-//! rest reads the window's tree through the scenario tester.
-
-use crate::common::{LaidOut, lay_out, tight};
+//! The kit's check ([`assert_gesture_alternatives`]) mounts its subject on testers of its own.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
 use flui_material::{Tab, TabBar, TabBarView, TabController, Theme, ThemeData};
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::ActionSequence;
 use flui_protocol::wire::Role;
-use flui_sdk::geometry::Offset;
 use flui_sdk::platform::TargetPlatform;
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
     Alternative, Column, CompanionGap, CompanionSpec, Expanded, GestureCommand, SizedBox,
 };
-use flui_testing::a11y::{Action, ActionData, ActionRequest, TreeId};
+use flui_testing::a11y::{Action, ActionData, ActionRequest, NodeId, TreeId};
 use flui_testing::gesture_alternatives::{
     AlternativesSubject, GestureAlternativesCheck, assert_gesture_alternatives,
 };
 use flui_testing::log_capture::capture;
-use flui_testing::replay::TouchScript;
+use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
-const SIZE: f64 = 400.0;
-
-/// `view` in a `SIZE` square window.
+/// `view` in a 400 px square window.
 fn mount(view: impl View) -> Tester {
     Tester::mount_in(view, TestWindow::new(WindowSpec::new(400, 400)))
 }
@@ -75,18 +68,17 @@ fn selection(controller: &TabController) -> (usize, i64) {
 
 /// A swipe toward the reading start, slow enough to rest on the page it
 /// reaches: it performs "Previous tab".
-fn swipe_back() -> flui_testing::replay::PointerScript {
-    let mut swipe = TouchScript::new("swipe back").down(0, Offset::new(60.0, 250.0));
-    for step in 1..=10 {
-        swipe = swipe
-            .wait(Duration::from_millis(16))
-            .move_to(0, Offset::new(60.0 + 30.0 * f64::from(step), 250.0));
-    }
-    swipe
-        .wait(Duration::from_millis(300))
-        .up(0)
-        .build()
-        .expect("one whole contact")
+fn swipe_back() -> ActionSequence {
+    let sample = Duration::from_millis(16);
+    let swipe = (1..=10).fold(
+        Pointer::touch(LogicalPoint::new(60.0, 250.0)).down(),
+        |swipe, step| {
+            let x = 60.0 + 30.0 * f64::from(step);
+            swipe.move_to(LogicalPoint::new(x, 250.0), sample)
+        },
+    );
+    let swipe = swipe.hold(Duration::from_millis(300)).up();
+    Gesture::new().pointer(swipe).build()
 }
 
 fn check(with_bar: bool) -> GestureAlternativesCheck<(usize, i64)> {
@@ -96,7 +88,7 @@ fn check(with_bar: bool) -> GestureAlternativesCheck<(usize, i64)> {
         } else {
             "TabBarView / without a TabBar"
         },
-        tight(SIZE, SIZE),
+        WindowSpec::new(400, 400),
         swipe_back(),
         move || {
             // On the middle tab, so both commands step.
@@ -212,58 +204,43 @@ fn step(controller: &TabController, label: &str) -> (CompanionSpec, GestureComma
     (spec, command)
 }
 
-/// Whether assistive technology is offered `label` as a custom action.
-fn offers_custom_action(laid: &LaidOut, label: &str) -> bool {
-    let tree = laid.a11y_tree().expect("semantics enabled");
-    tree.nodes().any(|node| {
-        node.raw()
-            .custom_actions()
-            .iter()
-            .any(|action| action.description == label)
+/// The node that offers `label` to assistive technology as a custom action, and the action's id
+/// there.
+fn custom_action(t: &mut Tester, label: &str) -> Option<(NodeId, i32)> {
+    let tree = t.platform().accessibility_tree();
+    tree.nodes().find_map(|node| {
+        let offered = node.raw().custom_actions();
+        let action = offered.iter().find(|action| action.description == label)?;
+        Some((node.id(), action.id))
     })
 }
 
-/// Invoke `label` as assistive technology's custom action on the pager's row.
-fn invoke_custom_action(laid: &mut LaidOut, label: &str) {
-    let tree = laid.a11y_tree().expect("semantics enabled");
-    let (target, id) = tree
-        .nodes()
-        .find_map(|node| {
-            node.raw()
-                .custom_actions()
-                .iter()
-                .find(|action| action.description == label)
-                .map(|action| (node.id(), action.id))
+/// Invoke `label` as assistive technology's custom action on the pager's row, and see the step to
+/// its end.
+fn invoke_custom_action(t: &mut Tester, label: &str) {
+    let (target, id) = custom_action(t, label).expect("the pager's row offers the command");
+    t.platform()
+        .accessibility_action(ActionRequest {
+            action: Action::CustomAction,
+            target_tree: TreeId::ROOT,
+            target_node: target,
+            data: Some(ActionData::CustomAction(id)),
         })
-        .expect("the pager's row offers the command");
-    laid.invoke_semantics_action(ActionRequest {
-        action: Action::CustomAction,
-        target_tree: TreeId::ROOT,
-        target_node: target,
-        data: Some(ActionData::CustomAction(id)),
-    })
-    .expect("the row takes its custom action");
-    for _ in 0..60 {
-        laid.pump_for(Duration::from_millis(16));
-    }
+        .expect("the row takes its custom action");
+    t.settle();
 }
 
 /// At the first tab "Previous tab" and at the last "Next tab" have no tab to
 /// select: the bar publishes no node for them and the intent is disabled, so
 /// assistive technology is not offered them, while the command
 /// that does step still moves both.
-///
-/// Stays on the widget harness: the window's tree lists no custom actions,
-/// and the tester invokes none.
 pub(crate) fn the_end_tabs_have_no_step_beyond_them() {
     for (index, blocked, open) in [
         (0, "Previous tab", "Next tab"),
         (2, "Next tab", "Previous tab"),
     ] {
         let controller = TabController::new(3, index);
-        let mut laid = lay_out(tabs(&controller, true), tight(SIZE, SIZE));
-        laid.enable_semantics();
-        laid.pump();
+        let mut t = mount(tabs(&controller, true));
         let at_rest = selection(&controller);
 
         let (spec, command) = step(&controller, blocked);
@@ -279,7 +256,7 @@ pub(crate) fn the_end_tabs_have_no_step_beyond_them() {
         );
 
         assert!(
-            !offers_custom_action(&laid, blocked),
+            custom_action(&mut t, blocked).is_none(),
             "tab {index}: {blocked:?} is not offered to assistive technology"
         );
         assert_eq!(
@@ -287,12 +264,13 @@ pub(crate) fn the_end_tabs_have_no_step_beyond_them() {
             at_rest,
             "tab {index}: {blocked:?} is disabled"
         );
-        invoke_custom_action(&mut laid, open);
+        invoke_custom_action(&mut t, open);
         assert_ne!(
             selection(&controller),
             at_rest,
             "tab {index}: {open:?} steps"
         );
+        t.finish();
     }
 }
 
@@ -333,20 +311,14 @@ pub(crate) fn unmounting_the_tab_bar_unregisters_it() {
 /// Replacing the controller under a mounted pager and bar moves both to the
 /// new one: its steps work, the old one's are no longer fulfilled, and the old
 /// controller keeps the tab it had.
-///
-/// Stays on the widget harness: the window's tree lists no custom actions,
-/// and the tester invokes none.
 pub(crate) fn replacing_the_controller_moves_the_pager_and_bar_to_the_new_one() {
     let old = TabController::new(3, 0);
     let new = TabController::new(3, 2);
-    let mut laid = lay_out(tabs(&old, true), tight(SIZE, SIZE));
-    laid.enable_semantics();
-    laid.pump();
-    invoke_custom_action(&mut laid, "Next tab");
+    let mut t = mount(tabs(&old, true));
+    invoke_custom_action(&mut t, "Next tab");
     assert_eq!(old.index(), 1, "the old controller steps while mounted");
 
-    laid.pump_widget(tabs(&new, true));
-    laid.pump();
+    t.replace_root(tabs(&new, true));
     let (old_spec, old_command) = step(&old, "Next tab");
     assert_eq!(
         old_spec.node_for(&old_command),
@@ -359,7 +331,8 @@ pub(crate) fn replacing_the_controller_moves_the_pager_and_bar_to_the_new_one() 
         "the new controller has the bar"
     );
 
-    invoke_custom_action(&mut laid, "Previous tab");
+    invoke_custom_action(&mut t, "Previous tab");
     assert_eq!(new.index(), 1, "the new controller steps");
     assert_eq!(old.index(), 1, "the old controller is left where it was");
+    t.finish();
 }

@@ -14,7 +14,7 @@ use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::testing::{CountingWaker, panicking_waker};
 use flui_foundation::trail::Trail;
 use flui_foundation::{ManualClock, MonotonicClock};
-use flui_platform::PlatformWindow;
+use flui_platform::{MotionPreference, PlatformWindow, SystemPreferences};
 use flui_protocol::method::{WaitFrames, WaitSettled, WaitUntil};
 use flui_protocol::wait::{
     ClearedBy, Condition, FramesParams, SettleScope, SettledParams, UnsettledReason, WaitEnd,
@@ -671,6 +671,9 @@ fn an_animation_whose_sink_is_full_waits_for_a_settlement() {
         flui_scheduler::ClockSource::Manual(clock.clone()),
         |host| host.with_floor_owed(|_| false),
     );
+    // The raster side does not move an indicator whose durations the host scales: a ticker does.
+    let slowed = MotionPreference::from_duration_scale(2.0).expect("a valid scale");
+    runtime.apply_system_preferences_for_test(SystemPreferences::default().with_motion(slowed));
     runtime
         .attach_root_widget(&flui_widgets::ActivityIndicator::new())
         .expect("mount an indicator that turns for ever");
@@ -786,14 +789,12 @@ fn an_agent_frame_drives_a_frame_only_of_a_window_that_can_be_seen() {
 }
 
 /// A presentation whose device rebuild was given up is named for no frame: a redraw asked of it
-/// waits for a new rebuild. Pointer motion it receives is still the next frame's, named for its
-/// window: every frame flushes every presentation's motion, whatever its device.
+/// waits for the device to return, and pointer motion over its frozen picture is dropped.
 ///
 /// Fails against a list that names each presentation with work for a frame (the redraw is
-/// listed as the next frame's, which no frame draws), or that counts motion only where the
-/// presentation's frame work is served (the motion is not listed).
+/// listed as the next frame's, which no frame draws), or against motion that is held.
 #[test]
-fn a_presentation_whose_device_was_given_up_is_named_for_no_frame_but_its_motion() {
+fn a_presentation_whose_device_was_given_up_is_named_for_no_frame() {
     use flui_foundation::geometry::Offset;
     use flui_interaction::events::{PointerKind, make_move_event};
     use flui_interaction::ids::InputSurface;
@@ -801,7 +802,7 @@ fn a_presentation_whose_device_was_given_up_is_named_for_no_frame_but_its_motion
     use flui_runtime::frame_failure::DeviceRecovery;
 
     let clock = ManualClock::new();
-    let (runtime, _held, window) = run_until_idle(&clock, mounted_runtime(&clock, true));
+    let (runtime, _held, _window) = run_until_idle(&clock, mounted_runtime(&clock, true));
     runtime.note_primary_device_recovery(Some(DeviceRecovery::Abandoned { attempts: 3 }));
     runtime.request_redraw();
     let named = listed(&runtime, &clock);
@@ -818,20 +819,7 @@ fn a_presentation_whose_device_was_given_up_is_named_for_no_frame_but_its_motion
         ),
     );
     let named = listed(&runtime, &clock);
-    assert!(
-        named.contains(&(
-            UnsettledReason::PendingWork,
-            ClearedBy::NextFrame,
-            Some(window.id())
-        )),
-        "the motion, of its window: {named:?}"
-    );
-    assert!(
-        !named
-            .iter()
-            .any(|(reason, _, _)| *reason == UnsettledReason::NeedsRedraw),
-        "the redraw the motion asked for waits for a rebuild: {named:?}"
-    );
+    assert!(named.is_empty(), "the motion is dropped: {named:?}");
 }
 
 /// The payload an agent's waker panics with.

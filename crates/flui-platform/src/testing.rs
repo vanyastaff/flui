@@ -13,12 +13,16 @@
 //! `ScriptedLauncher`, the scripted [`LauncherBackend`](crate::launch::LauncherBackend),
 //! `RecordedSounds`, the recording [`SoundBackend`](crate::sound::SoundBackend), and
 //! `MemoryAssets`, the [`AssetSource`](crate::assets::AssetSource) a test hands its host
-//! its assets through.
+//! its assets through, and
+//! `ScriptedActivity`, the [`ActivityBridge`](crate::capability::ActivityBridge) of an Android
+//! Activity a test plays.
 //!
 //! A double whose service answers later is built on the scenario primitive,
 //! [`capability::scripted`](crate::capability::scripted), so its answers are
 //! matched by request, missing ones are typed failures and time is the
-//! scenario's clock. Three doubles are not, each for its contract's sake:
+//! scenario's clock. Four doubles are not, each for its contract's sake:
+//! `ScriptedActivity` answers a request after the Activity and the run that
+//! took it ended, which no step of one scenario can;
 //! `FakeHaptics` answers synchronously through a window's trait object, with
 //! no completion to settle; `ScriptedHttp` serves a `Send + Sync` client
 //! whose futures run off the owner thread (ADR-0280), where an owner-local
@@ -30,6 +34,10 @@
 //! request could be unexpected against.
 //!
 //! `xvfb` is no double: on Linux it starts an X server, for a test that opens a window on a real one.
+
+mod activity;
+
+pub use activity::{OfferedActivity, ScriptedActivity, ScriptedAnswer};
 
 mod assets;
 
@@ -52,6 +60,8 @@ mod web_page;
 pub use launcher::{LaunchRequest, ScriptedLauncher};
 pub use sound::RecordedSounds;
 pub use spelling::WordListChecker;
+#[cfg(not(target_arch = "wasm32"))]
+pub use video::conformance::{VideoHost, conformance as video_conformance};
 pub use video::{ScriptedPlayer, ScriptedVideo, VideoCall};
 #[cfg(not(target_arch = "wasm32"))]
 pub use web_page::conformance::{EngineHost, EngineProcess, conformance as web_page_conformance};

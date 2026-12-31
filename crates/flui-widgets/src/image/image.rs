@@ -8,17 +8,23 @@ use flui_objects::{DisplayDemand, RenderImage};
 use flui_painting::paint::{BlendMode, FilterQuality, ImageRepeat};
 use flui_painting::paint::{DecodedImage, Image as PixelImage};
 use flui_painting::styling::Color;
-use flui_painting::{Alignment, BoxFit, ImagePlacement};
+use flui_painting::{Alignment, AlignmentGeometry, BoxFit, ImagePlacement};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::environment::MediaQuery;
 use flui_view::prelude::{LifecycleContext, StatefulView, ViewState};
 use flui_view::{BoxedView, BuildContext, IntoView, RenderView, ViewExt, impl_render_view};
 
+use crate::Directionality;
 use crate::image::provider::{DirectImageProvider, ImageProvider};
 
+/// Where an image is placed, by an alignment that may follow the text direction.
+pub(super) type Placement = ImagePlacement<AlignmentGeometry>;
+
 /// The widget's placement before any builder call.
-const DEFAULT_PLACEMENT: ImagePlacement =
-    ImagePlacement::fitted(BoxFit::Contain, Alignment::CENTER);
+const DEFAULT_PLACEMENT: Placement = ImagePlacement::fitted(
+    BoxFit::Contain,
+    AlignmentGeometry::Absolute(Alignment::CENTER),
+);
 
 /// Displays a bitmap image.
 ///
@@ -129,7 +135,7 @@ const DEFAULT_PLACEMENT: ImagePlacement =
 #[derive(Clone, Debug, StatefulView)]
 pub struct Image {
     provider: Rc<dyn ImageProvider>,
-    placement: ImagePlacement,
+    placement: Placement,
     width: Option<f64>,
     height: Option<f64>,
     color: Option<Color>,
@@ -229,7 +235,9 @@ impl Image {
     /// through the same image cache as [`asset`](Image::asset).
     ///
     /// Requires the `flui-widgets/images` feature. The URL is fetched with
-    /// the host's HTTP capability (`flui_platform::http::HttpCapability`).
+    /// the host's HTTP capability (`flui_platform::http::HttpCapability`), and
+    /// the encoded picture may lie on the user's disk for the next start:
+    /// [`NetworkImage`](super::NetworkImage) says how, and how one is not kept.
     #[cfg(feature = "images")]
     #[track_caller]
     pub fn network(url: impl Into<String>) -> Self {
@@ -248,9 +256,13 @@ impl Image {
     /// Sets where the fitted image sits in the box; on a cropping fit, also
     /// which part of the image stays visible.
     ///
+    /// An [`AlignmentDirectional`](flui_painting::AlignmentDirectional) follows the direction of
+    /// the [`Directionality`] around the image. The image itself is not turned over.
+    ///
     /// Defaults to [`Alignment::CENTER`]. Replaces a centre slice.
     #[must_use]
-    pub fn alignment(self, alignment: Alignment) -> Self {
+    pub fn alignment(self, alignment: impl Into<AlignmentGeometry>) -> Self {
+        let alignment = alignment.into();
         self.fitted(|_, aligned, _| *aligned = alignment)
     }
 
@@ -269,20 +281,23 @@ impl Image {
     /// Replaces any fit, alignment or repetition.
     #[must_use]
     pub fn center_slice(mut self, center: Rect) -> Self {
-        self.placement = ImagePlacement::sliced(center);
+        self.placement = ImagePlacement::sliced(center).into();
         self
     }
 
     /// Sets the complete placement at once.
     #[must_use]
-    pub fn placement(mut self, placement: ImagePlacement) -> Self {
-        self.placement = placement;
+    pub fn placement(mut self, placement: impl Into<ImagePlacement<AlignmentGeometry>>) -> Self {
+        self.placement = placement.into();
         self
     }
 
     /// Edits the fitted placement, starting from the default when the image
     /// was sliced.
-    fn fitted(mut self, edit: impl FnOnce(&mut BoxFit, &mut Alignment, &mut ImageRepeat)) -> Self {
+    fn fitted(
+        mut self,
+        edit: impl FnOnce(&mut BoxFit, &mut AlignmentGeometry, &mut ImageRepeat),
+    ) -> Self {
         if !matches!(self.placement, ImagePlacement::Fitted { .. }) {
             self.placement = DEFAULT_PLACEMENT;
         }
@@ -548,7 +563,7 @@ struct RawImage {
     /// Where the render object writes its layout's constraints, for the
     /// state that sizes the decode; `None` for a provider resolved inline.
     demand: Option<DisplayDemand>,
-    placement: ImagePlacement,
+    placement: Placement,
     width: Option<f64>,
     height: Option<f64>,
     color: Option<Color>,
@@ -559,10 +574,21 @@ struct RawImage {
 }
 
 impl RawImage {
+    /// The placement in the direction around the image, which only an alignment that follows it
+    /// reads.
+    fn placed(&self, ctx: &flui_view::RenderObjectContext<'_>) -> ImagePlacement {
+        self.placement
+            .map_alignment(|alignment| Directionality::resolve_alignment(ctx, alignment))
+    }
+
     /// Hands the paint-only properties to `render`; the impact of each
     /// change is at most a repaint.
-    fn update_paint(&self, render: &mut RenderImage) -> flui_rendering::RenderUpdateImpact {
-        render.set_placement(self.placement)
+    fn update_paint(
+        &self,
+        placement: ImagePlacement,
+        render: &mut RenderImage,
+    ) -> flui_rendering::RenderUpdateImpact {
+        render.set_placement(placement)
             | render.set_color(self.color)
             | render.set_color_blend_mode(self.color_blend_mode)
             | render.set_invert_colors(self.invert_colors)
@@ -590,26 +616,27 @@ impl RenderView for RawImage {
     type Protocol = BoxProtocol;
     type RenderObject = RenderImage;
 
-    fn create_render_object(&self, _ctx: &flui_view::RenderObjectContext<'_>) -> RenderImage {
+    fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> RenderImage {
         // A source size of zero gives `constraints.smallest()` under loose
         // layout, so an absent image occupies no space and does not panic.
-        let mut render = RenderImage::new(self.source_size(), self.placement);
+        let placement = self.placed(ctx);
+        let mut render = RenderImage::new(self.source_size(), placement);
         // A new render object is laid out and painted whatever these mark.
         let _born_dirty = render
             .set_image(self.image.as_ref().map(|decoded| decoded.pixels.clone()))
             | render.set_display_demand(self.demand.clone())
             | render.set_width(self.width)
             | render.set_height(self.height)
-            | self.update_paint(&mut render);
+            | self.update_paint(placement, &mut render);
         render
     }
 
     fn update_render_object(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
+        ctx: &flui_view::RenderObjectContext<'_>,
         render: &mut RenderImage,
     ) -> flui_rendering::RenderUpdateImpact {
-        self.update_paint(render)
+        self.update_paint(self.placed(ctx), render)
             | render.set_width(self.width)
             | render.set_height(self.height)
             | render.set_display_demand(self.demand.clone())

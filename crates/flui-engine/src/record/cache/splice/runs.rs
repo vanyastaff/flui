@@ -271,6 +271,7 @@ impl DrawSegment {
                 single_coverage_steps,
                 ink,
                 form: chain.form(),
+                shares_copy: false,
             },
         );
     }

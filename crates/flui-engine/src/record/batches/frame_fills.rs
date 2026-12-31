@@ -182,7 +182,7 @@ impl DrawBatcher {
                         self.weigh_target(&mut surface.items, last, target, price, costs);
                     }
                 }
-                DrawItem::AdvancedShape(_) | DrawItem::Backdrop(_) | DrawItem::PathShadow(_) => {}
+                DrawItem::Backdrop(_) | DrawItem::PathShadow(_) | DrawItem::PicturePart(_) => {}
             }
         }
         if let Some(last) = last {
@@ -195,7 +195,7 @@ impl DrawBatcher {
     fn weigh_segment(&self, segment: &DrawSegment, fills: &mut Fills) {
         let target = fills.target();
         for batch in segment.smooth_tile_batches() {
-            let pieces = f64::from(self.path_cache.tile_pieces(batch.slot, batch.generation));
+            let pieces = self.path_cache.tile_cost(batch.slot, batch.generation);
             segment.visit_copies_on(batch, target, &mut |drawn, share| {
                 fills.pieces += pieces * share;
                 fills.reached = fills.reached.union(drawn);

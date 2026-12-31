@@ -485,6 +485,7 @@ impl<S> Headless<S> {
     ) -> FirstPanic {
         // Unmount the root, keeping the window and the runtime, and run what it dropped.
         if let Some(host) = self.host.as_mut() {
+            host.end_activity(&mut first);
             first.contain(|| {
                 host.unmount_root();
                 let _ = host.pump(Duration::ZERO);

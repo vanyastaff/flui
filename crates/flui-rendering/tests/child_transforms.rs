@@ -174,8 +174,8 @@ impl RenderSliver for Placer {
         }
     }
 
-    fn paint_effects(&self, _size: Size) -> PaintEffects {
-        self.effects.clone()
+    fn paint_effects(&self, _size: Size) -> Option<PaintEffects> {
+        Some(self.effects.clone())
     }
 }
 

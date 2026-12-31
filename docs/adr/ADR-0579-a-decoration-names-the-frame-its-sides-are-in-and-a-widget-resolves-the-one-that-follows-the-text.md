@@ -1,6 +1,6 @@
 # ADR-0579: A decoration names the frame its sides are in, and a widget resolves the one that follows the text
 
-- **Status:** Proposed (2026-12-29)
+- **Status:** Implemented (2026-12-31)
 - **Date:** 2026-12-29
 - **Related:** [ADR-0027](ADR-0027-owner-affine-ui-realms.md)
   (types take the place of checks another framework makes at run time),
@@ -55,7 +55,7 @@ the type of each part that has a side:
 |---|---|---|
 | border | `Border` | `BorderGeometry` (`Border` or `BorderDirectional`) |
 | corners | `BorderRadius` | `BorderRadiusGeometry` (`BorderRadius` or `BorderRadiusDirectional`) |
-| anchors of the gradient and the image | `Alignment` | `AlignmentGeometry` (exists) |
+| anchors of the gradient, the border's gradient and the image | `Alignment` | `AlignmentGeometry` (exists) |
 
 `Logical` is the word of CSS for the frame of start and end. Its parts may still be physical, so one
 decoration can hold a rule along the start edge and a light that comes from the left.
@@ -75,7 +75,7 @@ start to the end of a line. A gradient of `Alignment` or of `AlignmentDirectiona
 `Alignment`, and `with_alignment<B: Copy>(self, B) -> DecorationImage<B>` changes the type. The angles of
 a `SweepGradient` keep their sense, as in Flutter; only its centre moves.
 
-**§3 Resolving.** `BoxDecoration<T, Logical>::resolve(self, TextDirection) -> BoxDecoration<T>` is the one
+**§3 Resolving.** `BoxDecoration<T, Logical>::resolve(&self, TextDirection) -> BoxDecoration<T>` is the one
 way to a painter. `paint`, `hit_test`, `ink_bounds` and `lerp` exist on the physical one alone; the render
 objects and the engine take no direction.
 
@@ -84,7 +84,7 @@ objects and the engine take no direction.
 | Taker | Takes | Why |
 |---|---|---|
 | `DecoratedBox::new`, `DecoratedSliver::new`, `Container::decoration`, `TableRow::decoration` | `impl Into<DecorationGeometry>`, an enum of the two frames | an author writes it in place |
-| `DataTable::decoration` and its theme field, `PopupMenu::surface` | the same | they hand it to one of the above |
+| `DataTable::decoration` and its theme field, `MenuStyle::surface` | the same | they hand it to one of the above |
 | `DecoratedBoxTransition` | physical | it plays an `Animation<BoxDecoration>`, whose ends are blended (§5) |
 | `DecoratedBox::fill_and_border` | physical | a control resolves the record it writes, and with it the border of its states (ADR-0423) |
 | `RawMagnifier` | physical | its outline has no start |
@@ -111,7 +111,7 @@ DecoratedBox::new(
   transition does, is resolved by who makes it, as it is now.
 - A gradient that fills text (`TextStyle::with_gradient`): a paragraph has a direction of its own, which
   may differ from the ambient one.
-- `Image::alignment` and `Container::alignment`, which are physical and hold no decoration: they take
+- `Image::alignment` and `Container::alignment`, which are in no decoration: they take
   an `AlignmentGeometry` by the rule `Align` already follows.
 - An image that is itself turned over in right-to-left text (`matchTextDirection` in Flutter): a property
   of the image, not of its place.
@@ -126,17 +126,17 @@ DecoratedBox::new(
 - Bad: a second parameter on `BoxDecoration`, and associated types in the bounds of what is derived for
   it (`Clone`, `PartialEq`, `serde`).
 - Bad: a view stores the enum of the two frames, one tag larger than the decoration. `Container` shares
-  one allocation between the view and its render object; a logical decoration there costs one more at
-  each configuration.
+  one allocation between the view and its render object; a logical decoration there is resolved into a
+  new one at each configuration, with its own box for a gradient and an image and its own list of shadows.
 
 ### Confirmation
 
-- `compile_fail` doctests: a logical decoration has no `paint` and no `lerp`, and `BoxDecoration::new()`
+- Trybuild cases: a logical decoration has no `paint` and no `lerp`, and a physical `BoxDecoration`
   takes no gradient of `AlignmentDirectional`.
 - Widget tests through the public API: for each of the four parts, the drawing in right-to-left text
   is the mirror of the one in left-to-right text; a change of `Directionality` repaints it with no build
   of the parent; a `DecoratedBox` of a physical decoration does not hear of the change.
-- A test that `size_of::<BoxDecoration>()` is what it was, and one that holds the sizes of the views.
+- A test that `size_of::<BoxDecoration>()` is what it was.
 - The derives and the serialized form of a physical decoration are those of today: a stored one reads
   back.
 

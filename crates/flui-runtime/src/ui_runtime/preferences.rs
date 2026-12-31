@@ -9,7 +9,10 @@ use flui_platform::{
 };
 
 use super::UiRuntime;
-use crate::{owner::SystemPreferencesSnapshot, presentation::PresentationState};
+use crate::{
+    owner::SystemPreferencesSnapshot,
+    presentation::{PresentationState, emulated::EmulatedPreferences},
+};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -137,6 +140,100 @@ fn current_display(presentation: &PresentationState) -> Option<DisplayId> {
         .flatten()
 }
 
+/// What the root of a window takes over from a publication, to be told of once every borrow is
+/// released: the wake of its pipeline and the rebuild of its root.
+#[must_use = "notify the root once every borrow of the presentation is released"]
+pub(super) struct RootChange {
+    visual_update: Option<flui_rendering::pipeline::DeferredVisualUpdate>,
+    rebuild: Option<flui_view::RebuildHandle>,
+}
+
+impl RootChange {
+    /// Delivers both, the root's rebuild although the pipeline's wake, the host's code, panics.
+    pub(super) fn notify_with(self, scope: &mut flui_foundation::panic::RecoveryScope<'_>) {
+        let Self {
+            visual_update,
+            rebuild,
+        } = self;
+        if let Some(visual_update) = visual_update {
+            visual_update.notify_with(scope);
+        }
+        if let Some(handle) = rebuild.as_ref() {
+            scope.run(|| handle.schedule(flui_view::RebuildReason::StateChange));
+        }
+        scope.retire(rebuild);
+    }
+
+    /// [`Self::notify_with`] in a boundary of its own, which raises the first failure.
+    pub(super) fn notify(self) {
+        let mut recovery = flui_foundation::panic::PanicRecovery::new();
+        recovery.run_with(|scope| self.notify_with(scope));
+        recovery.finish();
+    }
+}
+
+/// How `presentation` sizes its text: by the scale emulated in it, else by the source its host
+/// installed, which reads its user's setting size by size, else by the scale its host reports.
+///
+/// The source keeps its service and its answers while a scale is emulated, and sizes the text
+/// again when none is.
+pub(super) fn effective_sizing(
+    presentation: &PresentationState,
+    host: Option<&SystemPreferences>,
+) -> flui_painting::TextSizing {
+    let emulated = presentation.emulation.get().text_scale;
+    if emulated.is_none()
+        && let Some(installed) = presentation.text_preparation.borrow().installed_policy()
+    {
+        return installed;
+    }
+    let scale = emulated.or_else(|| host.and_then(SystemPreferences::text_scale));
+    flui_painting::TextSizing::linear(scale.unwrap_or(1.0))
+        .expect("BUG: a text scale is checked where it is accepted")
+}
+
+/// The user's motion preference in `presentation`: the one emulated in it, else the host's.
+fn system_motion(
+    presentation: &PresentationState,
+    host: &SystemPreferences,
+) -> flui_platform::MotionPreference {
+    (presentation.emulation.get().motion)
+        .or_else(|| host.motion())
+        .unwrap_or(flui_platform::MotionPreference::NoPreference)
+}
+
+/// Commits what `presentation`'s root holds of the preferences: `host`'s under what is emulated.
+fn commit_root(presentation: &PresentationState, host: &SystemPreferences) -> RootChange {
+    let sizing = effective_sizing(presentation, Some(host));
+    let high_contrast = (presentation.emulation.get().high_contrast).or(host.high_contrast());
+    let visual_update = presentation
+        .renderer()
+        .root_pipeline_owner()
+        .with_mut(|owner| owner.set_text_sizing(sizing.clone()));
+    let rebuild = presentation.media_query.commit(|data| {
+        data.text_sizing = sizing;
+        data.font_weight_adjustment = match host.text_weight() {
+            Some(flui_platform::TextWeightPreference::Bold) => 300,
+            Some(flui_platform::TextWeightPreference::Adjustment(value)) => value.get(),
+            _ => 0,
+        };
+        data.high_contrast = high_contrast.unwrap_or(false);
+        data.motion = presentation.motion_policy();
+        data.preferred_locales = host.locales().map(Into::into);
+        data.regional_formats = host.regional().clone();
+        // Both are finite sRGB with straight alpha in 0..=1, each
+        // checked where the host built it.
+        data.accent_color = host
+            .accent_color()
+            .map(|color| flui_painting::styling::Color::from_rgba_f32_array(color.to_array()));
+        data.scroll_bars = *host.scroll_bars();
+    });
+    RootChange {
+        visual_update,
+        rebuild,
+    }
+}
+
 pub(super) fn publish(
     presentation: &PresentationState,
     values: &SystemPreferences,
@@ -145,11 +242,7 @@ pub(super) fn publish(
     presentation
         .haptics()
         .set_preference(values.haptics() != Some(false));
-    presentation.set_system_motion(
-        values
-            .motion()
-            .unwrap_or(flui_platform::MotionPreference::NoPreference),
-    );
+    presentation.set_system_motion(system_motion(presentation, values));
     refresh(presentation, values, now, true);
 }
 
@@ -246,43 +339,7 @@ fn refresh(
     ) && !presentation.closing_requested.get();
     if barrier && current {
         recovery.run_with(|scope| {
-            let sizing = presentation
-                .text_preparation
-                .borrow()
-                .installed_policy()
-                .unwrap_or_else(|| {
-                    flui_painting::TextSizing::linear(values.text_scale().unwrap_or(1.0))
-                        .expect("BUG: accepted system preferences contain a valid text scale")
-                });
-            let visual_update = presentation
-                .renderer()
-                .root_pipeline_owner()
-                .with_mut(|owner| owner.set_text_sizing(sizing.clone()));
-            let rebuild = presentation.media_query.commit(|data| {
-                data.text_sizing = sizing;
-                data.font_weight_adjustment = match values.text_weight() {
-                    Some(flui_platform::TextWeightPreference::Bold) => 300,
-                    Some(flui_platform::TextWeightPreference::Adjustment(value)) => value.get(),
-                    _ => 0,
-                };
-                data.high_contrast = values.high_contrast().unwrap_or(false);
-                data.motion = presentation.motion_policy();
-                data.preferred_locales = values.locales().map(Into::into);
-                data.regional_formats = *values.regional();
-                // Both are finite sRGB with straight alpha in 0..=1, each
-                // checked where the host built it.
-                data.accent_color = values.accent_color().map(|color| {
-                    flui_painting::styling::Color::from_rgba_f32_array(color.to_array())
-                });
-                data.scroll_bars = *values.scroll_bars();
-            });
-            if let Some(visual_update) = visual_update {
-                visual_update.notify_with(scope);
-            }
-            if let Some(handle) = rebuild.as_ref() {
-                scope.run(|| handle.schedule(flui_view::RebuildReason::StateChange));
-            }
-            scope.retire(rebuild);
+            commit_root(presentation, values).notify_with(scope);
         });
     }
     // A slow failed getter/diagnostic must not return an already overdue retry.
@@ -334,6 +391,29 @@ impl UiRuntime {
             first_failure.contain(|| self.request_redraw_for(presentation));
         }
         first_failure.resume();
+    }
+
+    /// Sets `emulated` as `presentation`'s preferences in its host's place, in place of what was
+    /// set, and commits what its clock and its root make of it over the host's latest report. The
+    /// caller tells the root ([`RootChange::notify`]) and asks for the frame that shows it.
+    ///
+    /// This is no report of the host: it takes no revision and reads nothing of the window again.
+    pub(super) fn emulate(
+        &self,
+        presentation: &PresentationState,
+        emulated: EmulatedPreferences,
+    ) -> RootChange {
+        presentation.emulation.set(emulated);
+        let host =
+            (self.preferences.borrow().as_ref()).map(|snapshot| Arc::clone(&snapshot.values));
+        let unknown = SystemPreferences::default();
+        let host = host.as_deref().unwrap_or(&unknown);
+        presentation.set_system_motion(system_motion(presentation, host));
+        let brightness = presentation.emulation.brightness();
+        let shown = (presentation.media_query).commit(|data| data.platform_brightness = brightness);
+        let mut change = commit_root(presentation, host);
+        change.rebuild = change.rebuild.or(shown);
+        change
     }
 
     pub(crate) fn begin_geometry_turn(&self) -> GeometryTurn {
@@ -508,12 +588,7 @@ impl UiRuntime {
             presentation
                 .haptics()
                 .set_preference(snapshot.values.haptics() != Some(false));
-            presentation.set_system_motion(
-                snapshot
-                    .values
-                    .motion()
-                    .unwrap_or(flui_platform::MotionPreference::NoPreference),
-            );
+            presentation.set_system_motion(system_motion(presentation, &snapshot.values));
             if motion_changed {
                 presentation.mark_redraw_pending();
             }

@@ -365,6 +365,17 @@ fn a_picture_goes_to_the_place_that_is_seen_first() {
     is_open.set(true);
     scene.rebuild();
     assert_eq!(scene.views().len(), 1, "{:?}", scene.views());
+
+    // Nobody sees it as another film comes, and a view of that one is there before a place is.
+    is_open.set(false);
+    scene.rebuild();
+    scene.runs(SECOND);
+    scene.video.load(film("next"));
+    scene.runs(SECOND);
+    assert!(scene.is_playing() && scene.views().is_empty());
+    is_open.set(true);
+    scene.rebuild();
+    assert_eq!(scene.views().len(), 1, "{:?}", scene.views());
 }
 
 /// Red-check: the player is told at once.
@@ -545,10 +556,11 @@ fn the_screen_stays_lit_for_a_video_that_is_heard() {
     assert!(!scene.host.window().keeps_screen_on());
 }
 
-/// Red-check: a player is opened though the window can show no picture of it.
+/// Red-check: a view the window refuses is waited for, with a player for nobody.
 /// ```diff
 /// src/video/picture.rs
-/// -                picture.showing.refuse(why.into());
+/// -            Err(error) => self.showing.went(number, &refusal(&error)),
+/// +            Err(_) => {}
 /// ```
 #[test]
 fn a_window_without_views_refuses_a_video_and_loads_nothing() {
@@ -620,6 +632,17 @@ fn a_bar_draws_a_frame_for_each_pixel_and_builds_nothing() {
     scene.video.pause();
     scene.runs(FRAME * 4);
     assert_eq!(scene.runs(SECOND * 2), 0, "a bar that stands still");
+
+    // What is there of the film goes on by a tenth of a pixel.
+    let mut facts = VideoFacts::new();
+    facts.size = Told::Is(ScriptedPlayer::SIZE);
+    facts.length = Told::Is(Length::Whole(ScriptedPlayer::LENGTH));
+    facts.buffered = Told::Is(Duration::from_secs(8));
+    scene.player.video().end().facts(facts);
+    assert!(scene.runs(FRAME * 4) > 0);
+    facts.buffered = Told::Is(Duration::from_millis(8005));
+    scene.player.video().end().facts(facts);
+    assert_eq!(scene.runs(FRAME * 4), 0, "the same picture");
 }
 
 #[test]

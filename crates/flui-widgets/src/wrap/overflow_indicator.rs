@@ -1,8 +1,8 @@
 //! A [`Wrap`] with an overflow indicator: the state that owns the wrap's
 //! [`WrapSplit`] and rebuilds the indicator with the hidden count.
 //!
-//! The render object writes the split when a layout whose runs read no
-//! stand-in commits, and runs the wake this state installs when the split
+//! The render object writes the split once a frame, after its last layout, where the runs of that layout read no
+//! stand-in, and runs the wake this state installs when the split
 //! differs from the last one. The wake schedules one post-frame callback,
 //! which asks for no frame of its own and requests the wrap's rebuild; the
 //! rebuild builds the indicator with the new count and keeps the hidden
@@ -17,13 +17,12 @@ use std::rc::Rc;
 
 use flui_foundation::ViewKey;
 use flui_objects::{RenderWrap, WrapSplit};
-use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
-use flui_view::{RenderObjectContext, ViewSeq};
+use flui_view::{ConfiguredView, RenderObjectContext, ViewSeq};
 
-use super::wrap::{Wrap, WrapLayout};
+use super::wrap::Wrap;
 use crate::Directionality;
 use crate::TickerMode;
 use crate::interaction::ExcludeFocus;
@@ -102,7 +101,7 @@ where
 /// render object writes and the wake that rebuilds the wrap when the split
 /// changes. `pub` because `StatefulView::State` requires it.
 ///
-/// The render object is the split's only writer, at each layout commit whose
+/// The render object is the split's only writer, after the layout of each frame whose
 /// runs read no stand-in; the state reads it in build. The wake
 /// holds the wrap's rebuild handle, which does nothing once the wrap's
 /// element is gone, so a wake or a callback that outlives the wrap requests
@@ -159,7 +158,7 @@ where
 {
     fn build(&self, view: &Wrap<C, ()>, _ctx: &dyn BuildContext) -> impl IntoView {
         let mut children = Vec::with_capacity(view.children.len());
-        if view.layout.max_runs.is_some() {
+        if view.render.max_runs().is_some() {
             let shown = self.split.shown();
             view.children.for_each(|index, child| {
                 children.push(ShownChild::boxed(
@@ -173,9 +172,7 @@ where
             });
         }
         SplitWrap {
-            layout: view.layout,
-            split: self.split.clone(),
-            indicator_count: None,
+            render: view.render.clone().with_split(self.split.clone()),
             children,
         }
     }
@@ -201,56 +198,32 @@ where
             shown.is_none() || hidden > 0,
         ));
         SplitWrap {
-            layout: view.layout,
-            split: self.split.clone(),
-            indicator_count: Some(hidden),
+            render: view
+                .render
+                .clone()
+                .with_split(self.split.clone())
+                .with_indicator_count(hidden),
             children,
         }
     }
 }
 
-/// The render view of a [`Wrap`]: its children (with the indicator last when
-/// present), the split its render object writes, and the hidden count the
-/// indicator was built with.
+/// The render view of a [`Wrap`]: its children, with the indicator last where there is one, and its
+/// configuration but for the text direction.
 #[derive(Clone)]
 struct SplitWrap {
-    layout: WrapLayout,
-    split: WrapSplit,
-    indicator_count: Option<usize>,
+    render: RenderWrap,
     children: Vec<BoxedView>,
 }
 
-impl RenderView for SplitWrap {
+impl ConfiguredView for SplitWrap {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderWrap;
+    type Render = RenderWrap;
 
-    fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> RenderWrap {
-        let mut render = self
-            .layout
-            .render_object(Directionality::of_render_object(ctx))
-            .with_split(self.split.clone());
-        if let Some(count) = self.indicator_count {
-            render = render.with_indicator(true).with_indicator_count(count);
-        }
-        render
-    }
-
-    /// The split is the state's for its whole life, so a rebuild carries
-    /// the configuration and, when an indicator is present, the count it was
-    /// built with, which tells the render object a relabelled indicator from a
-    /// replaced one.
-    fn update_render_object(
-        &self,
-        ctx: &RenderObjectContext<'_>,
-        render_object: &mut RenderWrap,
-    ) -> RenderUpdateImpact {
-        let mut impact = self
-            .layout
-            .update(Directionality::of_render_object(ctx), render_object);
-        if let Some(count) = self.indicator_count {
-            impact |= render_object.set_indicator_count(count);
-        }
-        impact
+    fn configure(&self, ctx: &RenderObjectContext<'_>, _: Option<&RenderWrap>) -> RenderWrap {
+        self.render
+            .clone()
+            .with_text_direction(Directionality::of_render_object(ctx))
     }
 
     fn has_children(&self) -> bool {

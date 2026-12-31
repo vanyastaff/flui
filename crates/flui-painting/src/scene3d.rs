@@ -20,22 +20,27 @@ mod environment_map;
 mod glb;
 mod light;
 mod mesh;
+mod mesh_joints;
 mod model;
 mod morph;
 mod placement;
 mod radiance;
 mod scene;
+mod second_uvs;
 mod shown;
 mod skin;
 mod surface;
+mod texture_wrap;
+mod vertex_color;
 
 pub use alpha::AlphaMode;
 pub use bvh::{CardHit, MeshBvh, MeshHit, Ray3d, SceneHit};
 pub use camera::{Camera3d, Projection3d};
 pub use environment_map::EnvironmentMap;
-pub use glb::{GlbError, MAX_GLB_PRIMITIVES, MAX_GLB_TOTAL_VERTICES};
+pub use glb::{GlbError, MAX_GLB_PRIMITIVES, MAX_GLB_TOTAL_VERTICES, ModelFile3d, NeededFile3d};
 pub use light::{MAX_PUNCTUAL_LIGHTS, PointLight3d, PunctualLight3d, SpotLight3d};
 pub use mesh::{Mesh3d, MeshError, Vertex3d};
+pub use mesh_joints::{MAX_VERTEX_JOINTS, MeshJoints, VertexJoints};
 pub use model::{Animation3d, Model3d, ModelPart3d, ModelPose3d};
 pub use morph::{MorphTarget3d, MorphWeights3d, VertexOffset3d};
 pub use radiance::{EnvironmentMapError, RadianceSh9};
@@ -43,6 +48,9 @@ pub use scene::{
     Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d, MAX_SURFACE_DEPTH, MeshInstance3d,
     PbrMaterial, Scene3d, SurfaceContent, SurfaceDepthError, SurfacePicture,
 };
+pub use second_uvs::{MaterialMap, MaterialMaps, SecondMaps};
 pub use shown::ShownPart;
-pub use skin::{SkinPose3d, VertexJoints};
+pub use skin::SkinPose3d;
 pub use surface::{LayerSurface, MeshSurfaceId};
+pub use texture_wrap::TextureWrap;
+pub use vertex_color::VertexColor3d;

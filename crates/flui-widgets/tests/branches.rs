@@ -40,6 +40,8 @@ mod focus;
 mod kept;
 #[path = "branches/left.rs"]
 mod left;
+#[path = "branches/prefix.rs"]
+mod prefix;
 #[path = "branches/restored.rs"]
 mod restored;
 #[path = "branches/run_starts.rs"]
@@ -117,19 +119,38 @@ enum PageRoute {
     Item { id: u32 },
 }
 
-/// How many printings run first, and what the one after them does.
+/// How many comparisons and printings run first, and what the one after them does.
 type Hook = (u32, Box<dyn FnOnce()>);
 
 thread_local! {
-    /// What a printing of a [`Hooked`] runs: a prefix that navigates.
+    /// What a comparison or a printing of a [`Hooked`] runs: a prefix that navigates.
     static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
     /// Whether [`App::open`] shows the branches with `Branches`.
     static KEEPS: Cell<bool> = const { Cell::new(false) };
 }
 
-/// A prefix parameter that runs [`HOOK`] when it is printed.
-#[derive(Debug, Clone, PartialEq)]
+/// A prefix parameter that runs [`HOOK`] when it is compared or printed.
+#[derive(Debug, Clone)]
 struct Hooked(u32);
+
+impl Hooked {
+    fn run_hook() {
+        match HOOK.take() {
+            Some((0, hook)) => hook(),
+            Some((left, hook)) => HOOK.set(Some((left - 1, hook))),
+            None => {}
+        }
+    }
+}
+
+impl PartialEq for Hooked {
+    fn eq(&self, other: &Self) -> bool {
+        Self::run_hook();
+        self.0 == other.0
+    }
+}
+
+impl Eq for Hooked {}
 
 impl FromStr for Hooked {
     type Err = std::num::ParseIntError;
@@ -141,11 +162,7 @@ impl FromStr for Hooked {
 
 impl fmt::Display for Hooked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match HOOK.take() {
-            Some((0, hook)) => hook(),
-            Some((left, hook)) => HOOK.set(Some((left - 1, hook))),
-            None => {}
-        }
+        Self::run_hook();
         write!(f, "{}", self.0)
     }
 }
@@ -820,7 +837,7 @@ fn a_branch_with_a_prefix_parameter_comes_back_for_its_own_value() {
     assert_eq!(app.stack(), ["/user/7", "/user/3"]);
 }
 
-/// A branched run is of one printed prefix: an edit to another value of it
+/// A branched run is of one value of its prefix: an edit to another value of it
 /// starts a run of its own, and does not bring back what the first parked.
 #[test]
 fn a_branched_run_is_taken_over_by_its_own_value_alone() {
@@ -1085,7 +1102,7 @@ fn a_branch_that_a_popup_parks_comes_back_whole() {
     assert_eq!(resolved(waits), Poll::Pending);
 }
 
-/// Edits whose routes navigate as they print, at whichever printing: each
+/// Edits whose routes navigate as they are compared or printed, at any point: each
 /// branch is parked once, and the run shown is of one.
 #[test]
 fn a_prefix_that_navigates_leaves_each_branch_once() {
@@ -1111,7 +1128,7 @@ fn a_prefix_that_navigates_leaves_each_branch_once() {
     let mut ran = 0;
     for case in 0..70 {
         let (edit, detour, parked) = (case / 10, case / 2 % 5, case % 2 == 1);
-        for printing in 0.. {
+        for point in 0.. {
             let mut app = App::open(&[]);
             app.push("/item/1");
             app.go("/user/7");
@@ -1123,7 +1140,7 @@ fn a_prefix_that_navigates_leaves_each_branch_once() {
             let fired = Rc::new(Cell::new(false));
             let (hooked, fires) = (router.clone(), Rc::clone(&fired));
             HOOK.set(Some((
-                printing,
+                point,
                 Box::new(move || {
                     fires.set(true);
                     detours[detour](&hooked);
@@ -1136,7 +1153,7 @@ fn a_prefix_that_navigates_leaves_each_branch_once() {
             }
             ran += 1;
             app.settle();
-            let case = format!("edit {edit}, detour {detour}, {parked}, printing {printing}");
+            let case = format!("edit {edit}, detour {detour}, {parked}, point {point}");
             check_branches(&mut app, &case);
         }
     }

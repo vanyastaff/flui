@@ -51,13 +51,15 @@ use std::time::{Duration, Instant};
 
 use fastrand::Rng;
 use flui_protocol::arguments::{ArgumentForm, ArgumentValues};
-use flui_protocol::audit::{AuditRule, NotChecked};
+use flui_protocol::audit::AuditRule;
+use flui_protocol::emulation::TextScale;
 use flui_protocol::locator::{Locator, LocatorParams};
-use flui_protocol::method;
+use flui_protocol::method::{self, Method as _};
 use flui_protocol::tree::{ElementId, ElementRef, Node, Tree, WindowId};
+use flui_protocol::window::Environment;
 use flui_protocol::wire::ActionName;
 
-pub use defects::Defect;
+pub use defects::{Audits, Defect, Unchecked};
 pub use rounds::{Growth, Repeated};
 pub use sample::{Sample, Samples};
 pub use screen::Mix;
@@ -113,7 +115,8 @@ type Takes<'a, T> = dyn Fn(&T) -> bool + 'a;
 pub struct Sight<'s> {
     /// The window the search is in.
     pub window: WindowId,
-    /// What the search tried before this; `None` as a run of the app opens.
+    /// What the search tried before this; `None` as a run of the app opens, and again once the search
+    /// [audited](Explore::audits) the screen: what the app did meanwhile was no step's.
     pub after: Option<Tried<'s>>,
 }
 
@@ -164,6 +167,8 @@ pub struct Explore<'a> {
     conditions: Conditions<'a>,
     /// The rules every screen is held to; none where no screen is audited.
     audits: Option<Vec<AuditRule>>,
+    /// The size of text each different screen is audited at beside its own.
+    larger_text: Option<TextScale>,
     interrupt: Interrupt,
     watched: Option<Box<Watches<'a>>>,
     seen: Option<Box<Sees<'a>>>,
@@ -188,6 +193,7 @@ impl<'a> Explore<'a> {
             runs: 200,
             conditions: Conditions::default(),
             audits: None,
+            larger_text: None,
             interrupt: Interrupt::new(),
             watched: None,
             seen: None,
@@ -287,7 +293,8 @@ impl<'a> Explore<'a> {
     }
 
     /// Show `see` the app as each run of it opens, and again after every step the run goes on from:
-    /// one that was taken, one that missed its element or was refused its values, a wait. For a
+    /// one that was taken, one that missed its element or was refused its values, a wait. With
+    /// [`Self::audits`] it is shown once more when the search audited the screen, after no step. For a
     /// caller that measures or audits what the steps lead to, by any call of the [`Driver`].
     ///
     /// The step a run ends with is not shown where it fails or the app leaves under it, and what a
@@ -310,6 +317,19 @@ impl<'a> Explore<'a> {
     /// [`Defect::is_seen_again`] tells whether the way told led there again.
     pub fn audits(mut self, rules: impl IntoIterator<Item = AuditRule>) -> Self {
         self.audits = Some(rules.into_iter().collect());
+        self
+    }
+
+    /// Of the [audits](Self::audits), have one of each different screen with every text `scale` times its size, as
+    /// a person has it who set that in the settings of the system: by the rules a layout breaks as its text grows
+    /// ([`AuditRule::LAYOUT`]), those of them that were asked for. A defect the app shows as it is, is told as
+    /// that alone; the way to one of the others [ends](Defect::text_scale) in the step that sets the size.
+    ///
+    /// The search then goes on with the text as it was. What fails meanwhile is a failure like any other, a condition
+    /// of the test's own ([`Self::holds`]) among it, which is asked of the screen at that size too.
+    pub fn at_larger_text(mut self, scale: TextScale) -> Self {
+        self.audits.get_or_insert_default();
+        self.larger_text = Some(scale);
         self
     }
 
@@ -341,8 +361,8 @@ impl<'a> Explore<'a> {
     ///     .holds_throughout("the list never grows shorter", || {
     ///         let mut before = 0;
     ///         move |window: &mut Window<'_>| {
-    ///             let rows = window.locate(Locator::identifier("row")).matches();
-    ///             let rows = rows.map_err(|error| error.to_string())?.matches.len();
+    ///             let rows = window.matches(Locator::identifier("row"));
+    ///             let rows = rows.map_err(|error| error.to_string())?.len();
     ///             if std::mem::replace(&mut before, rows) > rows {
     ///                 return Err(format!("{rows} rows are left"));
     ///             }
@@ -418,7 +438,7 @@ impl<'a> Explore<'a> {
             met: VecDeque::new(),
             found: Vec::new(),
             shortened: Duration::ZERO,
-            defects: Defects::default(),
+            defects: Defects::with(self.larger_text),
         };
         let mut in_vain = 0;
         let cut_short = loop {
@@ -465,6 +485,9 @@ impl<'a> Explore<'a> {
         });
         // Met on the way to a defect, once the time to shorten a failure was over.
         self.keep_all(&mut search);
+        // What the app shows as it is comes first.
+        let mut defects = search.defects;
+        (defects.found).sort_by_key(|defect| defect.text_scale.is_some());
         Ok(Exploration {
             seed: self.seed,
             steps: search.taken,
@@ -477,10 +500,9 @@ impl<'a> Explore<'a> {
             unread_heap: search.unread_heap,
             ways_back: search.ways_back,
             found: search.found,
-            audits: search.defects.audits,
-            defects: search.defects.found,
-            not_checked: search.defects.not_checked.into_values().collect(),
-            truncated: search.defects.truncated,
+            audits: defects.audits,
+            audits_at_larger_text: defects.at_larger_text,
+            defects: defects.found,
             cut_short,
         })
     }
@@ -497,11 +519,13 @@ impl<'a> Explore<'a> {
 
     /// Whether the exploration has done or found all it may.
     fn is_over(&self, search: &Search, began: Instant) -> bool {
-        search.taken >= self.steps
-            || search.found.len() >= self.failures
-            || self
-                .lasting
-                .is_some_and(|lasting| began.elapsed() >= lasting)
+        search.taken >= self.steps || search.found.len() >= self.failures || self.is_late(began)
+    }
+
+    /// Whether the time of the search is over.
+    fn is_late(&self, began: Instant) -> bool {
+        self.lasting
+            .is_some_and(|lasting| began.elapsed() >= lasting)
     }
 
     /// Explore one run of the app, until something is wrong, it leaves, or it has nothing new to show.
@@ -511,13 +535,7 @@ impl<'a> Explore<'a> {
         let mut run = match Run::open(driver, self.patience, &self.conditions)? {
             Opened::Run(run) => run,
             Opened::Wrong(violation) => {
-                search.come_upon(Failed {
-                    violation,
-                    path: Vec::new(),
-                    idle: Vec::new(),
-                    given: BTreeMap::new(),
-                    guess: None,
-                });
+                search.come_upon(Failed::after(rounds::Path::default(), violation));
                 return Ok(());
             }
         };
@@ -534,14 +552,16 @@ impl<'a> Explore<'a> {
         search.places.append(&mut run.take_places());
         let mut here = run.shown(&self.mix);
         search.map.opened(&here);
-        let mut path: Vec<Step> = Vec::new();
-        self.audit(search, &mut run, &here, &path)?;
+        let mut path = rounds::Path::default();
+        match self.audit(search, &mut run, here, &mut path, began)? {
+            Some(there) => here = there,
+            None => return Ok(()),
+        }
+        if self.audits.is_some() {
+            see_anew(&mut self.seen, &mut run);
+        }
         // Whether something may have changed since the last audit.
         let mut is_unaudited = false;
-        // The places in it of the steps that could not be taken.
-        let mut idle = Vec::new();
-        // What those with arguments gave, by theirs.
-        let mut given = BTreeMap::new();
         let mut dull = 0;
         // Whether the step before was hurried. What comes of the next one is then no news of the screen it
         // was chosen on, which may be gone.
@@ -551,7 +571,9 @@ impl<'a> Explore<'a> {
             if self.interrupt.is_raised() {
                 return Err(run::interrupted());
             }
-            let next = search.map.choose(&mut search.rng, &here, !path.is_empty());
+            let next = search
+                .map
+                .choose(&mut search.rng, &here, !path.steps.is_empty());
             let Some(Next::Offer { offer, element }) = next else {
                 break;
             };
@@ -603,17 +625,17 @@ impl<'a> Explore<'a> {
             // One that could not be taken took its time all the same, and is run again with the others. One
             // that would have reached what is left alone was not tried, and is no step of anything.
             let step = step.filter(|_| came != Came::Barred);
-            path.extend(step.clone());
+            path.steps.extend(step.clone());
             let is_missed = matches!(came, Came::Missed(_) | Came::Refused);
             if step.is_some() && is_missed {
-                idle.push(path.len() - 1);
+                path.idle.push(path.steps.len() - 1);
             }
             let values = run.take_values();
             if let Some(step) = &step
                 && !values.is_empty()
             {
                 search.gave(what.of, step, &came);
-                given.insert(path.len() - 1, values);
+                path.given.insert(path.steps.len() - 1, values);
             }
             tell(&mut self.watched, search.progress());
             let was_worth_it = match (came, step) {
@@ -635,14 +657,9 @@ impl<'a> Explore<'a> {
                         .then(|| search.map.way_to(here.place()))
                         .flatten();
                     let guess =
-                        way.map(|way| way.into_iter().chain(path.last().cloned()).collect());
-                    search.come_upon(Failed {
-                        violation,
-                        path,
-                        idle,
-                        given,
-                        guess,
-                    });
+                        way.map(|way| way.into_iter().chain(path.steps.last().cloned()).collect());
+                    let failed = Failed::after(path, violation);
+                    search.come_upon(Failed { guess, ..failed });
                     return Ok(());
                 }
                 (Came::Taken { .. }, Some(_)) if is_hurried => {
@@ -670,10 +687,7 @@ impl<'a> Explore<'a> {
                         search.map.see(&there) || new_places > 0
                     };
                     here = there;
-                    if !is_silent || is_unaudited {
-                        self.audit(search, &mut run, &here, &path)?;
-                        is_unaudited = false;
-                    }
+                    is_unaudited |= !is_silent;
                     was_worth_it
                 }
                 (Came::Barred | Came::Missed(None) | Came::Refused | Came::Taken { .. }, _) => {
@@ -684,48 +698,145 @@ impl<'a> Explore<'a> {
                     // It may have changed by itself while the step waited.
                     is_unaudited |= there.place() != here.place();
                     here = there;
-                    if is_unaudited {
-                        self.audit(search, &mut run, &here, &path)?;
-                        is_unaudited = false;
-                    }
                     search.map.see(&here) || new_places > 0
                 }
             };
             dull = if was_worth_it { 0 } else { dull + 1 };
+            if std::mem::take(&mut is_unaudited) {
+                match self.audit(search, &mut run, here, &mut path, began)? {
+                    Some(there) => here = there,
+                    None => return Ok(()),
+                }
+                if self.audits.is_some() {
+                    see_anew(&mut self.seen, &mut run);
+                }
+            }
         }
         // A hurried step was the last one, and what it came to is still to be read.
         if in_haste {
             let came = run.rest()?;
             search.places.append(&mut run.take_places());
             if let Came::Missed(Some(violation)) = came {
-                search.come_upon(Failed {
-                    violation,
-                    path,
-                    idle,
-                    given,
-                    guess: None,
-                });
+                search.come_upon(Failed::after(path, violation));
             } else if !matches!(came, Came::Left) {
                 let there = run.shown(&self.mix);
-                self.audit(search, &mut run, &there, &path)?;
+                self.audit(search, &mut run, there, &mut path, began)?;
             }
         }
         Ok(())
     }
 
-    /// Audit the screen `run` is on, where [`Self::audits`] asked for it. `path` led there.
+    /// Audit the screen `run` is on, where [`Self::audits`] asked for it, and each different one with
+    /// [larger text](Self::at_larger_text) too. `path` led there. The screen the search goes on from; none where
+    /// this run is over.
     fn audit(
         &self,
         search: &mut Search,
         run: &mut Run<'_, '_>,
-        here: &Shown,
-        path: &[Step],
-    ) -> Result<()> {
+        here: Shown,
+        path: &mut rounds::Path,
+        began: Instant,
+    ) -> Result<Option<Shown>> {
         let Some(rules) = &self.audits else {
-            return Ok(());
+            return Ok(Some(here));
         };
-        let looked = search.defects.look(rules, run, here, path, None);
-        looked.map(drop)
+        search.defects.look(rules, run, &here, &path.steps, None)?;
+        match self.larger_text {
+            Some(scale)
+                if !self.is_late(began)
+                    && !defects::of_layout(rules).is_empty()
+                    && search.defects.is_new_at_larger_text(&here) =>
+            {
+                self.audit_at(scale, rules, search, run, here, path)
+            }
+            _ => Ok(Some(here)),
+        }
+    }
+
+    /// Lay the screen `run` is on out with its text at `scale`, audit it, and give it its own text back. What goes
+    /// wrong is found as after any step.
+    fn audit_at(
+        &self,
+        scale: TextScale,
+        rules: &[AuditRule],
+        search: &mut Search,
+        run: &mut Run<'_, '_>,
+        here: Shown,
+        path: &mut rounds::Path,
+    ) -> Result<Option<Shown>> {
+        let window = run.window();
+        let serves = run.driver().serves(method::EmulationSetPreferences::NAME);
+        let own = if serves {
+            let own = run.driver().window(window).environment();
+            own.map(own_size).map_err(|error| error.to_string())
+        } else {
+            Err("the app lets no size of text be set".to_owned())
+        };
+        let own = match own {
+            Ok(own) if own != Some(scale) => own,
+            Ok(_) => {
+                let why = "the app was started with text of that size".to_owned();
+                search.defects.at_larger_text.went_unanswered(why);
+                return Ok(Some(here));
+            }
+            Err(why) => {
+                search.defects.at_larger_text.went_unanswered(why);
+                return Ok(Some(here));
+            }
+        };
+        let (larger, back) = (Step::text_scale(Some(scale)), Step::text_scale(own));
+        let mut at_scale = path.steps.clone();
+        if let Some(last) = at_scale.last_mut() {
+            // It was waited for, or the screen was not audited.
+            last.hurried = false;
+        }
+        at_scale.push(larger.clone());
+        let came = run.take(&larger, true)?;
+        // What ran is no news of the step before, nor of the next.
+        search.places.append(&mut run.take_places());
+        match came {
+            Came::Taken { .. } => {
+                search.defects.look(rules, run, &here, &at_scale, None)?;
+            }
+            Came::Wrong(violation) | Came::Missed(Some(violation)) => {
+                path.steps = at_scale;
+                search.come_upon(Failed::after(std::mem::take(path), violation));
+                return Ok(None);
+            }
+            Came::Left => return Ok(None),
+            Came::Missed(None) | Came::Refused | Came::Barred => {
+                let why = "the app did not take another size of text".to_owned();
+                search.defects.at_larger_text.went_unanswered(why);
+                // Nobody knows which size it has now.
+                return Ok(None);
+            }
+        }
+        // The window on top is another one: the one with larger text would keep it.
+        if run.window() != window {
+            return Ok(None);
+        }
+        let came = run.take(&back, true)?;
+        search.places.append(&mut run.take_places());
+        if let Came::Wrong(violation) | Came::Missed(Some(violation)) = came {
+            path.steps = at_scale;
+            path.steps.push(back);
+            search.come_upon(Failed::after(std::mem::take(path), violation));
+            return Ok(None);
+        }
+        // An app that keeps the larger text is not the one the steps so far lead to.
+        if !matches!(came, Came::Taken { .. }) || run.window() != window {
+            return Ok(None);
+        }
+        let there = run.shown(&self.mix);
+        if there.in_view != here.in_view {
+            // The text of another size left a trace: a way that leads on from here leads by it.
+            path.steps = at_scale;
+            path.steps.push(back);
+        }
+        if there.place() != here.place() {
+            search.map.see(&there);
+        }
+        Ok(Some(there))
     }
 
     /// Shorten the ways to the defects, as failures are shortened: a list of steps is one more way where the
@@ -765,6 +876,11 @@ impl<'a> Explore<'a> {
                 until,
             };
             let guess = search.map.way_to(search.defects.seen_on(nth));
+            let resized = steps
+                .last()
+                .filter(|_| search.defects.found[nth].text_scale.is_some());
+            let guess =
+                guess.map(|way| way.into_iter().chain(resized.cloned()).collect::<Vec<_>>());
             let guess = guess.filter(|guess| guess.len() < steps.len());
             let defects = &mut search.defects;
             let shows = |steps: &[Step]| -> std::result::Result<_, Stop<Error>> {
@@ -1135,6 +1251,25 @@ pub struct Progress {
     pub ways: Option<usize>,
 }
 
+/// The size of text a caller set in a window that shows `environment`.
+fn own_size(environment: Environment) -> Option<TextScale> {
+    environment.emulated?.text_scale
+}
+
+/// Show whoever looks the app again, after a look of the exploration's own.
+fn see_anew(seen: &mut Option<Box<Sees<'_>>>, run: &mut Run<'_, '_>) {
+    if let Some(see) = seen {
+        let window = run.window();
+        see(
+            &Sight {
+                window,
+                after: None,
+            },
+            run.driver(),
+        );
+    }
+}
+
 /// Tell whoever watches.
 fn tell(watched: &mut Option<Box<Watches<'_>>>, progress: Progress) {
     if let Some(watch) = watched {
@@ -1440,21 +1575,16 @@ pub struct Exploration {
     pub ways_back: usize,
     /// What went wrong, each failure once, and no more than were [looked for](Explore::failures).
     pub found: Vec<Found>,
-    /// The looks at a screen the app answered an audit of. With none, that no [defect](Self::defects) is told says
-    /// nothing.
+    /// The [audits](Explore::audits) of the screens as the app shows them.
     #[serde(default)]
-    pub audits: u32,
+    pub audits: Audits,
+    /// Those with [larger text](Explore::at_larger_text), of each different screen once.
+    #[serde(default)]
+    pub audits_at_larger_text: Audits,
     /// What is wrong with the screens it came by, each kind of defect once, in the order they were come
-    /// upon: only with [`Explore::audits`].
+    /// upon, and then those [larger text](Explore::at_larger_text) alone shows: only with [`Explore::audits`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub defects: Vec<Defect>,
-    /// The rules of the audits that did not run, or not over all of a screen, each with why it was so first: that
-    /// such a rule names no defect is not that there is none.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub not_checked: Vec<NotChecked>,
-    /// The most findings one audit counted and did not carry.
-    #[serde(default)]
-    pub truncated: u32,
     /// What ended the exploration before its time: the word of whoever [waited for it](Explore::interruptible),
     /// or, when something was found by then, the app that did not start again or the connection that broke.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1509,12 +1639,23 @@ impl fmt::Display for Exploration {
         for defect in &self.defects {
             write!(f, "\ndefect: {defect}")?;
         }
-        for skipped in &self.not_checked {
-            let rule = skipped.rule.name();
-            write!(f, "\nnot checked everywhere: {rule}, {}", skipped.reason)?;
-        }
-        if self.truncated > 0 {
-            write!(f, "\na screen has {} findings more", self.truncated)?;
+        for (audits, at) in [
+            (&self.audits, ""),
+            (&self.audits_at_larger_text, " with larger text"),
+        ] {
+            if let Some(why) = &audits.why_unanswered {
+                write!(
+                    f,
+                    "\n{} audits{at} went unanswered: {why}",
+                    audits.unanswered
+                )?;
+            }
+            for Unchecked { rule, reason, .. } in &audits.not_checked {
+                write!(f, "\nnot checked everywhere{at}: {}, {reason}", rule.name())?;
+            }
+            if audits.truncated > 0 {
+                write!(f, "\na screen{at} has {} findings more", audits.truncated)?;
+            }
         }
         let lists = [
             ("nothing came of", &self.silent),
@@ -1770,10 +1911,14 @@ mod tests {
     #[test]
     fn a_test_waits_where_the_exploration_did() {
         let taps = |name: &str| {
-            format!("driver.top_window()?.locate(Locator::identifier(\"{name}\")).tap()?;")
+            format!(
+                "driver.top_window()?.act::<method::ElementTap>\
+                 (TapParams::new(Locator::identifier(\"{name}\")))?;"
+            )
         };
         let tries = |name: &str| {
-            let tried = taps(name).replace(".tap()?;", ".timeout((5)).tap();");
+            let limited = ".options(GestureOptions::default().timeout_ms(5)));";
+            let tried = taps(name).replace(")?;", limited);
             format!("let _ = {tried}")
         };
         let ends = |last: &'static [&'static str]| {

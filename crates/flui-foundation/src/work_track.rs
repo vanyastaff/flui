@@ -2,8 +2,9 @@
 //! (ADR-0603).
 //!
 //! A [`WorkTrack`] is a ring of [`WorkEvent`]s: one for each build of a view, each layout and each
-//! paint of a render object, and one for a whole run of the owners. Whoever measures makes one and gives a
-//! `Weak` of it to what writes; the writers write while a strong handle lives.
+//! paint of a render object, one around each pass over the tree, and one for a whole run of the
+//! owners. Whoever measures makes one and gives a `Weak` of it to what writes; the writers write
+//! while a strong handle lives.
 //!
 //! The track is cut into segments, a segment being one run of the owners in a frame. A segment's
 //! events are closed as [`WorkEntry`]s, which never change once closed and go whole when the ring
@@ -31,13 +32,17 @@ pub const ENTRY_EVENTS: usize = 8192;
 pub enum WorkKind {
     /// The build of a view.
     Build = 0,
-    /// The layout of a render object, its children's included.
+    /// The layout of a render object, its children's included; and the pass around all of them.
     Layout = 1,
     /// The paint of a render object's own content: its children paint after it, as events of
-    /// their own.
+    /// their own. And the pass around all of them.
     Paint = 2,
-    /// A phase of the frame.
+    /// The whole of a window's run for a frame, over all the others.
     Phase = 3,
+    /// The assembly of what an accessibility reader is told of the tree.
+    Semantics = 4,
+    /// What was painted made the scene that is shown: its patch applied, and the version published.
+    Scene = 5,
 }
 
 /// The index of a [`Subject`] in its track's table, the same for the life of the track.
@@ -172,6 +177,8 @@ pub struct WorkRead {
     pub entries: Vec<WorkEntry>,
     /// How many entries after the one asked from the ring took back before this read.
     pub dropped: u64,
+    /// Whether entries after these were left for the next read.
+    pub has_more: bool,
 }
 
 /// A closed entry as the ring keeps it: where its events are, not the events.
@@ -295,6 +302,13 @@ impl WorkTrack {
         }
     }
 
+    /// Opens the event of a pass over the tree, which holds those of the nodes it visits: `name` is
+    /// what a reader is shown.
+    #[must_use = "the event is written when the guard drops"]
+    pub fn open_pass(&self, kind: WorkKind, name: &'static str) -> OpenWork<'_> {
+        self.open(kind, self.subject(SubjectKey::Phase(name), name, None))
+    }
+
     /// Writes an event for work a caller timed itself: it began at `began` and took `spent`.
     pub fn record(&self, kind: WorkKind, subject: SubjectId, began: Instant, spent: Duration) {
         self.write(kind, subject, self.depth.get(), began, spent);
@@ -343,6 +357,16 @@ impl WorkTrack {
         }
     }
 
+    /// The number of the oldest segment the ring still holds an entry of, or of the next one where it
+    /// holds none.
+    #[must_use]
+    pub fn oldest_segment(&self) -> u64 {
+        let ring = self.ring.borrow();
+        ring.closed
+            .front()
+            .map_or(ring.last_segment.saturating_add(1), |entry| entry.segment)
+    }
+
     /// The closed entries after `since`, oldest first: at most `max_entries` of them, and no more
     /// than hold `max_events` together, though always one where one is there.
     #[must_use]
@@ -355,6 +379,7 @@ impl WorkTrack {
         let mut read = WorkRead {
             entries: Vec::new(),
             dropped: first_held.saturating_sub(since.saturating_add(1)),
+            has_more: false,
         };
         let mut start = 0_usize;
         let mut taken = 0_usize;
@@ -363,6 +388,7 @@ impl WorkTrack {
             if entry.seq > since {
                 let fits = taken + entry.events <= max_events || read.entries.is_empty();
                 if read.entries.len() == max_entries || !fits {
+                    read.has_more = true;
                     break;
                 }
                 taken += entry.events;

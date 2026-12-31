@@ -1,50 +1,27 @@
-//! Shared pipeline builders, clamped samplers, and single-source pass encoding
-//! for vertex-less fullscreen `BlendState::REPLACE` filter passes.
+//! The pipeline builders and the sampler that vertex-less fullscreen `BlendState::REPLACE` passes share.
 
 use crate::{
     device::{
-        encoder::FrameEncoder,
         pipeline_descriptor::{PipelineDescriptor, Stage},
         pipeline_device::PipelineDevice,
         pipeline_table::{GroupLayout, PipelineLayout},
         shader::Shader,
     },
-    graph::PassTarget,
-    resources::uniform_pool::{UniformPool, UniformSlice},
     shaders::ShaderText,
 };
 
-/// Shared `ClampToEdge` nearest and bilinear samplers reused across all
-/// fullscreen filter pipelines in a `PipelineSet`.
-///
-/// Cloning a `wgpu::Sampler` increments an internal reference count without
-/// allocating a new driver sampler object, so sharing one pair per pipeline set
-/// replaces ten identical `create_sampler` calls with two.
-#[derive(Clone, Debug)]
-pub(crate) struct FilterSamplers {
-    pub(crate) nearest: wgpu::Sampler,
-    pub(crate) linear: wgpu::Sampler,
-}
-
-impl FilterSamplers {
-    pub(crate) fn new(device: &wgpu::Device) -> Self {
-        let make = |label: &'static str, filter: wgpu::FilterMode| {
-            device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some(label),
-                address_mode_u: wgpu::AddressMode::ClampToEdge,
-                address_mode_v: wgpu::AddressMode::ClampToEdge,
-                address_mode_w: wgpu::AddressMode::ClampToEdge,
-                mag_filter: filter,
-                min_filter: filter,
-                mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-                ..Default::default()
-            })
-        };
-        Self {
-            nearest: make("FLUI Filter Nearest Sampler", wgpu::FilterMode::Nearest),
-            linear: make("FLUI Filter Linear Sampler", wgpu::FilterMode::Linear),
-        }
-    }
+/// The sampler of the filters that read between texels, bilinear and clamped to the edge, which they share.
+pub(crate) fn filter_sampler(device: &wgpu::Device) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("FLUI Filter Linear Sampler"),
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        address_mode_w: wgpu::AddressMode::ClampToEdge,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+        ..Default::default()
+    })
 }
 
 /// Inputs for compiling a single-entry vertex-less fullscreen replace pipeline.
@@ -120,107 +97,18 @@ pub(crate) fn create_fullscreen_replace_pipeline(
     )
 }
 
-/// Inputs for encoding a vertex-less fullscreen filter pass with the canonical
-/// 3-binding group-0 layout (`0`: uniform block, `1`: source 2D texture view,
-/// `2`: sampler).
-#[derive(Clone, Copy)]
-pub(crate) struct SingleSourceFilterPass<'a> {
-    pub(crate) label: &'static str,
-    pub(crate) pipeline: &'a wgpu::RenderPipeline,
-    pub(crate) bind_group_layout: &'a GroupLayout,
-    pub(crate) sampler: &'a wgpu::Sampler,
-    pub(crate) uniform_bytes: &'a [u8],
-    pub(crate) source: &'a wgpu::TextureView,
-    pub(crate) target: &'a PassTarget,
-}
-
-/// The group of the canonical layout: the uniforms, the texture a pass reads, and how.
-pub(crate) fn single_source_bind_group(
-    device: &wgpu::Device,
-    label: &'static str,
-    layout: &GroupLayout,
-    uniforms: &UniformSlice,
-    source: &wgpu::TextureView,
-    sampler: &wgpu::Sampler,
-) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some(label),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniforms.as_binding_resource(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(source),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-        ],
-    })
-}
-
-/// Allocate `pass.uniform_bytes` from `uniform_pool`, bind group 0, and encode a
-/// 3-vertex fullscreen replace render pass into `encoder`.
-pub(crate) fn encode_single_source_filter(
-    pass: SingleSourceFilterPass<'_>,
-    uniform_pool: &mut UniformPool,
-    device: &wgpu::Device,
-    encoder: &mut FrameEncoder,
-) {
-    let uniform_slice = uniform_pool.alloc(pass.uniform_bytes);
-    encoder.count_bind_group_creations(1);
-    let bind_group = single_source_bind_group(
-        device,
-        pass.label,
-        pass.bind_group_layout,
-        &uniform_slice,
-        pass.source,
-        pass.sampler,
-    );
-    let mut render_pass = encoder.begin_render_pass(
-        pass.label,
-        &wgpu::RenderPassDescriptor {
-            label: None,
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &pass.target.view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: pass.target.ops,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        },
-    );
-    render_pass.set_pipeline(pass.pipeline);
-    render_pass.set_bind_group(0, &bind_group, &[]);
-    render_pass.draw(0..3, 0..1);
-}
-
 #[cfg(test)]
 mod tests {
     #[cfg(feature = "testing")]
     #[test]
-    fn pipeline_set_shares_clamped_filter_samplers() {
+    fn the_filters_share_one_sampler() {
         let device = crate::tests::support::noop_device();
         let set = crate::tests::support::pipeline_set(&device, wgpu::TextureFormat::Rgba8UnormSrgb);
         let filters = set.filters(&device);
 
-        let nearest = &filters.color_matrix().sampler;
-        assert_eq!(nearest, &filters.color_chain().sampler);
-        assert_eq!(nearest, &filters.morphology().sampler);
-        assert_eq!(nearest, &filters.advanced_blend().nearest_sampler);
-
         let linear = &filters.blur().sampler;
         assert_eq!(linear, &filters.lut().sampler);
         assert_eq!(linear, &filters.resample().sampler);
-        assert_eq!(linear, &filters.advanced_blend().linear_sampler);
-        assert_ne!(nearest, linear);
     }
 
     #[test]
@@ -232,7 +120,6 @@ mod tests {
             ("PRESENT_TRANSFORM", shaders::PRESENT_TRANSFORM),
             ("MIPMAP_DOWNSAMPLE", shaders::MIPMAP_DOWNSAMPLE),
             ("BLUR", shaders::BLUR),
-            ("COLOR_CHAIN", shaders::COLOR_CHAIN),
             ("COLOR_MATRIX", shaders::COLOR_MATRIX),
             ("LUT_1D", shaders::LUT_1D),
             ("LUT_3D", shaders::LUT_3D),
@@ -251,6 +138,8 @@ mod tests {
             );
         }
         for (name, shader) in [
+            ("COLOR_MATRIX", shaders::COLOR_MATRIX),
+            ("MORPHOLOGY", shaders::MORPHOLOGY),
             ("LUT_1D", shaders::LUT_1D),
             ("LUT_3D", shaders::LUT_3D),
             ("RESAMPLE", shaders::RESAMPLE),

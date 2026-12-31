@@ -23,9 +23,9 @@ use flui_painting::paint::{FragmentShader, ImageShader};
 use rustc_hash::FxHasher;
 
 use super::{
-    AdvancedShapeOp, BackdropOp, DrawItem, DrawRun, DrawSegment, ExternalSource, FilterOp,
-    ImageFilterPass, PathShadowOp, PendingOpacityLayer, RecordedRun, ScissorRect, ShaderFill,
-    ShaderFillGeometry, ShaderFillPaint, Silhouette,
+    BackdropOp, DrawItem, DrawRun, DrawSegment, ExternalSource, FilterOp, ImageFilterPass,
+    PathShadowOp, PendingOpacityLayer, RecordedRun, ScissorRect, ShaderFill, ShaderFillGeometry,
+    ShaderFillPaint, Silhouette,
 };
 use crate::record::clip_chain::ClipForm;
 use crate::record::glyph_quad::GlyphQuad;
@@ -55,9 +55,9 @@ impl PrintedIr {
                 DrawItem::Segment(segment) => self.segment(depth, segment),
                 DrawItem::Backdrop(op) => self.backdrop(depth, op),
                 DrawItem::OpacityLayer(layer) => self.layer(depth, layer),
-                DrawItem::AdvancedShape(op) => self.advanced_shape(depth, op),
                 DrawItem::PathShadow(op) => self.path_shadow(depth, op),
                 DrawItem::Filter(op) => self.filter(depth, op),
+                DrawItem::PicturePart(part) => self.line(depth, format_args!("{part:?}")),
                 DrawItem::Spatial(op) => self.spatial(depth, op),
             }
         }
@@ -261,7 +261,7 @@ impl PrintedIr {
         for (_, span) in segment.gradient_spans(run) {
             let (blend, coverage) = (span.blend, span.single_coverage);
             self.line(depth, format_args!("blend {blend:?} {coverage:?}"));
-            if let Some(indices) = &span.mesh {
+            if let Some(indices) = span.mesh() {
                 let indices = &segment.gradient_mesh_indices[in_memory(indices)];
                 let drawn = vertices_drawn(&segment.gradient_mesh_vertices, indices);
                 self.line(
@@ -321,7 +321,7 @@ impl PrintedIr {
                     format_args!("paint {} uv_box={uv_box:?}", ProgramText(shader)),
                 );
             }
-            ShaderFillPaint::Mask(shader) => {
+            ShaderFillPaint::Mask { shader, .. } => {
                 self.line(depth, format_args!("mask {}", ProgramText(shader)));
             }
             ShaderFillPaint::Gradient(gradient) => {
@@ -330,6 +330,7 @@ impl PrintedIr {
             ShaderFillPaint::Patches(patches) => {
                 self.line(depth, format_args!("{patches:?}"));
             }
+            ShaderFillPaint::Pen(pen) => self.line(depth, format_args!("{pen:?}")),
         }
         match &fill.geometry {
             geometry @ (ShaderFillGeometry::Box | ShaderFillGeometry::Patches) => {
@@ -351,6 +352,9 @@ impl PrintedIr {
                     format_args!("over a mesh {blend:?} indices={} {drawn}", indices.len()),
                 );
             }
+            // The place is the cache's own and tells two recordings of one scene apart.
+            ShaderFillGeometry::Lines(_) => self.line(depth, format_args!("over a line mesh")),
+            ShaderFillGeometry::Area(_) => self.line(depth, format_args!("over an area mesh")),
             ShaderFillGeometry::Tiles(place) => {
                 self.line(
                     depth,
@@ -369,12 +373,14 @@ impl PrintedIr {
             depth,
             format_args!(
                 "Backdrop {:?} output={:?} within={:?} scissor={} group={group:?} lens={:?} \
+                 coloring={:?} \
                  clip={:?}",
                 op.blend,
                 op.output_bounds,
                 op.layer_clip_bounds,
                 Scissor(op.scissor),
                 op.lens,
+                op.coloring,
                 op.clip
             ),
         );
@@ -385,13 +391,12 @@ impl PrintedIr {
         self.line(
             depth,
             format_args!(
-                "Layer opacity={} {:?} bounds={:?} content={:?} coloring={:?} filters={:?} \
+                "Layer opacity={} {:?} bounds={:?} content={:?} filters={:?} \
                  clip={:?} half={:?} shown_as={:?} shared={:?}",
                 layer.opacity,
                 layer.blend,
                 layer.bounds,
                 layer.content,
-                layer.coloring,
                 layer.filters,
                 layer.composite_clip,
                 layer.half,
@@ -401,14 +406,6 @@ impl PrintedIr {
         );
         self.items(depth + 1, &layer.items);
         self.segment(depth + 1, &layer.final_segment);
-    }
-
-    fn advanced_shape(&mut self, depth: usize, op: &AdvancedShapeOp) {
-        self.line(
-            depth,
-            format_args!("Blended {:?} bounds={:?}", op.mode, op.device_bounds),
-        );
-        self.segment(depth + 1, &op.segment);
     }
 
     fn path_shadow(&mut self, depth: usize, op: &PathShadowOp) {
@@ -447,7 +444,7 @@ impl PrintedIr {
             depth,
             format_args!(
                 "Filter needs={:?} source={:?} content={:?} input={:?} output={:?} origin={:?} \
-                 size={:?} shown_as={:?} shared={:?} clip={:?}",
+                 size={:?} shown_as={:?} shared={:?} clip={:?} picture={:?}",
                 op.required_input_bounds,
                 op.source_support,
                 op.content_bounds,
@@ -457,7 +454,8 @@ impl PrintedIr {
                 op.fb_dim,
                 op.shown_as,
                 op.shared,
-                op.composite_clip
+                op.composite_clip,
+                op.picture
             ),
         );
         self.passes(depth + 1, &op.passes);
@@ -490,16 +488,15 @@ impl PrintedIr {
         self.line(
             depth,
             format_args!(
-                "{kind} at={:?} {:?} viewport={:?} logical={:?} pixel_exact={} clamped={} \
-                 scissor={} clip={:?}",
-                op.origin_and_x,
-                op.axis_y,
+                "{kind} at={:?} viewport={:?} logical={:?} clamped={} \
+                 scissor={} clip={:?} shown_as={:?}",
+                op.place,
                 op.viewport_px,
                 op.logical_size,
-                op.pixel_exact,
                 op.clamped,
                 Scissor(op.scissor),
-                op.clip
+                op.clip,
+                op.shown_as
             ),
         );
         match &op.payload {

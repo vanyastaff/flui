@@ -48,7 +48,7 @@ impl DrawBatcher {
     /// snapped to the device grid with quarter-pixel `SubpixelBin`s. Under a
     /// moving scale or rotation, a
     /// rotated, sheared or non-uniform transform, or above that size, vector
-    /// glyphs are canonical 3-channel MSDF slots (`MSDF_CANONICAL_SIZE`)
+    /// glyphs are 3-channel MSDF slots (`MSDF_CANONICAL_SIZE`, or finer: ADR-0620)
     /// placed at exact floating-point coordinates, so a zoom or a spin asks
     /// the atlas for the same keys on every frame. A colour glyph keeps its
     /// colour image on either route; on the device grid a colour glyph of a
@@ -112,7 +112,11 @@ impl DrawBatcher {
         // adds the whole pixels first, so a chunk recorded at one whole pixel
         // and replayed at another, and a carried translation in every frame of
         // its motion, place glyphs from the same bits (ADR-0304 §9, ADR-0425 §3).
-        let route = ParagraphRoute::of(state, position);
+        let route = if paragraph.is_along() {
+            ParagraphRoute::along(state, position)
+        } else {
+            ParagraphRoute::of(state, position)
+        };
         let mut recorder = ParagraphRecorder::new(target, state, atlas, draw);
         for run in runs {
             let key = match recorder
@@ -138,7 +142,14 @@ impl DrawBatcher {
                 GlyphInk::Text => run.fill().unwrap_or(fill),
                 GlyphInk::Silhouette => fill,
             };
-            let run_fill = recorder.run_fill(run_fill, &run_route, font_size);
+            // Along a line the space of a glyph's quad is turned with it, and that of a gradient is
+            // the paragraph's: one colour stands for the gradient there.
+            let run_fill = match run_fill {
+                GlyphFill::Gradient(gradient) if paragraph.is_along() => {
+                    RunFill::color(gradient.flat())
+                }
+                _ => recorder.run_fill(run_fill, &run_route, font_size),
+            };
             match run_route {
                 GlyphRoute::Grid(grid) => recorder.grid_run(&run, key, grid, run_fill),
                 GlyphRoute::Field { linear, origin } => {
@@ -222,7 +233,7 @@ const fn slot_page(kind: GlyphSlotKind) -> GlyphPage {
     GlyphPage::new(match kind {
         GlyphSlotKind::Mask => GlyphPageKind::Mask,
         GlyphSlotKind::Color => GlyphPageKind::Color,
-        GlyphSlotKind::Msdf => GlyphPageKind::Msdf,
+        GlyphSlotKind::Msdf(fineness) => GlyphPageKind::Msdf(fineness),
         GlyphSlotKind::Stripes => GlyphPageKind::Stripes,
     })
 }

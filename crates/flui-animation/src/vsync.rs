@@ -98,7 +98,7 @@ impl VsyncRegistration {
             let mut inner = owner.borrow_mut();
             let active_tick = inner.active_tick;
             if let Some(registered) = inner.controllers.get_mut(&self.slot) {
-                // A fresh run started while this registry is delivering a frame
+                // A run started while this registry is delivering a frame
                 // anchors to that frame's timestamp, so an already-visited
                 // controller (such as an enclosing scrollable accepting a
                 // nested fling residual) advances on the very next frame rather
@@ -107,7 +107,7 @@ impl VsyncRegistration {
                     let probe = registered.controller.walk_probe();
                     if probe.live_running
                         && probe.generation != registered.last_gen
-                        && matches!(probe.start, RunStart::Fresh)
+                        && matches!(probe.start, RunStart::Fresh | RunStart::AtOnce)
                     {
                         let now = tick.time(probe.behavior);
                         registered.last_gen = probe.generation;
@@ -208,6 +208,7 @@ impl RegisteredController {
                         elapsed: last.elapsed.saturating_sub(elapsed),
                     }
                 }
+                (RunStart::AtOnce, _) => RunAnchor::Ahead,
                 _ => RunAnchor::Fresh,
             };
         }
@@ -229,7 +230,7 @@ impl RegisteredController {
             };
             RegistryWalkStep::Settling(self.controller.clone(), probe.generation, reason)
         } else if probe.live_running || resumed {
-            let elapsed = self.anchor.elapsed(now);
+            let elapsed = self.anchor.elapsed(now, tick.interval(probe.behavior));
             self.last_tick = Some(RegistryTick {
                 frame,
                 now,
@@ -254,6 +255,8 @@ struct RegistryTick {
 enum RunAnchor {
     Fresh,
     Resume(Duration),
+    /// One frame interval under way in its first frame.
+    Ahead,
     Established {
         at: AnimationTime,
         elapsed: Duration,
@@ -261,7 +264,17 @@ enum RunAnchor {
 }
 
 impl RunAnchor {
-    fn elapsed(&mut self, now: AnimationTime) -> Duration {
+    /// Where a run that is already on its way stands before its first frame here: `elapsed`, unless
+    /// it answers an input and no frame has shown it yet.
+    fn resume(controller: &AnimationController, elapsed: Duration) -> Self {
+        if elapsed.is_zero() && matches!(controller.walk_probe().start, RunStart::AtOnce) {
+            Self::Ahead
+        } else {
+            Self::Resume(elapsed)
+        }
+    }
+
+    fn elapsed(&mut self, now: AnimationTime, interval: Duration) -> Duration {
         match *self {
             Self::Fresh => {
                 *self = Self::Established {
@@ -269,6 +282,10 @@ impl RunAnchor {
                     elapsed: Duration::ZERO,
                 };
                 Duration::ZERO
+            }
+            Self::Ahead => {
+                *self = Self::Resume(interval);
+                self.elapsed(now, interval)
             }
             Self::Resume(elapsed) => {
                 *self = Self::Established { at: now, elapsed };
@@ -474,7 +491,7 @@ impl Vsync {
         controller: &AnimationController,
         elapsed: Duration,
     ) -> Result<VsyncRegistration, VsyncRegistrationError> {
-        self.try_register_with_anchor(controller, RunAnchor::Resume(elapsed))
+        self.try_register_with_anchor(controller, RunAnchor::resume(controller, elapsed))
     }
 
     fn try_register_with_anchor(
@@ -719,19 +736,32 @@ impl Vsync {
     /// presentation drives.
     #[must_use]
     pub fn runs_in_real_time(&self) -> bool {
+        self.real_time().unwrap_or(false)
+    }
+
+    /// Whether a run started here now gets the ticks its driver gives: nothing up the chain is
+    /// muted or closed. A run on a clock that stands still waits where it is.
+    #[must_use]
+    pub fn is_advancing(&self) -> bool {
+        self.real_time().is_some()
+    }
+
+    /// Whether the motion clock runs at its own rate; `None` where no tick comes, muted or closed
+    /// here or up the chain.
+    fn real_time(&self) -> Option<bool> {
         let mut registry = Rc::clone(&self.inner);
         let mut real_time = None;
         loop {
             let parent = {
                 let inner = registry.borrow();
                 if inner.closed || inner.muted {
-                    return false;
+                    return None;
                 }
                 real_time = real_time.or(inner.real_time);
                 inner.parent.as_ref().and_then(|seat| seat.owner.upgrade())
             };
             let Some(parent) = parent else {
-                return real_time.unwrap_or(false);
+                return Some(real_time.unwrap_or(false));
             };
             registry = parent;
         }
@@ -771,6 +801,11 @@ impl Vsync {
             };
             registry = parent;
         }
+    }
+
+    /// How many frames were delivered here.
+    pub(crate) fn frame(&self) -> u64 {
+        self.inner.borrow().frame
     }
 
     /// Whether the presentation this registry ticks for is building: the
@@ -1012,7 +1047,10 @@ impl Vsync {
                 for registered in inner.controllers.values_mut() {
                     // Published elapsed may precede a failed source's dispatched
                     // tick. Resume the actual sample, as an individual rebind does.
-                    registered.anchor = RunAnchor::Resume(registered.controller.last_elapsed());
+                    registered.anchor = RunAnchor::resume(
+                        &registered.controller,
+                        registered.controller.last_elapsed(),
+                    );
                     registered.last_gen = registered.controller.run_generation();
                     registered.last_tick = None;
                 }

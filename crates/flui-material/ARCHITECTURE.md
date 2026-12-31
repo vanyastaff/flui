@@ -30,8 +30,8 @@ Each `InkWell` owns its feedback (Compose's `Indication` model): a state layer
 whose colour goes to the one of the strongest active state at its `StateLayerAlpha`
 (a `ColorMotion`: the well states the run and the raster side draws it, so a
 fade costs a paint at its start and one at its end),
-and a short queue of waves, painted by a background `CustomPaint` under the
-child and clipped to the well's shape. A wave is recorded once, as the disc of its last
+and a short queue of waves, painted by that node (ADR-0593 §2) under the
+child, or over it with `ink_over_child`, and clipped to the well's shape. A wave is recorded once, as the disc of its last
 radius, and states its growth as a scale track and its fades as alpha tracks (an
 `InkMotion`) from the times of the press and of the release, so a press costs a paint at
 its start, one at its release, one at its end and, held past its growth, one as it rests.
@@ -45,10 +45,11 @@ from the well's `overlay_color` (alpha included), else the ambient
 `RippleConfiguration` colour or the theme's `on_surface` at the token alpha; a
 `RippleScope` without a configuration turns both parts off. Waves follow the
 press the tap recognizer shows: a wave starts at `on_tap_down` (at once when
-no rival holds the contact, else at the press timeout or the win) and ends with
+no rival holds the contact, else at the press timeout or the win; at the win alone
+while a tap nearer the contact would take a release, ADR-0595) and ends with
 `on_tap_up` or `on_tap_cancel`; the raw contact ends (the up, a primary
 release under another button, a pointer cancel) end it too. A second contact
-beside a pending tap grows no wave. `Pressed` is the node's from the down to
+beside a pending tap grows no wave. `Pressed` is the node's from the tap's down to
 the up, and an activation holds it 100 ms more (ADR-0322 §3). The state layer drops
 `Pressed` only while a wave carries it, and shows a held contact as pressed
 when no wave runs (reduced motion). An idle well attaches no painter, so it
@@ -284,22 +285,20 @@ own `AnimatedValue<f64>` when no `TabBarView` is attached, the attached view's
 `PageController::page()` while one is — so there is no offset write-back from
 the pager and no "index is changing" counter. `animate_to` commits the index at
 once and retargets the source (`animate_to_page` for a pager); `set_index`
-jumps it. A swipe moves the pager directly and the index commits only when the
-pager's scroll activity stops, to the page it rests on. The owned value runs on
+jumps it. A swipe, a key of the pages or a reveal moves the pager directly, and the index
+commits where the pager rests, to the page in sight. The controller does not ask who moved it: at
+the end of each frame in which the pager stopped or stands elsewhere it looks whether the pager
+scrolls and whether a finger holds it (`ScrollPosition::is_held`), and only a pager at rest
+commits. So a jump that stops a running tab animation commits nothing of the page it passed, a
+finger that catches the pages holds them (`a_finger_that_catches_the_pages_holds_them`), a view
+that left takes its look with it (`unmounting_the_view_mid_drag_keeps_the_index`), and index and
+position agree at every rest, which `the_tabs_and_their_pages_are_where_the_model_says` holds for
+random steps. A tap on the selected tab brings back pages a finger sent elsewhere
+(`TabController::go_to`); `animate_to` and `set_index` of the selected index change nothing, since
+an application may repeat them during a drag. The owned value runs on
 the `VsyncScope` clock that a `TabBar` or `DefaultTabController` binds, so
 reduced motion settles it on the next frame; a drag is direct manipulation and
-follows the finger under reduced motion too. Who moves the pager is one
-`PagerDriver` on the link an attachment makes: nobody, the user (a drag or its
-fling) or the controller, for the length of the call that moves it. Only the
-user letting go commits a page. While the controller itself moves the pager, a
-stop it causes (a jump interrupting a running tab animation) does not commit
-the interrupted page; a jump goes through the scroll controller so it stops
-that run instead of being overtaken by it. Beside the driver the link keeps
-whether the view that owns the pager is leaving, which its lifecycle sets: a
-drag the teardown ends commits nothing. A view mounted again on the controller
-makes a new link, so the leaving of the last one does not stop its swipes from
-committing; `a_view_mounted_again_commits_a_released_drag` fails with the
-leaving mark kept on the controller. A controller has one position
+follows the finger under reduced motion too. A controller has one position
 source, so it drives at most one mounted `TabBarView`: a second view on it is
 refused at build (an `ErrorView`) and the first keeps the pager. The owned value is taken out of its
 cell while it is driven, so a position listener that re-enters the controller
@@ -318,9 +317,8 @@ commands, and the `TabBar` on the same controller is their companion: it registe
 the controller's `CompanionLink` in `resolve_controller` and releases the registration
 in `dispose`, and each tab is a `SemanticsRole::Tab` node declaring an anchor made once
 per controller. The commands perform a private `TabStep` intent that `TabBarView`
-answers through `TabController::animate_to`, not `PageIntent`: the pager's own intent
-would move the pages, but the controller commits the selection only when the user lets
-go of the pager, so the selection would stay behind. A step past either end is a
+answers through `TabController::animate_to`, not `PageIntent`: the tab is selected at once, as a tap
+selects it, where the pager's own intent selects it once the page rests. A step past either end is a
 disabled action and the bar publishes no node for it
 (`the_end_tabs_have_no_step_beyond_them`); unmounting the bar unregisters it
 (`unmounting_the_tab_bar_unregisters_it`); a view with no bar is rejected by
@@ -496,6 +494,16 @@ which also apply at once.
 `plain_body_text_takes_the_theme_body_style_and_components_keep_theirs` (a
 body `Text` paints in `MaterialApp`'s red 48 px fallback without the
 publication; a `ListTile` title keeps `body_large`/`on_surface`).
+
+### An app bar's title is one line that grows as far as the bar has room
+
+`AppBar` publishes, over its title, a limit of one line with an ellipsis and a `MediaQuery` whose text
+sizing is at most the toolbar's height over the height of the title's line, and never below 1. The bar has a
+fixed height, so a title that wraps or grows past it is painted over what is under the bar. For the default bar
+and title that is twice the authored size, the growth WCAG 2.2 SC 1.4.4 asks for, where a fixed factor would not
+follow a taller bar. A sizing the platform answers size by size is left as it is, since it has no one factor.
+
+**Test** (`tests/app_bar.rs`): `a_title_grows_with_the_text_and_stays_on_one_line_in_the_bar`.
 
 ### A control's state colours are one record read at paint
 
@@ -828,7 +836,9 @@ in a 4 dp stop dot, drawn only while there is track at the end to mark. The circ
 widened by a stroke because its round caps reach half a stroke past each end; the circular
 indicator has no stop, since its track closes on the active arc. An indeterminate circular
 indicator is `flui-widgets`' `ActivityIndicator` in the primary color, and the circular wavy
-one samples the same `ActivityArc` motion, so there is one copy of that motion.
+one samples the same `ActivityArc` motion, so there is one copy of that motion. The arc and the two bars
+of the linear indicator are lines lit in parts (`LitLine`, ADR-0606): the raster side draws them while the
+UI thread is busy, with no frame of the tree. The wavy indicators are painted anew each frame.
 
 A wave travels one wavelength a second and its amplitude eases to zero over 500 ms at or below
 10 % and at or above 95 %. Under reduced motion it lies flat and still; an indeterminate

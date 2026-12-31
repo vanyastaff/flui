@@ -15,17 +15,20 @@
 //! Like its parts, it stores only data-plane identities (ADR-0027): the
 //! handlers live with the element that owns it.
 
-use flui_foundation::geometry::{Point, Rect};
+use std::rc::Rc;
+
 use flui_foundation::inspect::{Fields, Inspect};
+use flui_rendering::delegates::CustomPainter;
 use flui_rendering::layout::{Hit, Hooks, Render, RenderConfig, Through};
 
-use super::{FocusRingStyle, RenderListener, RenderMouseRegion};
-use crate::{RenderSemanticsAnnotations, SubtreeAnchor};
+use super::drawing::Drawing;
+use super::{FocusRingStyle, PaintOrder, RenderListener, RenderMouseRegion};
+use crate::{RenderSemanticsAnnotations, SubtreeAnchor, SurfaceOutline};
 
 /// A single-child box of its child's size that is hit as its pointer part
 /// says, carries the targets of its pointer and mouse parts on one hit
-/// entry, describes its semantics part and paints its focus ring over the
-/// child.
+/// entry, describes its semantics part, paints its drawing under or over the
+/// child and its focus ring over both.
 #[derive(Debug, RenderConfig)]
 pub struct RenderInteractive {
     #[affects(part)]
@@ -37,8 +40,12 @@ pub struct RenderInteractive {
     /// semantics has no part, and holds no room for one.
     #[affects(part = semantics)]
     semantics: Option<Box<RenderSemanticsAnnotations>>,
+    /// What the control draws beside its child. Out of line: a control draws only while a state
+    /// or a press shows.
+    #[affects(part = paint)]
+    drawing: Option<Box<Drawing>>,
     #[affects(paint)]
-    focus_ring: Option<Box<FocusRingStyle>>,
+    focus_ring: Option<Box<(FocusRingStyle, SurfaceOutline)>>,
     #[affects(none)]
     anchor: Option<SubtreeAnchor>,
 }
@@ -52,6 +59,7 @@ impl RenderInteractive {
             pointer,
             mouse: None,
             semantics: None,
+            drawing: None,
             focus_ring: None,
             anchor: None,
         }
@@ -73,11 +81,24 @@ impl RenderInteractive {
         self
     }
 
-    /// The same, with a focus ring in `style` painted over the child, inside
-    /// the box.
+    /// The same, with `painter` drawing in the box, under the child or over it as `order` says,
+    /// and under the focus ring. The object reads nothing of the painter but its picture: where
+    /// the painter is hit, its cursor and its semantics are not asked (ADR-0593 §2).
     #[must_use]
-    pub fn with_focus_ring(mut self, style: Option<FocusRingStyle>) -> Self {
-        self.focus_ring = style.map(Box::new);
+    pub fn with_drawing(
+        mut self,
+        painter: Option<Rc<dyn CustomPainter>>,
+        order: PaintOrder,
+    ) -> Self {
+        self.drawing = painter.map(|painter| Box::new(Drawing::new(painter, order)));
+        self
+    }
+
+    /// The same, with a focus ring in the style given painted over the child,
+    /// inside the outline given.
+    #[must_use]
+    pub fn with_focus_ring(mut self, ring: Option<(FocusRingStyle, SurfaceOutline)>) -> Self {
+        self.focus_ring = ring.map(Box::new);
         self
     }
 
@@ -107,6 +128,12 @@ impl RenderInteractive {
     pub fn semantics(&self) -> Option<&RenderSemanticsAnnotations> {
         self.semantics.as_deref()
     }
+
+    /// The painter of what the control draws, if it draws.
+    #[must_use]
+    pub fn painter(&self) -> Option<&Rc<dyn CustomPainter>> {
+        self.drawing.as_deref().and_then(Drawing::painter)
+    }
 }
 
 impl Inspect for RenderInteractive {
@@ -125,6 +152,8 @@ impl Inspect for RenderInteractive {
             .default(&false);
         out.field("has_semantics_part", &self.semantics.is_some())
             .default(&false);
+        out.field("has_drawing", &self.drawing.is_some())
+            .default(&false);
         out.field("focus_ring", &self.focus_ring.is_some())
             .default(&false);
         // The semantics part's own description, so the `Configuration` seam sees what it
@@ -140,14 +169,20 @@ impl Render for RenderInteractive {
 
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
         .fills_without_child()
-        // The ring is painted after the child and inside the box, so a
+        // The ring is painted after the child and inside its outline, so a
         // neighbour painted later cannot cover it.
         .paint(|shown, ctx| {
+            let drawing = shown.node.drawing.as_deref();
+            if let Some(drawing) = drawing {
+                drawing.paint_at(PaintOrder::UnderChild, ctx);
+            }
             ctx.paint_child();
-            if let Some(style) = shown.node.focus_ring.as_deref() {
-                let rect = Rect::from_origin_size(Point::ZERO, shown.size);
+            if let Some(drawing) = drawing {
+                drawing.paint_at(PaintOrder::OverChild, ctx);
+            }
+            if let Some((style, outline)) = shown.node.focus_ring.as_deref() {
                 let ratio = ctx.device_pixel_ratio();
-                style.paint_inside(ctx.canvas(), rect, ratio);
+                style.paint_inside(ctx.canvas(), outline.resolve(shown.size), ratio);
             }
         })
         .hit(|node| Hit::behind_child(node.pointer.behavior()))

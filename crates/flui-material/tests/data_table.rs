@@ -11,13 +11,14 @@
 //! them from the ambient localizations, and a test with checkboxes reads each name before its
 //! end, whose audit finds no unnamed control.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_material::{
     DataCell, DataColumn, DataRow, DataTable, DataTableThemeData, Theme, ThemeData,
 };
-use flui_objects::{RenderAlign, RenderPadding, RenderParagraph};
+use flui_objects::{RenderAlign, RenderPadding, RenderParagraph, RenderTable};
+use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::{Checked, Role};
 use flui_rendering::layout::Mounted;
 use flui_sdk::geometry::{Rect, Size};
@@ -28,7 +29,8 @@ use flui_sdk::rendering::objects::TrackSize;
 use flui_sdk::widgets::{Text, WidgetState, WidgetStateProperty, WidgetStates};
 use flui_testing::fixture::Constrain;
 use flui_testing::log_capture::capture;
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
+use flui_testing::scenario::gesture::tap_at;
+use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
 
 use crate::common;
 
@@ -332,8 +334,6 @@ pub fn the_checkboxes_are_named_in_the_ambient_language() {
 }
 
 pub fn a_data_row_min_height_above_default_expands_max_height_without_panicking() {
-    use flui_objects::RenderTable;
-
     let table = DataTable::new(
         vec![text_column("Name")],
         vec![DataRow::new(vec![text_cell("Ada")])],
@@ -343,7 +343,7 @@ pub fn a_data_row_min_height_above_default_expands_max_height_without_panicking(
     let mut t = mount(ThemeData::light(), table);
     let size = t
         .frame()
-        .only::<RenderTable>()
+        .only::<Mounted<RenderTable>>()
         .expect("mounted table")
         .size
         .expect("laid out");
@@ -424,7 +424,7 @@ pub fn each_builder_of_a_look_does_what_the_field_of_the_theme_does() {
         (
             "decoration",
             |table| table.decoration(BoxDecoration::with_color(Color::RED)),
-            |look| look.decoration = Some(BoxDecoration::with_color(Color::RED)),
+            |look| look.decoration = Some(BoxDecoration::with_color(Color::RED).into()),
         ),
         (
             "data_row_color",
@@ -610,4 +610,120 @@ pub fn only_rows_of_another_length_are_told_of() {
         let told = log.count_containing("one cell per column");
         assert_eq!(told, warnings, "{cells} cells: {log}");
     }
+}
+
+/// A row and the heading are as tall as their wrapped text needs, and no taller than a height the
+/// application gives.
+///
+/// Red-check: keep a row, or the heading, at its least height.
+/// ```diff
+/// src/data_table/table_look.rs
+/// -        .unwrap_or_else(|| grown(DEFAULT_DATA_ROW_HEIGHT))
+/// +        .unwrap_or(DEFAULT_DATA_ROW_HEIGHT)
+/// ```
+/// ```diff
+/// src/data_table/table_look.rs
+/// -        given_heading_height.unwrap_or_else(|| grown(DEFAULT_HEADING_ROW_HEIGHT));
+/// +        given_heading_height.unwrap_or(DEFAULT_HEADING_ROW_HEIGHT);
+/// ```
+pub fn a_row_is_as_tall_as_its_wrapped_text() {
+    let long = "one two three four five six seven eight nine ten eleven twelve";
+    let heading = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda";
+    let table = || {
+        let column = text_column(heading).column_width(TrackSize::Fixed(120.0));
+        let rows = vec![DataRow::new(vec![text_cell(long)])];
+        DataTable::new(vec![column], rows)
+    };
+    let mut t = mount(ThemeData::light(), table());
+    for (text, least) in [(heading, 56.0), (long, 48.0)] {
+        let (cell, glyphs) = (cell(&mut t, text), label(&mut t, text));
+        assert!(glyphs.height() > least, "{text}: {glyphs:?} wraps");
+        assert!(
+            cell.top() <= glyphs.top() && glyphs.bottom() <= cell.bottom(),
+            "{text}: {glyphs:?} in {cell:?}"
+        );
+    }
+    t.finish();
+
+    let given = table().heading_row_height(60.0).data_row_max_height(50.0);
+    let mut t = mount(ThemeData::light(), given);
+    assert_eq!(cell(&mut t, heading).height(), 60.0);
+    assert_eq!(cell(&mut t, long).height(), 50.0);
+    t.finish_unchecked("the heights the application gave cut the text");
+}
+
+/// A table wraps its text in its window first, and one that is still wider is scrolled sideways to
+/// its last column.
+///
+/// Red-check: lay the table out as wide as its lines; scroll it along the other axis.
+/// ```diff
+/// src/data_table.rs
+/// -            .wraps_first(true)
+/// ```
+/// ```diff
+/// src/data_table.rs
+/// -            .scroll_direction(Axis::Horizontal)
+/// +            .scroll_direction(Axis::Vertical)
+/// ```
+pub fn a_table_wider_than_its_window_scrolls_to_its_last_column() {
+    let sides = |t: &mut Tester| {
+        let table = t.frame().only::<Mounted<RenderTable>>().expect("one table");
+        let table = table.rect().expect("laid out");
+        (table.left(), table.right())
+    };
+    let long = "a text of so many words that they do not stand in one line of this window";
+    let table = DataTable::new(
+        vec![text_column("Name"), text_column("Town")],
+        vec![DataRow::new(vec![text_cell(long), text_cell("London")])],
+    );
+    let mut t = mount(ThemeData::light(), table);
+    assert_eq!(sides(&mut t), (0.0, 400.0), "the text wraps");
+    t.finish();
+
+    let columns = ["Name", "Town", "Total"]
+        .map(|label| text_column(label).column_width(TrackSize::Fixed(200.0)));
+    let row = DataRow::new(["Ada", "London", "12"].map(text_cell).to_vec());
+    let mut t = mount(
+        ThemeData::light(),
+        DataTable::new(columns.to_vec(), vec![row]),
+    );
+    assert_eq!(sides(&mut t), (0.0, 600.0), "past the window");
+    let finger = HeldPointer::touch();
+    let at = |x: f64| LogicalPoint { x, y: 80.0 };
+    finger.press(&mut t, at(350.0));
+    finger.sweep(&mut t, &[at(250.0), at(150.0), at(50.0)]);
+    finger.release(&mut t);
+    assert_eq!(sides(&mut t), (-200.0, 400.0), "the last column shows");
+    t.finish();
+}
+
+/// A tap at the edge of a row selects it, though the cell there is shorter than its row.
+///
+/// Red-check: leave a cell as tall as its content, in the middle of its row.
+/// ```diff
+/// src/data_table.rs
+/// -            .default_vertical_alignment(TableCellVerticalAlignment::IntrinsicHeight);
+/// +            .default_vertical_alignment(TableCellVerticalAlignment::Middle);
+/// ```
+pub fn a_tap_at_the_edge_of_a_grown_row_selects_it() {
+    let selected = Rc::new(Cell::new(false));
+    let told = Rc::clone(&selected);
+    let long = "one two three four five six seven eight nine ten eleven twelve";
+    let columns = ["Notes", "Name"]
+        .map(|label| text_column(label).column_width(TrackSize::Fixed(120.0)))
+        .to_vec();
+    let row = DataRow::new(vec![text_cell(long), text_cell("Ada")])
+        .on_select_changed(move |_ctx, select| told.set(select));
+    let table = DataTable::new(columns, vec![row]).show_checkbox_column(false);
+    let mut t = mount(ThemeData::light(), table);
+    let (tall, name) = (cell(&mut t, long), label(&mut t, "Ada"));
+    assert!(tall.height() > 100.0, "{tall:?}");
+    assert!((name.center().y - tall.center().y).abs() < 1.0, "centred");
+    let edge = LogicalPoint {
+        x: name.center().x,
+        y: tall.top() + 4.0,
+    };
+    t.perform(&tap_at(edge));
+    assert!(selected.get());
+    t.finish();
 }

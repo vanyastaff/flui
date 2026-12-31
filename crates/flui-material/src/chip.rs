@@ -3,25 +3,14 @@
 //! trailing delete affordance.
 //! The leading and trailing edges are those of the ambient `Directionality`.
 //!
-//! # Container: `CustomPaint` foreground border, `Material` fill
+//! # Container
 //!
-//! [`Material`] fills, clips, and elevates but paints no border side (see
-//! [`MaterialShape`]'s docs) — the same gap [`crate::OutlinedButton`] left
-//! unpainted. [`Chip`]'s outline is load-bearing (the base chip has no fill
-//! at all — its default color is transparent, so the
-//! stroke is the only visible container boundary), so this crate draws it
-//! directly: a [`flui_sdk::widgets::CustomPaint`] wraps the [`Material`] subtree
-//! with a `foreground_painter` that strokes the resolved [`MaterialShape`]
-//! as a decorated box paints its border
-//! (`shape::paint_outlined`), the approach this crate's
-//! `checkbox::CheckboxPainter` (private) already established for a stroked
-//! rounded shape, extended from a fixed-size leaf painter to a
-//! child-sized container border. `CustomPaint` sizes to its child when one
-//! is present, so the border painter always strokes at the exact size the
-//! `Material`/`InkWell`/content subtree settles on.
+//! The outline is the [`Material`]'s side ([`Material::side`]): the base chip has no fill, so the
+//! line is the only edge it shows.
 
 use std::any::Any;
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 use flui_sdk::foundation::CreationSite;
 use flui_sdk::painting::paint::{Paint, Path};
@@ -48,8 +37,9 @@ use flui_sdk::{
 use crate::color_scheme::ColorScheme;
 use crate::ink_well::InkWell;
 use crate::material::Material;
-use crate::shape::{MaterialShape, paint_outlined};
+use crate::shape::MaterialShape;
 use crate::theme::Theme;
+use crate::tooltip::Tooltip;
 
 /// The container's target height when its content fits within it.
 pub(crate) const CHIP_HEIGHT: f64 = 32.0;
@@ -375,11 +365,8 @@ type FilterChipSelectCallback = Rc<dyn Fn(&mut flui_sdk::view::EventContext<'_>,
 /// - **Custom `delete_icon` widget override** — the delete affordance
 ///   always renders the M3 default glyph (`cancel` for [`Chip`], `clear` for
 ///   [`FilterChip`]).
-/// - **Delete-button tooltip** — Flutter shows `deleteButtonTooltipMessage`
-///   as the tooltip and names the delete button's node with it, falling back
-///   to `MaterialLocalizations.deleteButtonTooltip`. Here the node is named by
-///   [`WidgetsMessages::DELETE`](flui_sdk::widgets::WidgetsMessages::DELETE) and no
-///   tooltip shows; there is no `delete_button_tooltip_message` override.
+/// - **`delete_button_tooltip_message`**: the delete button's tooltip and name are always the
+///   ambient [`WidgetsMessages::DELETE`](flui_sdk::widgets::WidgetsMessages::DELETE).
 /// - **`focus_node`/`autofocus`** — [`InkWell`] itself has no `autofocus`
 ///   hook yet, matching every other selection-control's own deferred list.
 /// - **Avatar/delete-icon box constraints** — the avatar
@@ -609,14 +596,11 @@ impl Chip {
             .description(Description::container(role).identifier(self.identifier.clone()))
             .press(press);
 
-        CustomPaint::new()
-            .foreground_painter(ChipBorderPainter { side, shape })
-            .child(
-                Material::new()
-                    .color(background_color)
-                    .shape(shape)
-                    .child(ink_well),
-            )
+        Material::new()
+            .color(background_color)
+            .shape(shape)
+            .side(side)
+            .child(ink_well)
             .boxed()
     }
 }
@@ -909,14 +893,11 @@ impl StatelessView for FilterChip {
             });
         }
 
-        CustomPaint::new()
-            .foreground_painter(ChipBorderPainter { side, shape })
-            .child(
-                Material::new()
-                    .color(background_color)
-                    .shape(shape)
-                    .child(ink_well),
-            )
+        Material::new()
+            .color(background_color)
+            .shape(shape)
+            .side(side)
+            .child(ink_well)
     }
 }
 
@@ -929,7 +910,7 @@ impl StatelessView for FilterChip {
 /// `deleteButtonTooltipMessage`, which falls back to
 /// `MaterialLocalizations.deleteButtonTooltip`. Here `label`, that localized
 /// text, names it through the glyph's label, which a labelled icon gives the
-/// button it sits in; no tooltip shows (see [`Chip`]'s docs' deferrals). Off,
+/// button it sits in, and shows as its [`Tooltip`]. Off,
 /// it is a disabled button that takes no tap.
 fn delete_button(
     glyph: IconData,
@@ -941,7 +922,7 @@ fn delete_button(
     let mut button = InkWell::new()
         .child(IconTheme::new(
             IconThemeData::default().size(CHIP_ICON_SIZE).color(color),
-            Icon::new(glyph).semantic_label(label),
+            Icon::new(glyph).semantic_label(label.clone()),
         ))
         .shape(MaterialShape::Stadium)
         .enabled(enabled)
@@ -949,7 +930,7 @@ fn delete_button(
     if enabled {
         button = button.on_tap(move |ctx| on_deleted(ctx));
     }
-    button.boxed()
+    Tooltip::new(label, button).boxed()
 }
 
 /// Assembles a chip's `leading? / label / delete?` content row. Shared by
@@ -1001,27 +982,6 @@ fn chip_content_constraints(padding: EdgeInsets, label_padding: EdgeInsets) -> B
     )
 }
 
-/// Paints the ring around a chip's resolved [`MaterialShape`] ([`paint_outlined`]), see the
-/// module docs' "Container" section for why this substitutes for
-/// [`Material`]'s own missing border-side paint path.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct ChipBorderPainter {
-    side: BorderSide,
-    shape: MaterialShape,
-}
-
-impl CustomPainter for ChipBorderPainter {
-    fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
-        paint_outlined(ctx, self.shape.to_rrect(ctx.size()), None, self.side);
-    }
-
-    fn should_repaint(&self, old_delegate: &dyn CustomPainter) -> bool {
-        (old_delegate as &dyn Any)
-            .downcast_ref::<Self>()
-            .is_none_or(|old| old != self)
-    }
-}
-
 /// Paints the settled (non-animated) checkmark [`FilterChip`] shows in its
 /// leading slot while selected — a relative-coordinate stroke path at its
 /// fully-settled shape (the full `start -> mid -> end` polyline, no animated
@@ -1049,16 +1009,11 @@ impl CustomPainter for ChipCheckmarkPainter {
         let stroke_width = 2.0 * cell / 24.0;
         let paint = Paint::stroke(self.color, stroke_width);
 
-        // The check is 75% of the cell, offset by 12.5% on both axes — see
-        // this struct's own doc comment.
-        let check_size = cell * 0.75;
-        let origin_offset = cell * 0.125;
-        let point = |dx: f64, dy: f64| Point::new(origin_offset + dx, origin_offset + dy);
-        let mut path = Path::new();
-        path.move_to(point(check_size * 0.15, check_size * 0.45));
-        path.line_to(point(check_size * 0.4, check_size * 0.7));
-        path.line_to(point(check_size * 0.85, check_size * 0.25));
-        canvas.draw_path(&path, &paint);
+        if cell == CHIP_ICON_SIZE {
+            canvas.draw_path(&CHIP_CHECK, &paint);
+        } else {
+            canvas.draw_path(&chip_check(cell), &paint);
+        }
     }
 
     fn should_repaint(&self, old_delegate: &dyn CustomPainter) -> bool {
@@ -1066,4 +1021,25 @@ impl CustomPainter for ChipCheckmarkPainter {
             .downcast_ref::<Self>()
             .is_none_or(|old| old != self)
     }
+}
+
+/// The check of a chip whose leading cell has the size every chip asks for: one path for all of
+/// them, which a repaint does not build again.
+static CHIP_CHECK: LazyLock<Path> = LazyLock::new(|| chip_check(CHIP_ICON_SIZE));
+
+/// The check in a leading cell of `cell`: 75% of it, offset by 12.5% on both axes.
+fn chip_check(cell: f64) -> Path {
+    let check_size = cell * 0.75;
+    let origin_offset = cell * 0.125;
+    let point = |dx: f64, dy: f64| {
+        Point::new(
+            origin_offset + check_size * dx,
+            origin_offset + check_size * dy,
+        )
+    };
+    let mut path = Path::new();
+    path.move_to(point(0.15, 0.45));
+    path.line_to(point(0.4, 0.7));
+    path.line_to(point(0.85, 0.25));
+    path
 }

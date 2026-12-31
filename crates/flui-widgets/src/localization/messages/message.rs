@@ -273,6 +273,17 @@ impl fmt::Display for MessageText {
     }
 }
 
+/// Shares the text of a scope's table; copies a pack's own text and one written for this resolve.
+impl From<MessageText> for Rc<str> {
+    fn from(text: MessageText) -> Self {
+        match text.0 {
+            Text::Static(text) => text.into(),
+            Text::Shared(text) => text,
+            Text::Owned(text) => text.into(),
+        }
+    }
+}
+
 impl PartialEq for MessageText {
     fn eq(&self, other: &Self) -> bool {
         self.as_str() == other.as_str()

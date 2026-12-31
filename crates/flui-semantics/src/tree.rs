@@ -741,21 +741,23 @@ impl SemanticsTree {
                 return Vec::new();
             };
             return match crate::accesskit_translation::published_text(text.config().attributes()) {
-                Some((_, identities)) if self.regions_hold_runs(text, identities.len()) => {
-                    identities.get(runs).map_or_default(<[_]>::to_vec)
+                Some(content) if self.regions_hold_runs(text, content.run_count()) => {
+                    runs.map_while(|run| content.run_identity(run)).collect()
                 }
                 _ => Vec::new(),
             };
         }
-        let Some((_, identities)) =
+        let Some(content) =
             crate::accesskit_translation::published_text(node.config().attributes())
         else {
             return Vec::new();
         };
-        if self.regions_hold_runs(node, identities.len()) {
+        if self.regions_hold_runs(node, content.run_count()) {
             Vec::new()
         } else {
-            identities.to_vec()
+            let mut listed = Vec::with_capacity(content.run_count());
+            listed.extend(content.run_identities().into_iter().flatten());
+            listed
         }
     }
 
@@ -793,13 +795,9 @@ impl SemanticsTree {
         let selection = node.config().document_selection()?;
         let position = |at: &crate::DocumentPosition| {
             let (_, text) = self.text_beneath(node, at.text())?;
-            let (content, runs) =
-                crate::accesskit_translation::published_text(text.config().attributes())?;
+            let content = crate::accesskit_translation::published_text(text.config().attributes())?;
             let position = content.position_at_or_before(at.byte())?;
-            Some(accesskit::TextPosition {
-                node: accesskit::NodeId(runs.get(position.run)?.as_u64()),
-                character_index: position.character,
-            })
+            crate::accesskit_translation::published_position(content, position)
         };
         Some(accesskit::TextSelection {
             anchor: position(selection.anchor())?,
@@ -928,6 +926,16 @@ impl SemanticsTree {
             && let Some(node) = self.node_mut_internal(id)
         {
             node.set_origin(origin);
+        }
+    }
+
+    /// Says that `rect` is what the clips above `id` leave of it, in its own space
+    /// ([`SemanticsNode::set_shown_rect`]); the rect it already has changes nothing.
+    pub fn set_shown_rect(&mut self, id: SemanticsId, rect: Rect<f64>) {
+        if self.get(id).is_some_and(|node| node.rect() != rect)
+            && let Some(node) = self.node_mut_internal(id)
+        {
+            node.set_shown_rect(rect);
         }
     }
 

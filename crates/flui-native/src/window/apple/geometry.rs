@@ -1805,8 +1805,12 @@ pub(crate) mod screen_edges {
     //! defers its edge gestures per edge rather than per rectangle (UIKit's
     //! `preferredScreenEdgesDeferringSystemGestures`).
 
-    use flui_foundation::geometry::Size;
-    use flui_platform::input::regions::{DeviceInputRegion, InputRegionKind};
+    use std::cell::RefCell;
+
+    use flui_foundation::geometry::{DevicePixelRatio, Size};
+    use flui_platform::input::regions::{DeviceInputRegion, InputRegion, InputRegionKind};
+
+    use crate::input::regions::ProjectedInputRegions;
 
     /// The window edges whose system gestures the application asks the OS to defer.
     #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1843,9 +1847,51 @@ pub(crate) mod screen_edges {
         }
     }
 
+    /// The exclusion regions a window was last given, and the edges they
+    /// reach in it.
+    #[derive(Debug, Default)]
+    pub(crate) struct EdgeDeferral {
+        projection: ProjectedInputRegions,
+        edges: DeferredEdges,
+    }
+
+    impl EdgeDeferral {
+        /// The edges the window defers.
+        pub(crate) const fn edges(&self) -> DeferredEdges {
+            self.edges
+        }
+
+        /// Take `regions` in a window of `size` points at `scale`: the edges
+        /// to defer from now on where they changed. The size alone changes
+        /// them too: a region a rotation left where it was may reach another
+        /// edge, or none. `cell` is not borrowed while a dropped region is
+        /// reported ([`ProjectedInputRegions::update_in`]).
+        pub(crate) fn update_in(
+            cell: &RefCell<Self>,
+            regions: &[InputRegion],
+            scale: DevicePixelRatio,
+            size: Size<f64>,
+        ) -> Option<DeferredEdges> {
+            let _ = ProjectedInputRegions::update_in(
+                cell,
+                |state| &mut state.projection,
+                regions,
+                scale,
+                None,
+            );
+            let window = Size::new(
+                scale.to_device(size.width).round() as i32,
+                scale.to_device(size.height).round() as i32,
+            );
+            let mut state = cell.borrow_mut();
+            let edges = DeferredEdges::of(state.projection.sent(), window);
+            (std::mem::replace(&mut state.edges, edges) != edges).then_some(edges)
+        }
+    }
+
     #[cfg(test)]
     mod tests {
-        use flui_foundation::geometry::{DevicePoint, DeviceRect};
+        use flui_foundation::geometry::{DevicePoint, DeviceRect, Rect};
 
         use super::*;
 
@@ -1887,6 +1933,34 @@ pub(crate) mod screen_edges {
                     right: true,
                 }
             );
+        }
+
+        /// A region that stays where it is while the window turns defers the
+        /// edges it reaches in the new size, and an unchanged window is told
+        /// nothing.
+        #[test]
+        fn a_turned_window_defers_the_edges_its_regions_reach_now() {
+            let cell = RefCell::new(EdgeDeferral::default());
+            let scale = DevicePixelRatio::try_new(2.0).expect("a ratio");
+            let strip = [InputRegion::new(
+                EXCLUSION,
+                Rect::from_xywh(0.0, 100.0, 400.0, 40.0),
+            )];
+            let update = |width, height| {
+                EdgeDeferral::update_in(&cell, &strip, scale, Size::new(width, height))
+            };
+            let left = DeferredEdges {
+                left: true,
+                ..DeferredEdges::default()
+            };
+            let both = DeferredEdges {
+                right: true,
+                ..left
+            };
+            assert_eq!(update(400.0, 800.0), Some(both));
+            assert_eq!(update(400.0, 800.0), None);
+            assert_eq!(update(800.0, 400.0), Some(left));
+            assert_eq!(cell.borrow().edges(), left);
         }
     }
 }

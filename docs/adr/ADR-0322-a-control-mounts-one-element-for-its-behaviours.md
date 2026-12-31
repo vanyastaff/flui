@@ -8,12 +8,18 @@
 - **Superseded-by:** [ADR-0407](ADR-0407-an-annotation-names-the-control-it-holds.md)
   for the node a control's description forms (§6, Accessibility): an annotation unless the
   control's Flutter counterpart is a container.
+- **Superseded-by:** [ADR-0593](ADR-0593-a-well-owns-its-ink-and-its-interactive-node-paints-it.md)
+  §2 for the clause that the node never takes a colour, a size or a shape (§1): a control gives it a
+  painter, of which it reads neither.
 - **Superseded-by:** [ADR-0494](ADR-0494-an-element-s-first-build-creates-its-render-object-configured-in-full.md)
   for the render object's creation and release (§4): the view creates it in the element's first build,
   after `init_state`, and gives it everything the view and the state configure, the handle a repaint
   goes through included, from the state it is lent, `create_render_object(&self, state, ctx)`; that
   build runs no `update_render_object`; and an element whose state never initialized has no render
   object, so nothing for `did_unmount_render_object` to release.
+- **Superseded-by:** [ADR-0595](ADR-0595-a-held-press-is-told-to-the-tap-a-release-would-run.md)
+  for when the node's own contact is a source of `Pressed` (§3): from the tap's down to its up or
+  cancellation, and not while a release would run a control inside it.
 - **Related:** [ADR-0023](ADR-0023-actions-shortcuts-seam.md) (the action chain a focused node
   records, which the node keeps writing);
   [ADR-0079](ADR-0079-keyboard-activation-and-focus-for-assistive-technology.md) (keyboard

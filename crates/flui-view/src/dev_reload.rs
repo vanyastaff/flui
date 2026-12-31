@@ -392,6 +392,9 @@ pub trait DevReloadHook: 'static {
 /// state in plain fields, `Rc` and `Cell`. An application that installs one draws every window
 /// on that thread, where others may draw on a thread of their own: a scene is lent for the call
 /// alone.
+///
+/// A host that drives a hook itself first calls `flui_painting::DisplayList::accept_from_other_images`,
+/// as `dev_scene` does: a library records its scenes with a framework of its own (ADR-0594 §2).
 pub trait DevSceneHook: 'static {
     /// Draw this frame, `width` by `height` physical pixels, by lending its scene to `render`.
     /// `true` when `render` succeeded: the host then skips the widget pipeline for this frame.

@@ -170,6 +170,14 @@ pub(crate) enum AgentError {
         /// Why, for people.
         reason: &'static str,
     },
+    /// Input is recorded, or a window is emulated, and the call asks for the other: a recording
+    /// tells no emulation, so its replay would lay the window out differently (ADR-0605). It
+    /// succeeds once the one that stands ends.
+    #[error("{reason}")]
+    RecordingAndEmulation {
+        /// Which one stands, for people.
+        reason: &'static str,
+    },
     /// The render tree was busy (a layout was in progress) when the hit-test
     /// asked for it; the same call can succeed after the frame.
     #[error("the render tree was busy")]
@@ -365,6 +373,7 @@ impl AgentError {
             | Self::NumbersSpent { .. }
             | Self::TreeBusy(_)
             | Self::DialogBusy
+            | Self::RecordingAndEmulation { .. }
             | Self::SnapshotBusy => ErrorCode::Busy,
             Self::InputPartial { failure, .. } | Self::AfterFocus(failure) => failure.code(),
             Self::InputFailed(answer) => answer.code,
@@ -422,6 +431,7 @@ impl AgentError {
             | Self::RuntimeLeasesFull
             | Self::DriverSeatTaken
             | Self::TreeBusy(_)
+            | Self::RecordingAndEmulation { .. }
             | Self::DialogBusy
             | Self::SnapshotBusy
             | Self::SnapshotTimedOut => Retry::Soon,
@@ -1751,7 +1761,8 @@ impl UiRuntime {
     ///
     /// An act's reading carries `act_ends`, the instant its act's promise runs
     /// out on the presentation's clock (its deadline, and the time its input
-    /// takes to play past it): an owner turn without a frame a frame's time
+    /// takes to play past it; for a semantics action, how long the frame that
+    /// takes its reading may be in coming): an owner turn without a frame a frame's time
     /// past it ([`STEP`]) answers without the reading
     /// ([`Self::expire_act_reads`]), unless a frame of the same wake follows
     /// it in a window that draws, whose end takes the reading

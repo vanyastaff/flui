@@ -1,7 +1,7 @@
 //! The kinds of children a render object has.
 
 use std::marker::PhantomData;
-use std::ops::Range;
+use std::ops::{Deref, Range};
 
 use flui_foundation::{Arity, Leaf, Single, Variable};
 
@@ -335,6 +335,28 @@ pub struct Kids<'p, D = BoxParentData> {
     _data: PhantomData<fn() -> D>,
 }
 
+impl<D> Kids<'_, D> {
+    /// The child `at` places after the next one, to be asked while it stays among them: for a box that
+    /// sizes all its columns before it lays out a cell, without a list of the children.
+    #[must_use]
+    pub fn peek(&self, at: usize) -> Option<Peek<'_, D>> {
+        let slot = self.slots.clone().nth(at)?;
+        Some(Peek(Kid::new(self.walk, slot)))
+    }
+}
+
+/// A child that is still among the [`Kids`]: it answers questions, and is laid out once they give it.
+#[derive(Debug)]
+pub struct Peek<'k, D = BoxParentData>(Kid<'k, D>);
+
+impl<'k, D> Deref for Peek<'k, D> {
+    type Target = Kid<'k, D>;
+
+    fn deref(&self) -> &Kid<'k, D> {
+        &self.0
+    }
+}
+
 impl<'p, D> Iterator for Kids<'p, D> {
     type Item = Kid<'p, D>;
 
@@ -344,6 +366,12 @@ impl<'p, D> Iterator for Kids<'p, D> {
 
     fn size_hint(&self) -> (usize, Option<usize>) {
         self.slots.size_hint()
+    }
+}
+
+impl<D> DoubleEndedIterator for Kids<'_, D> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.slots.next_back().map(|slot| Kid::new(self.walk, slot))
     }
 }
 

@@ -45,6 +45,7 @@ impl SemanticsOptions {
     const EXPLICIT_CHILD_NODES: u8 = 1 << 1;
     const EXCLUDE_DESCENDANTS: u8 = 1 << 2;
     const BLOCK_USER_ACTIONS: u8 = 1 << 3;
+    const SILENT_WHILE_IT_FITS: u8 = 1 << 4;
 
     #[inline]
     const fn contains(self, flag: u8) -> bool {
@@ -129,6 +130,13 @@ impl Semantics {
         direction: flui_foundation::geometry::AxisDirection,
     ) -> Self {
         self.scroll = Some((position, direction));
+        self
+    }
+
+    /// Describes nothing while the scroll source has nowhere to go.
+    pub(crate) fn silent_while_it_fits(mut self, silent: bool) -> Self {
+        self.options
+            .set(SemanticsOptions::SILENT_WHILE_IT_FITS, silent);
         self
     }
 
@@ -242,6 +250,13 @@ impl Semantics {
     #[must_use]
     pub fn value(mut self, value: impl AsRef<str>) -> Self {
         self.declared().set_value(value);
+        self
+    }
+
+    /// Set the words a tooltip shows for this node. They name the node where it has no label.
+    #[must_use]
+    pub fn tooltip(mut self, tooltip: impl AsRef<str>) -> Self {
+        self.declared().set_tooltip(tooltip);
         self
     }
 
@@ -1431,6 +1446,7 @@ impl ConfiguredView for Semantics {
             .with_reading_rank(self.reading_rank)
             .with_scroll_source(self.scroll.clone())
             .with_scroll_items(self.scroll_items.clone())
+            .with_silence_while_it_fits(has(SemanticsOptions::SILENT_WHILE_IT_FITS))
             .with_custom_actions(
                 self.configuration.custom_actions().count(),
                 self.gated_custom_actions(route.as_ref()),

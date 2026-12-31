@@ -67,7 +67,7 @@ at an offset. So a frame that repeats creates nothing.
 |---|---|---|
 | `Shared` | one that blends in place: an absorbing mode, or any fixed mode over whole pixels | the pass of one sample its neighbours are drawn in |
 | `Stepped` | a stroke whose triangles overlap (ADR-0481) | one with a depth attachment, beside other such strokes |
-| `Own` | one whose blend keeps its coverage apart or reads the target, and a program that masks a layer | passes of its own, over the pixels it covers |
+| `Own` | one whose blend keeps its coverage apart | passes of its own, over the pixels it covers |
 
 A fill is never drawn at four samples: its shader computes the coverage of a box and of a path's tiles, and a twin
 pipeline would double what an application waits for. So a pass that is at four samples for the edges of

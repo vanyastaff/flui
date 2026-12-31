@@ -10,8 +10,8 @@ use parley::{Alignment, Layout};
 
 use super::cutting::LinesInABox;
 use super::{
-    KeptLines, ParagraphLayout, Unpainted, allocated, break_width, is_balanced, narrowest_width,
-    one_break_per_crlf, trim_hard_breaks,
+    Hyphenated, KeptLines, ParagraphLayout, Unpainted, allocated, break_width, is_balanced,
+    narrowest_width, one_break_per_crlf, trim_hard_breaks,
 };
 use crate::parley_text::line_ends::{LineEnds, Lines};
 use crate::parley_text::stable_widths::StableWidths;
@@ -204,8 +204,9 @@ impl ParagraphLayout {
         let (mut width, mut stable_widths) = (width, lines.stable(width));
         if self.is_balanced(&lines) && lines.total > ends.hard_breaks() {
             let mut told = true;
+            let indent = self.shaping.indent();
             let balanced = narrowest_width(width, self.shaping.content_widths.0, |width| {
-                let at = ends.lines_at(width, usize::MAX);
+                let at = ends.lines_at(width, indent, usize::MAX);
                 told &= at.is_some();
                 at.is_some_and(|at| at.total == lines.total)
             });
@@ -254,7 +255,11 @@ impl ParagraphLayout {
                 let layout = self.shaping.layout()?;
                 cutting.count_lines(ends, layout, &self.shaping.text, width, self.max_lines)
             }
-            None => ends.lines_at(width, self.max_lines.map_or(usize::MAX, NonZeroUsize::get)),
+            None => ends.lines_at(
+                width,
+                self.shaping.indent(),
+                self.max_lines.map_or(usize::MAX, NonZeroUsize::get),
+            ),
         }
     }
 
@@ -287,13 +292,11 @@ impl ParagraphLayout {
         let layout = self.shaping.layout()?;
         let read = || {
             let text = one_break_per_crlf(&self.shaping.text);
-            LineEnds::read(
-                layout.clone(),
-                &text,
-                self.shaping.indent(),
-                self.cutting.is_some(),
-            )
-            .map(Arc::new)
+            let of = Hyphenated {
+                text: &text,
+                breaks: &self.shaping.breaks,
+            };
+            LineEnds::read(layout.clone(), of, self.cutting.is_some()).map(Arc::new)
         };
         let ends = &self.shaping.ends;
         if ends.get().is_none() && self.shaping.moved.set(()).is_ok() {
@@ -336,9 +339,10 @@ impl ParagraphLayout {
             *shaping.layout_mut() = *placed;
         } else {
             let (width, above) = (counted.width, counted.above);
+            let indent = shaping.indent();
             counted
                 .ends
-                .place(width, above, shaping.layout_mut(), aligned);
+                .place(width, indent, above, shaping.layout_mut(), aligned);
         }
         shaping.lines_moved(parted);
         self.counted = None;
@@ -357,9 +361,13 @@ impl ParagraphLayout {
         };
         let placed = counted.placed.get_or_init(|| {
             let mut layout = Box::new(layout.clone());
-            counted
-                .ends
-                .place(counted.width, counted.above, &mut layout, self.aligned());
+            counted.ends.place(
+                counted.width,
+                self.shaping.indent(),
+                counted.above,
+                &mut layout,
+                self.aligned(),
+            );
             layout
         });
         Some(placed)

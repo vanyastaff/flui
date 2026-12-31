@@ -13,9 +13,9 @@
 use std::collections::BTreeMap;
 
 use super::{
-    ClockSet, DialogSetAnswerer, EventsSubscribe, EventsUnsubscribe, Hold, InputInject,
-    InputPerformActions, InputReleaseActions, Method, OverlayShowBuildStatus, PerfRead, PerfStart,
-    PerfStop, RecordingStart, RecordingStop,
+    ClockSet, DialogSetAnswerer, EmulationSetPreferences, EventsSubscribe, EventsUnsubscribe, Hold,
+    InputInject, InputPerformActions, InputReleaseActions, Method, OverlayShowBuildStatus,
+    PerfExplain, PerfRead, PerfStart, PerfStop, RecordingStart, RecordingStop,
 };
 use crate::input::{
     ActionSequence, InputSource, KeyAction, PointerAction, PointerButton, ScrollPhase,
@@ -106,6 +106,8 @@ vocabulary! {
         Attach => "attach",
         /// Naming a file of the application's machine for it to read or write.
         Files => "files",
+        /// Taking or refusing what a run of the tests would change in the files they hold.
+        References => "references",
     }
 }
 
@@ -141,6 +143,13 @@ impl Touching for DialogSetAnswerer {
     }
 }
 
+/// Writes the preferences the lease sets for the window, the empty set writing none.
+impl Touching for EmulationSetPreferences {
+    fn touch(_: &Self::Params) -> Touch {
+        Touch::Sets
+    }
+}
+
 /// A report writes the window's one status for the caller, `succeeded` writing none.
 impl Touching for OverlayShowBuildStatus {
     fn touch(_: &Self::Params) -> Touch {
@@ -157,6 +166,13 @@ impl Touching for InputReleaseActions {
 
 /// Reads the time line the lease's span asked for, and leaves the span running.
 impl Touching for PerfRead {
+    fn touch(_: &Self::Params) -> Touch {
+        Touch::Passes
+    }
+}
+
+/// Reads the time line the lease's span asked for, as [`PerfRead`] does.
+impl Touching for PerfExplain {
     fn touch(_: &Self::Params) -> Touch {
         Touch::Passes
     }

@@ -28,6 +28,8 @@ use flui_rendering::constraints::AxisDirection;
 use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{Tester, find};
+use flui_view::BoxedView;
+use flui_view::prelude::*;
 use flui_widgets::{Align, Column, Directionality, SizedBox, Stack, Viewport};
 
 /// Dependents of the ambient `Directionality` for a `Column` with `cross`.
@@ -308,7 +310,7 @@ pub(crate) fn a_direction_flip_reconfigures_preserved_render_objects_in_place() 
     let parent: [Parent; 3] = [
         |t| {
             t.frame()
-                .only::<flui_objects::RenderFlex>()
+                .only::<flui_rendering::layout::Mounted<flui_objects::RenderFlex>>()
                 .expect("one row")
                 .render
         },
@@ -320,7 +322,7 @@ pub(crate) fn a_direction_flip_reconfigures_preserved_render_objects_in_place() 
         },
         |t| {
             t.frame()
-                .only::<flui_objects::RenderTable>()
+                .only::<Mounted<flui_objects::RenderTable>>()
                 .expect("one table")
                 .render
         },
@@ -378,7 +380,7 @@ pub(crate) fn shifted_boxes_resolve_a_directional_alignment_against_the_ambient_
     use flui_foundation::geometry::{Matrix4, Size};
     use flui_objects::{RenderFittedBox, RenderTransform};
     use flui_painting::AlignmentGeometry;
-    use flui_view::{BoxedView, ViewExt};
+    use flui_view::ViewExt;
     use flui_widgets::{
         FittedBox, FractionallySizedBox, OverflowBox, SizedOverflowBox, Transform, UnconstrainedBox,
     };
@@ -595,4 +597,100 @@ pub(crate) fn a_fitted_child_moved_by_a_direction_flip_moves_its_semantics() {
         "RTL: the child's node moved to the right edge"
     );
     t.finish();
+}
+
+/// A view that is equal to every other of its type, so that a rebuild above it stops at it and
+/// what is under it changes by its own dependencies alone.
+#[derive(Clone, StatelessView)]
+struct Held(BoxedView);
+
+impl PartialEq for Held {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl StatelessView for Held {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        self.0.clone()
+    }
+}
+
+/// An image and a container placed from the side the text starts at draw in either direction what
+/// an alignment of that side draws, and only such an alignment takes the dependency.
+pub(crate) fn an_image_and_a_container_align_by_the_direction() {
+    use flui_painting::paint::Image as Pixels;
+    use flui_painting::styling::Color;
+    use flui_painting::{AlignmentGeometry, BoxFit, ImagePlacement};
+    use flui_view::ViewExt;
+    use flui_widgets::{ColoredBox, Container, Image};
+
+    type Aligned = fn(AlignmentGeometry) -> BoxedView;
+    let widgets: [(&str, Aligned); 3] = [
+        ("Image::alignment", |alignment| {
+            Image::from_image(Pixels::solid_color(10, 10, Color::RED))
+                .alignment(alignment)
+                .boxed()
+        }),
+        ("Image::placement", |alignment| {
+            Image::from_image(Pixels::solid_color(10, 10, Color::RED))
+                .placement(ImagePlacement::fitted(BoxFit::None, alignment))
+                .boxed()
+        }),
+        ("Container::alignment", |alignment| {
+            let child = SizedBox::square(10.0).child(ColoredBox::new(Color::RED));
+            Container::new().alignment(alignment).child(child).boxed()
+        }),
+    ];
+    let commands = |t: &mut Tester| -> Vec<String> {
+        let list = t.frame().draw_list();
+        let drawn: Vec<_> = list.iter().map(|command| format!("{command:?}")).collect();
+        assert!(!drawn.is_empty(), "something is drawn");
+        drawn
+    };
+    let drawn = |direction, view: BoxedView| {
+        let page = Constrain::tight(Size::new(100.0, 40.0));
+        let mut t = Tester::mount(page.child(Directionality::new(direction, view)));
+        t.pump();
+        commands(&mut t)
+    };
+    let start = || AlignmentDirectional::TOP_START.into();
+    for (widget, aligned) in widgets {
+        let left = drawn(TextDirection::Ltr, aligned(Alignment::TOP_LEFT.into()));
+        let right = drawn(TextDirection::Rtl, aligned(Alignment::TOP_RIGHT.into()));
+        assert_ne!(left, right, "{widget}: the two sides differ");
+        assert_eq!(
+            drawn(TextDirection::Ltr, aligned(start())),
+            left,
+            "{widget}"
+        );
+        assert_eq!(
+            drawn(TextDirection::Rtl, aligned(start())),
+            right,
+            "{widget}"
+        );
+
+        // A mounted one moves with the direction by itself, under a view no rebuild passes.
+        let page = |direction| {
+            let page = Constrain::tight(Size::new(100.0, 40.0));
+            page.child(Directionality::new(direction, Held(aligned(start()))))
+        };
+        let mut t = Tester::mount(page(TextDirection::Ltr));
+        t.pump();
+        t.replace_root(page(TextDirection::Rtl));
+        t.pump();
+        assert_eq!(
+            commands(&mut t),
+            right,
+            "{widget}: after the direction changed"
+        );
+
+        let physical = render_dependents(aligned(Alignment::TOP_LEFT.into()));
+        let logical = render_dependents(aligned(start()));
+        assert_eq!(
+            (physical, logical),
+            (0, 1),
+            "{widget}: who hears of the direction"
+        );
+    }
 }

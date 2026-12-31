@@ -250,10 +250,6 @@ pub trait Nest<M>: Routable {
     /// The child route type.
     type Child: Routable;
 
-    /// Whether the prefix has no parameter, so every value of this variant
-    /// prints the same prefix.
-    const PREFIX_IS_LITERAL: bool;
-
     /// The child, when `self` is this variant.
     fn child(&self) -> Option<&Self::Child>;
 
@@ -261,9 +257,9 @@ pub trait Nest<M>: Routable {
     /// parameters, when `self` is this variant.
     fn with_child(&self, child: Self::Child) -> Option<Self>;
 
-    /// The prefix with its parameters filled, when `self` is this variant:
-    /// what tells two runs of one variant apart.
-    fn prefix(&self) -> Option<RoutePath>;
+    /// Whether `self` and `other` are both this variant with equal prefix
+    /// parameters, by their `==`.
+    fn same_prefix(&self, other: &Self) -> bool;
 
     /// The branch the child is of, for a `#[nest("/prefix", branches)]` variant
     /// when `self` is this one.
@@ -291,14 +287,12 @@ pub struct NestSite<R: Routable> {
     name: &'static str,
     child: TypeId,
     child_name: &'static str,
-    prefix: fn(&R) -> Option<RoutePath>,
     /// The child, for the runs below this one.
     child_value: fn(&R) -> Option<&dyn NestedValue>,
     /// The branch the child is of, for a variant that keeps a stack per
     /// branch.
     branch: fn(&R) -> Option<usize>,
-    /// Whether every value of the variant prints the same prefix.
-    literal: bool,
+    same_prefix: fn(&R, &R) -> bool,
     /// Builds the level an `Outlet` of the child type reaches a run of this
     /// variant through (ADR-0443 §2).
     level: MakeLevel<R>,
@@ -319,12 +313,11 @@ impl<R: Routable> NestSite<R> {
             name,
             child: TypeId::of::<<R as Nest<M>>::Child>(),
             child_name: std::any::type_name::<<R as Nest<M>>::Child>(),
-            prefix: <R as Nest<M>>::prefix,
             child_value: |route| {
                 <R as Nest<M>>::child(route).map(|child| child as &dyn NestedValue)
             },
             branch: <R as Nest<M>>::branch,
-            literal: <R as Nest<M>>::PREFIX_IS_LITERAL,
+            same_prefix: <R as Nest<M>>::same_prefix,
             level: super::run::nest_level::<R, M>,
             scope: super::run::scope_shell::<<R as Nest<M>>::Child>,
         }
@@ -354,18 +347,11 @@ impl<R: Routable> NestSite<R> {
         self.child_name
     }
 
-    /// The prefix of `route` with its parameters filled, when `route` is this
-    /// site's variant.
-    #[must_use]
-    pub fn prefix(&self, route: &R) -> Option<RoutePath> {
-        (self.prefix)(route)
-    }
-
-    /// Whether `a` and `b`, both this site's variant, print one prefix:
-    /// without printing either when the prefix has no parameter.
+    /// Whether `a` and `b` are both this site's variant with equal prefix
+    /// parameters, by their `==`.
     #[must_use]
     pub fn same_prefix(&self, a: &R, b: &R) -> bool {
-        self.literal || self.prefix(a) == self.prefix(b)
+        (self.same_prefix)(a, b)
     }
 
     /// The child of `route`, when `route` is this site's variant.
@@ -440,6 +426,17 @@ pub fn child_path<R: Nest<M>, M>(child: &R::Child) -> RoutePath {
 #[must_use]
 pub fn child_result_type<R: Nest<M>, M>(child: &R::Child) -> ResultType {
     child.result_type()
+}
+
+/// Whether two values of a `#[nest]` prefix's parameter are one, so that their
+/// locations are in one run.
+///
+/// `Eq` (ADR-0578 §2), since a run is an equivalence class: a value not equal to
+/// itself would leave the run it is in.
+#[inline]
+#[must_use]
+pub fn same_param<P: Eq>(own: &P, theirs: &P) -> bool {
+    own == theirs
 }
 
 /// Whether the child of the `#[nest]` variant whose marker is `M` is a root route.

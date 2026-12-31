@@ -98,6 +98,7 @@ mod text_theme;
 mod theme;
 mod theme_data;
 mod theme_lerp;
+mod tooltip;
 mod typography;
 
 pub use animated_icons::AnimatedIcons;
@@ -163,4 +164,5 @@ pub use theme_data::{
     MaterialStyle, NavigationBarThemeData, OutlinedButtonThemeData, RadioThemeData,
     SwitchThemeData, TabBarThemeData, TextButtonThemeData, ThemeData,
 };
+pub use tooltip::Tooltip;
 pub use typography::english_like_2021;

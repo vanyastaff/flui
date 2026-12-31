@@ -31,6 +31,9 @@ mod slot_index;
 #[path = "sequence.rs"]
 mod sequence;
 
+#[path = "reached.rs"]
+mod reached;
+
 #[path = "short_sort.rs"]
 mod short_sort;
 
@@ -110,6 +113,7 @@ mod window_metrics;
 mod testing_kit;
 
 mod goals;
+mod pending_references;
 mod schedules;
 
 // The owner thread's seams carry no thread bound (ADR-0323 §4).

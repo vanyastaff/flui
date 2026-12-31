@@ -401,9 +401,9 @@ impl EditedField {
         owner
             .tree()
             .iter()
-            .find_map(|(_, node)| node.config().text_content()?.run_identities())
-            .unwrap_or_default()
-            .to_vec()
+            .filter_map(|(_, node)| node.config().text_content()?.run_identities())
+            .flatten()
+            .collect()
     }
 
     fn becomes(&mut self, edited: SemanticsLeaf) {
@@ -640,7 +640,6 @@ pub(crate) fn a_field_that_left_gives_its_identities_back() {
         .iter()
         .filter_map(|(_, node)| node.config().text_content()?.run_identities())
         .flatten()
-        .copied()
         .collect();
     assert_eq!(both.len(), 3, "one identity per run of both fields");
 
@@ -783,6 +782,8 @@ pub(crate) struct SemanticsContainer {
     pub(crate) scroll_cache: Option<Rect<f64>>,
     /// How far below the last each child stands.
     pub(crate) spacing: f64,
+    /// The children it lays out, where that is not all of them.
+    pub(crate) lays_out: Option<std::ops::Range<usize>>,
     pub(crate) regions: Vec<flui_semantics::SemanticsRegion>,
 }
 
@@ -856,7 +857,7 @@ impl RenderBox for SemanticsContainer {
     ) -> flui_rendering::RenderResult<Size> {
         Ok({
             let constraints = *ctx.constraints();
-            for i in 0..ctx.child_count() {
+            for i in self.lays_out.clone().unwrap_or(0..ctx.child_count()) {
                 ctx.layout_child(i, constraints.loosen())?;
                 let first = self.child_offset.unwrap_or(Offset::ZERO);
                 #[expect(clippy::cast_precision_loss, reason = "a test has few children")]

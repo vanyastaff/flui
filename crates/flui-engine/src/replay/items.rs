@@ -2,8 +2,8 @@
 //!
 //! A frame's top-level items and an opacity layer's items are the same
 //! Command IR, so they replay through one loop: a new `DrawItem` variant is
-//! one arm here, and a rule of an arm (which load an item takes, what draws
-//! onto a target it cannot read) holds for the frame and for every layer
+//! one arm here, and a rule of an arm (which load an item takes)
+//! holds for the frame and for every layer
 //! alike. Items replay in the order they were recorded; that order is the
 //! compositing order. A replay reads the items; the painter that recorded
 //! them takes them back afterwards ([`SegmentPool`](crate::record::batches::SegmentPool)).
@@ -197,48 +197,30 @@ impl GpuReplay {
                 self.flush_segment(segment, ctx, target, load)
             }
             DrawItem::Backdrop(op) => self.replay_backdrop(op, ctx, target),
-            DrawItem::OpacityLayer(layer) => self.flush_opacity_layer(layer, ctx, target),
-            DrawItem::AdvancedShape(op) => {
-                if target.texture.is_some() {
-                    self.flush_advanced_shape(op, ctx, target)?;
-                    tracing::trace!(
-                        mode = ?op.mode,
-                        bounds = ?op.device_bounds,
-                        "GpuReplay: advanced shape blended onto its target"
-                    );
-                    Ok(())
-                } else {
-                    // Every pool and frame-graph texture is sampleable, so
-                    // only a caller's view-only window target lands here.
-                    tracing::warn!(
-                        mode = ?op.mode,
-                        "an advanced shape blend reached a target it cannot read; \
-                         drawn as SrcOver"
-                    );
-                    self.flush_segment(&op.segment, ctx, target, wgpu::LoadOp::Load)
-                }
-            }
-            DrawItem::PathShadow(op) => self.replay_path_shadows(op, &items[index..], ctx, target),
+            DrawItem::OpacityLayer(layer) => self.flush_opacity_layer(layer, ctx),
+            DrawItem::PathShadow(op) => self.replay_path_shadows(op, &items[index..], ctx),
             DrawItem::Spatial(op) => {
                 let prepared = run
                     .ahead
                     .as_deref_mut()
                     .and_then(|ahead| ahead.take_prepared(index));
-                self.replay_spatial(op, prepared, ctx, target)
+                self.replay_spatial(op, prepared, ctx)
             }
-            DrawItem::Filter(op) => self.replay_filter(op, &items[index..], ctx, target),
+            DrawItem::Filter(op) => self.replay_filter(op, &items[index..], ctx),
+            DrawItem::PicturePart(part) => Err(crate::record::command_ir::GroupClip::refusal(
+                part.clip.as_ref(),
+            )),
         }
     }
 }
 
 /// The debug group an item replays under, named for the pass kind it encodes
-/// and, for a layer or an advanced shape, the blend it composites with.
+/// and, for a layer, the blend it composites with.
 #[derive(Clone, Copy, Debug)]
 enum ItemGroup {
     Segment,
     Backdrop,
     Layer(BlendMode),
-    AdvancedBlend(BlendMode),
     PathShadow,
     Scene3d,
     Filter,
@@ -250,10 +232,9 @@ impl ItemGroup {
             DrawItem::Segment(_) => Self::Segment,
             DrawItem::Backdrop(_) => Self::Backdrop,
             DrawItem::OpacityLayer(layer) => Self::Layer(layer.blend),
-            DrawItem::AdvancedShape(op) => Self::AdvancedBlend(op.mode),
             DrawItem::PathShadow(_) => Self::PathShadow,
             DrawItem::Spatial(_) => Self::Scene3d,
-            DrawItem::Filter(_) => Self::Filter,
+            DrawItem::Filter(_) | DrawItem::PicturePart(_) => Self::Filter,
         }
     }
 }
@@ -264,7 +245,6 @@ impl std::fmt::Display for ItemGroup {
             Self::Segment => f.write_str("FLUI Segment"),
             Self::Backdrop => f.write_str("FLUI Backdrop"),
             Self::Layer(blend) => write!(f, "FLUI Layer {blend:?}"),
-            Self::AdvancedBlend(blend) => write!(f, "FLUI Advanced Blend {blend:?}"),
             Self::PathShadow => f.write_str("FLUI Path Shadow"),
             Self::Scene3d => f.write_str("FLUI 3D Scene"),
             Self::Filter => f.write_str("FLUI Filter"),
@@ -313,7 +293,10 @@ mod tests {
             "a run whose only draws are its tail folds the clear into the tail"
         );
         assert!(
-            first_pass_is_a_segment(&[DrawItem::Segment(DrawSegment::new().seal())], None),
+            first_pass_is_a_segment(
+                &[DrawItem::Segment(Box::new(DrawSegment::new()).seal_boxed())],
+                None
+            ),
             "a run that opens with a segment folds the clear into it"
         );
     }

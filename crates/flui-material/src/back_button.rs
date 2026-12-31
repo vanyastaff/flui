@@ -50,7 +50,7 @@ pub(crate) fn back_arrow_icon_data() -> IconData {
 /// Assistive technology hears it as the ambient
 /// [`WidgetsMessages::BACK`](flui_sdk::widgets::WidgetsMessages::BACK)
 /// ("Back" in English), the string Flutter 3.50.1's `BackButton` shows as its tooltip
-/// (`MaterialLocalizations.backButtonTooltip`); no tooltip shows here.
+/// (`MaterialLocalizations.backButtonTooltip`), and it shows here as one too.
 ///
 /// ```rust
 /// use flui_material::BackButton;
@@ -116,8 +116,8 @@ impl BackButton {
 impl StatelessView for BackButton {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let label = WidgetsMessages::BACK.resolve(ctx);
-        let icon = Icon::new(back_arrow_icon_data()).semantic_label(label);
-        let mut button = IconButton::new(icon);
+        let icon = Icon::new(back_arrow_icon_data()).semantic_label(label.clone());
+        let mut button = IconButton::new(icon).tooltip(label);
 
         if let Some(press) = self.press.clone() {
             button = button.press(press);

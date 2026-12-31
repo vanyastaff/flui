@@ -68,6 +68,10 @@ pub(crate) const CASES: &[(&str, fn())] = &[
         losing_the_focus_ends_a_dead_key_and_releases_held_keys,
     ),
     (
+        "a_key_let_go_under_a_grab_is_released_as_the_grab_ends",
+        a_key_let_go_under_a_grab_is_released_as_the_grab_ends,
+    ),
+    (
         "a_window_follows_its_focus_when_a_handler_panics_at_its_loss",
         a_window_follows_its_focus_when_a_handler_panics_at_its_loss,
     ),
@@ -503,6 +507,57 @@ fn losing_the_focus_ends_a_dead_key_and_releases_held_keys() {
         "the dead key pressed before the focus went is gone"
     );
     map_key(&fixture, FREE_KEYCODE, 0);
+}
+
+/// A key let go while another client has the keyboard (a window manager's
+/// switcher) is released in the window as the grab ends, though the focus
+/// never left it; a key still down stays held.
+fn a_key_let_go_under_a_grab_is_released_as_the_grab_ends() {
+    use x11rb::protocol::xproto::{GrabMode, GrabStatus};
+    let handler = RecordingWindowHandler::new();
+    let mut fixture = X11Fixture::open_with("grabbed keyboard", Rc::clone(&handler));
+    fixture
+        .window
+        .admit_and_apply(WindowCommand::Activate)
+        .expect("the window activates");
+    fixture.settle();
+    let xtest = Xtest::new(&fixture);
+    xtest.key(keycode::SHIFT_L, true);
+    xtest.key(KEYCODE_E, true);
+    run_for(&fixture.platform, Duration::from_millis(100)).expect("the loop turns");
+    handler.take_calls();
+
+    let (other, screen) =
+        x11rb::rust_connection::RustConnection::connect(None).expect("the X server answers");
+    let root = other.setup().roots[screen].root;
+    let (now, both) = (x11rb::CURRENT_TIME, GrabMode::ASYNC);
+    let grabbed = other
+        .grab_keyboard(false, root, now, both, both)
+        .expect("request")
+        .reply()
+        .expect("an answer");
+    assert_eq!(grabbed.status, GrabStatus::SUCCESS);
+    xtest.key(keycode::SHIFT_L, false);
+    run_for(&fixture.platform, Duration::from_millis(100)).expect("the loop turns");
+    let up = |handler: &RecordingWindowHandler| -> Vec<Key> {
+        let keys = key_downs(handler).into_iter();
+        keys.filter(|key| key.state == KeyState::Up)
+            .map(|key| key.key)
+            .collect()
+    };
+    assert_eq!(up(&handler), [], "the other client heard the release");
+    other.ungrab_keyboard(x11rb::CURRENT_TIME).expect("request");
+    other.flush().expect("flush");
+    run_for(&fixture.platform, Duration::from_millis(100)).expect("the loop turns");
+    let shift = Key::Named(NamedKey::Shift);
+    assert_eq!(
+        up(&handler),
+        std::slice::from_ref(&shift),
+        "E is still down"
+    );
+    xtest.key(KEYCODE_E, false);
+    run_for(&fixture.platform, Duration::from_millis(100)).expect("the loop turns");
+    assert_eq!(up(&handler), [shift, Key::character("e")]);
 }
 
 /// A handler that panics at a key's release: the one the focus loss

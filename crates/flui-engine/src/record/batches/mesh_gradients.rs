@@ -47,6 +47,8 @@ const SHORTEST: f64 = 1e-3;
 impl DrawBatcher {
     /// Fills `rect` with `mesh`, whose points are in units of it, at the alpha and in the blend mode
     /// of `paint`.
+    // Kept a function: CI's `size` job looks for its name in the counter (ADR-0594).
+    #[inline(never)]
     pub(crate) fn draw_mesh_gradient(
         target: &mut RecordTarget<'_>,
         state: &GpuStateStack,
@@ -665,4 +667,212 @@ fn extent(net: &[[DVec2; 4]; 4]) -> f64 {
     let low = points().fold(DVec2::INFINITY, DVec2::min);
     let high = points().fold(DVec2::NEG_INFINITY, DVec2::max);
     (high - low).max_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_painting::styling::{Color, MeshPoint};
+
+    use super::*;
+
+    /// The ways out of the four sides of the points of `mesh`, by rows, drawn over a square of 100 that `linear`
+    /// maps, and which way its sides run round.
+    fn sides_out(mesh: &MeshGradient, linear: glam::DMat2) -> (Vec<[DVec2; 4]>, f32) {
+        let rect = Rect::from_ltrb(0.0, 0.0, 100.0, 100.0);
+        let mut grid = Grid::of(mesh, Placed { rect, fitted: rect }, rect, 1.0);
+        let facing = grid.move_sides_out(linear);
+        let out = grid.points.iter().map(|point| {
+            let MeshHandles {
+                left,
+                top,
+                right,
+                bottom,
+            } = point.handles;
+            [left, top, right, bottom].map(|way| DVec2::new(way.dx, way.dy))
+        });
+        (out.collect(), facing)
+    }
+
+    fn even(side: usize) -> MeshGradient {
+        MeshGradient::try_even(side, vec![Color::WHITE; side * side]).expect("a grid")
+    }
+
+    /// `mesh` with `handles` at each point that they are given for.
+    fn with_handles(
+        mesh: &MeshGradient,
+        handles: impl Fn(usize) -> Option<MeshHandles>,
+    ) -> MeshGradient {
+        let points = mesh.points().iter().enumerate();
+        let points = points.map(|(index, point)| MeshPoint {
+            handles: handles(index),
+            ..*point
+        });
+        MeshGradient::try_new(mesh.columns(), points).expect("a grid")
+    }
+
+    /// The edge of a mesh is smoothed over the pixel outside it: each point on a side is moved out by one,
+    /// straight from a side and half way between the two at a corner, on a mirrored page too and where the
+    /// handles have no length to tell a direction by.
+    #[test]
+    fn the_sides_of_a_mesh_are_moved_out_by_a_pixel() {
+        let flat = with_handles(&even(3), |_| Some(MeshHandles::default()));
+        for mesh in [even(3), flat] {
+            for mirrored in [1.0, -1.0] {
+                let linear = glam::DMat2::from_diagonal(DVec2::new(2.0 * mirrored, 2.0));
+                let (out, facing) = sides_out(&mesh, linear);
+                assert_eq!(f64::from(facing), mirrored);
+                for (index, ways) in out.into_iter().enumerate() {
+                    let [column, row] = [index % 3, index / 3].map(|at| at as f64 - 1.0);
+                    let wanted = DVec2::new(column * mirrored, row).normalize_or_zero();
+                    let is_outer = [column < 0.0, row < 0.0, column > 0.0, row > 0.0];
+                    for (way, _) in zip(ways, is_outer).filter(|(_, is_outer)| *is_outer) {
+                        assert!(
+                            (way - wanted).length() < 1e-9,
+                            "{index}: {way}, not {wanted}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Where the sides are curves the way out of a corner is half way between the normals of the curves.
+    #[test]
+    fn a_corner_of_curves_is_moved_out_between_their_normals() {
+        // The upper side leaves the first point up to the right, at 45 degrees.
+        let mesh = with_handles(&even(2), |index| {
+            (index == 0).then_some(MeshHandles {
+                right: Offset::new(0.25, -0.25),
+                bottom: Offset::new(0.0, 0.25),
+                ..MeshHandles::default()
+            })
+        });
+        let (out, facing) = sides_out(&mesh, glam::DMat2::IDENTITY);
+        assert_eq!(facing, 1.0);
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let wanted = (DVec2::new(-half, -half) + DVec2::new(-1.0, 0.0)).normalize();
+        for way in [out[0][0], out[0][1]] {
+            assert!((way - wanted).length() < 1e-9, "{way}, not {wanted}");
+        }
+    }
+
+    /// The colour at a point changes by the harmonic mean of the changes on both sides, the shorter way
+    /// weighing more, and not at all where it turns.
+    #[test]
+    fn a_color_never_overshoots_at_a_point() {
+        assert!((inner_slope(1.0, 1.0, 3.0, 2.0) - 12.0 / 9.5).abs() < 1e-12);
+        assert!((inner_slope(3.0, 2.0, 1.0, 1.0) - 12.0 / 9.5).abs() < 1e-12);
+        assert_eq!(inner_slope(1.0, 4.0, 1.0, 4.0), 4.0);
+        assert_eq!(inner_slope(1.0, 1.0, 1.0, -1.0), 0.0);
+        assert_eq!(inner_slope(1.0, 0.0, 1.0, 5.0), 0.0);
+    }
+
+    /// Two points at one place have no way between them, and their colours no slope along it, however far
+    /// apart they are.
+    #[test]
+    fn points_at_one_place_have_no_way_between_them() {
+        let colors = [Color::BLACK, Color::WHITE, Color::RED, Color::BLUE];
+        let mesh = MeshGradient::try_even(4, [colors; 2].as_flattened().to_vec());
+        let mesh = mesh.expect("two rows of four");
+        let second = mesh.points()[1].at;
+        let mesh = mesh.with_point_at(2, 0, second);
+        let rect = Rect::from_ltrb(0.0, 0.0, 90.0, 100.0);
+        let grid = Grid::of(&mesh, Placed { rect, fitted: rect }, rect, 1.0);
+        let ways = [0, 1, 2, 3].map(|column| grid.points[column].ways[0]);
+        for (is, wanted) in zip(ways, [30.0, 0.0, 60.0, 0.0]) {
+            assert!((is - wanted).abs() < 1e-9, "{ways:?}");
+        }
+        for column in [1, 2] {
+            assert_eq!(grid.points[column].slopes[0], [0.0; 4], "{column}");
+        }
+    }
+
+    /// The place of the patch of `net` at `u` across and `v` down.
+    fn place_of(net: &[[DVec2; 4]; 4], u: f64, v: f64) -> DVec2 {
+        let cubic = |[a, b, c, d]: [DVec2; 4], t: f64| {
+            let s = 1.0 - t;
+            s * s * s * a + 3.0 * s * s * t * b + 3.0 * s * t * t * c + t * t * t * d
+        };
+        cubic(net.map(|row| cubic(row, u)), v)
+    }
+
+    /// The bend of a patch is how far it stands from the triangles over its cells: measured at the middle of
+    /// each of their sides, with the four thirds that the inside of a triangle adds, it is never more than
+    /// told, and never less than a quarter of it.
+    #[test]
+    fn the_bend_of_a_patch_bounds_how_far_its_triangles_stand_from_it() {
+        const STEPS: usize = 24;
+        let mut state = 0x9E37_79B9_u32;
+        let mut number = |reach: f64| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (f64::from(state) / f64::from(u32::MAX) * 2.0 - 1.0) * reach
+        };
+        let (mut least, mut most) = (f64::INFINITY, 0.0_f64);
+        for case in 0..60 {
+            let corners = [(0.0, 0.0), (90.0, 0.0), (0.0, 90.0), (90.0, 90.0)];
+            let corners = corners.map(|(x, y)| Corner {
+                value: DVec2::new(x + number(20.0), y + number(20.0)),
+                across: DVec2::new(number(40.0), number(40.0)),
+                down: DVec2::new(number(40.0), number(40.0)),
+            });
+            let net = control_net(corners);
+            let at =
+                |column: f64, row: f64| place_of(&net, column / STEPS as f64, row / STEPS as f64);
+            let mut off = 0.0_f64;
+            for cell in 0..STEPS * STEPS {
+                let (column, row) = ((cell % STEPS) as f64, (cell / STEPS) as f64);
+                for [from, to] in [
+                    [(column, row), (column + 1.0, row)],
+                    [(column, row), (column, row + 1.0)],
+                    [(column + 1.0, row), (column, row + 1.0)],
+                ] {
+                    let middle = at(f64::midpoint(from.0, to.0), f64::midpoint(from.1, to.1));
+                    let straight = at(from.0, from.1).midpoint(at(to.0, to.1));
+                    off = off.max((middle - straight).length());
+                }
+            }
+            let share = off * (STEPS * STEPS) as f64 * 4.0 / 3.0 / bend(&net);
+            assert!(share < 1.01, "case {case}: {share} of what is told");
+            (least, most) = (least.min(share), most.max(share));
+        }
+        assert!(least > 0.25 && most > 0.8, "{least} to {most}");
+    }
+
+    /// An outer side is cut as finely as its own bend asks, whichever of the four it is. The side across
+    /// from it bows along with it, a little less, so that the patch between them hardly bends.
+    #[test]
+    fn each_outer_side_is_cut_by_its_bend() {
+        let rect = Rect::from_ltrb(0.0, 0.0, 400.0, 400.0);
+        // How far the handles of the upper, the lower, the left and the right side stand off.
+        let steps = |[upper, lower, left, right]: [f64; 4]| {
+            let mesh = even(2);
+            let bowed = with_handles(&mesh, |index| {
+                let mut handles = mesh.handles(index % 2, index / 2);
+                let across = Offset::new(0.0, if index < 2 { upper } else { lower });
+                let down = Offset::new(if index % 2 == 0 { left } else { right }, 0.0);
+                (handles.left, handles.right) = (handles.left + across, handles.right + across);
+                (handles.top, handles.bottom) = (handles.top + down, handles.bottom + down);
+                Some(handles)
+            });
+            let grid = Grid::of(&bowed, Placed { rect, fitted: rect }, rect, 1.0);
+            grid.steps(1.0, GradientColorSpace::Srgb)
+        };
+        // The curve stands three quarters of the way of its handles from its chord: 30 of 40.
+        let wanted = (30.0 / OUTLINE_TOLERANCE).sqrt().ceil() as u32;
+        for bows in [
+            [0.1, 0.08, 0.0, 0.0],
+            [0.08, 0.1, 0.0, 0.0],
+            [0.0, 0.0, 0.1, 0.08],
+            [0.0, 0.0, 0.08, 0.1],
+        ] {
+            assert_eq!(steps(bows), wanted, "{bows:?}");
+        }
+        assert_eq!(
+            steps([0.0; 4]),
+            1,
+            "a flat patch of one colour is two triangles"
+        );
+    }
 }

@@ -63,8 +63,8 @@ use super::shortcuts::{
 };
 use crate::localization::WidgetsMessages;
 use crate::{
-    Center, ColoredBox, ConstrainedBox, ExcludeSemantics, Flexible, IgnorePointer, LayoutBuilder,
-    Padding, Positioned, Row, Semantics, SizedBox, Stack,
+    Center, ColoredBox, Column, ConstrainedBox, ExcludeSemantics, Flexible, IgnorePointer,
+    LayoutBuilder, Padding, Positioned, Row, Semantics, SizedBox, Stack,
 };
 use flui_objects::{CrossAxisAlignment, MainAxisSize, StackFit};
 use flui_painting::styling::Color;
@@ -352,7 +352,7 @@ pub enum Alternative {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[expect(
     clippy::exhaustive_enums,
-    reason = "controls sit before or after the content"
+    reason = "controls sit before the content, after it or over it"
 )]
 pub enum ControlPlacement {
     /// Before the content: the left in a left-to-right locale.
@@ -360,6 +360,9 @@ pub enum ControlPlacement {
     /// After the content: the right in a left-to-right locale.
     #[default]
     Trailing,
+    /// Over the content, one above the other in its top trailing corner: what a map or a photo
+    /// that fills its place has no edge beside.
+    Over,
 }
 
 /// The controls of [`Alternative::VisibleControl`]: one per command, the
@@ -648,7 +651,7 @@ impl fmt::Debug for CommandAppearance {
 #[derive(Clone)]
 #[non_exhaustive]
 pub enum AlternativeKind {
-    /// Each command as a control always shown beside the content.
+    /// Each command as a control that is always shown, beside the content or over it.
     VisibleControl(ControlPlacement),
     /// A context menu, one item per command, shown by the presenter.
     ContextMenu(MenuPresenter),
@@ -1617,35 +1620,11 @@ impl GestureAlternatives {
                 }
                 .boxed();
                 let placement = spec.placement;
-                // The content keeps the kind of constraint the row
-                // receives, less the controls: a tight row fills, a loose one
-                // takes the content's own width.
-                let row = LayoutBuilder::new(move |_ctx, constraints| {
-                    let tight = constraints.min_width == constraints.max_width;
-                    let tight_height = constraints.min_height == constraints.max_height;
-                    let content = Flexible::new(content.clone())
-                        .fit(if tight {
-                            FlexFit::Tight
-                        } else {
-                            FlexFit::Loose
-                        })
-                        .boxed();
-                    let controls = controls.iter().cloned();
-                    let children: Vec<BoxedView> = match placement {
-                        ControlPlacement::Leading => controls.chain([content]).collect(),
-                        ControlPlacement::Trailing => {
-                            [content].into_iter().chain(controls).collect()
-                        }
-                    };
-                    Row::new(children)
-                        .main_axis_size(MainAxisSize::Min)
-                        .cross_axis_alignment(if tight_height {
-                            CrossAxisAlignment::Stretch
-                        } else {
-                            CrossAxisAlignment::Center
-                        })
-                })
-                .boxed();
+                let row = if placement == ControlPlacement::Over {
+                    over(content, controls)
+                } else {
+                    beside(content, controls, placement)
+                };
                 (row, None)
             }
             // The controls are the companion's: the row is its content under
@@ -1719,6 +1698,47 @@ impl GestureAlternatives {
     }
 }
 
+/// `controls` in a line with `content`.
+///
+/// The content keeps the kind of constraint the row receives, less the controls: a tight row
+/// fills, a loose one takes the content's own width.
+fn beside(content: BoxedView, controls: Vec<BoxedView>, placement: ControlPlacement) -> BoxedView {
+    LayoutBuilder::new(move |_ctx, constraints| {
+        let tight = constraints.min_width == constraints.max_width;
+        let tight_height = constraints.min_height == constraints.max_height;
+        let content = Flexible::new(content.clone())
+            .fit(if tight {
+                FlexFit::Tight
+            } else {
+                FlexFit::Loose
+            })
+            .boxed();
+        let controls = controls.iter().cloned();
+        let children: Vec<BoxedView> = if placement == ControlPlacement::Leading {
+            controls.chain([content]).collect()
+        } else {
+            [content].into_iter().chain(controls).collect()
+        };
+        Row::new(children)
+            .main_axis_size(MainAxisSize::Min)
+            .cross_axis_alignment(if tight_height {
+                CrossAxisAlignment::Stretch
+            } else {
+                CrossAxisAlignment::Center
+            })
+    })
+    .boxed()
+}
+
+/// `controls` in the top trailing corner of `content`, which has the size it would have alone.
+fn over(content: BoxedView, controls: Vec<BoxedView>) -> BoxedView {
+    let controls = Column::new(controls).main_axis_size(MainAxisSize::Min);
+    let corner = Positioned::directional(controls).top(0.0).end(0.0);
+    Stack::new([content, corner.boxed()])
+        .fit(StackFit::Passthrough)
+        .boxed()
+}
+
 /// A focusable button showing `content`, labelled `label` alone (what the
 /// content draws is not read out), drawn at least `min_target` square with
 /// the content centred in it, so neither a window edge nor a neighbour can
@@ -1743,9 +1763,9 @@ fn control_button(
     ))
     .child(
         RawButton::new(
-            Semantics::new()
-                .label(label)
-                .child(ExcludeSemantics::new().child(Center::new().child(content))),
+            Semantics::new().label(label).child(
+                ExcludeSemantics::new().child(Center::new().height_factor(1.0).child(content)),
+            ),
         )
         .on_pressed(on_pressed),
     )
@@ -1879,7 +1899,9 @@ impl ViewState<FocusDecorations> for FocusDecorationsState {
             let control = Listener::new()
                 .on_pointer_down(move |_ctx, _dispatch| pressed.set(true))
                 .child(control);
-            let trailing = Positioned::directional(control)
+            // As tall as its target and no taller: over a tall row, a pager say, it would take the
+            // row's own gesture along the whole trailing edge.
+            let trailing = Positioned::directional(Center::new().child(control))
                 .top(0.0)
                 .bottom(0.0)
                 .end(0.0);

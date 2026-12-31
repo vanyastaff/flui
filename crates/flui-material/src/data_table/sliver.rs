@@ -3,13 +3,15 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use flui_sdk::foundation::{CreationSite, ViewKey};
+use flui_sdk::foundation::{CreationSite, TextDirection, ViewKey};
 use flui_sdk::painting::styling::BoxDecoration;
 use flui_sdk::rendering::TableCellVerticalAlignment;
 use flui_sdk::view::EventOutcome;
 use flui_sdk::view::handler::value_callback;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{DecoratedSliver, RowExtent, SliverTable, SliverTableController};
+use flui_sdk::widgets::{
+    DecoratedSliver, Directionality, RowExtent, SliverTable, SliverTableController,
+};
 
 use super::table_look::{
     DEFAULT_DATA_ROW_HEIGHT, ResolvedDataTableStyle, SelectAll, TableLook, TableOptions,
@@ -45,7 +47,8 @@ type Configure = Rc<dyn Fn(SliverTable) -> SliverTable>;
 ///
 /// The columns, the cells and the look are [`DataTable`](crate::DataTable)'s, with these differences:
 ///
-/// - A row is 48 logical pixels tall, or as tall as the style says, and the text of a cell or of a
+/// - A row is 48 logical pixels tall, or as tall as the style says, and the table is not scrolled
+///   sideways: the text of a cell or of a
 ///   heading that is too narrow for it ends in an ellipsis. Where the style lets a row be taller
 ///   than its least height, it is as tall as its tallest cell. A row that would have no height is
 ///   48 logical pixels tall.
@@ -237,10 +240,14 @@ impl StatelessView for SliverDataTable {
         ));
         let style = &look.style;
         // The rows pass under the heading, so its colour lies over that of the table and the page.
-        let fill = style.decoration.as_ref();
-        let fill = fill
-            .filter(|fill| fill.gradient.is_none())
-            .and_then(|fill| fill.color);
+        let decoration = style
+            .decoration
+            .as_ref()
+            .map_or_else(BoxDecoration::new, |decoration| {
+                decoration
+                    .resolve_with(|| Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr))
+            });
+        let fill = decoration.color.filter(|_| decoration.gradient.is_none());
         let surface = Theme::of(ctx).color_scheme.surface;
         let heading = [fill, style.heading_row_color]
             .into_iter()
@@ -285,7 +292,6 @@ impl StatelessView for SliverDataTable {
             .iter()
             .fold(table, |table, configure| configure(table));
         // The two are there without a decoration too: one that comes or goes keeps the rows.
-        let decoration = style.decoration.clone().unwrap_or_default();
         let (behind, border) = around_the_heading(decoration);
         look.limited(
             DecoratedSliver::new(border)

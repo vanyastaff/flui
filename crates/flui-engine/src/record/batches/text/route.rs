@@ -6,7 +6,8 @@
 //! and a quarter-pixel bin. Anywhere else (a moving scale or rotation, a
 //! rotation, skew or non-uniform scale at rest, a projection, a device size
 //! above [`MASK_MAX_DEVICE_SIZE`]) it is the glyph's canonical distance field,
-//! one slot per glyph at [`GlyphContent::MSDF_CANONICAL_SIZE`] whatever the
+//! one slot per glyph at [`GlyphContent::MSDF_CANONICAL_SIZE`], or finer for a
+//! letter of thin strokes (ADR-0620), whatever the
 //! transform, placed by the transform's linear part at exact coordinates, but
 //! for the paragraph's top, which the device grid fits where there is one; a
 //! colour glyph of such a run on the device grid is drawn at its device size
@@ -112,6 +113,19 @@ impl ParagraphRoute {
         Self { grid, field }
     }
 
+    /// The route of a paragraph set along a line, at `position` under `state`'s transform: no
+    /// glyph of it stands on the device grid, one that happens to be upright neither, or letters of
+    /// one word would be drawn two ways.
+    pub(super) fn along(state: &GpuStateStack, position: Point<f64>) -> Self {
+        let m = state.current_transform();
+        let origin = state.apply_transform(position);
+        let field = GlyphRoute::Field {
+            linear: [m.x_axis.x, m.x_axis.y, m.y_axis.x, m.y_axis.y],
+            origin: [origin.x as f32, origin.y as f32],
+        };
+        Self { grid: None, field }
+    }
+
     /// The device grid, whatever a run's size: where a colour glyph of a run
     /// on the field route draws at its device size (ADR-0471 §2). A frame
     /// whose translation moves keeps its grid, since it carries the moving
@@ -182,6 +196,13 @@ mod tests {
     ///
     /// Red-check: leave the scaled position in `DeviceGrid::offset`, whose floor the glyphs
     /// take, and the paragraph starts a row above the box from a half up.
+    /// ```diff
+    /// src/record/batches/text/route.rs
+    /// -                    whole: (whole_x, origin.y),
+    /// -                    offset: (sx * position.x + fraction_x, 0.0),
+    /// +                    whole: (whole_x, frame.whole()[1]),
+    /// +                    offset: (sx * position.x + fraction_x, sy * position.y + frame.fraction()[1]),
+    /// ```
     #[test]
     fn a_paragraph_top_and_a_rect_edge_share_a_row() {
         for ratio in [1.0, 1.25, 1.5, 2.0] {

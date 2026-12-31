@@ -92,11 +92,13 @@ impl PresentationState {
     /// dropped-frame retry. It stays due until the frame runs, however late;
     /// `None` when the presentation is seen, owes none or has no work, and
     /// while its sink holds as many frames as it may (the settlement that
-    /// frees a place wakes it).
+    /// frees a place wakes it), or while its device is given up, which would
+    /// drop the frame.
     pub(crate) fn occluded_frame_at(&self) -> Option<Instant> {
         if !self.clock.is_hidden()
             || self.closing_requested.get()
             || self.frames_in_flight().is_saturated()
+            || self.device_abandoned()
         {
             return None;
         }

@@ -9,7 +9,8 @@
 //! data offer give and what their bytes are read as (`offers::Kind`), which
 //! the X11 and Wayland files share. `reads` holds the reads of a drop's data
 //! that another application serves on threads of their own, which the Android,
-//! Windows and Apple files share. Beside them, one file per platform holds the
+//! Windows and Apple files share, and `file_drop` the form files take on Windows, its clipboard
+//! included. Beside them, one file per platform holds the
 //! host's one `DragTransport` (the drag position of its table) and what
 //! a window needs to take and start drags:
 //!
@@ -39,6 +40,8 @@
 pub(crate) mod android;
 #[cfg(any(apple_host, test))]
 pub(crate) mod apple;
+#[cfg(any(windows, test, feature = "testing"))]
+pub(crate) mod file_drop;
 pub(crate) mod headless;
 #[cfg(linux_host)]
 pub(crate) mod linux {

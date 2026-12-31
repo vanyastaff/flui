@@ -1110,6 +1110,16 @@
         },
         "rule": {
           "$ref": "#/$defs/AuditRule"
+        },
+        "text_scale": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextScale"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -1153,6 +1163,28 @@
         "not_checked": {
           "items": {
             "$ref": "#/$defs/NotChecked"
+          },
+          "type": "array"
+        },
+        "text_scale": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextScale"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text_scales": {
+          "items": {
+            "$ref": "#/$defs/TextScaleChecked"
+          },
+          "type": "array"
+        },
+        "text_scales_not_checked": {
+          "items": {
+            "$ref": "#/$defs/TextScaleNotChecked"
           },
           "type": "array"
         },
@@ -3377,6 +3409,64 @@
     "Empty": {
       "type": "object"
     },
+    "EmulatedPreferences": {
+      "additionalProperties": false,
+      "properties": {
+        "brightness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Brightness"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "high_contrast": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "motion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Motion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text_scale": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextScale"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "EmulationParams": {
+      "additionalProperties": false,
+      "properties": {
+        "preferences": {
+          "$ref": "#/$defs/EmulatedPreferences"
+        },
+        "window": {
+          "$ref": "#/$defs/WindowId"
+        }
+      },
+      "required": [
+        "window",
+        "preferences"
+      ],
+      "type": "object"
+    },
     "EnterAction": {
       "oneOf": [
         {
@@ -3425,6 +3515,16 @@
         },
         "brightness": {
           "$ref": "#/$defs/Brightness"
+        },
+        "emulated": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EmulatedPreferences"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "high_contrast": {
           "type": [
@@ -12058,6 +12158,9 @@
     },
     "RecordParams": {
       "properties": {
+        "beside_calls": {
+          "type": "boolean"
+        },
         "keep_text": {
           "type": "boolean"
         },
@@ -12208,12 +12311,6 @@
           ]
         },
         "numbering": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "numeric_region": {
           "type": [
             "string",
             "null"
@@ -14972,6 +15069,75 @@
       ],
       "type": "object"
     },
+    "TextScale": {
+      "maximum": 64,
+      "minimum": 0.02,
+      "type": "number"
+    },
+    "TextScaleChecked": {
+      "properties": {
+        "findings": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scale": {
+          "$ref": "#/$defs/TextScale"
+        }
+      },
+      "required": [
+        "scale",
+        "findings"
+      ],
+      "type": "object"
+    },
+    "TextScaleNotChecked": {
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "scale": {
+          "$ref": "#/$defs/TextScale"
+        }
+      },
+      "required": [
+        "scale",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "TextScaleParams": {
+      "additionalProperties": false,
+      "properties": {
+        "rules": {
+          "items": {
+            "$ref": "#/$defs/AuditRule"
+          },
+          "type": "array"
+        },
+        "scales": {
+          "items": {
+            "$ref": "#/$defs/TextScale"
+          },
+          "type": "array"
+        },
+        "settle_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "window": {
+          "$ref": "#/$defs/WindowId"
+        }
+      },
+      "required": [
+        "window"
+      ],
+      "type": "object"
+    },
     "TextSizing": {
       "oneOf": [
         {
@@ -16699,6 +16865,16 @@
         "dialogs": {
           "type": "boolean"
         },
+        "emulated": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EmulatedPreferences"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "gesture": {
           "type": "boolean"
         },
@@ -17665,6 +17841,10 @@
       },
       {
         "const": "dialog",
+        "type": "string"
+      },
+      {
+        "const": "emulation",
         "type": "string"
       }
     ],
@@ -19294,6 +19474,20 @@
       "served_by": "agent",
       "tier": "core"
     },
+    "audit.text_scale": {
+      "effect": "acts",
+      "leaves": {
+        "plays": "emulation"
+      },
+      "output": {
+        "$ref": "#/$defs/AuditReport"
+      },
+      "params": {
+        "$ref": "#/$defs/TextScaleParams"
+      },
+      "served_by": "driver",
+      "tier": "audit"
+    },
     "clock.set": {
       "effect": "acts",
       "leaves": {
@@ -19546,6 +19740,20 @@
       },
       "served_by": "agent",
       "tier": "core"
+    },
+    "emulation.set_preferences": {
+      "effect": "acts",
+      "leaves": {
+        "touches": "emulation"
+      },
+      "output": {
+        "$ref": "#/$defs/Environment"
+      },
+      "params": {
+        "$ref": "#/$defs/EmulationParams"
+      },
+      "served_by": "agent",
+      "tier": "control"
     },
     "events.subscribe": {
       "effect": "read_only",

@@ -7,15 +7,15 @@ use flui_layer::TrackTime;
 use flui_rendering::{
     RenderUpdateImpact,
     context::PaintContext,
-    delegates::{CustomPaintContext, CustomPainter},
+    delegates::{CustomPaintContext, CustomPainter, PainterLanguage},
     layout::{RenderConfig, Sampling, Watches},
     pipeline::LocalRenderInvalidationHandle,
 };
 
 use crate::subscription::RenderSubscription;
 
-/// What a painter that arrives, leaves or tells of a change marks: it draws, and may describe
-/// regions of what it drew.
+/// What a painter that arrives, leaves or tells of a change marks where its object reads its
+/// regions too: it draws, and may describe regions of what it drew.
 const PAINTER_MARKS: RenderUpdateImpact =
     RenderUpdateImpact::PAINT.union(RenderUpdateImpact::SEMANTICS);
 
@@ -39,16 +39,20 @@ struct PainterPart {
 
 impl PainterPart {
     /// What `next` in place of the shown painter marks, painting and semantics apart. One of another
-    /// type marks everything a painter can; one of the same type says what differs.
-    fn difference(&self, next: &dyn CustomPainter) -> RenderUpdateImpact {
+    /// type marks all of `marks`, what its object reads; one of the same type says what differs.
+    fn difference(
+        &self,
+        next: &dyn CustomPainter,
+        marks: RenderUpdateImpact,
+    ) -> RenderUpdateImpact {
         if !crate::dynamic_type::same_concrete_type(&*self.painter, next) {
-            return PAINTER_MARKS;
+            return marks;
         }
         let mut impact = RenderUpdateImpact::NONE;
         if next.should_repaint(self.painter.as_ref()) {
             impact |= RenderUpdateImpact::PAINT;
         }
-        if next.should_rebuild_semantics(self.painter.as_ref()) {
+        if marks.needs_semantics_update() && next.should_rebuild_semantics(self.painter.as_ref()) {
             impact |= RenderUpdateImpact::SEMANTICS;
         }
         impact
@@ -63,19 +67,27 @@ impl PainterPart {
     }
 }
 
-/// The place of a painter that may be absent.
+/// The place of a painter that may be absent, in an object that reads its picture and, where
+/// `DESCRIBES`, its regions: a painter whose regions nobody asks for marks a paint alone.
 ///
 /// Its [`RenderConfig`] is written by hand: a painter has no equality, and says itself whether
 /// another in its place shows something else.
 #[derive(Debug)]
-pub(crate) struct PainterPlace {
+pub(crate) struct PainterPlace<const DESCRIBES: bool = true> {
     part: Option<PainterPart>,
     /// The latest report that the motion tracks of the object rest: a painter here, one that
     /// arrives later too, states no track that rests by then.
     settled: Option<TrackTime>,
 }
 
-impl PainterPlace {
+impl<const DESCRIBES: bool> PainterPlace<DESCRIBES> {
+    /// What its object reads of a painter.
+    const MARKS: RenderUpdateImpact = if DESCRIBES {
+        PAINTER_MARKS
+    } else {
+        RenderUpdateImpact::PAINT
+    };
+
     /// `painter`, not listened to yet.
     pub(crate) fn new(painter: Option<Rc<dyn CustomPainter>>) -> Self {
         Self {
@@ -91,9 +103,13 @@ impl PainterPlace {
         self.part.as_ref().map(|part| &part.painter)
     }
 
-    pub(crate) fn paint<A: Arity>(&self, ctx: &mut PaintContext<'_, A>) {
+    pub(crate) fn paint<A: Arity>(
+        &self,
+        ctx: &mut PaintContext<'_, A>,
+        language: &PainterLanguage,
+    ) {
         if let Some(part) = &self.part {
-            CustomPaintContext::paint_with(ctx, part.painter.as_ref(), self.settled);
+            CustomPaintContext::paint_with(ctx, part.painter.as_ref(), self.settled, language);
         }
     }
 
@@ -106,8 +122,9 @@ impl PainterPlace {
     }
 }
 
-impl RenderConfig for PainterPlace {
+impl<const DESCRIBES: bool> RenderConfig for PainterPlace<DESCRIBES> {
     type Recall = ();
+    type Left = ();
 
     /// Takes over the painter of `next`, and stops listening to the one it replaces. A comparison
     /// that panics leaves both as they are.
@@ -117,8 +134,8 @@ impl RenderConfig for PainterPlace {
             (Some(shown), Some(next)) if Rc::ptr_eq(&shown.painter, &next.painter) => {
                 return RenderUpdateImpact::NONE;
             }
-            (Some(shown), Some(next)) => shown.difference(next.painter.as_ref()),
-            _ => PAINTER_MARKS,
+            (Some(shown), Some(next)) => shown.difference(next.painter.as_ref(), Self::MARKS),
+            _ => Self::MARKS,
         };
         std::mem::swap(&mut self.part, &mut next.part);
         // The two often share a listenable: the one replaced leaves it before the other joins, or the
@@ -136,7 +153,7 @@ impl RenderConfig for PainterPlace {
     }
 }
 
-impl Watches for PainterPlace {
+impl<const DESCRIBES: bool> Watches for PainterPlace<DESCRIBES> {
     /// A painter that panics as it is asked for its listenable, or as that is listened to, is asked
     /// again at the next update.
     fn listen(&mut self, node: &LocalRenderInvalidationHandle) -> RenderUpdateImpact {
@@ -147,7 +164,7 @@ impl Watches for PainterPlace {
             let listener = RenderSubscription::subscribe(
                 || part.painter.repaint(),
                 Some(node),
-                PAINTER_MARKS,
+                Self::MARKS,
                 &mut failure,
             );
             if !failure.is_held() {

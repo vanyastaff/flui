@@ -12,18 +12,23 @@ use flui_painting::paint::{BlendMode, Paint};
 use smallvec::smallvec;
 
 use super::FramePainter;
-use crate::record::{
-    clip_chain::{ClipChain, ClipOp},
-    clip_geometry::{ValidatedAffine, ValidatedClip},
-    command_ir::{GroupClip, ImageFilterSpec, LayerFilter, LayerFilterChain, RecordError},
-    compositor::{ParentRecording, SavedLayer},
+use crate::{
+    record::{
+        clip_chain::{ClipChain, ClipOp},
+        clip_geometry::{ValidatedAffine, ValidatedClip},
+        command_ir::{
+            GroupClip, ImageFilterSpec, LayerFilter, LayerFilterChain, RecordError, ScissorRect,
+        },
+        compositor::{GroupHalf, ParentRecording, SavedLayer},
+    },
+    shaders::keys::BlendSources,
 };
 
 mod restore;
 
 /// What a saved layer runs over its children before it composites.
 #[derive(Debug)]
-enum LayerFilters {
+pub(super) enum LayerFilters {
     /// A per-pixel color-filter chain; empty for a layer that filters nothing.
     Color(LayerFilterChain),
     /// A bounds-growing image filter, which reads its children past any scissor.
@@ -59,7 +64,7 @@ impl FramePainter {
     /// `local_bounds` mapped through the current transform, cut by the clip
     /// bounds (the viewport, every ancestor scissor and a partial frame's
     /// damage scissor).
-    fn composite_region(&mut self, local_bounds: Option<Rect<f64>>) -> Rect<f64> {
+    pub(super) fn composite_region(&mut self, local_bounds: Option<Rect<f64>>) -> Rect<f64> {
         let clip = self.clip_bounds();
         let ctm = self.state.current_transform_matrix();
         match local_bounds {
@@ -74,7 +79,7 @@ impl FramePainter {
     /// Capture inherited clip coverage, optionally intersecting local group bounds.
     /// Children record only their local suffix; inherited coverage is applied
     /// once to the finished group, after its effects.
-    fn composite_clip(&mut self, local_bounds: Option<Rect<f64>>) -> Option<GroupClip> {
+    pub(super) fn composite_clip(&mut self, local_bounds: Option<Rect<f64>>) -> Option<GroupClip> {
         let mut chain = self.state.clip_chain();
         if let Some(bounds) = local_bounds {
             let result = ValidatedClip::rect(self.state.fit_rect_bounds(bounds))
@@ -158,6 +163,47 @@ impl FramePainter {
         }
     }
 
+    /// Draws what `draw` records as a layer of its own mixed by `mode`, where no blend state of the device draws in
+    /// that mode, and answers whether it did. A fill `is_shaded` by an image, a program or a mesh gradient, or of
+    /// vertices with a shader, has one source on every device, so it is such a layer under `Multiply` too. `draw`
+    /// leaves the mode out and records as any draw under `SrcOver`, by the same instances, tiles and pipelines, and
+    /// the layer shares its target, its pass and the copy of what is under it with others (ADR-0429 §4).
+    ///
+    /// A clip cuts the quad that shows the layer and not the draw.
+    pub(super) fn mix_apart(
+        &mut self,
+        mode: BlendMode,
+        is_shaded: bool,
+        draw: impl FnOnce(&mut Self),
+    ) -> bool {
+        let sources = if is_shaded {
+            BlendSources::One
+        } else {
+            self.blends
+        };
+        if sources.draws_in_place(mode) {
+            return false;
+        }
+        if self.suppressed_layer_depth != 0 {
+            // The frame has failed on a layer too deep, and nothing of it is shown.
+            return true;
+        }
+        // It holds one draw and closes here, so it counts toward no limit of what a caller nests.
+        let region = self.composite_region(None);
+        let filters = LayerFilters::Color(LayerFilterChain::new());
+        let clip = self.composite_clip(None);
+        self.open_layer(
+            Some(region),
+            GroupComposite::new(1.0, mode),
+            filters,
+            clip,
+            None,
+        );
+        draw(self);
+        self.restore_layer();
+        true
+    }
+
     /// Open an isolated group whose inherited coverage is applied at composite.
     pub(crate) fn save_layer_clipped(&mut self, clip: GroupClip, bounds: Rect<f64>) {
         let clip_bounds = self.clip_bounds();
@@ -203,7 +249,8 @@ impl FramePainter {
     /// Open a compositing layer routed through a multi-stage
     /// [`LayerFilterChain`] before compositing. The layer's region is `bounds`
     /// as given; [`Self::save_layer_with_filter_stages`] cuts it to the clip
-    /// in force and composites under that clip.
+    /// in force and composites under that clip. One quad applies all of the
+    /// chain: at most [`MOST_QUAD_FILTERS`](crate::record::image_source::MOST_QUAD_FILTERS) filters.
     pub(crate) fn save_layer_with_filter_chain(
         &mut self,
         bounds: Option<Rect<f64>>,
@@ -233,7 +280,7 @@ impl FramePainter {
         );
     }
 
-    fn save_layer_impl(
+    pub(super) fn save_layer_impl(
         &mut self,
         bounds: Option<Rect<f64>>,
         composite: GroupComposite,
@@ -244,7 +291,7 @@ impl FramePainter {
         let composite = half.map_or(composite, |half| {
             GroupComposite::new(composite.alpha(), half.blend())
         });
-        if self.suppressed_layer_depth != 0 || self.compositor.depth() >= 64 {
+        if self.suppressed_layer_depth != 0 || self.compositor.nested() >= 64 {
             self.suppressed_layer_depth = self.suppressed_layer_depth.saturating_add(1);
             self.current_segment
                 .budget
@@ -252,12 +299,24 @@ impl FramePainter {
                     resource: "effect nesting",
                     requested: self
                         .compositor
-                        .depth()
+                        .nested()
                         .saturating_add(self.suppressed_layer_depth),
                     limit: 64,
                 });
             return;
         }
+        self.open_layer(bounds, composite, filters, composite_clip, half);
+    }
+
+    /// Opens a layer whatever the depth it opens at.
+    pub(super) fn open_layer(
+        &mut self,
+        bounds: Option<Rect<f64>>,
+        composite: GroupComposite,
+        filters: LayerFilters,
+        composite_clip: Option<GroupClip>,
+        half: Option<GroupHalf>,
+    ) {
         let inherited_scissor = self.state.current_scissor();
         let inherited = self.state.begin_clip_group();
         let (chain, image_filter) = match filters {
@@ -274,31 +333,10 @@ impl FramePainter {
         if changes_nothing {
             self.state.keep_group_scissor();
         }
-        let mut composite_clip = composite_clip
+        let composite_clip = composite_clip
             .or_else(|| (!inherited.is_unclipped()).then_some(GroupClip { chain: inherited }));
-
-        if let Some(scissor) = inherited_scissor.filter(|_| !changes_nothing) {
-            let clip = composite_clip.get_or_insert_with(|| GroupClip {
-                chain: ClipChain::default(),
-            });
-            let rect = scissor.bounds();
-            let result = ValidatedClip::rect(rect)
-                .map_err(RecordError::Geometry)
-                .and_then(|shape| {
-                    clip.chain.append(
-                        shape,
-                        ValidatedAffine::try_new(glam::DMat4::IDENTITY)
-                            .expect("BUG: identity is an admitted clip transform"),
-                        ClipOp::Intersect,
-                        true,
-                        &mut self.current_segment.budget,
-                    )
-                });
-            match result {
-                Ok(chain) => clip.chain = chain,
-                Err(error) => self.current_segment.budget.record_error(error),
-            }
-        }
+        let scissor = inherited_scissor.filter(|_| !changes_nothing);
+        let composite_clip = self.cut_by_the_scissor(composite_clip, scissor);
 
         let bounds_array = bounds.map(|r| [r.left(), r.top(), r.width(), r.height()]);
         let parent = ParentRecording {
@@ -313,6 +351,8 @@ impl FramePainter {
             image_filter,
             bounds_array
         );
+        let around = self.compositor.reads(self.size);
+        let reads = (image_filter.as_ref()).map_or(around, |filter| filter.reads(around?));
         self.compositor.push_layer(SavedLayer {
             parent,
             composite,
@@ -321,7 +361,40 @@ impl FramePainter {
             image_filter,
             composite_clip,
             half,
+            gathers_a_picture: false,
+            reads,
         });
+    }
+
+    /// `clip`, and `scissor` with it: the composite of a layer is cut by both.
+    pub(super) fn cut_by_the_scissor(
+        &mut self,
+        clip: Option<GroupClip>,
+        scissor: ScissorRect,
+    ) -> Option<GroupClip> {
+        let Some(scissor) = scissor else {
+            return clip;
+        };
+        let mut clip = clip.unwrap_or_else(|| GroupClip {
+            chain: ClipChain::default(),
+        });
+        let result = ValidatedClip::rect(scissor.bounds())
+            .map_err(RecordError::Geometry)
+            .and_then(|shape| {
+                clip.chain.append(
+                    shape,
+                    ValidatedAffine::try_new(glam::DMat4::IDENTITY)
+                        .expect("BUG: identity is an admitted clip transform"),
+                    ClipOp::Intersect,
+                    true,
+                    &mut self.current_segment.budget,
+                )
+            });
+        match result {
+            Ok(chain) => clip.chain = chain,
+            Err(error) => self.current_segment.budget.record_error(error),
+        }
+        Some(clip)
     }
 
     /// The regions of the groups queued in targets of their own, in draw order.

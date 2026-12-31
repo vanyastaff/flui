@@ -35,10 +35,12 @@ use flui_interaction::{
     pointer::PointerDispatch,
 };
 use flui_objects::{
-    FocusRingStyle, RenderInteractive, RenderMouseRegion, RenderSemanticsAnnotations, SubtreeAnchor,
+    FocusRingStyle, RenderInteractive, RenderMouseRegion, RenderSemanticsAnnotations,
+    SubtreeAnchor, SurfaceOutline,
 };
 use flui_platform::TargetPlatform;
 use flui_rendering::RenderUpdateImpact;
+use flui_rendering::delegates::CustomPainter;
 use flui_rendering::layout::Mounted;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::ConfiguredView as _;
@@ -63,6 +65,7 @@ pub use super::press::Pressable;
 use super::raw_gesture_detector::{FactoryEntry, RecognizerHost};
 use crate::widget_state::{WidgetStates, WidgetStatesController};
 use crate::{Listener, MouseRegion, Semantics};
+pub use flui_objects::PaintOrder;
 use flui_semantics::arguments::{ArgumentForms, ArgumentValues, WrongArguments};
 use flui_semantics::{SemanticsAnchor, SemanticsRole, Toggled};
 use flui_view::handler::{event_callback, value_callback};
@@ -81,7 +84,9 @@ pub struct InteractiveNode {
     /// so a control that only taps hands the one it already holds.
     press: Option<Rc<dyn NodePress>>,
     focus: Option<FocusConfig>,
-    focus_ring: bool,
+    /// Shared: few nodes draw, and the view of one that does not holds a word for it.
+    drawing: Option<Rc<(Rc<dyn CustomPainter>, PaintOrder)>>,
+    focus_ring: Option<RingOutline>,
     /// Shared, so a clone of the view copies no list.
     /// `None` while the node binds nothing, so such a node holds no list.
     actions: Option<Rc<Vec<(TypeId, ErasedAction)>>>,
@@ -91,6 +96,36 @@ pub struct InteractiveNode {
     /// `None` leaves the cursor to what lies beneath, enabled or not.
     cursor: Option<ControlCursor>,
     child: BoxedView,
+}
+
+/// The outline a node's focus ring follows, in the room of a pointer: every
+/// copy of the view in the tree holds it, and four corners are eight numbers.
+#[derive(Clone)]
+enum RingOutline {
+    /// The box itself.
+    Box,
+    /// The box with half circles for ends.
+    Stadium,
+    /// An outline with corners of its own.
+    Other(Rc<SurfaceOutline>),
+}
+
+impl RingOutline {
+    fn of(outline: SurfaceOutline) -> Self {
+        match outline {
+            SurfaceOutline::RECTANGLE => Self::Box,
+            SurfaceOutline::Stadium => Self::Stadium,
+            other => Self::Other(Rc::new(other)),
+        }
+    }
+
+    fn surface(&self) -> SurfaceOutline {
+        match self {
+            Self::Box => SurfaceOutline::RECTANGLE,
+            Self::Stadium => SurfaceOutline::Stadium,
+            Self::Other(outline) => **outline,
+        }
+    }
 }
 
 /// What a control says of itself to assistive technology: a configuration of
@@ -267,6 +302,7 @@ impl std::fmt::Debug for InteractiveNode {
             )
             .field("semantics", &self.semantics.is_some())
             .field("states", &self.states.is_some())
+            .field("drawing", &self.drawing.is_some())
             .field("cursor", &self.cursor)
             .finish_non_exhaustive()
     }
@@ -613,7 +649,8 @@ impl InteractiveNode {
             enabled: true,
             press: None,
             focus: None,
-            focus_ring: false,
+            drawing: None,
+            focus_ring: None,
             actions: None,
             semantics: None,
             states: None,
@@ -769,12 +806,22 @@ impl InteractiveNode {
         self
     }
 
-    /// Draw the focus ring over the child while the hosted focus node has
-    /// visible focus, in the inherited [`DefaultFocusRingStyle`], as a
-    /// [`FocusRing`](crate::FocusRing) under the `Focus` does.
+    /// Draw with `painter` in the node's box, under the child or over it as `order` says, and
+    /// under the focus ring, with no element or render object of its own. The control's colours,
+    /// shape and states stay in the painter: the node asks it for a picture and nothing else
+    /// (ADR-0593 §2).
     #[must_use]
-    pub fn focus_ring(mut self) -> Self {
-        self.focus_ring = true;
+    pub fn drawing(mut self, painter: Rc<dyn CustomPainter>, order: PaintOrder) -> Self {
+        self.drawing = Some(Rc::new((painter, order)));
+        self
+    }
+
+    /// Draw the focus ring over the child while the hosted focus node has
+    /// visible focus, in the inherited [`DefaultFocusRingStyle`], just inside
+    /// `outline`: the shape the control paints.
+    #[must_use]
+    pub fn focus_ring(mut self, outline: SurfaceOutline) -> Self {
+        self.focus_ring = Some(RingOutline::of(outline));
         self
     }
 
@@ -801,7 +848,7 @@ impl InteractiveNode {
 
     /// Write the interaction states the node owns to `controller`
     /// (ADR-0322 §3): `Hovered` while a pointer is inside it, `Pressed`
-    /// while a contact its tap tracks is down,
+    /// from its tap's down (ADR-0595) to its up or cancellation,
     /// `Focused` while its focus node or a descendant of it holds the focus,
     /// `FocusVisible` while that focus is shown, and `Disabled` while the
     /// switch is off. No other part of the tree writes them for the control.
@@ -1067,11 +1114,12 @@ impl InteractiveNodeState {
         let pointer = self
             .listener(view)
             .configure(ctx, shown.map(RenderInteractive::pointer));
-        let ring = view.focus_ring
-            && self
-                .focus_node()
-                .is_some_and(|node| node.has_visible_focus());
+        let ring = view.focus_ring.as_ref().filter(|_| {
+            self.focus_node()
+                .is_some_and(|node| node.has_visible_focus())
+        });
         let style = self.ring_style.as_deref().copied();
+        let (painter, order) = view.drawing.as_deref().cloned().unzip();
         RenderInteractive::new(pointer)
             .with_semantics(self.semantics_part(
                 view,
@@ -1080,7 +1128,10 @@ impl InteractiveNodeState {
             ))
             .with_mouse(self.mouse_part(view, ctx, shown.and_then(RenderInteractive::mouse)))
             .with_anchor(self.focus.is_some().then(|| self.anchor.clone()))
-            .with_focus_ring(ring.then(|| style.unwrap_or(FocusRingStyle::BUILT_IN)))
+            .with_drawing(painter, order.unwrap_or_default())
+            .with_focus_ring(
+                ring.map(|outline| (style.unwrap_or(FocusRingStyle::BUILT_IN), outline.surface())),
+            )
     }
 
     fn semantics_part(

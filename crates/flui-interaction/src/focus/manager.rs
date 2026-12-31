@@ -396,7 +396,7 @@ impl FocusManager {
             {
                 return;
             }
-            // Of a chord the system took (Alt+PrintScreen on Windows) only the
+            // Of a chord the system or another program took, only the
             // other key's release comes.
             KeyState::Up if self.is_tap(event) => return,
             // A repeat of another key: held since before, in another window perhaps.
@@ -434,22 +434,33 @@ impl FocusManager {
     }
 
     fn set_modality(&self, modality: InputModality) {
+        if self.closed.get() || self.modality.get() == modality {
+            return;
+        }
+        if self.primary_focus().is_none() {
+            self.modality.set(modality);
+            return;
+        }
+        let mut round = self.focus_round();
+        self.set_modality_in_round(modality, &mut round);
+        if self.notification_depth.get() == 0 {
+            self.drain_pending_focus_transitions(false, &mut round);
+        }
+        round.finish();
+    }
+
+    fn set_modality_in_round(&self, modality: InputModality, round: &mut PanicRecovery) {
         if self.closed.get() || self.modality.replace(modality) == modality {
             return;
         }
         let Some(primary) = self.primary_focus() else {
             return;
         };
-        let mut round = self.focus_round();
-        {
-            let _guard = NotificationDepthGuard::enter(&self.notification_depth);
-            primary.notify_listeners_in_round(&mut round.scope());
-        }
-        if self.notification_depth.get() == 0 {
-            self.drain_pending_focus_transitions(&mut round);
-        }
+        let _guard = NotificationDepthGuard::enter(&self.notification_depth);
+        let failure_guard = self.notification_failure_scope(round.has_failure());
+        primary.notify_listeners_in_round(&mut round.scope());
+        failure_guard.preserve(round.has_failure());
         round.retire(primary);
-        round.finish();
     }
 
     /// Record that a removal took the primary focus out of the tree. The
@@ -648,8 +659,8 @@ impl FocusManager {
             return;
         }
         let mut round = self.focus_round();
-        self.apply_focus_transition(node, cause, &mut round);
-        self.drain_pending_focus_transitions(&mut round);
+        let resumed_first_focus = self.apply_focus_transition(node, cause, &mut round);
+        self.drain_pending_focus_transitions(resumed_first_focus, &mut round);
         round.finish();
     }
 
@@ -662,12 +673,15 @@ impl FocusManager {
     /// `request_focus`/`unfocus` queues instead of applying inline. The
     /// caller is responsible for draining `pending_focus_transitions` once
     /// this returns at depth zero.
+    ///
+    /// Returns `true` when the transition resumed a scope waiting for its
+    /// first focus from `FirstFocus::Left`.
     fn apply_focus_transition(
         &self,
         node: Option<Rc<FocusNode>>,
         cause: FocusCause,
         round: &mut PanicRecovery,
-    ) {
+    ) -> bool {
         let shows_focus = cause.is_traversal() || cause == FocusCause::Assistive;
         let unchanged =
             Self::focus_identity_eq(self.primary_focus.borrow().as_ref(), node.as_ref());
@@ -676,9 +690,9 @@ impl FocusManager {
             // Tab wrapping back onto the only candidate still shows it.
             if shows_focus {
                 self.primary_cause.set(cause);
-                self.set_modality(InputModality::Keyboard);
+                self.set_modality_in_round(InputModality::Keyboard, round);
             }
-            return;
+            return false;
         }
         // Any committed transition replaces the successor of an orphan.
         self.orphan.borrow_mut().take();
@@ -696,6 +710,17 @@ impl FocusManager {
         }
         self.count_transition();
         let previous = std::mem::replace(&mut *self.primary_focus.borrow_mut(), node.clone());
+        // A scope the focus leaves while it waits for its first: what it shows later does not take
+        // the focus back. One that is barred or removed was not left, and waits on.
+        if let Some(left) = previous.as_ref().filter(|left| self.is_eligible(left))
+            && let Some(scope) = left.as_scope()
+        {
+            scope.leave_first_focus();
+        }
+        let resumed_first_focus = node
+            .as_ref()
+            .and_then(|node| node.as_scope())
+            .is_some_and(|scope| scope.resume_first_focus());
         let (mut previous_path, _) = self.retell_path();
         if let Some(previous) = &previous {
             previous_path.retain(|told| !Rc::ptr_eq(told, previous));
@@ -703,7 +728,7 @@ impl FocusManager {
 
         if let Some(node) = &node {
             Self::refresh_focus_history(node);
-            if cause != FocusCause::Programmatic {
+            if !matches!(cause, FocusCause::Programmatic | FocusCause::Press) {
                 for scope in node.ancestors().filter_map(|ancestor| ancestor.as_scope()) {
                     scope.take_provisional_first_focus();
                 }
@@ -722,6 +747,7 @@ impl FocusManager {
         failure_guard.preserve(round.has_failure());
         Self::notify_focus_nodes(previous.as_ref(), previous_path, node.as_ref(), round);
         self.notify_listeners(previous, node, round);
+        resumed_first_focus
     }
 
     /// Record the primary focus and its ancestors as told, answering the path told before, as far
@@ -767,7 +793,11 @@ impl FocusManager {
     /// dequeued `None` ([`Self::unfocus`]) is always eligible. Neither an
     /// eligibility skip nor a same-identity no-op counts against the drain
     /// budget: it bounds applications, not queue pops.
-    fn drain_pending_focus_transitions(&self, round: &mut PanicRecovery) {
+    fn drain_pending_focus_transitions(
+        &self,
+        mut resumed_first_focus: bool,
+        round: &mut PanicRecovery,
+    ) {
         let mut applied = 0usize;
         loop {
             // The latch re-derives each iteration, so an admission made in
@@ -782,7 +812,34 @@ impl FocusManager {
             }
             let Some((node, cause)) = self.pending_focus_transitions.borrow_mut().pop_front()
             else {
-                return;
+                if !resumed_first_focus || applied >= Self::REENTRANT_FOCUS_DRAIN_BUDGET {
+                    return;
+                }
+                resumed_first_focus = false;
+                let awaited = self.primary_focus().filter(|primary| {
+                    primary
+                        .as_scope()
+                        .is_some_and(|scope| scope.has_awaited_first_focus())
+                        && self.is_eligible(primary)
+                });
+                let Some(primary) = awaited else {
+                    return;
+                };
+                {
+                    let _guard = NotificationDepthGuard::enter(&self.notification_depth);
+                    let failure_guard = self.notification_failure_scope(round.has_failure());
+                    if let Some(scope) = primary.as_scope() {
+                        round.run(|| scope.fulfill_pending_first_focus());
+                        failure_guard.preserve(round.has_failure());
+                        round.retire(scope);
+                        failure_guard.preserve(round.has_failure());
+                    }
+                    round.retire(primary);
+                }
+                if self.pending_focus_transitions.borrow().is_empty() {
+                    return;
+                }
+                continue;
             };
             if let Some(target) = &node
                 && !self.is_eligible(target)
@@ -796,10 +853,16 @@ impl FocusManager {
                 round.retire(node);
                 continue;
             }
-            if Self::focus_identity_eq(self.primary_focus.borrow().as_ref(), node.as_ref()) {
-                // Already the committed primary: applying it is the no-op
-                // `apply_focus_transition` detects (it may still show focus),
-                // so it never counts as an application.
+            let same_identity =
+                Self::focus_identity_eq(self.primary_focus.borrow().as_ref(), node.as_ref());
+            let flips_modality = same_identity
+                && (cause.is_traversal() || cause == FocusCause::Assistive)
+                && node.is_some()
+                && self.modality.get() != InputModality::Keyboard;
+            if same_identity && !flips_modality {
+                // Already the committed primary with no modality notification:
+                // applying it is a pure no-op, so it never counts against the
+                // drain budget.
                 self.apply_focus_transition(node, cause, round);
                 continue;
             }
@@ -826,7 +889,10 @@ impl FocusManager {
                 }
                 return;
             }
-            self.apply_focus_transition(node, cause, round);
+            let resumed = self.apply_focus_transition(node, cause, round);
+            if !same_identity {
+                resumed_first_focus = resumed;
+            }
         }
     }
 
@@ -885,7 +951,7 @@ impl FocusManager {
             }
         }
         if self.notification_depth.get() == 0 {
-            self.drain_pending_focus_transitions(&mut round);
+            self.drain_pending_focus_transitions(false, &mut round);
         }
         round.finish();
     }
@@ -908,7 +974,7 @@ impl FocusManager {
             self.tell_path_change(&mut round);
         }
         if self.notification_depth.get() == 0 {
-            self.drain_pending_focus_transitions(&mut round);
+            self.drain_pending_focus_transitions(false, &mut round);
         }
         round.retire(primary);
         round.finish();
@@ -1115,7 +1181,8 @@ impl FocusManager {
     /// for its first eligible descendant, there is no position to move from:
     /// the direction enters that scope (the root when nothing is focused) in
     /// traversal order, Down and Right at its first node and Up and Left at
-    /// its last, so the first arrow or D-pad press brings focus in.
+    /// its last, so the first arrow or D-pad press brings focus in. A scope with nothing to enter
+    /// does what its [`TraversalEdgeBehavior`](super::TraversalEdgeBehavior) says of its edge.
     pub fn focus_in_direction(&self, direction: super::FocusDirection) -> bool {
         use super::FocusDirection;
         if self.closed.get() {

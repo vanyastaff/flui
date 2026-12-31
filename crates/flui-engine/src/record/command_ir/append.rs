@@ -3,12 +3,18 @@
 use smallvec::SmallVec;
 
 use super::{
-    CachedImageDraw, DrawSegment, ExternalImage, GradientRun, RecordedRun, ResidentMeshBatch,
-    ScissorRegion, ShaderFill, TessellatedBatch,
+    CachedImageDraw, DrawRun, DrawSegment, ExternalImage, ExternalSource, GradientRun, RecordedRun,
+    ResidentMeshBatch, ScissorRect, ScissorRegion, ShaderFill, TessellatedBatch, is_mixed_alone,
 };
 use crate::record::{
-    batches::GRADIENT_STOPS_PER_SEGMENT, budget::BudgetVec, cache::ArenaBases,
-    glyph_quad::GlyphInstance, instancing::PlacedGlyphInstance,
+    batches::GRADIENT_STOPS_PER_SEGMENT,
+    budget::BudgetVec,
+    cache::ArenaBases,
+    clip_chain::ClipForm,
+    clip_slot::ClipSlot,
+    glyph_quad::GlyphInstance,
+    instancing::PlacedGlyphInstance,
+    pixel_shift::{NEAR, PixelShift, farthest, moved},
 };
 
 /// Every arena of a segment, by the step of [`DrawSegment::append`] that takes it. A new one does not
@@ -73,6 +79,81 @@ impl DrawSegment {
     ///
     /// The draws take no more of the recording budget, which was charged for them.
     pub(crate) fn append(&mut self, other: &Self) -> bool {
+        self.append_moved(other, None)
+    }
+
+    /// Whether [`Self::append_moved`] may move the draws: not those a mask cuts or may cut, drawn where its clip
+    /// stands, nor those a hard shape cuts ([`ClipSlot::shifted`]), nor the quads of contents and of copies, nor
+    /// those that begin so far away that they would land elsewhere ([`NEAR`]).
+    pub(crate) fn can_move(&self) -> bool {
+        let is_soft = |clip: &ClipSlot| !clip.is_hard();
+        let runs = self
+            .runs
+            .iter()
+            .all(|run| !self.may_read_a_mask(run) && !matches!(run.kind, DrawRun::ReadingImage(_)));
+        runs && !self.clip_table.holds_a_hard_one()
+            && self.tess_batches.iter().all(|batch| is_soft(&batch.clip))
+            && (self.resident_mesh_batches.iter()).all(|batch| is_soft(&batch.clip))
+            && self.shader_fills.iter().all(|fill| is_soft(&fill.clip))
+            && (self.external_images.iter())
+                .all(|image| matches!(image.texture, ExternalSource::Application(..)))
+            // As far again is more than a picture ever moves.
+            && self.farthest_position() < NEAR / 2.0
+    }
+
+    /// Whether a mask cuts `run`, or does on some device: draws whose mode keeps coverage apart from colour are
+    /// mixed by one in place of the shape they name.
+    fn may_read_a_mask(&self, run: &RecordedRun) -> bool {
+        if run.form == ClipForm::Mask {
+            return true;
+        }
+        if !run.is_cut_smoothly() {
+            return false;
+        }
+        match &run.kind {
+            // The shader of a fill reads the shape itself.
+            DrawRun::ShaderFill(_) => false,
+            DrawRun::Tess(range) => (self.tess_batches[range.clone()].iter())
+                .any(|batch| is_mixed_alone(batch.pipeline_key.blend_mode())),
+            DrawRun::ResidentMesh(range) => (self.resident_mesh_batches[range.clone()].iter())
+                .any(|batch| is_mixed_alone(batch.pipeline_key.blend_mode())),
+            DrawRun::CachedImage(range) => {
+                (self.cached_images[range.clone()].iter()).any(|draw| is_mixed_alone(draw.mode))
+            }
+            kind => (self.gradient_spans(kind)).any(|(_, span)| is_mixed_alone(span.blend)),
+        }
+    }
+
+    /// How far the farthest place that [`Self::append_moved`] moves lies from the origin of the device along either
+    /// axis, in pixels.
+    fn farthest_position(&self) -> f32 {
+        [
+            farthest(self.rect_batch.instances.iter().copied()),
+            farthest(self.elliptical_rect_batch.instances.iter().copied()),
+            farthest(self.arc_batch.instances.iter().copied()),
+            farthest(self.shadow_batch.instances.iter().copied()),
+            farthest(self.linear_gradient_batch.instances.iter().copied()),
+            farthest(self.radial_gradient_batch.instances.iter().copied()),
+            farthest(self.sweep_gradient_batch.instances.iter().copied()),
+            farthest(self.glyph_batch.instances.iter().copied()),
+            farthest(self.placed_glyph_batch.instances.iter().copied()),
+            farthest(self.vertices.iter().copied()),
+            farthest(self.resident_mesh_instances.iter().copied()),
+            farthest(self.cached_images.iter().map(|draw| draw.instance)),
+            farthest(self.external_images.iter().map(|image| image.instance)),
+            farthest(self.shader_fills.iter().map(|fill| fill.translate)),
+        ]
+        .into_iter()
+        .fold(0.0, f32::max)
+    }
+
+    /// [`Self::append`], each draw of `other` moved `by` with its scissor and its clip, once each names what cuts it
+    /// ([`Self::name_what_cuts`]).
+    pub(crate) fn append_moved(&mut self, other: &Self, by: Option<PixelShift>) -> bool {
+        debug_assert!(
+            by.is_none() || other.can_move(),
+            "BUG: draws that keep their place are moved"
+        );
         debug_assert!(
             self.shown_beneath == 0 && other.shown_beneath == 0,
             "BUG: segments are joined before their frame is lowered"
@@ -83,7 +164,7 @@ impl DrawSegment {
         {
             return false;
         }
-        let Some(clips) = self.take_clips(other) else {
+        let Some(clips) = self.take_clips(other, by) else {
             return false;
         };
         let bases = self.arena_bases();
@@ -93,28 +174,29 @@ impl DrawSegment {
         extend(
             &mut self.rect_batch.instances,
             &other.rect_batch.instances,
-            |one| one.with_clip_id(clip(one.clip_id)),
+            |one| moved(one, by).with_clip_id(clip(one.clip_id)),
         );
         extend(
             &mut self.elliptical_rect_batch.instances,
             &other.elliptical_rect_batch.instances,
-            |one| one.with_clip_id(clip(one.clip_id)),
+            |one| moved(one, by).with_clip_id(clip(one.clip_id)),
         );
         extend(
             &mut self.arc_batch.instances,
             &other.arc_batch.instances,
-            |one| one.with_clip_id(clip(one.clip_id)),
+            |one| moved(one, by).with_clip_id(clip(one.clip_id)),
         );
         extend(
             &mut self.shadow_batch.instances,
             &other.shadow_batch.instances,
-            |one| one.with_clip_id(clip(one.clip_id())),
+            |one| moved(one, by).with_clip_id(clip(one.clip_id())),
         );
         extend(
             &mut self.linear_gradient_batch.instances,
             &other.linear_gradient_batch.instances,
             |one| {
-                one.with_clip_id(clip(one.clip_id))
+                moved(one, by)
+                    .with_clip_id(clip(one.clip_id))
                     .with_stop_offset(one.stop_offset + stops)
             },
         );
@@ -122,7 +204,8 @@ impl DrawSegment {
             &mut self.radial_gradient_batch.instances,
             &other.radial_gradient_batch.instances,
             |one| {
-                one.with_clip_id(clip(one.clip_id))
+                moved(one, by)
+                    .with_clip_id(clip(one.clip_id))
                     .with_stop_offset(one.stop_offset + stops)
             },
         );
@@ -130,25 +213,30 @@ impl DrawSegment {
             &mut self.sweep_gradient_batch.instances,
             &other.sweep_gradient_batch.instances,
             |one| {
-                one.with_clip_id(clip(one.clip_id))
+                moved(one, by)
+                    .with_clip_id(clip(one.clip_id))
                     .with_stop_offset(one.stop_offset + stops)
             },
         );
         extend(
             &mut self.glyph_batch.instances,
             &other.glyph_batch.instances,
-            |one: GlyphInstance| one.with_clip_id(clip(one.clip_id())),
+            |one: GlyphInstance| moved(one, by).with_clip_id(clip(one.clip_id())),
         );
         extend(
             &mut self.placed_glyph_batch.instances,
             &other.placed_glyph_batch.instances,
-            |one: PlacedGlyphInstance| one.with_clip_id(clip(one.clip_id)).with_stops_after(stops),
+            |one: PlacedGlyphInstance| {
+                moved(one, by)
+                    .with_clip_id(clip(one.clip_id))
+                    .with_stops_after(stops)
+            },
         );
         // What names a triangle or a batch goes before the arena it is counted in.
-        self.append_images(other, stops, &clip);
-        self.append_spans(other, &bases);
-        self.append_runs(other, &bases);
-        self.append_geometry(other, stops);
+        self.append_images(other, stops, &clip, by);
+        self.append_spans(other, &bases, by);
+        self.append_runs(other, &bases, by);
+        self.append_geometry(other, stops, by);
         self.takes_stripes |= other.takes_stripes;
         self.has_edges = (self.has_edges.zip(other.has_edges)).map(|(one, two)| one || two);
         true
@@ -188,16 +276,16 @@ impl DrawSegment {
         ) && (indexed.iter()).all(|&(one, two)| both(one, two, u32::MAX as usize))
     }
 
-    /// The entry of the table each entry of `other`'s stands at here, `None` where the table has no
+    /// The entry of the table each entry of `other`'s, moved `by`, stands at here, `None` where the table has no
     /// room for all of them.
-    fn take_clips(&mut self, other: &Self) -> Option<SmallVec<[u32; 16]>> {
+    fn take_clips(&mut self, other: &Self, by: Option<PixelShift>) -> Option<SmallVec<[u32; 16]>> {
         let held = self.clip_table.len();
         let mut taken = SmallVec::from_slice(&[0]);
         for id in 1..other.clip_table.len() as u32 {
             let entry = other
                 .clip_table
                 .get(id)
-                .map_or(Some(0), |clip| self.clip_table.intern(clip));
+                .map_or(Some(0), |clip| self.clip_table.intern(cut_at(clip, by)));
             let Some(entry) = entry else {
                 self.clip_table.truncate(held);
                 return None;
@@ -209,15 +297,23 @@ impl DrawSegment {
 
     /// Adds the images and the fills by an image or a program of `other`, before the triangles they
     /// name.
-    fn append_images(&mut self, other: &Self, stops: u32, clip: &impl Fn(u32) -> u32) {
+    fn append_images(
+        &mut self,
+        other: &Self,
+        stops: u32,
+        clip: &impl Fn(u32) -> u32,
+        by: Option<PixelShift>,
+    ) {
         self.cached_images
             .extend_unbounded(other.cached_images.iter().map(|draw| CachedImageDraw {
-                instance: draw.instance.with_clip_id(clip(draw.instance.clip_id())),
+                instance: moved(draw.instance, by).with_clip_id(clip(draw.instance.clip_id())),
+                scissor: scissor_at(draw.scissor, by),
                 ..draw.clone()
             }));
         self.external_images
             .extend_unbounded(other.external_images.iter().map(|image| ExternalImage {
-                instance: image.instance.with_clip_id(clip(image.instance.clip_id())),
+                instance: moved(image.instance, by).with_clip_id(clip(image.instance.clip_id())),
+                scissor: scissor_at(image.scissor, by),
                 ..image.clone()
             }));
         let indices = [
@@ -231,12 +327,15 @@ impl DrawSegment {
                         .expect("BUG: a segment's stops are counted in u32"),
                     geometry: (fill.geometry.rebased(indices, u32::checked_add))
                         .expect("BUG: there is room for both segments' indices"),
+                    translate: moved(fill.translate, by),
+                    scissor: scissor_at(fill.scissor, by),
+                    clip: cut_at(fill.clip, by),
                     ..fill.clone()
                 }
             }));
     }
 
-    fn append_geometry(&mut self, other: &Self, stops: u32) {
+    fn append_geometry(&mut self, other: &Self, stops: u32, by: Option<PixelShift>) {
         extend(
             &mut self.current_gradient_stops,
             &other.current_gradient_stops,
@@ -263,7 +362,7 @@ impl DrawSegment {
             &other.gradient_mesh_vertices,
             |one| one,
         );
-        extend(&mut self.vertices, &other.vertices, |one| one);
+        extend(&mut self.vertices, &other.vertices, |one| moved(one, by));
         extend(
             &mut self.textured_mesh_vertices,
             &other.textured_mesh_vertices,
@@ -272,12 +371,12 @@ impl DrawSegment {
         extend(
             &mut self.resident_mesh_instances,
             &other.resident_mesh_instances,
-            |one| one.with_stops_after(stops),
+            |one| moved(one, by).with_stops_after(stops),
         );
     }
 
     /// Adds the spans of instances that share a scissor. The instances of `other` begin at `bases`.
-    fn append_spans(&mut self, other: &Self, bases: &ArenaBases) {
+    fn append_spans(&mut self, other: &Self, bases: &ArenaBases, by: Option<PixelShift>) {
         for (spans, more, base) in [
             (
                 &mut self.glyph_scissors,
@@ -305,12 +404,14 @@ impl DrawSegment {
             let mut more = more.iter().peekable();
             // By the rule a recording goes by (`DrawSegment::push_scissor_span`).
             if let Some(last) = spans.last_mut()
-                && let Some(first) = more.next_if(|first| first.scissor == last.scissor)
+                && let Some(first) =
+                    more.next_if(|first| scissor_at(first.scissor, by) == last.scissor)
             {
                 last.count += first.count;
             }
             spans.extend_unbounded(more.map(|span| ScissorRegion {
                 start: span.start + base as u32,
+                scissor: scissor_at(span.scissor, by),
                 ..span.clone()
             }));
         }
@@ -334,25 +435,30 @@ impl DrawSegment {
         ] {
             spans.extend_unbounded(more.iter().map(|span| GradientRun {
                 start: span.start + base as u32,
-                mesh: (span.mesh.as_ref()).map(|mesh| mesh.start + indices..mesh.end + indices),
+                form: span.form.after_indices(indices),
+                scissor: scissor_at(span.scissor, by),
                 ..span.clone()
             }));
         }
     }
 
     /// Adds the runs of `other`, each apart from the one before it, and the batches they name.
-    fn append_runs(&mut self, other: &Self, bases: &ArenaBases) {
+    fn append_runs(&mut self, other: &Self, bases: &ArenaBases, by: Option<PixelShift>) {
         let indices = self.indices.len() as u32;
         let instances = self.resident_mesh_instances.len() as u32;
         self.tess_batches
             .extend_unbounded(other.tess_batches.iter().map(|batch| TessellatedBatch {
                 index_start: batch.index_start + indices,
+                scissor: scissor_at(batch.scissor, by),
+                clip: cut_at(batch.clip, by),
                 ..batch.clone()
             }));
         self.resident_mesh_batches
             .extend_unbounded((other.resident_mesh_batches.iter()).map(|batch| {
                 ResidentMeshBatch {
                     instance_start: batch.instance_start + instances,
+                    scissor: scissor_at(batch.scissor, by),
+                    clip: cut_at(batch.clip, by),
                     ..batch.clone()
                 }
             }));
@@ -360,10 +466,19 @@ impl DrawSegment {
             let (range, base) = (run.kind.range(), bases.of(&run.kind));
             RecordedRun {
                 kind: run.kind.with_range(range.start + base..range.end + base),
+                ink: (run.ink).map(|ink| by.map_or(ink, |by| ink.shifted(by))),
                 ..run.clone()
             }
         }));
     }
+}
+
+fn scissor_at(scissor: ScissorRect, by: Option<PixelShift>) -> ScissorRect {
+    scissor.map(|scissor| by.map_or(scissor, |by| by.of_rect(scissor)))
+}
+
+fn cut_at(clip: ClipSlot, by: Option<PixelShift>) -> ClipSlot {
+    by.map_or(clip, |by| clip.shifted(by))
 }
 
 fn extend<T: Copy>(arena: &mut BudgetVec<T>, more: &[T], place: impl Fn(T) -> T) {

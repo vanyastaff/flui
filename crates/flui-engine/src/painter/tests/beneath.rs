@@ -18,7 +18,8 @@ use flui_layer::{
     SceneBuilder, SceneOp, SceneOwner, SurfaceKey, TransformLayer,
 };
 use flui_painting::{
-    BlurSigma, BoxShadowSide, Canvas, DisplayList, FontCollection, ShapedParagraph,
+    AreaMesh, BlurSigma, BoxShadowSide, Canvas, DisplayList, FontCollection, LineMesh, LineWidth,
+    ShapedParagraph,
     paint::{
         BlendMode, Clip, FilterLength, FilterQuality, Image, ImageFilter, Paint, Path, TextureId,
     },
@@ -58,7 +59,7 @@ fn ink(
     let alpha = [255, 140][random.below(2) as usize];
     let color = Color::rgba(random.below(256) as u8, 90, random.below(256) as u8, alpha);
     let fill = Paint::fill(color);
-    match random.below(9) {
+    match random.below(11) {
         0 => canvas.draw_rect(area, &fill),
         1 => canvas.draw_image(image.clone(), area, None),
         2 => canvas.draw_rrect(RRect::from_rect_circular(area, 6.0), &fill),
@@ -86,6 +87,24 @@ fn ink(
             canvas.restore();
         }
         7 => canvas.draw_rect(area, &fill.with_blend_mode(BlendMode::Difference)),
+        // Far past the box of its points, by a number of pixels no box of the list holds.
+        8 => {
+            let ends = [area.min, area.center()].map(|at| [at.x as f32, at.y as f32]);
+            let mesh = LineMesh::builder().line(ends).finish();
+            let mesh = mesh.expect("points within reach");
+            canvas.draw_line_mesh(&mesh, LineWidth::Physical(18.0), color);
+        }
+        9 => {
+            let ring = [
+                [area.left(), area.bottom()],
+                [area.center().x, area.top()],
+                [area.right(), area.bottom()],
+            ]
+            .map(|at| at.map(|along| along as f32));
+            let mut land = AreaMesh::builder();
+            land.area(&[ring]).expect("a ring of finite points");
+            canvas.draw_area_mesh(&land.finish(), color);
+        }
         // Every pixel the clips around it show.
         _ => canvas.draw_color(Color::rgba(40, 200, 90, 40), BlendMode::SrcOver),
     }
@@ -96,6 +115,26 @@ fn ink(
 ///
 /// Red-check: leave out any one of the tests of `FramePainter::go_beneath`: of the pixels of a pane, of the
 /// open segment's, of a group the application gave.
+/// ```diff
+/// src/painter/beneath.rs
+/// -            if read.meets(drawn) {
+/// +            if false {
+/// ```
+/// ```diff
+/// src/painter/beneath.rs
+/// -            || (!self.current_segment.is_empty() && !self.current_segment.is_apart_from(drawn))
+/// ```
+/// ```diff
+/// src/painter/beneath.rs
+/// -            if pane.is_group_given || end - first == MOST_PANES {
+/// +            if end - first == MOST_PANES {
+/// ```
+/// Red-check: leave out the pixels a width of the screen reaches past the list's extent.
+/// ```diff
+/// src/painter/beneath.rs
+/// -                let fringe = FRINGE + list.physical_reach();
+/// +                let fringe = FRINGE;
+/// ```
 #[test]
 fn lists_beneath_the_panes_before_them_look_as_after_them() {
     const SIZE: (u32, u32) = (160, 120);

@@ -283,7 +283,7 @@ fn draws_compactly(device: &wgpu::Device, segment: &DrawSegment, runs: &[Recorde
 fn draws_plain_boxes(segment: &DrawSegment, run: &DrawRun) -> bool {
     segment
         .gradient_spans(run)
-        .all(|(_, span)| span.blend == BlendMode::SrcOver && span.mesh.is_none())
+        .all(|(_, span)| span.blend == BlendMode::SrcOver && span.mesh().is_none())
 }
 
 /// Whether the pass draws `recorded`, by its own instances or by a twin of the ordered pass's
@@ -313,7 +313,7 @@ fn is_drawn_among_occluders(
         DrawRun::LinearGradient(_) | DrawRun::RadialGradient(_) | DrawRun::SweepGradient(_) => {
             segment
                 .gradient_spans(run)
-                .all(|(_, span)| span.mesh.is_none())
+                .all(|(_, span)| span.mesh().is_none())
         }
         DrawRun::Tess(_)
         | DrawRun::ResidentMesh(_)
@@ -782,6 +782,7 @@ fn take_depth(ctx: &mut ReplayContext<'_>) -> Option<wgpu::TextureView> {
 mod tests {
     use super::*;
     use crate::record::instancing::{GlyphPage, GlyphPageKind};
+    use flui_painting::glyphs::FieldFineness;
     use flui_platform::SubpixelOrder;
 
     /// An upright opaque box in device pixels.
@@ -803,6 +804,11 @@ mod tests {
     /// small: at a corner of one radius it leaves out under a pixel past the square in the arc.
     ///
     /// Red-check: halve `CORNER`, and a pixel past an arc is in the part.
+    /// ```diff
+    /// src/replay/flush/early_z.rs
+    /// -    const CORNER: f32 = 1.0 - std::f32::consts::FRAC_1_SQRT_2;
+    /// +    const CORNER: f32 = 0.5 * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
+    /// ```
     #[test]
     fn a_solid_part_holds_whole_pixels_alone() {
         let radii = [
@@ -885,7 +891,9 @@ mod tests {
             GlyphPageKind::Mask,
             GlyphPageKind::Color,
             GlyphPageKind::ColorSilhouette,
-            GlyphPageKind::Msdf,
+            GlyphPageKind::Msdf(FieldFineness::Once),
+            GlyphPageKind::Msdf(FieldFineness::Twice),
+            GlyphPageKind::Msdf(FieldFineness::FourTimes),
             GlyphPageKind::Stripes,
         ] {
             let page = GlyphPage::new(kind);
@@ -900,15 +908,17 @@ mod tests {
         }
         // The values the glyph shaders decode: kind in bits 0 and 1, bit 2
         // for coverage drawn uncorrected, bit 3 for a mask of three
-        // coverages, bits 4 and 5 for the order it is drawn in, bit 6 for a
+        // coverages, bits 4 and 5 for the order it is drawn in or how fine a field is, bit 6 for a
         // glyph filled with a gradient.
         let lanes = [
             GlyphPage::new(GlyphPageKind::Mask).lane(),
             GlyphPage::new(GlyphPageKind::Color).lane(),
             GlyphPage::new(GlyphPageKind::Color).silhouette().lane(),
-            GlyphPage::new(GlyphPageKind::Msdf).lane(),
+            GlyphPage::new(GlyphPageKind::Msdf(FieldFineness::Once)).lane(),
             GlyphPage::new(GlyphPageKind::Mask).silhouette().lane(),
-            GlyphPage::new(GlyphPageKind::Msdf).silhouette().lane(),
+            GlyphPage::new(GlyphPageKind::Msdf(FieldFineness::Once))
+                .silhouette()
+                .lane(),
             GlyphPage::new(GlyphPageKind::Stripes).lane(),
             GlyphPage::new(GlyphPageKind::Stripes).silhouette().lane(),
         ];
@@ -922,12 +932,13 @@ mod tests {
                 assert_eq!(page.in_stripes(Some(order)), Some(page), "{order:?}");
             }
         }
-        for lane in [64.0, 67.0, 72.0] {
+        for lane in [19.0, 23.0, 35.0, 64.0, 67.0, 72.0, 83.0, 99.0] {
             assert_eq!(GlyphPage::from_lane(lane).map(GlyphPage::lane), Some(lane));
         }
         // Stripes of a mask with one coverage, of both orders at once, and
-        // of a shadow; a colour image drawn uncorrected; a gradient shadow.
-        for lane in [5.0, 16.0, 28.0, 48.0, 56.0, 68.0] {
+        // of a shadow; a colour image drawn uncorrected or finer; a field of two finenesses; a
+        // gradient shadow.
+        for lane in [5.0, 16.0, 17.0, 28.0, 48.0, 51.0, 56.0, 68.0] {
             assert_eq!(GlyphPage::from_lane(lane), None, "{lane}");
         }
     }

@@ -24,7 +24,9 @@ use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::{CrossAxisAlignment, MainAxisSize, SubtreeAnchor};
 use flui_painting::AlignmentDirectional;
 use flui_painting::paint::ImageFilter;
-use flui_painting::styling::{BorderRadius, BorderRadiusExt, BoxDecoration, Color};
+use flui_painting::styling::{
+    BorderRadius, BorderRadiusExt, BoxDecoration, Color, DecorationGeometry,
+};
 use flui_painting::typography::TextStyle;
 use flui_platform::input::keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey};
 use flui_platform::input::pointer::PointerKind;
@@ -34,6 +36,7 @@ use flui_view::prelude::*;
 use flui_view::{BoxedView, RebuildHandle, RebuildReason, WindowSubscription};
 
 use crate::anchored_box::AnchoredBox;
+use crate::interaction::focus_reveal::FocusRevealScope;
 use crate::interaction::{
     Action, ActionOutcome, Actions, ActivateIntent, ActivationPressIntent, Asker,
     ButtonActivateIntent, Focus, FocusRing, GestureDetector, Intent, LineShows, Menu, MenuItem,
@@ -47,8 +50,8 @@ use crate::surface_point::surface_point_in_root;
 use crate::{
     Align, BackdropFilter, Center, ClipRRect, ColoredBox, Column, ConstrainedBox, DecoratedBox,
     ExcludeSemantics, Expanded, IntrinsicWidth, NoFit, Padding, PlacementAlignment, PlacementSide,
-    PopupOrigin, PopupPlacement, Row, SelectionMenu, SelectionPopup, Semantics, Text, ToolbarItems,
-    ToolbarPlacementWatch,
+    PopupOrigin, PopupPlacement, Row, ScrollListener, SelectionMenu, SelectionPopup, Semantics,
+    SingleChildScrollView, Text, ToolbarItems, ToolbarPlacementWatch,
 };
 use flui_foundation::RenderId;
 use flui_semantics::{HasPopup, SemanticsRole, Toggled};
@@ -282,7 +285,7 @@ impl Presenter {
 }
 
 /// The bounds of what `shown` is on, in the root's coordinates.
-fn rect_in_root(owner: &PipelineCell, shown: &SubtreeAnchor) -> Option<Rect> {
+pub(crate) fn rect_in_root(owner: &PipelineCell, shown: &SubtreeAnchor) -> Option<Rect> {
     let area = shown.get()?;
     owner
         .try_with_layout(|owner| {
@@ -294,7 +297,11 @@ fn rect_in_root(owner: &PipelineCell, shown: &SubtreeAnchor) -> Option<Rect> {
 }
 
 /// `in_root` in the coordinates of `overlay`.
-fn rect_in_overlay(owner: &PipelineCell, overlay: RenderId, in_root: Rect) -> Option<Rect> {
+pub(crate) fn rect_in_overlay(
+    owner: &PipelineCell,
+    overlay: RenderId,
+    in_root: Rect,
+) -> Option<Rect> {
     owner
         .try_with_layout(|owner| {
             let corner = |x: f64, y: f64| owner.global_to_local(overlay, Point::new(x, y), None);
@@ -333,7 +340,7 @@ fn menu_placement() -> PopupPlacement {
 /// with no hover. The design packages give their own.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuStyle {
-    surface: BoxDecoration,
+    surface: DecorationGeometry,
     backdrop: Option<ImageFilter>,
     padding: EdgeInsets,
     width: Option<f64>,
@@ -359,7 +366,7 @@ impl MenuStyle {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            surface: BoxDecoration::with_color(MENU_SURFACE),
+            surface: BoxDecoration::with_color(MENU_SURFACE).into(),
             backdrop: None,
             padding: EdgeInsets::symmetric(4.0, 0.0),
             width: None,
@@ -377,8 +384,8 @@ impl MenuStyle {
 
     /// The surface under the items: its colour, border, corners and shadow.
     #[must_use]
-    pub fn surface(mut self, decoration: BoxDecoration) -> Self {
-        self.surface = decoration;
+    pub fn surface(mut self, decoration: impl Into<DecorationGeometry>) -> Self {
+        self.surface = decoration.into();
         self
     }
 
@@ -816,8 +823,11 @@ impl MenuPanel {
     /// Whether the pointer's way over the panel matters: only a submenu opens
     /// and closes by it.
     fn follows_pointer(&self) -> bool {
-        let has_submenu = |line: &PanelLine| matches!(line.of, RowOf::Submenu(_));
-        self.depth > 0 || self.lines.iter().any(has_submenu)
+        self.depth > 0 || self.has_submenu()
+    }
+
+    fn has_submenu(&self) -> bool {
+        (self.lines.iter()).any(|line| matches!(line.of, RowOf::Submenu(_)))
     }
 
     /// The label of `line`.
@@ -964,17 +974,26 @@ impl ViewState<MenuPanel> for MenuPanelState {
         let column = Column::new(rows.collect::<Vec<BoxedView>>())
             .main_axis_size(MainAxisSize::Min)
             .cross_axis_alignment(CrossAxisAlignment::Stretch);
-        let content = Padding::new(style.padding).child(column);
+        let mut lines = SingleChildScrollView::new()
+            .part_of_menu()
+            .child(column)
+            .boxed();
+        if view.has_submenu() {
+            let (submenus, depth) = (Rc::clone(&view.submenus), view.depth);
+            lines = ScrollListener::new(lines)
+                .on_scroll(move |_ctx, scrolled| submenus.scrolled(depth, scrolled.change))
+                .boxed();
+        }
+        let content = Padding::new(style.padding).child(lines);
+        let surface = style.surface.resolve_with(|| *direction);
         let surface = match &style.backdrop {
             Some(_) if OnPopupSurface::of(ctx) => {
-                let mut surface = style.surface.clone();
+                let mut surface = surface;
                 surface.color = surface.color.map(|color| color.with_alpha(u8::MAX));
                 DecoratedBox::new(surface).child(content).boxed()
             }
-            Some(filter) => frosted(&style.surface, filter.clone(), content),
-            None => DecoratedBox::new(style.surface.clone())
-                .child(content)
-                .boxed(),
+            Some(filter) => frosted(surface, filter.clone(), content),
+            None => DecoratedBox::new(surface).child(content).boxed(),
         };
         let sized = match style.width {
             Some(width) => ConstrainedBox::new(BoxConstraints::tight_for(Some(width), None))
@@ -1022,10 +1041,9 @@ impl ViewState<MenuPanel> for MenuPanelState {
     }
 }
 
-/// `content` on `surface`, over the backdrop `filter` leaves within the surface's
+/// `content` on `pane`, over the backdrop `filter` leaves within the pane's
 /// corners. The shadow is cast outside the filter, which would cut it off.
-fn frosted(surface: &BoxDecoration, filter: ImageFilter, content: impl IntoView) -> BoxedView {
-    let mut pane = surface.clone();
+fn frosted(mut pane: BoxDecoration, filter: ImageFilter, content: impl IntoView) -> BoxedView {
     let shadow = pane.box_shadow.take();
     let radius = pane.border_radius;
     let glass = BackdropFilter::new(filter).child(DecoratedBox::new(pane).child(content));
@@ -1207,6 +1225,9 @@ impl ViewState<MenuRow> for MenuRowState {
     fn build(&self, view: &MenuRow, ctx: &dyn BuildContext) -> impl IntoView {
         let style = &view.style;
         let enabled = view.shows.is_enabled();
+        if let Some(opener) = view.shows.opener() {
+            drop(opener.scrolls.replace(FocusRevealScope::of(ctx)));
+        }
         let is_open = view.shows.opener().is_some_and(|opener| opener.is_open());
         let height = style.item_height.unwrap_or(if view.min_target.is_finite() {
             view.min_target.max(0.0)

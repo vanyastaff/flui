@@ -6,14 +6,18 @@ use std::sync::Arc;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
 use flui_layer::{
-    BoundaryContent, ClipRectLayer, DamageRect, DamageRegion, Effect, FollowerLayer, FullReason,
-    ImageFilterLayer, LayerLink, LeaderLayer, OffsetLayer, SceneNodeId, SceneOwner, SceneWriter,
-    TransformLayer,
+    BackdropFilterLayer, BoundaryContent, Chunk, ClipPathLayer, ClipRectLayer, ColorFilterLayer,
+    ContentBuilder, CrossingLayer, DamageRect, DamageRegion, Effect, FollowerLayer, FullReason,
+    ImageFilterLayer, LayerLink, LeaderLayer, OffsetLayer, OpacityLayer, PlanePart, SceneNodeId,
+    SceneOwner, SceneWriter, TransformLayer,
 };
-use flui_painting::paint::{Clip, FilterLength, ImageFilter, TileMode};
+use flui_painting::paint::{
+    BlendMode, Clip, ColorFilter, FilterLength, ImageFilter, Path, TileMode,
+};
+use flui_painting::styling::Color;
 
 use crate::scene_cull::address;
-use crate::scene_damage::{SURFACE, chunk, covered, covering, publish, shown};
+use crate::scene_damage::{SURFACE, chunk, covered, covering, place, publish, shown};
 
 /// The card every scene here turns, in the space of its layer.
 const CARD: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 200.0, 120.0);
@@ -366,5 +370,467 @@ pub(crate) fn a_follower_through_a_camera_damages_where_it_is_shown() {
         let at = seen(&[place, turned(angle, 500.0)], ink);
         let at = covering(at.left(), at.top(), at.right(), at.bottom());
         assert!(covered(&damage, at), "{damage:?} leaves {at:?}");
+    }
+}
+
+/// A turned card is drawn at the scale its box asks for, so another box is another picture of all of
+/// it: the damage is where the camera shows the card, not where it shows what changed in it. The
+/// same box damages what changed alone.
+pub(crate) fn another_box_of_a_card_damages_all_of_it() {
+    let map = Matrix4::translation(300.0, 200.0, 0.0) * turned(0.9, 500.0);
+    let holding = |right: f64| {
+        let own = Rect::from_ltrb(0.0, 0.0, right, 120.0);
+        [Effect::from(TransformLayer::at_rest(map).holding(own))]
+    };
+    let small = Card::new(&holding(200.0), INK).repaint(&holding(200.0), INK);
+    assert_fits("the same box, a part", small, seen(&[map], INK), LOOSE);
+
+    let mut owner = SceneOwner::new();
+    let root = owner.writer().current().root();
+    let mut writer = owner.writer();
+    let version = writer.next_content_version().expect("a version");
+    let boxed = chunk(100, version, CARD);
+    let content = |right: f64| {
+        let mut content = BoundaryContent::builder();
+        let [effect] = holding(right);
+        content.push_effect(effect, RenderId::new(1), 0);
+        content.chunk(Arc::clone(&boxed));
+        content.finish()
+    };
+    writer.push(publish(root, content(200.0)));
+    owner.apply(SURFACE).expect("a card");
+    owner.writer().push(publish(root, content(260.0)));
+    owner.apply(SURFACE).expect("a wider card");
+    assert_fits(
+        "another box",
+        owner.patch_damage(),
+        seen(&[map], CARD),
+        LOOSE,
+    );
+}
+
+/// A page in a boundary of its own, under one effect of the root: a box of it beside the card, and
+/// the card, which holds a box and an icon in one more boundary.
+struct CardPage {
+    owner: SceneOwner,
+    root: SceneNodeId,
+    page: SceneNodeId,
+}
+
+/// Where the card stands on its page, and the box beside it.
+const ON_PAGE: Offset = Offset::new(40.0, 30.0);
+const BESIDE: Rect<f64> = Rect::from_ltrb(0.0, 0.0, 300.0, 20.0);
+
+impl CardPage {
+    /// The page under `over`, with `more` last in what it holds.
+    fn new(over: &[Effect], more: impl FnOnce(&mut SceneWriter<'_>, &mut ContentBuilder)) -> Self {
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let (page, icon) = (writer.mint_node(), writer.mint_node());
+        let version = writer.next_content_version().expect("a version");
+        let mut content = BoundaryContent::builder();
+        content.chunk(chunk(1, version, Rect::from_ltrb(0.0, 0.0, 10.0, 10.0)));
+        writer.push(publish(icon, content.finish()));
+        let mut content = BoundaryContent::builder();
+        content.chunk(chunk(2, version, BESIDE));
+        content.push_effect(Effect::from(OffsetLayer::new(ON_PAGE)), RenderId::new(3), 0);
+        content.push_effect(at_rest(turned(0.9, 500.0)), RenderId::new(4), 0);
+        content.chunk(chunk(5, version, CARD));
+        content.slot(icon);
+        content.pop_effect();
+        content.pop_effect();
+        more(&mut writer, &mut content);
+        writer.push(publish(page, content.finish()));
+        writer.push(place(icon, INK.left(), INK.top()));
+        writer.push(publish(root, Self::holding(page, over)));
+        owner.apply(SURFACE).expect("a finite scene");
+        Self { owner, root, page }
+    }
+
+    fn plain(over: &[Effect]) -> Self {
+        Self::new(over, |_, _| {})
+    }
+
+    /// The content of the root: the page under `over`.
+    fn holding(page: SceneNodeId, over: &[Effect]) -> BoundaryContent {
+        let mut content = BoundaryContent::builder();
+        for (at, effect) in (10..).zip(over) {
+            content.push_effect(effect.clone(), RenderId::new(at), 0);
+        }
+        content.slot(page);
+        content.finish()
+    }
+
+    /// Publishes the root with the page under `over`, and answers the damage.
+    fn show(&mut self, over: &[Effect]) -> DamageRegion {
+        let content = Self::holding(self.page, over);
+        self.owner.writer().push(publish(self.root, content));
+        self.damage()
+    }
+
+    fn damage(&mut self) -> DamageRegion {
+        self.owner.apply(SURFACE).expect("a finite scene");
+        self.owner.patch_damage()
+    }
+
+    /// The box over all the page shows where `around` maps its space.
+    fn shown(around: Matrix4) -> Rect<f64> {
+        let on_page = Matrix4::translation(ON_PAGE.dx, ON_PAGE.dy, 0.0);
+        seen(&[around], BESIDE).union(&seen(&[around, on_page, turned(0.9, 500.0)], CARD))
+    }
+}
+
+fn faded(alpha: f64) -> Effect {
+    Effect::from(OpacityLayer::new(alpha))
+}
+
+/// A fade above a boundary that holds a card, a change of what maps it and the boundary's own move
+/// damage where the page shows, whatever scale it has: no bound of it is stored.
+pub(crate) fn a_page_that_holds_a_card_damages_where_it_shows() {
+    let at = Matrix4::translation(200.0, 150.0, 0.0);
+    for (name, map) in [
+        ("as it is", at),
+        ("small", at * Matrix4::scaling(0.4, 0.4, 1.0)),
+        (
+            "coming out of a point",
+            at * Matrix4::scaling(0.02, 0.02, 1.0),
+        ),
+        ("squeezed", at * Matrix4::scaling(1.2, 0.1, 1.0)),
+        ("leaning", at * Matrix4::rotation_z(0.5)),
+    ] {
+        // The flat box of a turned one is wider than it.
+        let loose = if name == "leaning" { 70.0 } else { LOOSE };
+        let mut page = CardPage::plain(&[faded(1.0), at_rest(map)]);
+        let damage = page.show(&[faded(0.5), at_rest(map)]);
+        assert_fits(
+            &format!("{name}, it fades"),
+            damage,
+            CardPage::shown(map),
+            loose,
+        );
+
+        let node = page.page;
+        page.owner.writer().push(place(node, 30.0, 0.0));
+        let moved = map * Matrix4::translation(30.0, 0.0, 0.0);
+        let both = CardPage::shown(map).union(&CardPage::shown(moved));
+        assert_fits(&format!("{name}, it slides"), page.damage(), both, loose);
+
+        let further = Matrix4::translation(0.0, 9.0, 0.0) * map;
+        let damage = page.show(&[faded(0.5), at_rest(further)]);
+        let both = CardPage::shown(moved).union(&CardPage::shown(
+            further * Matrix4::translation(30.0, 0.0, 0.0),
+        ));
+        assert_fits(&format!("{name}, it is mapped"), damage, both, loose);
+    }
+}
+
+/// The clips around the page cut what its parts land in, and a page a
+/// clip around it holds is damaged where it shows, not all the clip.
+pub(crate) fn the_clips_around_a_card_page_cut_its_damage() {
+    let at = Matrix4::translation(200.0, 150.0, 0.0);
+    let all = CardPage::shown(at);
+    for (name, window, exact) in [
+        ("a wide clip", SCREEN.expand(-5.0), all),
+        (
+            "a clip through it",
+            Rect::from_ltrb(0.0, 0.0, 800.0, 200.0),
+            Rect::from_ltrb(all.left(), all.top(), all.right(), 200.0),
+        ),
+    ] {
+        let clip = Effect::from(ClipRectLayer::new(window, Clip::HardEdge));
+        let over = |alpha| [clip.clone(), faded(alpha), at_rest(at)];
+        let mut page = CardPage::plain(&over(1.0));
+        assert_fits(name, page.show(&over(0.5)), exact, LOOSE);
+    }
+}
+
+/// What has no bound of its own still damages all the clips around it allow, and so does a page
+/// with more in it than one footprint reads.
+pub(crate) fn a_card_page_with_no_bound_damages_the_window() {
+    let over = |alpha| {
+        [
+            faded(alpha),
+            at_rest(Matrix4::translation(200.0, 150.0, 0.0)),
+        ]
+    };
+    let mut everywhere = CardPage::new(&over(1.0), |_, content| {
+        let filled = ColorFilter::Mode {
+            color: Color::BLUE,
+            blend_mode: BlendMode::Src,
+        };
+        content.push_effect(
+            Effect::from(ColorFilterLayer::new(filled)),
+            RenderId::new(6),
+            0,
+        );
+        content.pop_effect();
+    });
+    assert_eq!(
+        everywhere.show(&over(0.5)),
+        DamageRegion::Full(FullReason::Unbounded),
+        "a filter that colours the whole window"
+    );
+    let clip = Effect::from(ClipRectLayer::new(
+        Rect::from_ltrb(150.0, 100.0, 400.0, 300.0),
+        Clip::HardEdge,
+    ));
+    let within = |alpha| {
+        let [fade, map] = over(alpha);
+        [clip.clone(), fade, map]
+    };
+    everywhere.show(&within(0.5));
+    assert_eq!(
+        shown(everywhere.show(&within(0.8))),
+        [covering(150.0, 100.0, 400.0, 300.0)],
+        "and one under a clip"
+    );
+    // 1024 are read: the map around the page, the page, the two effects around the card and the
+    // icon on it beside the rows.
+    for (rows, whole) in [(1019, false), (1020, true)] {
+        let mut long = CardPage::new(&over(1.0), |writer, content| {
+            for row in 0..rows {
+                let node = writer.mint_node();
+                let version = writer.next_content_version().expect("a version");
+                let mut line = BoundaryContent::builder();
+                line.chunk(chunk(
+                    100 + row,
+                    version,
+                    Rect::from_ltrb(0.0, 0.0, 9.0, 9.0),
+                ));
+                writer.push(publish(node, line.finish()));
+                content.slot(node);
+            }
+        });
+        let damage = long.show(&over(0.5));
+        assert_eq!(
+            matches!(damage, DamageRegion::Full(FullReason::Unbounded)),
+            whole,
+            "{rows} rows: {damage:?}"
+        );
+        if whole {
+            long.show(&within(0.5));
+            assert_eq!(
+                shown(long.show(&within(0.8))),
+                [covering(150.0, 100.0, 400.0, 300.0)],
+                "{rows} rows under a clip"
+            );
+        }
+    }
+}
+
+/// The parts of a page that holds a card are each read where they stand: an effect before the card
+/// and a boundary after it count in the page's move, and in no fade of the card alone.
+pub(crate) fn what_stands_beside_a_card_counts_with_the_page_alone() {
+    let place_at = Offset::new(300.0, 200.0);
+    let card = turned(0.9, 500.0);
+    let (left, right) = (
+        Rect::from_xywh(5.0, 500.0, 20.0, 20.0),
+        Offset::new(700.0, 40.0),
+    );
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let (page, side) = (writer.mint_node(), writer.mint_node());
+    let version = writer.next_content_version().expect("a version");
+    let chunks = [left, CARD].map(|rect| chunk(100, version, rect));
+    let content = |alpha| {
+        let mut content = BoundaryContent::builder();
+        content.push_effect(faded(0.7), RenderId::new(1), 0);
+        content.chunk(Arc::clone(&chunks[0]));
+        content.pop_effect();
+        content.push_effect(faded(alpha), RenderId::new(2), 0);
+        content.push_effect(
+            Effect::from(OffsetLayer::new(place_at)),
+            RenderId::new(3),
+            0,
+        );
+        content.push_effect(at_rest(card), RenderId::new(4), 0);
+        content.chunk(Arc::clone(&chunks[1]));
+        for _ in 0..3 {
+            content.pop_effect();
+        }
+        content.slot(side);
+        content.finish()
+    };
+    let mut last = BoundaryContent::builder();
+    last.chunk(chunk(200, version, Rect::from_ltrb(0.0, 0.0, 30.0, 10.0)));
+    writer.push(publish(side, last.finish()));
+    writer.push(publish(page, content(1.0)));
+    let mut all = BoundaryContent::builder();
+    all.slot(page);
+    writer.push(publish(root, all.finish()));
+    writer.push(place(side, right.dx, right.dy));
+    owner.apply(SURFACE).expect("a page");
+
+    let on_page = seen(
+        &[Matrix4::translation(place_at.dx, place_at.dy, 0.0), card],
+        CARD,
+    );
+    owner.writer().push(publish(page, content(0.5)));
+    owner.apply(SURFACE).expect("the card fades");
+    assert_fits("the card fades", owner.patch_damage(), on_page, LOOSE);
+
+    owner.writer().push(place(page, 3.0, 0.0));
+    owner.apply(SURFACE).expect("the page slides");
+    let all = (on_page.union(&left)).union(&Rect::from_xywh(right.dx, right.dy, 33.0, 10.0));
+    assert_fits("the page slides", owner.patch_damage(), all, LOOSE);
+}
+
+/// Glass on a card reads what lies under it on the card: a change it does not reach damages its own
+/// box alone, on the page and on the card, and one it reads takes all the glass, where the camera
+/// shows it. A blurred part of the card is read the same way.
+pub(crate) fn a_filter_on_a_card_takes_the_damage_it_reads() {
+    let at = Matrix4::translation(300.0, 200.0, 0.0);
+    let card = turned(0.9, 500.0);
+    let sigma = FilterLength::new(2.0);
+    let blur = ImageFilter::blur_with_tile_mode(sigma, sigma, TileMode::Decal);
+    let glass = Rect::from_ltrb(100.0, 20.0, 180.0, 100.0);
+    for (name, filter) in [
+        (
+            "glass",
+            Effect::from(BackdropFilterLayer::new(
+                blur.clone(),
+                BlendMode::SrcOver,
+                glass,
+            )),
+        ),
+        ("a blur", Effect::from(ImageFilterLayer::new(blur))),
+    ] {
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let version = writer.next_content_version().expect("a version");
+        let held = chunk(300, version, glass);
+        let content = |writer: &mut SceneWriter<'_>, on_page: Rect<f64>, on_card: Rect<f64>| {
+            let version = writer.next_content_version().expect("a version");
+            let mut content = BoundaryContent::builder();
+            content.chunk(chunk(100, version, on_page));
+            content.push_effect(at_rest(at), RenderId::new(1), 0);
+            content.push_effect(at_rest(card), RenderId::new(2), 0);
+            content.chunk(chunk(200, version, on_card));
+            content.push_effect(filter.clone(), RenderId::new(3), 0);
+            content.chunk(Arc::clone(&held));
+            content.finish()
+        };
+        let (page, far) = (
+            Rect::from_ltrb(20.0, 20.0, 40.0, 40.0),
+            Rect::from_ltrb(10.0, 40.0, 40.0, 60.0),
+        );
+        let first = content(&mut writer, page, far);
+        writer.push(publish(root, first));
+        owner.apply(SURFACE).expect("a card");
+        // Both chunks are painted again in place.
+        let mut writer = owner.writer();
+        let again = content(&mut writer, page, far);
+        writer.push(publish(root, again));
+        owner.apply(SURFACE).expect("painted again");
+        let damage = shown(owner.patch_damage());
+        let shows = |rect: Rect<f64>| seen(&[at, card], rect);
+        let on_surface =
+            |rect: Rect<f64>| covering(rect.left(), rect.top(), rect.right(), rect.bottom());
+        assert!(covered(&damage, on_surface(page)), "{name}: {damage:?}");
+        assert!(
+            covered(&damage, on_surface(shows(far))),
+            "{name}: {damage:?}"
+        );
+        let middle = shows(Rect::from_ltrb(139.0, 59.0, 141.0, 61.0));
+        assert!(
+            !damage.iter().any(|rect| rect.overlaps(on_surface(middle))),
+            "{name}, a change beside it: {damage:?}"
+        );
+        let under = Rect::from_ltrb(80.0, 40.0, 98.0, 60.0);
+        let mut writer = owner.writer();
+        let nearer = content(&mut writer, page, under);
+        writer.push(publish(root, nearer));
+        owner.apply(SURFACE).expect("under the glass");
+        let damage = shown(owner.patch_damage());
+        assert!(
+            covered(&damage, on_surface(shows(glass))),
+            "{name}, a change under it: {damage:?}"
+        );
+    }
+}
+
+/// A plane that goes through another is drawn a part at a time, each from a picture of its own that
+/// is cut by the part: glass on the plane is drawn anew with all the parts, by any change that meets
+/// them, and a change apart from them takes its own box.
+pub(crate) fn glass_on_a_plane_drawn_in_parts_takes_them_all() {
+    let at = Matrix4::translation(300.0, 200.0, 0.0);
+    let card = turned(0.9, 500.0);
+    let blur = ImageFilter::blur(FilterLength::new(2.0));
+    let glass = Rect::from_ltrb(100.0, 20.0, 180.0, 100.0);
+    let part = |place, left, right| {
+        let half = Path::rectangle(Rect::from_ltrb(left, 100.0, right, 400.0));
+        PlanePart::new(place, vec![ClipPathLayer::hard_edge(half)])
+    };
+    let plane = CrossingLayer::plane(vec![part(0, 200.0, 400.0), part(1, 400.0, 600.0)]);
+    let around = [
+        Effect::from(CrossingLayer::space()),
+        Effect::from(plane),
+        at_rest(at),
+        at_rest(card),
+    ];
+    let glass = Effect::from(BackdropFilterLayer::new(blur, BlendMode::SrcOver, glass));
+    let under = Rect::from_ltrb(80.0, 40.0, 98.0, 60.0);
+    let mut owner = SceneOwner::new();
+    let root = owner.current().root();
+    let publish_with =
+        |owner: &mut SceneOwner, on_page: Rect<f64>, on_card: &mut Option<Arc<Chunk>>| {
+            let mut writer = owner.writer();
+            let version = writer.next_content_version().expect("a version");
+            let mut content = BoundaryContent::builder();
+            content.chunk(chunk(100, version, on_page));
+            for (index, effect) in around.iter().enumerate() {
+                content.push_effect(effect.clone(), RenderId::new(index + 1), 0);
+            }
+            let on_card = on_card.get_or_insert_with(|| chunk(200, version, under));
+            content.chunk(Arc::clone(on_card));
+            content.push_effect(glass.clone(), RenderId::new(5), 0);
+            writer.push(publish(root, content.finish()));
+            owner.apply(SURFACE).expect("a plane");
+        };
+    let all = covering(200.0, 100.0, 600.0, 400.0);
+    let page = Rect::from_ltrb(20.0, 20.0, 40.0, 40.0);
+    let mut held = None;
+    publish_with(&mut owner, page, &mut held);
+    let elsewhere = Rect::from_ltrb(20.0, 420.0, 40.0, 440.0);
+    publish_with(&mut owner, elsewhere, &mut held);
+    let damage = shown(owner.patch_damage());
+    assert!(!covered(&damage, all), "beside the glass: {damage:?}");
+    publish_with(&mut owner, elsewhere, &mut None);
+    let damage = shown(owner.patch_damage());
+    assert!(covered(&damage, all), "under the glass: {damage:?}");
+}
+
+/// One part of a plane is cut to a box, and another shows all of it: a change past the box shows.
+pub(crate) fn a_plane_with_a_whole_part_is_drawn_anew_as_a_whole() {
+    let half = Path::rectangle(Rect::from_ltrb(200.0, 100.0, 300.0, 400.0));
+    let cut = PlanePart::new(0, vec![ClipPathLayer::hard_edge(half.clone())]);
+    let no_clip = ClipPathLayer::new(half, Clip::None);
+    for clips in [vec![], vec![no_clip]] {
+        let plane = CrossingLayer::plane(vec![cut.clone(), PlanePart::new(1, clips)]);
+        let around = [
+            Effect::from(CrossingLayer::space()),
+            Effect::from(plane),
+            at_rest(Matrix4::translation(300.0, 200.0, 0.0)),
+            at_rest(turned(0.3, 500.0)),
+        ];
+        let mut owner = SceneOwner::new();
+        let root = owner.current().root();
+        for _ in 0..2 {
+            let mut writer = owner.writer();
+            let version = writer.next_content_version().expect("a version");
+            let mut content = BoundaryContent::builder();
+            for (index, effect) in around.iter().enumerate() {
+                content.push_effect(effect.clone(), RenderId::new(index + 1), 0);
+            }
+            content.chunk(chunk(200, version, Rect::from_ltrb(40.0, 0.0, 80.0, 40.0)));
+            writer.push(publish(root, content.finish()));
+            owner.apply(SURFACE).expect("a plane");
+        }
+        let damage = shown(owner.patch_damage());
+        let past_the_cut = covering(345.0, 210.0, 365.0, 230.0);
+        assert!(covered(&damage, past_the_cut), "{damage:?}");
     }
 }

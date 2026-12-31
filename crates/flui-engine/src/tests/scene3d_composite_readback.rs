@@ -110,8 +110,13 @@ fn differing(
 /// the fitted size and composited with nearest sampling: the frame holds its own render
 /// texel for texel.
 ///
-/// Red-check: leave the quad off the grid in `record_spatial_draw` and the image is
+/// Red-check: leave the quad off the grid in `DeviceQuad::of` and the image is
 /// resampled between the pixels, blending neighbouring cells.
+/// ```diff
+/// src/painter/scene3d/quad.rs
+///              .fit_device_edges(dst)
+/// +            .filter(|_| false)
+/// ```
 #[test]
 fn an_axis_aligned_scene_composites_pixel_exact_at_rest() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -146,8 +151,13 @@ fn an_axis_aligned_scene_composites_pixel_exact_at_rest() {
 /// fit to the 60 × 45 device pixels at 15, 11, which hold the scene's render at that
 /// size texel for texel.
 ///
-/// Red-check: leave the quad off the grid in `record_spatial_draw` and the image is
+/// Red-check: leave the quad off the grid in `DeviceQuad::of` and the image is
 /// resampled between the pixels.
+/// ```diff
+/// src/painter/scene3d/quad.rs
+///              .fit_device_edges(dst)
+/// +            .filter(|_| false)
+/// ```
 #[test]
 fn a_scene_under_a_device_scale_composites_pixel_exact_at_rest() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -183,6 +193,11 @@ fn a_scene_under_a_device_scale_composites_pixel_exact_at_rest() {
 ///
 /// Red-check: take the grid off under a moving translation in `Ctm::concat`, and the
 /// sliding scene is resampled at its fractional offset.
+/// ```diff
+/// src/record/ctm.rs
+/// -                if let Some(translation) = ScaleOffset::translation_of(matrix) {
+/// +                if let Some(translation) = ScaleOffset::translation_of(matrix).filter(|_| false) {
+/// ```
 #[test]
 fn a_sliding_scene_composites_pixel_exact() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -214,8 +229,12 @@ fn a_sliding_scene_composites_pixel_exact() {
 /// A scene under a moving scale stays between the pixels: at half a pixel across, each
 /// pixel at a cell edge takes both neighbouring texels.
 ///
-/// Red-check: composite every scene with nearest sampling and an edge pixel takes one
-/// texel.
+/// Red-check: read its picture texel by texel, and an edge pixel takes one.
+/// ```diff
+/// src/replay/flush/external_images.rs
+/// -            between_texels: self.is_bent || self.holds.is_none_or(|holds| holds.is_reduced()),
+/// +            between_texels: self.is_bent || self.holds.is_some_and(|holds| holds.is_reduced()),
+/// ```
 #[test]
 fn a_scene_under_a_moving_scale_composites_linear() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -264,8 +283,13 @@ fn a_scene_under_a_moving_scale_composites_linear() {
 /// fitted quad: the magnification is linear, so a pixel at a stripe's hard edge takes
 /// both of its neighbouring texels.
 ///
-/// Red-check: let a quad past the limit count as fitted in `record_spatial_draw` and
+/// Red-check: let a quad past the limit count as fitted in `DeviceQuad::of` and
 /// the magnified image is sampled nearest, every pixel one texel.
+/// ```diff
+/// src/painter/scene3d/quad.rs
+/// -            .filter(|device| device.width() <= max_side && device.height() <= max_side);
+/// +            .filter(|_| true);
+/// ```
 #[test]
 fn a_scene_past_the_size_limit_composites_linear() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -324,6 +348,15 @@ fn a_scene_past_the_size_limit_composites_linear() {
 ///
 /// Red-check: resolve the admitting render into a pooled texture rather than the kept
 /// one, and the hit composites an image nothing drew.
+/// ```diff
+/// src/replay/scene3d/pbr.rs
+/// -            Some(view) => ResolvedImage::Kept(view),
+/// +            Some(_) => ResolvedImage::Pooled(resources.layer_texture_pool_mut().acquire(
+/// +                width,
+/// +                height,
+/// +                surface_format,
+/// +            )),
+/// ```
 #[test]
 fn a_kept_image_composites_what_its_render_drew() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -366,6 +399,11 @@ fn a_kept_image_composites_what_its_render_drew() {
 /// Red-check: leave `targets.samples() == asked` out of what makes a render
 /// complete in `prepare_scene3d` and the last frame composites the jagged
 /// image of the second.
+/// ```diff
+/// src/replay/scene3d/pbr.rs
+/// -            && targets.samples() == asked;
+/// +            && asked == asked;
+/// ```
 #[test]
 fn an_image_drawn_at_fewer_samples_than_asked_is_not_kept() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {

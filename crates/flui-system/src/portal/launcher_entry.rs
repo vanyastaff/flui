@@ -31,7 +31,7 @@ const INTERFACE: &str = "com.canonical.Unity.LauncherEntry";
 #[derive(Default)]
 pub(crate) struct EntryFeed {
     latest: CrossThreadMutex<Option<EntryState>>,
-    wake: zruntime::Event,
+    wake: zruntime::sync::Event,
     /// Whether the sending task was started.
     sending: AtomicBool,
 }

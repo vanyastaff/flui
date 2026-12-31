@@ -20,7 +20,7 @@ use crate::{
 
 /// Cuts `desired` by the root-space bounds of `clip`, expanding by one pixel
 /// when any link of `clip` is antialiased.
-fn intersect_composite_clip(
+pub(super) fn intersect_composite_clip(
     desired: Rect<f64>,
     clip: &GroupClip,
 ) -> Result<Rect<f64>, RecordError> {
@@ -113,14 +113,14 @@ impl FramePainter {
     }
 
     /// Draw what the layer `input` and `items` hold through `spec`, or give both back to the pool
-    /// where nothing of it shows or the frame cannot record it.
+    /// where nothing of it shows or the frame cannot record it. Answers whether it draws.
     pub(super) fn queue_image_filter(
         &mut self,
         spec: ImageFilterSpec,
         input: Box<DrawSegment>,
         items: Vec<DrawItem>,
         composite_clip: Option<GroupClip>,
-    ) {
+    ) -> bool {
         let passes = spec.into_passes();
         let plan = match self.image_filter_plan(&passes, &input, &items, composite_clip.as_ref()) {
             Ok(plan) => plan,
@@ -130,7 +130,7 @@ impl FramePainter {
                 }
                 self.segment_pool.recycle_draw_items(items);
                 self.segment_pool.park_segment(input);
-                return;
+                return false;
             }
         };
         let content_bounds = match undamaged_geometric_bounds(&input, &items) {
@@ -154,9 +154,11 @@ impl FramePainter {
                 fb_origin: plan.input.origin,
                 fb_dim: plan.input.dim,
                 shown_as: None,
+                picture: None,
                 shared: None,
                 stage: None,
             })));
+        true
     }
 
     /// The plan of `passes` over a layer of `input` and `items`, cut to `composite_clip`.

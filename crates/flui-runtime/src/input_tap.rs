@@ -244,6 +244,11 @@ impl InputTaps {
         !self.state.registered.borrow().is_empty()
     }
 
+    /// How many taps are registered.
+    pub(crate) fn registered(&self) -> usize {
+        self.state.registered.borrow().len()
+    }
+
     /// The first tap failure this registry contained, if any. Later
     /// failures never replace it.
     #[must_use]

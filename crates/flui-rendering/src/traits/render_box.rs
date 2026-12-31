@@ -468,13 +468,13 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
     /// This node's own paint effects (opacity, clip, filter and transform) as one
     /// value.
     ///
-    /// Default: [`PaintEffects::NONE`]. See [`RenderObject::paint_effects`]
+    /// Default: `None`. See [`RenderObject::paint_effects`]
     /// for the full contract (pure in `(self, size)`, no user code, also
     /// read by the default [`Self::apply_paint_transform`] outside any paint
     /// walk).
-    fn paint_effects(&self, size: flui_foundation::geometry::Size) -> PaintEffects {
+    fn paint_effects(&self, size: flui_foundation::geometry::Size) -> Option<PaintEffects> {
         let _ = size;
-        PaintEffects::NONE
+        None
     }
 
     /// How far this box's whole drawing, its children included, is shown from where the box
@@ -498,7 +498,8 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
         size: flui_foundation::geometry::Size,
     ) -> Option<flui_foundation::geometry::Matrix4> {
         with_move(
-            <Self as RenderBox>::paint_effects(self, size).matrix_at_rest(),
+            <Self as RenderBox>::paint_effects(self, size)
+                .and_then(|effects| effects.matrix_at_rest()),
             <Self as RenderBox>::own_move(self, size),
         )
     }
@@ -519,13 +520,13 @@ pub trait RenderBox: RenderObject<BoxProtocol> + flui_foundation::inspect::Inspe
     ) {
         let _ = child;
         if let Some(matrix) = with_move(
-            <Self as RenderBox>::paint_effects(self, size).matrix_at_rest(),
+            <Self as RenderBox>::paint_effects(self, size)
+                .and_then(|effects| effects.matrix_at_rest()),
             <Self as RenderBox>::own_move(self, size),
         ) {
             *transform *= matrix;
         }
-        *transform *=
-            flui_foundation::geometry::Matrix4::translation(child_offset.dx, child_offset.dy, 0.0);
+        transform.translate_within(child_offset.dx, child_offset.dy);
     }
 
     /// Returns the transform matrix for hit testing.
@@ -939,7 +940,7 @@ where
         <T as RenderBox>::skip_paint(self, size)
     }
 
-    fn paint_effects(&self, size: flui_foundation::geometry::Size) -> PaintEffects {
+    fn paint_effects(&self, size: flui_foundation::geometry::Size) -> Option<PaintEffects> {
         <T as RenderBox>::paint_effects(self, size)
     }
 

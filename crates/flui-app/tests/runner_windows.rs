@@ -236,9 +236,8 @@ pub(crate) fn a_window_the_user_closes_reads_closed() {
 /// An application that asks to quit as it opens a window ends the open as
 /// `Closed`: the open is installed at the owner turn before the quit's, and
 /// the quit asks every window to close, the opened one included. A quit the
-/// platform delivers fails an open still waiting or mounting as `Quitting`
-/// instead (`a_restart_ends_the_opens_of_the_earlier_application`
-/// drives that cancel).
+/// platform delivers fails an open not yet mounted as `Quitting` instead
+/// (in-crate, `an_open_not_finished_fails_as_the_application_ends`).
 pub(crate) fn a_quit_closes_a_window_on_ready_opened() {
     let kept = Kept::default();
     let ready = Rc::clone(&kept);
@@ -636,4 +635,36 @@ pub(crate) fn the_application_handler_hears_a_root_panic_of_an_opened_window() {
         "the application's handler hears the root's panic once"
     );
     drop(run);
+}
+
+/// A host that defers the creation of a window cannot open one for
+/// `Windows`: the open fails and names the deferral, and the loop waits for
+/// it no longer.
+pub(crate) fn an_open_the_host_defers_fails() {
+    let kept = Kept::default();
+    let ready = Rc::clone(&kept);
+    let platform = flui_native::testing::HeadlessPlatform::new();
+    let _deferred = platform.enable_deferred_window_open();
+    // A resident run opens no main window, which the host would defer too.
+    let run = HeadlessRun::start_resident_on(
+        Application::new().on_ready(move |_, windows| {
+            let window = windows
+                .expect("the desktop runner hands on_ready the capability")
+                .open(NewWindow::new(), SizedBox::new(10.0, 10.0))
+                .expect("the runner admits the open");
+            ready.replace(Some(window));
+        }),
+        |_| SizedBox::new(10.0, 10.0),
+        platform,
+    );
+    let state = settle(&run, &kept);
+    assert!(
+        matches!(
+            &state,
+            OpenState::Failed(OpenError::Native(cause))
+                if cause.to_string().contains("defer")
+        ),
+        "the open names the deferral: {state:?}"
+    );
+    run.join().expect("the run ends");
 }

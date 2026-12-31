@@ -47,6 +47,8 @@ use crate::interaction::{
 use crate::localization::{Message, WidgetsMessages};
 use crate::text::editable_text::{CaretHandle, LongPressSelection};
 use crate::text::selection_area::SelectionHandles;
+use crate::{Center, ConstrainedBox, Padding, Text};
+use flui_rendering::constraints::BoxConstraints;
 
 /// How a selection's menu looks: the floating toolbar a touch shows and
 /// the popup a secondary click opens.
@@ -566,4 +568,25 @@ impl MenuChoice {
             Self::Hide => None,
         }
     }
+}
+
+/// The least width and height of a button a toolbar shows in its plain look: a target a finger hits
+/// (WCAG 2.2, 2.5.5), whatever the size of its text.
+const MIN_TARGET: f64 = 44.0;
+
+/// The plain look of a button a toolbar adds by itself: `glyph`, in the middle of a toolbar that may
+/// be taller, as one of commands with icons is.
+fn plain_button_look(glyph: &'static str) -> BoxedView {
+    let glyph = Center::new()
+        .width_factor(1.0)
+        .height_factor(1.0)
+        .child(Text::new(glyph));
+    ConstrainedBox::new(BoxConstraints::new(
+        MIN_TARGET,
+        f64::INFINITY,
+        MIN_TARGET,
+        f64::INFINITY,
+    ))
+    .child(Padding::symmetric(12.0, 8.0).child(glyph))
+    .boxed()
 }

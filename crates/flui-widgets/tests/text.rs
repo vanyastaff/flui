@@ -1149,7 +1149,7 @@ fn links_between_buttons(
 /// Press `key` as the platform delivers it; then a frame.
 fn press_key(laid: &mut crate::common::LaidOut, pressed: flui_platform::input::keyboard::Key) {
     let manager = laid.focus_manager();
-    laid.enter_owner_scope(|| crate::keyboard_focus::press(&manager, &pressed));
+    laid.enter_owner_scope(|| crate::keyboard_focus::to_manager::press(&manager, &pressed));
     laid.pump();
 }
 

@@ -94,6 +94,7 @@ impl PipelineOwner {
             scene_frame: None,
             staged_scene: None,
             paint_scratch: None,
+            paint_serials: super::paint::PaintSerials::default(),
             orphans: Vec::new(),
             subtree_buffers: crate::storage::SubtreeBuffers::default(),
             removed_nodes: Vec::new(),
@@ -104,6 +105,7 @@ impl PipelineOwner {
             unrecorded_paint: false,
             hit_records_revision: 0,
             tracks_settle_at: None,
+            settled_tracks: super::paint::SettledTracks::default(),
             device_pixel_ratio: std::rc::Rc::new(std::cell::Cell::new(
                 flui_foundation::geometry::DevicePixelRatio::ONE,
             )),

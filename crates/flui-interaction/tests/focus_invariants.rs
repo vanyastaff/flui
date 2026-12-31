@@ -2419,3 +2419,424 @@ fn settle_orphaned_focus_respects_callback_focus_and_filters_order() {
         );
     }
 }
+
+#[test]
+fn reentrant_request_focus_on_resumed_scope_fulfills_pending_first_focus() {
+    // Subcase A: Reentrant `scope.as_focus_node().request_focus()` from a focus listener
+    // after `child` attached while `scope` was `FirstFocus::Left`.
+    {
+        let manager = FocusManager::new();
+        let scope = FocusScopeNode::with_debug_label("scope");
+        let other = FocusNode::with_debug_label("other");
+        let _att_scope = manager
+            .root_scope()
+            .attach_node(scope.as_focus_node())
+            .expect("scope");
+        let _att_other = manager.root_scope().attach_node(&other).expect("other");
+
+        assert!(scope.set_first_focus());
+        assert!(scope.as_focus_node().has_primary_focus());
+
+        let _ = other.request_focus();
+        assert!(other.has_primary_focus());
+
+        let child = FocusNode::with_debug_label("child");
+        let _att_child = scope.attach_node(&child).expect("child");
+        assert!(
+            other.has_primary_focus(),
+            "attaching child while scope is Left must not steal focus from other"
+        );
+
+        let scope_cb = Rc::clone(&scope);
+        let restored = Rc::new(Cell::new(false));
+        let restored_cb = Rc::clone(&restored);
+        let _sub = other.subscribe(move || {
+            if !restored_cb.replace(true) {
+                let _ = scope_cb.as_focus_node().request_focus();
+            }
+        });
+
+        other.unfocus();
+        assert!(
+            child.has_primary_focus(),
+            "reentrant request_focus resuming Left scope must advance primary focus to child"
+        );
+    }
+
+    // Subcase B: Non-reentrant `scope.as_focus_node().request_focus()` when a listener on
+    // `other` panics on the `other -> scope` edge still advances focus to `child`.
+    {
+        let manager = FocusManager::new();
+        let scope = FocusScopeNode::with_debug_label("scope");
+        let other = FocusNode::with_debug_label("other");
+        let _att_scope = manager
+            .root_scope()
+            .attach_node(scope.as_focus_node())
+            .expect("scope");
+        let _att_other = manager.root_scope().attach_node(&other).expect("other");
+
+        assert!(scope.set_first_focus());
+        let _ = other.request_focus();
+
+        let child = FocusNode::with_debug_label("child");
+        let _att_child = scope.attach_node(&child).expect("child");
+
+        let fired = Rc::new(Cell::new(false));
+        let fired_cb = Rc::clone(&fired);
+        let _sub = other.subscribe(move || {
+            if !fired_cb.replace(true) {
+                std::panic::panic_any("other blur failed");
+            }
+        });
+
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = scope.as_focus_node().request_focus();
+        }))
+        .expect_err("blur listener panic must propagate");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"other blur failed"));
+        assert!(
+            child.has_primary_focus(),
+            "listener panic on other -> scope must not strand primary focus on scope backing node"
+        );
+    }
+
+    // Subcase C: Listener queues `scope` followed by `other2`; `other2` wins and `child`
+    // does not steal focus back from `other2`.
+    {
+        let manager = FocusManager::new();
+        let scope = FocusScopeNode::with_debug_label("scope");
+        let other = FocusNode::with_debug_label("other");
+        let other2 = FocusNode::with_debug_label("other2");
+        let _att_scope = manager
+            .root_scope()
+            .attach_node(scope.as_focus_node())
+            .expect("scope");
+        let _att_other = manager.root_scope().attach_node(&other).expect("other");
+        let _att_other2 = manager.root_scope().attach_node(&other2).expect("other2");
+
+        assert!(scope.set_first_focus());
+        let _ = other.request_focus();
+
+        let child = FocusNode::with_debug_label("child");
+        let _att_child = scope.attach_node(&child).expect("child");
+
+        let scope_cb = Rc::clone(&scope);
+        let other2_cb = Rc::clone(&other2);
+        let fired = Rc::new(Cell::new(false));
+        let fired_cb = Rc::clone(&fired);
+        let _sub = other.subscribe(move || {
+            if !fired_cb.replace(true) {
+                let _ = scope_cb.as_focus_node().request_focus();
+                let _ = other2_cb.request_focus();
+            }
+        });
+
+        other.unfocus();
+        assert!(
+            other2.has_primary_focus(),
+            "later queued transition must win over resumed scope's child"
+        );
+    }
+
+    // Subcase D: Transition #32 (`REENTRANT_FOCUS_DRAIN_BUDGET`) resumes a `FirstFocus::Left`
+    // scope at budget; the scope must keep its `Awaited` wait rather than settling it before
+    // dropping the queued child transition.
+    {
+        let manager = FocusManager::new();
+        let scope = FocusScopeNode::with_debug_label("budget_scope");
+        let a = FocusNode::with_debug_label("budget_a");
+        let b = FocusNode::with_debug_label("budget_b");
+        let _att_scope = manager
+            .root_scope()
+            .attach_node(scope.as_focus_node())
+            .expect("scope");
+        let _att_a = manager.root_scope().attach_node(&a).expect("a");
+        let _att_b = manager.root_scope().attach_node(&b).expect("b");
+
+        assert!(scope.set_first_focus());
+        let _ = a.request_focus();
+        let child = FocusNode::with_debug_label("budget_child");
+        let _att_child = scope.attach_node(&child).expect("child");
+
+        let steps = Rc::new(Cell::new(0u32));
+        let steps_a = Rc::clone(&steps);
+        let a_cb = Rc::clone(&a);
+        let b_cb = Rc::clone(&b);
+        let scope_cb = Rc::clone(&scope);
+        let _sub_a = a.subscribe(move || {
+            if !a_cb.has_primary_focus() {
+                return;
+            }
+            let n = steps_a.get() + 1;
+            steps_a.set(n);
+            if n < 32 {
+                let _ = b_cb.request_focus();
+            } else if n == 32 {
+                let _ = scope_cb.as_focus_node().request_focus();
+            }
+        });
+        let steps_b = Rc::clone(&steps);
+        let a_from_b = Rc::clone(&a);
+        let b_self = Rc::clone(&b);
+        let scope_from_b = Rc::clone(&scope);
+        let _sub_b = b.subscribe(move || {
+            if !b_self.has_primary_focus() {
+                return;
+            }
+            let n = steps_b.get() + 1;
+            steps_b.set(n);
+            if n < 32 {
+                let _ = a_from_b.request_focus();
+            } else if n == 32 {
+                let _ = scope_from_b.as_focus_node().request_focus();
+            }
+        });
+
+        let _ = b.request_focus();
+        assert!(
+            scope.as_focus_node().has_primary_focus(),
+            "transition #32 parked focus on scope at the drain budget"
+        );
+
+        // Because `scope` kept `FirstFocus::Awaited`, attaching another child (or re-entering
+        // later) still fulfills first focus instead of having lost the wait permanently.
+        let late_child = FocusNode::with_debug_label("late_child");
+        let _att_late = scope.attach_node(&late_child).expect("late_child");
+        assert!(
+            child.has_primary_focus(),
+            "scope resumed at drain budget must keep its Awaited state intact"
+        );
+    }
+
+    // Subcase E: Dropping the last external `Rc<FocusScopeNode>` with a panicking policy `Drop`
+    // inside `fulfill_pending_first_focus` must retire `scope` under `round` without replacing
+    // an earlier panic.
+    {
+        struct DroppingPolicy {
+            scope_holder: RefCell<Option<Rc<FocusScopeNode>>>,
+        }
+        impl std::fmt::Debug for DroppingPolicy {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("DroppingPolicy")
+            }
+        }
+        impl Drop for DroppingPolicy {
+            fn drop(&mut self) {
+                if !std::thread::panicking() {
+                    std::panic::panic_any("policy drop panic");
+                }
+            }
+        }
+        impl FocusTraversalPolicy for DroppingPolicy {
+            fn order(&self, _nodes: &mut [Rc<FocusNode>]) {
+                // Drop the caller's last external strong reference to `FocusScopeNode` so the
+                // local `scope` upgraded in `drain_pending_focus_transitions` becomes the sole
+                // owner when `fulfill_pending_first_focus` returns, then raise panic #1.
+                self.scope_holder.borrow_mut().take();
+                std::panic::panic_any("policy order panic");
+            }
+        }
+
+        let manager = FocusManager::new();
+        let scope = FocusScopeNode::with_debug_label("dropping_scope");
+        let other = FocusNode::with_debug_label("other");
+        let _att_scope = manager
+            .root_scope()
+            .attach_node(scope.as_focus_node())
+            .expect("scope");
+        let _att_other = manager.root_scope().attach_node(&other).expect("other");
+
+        assert!(scope.set_first_focus());
+        let _ = other.request_focus();
+        let child = FocusNode::with_debug_label("child");
+        let _att_child = scope.attach_node(&child).expect("child");
+
+        let scope_node = Rc::clone(scope.as_focus_node());
+        let policy = Rc::new(DroppingPolicy {
+            scope_holder: RefCell::new(Some(Rc::clone(&scope))),
+        });
+        scope.set_traversal_policy(policy);
+        drop(scope);
+
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = scope_node.request_focus();
+        }))
+        .expect_err("first panic from policy::order must propagate");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"policy order panic"),
+            "FocusScopeNode drop inside drain_pending_focus_transitions must not overwrite the first panic"
+        );
+    }
+}
+
+#[test]
+fn unchanged_traversal_modality_flip_runs_in_active_focus_round() {
+    // Subcase A: Panic in modality-flip listener inside `apply_focus_transition` does not
+    // strand queued transitions in `pending_focus_transitions`.
+    {
+        let manager = FocusManager::new();
+        let node_a = FocusNode::with_debug_label("a");
+        let node_c = FocusNode::with_debug_label("c");
+        let node_d = FocusNode::with_debug_label("d");
+        let _att_a = manager.root_scope().attach_node(&node_a).expect("a");
+        let _att_c = manager.root_scope().attach_node(&node_c).expect("c");
+        let _att_d = manager.root_scope().attach_node(&node_d).expect("d");
+
+        manager.note_pointer_input();
+
+        let calls = Rc::new(Cell::new(0u32));
+        let calls_cb = Rc::clone(&calls);
+        let node_a_cb = Rc::clone(&node_a);
+        let node_c_cb = Rc::clone(&node_c);
+        let _sub = node_a.subscribe(move || {
+            let n = calls_cb.get() + 1;
+            calls_cb.set(n);
+            if n == 1 {
+                let _ =
+                    node_a_cb.request_focus_with(flui_interaction::focus::FocusCause::Traversal);
+                let _ = node_c_cb.request_focus();
+            } else if n == 2 {
+                std::panic::panic_any("modality flip failed");
+            }
+        });
+
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = node_a.request_focus();
+        }))
+        .expect_err("modality listener panic must propagate");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"modality flip failed")
+        );
+        assert!(
+            node_c.has_primary_focus(),
+            "queued node_c transition must drain in the same round despite modality panic"
+        );
+
+        let _ = node_d.request_focus();
+        assert!(
+            node_d.has_primary_focus(),
+            "subsequent unrelated focus request must not be hijacked by a stranded queue entry"
+        );
+    }
+
+    // Subcase A2: An earlier panic in the outer focus round must not be overwritten by a
+    // second panic in the unchanged-traversal modality flip listener.
+    {
+        let manager = FocusManager::new();
+        let node_a = FocusNode::with_debug_label("a");
+        let node_c = FocusNode::with_debug_label("c");
+        let _att_a = manager.root_scope().attach_node(&node_a).expect("a");
+        let _att_c = manager.root_scope().attach_node(&node_c).expect("c");
+
+        manager.note_pointer_input();
+
+        let calls = Rc::new(Cell::new(0u32));
+        let calls_cb = Rc::clone(&calls);
+        let node_a_cb = Rc::clone(&node_a);
+        let node_c_cb = Rc::clone(&node_c);
+        let _sub = node_a.subscribe(move || {
+            let n = calls_cb.get() + 1;
+            calls_cb.set(n);
+            if n == 1 {
+                let _ =
+                    node_a_cb.request_focus_with(flui_interaction::focus::FocusCause::Traversal);
+                let _ = node_c_cb.request_focus();
+                std::panic::panic_any("first outer panic");
+            } else if n == 2 {
+                std::panic::panic_any("second modality panic");
+            }
+        });
+
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = node_a.request_focus();
+        }))
+        .expect_err("first outer panic must propagate");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"first outer panic"),
+            "modality flip inside apply_focus_transition must preserve the outer round's first panic"
+        );
+        assert!(
+            node_c.has_primary_focus(),
+            "queued transition must still drain under the outer round"
+        );
+    }
+
+    // Subcase B: Repeated pointer-modality reset + unchanged FocusCause::Traversal cannot bypass
+    // `REENTRANT_FOCUS_DRAIN_BUDGET` by recursively restarting the drain loop.
+    {
+        let manager = Rc::new(FocusManager::new());
+        let node_a = FocusNode::with_debug_label("a");
+        let node_b = FocusNode::with_debug_label("b");
+        let _att_a = manager.root_scope().attach_node(&node_a).expect("a");
+        let _att_b = manager.root_scope().attach_node(&node_b).expect("b");
+
+        let count = Rc::new(Cell::new(0u32));
+        let count_a = Rc::clone(&count);
+        let mgr_a = Rc::clone(&manager);
+        let a_self = Rc::clone(&node_a);
+        let b_from_a = Rc::clone(&node_b);
+        let _sub_a = node_a.subscribe(move || {
+            let n = count_a.get() + 1;
+            count_a.set(n);
+            if n < 200 && a_self.has_primary_focus() {
+                mgr_a.note_pointer_input();
+                let _ = a_self.request_focus_with(flui_interaction::focus::FocusCause::Traversal);
+                let _ = b_from_a.request_focus();
+            }
+        });
+
+        let count_b = Rc::clone(&count);
+        let a_from_b = Rc::clone(&node_a);
+        let b_self = Rc::clone(&node_b);
+        let _sub_b = node_b.subscribe(move || {
+            let n = count_b.get() + 1;
+            count_b.set(n);
+            if n < 200 && b_self.has_primary_focus() {
+                let _ = a_from_b.request_focus();
+            }
+        });
+
+        let _ = node_a.request_focus();
+        assert!(
+            count.get() < 150,
+            "modality flip inside apply_focus_transition must not reset REENTRANT_FOCUS_DRAIN_BUDGET (got {} notifications)",
+            count.get()
+        );
+    }
+
+    // Subcase C: Single-node same-identity modality-flipping loop (`note_pointer_input()` +
+    // `FocusCause::Traversal` on the already-focused node) must be bounded by
+    // `REENTRANT_FOCUS_DRAIN_BUDGET` rather than looping infinitely.
+    {
+        let manager = Rc::new(FocusManager::new());
+        let node_a = FocusNode::with_debug_label("solo");
+        let _att_a = manager.root_scope().attach_node(&node_a).expect("solo");
+        let _ = node_a.request_focus();
+        manager.note_pointer_input();
+
+        let flips = Rc::new(Cell::new(0u32));
+        let flips_cb = Rc::clone(&flips);
+        let mgr_cb = Rc::clone(&manager);
+        let a_cb = Rc::clone(&node_a);
+        let _sub = node_a.subscribe(move || {
+            if a_cb.has_visible_focus() {
+                let n = flips_cb.get() + 1;
+                flips_cb.set(n);
+                if n < 200 {
+                    mgr_cb.note_pointer_input();
+                    let _ = a_cb.request_focus_with(flui_interaction::focus::FocusCause::Traversal);
+                }
+            }
+        });
+
+        let _ = node_a.request_focus_with(flui_interaction::focus::FocusCause::Traversal);
+        assert!(
+            flips.get() <= 40,
+            "same-identity modality flips must count against REENTRANT_FOCUS_DRAIN_BUDGET (got {} flips)",
+            flips.get()
+        );
+    }
+}

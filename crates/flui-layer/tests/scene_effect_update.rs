@@ -760,3 +760,50 @@ pub(crate) fn updates_of_a_crowded_content_equal_it_built_anew(run: &mut Run) {
         "{by_diff} updates of 800 damage less than one built anew"
     );
 }
+
+/// An update of many effects at once, a page of fading rows, asks the heap in `apply` for no more
+/// than an update of a few: the lists of what changed and of where it lands are kept.
+pub(crate) fn an_update_of_many_effects_is_applied_in_kept_room(run: &mut Run) {
+    use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+
+    assert!(
+        CountingAllocator::is_installed(),
+        "the layer contracts count allocations"
+    );
+    let mut applied = |many: usize| {
+        let mut effects = Vec::new();
+        let (mut owner, node, mut content) = scene_with(run, |writer| {
+            let node = writer.mint_node();
+            let version = writer.next_content_version().expect("a version");
+            let mut content = BoundaryContent::builder();
+            for index in 0..many {
+                let id = u32::try_from(index).expect("few rows") + 2;
+                let at = (index % 60) as f64 * 10.0;
+                let row = RenderId::new(id as usize);
+                effects.push(content.push_effect(Effect::from(OpacityLayer::new(0.5)), row, 0));
+                content.chunk(chunk(id, version, Rect::from_xywh(at, at, 5.0, 5.0)));
+                content.pop_effect();
+            }
+            (node, Arc::new(content.finish()))
+        });
+        let mut last = u64::MAX;
+        for step in 0..6_u8 {
+            let mut writer = owner.writer();
+            let alpha = 0.9 - f64::from(step) * 0.1;
+            let faded = |&effect: &_| (effect, Effect::from(OpacityLayer::new(alpha)));
+            content = writer
+                .with_effects(&content, effects.iter().map(faded))
+                .expect("effect entries");
+            writer.push(publish(node, Arc::clone(&content)));
+            let before = HeapCounts::now();
+            owner.apply(SURFACE).expect("the rows fade");
+            last = HeapCounts::now().since(before).allocations;
+            assert!(
+                covered(&rects(run.damage(&owner)), covering(0.0, 0.0, 5.0, 5.0)),
+                "the first row is drawn anew"
+            );
+        }
+        last
+    };
+    assert_eq!(applied(500), applied(5), "of 500 rows and of 5");
+}

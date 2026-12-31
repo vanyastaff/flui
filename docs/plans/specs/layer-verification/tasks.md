@@ -32,7 +32,7 @@
 | LV7. Контракт предсказаний бокса в ките | сделана: функция кита, её `Coverage` и строки каталога; бокс без сухого layout пока не может об этом сказать (`NO_DRY_LAYOUT` в `crates/flui-objects/tests/harness/predictions.rs`) | нет |
 | LV8. Корпус чисел Flutter | готово: 113 деревьев боксов и 38 страниц со слайверами сверены с Flutter 3.50.4; десять и семь из них расходятся намеренно (`departs`) | `every_corpus_case_lays_out_as_flutter_does`, `every_viewport_of_the_corpus_lays_out_as_flutter_does` |
 | LV9. Счётчики растра в отчёте и группировка сдвинувшихся ключей | сделана: `FrameReport::counters` отдаёт ключи растра окна с рендерером после ключей кадра (`a_report_s_raster_section_covers_the_frames_of_its_move`, `a_chunk_recorded_twice_moves_only_the_raster_keys`), отказ называет сдвинувшиеся по разделу (`a_hold_names_the_section_of_each_moved_key`); файлы базы не тронуты | LV5 для раздела `raster` |
-| LV10. `flui test --capture` и документы | частично: флаг, корень по коммиту, раздел «Поиск слоя», строка «Current forms», ADR-0406 §2 под фильтр; остальные задачи сделаны; пункт `docs/gaps.md` держат поля семантики, которых нет в записи | LV1, LV2 |
+| LV10. `flui test --capture` и документы | частично: флаг, корень по коммиту, раздел «Поиск слоя», строка «Current forms», ADR-0406 §2 под фильтр; остальные задачи сделаны; запись `Semantics` описывает все поля узла (`a_change_of_one_published_value_changes_the_description`); пункт `docs/gaps.md` держат остальные названные в нём пределы записей | LV1, LV2 |
 | LV11. Цель `perf` движка | сделана: `crates/flui-engine/tests/perf/window_frames.rs`, четыре сценария над сценой из 1 000 кусков; подложенный промах кэша записей сдвигает в `window_panel_under_chunks` `chunks_recorded`, `recording_cache_hits` и `recording_cache_evictions`; X6 снят | LV5; опыт X6 |
 
 Разделы и подтверждения сделанных частей лежат в этом файле на коммите [`0afed8f`](https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87/docs/plans/specs/layer-verification/tasks.md).
@@ -96,7 +96,7 @@ more of its row» в `a_planted_change_moves_its_seam_and_its_readers`.
 
 - **Что:** зонд X2 и X3 по трём наборам. Если W4 и W5 выполнены: новая запись, которая меняет
   порядок проверок конца ADR-0400 §7 (место `recompute` до его `settle`, форма отказа от него с
-  причиной, ответ `cannot_verify` у `Device` и `AppRun`), и её реализация. Если нет: числа в
+  причиной, ответ `cannot_verify` у `Driver` и `AppRun`), и её реализация. Если нет: числа в
   design.md и ADR-0406, `recompute` остаётся глаголом, и задача добавляет прогон
   наборов в режиме пересчёта по расписанию на `main`, чтобы глагол не остался без вызовов.
 - **Проверка:** числа X2 и X3 в design.md; дефекты, найденные зондом, починены своими PR.

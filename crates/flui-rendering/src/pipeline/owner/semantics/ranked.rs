@@ -47,6 +47,11 @@ impl<'f, T> RankedFragments<'f, T> {
         self.list.push(fragment);
     }
 
+    /// All that is listed so far, in the order it came.
+    pub(super) fn as_slice(&self) -> &[T] {
+        &self.list
+    }
+
     /// Lists `fragments`, with room for `more` after them.
     pub(super) fn append(&mut self, fragments: FrameVec<'f, T>, more: usize) {
         if fragments.is_empty() {

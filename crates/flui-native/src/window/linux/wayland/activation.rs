@@ -220,6 +220,17 @@ mod tests {
     ///
     /// Red-check: keep the token of a request that was taken back, or ask for
     /// a token at each request.
+    /// ```diff
+    /// src/window/linux/wayland/activation.rs
+    /// -        self.attention = self.attention.take().filter(|_| asks);
+    /// +        self.attention = self.attention.take();
+    /// ```
+    /// ```diff
+    /// src/window/linux/wayland/activation.rs
+    /// -        !std::mem::replace(&mut self.asks_attention, asks) && asks
+    /// +        self.asks_attention = asks;
+    /// +        asks
+    /// ```
     #[test]
     fn an_attention_that_was_taken_back_hands_no_token_back() {
         use TokenPurpose::{Activation, Attention};

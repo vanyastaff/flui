@@ -52,7 +52,7 @@ fn two_boundaries() -> (PipelineOwner, RenderId, RenderId, RenderId) {
         box_node(Mounted::new(RenderRepaintBoundary))
             .label("root")
             .child(
-                box_node(RenderFlex::row())
+                box_node(Mounted::new(RenderFlex::row()))
                     .child(
                         box_node(Mounted::new(RenderRepaintBoundary))
                             .label("a")
@@ -122,15 +122,17 @@ fn a_repainted_boundary_republishes() {
 #[test]
 fn an_outer_boundary_keeps_its_content_when_a_nested_one_repaints() {
     let (owner, registry) = mount(
-        box_node(RenderFlex::row()).child(
+        box_node(Mounted::new(RenderFlex::row())).child(
             box_node(Mounted::new(RenderRepaintBoundary))
                 .label("outer")
                 .child(
-                    box_node(RenderFlex::row()).child(leaf()).child(
-                        box_node(Mounted::new(RenderRepaintBoundary))
-                            .label("inner")
-                            .child(leaf()),
-                    ),
+                    box_node(Mounted::new(RenderFlex::row()))
+                        .child(leaf())
+                        .child(
+                            box_node(Mounted::new(RenderRepaintBoundary))
+                                .label("inner")
+                                .child(leaf()),
+                        ),
                 ),
         ),
     );
@@ -158,7 +160,7 @@ fn an_outer_boundary_keeps_its_content_when_a_nested_one_repaints() {
 #[test]
 fn a_layer_update_republishes() {
     let (owner, registry) = mount(
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(
                 box_node(Mounted::new(RenderRepaintBoundary))
                     .label("boundary")
@@ -221,7 +223,7 @@ fn root_keeps_its_content_when_only_a_nested_boundary_is_dirty() {
 fn a_boundary_holding_a_follower_keeps_its_content() {
     let link = flui_layer::LayerLink::new();
     let (owner, registry) = mount(
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(
                 box_node(Mounted::new(RenderRepaintBoundary))
                     .label("following")
@@ -256,7 +258,7 @@ fn pipeline_frames_diff_to_the_changed_boundary_rect() {
     // nothing changed keeps its chunk, so each frame recolours a leaf.
     let (owner, registry) = mount(
         box_node(Mounted::new(RenderRepaintBoundary)).child(
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .child(
                     box_node(Mounted::new(RenderRepaintBoundary))
                         .label("a")
@@ -328,7 +330,7 @@ fn pipeline_frames_diff_to_the_changed_boundary_rect() {
 #[test]
 fn a_paint_pass_that_unwinds_applies_no_patch_and_keeps_the_presented_version() {
     let (owner, registry) = mount(
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(
                 box_node(Mounted::new(RenderRepaintBoundary))
                     .label("failing")
@@ -615,7 +617,7 @@ fn three_leaves() -> (PipelineOwner, RenderId, [RenderId; 3]) {
         box_node(Mounted::new(RenderRepaintBoundary))
             .label("root")
             .child(
-                box_node(RenderFlex::row())
+                box_node(Mounted::new(RenderFlex::row()))
                     .child(leaf().label("a"))
                     .child(leaf().label("b"))
                     .child(leaf().label("c")),
@@ -850,7 +852,7 @@ fn a_render_object_no_mark_walked_through_keeps_its_chunk_unread() {
         box_node(Mounted::new(RenderRepaintBoundary))
             .label("root")
             .child(
-                box_node(RenderFlex::row())
+                box_node(Mounted::new(RenderFlex::row()))
                     .child(
                         box_node(Backed(std::rc::Rc::clone(&colour)))
                             .label("unmarked")
@@ -1069,7 +1071,7 @@ fn a_chunk_that_read_its_paint_anchor_is_a_new_recording() {
                     box_node(Mounted::new(RenderRepaintBoundary))
                         .label("boundary")
                         .child(
-                            box_node(RenderFlex::row())
+                            box_node(Mounted::new(RenderFlex::row()))
                                 .child(box_node(DrawsAtItsAnchor).label("reader"))
                                 .child(
                                     box_node(PlacesChildAtItsAnchor).child(leaf().label("placed")),
@@ -1127,7 +1129,7 @@ fn the_pass_after_one_that_unwound_keeps_no_chunk() {
         box_node(Mounted::new(RenderRepaintBoundary))
             .label("root")
             .child(
-                box_node(RenderFlex::row())
+                box_node(Mounted::new(RenderFlex::row()))
                     .child(leaf().label("a"))
                     .child(leaf().label("b")),
             ),

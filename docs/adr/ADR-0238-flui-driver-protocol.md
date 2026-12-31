@@ -9,7 +9,7 @@
   one method, `audit.screen`, runs every rule over a window, those of layout among them, and the app
   answers it), 2026-12-29 (§10: what a target is judged by; an exploration audits each screen it comes by),
   2026-12-30 (§10: a gesture without another way is a rule of a screen, and no method compares the two, ADR-0596;
-  `app.check`)
+  `app.check`), 2026-12-31 (§10: controls that share a name or their place, and edges that nearly line up)
 - **Supersedes in part:** [ADR-0080](ADR-0080-agent-protocol-desktop-contract.md): the desktop
   MCP server as the backend of the wire contract (retired), the closed error-code list (four codes
   added), and the session-handle spelling of elements across windows. The rest of ADR-0080 stays:
@@ -22,8 +22,7 @@
   call, and no call that changes the app (`acts` or `destructive`) is resent on timeout; and
   [ADR-0400](ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
   for §5's last sentence and §6's "the driver repeats" on the synthetic and semantic paths (§2),
-  §8's `headless` feature and its edge to `flui-testing` (§1), §9's Rust front end, `Driver`,
-  `Window`, `Element` and `expect` (§1), and §10's sentence on where the audit rules live: each
+  §9's `Element`, `expect` and its Rust front end as the way a test is written (§1), and §10's sentence on where the audit rules live: each
   lives with its facts, target size in `flui-semantics` and contrast in `flui-rendering::audit`
   (§5); and
   [ADR-0403](ADR-0403-a-protocol-method-is-named-for-its-subject-or-its-instrument.md) for §1's
@@ -38,7 +37,10 @@
   for §12 only: Chrome alone is needed, no ChromeDriver, and the driver has no network client; and
   [ADR-0565](ADR-0565-a-render-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md)
   for §4's sentence on a handle's suffix only: the suffix is the element's count, where that is
-  not 1
+  not 1; and
+  [ADR-0610](ADR-0610-what-a-test-run-would-change-waits-in-one-store-and-is-taken-as-it-was-seen.md)
+  for §10's clause on the parity rows a scenario declares, and for §12's sentence that review, reports,
+  device lifecycle and flake triage are driver methods, only
 - **Settles:** the still-Proposed items of [ADR-0095](ADR-0095-agent-protocol-schema-crate.md)
   §1 (finder criteria, handle kinds, `effect` as a schema type, event shapes), §3 (`flui mcp` and
   the handle table across windows) and §5 (one finder shared by tests and agents). §4's projection
@@ -57,7 +59,7 @@
 
 Three stacks drive FLUI apps and none of them composes with the others:
 
-- `tools/desktop-mcp` observes any Windows app from outside, through MCP;
+- `tools/desktop-mcp`, since deleted, observes any Windows app from outside, through MCP;
 - the devtools agent serves one app's semantics from inside it (`windows`, `read`, `act`,
   `motion`);
 - the [xtask device drivers](https://github.com/vanyastaff/flui/blob/e8a42673ad23a2e88614940a266cd01224dcb25f/tools/xtask/src/device.rs) each hand-roll their input, their result channel and their verdict
@@ -188,19 +190,37 @@ API, a CLI and MCP.
       for a border or an indicator is found, and a test names it. A label further off than four stands there on
       purpose, at the top of a tall tile; and left and right are not judged, since a button keeps more room
       beside its icon on purpose.
-      The end of every test runs eight of them (`EndChecks::RULES`): `unnamed`, `content_overflow`,
-      `text_cut`, `unreachable`, `no_keyboard`, `focus_order`, `off_centre` and `no_alternative` (ADR-0596). Not rules, since each reports what screens do on purpose:
-      siblings that overlap (a floating button over a list); one gap unlike the others, which 138 lines of
+      Two controls share a name where one is read right after the other with nothing said between them, and role,
+      name and description are the same. In a list whose rows say what they are of, "Delete" after "Eggs" is told
+      from "Delete" after "Milk", so it is no finding, where Android's framework reports every pair of a screen.
+      A control is covered where the controls over it leave no square of 24 logical pixels to press, or of
+      half its own width or height where that is less: those in it, since they take the press they share, and those beside it a hit test
+      gives the press to. Not compared are two that scroll apart, a floating button and the row of a list under it;
+      a control over the whole of its window or popup, which is there to take every press; and
+      a control shown turned, which does not fill its bounds. A row a press on itself does nothing to, as one of a
+      tree that is opened and selected by what it holds, is not covered by that.
+      A neighbour nearly lines up where it shares no line with the others in its row or column (an edge, the
+      middle, a baseline) and is off by more than half a pixel of their parent's and no more than four from one that two of them
+      share, all of whose boxes their parent did line up (`PipelineOwner::near_misses`): a point in a `Stack` is
+      where its data puts it. Judged pair by pair the gallery's pages have 172 of them, nearly all
+      two texts whose middles fall close by chance; asked of a line two others share they have none.
+      The end of every test runs eleven of them (`EndChecks::RULES`), all but `target_size` and `text_contrast`.
+      Not rules, since each reports what screens do on purpose:
+      siblings that overlap and leave each other room; one gap unlike the others, which 138 lines of
       the gallery's 110 pages have, a heading over its text among them; and an ellipsis, which says itself that
-      the text goes on. Whether gaps are alike a test asks (`Tester::expect_even_gaps`). A test that breaks a rule on purpose names it (`Tester::expect_finding`), and fails
+      the text goes on. Whether gaps are alike a test asks (`Tester::expect_even_gaps`). A test that breaks a rule
+      on purpose names it (`Tester::expect_finding`), and fails
       once the rule finds nothing.
     - Exploration (`flui_driver::Explore`): steps nobody wrote with what must hold after each, and the
       failing ones shortened to those the failure needs. It starts the app for each of its runs, so it is
       a type over the methods and no method of a running app; the steps reproduce what it found, not the
       seed. `flui drive explore` runs it over a project's application, and `flui run --agent` serves it as
       `app.explore`, a method of the run as `app.reload` is (ADR-0401), over processes of its own.
-      Both audit every screen the search comes by (`Explore::audits`) and tell each kind of defect once, with
+      Both audit every screen the search comes by (`Explore::audits`), each different one with text of twice its
+      size too (`Explore::at_larger_text`), and tell each kind of defect once, with
       its element and the shortest way there. A defect is no failure: it ends no search and changes no verdict.
+      To set the size of text is a step like any other, so the way to what it breaks is replayed and shortened, and
+      a test written of it, without a rule of its own.
       `app.check` is an exploration that measures too: it answers one report with a score, and what is new
       since an earlier check of the run, and `flui check` prints that report for a person.
     - `layout.*`: exact facts of what a frame draws and by whose doing it stands there (ADR-0582); a
@@ -222,8 +242,8 @@ API, a CLI and MCP.
     - Baseline review, HTML, JUnit and SARIF reports, device lifecycle and flake triage are
       driver methods.
     - A dependency test refuses network clients other than the ChromeDriver fetch.
-13. **`tools/desktop-mcp` is retired.** It is not generalized: its OS input safety rules,
-    worker model, UIA backend and error mapping move into `flui-driver`'s Windows lane, and FLUI
+13. **`tools/desktop-mcp` is deleted.** It was not generalized: its OS input safety rules,
+    worker model, UIA backend and error mapping moved into `flui-driver`'s Windows lane, and FLUI
     drives FLUI apps only.
 
 ## Consequences

@@ -664,12 +664,10 @@ Acceptance: `block_semantics_hides_what_was_painted_before_it`,
 `a_hidden_sliver_that_maintains_size_keeps_its_extent`,
 `a_hidden_sliver_that_maintains_semantics_is_still_published`,
 `harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit`,
-`harness_overflow_bar_intrinsic_heights_decide_by_intrinsic_widths`,
+`harness_overflow_bar_is_as_high_in_its_content_as_in_a_layout`,
 `harness_overflow_bar_orders_its_column_by_direction`,
 `harness_overflow_bar_mirrors_its_row_in_rtl`,
 `harness_overflow_bar_reports_its_highest_baseline`,
-`harness_overflow_bar_reports_no_baseline_after_a_layout_that_fails`,
-`harness_overflow_bar_relays_out_only_for_a_changed_configuration`,
 `harness_overflow_bar_describes_its_configuration`,
 `an_expanded_child_of_an_overflow_bar_is_refused`,
 `an_overflow_bar_lays_its_row_out_in_the_ambient_direction`,
@@ -1299,7 +1297,8 @@ observer: [design-beyond.md](design-beyond.md), W19.
   its element and its state.
 - One rule lays a stuck header out in a pass: inside the band the walk lays it out and measures
   it, and the sticky step only places and shows it; outside the band the sticky step lays it out,
-  measures it, places and shows it, also when it is held (it has focus).
+  measures it, places and shows it, also when it is held (it has focus). In a pass whose walk
+  returns a correction the sticky step leaves it to the next pass, which lays the list out again.
 - The list reports the stuck header's extent as its scroll obstruction, and reveals stop below it
   across `RenderSliverVariedExtentList::reveal_offset`, `RenderSliverList::reveal_offset`,
   semantics `ScrollIntoView`, and `ScrollReveal`.
@@ -1542,9 +1541,9 @@ Each item is absent for a stated reason, not by omission:
 | `SnapshotWidget` | An optimisation the retained scene and repaint boundaries already give (ADR-0304). Its custom snapshot painter has no FLUI counterpart | A repaint boundary |
 | `SliverPrototypeExtentList` | It needs an element-side prototype slot beside the lazy children | `SliverFixedExtentList` with a measured extent, or `SliverList` |
 | `SizeChangedLayoutNotifier` | It reports through a notification. `flui-view` has the transport (`element/notification.rs`) and no production listener widget or sender ("The notification transport has no production listener or sender", [gaps.md](../../../gaps.md)) | `GeometryObserver` (R19), or `LayoutBuilder` |
-| `_RenderSliverEnsureSemantics` | Owned by the gap "A list that fills part of its viewport publishes its whole cache to a screen reader" | — |
-| `_RenderScrollSemantics`, `_RenderSemanticsClipper` | The same gap: it closes with the scroll semantics node formed inside the viewport's clip | — |
-| `_RenderExclusiveMouseRegion` | Private to Flutter's tooltip; it belongs to a tooltip spec, with the tooltip widget FLUI does not have | `MouseRegion::opaque` |
+| `_RenderSliverEnsureSemantics` | A node says by itself that it clips its children, from what the clips leave of each (`PendingSemanticsNode::form`), so no sliver has to be kept in the tree by hand | Nothing to do |
+| `_RenderScrollSemantics`, `_RenderSemanticsClipper` | The same rule: the clip may stand below the scroll view's node | Nothing to do |
+| `_RenderExclusiveMouseRegion` | Private to Flutter's tooltip. `RawTooltip` tells the tooltip around it to keep back instead | `MouseRegion::opaque` |
 | `_RenderCompositionCallback` | Flutter's way to track a text field's transform for the IME; FLUI's cursor-area loop is ADR-0030's | — |
 | Material and cupertino private render objects | Catalog work; the design lists the primitives they need | — |
 | Add-to-app embedding of FLUI in a native view | FLUI owns the process ("Add-to-app: no FLUI view inside an existing native app", [gaps.md](../../../gaps.md)); the reverse of R17 | — |

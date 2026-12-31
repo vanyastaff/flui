@@ -70,8 +70,9 @@ pub(super) struct ArenaEntryData {
     /// When open, accepts are stored as eager_winner instead of resolving
     /// immediately.
     pub(super) is_open: bool,
-    /// Whether this entry is held open (waiting for more information).
-    pub(super) is_held: bool,
+    /// The members that hold the contest open past its sweep. Each lets go of its own hold alone: a
+    /// second member still waiting keeps the contest.
+    holders: SmallVec<[Member; 1]>,
     /// Whether arena has been resolved.
     pub(super) is_resolved: bool,
     /// Eager winner - first recognizer to accept while arena is open.
@@ -88,7 +89,7 @@ impl std::fmt::Debug for ArenaEntryData {
         f.debug_struct("ArenaEntryData")
             .field("member_count", &self.members.len())
             .field("is_open", &self.is_open)
-            .field("is_held", &self.is_held)
+            .field("holder_count", &self.holders.len())
             .field("is_resolved", &self.is_resolved)
             .field("has_eager_winner", &self.eager_winner.is_some())
             .field("has_pending_sweep", &self.has_pending_sweep)
@@ -107,7 +108,7 @@ impl ArenaEntryData {
             admissions: SmallVec::new(),
             requested: SmallVec::new(),
             is_open: true,
-            is_held: false,
+            holders: SmallVec::new(),
             is_resolved: false,
             eager_winner: None,
             has_pending_sweep: false,
@@ -169,6 +170,33 @@ impl ArenaEntryData {
     /// The member a lone default resolution grants.
     pub(super) fn default_winner(&self) -> Option<Rc<dyn GestureArenaMember>> {
         self.competitors().next().and_then(Weak::upgrade)
+    }
+
+    /// Records that a release makes `member` the winner from now on.
+    pub(super) fn win_on_release(&mut self, member: &Member) {
+        if let Some((_, admission)) = self
+            .admissions
+            .iter_mut()
+            .find(|(candidate, _)| Weak::ptr_eq(candidate, member))
+        {
+            admission.wins_on_release = true;
+        }
+    }
+
+    /// Whether a live member that wins on a release competes ahead of `member`:
+    /// [`Self::sweep`] gives a released contact to the first competitor, and a
+    /// member that does not win on a release has left by then.
+    pub(super) fn release_is_before(&self, member: &Member) -> bool {
+        !self.is_resolved
+            && self
+                .competitors()
+                .take_while(|ahead| !Weak::ptr_eq(ahead, member))
+                .any(|ahead| {
+                    ahead.strong_count() != 0
+                        && self
+                            .admission(ahead)
+                            .is_some_and(|admission| admission.wins_on_release)
+                })
     }
 
     /// Whether exactly one unblocked competitor remains in this contest.
@@ -402,6 +430,7 @@ impl ArenaEntryData {
     pub(super) fn prune_departed(&mut self) {
         self.members.retain(|member| member.strong_count() != 0);
         let members = &self.members;
+        self.holders.retain(|holder| contains(members, holder));
         self.admissions
             .retain(|(member, _)| contains(members, member));
         self.requested.retain(|member| contains(members, member));
@@ -455,6 +484,7 @@ impl ArenaEntryData {
                 branch: branch.cloned(),
                 pan_claim: pan_claim.cloned(),
                 role: context.role,
+                wins_on_release: context.wins_on_release,
                 dormant: false,
                 feeder: context.feeder,
                 frame: context.frame,
@@ -529,26 +559,39 @@ impl ArenaEntryData {
             }
             pending.push((member, GestureDisposition::Rejected));
         }
+        self.prune_departed();
         pending
     }
 
-    /// Hold the arena open (delay resolution).
-    pub(super) fn hold(&mut self) {
-        if !self.is_resolved {
-            self.is_held = true;
+    /// Hold the arena open for `member` (delay resolution).
+    pub(super) fn hold(&mut self, member: &Member) {
+        if !self.is_resolved
+            && member.strong_count() != 0
+            && contains(&self.members, member)
+            && !contains(&self.holders, member)
+        {
+            self.holders.push(Weak::clone(member));
         }
     }
 
-    /// Release the hold on this arena.
-    pub(super) fn release(&mut self) {
-        self.is_held = false;
+    /// Let go of `member`'s hold on this arena.
+    pub(super) fn release(&mut self, member: &Member) {
+        self.holders.retain(|holder| !Weak::ptr_eq(holder, member));
+    }
+
+    /// Whether a member that is still there holds the arena open. One that went without letting go
+    /// holds nothing: the next drain delivers the sweep it kept.
+    pub(super) fn is_held(&self) -> bool {
+        self.holders
+            .iter()
+            .any(|holder| holder.strong_count() != 0 && contains(&self.members, holder))
     }
 
     /// Mark an empty contest resolved and clear hold/sweep/claim state so it
     /// cannot be resurrected into `retained` by a stale entry handle.
     pub(super) fn resolve_empty(&mut self) {
         self.is_resolved = true;
-        self.is_held = false;
+        self.holders.clear();
         self.has_pending_sweep = false;
         self.eager_winner = None;
         self.requested.clear();
@@ -579,7 +622,7 @@ impl ArenaEntryData {
         }
 
         self.is_resolved = true;
-        self.is_held = false;
+        self.holders.clear();
         self.has_pending_sweep = false;
         let members = std::mem::take(&mut self.members);
         self.eager_winner = None;
@@ -654,7 +697,7 @@ impl ArenaEntryData {
         }
         let winner = self.competitors().next().cloned();
         self.is_resolved = true;
-        self.is_held = false;
+        self.holders.clear();
         self.has_pending_sweep = false;
         let members = std::mem::take(&mut self.members);
         self.eager_winner = None;

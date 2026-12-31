@@ -116,7 +116,7 @@ jobs:
           components: rustfmt
 
       - name: Install CI tools (typos, taplo, zizmor)
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           # Pin versions — unpinned tools surface unrelated breakage on
           # release day. Bump deliberately.
@@ -448,6 +448,7 @@ jobs:
           tools/pull-request-runs.test.sh || failed=1
           tools/perf-culprit.test.sh || failed=1
           tools/perf-missed.test.sh || failed=1
+          tools/nightly-tests.test.sh || failed=1
           tools/pull-request-runs.sh --check || failed=1
           exit "$failed"
 
@@ -691,14 +692,15 @@ jobs:
       # (nightly-platforms.yml names the suites of GPU_SUITES by package):
       # the engine's readbacks and unit tests with its path-recording allocations, and the
       # facade's readbacks, which need the render pipeline and the headless renderer together
-      # and are `#[ignore]`d in runs without an adapter; the readbacks of shapes thinner than a
-      # pixel against their area and the frames the engine presents to a window of an X server of
-      # their own, on Vulkan alone; the goldens.
+      # and are `#[ignore]`d in runs without an adapter; the frames the engine presents to a window
+      # of an X server of their own; the readbacks of shapes thinner than a pixel against their
+      # area, on Vulkan alone; the goldens.
       GPU_SUITES: >-
         binary_id(flui-engine) | binary_id(flui-engine::painter_warm_path_allocation)
+        | (binary_id(flui-engine::engine_it) & test(/^window_present::/))
         | (binary_id(flui::facade_it)
         & test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/))
-      GPU_VULKAN_ONLY: binary_id(flui-engine::engine_it) & test(/^(thin_shape_coverage|window_present)::/)
+      GPU_VULKAN_ONLY: binary_id(flui-engine::engine_it) & test(/^thin_shape_coverage::/)
       GOLDENS: binary_id(flui-engine::golden) | binary_id(flui::golden) | binary_id(flui-showcase::showcase_it)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -741,7 +743,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' && (matrix.part == 'workspace-1' || (matrix.part == 'native' && needs.plan.outputs.lane == 'full')) }}
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-nextest@0.9
 
@@ -1122,7 +1124,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-nextest@0.9
 
@@ -1197,7 +1199,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-nextest@0.9
 
@@ -1238,7 +1240,8 @@ jobs:
     needs: [checks, plan]
     if: needs.plan.outputs.lane == 'full'
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    # A cold cache builds for all of 30 min and was cut off with every test passed.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1256,7 +1259,7 @@ jobs:
 
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-nextest@0.9
 
@@ -1336,7 +1339,7 @@ jobs:
       # A pull request leaves the report to main.
       - name: Install cargo-semver-checks
         if: github.event_name == 'push'
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-semver-checks@0.51
 
@@ -1462,6 +1465,23 @@ jobs:
           bytes[counter_element_bytes]=$(awk 'index($0, "flui_view::element::") { sum += $1 }
             END { print sum + 0 }' "$functions")
           failed=0
+          # The functions that draw what few programs draw: 3D scenes, mesh
+          # gradients, vertices and sprite atlases. The counter draws none of
+          # them, and the optimiser leaves them out of it (ADR-0594), which no
+          # compiler promises: an update that brings one back fails here. None is
+          # inlined, so its name says whether the counter holds its code. Each
+          # name has to be a function of the engine still, or its absence from
+          # the counter would say nothing.
+          for name in prepare_scene3d_passes render_card_scene3d draw_mesh_gradient \
+              draw_vertices draw_atlas_painted; do
+            if ! grep -rqE "fn $name\b" crates/flui-engine/src; then
+              echo "::error::flui-engine has no function $name: name here the one that draws its kind"
+              failed=1
+            elif grep -qE "::$name\b" "$functions"; then
+              echo "::error::the counter holds $name, which nothing it draws needs (ADR-0594)"
+              failed=1
+            fi
+          done
           {
             echo "### Release sizes"
             echo
@@ -1536,7 +1556,7 @@ jobs:
         uses: ./.github/actions/rust-toolchain
 
       - name: Install cargo-deny
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-deny@0.20
 
@@ -1771,7 +1791,7 @@ jobs:
           components: clippy
 
       - name: Install cargo-hack
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-hack@0.6.45
 
@@ -1912,7 +1932,7 @@ jobs:
 
       - name: Install wasm-bindgen-cli (matching the lockfile)
         id: test_runner
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: wasm-bindgen-cli@${{ steps.wasm_bindgen_version.outputs.version }}
 
@@ -2173,7 +2193,7 @@ jobs:
       # XWIN_CACHE_DIR is where it keeps them, for every later step.
       - name: Install cargo-xwin
         if: matrix.target == 'x86_64-pc-windows-msvc'
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-xwin@${{ env.CARGO_XWIN_VERSION }}
 

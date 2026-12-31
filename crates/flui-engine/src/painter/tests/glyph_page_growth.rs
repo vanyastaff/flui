@@ -109,6 +109,21 @@ impl Canvas {
 ///
 /// Red-check: leave the copies of `PageTexture::resize` out, and the text
 /// drawn after the growth is missing.
+///
+/// ```diff
+/// src/resources/glyph_atlas/page_texture.rs
+/// -copies
+/// -.get_or_insert_with(|| FrameEncoder::new(device, Some("Glyph Page Copies")))
+/// -.copy_texture_to_texture(
+/// -at(&old.texture, corner(from, cell)),
+/// -at(&texture, corner(tile.block, cell)),
+/// -wgpu::Extent3d {
+/// -width: from.columns * cell,
+/// -height: from.rows * cell,
+/// -depth_or_array_layers: 1,
+/// -},
+/// -);
+/// ```
 #[test]
 fn text_drawn_before_and_after_its_page_grows_is_the_same() {
     let (device, queue) = test_device_and_queue();
@@ -208,6 +223,26 @@ fn text_drawn_before_and_after_its_page_grows_is_the_same() {
 /// the texture it had; send every tile to the cell it left, and the text
 /// shows what lies there; look at no fault of the copies, and the text is
 /// missing.
+///
+/// ```diff
+/// src/painter/memory.rs
+///  self.overlay_marks.shrink();
+///  }
+///  self.follow_eviction();
+/// -self.fit_glyph_pages();
+/// ```
+///
+/// ```diff
+/// src/resources/glyph_atlas/page_texture.rs
+/// -at(&texture, corner(tile.block, cell)),
+/// +at(&texture, corner(from, cell)),
+/// ```
+///
+/// ```diff
+/// src/painter/memory.rs
+/// -if let Some(fault) = faults.close() {
+/// +if let Some(fault) = faults.close().filter(|_| false) {
+/// ```
 #[test]
 fn text_whose_page_shrinks_between_frames_is_the_same() {
     let (device, queue) = test_device_and_queue();
@@ -236,6 +271,8 @@ fn text_whose_page_shrinks_between_frames_is_the_same() {
         }
         canvas.painter.memory_mut().set_explicit_budget(Some(1));
         canvas.painter.reclaim(MemoryPressureLevel::Moderate);
+        let raised = canvas.painter.domain().frame_errors().take_log();
+        assert_eq!(raised.len(), usize::from(lost), "the copies: {raised:?}");
         assert_eq!(
             canvas.painter.glyph_atlas.page_bytes(),
             if lost { 0 } else { 2 * cell },
@@ -259,6 +296,12 @@ fn text_whose_page_shrinks_between_frames_is_the_same() {
 /// refusal there fails the frame.
 ///
 /// Red-check: call `fit_glyph_pages` in `hold_budget`.
+///
+/// ```diff
+/// src/painter/memory.rs
+///  if evicted.bytes > 0 {
+/// +self.fit_glyph_pages();
+/// ```
 #[test]
 fn the_budget_held_within_a_frame_leaves_the_glyph_pages_to_the_frame() {
     let (device, queue) = test_device_and_queue();

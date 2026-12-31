@@ -2,6 +2,7 @@
 //! the semantics tree, and whether the clips above a subtree still leave the same of it.
 
 use flui_foundation::geometry::{Axis, Matrix4, Offset, Point, Rect, Size};
+use smallvec::SmallVec;
 
 use crate::storage::RenderNode;
 use crate::traits::SemanticsClip;
@@ -51,6 +52,10 @@ pub(super) struct SemanticsClips {
 pub(super) struct ClippedRect {
     /// The rect to publish, already narrowed to the surviving part.
     pub(super) rect: Rect<f64>,
+    /// The paint clip leaves something of the node: whatever is painted below it and inside it
+    /// lies in `rect`, which is then the part left. An empty rect, of which a clip takes nothing,
+    /// counts as shown: its content may be painted past it.
+    pub(super) is_shown: bool,
     /// Authored occlusion or ordinary off-screen content makes the node hidden.
     pub(super) hidden: bool,
     /// Nothing of the node survives the semantics clip: publish no node for
@@ -84,6 +89,7 @@ impl SemanticsClips {
                 None if !was_empty => {
                     return ClippedRect {
                         rect,
+                        is_shown: false,
                         hidden: false,
                         dropped: true,
                     };
@@ -96,6 +102,7 @@ impl SemanticsClips {
         let Some(paint) = self.paint else {
             return ClippedRect {
                 rect,
+                is_shown: true,
                 hidden: false,
                 dropped: false,
             };
@@ -104,6 +111,7 @@ impl SemanticsClips {
         match intersect(&paint, &rect) {
             Some(visible) => ClippedRect {
                 rect: visible,
+                is_shown: true,
                 hidden: false,
                 dropped: false,
             },
@@ -111,6 +119,7 @@ impl SemanticsClips {
             // "scroll to" action has somewhere to aim, and flag it hidden.
             None => ClippedRect {
                 rect,
+                is_shown: was_empty,
                 hidden: !was_empty
                     && (!revealable
                         || self
@@ -160,21 +169,52 @@ impl SemanticsClips {
 
     /// Whether a subtree under these clips reaches the same of what they ask about in `a` and `b`.
     ///
-    /// Clips only gather on the way down, so what these do not ask about nothing above does.
-    pub(super) fn ask_the_same_of(&self, a: &Reach, b: &Reach) -> bool {
+    /// Clips only gather on the way down, so what these do not ask about nothing above does; nor
+    /// does the cache above a `revealable` subtree, which [`Self::apply`] passes over.
+    pub(super) fn ask_the_same_of(&self, a: &Reach, b: &Reach, revealable: bool) -> bool {
         let asked = |clips: [Option<Rect<f64>>; 2]| clips.iter().any(Option::is_some);
-        (!asked([self.paint, self.cache]) || a.held.meets(&b.held))
+        (!asked([self.paint, self.cache.filter(|_| !revealable)]) || a.held.meets(&b.held))
             && (!asked([self.semantics, self.occlusion])
                 || a.through_caches.meets(&b.through_caches))
     }
 
-    /// Whether these clips leave of a subtree what `then` left of it, when the
+    /// What these clips take from a subtree by where it lies; `revealable` says whether the subtree is
+    /// under a node that can scroll to what is in it.
+    pub(super) fn clearance(&self, revealable: bool) -> Clearance {
+        let held = [self.paint, self.cache.filter(|_| !revealable)].map(|clip| (clip, false));
+        let through_caches = [self.semantics, self.occlusion].map(|clip| (clip, true));
+        Clearance {
+            clips: held
+                .into_iter()
+                .chain(through_caches)
+                // One that leaves nothing leaves nothing wherever the subtree lies.
+                .filter_map(|(clip, through_caches)| {
+                    Some((clip.filter(|clip| !is_nothing(clip))?, through_caches))
+                })
+                .collect(),
+        }
+    }
+
+    /// Whether these clips but the paint clip leave of a subtree what `then` left of it, when the
     /// subtree reached `reach` under those and has moved by `moved` since.
-    pub(super) fn leave_the_same_as(&self, then: &Self, reach: &Reach, moved: Offset) -> bool {
-        clip_stands(self.paint, then.paint, &reach.held, moved)
-            && clip_stands(self.cache, then.cache, &reach.held, moved)
+    ///
+    /// The scroll cache takes nothing from a `revealable` one, under a node that can scroll to what is
+    /// in it ([`Self::apply`]), so a row at the edge of the cache is not looked into for that.
+    pub(super) fn leave_the_same_but_for_paint(
+        &self,
+        then: &Self,
+        reach: &Reach,
+        moved: Offset,
+        revealable: bool,
+    ) -> bool {
+        (revealable || clip_stands(self.cache, then.cache, &reach.held, moved))
             && clip_stands(self.semantics, then.semantics, &reach.through_caches, moved)
             && clip_stands(self.occlusion, then.occlusion, &reach.through_caches, moved)
+    }
+
+    /// Whether the paint clip leaves of that subtree what the one of `then` left of it.
+    pub(super) fn paint_the_same_as(&self, then: &Self, reach: &Reach, moved: Offset) -> bool {
+        clip_stands(self.paint, then.paint, &reach.held, moved)
     }
 }
 
@@ -278,6 +318,40 @@ impl Reach {
             held: self.held.moved(by),
             through_caches: self.through_caches.moved(by),
         }
+    }
+}
+
+/// The clips that a subtree under them can move against: [`SemanticsClips::clearance`].
+#[derive(Debug)]
+pub(super) struct Clearance {
+    /// Each clip, and whether it meets what lies past the edge of a scrollable too.
+    clips: SmallVec<[(Rect<f64>, bool); 2]>,
+}
+
+impl Clearance {
+    /// Whether each clip takes nothing from a subtree that reached `reach`, or leaves nothing of it,
+    /// both where it was and `moved` from there. An axis it did not move along says nothing: a list's
+    /// rows are as wide as its clip.
+    ///
+    /// It asks no less of clips that did not change than [`clip_stands`] does, so that yes here is yes
+    /// there.
+    pub(super) fn holds_before_and_after(&self, reach: &Reach, moved: Offset) -> bool {
+        const CLEAR: f64 = 2.0 * NEGLIGIBLE;
+        let along = |clip: Span, reach: Span, moved: f64| {
+            moved == 0.0
+                || (clip.start + CLEAR <= reach.start + moved.min(0.0)
+                    && reach.end + moved.max(0.0) <= clip.end - CLEAR)
+        };
+        self.clips.iter().all(|(clip, through_caches)| {
+            let reach = if *through_caches {
+                &reach.through_caches.0
+            } else {
+                &reach.held.0
+            };
+            along(Span::across(clip), Span::across(reach), moved.dx)
+                && along(Span::down(clip), Span::down(reach), moved.dy)
+                || misses(clip, reach) && misses(clip, &reach.translate_offset(moved))
+        })
     }
 }
 

@@ -7,7 +7,7 @@ use crate::paint::{ColorFilter, FilterQuality, ImageRepeat};
 use crate::{
     Alignment, BoxShape,
     paint::Image,
-    styling::{Border, BorderRadius, BorderRadiusExt, BoxShadow, Color, Gradient},
+    styling::{Border, BorderRadius, BorderRadiusExt, BoxShadow, Color, Gradient, Physical, Sides},
 };
 use flui_foundation::geometry::traits::{CoordinateSpace, NumericUnit};
 
@@ -188,8 +188,18 @@ pub struct FillAndBorder {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    serde(bound(
+        serialize = "T: serde::Serialize, S::Border<T>: serde::Serialize, \
+                     S::BorderRadius: serde::Serialize, S::Anchor: serde::Serialize",
+        deserialize = "T: serde::Deserialize<'de>, S::Border<T>: serde::Deserialize<'de>, \
+                       S::BorderRadius: serde::Deserialize<'de>, \
+                       S::Anchor: serde::Deserialize<'de>"
+    ))
+)]
 #[non_exhaustive]
-pub struct BoxDecoration<T: CoordinateSpace = f64> {
+pub struct BoxDecoration<T: CoordinateSpace = f64, S: Sides = Physical> {
     /// The color to fill the box with.
     pub color: Option<Color>,
 
@@ -200,13 +210,20 @@ pub struct BoxDecoration<T: CoordinateSpace = f64> {
     ///
     /// Boxed, as [`gradient`](Self::gradient) is: a decoration of a colour and a border is made for
     /// every row of a table, and the two inline would nearly double it.
-    pub image: Option<Box<DecorationImage>>,
+    pub image: Option<Box<DecorationImage<S::Anchor>>>,
 
     /// A border to draw above the background.
-    pub border: Option<Border<T>>,
+    pub border: Option<S::Border<T>>,
+
+    /// A gradient the border is drawn in, over the box as [`gradient`](Self::gradient) is.
+    ///
+    /// Every side of [`border`](Self::border) that is drawn is drawn in it, whatever its color;
+    /// without a border it has no effect.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub border_gradient: Option<Box<Gradient<S::Anchor>>>,
 
     /// The border radius of the box.
-    pub border_radius: Option<BorderRadius>,
+    pub border_radius: Option<S::BorderRadius>,
 
     /// A list of shadows cast by the box.
     pub box_shadow: Option<Vec<BoxShadow<T>>>,
@@ -214,7 +231,7 @@ pub struct BoxDecoration<T: CoordinateSpace = f64> {
     /// A gradient to use when filling the box.
     ///
     /// If this is specified, `color` has no effect.
-    pub gradient: Option<Box<Gradient>>,
+    pub gradient: Option<Box<Gradient<S::Anchor>>>,
 
     // What a lerp keeps beside the public fields it published (see
     // `LerpRetained`), boxed: the state is rare, and one pointer keeps every
@@ -247,21 +264,52 @@ pub struct BoxDecoration<T: CoordinateSpace = f64> {
     pub shape: BoxShape,
 }
 
+impl<T: CoordinateSpace, S: Sides> BoxDecoration<T, S> {
+    /// A decoration of nothing.
+    pub(super) const EMPTY: Self = Self {
+        color: None,
+        image: None,
+        border: None,
+        border_gradient: None,
+        border_radius: None,
+        box_shadow: None,
+        gradient: None,
+        lerp_retained: None,
+        shape: BoxShape::Rectangle,
+    };
+
+    /// Creates a copy of this decoration with the given color.
+    #[inline]
+    #[must_use]
+    pub const fn set_color(mut self, color: Option<Color>) -> Self {
+        self.color = color;
+        self
+    }
+
+    /// Creates a copy of this decoration with the given box shadow, whose offset is physical in
+    /// either frame.
+    #[inline]
+    #[must_use]
+    pub fn set_box_shadow(mut self, box_shadow: Option<Vec<BoxShadow<T>>>) -> Self {
+        self.box_shadow = box_shadow;
+        self
+    }
+
+    /// Creates a copy of this decoration with the given shape.
+    #[inline]
+    #[must_use]
+    pub const fn set_shape(mut self, shape: BoxShape) -> Self {
+        self.shape = shape;
+        self
+    }
+}
+
 impl<T: CoordinateSpace> BoxDecoration<T> {
     /// Creates a new box decoration.
     #[inline]
     #[must_use]
     pub const fn new() -> Self {
-        Self {
-            color: None,
-            image: None,
-            border: None,
-            border_radius: None,
-            box_shadow: None,
-            gradient: None,
-            lerp_retained: None,
-            shape: BoxShape::Rectangle,
-        }
+        Self::EMPTY
     }
 
     /// Creates a box decoration with a color.
@@ -272,6 +320,7 @@ impl<T: CoordinateSpace> BoxDecoration<T> {
             color: Some(color),
             image: None,
             border: None,
+            border_gradient: None,
             border_radius: None,
             box_shadow: None,
             gradient: None,
@@ -288,6 +337,7 @@ impl<T: CoordinateSpace> BoxDecoration<T> {
             color: None,
             image: None,
             border: None,
+            border_gradient: None,
             border_radius: None,
             box_shadow: None,
             gradient: Some(Box::new(gradient)),
@@ -304,20 +354,13 @@ impl<T: CoordinateSpace> BoxDecoration<T> {
             color: None,
             image: Some(Box::new(image)),
             border: None,
+            border_gradient: None,
             border_radius: None,
             box_shadow: None,
             gradient: None,
             lerp_retained: None,
             shape: BoxShape::Rectangle,
         }
-    }
-
-    /// Creates a copy of this decoration with the given color.
-    #[inline]
-    #[must_use]
-    pub const fn set_color(mut self, color: Option<Color>) -> Self {
-        self.color = color;
-        self
     }
 
     /// Creates a copy of this decoration with the given border.
@@ -328,19 +371,35 @@ impl<T: CoordinateSpace> BoxDecoration<T> {
         self
     }
 
+    /// Creates a copy of this decoration whose border is drawn in the given gradient.
+    ///
+    /// ```
+    /// use flui_painting::Alignment;
+    /// use flui_painting::styling::{
+    ///     Border, BorderSide, BorderStyle, BoxDecoration, Color, Gradient, LinearGradient,
+    /// };
+    ///
+    /// let side = BorderSide::new(Color::BLACK, 2.0, BorderStyle::Solid);
+    /// let decoration = BoxDecoration::<f64>::new()
+    ///     .set_border(Some(Border::all(side)))
+    ///     .set_border_gradient(Some(Gradient::Linear(LinearGradient::new(
+    ///         Alignment::TOP_LEFT,
+    ///         Alignment::BOTTOM_RIGHT,
+    ///         [Color::RED, Color::BLUE],
+    ///     ))));
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn set_border_gradient(mut self, gradient: Option<Gradient>) -> Self {
+        self.border_gradient = gradient.map(Box::new);
+        self
+    }
+
     /// Creates a copy of this decoration with the given border radius.
     #[inline]
     #[must_use]
     pub const fn set_border_radius(mut self, border_radius: Option<BorderRadius>) -> Self {
         self.border_radius = border_radius;
-        self
-    }
-
-    /// Creates a copy of this decoration with the given box shadow.
-    #[inline]
-    #[must_use]
-    pub fn set_box_shadow(mut self, box_shadow: Option<Vec<BoxShadow<T>>>) -> Self {
-        self.box_shadow = box_shadow;
         self
     }
 
@@ -365,14 +424,6 @@ impl<T: CoordinateSpace> BoxDecoration<T> {
         self.lerp_retained = LerpRetained::boxed(None, live);
         self
     }
-
-    /// Creates a copy of this decoration with the given shape.
-    #[inline]
-    #[must_use]
-    pub const fn set_shape(mut self, shape: BoxShape) -> Self {
-        self.shape = shape;
-        self
-    }
 }
 
 impl<T: NumericUnit> BoxDecoration<T>
@@ -392,7 +443,8 @@ where
     /// either may leave some of the box bare, as a radial one with an off-centre focal point may.
     /// A field set on only one side fades toward nothing: a lone
     /// color or gradient scales its alpha, a lone border, radius or shadow
-    /// list scales its geometry (by `1 - t` for `a`'s, `t` for `b`'s). Images
+    /// list scales its geometry (by `1 - t` for `a`'s, `t` for `b`'s). A lone gradient of a border goes
+    /// to the one color of the other border as that of the fill does. Images
     /// crossfade: the result keeps `a`'s image layers at `1 - t` of their
     /// opacity and `b`'s at `t`, painted added together in a layer, so an
     /// opaque crossfade covers the box at every `t`. The same image on both
@@ -447,6 +499,7 @@ where
             (None, Some(border)) => Some(scale_border(border, fade_b)),
             (None, None) => None,
         };
+        let border_gradient = lerp_border_gradient(a, b, t);
         let zero = <BorderRadius as BorderRadiusExt>::ZERO;
         let border_radius = match (a.border_radius, b.border_radius) {
             (Some(a_radius), Some(b_radius)) => Some(BorderRadius::lerp(a_radius, b_radius, t)),
@@ -508,6 +561,7 @@ where
             color,
             image: image.map(Box::new),
             border,
+            border_gradient: border_gradient.map(Box::new),
             border_radius,
             box_shadow,
             gradient: gradient.map(Box::new),
@@ -517,10 +571,10 @@ where
     }
 
     /// Whether a [`lerp`](Self::lerp) between the two moves every field evenly, with no switch on the
-    /// way: both have a color, a gradient and each side of a border or neither has, in the same shape,
-    /// with gradients of one kind, tiling and color space, sides of one style and place, and as many
-    /// shadows, on the same side of the edge. Corners and images may be on one side alone: they grow
-    /// evenly from nothing.
+    /// way: both have a color, a gradient, a gradient of the border and each side of a border or neither
+    /// has, in the same shape, with gradients of one kind, tiling and color space, sides of one style and
+    /// place, and as many shadows, on the same side of the edge. Corners and images may be on one side
+    /// alone: they grow evenly from nothing.
     ///
     /// Between such decorations a lerp may start from one that itself moves, as another lerp does.
     ///
@@ -545,13 +599,16 @@ where
             };
             Some([border.top, border.right, border.bottom, border.left].map(drawn))
         };
-        self.shape == other.shape
-            && self.color.is_some() == other.color.is_some()
-            && match (&self.gradient, &other.gradient) {
+        let gradients =
+            |own: &Option<Box<Gradient>>, other: &Option<Box<Gradient>>| match (own, other) {
                 (Some(own), Some(other)) => own.blends_evenly_with(other),
                 (None, None) => true,
                 _ => false,
-            }
+            };
+        self.shape == other.shape
+            && self.color.is_some() == other.color.is_some()
+            && gradients(&self.gradient, &other.gradient)
+            && gradients(&self.border_gradient, &other.border_gradient)
             && sides(self) == sides(other)
             && insets(self).eq(insets(other))
     }
@@ -585,6 +642,40 @@ where
                 .filter(|(raw, _)| raw == gradient)
                 .map_or(gradient, |(_, bounded)| bounded)
         })
+    }
+}
+
+/// The gradient of the border between `a` and `b`. One whose other side draws its border in a color
+/// alone starts, or ends, in that color; one with no border there is as it is, on a border that
+/// grows from nothing. Else it comes or goes half way.
+fn lerp_border_gradient<T: NumericUnit>(
+    a: &BoxDecoration<T>,
+    b: &BoxDecoration<T>,
+    t: f64,
+) -> Option<Gradient> {
+    let to_colors = |gradient: &Gradient, border: Option<Border<T>>, share: f64| {
+        let drawn: Vec<Color> = border
+            .iter()
+            .flat_map(|border| [border.top, border.right, border.bottom, border.left])
+            .flatten()
+            .filter(|side| !side.style.is_none() && side.width > T::zero())
+            .map(|side| side.color)
+            .collect();
+        match drawn[..] {
+            [] => Some(gradient.clone()),
+            [first, ref rest @ ..] if rest.iter().all(|color| *color == first) => {
+                Gradient::lerp(gradient, &gradient.in_one_color(first), share)
+            }
+            _ => (share < 0.5).then(|| gradient.clone()),
+        }
+    };
+    match (a.border_gradient.as_deref(), b.border_gradient.as_deref()) {
+        (Some(from), Some(to)) => {
+            Gradient::lerp(from, to, t).or_else(|| Gradient::through_one_color(from, to, t))
+        }
+        (Some(from), None) => to_colors(from, b.border, t),
+        (None, Some(to)) => to_colors(to, a.border, 1.0 - t),
+        (None, None) => None,
     }
 }
 
@@ -628,7 +719,7 @@ where
 {
     #[inline]
     fn is_complex(&self) -> bool {
-        self.gradient.is_some() || self.box_shadow.is_some()
+        self.gradient.is_some() || self.border_gradient.is_some() || self.box_shadow.is_some()
     }
 
     #[inline]

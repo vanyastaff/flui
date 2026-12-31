@@ -5,11 +5,14 @@
 //! `FocusOrder`, over the order Tab has in the scope it moves in, are
 //! `flui-semantics`' ([`SemanticsOwner::audit_unnamed`], [`SemanticsOwner::audit_target_size`],
 //! [`SemanticsOwner::audit_unreachable`], [`SemanticsOwner::audit_no_keyboard`],
-//! [`SemanticsOwner::audit_focus_order`]), and so is `NoAlternative`, over what the detectors of the frame
+//! [`SemanticsOwner::audit_focus_order`]), `SameName` ([`SemanticsOwner::audit_same_name`]), `Covered`
+//! ([`SemanticsOwner::audit_covered`], which asks a hit test which of two controls a press comes to), and so is
+//! `NoAlternative`, over what the detectors of the frame
 //! answer for ([`gestures`]); `TextContrast`,
-//! `ContentOverflow`, `TextCut` and `OffCentre` are
+//! `ContentOverflow`, `TextCut`, `OffCentre` and `NearMiss` are
 //! `flui-rendering`'s ([`PipelineOwner::audit_text_contrast`],
-//! [`PipelineOwner::audit_content_fit`], [`PipelineOwner::labels_off_centre`]). This module
+//! [`PipelineOwner::audit_content_fit`], [`PipelineOwner::labels_off_centre`],
+//! [`PipelineOwner::near_misses`]). This module
 //! picks the rules asked for (each once, in the order first asked), gives each the facts the
 //! window holds (its placement, its platform's minimum target, its scene), and folds what they
 //! answer into one [`AuditReport`].
@@ -21,7 +24,7 @@
 //! the report from `pass` (`cannot_verify` when nothing was found): a rule this agent does not
 //! know, a semantics rule before the
 //! window's first semantics tree is committed, and `text_contrast` before the window's first
-//! frame is applied, as `off_centre`, `content_overflow`, `text_cut` and `no_alternative` before it paints one. A window whose
+//! frame is applied, as `off_centre`, `near_miss`, `content_overflow`, `text_cut` and `no_alternative` before it paints one. A window whose
 //! tree is not committed yet is not an error: the audit
 //! answers which rules it could not run, as for any other rule it cannot run.
 //!
@@ -55,20 +58,27 @@
 //! [`PipelineOwner::audit_text_contrast`]: flui_rendering::PipelineOwner::audit_text_contrast
 //! [`PipelineOwner::audit_content_fit`]: flui_rendering::PipelineOwner::audit_content_fit
 //! [`PipelineOwner::labels_off_centre`]: flui_rendering::PipelineOwner::labels_off_centre
+//! [`PipelineOwner::near_misses`]: flui_rendering::PipelineOwner::near_misses
+//! [`SemanticsOwner::audit_same_name`]: flui_semantics::SemanticsOwner::audit_same_name
+//! [`SemanticsOwner::audit_covered`]: flui_semantics::SemanticsOwner::audit_covered
 //! [`SemanticsOwner::audit_unreachable`]: flui_semantics::SemanticsOwner::audit_unreachable
 //! [`SemanticsOwner::audit_no_keyboard`]: flui_semantics::SemanticsOwner::audit_no_keyboard
 //! [`SemanticsOwner::audit_focus_order`]: flui_semantics::SemanticsOwner::audit_focus_order
 
 mod fit;
 mod gestures;
+mod near_miss;
 mod off_centre;
 
-use flui_foundation::FocusNodeId;
+use flui_foundation::geometry::{Offset, Point};
+use flui_foundation::{FocusNodeId, RenderId, SlotSet};
 use flui_interaction::events::PointerKind;
+use flui_interaction::pointer::HitTestResult;
 use flui_protocol::audit::{AuditFinding, AuditParams, AuditReport, AuditRule};
 use flui_protocol::method;
 use flui_protocol::tree::{ElementId, ElementRef, ReadQuery, WindowId};
 use flui_rendering::audit::{ContrastOutcome, ContrastReading, TextContrast};
+use flui_rendering::storage::RenderTree;
 use flui_semantics::{MinimumTarget, SemanticsOwner, WireReadError};
 use rustc_hash::FxHashMap;
 
@@ -161,10 +171,13 @@ pub(super) fn audit(
             RuleOutcome::NotChecked(reason) => not_checked.push((rule, reason)),
         }
     }
-    not_checked.into_iter().fold(
-        AuditReport::new(checked, findings),
-        |report, (rule, reason)| report.not_checked(rule, reason),
-    )
+    not_checked
+        .into_iter()
+        .fold(
+            AuditReport::new(checked, findings),
+            |report, (rule, reason)| report.not_checked(rule, reason),
+        )
+        .text_scale(super::agent_emulation::laid_out_scale(state))
 }
 
 /// Runs `rule` over `state`'s window.
@@ -204,11 +217,56 @@ fn run(
         AuditRule::TextContrast => text_contrast(state, window, inactive_read_nodes),
         AuditRule::FocusOrder => focus_order(state, window),
         AuditRule::OffCentre => off_centre::run(state, window),
+        AuditRule::SameName => semantics_rule(state, |owner| owner.audit_same_name(placement)),
+        AuditRule::Covered => covered(state, window),
+        AuditRule::NearMiss => near_miss::run(state, window),
         AuditRule::NoAlternative => gestures::run(state, window),
         AuditRule::NoKeyboard => semantics_rule(state, |owner| owner.audit_no_keyboard(placement)),
         AuditRule::Unreachable => semantics_rule(state, |owner| owner.audit_unreachable(placement)),
         _ => RuleOutcome::NotChecked("this app's agent does not run this rule".to_owned()),
     }
+}
+
+/// `covered`, with what a press comes to read from hit tests of the window's primary pointer.
+fn covered(state: &PresentationState, window: WindowId) -> RuleOutcome {
+    let placement = placement_of(state, window);
+    let pointer = primary_pointer(state);
+    state.pipeline().with(|pipeline| {
+        let takes = |at: Point<f64>, one, other| {
+            let mut hits = HitTestResult::new();
+            pipeline.hit_test_with_popups(Offset::new(at.x, at.y), pointer, &mut hits);
+            let comes_to = |id| {
+                (hits.path().iter()).any(|hit| {
+                    std::iter::successors(Some(hit.target), |&at| pipeline.render_tree().parent(at))
+                        .any(|at| at == id)
+                })
+            };
+            !scroll_apart(pipeline.render_tree(), one, other) && comes_to(one) && !comes_to(other)
+        };
+        let level_box = |id| pipeline.level_box(id);
+        semantics_outcome(
+            pipeline
+                .semantics_owner()
+                .map(|owner| owner.audit_covered(placement, takes, level_box)),
+        )
+    })
+}
+
+/// Whether a scroll view places `one` and `other`, which hold neither the other, each by itself: a header
+/// that sticks covers a row until the row is scrolled on. The tree does not tell that header from a row, so two
+/// rows of one list are apart as well.
+fn scroll_apart(tree: &RenderTree, one: RenderId, other: RenderId) -> bool {
+    let above = |id| std::iter::successors(Some(id), |&at| tree.parent(at));
+    let holds_other: SlotSet<RenderId> = above(other).collect();
+    let is_sliver = |id| tree.get(id).is_some_and(|node| node.as_box().is_none());
+    let mut below = one;
+    for at in above(one) {
+        if holds_other.contains(at) {
+            return is_sliver(at) || is_sliver(below);
+        }
+        below = at;
+    }
+    false
 }
 
 /// `focus_order` over the scope Tab moves in now, the one around the focused node: a dialog's

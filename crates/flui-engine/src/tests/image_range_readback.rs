@@ -30,7 +30,6 @@ struct Target {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     texture: wgpu::Texture,
-    view: wgpu::TextureView,
     painter: FramePainter,
 }
 
@@ -43,7 +42,7 @@ impl Target {
     /// A target on `device`.
     fn on((device, queue): (Arc<wgpu::Device>, Arc<wgpu::Queue>)) -> Self {
         let format = wgpu::TextureFormat::Rgba16Float;
-        let (texture, view) = crate::tests::support::create_target(
+        let (texture, _view) = crate::tests::support::create_target(
             &device,
             "Image range target",
             SIZE,
@@ -61,7 +60,6 @@ impl Target {
             device,
             queue,
             texture,
-            view,
             painter,
         }
     }
@@ -74,8 +72,8 @@ impl Target {
         draw(&mut self.painter);
         let mut encoder = crate::device::encoder::FrameEncoder::new(&self.device, None);
         self.painter
-            .render_to_view_with_load(
-                &self.view,
+            .render_to_texture_with_load(
+                &self.texture,
                 wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                 &mut encoder,
             )
@@ -261,6 +259,36 @@ fn hdr_columns(columns: &[[f32; 3]], height: u32, walked: bool) -> Image {
 ///
 /// Red-check: clamp to `unit_span()` or answer an unclamped `sum` from either `read_cubic`, or from
 /// `bicubicImage` of `include/tiled_read.wgsl`.
+/// ```diff
+/// src/shaders/texture_sampled.wgsl
+/// -    return clamp_to_span(sum, span);
+/// +    return clamp_to_span(sum, unit_span());
+/// ```
+/// ```diff
+/// src/shaders/texture_sampled.wgsl
+/// -    return clamp_to_span(sum, span);
+/// +    return sum;
+/// ```
+/// ```diff
+/// src/shaders/texture_walked.wgsl
+/// -    return clamp_to_span(sum, span);
+/// +    return clamp_to_span(sum, unit_span());
+/// ```
+/// ```diff
+/// src/shaders/texture_walked.wgsl
+/// -    return clamp_to_span(sum, span);
+/// +    return sum;
+/// ```
+/// ```diff
+/// src/shaders/include/tiled_read.wgsl
+/// -    return clamp_to_span(sum, span);
+/// +    return clamp_to_span(sum, unit_span());
+/// ```
+/// ```diff
+/// src/shaders/include/tiled_read.wgsl
+/// -    return clamp_to_span(sum, span);
+/// +    return sum;
+/// ```
 #[test]
 fn the_cubic_keeps_a_highlight() {
     let Some(mut target) = Target::new() else {
@@ -335,6 +363,16 @@ fn the_cubic_keeps_a_highlight() {
 ///
 /// Red-check: clamp to `unit_span()` in `effects/resample.wgsl` or in `bicubicImage` of
 /// `include/tiled_read.wgsl`.
+/// ```diff
+/// src/shaders/effects/resample.wgsl
+/// -        return clamp_to_span(acc, span);
+/// +        return clamp_to_span(acc, unit_span());
+/// ```
+/// ```diff
+/// src/shaders/include/tiled_read.wgsl
+/// -    return clamp_to_span(sum, span);
+/// +    return clamp_to_span(sum, unit_span());
+/// ```
 #[test]
 fn the_cubic_of_a_filter_and_of_a_program_keeps_an_extended_colour() {
     let Some(mut target) = Target::new() else {
@@ -413,6 +451,11 @@ fn the_cubic_of_a_filter_and_of_a_program_keeps_an_extended_colour() {
 /// that fades out over grey is nowhere brighter than white or darker than the grey.
 ///
 /// Red-check: leave `sum.a` unclamped in `clamp_to_span` of `cubic.wgsl`.
+/// ```diff
+/// src/shaders/cubic.wgsl
+/// -    let alpha = clamp(sum.a, 0.0, 1.0);
+/// +    let alpha = sum.a;
+/// ```
 #[test]
 fn the_cubic_clamps_its_alpha_on_a_float_target() {
     let Some(mut target) = Target::new() else {
@@ -458,6 +501,12 @@ fn the_cubic_clamps_its_alpha_on_a_float_target() {
 ///
 /// Red-check: pass each texel through `image_rendition` before it is weighed, and the pixel is
 /// half of white.
+/// ```diff
+/// src/shaders/texture_walked.wgsl
+/// -    return vec4<f32>(straight.rgb * straight.a, straight.a);
+/// +    let premul = vec4<f32>(straight.rgb * straight.a, straight.a);
+/// +    return image_shown(image_range(), premul, vec4<f32>(0.0), 0.0, 1.0);
+/// ```
 #[test]
 fn an_hdr_colour_is_scaled_after_it_is_interpolated() {
     let Some(mut target) = Target::new() else {
@@ -817,6 +866,9 @@ fn a_per_channel_gain_map_reads_alike_on_every_sampling_path() {
                     // The layer blends its encoded texels over black at its alpha.
                     let alpha = f32::from(layer_alpha) / 255.0;
                     expected.map(|linear| srgb_to_linear(linear_to_srgb(linear) * alpha))
+                } else if *what == "a lighten blend over black" {
+                    // What reads the page mixes colours of the unit range (`blend_math.wgsl`).
+                    expected.map(|linear| linear.min(1.0))
                 } else {
                     expected
                 };
@@ -933,10 +985,23 @@ fn a_ranged_image_draws_on_a_device_with_two_fragment_uniforms() {
 /// `metallic_roughness_texture` stay linear data textures, and a still
 /// `Scene3d` kept in `SceneImageCache` misses when headroom changes.
 ///
-/// Red-check: drop `image_sample` from `scene3d/pbr.wgsl` or
-/// `scene3d/projective_card.wgsl`, omit `headroom` from `SceneImageKey::of`,
-/// or pass `normal_tex` / `mr_tex` through `image_sample`, and the matching
-/// assertion fails.
+/// Red-check: drop `image_sample` from `scene3d/pbr.wgsl` or `scene3d/projective_card.wgsl`, or
+/// omit the headroom from `SceneImageKey::of`, and the matching assertion fails.
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -    let raw_tex = image_sample(premul_base, in.uv, mat_sampler, scene_u.headroom.x);
+/// +    let raw_tex = premul_base;
+/// ```
+/// ```diff
+/// src/shaders/scene3d/projective_card.wgsl
+/// -    return image_sample(premul, uv, card_sampler, params.z) * params.x;
+/// +    return premul * params.x;
+/// ```
+/// ```diff
+/// src/replay/scene3d/kept.rs
+/// -        let effective = if samples_headroom { headroom } else { 1.0 };
+/// +        let effective = 1.0_f32;
+/// ```
 #[test]
 fn scene3d_materials_and_projective_cards_weight_gain_maps_and_scale_hdr() {
     use flui_foundation::geometry::Matrix4;
@@ -990,7 +1055,7 @@ fn scene3d_materials_and_projective_cards_weight_gain_maps_and_scale_hdr() {
         let group = CardScene3d::new().with_wboit(opacity < 1.0).with_card(card);
         let placement = SpatialPlacement::CardScene3d(Arc::new(group));
         target.frame(headroom, |painter| {
-            crate::painter::scene3d::record_spatial_draw(painter, rect, &placement, |_, _| {});
+            crate::tests::support::draw_placement(painter, rect, &placement, |_, _| {});
         })
     };
 
@@ -1108,7 +1173,7 @@ fn scene3d_materials_and_projective_cards_weight_gain_maps_and_scale_hdr() {
     let draw_mesh = |target: &mut Target, headroom: f32, scene: &Arc<Scene3d>| {
         let placement = SpatialPlacement::Scene3d(Arc::clone(scene));
         target.frame(headroom, |painter| {
-            crate::painter::scene3d::record_spatial_draw(painter, rect, &placement, |_, _| {});
+            crate::tests::support::draw_placement(painter, rect, &placement, |_, _| {});
         })
     };
 
@@ -1494,7 +1559,7 @@ fn gain_mapped_vs_plain_image_sampling_gpu_time_at_1080p() {
         epoch = epoch.next();
         painter.begin_frame().expect("begin card frame");
         painter.sample_images_for(4.0);
-        crate::painter::scene3d::record_spatial_draw(&mut painter, dst, placement, |_, _| {});
+        crate::tests::support::draw_placement(&mut painter, dst, placement, |_, _| {});
         let mut encoder = crate::device::encoder::FrameEncoder::new(device, None);
         let timed = ring.begin(&mut encoder, epoch).expect("ring entry");
         painter
@@ -1655,6 +1720,31 @@ fn minified_gain_mapped_image_downsamples_its_gain_map() {
 /// Red-check: leave the alpha in the colour `ranged` hands to `image_rendition`, or read the map
 /// at the pixel's own point alone, in `texture_image.wgsl`; or read it at one point, or in its
 /// first level, or at a full share past a decal, in `rangedImage` of `image_shader.wgsl`.
+/// ```diff
+/// src/shaders/texture_image.wgsl
+/// -    let shown = image_shown(range, color, map, weight, in.headroom);
+/// +    let shown = vec4<f32>(image_rendition(range, color.rgb, map, weight, in.headroom), color.a);
+/// ```
+/// ```diff
+/// src/shaders/texture_image.wgsl
+/// -                read_at(in, points.first + f32(point) * points.step),
+/// +                read_at(in, in.uv),
+/// ```
+/// ```diff
+/// src/shaders/image_shader.wgsl
+/// -            let at = read.first + f32(point) * read.step;
+/// +            let at = read.first;
+/// ```
+/// ```diff
+/// src/shaders/image_shader.wgsl
+/// -        let lod = image_gain_map_lod(size);
+/// +        let lod = 0.0;
+/// ```
+/// ```diff
+/// src/shaders/image_shader.wgsl
+/// -            let share = pointShare(at, read) + 1e-4;
+/// +            let share = 1.0;
+/// ```
 #[test]
 fn a_gain_applies_to_the_interpolated_sample() {
     let Some(mut target) = Target::new() else {

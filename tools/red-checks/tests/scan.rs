@@ -51,6 +51,16 @@ fn a_break_replaces_the_lines_it_names() {
     );
 }
 
+/// A test may name several breaks, so one that it does not notice is told by what it changes.
+#[test]
+fn a_break_is_told_by_what_it_changes() {
+    let named = named(
+        "src/lib.rs\n-        pixels + held\n+        pixels\n@@\n-        return held;\n+        return 0;",
+    );
+    let told = "src/lib.rs\n- pixels + held\n+ pixels\n@@\n- return held;\n+ return 0;";
+    assert_eq!(named.to_string(), told);
+}
+
 /// The code was reformatted since: other indentation, an empty line between.
 #[test]
 fn a_line_is_found_whatever_its_indentation() {
@@ -272,6 +282,6 @@ fn a_diff_names_the_system_that_builds_its_code() {
     assert!(refused.contains("not `win32`"), "{refused}");
     assert_eq!(
         in_words("/// Red-check: count one.\n/// ```diff macos\n"),
-        []
+        [0_usize; 0]
     );
 }

@@ -1,12 +1,9 @@
 //! The language a screen reader speaks each word in (ADR-0590), read back through
 //! `accesskit_consumer` as an adapter reads it: a node that states none is spoken in the one of
 //! the nearest node above that does.
-//!
-//! The tests stay on the widget harness: `flui_testing::scenario::Tester` reads no language of a
-//! node (the `A11yQuery` entry of ADR-0400 in `docs/gaps.md`).
 
 use accesskit::Role;
-use flui_foundation::geometry::EdgeInsets;
+use flui_foundation::geometry::{EdgeInsets, Size};
 use flui_painting::typography::{TextLanguage, TextOverflow, TextSpan, TextStyle};
 use flui_platform::Locale;
 use flui_semantics::SemanticsRole;
@@ -17,7 +14,9 @@ use flui_widgets::{
     Text,
 };
 
-use crate::common::{LaidOut, lay_out, loose};
+use flui_protocol::audit::AuditRule;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::Tester;
 
 fn language(tag: &str) -> TextLanguage {
     tag.parse::<TextLanguage>().expect("a well-formed tag")
@@ -47,8 +46,8 @@ fn text(parts: &[(&str, Option<&str>)]) -> Text {
 
 /// What a reader says for each node that says anything, with the language it says it in. The two
 /// nodes for announcements say nothing here.
-fn spoken(laid: &LaidOut) -> Vec<(String, String)> {
-    let update = laid.a11y_tree().expect("semantics enabled").raw().clone();
+fn spoken(t: &mut Tester) -> Vec<(String, String)> {
+    let update = t.platform().accessibility_tree().raw().clone();
     let tree = accesskit_consumer::Tree::new(update, true);
     let mut said = Vec::new();
     let mut left = vec![tree.state().root()];
@@ -64,17 +63,15 @@ fn spoken(laid: &LaidOut) -> Vec<(String, String)> {
     said
 }
 
-fn mounted(root: impl View) -> LaidOut {
-    let mut laid = lay_out(root, loose(600.0));
-    laid.enable_semantics();
-    laid.pump();
-    laid
+/// `root` in a window, as large as it likes up to 600 pixels.
+fn mounted(root: impl View) -> Tester {
+    Tester::mount(Constrain::loose(Size::new(600.0, 600.0)).child(root))
 }
 
 /// [`spoken`] in pairs a table can hold.
 #[track_caller]
-fn assert_spoken(laid: &LaidOut, expected: &[(&str, &str)], case: &str) {
-    let said = spoken(laid);
+fn assert_spoken(t: &mut Tester, expected: &[(&str, &str)], case: &str) {
+    let said = spoken(t);
     let said: Vec<_> = said.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
     assert_eq!(said, expected, "{case}");
 }
@@ -104,7 +101,7 @@ fn each_word_is_spoken_in_its_language() {
         localized("de", Column::new((Text::new("Hallo"), Text::new("Welt")))),
         Text::new("Снова"),
     ));
-    let laid = mounted(localized("ru", page));
+    let mut t = mounted(localized("ru", page));
     let expected = [
         ("Привет", "ru"),
         ("Bonjour", "fr"),
@@ -122,17 +119,18 @@ fn each_word_is_spoken_in_its_language() {
         ("Welt", "de"),
         ("Снова", "ru"),
     ];
-    assert_spoken(&laid, &expected, "in Russian");
+    assert_spoken(&mut t, &expected, "in Russian");
+    t.finish();
 }
 
 /// Selectable, a text is read the same, and what is typed as one of its parts holds its runs.
 #[test]
 fn a_selectable_text_is_spoken_in_its_languages() {
     let page = SelectionArea::new(text(&[("Слово ", None), ("café", Some("fr"))]));
-    let laid = mounted(localized("ru", page));
-    assert_spoken(&laid, &[("Слово ", "ru"), ("café", "fr")], "selectable");
+    let mut t = mounted(localized("ru", page));
+    assert_spoken(&mut t, &[("Слово ", "ru"), ("café", "fr")], "selectable");
 
-    let update = laid.a11y_tree().expect("semantics enabled").raw().clone();
+    let update = t.platform().accessibility_tree().raw().clone();
     let tree = accesskit_consumer::Tree::new(update, true);
     let mut runs = Vec::new();
     let mut left = vec![tree.state().root()];
@@ -145,6 +143,7 @@ fn a_selectable_text_is_spoken_in_its_languages() {
     }
     let run = |text: &str, language: &str| (text.to_owned(), Some(language.to_owned()));
     assert_eq!(runs, [run("Слово ", "ru"), run("café", "fr")]);
+    t.finish();
 }
 
 /// A link is one stop: a phrase inside it takes no part of it away.
@@ -155,9 +154,10 @@ fn a_link_with_a_phrase_in_it_stays_one_link() {
         .with_child(phrase("à la carte", "fr"));
     let content = TextSpan::new("Смотри ").with_child(link);
     let page = Text::rich(content).on_link(|_ctx, _link| {});
-    let laid = mounted(localized("ru", page));
+    let mut t = mounted(localized("ru", page));
     let expected = [("Смотри ", "ru"), ("Меню à la carte", "ru")];
-    assert_spoken(&laid, &expected, "a link");
+    assert_spoken(&mut t, &expected, "a link");
+    t.finish();
 }
 
 /// Words an ellipsis stands for are read, as they are of a text in one language.
@@ -166,9 +166,10 @@ fn a_text_cut_short_is_spoken_whole() {
     let long = text(&[("Слово и слово и ", None), ("café crème", Some("fr"))])
         .max_lines(1)
         .overflow(TextOverflow::Ellipsis);
-    let laid = mounted(localized("ru", SizedBox::new(60.0, 40.0).child(long)));
+    let mut t = mounted(localized("ru", SizedBox::new(60.0, 40.0).child(long)));
     let expected = [("Слово и слово и ", "ru"), ("café crème", "fr")];
-    assert_spoken(&laid, &expected, "cut short");
+    assert_spoken(&mut t, &expected, "cut short");
+    t.finish();
 }
 
 /// Another locale, and another language for a phrase, are told with no change of a word.
@@ -176,7 +177,7 @@ fn a_text_cut_short_is_spoken_whole() {
 fn a_change_of_language_is_told() {
     let page =
         |locale: &str, tag: &str| localized(locale, text(&[("Menu ", None), ("Ada", Some(tag))]));
-    let mut laid = mounted(page("en", "fr"));
+    let mut t = mounted(page("en", "fr"));
     let steps = [
         ("en", "de", vec![("Menu ", "en"), ("Ada", "de")]),
         ("nl", "de", vec![("Menu ", "nl"), ("Ada", "de")]),
@@ -184,9 +185,10 @@ fn a_change_of_language_is_told() {
         ("en", "de", vec![("Menu ", "en"), ("Ada", "de")]),
     ];
     for (locale, tag, expected) in steps {
-        laid.pump_widget(page(locale, tag));
-        assert_spoken(&laid, &expected, &format!("{tag} in {locale}"));
+        t.replace_root(Constrain::loose(Size::new(600.0, 600.0)).child(page(locale, tag)));
+        assert_spoken(&mut t, &expected, &format!("{tag} in {locale}"));
     }
+    t.finish();
 }
 
 /// Signs in the style of a phrase lend their language to no word beside them.
@@ -198,9 +200,10 @@ fn signs_in_a_language_give_it_to_no_word() {
         MergeSemantics::new().child(Column::new((Text::new("Отзыв"), stars()))),
         text(&[("«", None), ("Merci", Some("fr")), ("»", None)]),
     ));
-    let laid = mounted(localized("ru", page));
+    let mut t = mounted(localized("ru", page));
     let expected = [("★★★ Отзыв", "ru"), ("Отзыв ★★★", "ru"), ("«Merci»", "fr")];
-    assert_spoken(&laid, &expected, "signs");
+    assert_spoken(&mut t, &expected, "signs");
+    t.finish();
 }
 
 /// What an author says of a part of the page holds for the controls in it and for nothing beside
@@ -228,8 +231,8 @@ fn an_authors_language_holds_for_what_is_beneath() {
     let page = Semantics::new()
         .container(true)
         .child(Column::new((button("Купить"), french)));
-    let laid = mounted(localized("ru", page));
-    let mut said = spoken(&laid);
+    let mut t = mounted(localized("ru", page));
+    let mut said = spoken(&mut t);
     said.sort();
     let mut expected = [
         ("Купить", "ru"),
@@ -243,6 +246,7 @@ fn an_authors_language_holds_for_what_is_beneath() {
     .map(|(words, language)| (words.to_owned(), language.to_owned()));
     expected.sort();
     assert_eq!(said, expected);
+    t.finish();
 }
 
 /// A link that runs nothing is read as the text it is in, and one that does names its language.
@@ -255,19 +259,20 @@ fn a_link_is_apart_only_where_it_leads_somewhere() {
             .with_child(link)
             .with_child(TextSpan::new("."))
     };
-    let laid = mounted(localized("ru", Text::rich(content())));
+    let mut t = mounted(localized("ru", Text::rich(content())));
     let expected = [("Слово и меню ", "ru"), ("café.", "fr")];
-    assert_spoken(&laid, &expected, "a link to nowhere");
+    assert_spoken(&mut t, &expected, "a link to nowhere");
 
     let routed = Text::rich(content()).on_link(|_ctx, _link| {});
-    let laid = mounted(localized("ru", routed));
+    let mut t = mounted(localized("ru", routed));
     let expected = [
         ("Слово и ", "ru"),
         ("меню ", "ru"),
         ("café", "fr"),
         (".", "ru"),
     ];
-    assert_spoken(&laid, &expected, "a link");
+    assert_spoken(&mut t, &expected, "a link");
+    t.finish();
 }
 
 /// Words that `max_lines` leaves out with nothing in their place are read, selectable or not.
@@ -280,9 +285,13 @@ fn words_on_a_line_left_out_are_spoken() {
     };
     let expected = [("Слово и слово ", "ru"), ("café crème", "fr")];
     let boxed = |child: BoxedView| localized("ru", SizedBox::new(60.0, 40.0).child(child));
-    assert_spoken(&mounted(boxed(long().boxed())), &expected, "plain");
     let selectable = SelectionArea::new(long()).boxed();
-    assert_spoken(&mounted(boxed(selectable)), &expected, "selectable");
+    for (case, view) in [("plain", long().boxed()), ("selectable", selectable)] {
+        let mut t = mounted(boxed(view));
+        assert_spoken(&mut t, &expected, case);
+        t.expect_finding(AuditRule::TextCut, "the test is of words cut off");
+        t.finish();
+    }
 }
 
 /// A row of a list that is a text in several languages has its place in the list on the first part.
@@ -297,12 +306,13 @@ fn a_row_in_several_languages_keeps_its_place() {
         }
     };
     let list = ListView::new(40.0, vec![row(0), row(1)]);
-    let laid = mounted(localized("ru", SizedBox::new(300.0, 300.0).child(list)));
-    let update = laid.a11y_tree().expect("semantics enabled").raw().clone();
+    let mut t = mounted(localized("ru", SizedBox::new(300.0, 300.0).child(list)));
+    let update = t.platform().accessibility_tree().raw().clone();
     let places: Vec<_> = (update.nodes.iter())
         .filter_map(|(_, node)| Some((node.label()?.to_owned(), node.position_in_set()?)))
         .collect();
     assert_eq!(places, [("Слово ".to_owned(), 0), ("Слово ".to_owned(), 1)]);
+    t.finish();
 }
 
 /// Text behind a link that `max_lines` leaves out is left out whole, in whatever languages it is.
@@ -316,8 +326,10 @@ fn a_phrase_after_words_left_out_is_left_out() {
         .max_lines(1)
         .overflow(TextOverflow::Clip)
         .on_link(|_ctx, _link| {});
-    let laid = mounted(localized("ru", page));
-    assert_spoken(&laid, &[("Меню\n", "ru")], "after a link");
+    let mut t = mounted(localized("ru", page));
+    assert_spoken(&mut t, &[("Меню\n", "ru")], "after a link");
+    t.expect_finding(AuditRule::TextCut, "the test is of words cut off");
+    t.finish();
 }
 
 /// Selectable, a link to nowhere with a reading of its own is a part, and the words around it are.
@@ -331,12 +343,13 @@ fn a_selectable_link_to_nowhere_keeps_its_reading() {
         )
         .with_child(TextSpan::new(" и "))
         .with_child(phrase("café", "fr"));
-    let laid = mounted(localized("ru", SelectionArea::new(Text::rich(content))));
+    let mut t = mounted(localized("ru", SelectionArea::new(Text::rich(content))));
     let expected = [
         ("См. ", "ru"),
         ("пункт первый", "ru"),
         (" и ", "ru"),
         ("café", "fr"),
     ];
-    assert_spoken(&laid, &expected, "selectable");
+    assert_spoken(&mut t, &expected, "selectable");
+    t.finish();
 }

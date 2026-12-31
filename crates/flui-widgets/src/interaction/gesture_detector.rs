@@ -37,10 +37,9 @@ use flui_semantics::arguments::{ArgumentForms, ArgumentValues, WrongArguments};
 use flui_view::prelude::*;
 
 use super::raw_gesture_detector::{
-    ContactAdmission, ErasedFactory, FactoryEntry, GestureRecognizerFactory, LiveRecognizer,
-    RawGestureDetector, RecognizerContext,
+    ContactAdmission, ErasedFactory, FactoryEntry, GestureRecognizerFactory, KeptFactories,
+    LiveRecognizer, RawGestureDetector, RecognizerContext,
 };
-use super::told_gestures::ToldGestures;
 use crate::Semantics;
 use crate::widget_state::WidgetStatesController;
 use flui_view::handler::{EventCallback, ValueCallback, event_callback, value_callback};
@@ -718,7 +717,7 @@ pub struct GestureDetector {
     behavior: HitTestBehavior,
     recognizer_owner: Option<Rc<()>>,
     admission: Option<ContactAdmission>,
-    told_gestures: Option<ToldGestures>,
+    told_gestures: PointerGestures,
     child: Child,
     #[view(site)]
     site: CreationSite,
@@ -737,7 +736,7 @@ impl Default for GestureDetector {
             behavior: HitTestBehavior::DeferToChild,
             recognizer_owner: None,
             admission: None,
-            told_gestures: None,
+            told_gestures: PointerGestures::ALL,
             child: Child::empty(),
             site: CreationSite::here(),
         }
@@ -806,7 +805,8 @@ impl GestureDetector {
 
     /// Called when a primary contact that could still become a tap is shown
     /// as pressed: at once when no rival holds the contact, otherwise after
-    /// the press timeout or at the win, whichever comes first. The
+    /// the press timeout or at the win, whichever comes first. A detector around
+    /// another that would run this tap is told only at a win (ADR-0595). The
     /// [`TapDownDetails`] name the contact (`pointer`), which a later
     /// [`on_tap_up`](Self::on_tap_up) or [`on_tap_cancel`](Self::on_tap_cancel)
     /// of the same press names too.
@@ -980,7 +980,9 @@ impl GestureDetector {
     /// [`GestureAlternatives`](crate::GestureAlternatives).
     #[must_use]
     pub fn essential_gestures(mut self, why: &'static str) -> Self {
-        self.told_gestures = Some(ToldGestures::Essential(why));
+        // For the reader of the call: held, it would cost every detector its place.
+        let _ = why;
+        self.told_gestures = PointerGestures::NONE;
         self
     }
 
@@ -989,14 +991,16 @@ impl GestureDetector {
     /// the element or of one around it needs no word: the audit finds it by itself.
     #[must_use]
     pub fn gestures_offered_by(mut self, what: &'static str) -> Self {
-        self.told_gestures = Some(ToldGestures::Elsewhere(what));
+        // As in `essential_gestures`.
+        let _ = what;
+        self.told_gestures = PointerGestures::NONE;
         self
     }
 
     /// Answer an audit as `told` says: a recognizer stays mounted while
     /// its owner passes over what it tells.
     #[must_use]
-    pub(crate) fn told_gestures(mut self, told: Option<ToldGestures>) -> Self {
+    pub(crate) fn told_gestures(mut self, told: PointerGestures) -> Self {
         self.told_gestures = told;
         self
     }
@@ -2155,6 +2159,9 @@ pub struct GestureDetectorState {
     owner_generation: u64,
     scale_link: Rc<ScaleLink>,
     native_scale_route: Rc<RefCell<NativeScaleRoute>>,
+    /// What names the recognizers to the raw detector: each factory reads only its key and the
+    /// fields above.
+    factories: KeptFactories,
 }
 
 impl std::fmt::Debug for GestureDetectorState {
@@ -2177,6 +2184,7 @@ impl StatefulView for GestureDetector {
             owner_generation: 0,
             scale_link: Rc::new(RefCell::new(Weak::new())),
             native_scale_route: Rc::new(RefCell::new(NativeScaleRoute::default())),
+            factories: KeptFactories::default(),
         }
     }
 }
@@ -2213,42 +2221,46 @@ impl GestureDetectorState {
         let owner = self.owner_generation;
         let mut raw = RawGestureDetector::new()
             .behavior(view.behavior)
-            .told_gestures(view.told_gestures.clone())
+            .told_gestures(view.told_gestures)
             .contact_input();
         if let Some(admission) = &view.admission {
             raw = raw.admission(admission.clone());
         }
         let shape = view.press.shape();
         if !shape.is_empty() {
-            let live: Rc<dyn PressLive> = self.live.clone();
-            raw = raw
-                .recognizer_with_key(ValueKey::new((owner, shape)), PressFactory { shape, live });
+            raw = raw.entry(
+                self.factories
+                    .entry(ValueKey::new((owner, shape)), || PressFactory {
+                        shape,
+                        live: self.live.clone(),
+                    }),
+            );
         }
         if let Some(slot) = &view.multi_tap {
-            raw = raw.recognizer_with_key(
-                ValueKey::new((owner, slot.pointers)),
-                MultiTapFactory {
-                    pointers: slot.pointers,
-                    live: Rc::clone(&self.live),
-                },
+            raw = raw.entry(
+                self.factories
+                    .entry(ValueKey::new((owner, slot.pointers)), || MultiTapFactory {
+                        pointers: slot.pointers,
+                        live: Rc::clone(&self.live),
+                    }),
             );
         }
         if let Some(slot) = &view.force_press {
-            raw = raw.recognizer_with_key(
+            raw = raw.entry(self.factories.entry(
                 ValueKey::new((
                     owner,
                     slot.start_pressure.to_bits(),
                     slot.peak_pressure.to_bits(),
                 )),
-                ForcePressFactory {
+                || ForcePressFactory {
                     live: Rc::clone(&self.live),
                     start_pressure: slot.start_pressure,
                     peak_pressure: slot.peak_pressure,
                 },
-            );
+            ));
         }
         if let Some(slot) = &view.drag {
-            raw = raw.recognizer_with_key(
+            raw = raw.entry(self.factories.entry(
                 ValueKey::new((
                     owner,
                     slot.axis,
@@ -2256,20 +2268,20 @@ impl GestureDetectorState {
                     slot.strategy,
                     slot.axis_lock,
                 )),
-                DragFactory {
+                || DragFactory {
                     axis: slot.axis,
                     devices: slot.devices,
                     strategy: slot.strategy,
                     axis_lock: slot.axis_lock,
                     live: Rc::clone(&self.live),
                 },
-            );
+            ));
         }
         if let Some(slot) = &view.transform {
             raw = raw
-                .recognizer_with_key(
+                .entry(self.factories.entry(
                     ValueKey::new((owner, slot.start_mode, slot.axis_lock, slot.transform_lock)),
-                    TransformFactory {
+                    || TransformFactory {
                         start_mode: slot.start_mode,
                         axis_lock: slot.axis_lock,
                         transform_lock: slot.transform_lock,
@@ -2277,7 +2289,7 @@ impl GestureDetectorState {
                         link: Rc::clone(&self.scale_link),
                         route: Rc::clone(&self.native_scale_route),
                     },
-                )
+                ))
                 .pan_zoom_claim({
                     let live = Rc::clone(&self.live);
                     let mounted = Rc::clone(&self.mounted);

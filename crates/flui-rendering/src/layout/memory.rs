@@ -8,6 +8,7 @@ use std::any::Any;
 use std::fmt;
 use std::rc::Rc;
 
+use flui_foundation::RenderId;
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::inspect::{Fields, Inspect};
 
@@ -49,6 +50,18 @@ pub trait Decides<M>: 'static {
     fn decide(&self, asked: M) -> Verdict;
 }
 
+/// A record that several nodes are laid out by, such as the widest cell of a column that many tables
+/// share, and that each of them adds what it measured to.
+///
+/// It is called inside the layout pass, so that the nodes of one frame agree in it: a node that read the
+/// record before it changed is marked for layout, and laid out in the next pass. So the record only
+/// grows, or the passes of a frame would not end, and gathering the same twice changes nothing.
+pub trait Gathers<M>: 'static {
+    /// Adds what the layout of `by` measured, and marks the other nodes where that changes their
+    /// layout. A panic fails the layout of `by`.
+    fn gather(&self, measured: M, by: RenderId);
+}
+
 /// What one run of a [`BoxLayout`](super::BoxLayout) sees and leaves beside its room and children.
 ///
 /// It is the same in a layout and in a question about a size, so a body answers both alike. What a
@@ -56,7 +69,7 @@ pub trait Decides<M>: 'static {
 #[derive(Debug)]
 pub struct Cx<'p, T: Render> {
     memory: &'p MemoryOf<T>,
-    draft: &'p mut Draft<MemoryOf<T>>,
+    outcome: &'p mut Outcome<T>,
     walk: &'p (dyn Walk + 'p),
 }
 
@@ -65,12 +78,12 @@ pub(super) type MemoryOf<T> = <<T as RenderConfig>::Recall as Recall>::Memory;
 impl<'p, T: Render> Cx<'p, T> {
     pub(super) const fn new(
         memory: &'p MemoryOf<T>,
-        draft: &'p mut Draft<MemoryOf<T>>,
+        outcome: &'p mut Outcome<T>,
         walk: &'p (dyn Walk + 'p),
     ) -> Self {
         Self {
             memory,
-            draft,
+            outcome,
             walk,
         }
     }
@@ -100,14 +113,14 @@ where
     /// Has the node remember `next`, and laid out again in the next frame where it differs, since
     /// the body may answer otherwise from there.
     pub fn remember(&mut self, next: M) {
-        self.draft.remember(self.memory, next, true);
+        self.outcome.draft.remember(self.memory, next, true);
     }
 
     /// Has the node remember `next`, from which the body answers the room it has as it does now: the
     /// same size, line and places. It is laid out again only where its answer to a question was
     /// used, since that may have been about another room.
     pub fn remember_settled(&mut self, next: M) {
-        self.draft.remember(self.memory, next, false);
+        self.outcome.draft.remember(self.memory, next, false);
     }
 
     /// Asks `to` for something outside the node: to start a motion, to move a position. It is
@@ -121,15 +134,116 @@ where
         to: &Rc<impl Decides<A> + ?Sized>,
         asked: A,
     ) -> RenderResult<()> {
-        if self.draft.proposal.is_some() {
+        if self.outcome.draft.proposal.is_some() {
             return Err(RenderError::contract_violation(
                 std::any::type_name::<T>(),
                 "made a second proposal in one layout",
             ));
         }
         let to = Rc::clone(to);
-        self.draft.proposal = Some(Box::new(move || to.decide(asked)));
+        self.outcome.draft.proposal = Some(Box::new(move || to.decide(asked)));
         Ok(())
+    }
+}
+
+/// Of a node in a render tree.
+impl<T: Render> Cx<'_, T> {
+    /// Gives `measured` to a record that several nodes are laid out by, once this layout has ended and
+    /// before another begins. One that fails gives nothing, and neither does a question.
+    ///
+    /// What the frame does once is [proposed](Self::propose) in its place: a layout that runs twice
+    /// gives twice.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::ContractViolation`] at a second one of a run.
+    pub fn contribute<A: 'static>(
+        &mut self,
+        to: &Rc<impl Gathers<A> + ?Sized>,
+        measured: A,
+    ) -> RenderResult<()> {
+        if self.outcome.contribution.is_some() {
+            return Err(RenderError::contract_violation(
+                std::any::type_name::<T>(),
+                "made a second contribution in one layout",
+            ));
+        }
+        let to = Rc::clone(to);
+        self.outcome.contribution = Some(Box::new(move |by| to.gather(measured, by)));
+        Ok(())
+    }
+}
+
+/// Of a configuration with `#[keeps(G)]`.
+impl<T, G> Cx<'_, T>
+where
+    T: Render + RenderConfig<Left = Option<G>>,
+{
+    /// Leaves `left` for the hooks of the node, which read it by [`Shown::kept`](super::Shown::kept),
+    /// in place of what the run left before.
+    ///
+    /// It is shown with the size and the places of the same layout. One that fails leaves what is
+    /// shown, and what a question leaves is dropped. After a layout that leaves nothing the hooks read
+    /// nothing. Its `Drop` runs inside a layout.
+    pub fn keep(&mut self, left: G) {
+        self.outcome.left = Some(left);
+    }
+}
+
+/// What `#[keeps(..)]` gives a node room for: nothing, or an `Option` of what it names.
+#[doc(hidden)]
+pub trait Leaves: Default + fmt::Debug + 'static {
+    type Value;
+
+    fn value(&self) -> Option<&Self::Value>;
+}
+
+impl Leaves for () {
+    type Value = ();
+
+    fn value(&self) -> Option<&()> {
+        None
+    }
+}
+
+impl<G: fmt::Debug + 'static> Leaves for Option<G> {
+    type Value = G;
+
+    fn value(&self) -> Option<&G> {
+        self.as_ref()
+    }
+}
+
+/// What one run of a body leaves beside the size and the places.
+pub(super) struct Outcome<T: Render> {
+    /// For the end of the layout of the frame.
+    pub(super) draft: Draft<MemoryOf<T>>,
+    /// For the hooks.
+    pub(super) left: T::Left,
+    /// For a record it shares with other nodes, as soon as the layout has ended.
+    pub(super) contribution: Option<Contribution>,
+}
+
+/// Hands to a [`Gathers`] what the layout of the node measured.
+pub(super) type Contribution = Box<dyn FnOnce(RenderId)>;
+
+impl<T: Render> fmt::Debug for Outcome<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Outcome")
+            .field("draft", &self.draft)
+            .field("left", &self.left)
+            .field("contributes", &self.contribution.is_some())
+            .finish()
+    }
+}
+
+impl<T: Render> Outcome<T> {
+    pub(super) fn new() -> Self {
+        Self {
+            draft: Draft::new(),
+            left: T::Left::default(),
+            contribution: None,
+        }
     }
 }
 

@@ -253,6 +253,9 @@ pub mod trail;
 // Typed self-description of the trees (ADR-0242); replaces `debug`'s string properties.
 pub mod inspect;
 
+// Marks by which a binary leaves out code for values its program never makes (ADR-0594).
+pub mod reached;
+
 // Where a value was created (`#[track_caller]`), kept in debug builds or with `creation-site`.
 mod creation_site;
 

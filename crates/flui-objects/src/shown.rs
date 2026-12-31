@@ -3,8 +3,8 @@
 //! and input-region walks read the reported clip.
 //!
 //! [`OverflowClip`] is the answer of a box that clips its children to its own size only while
-//! one of them lies outside it (`RenderWrap`, `RenderGrid`,
-//! `RenderSingleChildViewport`). A box written as its
+//! one of them lies outside it (`RenderSingleChildViewport`, `RenderToolbarItems`,
+//! `RenderToolbarPages`). A box written as its
 //! configuration (ADR-0521) keeps none: its node keeps where the child lies, or whether it holds the
 //! several it shows (`Kept`), and its hook
 //! `clip` answers from that through [`clip_to_box`]. [`SliverParts`] is the answer of a sliver
@@ -20,14 +20,13 @@
 //!
 //! - **One writer, on every exit.** `perform_layout` begins with [`OverflowClip::begin`], runs
 //!   the object's own `lay_out`, which returns its size together with whether a child lies
-//!   outside it, and ends with [`OverflowClip::commit`] (or [`OverflowClip::commit_shown`]) of
+//!   outside it, and ends with [`OverflowClip::commit`] of
 //!   that result. An early `return Ok(..)` inside `lay_out` (no children) gives
 //!   an answer as the last line does. A layout that returns `Err`, or panics and is caught by the
 //!   pipeline, leaves what `begin` wrote: the box clips to the size it keeps, because the failed
 //!   pass may already have moved children and no earlier answer is true of them. A box that keeps
 //!   more records of the pass clears beside `begin` the ones paint, hit testing and the semantics
-//!   visit read, and states in its own documentation what a failure leaves in the others
-//!   (`RenderWrap` shows nothing, and its documentation says what its split and its room keep).
+//!   visit read, and states in its own documentation what a failure leaves in the others.
 //! - **No answer from a stand-in.** A descendant whose layout failed hands the box a stand-in
 //!   size, a size this pass did not compute: zero in the pass where its layout fails, its last
 //!   committed size in a later pass that skips it as poisoned. A pass that the walk reports as
@@ -35,12 +34,7 @@
 //!   it lays out again in a pass that is not degraded. A descendant that recovers below a relayout
 //!   boundary lays the box out again in the frame it recovers in, since the pipeline lays out
 //!   every degraded node above a recovered relayout root. A pass whose size the walk refuses once
-//!   `perform_layout` returns commits no answer either, since the box keeps its old geometry. A
-//!   box that lays out children it does
-//!   not show refuses only a stand-in among the children its answer reads
-//!   ([`OverflowClip::commit_shown`]): a wrap that stops, the
-//!   children its runs read. A hidden child that stays poisoned does not keep the shown ones
-//!   clipped.
+//!   `perform_layout` returns commits no answer either, since the box keeps its old geometry.
 //! - **The answer is the geometry.** A box that places children by offset answers whether a
 //!   child's rectangle leaves its own ([`OverflowClip::leaves`]), every child it shows, not a
 //!   proxy such as a target size or whether the child is positioned, which disagree with where
@@ -182,49 +176,16 @@ impl OverflowClip {
         PD: ParentData + Default,
     {
         let (size, overflows) = laid_out?;
-        let answer = (!ctx.descendant_layout_degraded()).then_some(overflows);
-        self.store(ctx, size, answer);
-        Ok(size)
-    }
-
-    /// Ends a layout like [`Self::commit`], for a box that lays out children it does not show
-    /// (a wrap that stops). `Ok((size, Some(overflows)))` is an answer read
-    /// from the children that decide it (those the wrap's runs
-    /// read); `Ok((size, None))` is a pass in which one of them read a stand-in, which stores
-    /// nothing. A stand-in among the other children holds the answer back no more than where
-    /// they lie does: they are neither painted, hit nor published.
-    pub(crate) fn commit_shown<A, PD>(
-        &mut self,
-        ctx: &BoxLayoutContext<'_, A, PD>,
-        laid_out: RenderResult<(Size, Option<bool>)>,
-    ) -> RenderResult<Size>
-    where
-        A: Arity,
-        PD: ParentData + Default,
-    {
-        let (size, answer) = laid_out?;
-        self.store(ctx, size, answer);
-        Ok(size)
-    }
-
-    /// Stores `answer` when there is one and the walk accepts `size`.
-    fn store<A, PD>(&mut self, ctx: &BoxLayoutContext<'_, A, PD>, size: Size, answer: Option<bool>)
-    where
-        A: Arity,
-        PD: ParentData + Default,
-    {
-        let Some(overflows) = answer else {
-            return;
-        };
         let accepted = <BoxProtocol as Protocol>::validate_layout_output(
             "OverflowClip",
             ctx.constraints(),
             &size,
         )
         .is_ok();
-        if accepted {
+        if accepted && !ctx.descendant_layout_degraded() {
             self.clips = overflows;
         }
+        Ok(size)
     }
 
     /// Whether a child of `child_size` at `offset` leaves a box of `size` on any side by more
@@ -244,12 +205,6 @@ impl OverflowClip {
     /// The box's rectangle when it must clip and `behavior` clips, else `None`.
     pub(crate) fn clip(&self, behavior: Clip, size: Size) -> Option<Rect> {
         (self.clips && behavior != Clip::None).then(|| Rect::from_origin_size(Point::ZERO, size))
-    }
-
-    /// Whether the box must clip: a child of the last committed layout lies outside it, or no
-    /// layout has committed an answer since the last one began.
-    pub(crate) const fn clips(&self) -> bool {
-        self.clips
     }
 }
 
@@ -289,6 +244,9 @@ pub(crate) struct Part {
     clip: Option<Rect>,
     /// How opaque the children are drawn, from 0 to 1.
     opacity: f64,
+    /// Whether each is drawn in a space of its own, as one that moves against the others is
+    /// ([`PaintContext::paint_child_in_own_space`]).
+    in_own_space: bool,
 }
 
 impl Part {
@@ -302,28 +260,36 @@ impl Part {
         })
     }
 
-    /// Whether the children are drawn whole and opaque.
+    /// Whether the children are drawn whole and opaque, in the space of the sliver.
     fn is_plain(&self) -> bool {
-        self.clip.is_none() && self.opacity == 1.0
+        self.clip.is_none() && self.opacity == 1.0 && !self.in_own_space
     }
 
     /// Paints the children in the order of their slots, under the clip and without the opacity.
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
         let slots = self.slots.clone();
+        let paint_child = |ctx: &mut PaintContext<'_, Variable>, slot| {
+            if self.in_own_space {
+                ctx.paint_child_in_own_space(slot);
+            } else {
+                ctx.paint_child(slot);
+            }
+        };
         match self.clip {
             Some(clip) => ctx.with_clip_rect(clip, Clip::HardEdge, |ctx| {
-                slots.for_each(|slot| ctx.paint_child(slot));
+                slots.for_each(|slot| paint_child(ctx, slot));
             }),
-            None => slots.for_each(|slot| ctx.paint_child(slot)),
+            None => slots.for_each(|slot| paint_child(ctx, slot)),
         }
     }
 
-    /// Takes `next` into this part when it shows the slot right after this part's last, whole
-    /// and as opaque as this part does, and says whether it did.
+    /// Takes `next` into this part when it shows the slot right after this part's last, whole,
+    /// as opaque as this part does and in the same space, and says whether it did.
     fn absorb(&mut self, next: &Self) -> bool {
         let joins = self.clip.is_none()
             && next.clip.is_none()
             && self.opacity == next.opacity
+            && self.in_own_space == next.in_own_space
             && self.slots.end == next.slots.start;
         if joins {
             self.slots.end = next.slots.end;
@@ -382,6 +348,7 @@ impl Parts {
             slots,
             clip: None,
             opacity: 1.0,
+            in_own_space: false,
         })
     }
 
@@ -448,6 +415,19 @@ impl PartsBuilder {
             slots: slot..slot + 1,
             clip,
             opacity: 1.0,
+            in_own_space: false,
+        });
+    }
+
+    /// Shows the child in `slot` whole, as one that moves against what is shown beside it: a header
+    /// kept at the edge of the viewport while the rows scroll under it. It keeps its recording as it
+    /// moves (ADR-0622 §5).
+    pub(crate) fn show_in_own_space(&mut self, slot: usize) {
+        self.parts.push(Part {
+            slots: slot..slot + 1,
+            clip: None,
+            opacity: 1.0,
+            in_own_space: true,
         });
     }
 
@@ -458,6 +438,7 @@ impl PartsBuilder {
             slots: slot..slot + 1,
             clip: None,
             opacity,
+            in_own_space: false,
         });
     }
 

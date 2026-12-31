@@ -10,7 +10,7 @@ use std::{
 use flui_foundation::TextDirection;
 use flui_interaction::focus::{FocusNode, KeyEventHandler, KeyEventResult};
 use flui_painting::text_boundaries::{next_lettered_word_end, previous_lettered_word_start};
-use flui_painting::typography::TextPosition;
+use flui_painting::typography::{LineSide, TextPosition};
 use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::{
     ImeComposition, Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey,
@@ -129,6 +129,15 @@ pub(super) fn is_field_cut(event: &KeyEvent, platform: TargetPlatform) -> bool {
         && !has_any_command_modifier(modifiers)
 }
 
+/// The side of the line `key`, an arrow along it, names.
+fn side_of(key: NamedKey) -> LineSide {
+    if key == NamedKey::ArrowLeft {
+        LineSide::Left
+    } else {
+        LineSide::Right
+    }
+}
+
 /// What a key acts by, each cell as the field's last build left it.
 pub(super) struct KeyRules {
     /// The platform whose conventions the field follows.
@@ -157,7 +166,12 @@ impl KeyRules {
         }
         // The platform the field followed at its last build.
         let platform = self.platform.get();
-        let direction = self.direction.get();
+        let extend = modifiers.contains(Modifiers::SHIFT);
+        // Which way on in the text is where an arrow along the line goes.
+        let direction = matches!(key, NamedKey::ArrowLeft | NamedKey::ArrowRight)
+            .then(|| self.line_keys.reading_direction(controller, extend))
+            .flatten()
+            .unwrap_or_else(|| self.direction.get());
         if let Some(result) = self
             .line_keys
             .answer(controller, key, modifiers, platform, direction)
@@ -199,17 +213,26 @@ impl KeyRules {
             // character to WORD, and a word is counted past a selection: from
             // the caret, or on Apple platforms from its near end.
             //
-            // The controller steps by offset: its `left` is toward the text's
-            // start. Left and Right name sides of the line, so under a
-            // right-to-left line, whose start is on the right, Left steps
-            // toward the end. Inside a run against the line's direction the
-            // step stays by offset.
+            // A caret goes to the side of the screen the key names, over the
+            // text painted there. A selection is one stretch of the text, so
+            // the end that moves goes by offset, and so does a caret in a text
+            // no frame has laid out: Left is toward the start of a paragraph
+            // that reads from the left, toward the end of the other kind.
             NamedKey::ArrowLeft | NamedKey::ArrowRight
                 if by_word || !has_any_command_modifier(modifiers) =>
             {
                 let toward_start =
                     (key == NamedKey::ArrowLeft) == (direction == TextDirection::Ltr);
-                let extend = modifiers.contains(Modifiers::SHIFT);
+                if !extend
+                    && self.line_keys.step_to_side(
+                        controller,
+                        side_of(key),
+                        by_word,
+                        is_apple(platform),
+                    )
+                {
+                    return KeyEventResult::Handled;
+                }
                 match (toward_start, by_word, extend) {
                     (_, true, _) if is_apple(platform) => {
                         move_by_lettered_word(controller, !toward_start, extend);

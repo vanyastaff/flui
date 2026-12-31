@@ -14,7 +14,7 @@ use flui_driver::protocol::snapshot::SNAPSHOT_NODES;
 use flui_driver::protocol::window::{Pixels, Screenshot};
 use flui_driver::testing::{Reply, ScriptedAgent};
 use flui_driver::trace::{GapReason, Row, Shown, Step, Trace, TraceOptions};
-use flui_driver::{Driver, Error, Locator};
+use flui_driver::{Driver, Error, GestureOptions, Locator, TapParams, TypeTextParams};
 use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -85,8 +85,9 @@ fn a_command_that_failed_holds_the_window_it_failed_in() {
     let options = TraceOptions::new(&dir).keep_text(true);
     let trace = record(&mut counter(), &dir, options, |driver| {
         let mut window = driver.main_window()?;
-        let missing = window.locate(Locator::named("Increase"));
-        let refused = missing.timeout(Duration::from_millis(20)).tap();
+        let soon = GestureOptions::default().timeout_ms(20);
+        let missing = TapParams::new(Locator::named("Increase")).options(soon);
+        let refused = window.act::<method::ElementTap>(missing);
         assert!(refused.is_err(), "{refused:?}");
         Ok(())
     });
@@ -105,8 +106,10 @@ fn a_tree_is_named_after_its_text_is_redacted() {
     let trace = record(&mut notes(), &dir, TraceOptions::new(&dir), |driver| {
         let mut window = driver.main_window()?;
         window
-            .locate(Locator::identifier("note"))
-            .type_text(secret)
+            .act::<method::ElementTypeText>(TypeTextParams::new(
+                Locator::identifier("note"),
+                secret,
+            ))
             .map(drop)
     });
     let typed = step(&trace, method::ElementTypeText::NAME);

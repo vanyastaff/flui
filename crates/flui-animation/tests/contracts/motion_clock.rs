@@ -1854,3 +1854,221 @@ proptest! {
         prop_assert!(stepped.now().as_duration().as_nanos().abs_diff(once.now().as_duration().as_nanos()) <= 1);
     }
 }
+
+/// A run that answers an input is one frame under way when it is first shown, on the timeline it
+/// runs on. A run of 160 ms, frames 16 ms apart: what it shows in its first frame and its second.
+///
+/// Red-check:
+/// ```diff
+/// src/vsync.rs
+/// -                (RunStart::AtOnce, _) => RunAnchor::Ahead,
+/// +                (RunStart::AtOnce, _) => RunAnchor::Fresh,
+/// ```
+#[test]
+fn a_run_that_answers_an_input_moves_in_its_first_frame() {
+    use flui_platform::MotionPreference;
+    let shown = |interval: u64, playback: f64, scale: f64| {
+        let driver = VsyncDriver::new();
+        let run = AnimationController::builder(ms(1)).build_on(Some(driver.vsync()));
+        let mut clock = MotionClock::new();
+        clock.set_rate(rate(playback));
+        let system = MotionPreference::from_duration_scale(scale).expect("a scale");
+        clock.set_system_motion(system);
+        clock.set_frame_interval(ms(interval));
+        // The window stood still for a second before the input.
+        driver.tick_all(&clock.frame(ms(1000)));
+        let answers =
+            run.controller()
+                .animate_to_at_once(1.0, Some(ms(160)), flui_animation::curves::LINEAR);
+        answers.expect("the run is admitted");
+        let mut at = |raw| {
+            driver.tick_all(&clock.frame(ms(raw)));
+            run.controller().value()
+        };
+        (at(2000), at(2016))
+    };
+    for (told, (first, second)) in [
+        (shown(16, 1.0, 1.0), (0.1, 0.2)),
+        (shown(8, 1.0, 1.0), (0.05, 0.15)),
+        (shown(16, 0.5, 1.0), (0.05, 0.1)),
+        (shown(16, 1.0, 2.0), (0.05, 0.1)),
+        // Time that stands, and an interval nobody told.
+        (shown(16, 0.0, 1.0), (0.0, 0.0)),
+        (shown(0, 1.0, 1.0), (0.0, 0.1)),
+        // A display that shows its next frame after the run's end shows the end.
+        (shown(200, 1.0, 1.0), (1.0, 1.0)),
+    ] {
+        assert!((told.0 - first).abs() < 1e-9, "{told:?} for {first}");
+        assert!((told.1 - second).abs() < 1e-9, "{told:?} for {second}");
+    }
+}
+
+/// The first step of such a run is no longer than the time since the frame before it: none at the
+/// same instant, and what passed at a display that shows frames sooner than it states.
+///
+/// Red-check:
+/// ```diff
+/// src/motion.rs
+/// -        let passed = scale(self.interval.min(self.gap), self.rate);
+/// +        let passed = scale(self.interval, self.rate);
+/// ```
+#[test]
+fn a_run_that_answers_an_input_is_not_ahead_of_the_time_that_passed() {
+    for (passed, shown) in [(0, 0.0), (4, 0.025), (16, 0.1), (500, 0.1)] {
+        let driver = VsyncDriver::new();
+        let run = AnimationController::builder(ms(1)).build_on(Some(driver.vsync()));
+        let mut clock = MotionClock::new();
+        clock.set_frame_interval(ms(16));
+        driver.tick_all(&clock.frame(ms(1000)));
+        let line = flui_animation::curves::LINEAR;
+        let answers = run
+            .controller()
+            .animate_to_at_once(1.0, Some(ms(160)), line);
+        answers.expect("the run is admitted");
+        driver.tick_all(&clock.frame(ms(1000 + passed)));
+        let value = run.controller().value();
+        assert!((value - shown).abs() < 1e-9, "{passed} ms: {value}");
+    }
+}
+
+/// Such a run is under way in its first frame wherever that frame finds it: on the registry it
+/// began on, on another it was moved to before, and in a subtree that went under another window.
+///
+/// Red-check:
+/// ```diff
+/// src/vsync.rs
+/// -        if elapsed.is_zero() && matches!(controller.walk_probe().start, RunStart::AtOnce) {
+/// +        if false && matches!(controller.walk_probe().start, RunStart::AtOnce) {
+/// ```
+#[test]
+fn a_run_that_answers_an_input_keeps_its_first_step_when_it_moves() {
+    let line = flui_animation::curves::LINEAR;
+    let window = || {
+        let mut clock = MotionClock::new();
+        clock.set_frame_interval(ms(16));
+        (VsyncDriver::new(), clock)
+    };
+    for goes_with_its_subtree in [false, true] {
+        let ((first, mut before), (second, mut after)) = (window(), window());
+        let subtree = flui_animation::Vsync::new();
+        let seat = first.vsync().attach_child(&subtree).expect("a seat");
+        let mut run = AnimationController::builder(ms(1)).build_on(Some(&subtree));
+        first.tick_all(&before.frame(ms(1000)));
+        let answers = run
+            .controller()
+            .animate_to_at_once(1.0, Some(ms(160)), line);
+        answers.expect("the run is admitted");
+        first.vsync().detach_child(&seat);
+        let _seat = if goes_with_its_subtree {
+            Some(second.vsync().attach_child(&subtree).expect("a seat"))
+        } else {
+            run.rebind(Some(second.vsync())).expect("a live registry");
+            None
+        };
+        second.tick_all(&after.frame(ms(5000)));
+        let value = run.controller().value();
+        assert!(
+            (value - 0.1).abs() < 1e-9,
+            "{goes_with_its_subtree}: {value}"
+        );
+    }
+}
+
+/// Time a paused clock is stepped by passes for such a run as well: an agent that steps a frame
+/// at a time sees the frame a user would.
+///
+/// Red-check:
+/// ```diff
+/// src/motion.rs
+/// -        let interval = passed.max(self.stepped.min(self.interval));
+/// +        let interval = passed;
+/// ```
+#[test]
+fn a_run_that_answers_an_input_moves_by_the_step_of_a_paused_clock() {
+    let driver = VsyncDriver::new();
+    let run = AnimationController::builder(ms(1)).build_on(Some(driver.vsync()));
+    let mut clock = MotionClock::new();
+    clock.set_frame_interval(ms(16));
+    clock.set_rate(PlaybackRate::PAUSED);
+    driver.tick_all(&clock.frame(ms(1000)));
+    let line = flui_animation::curves::LINEAR;
+    let answers = run
+        .controller()
+        .animate_to_at_once(1.0, Some(ms(160)), line);
+    answers.expect("the run is admitted");
+    for (frame, step) in [(1, 16), (2, 16), (3, 0)] {
+        clock.step(ms(step));
+        driver.tick_all(&clock.frame(ms(1000 + 100 * frame)));
+        let (value, stepped) = (
+            run.controller().value(),
+            f64::from(frame.min(2) as u32) / 10.0,
+        );
+        assert!((value - stepped).abs() < 1e-9, "frame {frame}: {value}");
+    }
+}
+
+/// A simulation that goes on from what the user did moves in its first frame too, and a run that
+/// begins while a frame is delivered begins with that frame, wherever its turn is: one that hands
+/// its speed to another run does not add a frame of it.
+///
+/// Red-check:
+/// ```diff
+/// src/vsync.rs
+/// -                        && matches!(probe.start, RunStart::Fresh | RunStart::AtOnce)
+/// +                        && matches!(probe.start, RunStart::Fresh)
+/// ```
+#[test]
+fn a_thrown_run_moves_in_its_first_frame_and_one_begun_in_a_frame_with_it() {
+    use flui_foundation::Listenable as _;
+    use std::{cell::Cell, rc::Rc};
+    /// One unit a second, from zero.
+    struct Steady;
+    impl flui_animation::Simulation for Steady {
+        fn x(&self, time: f64) -> f64 {
+            time
+        }
+        fn dx(&self, _: f64) -> f64 {
+            1.0
+        }
+        fn is_done(&self, _: f64) -> bool {
+            false
+        }
+    }
+    for in_a_frame in [false, true] {
+        let driver = VsyncDriver::new();
+        let first = AnimationController::builder(ms(1000)).build_on(Some(driver.vsync()));
+        let thrown = AnimationController::builder(ms(1)).build_on(Some(driver.vsync()));
+        let mut clock = MotionClock::new();
+        clock.set_frame_interval(ms(16));
+        first.controller().forward().expect("the run is admitted");
+        driver.tick_all(&clock.frame(ms(1000)));
+        let throw = {
+            let (thrown, is_thrown) = (thrown.controller().clone(), Cell::new(false));
+            move || {
+                if !is_thrown.replace(true) {
+                    thrown.animate_with_at_once(Steady).expect("admitted");
+                }
+            }
+        };
+        let expected = if in_a_frame {
+            let _heard = first.controller().listen(Rc::new(throw));
+            driver.tick_all(&clock.frame(ms(1016)));
+            [0.0, 0.016]
+        } else {
+            throw();
+            driver.tick_all(&clock.frame(ms(1016)));
+            [0.016, 0.032]
+        };
+        let shown = thrown.controller().value();
+        driver.tick_all(&clock.frame(ms(1032)));
+        for (value, wanted) in [shown, thrown.controller().value()]
+            .into_iter()
+            .zip(expected)
+        {
+            assert!(
+                (value - wanted).abs() < 1e-9,
+                "{in_a_frame}: {value}, not {wanted}"
+            );
+        }
+    }
+}

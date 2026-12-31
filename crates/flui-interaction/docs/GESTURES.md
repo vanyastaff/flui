@@ -389,7 +389,9 @@ Down; device-only events do not invent a pointer contact.
 Implement `GestureArenaMember` and `GestureRecognizer` directly. Construct the
 recognizer with `Rc::new_cyclic`, pass its weak identity into
 `ArenaMembership::new`, and use `PrimaryContact` when recognition tracks one
-contact. Multi-contact recognizers use membership for each independent pointer.
+contact. A recognizer that wins a contact by its release, as a tap does, joins with
+`ArenaMembership::winning_on_release`, so that a tap behind it shows no press
+(ADR-0595). Multi-contact recognizers use membership for each independent pointer.
 Measure with `dispatch.local` and report root coordinates from `dispatch.global`.
 
 Keep strong ownership in widget state, and attach through

@@ -16,13 +16,17 @@ use smallvec::SmallVec;
 use crate::{
     record::effects::GradientStop,
     record::glyph_quad::GlyphInstance,
+    record::image_source::{ImageColoring, QuadFilter},
     record::ink::PixelBox,
     record::instancing::{
         ArcInstance, EllipticalRectInstance, InstanceBatch, LinearGradientInstance,
         PlacedGlyphInstance, RadialGradientInstance, RectInstance, ShadowInstance,
         SweepGradientInstance, TextureInstance,
     },
-    record::{lens::PaneLens, run_order::RunOrder, vertex::Vertex},
+    record::{
+        lens::PaneLens, path_tiles::DrawnLean, pixel_shift::PixelShift, run_order::RunOrder,
+        vertex::Vertex,
+    },
     resources::{generation::Generation, texture_cache::TextureKey},
     shaders::keys::PipelineKey,
 };
@@ -32,6 +36,7 @@ mod clip_slots;
 mod external;
 mod filter;
 mod parted;
+mod picture_part;
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 pub(crate) mod printed;
 mod shader_fills;
@@ -48,9 +53,10 @@ pub(crate) use filter::{
     blur_kernel,
 };
 
+pub(crate) use picture_part::{PictureId, PicturePart};
 pub(crate) use shader_fills::{
-    FillPass, GradientPatches, MeshGradient, PlacedPath, ShaderFill, ShaderFillGeometry,
-    ShaderFillPaint, TexturedMeshVertex,
+    FillPass, GradientPatches, Hides, LinePen, MeshGradient, PlacedPath, ShaderFill,
+    ShaderFillGeometry, ShaderFillPaint, TexturedMeshVertex,
 };
 pub(crate) use shared_target::SharedTarget;
 pub(crate) use silhouette::{Silhouette, TilePlacement};
@@ -84,20 +90,60 @@ pub(crate) struct GradientRun {
     pub(crate) scissor: ScissorRect,
     /// The blend mode this run's pipeline is keyed by.
     ///
-    /// Always one the device draws in place (`BlendSources::draws_in_place`): `dispatch_shader`
-    /// diverts the others into `DrawItem::AdvancedShape` before a run is recorded.
+    /// Always one the device draws in place (`BlendSources::draws_in_place`): the painter
+    /// records the others as layers (`FramePainter::mix_apart`), so no run has one.
     pub(crate) blend: BlendMode,
     pub(crate) start: u32,
     pub(crate) count: u32,
-    /// The index range of [`DrawSegment::gradient_mesh_indices`] this run's
-    /// single instance covers, or `None` for instances drawn as their quad.
-    ///
-    /// A mesh run holds exactly one instance and never merges: its geometry
-    /// is its own, not the next instance's.
-    pub(crate) mesh: Option<std::ops::Range<u32>>,
+    pub(crate) form: GradientForm,
     /// Whether this gradient mesh is a non-idempotent stroke requiring
     /// single-coverage depth testing (ADR-0481 §1).
     pub(crate) single_coverage: crate::device::samples::SingleCoverage,
+}
+
+/// What the instances of a [`GradientRun`] are drawn over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GradientForm {
+    /// Their boxes, in two parts, with the edge the shader smooths.
+    Box,
+    /// Their boxes as quads without an edge, each of which ends between pixels and has a colour in all of
+    /// them, under a mode that lays a mask (`lays_a_mask`).
+    WholePixels,
+    /// The triangles at this range of [`DrawSegment::gradient_mesh_indices`]. The run holds exactly one
+    /// instance and never merges: its geometry is its own, not the next instance's.
+    Mesh(std::ops::Range<u32>),
+}
+
+impl GradientForm {
+    /// This form in a segment that holds `held` indices before those it names.
+    pub(crate) fn after_indices(&self, held: u32) -> Self {
+        match self {
+            Self::Mesh(indices) => Self::Mesh(indices.start + held..indices.end + held),
+            Self::Box | Self::WholePixels => self.clone(),
+        }
+    }
+}
+
+impl GradientRun {
+    /// The indices of the triangles its instance is drawn over, where that is a mesh.
+    pub(crate) const fn mesh(&self) -> Option<&std::ops::Range<u32>> {
+        match &self.form {
+            GradientForm::Mesh(indices) => Some(indices),
+            GradientForm::Box | GradientForm::WholePixels => None,
+        }
+    }
+
+    /// Whether a draw of it, a part of `run`, may leave a part of a pixel it covers.
+    pub(crate) fn covers_in_part(&self, run: &RecordedRun) -> bool {
+        run.is_cut_smoothly() || self.form != GradientForm::WholePixels
+    }
+
+    /// Whether one call can draw `next` after it, as far as their geometry goes.
+    pub(crate) fn is_drawn_like(&self, next: &Self) -> bool {
+        use crate::device::samples::SingleCoverage::NotNeeded;
+        let is_plain = self.single_coverage == NotNeeded && next.single_coverage == NotNeeded;
+        self.blend == next.blend && self.mesh().is_none() && self.form == next.form && is_plain
+    }
 }
 
 /// How the partial coverage of an edge reaches the blender. The draws of a run are alike in it,
@@ -109,6 +155,9 @@ enum EdgeBlend {
     /// Beside the colour: as the weight a second blend source takes, or, where there is none,
     /// in passes of the draw's own.
     Apart,
+    /// As [`Self::Apart`] where the clip leaves parts of pixels, and nowhere under another: the draws
+    /// have no edge of their own ([`GradientForm::WholePixels`]).
+    Absent,
     /// Beside the colour and in passes of the draw's own on every device: the sum of `Plus` is
     /// clamped before it could be mixed.
     Clamped,
@@ -258,16 +307,25 @@ const _: () = assert!(std::mem::size_of::<ResidentMeshDraw>() == 40);
 const _: () = assert!(std::mem::size_of::<DrawItem>() <= 448);
 
 impl ResidentMeshDraw {
-    /// What stands for the alpha of a draw in a gradient, whose stops hold its own.
-    const GRADIENT: f32 = -1.0;
+    /// What stands for the alpha of a draw in a gradient, whose stops hold its own, beside how
+    /// the space of its mesh leans ([`DrawnLean`]), which is at least -1 and at most 5. As
+    /// `GRADIENT_DRAW` of `path_fill_gradient.wgsl`.
+    const GRADIENT: f32 = -8.0;
 
     /// A draw in the gradient whose header stands at `header` of the segment's stops
     /// ([`GradientHeader`](crate::record::effects::gradient_header::GradientHeader)), the
-    /// origin of the mesh's space at `place` in the gradient's box.
-    pub(crate) const fn in_gradient(affine: [f32; 6], header: u32, place: [f32; 2]) -> Self {
+    /// origin of the mesh's space at `place` in the gradient's box, against which it leans by
+    /// `lean`.
+    pub(crate) const fn in_gradient(
+        affine: [f32; 6],
+        header: u32,
+        place: [f32; 2],
+        lean: DrawnLean,
+    ) -> Self {
+        let kind = Self::GRADIENT + lean.number();
         Self {
             affine,
-            color: [place[0], place[1], header as f32, Self::GRADIENT],
+            color: [place[0], place[1], header as f32, kind],
         }
     }
 
@@ -612,9 +670,24 @@ impl SealedSegment {
         self.0
     }
 
+    /// [`DrawSegment::cut_to`].
+    pub(crate) fn cut_to(&mut self, target: PixelBox, on: PixelBox) {
+        self.0.cut_to(target, on);
+    }
+
     /// [`DrawSegment::append`], once nothing is recorded into either any more.
     pub(crate) fn append(&mut self, other: &Self) -> bool {
         self.0.append(&other.0)
+    }
+
+    /// [`DrawSegment::append_moved`], once nothing is recorded into either any more.
+    pub(crate) fn append_moved(&mut self, other: &Self, by: Option<PixelShift>) -> bool {
+        self.0.append_moved(&other.0, by)
+    }
+
+    /// [`DrawSegment::can_move`].
+    pub(crate) fn can_move(&self) -> bool {
+        self.0.can_move()
     }
 
     /// [`DrawSegment::draws_tessellated_edges`].
@@ -622,10 +695,13 @@ impl SealedSegment {
         self.0.draws_tessellated_edges()
     }
 
-    /// Has its draws read no clip that holds them whole, joins its runs and shares their scissors, which
-    /// nothing recorded after may name.
-    pub(crate) fn join_runs(&mut self, order: &mut RunOrder) {
+    /// Has its draws read no clip that holds them whole, which nothing recorded after may name.
+    pub(crate) fn name_what_cuts(&mut self, order: &mut RunOrder) {
         order.name_what_cuts(&mut self.0);
+    }
+
+    /// Joins its runs and shares their scissors, once each draw names what cuts it.
+    pub(crate) fn join_runs(&mut self, order: &mut RunOrder) {
         order.join(&mut self.0);
         order.gather_copies(&mut self.0);
         order.share_scissors(&mut self.0);
@@ -681,6 +757,14 @@ pub(crate) struct GroupClip {
     pub(crate) chain: crate::record::clip_chain::ClipChain,
 }
 
+impl GroupClip {
+    /// The error of the clip of a content no segment shows: its bounds are refused, and with them the frame.
+    pub(crate) fn refusal(clip: Option<&Self>) -> crate::error::Error {
+        clip.and_then(|clip| clip.chain.root_pixels().err())
+            .expect("BUG: a segment shows every content whose clip has bounds")
+    }
+}
+
 /// A compatible ordered run owns the exact clip snapshot active at recording.
 #[derive(Debug, Clone)]
 pub(crate) struct RecordedRun {
@@ -694,16 +778,24 @@ pub(crate) struct RecordedRun {
     /// from hold them; `None` for a run whose draws were recorded here,
     /// measured once the frame is recorded.
     pub(crate) ink: Option<PixelBox>,
-    /// What cuts its draws: the form of [`Self::clip`] until [`SealedSegment::join_runs`], and from
+    /// What cuts its draws: the form of [`Self::clip`] until [`SealedSegment::name_what_cuts`], and from
     /// then on, of a chain whose shapes hold a draw whole, what the others make
     /// ([`DrawSegment::name_what_cuts`]).
     pub(crate) form: crate::record::clip_chain::ClipForm,
+    /// Whether its quads read the copy taken for the reading run before it: that lies next to it, and none of
+    /// the quads of both is on another.
+    pub(crate) shares_copy: bool,
 }
 
 impl RecordedRun {
     /// Whether the clip may leave a part of a pixel its draws cover.
     pub(crate) fn is_cut_smoothly(&self) -> bool {
         self.form != crate::record::clip_chain::ClipForm::Scissor && self.clip.has_antialias()
+    }
+
+    /// Whether what is under its quads is copied before it is drawn.
+    pub(crate) const fn takes_a_copy(&self) -> bool {
+        matches!(self.kind, DrawRun::ReadingImage(_)) && !self.shares_copy
     }
 
     /// Takes `ink` into what the run may change, as draws are added to it:
@@ -855,7 +947,7 @@ impl DrawSegment {
                 .any(|batch| batch.instance_count > 0),
             DrawRun::LinearGradient(_) | DrawRun::RadialGradient(_) | DrawRun::SweepGradient(_) => {
                 self.gradient_spans(run)
-                    .any(|(_, span)| span.mesh.is_some())
+                    .any(|(_, span)| span.mesh().is_some())
             }
             // Tiles work their coverage out at one sample.
             DrawRun::PathTiles(_)
@@ -888,7 +980,7 @@ impl DrawSegment {
             &self.radial_gradient_runs,
             &self.sweep_gradient_runs,
         ];
-        let has_edges = (spans.iter()).any(|spans| spans.iter().any(|span| span.mesh.is_some()))
+        let has_edges = (spans.iter()).any(|spans| spans.iter().any(|span| span.mesh().is_some()))
             || self
                 .batches_with_edges(0..self.tess_batches.len())
                 .next()
@@ -953,38 +1045,6 @@ impl DrawSegment {
         Self::with_budget(crate::record::budget::RecordingBudget::default_frame())
     }
 
-    /// Records `record` into an empty sibling segment that draws on this
-    /// segment's budget, the one frame cap every segment shares, and keeps
-    /// the sibling: its charges and its first failure are this segment's
-    /// once `record` returns.
-    pub(crate) fn record_sibling<T>(&mut self, record: impl FnOnce(&mut Self) -> T) -> (Self, T) {
-        let mut sibling = Self::with_budget(self.budget.clone());
-        let kept = record(&mut sibling);
-        self.budget = sibling.budget.clone();
-        (sibling, kept)
-    }
-
-    /// [`Self::record_sibling`] for a recording that may discard its sibling.
-    ///
-    /// A sibling `record` keeps (`Some`) hands its budget back whole. A
-    /// sibling it discards (`None`) hands back only its first failure, so a
-    /// refused or invalid draw still fails the frame, or its list's scope where
-    /// the fault is the list's own (ADR-0463 §2), while the content no one
-    /// draws is not charged. The budget returns on every exit of `record`,
-    /// which is why no other path branches a sibling off.
-    pub(crate) fn try_record_sibling<T>(
-        &mut self,
-        record: impl FnOnce(&mut Self) -> Option<T>,
-    ) -> Option<(Self, T)> {
-        let mut sibling = Self::with_budget(self.budget.clone());
-        let Some(kept) = record(&mut sibling) else {
-            self.budget.adopt_error_from(&sibling.budget);
-            return None;
-        };
-        self.budget = sibling.budget.clone();
-        Some((sibling, kept))
-    }
-
     pub(crate) fn with_budget(budget: crate::record::budget::RecordingBudget) -> Self {
         Self {
             budget,
@@ -1029,7 +1089,7 @@ impl DrawSegment {
         }
     }
     /// Clears every arena while retaining their heap capacities, attaching a
-    /// new frame or sibling budget.
+    /// new budget.
     pub(crate) fn clear_for_reuse(&mut self, budget: crate::record::budget::RecordingBudget) {
         self.budget = budget;
         self.takes_stripes = false;
@@ -1276,10 +1336,6 @@ impl DrawSegment {
         add(self.placed_glyph_batch.instances.charged_footprint());
         (bytes, elems)
     }
-    pub(crate) fn seal(self) -> SealedSegment {
-        Box::new(self).seal_boxed()
-    }
-
     /// Seals an already-boxed segment with zero allocation.
     pub(crate) fn seal_boxed(mut self: Box<Self>) -> SealedSegment {
         if self.record_error.is_none() {
@@ -1299,7 +1355,12 @@ impl DrawSegment {
             DrawRun::CachedImage(range) => {
                 (self.cached_images.get(range.start)).map(|draw| draw.mode)
             }
-            gradient => (self.gradient_spans(gradient).next()).map(|(_, span)| span.blend),
+            gradient => match self.gradient_spans(gradient).next() {
+                Some((_, span)) if span.form == GradientForm::WholePixels => {
+                    return EdgeBlend::Absent;
+                }
+                first => first.map(|(_, span)| span.blend),
+            },
         };
         mode.map_or(EdgeBlend::Folded, EdgeBlend::of)
     }
@@ -1408,6 +1469,7 @@ impl DrawSegment {
                         as u16,
                     ink,
                     form: clip.form(),
+                    shares_copy: false,
                 },
             );
         }
@@ -1541,10 +1603,10 @@ impl DrawSegment {
         runs: &mut crate::record::budget::BudgetVec<GradientRun>,
         scissor: ScissorRect,
         blend: BlendMode,
-        mesh: Option<std::ops::Range<u32>>,
+        form: GradientForm,
         single_coverage: crate::device::samples::SingleCoverage,
     ) {
-        Self::push_gradient_span(budget, runs, scissor, blend, 1, mesh, single_coverage);
+        Self::push_gradient_span(budget, runs, scissor, blend, 1, form, single_coverage);
     }
 
     /// [`Self::push_gradient_run`] for `count` instances at once (one for a
@@ -1556,35 +1618,29 @@ impl DrawSegment {
         scissor: ScissorRect,
         blend: BlendMode,
         count: u32,
-        mesh: Option<std::ops::Range<u32>>,
+        form: GradientForm,
         single_coverage: crate::device::samples::SingleCoverage,
     ) {
         if budget.has_failed() {
             return;
         }
-        if mesh.is_none()
-            && single_coverage == crate::device::samples::SingleCoverage::NotNeeded
-            && let Some(last) = runs.last_mut()
-            && last.mesh.is_none()
-            && last.single_coverage == crate::device::samples::SingleCoverage::NotNeeded
-            && last.scissor == scissor
-            && last.blend == blend
+        let start = runs.last().map_or(0, |r| r.start + r.count);
+        let run = GradientRun {
+            scissor,
+            blend,
+            start,
+            count,
+            form,
+            single_coverage,
+        };
+        if let Some(last) = runs.last_mut()
+            && last.scissor == run.scissor
+            && last.is_drawn_like(&run)
         {
-            last.count += count;
+            last.count += run.count;
             return;
         }
-        let start = runs.last().map_or(0, |r| r.start + r.count);
-        runs.push(
-            budget,
-            GradientRun {
-                scissor,
-                blend,
-                start,
-                count,
-                mesh,
-                single_coverage,
-            },
-        );
+        runs.push(budget, run);
     }
 
     /// Whether this segment records nothing at all.
@@ -1615,51 +1671,6 @@ impl Default for DrawSegment {
     }
 }
 
-/// A single draw mixed with a copy of what is under it.
-///
-/// Recorded (by [`crate::record::batches::DrawBatcher::add_tessellated_with_key`] for a shape)
-/// where no blend state of the device draws the paint's mode
-/// (`BlendSources::draws_in_place`). Instead
-/// of batching the shape into the current `DrawSegment`, the shape's geometry is isolated here
-/// and rendered offscreen at replay time, so that `flush_advanced_layer` can read the backdrop
-/// and compute the blend.
-///
-/// ## Record-side contract
-///
-/// `AdvancedShapeOp` derives `Clone` like [`DrawSegment`]: it holds CPU data
-/// only, and a `PooledTexture` field (the one `!Clone` texture type here)
-/// cannot be added without the derive failing. See `DrawSegment`'s doc for
-/// what that does and does not prove.
-///
-/// ## AA note
-///
-/// The tessellated geometry draws into its offscreen target in a four-sample
-/// pass that resolves into it (ADR-0454 §2), so its edges are smoothed before
-/// the blend reads them.
-#[derive(Clone)]
-pub(crate) struct AdvancedShapeOp {
-    /// Tessellated geometry for this shape (vertices already baked to device
-    /// space; indices relative to segment-local base).
-    pub(crate) segment: SealedSegment,
-    /// The mode the shape is mixed with the backdrop by.
-    pub(crate) mode: BlendMode,
-    /// Device-space AABB of the producer's coverage in device pixels.
-    ///
-    /// For tessellated shapes: computed as the AABB of `segment.vertices[*].position`
-    /// (baked to device space at record time).
-    ///
-    /// For gradient and image producers: the transformed quad/rect or union of
-    /// tile/sprite destination rects in device space (no vertex array is stored for
-    /// these instanced producers).
-    ///
-    /// Used by `flush_advanced_layer` for the backdrop-copy region, the `src_uv`
-    /// remap, and the damage-straddle guard.
-    pub(crate) device_bounds: Rect<f64>,
-    /// The frame graph stage the lowering declared for the foreground
-    /// (ADR-0429); `None` until the frame that replays it lowers it.
-    pub(crate) stage: Option<StageId>,
-}
-
 /// How a segment shows a path shadow.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ShownShadow {
@@ -1674,7 +1685,7 @@ pub(crate) struct ShownShadow {
 /// tinted at its offset (ADR-0428), for a path no analytic shadow instance
 /// fits.
 ///
-/// CPU data only, like [`AdvancedShapeOp`]: the GPU passes and their textures
+/// CPU data only, like [`DrawSegment`]: the GPU passes and their textures
 /// are made at replay (`GpuReplay::replay_path_shadows`).
 #[derive(Clone)]
 pub(crate) struct PathShadowOp {
@@ -1710,23 +1721,17 @@ pub(crate) struct PathShadowOp {
 // ─── Draw item (top-level ordering enum) ─────────────────────────────────────
 
 /// An item in the draw order list: a segment of batched commands, or an item
-/// a pass of its own draws (a backdrop, a layer, an advanced shape, a shadow,
+/// a pass of its own draws (a backdrop, a layer, a shadow,
 /// a filter, a 3D scene).
 pub(crate) enum DrawItem {
     /// An ordered read/filter/write of the current attachment, before subsequent children.
     Backdrop(BackdropOp),
     /// A segment of instanced/tessellated/gradient draw commands.
     Segment(SealedSegment),
-    /// An opacity layer: a group of draw items to render offscreen and composite
-    /// with the given alpha. Created by `save_layer`/`restore_layer`.
+    /// A layer: a group of draw items to render offscreen and composite with the given alpha and mode. Created by
+    /// `save_layer` and `restore_layer`, and for a single draw under a mode that reads what is under it
+    /// (`FramePainter::mix_apart`).
     OpacityLayer(PendingOpacityLayer),
-    /// A single draw mixed with a copy of what is under it, under a mode no blend state of the
-    /// device draws.
-    ///
-    /// Isolated from its surrounding `DrawSegment` at record time so that
-    /// `GpuReplay::submit` can render it to an offscreen foreground and call
-    /// `flush_advanced_layer` for the backdrop-compositing pass.
-    AdvancedShape(AdvancedShapeOp),
     /// A path's blurred drop shadow, drawn at replay by a `RenderGraph` chain
     /// of mask, two blur passes and a tinted composite (ADR-0428).
     PathShadow(PathShadowOp),
@@ -1734,12 +1739,13 @@ pub(crate) enum DrawItem {
     ///
     /// The content segment is rendered to a full-viewport pooled offscreen at
     /// replay time, the pass chain is applied (ping-pong, ≤2 live textures),
-    /// and the filtered result is composited at `output_support` via the existing
-    /// premultiplied offscreen composite seam (`flush_texture_batch_premultiplied_with_mode_and_clip`).
+    /// and a segment shows the filtered result over `output_support`.
     ///
     /// Z-order is the insertion position in `draw_order`: every earlier item
     /// is on the target before the filter result is composited over it.
     Filter(Box<FilterOp>),
+    /// Another part of the picture an earlier [`Self::Filter`] of the same list draws.
+    PicturePart(PicturePart),
     /// `3D-in-2D` PBR viewport (`Scene3d`) or `2D-in-3D` perspective card group (`CardScene3d`).
     Spatial(crate::record::spatial::SpatialOp),
 }
@@ -1749,12 +1755,11 @@ impl DrawItem {
     /// attachment as it is.
     pub(crate) fn is_shown_by_a_segment(&self) -> bool {
         match self {
-            Self::OpacityLayer(layer) => layer.shown_as.is_some(),
+            Self::OpacityLayer(layer) => !layer.shown_as.is_empty(),
             Self::Filter(op) => op.shown_as.is_some(),
             Self::PathShadow(op) => op.shown_as.is_some(),
-            Self::Segment(_) | Self::Backdrop(_) | Self::AdvancedShape(_) | Self::Spatial(_) => {
-                false
-            }
+            Self::Spatial(op) => op.shown_as.is_some(),
+            Self::Segment(_) | Self::Backdrop(_) | Self::PicturePart(_) => false,
         }
     }
 }
@@ -1771,6 +1776,9 @@ pub(crate) struct BackdropOp {
     /// The filter's device passes, in the order they run over the one copy
     /// of the backdrop (ADR-0468); inline for the usual single step.
     pub(crate) chain: SmallVec<[ImageFilterPass; 1]>,
+    /// What its quad does to the texels the chain makes: the matrices of colours that ended the chain, of a pane drawn
+    /// over what is there with no lens, whose shader reads no filter.
+    pub(crate) coloring: Option<Box<ImageColoring<QuadFilter>>>,
     pub(crate) blend: BlendMode,
     /// How the pane bends what it shows, if it is one of glass. It is then drawn over what is there,
     /// whatever `blend` says.
@@ -1840,9 +1848,9 @@ impl BackdropOp {
 ///
 /// Created by [`crate::painter::FramePainter::restore_layer`] when opacity < 1.0.
 /// During [`crate::painter::FramePainter::render`], the contained segments are
-/// flushed into the content transient the frame graph bound to its stage, its
-/// filter chain runs, and the last texture is composited onto
-/// its attachment with the layer opacity applied as tint alpha (ADR-0429).
+/// flushed into the content transient the frame graph bound to its stage, and the
+/// quad that composites it onto its attachment applies the layer's filters and then
+/// its opacity as tint alpha (ADR-0429).
 // Nested draw payloads are not debug-derived.
 pub(crate) struct PendingOpacityLayer {
     /// Draw items accumulated between save_layer and restore_layer
@@ -1865,14 +1873,10 @@ pub(crate) struct PendingOpacityLayer {
     /// the paint's mode, Porter-Duff or advanced, for `saveLayer` with an
     /// explicit one.
     pub(crate) blend: BlendMode,
-    /// The last of its filters, where the quad that shows it applies them (`record::layer_share`).
-    pub(crate) coloring: Option<Box<crate::record::image_source::ImageColoring>>,
-    /// Color-filter chain applied to the rendered layer before compositing.
+    /// The colour filters of the layer, which the quad that shows it applies first to last (ADR-0429 §4): at most
+    /// [`MOST_QUAD_FILTERS`](crate::record::image_source::MOST_QUAD_FILTERS).
     ///
-    /// Forwarded from [`SavedLayer::filters`](crate::record::compositor::SavedLayer::filters) at restore time. Empty chain =
-    /// plain premultiplied composite (the common fast path). Folded left-to-right
-    /// in `flush_opacity_layer`, each filter into the step the frame graph
-    /// bound to it (ADR-0429).
+    /// Forwarded from [`SavedLayer::filters`](crate::record::compositor::SavedLayer::filters) at restore time.
     pub(crate) filters: LayerFilterChain,
     /// The SDF clip applied to this layer's COMPOSITE: a
     /// `Clip::AntiAliasWithSaveLayer` layer's clip, or the clip a
@@ -1884,9 +1888,9 @@ pub(crate) struct PendingOpacityLayer {
     pub(crate) composite_clip: Option<GroupClip>,
     /// Which half of a layer with a native view in it this is, if one.
     pub(crate) half: Option<super::compositor::GroupHalf>,
-    /// Its number where a segment draws its quads (`record::content_place`), so that its own turn draws
-    /// nothing into the attachment.
-    pub(crate) shown_as: Option<ShownContent>,
+    /// Its numbers where a segment draws its quads (`record::content_place`), so that its own turn draws
+    /// nothing into the attachment: its own, and those of the layers inside others that share its target.
+    pub(crate) shown_as: SmallVec<[ShownContent; 1]>,
     /// The target it draws in, once the frame is recorded, of a layer that may draw with others.
     pub(crate) shared: Option<SharedTarget>,
     /// The frame graph stages the lowering declared for the layer

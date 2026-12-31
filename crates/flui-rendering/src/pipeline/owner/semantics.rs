@@ -22,6 +22,7 @@
 
 use flui_foundation::arena::{FrameArena, FrameBox, FrameVec};
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
+use flui_foundation::work_track::WorkKind;
 use flui_foundation::{RenderId, TextDirection};
 use flui_semantics::{SemanticsConfiguration, SemanticsRegions, SemanticsTree};
 use rustc_hash::FxHashMap;
@@ -47,12 +48,14 @@ mod collections;
 #[cfg(any(test, feature = "testing"))]
 mod full_walk_check;
 mod kept;
+mod laid_out;
 mod marks;
 mod placing;
 mod presented;
 mod ranked;
 mod regions;
 mod revealed;
+mod runs;
 mod text_runs;
 
 #[cfg(any(test, feature = "testing"))]
@@ -64,12 +67,14 @@ use clips::{
 use collections::reconcile_collections;
 #[cfg(any(test, feature = "testing"))]
 use full_walk_check::walk_the_whole_tree;
-use kept::{ChildPlace, KeptNode, KeptSubtrees, SubtreeRecord, Surroundings};
+use kept::{ChildPlace, KeptNode, KeptSubtrees, Shared, SubtreeRecord};
+use laid_out::Arrangement;
 use marks::{InPlace, MarkedChildren, MarkedPaths, walk_marked_children};
 use placing::{Placement, place, replace_tree};
 use ranked::RankedFragments;
 pub(super) use regions::RegionIdentities;
 use regions::{AssemblyCallbacks, AssemblyRegions, RegionPlacement, RegionSource, SemanticsSource};
+use runs::{RunsWalk, TakenRun, take_apart};
 
 // ============================================================================
 // Semantics phase: run_semantics
@@ -93,6 +98,17 @@ impl PipelineOwner {
         )
         .entered();
 
+        // A pass that finds nothing marked assembles nothing, and is no work to tell of.
+        let assembles = self.scheduler.semantics_queue_len() > 0
+            || self.semantics_root_vacated
+            || self
+                .semantics_owner
+                .as_ref()
+                .is_some_and(|owner| owner.tree().is_empty());
+        let track = assembles.then(|| self.work_track.upgrade()).flatten();
+        let _pass = track
+            .as_deref()
+            .map(|track| track.open_pass(WorkKind::Semantics, "semantics"));
         self.scheduler.enter_phase(PhaseKind::Semantics);
         // Assembly runs authored code (configurations, Flow delegates). Every
         // return leaves the phase itself; an unwind leaves it here, so a host
@@ -165,7 +181,15 @@ impl PipelineOwner {
                 if assemble_afresh {
                     self.semantics_regions.kept.clear();
                 } else {
-                    marks.find(render_tree, marked());
+                    let laid_out = self.scheduler.laid_out_for_semantics();
+                    marks.find(
+                        render_tree,
+                        marked().filter(|&id| !self.scheduler.is_marked_by_layout_alone(id)),
+                        laid_out
+                            .iter()
+                            .copied()
+                            .filter(|&id| render_tree.contains(id)),
+                    );
                 }
                 let kept = &self.semantics_regions.kept;
                 let last = kept.describe_the_tree().then(|| LastPass {
@@ -315,9 +339,13 @@ struct BuiltSemanticsNode<'f> {
     reveal_rect: Rect<f64>,
     /// A child past `rect` is off screen: see [`PendingSemanticsNode::form`].
     clips_children: bool,
-    /// Everything below the node, merged content included, lies inside the
+    /// Everything shown below the node, merged content included, lies inside the
     /// rect of the node above it: see [`PendingSemanticsNode::form`].
     contained: bool,
+    /// The paint clips leave something of `rect`: see [`ClippedRect::is_shown`].
+    is_shown: bool,
+    /// See [`NodeFacts::follows_clips`](kept::NodeFacts::follows_clips).
+    follows_clips: bool,
     /// See [`PendingSemanticsNode::is_popup`].
     is_popup: bool,
     /// The label is read in parts, which are the children: the first stands for the node where it is
@@ -353,34 +381,52 @@ enum SemanticsChild<'f> {
     Built(FrameBox<'f, BuiltSemanticsNode<'f>>),
     /// Left in the arena by it, with all below.
     Kept(KeptNode),
+    /// Several nodes of neighbouring render nodes, left there together.
+    Run(TakenRun),
 }
 
 impl SemanticsChild<'_> {
-    fn rect(&self) -> &Rect<f64> {
-        match self {
-            Self::Built(built) => &built.rect,
-            Self::Kept(kept) => &kept.rect,
-        }
-    }
-
     fn reveal_rect(&self) -> &Rect<f64> {
         match self {
             Self::Built(built) => &built.reveal_rect,
             Self::Kept(kept) => &kept.reveal_rect,
+            Self::Run(_) => unreachable!("BUG: a run is taken apart before its nodes are ordered"),
         }
     }
 
-    fn contained(&self) -> bool {
+    /// Whether the clips leave something of it, or of one of a run.
+    fn is_shown(&self) -> bool {
         match self {
-            Self::Built(built) => built.contained,
-            Self::Kept(kept) => kept.facts.contained,
+            Self::Built(built) => built.is_shown,
+            Self::Kept(kept) => kept.facts.is_shown,
+            Self::Run(run) => run.is_shown(),
         }
+    }
+
+    /// Whether the clips leave something of it, and of each of a run.
+    fn is_all_shown(&self) -> bool {
+        match self {
+            Self::Run(run) => run.is_all_shown(),
+            one => one.is_shown(),
+        }
+    }
+
+    /// Whether AccessKit's filter, leaving the node out with all below it where it lies outside
+    /// `rect`, leaves out nothing painted in `rect`.
+    fn may_be_left_out_of(&self, rect: &Rect<f64>) -> bool {
+        let (own, is_shown, contained) = match self {
+            Self::Built(built) => (&built.rect, built.is_shown, built.contained),
+            Self::Kept(kept) => (&kept.rect, kept.facts.is_shown, kept.facts.contained),
+            Self::Run(run) => return run.may_be_left_out_of(rect),
+        };
+        !is_nothing(own) && (!is_shown || is_inside(own, rect)) && contained
     }
 
     fn holds_popup(&self) -> bool {
         match self {
             Self::Built(built) => built.holds_popup,
             Self::Kept(kept) => kept.facts.holds_popup,
+            Self::Run(_) => false,
         }
     }
 
@@ -388,6 +434,7 @@ impl SemanticsChild<'_> {
         match self {
             Self::Built(built) => built.declares_position(),
             Self::Kept(kept) => kept.facts.declares_position,
+            Self::Run(_) => false,
         }
     }
 }
@@ -405,7 +452,7 @@ fn retire_rejected_tree(assembled: Assembled<'_>) {
     while let Some(node) = nodes.pop() {
         nodes.extend(node.children.into_iter().filter_map(|child| match child {
             SemanticsChild::Built(built) => Some(*built),
-            SemanticsChild::Kept(_) => None,
+            SemanticsChild::Kept(_) | SemanticsChild::Run(_) => None,
         }));
         node.config.retire(&mut recovery.scope());
     }
@@ -421,15 +468,21 @@ struct PendingSemanticsNode<'f> {
     /// clip inside its rect.
     clip_inside: bool,
     children: FrameVec<'f, SemanticsChild<'f>>,
-    /// The content merged into the node, which has no node of its own, lies
+    /// The content merged into the node, which has no node of its own, lies, where it is shown,
     /// inside its rect.
     absorbed_inside: bool,
+    /// The clips the walk started under decide nothing about the node but what is left of its rect:
+    /// what is merged into it lies inside its unclipped rect, so `absorbed_inside` holds wherever they
+    /// cut, and no clip in between narrows it.
+    follows_clips: bool,
     /// What is read in place of the node's label where the node is formed; merged into an ancestor,
     /// it gives the label and these are dropped.
     label_parts: FrameVec<'f, SemanticsChild<'f>>,
     /// The node is the page of a popup, shown past whatever holds it (ADR-0536 §6): no node
     /// above clips its children, nor is hidden with it.
     is_popup: bool,
+    /// The paint clips leave something of `rect`: see [`ClippedRect::is_shown`].
+    is_shown: bool,
     /// The clips hide this node's own rect. The hidden flag belongs to the
     /// node it forms, not to its configuration: merged into an ancestor, it
     /// says nothing about the ancestor, whose own rect decides.
@@ -437,32 +490,32 @@ struct PendingSemanticsNode<'f> {
 }
 
 impl<'f> PendingSemanticsNode<'f> {
-    /// The node as published. It clips its children when everything below it
-    /// lies under a paint clip inside its rect and each child has an area and is
-    /// contained: everything below the child, at any depth, merged content
-    /// included, lies inside the rect of the node above it. That is a
-    /// scrollable's content past its viewport, which Flutter marks
+    /// The node as published. It clips its children when every child has an area
+    /// and is contained, the shown ones lie inside the rect of the node, and
+    /// either a child is past the paint clip or the clip itself lies inside the
+    /// rect. A child is contained when everything shown below it, at any depth,
+    /// merged content included, lies inside the rect of the node above it. That
+    /// is a scrollable's content past its viewport, which Flutter marks
     /// `isHidden`, and AccessKit's filter leaves it out of navigation except
     /// the first child past each edge, which a reader moves to in order to
     /// scroll it in.
     ///
-    /// The clip of the slot of the node a descendant sits under holds it, as
-    /// clips only narrow on the way down. AccessKit leaves out the whole
-    /// subtree of a node whose bounds miss its clipping parent's, and it
-    /// judges a node against its nearest ancestor that its filter keeps,
-    /// looking through generic containers. Containment makes any node it
-    /// leaves out lie, with everything below it, outside the node's rect,
-    /// which holds the clip, so nothing it leaves out is painted, however the
-    /// filter flattens the tree. Content laid out in a row past the edge but
-    /// translated back into view, or text a row merges that overflows it,
-    /// keeps the flag off. So does a list that fills only part of its
-    /// viewport (under a header, inside padding), whose rect is smaller than
-    /// the viewport's clip
-    /// ([gaps](../../../../../docs/gaps.md#a-list-that-fills-part-of-its-viewport-publishes-its-whole-cache-to-a-screen-reader)).
+    /// AccessKit leaves out the whole subtree of a node whose bounds miss its
+    /// clipping parent's, and it judges a node against its nearest ancestor
+    /// that its filter keeps, looking through generic containers. A shown node
+    /// lies, up to the clipping one, in shown nodes only, as clips only narrow
+    /// on the way down and a node's rect is what the clip leaves of it. So a
+    /// node outside the rect has nothing shown below it, however the filter
+    /// flattens the tree. The clip itself may reach past the rect: that of a
+    /// list under a header or inside padding does. Content laid out in a row
+    /// past the edge but translated back into view, or text a row merges that is
+    /// shown past it, keeps the flag off.
     ///
     /// A child with an empty or non-finite rect keeps the flag off: AccessKit
     /// counts a child with no area as outside its clipping parent and drops
-    /// it unless a sibling next to it lies inside.
+    /// it unless a sibling next to it lies inside. For the same reason one child at
+    /// least is shown: where none is, no child has such a sibling, and a reader would
+    /// find nothing to move to.
     fn form(mut self) -> SemanticsChild<'f> {
         let label_in_parts = !self.label_parts.is_empty();
         if label_in_parts {
@@ -481,19 +534,14 @@ impl<'f> PendingSemanticsNode<'f> {
         if self.hidden_by_clip && !holds_popup {
             self.config.set_hidden(true);
         }
-        let contained = self.absorbed_inside
-            && !holds_popup
-            && self.children.iter().all(|child| {
-                !is_nothing(child.rect())
-                    && is_inside(child.rect(), &self.rect)
-                    && child.contained()
-            });
-        let clips_children = self.clip_inside
-            && !self.children.is_empty()
-            && self
-                .children
-                .iter()
-                .all(|child| !is_nothing(child.rect()) && child.contained());
+        let holds_all_shown = self
+            .children
+            .iter()
+            .all(|child| child.may_be_left_out_of(&self.rect));
+        let contained = self.absorbed_inside && !holds_popup && holds_all_shown;
+        let clips_children = holds_all_shown
+            && self.children.iter().any(SemanticsChild::is_shown)
+            && (self.clip_inside || self.children.iter().any(|child| !child.is_all_shown()));
         let arena = *self.children.allocator();
         let node = BuiltSemanticsNode {
             source: self.source,
@@ -502,6 +550,8 @@ impl<'f> PendingSemanticsNode<'f> {
             reveal_rect: self.reveal_rect,
             clips_children,
             contained,
+            is_shown: self.is_shown,
+            follows_clips: self.follows_clips && !holds_popup && self.children.is_empty(),
             label_in_parts,
             is_popup: self.is_popup,
             holds_popup,
@@ -516,6 +566,18 @@ impl<'f> PendingSemanticsNode<'f> {
 enum SemanticsFragment<'f> {
     Pending(FrameBox<'f, PendingSemanticsNode<'f>>),
     Formed(SemanticsChild<'f>),
+}
+
+impl SemanticsFragment<'_> {
+    /// Says that a clip in between narrows the node besides those the nodes above it are under.
+    fn lies_under_a_clip_of_its_own(&mut self) {
+        match self {
+            Self::Pending(pending) => pending.follows_clips = false,
+            Self::Formed(SemanticsChild::Built(built)) => built.follows_clips = false,
+            Self::Formed(SemanticsChild::Kept(kept)) => kept.facts.follows_clips = false,
+            Self::Formed(SemanticsChild::Run(run)) => run.lies_under_a_clip_of_its_own(),
+        }
+    }
 }
 
 /// What a walked subtree has to do with the node above it.
@@ -536,6 +598,15 @@ struct SemanticsFragments<'f> {
 }
 
 impl<'f> SemanticsFragments<'f> {
+    /// Whether these are few enough nodes for an only child to be recorded with them.
+    fn are_few(&self) -> bool {
+        let nodes = self.nodes.iter().map(|fragment| match fragment {
+            SemanticsFragment::Formed(SemanticsChild::Run(run)) => run.len(),
+            _ => 1,
+        });
+        nodes.sum::<usize>() <= FEW_NODES
+    }
+
     /// No fragment and no barrier; allocates nothing.
     fn none(arena: &'f FrameArena) -> Self {
         Self {
@@ -719,7 +790,8 @@ fn extract_formed_root<'f>(
         Some(SemanticsFragment::Formed(SemanticsChild::Built(root_node))) => Ok(root_node),
         // The root is a child of no node, so nothing of the last pass stands for it.
         Some(
-            SemanticsFragment::Formed(SemanticsChild::Kept(_)) | SemanticsFragment::Pending(_),
+            SemanticsFragment::Formed(SemanticsChild::Kept(_) | SemanticsChild::Run(_))
+            | SemanticsFragment::Pending(_),
         ) => Err(SemanticsError::PendingRoot { root }),
         None => Err(SemanticsError::InvalidRootFragmentCount { actual: 0 }),
     }
@@ -831,6 +903,9 @@ struct PresentedChild<'a> {
     /// To the window.
     transform: Matrix4,
     clips: SemanticsClips,
+    /// The child stands an offset away in its parent's space, under the parent's own clips: all that
+    /// is above it is the same as for each other child of which this is so.
+    is_only_offset: bool,
     /// The clips of the child's slot alone.
     slot_paint: Option<Rect<f64>>,
     slot_semantics: Option<SemanticsClip>,
@@ -865,7 +940,8 @@ fn present_child<'a>(
     {
         return None;
     }
-    let child_transform = child_transform(tree, node, (child_id, child), child_slot, transform)?;
+    let (child_transform, is_offset) =
+        child_transform(tree, node, (child_id, child), child_slot, transform)?;
     // A popup is shown whole on a surface of its own: no clip above it takes anything from it
     // (ADR-0536 §6).
     if child.is_popup_boundary() {
@@ -873,6 +949,7 @@ fn present_child<'a>(
             node: child,
             transform: popup_placement(&child_transform)?,
             clips: SemanticsClips::default(),
+            is_only_offset: false,
             slot_paint: None,
             slot_semantics: None,
         });
@@ -882,6 +959,7 @@ fn present_child<'a>(
         node: child,
         transform: child_transform,
         clips: clips.descend(slot_paint, slot_semantics),
+        is_only_offset: is_offset && slot_paint.is_none() && slot_semantics.is_none(),
         slot_paint,
         slot_semantics,
     })
@@ -918,6 +996,8 @@ fn build_semantics_fragments_impl<'f>(
                     reveal_rect: Rect::ZERO,
                     clips_children: false,
                     contained: true,
+                    is_shown: true,
+                    follows_clips: false,
                     label_in_parts: false,
                     is_popup: false,
                     holds_popup: false,
@@ -936,7 +1016,9 @@ fn build_semantics_fragments_impl<'f>(
     regions.described += 1;
     let mut config = describe_semantics_configuration(node, regions);
     // The runs regions may hold are the authored ones, transformed or not.
-    let authored_runs = config.text_content().map(|content| content.runs().len());
+    let authored_runs = config
+        .text_content()
+        .map(flui_semantics::TextContent::run_count);
     // Runs are laid out in the declaring render object's space; its node is
     // published in the window's.
     if let Some(content) = config.text_content() {
@@ -960,6 +1042,7 @@ fn build_semantics_fragments_impl<'f>(
             Rect::ZERO,
             ClippedRect {
                 rect: Rect::ZERO,
+                is_shown: false,
                 hidden: false,
                 dropped: true,
             },
@@ -975,12 +1058,30 @@ fn build_semantics_fragments_impl<'f>(
         blocks_user_actions,
     };
 
+    // A node a layout went through that says nothing of itself: how it holds its children is all
+    // there is to it.
+    let is_laid_out = walk.last.is_some_and(|last| last.marks.is_laid_out(id));
+    let says_nothing = is_laid_out
+        && !decisions.contributes
+        && !clipped.dropped
+        && !decisions.child_context.may_be_completed_above
+        && !config.blocks_previous_siblings()
+        && stamped_semantic_index(node).is_none()
+        && regions_of(node).iter().next().is_none();
+    let stands_laid_out = |last: LastPass<'_>, regions: &AssemblyRegions<'_>| {
+        says_nothing
+            && last.subtrees.arrangement(id).is_some_and(|arrangement| {
+                let presents = presents_children(id, node, regions.paint_poison);
+                arrangement.stands(walk, last, (id, node), reveal_rect, &handed_down, presents)
+            })
+    };
     // Where nothing changed about the node but below it, only that is walked.
     let mut walked_ahead = Vec::new_in(regions.arena);
-    if let Some(last) = walk
-        .last
-        .filter(|last| is_where_it_was && !last.marks.is_marked(id))
-    {
+    if let Some(last) = walk.last.filter(|&last| {
+        is_where_it_was
+            && !last.marks.is_marked(id)
+            && (!is_laid_out || stands_laid_out(last, regions))
+    }) {
         match walk_marked_children(walk, last, id, node, &handed_down, regions) {
             MarkedChildren::Stand => return Some(Contribution::AsBefore),
             MarkedChildren::Changed(children) => walked_ahead = children,
@@ -988,14 +1089,7 @@ fn build_semantics_fragments_impl<'f>(
     }
 
     regions.visited.insert(id);
-    let authored = match node {
-        RenderNode::Box(entry) => entry
-            .render_object()
-            .semantics_regions(entry.state().geometry().unwrap_or(Size::ZERO)),
-        RenderNode::Sliver(entry) => entry
-            .render_object()
-            .semantics_regions(entry.state().absolute_paint_size()),
-    };
+    let authored = regions_of(node);
     for region in authored.iter() {
         regions.callbacks.retain(&region.config);
     }
@@ -1010,6 +1104,7 @@ fn build_semantics_fragments_impl<'f>(
     // down, so the clip of the slot a descendant sits under holds it. A
     // region lies under the node's own clip.
     let inside_rect = |clip: Option<Rect<f64>>| clip.is_some_and(|clip| lies_in(&clip, &rect));
+    let mut arrangement = says_nothing.then(|| Arrangement::at(reveal_rect));
     let mut clip_inside = authored.iter().next().is_none() || inside_rect(clips.paint);
     let mut children_block_previous = append_region_fragments(
         &mut listed,
@@ -1034,9 +1129,36 @@ fn build_semantics_fragments_impl<'f>(
         // many nodes would cost as much to keep as each of its subtrees does.
         let may_keep = !decisions.child_context.may_be_completed_above;
         let branches = node.children().len() > 1;
-        let keeps_each = branches || walk.last.is_some_and(|last| last.marks.is_marked(id));
-        let mut siblings_surroundings: Option<Rc<Surroundings>> = None;
+        let keeps_each =
+            branches || is_laid_out || walk.last.is_some_and(|last| last.marks.is_marked(id));
+        let mut shared: Option<Shared> = None;
+        let mut runs = (may_keep && among.peek().is_none())
+            .then(|| RunsWalk::over(walk, id, node))
+            .flatten();
+        let mut taken_up_to = 0;
         for (child_slot, &child_id) in node.children().iter().enumerate() {
+            if child_slot < taken_up_to {
+                continue;
+            }
+            if let Some(runs) = runs.as_mut().filter(|_| RunsWalk::starts_at(child_slot)) {
+                runs.close(listed.as_slice(), &handed_down);
+                let taken = walk
+                    .last
+                    .and_then(|last| runs.take(walk, last, (id, node), child_slot, &handed_down));
+                if let Some((run, reached, children)) = taken {
+                    regions.kept_subtrees += children;
+                    regions.kept_in_runs += children;
+                    clip_inside &= inside_rect(clips.paint);
+                    reach.add_child(&reached, None, None);
+                    listed.start(0);
+                    if run.len() > 0 {
+                        listed.push(SemanticsFragment::Formed(SemanticsChild::Run(run)));
+                    }
+                    taken_up_to = RunsWalk::end_of(child_slot);
+                    continue;
+                }
+                runs.open(child_slot, listed.as_slice().len());
+            }
             if among
                 .peek()
                 .is_some_and(|entry| entry.before_child <= child_slot)
@@ -1062,32 +1184,38 @@ fn build_semantics_fragments_impl<'f>(
             };
             clip_inside &= inside_rect(child.clips.paint);
             let above = handed_down.for_child(&child);
-            let (surroundings, at) = Surroundings::split(&above);
+            if let Some(arrangement) = &mut arrangement {
+                arrangement.note(child_id, &child, &above, !branches);
+            }
+            let record = walk
+                .last
+                .filter(|_| may_keep)
+                .and_then(|last| last.subtrees.record(child_id));
             let keeps_this = may_keep
                 && (keeps_each
-                    || walk.last.is_some_and(|last| {
-                        last.marks.is_marked(child_id) || last.subtrees.knows(child_id)
-                    }));
-            // The surroundings as a record before has them, a sibling's or the child's own.
-            let recorded = siblings_surroundings
-                .take()
-                .filter(|recorded| keeps_this && **recorded == surroundings)
-                .or_else(|| {
-                    let last = walk.last.filter(|_| keeps_this)?;
-                    last.subtrees.recorded(child_id, &surroundings)
-                });
-            let place = keeps_this.then(|| ChildPlace {
+                    || record.is_some()
+                    || walk.last.is_some_and(|last| last.marks.is_marked(child_id)));
+            shared = keeps_this
+                .then(|| Shared::with(shared.take(), &above, child.is_only_offset, record))
+                .flatten();
+            let place = keeps_this.then_some(ChildPlace {
                 id: child_id,
                 node: child.node,
                 parent: id,
-                surroundings: recorded.as_deref().unwrap_or(&surroundings),
-                at,
+                above: &above,
+                shared: shared.as_ref(),
+                record,
             });
             let last = place.zip(walk.last);
-            let kept = last.and_then(|(place, last)| last.subtrees.take(place, last, arena));
-            let fragments = if let Some(kept) = kept {
+            let kept = last.and_then(|(place, last)| place.take(last, arena));
+            // A run of rows an edge cuts would be made for nothing: the next step cuts them elsewhere.
+            let is_whole = kept.as_ref().is_some_and(|kept| kept.cut.is_none());
+            let mut fragments = if let Some(kept) = kept {
                 regions.kept_subtrees += 1;
-                kept
+                if let Some(cut) = kept.cut {
+                    regions.staged.push((child_id, cut));
+                }
+                kept.fragments
             } else {
                 let ahead = walked_ahead.iter().position(|(id, _)| *id == child_id);
                 let contribution = match ahead {
@@ -1096,16 +1224,13 @@ fn build_semantics_fragments_impl<'f>(
                         walk,
                         child_id,
                         &above,
-                        last.is_some_and(|(place, last)| {
-                            last.subtrees.is_where_it_was(place, last.arena)
-                        }),
+                        last.is_some_and(|(place, last)| place.is_where_it_was(last)),
                         regions,
                     ),
                 };
                 match contribution {
                     Some(Contribution::AsBefore) => {
-                        let kept = last
-                            .and_then(|(place, last)| last.subtrees.read(place, last.arena, arena));
+                        let kept = last.and_then(|(place, last)| place.read(last.arena, arena));
                         match kept {
                             Some(_) => regions.kept_subtrees += 1,
                             None => regions.kept_too_much = true,
@@ -1114,13 +1239,14 @@ fn build_semantics_fragments_impl<'f>(
                     }
                     Some(Contribution::Fragments(fragments)) => {
                         let record = place
-                            .filter(|_| branches || fragments.nodes.len() <= FEW_NODES)
-                            .and_then(|place| {
-                                SubtreeRecord::of(place, &fragments, recorded.as_ref())
+                            .filter(|_| branches || fragments.are_few())
+                            .and_then(|place| SubtreeRecord::of(place, &fragments));
+                        if shared.is_none() {
+                            shared = record.as_ref().map(|record| {
+                                let surroundings = Rc::clone(record.surroundings());
+                                Shared::new(surroundings, &above, child.is_only_offset)
                             });
-                        siblings_surroundings = record
-                            .as_ref()
-                            .map(|record| Rc::clone(record.surroundings()));
+                        }
                         regions
                             .staged
                             .extend(record.map(|record| (child_id, record)));
@@ -1129,7 +1255,11 @@ fn build_semantics_fragments_impl<'f>(
                     None => SemanticsFragments::none(arena),
                 }
             };
-            siblings_surroundings = siblings_surroundings.or(recorded);
+            if child.slot_paint.is_some() || child.slot_semantics.is_some() {
+                for fragment in &mut fragments.nodes {
+                    fragment.lies_under_a_clip_of_its_own();
+                }
+            }
             reach.add_child(
                 &fragments.reach,
                 child.slot_paint.as_ref(),
@@ -1141,11 +1271,22 @@ fn build_semantics_fragments_impl<'f>(
                 listed.clear();
                 children_block_previous = true;
             }
-            listed.start(child.node.reading_rank());
+            let rank = child.node.reading_rank();
+            if let Some(runs) = &mut runs {
+                let is_whole = is_whole && rank == 0 && !fragments.blocks_previous_siblings;
+                runs.note(child_slot, &child, &fragments.reach, is_whole);
+            }
+            listed.start(rank);
             // Room for one fragment per child still to come, as a list sized for every child up
             // front would have; a child with several fragments grows it by doubling.
             let still_to_come = node.children().len() - child_slot - 1;
             listed.append(fragments.nodes, still_to_come);
+        }
+        if let Some(mut runs) = runs {
+            runs.close(listed.as_slice(), &handed_down);
+            regions
+                .runs
+                .extend(runs.finish(node).map(|runs| (id, runs)));
         }
     }
     // Those after the last child, and all of them where the node presents none: read among the
@@ -1181,6 +1322,9 @@ fn build_semantics_fragments_impl<'f>(
     let blocks_previous_siblings =
         config.blocks_previous_siblings() || (!decisions.forms_node && children_block_previous);
 
+    if let Some(arrangement) = arrangement {
+        regions.arranged.push((id, arrangement));
+    }
     // A node the semantics clip leaves nothing of publishes no node, but its
     // children have already been walked under their own clips above.
     if !decisions.contributes || clipped.dropped {
@@ -1248,14 +1392,29 @@ fn build_semantics_fragments_impl<'f>(
             SemanticsFragment::Pending(_) => None,
         }));
     }
-    let (children, absorbed_inside) = merge_child_fragments(
+    let Merged {
+        mut children,
+        absorbed_inside,
+        follows_clips,
+    } = merge_child_fragments(
         &mut config,
         &rect,
+        &reveal_rect,
         child_fragments,
         regions.built,
         decisions.children_merge_into_ancestor,
         decisions.child_context.names_a_control,
     );
+    if config.makes_document_selections() {
+        if let Some(last) = walk.last {
+            take_apart(&mut children, last.arena);
+        }
+        in_reading_order(
+            &mut children,
+            config.text_direction().unwrap_or_default(),
+            arena,
+        );
+    }
     // AFTER the fold, so this is a genuine fallback. An `IndexedSemantics` on
     // the item is a NON-boundary configuration absorbed by its nearest ancestor
     // boundary — the row — which happens in the merge above. Applying the
@@ -1274,7 +1433,9 @@ fn build_semantics_fragments_impl<'f>(
         children,
         label_parts,
         absorbed_inside,
+        follows_clips,
         is_popup: node.is_popup_boundary(),
+        is_shown: clipped.is_shown,
         hidden_by_clip: clipped.hidden,
     };
 
@@ -1336,7 +1497,8 @@ fn sole_control_it_names<'f>(
         SemanticsChild::Built(control) if is_named(&control.config) => {
             control.config.absorb_enclosing(config);
         }
-        SemanticsChild::Built(_) => return None,
+        // A run holds several nodes.
+        SemanticsChild::Built(_) | SemanticsChild::Run(_) => return None,
         SemanticsChild::Kept(kept) => {
             regions.kept_too_much |= walk
                 .last
@@ -1449,7 +1611,9 @@ fn append_region_fragments<'f>(
             children: Vec::new_in(regions.built),
             label_parts: Vec::new_in(regions.built),
             absorbed_inside: true,
+            follows_clips: true,
             is_popup: false,
+            is_shown: clipped.is_shown,
             hidden_by_clip: clipped.hidden,
         };
         fragments.push(if decisions.forms_node {
@@ -1461,14 +1625,25 @@ fn append_region_fragments<'f>(
     blocks_previous
 }
 
+/// What a node took of its fragments.
+struct Merged<'f> {
+    children: FrameVec<'f, SemanticsChild<'f>>,
+    /// See [`PendingSemanticsNode::absorbed_inside`].
+    absorbed_inside: bool,
+    /// See [`PendingSemanticsNode::follows_clips`].
+    follows_clips: bool,
+}
+
+/// Merges `fragments` into `config`, whose node shows `host` and is `unclipped` where nothing cuts it.
 fn merge_child_fragments<'f>(
     config: &mut SemanticsConfiguration,
     host: &Rect<f64>,
+    unclipped: &Rect<f64>,
     fragments: FrameVec<'f, SemanticsFragment<'f>>,
     built: &'f FrameArena,
     suppress_conflicts: bool,
     names_a_control: bool,
-) -> (FrameVec<'f, SemanticsChild<'f>>, bool) {
+) -> Merged<'f> {
     let conflicts = (!suppress_conflicts).then(|| {
         mark_configuration_conflicts(config, &fragments, names_a_control, fragments.allocator())
     });
@@ -1480,13 +1655,13 @@ fn merge_child_fragments<'f>(
     } else {
         Fold::Ordinary(config)
     };
-    let scratch = *fragments.allocator();
     let total = fragments.len();
     // Allocated on the first child that needs a list of its own: an absorbed pending node's
     // list is taken over instead, so a chain of absorbed nodes over many descendants moves one
     // list up the chain rather than copying it at each level.
     let mut children: FrameVec<'f, SemanticsChild<'f>> = Vec::new_in(built);
     let mut absorbed_inside = true;
+    let mut follows_clips = true;
 
     // The iterator holds the fragments' buffer, below the conflict marks: it is dropped after
     // them, so the arena frees both in the reverse order it handed them out.
@@ -1513,7 +1688,11 @@ fn merge_child_fragments<'f>(
             }
             SemanticsFragment::Pending(pending) => {
                 fold.absorb(&pending.config);
-                absorbed_inside &= pending.absorbed_inside && is_inside(&pending.rect, host);
+                absorbed_inside &= pending.absorbed_inside
+                    && (!pending.is_shown || is_inside(&pending.rect, host));
+                follows_clips &= pending.follows_clips && is_inside(&pending.reveal_rect, unclipped)
+                        // No clip narrows a rect of no area, so it does not stay inside a cut one.
+                        && !is_nothing(&pending.reveal_rect);
                 if children.capacity() == 0 {
                     // Nothing is listed yet, so `children` holds no memory: take this list over
                     // with room for the fragments still to come.
@@ -1526,18 +1705,14 @@ fn merge_child_fragments<'f>(
             }
         }
     }
-    let config = fold.finish();
+    fold.finish();
     drop(conflicts);
     drop(drained);
-
-    if config.makes_document_selections() {
-        in_reading_order(
-            &mut children,
-            config.text_direction().unwrap_or_default(),
-            scratch,
-        );
+    Merged {
+        children,
+        absorbed_inside,
+        follows_clips,
     }
-    (children, absorbed_inside)
 }
 
 /// How `merge_child_fragments` absorbs its pending fragments.
@@ -1747,6 +1922,18 @@ fn describe_semantics_configuration(
     config
 }
 
+/// The regions `node` authors.
+fn regions_of(node: &RenderNode) -> SemanticsRegions {
+    match node {
+        RenderNode::Box(entry) => entry
+            .render_object()
+            .semantics_regions(entry.state().geometry().unwrap_or(Size::ZERO)),
+        RenderNode::Sliver(entry) => entry
+            .render_object()
+            .semantics_regions(entry.state().absolute_paint_size()),
+    }
+}
+
 /// The configuration a fragment carries as a member of a set, formed or not: that of the first part
 /// where its label is read in parts, as a reader passes over the node itself.
 fn fragment_config<'a>(fragment: &'a mut SemanticsFragment<'_>) -> &'a mut SemanticsConfiguration {
@@ -1759,10 +1946,12 @@ fn fragment_config<'a>(fragment: &'a mut SemanticsFragment<'_>) -> &'a mut Seman
                 _ => &mut formed.config,
             }
         }
-        SemanticsFragment::Formed(SemanticsChild::Kept(_)) => unreachable!(
-            "BUG: a subtree below a transparent lazy item is walked, never kept \
-             (SemanticsAssemblyContext::may_be_completed_above)"
-        ),
+        SemanticsFragment::Formed(SemanticsChild::Kept(_) | SemanticsChild::Run(_)) => {
+            unreachable!(
+                "BUG: a subtree below a transparent lazy item is walked, never kept \
+                 (SemanticsAssemblyContext::may_be_completed_above)"
+            )
+        }
     }
 }
 
@@ -1872,20 +2061,26 @@ fn node_semantics_rect(node: &RenderNode, transform: Matrix4) -> Option<Rect<f64
     transformed_rect(transform, Rect::from_origin_size(Point::ZERO, size))
 }
 
-/// Compose the same committed mapping used by paint and coordinate queries.
+/// Compose the same committed mapping used by paint and coordinate queries; whether the parent only
+/// offsets the child.
 fn child_transform(
     tree: &RenderTree,
     parent: &RenderNode,
     child: (RenderId, &RenderNode),
     slot: usize,
     mut transform: Matrix4,
-) -> Option<Matrix4> {
-    transform *= tree.child_step(parent, slot, child, None)?;
+) -> Option<(Matrix4, bool)> {
+    let step = tree.child_step(parent, slot, child, None)?;
+    let offset = step.as_translation();
+    match offset {
+        Some((x, y)) => transform.translate_within(x, y),
+        None => transform *= step,
+    }
     transform
-        .to_col_major_array()
+        .m
         .iter()
         .all(|value| value.is_finite())
-        .then_some(transform)
+        .then_some((transform, offset.is_some()))
 }
 
 /// The bounds of what a viewer sees of `rect` under `transform`: of a box that goes on past the camera,

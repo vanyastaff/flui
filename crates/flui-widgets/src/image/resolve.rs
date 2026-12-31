@@ -95,9 +95,9 @@ use std::pin::Pin;
 use std::rc::{Rc, Weak};
 use std::task::{Context, Poll};
 
+use super::image::Placement;
 use flui_foundation::panic::{CaughtPanic, FirstPanic, catch};
 use flui_objects::DisplayDemand;
-use flui_painting::ImagePlacement;
 use flui_painting::paint::{DecodedImage, ImageRequest};
 use flui_platform::executor::SpawnError;
 use flui_platform::http::HttpCapability;
@@ -423,7 +423,7 @@ struct Core {
     #[cfg(feature = "images")]
     priority: flui_assets::SharedPriority,
     source: RefCell<Source>,
-    placement: Cell<ImagePlacement>,
+    placement: Cell<Placement>,
     full_resolution: Cell<bool>,
     /// The device pixel ratio the last build read from `MediaQuery`, one
     /// where it read a ratio that is not finite and positive.
@@ -480,7 +480,7 @@ impl std::fmt::Debug for ImageResolver {
 pub(super) struct ResolverView {
     pub(super) provider: Rc<dyn ImageProvider>,
     pub(super) gapless_playback: bool,
-    pub(super) placement: ImagePlacement,
+    pub(super) placement: Placement,
     pub(super) full_resolution: bool,
 }
 
@@ -570,7 +570,7 @@ impl ImageResolver {
     /// the post-frame queue refused loads the whole source here instead.
     pub(super) fn apply(
         &mut self,
-        placement: ImagePlacement,
+        placement: Placement,
         full_resolution: bool,
         media_ratio: Option<f64>,
     ) {

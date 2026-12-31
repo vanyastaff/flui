@@ -902,6 +902,31 @@ mod tests {
         assert!(!front(Matrix4::scaling(-1.0, 1.0, 1.0)), "a mirror");
     }
 
+    /// What goes on past the eye is cut just before it, and its other corners stay where they are seen.
+    #[test]
+    fn a_plane_past_the_eye_ends_before_it() {
+        let floor = |turn: f64| {
+            let pose = at(0.0, 200.0, 0.0) * Matrix4::rotation_x(turn);
+            let shape = plane(pose, 400.0, 4000.0).expect("it shows").shape;
+            let mut corners: Vec<_> = shape.iter().map(|&[x, y, _]| (x, y)).collect();
+            corners.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.total_cmp(&b.0)));
+            corners
+        };
+        // The far side is 2000 behind the screen, where all is 600 / 2600 as large.
+        let far = 200.0 * 600.0 / 2600.0;
+        let near = 200.0 / IN_FRONT;
+        let wanted = [(-far, far), (far, far), (-near, near), (near, near)];
+        // Seen from above, the way round of its corners is the other one.
+        for turn in [FRAC_PI_2, -FRAC_PI_2] {
+            let corners = floor(turn);
+            assert_eq!(corners.len(), 4, "{corners:?}");
+            for (is, wanted) in corners.into_iter().zip(wanted) {
+                let off = (is.0 - wanted.0).abs().max((is.1 - wanted.1).abs());
+                assert!(off < 1e-5 * wanted.1, "{is:?} and not {wanted:?}");
+            }
+        }
+    }
+
     /// A floor that goes on past the eye is under what stands on it.
     #[test]
     fn a_plane_past_the_eye_is_ordered_by_what_is_before_it() {

@@ -3,10 +3,8 @@
 - `flui-driver` (Evolving, `0.1`): one API that drives a running FLUI app (ADR-0238). `Driver`
   launches an app (`Launch::executable`, `Launch::cargo_example`, `Launch::headless` behind the
   `headless` feature) or attaches to one, and reaches every method of the protocol's table by type
-  (`Driver::call`) or by wire name (`Driver::call_value`). `Window`, `ElementLocator` and `Element`
-  locate by semantics and compose the gestures (`tap`, `double_tap`, `long_press`, `drag_to`,
-  `swipe`, `fling`, `pinch`, `scroll_into_view`, `type_text`, `press_keys`) from the agent's
-  locate, actionability and input methods; `Window::wait_until` holds out for a condition on
+  (`Driver::call`) or by wire name (`Driver::call_value`). `Window::act` sends any gesture or
+  semantic action of the table to one window; `Window::wait_until` holds out for a condition on
   the app's frame timeline. Failures are typed (`Error`, one variant per wire code), and a
   scenario ends in a `Report` with a `pass`, `fail` or `cannot_verify` verdict, exit codes 0, 1
   and 2, and a final `FLUI_DRIVER_VERDICT=` line.

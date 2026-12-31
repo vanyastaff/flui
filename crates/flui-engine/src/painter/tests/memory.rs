@@ -144,6 +144,19 @@ fn trim_evicts_image_textures_by_level() {
 /// Red-check: let `hold_budget` evict only the path cache, and the image is
 /// still cached at the end of the recording; let it take the current draw's
 /// entries, and the path cache holds fewer than the frame's paths.
+///
+/// ```diff
+/// src/painter/memory.rs
+/// -            let evicted = evict_to(ledger, holders, budget);
+/// +            let evicted = evict_to(ledger, &mut holders[11..12], budget);
+/// ```
+///
+/// ```diff
+/// src/painter/memory.rs
+/// -            let evicted = evict_to(ledger, holders, budget);
+/// +            let _ = budget;
+/// +            let evicted = evict_class(ledger, holders, MemoryClass::Cache);
+/// ```
 #[test]
 fn the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths() {
     use flui_foundation::{MemoryHolderKind, RenderId, SurfaceGeneration, geometry::Point};
@@ -277,6 +290,12 @@ fn the_chunk_hold_evicts_earlier_draws_across_holders_and_keeps_the_frames_paths
 ///
 /// Red-check: drop `note_overrun` from `FramePainter::hold_budget`, and the
 /// report says the frame fit.
+///
+/// ```diff
+/// src/painter/memory.rs
+/// -            note_overrun(ledger, holders);
+///              evicted
+/// ```
 #[test]
 fn a_frame_of_ten_thousand_distinct_paths_reports_what_it_held_past_the_budget() {
     use flui_foundation::{RenderId, SurfaceGeneration, geometry::Point};
@@ -368,6 +387,12 @@ fn a_frame_of_ten_thousand_distinct_paths_reports_what_it_held_past_the_budget()
 ///
 /// Red-check: drop the purge from `FramePainter::follow_eviction` and the
 /// evicted image's binding stays.
+///
+/// ```diff
+/// src/painter/memory.rs
+/// -            self.replay
+/// -                .retain_placed_image_bindings(self.resources.texture_cache());
+/// ```
 #[test]
 fn an_evicted_images_bind_group_does_not_keep_its_texture_alive() {
     use crate::resources::texture_cache::TextureKey;
@@ -560,9 +585,24 @@ fn reclaim_critical_releases_glyph_bindings_and_replay_scratch() {
 /// budget (including LUTs), and critical pressure clears both caches.
 ///
 /// Red-check: evict `MemoryClass::Cache` in `FramePainter::release_transient`
-/// and the texture cache loses its entry; omit `LutCache` from
-/// `ReplayResources::memory_holders` and moderate/critical reclaim leaves LUTs
-/// held.
+/// and the texture cache loses its entry; leave the LUT cache out of the
+/// painter's holders and no report counts what it holds.
+///
+/// ```diff
+/// src/painter/memory.rs
+///              let _ = evict_class(ledger, holders, MemoryClass::Transient);
+/// +            let _ = evict_class(ledger, holders, MemoryClass::Cache);
+///          });
+///          self.state.clear_clip_pool();
+/// ```
+///
+/// ```diff
+/// src/painter/memory.rs
+/// -        let mut holders: [&mut dyn MemoryHolder; 15] = [
+/// +        let mut holders: [&mut dyn MemoryHolder; 14] = [
+/// @@
+/// -            luts,
+/// ```
 #[cfg(feature = "testing")]
 #[test]
 fn transient_reclaim_keeps_the_texture_cache_and_trims_luts_moderately() {

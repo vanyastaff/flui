@@ -6,7 +6,8 @@
 //! is one thing on every host that has a blocking stack: the redirects it
 //! follows ([`HttpRequest::follow`]), the codings it offers and takes back
 //! (`coding`), its time limits (`watchdog`), and how many requests one server
-//! is sent at once (`workers`).
+//! is sent at once (`workers`), and which answers come from the disk
+//! (`serving`, `kept`).
 //!
 //! The body travels through a queue of [`CHUNKS_IN_FLIGHT`] chunks: the
 //! worker reads the next chunk only when the reader made room, so a reader
@@ -24,6 +25,8 @@
 mod body;
 pub(crate) mod coding;
 mod exchange;
+mod kept;
+mod serving;
 mod watchdog;
 mod workers;
 
@@ -31,25 +34,20 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use flui_platform::http::{
-    HeaderName, HeaderValue, Headers, HttpAuthority, HttpClient, HttpError, HttpFuture,
-    HttpRequest, HttpResponse, StatusCode,
+    Headers, HttpAuthority, HttpClient, HttpError, HttpFuture, HttpRequest, HttpResponse,
+    StatusCode,
 };
 
-use self::body::{Body, Wire};
-use self::coding::{Decodes, Offered};
+use self::coding::Decodes;
 use self::exchange::{Exchange, HeadFuture};
-use self::watchdog::Watchdog;
-use self::workers::{Job, Moved, Place, Workers};
-use crate::http::decoded::sent_length;
+use self::kept::Era;
+pub use self::kept::KeptAnswers;
+use self::serving::{DISK, Service, Serving};
+use self::workers::Workers;
 
 /// Body chunks a response holds unread before the worker waits for the
 /// reader.
 pub(crate) const CHUNKS_IN_FLIGHT: usize = 4;
-
-/// The longest body of a redirect that is read, so that its connection can be
-/// used again; with a longer one, or one of no known length, another
-/// connection costs less than waiting for it.
-const REDIRECT_BODY: u64 = 16 * 1024;
 
 /// A response's status and headers.
 pub(crate) struct Head {
@@ -123,32 +121,58 @@ pub(crate) trait Abort: Send + Sync {
 
 /// An [`HttpClient`] over `S`.
 pub(crate) struct BlockingClient<S> {
-    stack: Arc<S>,
+    service: Arc<Service<S>>,
     workers: Arc<Workers>,
-    watchdog: Arc<Watchdog>,
     /// What [`HttpClient::authority`] names.
     authority: Arc<()>,
 }
 
 impl<S: Stack> BlockingClient<S> {
-    pub(crate) fn new(stack: S) -> Self {
-        Self::with_workers(stack, Workers::new(workers::IDLE))
+    /// A client that keeps the answers a request asks to keep in `kept`, and
+    /// none without it.
+    pub(crate) fn new(stack: S, kept: Option<Arc<KeptAnswers>>) -> Self {
+        Self::with_workers(stack, kept, Workers::new(workers::IDLE))
     }
 
-    fn with_workers(stack: S, workers: Workers) -> Self {
-        Self {
-            stack: Arc::new(stack),
+    fn with_workers(stack: S, kept: Option<Arc<KeptAnswers>>, workers: Workers) -> Self {
+        let unwanted = kept.clone().filter(|kept| !kept.keeps_any());
+        let client = Self {
+            service: Arc::new(Service {
+                stack,
+                kept,
+                watchdog: Arc::default(),
+            }),
             workers: Arc::new(workers),
-            watchdog: Arc::default(),
             authority: Arc::default(),
+        };
+        if let Some(kept) = unwanted {
+            // Refused, an earlier run's answers stay until the next one.
+            let _ = client.forget(kept);
         }
+        client
+    }
+
+    /// Has a thread remove all that is in `kept`; what it says of it comes on the channel.
+    fn forget(
+        &self,
+        kept: Arc<KeptAnswers>,
+    ) -> Result<tokio::sync::oneshot::Receiver<Result<(), HttpError>>, HttpError> {
+        let (gone, is_gone) = tokio::sync::oneshot::channel();
+        let job = Box::new(move |_: &workers::Place<'_>| {
+            // Nobody may wait for it, and it is done all the same.
+            let _ = gone.send(kept.forget().map_err(|error| HttpError::Host {
+                detail: format!("removing the kept answers: {error}"),
+            }));
+            None
+        });
+        self.workers.run(DISK, job).map(|()| is_gone)
     }
 }
 
 impl<S> Drop for BlockingClient<S> {
     fn drop(&mut self) {
         self.workers.close();
-        self.watchdog.close();
+        self.service.watchdog.close();
     }
 }
 
@@ -158,173 +182,36 @@ impl<S: Stack> HttpClient for BlockingClient<S> {
     }
 
     fn send(&self, request: HttpRequest) -> HttpFuture<HttpResponse> {
-        let origin = request.url.origin().to_owned();
+        let first = self.service.first_of(&request).to_owned();
         let body_limit = request.body_limit;
-        let exchange = Arc::new(Exchange::new(request, Instant::now()));
-        if let Err(error) = self.watchdog.watch(&exchange) {
+        let era = (self.service.kept.as_ref()).map_or_else(Era::default, |kept| kept.era());
+        let exchange = Arc::new(Exchange::new(request, Instant::now(), era));
+        if let Err(error) = self.service.watchdog.watch(&exchange) {
             return failed(error);
         }
         let head = HeadFuture::new(Arc::clone(&exchange), body_limit);
-        let job = job(Arc::clone(&self.stack), Serving(exchange));
-        if let Err(error) = self.workers.run(&origin, job) {
+        let job = self.service.job_at(&first, Serving(exchange));
+        if let Err(error) = self.workers.run(&first, job) {
             return failed(error);
         }
         Box::pin(head)
+    }
+
+    fn forget_kept(&self) -> HttpFuture<()> {
+        let Some(kept) = self.service.kept.clone() else {
+            return Box::pin(std::future::ready(Ok(())));
+        };
+        match self.forget(kept) {
+            Ok(is_gone) => {
+                Box::pin(async move { is_gone.await.unwrap_or(Err(HttpError::Cancelled)) })
+            }
+            Err(error) => Box::pin(std::future::ready(Err(error))),
+        }
     }
 }
 
 fn failed(error: HttpError) -> HttpFuture<HttpResponse> {
     Box::pin(std::future::ready(Err(error)))
-}
-
-/// A worker's hold of an exchange: one it leaves by a panic, or never took,
-/// ends as cancelled rather than keep its caller waiting.
-struct Serving(Arc<Exchange>);
-
-impl Drop for Serving {
-    fn drop(&mut self) {
-        self.0.finish(Some(HttpError::Cancelled));
-    }
-}
-
-/// What a thread does with an exchange. The request waits in the exchange, so
-/// one that is stopped gives it up at once, whenever its job's turn comes.
-fn job<S: Stack>(stack: Arc<S>, serving: Serving) -> Job {
-    Box::new(move |place| serve(stack, serving, place))
-}
-
-/// Runs the exchange's request to its end: answers its head, then queues its
-/// body for the reader. A redirect to another origin is that origin's to
-/// serve.
-fn serve<S: Stack>(stack: Arc<S>, serving: Serving, place: &Place<'_>) -> Option<Moved> {
-    let exchange = &*serving.0;
-    // Nobody waits for a request that is gone since it was queued.
-    let mut request = exchange.take_request()?;
-    let (wire, head, offered) = loop {
-        let from = request.url.clone();
-        match hop(stack.as_ref(), &mut request, exchange, place) {
-            Ok(Hop::Answered(wire, head, offered)) => break (wire, head, offered),
-            Ok(Hop::Redirected) if request.url.origin() == from.origin() => {}
-            Ok(Hop::Redirected) => {
-                let origin = Arc::from(request.url.origin());
-                exchange.put_back(request);
-                return Some(Moved {
-                    origin,
-                    job: job(stack, serving),
-                });
-            }
-            Err(error) => {
-                exchange.answer(Err(error));
-                return None;
-            }
-        }
-        if exchange.is_over() {
-            return None;
-        }
-    };
-    let Head {
-        status,
-        mut headers,
-    } = head;
-    let mut body = if request.has_body(status) {
-        Body::of(wire, &mut headers, offered)
-    } else {
-        // The head describes the body a `GET` would answer.
-        Body::AsRead(wire)
-    };
-    // By the length the reader is told: a coded body's says nothing of the
-    // document's.
-    if let Err(error) = request.admit_head(status, &headers) {
-        exchange.answer(Err(error));
-        return None;
-    }
-    drop(request);
-    if !exchange.answer(Ok(Head { status, headers })) {
-        return None;
-    }
-    loop {
-        match body.read() {
-            Ok(Some(chunk)) => {
-                if !exchange.push(chunk) {
-                    return None;
-                }
-            }
-            Ok(None) => {
-                body.tell(place);
-                exchange.finish(None);
-                return None;
-            }
-            Err(error) => {
-                exchange.finish(Some(error));
-                return None;
-            }
-        }
-    }
-}
-
-/// What sending a request once came to.
-enum Hop<'a> {
-    /// The answer for the caller, the body to read, and what the request
-    /// offered.
-    Answered(Wire<'a>, Head, Offered),
-    /// A redirect: the request is now the next to send.
-    Redirected,
-}
-
-/// Has a body whose type the application did not give go out as bytes of no
-/// known type (RFC 9110 §8.3): two systems would call it a form's fields.
-fn name_the_body(request: &mut HttpRequest) {
-    const CONTENT_TYPE: &str = "content-type";
-
-    if !request.body.is_empty() && request.headers.get(CONTENT_TYPE).is_none() {
-        request.headers.append(
-            HeaderName::try_new(CONTENT_TYPE).expect("BUG: a header's name is a token"),
-            HeaderValue::try_new("application/octet-stream")
-                .expect("BUG: a media type is a header value"),
-        );
-    }
-}
-
-/// Sends `request` once.
-fn hop<'a, S: Stack>(
-    stack: &S,
-    request: &mut HttpRequest,
-    exchange: &'a Exchange,
-    place: &Place<'_>,
-) -> Result<Hop<'a>, HttpError> {
-    let offered = coding::offer(request, S::DECODES);
-    name_the_body(request);
-    let mut connection = stack.open(request)?;
-    if !exchange.arm(connection.aborter()) {
-        return Err(HttpError::Cancelled);
-    }
-    // A server that is not reached is silent too.
-    exchange.listen();
-    let head = connection.send(&|upload| match upload {
-        Upload::Started => exchange.heard(),
-        Upload::Finished => exchange.listen(),
-    });
-    exchange.heard();
-    let head = head?;
-    if connection.multiplexes() {
-        place.multiplexes(true);
-    }
-    let mut wire = Wire::new(connection, exchange);
-    let has_body = request.has_body(head.status);
-    if !request.follow(head.status, &head.headers)? {
-        return Ok(Hop::Answered(wire, head, offered));
-    }
-    let length = if has_body {
-        sent_length(&head.headers)
-    } else {
-        Some(0)
-    };
-    if length.is_some_and(|length| length <= REDIRECT_BODY) {
-        // A connection lost inside it was not needed any more: the redirect
-        // was answered. A server silent inside it is a silent server.
-        while let Ok(Some(_)) = wire.read() {}
-    }
-    Ok(Hop::Redirected)
 }
 
 #[cfg(test)]

@@ -5,7 +5,9 @@ use std::rc::Rc;
 
 use flui_sdk::foundation::TextDirection;
 use flui_sdk::geometry::EdgeInsets;
-use flui_sdk::painting::styling::{Border, BorderSide, BorderStyle, BoxDecoration, Color};
+use flui_sdk::painting::styling::{
+    Border, BorderSide, BorderStyle, BoxDecoration, Color, DecorationGeometry,
+};
 use flui_sdk::painting::typography::{TextOverflow, TextStyle};
 use flui_sdk::painting::{Alignment, AlignmentDirectional};
 use flui_sdk::rendering::BoxConstraints;
@@ -74,7 +76,7 @@ pub(super) struct TableLook {
 impl TableLook {
     pub(super) fn read(options: &TableOptions<'_>, ctx: &dyn BuildContext) -> Self {
         let theme = Theme::of(ctx);
-        let mut style = resolve_style(options.style, &theme);
+        let mut style = resolve_style(options.style, &theme, options.is_lazy);
         if options.is_lazy && style.data_row_max_height == 0.0 {
             // An extent of a lazy row is above zero.
             style.data_row_min_height = DEFAULT_DATA_ROW_HEIGHT;
@@ -212,9 +214,15 @@ impl TableLook {
         } else {
             text
         };
+        let heights = BoxConstraints::new(
+            0.0,
+            f64::INFINITY,
+            style.heading_row_height,
+            style.heading_row_max_height,
+        );
         let cell = Container::new()
             .padding(padding)
-            .height(style.heading_row_height)
+            .constraints(heights)
             .alignment(cell_alignment(column.numeric, self.direction))
             .child(text);
         if self.is_lazy {
@@ -278,7 +286,7 @@ pub(super) struct SelectAll {
 /// [`DataTable`](crate::DataTable)'s theme-resolved geometry/color/text-style: see
 /// [`resolve_style`]'s doc comment for the cascade.
 pub(super) struct ResolvedDataTableStyle {
-    pub(super) decoration: Option<BoxDecoration>,
+    pub(super) decoration: Option<DecorationGeometry>,
     /// The widget/theme `dataRowColor` override cascade: `None` when
     /// neither tier set one (distinct from "resolves to no color for these
     /// states", which is `Some` wrapping a property that itself returns
@@ -296,6 +304,9 @@ pub(super) struct ResolvedDataTableStyle {
     /// the empty state set (a heading row has no per-state variation).
     pub(super) heading_row_color: Option<Color>,
     pub(super) heading_row_height: f64,
+    /// As high as the heading where the application gave its height, and unbounded where it did not
+    /// and every row is built.
+    pub(super) heading_row_max_height: f64,
     pub(super) heading_text_style: TextStyle,
     pub(super) horizontal_margin: f64,
     pub(super) column_spacing: f64,
@@ -308,7 +319,14 @@ pub(super) struct ResolvedDataTableStyle {
 /// Resolves the M3 `DataTable` defaults through the widget -> theme ->
 /// default cascade, per field: the widget's own value wins over the theme's,
 /// which wins over the constant default.
-fn resolve_style(widget: &DataTableThemeData, theme: &ThemeData) -> ResolvedDataTableStyle {
+///
+/// A height nobody gave is a least one where every row is built, and the row grows with its text.
+/// Every row of a lazy table has the one height it is given, so there it is a height.
+fn resolve_style(
+    widget: &DataTableThemeData,
+    theme: &ThemeData,
+    is_lazy: bool,
+) -> ResolvedDataTableStyle {
     let table_theme = theme.data_table_theme.as_ref();
 
     let sanitize = |raw: f64, fallback: f64| {
@@ -345,15 +363,14 @@ fn resolve_style(widget: &DataTableThemeData, theme: &ThemeData) -> ResolvedData
             .unwrap_or(DEFAULT_DIVIDER_THICKNESS),
         DEFAULT_DIVIDER_THICKNESS,
     );
-    let raw_heading_height = widget
+    let grown = |least: f64| if is_lazy { least } else { f64::INFINITY };
+    let given_heading_height = widget
         .heading_row_height
         .or_else(|| table_theme.and_then(|t| t.heading_row_height))
-        .unwrap_or(DEFAULT_HEADING_ROW_HEIGHT);
-    let heading_row_height = if raw_heading_height.is_finite() && raw_heading_height >= 0.0 {
-        raw_heading_height
-    } else {
-        DEFAULT_HEADING_ROW_HEIGHT
-    };
+        .filter(|height| height.is_finite() && *height >= 0.0);
+    let heading_row_height = given_heading_height.unwrap_or(DEFAULT_HEADING_ROW_HEIGHT);
+    let heading_row_max_height =
+        given_heading_height.unwrap_or_else(|| grown(DEFAULT_HEADING_ROW_HEIGHT));
     let raw_min_height = widget
         .data_row_min_height
         .or_else(|| table_theme.and_then(|t| t.data_row_min_height))
@@ -363,15 +380,12 @@ fn resolve_style(widget: &DataTableThemeData, theme: &ThemeData) -> ResolvedData
     } else {
         DEFAULT_DATA_ROW_HEIGHT
     };
-    let raw_max_height = widget
+    let data_row_max_height = widget
         .data_row_max_height
         .or_else(|| table_theme.and_then(|t| t.data_row_max_height))
-        .unwrap_or(DEFAULT_DATA_ROW_HEIGHT);
-    let data_row_max_height = if !raw_max_height.is_nan() && raw_max_height >= 0.0 {
-        raw_max_height.max(data_row_min_height)
-    } else {
-        DEFAULT_DATA_ROW_HEIGHT.max(data_row_min_height)
-    };
+        .filter(|height| !height.is_nan() && *height >= 0.0)
+        .unwrap_or_else(|| grown(DEFAULT_DATA_ROW_HEIGHT))
+        .max(data_row_min_height);
     let heading_text_style = widget
         .heading_text_style
         .clone()
@@ -411,6 +425,7 @@ fn resolve_style(widget: &DataTableThemeData, theme: &ThemeData) -> ResolvedData
         data_text_style,
         heading_row_color,
         heading_row_height,
+        heading_row_max_height,
         heading_text_style,
         horizontal_margin,
         column_spacing,
@@ -665,7 +680,7 @@ mod tests {
                 data_row_max_height: Some(bad),
                 ..DataTableThemeData::default()
             };
-            let style = resolve_style(&given, &theme);
+            let style = resolve_style(&given, &theme, true);
             assert_eq!(style.horizontal_margin, DEFAULT_HORIZONTAL_MARGIN);
             assert_eq!(style.checkbox_margin_start, DEFAULT_HORIZONTAL_MARGIN);
             assert_eq!(style.checkbox_margin_end, DEFAULT_HORIZONTAL_MARGIN / 2.0);
@@ -695,7 +710,7 @@ mod tests {
             data_row_max_height: Some(0.0),
             ..DataTableThemeData::default()
         };
-        let style = resolve_style(&given, &ThemeData::light());
+        let style = resolve_style(&given, &ThemeData::light(), true);
         let metrics = [
             style.horizontal_margin,
             style.checkbox_margin_start,

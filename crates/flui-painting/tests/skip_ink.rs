@@ -135,8 +135,8 @@ fn runs_between(
 /// Red-check: leave a glyph's `across` out of `runs_of_line` and the row cut at its start moves.
 /// ```diff
 /// src/parley_text/shape/line_ink.rs
-/// -                    Some((placed.shown(glyph), placed.across))
-/// +                    Some((placed.shown(glyph), 0.0))
+/// -                    placed.flat_map(move |placed| placed.shown(glyph, baseline))
+/// +                    placed.flat_map(move |placed| placed.shown(glyph, baseline).map(|(shown, _)| (shown, 0.0)))
 /// ```
 pub(crate) fn an_underline_leaves_the_ink_that_crosses_it_free() {
     let thick = TextDecoration::UNDERLINE
@@ -184,6 +184,45 @@ pub(crate) fn an_underline_leaves_the_ink_that_crosses_it_free() {
             4000.0,
             1.0,
             2,
+        ),
+        (
+            "tails of another run",
+            painter(
+                TextSpan::styled("ax", style().with_decoration(TextDecoration::UNDERLINE))
+                    .with_child(TextSpan::styled(
+                        "my",
+                        TextStyle::new().with_font_size(120.0),
+                    ))
+                    .with_child(TextSpan::styled(
+                        "xg",
+                        TextStyle::new().with_font_size(140.0),
+                    )),
+            ),
+            4000.0,
+            1.0,
+            2,
+        ),
+        (
+            "tails of one size in other faces",
+            painter(
+                TextSpan::styled("", style().with_decoration(TextDecoration::UNDERLINE))
+                    .with_child(TextSpan::styled(
+                        "\u{f6aa}",
+                        TextStyle::new().with_font_family("CupertinoIcons"),
+                    ))
+                    .with_child(TextSpan::new("xjxg"))
+                    .with_child(TextSpan::styled(
+                        "xj",
+                        TextStyle::new().with_font_weight(FontWeight::W900),
+                    ))
+                    .with_child(TextSpan::styled(
+                        "xj",
+                        TextStyle::new().with_font_style(FontStyle::Italic),
+                    )),
+            ),
+            4000.0,
+            1.0,
+            4,
         ),
         (
             "a second line, centred",

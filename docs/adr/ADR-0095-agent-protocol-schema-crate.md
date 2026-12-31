@@ -26,6 +26,8 @@
   for the names §3 gives `flui mcp`'s tools (`flui_windows`, `flui_read`, `flui_locate`,
   `flui_act`, `flui_wait`, `flui_motion`, `flui_reload`) and the operations they call, only: a
   tool is named for its method, and those methods are respelled.
+- **Superseded in part by:** [ADR-0238](ADR-0238-flui-driver-protocol.md) §13 for `tools/desktop-mcp` (§2, §4,
+  Consequences): it is deleted, and what §4 compares with the in-process read is the driver's own lanes.
 - **Superseded in part by:** [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md)
   §4 for what becomes of an action that times out (§3, *Timeouts*) only.
 - **Related:** [ADR-0040](ADR-0040-tree-observation-seam.md),
@@ -283,8 +285,6 @@ For the accepted part:
   pin for the mapping now that `explicit_role` ends in a wildcard) and
   `every_wire_action_routes_to_a_semantics_action` (every `ActionName` reaches a FLUI action
   through AccessKit's Windows adapter).
-- `cargo nextest run -p flui-desktop-mcp`: `every_action_name_has_a_uia_pattern`, and the
-  server's reply and schema tests pass unchanged on the lifted types.
 - `cargo xtask workspace` places `flui-protocol` in tier C, its `tier` in the manifest.
 
 - `cargo nextest run -p flui-protocol --all-features`: `the_wire_schema_is_the_one_its_version_published`,
@@ -339,10 +339,6 @@ For the accepted part:
   `main_window_agent_hook_stays_attached_across_failed_reopens_and_detaches_with_loop`. The
   windowed runners' hand-over (`desktop.rs`, `ios.rs`) runs behind GPU initialisation and is
   not executed in CI.
-- **Round trip against the wire, in part.** `cargo nextest run -p flui-desktop-mcp`:
-  `the_desktop_node_is_a_protocol_node` (the desktop server's node JSON reads as
-  `flui_protocol::tree::Node`, writes back unchanged, and outlines the same) and
-  `every_code_is_a_protocol_error_code`.
 - **The CLI half of §3.** `cargo nextest run -p flui-driver --features mcp`: `mcp` tests
   (`every_tool_is_described_by_its_method`, `what_a_call_leaves_out_is_filled_in`,
   `an_app_of_several_windows_is_asked_which`, `a_refusal_is_the_apps_error_object`);

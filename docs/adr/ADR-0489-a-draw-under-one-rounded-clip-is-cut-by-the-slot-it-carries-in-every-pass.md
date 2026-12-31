@@ -116,13 +116,12 @@ full, and under a path, a difference or a shape without a slot. A chain with a c
 moves keeps its form: what cuts a draw changes between ticks, whose damage is the sides that move
 ([ADR-0530](ADR-0530-a-tick-redraws-where-its-tracks-stood-and-where-they-stand.md)).
 
-**The form of a group's composite** (`GpuReplay::composite_group_texture`, `replay/composite.rs`) is
-the chain it owns (ADR-0102 §4), asked the same way. The composite is one quad, so it is cut to the
-whole pixels the chain can leave a part of (`ClipChain::root_pixels`), which is all a chain of the
-form `Scissor` needs, and under one of the form `Slot` it names the slot in a clip table of its own.
-A composite that reads its destination, as an advanced blend does and as `Clear`, `Src` and `DstIn`
-do under an antialiased clip, takes the mask, which its shader mixes by. Layers of an opacity, a
-blend or a filter, backdrop filters, path shadows and 3D scenes composite through this one function.
+**The form of a group's composite** is the chain it owns (ADR-0102 §4), asked the same way. The composite is a
+quad of the segment around the group (ADR-0429 §4), cut to the whole pixels the chain can leave a part of
+(`ClipChain::root_pixels`), which is all a chain of the form `Scissor` needs, and under one of the form `Slot` it
+names the slot in the clip table of that segment, or binds the mask of its chain. A quad that reads what is under it
+mixes by the same slot or mask in its shader. Layers of an opacity, a blend or a filter, backdrop filters, path
+shadows and 3D scenes are shown so.
 
 **The slot** (`ClipSlot`, `record/clip_slot.rs`, `shaders/include/clip_shape.wgsl`) holds the box of
 the shape in pixels along the shape's own two axes, worked out once a clip in `f64`: the coordinate

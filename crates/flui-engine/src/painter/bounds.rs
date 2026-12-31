@@ -8,7 +8,7 @@ use flui_painting::paint::TileMode;
 use crate::record::command_ir::{
     DrawItem, DrawSegment, GroupClip, ImageFilterPass, LayerFilter, LayerFilterChain, ScissorRect,
 };
-use crate::record::ink::{PixelBox, Reach, quad_corners_aabb};
+use crate::record::ink::{PixelBox, Reach};
 
 /// Conservative device-space extent of recorded content inside a layer.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -59,7 +59,9 @@ impl ContentBounds {
 /// What a scissor hides is cut from a shape too: whether a draw it hides whole is
 /// recorded at all is the recorder's choice, and another one while a chunk is
 /// captured for its later frames (ADR-0562). Inside a layer a scissor is one of the
-/// clips in it, never the damage, so the box is every frame's.
+/// clips in it, never the damage. A chunk being captured there holds letters of a margin its
+/// replay leaves out: the box is larger by them, past what can show, and a filter that goes by all
+/// its content holds every letter in every frame.
 fn segment_bounds(segment: &DrawSegment, reach: Reach) -> ContentBounds {
     let mut held = PixelBox::EMPTY;
     for run in &segment.runs {
@@ -91,10 +93,6 @@ impl super::FramePainter {
     }
 }
 
-fn box_to_bounds(ltrb: [f32; 4]) -> ContentBounds {
-    rect_to_bounds(rect_of(ltrb))
-}
-
 fn rect_of(ltrb: [f32; 4]) -> Rect<f64> {
     let [left, top, right, bottom] = ltrb.map(f64::from);
     Rect::from_ltrb(left, top, right, bottom)
@@ -124,13 +122,7 @@ fn item_bounds(item: &DrawItem, reach: Reach) -> ContentBounds {
         DrawItem::Segment(seg) => segment_bounds(seg, reach),
         DrawItem::OpacityLayer(layer) => composited(layer.content, layer.composite_clip.as_ref()),
         DrawItem::Filter(op) => composited(op.output_support, op.composite_clip.as_ref()),
-        DrawItem::AdvancedShape(op) => {
-            if op.device_bounds.is_finite() {
-                segment_bounds(&op.segment, reach)
-            } else {
-                ContentBounds::Unbounded
-            }
-        }
+        DrawItem::PicturePart(part) => composited(part.output, part.clip.as_ref()),
         DrawItem::PathShadow(op) => {
             let [sx, sy] = op.blur.lengths();
             let [dx, dy] = op.offset.map(f64::from);
@@ -157,18 +149,7 @@ fn item_bounds(item: &DrawItem, reach: Reach) -> ContentBounds {
             );
             rect_to_bounds(shadow.union(&op.device_bounds)).within(op.scissor)
         }
-        DrawItem::Spatial(op) => {
-            let [ox, oy, xx, xy] = op.origin_and_x;
-            let [yx, yy] = op.axis_y;
-            let corners = [
-                [ox, oy],
-                [ox + xx, oy + xy],
-                [ox + xx + yx, oy + xy + yy],
-                [ox + yx, oy + yy],
-            ];
-            let quad = quad_corners_aabb(corners).map_or(ContentBounds::Unbounded, box_to_bounds);
-            quad.within(op.scissor)
-        }
+        DrawItem::Spatial(op) => rect_to_bounds(op.place.reach()).within(op.scissor),
         DrawItem::Backdrop(op) => match reach {
             Reach::Geometry => op.within_own_clips(),
             Reach::Ink => op.written(),
@@ -243,6 +224,7 @@ pub(super) fn undamaged_geometric_bounds(
                     }
                 }
                 DrawItem::Filter(op) => composited(op.content_bounds, op.composite_clip.as_ref()),
+                DrawItem::PicturePart(part) => composited(part.content, part.clip.as_ref()),
                 other => item_bounds(other, Reach::Geometry),
             };
             acc.union(bounds)

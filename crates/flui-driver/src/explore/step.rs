@@ -7,9 +7,10 @@
 use std::fmt;
 use std::time::Duration;
 
-use flui_protocol::arguments::{ArgumentForm, ArgumentValues, CommandCall};
+use flui_protocol::arguments::{ArgumentForm, ArgumentValues};
+use flui_protocol::emulation::{EmulatedPreferences, TextScale};
 use flui_protocol::input::Direction;
-use flui_protocol::locator::{Locator, Pick};
+use flui_protocol::locator::{Locator, Pick, Target};
 use flui_protocol::method::{self, Method as _};
 use flui_protocol::tree::Node;
 use flui_protocol::wire::ActionName;
@@ -17,6 +18,7 @@ use serde_json::{Value, json};
 
 use super::sample::Samples;
 use super::shrink::Shrink;
+use crate::compose;
 use crate::error::Result;
 use crate::window::Window;
 
@@ -67,6 +69,9 @@ pub enum Act {
     On(Box<Locator>, Gesture),
     /// A key chord (`"Control+a"`) pressed to whatever holds the focus.
     Press(String),
+    /// The user's preference for the size of text, as the settings of the system change it under the app: every
+    /// text of the window this many times its size, or as the system has it.
+    TextScale(Option<TextScale>),
 }
 
 /// What an element is asked for with arguments: an action and, for a command, its label.
@@ -97,6 +102,12 @@ impl Step {
         Self::of(Act::Press(chord.into()))
     }
 
+    /// The user's preference for the size of text set to `scale`, or left to the system again.
+    #[must_use]
+    pub const fn text_scale(scale: Option<TextScale>) -> Self {
+        Self::of(Act::TextScale(scale))
+    }
+
     const fn of(act: Act) -> Self {
         Self {
             act,
@@ -116,7 +127,7 @@ impl Step {
     pub const fn element(&self) -> Option<&Locator> {
         match &self.act {
             Act::On(element, _) => Some(element),
-            Act::Press(_) => None,
+            Act::Press(_) | Act::TextScale(_) => None,
         }
     }
 
@@ -144,12 +155,9 @@ impl Step {
         let Some((element, operation, given)) = self.operation() else {
             return Ok(ArgumentValues::new());
         };
-        let one = window
-            .locate(element.clone())
-            .timeout(within)
-            .resolve()?
-            .reference();
-        let matches = window.locate(element.clone()).matches()?.matches;
+        let on = Target::Locator(element.clone().in_window(window.id()));
+        let one = compose::resolve(window.driver, &on, within)?;
+        let matches = window.matches(element.clone())?;
         let node = matches.iter().find(|found| found.element == one);
         let takes = node.map_or(&[][..], |found| arguments_of(&found.node, operation));
         let values = given.iter().filter_map(|(name, sample)| {
@@ -168,24 +176,17 @@ impl Step {
         values: &ArgumentValues,
         within: Duration,
     ) -> Result<()> {
-        let (element, gesture) = match &self.act {
-            Act::On(element, gesture) => (element, gesture),
-            Act::Press(chord) => return window.press_keys(&[chord]).map(drop),
-        };
-        let mut element = window.locate(Locator::clone(element)).timeout(within);
-        match gesture {
-            Gesture::Tap => element.tap(),
-            Gesture::DoubleTap => element.double_tap(),
-            Gesture::LongPress => element.long_press(None),
-            Gesture::Swipe(direction) => element.swipe(*direction),
-            Gesture::DragTo(to) => element.drag_to(Locator::clone(to)),
-            Gesture::Type(text) => element.type_text(text),
-            Gesture::Command { label, .. } => element.command(command(label, values)),
-            Gesture::Action { action, .. } => {
-                element.semantics_action_with(*action, values.clone())
-            }
+        if let Act::TextScale(scale) = self.act {
+            return window.set_text_scale(scale).map(drop);
         }
-        .map(drop)
+        let (method, mut params) = self.call(values);
+        if self.element().is_some() {
+            params["target"]["locator"]["window"] = json!(window.id());
+            params["timeout_ms"] = json!(u64::try_from(within.as_millis()).unwrap_or(u64::MAX));
+        } else {
+            params["window"] = json!(window.id());
+        }
+        window.act_by_name(method, params).map(drop)
     }
 
     /// The method of the table it is, and its parameters, `values` for its arguments among them.
@@ -194,6 +195,11 @@ impl Step {
             Act::On(element, gesture) => (element, gesture),
             Act::Press(chord) => {
                 return (method::ElementPressKeys::NAME, json!({ "keys": [chord] }));
+            }
+            Act::TextScale(scale) => {
+                let own = EmulatedPreferences::new();
+                let set = scale.map_or(own, |scale| own.text_scale(scale));
+                return (method::EmulationSetPreferences::NAME, json!(set));
             }
         };
         let (method, mut params) = match gesture {
@@ -292,6 +298,8 @@ impl fmt::Display for Step {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.act {
             Act::Press(chord) => write!(f, "press {}", if chord == " " { "Space" } else { chord })?,
+            Act::TextScale(Some(scale)) => write!(f, "set the text to {scale} times its size")?,
+            Act::TextScale(None) => f.write_str("set the text to its own size")?,
             Act::On(element, gesture) => {
                 let on = Named(element);
                 match gesture {
@@ -360,13 +368,6 @@ impl fmt::Display for Named<'_> {
     }
 }
 
-/// `label`, with `values` for its arguments.
-fn command(label: &str, values: &ArgumentValues) -> CommandCall {
-    let mut call = CommandCall::new(label);
-    call.arguments = values.clone();
-    call
-}
-
 /// What `node` lets be set of the operation of this action, and of the command of this label.
 pub(super) fn arguments_of<'node>(
     node: &'node Node,
@@ -388,4 +389,15 @@ fn fewer(given: &Samples) -> impl Iterator<Item = Samples> + '_ {
     let alone = given.keys().map(without);
     none.into_iter()
         .chain(alone.filter(|fewer| !fewer.is_empty()))
+}
+
+/// The size `steps` leave the text at; none where that is the system's.
+pub(super) fn text_scale_after(steps: &[Step]) -> Option<TextScale> {
+    let mut last_first = steps.iter().rev();
+    last_first
+        .find_map(|step| match step.act {
+            Act::TextScale(scale) => Some(scale),
+            _ => None,
+        })
+        .flatten()
 }

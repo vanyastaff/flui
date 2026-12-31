@@ -707,3 +707,154 @@ fn a_binding_created_with_settings_reports_them_as_its_defaults() {
         "the profiles differ from the defaults, so the read shows which ones the binding kept"
     );
 }
+
+#[test]
+fn ordinary_close_during_up_defers_terminal_arena_settlement() {
+    for panics_after_close in [false, true] {
+        let lane = InteractionLane::try_new().expect("lane");
+        let handle = lane.dispatch_handle();
+        let binding = Rc::new(GestureBinding::new());
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let member = Rc::new(LoggingMember {
+            log: Rc::clone(&log),
+            on_reject: Box::new(|| {}),
+        });
+        let entry: Rc<RefCell<Option<flui_interaction::gesture::GestureArenaEntry>>> =
+            Rc::new(RefCell::new(None));
+
+        let weak_binding = Rc::downgrade(&binding);
+        let member_cb = Rc::clone(&member);
+        let entry_cb = Rc::clone(&entry);
+        let route = lane.enter(|| {
+            let target = handle
+                .register_pointer(move |dispatch| {
+                    let binding = weak_binding.upgrade().expect("binding");
+                    match dispatch.global {
+                        PointerEvent::Down(down) => {
+                            *entry_cb.borrow_mut() =
+                                Some(binding.arena().add(down.pointer.id, &member_cb));
+                        }
+                        PointerEvent::Up(_) => {
+                            close_gestures(&binding, CloseMode::Ordinary);
+                            if panics_after_close {
+                                std::panic::panic_any("up closer failed");
+                            }
+                        }
+                        _ => {}
+                    }
+                })
+                .expect("target");
+            let mut path = HitTestResult::new();
+            path.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target));
+            path
+        });
+
+        let down =
+            make_down_event_for_id(pointer(7), Offset::ZERO, PointerKind::Touch).expect("down");
+        let up = make_up_event_for_id(pointer(7), Offset::ZERO, PointerKind::Touch).expect("up");
+        lane.enter(|| {
+            binding.handle_pointer_event(&down, |_| route.clone());
+        });
+
+        let result = lane.enter(|| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                binding.handle_pointer_event(&up, |_| route.clone());
+            }))
+        });
+
+        if panics_after_close {
+            let payload = result.expect_err("panic after Ordinary close must resume");
+            assert_eq!(payload.downcast_ref::<&str>(), Some(&"up closer failed"));
+            assert!(
+                log.borrow().is_empty(),
+                "preserving retirement must run neither accept nor reject: {:?}",
+                log.borrow()
+            );
+        } else {
+            result.expect("Ordinary close without panic succeeds");
+            assert_eq!(
+                *log.borrow(),
+                ["reject"],
+                "Ordinary close during Up must reject via deferred retirement, never accept"
+            );
+        }
+    }
+
+    // Panic during `retire_closed(Ordinary)` -> `drain_capture_losses(None)` -> `finish_terminal_sequence`:
+    // once the queued `Move` panics on a closed binding, subsequent terminal `Cancel` delivery and
+    // arena settlement must be suppressed under preserving escalation.
+    {
+        let lane = InteractionLane::try_new().expect("lane");
+        let handle = lane.dispatch_handle();
+        let binding = Rc::new(GestureBinding::new());
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let member = Rc::new(LoggingMember {
+            log: Rc::clone(&log),
+            on_reject: Box::new(|| {}),
+        });
+        let entry: Rc<RefCell<Option<flui_interaction::gesture::GestureArenaEntry>>> =
+            Rc::new(RefCell::new(None));
+        let capture: Rc<RefCell<Option<flui_interaction::pointer::PointerCapture>>> =
+            Rc::new(RefCell::new(None));
+
+        let weak_binding = Rc::downgrade(&binding);
+        let member_cb = Rc::clone(&member);
+        let entry_cb = Rc::clone(&entry);
+        let capture_cb = Rc::clone(&capture);
+        let log_cb = Rc::clone(&log);
+        let route = lane.enter(|| {
+            let target = handle
+                .register_pointer(move |dispatch| {
+                    let binding = weak_binding.upgrade().expect("binding");
+                    match dispatch.global {
+                        PointerEvent::Down(down) => {
+                            *entry_cb.borrow_mut() =
+                                Some(binding.arena().add(down.pointer.id, &member_cb));
+                            *capture_cb.borrow_mut() = dispatch.capture().ok();
+                        }
+                        PointerEvent::Move(_) => {
+                            log_cb.borrow_mut().push("move");
+                            std::panic::panic_any("close drain move failed");
+                        }
+                        PointerEvent::Cancel(_) => {
+                            log_cb.borrow_mut().push("cancel");
+                        }
+                        _ => {}
+                    }
+                })
+                .expect("target");
+            let mut path = HitTestResult::new();
+            path.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target));
+            path
+        });
+
+        let down =
+            make_down_event_for_id(pointer(8), Offset::ZERO, PointerKind::Touch).expect("down");
+        let moved = make_move_event_for_id(pointer(8), Offset::new(4.0, 0.0), PointerKind::Touch)
+            .expect("move");
+        lane.enter(|| {
+            binding.handle_pointer_event(&down, |_| route.clone());
+            // Queue a Move without flushing so `finish_terminal_sequence` flushes it on capture loss.
+            binding.handle_pointer_event(&moved, |_| route.clone());
+            // Release capture so `retire_closed(Ordinary)` enters `drain_capture_losses(None)`.
+            drop(capture.borrow_mut().take());
+        });
+
+        let payload = lane
+            .enter(|| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    close_gestures(&binding, CloseMode::Ordinary);
+                }))
+            })
+            .expect_err("panic during close drain must resume");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"close drain move failed")
+        );
+        assert_eq!(
+            *log.borrow(),
+            ["move"],
+            "panic during Ordinary close drain must suppress subsequent Cancel dispatch and arena reject"
+        );
+    }
+}

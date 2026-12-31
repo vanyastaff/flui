@@ -141,10 +141,10 @@ pub(crate) enum SingleCoverage {
   1. No antialiased clip covers the draw (`!state.clip_chain_ref().has_antialias()`), so clip
      coverage is `0.0` or `1.0` at every sample (under an antialiased clip, `0.0 < clipAlpha < 1.0`
      at the clip boundary blends twice even for an opaque source).
-  2. The blend mode is `Dst`, `Clear`, `Src`, or `SrcOver` (including an `AdvancedShapeOp`'s
-     foreground pass, which draws into a clear offscreen under `SrcOver` before the single-sample
+  2. The blend mode is `Dst`, `Clear`, `Src`, or `SrcOver` (including the layer of a draw
+     under a mode that reads what is under it, a clear offscreen drawn under `SrcOver` before the single-sample
      advanced composite, `record/batches.rs:367`).
-  3. For `SrcOver` (and an `AdvancedShapeOp` foreground), the stroke's effective source alpha is
+  3. For `SrcOver` (and the layer of such a draw), the stroke's effective source alpha is
      `1.0` everywhere: `effective_paint.color.alpha() == 1.0` for a solid or `Shader::Solid` paint
      (so a subpixel stroke whose alpha `ADR-0454 §5` scaled below `1.0` is `Required`), and for a
      gradient stroke every stop's effective alpha is `1.0`.

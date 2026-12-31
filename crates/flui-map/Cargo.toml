@@ -1,0 +1,54 @@
+[package]
+publish = ["crates-io"]
+name = "flui-map"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "A map inside a FLUI interface: tiles of any server, the gestures of a map, and markers that are widgets"
+repository.workspace = true
+keywords = ["ui", "flui", "map", "tiles", "geo"]
+categories = ["gui", "science::geo"]
+# All root tests/*.rs files are modules of one integration-test binary.
+autotests = false
+
+[dependencies]
+# The package-author surface (ADR-0088 §4), with the loader of pictures the tiles come through.
+flui-sdk = { workspace = true, features = ["images"] }
+rustc-hash = { workspace = true }
+smallvec = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[features]
+# The icons of places in the font "Material Icons" (`MapPlace::material_icon`), with the font.
+material-icons = ["flui-sdk/material-icons"]
+
+[dev-dependencies]
+# The pictures a scripted server answers with.
+image = { workspace = true }
+# The headless host and its scripted HTTP client.
+flui-testing = { workspace = true }
+# The images a frame draws, read from its scene, and the font of the icons in it.
+flui-painting = { workspace = true, features = ["material-icons"] }
+# What the test window is told: its scale, the motion its person wants.
+flui-platform = { workspace = true }
+# The clock and the tasks a loader is made with, and the allocator that counts.
+flui-scheduler = { workspace = true }
+flui-foundation = { workspace = true, features = ["testing"] }
+# The points of the gestures the tester performs.
+flui-protocol = { workspace = true }
+
+[[test]]
+name = "map_it"
+path = "tests/main.rs"
+
+[lints]
+workspace = true
+
+[package.metadata.flui]
+tier = "pkg"
+tier-kind = "official"
+order = 7
+# The kind rule (ADR-0081 §3, ADR-0088 §2) replaces a dependents list: only applications name it.

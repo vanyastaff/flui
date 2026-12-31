@@ -7,6 +7,7 @@ const MAX_JSON_DEPTH: usize = 32;
 #[expect(clippy::disallowed_types, reason = "the file names the keys")]
 pub(super) type JsonObject = std::collections::HashMap<String, JsonValue>;
 
+#[derive(Clone)]
 pub(super) enum JsonValue {
     Null,
     Bool(bool),

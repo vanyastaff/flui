@@ -15,7 +15,7 @@ use super::wire;
 use crate::android_sdk::java::io::{Closeable, InputStream, OutputStream};
 use crate::android_sdk::java::net::{HttpURLConnection, URL, URLConnection};
 use crate::http::blocking::coding::Decodes;
-use crate::http::blocking::{Abort, BlockingClient, Connection, Head, Stack, Upload};
+use crate::http::blocking::{Abort, BlockingClient, Connection, Head, KeptAnswers, Stack, Upload};
 
 /// The size of each body read, and of each piece of a request's body.
 const BUFFER: usize = 16 * 1024;
@@ -37,7 +37,14 @@ impl UrlConnectionClient {
     /// A client over the system's `HttpURLConnection`.
     #[must_use]
     pub fn new() -> Self {
-        Self(BlockingClient::new(UrlConnections))
+        Self(BlockingClient::new(UrlConnections, None))
+    }
+
+    /// The same, which keeps the answers a request asks to keep in `kept`
+    /// ([`HttpRequest::keep`]).
+    #[must_use]
+    pub fn keeping(kept: Arc<KeptAnswers>) -> Self {
+        Self(BlockingClient::new(UrlConnections, Some(kept)))
     }
 }
 
@@ -61,6 +68,10 @@ impl HttpClient for UrlConnectionClient {
 
     fn send(&self, request: HttpRequest) -> HttpFuture<HttpResponse> {
         self.0.send(request)
+    }
+
+    fn forget_kept(&self) -> HttpFuture<()> {
+        self.0.forget_kept()
     }
 }
 

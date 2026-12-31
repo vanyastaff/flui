@@ -28,8 +28,8 @@ mod window_renderer;
 mod windows;
 
 pub use scripted_slots::{
-    AppliedTextures, AttachedTarget, CallHold, ScriptedAnswer, ScriptedSlots, ScriptedSnapshot,
-    SlotCall,
+    AppliedTextures, AttachedTarget, CallHold, HeldProbe, ProbeScript, ScriptedAnswer,
+    ScriptedProbe, ScriptedSlots, ScriptedSnapshot, SlotCall,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use window_renderer::{WindowRenderer, WindowRenderers};
@@ -115,14 +115,6 @@ pub fn measure_warm_render_graph<R>(
         ImageFilterPass::ColorMatrix(flui_painting::paint::ColorMatrix::new([0.0; 20])),
     ];
     let steps = [ChainStep::in_place((128, 128)); 3];
-    let layer_filters: crate::record::command_ir::LayerFilterChain = smallvec::smallvec![
-        crate::record::command_ir::LayerFilter::ColorMatrix(
-            flui_painting::paint::ColorMatrix::new([0.0; 20])
-        ),
-        crate::record::command_ir::LayerFilter::Gamma(
-            crate::record::command_ir::GammaDirection::SrgbToLinear,
-        ),
-    ];
     let attachment = (AttachmentOrigin::ROOT, (256, 256));
     let tile = ShadowTile::plan(
         Rect::from_ltrb(20.0, 20.0, 60.0, 60.0),
@@ -143,7 +135,7 @@ pub fn measure_warm_render_graph<R>(
         let _ = builder.lone_shadow(tile, attachment, input.texture());
         let _ = builder.filter_chain(input, &passes, &steps, target);
         let content = builder.filter_input((96, 96));
-        let _ = builder.layer_chain(content, &layer_filters, (96, 96), target);
+        let _ = builder.composited_layer(content, target);
         let shown = [(); 24].map(|()| builder.filter_input((32, 32)).texture());
         builder.read_together(&shown, target);
         frame.finish(&mut pool).expect("valid frame graph");
@@ -180,9 +172,7 @@ pub fn measure_warm_frame_graph_200_transients<R>(
         FrameGraph, PassKind, RenderGraph, TextureHandle, TransientBindings, TransientTextureDesc,
     };
     use crate::pixel_space::AttachmentOrigin;
-    use crate::record::command_ir::{
-        ChainStep, GammaDirection, ImageFilterPass, LayerFilter, MorphOp,
-    };
+    use crate::record::command_ir::{ChainStep, ImageFilterPass, MorphOp};
     use crate::record::stage_geometry::ShadowTile;
     use crate::resources::texture_pool::{MAX_IDLE, TexturePool};
     use flui_foundation::geometry::Rect;
@@ -203,12 +193,6 @@ pub fn measure_warm_frame_graph_200_transients<R>(
         ImageFilterPass::ColorMatrix(flui_painting::paint::ColorMatrix::new([0.0; 20])),
     ];
     let steps = [ChainStep::in_place((128, 128)); 3];
-    let layer_filters: crate::record::command_ir::LayerFilterChain = smallvec::smallvec![
-        LayerFilter::ColorMatrix(flui_painting::paint::ColorMatrix::new([0.0; 20])),
-        LayerFilter::Gamma(GammaDirection::SrgbToLinear),
-        LayerFilter::ColorMatrix(flui_painting::paint::ColorMatrix::new([0.0; 20])),
-        LayerFilter::Gamma(GammaDirection::LinearToSrgb),
-    ];
     let attachment = (AttachmentOrigin::ROOT, (256, 256));
     let tile = ShadowTile::plan(
         Rect::from_ltrb(20.0, 20.0, 60.0, 60.0),
@@ -236,7 +220,7 @@ pub fn measure_warm_frame_graph_200_transients<R>(
         // 1. FrameGraph lowering + compile + materialize + release of 200 transients:
         //    30 * 6 (filter input + 2 blur + 2 morph + 1 matrix)
         //  +  6 * 3 (nested path-shadow mask + two blurs)
-        //  +  1 * 2 (layer content + 1 fused 4-stage color chain) = 200 transients.
+        //  +  2 (two layer contents) = 200 transients.
         let mut builder = frame.begin(wgpu::TextureFormat::Rgba8Unorm, 8192);
         let target = builder.import_attachment("target");
         for idx in 0..30 {
@@ -246,8 +230,10 @@ pub fn measure_warm_frame_graph_200_transients<R>(
             }
             let _ = builder.filter_chain(input, &passes, &steps, target);
         }
-        let content = builder.filter_input((96, 96));
-        let _ = builder.layer_chain(content, &layer_filters, (96, 96), target);
+        for _ in 0..2 {
+            let content = builder.filter_input((96, 96));
+            let _ = builder.composited_layer(content, target);
+        }
         frame
             .finish(&mut frame_pool)
             .expect("valid 200-transient frame graph");
@@ -541,6 +527,32 @@ pub fn noop_probe(
         },
         first_surface: None,
     }
+}
+
+/// The no-op device of [`noop_probe`] as a probe's driver step answers it on a
+/// worker: a script's answer for [`ProbeWorker::scripted`](crate::device::ProbeWorker::scripted).
+#[must_use]
+#[cfg(not(target_arch = "wasm32"))]
+pub fn noop_driver_device(
+    display: std::sync::Arc<dyn flui_platform::DisplayConnection>,
+) -> crate::device::DriverAnswer {
+    let device = noop_probe(std::sync::Arc::clone(&display)).device;
+    crate::device::DriverAnswer::Device(crate::device::ProbedDevice::new(device, display))
+}
+
+/// A backend's adapters as a probe's driver step lists them, from the no-op
+/// backend: it makes a surface over any window of `display` and presents to
+/// none, so the owner's step refuses it and the probe has no backend left.
+#[must_use]
+#[cfg(not(target_arch = "wasm32"))]
+pub fn noop_driver_adapters(
+    display: std::sync::Arc<dyn flui_platform::DisplayConnection>,
+) -> crate::device::DriverAnswer {
+    let instance = noop_instance(&display);
+    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+    crate::device::DriverAnswer::Adapters(crate::device::SurfaceStep::listed(
+        display, instance, adapters,
+    ))
 }
 
 /// An instance of wgpu's no-op backend alone, on `display`.

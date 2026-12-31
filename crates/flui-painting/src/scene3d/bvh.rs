@@ -100,7 +100,8 @@ pub struct SceneHit {
     pub world_normal: [f64; 3],
     /// Interpolated `[u, v]` texture coordinates on the hit triangle.
     pub uv: [f32; 2],
-    /// Where the hit lands on the material's 2D surface: `uv` times the surface's size, in a
+    /// Where the hit lands on the material's 2D surface: the part of it that shows at `uv`
+    /// ([`PbrMaterial::surface_point`](super::PbrMaterial::surface_point)), in a
     /// [`LayerSurface`](super::LayerSurface)'s logical pixels or a captured picture's texels;
     /// `None` for a material without a 2D surface. A scene view enters a layer surface's
     /// subtree at this point (ADR-0436 §3).
@@ -160,41 +161,34 @@ impl MeshBvh {
                 tri_order: Vec::new(),
             };
         }
-        let mut tri_min = Vec::with_capacity(tri_count);
-        let mut tri_max = Vec::with_capacity(tri_count);
-        let mut tri_centroid = Vec::with_capacity(tri_count);
-        for tri in 0..tri_count {
-            let p0 = vertices[indices[tri * 3] as usize].position;
-            let p1 = vertices[indices[tri * 3 + 1] as usize].position;
-            let p2 = vertices[indices[tri * 3 + 2] as usize].position;
-            let bmin = [
-                p0[0].min(p1[0]).min(p2[0]),
-                p0[1].min(p1[1]).min(p2[1]),
-                p0[2].min(p1[2]).min(p2[2]),
-            ];
-            let bmax = [
-                p0[0].max(p1[0]).max(p2[0]),
-                p0[1].max(p1[1]).max(p2[1]),
-                p0[2].max(p1[2]).max(p2[2]),
-            ];
-            tri_min.push(bmin);
-            tri_max.push(bmax);
-            tri_centroid.push([
-                f32::midpoint(bmin[0], bmax[0]),
-                f32::midpoint(bmin[1], bmax[1]),
-                f32::midpoint(bmin[2], bmax[2]),
-            ]);
-        }
-
-        let mut tri_order: Vec<u32> = (0..tri_count as u32).collect();
+        let mut triangles: Vec<_> = indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(0..)
+            .map(|(corners, index)| {
+                let mut bounds = Bounds::NOTHING;
+                for &corner in corners {
+                    let [x, y, z] = vertices[corner as usize].position;
+                    let place = [x, y, z, 0.0];
+                    bounds.enclose(&Bounds {
+                        min: place,
+                        max: place,
+                    });
+                }
+                Triangle {
+                    bounds,
+                    centre: [0, 1, 2].map(|axis| f32::midpoint(bounds.min[axis], bounds.max[axis])),
+                    index,
+                }
+            })
+            .collect();
         let mut nodes = Vec::with_capacity(tri_count * 2);
-        let bounds = TriBounds {
-            min: &tri_min,
-            max: &tri_max,
-            centroid: &tri_centroid,
-        };
-        build_recursive(&mut nodes, &mut tri_order, 0, tri_count, 0, bounds);
-        Self { nodes, tri_order }
+        build_recursive(&mut nodes, &mut triangles, 0, 0);
+        Self {
+            nodes,
+            tri_order: triangles.iter().map(|triangle| triangle.index).collect(),
+        }
     }
 
     /// Number of internal and leaf BVH nodes.
@@ -203,7 +197,7 @@ impl MeshBvh {
         self.nodes.len()
     }
 
-    /// Where `ray` first meets a triangle of `shape` on one of `sides`, past every point whose UV
+    /// Where `ray` first meets a triangle of `shape` on one of `sides`, past every hit
     /// `is_there` refuses. `shape` is the mesh the tree was built over, as it is or bent.
     #[must_use]
     pub(super) fn intersect_shape(
@@ -212,7 +206,7 @@ impl MeshBvh {
         indices: &[u32],
         ray: Ray3d,
         sides: Sides,
-        is_there: impl Fn([f32; 2]) -> bool,
+        is_there: impl Fn(&MeshHit) -> bool,
     ) -> Option<MeshHit> {
         let inverse = ray.direction.map(|along| 1.0 / along);
         let enters = |node: u32, before: f64| {
@@ -331,7 +325,7 @@ fn meet(
     ray: Ray3d,
     sides: Sides,
     nearest: Option<&MeshHit>,
-    is_there: &impl Fn([f32; 2]) -> bool,
+    is_there: &impl Fn(&MeshHit) -> bool,
 ) -> Option<MeshHit> {
     let first = triangle as usize * 3;
     let corners = [0, 1, 2].map(|corner| indices[first + corner]);
@@ -343,200 +337,228 @@ fn meet(
     let corners = corners.map(|at| shape.vertex(at));
     let mix = |of: [f32; 3]| (1.0 - along_b - along_c) * of[0] + along_b * of[1] + along_c * of[2];
     let uv = [0, 1].map(|axis| mix(corners.map(|vertex| vertex.uv[axis])));
-    if !is_there(uv) {
-        return None;
-    }
     let normal = [0, 1, 2].map(|axis| mix(corners.map(|vertex| vertex.normal[axis])));
     let length = normal.iter().map(|part| part * part).sum::<f32>();
     let length = length.sqrt().max(1e-8);
-    Some(MeshHit {
+    let hit = MeshHit {
         distance,
         triangle_index: triangle,
         barycentric: [along_b, along_c],
         uv,
         normal: normal.map(|part| part / length),
-    })
+    };
+    is_there(&hit).then_some(hit)
 }
 
+/// A box, or nothing at all. The fourth number of each corner is always zero in a box that holds
+/// something: with it a corner fills a vector register.
 #[derive(Clone, Copy)]
-struct TriBounds<'a> {
-    min: &'a [[f32; 3]],
-    max: &'a [[f32; 3]],
-    centroid: &'a [[f32; 3]],
+struct Bounds {
+    min: [f32; 4],
+    max: [f32; 4],
 }
 
-fn build_recursive(
-    nodes: &mut Vec<BvhNode>,
-    tri_order: &mut [u32],
-    start: usize,
-    end: usize,
-    depth: usize,
-    bounds: TriBounds<'_>,
-) -> u32 {
-    let TriBounds {
-        min: tri_min,
-        max: tri_max,
-        centroid: tri_centroid,
-    } = bounds;
-    let node_idx = nodes.len() as u32;
-    let mut bmin = [f32::INFINITY; 3];
-    let mut bmax = [f32::NEG_INFINITY; 3];
-    let mut cmin = [f32::INFINITY; 3];
-    let mut cmax = [f32::NEG_INFINITY; 3];
+impl Bounds {
+    const NOTHING: Self = Self {
+        min: [f32::INFINITY; 4],
+        max: [f32::NEG_INFINITY; 4],
+    };
 
-    for &tri in &tri_order[start..end] {
-        let t = tri as usize;
-        for axis in 0..3 {
-            bmin[axis] = bmin[axis].min(tri_min[t][axis]);
-            bmax[axis] = bmax[axis].max(tri_max[t][axis]);
-            cmin[axis] = cmin[axis].min(tri_centroid[t][axis]);
-            cmax[axis] = cmax[axis].max(tri_centroid[t][axis]);
-        }
+    /// Grows to hold `other` too.
+    #[inline]
+    fn enclose(&mut self, other: &Self) {
+        // Written out because `f32::min` asks about not-a-number on both sides, which takes three
+        // instructions where this is the processor's own minimum.
+        let less = |a: f32, b: f32| if a < b { a } else { b };
+        let more = |a: f32, b: f32| if a > b { a } else { b };
+        *self = Self {
+            min: std::array::from_fn(|axis| less(other.min[axis], self.min[axis])),
+            max: std::array::from_fn(|axis| more(other.max[axis], self.max[axis])),
+        };
     }
 
-    let count = end - start;
+    /// How far the box reaches along `axis`, in `f64` so that two ends near `f32::MAX` do not
+    /// overflow.
+    fn extent(&self, axis: usize) -> f64 {
+        f64::from(self.max[axis]) - f64::from(self.min[axis])
+    }
+
+    /// Half the area of the sides.
+    fn half_area(&self) -> f64 {
+        let [x, y, z] = [0, 1, 2].map(|axis| self.extent(axis).max(0.0));
+        x * y + y * z + z * x
+    }
+}
+
+/// A triangle as the tree sorts it: all it asks of one stands together, in the order of the tree,
+/// so that a node reads its triangles one after another.
+struct Triangle {
+    bounds: Bounds,
+    centre: [f32; 3],
+    index: u32,
+}
+
+/// The least extent of the centres that is worth to be split.
+const SPLIT_EXTENT: f64 = 1e-6;
+
+/// Adds the node of `triangles`, which start at `first` in the order of the tree, and those under
+/// it.
+fn build_recursive(
+    nodes: &mut Vec<BvhNode>,
+    triangles: &mut [Triangle],
+    first: usize,
+    depth: usize,
+) -> u32 {
+    let mut bounds = Bounds::NOTHING;
+    let mut centres = Bounds::NOTHING;
+    for triangle in &*triangles {
+        bounds.enclose(&triangle.bounds);
+        let [x, y, z] = triangle.centre;
+        let centre = [x, y, z, 0.0];
+        centres.enclose(&Bounds {
+            min: centre,
+            max: centre,
+        });
+    }
+
+    let count = triangles.len();
+    let node = nodes.len();
+    let corner = |[x, y, z, _]: [f32; 4]| [x, y, z];
     nodes.push(BvhNode {
-        aabb_min: bmin,
-        aabb_max: bmax,
-        left_or_first: start as u32,
+        aabb_min: corner(bounds.min),
+        aabb_max: corner(bounds.max),
+        left_or_first: first as u32,
         right_child: 0,
         tri_count: count as u32,
     });
-
     if count <= LEAF_TRIS || depth >= MAX_BVH_DEPTH {
-        return node_idx;
+        return node as u32;
     }
-
-    // Evaluate binned SAH across X, Y, Z axes in f64 to avoid overflow near f32::MAX.
-    let parent_area = half_area_f64(bmin, bmax).max(1e-12);
-    let leaf_cost = count as f64;
-    let mut best_cost = leaf_cost;
-    let mut best_axis = None;
-    let mut best_split_pos = 0.0_f64;
-
-    for axis in 0..3 {
-        let extent = f64::from(cmax[axis]) - f64::from(cmin[axis]);
-        if !extent.is_finite() || extent <= 1e-6 {
-            continue;
-        }
-        let mut bin_count = [0u32; SAH_BINS];
-        let mut bin_min = [[f32::INFINITY; 3]; SAH_BINS];
-        let mut bin_max = [[f32::NEG_INFINITY; 3]; SAH_BINS];
-
-        let scale = (SAH_BINS as f64) / extent;
-        for &tri in &tri_order[start..end] {
-            let idx = tri as usize;
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "clamped into 0..SAH_BINS"
-            )]
-            let bin = (((f64::from(tri_centroid[idx][axis]) - f64::from(cmin[axis])) * scale)
-                .clamp(0.0, (SAH_BINS - 1) as f64)) as usize;
-            bin_count[bin] += 1;
-            for k in 0..3 {
-                bin_min[bin][k] = bin_min[bin][k].min(tri_min[idx][k]);
-                bin_max[bin][k] = bin_max[bin][k].max(tri_max[idx][k]);
-            }
-        }
-
-        let mut left_area = [0.0_f64; SAH_BINS - 1];
-        let mut left_tris = [0u32; SAH_BINS - 1];
-        let mut cur_min = [f32::INFINITY; 3];
-        let mut cur_max = [f32::NEG_INFINITY; 3];
-        let mut cur_cnt = 0u32;
-        for i in 0..(SAH_BINS - 1) {
-            if bin_count[i] > 0 {
-                cur_cnt += bin_count[i];
-                for k in 0..3 {
-                    cur_min[k] = cur_min[k].min(bin_min[i][k]);
-                    cur_max[k] = cur_max[k].max(bin_max[i][k]);
-                }
-            }
-            left_tris[i] = cur_cnt;
-            left_area[i] = if cur_cnt > 0 {
-                half_area_f64(cur_min, cur_max)
-            } else {
-                0.0
-            };
-        }
-
-        cur_min = [f32::INFINITY; 3];
-        cur_max = [f32::NEG_INFINITY; 3];
-        cur_cnt = 0;
-        for i in (1..SAH_BINS).rev() {
-            if bin_count[i] > 0 {
-                cur_cnt += bin_count[i];
-                for k in 0..3 {
-                    cur_min[k] = cur_min[k].min(bin_min[i][k]);
-                    cur_max[k] = cur_max[k].max(bin_max[i][k]);
-                }
-            }
-            let lc = left_tris[i - 1];
-            if lc > 0 && cur_cnt > 0 {
-                let ra = half_area_f64(cur_min, cur_max);
-                let cost = 0.5
-                    + (left_area[i - 1] * f64::from(lc) + ra * f64::from(cur_cnt)) / parent_area;
-                if cost < best_cost {
-                    best_cost = cost;
-                    best_axis = Some(axis);
-                    best_split_pos = f64::from(cmin[axis]) + extent * (i as f64 / SAH_BINS as f64);
-                }
-            }
-        }
-    }
-
-    let (split_axis, split_pos) = if let Some(axis) = best_axis {
-        (axis, best_split_pos)
-    } else {
-        // Fallback median split along widest centroid axis when SAH stays flat.
-        let mut widest = 0;
-        if (f64::from(cmax[1]) - f64::from(cmin[1]))
-            > (f64::from(cmax[widest]) - f64::from(cmin[widest]))
-        {
-            widest = 1;
-        }
-        if (f64::from(cmax[2]) - f64::from(cmin[2]))
-            > (f64::from(cmax[widest]) - f64::from(cmin[widest]))
-        {
-            widest = 2;
-        }
-        let span = f64::from(cmax[widest]) - f64::from(cmin[widest]);
-        if !span.is_finite() || span <= 1e-6 {
-            return node_idx;
-        }
-        (
-            widest,
-            f64::midpoint(f64::from(cmin[widest]), f64::from(cmax[widest])),
-        )
+    let Some((axis, place)) =
+        cheapest_split(triangles, &bounds, &centres).or_else(|| middle_of_widest(&centres))
+    else {
+        return node as u32;
     };
 
-    // Partition `tri_order[start..end]` in place around `split_pos`.
-    let mut mid = start;
-    for i in start..end {
-        if f64::from(tri_centroid[tri_order[i] as usize][split_axis]) < split_pos {
-            tri_order.swap(i, mid);
-            mid += 1;
-        }
+    // Each triangle changes places with the first of the later side, itself where it stays there:
+    // with no jump on the comparison, which the processor would guess wrong half of the time.
+    let mut middle = 0;
+    for at in 0..count {
+        let earlier = f64::from(triangles[at].centre[axis]) < place;
+        triangles.swap(at, middle);
+        middle += usize::from(earlier);
     }
-    if mid == start || mid == end {
-        mid = start + count / 2;
+    if middle == 0 || middle == count {
+        middle = count / 2;
     }
-
-    let left_child = build_recursive(nodes, tri_order, start, mid, depth + 1, bounds);
-    let right_child = build_recursive(nodes, tri_order, mid, end, depth + 1, bounds);
-    nodes[node_idx as usize].left_or_first = left_child;
-    nodes[node_idx as usize].right_child = right_child;
-    nodes[node_idx as usize].tri_count = 0;
-    node_idx
+    let (left, right) = triangles.split_at_mut(middle);
+    let left_child = build_recursive(nodes, left, first, depth + 1);
+    let right_child = build_recursive(nodes, right, first + middle, depth + 1);
+    nodes[node].left_or_first = left_child;
+    nodes[node].right_child = right_child;
+    nodes[node].tri_count = 0;
+    node as u32
 }
 
-#[inline]
-fn half_area_f64(bmin: [f32; 3], bmax: [f32; 3]) -> f64 {
-    let dx = (f64::from(bmax[0]) - f64::from(bmin[0])).max(0.0);
-    let dy = (f64::from(bmax[1]) - f64::from(bmin[1])).max(0.0);
-    let dz = (f64::from(bmax[2]) - f64::from(bmin[2])).max(0.0);
-    dx * dy + dy * dz + dz * dx
+/// The triangles whose centre is in one slice of a node, as a split weighs them.
+#[derive(Clone, Copy)]
+struct Bin {
+    bounds: Bounds,
+    count: u32,
+}
+
+impl Bin {
+    const EMPTY: Self = Self {
+        bounds: Bounds::NOTHING,
+        count: 0,
+    };
+
+    fn join(&mut self, other: &Self) {
+        self.bounds.enclose(&other.bounds);
+        self.count += other.count;
+    }
+
+    /// What it costs a ray to ask about the triangles, in a node of half area 1.
+    fn cost(&self) -> f64 {
+        self.bounds.half_area() * f64::from(self.count)
+    }
+}
+
+/// The axis and the place on it where `triangles` split for the least cost by the surface area
+/// heuristic, out of [`SAH_BINS`] slices an axis; `None` where it costs least to keep them whole.
+fn cheapest_split(
+    triangles: &[Triangle],
+    bounds: &Bounds,
+    centres: &Bounds,
+) -> Option<(usize, f64)> {
+    let extents = [0, 1, 2].map(|axis| centres.extent(axis));
+    let splits = extents.map(|extent| extent.is_finite() && extent > SPLIT_EXTENT);
+    // Along an axis that is not split all the triangles fall into the first slice.
+    let slices: [f64; 3] = std::array::from_fn(|axis| {
+        if splits[axis] {
+            SAH_BINS as f64 / extents[axis]
+        } else {
+            0.0
+        }
+    });
+    let mut bins = [[Bin::EMPTY; SAH_BINS]; 3];
+    for triangle in triangles {
+        for axis in 0..3 {
+            let along = f64::from(triangle.centre[axis]) - f64::from(centres.min[axis]);
+            // The least of the two as numbers with a point: of whole numbers it is a jump that
+            // the processor guesses wrong as often as not.
+            let last = (SAH_BINS - 1) as f64;
+            let slice = along * slices[axis];
+            let slice = if slice < last { slice } else { last } as i32 as usize;
+            let bin = &mut bins[axis][slice];
+            bin.bounds.enclose(&triangle.bounds);
+            bin.count += 1;
+        }
+    }
+
+    let whole = bounds.half_area().max(1e-12);
+    let mut best = None;
+    let mut best_cost = triangles.len() as f64;
+    for axis in (0..3).filter(|&axis| splits[axis]) {
+        let bins = &bins[axis];
+        // What stands before each place between two slices.
+        let mut before = [Bin::EMPTY; SAH_BINS];
+        for place in 1..SAH_BINS {
+            before[place] = before[place - 1];
+            before[place].join(&bins[place - 1]);
+        }
+        let mut after = Bin::EMPTY;
+        for place in (1..SAH_BINS).rev() {
+            after.join(&bins[place]);
+            let before = &before[place];
+            if before.count > 0 && after.count > 0 {
+                let cost = 0.5 + (before.cost() + after.cost()) / whole;
+                if cost < best_cost {
+                    best_cost = cost;
+                    let share = place as f64 / SAH_BINS as f64;
+                    best = Some((axis, f64::from(centres.min[axis]) + extents[axis] * share));
+                }
+            }
+        }
+    }
+    best
+}
+
+/// The middle of the axis along which the centres spread the most, and `None` where they are all
+/// but one point.
+fn middle_of_widest(centres: &Bounds) -> Option<(usize, f64)> {
+    let mut widest = 0;
+    for axis in 1..3 {
+        if centres.extent(axis) > centres.extent(widest) {
+            widest = axis;
+        }
+    }
+    let extent = centres.extent(widest);
+    let middle = f64::midpoint(
+        f64::from(centres.min[widest]),
+        f64::from(centres.max[widest]),
+    );
+    (extent.is_finite() && extent > SPLIT_EXTENT).then_some((widest, middle))
 }
 
 #[inline]

@@ -57,6 +57,16 @@ pub struct RecordParams {
         serde(default, skip_serializing_if = "crate::skip::is_default")
     )]
     pub keep_text: bool,
+    /// Whether the client keeps the calls it makes beside the rows, as a driver's trace does, and
+    /// replays those: the client may then emulate its window while the recording runs, which no row
+    /// says and its call does. A recording without it and an emulation exclude each other, and so do
+    /// any recording and the emulation of another client. No recording, with it or without, starts
+    /// while a window is emulated (ADR-0605 §2).
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "crate::skip::is_default")
+    )]
+    pub beside_calls: bool,
 }
 
 impl RecordParams {
@@ -67,6 +77,7 @@ impl RecordParams {
             window,
             layers: vec![RecordLayer::Input],
             keep_text: false,
+            beside_calls: false,
         }
     }
 
@@ -74,6 +85,13 @@ impl RecordParams {
     #[must_use]
     pub fn keep_text(mut self, keep_text: bool) -> Self {
         self.keep_text = keep_text;
+        self
+    }
+
+    /// These parameters for a client that keeps its calls beside the rows and replays those.
+    #[must_use]
+    pub const fn beside_calls(mut self) -> Self {
+        self.beside_calls = true;
         self
     }
 }

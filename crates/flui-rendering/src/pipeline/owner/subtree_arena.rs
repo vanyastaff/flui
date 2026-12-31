@@ -21,6 +21,7 @@ use crate::context::{DryLayoutChildRequest, DryLayoutChildResponse};
 use crate::layout::line_seen_from_above;
 use crate::parent_data::CloneParentData;
 use crate::pipeline::TextLender;
+use crate::pipeline::scheduler::MOST_LAID_OUT;
 use crate::storage::{ChildTransforms, EnterRefusal, EnteredNode, TreeLease};
 
 use std::marker::PhantomData;
@@ -233,7 +234,7 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
     /// early return in between (a protocol error, a poisoned descendant) move the parent forward
     /// while stamping nobody, which unplaces every child and stops the whole subtree painting.
     ///
-    /// The same loop records whether every child was laid out and is hit only inside its own
+    /// The same loop records whether every child it shows was laid out and is hit only inside its own
     /// size (`RenderFlags::CHILDREN_STAY_IN_SIZE`), so the hit-test walk lends the parent its
     /// children's rects without reading each child at hit time (ADR-0440). It also gives each
     /// child its parent data back while the node is entered, so a layout that succeeds visits
@@ -278,7 +279,6 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
                 ChildStanding::Unmentioned => children_stay_in_size = false,
                 ChildStanding::LeftOut => {
                     node.set_left_out_by(frame.id(), generation);
-                    children_stay_in_size = false;
                 }
             }
             return_parent_data(state, &mut entered, self.parent);
@@ -390,6 +390,9 @@ pub(super) struct SubtreeArena<'tree> {
     /// rather than the vector push `laid_out` avoids for non-boundaries.
     /// Drained into `PipelineCounters::nodes_laid_out` after the walk.
     laid_out_count: Cell<u64>,
+    /// The nodes this walk laid out, boundary or not, while they are few: what the semantics pass may
+    /// look at each of.
+    first_laid_out: RefCell<SmallVec<[RenderId; MOST_LAID_OUT]>>,
     /// How many frames this walk entered (a node served from its cache counts; the short entries
     /// a frame makes to seed or place its children do not). Drained into
     /// `PipelineCounters::nodes_acquired` after the walk.
@@ -494,6 +497,7 @@ impl<'tree> SubtreeArena<'tree> {
             current: Cell::new(None),
             laid_out: RefCell::new(buffers.laid_out.take()),
             laid_out_count: Cell::new(0),
+            first_laid_out: RefCell::new(SmallVec::new()),
             acquired_count: Cell::new(0),
             layout_poison,
             buffers,
@@ -543,6 +547,13 @@ impl<'tree> SubtreeArena<'tree> {
         self.laid_out_count.replace(0)
     }
 
+    /// Drains the nodes this walk laid out, or `None` where they are more than
+    /// [`MOST_LAID_OUT`]; before [`Self::take_laid_out_count`].
+    pub(super) fn take_few_laid_out(&self) -> Option<SmallVec<[RenderId; MOST_LAID_OUT]>> {
+        let few = std::mem::take(&mut *self.first_laid_out.borrow_mut());
+        (few.len() as u64 == self.laid_out_count.get()).then_some(few)
+    }
+
     /// Whether any node of this walk acted on geometry the walk did not
     /// compute (see [`Self::degradation_events`]).
     pub(super) fn degraded(&self) -> bool {
@@ -551,8 +562,12 @@ impl<'tree> SubtreeArena<'tree> {
 
     /// Counts one node past the short-circuit, i.e. actually laid out.
     #[inline]
-    fn note_laid_out(&self) {
+    fn note_laid_out(&self, id: RenderId) {
         self.laid_out_count.set(self.laid_out_count.get() + 1);
+        let mut few = self.first_laid_out.borrow_mut();
+        if few.len() < MOST_LAID_OUT {
+            few.push(id);
+        }
     }
 
     /// Writes each layout of the walk into `track`.
@@ -827,7 +842,7 @@ struct Crossed {
 ///
 /// A box cannot reach its children from `actual_baseline_raw` (that query takes no context), so it
 /// names the one whose line is its own ([`LineOwner`]) and the walk continues there, adding that
-/// child's committed vertical offset. Where that is the highest of several, the walk enters each
+/// child's committed vertical offset. Where that is one of several, the walk enters each
 /// child the box shows. A valid chain cannot visit more nodes than the lease holds, which bounds a
 /// malformed cycle without truncating a deep valid tree. A node entered up the stack (a cyclic edge
 /// back to a frame of the walk) ends the chain with no baseline.
@@ -883,15 +898,32 @@ fn line_below(
                     .actual_baseline_raw(baseline)
                     .map(seen);
             }
+            LineOwner::Child(slot) => {
+                let Some(&child) = node.children().get(slot) else {
+                    return Ok(None);
+                };
+                node_id = child;
+            }
             LineOwner::FirstChild => {
                 // Walk on; a proxy with no child has no baseline.
-                let Some(&child) = node.children().first() else {
+                let Some((&child, others)) = node.children().split_first() else {
                     return Ok(None);
                 };
                 // A box that says where its line is over a child, whatever the child has.
                 let own = entry.render_object().actual_baseline_raw(baseline);
                 if !matches!(own, Ok(None)) {
                     return own.map(seen);
+                }
+                if !others.is_empty() {
+                    for &child in node.children() {
+                        let line = ensure_stack(|| {
+                            line_below(lease, child, Some(here), baseline, crossed)
+                        })?;
+                        if line.is_some() {
+                            return Ok(seen(line));
+                        }
+                    }
+                    return Ok(None);
                 }
                 node_id = child;
             }
@@ -1294,7 +1326,7 @@ fn layout_subtree_borrowed_impl(
     // alike. An error later in the walk leaves the id recorded, which
     // over-queues that one node — the safe direction, and bounded to nodes
     // that genuinely entered layout.
-    arena.note_laid_out();
+    arena.note_laid_out(id);
     if is_repaint_boundary {
         arena.laid_out.borrow_mut().push(id);
     }
@@ -1813,7 +1845,7 @@ fn layout_sliver_subtree_borrowed_impl(
     // the mark the viewport contributes walks UPWARD — it can never reach a
     // boundary below it. Without this, retained painting would reuse stale
     // sliver content.
-    arena.note_laid_out();
+    arena.note_laid_out(id);
     if is_repaint_boundary {
         arena.laid_out.borrow_mut().push(id);
     }

@@ -24,6 +24,7 @@ use flui_painting::FontCollection;
 use flui_rendering::{
     BoxLayoutContext, PaintContext, parent_data::BoxParentData, traits::RenderBox,
 };
+use flui_testing::close_conformance::{CloseHost, ClosingApp, assert_keeps_the_close_rules};
 use flui_testing::drop_ledger::{DropLedger, DropSentinel};
 use flui_view::element::FutureBuilder;
 use flui_view::prelude::*;
@@ -928,139 +929,6 @@ fn device_reports(observed: &Observed) -> Vec<DeviceRecovery> {
     observed.device_reports.lock().clone()
 }
 
-/// A close the application asks for through its window's handle is the
-/// owner's close (ADR-0446): refused by the handler or by a hold, it
-/// disposes nothing and is recorded for `CloseReason::Owner`. A quit asked
-/// after it still asks the window as the program's close and waits on that
-/// record; keeping the window open for its owner neither cancels nor carries
-/// out the quit, which goes ahead once its own record is carried out.
-///
-/// Red-check: ask the handle's close as `CloseReason::Program` in the window queue; the record
-/// reads `Program`.
-/// ```diff
-/// src/app/window_control.rs
-/// -        if self.router.consult(self.address, CloseReason::from(asker)) != CloseResponse::Close {
-/// +        let _ = asker;
-/// +        if self.router.consult(self.address, CloseReason::Program) != CloseResponse::Close {
-/// ```
-pub(crate) fn a_handle_close_is_the_owners_and_holds_no_quit() {
-    for veto in [Veto::Handler, Veto::Hold] {
-        let observed = Observed::default();
-        let asked = Rc::new(RefCell::new(Vec::new()));
-        let counted = Rc::clone(&asked);
-        let handler = matches!(veto, Veto::Handler).then(|| {
-            CloseRequestHandler::new(move |request| {
-                counted.borrow_mut().push(request.reason());
-                CloseResponse::KeepOpen
-            })
-        });
-        let started = start_with(&observed, handler);
-        let hold = matches!(veto, Veto::Hold).then(|| observed.guard().hold());
-        let pending_reason = || observed.pending().map(|pending| pending.reason());
-
-        observed
-            .window
-            .borrow()
-            .as_ref()
-            .expect("the root mounted with its window's handle")
-            .request_close()
-            .expect("the window is open");
-        started.run.run_owner_turn();
-        started.run.run_owner_turn();
-        assert_nothing_disposed(&observed, &started, &format!("{veto:?}"));
-        assert_eq!(
-            pending_reason(),
-            Some(CloseReason::Owner),
-            "{veto:?}: recorded as the owner's close"
-        );
-
-        ask_quit(&started, QuitFrom::Application);
-        started.run.run_owner_turn();
-        started.run.run_owner_turn();
-        assert_nothing_disposed(&observed, &started, &format!("{veto:?} quit"));
-        if matches!(veto, Veto::Handler) {
-            assert_eq!(
-                *asked.borrow(),
-                [CloseReason::Owner, CloseReason::Program],
-                "the quit asked the window for itself"
-            );
-        }
-
-        observed
-            .pending()
-            .expect("the owner's close waits")
-            .stay_open()
-            .expect("the record is the current one");
-        for _ in 0..3 {
-            started.run.run_owner_turn();
-        }
-        assert_nothing_disposed(&observed, &started, &format!("{veto:?} kept open"));
-        assert_eq!(
-            pending_reason(),
-            Some(CloseReason::Program),
-            "{veto:?}: the quit's own record still waits"
-        );
-
-        match hold {
-            Some(hold) => drop(hold),
-            None => observed
-                .pending()
-                .expect("the quit's close waits")
-                .discard_and_close()
-                .expect("the record is the current one"),
-        }
-        turn_until_stopped(&started.run, 4);
-        assert!(
-            !started.run.is_running(),
-            "{veto:?}: the deferred quit went ahead"
-        );
-        join_ok(started.run);
-    }
-}
-
-/// A close asked through the handle as the user's (a drawn close button) is
-/// put to the close-request handler as `CloseReason::User` by the runner's
-/// window queue, and a refusal is recorded as the user's close.
-///
-/// Red-check: consult every queued close as `CloseReason::Owner` in the window queue; the handler
-/// hears `Owner`.
-/// ```diff
-/// src/app/window_control.rs
-/// -        if self.router.consult(self.address, CloseReason::from(asker)) != CloseResponse::Close {
-/// +        let _ = asker;
-/// +        if self.router.consult(self.address, CloseReason::Owner) != CloseResponse::Close {
-/// ```
-pub(crate) fn a_handle_close_the_user_pressed_is_the_users() {
-    let observed = Observed::default();
-    let asked = Rc::new(RefCell::new(Vec::new()));
-    let counted = Rc::clone(&asked);
-    let handler = CloseRequestHandler::new(move |request| {
-        counted.borrow_mut().push(request.reason());
-        CloseResponse::KeepOpen
-    });
-    let started = start_with(&observed, Some(handler));
-
-    observed
-        .window
-        .borrow()
-        .as_ref()
-        .expect("the root mounted with its window's handle")
-        .request_user_close()
-        .expect("the window is open");
-    started.run.run_owner_turn();
-    started.run.run_owner_turn();
-    assert_nothing_disposed(&observed, &started, "user close");
-    assert_eq!(*asked.borrow(), [CloseReason::User], "asked as the user");
-    assert_eq!(
-        observed.pending().map(|pending| pending.reason()),
-        Some(CloseReason::User),
-        "recorded as the user's close"
-    );
-    ask_quit(&started, QuitFrom::Application);
-    turn_until_stopped(&started.run, 6);
-    join_ok(started.run);
-}
-
 /// R21: a lost device whose rebuild keeps failing is rebuilt on its backoff,
 /// not at once: the turn that lost it tries one rebuild, reports the failed
 /// rebuild with the dropped frame, and asks its loop to wake later instead of
@@ -1111,29 +979,21 @@ pub(crate) fn a_lost_device_waits_out_its_rebuild_backoff() {
     join_ok_after_close(started);
 }
 
-/// R22: a rebuild that keeps failing at the backoff's ceiling is given up,
-/// reported once, and tried no more; the application's
-/// `AppHandle::retry_render_device` replaces it with a device probed in
-/// fresh instances (ADR-0305 §8), and the window renders
-/// again.
-pub(crate) fn a_given_up_device_renders_again_when_the_application_asks() {
-    let observed = Observed::default();
-    let started = start(&observed);
+/// Lose the run's device with every rebuild failing, and run the loop as a
+/// desktop does, each turn waiting for the deadline the previous one asked to
+/// wake at, until the rebuild is given up. Answers the rebuilds attempted.
+fn give_the_device_up(started: &Started, observed: &Observed) -> u32 {
     started.renderer.lose_device();
     started.renderer.fail_recoveries(u32::MAX);
     observed.schedule_rebuild();
     started.run.run_owner_turn();
 
-    // The loop as a desktop runs it: each turn waits for the deadline the
-    // previous one asked to wake at.
     let given_up_by = started.clock.now() + Duration::from_secs(30);
     let mut turns = 0_u32;
-    let given_up = |observed: &Observed| {
-        device_reports(observed)
-            .iter()
-            .any(|recovery| recovery.is_abandoned())
-    };
-    while !given_up(&observed) {
+    while !device_reports(observed)
+        .iter()
+        .any(|recovery| recovery.is_abandoned())
+    {
         turns += 1;
         assert!(
             started.clock.now() < given_up_by && turns <= 256,
@@ -1143,14 +1003,41 @@ pub(crate) fn a_given_up_device_renders_again_when_the_application_asks() {
             .run
             .wake_deadline()
             .expect("a rebuild not given up asks the loop to wake for the next");
-        wake_at(&started, deadline);
+        wake_at(started, deadline);
     }
     let attempts = started.renderer.recovery_attempts();
     assert_eq!(
-        device_reports(&observed).last(),
+        device_reports(observed).last(),
         Some(&DeviceRecovery::Abandoned { attempts }),
         "giving up is reported with every failed rebuild counted"
     );
+    attempts
+}
+
+/// Run the loop's turns until the driver, asked on a worker, answered and the
+/// window shows its next frame on the new device.
+fn wait_for_the_new_device(started: &Started, presented: u64) {
+    // wall clock: a worker thread answers for the driver.
+    let answered_by = std::time::Instant::now() + Duration::from_secs(30);
+    while started.renderer.frames_presented() == presented {
+        assert!(
+            std::time::Instant::now() < answered_by,
+            "no device came back"
+        );
+        std::thread::yield_now();
+        started.run.run_owner_turn_at(started.clock.now());
+    }
+    assert_eq!(started.renderer.device_adoptions(), 1);
+}
+
+/// R22: a rebuild that keeps failing at the backoff's ceiling is given up,
+/// reported once, and tried no more in place; the application's
+/// `AppHandle::retry_render_device` replaces it at once with a device probed in
+/// fresh instances (ADR-0305 §8), and the window renders again.
+pub(crate) fn a_given_up_device_renders_again_when_the_application_asks() {
+    let observed = Observed::default();
+    let started = start(&observed);
+    let attempts = give_the_device_up(&started, &observed);
 
     // Past the ceiling's interval, the given-up device is left alone.
     wake_at(&started, started.clock.now() + Duration::from_millis(1_100));
@@ -1173,16 +1060,35 @@ pub(crate) fn a_given_up_device_renders_again_when_the_application_asks() {
         .retry_render_device()
         .expect("the loop accepts the request");
     started.run.run_owner_turn();
+    wait_for_the_new_device(&started, presented);
     assert_eq!(
         started.renderer.recovery_attempts(),
         attempts,
         "the retry adopts a probed device instead of rebuilding in place"
     );
-    assert_eq!(started.renderer.device_adoptions(), 1);
-    assert!(
-        started.renderer.frames_presented() > presented,
-        "the rebuilt device shows the window again"
+    join_ok_after_close(started);
+}
+
+/// A given-up device comes back with nobody asking (ADR-0602): the loop is asked to wake four
+/// seconds after the give-up, and that wake brings the picture back.
+pub(crate) fn a_given_up_device_comes_back_by_itself() {
+    let observed = Observed::default();
+    let started = start(&observed);
+    give_the_device_up(&started, &observed);
+    let given_up = started.clock.now();
+    let presented = started.renderer.frames_presented();
+    let deadline = started
+        .run
+        .wake_deadline()
+        .expect("the loop wakes for the next try");
+    assert_eq!(
+        deadline.saturating_duration_since(given_up),
+        Duration::from_secs(4)
     );
+    started.run.run_owner_turn();
+    assert_eq!(started.renderer.device_adoptions(), 0, "not before it");
+    wake_at(&started, deadline);
+    wait_for_the_new_device(&started, presented);
     join_ok_after_close(started);
 }
 
@@ -1944,14 +1850,6 @@ fn runner_close() {
                 a_quit_the_window_stays_open_for_is_cancelled,
             ),
             (
-                "a_handle_close_is_the_owners_and_holds_no_quit",
-                a_handle_close_is_the_owners_and_holds_no_quit,
-            ),
-            (
-                "a_handle_close_the_user_pressed_is_the_users",
-                a_handle_close_the_user_pressed_is_the_users,
-            ),
-            (
                 "a_lost_device_waits_out_its_rebuild_backoff",
                 a_lost_device_waits_out_its_rebuild_backoff,
             ),
@@ -2017,4 +1915,138 @@ fn a_given_up_device_renders_again_when_the_application_asks_alone() {
             a_given_up_device_renders_again_when_the_application_asks,
         )],
     );
+}
+
+#[test]
+fn a_given_up_device_comes_back_by_itself_alone() {
+    crate::run_table(
+        "a_given_up_device_comes_back_by_itself",
+        &[(
+            "a_given_up_device_comes_back_by_itself",
+            a_given_up_device_comes_back_by_itself,
+        )],
+    );
+}
+
+/// Starts applications in `flui-app`'s runner on the headless platform.
+struct Runner;
+
+struct RunnerApp {
+    run: HeadlessRunHandle,
+    handle: AppHandle,
+    events: flui_native::testing::HeadlessHostEvents,
+    windows: Vec<flui_native::testing::HeadlessHostWindow>,
+}
+
+impl CloseHost for Runner {
+    fn start(
+        &self,
+        roots: Vec<BoxedView>,
+        handler: Option<CloseRequestHandler>,
+    ) -> Box<dyn ClosingApp> {
+        let config = AppConfig::new().exit_policy(ExitPolicy::OnLastWindowClosed);
+        let config = match handler {
+            Some(handler) => config.close_request_handler(handler),
+            None => config,
+        };
+        let ready = Ready::default();
+        let kept = Rc::clone(&ready);
+        let application = Application::new()
+            .config(config)
+            .on_ready(move |handle, windows| {
+                kept.replace(Some((handle.clone(), windows)));
+            });
+        let platform = flui_native::testing::HeadlessPlatform::new();
+        let events = platform.host_events();
+        let mut roots = roots.into_iter();
+        let main = roots.next().expect("an application has a window");
+        let run = HeadlessRun::start_on(application, main, platform);
+        run.run_owner_turn();
+        let (handle, opens) = ready.take().expect("on_ready ran during start");
+        let opens = opens.expect("the desktop runner hands on_ready the capability");
+        let started = 1 + roots.len();
+        for root in roots {
+            let opened = opens
+                .open(NewWindow::new(), root)
+                .expect("the runner admits the open");
+            for _ in 0..4 {
+                run.run_owner_turn();
+            }
+            assert!(opened.state().is_open(), "{:?}", opened.state());
+            opened.detach();
+        }
+        let windows = run.open_windows();
+        assert_eq!(windows.len(), started, "every window opened");
+        Box::new(RunnerApp {
+            run,
+            handle,
+            events,
+            windows,
+        })
+    }
+}
+
+impl ClosingApp for RunnerApp {
+    fn turn(&mut self) -> Option<Box<dyn std::any::Any + Send>> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.run.run_owner_turn())).err()
+    }
+
+    fn turns_to_quit(&self) -> usize {
+        2
+    }
+
+    fn press_close(&mut self, window: usize) {
+        let _closed = self.windows[window].simulate_close();
+    }
+
+    fn is_closed(&self, window: usize) -> bool {
+        let id = |window| flui_platform::PlatformWindow::id(window);
+        self.run
+            .open_windows()
+            .iter()
+            .all(|open| id(open) != id(&self.windows[window]))
+    }
+
+    fn request_quit(&mut self) {
+        self.handle.request_quit().expect("the quit is accepted");
+    }
+
+    fn has_ended(&self) -> bool {
+        !self.run.is_running()
+    }
+
+    fn end_session(
+        &mut self,
+        phase: flui_platform::SessionEndPhase,
+    ) -> flui_platform::SessionEndAnswer {
+        self.run.end_session(phase)
+    }
+
+    fn session_end_releases(&self) -> usize {
+        self.events.session_end_releases()
+    }
+}
+
+/// The runner keeps every rule of the shared table.
+///
+/// Red-check: ask the handle's close as `CloseReason::Program` in the window queue; the record
+/// reads `Program`.
+/// ```diff
+/// src/app/window_control.rs
+/// -        if self.router.consult(self.address, CloseReason::from(asker)) != CloseResponse::Close {
+/// +        let _ = asker;
+/// +        if self.router.consult(self.address, CloseReason::Program) != CloseResponse::Close {
+/// ```
+///
+/// Red-check: consult every queued close as `CloseReason::Owner` in the window queue; the record
+/// reads `Owner`.
+/// ```diff
+/// src/app/window_control.rs
+/// -        if self.router.consult(self.address, CloseReason::from(asker)) != CloseResponse::Close {
+/// +        let _ = asker;
+/// +        if self.router.consult(self.address, CloseReason::Owner) != CloseResponse::Close {
+/// ```
+#[test]
+fn the_runner_keeps_the_close_rules() {
+    assert_keeps_the_close_rules(&Runner);
 }

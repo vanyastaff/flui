@@ -90,6 +90,18 @@ mod tests {
     /// Red-check: leave `asked` at the last fence when the mint refuses, or
     /// wrap or saturate it, and the answer to the focus before makes what
     /// the input method sends for that field look current.
+    /// ```diff linux
+    /// src/text/linux/x11/fence.rs
+    /// -        self.asked.set(fence.map(Some));
+    /// +        if fence.is_ok() {
+    /// +            self.asked.set(fence.map(Some));
+    /// +        }
+    /// ```
+    /// ```diff linux
+    /// src/text/linux/x11/fence.rs
+    /// -        let fence = self.mint.next().map(Fence);
+    /// +        let fence = Ok::<_, IdExhausted>(self.mint.next().map_or(Fence(NonZeroU64::MAX), Fence));
+    /// ```
     #[test]
     fn an_exhausted_mint_leaves_no_fence_current() {
         let fences = Fences {

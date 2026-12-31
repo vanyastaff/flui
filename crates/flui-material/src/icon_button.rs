@@ -24,6 +24,7 @@ use crate::color_scheme::ColorScheme;
 use crate::elevated_button::pressed_hovered_overlay;
 use crate::shape::MaterialShape;
 use crate::theme::Theme;
+use crate::tooltip::Tooltip;
 
 /// The standard variant's icon side length.
 pub(crate) const ICON_BUTTON_ICON_SIZE: f64 = 24.0;
@@ -105,7 +106,7 @@ pub(crate) const ICON_BUTTON_ICON_SIZE: f64 = 24.0;
 ///   (transparent) variant ships, so its table is the only one with a
 ///   `selected` branch.
 /// - **`icon_size` override**, `visual_density`, `alignment`, `splash_radius`,
-///   `mouse_cursor`, `focus_node`/`autofocus`, `tooltip`, `on_hover`/
+///   `mouse_cursor`, `focus_node`/`autofocus`, `on_hover`/
 ///   `on_long_press`, `states_controller` (external) — no override surface
 ///   yet, matching every other button in this crate.
 #[derive(Clone, StatelessView)]
@@ -116,6 +117,7 @@ pub struct IconButton {
     selected: Option<bool>,
     icon: BoxedView,
     selected_icon: Option<BoxedView>,
+    tooltip: Option<Rc<str>>,
     #[view(site)]
     site: CreationSite,
 }
@@ -143,6 +145,7 @@ impl IconButton {
             selected: None,
             icon: BoxedView::new(icon.into_view()),
             selected_icon: None,
+            tooltip: None,
             site: CreationSite::here(),
         }
     }
@@ -221,6 +224,23 @@ impl IconButton {
         self
     }
 
+    /// Words that show beside the button while the user is on it, as a [`Tooltip`] does. They name
+    /// the button where its icon has no label.
+    ///
+    /// ```rust
+    /// use flui_material::IconButton;
+    /// use flui_sdk::widgets::{Icon, IconData};
+    ///
+    /// let _delete = IconButton::new(Icon::new(IconData::new(0xE872)))
+    ///     .tooltip("Delete")
+    ///     .on_pressed(|_ctx| {});
+    /// ```
+    #[must_use]
+    pub fn tooltip(mut self, message: impl Into<Rc<str>>) -> Self {
+        self.tooltip = Some(message.into());
+        self
+    }
+
     fn is_selected(&self) -> bool {
         self.selected == Some(true)
     }
@@ -265,9 +285,14 @@ impl IconButton {
         if let Some(theme_style) = theme_style {
             core = core.theme_style(Rc::new(theme_style));
         }
-        core.press(press)
+        let button = core
+            .press(press)
             .identifier(self.identifier.clone())
-            .boxed()
+            .boxed();
+        match &self.tooltip {
+            Some(message) => Tooltip::new(Rc::clone(message), button).boxed(),
+            None => button,
+        }
     }
 }
 

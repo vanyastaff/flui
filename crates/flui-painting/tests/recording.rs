@@ -840,6 +840,7 @@ fn non_finite_rows() -> Vec<(&'static str, Record, Refusal)> {
     let mut rows = rows;
     rows.extend(non_finite_box_shadow_rows());
     rows.extend(non_finite_border_rows());
+    rows.extend(non_finite_line_rows());
     rows
 }
 
@@ -883,6 +884,28 @@ fn non_finite_box_shadow_rows() -> Vec<(&'static str, Record, Refusal)> {
         row("inset shadow (offset)", rect, 2.0, offset(inset)),
         row("outer shadow of no area", Rect::ZERO, 0.0, spreadless),
         row("inset shadow of no area", Rect::ZERO, 0.0, offset(inset)),
+    ]
+}
+
+/// Lines of a width that is not a number, or without end.
+fn non_finite_line_rows() -> Vec<(&'static str, Record, Refusal)> {
+    use flui_painting::{LineMesh, LineWidth};
+
+    let row = |name, width: LineWidth| {
+        let mut lines = LineMesh::builder();
+        lines.line([[0.0, 0.0], [9.0, 9.0]]);
+        let mesh = lines.finish().expect("points within reach");
+        let record: Record =
+            Box::new(move |c| c.draw_line_mesh(&mesh, width.clone(), Color::BLACK));
+        (name, record, Refusal::Omitted)
+    };
+    vec![
+        row("line mesh (NaN)", LineWidth::Local(f64::NAN)),
+        row("line mesh (infinite)", LineWidth::Physical(f64::INFINITY)),
+        row(
+            "line mesh (infinite below zero)",
+            LineWidth::Physical(f64::NEG_INFINITY),
+        ),
     ]
 }
 

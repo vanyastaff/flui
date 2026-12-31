@@ -25,8 +25,10 @@ use super::super::agent_events::{MAX_SUBSCRIPTIONS, Subscriber};
 use super::super::agent_perf::{PerfSpan, WindowTimeLine};
 use super::super::agent_record::RecordingHold;
 use super::super::agent_serve::Dispatching;
+use super::super::preferences::RootChange;
 use super::{Leases, MAX_LEASE_RECORDINGS, MAX_LEASE_SUBSCRIPTIONS, ObserverHolds};
 use crate::presentation::PresentationState;
+use crate::presentation::emulated::EmulatedPreferences;
 use crate::semantics_host::SemanticsHandle;
 
 /// The kinds of hold as types, one for each [`Hold`](flui_protocol::method::Hold), and
@@ -59,6 +61,8 @@ kinds! {
     Overlay,
     /// The window's dialogs, answered in the system's place.
     Dialog,
+    /// The window's preferences, set in its host's place.
+    Emulation,
 }
 
 /// The hold of kind `K` of the lease a call was asked through, and no other of it.
@@ -156,6 +160,24 @@ impl Held<'_, Dialog> {
             holds.dialogs = by_lease;
             Ok(())
         })
+    }
+}
+
+impl Held<'_, Emulation> {
+    /// The window's preferences are `emulated` in its host's place, or its host's again for the
+    /// empty set: what the root is to be told, once the call's answer is made.
+    pub(in crate::ui_runtime) fn emulate(
+        &self,
+        runtime: &UiRuntime,
+        emulated: EmulatedPreferences,
+    ) -> Result<RootChange, AgentError> {
+        let lease = self.lease;
+        self.table(|leases| {
+            let holds = leases.driver_mut(lease).ok_or(AgentError::LeaseEnded)?;
+            holds.emulation = !emulated.is_empty();
+            Ok(())
+        })?;
+        Ok(runtime.emulate(self.state, emulated))
     }
 }
 

@@ -137,7 +137,8 @@ fn holds(pixels: &[u8], rect: Rect, inside: [u8; 4], outside: [u8; 4]) {
 /// A red page over a green window leaves the window green.
 ///
 /// Two rules leave it out, and either holds alone: the walk that records a frame skips a popup, and
-/// the scene gives what is under one no reach in the window. Red-check: take both out.
+/// the scene gives what is under one no reach in the window: only with both gone does the page
+/// show in the window.
 #[test]
 fn a_popup_layer_is_left_out_of_the_window() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -159,8 +160,17 @@ fn a_popup_layer_is_left_out_of_the_window() {
 /// A page that changed, whose window owes nothing, is drawn again, as is one shown elsewhere on the
 /// surface; the same page in the same place is not.
 ///
-/// Red-check: draw the page under its ancestors, clear to the window's background, or owe a popup
-/// what the window owes.
+/// Red-check: owe a popup what the window owes, and the page that changed keeps
+/// its old colour.
+/// ```diff
+/// src/frame/protocol.rs
+/// -        if let Some(popup) = popup {
+/// -            self.include_popup(scene, popup.popup(), changed, at);
+/// -            return;
+/// -        }
+/// -        if changed {
+/// +        if popup.is_none() && changed {
+/// ```
 #[test]
 fn the_surface_of_a_popup_shows_its_page_alone() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -223,6 +233,11 @@ fn the_surface_of_a_popup_shows_its_page_alone() {
 /// its frame, and a popup keeps its own while its window changes around it.
 ///
 /// Red-check: owe a popup a frame for each version of its scene.
+/// ```diff
+/// src/frame/protocol.rs
+/// -        let view = popup.map(|&popup| (scene.version().popup_changed(popup.popup()), popup));
+/// +        let view = popup.map(|&popup| (Some(scene.version().id()), popup));
+/// ```
 #[test]
 fn damage_under_a_popup_counts_toward_its_surface() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -262,8 +277,18 @@ fn damage_under_a_popup_counts_toward_its_surface() {
 
 /// A page that moves by a track is drawn at each time of it, and not again once it rests.
 ///
-/// Red-check: owe a popup nothing for the time its last frame was drawn at, or a frame for any
-/// other time.
+/// Red-check: owe a popup nothing for the time its last frame was drawn at, or a
+/// frame for any other time.
+/// ```diff
+/// src/frame/protocol.rs
+/// -        let moved = || scene.version().popup_moved(popup, from, at);
+/// +        let moved = || false;
+/// ```
+/// ```diff
+/// src/frame/protocol.rs
+/// -        let moved = || scene.version().popup_moved(popup, from, at);
+/// +        let moved = || from != at;
+/// ```
 #[test]
 fn a_page_on_a_track_is_drawn_as_it_moves() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -302,8 +327,34 @@ fn a_page_on_a_track_is_drawn_as_it_moves() {
 /// What is drawn over the popups of a window is on the surface of one over its page, at its place
 /// in the window, cut to the page and by nothing above it, and in the window too.
 ///
-/// Red-check: leave out `Recorder::record_over_page`, its clip, or the corner of the surface; draw
-/// it under the page.
+/// Red-check: leave out `Recorder::record_over_page`, its clip, or the corner of
+/// the surface; draw it under the page.
+/// ```diff
+/// src/layers/recorder.rs
+/// -        recorder.record_over_page(scene, view, *page, &mut scratch);
+/// ```
+/// ```diff
+/// src/layers/recorder.rs
+/// -                Layer::from(ClipRectLayer::new(shown, Clip::HardEdge)),
+/// +                Layer::from(ClipRectLayer::new(shown, Clip::None)),
+/// ```
+/// ```diff
+/// src/layers/recorder.rs
+/// -                Layer::from(TransformLayer::at_rest(view.page_to_surface() * to_page)),
+/// +                Layer::from(TransformLayer::at_rest(to_page)),
+/// ```
+/// ```diff
+/// src/layers/recorder.rs
+/// -    if let Some((_, placed, _)) = &page {
+/// -        recorder.backend.enter_layer(placed);
+/// +    if let (Some(view), Some((_, placed, page))) = (popup, &page) {
+/// +        recorder.record_over_page(scene, view, *page, &mut scratch);
+/// +        recorder.backend.enter_layer(placed);
+///      }
+/// @@
+///      if let (Some(view), Some((_, _, page))) = (popup, &page) {
+/// -        recorder.record_over_page(scene, view, *page, &mut scratch);
+/// ```
 #[test]
 fn what_is_over_a_popup_is_drawn_on_its_page() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -349,6 +400,11 @@ fn what_is_over_a_popup_is_drawn_on_its_page() {
 /// keeps to the page.
 ///
 /// Red-check: leave the scale out of the corner in `PopupView::page_to_surface`.
+/// ```diff
+/// /crates/flui-layer/src/scene/view.rs
+/// -        Matrix4::translation(left, top, 0.0)
+/// +        Matrix4::translation(left / self.scale.get(), top / self.scale.get(), 0.0)
+/// ```
 #[test]
 fn what_is_over_a_popup_keeps_to_a_page_in_from_the_corner() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {

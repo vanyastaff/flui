@@ -33,6 +33,7 @@ fn spec(spans: &Spans, max_width: f32) -> ParagraphSpec<'_> {
         wrap: TextWrap::Wrap,
         overflow: TextOverflow::Visible,
         hyphens: Hyphens::Manual,
+        word_break: crate::typography::WordBreak::Normal,
         indent: TextIndent::None,
         max_height: None,
     }
@@ -189,6 +190,7 @@ fn the_widest_line_is_the_widest_kept_line() {
                     wrap: TextWrap::Wrap,
                     overflow,
                     hyphens: Hyphens::Manual,
+                    word_break: crate::typography::WordBreak::Normal,
                     indent,
                     max_height: None,
                 })

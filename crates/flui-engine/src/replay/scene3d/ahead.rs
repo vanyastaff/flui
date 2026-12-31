@@ -5,8 +5,8 @@
 //! encoded before the walk (the caller's opening commands, pending mipmaps,
 //! the scenes' live surfaces) is finished into the first buffer; the scenes'
 //! recordings follow it, in draw order; the walk's buffer comes next, then
-//! whatever the caller encodes after the replay. A scene's composite, in the
-//! walk, therefore reads a texture its recording finished writing, and its
+//! whatever the caller encodes after the replay. What shows a scene, in the
+//! walk, reads a texture its recording finished writing, and its
 //! live surfaces were written before the recording samples them. Scenes
 //! inside a layer, a filter or another scene's surface are recorded in place
 //! by the walk, as is every scene when no worker takes the recording.
@@ -24,7 +24,7 @@ use crate::{
     replay::{GpuReplay, ReplayContext},
 };
 
-use super::{ResolvedImage, SpatialPayload};
+use super::{ResolvedImage, SpatialOp, SpatialPayload};
 
 /// The scenes of one submit whose recordings went to the encode worker,
 /// and where their buffers go in the frame.
@@ -122,6 +122,8 @@ pub(crate) fn join_scenes_ahead(
     let Some(mut position) = ahead.position else {
         return;
     };
+    // A buffer was split for a dispatched scene alone.
+    SpatialOp::expect_recorded();
     let _walk_end = encoder.split();
     let mut caught = FirstPanic::new();
     let s3d = replay_resources.scene3d_mut();

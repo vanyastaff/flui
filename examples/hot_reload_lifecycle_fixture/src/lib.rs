@@ -10,16 +10,19 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use flui_foundation::geometry::Radius;
 use flui_hot_reload::app_plugin;
+use flui_painting::styling::{BorderRadius, Color};
+use flui_widgets::PhysicalModel;
 
-/// Minimal root view — its content is irrelevant, only that mounting and
-/// driving `app_plugin!`'s generated `flui_app_build` succeeds.
+/// The root view: rounded corners, which a display list keeps as a payload, so the host
+/// reads one this image recorded.
 #[derive(Clone)]
 struct FixtureRoot;
 
 impl flui_view::StatelessView for FixtureRoot {
     fn build(&self, _ctx: &dyn flui_view::BuildContext) -> impl flui_view::IntoView {
-        flui_view::ErrorView::new("hot-reload lifecycle fixture")
+        PhysicalModel::new(Color::BLUE).border_radius(BorderRadius::all(Radius::circular(8.0)))
     }
 }
 

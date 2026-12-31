@@ -6,7 +6,8 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use flui_painting::glyphs::{
-    FaceKey, FontRasterizer, GlyphContent, GlyphImage, GlyphKey, GlyphRasterizer, SubpixelBin,
+    FaceKey, FieldFineness, FontRasterizer, GlyphContent, GlyphImage, GlyphKey, GlyphRasterizer,
+    SubpixelBin,
 };
 use rustc_hash::FxHashMap;
 
@@ -208,12 +209,73 @@ fn a_device_oversized_glyph_is_asked_for_again() {
     }
 }
 
+/// Letters as fields twice as fine, or canonical where asked for a compact one.
+struct ThinLetters(u32);
+
+impl GlyphRasterizer for ThinLetters {
+    type Key = u32;
+
+    fn rasterize(&mut self, key: u32) -> Option<GlyphImage> {
+        let content = GlyphContent::Msdf(FieldFineness::Twice);
+        Scripted::new(content, |_| Some([2 * self.0; 2])).rasterize(key)
+    }
+
+    fn rasterize_compact(&mut self, key: u32) -> Option<GlyphImage> {
+        let content = GlyphContent::Msdf(FieldFineness::Once);
+        Scripted::new(content, |_| Some([self.0; 2])).rasterize(key)
+    }
+}
+
+/// No letter stays missing for the finer fields of others: once one finds no room, the window owes a frame, and
+/// in it every field is canonical, for which the page has room (ADR-0620 §3).
+///
+/// Red-check: a page without room keeps the finer fields it has
+/// ```diff
+/// src/resources/glyph_atlas.rs
+/// -            self.fields = Fields::Starved;
+/// +            self.fields = Fields::Crowded;
+/// ```
+#[test]
+fn a_page_without_room_for_finer_fields_holds_every_letter_as_a_canonical_one() {
+    let mut atlas = atlas(1024, ThinLetters(56));
+    // Room for 64 finer ones of 114 texels with their borders, and for 256 canonical ones of 58.
+    let letters = 0..200;
+    let mut frames = 0;
+    let finer = loop {
+        let finer: Vec<_> = (letters.clone())
+            .filter_map(|key| atlas.slot(key))
+            .map(|slot| slot.kind.is_finer())
+            .collect();
+        atlas.next_draw();
+        frames += 1;
+        assert!(frames > 1 || (finer[0] && finer.len() < letters.len()));
+        if !atlas.owes_repaint() {
+            break finer;
+        }
+        assert!(frames < 3, "one more frame shows them all");
+    };
+    assert_eq!(
+        finer.len(),
+        letters.len(),
+        "every letter is shown after {frames} frames"
+    );
+    assert!(!finer.contains(&true), "as a canonical field");
+    atlas.reset();
+    assert!(atlas.slot(0).is_some_and(|slot| slot.kind.is_finer()));
+}
+
 /// A page that grows to its largest keeps each glyph where it is, asks the
 /// rasterizer for nothing and sends each texel once: what the texture had
 /// goes to the next one by a copy.
 ///
-/// Red-check: let `resize` take the tiles' texels for lost, as a page that
-/// keeps a CPU copy of itself sends them all again.
+/// Red-check: take a tile the page copied for one never sent, and it is sent again from its CPU texels.
+/// ```diff
+/// src/resources/glyph_atlas/page_texture.rs
+/// -            tile.sent = Some(tile.block);
+/// -            used = used.with(tile.block.cells());
+/// +            tile.sent = None;
+/// +            used = used.with(tile.block.cells());
+/// ```
 #[test]
 fn a_page_that_grows_moves_no_glyph_and_sends_no_texel_again() {
     const SIDE: u32 = 250;
@@ -242,9 +304,19 @@ fn a_page_that_grows_moves_no_glyph_and_sends_no_texel_again() {
 /// A recording keeps the generations of its tiles while the page grows, and
 /// loses them when the tile goes or moves.
 ///
-/// Red-check: let `retain` ignore the generation, and the recording made
-/// before the reset is retained over the glyph placed after it; leave the
-/// generation of a moved tile, and the recording draws from where it lay.
+/// Red-check: let `retain` ignore the generation, and the recording made before the reset is retained
+/// over the glyph placed after it.
+/// ```diff
+/// src/resources/glyph_atlas/reads.rs
+/// -            .all(|read| pages[read.page as usize].generation(read.tile) == Some(read.generation));
+/// +            .all(|read| pages[read.page as usize].generation(read.tile).is_some());
+/// ```
+/// Red-check: leave the generation of a moved tile, and the recording draws from where it lay.
+/// ```diff
+/// src/resources/glyph_atlas/tiles.rs
+/// -                    tile.generation = generation;
+/// +                    let _ = generation;
+/// ```
 #[test]
 fn a_recording_is_kept_until_its_tile_goes_or_moves() {
     let mut atlas = atlas(2048, squares(500));
@@ -292,10 +364,25 @@ fn a_recording_is_kept_until_its_tile_goes_or_moves() {
 /// frame read before it, by a glyph or by a kept recording, stays, and so
 /// does what the frame reads again after it.
 ///
-/// Red-check: take the marks of the scope for the frame's, and the glyph
-/// after the rewind finds no room; give back every mark, and it takes a tile
-/// an instance names; open no span at the rewind, and it takes the tile of
-/// the glyph drawn again.
+/// Red-check: take the marks of the scope for the frame's, and the glyph after the rewind finds no room.
+/// ```diff
+/// src/resources/glyph_atlas.rs
+/// -        self.reads.release_scope(&mut self.pages);
+/// +        self.reads.commit_scope();
+/// ```
+/// Red-check: give back every mark, and it takes a tile an instance names.
+/// ```diff
+/// src/resources/glyph_atlas/reads.rs
+/// -        if let Some(before) = page.read(place.tile, texels, self.now)
+/// +        if let before = page.read(place.tile, texels, self.now).unwrap_or(0)
+/// ```
+/// Red-check: open no span at the rewind, and it takes the tile of the glyph drawn again.
+/// ```diff
+/// src/resources/glyph_atlas/reads.rs
+/// -        self.span += 1;
+/// -        for (page, tile, before) in self.scope.marks.drain(..) {
+/// +        for (page, tile, before) in self.scope.marks.drain(..) {
+/// ```
 #[test]
 fn a_rewound_scope_gives_back_only_what_it_alone_read() {
     for drawn_again in [false, true] {
@@ -343,8 +430,14 @@ fn a_rewound_scope_gives_back_only_what_it_alone_read() {
 /// A frame holds the tiles it reads, though they were read before in the same
 /// draw: the windows of one executor turn share a draw.
 ///
-/// Red-check: open no span as a frame ends, and a new glyph takes the tile of
-/// the glyph the open frame drew.
+/// Red-check: open no span as a frame ends, and a new glyph takes the tile of the glyph the open frame
+/// drew.
+/// ```diff
+/// src/resources/glyph_atlas/reads.rs
+/// -        self.now.frame += 1;
+/// -        self.span += 1;
+/// +        self.now.frame += 1;
+/// ```
 #[test]
 fn a_frame_holds_what_the_one_before_it_read_too() {
     // Sixteen cells, one glyph each.
@@ -394,8 +487,16 @@ fn draw<F: Fn(u32) -> Option<[u32; 2]>>(
 /// and no frame lets another glyph go or owes a repaint for them. A window
 /// that draws its own small text in turn changes nothing of that.
 ///
-/// Red-check: clean the page for a dropped glyph without looking at what was
-/// read of a tile, and each frame rasterizes the glyphs its end let go.
+/// Red-check: clean the page for a dropped glyph without looking at what was read of a tile, and each
+/// frame rasterizes the glyphs its end let go.
+/// ```diff
+/// src/resources/glyph_atlas/tiles.rs
+/// -                tile.read < tile.filled && tile.read < self.cell * self.cell / 2
+/// +                true
+/// @@
+/// -            let left = (unread + at as u32 + 1).saturating_sub(self.cells_for(texels));
+/// +            let left = unread + at as u32 + 1;
+/// ```
 #[test]
 fn text_larger_than_the_page_leaves_the_same_glyphs_out() {
     const TEXT: u32 = 18 * 16;
@@ -432,8 +533,16 @@ fn text_larger_than_the_page_leaves_the_same_glyphs_out() {
 /// rasterized once: a tile the frame reads little of stays where nothing else
 /// lies on it.
 ///
-/// Red-check: let the least read tile go whenever few cells are free, and its
-/// glyph is rasterized in every frame.
+/// Red-check: let the least read tile go whenever few cells are free, and its glyph is rasterized in
+/// every frame.
+/// ```diff
+/// src/resources/glyph_atlas/tiles.rs
+/// -                !tile.was_needed(draw)
+/// +                true
+/// @@
+/// -            let left = (unread + at as u32 + 1).saturating_sub(self.cells_for(texels));
+/// +            let left = unread + at as u32 + 1;
+/// ```
 #[test]
 fn text_at_rest_on_a_full_page_is_not_packed_anew() {
     // Fifteen cells of four glyphs and one of a single glyph.
@@ -451,8 +560,12 @@ fn text_at_rest_on_a_full_page_is_not_packed_anew() {
 /// no room for them makes it, the next one draws them all, and those after it
 /// rasterize nothing.
 ///
-/// Red-check: clean only the tiles read less than a quarter, and the new
-/// glyphs stay out for good.
+/// Red-check: clean only the tiles read less than a quarter, and the new glyphs stay out for good.
+/// ```diff
+/// src/resources/glyph_atlas/tiles.rs
+/// -                tile.read < tile.filled && tile.read < self.cell * self.cell / 2
+/// +                tile.read < tile.filled && tile.read < self.cell * self.cell / 4
+/// ```
 #[test]
 fn a_page_with_room_between_its_glyphs_is_packed_anew_for_dropped_ones() {
     // Sixteen glyphs to a cell, five of which stay on the screen.
@@ -472,14 +585,34 @@ fn a_page_with_room_between_its_glyphs_is_packed_anew_for_dropped_ones() {
 /// drawn by the next, though that frame first draws again what went. On a
 /// page the text reads whole it stays out, and nothing goes for it.
 ///
-/// Red-check: let a new tile take the cells held back for it, or remember
-/// only the last glyph dropped, and the large glyph stays out.
+/// Red-check: let a new tile take the cells held back for it, and the large glyph stays out.
+/// ```diff
+/// src/resources/glyph_atlas/tiles.rs
+/// -        let taken = self.taken().with(kept);
+/// +        let taken = self.taken();
+/// ```
+/// Red-check: let a small glyph dropped after it take its place in memory, and it stays out too.
+/// ```diff
+/// src/resources/glyph_atlas/tiles.rs
+/// -            self.texels += u64::from(texels);
+/// +            self.blocks.clear();
+/// +            self.texels += u64::from(texels);
+/// ```
 #[test]
 fn a_large_glyph_gets_a_place_unless_the_page_is_read_whole() {
     const LARGE: u32 = 1000;
+    // One glyph to a cell, every other one read: the next frame draws two again and has the cells
+    // it cleared to put them in, which are the large one's.
+    let size = |key| Some([if key == LARGE { 300 } else { 200 }; 2]);
+    let mut atlas = self::atlas(1024, Scripted::new(GlyphContent::Mask, size));
+    assert_eq!(draw(&mut atlas, 0..16).left_out.len(), 0);
+    let text = || (0..16).filter(|key| key % 2 == 0).chain([LARGE]);
+    assert_eq!(draw(&mut atlas, text()).left_out, [LARGE], "precondition");
+    assert_eq!(draw(&mut atlas, text()).left_out.len(), 0);
+
     let size = |key| Some([if key == LARGE { 300 } else { 125 }; 2]);
     // Four glyphs to a cell.
-    let mut atlas = atlas(1024, Scripted::new(GlyphContent::Mask, size));
+    let mut atlas = self::atlas(1024, Scripted::new(GlyphContent::Mask, size));
     assert_eq!(draw(&mut atlas, 0..64).left_out.len(), 0);
     let text = || (0..64).filter(|key| key % 4 == 0).chain([LARGE, 100]);
     let first = draw(&mut atlas, text());
@@ -502,8 +635,12 @@ fn a_large_glyph_gets_a_place_unless_the_page_is_read_whole() {
 /// is rasterized once, since the budget's order takes nothing read lately.
 /// Once one of them stops, its share goes.
 ///
-/// Red-check: spare nothing from the budget, and each draw
-/// throws out the other window's text.
+/// Red-check: spare nothing from the budget, and each draw throws out the other window's text.
+/// ```diff
+/// src/resources/glyph_atlas.rs
+/// -            IDLE_EVICTION_DRAWS
+/// +            0
+/// ```
 #[test]
 fn windows_that_draw_in_turn_over_the_budget_keep_their_glyphs() {
     let mut atlas = atlas(1024, squares(200));
@@ -536,6 +673,12 @@ fn windows_that_draw_in_turn_over_the_budget_keep_their_glyphs() {
 /// nothing is read; the draws that go on reading a tile keep it.
 ///
 /// Red-check: answer no `max_age`, and the page keeps the size it grew to.
+/// ```diff
+/// src/resources/glyph_atlas.rs
+/// -        (class == MemoryClass::Cache).then_some(UNREAD_DRAWS)
+/// +        let _ = class;
+/// +        None
+/// ```
 #[test]
 fn a_page_nobody_reads_gives_its_memory_back() {
     for (row, still_read) in [("nothing is read", false), ("one glyph is", true)] {
@@ -611,8 +754,24 @@ fn a_refused_copy_empties_the_atlas() {
 /// its glyphs and its rasterizer, not the other's, and a tile that goes later
 /// takes along only the glyphs that were placed on it.
 ///
-/// Red-check: key the tiles by the glyph alone, and the tile that goes takes
-/// the other source's glyph, or the one placed again, out of its table.
+/// Red-check: let a tile that goes take its keys out of every source, and it takes the other source's
+/// glyph, or the one placed again, out of its table.
+/// ```diff
+/// src/resources/glyph_atlas.rs
+/// -            let Some(source) = self.sources.iter_mut().find(|held| held.name == source) else {
+/// -                continue;
+/// -            };
+/// -            if let std::collections::hash_map::Entry::Occupied(glyph) = source.glyphs.entry(key)
+/// -                && glyph.get().slot.kind.page() == kind
+/// -                && glyph.get().place.is_some_and(|place| place.tile == tile)
+/// -            {
+/// -                glyph.remove();
+/// -            }
+/// +            let _ = (source, tile, kind);
+/// +            for held in &mut self.sources {
+/// +                held.glyphs.remove(&key);
+/// +            }
+/// ```
 #[test]
 fn each_font_source_has_its_own_glyphs() {
     let side = |side| Scripted::new(GlyphContent::Mask, move |_| Some([side, side]));
@@ -686,9 +845,17 @@ fn glyphs_without_ink_are_bounded() {
 /// and its tiles are copied, at its limit new glyphs are laid over the texels
 /// of tiles that went, and between frames it gets smaller and its tiles move.
 ///
-/// Red-check: leave out `owe_all`, and a glyph has what an older tile left
-/// beside it; copy a tile from its new place, or forget that it moved, and a
-/// glyph shows another's texels.
+/// Red-check: leave out `owe_all`, and a glyph has what an older tile left beside it.
+/// ```diff
+/// src/resources/glyph_atlas/page_texture.rs
+/// -                texels.owe_all();
+/// ```
+/// Red-check: copy a tile from its new place, and a glyph shows another's texels.
+/// ```diff
+/// src/resources/glyph_atlas/page_texture.rs
+/// -                    at(&old.texture, corner(from, cell)),
+/// +                    at(&old.texture, corner(tile.block, cell)),
+/// ```
 #[test]
 fn the_texture_holds_each_glyph_where_its_slot_is() {
     const LIMIT: u32 = 1024;
