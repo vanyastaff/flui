@@ -2840,3 +2840,193 @@ fn unchanged_traversal_modality_flip_runs_in_active_focus_round() {
         );
     }
 }
+
+#[test]
+fn write_registered_rolls_back_new_value_when_displaced_drop_panics() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    use flui_foundation::geometry::Rect;
+    use flui_interaction::focus::FocusPosition;
+
+    struct BombPosition(Rc<Cell<bool>>);
+    impl FocusPosition for BombPosition {
+        fn rect(&self) -> Option<Rect> {
+            None
+        }
+
+        fn reading_place(&self) -> Option<flui_foundation::ReadingPlace> {
+            None
+        }
+    }
+    impl Drop for BombPosition {
+        fn drop(&mut self) {
+            assert!(!self.0.replace(false), "displaced position drop boom");
+        }
+    }
+
+    struct RetainedPosition {
+        rect: Rect,
+        _token: Rc<()>,
+    }
+    impl FocusPosition for RetainedPosition {
+        fn rect(&self) -> Option<Rect> {
+            Some(self.rect)
+        }
+
+        fn reading_place(&self) -> Option<flui_foundation::ReadingPlace> {
+            None
+        }
+    }
+
+    let node = FocusNode::new();
+    let armed = Rc::new(Cell::new(true));
+    node.set_position(Rc::new(BombPosition(Rc::clone(&armed))));
+
+    let token = Rc::new(());
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let _reg = node.register_position(Rc::new(RetainedPosition {
+            rect: Rect::from_ltwh(10.0, 20.0, 30.0, 40.0),
+            _token: Rc::clone(&token),
+        }));
+    }));
+    assert!(result.is_err(), "displaced Drop panic must propagate");
+    assert!(!armed.get(), "displaced Drop must have run");
+    assert_eq!(
+        node.rect(),
+        Rect::ZERO,
+        "rolled-back registration must not leave the new FocusPosition installed on the node"
+    );
+    assert_eq!(
+        Rc::strong_count(&token),
+        1,
+        "rolled-back registration must retire the newly installed value"
+    );
+}
+
+#[test]
+fn replace_focus_node_unsettled_notifies_eligible_descendants_only_when_ancestors_allow_focus() {
+    use flui_interaction::__runtime::{FocusNodeFlags, replace_focus_node_unsettled};
+
+    // 1. Under eligible ancestors, flipping `descendants_are_focusable` on replacement notifies
+    //    grandchild listeners.
+    let manager = Rc::new(FocusManager::new());
+    let outer_1 = FocusNode::with_debug_label("outer_1");
+    let outer_2 = FocusNode::with_debug_label("outer_2");
+    let mid = FocusNode::with_debug_label("mid");
+    let leaf = FocusNode::with_debug_label("leaf");
+
+    let att_outer = manager
+        .root_scope()
+        .attach_node(&outer_1)
+        .expect("attach outer_1");
+    let att_mid = outer_1.attach_node(&mid).expect("attach mid");
+    let _att_leaf = mid.attach_node(&leaf).expect("attach leaf");
+
+    let leaf_hits = Rc::new(Cell::new(0_usize));
+    let leaf_hits_cb = Rc::clone(&leaf_hits);
+    let _sub = leaf.subscribe(move || {
+        leaf_hits_cb.set(leaf_hits_cb.get() + 1);
+    });
+
+    let (_att_outer_2, settlement) = replace_focus_node_unsettled(
+        &att_outer,
+        &outer_2,
+        FocusNodeFlags {
+            descendants_are_focusable: Some(false),
+            ..Default::default()
+        },
+    )
+    .expect("replace outer_1 -> outer_2");
+    assert_eq!(
+        leaf_hits.get(),
+        0,
+        "unsettled replacement must not fire listeners before settle()"
+    );
+    settlement.settle();
+    assert!(!leaf.can_request_focus());
+    assert_eq!(
+        leaf_hits.get(),
+        1,
+        "settle() must notify eligible grandchild when descendants_are_focusable flips"
+    );
+
+    // 2. Under an ineligible ancestor (`outer_2` has `descendants_are_focusable == false`),
+    //    replacing `mid` with `mid_2` flipping `descendants_are_focusable` must NOT emit spurious
+    //    grandchild notifications because effective descendant eligibility did not change.
+    let mid_2 = FocusNode::with_debug_label("mid_2");
+    let (_att_mid_2, mid_settlement) = replace_focus_node_unsettled(
+        &att_mid,
+        &mid_2,
+        FocusNodeFlags {
+            descendants_are_focusable: Some(false),
+            ..Default::default()
+        },
+    )
+    .expect("replace mid -> mid_2");
+    mid_settlement.settle();
+    assert_eq!(
+        leaf_hits.get(),
+        1,
+        "settle() must not notify descendants while an ancestor already blocks descendant focus"
+    );
+}
+
+#[test]
+fn ordered_children_registration_clears_on_drop_and_retires_on_close() {
+    use flui_interaction::__runtime::{
+        CloseMode, close_focus, ordered_children, register_ordered_children,
+    };
+
+    let manager = Rc::new(FocusManager::new());
+    let list_node = FocusNode::with_debug_label("list");
+    let row_0 = FocusNode::with_debug_label("row_0");
+    let row_1 = FocusNode::with_debug_label("row_1");
+    let _att_list = manager
+        .root_scope()
+        .attach_node(&list_node)
+        .expect("attach list");
+    let _att_1 = list_node.attach_node(&row_1).expect("attach row_1 first");
+    let _att_0 = list_node.attach_node(&row_0).expect("attach row_0 second");
+
+    assert!(ordered_children(&list_node).is_none());
+
+    let r0 = Rc::clone(&row_0);
+    let r1 = Rc::clone(&row_1);
+    let reg = register_ordered_children(
+        &list_node,
+        Rc::new(move || vec![Rc::clone(&r0), Rc::clone(&r1)]),
+    );
+    let rows = ordered_children(&list_node).expect("registered logical order");
+    assert_eq!(rows.len(), 2);
+    assert!(Rc::ptr_eq(&rows[0], &row_0));
+    assert!(Rc::ptr_eq(&rows[1], &row_1));
+
+    drop(reg);
+    assert!(
+        ordered_children(&list_node).is_none(),
+        "dropping registration must clear ordered_children"
+    );
+
+    // Verify `close_focus` retires the callback capture cleanly.
+    let dropped = Rc::new(Cell::new(false));
+    struct DropFlag(Rc<Cell<bool>>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+    let flag = DropFlag(Rc::clone(&dropped));
+    let _reg_for_close = register_ordered_children(
+        &list_node,
+        Rc::new(move || {
+            let _keep = &flag;
+            Vec::new()
+        }),
+    );
+    close_focus(&manager, CloseMode::Ordinary);
+    assert!(
+        dropped.get(),
+        "close_focus must retire registered ordered_children callbacks"
+    );
+    assert!(ordered_children(&list_node).is_none());
+}

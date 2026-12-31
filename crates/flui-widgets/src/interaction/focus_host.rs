@@ -282,6 +282,61 @@ impl FocusConfig {
         }
     }
 
+    /// Structural flag values to apply atomically once an unsettled attach or
+    /// replacement passes validation.
+    fn initial_flags(&self) -> flui_interaction::__runtime::FocusNodeFlags {
+        match self.node_ownership() {
+            FocusNodeOwnership::Internal => flui_interaction::__runtime::FocusNodeFlags {
+                can_request_focus: Some(self.can_request_focus.unwrap_or(true)),
+                skip_traversal: Some(self.skip_traversal.unwrap_or(false)),
+                descendants_are_focusable: Some(self.descendants_are_focusable.unwrap_or(true)),
+                traversal_edge_behavior: None,
+            },
+            FocusNodeOwnership::ManagedExternal(_) => flui_interaction::__runtime::FocusNodeFlags {
+                can_request_focus: self.can_request_focus,
+                skip_traversal: self.skip_traversal,
+                descendants_are_focusable: self.descendants_are_focusable,
+                traversal_edge_behavior: None,
+            },
+            FocusNodeOwnership::ExternalSource(_) => {
+                flui_interaction::__runtime::FocusNodeFlags::default()
+            }
+        }
+    }
+
+    /// Install key-handler and traversal registrations on an already-owned node
+    /// after structural attach or replacement committed.
+    fn install_registrations(
+        &self,
+        node: &Rc<FocusNode>,
+        registrations: &mut RareHostRegistrations,
+        shared: &Rc<Shared>,
+    ) {
+        self.sync_traversal_overrides(node, registrations);
+        match self.node_ownership() {
+            FocusNodeOwnership::Internal => {
+                if let Some(handler) = self.on_key_event() {
+                    registrations
+                        .put_key_handler(node.register_on_key_event(key_handler(handler, shared)));
+                } else {
+                    drop(registrations.take_key_handler());
+                    node.clear_on_key_event();
+                }
+            }
+            FocusNodeOwnership::ManagedExternal(_) => {
+                if let Some(handler) = self.on_key_event() {
+                    registrations
+                        .put_key_handler(node.register_on_key_event(key_handler(handler, shared)));
+                }
+            }
+            FocusNodeOwnership::ExternalSource(_) => {
+                if let Some(registration) = registrations.take_key_handler() {
+                    registration.relinquish();
+                }
+            }
+        }
+    }
+
     /// Apply this configuration's node-attribute policy.
     ///
     /// Internal nodes receive a complete configuration, including defaults.
@@ -470,6 +525,10 @@ pub(crate) struct FocusHost {
     /// Listener installed on the current node. It drives both inherited
     /// dependents and the optional focus-edge callbacks.
     focus_subscription: Option<Subscription>,
+    /// Captured at `new` and consumed in `init` once structural attachment
+    /// commits, so a refused external mount never mutates a node owned by
+    /// another widget.
+    pending_config: Option<FocusConfig>,
     /// Captured at `new`: `init` has no configuration.
     autofocus: bool,
     /// One-shot latch: whether this host has already attempted its
@@ -481,11 +540,10 @@ pub(crate) struct FocusHost {
 }
 
 impl FocusHost {
-    /// Makes or takes the node and configures it, reporting the node's focus
-    /// edges to `edges` and holding the owner's focus manager and rebuild
-    /// handle from `ctx`. Nothing is acquired that
-    /// [`dispose`](Self::dispose) would have to release: the node is not
-    /// attached until [`init`](Self::init).
+    /// Makes or takes the node without mutating an external node yet, reporting
+    /// the node's focus edges to `edges` and holding the owner's focus manager
+    /// and rebuild handle from `ctx`. Nothing is acquired or written to an
+    /// external node until [`init`](Self::init) commits structural ownership.
     pub(crate) fn new(config: &FocusConfig, edges: FocusEdges, ctx: &dyn LifecycleContext) -> Self {
         let node = config.make_node();
         let shared = Rc::new(Shared {
@@ -502,19 +560,17 @@ impl FocusHost {
             reveal: RevealSlot::default(),
             record: Cell::new(None),
         });
-        let mut rare = RareHostRegistrations::default();
-        config.configure(&node, &mut rare, &shared);
-        config.sync_traversal_overrides(&node, &mut rare);
         Self {
             shared,
             node,
             owns_node: matches!(config.node_ownership(), FocusNodeOwnership::Internal),
-            rare,
+            rare: RareHostRegistrations::default(),
             focus_manager: ctx.focus_manager(),
             parent: None,
             position_registration: None,
             context_registration: None,
             focus_subscription: None,
+            pending_config: Some(config.clone()),
             autofocus: config.autofocus,
             did_autofocus: false,
         }
@@ -663,22 +719,56 @@ impl FocusHost {
         record: Option<FocusRecord>,
     ) {
         let parent = enclosing_focus_parent(ctx);
-        self.install_focus_listener();
-        let position_registration = self.node.register_position(Rc::clone(&position));
-        // Kept here for the reveal, and for a replacement node to receive
-        // the same one without reacquiring lifecycle-only context.
-        self.shared.reveal.rect.set(Some(position));
-        self.shared.reveal.render_id.set(Some(render_id_provider));
-        self.shared.reveal.target.set(FocusRevealScope::of(ctx));
-        self.position_registration = Some(position_registration);
-        let attachment = parent
-            .attach_node(&self.node)
-            .unwrap_or_else(|error| crate::interaction::focus::refused_focus_node("Focus", &error));
+        let initial_config = self.pending_config.take();
+        let flags = initial_config
+            .as_ref()
+            .map_or_else(Default::default, FocusConfig::initial_flags);
+        let (attachment, settlement) =
+            flui_interaction::__runtime::attach_focus_node_unsettled(&parent, &self.node, flags)
+                .unwrap_or_else(|error| {
+                    crate::interaction::focus::refused_focus_node("Focus", &error)
+                });
         drop(self.shared.attachment.replace(Some(attachment)));
         self.parent = Some(parent);
-        self.record(record);
+        // Install our own focus subscription before any registration write that
+        // may drop a prior caller value on an external node (and before
+        // settlement), so no focus gain is swallowed. `BuildOwner::create_and_init`
+        // drops a half-built state without calling `dispose` when `init_state`
+        // panics, so guard every post-attach step under `FirstPanic` and run
+        // `dispose` while not unwinding before propagating the first panic
+        // (ADR-0281).
+        self.install_focus_listener();
+        // Kept here for the reveal, and for a replacement node to receive
+        // the same one without reacquiring lifecycle-only context.
+        self.shared.reveal.rect.set(Some(Rc::clone(&position)));
+        self.shared.reveal.render_id.set(Some(render_id_provider));
+        self.shared.reveal.target.set(FocusRevealScope::of(ctx));
 
-        self.try_autofocus();
+        let mut failure = FirstPanic::new();
+        if let Some(config) = initial_config.as_ref() {
+            failure.contain(|| {
+                config.install_registrations(&self.node, &mut self.rare, &self.shared);
+            });
+        }
+        if !failure.is_held() {
+            failure.contain(|| {
+                let registration = self.node.register_position(position);
+                self.position_registration = Some(registration);
+            });
+        }
+        if !failure.is_held() {
+            failure.contain(|| self.record(record));
+        }
+        if !failure.is_held() {
+            failure.contain(|| settlement.settle());
+        }
+        if !failure.is_held() {
+            failure.contain(|| self.try_autofocus());
+        }
+        if failure.is_held() {
+            failure.contain(|| self.dispose());
+            failure.resume();
+        }
     }
 
     /// The owner's `did_change_dependencies`: when the enclosing focus node
@@ -733,79 +823,85 @@ impl FocusHost {
 
         if node_changed {
             let replacement = config.make_node();
-            let mut replacement_rare = RareHostRegistrations::default();
-            config.sync_traversal_overrides(&replacement, &mut replacement_rare);
-            config.configure(&replacement, &mut replacement_rare, &self.shared);
-            // The provider the reveal reads is the one registered on the node.
-            let provider = cloned(&self.shared.reveal.rect);
-            let replacement_position_registration =
-                provider.map(|provider| replacement.register_position(provider));
-            let replacement_context_registration = cloned(&self.shared.record)
-                .is_some()
-                .then(|| self.shared.register_on(&replacement));
-            let replacement_focus_subscription = self.add_focus_listener(&replacement);
-
-            // Observe the replacement before the core transaction delivers
-            // its stable-tree notification. Keep the previous `has_focus`
-            // bit: when a focused descendant moves with the subtree, both old
-            // and replacement nodes have focus and no synthetic edge fires.
-            let previous = self
-                .shared
-                .observed_node
-                .replace(Rc::downgrade(&replacement));
-            // The attachment stays in its cell while the tree answers, so a
-            // refusal leaves it where it was.
-            let replaced = self
-                .shared
-                .attachment
-                .borrow()
-                .as_ref()
-                .expect("BUG: a mounted focus host must retain its FocusAttachment")
-                .replace_node(&replacement);
-            let replacement_attachment = match replaced {
-                Ok(replacement_attachment) => replacement_attachment,
+            // Validate and commit the structural replacement before mutating
+            // any property on `replacement`: a refused replacement leaves an
+            // external node owned by another widget untouched.
+            let replaced = {
+                let attachment = self.shared.attachment.borrow();
+                let attachment = attachment
+                    .as_ref()
+                    .expect("BUG: a mounted focus host must retain its FocusAttachment");
+                flui_interaction::__runtime::replace_focus_node_unsettled(
+                    attachment,
+                    &replacement,
+                    config.initial_flags(),
+                )
+            };
+            let (replacement_attachment, settlement) = match replaced {
+                Ok(committed) => committed,
                 Err(error) => {
                     // Refused before anything changed: a focus listener is
                     // running, or another widget hosts the replacement. Keep
                     // hosting the current node; the next update compares
                     // against it and tries the replacement again.
-                    // Dropping the replacement's registrations clears only
-                    // what this host installed on it.
-                    tracing::warn!(%error, "Focus kept its node: the replacement was refused");
-                    self.shared.observed_node.set(previous);
-                    drop((
-                        replacement_focus_subscription,
-                        replacement_rare,
-                        replacement_position_registration,
-                        replacement_context_registration,
-                    ));
                     self.autofocus = config.autofocus;
+                    tracing::warn!(%error, "Focus kept its node: the replacement was refused");
                     self.try_autofocus();
                     return;
                 }
             };
 
-            // The completed transaction made the old token stale and retired
-            // the old node, so ancillary state can now be removed without
-            // touching a newer host.
-            drop(std::mem::take(&mut self.rare));
-            self.position_registration.take();
-            self.context_registration.take();
+            // Commit all zero-user-code ownership state before settling user
+            // focus listeners, and defer registration writes and old
+            // registration drops until after `settlement.settle()`: a user
+            // `Drop` running between `replace_focus_node_unsettled` and
+            // `settle` could otherwise panic before settlement or re-enter
+            // `FocusManager` while primary focus is transiently cleared.
+            let old_rare = std::mem::take(&mut self.rare);
+            let old_position = self.position_registration.take();
+            let old_context = self.context_registration.take();
+            let replacement_focus_subscription = self.add_focus_listener(&replacement);
             let previous_subscription = self
                 .focus_subscription
                 .replace(replacement_focus_subscription);
-            self.node = replacement;
+            // Retain the displaced node across `settlement.settle()` so dropping
+            // the last strong handle to a widget-owned node (and any user state
+            // attached to it) never runs before ownership commit or settlement.
+            let old_node = std::mem::replace(&mut self.node, replacement);
             self.owns_node = matches!(config.node_ownership(), FocusNodeOwnership::Internal);
-            self.rare = replacement_rare;
-            self.position_registration = replacement_position_registration;
-            self.context_registration = replacement_context_registration;
+            self.shared.observed_node.set(Rc::downgrade(&self.node));
             drop(self.shared.attachment.replace(Some(replacement_attachment)));
+            self.autofocus = config.autofocus;
+
+            let mut failure = FirstPanic::new();
+            failure.contain(|| settlement.settle());
             drop(previous_subscription);
-        } else {
-            // Re-sync flags and handlers from the latest configuration.
-            config.sync_traversal_overrides(&self.node, &mut self.rare);
-            config.configure(&self.node, &mut self.rare, &self.shared);
+            failure.contain(|| drop(old_rare));
+            failure.contain(|| drop(old_position));
+            failure.contain(|| drop(old_context));
+            failure.contain(|| drop(old_node));
+            failure.contain(|| {
+                config.install_registrations(&self.node, &mut self.rare, &self.shared);
+            });
+            if let Some(provider) = cloned(&self.shared.reveal.rect) {
+                failure.contain(|| {
+                    self.position_registration = Some(self.node.register_position(provider));
+                });
+            }
+            if cloned(&self.shared.record).is_some() {
+                failure.contain(|| {
+                    self.context_registration = Some(self.shared.register_on(&self.node));
+                });
+            }
+            if !failure.is_held() {
+                failure.contain(|| self.try_autofocus());
+            }
+            failure.resume();
+            return;
         }
+        // Re-sync flags and handlers from the latest configuration.
+        config.sync_traversal_overrides(&self.node, &mut self.rare);
+        config.configure(&self.node, &mut self.rare, &self.shared);
 
         self.autofocus = config.autofocus;
         // The changed-`autofocus` guard is `try_autofocus`'s own latch: an

@@ -966,7 +966,6 @@ impl StatefulView for EditableText {
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> EditableTextState {
         let focus_node = Rc::clone(&self.focus_node);
-        focus_node.set_can_request_focus(self.enabled);
         let controller = Rc::new(RefCell::new(self.controller.clone()));
         let rebuild_notifier = Rc::new(flui_foundation::ChangeNotifier::new());
         let spelling = FieldSpelling::new(&controller, Rc::clone(&rebuild_notifier));

@@ -260,6 +260,11 @@ impl std::fmt::Debug for EntryTarget {
 /// ([`FocusNode::register_traversal_entry`]).
 pub type TraversalEntry = Rc<dyn Fn() -> EntryTarget>;
 
+/// Returns a traversal unit's logical child focus nodes in logical order
+/// (such as a lazy list's rows by index, rather than focus-tree attachment
+/// order).
+pub type OrderedChildren = Rc<dyn Fn() -> Vec<Rc<FocusNode>>>;
+
 /// Result of a node-level focus request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -432,6 +437,17 @@ impl FocusAttachment {
         &self,
         replacement: &Rc<FocusNode>,
     ) -> Result<FocusAttachment, FocusTreeError> {
+        let (attachment, settlement) =
+            self.replace_node_unsettled(replacement, FocusNodeFlags::default())?;
+        settlement.settle();
+        Ok(attachment)
+    }
+
+    pub(crate) fn replace_node_unsettled(
+        &self,
+        replacement: &Rc<FocusNode>,
+        flags: FocusNodeFlags,
+    ) -> Result<(FocusAttachment, FocusReplaceSettlement), FocusTreeError> {
         let Some(current) = self.node.upgrade() else {
             return Err(FocusTreeError::StaleAttachment { node: self.node_id });
         };
@@ -442,7 +458,7 @@ impl FocusAttachment {
         {
             return Err(FocusTreeError::NotificationInFlight { node: current.id() });
         }
-        FocusNode::replace_attached_node(&current, replacement)
+        FocusNode::replace_attached_node_unsettled(&current, replacement, flags)
     }
 
     /// Detach the current subtree. Repeated or superseded calls are inert.
@@ -489,6 +505,109 @@ impl FocusAttachment {
     }
 }
 
+/// Structural flags applied atomically to a [`FocusNode`] once an unsettled
+/// attach or replacement passes validation, before any user focus listener
+/// runs.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct FocusNodeFlags {
+    /// Initial `can_request_focus` flag when overriding the node's current value.
+    pub can_request_focus: Option<bool>,
+    /// Initial `skip_traversal` flag when overriding the node's current value.
+    pub skip_traversal: Option<bool>,
+    /// Initial `descendants_are_focusable` flag when overriding the node's current value.
+    pub descendants_are_focusable: Option<bool>,
+    /// Initial scope `traversal_edge_behavior` when overriding a [`FocusScopeNode`].
+    pub traversal_edge_behavior: Option<TraversalEdgeBehavior>,
+}
+
+/// Deferred focus fulfillment owed after
+/// [`crate::__runtime::attach_focus_node_unsettled`] committed structural
+/// ownership without running user focus listeners.
+#[must_use = "call settle() after storing the attachment and installing registrations"]
+pub struct FocusAttachSettlement {
+    parent: Rc<FocusNode>,
+    child: Rc<FocusNode>,
+    has_manager: bool,
+}
+
+impl std::fmt::Debug for FocusAttachSettlement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FocusAttachSettlement")
+            .field("parent", &self.parent.id())
+            .field("child", &self.child.id())
+            .finish_non_exhaustive()
+    }
+}
+
+impl FocusAttachSettlement {
+    /// Fulfill pending focus requests and scope first-focus intents unlocked
+    /// by the committed structural attachment.
+    pub fn settle(self) {
+        let mut round = flui_foundation::panic::PanicRecovery::new();
+        let mut recovery = round.scope();
+        if self.has_manager {
+            FocusNode::fulfill_pending_subtree(&self.child, &mut recovery);
+        }
+        FocusNode::fulfill_pending_first_focus_subtree(&self.child, &mut recovery);
+        self.parent
+            .fulfill_pending_first_focus_ancestors(&mut recovery);
+        round.finish();
+    }
+}
+
+/// Deferred focus notifications and fulfillment owed after
+/// [`crate::__runtime::replace_focus_node_unsettled`] committed structural
+/// ownership without running user focus listeners.
+#[must_use = "store ownership state, call settle(), then update registrations"]
+pub struct FocusReplaceSettlement {
+    manager: Rc<FocusManager>,
+    replacement: Rc<FocusNode>,
+    replacement_generation: u64,
+    previous_primary: Option<Rc<FocusNode>>,
+    eligibility_changed: bool,
+}
+
+impl std::fmt::Debug for FocusReplaceSettlement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FocusReplaceSettlement")
+            .field("replacement", &self.replacement.id())
+            .field("replacement_generation", &self.replacement_generation)
+            .finish_non_exhaustive()
+    }
+}
+
+impl FocusReplaceSettlement {
+    /// Publish focus-change notifications for the replaced node and fulfill
+    /// pending focus intents on the replacement subtree.
+    pub fn settle(self) {
+        let mut round = flui_foundation::panic::PanicRecovery::new();
+        let mut recovery = round.scope();
+        if let Some(previous_primary) = self.previous_primary {
+            recovery.run(|| {
+                self.manager.finish_node_replacement(previous_primary);
+            });
+        }
+
+        if self.replacement.is_attached()
+            && self.replacement.attachment_generation.get() == self.replacement_generation
+        {
+            if self.eligibility_changed
+                && self
+                    .replacement
+                    .ancestors()
+                    .all(|ancestor| ancestor.allows_descendant_focus())
+            {
+                self.replacement.notify_eligible_descendants(&mut recovery);
+            }
+            FocusNode::fulfill_pending_subtree(&self.replacement, &mut recovery);
+            FocusNode::fulfill_pending_first_focus_subtree(&self.replacement, &mut recovery);
+            self.replacement
+                .fulfill_pending_first_focus_ancestors(&mut recovery);
+        }
+        round.finish();
+    }
+}
+
 /// A node property that registrations install: the value, and the generation
 /// of the write that installed it, so a registration dropped after a later
 /// write leaves that write's value alone.
@@ -501,6 +620,7 @@ enum FocusNodeRegistrationKind {
     TraversalGroup,
     TraversalOverrides,
     TraversalEntry,
+    OrderedChildren,
 }
 
 /// Generation-checked ownership of one replaceable [`FocusNode`] property.
@@ -568,6 +688,10 @@ impl FocusNodeRegistration {
                             .rare
                             .get()
                             .is_some_and(|rare| rare.traversal_entry.is_current(self.generation)),
+                        FocusNodeRegistrationKind::OrderedChildren => node
+                            .rare
+                            .get()
+                            .is_some_and(|rare| rare.ordered_children.is_current(self.generation)),
                     }
             })
     }
@@ -623,6 +747,11 @@ impl FocusNodeRegistration {
                     rare.traversal_entry.clear(self.generation, &node);
                 }
             }
+            FocusNodeRegistrationKind::OrderedChildren => {
+                if let Some(rare) = node.rare.get() {
+                    rare.ordered_children.clear(self.generation, &node);
+                }
+            }
         }
     }
 }
@@ -652,6 +781,7 @@ struct RareRegistrations {
     on_key_event: Registered<KeyEventHandler>,
     on_key_cancel: Registered<KeyCancelHandler>,
     traversal_entry: Registered<TraversalEntry>,
+    ordered_children: Registered<OrderedChildren>,
     traversal_group: Registered<GroupConfig>,
     traversal_overrides: RefCell<FocusTraversalOverrides>,
     traversal_overrides_generation: Cell<u64>,
@@ -666,6 +796,7 @@ impl RareRegistrations {
             on_key_event: Registered::new(),
             on_key_cancel: Registered::new(),
             traversal_entry: Registered::new(),
+            ordered_children: Registered::new(),
             traversal_group: Registered::new(),
             traversal_overrides: RefCell::new(FocusTraversalOverrides::default()),
             traversal_overrides_generation: Cell::new(0),
@@ -755,6 +886,32 @@ impl<T> Registered<T> {
         generation
     }
 
+    /// Write a generation-owned registration value. If retiring the displaced
+    /// value will unwind before the caller receives its
+    /// [`FocusNodeRegistration`], clear and retire the newly installed value
+    /// too so an unowned registration is never left on `node`.
+    fn write_registered(&self, value: T, node: &FocusNode) -> u64 {
+        let generation = self
+            .generation
+            .get()
+            .checked_add(1)
+            .expect("BUG: focus-node property generation exhausted");
+        self.generation.set(generation);
+        let mut failure = FocusClosePanic::for_rejection(node.close_mode());
+        if node.is_closed() {
+            failure.retire(value);
+        } else {
+            let previous = self.value.borrow_mut().replace(value);
+            failure.retire(previous);
+            if failure.will_unwind() && self.is_current(generation) {
+                let installed = self.take();
+                failure.retire(installed);
+            }
+        }
+        failure.finish();
+        generation
+    }
+
     /// Clear the value the write `generation` installed, unless a later write
     /// replaced it.
     fn clear(&self, generation: u64, node: &FocusNode) {
@@ -777,6 +934,7 @@ pub(super) struct ClosedFocusNode {
     policy: Option<Rc<dyn FocusTraversalPolicy>>,
     group_policy: Option<Rc<dyn FocusTraversalPolicy>>,
     entry: Option<TraversalEntry>,
+    ordered_children: Option<OrderedChildren>,
 }
 
 impl ClosedFocusNode {
@@ -790,6 +948,7 @@ impl ClosedFocusNode {
             policy,
             group_policy,
             entry,
+            ordered_children,
         } = self;
         // The order a healthy close always kept: key handlers, listeners,
         // position, context. The listeners retire through the channel's
@@ -805,6 +964,7 @@ impl ClosedFocusNode {
         recovery.retire(policy);
         recovery.retire(group_policy);
         recovery.retire(entry);
+        recovery.retire(ordered_children);
         recovery.retire(node);
     }
 }
@@ -1062,7 +1222,7 @@ impl FocusNode {
         self: &Rc<Self>,
         provider: Rc<dyn FocusPosition>,
     ) -> FocusNodeRegistration {
-        let generation = self.position.write(Some(provider), self);
+        let generation = self.position.write_registered(provider, self);
         FocusNodeRegistration::new(self, generation, FocusNodeRegistrationKind::Position)
     }
 
@@ -1079,7 +1239,7 @@ impl FocusNode {
     /// Dropping the returned registration clears `context` only if no later
     /// writer has replaced it.
     pub fn register_context(self: &Rc<Self>, context: NodeContext) -> FocusNodeRegistration {
-        let generation = self.context.write(Some(context), self);
+        let generation = self.context.write_registered(context, self);
         FocusNodeRegistration::new(self, generation, FocusNodeRegistrationKind::Context)
     }
 
@@ -1106,7 +1266,7 @@ impl FocusNode {
         self: &Rc<Self>,
         handler: KeyEventHandler,
     ) -> FocusNodeRegistration {
-        let generation = self.rare().on_key_event.write(Some(handler), self);
+        let generation = self.rare().on_key_event.write_registered(handler, self);
         FocusNodeRegistration::new(self, generation, FocusNodeRegistrationKind::KeyHandler)
     }
 
@@ -1121,7 +1281,7 @@ impl FocusNode {
         self: &Rc<Self>,
         handler: KeyCancelHandler,
     ) -> FocusNodeRegistration {
-        let generation = self.rare().on_key_cancel.write(Some(handler), self);
+        let generation = self.rare().on_key_cancel.write_registered(handler, self);
         FocusNodeRegistration::new(
             self,
             generation,
@@ -1173,7 +1333,7 @@ impl FocusNode {
         edge: TraversalEdgeBehavior,
     ) -> FocusNodeRegistration {
         let group = GroupConfig { policy, edge };
-        let generation = self.rare().traversal_group.write(Some(group), self);
+        let generation = self.rare().traversal_group.write_registered(group, self);
         FocusNodeRegistration::new(self, generation, FocusNodeRegistrationKind::TraversalGroup)
     }
 
@@ -1518,8 +1678,31 @@ impl FocusNode {
         self: &Rc<Self>,
         entry: TraversalEntry,
     ) -> FocusNodeRegistration {
-        let generation = self.rare().traversal_entry.write(Some(entry), self);
+        let generation = self.rare().traversal_entry.write_registered(entry, self);
         FocusNodeRegistration::new(self, generation, FocusNodeRegistrationKind::TraversalEntry)
+    }
+
+    pub(crate) fn register_ordered_children(
+        self: &Rc<Self>,
+        children: OrderedChildren,
+    ) -> FocusNodeRegistration {
+        let generation = self
+            .rare()
+            .ordered_children
+            .write_registered(children, self);
+        FocusNodeRegistration::new(self, generation, FocusNodeRegistrationKind::OrderedChildren)
+    }
+
+    pub(crate) fn ordered_children(&self) -> Option<Vec<Rc<FocusNode>>> {
+        let callback = self.rare.get()?.ordered_children.get()?;
+        let mut failure = FocusClosePanic::for_rejection(self.close_mode());
+        let rows = if failure.preserving() {
+            None
+        } else {
+            failure.invoke(|| callback())
+        };
+        failure.retire(callback);
+        failure.finish_with(rows)
     }
 
     pub(super) fn is_traversal_unit(&self) -> bool {
@@ -1687,10 +1870,47 @@ impl FocusNode {
             .any(|child| child.id == id || child.has_descendant_id(id))
     }
 
+    pub(crate) fn attach_node_unsettled(
+        self: &Rc<Self>,
+        child: &Rc<FocusNode>,
+        flags: FocusNodeFlags,
+    ) -> Result<(FocusAttachment, FocusAttachSettlement), FocusTreeError> {
+        self.attach_child_unsettled(child, flags)
+    }
+
+    fn apply_flags_unsettled(&self, flags: FocusNodeFlags) {
+        if let Some(can_request_focus) = flags.can_request_focus {
+            self.can_request_focus.set(can_request_focus);
+        }
+        if let Some(skip_traversal) = flags.skip_traversal {
+            self.skip_traversal.set(skip_traversal);
+        }
+        if let Some(descendants_are_focusable) = flags.descendants_are_focusable {
+            self.descendants_are_focusable
+                .set(descendants_are_focusable);
+        }
+        if let Some(edge) = flags.traversal_edge_behavior
+            && let Some(scope) = self.as_scope()
+        {
+            scope.set_traversal_edge_behavior(edge);
+        }
+    }
+
     fn attach_child(
         self: &Rc<Self>,
         child: &Rc<FocusNode>,
     ) -> Result<FocusAttachment, FocusTreeError> {
+        let (attachment, settlement) =
+            self.attach_child_unsettled(child, FocusNodeFlags::default())?;
+        settlement.settle();
+        Ok(attachment)
+    }
+
+    fn attach_child_unsettled(
+        self: &Rc<Self>,
+        child: &Rc<FocusNode>,
+        flags: FocusNodeFlags,
+    ) -> Result<(FocusAttachment, FocusAttachSettlement), FocusTreeError> {
         self.validate_edge(child)?;
         let expected_manager = self.expected_manager()?;
         Self::validate_subtree_owner(child, expected_manager.as_ref())?;
@@ -1707,6 +1927,7 @@ impl FocusNode {
             });
         }
 
+        child.apply_flags_unsettled(flags);
         *child.parent.borrow_mut() = Some(Rc::downgrade(self));
         self.children.borrow_mut().push(Rc::clone(child));
 
@@ -1719,21 +1940,21 @@ impl FocusNode {
         child.bump_attachment_generation();
         let attachment = FocusAttachment::current(child);
 
-        let mut round = flui_foundation::panic::PanicRecovery::new();
-        let mut recovery = round.scope();
-        if expected_manager.is_some() {
-            Self::fulfill_pending_subtree(child, &mut recovery);
-        }
-        Self::fulfill_pending_first_focus_subtree(child, &mut recovery);
-        self.fulfill_pending_first_focus_ancestors(&mut recovery);
-        round.finish();
-        Ok(attachment)
+        Ok((
+            attachment,
+            FocusAttachSettlement {
+                parent: Rc::clone(self),
+                child: Rc::clone(child),
+                has_manager: expected_manager.is_some(),
+            },
+        ))
     }
 
-    fn replace_attached_node(
+    fn replace_attached_node_unsettled(
         current: &Rc<FocusNode>,
         replacement: &Rc<FocusNode>,
-    ) -> Result<FocusAttachment, FocusTreeError> {
+        flags: FocusNodeFlags,
+    ) -> Result<(FocusAttachment, FocusReplaceSettlement), FocusTreeError> {
         match &*replacement.manager_binding.borrow() {
             ManagerBinding::Unbound
                 if !replacement.is_attached() && replacement.parent().is_none() => {}
@@ -1776,6 +1997,7 @@ impl FocusNode {
         let focused = manager
             .primary_focus()
             .filter(|primary| Rc::ptr_eq(primary, current) || current.has_descendant_node(primary));
+        let previous_allowed = current.allows_descendant_focus();
         if focused
             .as_ref()
             .is_some_and(|primary| Rc::ptr_eq(primary, current))
@@ -1783,6 +2005,7 @@ impl FocusNode {
             manager.clear_primary_for_node_replacement(current);
         }
 
+        replacement.apply_flags_unsettled(flags);
         let children = std::mem::take(&mut *current.children.borrow_mut());
         for child in &children {
             *child.parent.borrow_mut() = Some(Rc::downgrade(replacement));
@@ -1813,23 +2036,20 @@ impl FocusNode {
             manager.clear_primary_for_node_replacement(primary);
         }
 
+        let eligibility_changed = previous_allowed != replacement.allows_descendant_focus();
         let replacement_attachment = FocusAttachment::current(replacement);
-        let mut round = flui_foundation::panic::PanicRecovery::new();
-        let mut recovery = round.scope();
-        if let Some(previous_primary) = focused {
-            recovery.run(|| {
-                manager.finish_node_replacement(previous_primary);
-            });
-        }
+        let replacement_generation = replacement_attachment.generation.get();
 
-        if replacement_attachment.is_attached() {
-            Self::fulfill_pending_subtree(replacement, &mut recovery);
-            Self::fulfill_pending_first_focus_subtree(replacement, &mut recovery);
-            replacement.fulfill_pending_first_focus_ancestors(&mut recovery);
-        }
-        round.finish();
-
-        Ok(replacement_attachment)
+        Ok((
+            replacement_attachment,
+            FocusReplaceSettlement {
+                manager,
+                replacement: Rc::clone(replacement),
+                replacement_generation,
+                previous_primary: focused,
+                eligibility_changed,
+            },
+        ))
     }
 
     /// Move `node` below this node, or attach it when it has no parent. Returns
@@ -2099,6 +2319,7 @@ impl FocusNode {
                 *rare.traversal_overrides.borrow_mut() = FocusTraversalOverrides::default();
             }
             let entry = rare.and_then(|rare| rare.traversal_entry.take());
+            let ordered_children = rare.and_then(|rare| rare.ordered_children.take());
             let policy = node.as_scope().map(|scope| {
                 scope.first_focus.set(FirstFocus::Settled);
                 scope.focus_history.borrow_mut().clear();
@@ -2116,6 +2337,7 @@ impl FocusNode {
                 policy,
                 group_policy,
                 entry,
+                ordered_children,
             });
         }
         retired

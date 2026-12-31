@@ -1332,3 +1332,455 @@ pub(crate) fn a_scope_that_stops_taking_focus_withdraws_the_focus_action_below_i
     }
     t.finish();
 }
+
+/// Refusing a duplicate `FocusNode` / `FocusScopeNode` attach or replacement must leave the
+/// existing live widget's flags and key/context/position registrations untouched.
+pub(crate) fn refused_focus_node_replacement_preserves_live_owners_flags_and_handlers() {
+    use std::cell::Cell;
+
+    use flui_interaction::focus::{FocusPosition, KeyEventResult, TraversalEdgeBehavior};
+    use flui_platform::EventTime;
+    use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
+    use flui_view::ViewExt;
+    use flui_widgets::Column;
+
+    let node_a = FocusNode::new();
+    let node_b = FocusNode::new();
+    let handled_a = Rc::new(Cell::new(0_usize));
+    let handled_a_cb = Rc::clone(&handled_a);
+
+    let make_root = |second_node: Rc<FocusNode>, second_can_request: bool| {
+        let handled_a_inner = Rc::clone(&handled_a_cb);
+        Column::new(vec![
+            Focus::new(SizedBox::new(20.0, 20.0))
+                .focus_node(Rc::clone(&node_a))
+                .can_request_focus(true)
+                .on_key_event(move |_ctx, _ev| {
+                    handled_a_inner.set(handled_a_inner.get() + 1);
+                    KeyEventResult::Handled
+                })
+                .boxed(),
+            Focus::new(SizedBox::new(20.0, 20.0))
+                .focus_node(second_node)
+                .can_request_focus(second_can_request)
+                .on_key_event(|_ctx, _ev| KeyEventResult::Ignored)
+                .boxed(),
+        ])
+    };
+
+    let mut harness = crate::common::harness::mount(make_root(Rc::clone(&node_b), true));
+    harness.tick();
+
+    // 1. Refused Focus replacement must not mutate `node_a`'s flags or key handler.
+    harness.swap_root(make_root(Rc::clone(&node_a), false));
+    harness.tick();
+
+    assert!(
+        node_a.can_request_focus(),
+        "refused Focus replacement must not mutate the live owner's can_request_focus"
+    );
+    let _ = node_a.request_focus();
+    harness.tick();
+    assert!(
+        node_a.has_primary_focus(),
+        "live owner's node must still take focus after refused replacement"
+    );
+    let key = KeyEvent::new(
+        KeyState::Down(KeyPress::First),
+        Key::Named(NamedKey::Enter),
+        Code::Enter,
+        EventTime::from_nanos(1),
+    );
+    assert!(
+        harness
+            .focus_manager()
+            .dispatch_key_event(&key)
+            .is_handled(),
+        "refused Focus replacement must not wipe the live owner's key handler"
+    );
+    assert_eq!(handled_a.get(), 1);
+
+    // 2. Refused initial mount of a second Focus onto `node_a` must not mutate `node_a`'s flags
+    //    or key handler either.
+    {
+        let handled_a_inner = Rc::clone(&handled_a_cb);
+        harness.swap_root(Column::new(vec![
+            Focus::new(SizedBox::new(20.0, 20.0))
+                .focus_node(Rc::clone(&node_a))
+                .can_request_focus(true)
+                .on_key_event(move |_ctx, _ev| {
+                    handled_a_inner.set(handled_a_inner.get() + 1);
+                    KeyEventResult::Handled
+                })
+                .boxed(),
+            Focus::new(SizedBox::new(20.0, 20.0))
+                .focus_node(Rc::clone(&node_b))
+                .boxed(),
+            Focus::new(SizedBox::new(20.0, 20.0))
+                .focus_node(Rc::clone(&node_a))
+                .can_request_focus(false)
+                .on_key_event(|_ctx, _ev| KeyEventResult::Ignored)
+                .boxed(),
+        ]));
+        harness.tick();
+    }
+    assert!(
+        node_a.can_request_focus(),
+        "refused Focus initial attach must not mutate the live owner's can_request_focus"
+    );
+    assert!(
+        node_a.has_primary_focus(),
+        "refused Focus initial attach must not unfocus the live owner"
+    );
+    assert!(
+        harness
+            .focus_manager()
+            .dispatch_key_event(&key)
+            .is_handled(),
+        "refused Focus initial attach must not wipe the live owner's key handler"
+    );
+    assert_eq!(handled_a.get(), 2);
+
+    // 3. Same invariant for `FocusScope`: both refused replacement and refused initial attach
+    //    must leave `scope_a`'s edge behavior untouched.
+    let scope_a = FocusScopeNode::new();
+    let scope_b = FocusScopeNode::new();
+    let make_scopes = |second_scope: Rc<FocusScopeNode>, edge: TraversalEdgeBehavior| {
+        Column::new(vec![
+            FocusScope::with_external_node(Rc::clone(&scope_a), SizedBox::new(20.0, 20.0))
+                .edge_behavior(TraversalEdgeBehavior::ClosedLoop)
+                .boxed(),
+            FocusScope::with_external_node(second_scope, SizedBox::new(20.0, 20.0))
+                .edge_behavior(edge)
+                .boxed(),
+        ])
+    };
+    let mut scope_harness = crate::common::harness::mount(make_scopes(
+        Rc::clone(&scope_b),
+        TraversalEdgeBehavior::LeaveView,
+    ));
+    scope_harness.tick();
+    assert_eq!(
+        scope_a.traversal_edge_behavior(),
+        TraversalEdgeBehavior::ClosedLoop
+    );
+    scope_harness.swap_root(make_scopes(
+        Rc::clone(&scope_a),
+        TraversalEdgeBehavior::ParentScope,
+    ));
+    scope_harness.tick();
+    assert_eq!(
+        scope_a.traversal_edge_behavior(),
+        TraversalEdgeBehavior::ClosedLoop,
+        "refused FocusScope replacement must not mutate the live scope's edge behavior"
+    );
+    scope_harness.swap_root(Column::new(vec![
+        FocusScope::with_external_node(Rc::clone(&scope_a), SizedBox::new(20.0, 20.0))
+            .edge_behavior(TraversalEdgeBehavior::ClosedLoop)
+            .boxed(),
+        FocusScope::with_external_node(Rc::clone(&scope_b), SizedBox::new(20.0, 20.0))
+            .edge_behavior(TraversalEdgeBehavior::LeaveView)
+            .boxed(),
+        FocusScope::with_external_node(Rc::clone(&scope_a), SizedBox::new(20.0, 20.0))
+            .edge_behavior(TraversalEdgeBehavior::Stop)
+            .boxed(),
+    ]));
+    scope_harness.tick();
+    assert_eq!(
+        scope_a.traversal_edge_behavior(),
+        TraversalEdgeBehavior::ClosedLoop,
+        "refused FocusScope initial attach must not mutate the live scope's edge behavior"
+    );
+
+    // 4. Replacing a Focus node with one that flips `descendants_are_focusable` must notify
+    //    grandchild eligibility listeners so descendants update their effective focusability.
+    let outer_1 = FocusNode::new();
+    let outer_2 = FocusNode::new();
+    let mid = FocusNode::new();
+    let leaf = FocusNode::new();
+    let leaf_notified = Rc::new(Cell::new(0_usize));
+    let leaf_notified_cb = Rc::clone(&leaf_notified);
+    let _leaf_sub = leaf.subscribe(move || {
+        leaf_notified_cb.set(leaf_notified_cb.get() + 1);
+    });
+    let mut elig_harness = crate::common::harness::mount(
+        Focus::new(
+            Focus::new(Focus::new(SizedBox::new(20.0, 20.0)).focus_node(Rc::clone(&leaf)))
+                .focus_node(Rc::clone(&mid)),
+        )
+        .focus_node(Rc::clone(&outer_1))
+        .descendants_are_focusable(true),
+    );
+    elig_harness.tick();
+    let before_notifications = leaf_notified.get();
+    elig_harness.swap_root(
+        Focus::new(
+            Focus::new(Focus::new(SizedBox::new(20.0, 20.0)).focus_node(Rc::clone(&leaf)))
+                .focus_node(Rc::clone(&mid)),
+        )
+        .focus_node(Rc::clone(&outer_2))
+        .descendants_are_focusable(false),
+    );
+    elig_harness.tick();
+    assert!(
+        !leaf.can_request_focus(),
+        "grandchild must inherit descendants_are_focusable=false after ancestor replacement"
+    );
+    assert!(
+        leaf_notified.get() > before_notifications,
+        "replacing an ancestor FocusNode with flipped descendants_are_focusable must notify grandchild listeners"
+    );
+
+    // 5. A panicking `Drop` on a caller-installed `FocusPosition` replaced during `Focus` mount
+    //    or replacement must not leak the node attached or leave focus transitions unsettled.
+    struct PanickingPosition(Rc<Cell<bool>>);
+    impl FocusPosition for PanickingPosition {
+        fn rect(&self) -> Option<flui_foundation::geometry::Rect> {
+            None
+        }
+
+        fn reading_place(&self) -> Option<flui_foundation::ReadingPlace> {
+            None
+        }
+    }
+    impl Drop for PanickingPosition {
+        fn drop(&mut self) {
+            assert!(!self.0.replace(false), "caller FocusPosition drop boom");
+        }
+    }
+    let pos_node = FocusNode::new();
+    let armed_drop = Rc::new(Cell::new(true));
+    pos_node.set_position(Rc::new(PanickingPosition(Rc::clone(&armed_drop))));
+    let mut pos_harness = crate::common::harness::mount(Focus::with_external_node(
+        Rc::clone(&pos_node),
+        SizedBox::new(20.0, 20.0),
+    ));
+    pos_harness.tick();
+    assert!(!armed_drop.get(), "setup: prior FocusPosition dropped");
+    assert!(
+        !pos_node.is_attached(),
+        "Focus must detach the node when replacing a caller FocusPosition panics during init_state"
+    );
+
+    // Also verify `Registered::write_registered`: when replacing a caller's key handler panics
+    // in the old handler's `Drop`, the newly installed widget handler must not leak unowned on
+    // the external node.
+    struct PanickingKeyGuard(Rc<Cell<bool>>);
+    impl Drop for PanickingKeyGuard {
+        fn drop(&mut self) {
+            assert!(!self.0.replace(false), "caller key handler drop boom");
+        }
+    }
+    let key_node = FocusNode::new();
+    let armed_key_drop = Rc::new(Cell::new(true));
+    let guard = PanickingKeyGuard(Rc::clone(&armed_key_drop));
+    key_node.set_on_key_event(Rc::new(move |_| {
+        let _keep = &guard;
+        KeyEventResult::Ignored
+    }));
+    let mut key_drop_harness = crate::common::harness::mount(
+        Focus::new(SizedBox::new(20.0, 20.0))
+            .focus_node(Rc::clone(&key_node))
+            .on_key_event(|_ctx, _ev| KeyEventResult::Handled),
+    );
+    key_drop_harness.tick();
+    assert!(!armed_key_drop.get(), "setup: prior key handler dropped");
+    assert!(
+        !key_node.is_attached(),
+        "Focus must detach key_node when replacing a caller key handler panics during init_state"
+    );
+    // Re-mounting `key_node` as an external source must not inherit the dead widget's Handled
+    // key handler.
+    let mut verify_key_harness = crate::common::harness::mount(Focus::with_external_node(
+        Rc::clone(&key_node),
+        SizedBox::new(20.0, 20.0),
+    ));
+    verify_key_harness.tick();
+    let _ = key_node.request_focus();
+    verify_key_harness.tick();
+    assert!(
+        !verify_key_harness
+            .focus_manager()
+            .dispatch_key_event(&key)
+            .is_handled(),
+        "panicking key-handler replacement must not leave an unowned widget key handler on the node"
+    );
+
+    let live_a = FocusNode::new();
+    let live_b = FocusNode::new();
+    let mut replace_pos_harness = crate::common::harness::mount(Focus::with_external_node(
+        Rc::clone(&live_a),
+        SizedBox::new(20.0, 20.0),
+    ));
+    replace_pos_harness.tick();
+    let _ = live_a.request_focus();
+    replace_pos_harness.tick();
+    let saw_blur = Rc::new(Cell::new(false));
+    let saw_blur_cb = Rc::clone(&saw_blur);
+    let _mgr_sub = replace_pos_harness
+        .focus_manager()
+        .listen(move |prev, next| {
+            if prev.as_ref().is_some_and(|n| Rc::ptr_eq(n, &live_a)) && next.is_none() {
+                saw_blur_cb.set(true);
+            }
+        });
+    let armed_replace_drop = Rc::new(Cell::new(true));
+    live_b.set_position(Rc::new(PanickingPosition(Rc::clone(&armed_replace_drop))));
+    replace_pos_harness.swap_root(Focus::with_external_node(
+        Rc::clone(&live_b),
+        SizedBox::new(20.0, 20.0),
+    ));
+    replace_pos_harness.tick();
+    assert!(
+        !armed_replace_drop.get(),
+        "setup: replacement FocusPosition dropped and panicked"
+    );
+    assert!(
+        saw_blur.get(),
+        "FocusManager focus-loss settlement must run before replacement registration Drop panics"
+    );
+    replace_pos_harness.swap_root(SizedBox::new(10.0, 10.0));
+    replace_pos_harness.tick();
+    assert!(
+        !live_b.is_attached(),
+        "Focus must retain replacement attachment when replacement FocusPosition Drop panics"
+    );
+}
+
+/// A focus listener panic during `Focus` or `FocusScope` attach or node replacement must not
+/// discard the committed `FocusAttachment` or leave a `RefCell` borrow active; subsequent unmount
+/// must cleanly detach the node.
+pub(crate) fn focus_listener_panic_during_attach_or_replace_preserves_attachment() {
+    use std::cell::Cell;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    // 1. Panic during initial Focus attach (pre-mount `request_focus()` fulfilled on attach).
+    let node = FocusNode::new();
+    let armed = Rc::new(Cell::new(true));
+    let armed_cb = Rc::clone(&armed);
+    let _sub = node.subscribe(move || {
+        assert!(!armed_cb.replace(false), "attach focus listener boom");
+    });
+    let _ = node.request_focus();
+
+    let mut harness = crate::common::harness::mount(SizedBox::new(10.0, 10.0));
+    harness.tick();
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        harness.swap_root(Focus::with_external_node(
+            Rc::clone(&node),
+            SizedBox::new(20.0, 20.0),
+        ));
+        harness.tick();
+    }));
+    assert!(!armed.get(), "setup: attach listener ran and panicked");
+
+    // Whether BuildOwner already substituted the failed element with ErrorView or we unmount it
+    // explicitly, Focus must have retained its FocusAttachment so dispose detaches `node`.
+    harness.swap_root(SizedBox::new(10.0, 10.0));
+    harness.tick();
+    assert!(
+        !node.is_attached(),
+        "Focus must retain FocusAttachment on attach listener panic so dispose detaches the node"
+    );
+
+    // 2. Panic during Focus node replacement (`FocusHost::update`).
+    let node_1 = FocusNode::new();
+    let node_2 = FocusNode::new();
+    let mut replace_harness = crate::common::harness::mount(Focus::with_external_node(
+        Rc::clone(&node_1),
+        SizedBox::new(20.0, 20.0),
+    ));
+    replace_harness.tick();
+    let _ = node_1.request_focus();
+    replace_harness.tick();
+    assert!(node_1.has_primary_focus());
+
+    let replace_armed = Rc::new(Cell::new(true));
+    let replace_armed_cb = Rc::clone(&replace_armed);
+    let _sub1 = node_1.subscribe(move || {
+        assert!(
+            !replace_armed_cb.replace(false),
+            "replace focus listener boom"
+        );
+    });
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        replace_harness.swap_root(Focus::with_external_node(
+            Rc::clone(&node_2),
+            SizedBox::new(20.0, 20.0),
+        ));
+        replace_harness.tick();
+    }));
+    assert!(
+        !replace_armed.get(),
+        "setup: replace listener ran and panicked"
+    );
+
+    // Unmounting must cleanly detach `node_2` (no leaked live subtree, no missing attachment).
+    replace_harness.swap_root(SizedBox::new(10.0, 10.0));
+    replace_harness.tick();
+    assert!(
+        !node_2.is_attached(),
+        "Focus must retain replacement FocusAttachment on listener panic so dispose detaches node_2"
+    );
+
+    // 3. Panic during FocusScope initial attach.
+    let scope = FocusScopeNode::new();
+    let scope_armed = Rc::new(Cell::new(true));
+    let scope_armed_cb = Rc::clone(&scope_armed);
+    let _scope_sub = scope.as_focus_node().subscribe(move || {
+        assert!(
+            !scope_armed_cb.replace(false),
+            "scope attach focus listener boom"
+        );
+    });
+    let _ = scope.as_focus_node().request_focus();
+    let mut scope_harness = crate::common::harness::mount(FocusScope::with_external_node(
+        Rc::clone(&scope),
+        SizedBox::new(20.0, 20.0),
+    ));
+    scope_harness.tick();
+    assert!(
+        !scope_armed.get(),
+        "setup: scope attach listener ran and panicked"
+    );
+    assert!(
+        !scope.as_focus_node().is_attached(),
+        "FocusScope must detach its scope node when an attach focus listener panics"
+    );
+
+    // 4. Panic during FocusScope replacement (`FocusScopeState::did_update_view`).
+    let scope_1 = FocusScopeNode::new();
+    let scope_2 = FocusScopeNode::new();
+    let mut scope_replace_harness = crate::common::harness::mount(FocusScope::with_external_node(
+        Rc::clone(&scope_1),
+        SizedBox::new(20.0, 20.0),
+    ));
+    scope_replace_harness.tick();
+    let _ = scope_1.as_focus_node().request_focus();
+    scope_replace_harness.tick();
+    assert!(scope_1.as_focus_node().has_primary_focus());
+
+    let scope_replace_armed = Rc::new(Cell::new(true));
+    let scope_replace_armed_cb = Rc::clone(&scope_replace_armed);
+    let _scope_sub_1 = scope_1.as_focus_node().subscribe(move || {
+        assert!(
+            !scope_replace_armed_cb.replace(false),
+            "scope replace focus listener boom"
+        );
+    });
+    scope_replace_harness.swap_root(FocusScope::with_external_node(
+        Rc::clone(&scope_2),
+        SizedBox::new(20.0, 20.0),
+    ));
+    scope_replace_harness.tick();
+    assert!(
+        !scope_replace_armed.get(),
+        "setup: scope replace listener ran and panicked"
+    );
+    scope_replace_harness.swap_root(SizedBox::new(10.0, 10.0));
+    scope_replace_harness.tick();
+    assert!(
+        !scope_2.as_focus_node().is_attached(),
+        "FocusScope must retain replacement FocusAttachment on listener panic so dispose detaches scope_2"
+    );
+}

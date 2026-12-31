@@ -647,6 +647,7 @@ fn text_editing() {
             ("editable_text::the_raw_fields_pass_their_alignment_on", crate::editable_text::the_raw_fields_pass_their_alignment_on),
             ("editable_text::a_read_only_field_offers_no_value_to_assistive_technology", crate::editable_text::a_read_only_field_offers_no_value_to_assistive_technology),
             ("editable_text::the_raw_fields_pass_read_only_on", crate::editable_text::the_raw_fields_pass_read_only_on),
+            ("editable_text::editable_text_refused_attach_or_replace_preserves_live_owner_and_attach_panic_retains_attachment", crate::editable_text::editable_text_refused_attach_or_replace_preserves_live_owner_and_attach_panic_retains_attachment),
             ("editable_text::arrow_keys_step_toward_the_side_of_the_line_they_name", crate::editable_text::arrow_keys_step_toward_the_side_of_the_line_they_name),
             ("editable_text_platform_selection::a_field_leaves_its_selection_ui_to_a_platform_that_draws_it", crate::editable_text_platform_selection::a_field_leaves_its_selection_ui_to_a_platform_that_draws_it),
             ("editable_text_platform_selection::the_fields_own_handles_go_when_the_platform_takes_the_selection_ui", crate::editable_text_platform_selection::the_fields_own_handles_go_when_the_platform_takes_the_selection_ui),
@@ -971,6 +972,8 @@ fn focus_actions_and_shortcuts() {
             ("focus::a_superseded_focus_takes_its_record_and_callbacks_when_disposed", crate::focus::a_superseded_focus_takes_its_record_and_callbacks_when_disposed as fn()),
             ("focus::a_focus_keeps_its_subtree_when_it_stops_being_focusable", crate::focus::a_focus_keeps_its_subtree_when_it_stops_being_focusable as fn()),
             ("focus::a_scope_that_stops_taking_focus_withdraws_the_focus_action_below_it", crate::focus::a_scope_that_stops_taking_focus_withdraws_the_focus_action_below_it as fn()),
+            ("focus::refused_focus_node_replacement_preserves_live_owners_flags_and_handlers", crate::focus::refused_focus_node_replacement_preserves_live_owners_flags_and_handlers as fn()),
+            ("focus::focus_listener_panic_during_attach_or_replace_preserves_attachment", crate::focus::focus_listener_panic_during_attach_or_replace_preserves_attachment as fn()),
             ("focus::the_first_focus_gain_does_not_rebuild_the_app_under_a_drag", crate::focus::the_first_focus_gain_does_not_rebuild_the_app_under_a_drag as fn()),
             ("focus::a_failing_frame_request_still_delivers_every_focus_edge", crate::focus::a_failing_frame_request_still_delivers_every_focus_edge as fn()),
             ("focus::a_refused_node_replacement_is_made_by_the_next_rebuild", crate::focus::a_refused_node_replacement_is_made_by_the_next_rebuild as fn()),
@@ -1023,6 +1026,10 @@ fn keyboard_focus_contracts() {
             (
                 "keyboard_focus::list::grid_keyboard_navigation",
                 crate::keyboard_focus::list::grid_keyboard_navigation,
+            ),
+            (
+                "keyboard_focus::list::prepending_rows_keeps_remembered_row_identity_instead_of_cascading",
+                crate::keyboard_focus::list::prepending_rows_keeps_remembered_row_identity_instead_of_cascading,
             ),
             (
                 "keyboard_focus::list::focused_row_is_pinned_while_scrolled_away",

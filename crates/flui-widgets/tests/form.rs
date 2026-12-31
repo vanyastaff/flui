@@ -1059,8 +1059,8 @@ fn a_form_submitted_with_errors_takes_the_focus_to_the_first() {
 /// ```
 /// ```diff
 /// src/form/mod.rs
-/// -            node.descendants().find(|below| {
-/// +            node.descendants().take(0).find(|below| {
+/// -            first_error_in_subtree(&node, &corrects)
+/// +            None
 /// ```
 /// ```diff
 /// src/form/raw_text_form_field.rs
@@ -1112,4 +1112,54 @@ fn the_first_error_is_the_one_tab_visits_first() {
         assert_eq!(said.as_deref(), Some("First is required"), "{case}");
         t.finish();
     }
+}
+
+/// Inside a focusable list where a later row was mounted and pinned before row 0 mounted (so raw
+/// focus-tree attachment order puts the later row ahead of row 0), `FormHandle::submit` must
+/// still focus the first failing row in logical row order.
+#[test]
+fn first_error_in_reordered_focusable_list_follows_row_order() {
+    use flui_protocol::{locator::Locator, wire::Role};
+    use flui_testing::scenario::{Find, Tester, find, matcher};
+    use flui_view::prelude::*;
+    use flui_widgets::{
+        Column, ListView, RawButton, ScrollController, ScrollView, Semantics, SizedBox, Text,
+    };
+
+    let controller = ScrollController::with_initial_scroll_offset(600.0);
+    let form = FormHandle::new();
+    let submit = form.clone();
+    let list = ListView::builder(15, 60.0, |index| {
+        let label = format!("Row {index}");
+        let err = format!("Row {index} is required");
+        let input =
+            RawTextFormField::with_initial_value("").validator(move |_: &String| Some(err.clone()));
+        Some(Semantics::new().label(label).child(input).boxed())
+    })
+    .controller(controller.clone())
+    .focusable(true);
+
+    let mut t = Tester::mount(Column::new(vec![
+        RawButton::new(Text::new("Send"))
+            .on_pressed(move |ctx| submit.submit(ctx).map(drop))
+            .boxed(),
+        Form::new(SizedBox::new(300.0, 240.0).child(list))
+            .handle(form)
+            .boxed(),
+    ]));
+
+    // Tap Row 10 while scrolled to offset 600 so Row 10 is pinned via `KeepAliveLease` and stays
+    // attached at the front of the list FocusNode's children even after scrolling back to the top.
+    let row_10 = Find::from_locator(Locator::role(Role::TextInput).name("Row 10"));
+    t.tap(&row_10);
+    t.expect(&row_10, matcher::focused());
+
+    // Jump back to the top so Row 0 mounts after Row 10 in the focus tree's raw children list.
+    controller.jump_to(0.0).expect("jump to top");
+    t.pump();
+
+    t.tap(&find::button("Send"));
+    let row_0 = Find::from_locator(Locator::role(Role::TextInput).name("Row 0"));
+    t.expect(&row_0, matcher::focused());
+    t.finish();
 }

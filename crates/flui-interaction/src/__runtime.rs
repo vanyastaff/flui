@@ -68,12 +68,64 @@ pub fn withdraw_focus(owner: &FocusManager) {
     owner.withdraw();
 }
 
+pub use crate::focus::focus_scope::{
+    FocusAttachSettlement, FocusNodeFlags, FocusReplaceSettlement, OrderedChildren,
+};
+
+/// Register a logical-child-order callback on `node` for traversal units whose
+/// children mount out of logical order (such as lazy lists).
+pub fn register_ordered_children(
+    node: &std::rc::Rc<crate::focus::FocusNode>,
+    children: OrderedChildren,
+) -> crate::focus::FocusNodeRegistration {
+    node.register_ordered_children(children)
+}
+
+/// Return `node`'s registered logical children, or `None` when `node` does not
+/// declare a custom child order.
+#[must_use]
+pub fn ordered_children(
+    node: &crate::focus::FocusNode,
+) -> Option<Vec<std::rc::Rc<crate::focus::FocusNode>>> {
+    node.ordered_children()
+}
+
 /// Mark `node` as created by a widget for itself: once that widget detaches
 /// it (on dispose) or replaces it, a request on it answers
 /// [`FocusRequestOutcome::Stale`](crate::focus::FocusRequestOutcome::Stale) instead
 /// of waiting for an attachment that will never come.
 pub fn mark_widget_owned(node: &crate::focus::FocusNode) {
     node.mark_widget_owned();
+}
+
+/// Structurally attach `child` under `parent` and apply `flags` without
+/// running user focus listeners. The caller stores the returned
+/// [`FocusAttachment`](crate::focus::FocusAttachment) and installs its node
+/// registrations before calling [`FocusAttachSettlement::settle`], so a
+/// refused attach touches nothing on `child` and a panicking focus listener or
+/// registration teardown never drops the live attachment.
+pub fn attach_focus_node_unsettled(
+    parent: &std::rc::Rc<crate::focus::FocusNode>,
+    child: &std::rc::Rc<crate::focus::FocusNode>,
+    flags: FocusNodeFlags,
+) -> Result<(crate::focus::FocusAttachment, FocusAttachSettlement), crate::focus::FocusTreeError> {
+    parent.attach_node_unsettled(child, flags)
+}
+
+/// Structurally replace `attachment`'s node with `replacement` and apply
+/// `flags` without running user focus listeners. The caller commits its
+/// zero-user-code ownership state (including the returned
+/// [`FocusAttachment`](crate::focus::FocusAttachment)), calls
+/// [`FocusReplaceSettlement::settle`], and defers retiring old registrations
+/// and installing new registrations until after `settle()`, so a refused
+/// replacement touches nothing on `replacement` and no user `Drop` can panic
+/// or re-enter `FocusManager` while primary focus is transiently cleared.
+pub fn replace_focus_node_unsettled(
+    attachment: &crate::focus::FocusAttachment,
+    replacement: &std::rc::Rc<crate::focus::FocusNode>,
+    flags: FocusNodeFlags,
+) -> Result<(crate::focus::FocusAttachment, FocusReplaceSettlement), crate::focus::FocusTreeError> {
+    attachment.replace_node_unsettled(replacement, flags)
 }
 
 /// Refuse later text-input callers without running user code;

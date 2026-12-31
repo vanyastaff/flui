@@ -796,12 +796,10 @@ impl StatefulView for FocusScope {
             Some(scope) => Rc::clone(scope),
             None => widget_owned_scope(),
         };
-        if let Some(edge) = self.edge_behavior {
-            scope.set_traversal_edge_behavior(edge);
-        }
         FocusScopeState {
             scope,
             owns_scope: self.external_scope.is_none(),
+            initial_edge_behavior: self.edge_behavior,
             attachment: None,
             parent: None,
             node_revision: Rc::new(Cell::new(0)),
@@ -830,6 +828,9 @@ pub struct FocusScopeState {
     /// replacement leaves the hosted scope behind the view, so a rebuild
     /// compares the view with this, not with the previous view.
     owns_scope: bool,
+    /// Edge behavior captured at `create_state` and applied atomically once
+    /// structural attachment commits in `init_state`.
+    initial_edge_behavior: Option<TraversalEdgeBehavior>,
     /// Generation-checked ownership of this widget's scope attachment.
     attachment: Option<FocusAttachment>,
     /// The node this scope's backing node hangs under.
@@ -870,20 +871,41 @@ impl FocusScopeState {
 
 impl ViewState<FocusScope> for FocusScopeState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.focus_subscription = Some(self.add_focus_listener(self.scope.as_focus_node()));
         let parent = enclosing_focus_parent(ctx);
-        self.attachment = Some(
-            parent
-                .attach_node(self.scope.as_focus_node())
-                .unwrap_or_else(|error| refused_focus_node("FocusScope", &error)),
-        );
-        self.parent = Some(parent);
-        record_action_chain(
-            ctx,
+        let flags = flui_interaction::__runtime::FocusNodeFlags {
+            traversal_edge_behavior: self.initial_edge_behavior.take(),
+            ..Default::default()
+        };
+        let (attachment, settlement) = flui_interaction::__runtime::attach_focus_node_unsettled(
+            &parent,
             self.scope.as_focus_node(),
-            &mut self.action_chain,
-            &mut self.context_registration,
-        );
+            flags,
+        )
+        .unwrap_or_else(|error| refused_focus_node("FocusScope", &error));
+        self.attachment = Some(attachment);
+        self.parent = Some(parent);
+        self.focus_subscription = Some(self.add_focus_listener(self.scope.as_focus_node()));
+        // `BuildOwner::create_and_init` drops a half-built state without
+        // calling `dispose` when `init_state` panics; guard both context
+        // registration (which may drop a prior caller value) and settlement so
+        // `dispose` runs while not unwinding before propagating the first
+        // panic (ADR-0281).
+        let mut failure = flui_foundation::panic::FirstPanic::new();
+        failure.contain(|| {
+            record_action_chain(
+                ctx,
+                self.scope.as_focus_node(),
+                &mut self.action_chain,
+                &mut self.context_registration,
+            );
+        });
+        if !failure.is_held() {
+            failure.contain(|| settlement.settle());
+        }
+        if failure.is_held() {
+            failure.contain(|| self.dispose());
+            failure.resume();
+        }
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
@@ -931,37 +953,56 @@ impl ViewState<FocusScope> for FocusScopeState {
             .external_scope
             .clone()
             .unwrap_or_else(widget_owned_scope);
-        if let Some(edge) = new_view.edge_behavior {
-            replacement.set_traversal_edge_behavior(edge);
-        }
-        let replacement_subscription = self.add_focus_listener(replacement.as_focus_node());
-        let replacement_context_registration = self
-            .action_chain
-            .as_ref()
-            .map(|record| record.register_on(replacement.as_focus_node()));
-        let attachment = self
-            .attachment
-            .take()
-            .expect("BUG: a mounted FocusScope must retain its FocusAttachment");
-        match attachment.replace_node(replacement.as_focus_node()) {
-            Ok(replacement_attachment) => self.attachment = Some(replacement_attachment),
+        let flags = flui_interaction::__runtime::FocusNodeFlags {
+            traversal_edge_behavior: new_view.edge_behavior,
+            ..Default::default()
+        };
+        let replaced = {
+            let attachment = self
+                .attachment
+                .as_ref()
+                .expect("BUG: a mounted FocusScope must retain its FocusAttachment");
+            flui_interaction::__runtime::replace_focus_node_unsettled(
+                attachment,
+                replacement.as_focus_node(),
+                flags,
+            )
+        };
+        let (replacement_attachment, settlement) = match replaced {
+            Ok(committed) => committed,
             Err(error) => {
                 // Refused before anything changed: a focus listener is
                 // running, or another widget hosts the replacement. Keep the
                 // current scope; the next update tries the replacement again.
                 tracing::warn!(%error, "FocusScope kept its scope: the replacement was refused");
-                self.attachment = Some(attachment);
-                drop((replacement_subscription, replacement_context_registration));
                 return;
             }
-        }
+        };
+        // Commit all zero-user-code ownership state and settle focus listeners
+        // before dropping the old context registration or writing the new one
+        // (whose `Drop` is user code that could panic or re-enter
+        // `FocusManager` while primary focus is transiently cleared).
+        let old_context = self.context_registration.take();
+        let replacement_subscription = self.add_focus_listener(replacement.as_focus_node());
         let previous_subscription = self.focus_subscription.replace(replacement_subscription);
-        // The replaced scope's record goes with it; the replacement carries
-        // the same chain.
-        self.context_registration = replacement_context_registration;
-        self.scope = replacement;
+        self.attachment = Some(replacement_attachment);
+        // Retain the displaced scope across `settlement.settle()` so dropping
+        // a widget-owned scope's user state never runs before settlement.
+        let old_scope = std::mem::replace(&mut self.scope, replacement);
         self.owns_scope = new_view.external_scope.is_none();
+
+        let mut failure = flui_foundation::panic::FirstPanic::new();
+        failure.contain(|| settlement.settle());
         drop(previous_subscription);
+        failure.contain(|| drop(old_context));
+        failure.contain(|| drop(old_scope));
+        failure.contain(|| {
+            self.context_registration = self
+                .action_chain
+                .as_ref()
+                .map(|record| record.register_on(self.scope.as_focus_node()));
+        });
+        failure.resume();
     }
 
     fn dispose(&mut self) {

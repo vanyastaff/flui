@@ -253,12 +253,7 @@ impl FormHandle {
             if corrects(&node) {
                 return Some(node);
             }
-            node.descendants().find(|below| {
-                !below.is_scope()
-                    && below.can_request_focus()
-                    && !below.skip_traversal()
-                    && corrects(below)
-            })
+            first_error_in_subtree(&node, &corrects)
         })
     }
 
@@ -703,3 +698,34 @@ impl InheritedView for FormScope {
 }
 
 impl_inherited_view!(FormScope);
+
+/// Depth-first search for the first focusable descendant matching `corrects`,
+/// walking any traversal unit that registers logical child order (such as a
+/// focusable list) in logical order rather than raw focus-tree attachment order.
+fn first_error_in_subtree(
+    node: &Rc<FocusNode>,
+    corrects: &impl Fn(&Rc<FocusNode>) -> bool,
+) -> Option<Rc<FocusNode>> {
+    if let Some(rows) = flui_interaction::__runtime::ordered_children(node) {
+        return rows.into_iter().find_map(|row| {
+            if !row.is_scope() && row.can_request_focus() && !row.skip_traversal() && corrects(&row)
+            {
+                return Some(row);
+            }
+            first_error_in_subtree(&row, corrects)
+        });
+    }
+    for child in node.children() {
+        if !child.is_scope()
+            && child.can_request_focus()
+            && !child.skip_traversal()
+            && corrects(&child)
+        {
+            return Some(child);
+        }
+        if let Some(found) = first_error_in_subtree(&child, corrects) {
+            return Some(found);
+        }
+    }
+    None
+}

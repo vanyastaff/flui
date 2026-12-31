@@ -6,7 +6,7 @@
 //!
 //! [`FocusManager`] owns keyboard dispatch for the presentation.
 
-mod focus_scope;
+pub(crate) mod focus_scope;
 mod key_ledger;
 mod manager;
 mod traversal;
