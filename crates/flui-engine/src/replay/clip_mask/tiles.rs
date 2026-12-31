@@ -34,7 +34,7 @@ use crate::{
 /// The side of a tile that holds a coverage of its own a pixel. Every tile
 /// starts at a multiple of it, so a pixel finds its place in a tile from its
 /// position alone.
-const TILE: u32 = 4;
+pub(crate) const TILE: u32 = 4;
 
 /// The samples of a pixel across, and down.
 const GRID: u32 = 8;
@@ -59,7 +59,8 @@ const HELD_EDGES: usize = 1 << 22;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct MaskTile {
-    /// Its top left and bottom right corners in the clip space of the mask.
+    /// Its top left and bottom right corners: in pixels of the mask, and in the clip space of the texture
+    /// where it is [`placed`](Self::placed) to be drawn.
     pub(crate) ends: [f32; 4],
     /// The coverage of a pixel `x` right and `y` down of a multiple of
     /// [`TILE`], as byte `x` of word `y`.
@@ -69,6 +70,23 @@ pub(crate) struct MaskTile {
 const _: () = assert!(size_of::<MaskTile>() == 32);
 
 impl MaskTile {
+    /// The tile as it is drawn in a texture of `extent` texels that holds its mask from `at` on, a
+    /// multiple of [`TILE`] both ways.
+    pub(crate) fn placed(self, at: [u32; 2], extent: (u32, u32)) -> Self {
+        let to_clip = 2.0 / dvec2(f64::from(extent.0), f64::from(extent.1));
+        let place = |x: f32, y: f32| {
+            let place = dvec2(f64::from(x), f64::from(y)) + dvec2(at[0].into(), at[1].into());
+            let place = (place * to_clip - 1.0).as_vec2();
+            [place.x, -place.y]
+        };
+        let [left, top, right, bottom] = self.ends;
+        let ([left, top], [right, bottom]) = (place(left, top), place(right, bottom));
+        Self {
+            ends: [left, top, right, bottom],
+            ..self
+        }
+    }
+
     pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
         const ATTRIBUTES: &[wgpu::VertexAttribute] =
             &wgpu::vertex_attr_array![0 => Float32x4, 1 => Uint32x4];
@@ -130,7 +148,6 @@ impl MaskTiles {
         let links = 0..self.parting.len();
         Cutter {
             clip,
-            to_clip: 2.0 / dvec2(f64::from(extent.0), f64::from(extent.1)),
             most,
             out: self,
         }
@@ -336,7 +353,6 @@ enum Passed {
 struct Cutter<'a> {
     clip: &'a ClipContours,
     /// The size of a pixel in the clip space of the mask.
-    to_clip: DVec2,
     most: usize,
     out: &'a mut MaskTiles,
 }
@@ -516,14 +532,12 @@ impl Cutter<'_> {
     }
 
     fn push(&mut self, cell: Cell, coverage: [u32; 4]) {
-        let place = |at: DVec2| {
-            let at = (at * self.to_clip - 1.0).as_vec2();
-            [at.x, -at.y]
-        };
-        let [left, top] = place(cell.corner());
-        let [right, bottom] = place(cell.corner() + cell.size());
+        let (first, last) = (
+            cell.corner().as_vec2(),
+            (cell.corner() + cell.size()).as_vec2(),
+        );
         self.out.tiles.push(MaskTile {
-            ends: [left, top, right, bottom],
+            ends: [first.x, first.y, last.x, last.y],
             coverage,
         });
     }

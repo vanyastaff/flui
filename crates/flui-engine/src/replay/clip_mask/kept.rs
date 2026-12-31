@@ -10,6 +10,7 @@ use std::hash::Hasher as _;
 use flui_foundation::MemoryHolderKind;
 use rustc_hash::{FxHashMap, FxHasher};
 
+use super::sheet::SheetMask;
 use crate::{
     record::clip_contour::ClipContours,
     resources::{
@@ -44,6 +45,10 @@ impl MaskKey {
 #[derive(Debug, Default)]
 pub(crate) struct KeptMasks {
     masks: FxHashMap<MaskKey, KeptMask>,
+    /// The textures they lie in, each with one of them at least.
+    sheets: FxHashMap<u64, KeptSheet>,
+    /// How many textures were ever kept: the number of the last.
+    count: u64,
     /// The edges the masks hold.
     edges: usize,
     /// The replay the open frame is in.
@@ -55,11 +60,24 @@ pub(crate) struct KeptMasks {
 #[derive(Debug)]
 struct KeptMask {
     contours: ClipContours,
-    texture: PooledTexture,
+    /// Which texture holds it, and where.
+    sheet: u64,
+    at: [u32; 2],
+    texels: u64,
     /// Whether it covers each of its pixels whole.
     whole: bool,
     used: DrawTick,
+}
+
+/// A texture that masks lie in side by side.
+#[derive(Debug)]
+struct KeptSheet {
+    texture: PooledTexture,
     drawn: Drawn,
+    /// The texels of the masks in it that are kept, and those of all that were.
+    texels: u64,
+    first_texels: u64,
+    used: DrawTick,
 }
 
 /// Whose commands draw a mask.
@@ -77,6 +95,8 @@ enum Drawn {
 #[derive(Debug)]
 pub(crate) struct FoundMask {
     pub(crate) view: wgpu::TextureView,
+    /// Its first texel there.
+    pub(crate) at: [u32; 2],
     /// Whether it covers each of its pixels whole.
     pub(crate) whole: bool,
 }
@@ -91,7 +111,8 @@ impl KeptMasks {
     /// The mask cut along `contours`, whose key is `key`.
     pub(crate) fn find(&mut self, key: MaskKey, contours: &ClipContours) -> Option<FoundMask> {
         let mask = self.masks.get_mut(&key)?;
-        let readable = match mask.drawn {
+        let sheet = self.sheets.get_mut(&mask.sheet)?;
+        let readable = match sheet.drawn {
             Drawn::Submitted => true,
             Drawn::Open(replay) => replay == self.replay,
         };
@@ -100,74 +121,111 @@ impl KeptMasks {
             return None;
         }
         mask.used = self.now;
+        sheet.used = self.now;
         Some(FoundMask {
-            view: mask.texture.view().clone(),
+            view: sheet.texture.view().clone(),
+            at: mask.at,
             whole: mask.whole,
         })
     }
 
-    /// Keeps `texture`, the mask the open frame draws along `contours`, or
-    /// hands it back where its place is taken or there is no room.
+    /// Keeps those of `masks`, which the open frame draws in `texture`, whose places are free and that
+    /// there is room for. Hands the texture back where it keeps none.
     pub(crate) fn keep(
         &mut self,
-        key: MaskKey,
-        contours: &ClipContours,
         texture: PooledTexture,
-        whole: bool,
+        masks: impl IntoIterator<Item = SheetMask>,
     ) -> Option<PooledTexture> {
-        let edges = contours.edges().len();
-        if self.masks.contains_key(&key) || edges > KEPT_EDGES - self.edges {
+        let mut texels = 0;
+        for mask in masks {
+            let edges = mask.contours.edges().len();
+            if self.masks.contains_key(&mask.key) || edges > KEPT_EDGES - self.edges {
+                continue;
+            }
+            self.edges += edges;
+            let own = u64::from(mask.extent.0) * u64::from(mask.extent.1);
+            texels += own;
+            let kept = KeptMask {
+                contours: mask.contours,
+                sheet: self.count + 1,
+                at: mask.at,
+                texels: own,
+                whole: mask.whole,
+                used: self.now,
+            };
+            self.masks.insert(mask.key, kept);
+        }
+        if texels == 0 {
             return Some(texture);
         }
-        self.edges += edges;
-        self.masks.insert(
-            key,
-            KeptMask {
-                contours: contours.clone(),
-                texture,
-                whole,
-                used: self.now,
-                drawn: Drawn::Open(self.replay),
-            },
-        );
+        self.count += 1;
+        let sheet = KeptSheet {
+            texture,
+            drawn: Drawn::Open(self.replay),
+            texels,
+            first_texels: texels,
+            used: self.now,
+        };
+        self.sheets.insert(self.count, sheet);
         None
     }
 
     /// The open frame was submitted, every encoder it was replayed into, and
     /// no fault was captured, so its masks hold what it drew.
     pub(crate) fn commit(&mut self) {
-        for mask in self.masks.values_mut() {
-            mask.drawn = Drawn::Submitted;
-            mask.texture.keep();
+        for sheet in self.sheets.values_mut() {
+            sheet.drawn = Drawn::Submitted;
+            sheet.texture.keep();
         }
     }
 
     /// The frame ended: gives back the masks of one that was not submitted.
     pub(crate) fn end_frame(&mut self) {
-        self.give_back(|mask| mask.drawn != Drawn::Submitted);
+        self.give_back(|sheet| sheet.drawn != Drawn::Submitted);
     }
 
-    /// Every window of the draw has had its frame: gives back the masks none
-    /// has used for [`KEPT_DRAWS`] draws, in whose textures the next ones are
-    /// drawn.
+    /// Every window of the draw has had its frame: forgets the masks none
+    /// has used for [`KEPT_DRAWS`] draws, and gives back the textures of which
+    /// less than half of what was drawn is kept then, in which the next ones are drawn. What was
+    /// kept in such a texture is drawn once more, in one of its size.
     pub(crate) fn end_draw(&mut self) {
         let oldest = self.now.before(KEPT_DRAWS);
-        self.give_back(|mask| mask.used < oldest);
+        let (edges, sheets) = (&mut self.edges, &mut self.sheets);
+        for (_, mask) in self.masks.extract_if(|_, mask| mask.used < oldest) {
+            *edges -= mask.contours.edges().len();
+            if let Some(sheet) = sheets.get_mut(&mask.sheet) {
+                sheet.texels -= mask.texels;
+            }
+        }
+        self.give_back(|sheet| sheet.texels * 2 < sheet.first_texels);
     }
 
-    fn give_back(&mut self, over: impl Fn(&KeptMask) -> bool) {
-        let edges = &mut self.edges;
-        for (_, mask) in self.masks.extract_if(|_, mask| over(mask)) {
-            *edges -= mask.contours.edges().len();
-            mask.texture.give_back();
+    fn give_back(&mut self, over: impl Fn(&KeptSheet) -> bool) {
+        let over: Vec<u64> = (self.sheets.iter())
+            .filter(|(_, sheet)| over(sheet))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in over {
+            if let Some(sheet) = self.take(id) {
+                sheet.texture.give_back();
+            }
         }
     }
 
-    /// The masks a later frame may read.
-    fn submitted(&self) -> impl Iterator<Item = (&MaskKey, &KeptMask)> {
-        self.masks
+    /// Takes a texture out, and forgets the masks in it.
+    fn take(&mut self, id: u64) -> Option<KeptSheet> {
+        let edges = &mut self.edges;
+        for (_, mask) in self.masks.extract_if(|_, mask| mask.sheet == id) {
+            *edges -= mask.contours.edges().len();
+        }
+        self.sheets.remove(&id)
+    }
+
+    /// The textures a later frame may read.
+    fn submitted(&self) -> impl Iterator<Item = (&u64, &KeptSheet)> {
+        self.sheets
             .iter()
-            .filter(|(_, mask)| mask.drawn == Drawn::Submitted)
+            .filter(|(_, sheet)| sheet.drawn == Drawn::Submitted)
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -192,8 +250,8 @@ impl KeptMasks {
 impl MemoryHolder for KeptMasks {
     fn report(&mut self, report: &mut HolderReport<'_>) {
         let kind = MemoryHolderKind::LayerTextures;
-        let bytes = self.submitted().fold(0_u64, |sum, (_, mask)| {
-            sum.saturating_add(mask.texture.size_bytes())
+        let bytes = self.submitted().fold(0_u64, |sum, (_, sheet)| {
+            sum.saturating_add(sheet.texture.size_bytes())
         });
         report.held(kind, MemoryClass::Cache, bytes);
         report.dropped(kind, &mut self.dropped);
@@ -208,7 +266,7 @@ impl MemoryHolder for KeptMasks {
             return None;
         }
         self.submitted()
-            .map(|(_, mask)| mask.used)
+            .map(|(_, sheet)| sheet.used)
             .min()
             .filter(|used| *used < now)
     }
@@ -218,25 +276,25 @@ impl MemoryHolder for KeptMasks {
         if class != MemoryClass::Cache {
             return evicted;
         }
-        let mut old: Vec<(DrawTick, MaskKey)> = self
+        let mut old: Vec<(DrawTick, u64)> = self
             .submitted()
-            .filter(|(_, mask)| mask.used < before)
-            .map(|(key, mask)| (mask.used, *key))
+            .filter(|(_, sheet)| sheet.used < before)
+            .map(|(id, sheet)| (sheet.used, *id))
             .collect();
         old.sort_unstable();
-        for (_, key) in old {
+        for (_, sheet) in old {
             if evicted.bytes >= need {
                 break;
             }
-            if let Some(mask) = self.masks.remove(&key) {
-                let bytes = mask.texture.size_bytes();
-                self.edges -= mask.contours.edges().len();
+            if let Some(sheet) = self.take(sheet) {
+                let bytes = sheet.texture.size_bytes();
                 self.dropped.add(MemoryClass::Cache, bytes);
                 evicted.bytes = evicted.bytes.saturating_add(bytes);
             }
         }
         if self.masks.is_empty() {
             self.masks.shrink_to_fit();
+            self.sheets.shrink_to_fit();
         }
         evicted
     }

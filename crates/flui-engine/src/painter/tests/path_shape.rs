@@ -1434,7 +1434,8 @@ fn a_screen_of_nested_material_clips_fits_the_clip_work_of_a_frame() {
             })
             .expect("a screen of nested clips fits the frame's clip work");
         assert_eq!(
-            frame.work.clip_masks, masks as u64,
+            frame.work.clip_masks,
+            u64::from(masks > 0),
             "{content:?} of radius {radius}: {:?}",
             frame.work
         );

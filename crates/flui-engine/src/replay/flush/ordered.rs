@@ -39,7 +39,7 @@ use crate::{
         instancing::PlacedGlyphInstance,
         path_cache::PathCache,
     },
-    replay::clip::MaskFootprint,
+    replay::clip::{ClipBinding, MaskFootprint},
     replay::edge_rects::{EdgeRects, EdgeShape},
     replay::portable_coverage::PortableCoveragePipeline,
     replay::sample_pass::{
@@ -210,7 +210,7 @@ impl RootClips {
 #[derive(Default)]
 pub(crate) struct ClipUse {
     footprint: Option<MaskFootprint>,
-    binding: Option<wgpu::BindGroup>,
+    binding: Option<ClipBinding>,
 }
 
 /// Gradient stops stored per row of the ramp texture (`1024` `Rgba32Float`
@@ -1411,6 +1411,17 @@ impl GpuReplay {
                 let used = uses.entry(run.clip.clone()).or_default();
                 used.footprint = MaskFootprint::union(used.footprint, footprint);
             }
+            self.clips.start_masks();
+            // In the order of the runs, so that a frame drawn twice lays its masks out alike.
+            for run in runs {
+                if let Some(used) = uses
+                    .get_mut(&run.clip)
+                    .filter(|used| used.binding.is_none())
+                {
+                    used.binding = Some(self.ask_clip_binding(&run.clip, used.footprint, ctx)?);
+                }
+            }
+            let drawn = self.draw_clip_masks(ctx)?;
             for run in runs {
                 if !reads_a_mask(ctx.device, segment, run) {
                     out.push(self.prepare_unclipped_binding(
@@ -1420,17 +1431,11 @@ impl GpuReplay {
                     )?);
                     continue;
                 }
-                let used = uses
-                    .get_mut(&run.clip)
+                let binding = uses
+                    .get(&run.clip)
+                    .and_then(|used| used.binding.clone())
                     .expect("BUG: the footprint pass visits every run that reads a mask");
-                let binding = if let Some(binding) = &used.binding {
-                    binding.clone()
-                } else {
-                    let binding = self.prepare_clip_binding(&run.clip, used.footprint, ctx)?;
-                    used.binding = Some(binding.clone());
-                    binding
-                };
-                out.push(binding);
+                out.push(binding.drawn(&drawn));
             }
             Ok(())
         })();

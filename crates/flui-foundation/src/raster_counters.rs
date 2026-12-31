@@ -26,7 +26,7 @@ pub struct GpuWork {
     /// backdrop snapshot, a destination read, or the copy of a target's image
     /// that seeds a four-sample pass which loads it.
     pub texture_copies: u64,
-    /// Clip coverage masks resolved; each is also counted in
+    /// Passes that draw clip coverage masks, each all that one pass reads; each is also counted in
     /// [`Self::render_passes`].
     pub clip_masks: u64,
     /// 2D render passes drawn at four samples, each holding tessellated geometry

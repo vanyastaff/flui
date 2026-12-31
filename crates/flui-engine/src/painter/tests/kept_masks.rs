@@ -13,7 +13,10 @@ use crate::{
         clip_contour::ClipContours,
         clip_geometry::{ValidatedAffine, ValidatedClip},
     },
-    replay::clip_mask::kept::{KeptMasks, MaskKey},
+    replay::clip_mask::{
+        kept::{KeptMasks, MaskKey},
+        sheet::SheetMask,
+    },
     resources::{
         memory::{MemoryHolder as _, MemoryLedger, evict_to},
         texture_pool::TexturePool,
@@ -139,7 +142,7 @@ fn a_clip_that_moves_by_whole_pixels_keeps_its_mask() {
 /// drew, a mask is kept after the first frame.
 /// ```diff
 /// src/replay/clip_mask/kept.rs
-/// -        self.give_back(|mask| mask.drawn != Drawn::Submitted);
+/// -        self.give_back(|sheet| sheet.drawn != Drawn::Submitted);
 /// ```
 #[test]
 fn a_mask_of_a_lost_frame_is_not_read() {
@@ -177,7 +180,7 @@ fn a_mask_of_a_lost_frame_is_not_read() {
 /// ```diff
 /// src/replay/clip_mask/kept.rs
 /// +        self.end_draw();
-///          self.give_back(|mask| mask.drawn != Drawn::Submitted);
+///          self.give_back(|sheet| sheet.drawn != Drawn::Submitted);
 /// ```
 /// With no call of it, the mask outlives any number of draws.
 /// ```diff
@@ -232,6 +235,11 @@ fn rectangle(right: f64) -> ClipContours {
     contours
 }
 
+/// The mask of `contours`, alone in its texture.
+fn alone(key: MaskKey, contours: &ClipContours) -> [SheetMask; 1] {
+    [SheetMask::new(key, contours.clone(), (32, 32), false)]
+}
+
 /// Two contours whose hashes agree are still two masks, and the second is
 /// drawn for its frame alone.
 ///
@@ -250,11 +258,11 @@ fn a_mask_is_found_by_its_contours_and_not_by_their_hash() {
     let key = MaskKey::of(&wide);
     let mut kept = KeptMasks::default();
     kept.begin_replay();
-    assert!(kept.keep(key, &wide, mask(), false).is_none());
+    assert!(kept.keep(mask(), alone(key, &wide)).is_none());
     assert!(kept.find(key, &wide).is_some());
     assert!(kept.find(key, &narrow).is_none());
     assert!(
-        kept.keep(key, &narrow, mask(), false).is_some(),
+        kept.keep(mask(), alone(key, &narrow)).is_some(),
         "the place is taken"
     );
     kept.commit();
@@ -279,7 +287,7 @@ fn a_replay_does_not_read_what_another_of_its_frame_drew() {
     let mut kept = KeptMasks::default();
     kept.begin_replay();
     let mask = pool.acquire(32, 32, wgpu::TextureFormat::R8Unorm);
-    assert!(kept.keep(key, &contours, mask, false).is_none());
+    assert!(kept.keep(mask, alone(key, &contours)).is_none());
     assert!(kept.find(key, &contours).is_some());
     kept.begin_replay();
     assert!(kept.find(key, &contours).is_none());
@@ -296,8 +304,8 @@ fn a_replay_does_not_read_what_another_of_its_frame_drew() {
 /// that frame holds twice the bytes.
 /// ```diff
 /// src/replay/clip_mask/kept.rs
-/// -        let bytes = self.submitted().fold(0_u64, |sum, (_, mask)| {
-/// +        let bytes = self.masks.iter().fold(0_u64, |sum, (_, mask)| {
+/// -        let bytes = self.submitted().fold(0_u64, |sum, (_, sheet)| {
+/// +        let bytes = self.sheets.iter().fold(0_u64, |sum, (_, sheet)| {
 /// ```
 /// With the kept masks left out of the painter's holders, the frames after it
 /// hold none.
@@ -357,7 +365,7 @@ fn the_ledger_counts_a_kept_mask_and_takes_it_back() {
 /// go as well.
 /// ```diff
 /// src/replay/clip_mask/kept.rs
-/// -            .filter(|(_, mask)| mask.used < before)
+/// -            .filter(|(_, sheet)| sheet.used < before)
 /// +            .filter(|_| true)
 /// ```
 /// With `dropped` left alone, no byte is retired.
@@ -378,7 +386,7 @@ fn the_budget_takes_the_mask_used_longest_ago() {
         kept.begin_draw(ledger.tick());
         kept.begin_replay();
         let mask = pool.acquire(32, 32, wgpu::TextureFormat::R8Unorm);
-        assert!(kept.keep(key(contours), contours, mask, false).is_none());
+        assert!(kept.keep(mask, alone(key(contours), contours)).is_none());
         kept.commit();
         kept.end_frame();
     }
@@ -400,4 +408,106 @@ fn the_budget_takes_the_mask_used_longest_ago() {
     assert_eq!(ledger.measure(&mut [&mut kept]).cache, 4 * bytes);
     ledger.sweep(SubmissionSerial::new(4), SubmissionSerial::new(4));
     assert_eq!(ledger.measure(&mut [&mut kept]).cache, 2 * bytes);
+}
+
+/// Places whose triangles are cut in different ways, a part of a pixel off each time.
+const APART: [(f64, f64); 6] = [
+    (0.1, 0.2),
+    (32.3, 0.4),
+    (63.6, 1.7),
+    (1.2, 32.9),
+    (31.8, 33.3),
+    (64.5, 31.6),
+];
+
+/// The masks that a pass asks for are drawn in one, and each cuts as one drawn alone does. A later frame
+/// finds each of them there.
+///
+/// Red-check: read a mask from the first texel of its texture.
+/// ```diff
+/// src/shaders/include/clip_mask_read.wgsl
+/// -coverage = textureLoad(final_clip_mask, texel + final_clip_consumer.place_extent.xy, 0).r;
+/// +coverage = textureLoad(final_clip_mask, texel, 0).r;
+/// ```
+/// Read past the mask what lies beside it.
+/// ```diff
+/// src/shaders/include/clip_mask_read.wgsl
+/// -if all(texel >= vec2<i32>(0)) && all(texel < final_clip_consumer.place_extent.zw) {
+/// +if all(texel + final_clip_consumer.place_extent.xy >= vec2<i32>(0)) {
+/// ```
+/// Begin a mask between two tiles.
+/// ```diff
+/// src/replay/clip_mask/sheet.rs
+/// -            width.next_multiple_of(TILE),
+/// -            height.next_multiple_of(TILE),
+/// +            width,
+/// +            height,
+/// ```
+/// Forget where a kept mask lies.
+/// ```diff
+/// src/replay/clip_mask/kept.rs
+/// -            at: mask.at,
+/// -            whole: mask.whole,
+/// -        })
+/// +            at: [0; 2],
+/// +            whole: mask.whole,
+/// +        })
+/// ```
+#[test]
+fn masks_of_one_pass_share_a_texture() {
+    let mut stage = Stage::new(SIZE);
+    let together = frame(&mut stage, &APART);
+    assert_eq!(together.work.clip_masks, 1);
+    assert_eq!(stage.kept_masks(), APART.len());
+    let again = frame(&mut stage, &APART);
+    assert_eq!(again.work.clip_masks, 0);
+    assert!(again.pixels == together.pixels);
+
+    let mut one_by_one = vec![0_u8; together.pixels.len()];
+    for at in APART {
+        let alone = frame(&mut Stage::new(SIZE), &[at]);
+        assert_eq!(alone.work.clip_masks, 1);
+        // Red over nothing: the reds do not lie over each other.
+        for (all, own) in one_by_one.iter_mut().zip(&alone.pixels) {
+            *all = (*all).max(*own);
+        }
+    }
+    let worst = one_by_one.iter().zip(&together.pixels);
+    let worst = worst.map(|(one, all)| one.abs_diff(*all)).max();
+    assert_eq!(worst, Some(0));
+}
+
+/// Two clips of a pass that are cut along the same contours are one mask, asked for before it is drawn.
+///
+/// Red-check: look for it among the masks that are drawn alone.
+/// ```diff
+/// src/replay/clip_mask/sheet.rs
+/// -        let is_it = |mask: &SheetMask| mask.key == key && mask.contours.cut_alike(contours);
+/// +        let is_it = |mask: &SheetMask| mask.key == key && !mask.contours.cut_alike(contours);
+/// ```
+#[test]
+fn a_clip_that_stands_twice_in_a_pass_is_one_mask() {
+    let mut stage = Stage::new(SIZE);
+    let _ = frame(&mut stage, &[(4.5, 6.0), (50.5, 30.0), (4.25, 33.0)]);
+    let edges = stage.painter().replay.clips.kept.edges_held();
+    assert_eq!((stage.kept_masks(), edges), (2, 6));
+}
+
+/// A texture of which one small part is still in use is let go, and what is used is drawn once more.
+///
+/// Red-check: keep a texture for any mask in it.
+/// ```diff
+/// src/replay/clip_mask/kept.rs
+/// -        self.give_back(|sheet| sheet.texels * 2 < sheet.first_texels);
+/// +        self.give_back(|sheet| sheet.texels == 0);
+/// ```
+#[test]
+fn a_texture_is_not_held_for_one_small_mask_in_it() {
+    let mut stage = Stage::new(SIZE);
+    let _ = frame(&mut stage, &APART);
+    let drawn: Vec<_> = (0..20)
+        .map(|_| frame(&mut stage, &APART[..1]).work.clip_masks)
+        .collect();
+    assert_eq!(drawn.iter().sum::<u64>(), 1, "{drawn:?}");
+    assert_eq!(stage.kept_masks(), 1);
 }

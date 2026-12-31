@@ -138,7 +138,8 @@ nearest, takes one drawing for each and loses what shows through a translucent p
 - Good, because a coordinate, a semantics rect and the damage follow with no rule for this box.
 - Good, because each pixel shows the planes in their depth, up to six in one circle.
 - Good, because the text and the passes of a plane under a camera do not grow with the parts it shows in.
-- Bad, because a part whose cut no clip slot tells takes a coverage mask, drawn anew while the space turns, and
+- Bad, because a part whose cut no clip slot tells takes a coverage mask, cut anew on the CPU while the space
+  turns (their pass is one, ADR-0499 §3), and
   a plane under no camera is recorded again for each of its parts (`docs/gaps.md`).
 - Bad, because a plane is a picture under a projective resample, as every tilted card is (ADR-0437).
 - Neutral, because the order of the tree, and with it of focus and of what a screen reader reads,
