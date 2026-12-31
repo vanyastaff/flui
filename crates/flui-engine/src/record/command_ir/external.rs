@@ -13,12 +13,13 @@ use crate::{
     record::{
         clip_chain::{ClipChain, ClipForm, pixels_centred_in},
         clip_slot::ClipSlot,
+        image_quad::ImageQuad,
         image_source::{ImageColoring, QuadFilter},
         ink::PixelBox,
         instancing::TextureInstance,
         lens::PaneLens,
         run_order::{cut_alike, extend},
-        spatial::SpatialOp,
+        spatial::{PicturePlace, SpatialOp},
         stage_geometry::ShadowTile,
         texel_read::TexelRead,
     },
@@ -42,8 +43,11 @@ pub(crate) struct ExternalImage {
 }
 
 impl ExternalImage {
-    /// The root pixels an upright quad on whole pixels writes, as every one of a content is.
+    /// The root pixels the quad of a content or of a pane writes, whole ones.
     pub(crate) fn pixels(&self) -> PixelBox {
+        if let ExternalSource::Content(_, output) = self.texture {
+            return PixelBox::of(output);
+        }
         let [first, _, last, _] = self.instance.corners();
         PixelBox::from([first[0], first[1], last[0], last[1]])
     }
@@ -102,6 +106,8 @@ pub(crate) struct PlacedQuad {
     coloring: ImageColoring<QuadFilter>,
     /// The one shape that cuts it, or none where only a mask can, and the chain it is of.
     clip: Option<(Option<ClipSlot>, ClipChain)>,
+    /// The quad its picture is drawn over where that is not the pixels of `output`, which cut it then.
+    between: Option<ImageQuad>,
 }
 
 pub(crate) type PlacedQuads = SmallVec<[PlacedQuad; 1]>;
@@ -155,6 +161,7 @@ impl SealedSegment {
                 coloring: op.coloring(),
                 clip: cut_by(chain, shown.output),
                 lens: op.lens.as_ref(),
+                between: None,
                 scissor: op.scissor,
             };
             let mut run = segment.run_of_quads(false);
@@ -296,17 +303,23 @@ impl PathShadowOp {
 }
 
 impl SpatialOp {
-    /// The quad that shows the picture, cut to the pixels it is placed `on`; `None` where it takes a pass of its
-    /// own: between pixels the picture is resampled.
+    /// The quad that shows the picture, cut to the pixels it is placed `on`; `None` where the clip has no bounds.
     pub(crate) fn placed_quads(&self, on: Onto) -> Option<PlacedQuads> {
-        let bounds =
-            (self.upright_bounds()).filter(|_| self.pixel_exact && self.draws_anything())?;
+        if !self.draws_anything() {
+            return Some(PlacedQuads::new());
+        }
         let on = Onto {
             pixels: on.pixels.within(self.scissor),
             ..on
         };
         let over = Mixed::by(BlendMode::SrcOver, self.clip.as_ref());
-        PlacedQuad::of(bounds, over, ImageColoring::PLAIN, on)
+        let mut quads = PlacedQuad::of(self.place.reach(), over, ImageColoring::PLAIN, on)?;
+        if let PicturePlace::Between(quad) = self.place {
+            for placed in &mut quads {
+                placed.between = Some(quad);
+            }
+        }
+        Some(quads)
     }
 }
 
@@ -347,7 +360,8 @@ impl PlacedQuad {
             coloring: self.coloring.clone(),
             clip: self.clip.as_ref().map(|(slot, chain)| (*slot, chain)),
             lens: None,
-            scissor: None,
+            between: self.between,
+            scissor: (self.between).and_then(|_| PixelBox::of(self.output).scissor()),
         }
     }
 
@@ -393,6 +407,7 @@ impl PlacedQuad {
             is_coverage,
             coloring,
             clip: cut.map(|(slot, chain)| (slot, chain.clone())),
+            between: None,
         }]))
     }
 }
@@ -404,7 +419,7 @@ fn cut_by(chain: &ClipChain, output: Rect<f64>) -> Option<(Option<ClipSlot>, &Cl
     matches!(form, ClipForm::Slot | ClipForm::Mask).then_some((slot, chain))
 }
 
-/// A quad over a texture made in the frame, read texel by texel.
+/// A quad over a texture made in the frame, read texel by texel but where it lies between the pixels.
 struct Quad<'a> {
     texture: ExternalSource,
     output: Rect<f64>,
@@ -417,6 +432,8 @@ struct Quad<'a> {
     /// As [`PlacedQuad::clip`].
     clip: Option<(Option<ClipSlot>, &'a ClipChain)>,
     lens: Option<&'a PaneLens>,
+    /// As [`PlacedQuad::between`].
+    between: Option<ImageQuad>,
     scissor: ScissorRect,
 }
 
@@ -480,10 +497,13 @@ impl DrawSegment {
         } else {
             TexelRead::WHOLE.blended(quad.blend)
         };
-        // Replay knows the texels once the texture is made.
-        let mut instance = TextureInstance::new(quad.output, [0.0; 4], quad.coloring.tint)
-            .with_read(read.of_alpha(quad.coloring.alpha_only))
-            .with_clip_id(clip);
+        let (read, tint) = (read.of_alpha(quad.coloring.alpha_only), quad.coloring.tint);
+        let mut instance = match quad.between {
+            Some(between) => between.showing([0.0, 0.0, 1.0, 1.0], tint, read),
+            // Replay knows the texels once the texture is made.
+            None => TextureInstance::new(quad.output, [0.0; 4], tint).with_read(read),
+        }
+        .with_clip_id(clip);
         if let Some(lens) = quad.lens {
             let Some(shape) = self.clip_table.intern(lens.shape) else {
                 return false;

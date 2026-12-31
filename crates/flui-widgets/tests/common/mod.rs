@@ -204,3 +204,40 @@ pub fn loosely(view: impl flui_view::IntoView, side: f64) -> flui_testing::scena
             .child(view),
     )
 }
+
+/// A frame registry of the test's own, for a scope that names another one than the window's: a
+/// frame of the window does not tick it, [`Registry::frame`] does.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+pub struct Registry {
+    pub driver: flui_animation::__runtime::VsyncDriver,
+    pub clock: flui_animation::MotionClock,
+    at: std::time::Duration,
+}
+
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+impl Registry {
+    pub fn new() -> Self {
+        Self {
+            driver: flui_animation::__runtime::VsyncDriver::new(),
+            clock: flui_animation::MotionClock::new(),
+            at: std::time::Duration::ZERO,
+        }
+    }
+
+    pub fn vsync(&self) -> flui_animation::Vsync {
+        self.driver.vsync().clone()
+    }
+
+    /// One tick of the registry `after` the last, and the window's frame that shows it.
+    pub fn frame(&mut self, t: &mut flui_testing::scenario::Tester, after: std::time::Duration) {
+        self.at += after;
+        self.driver.tick_all(&self.clock.frame(self.at));
+        t.pump_for(after);
+    }
+}

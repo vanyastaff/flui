@@ -8,7 +8,7 @@ use flui_painting::paint::TileMode;
 use crate::record::command_ir::{
     DrawItem, DrawSegment, GroupClip, ImageFilterPass, LayerFilter, LayerFilterChain, ScissorRect,
 };
-use crate::record::ink::{PixelBox, Reach, quad_corners_aabb};
+use crate::record::ink::{PixelBox, Reach};
 
 /// Conservative device-space extent of recorded content inside a layer.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -93,10 +93,6 @@ impl super::FramePainter {
     }
 }
 
-fn box_to_bounds(ltrb: [f32; 4]) -> ContentBounds {
-    rect_to_bounds(rect_of(ltrb))
-}
-
 fn rect_of(ltrb: [f32; 4]) -> Rect<f64> {
     let [left, top, right, bottom] = ltrb.map(f64::from);
     Rect::from_ltrb(left, top, right, bottom)
@@ -152,18 +148,7 @@ fn item_bounds(item: &DrawItem, reach: Reach) -> ContentBounds {
             );
             rect_to_bounds(shadow.union(&op.device_bounds)).within(op.scissor)
         }
-        DrawItem::Spatial(op) => {
-            let [ox, oy, xx, xy] = op.origin_and_x;
-            let [yx, yy] = op.axis_y;
-            let corners = [
-                [ox, oy],
-                [ox + xx, oy + xy],
-                [ox + xx + yx, oy + xy + yy],
-                [ox + yx, oy + yy],
-            ];
-            let quad = quad_corners_aabb(corners).map_or(ContentBounds::Unbounded, box_to_bounds);
-            quad.within(op.scissor)
-        }
+        DrawItem::Spatial(op) => rect_to_bounds(op.place.reach()).within(op.scissor),
         DrawItem::Backdrop(op) => match reach {
             Reach::Geometry => op.within_own_clips(),
             Reach::Ink => op.written(),

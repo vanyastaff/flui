@@ -18,6 +18,8 @@
 - **Revised:** 2026-12-31: §2 keeps the node of a row that an edge of the window cuts and tells its
   rect anew, asks nothing of the cache's clip about a row that can be scrolled to, and compares what
   siblings share once; such a row was described again, and each child was compared alone.
+  It also keeps a node that a layout went through and left as it was; a laid-out node was described
+  again with all it holds beside the change.
 - **Sources:** `flutter/flutter@3.50.4`, `packages/flutter/lib/src/rendering/object.dart:6119-6153`,
   `:6222-6237` and `:6471-6479`, `semantics/semantics.dart:2907-2937`, and its issues
   [#189124](https://github.com/flutter/flutter/issues/189124),
@@ -135,7 +137,7 @@ them. The next ones whose records name the same surroundings are asked only whet
 anything from what they reach, before the move or after it.
 
 A child has a record where its parent has other children. An only child is walked with its parent and
-gets one when either of the two is marked, and keeps it from then on: another mark is likely to
+gets one when either of the two is marked or the parent is laid out, and keeps it from then on: another mark is likely to
 follow, as in an animation, so from its second frame on a slide keeps all it moves with one lookup
 and stops at the node that moved. An only child of more than eight nodes gets none, since its record
 would cost each pass as much as the records of its own children do.
@@ -168,6 +170,18 @@ excluded panel hides a mark from the walk, and the pass that shows the panel aga
 before the change.
 The table is taken out for the time the arena changes, so a panic there leaves none and the next
 pass walks everything, and it is emptied when semantics is turned off or the owner is replaced.
+
+A layout goes through every node between what changed and the nearest box whose size does not depend on it,
+and leaves most of them as they were. While the layouts since the last pass went through at most 64 nodes
+in all (`MOST_LAID_OUT`) and none failed, the pass is told which ones, and a laid-out node is not a marked one:
+it may stand like a node above a mark. It has to form nothing itself and to author no region, and to be as
+it was when a pass last described it (`Arrangement`): at the same rect, with the same children in the same
+order, each where it stood. The place comes from there and not from the record of the child, since a child
+that was kept while it moved has its old one. Each child has to be under the surroundings its own record names
+and either to have kept its layout or to lead to a change itself. An only child of more than eight nodes has
+no record, so the arrangement holds its surroundings too. A pass notes the arrangement of the laid-out nodes
+it describes, so the first change of a label describes the column around it and the next ones do not. A
+laid-out node that forms something is described again, and what it holds is asked in turn.
 
 One tolerance, 2⁻²⁰ of a logical pixel, decides whether two edges meet, whether a clip leaves
 anything of a rect, and whether a node moved. The walk and the table compare with the same one, so

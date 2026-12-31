@@ -443,7 +443,7 @@ fn scenes_of_a_card(painter: &mut crate::painter::FramePainter, scenes: usize, t
 /// number of bound resources, and a device that runs out of it is lost.
 ///
 /// Red-check: leave `reserve_prepared` out of `GpuReplay::prepare_image_fill`, of
-/// `GpuReplay::prepare_program_fill`, of `GpuReplay::draw_picture_apart`, of the quads of a layer, of
+/// `GpuReplay::prepare_program_fill`, of the quads of a layer or a scene, of
 /// `ImageSourceFilter::upload`, of the filters of `flush_opacity_layer` or the shadows of
 /// `replay_path_shadows`, or of `GpuReplay::render_card_scene3d`, and the larger frame of its row is
 /// drawn.
@@ -455,11 +455,6 @@ fn scenes_of_a_card(painter: &mut crate::painter::FramePainter, scenes: usize, t
 /// ```diff
 /// src/replay/flush/shader_fills.rs
 /// -        ctx.resources.reserve_prepared(PreparedCost::objects(2))?;
-/// +        ctx.resources.reserve_prepared(PreparedCost::objects(0))?;
-/// ```
-/// ```diff
-/// src/replay/scene3d/apart.rs
-/// -        ctx.resources.reserve_prepared(PreparedCost::objects(1))?;
 /// +        ctx.resources.reserve_prepared(PreparedCost::objects(0))?;
 /// ```
 /// ```diff
@@ -577,7 +572,7 @@ fn a_frame_admits_what_its_draws_bind() {
         ("3D scenes of a card", 8, 40, |painter, scenes| {
             scenes_of_a_card(painter, scenes, 0.0);
         }),
-        // No segment shows one that is turned.
+        // One that is turned is read between its texels.
         ("turned 3D scenes", 8, 40, |painter, scenes| {
             scenes_of_a_card(painter, scenes, 0.1);
         }),

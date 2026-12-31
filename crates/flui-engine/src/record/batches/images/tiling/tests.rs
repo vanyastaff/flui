@@ -5,8 +5,8 @@ use flui_painting::paint::{Image, ImageRepeat};
 use flui_painting::{Alignment, BoxFit, Canvas, ImagePlacement};
 use flui_painting::{DrawOp, ImageRegionPlacement};
 
-use super::super::quad::SmoothSides;
 use super::{ImageTiling, Repeat, TileAxis};
+use crate::record::image_quad::SmoothSides;
 use crate::record::state_stack::GpuStateStack;
 
 /// Where `image`, shown at `scale` texels a unit, is placed in `bounds` as a widget places it.

@@ -5,9 +5,8 @@
 //! `dismissal_updates_follow_owner_lifetime` stays on the frame loop of the old harness: it hands
 //! the frame a callback of its own beside the updates, and reads the panic of a late destructor
 //! without failing on it.
-use crate::common::{in_window, lay_out_animated, tight};
-use flui_animation::__runtime::VsyncDriver;
-use flui_animation::{MotionClock, Vsync};
+use crate::common::{Registry, in_window, lay_out_animated, tight};
+use flui_animation::Vsync;
 use flui_foundation::geometry::{Rect, Size};
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
@@ -40,35 +39,6 @@ fn painted(t: &mut Tester, color: Color) -> Option<Rect> {
 /// The card's painted leading edge along its axis, or `None` when the frame painted no card.
 fn card_edge(t: &mut Tester, vertical: bool) -> Option<f64> {
     painted(t, CARD).map(|card| if vertical { card.top() } else { card.left() })
-}
-
-/// A frame registry of the test's own, for a scope that names another one than the window's: a
-/// frame of the window does not tick it, [`Registry::frame`] does.
-struct Registry {
-    driver: VsyncDriver,
-    clock: MotionClock,
-    at: Duration,
-}
-
-impl Registry {
-    fn new() -> Self {
-        Self {
-            driver: VsyncDriver::new(),
-            clock: MotionClock::new(),
-            at: Duration::ZERO,
-        }
-    }
-
-    fn vsync(&self) -> Vsync {
-        self.driver.vsync().clone()
-    }
-
-    /// One tick of the registry `after` the last, and the window's frame that shows it.
-    fn frame(&mut self, t: &mut Tester, after: Duration) {
-        self.at += after;
-        self.driver.tick_all(&self.clock.frame(self.at));
-        t.pump_for(after);
-    }
 }
 
 #[derive(Clone, Copy)]
