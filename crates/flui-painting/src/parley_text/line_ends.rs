@@ -17,7 +17,7 @@
 //!
 //! Sums do not tell the lines of every text. [`LineEnds::read`] makes no table where
 //! none would hold at any width: a cluster moves the pen back, so a longer line may
-//! be the narrower one; a line may end inside a cluster, or where a dictionary says;
+//! be the narrower one; a line may end inside a cluster;
 //! the lines are not all as tall; or a word changes beside a line's edge. And
 //! [`LineEnds::lines_at`] finds no lines at a width where
 //!
@@ -42,23 +42,6 @@ use super::indent::{After, Indent, box_for};
 use super::shape::{Hyphen, Hyphenated, SOFT_HYPHEN, Unpainted, longest_line};
 use super::stable_widths::{StableWidths, is_wrapped};
 use crate::text_boundaries::{is_line_break, line_segmenter};
-
-/// Whether where a line may end beside `c` is looked up in a dictionary (line
-/// break class SA, by block: Thai, Lao, Khmer, Burmese and the scripts beside
-/// them). Parley has one where any crate of the application turns its
-/// `complex-scripts` feature on, which FLUI does not see.
-fn needs_a_dictionary(c: char) -> bool {
-    matches!(c,
-        '\u{e00}'..='\u{eff}'
-        | '\u{1000}'..='\u{109f}'
-        | '\u{1780}'..='\u{17ff}'
-        | '\u{1950}'..='\u{19ff}'
-        | '\u{1a20}'..='\u{1aaf}'
-        | '\u{a9e0}'..='\u{a9ff}'
-        | '\u{aa60}'..='\u{aadf}'
-        | '\u{116d0}'..='\u{116ff}'
-        | '\u{11700}'..='\u{1174f}')
-}
 
 /// Whether `c` hangs past the end of a line it ends, a hard break included
 /// (`whitespace_hangs` in Parley, for whitespace that is preserved and wraps).
@@ -383,13 +366,10 @@ impl CountedLine {
 impl LineEnds {
     /// The places the lines of `layout`, a layout of `text` nothing else needs, may
     /// end. `None` where sums do not tell the lines: a cluster moves the pen back or
-    /// by a sum of its own, a line may end inside one or where a dictionary says, the
+    /// by a sum of its own, a line may end inside one, the
     /// runs give lines boxes of several heights, or a word changes at a line's edge.
     /// With `cut` it holds the units an ellipsis may hide too.
     pub(super) fn read(mut layout: Layout<Unpainted>, text: &str, cut: bool) -> Option<Self> {
-        if text.chars().any(needs_a_dictionary) {
-            return None;
-        }
         if layout.lines().any(|line| is_wrapped(line.break_reason())) {
             // An edge inside the text has the clusters beside it shaped anew.
             layout.break_all_lines(None);
@@ -583,14 +563,24 @@ impl LineEnds {
     /// An estimate of the bytes the table of `text` holds: a step for each
     /// character, and a place for the end and for each character a line may end
     /// beside: one that is part of no word, and one from the first ideograph on
-    /// (U+2E80), between any two of which it may. A combining diacritical mark goes with the
-    /// character it is on. With `cut`, a unit for each character too.
+    /// (U+2E80), between any two of which it may. Four characters of the scripts
+    /// whose words a dictionary tells, from Thai to Khmer, are taken for a word. A
+    /// combining diacritical mark goes with the character it is on. With `cut`, a
+    /// unit for each character too.
     pub(super) fn bytes_for(text: &str, cut: bool) -> usize {
-        let (characters, places) = text.chars().fold((0, 1), |(characters, places), c| {
-            let mark = ('\u{300}'..='\u{36f}').contains(&c);
-            let place = !(c.is_alphanumeric() || mark) || c >= '\u{2e80}';
-            (characters + 1, places + usize::from(place))
-        });
+        const OF_A_WORD: usize = 4;
+        let (mut characters, mut places, mut in_words) = (0, 1, 0_usize);
+        for c in text.chars() {
+            characters += 1;
+            match c {
+                '\u{300}'..='\u{36f}' => {}
+                '\u{e00}'..='\u{eff}' | '\u{1000}'..='\u{109f}' | '\u{1780}'..='\u{17ff}' => {
+                    in_words += 1;
+                }
+                _ => places += usize::from(!c.is_alphanumeric() || c >= '\u{2e80}'),
+            }
+        }
+        places += in_words / OF_A_WORD;
         let units = if cut {
             characters * size_of::<Unit>()
         } else {

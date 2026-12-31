@@ -58,12 +58,15 @@ tracing = { workspace = true }
 # Han fallback list.
 fontdb = { workspace = true }
 sys-locale = { workspace = true }
-# A character's script, for the `testing` harness's fallback-coverage query.
-icu_properties = { workspace = true, optional = true }
+# A character's script: for the dictionaries this build holds and for the `testing` harness's
+# fallback-coverage query.
+icu_properties = { workspace = true }
 # Grapheme snapping for hit-testing and word segmentation for
 # `TextPainter::word_boundary` (double-tap word selection), over ICU4X:
 # the segmenters Parley marks its clusters with.
 icu_segmenter = { workspace = true }
+icu_provider = { workspace = true }
+parley_data = { workspace = true }
 # The Parley path (`parley_text`, `TextContext`): Parley shapes and measures
 # over fontique's shared collection; `FontRasterizer` draws outlines, COLRv0/v1,
 # bitmap strikes, and MSDF fields directly from the same skrifa 0.49.
@@ -115,7 +118,14 @@ tempfile = { workspace = true }
 # Self dev-dependency that turns the off-by-default `testing` feature on for
 # this crate's own integration tests, so `tests/*.rs` can reach the harness.
 # Checkout-only test edge: versionless, so Cargo drops it from the published manifest.
-flui-painting = { path = ".", features = ["testing", "decode", "pixels", "draco"] }
+flui-painting = { path = ".", features = [
+    "testing",
+    "decode",
+    "pixels",
+    "draco",
+    "southeast-asian-words",
+    "chinese-japanese-words",
+] }
 
 # libFuzzer's runtime, for the fuzz target below. Named under `cfg(fuzzing)`,
 # which only `.cargo/fuzz.toml` sets, so no other build compiles it.
@@ -171,6 +181,13 @@ ktx2-software-decode = ["dep:texture2ddecoder"]
 # by default: an application whose own files are not packed so has no use for the decoder.
 draco = ["dep:draco-core"]
 
+# southeast-asian-words, chinese-japanese-words: the dictionaries that tell the words of scripts
+# written without spaces (ADR-0627). The first (Thai, Lao, Khmer, Burmese; 1.0 MB of a release binary) says
+# where a line may end and which word a double tap selects, the second (2.0 MB) only the word, since a
+# line ends between any two ideographs. Off by default: without one a word is a character.
+southeast-asian-words = []
+chinese-japanese-words = []
+
 # pixels: the pixel metric (`pixels::compare_rgba8`) and the golden store
 # (`pixels::GoldenStore`: references as lossless PNGs beside a `goldens.toml`
 # that names the adapter they were drawn on), which ADR-0400 §6 places here so
@@ -181,7 +198,7 @@ pixels = ["dep:image", "dep:toml", "dep:serde", "flui-foundation/testing"]
 # testing: opt-in painting test harness (`crate::testing`) — a `record`
 # builder for `DisplayList`s plus diagnostics helpers. Off by default;
 # enabled for this crate's dev targets via the self dev-dependency above.
-testing = ["dep:icu_properties"]
+testing = []
 
 [[test]]
 name = "painting_it"

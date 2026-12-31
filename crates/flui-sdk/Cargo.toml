@@ -76,6 +76,10 @@ cupertino-icons = ["flui-painting/cupertino-icons"]
 ktx2-software-decode = ["flui-painting/ktx2-software-decode"]
 # Read the meshes of a `.glb` or a `.gltf` that Draco packed (ADR-0618).
 draco = ["flui-painting/draco"]
+# The dictionaries that tell the words of Thai, Lao, Khmer and Burmese, by which their lines break, and of
+# Chinese and Japanese (ADR-0627).
+southeast-asian-words = ["flui-painting/southeast-asian-words"]
+chinese-japanese-words = ["flui-painting/chinese-japanese-words"]
 # Additive. Re-exports the handle-less input capabilities
 # (`platform::input_capabilities`) and the second haptic tier with its requests
 # and outcomes (`platform::haptics`) until every backend passes its conformance
