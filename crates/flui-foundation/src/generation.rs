@@ -82,6 +82,11 @@ impl<V: SlotStep> SlotCounter<V> {
         self.live.len()
     }
 
+    /// Gives back the room past the slots it carries.
+    fn shrink_to_fit(&mut self) {
+        self.live.shrink_to_fit();
+    }
+
     /// The slot's value and the one its release steps to, or `None` past the
     /// arena's end or at the last value.
     fn peek(&self, slot: u32) -> Option<(V, V)> {
