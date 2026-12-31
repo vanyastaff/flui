@@ -770,6 +770,17 @@ mod tests {
 
     /// Red-check: leave `renew` empty and what the last call left is kept; leave the count out of
     /// it and the strokes drawn before are not told of.
+    /// ```diff
+    /// src/record/tessellator.rs
+    /// -        *self = Self {
+    /// -            dashed_strokes_drawn_solid: self.dashed_strokes_drawn_solid,
+    /// -            ..Self::default()
+    /// -        };
+    /// ```
+    /// ```diff
+    /// src/record/tessellator.rs
+    /// -            dashed_strokes_drawn_solid: self.dashed_strokes_drawn_solid,
+    /// ```
     #[test]
     fn a_renewed_tessellator_keeps_only_what_waits_to_be_told() {
         let mut tessellator = Tessellator {

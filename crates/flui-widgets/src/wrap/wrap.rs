@@ -3,8 +3,8 @@
 use std::fmt;
 use std::num::NonZeroUsize;
 
+use flui_foundation::CreationSite;
 use flui_foundation::geometry::Axis;
-use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::{RenderWrap, VerticalDirection, WrapAlignment, WrapCrossAlignment};
 use flui_painting::paint::Clip;
 use flui_view::ViewSeq;
@@ -69,61 +69,10 @@ use super::overflow_indicator::OverflowIndicator;
 /// [`overflow_indicator`](Wrap::overflow_indicator) set one.
 #[derive(Clone)]
 pub struct Wrap<C = Vec<BoxedView>, I = ()> {
-    pub(super) layout: WrapLayout,
+    pub(super) render: RenderWrap,
     pub(super) children: C,
     pub(super) indicator: I,
     pub(super) site: CreationSite,
-}
-
-/// The configuration a [`Wrap`] hands its [`RenderWrap`], with either
-/// indicator.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct WrapLayout {
-    direction: Axis,
-    alignment: WrapAlignment,
-    spacing: f64,
-    run_alignment: WrapAlignment,
-    run_spacing: f64,
-    cross_axis_alignment: WrapCrossAlignment,
-    vertical_direction: VerticalDirection,
-    clip_behavior: Clip,
-    pub(super) max_runs: Option<NonZeroUsize>,
-}
-
-impl WrapLayout {
-    /// A render object with this configuration, reading `text_direction`.
-    pub(super) fn render_object(&self, text_direction: TextDirection) -> RenderWrap {
-        RenderWrap::new()
-            .with_direction(self.direction)
-            .with_alignment(self.alignment)
-            .with_spacing(self.spacing)
-            .with_run_alignment(self.run_alignment)
-            .with_run_spacing(self.run_spacing)
-            .with_cross_axis_alignment(self.cross_axis_alignment)
-            .with_vertical_direction(self.vertical_direction)
-            .with_clip_behavior(self.clip_behavior)
-            .with_max_runs(self.max_runs)
-            .with_text_direction(text_direction)
-    }
-
-    /// Hands this configuration and `text_direction` to `render_object`.
-    pub(super) fn update(
-        &self,
-        text_direction: TextDirection,
-        render_object: &mut RenderWrap,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render_object.update_configuration(
-            self.direction,
-            self.alignment,
-            self.spacing,
-            self.run_alignment,
-            self.run_spacing,
-            self.cross_axis_alignment,
-        ) | render_object.set_text_direction(text_direction)
-            | render_object.set_vertical_direction(self.vertical_direction)
-            | render_object.set_clip_behavior(self.clip_behavior)
-            | render_object.set_max_runs(self.max_runs)
-    }
 }
 
 impl<C> Wrap<C> {
@@ -132,17 +81,7 @@ impl<C> Wrap<C> {
     #[track_caller]
     pub fn new(children: C) -> Self {
         Self {
-            layout: WrapLayout {
-                direction: Axis::Horizontal,
-                alignment: WrapAlignment::Start,
-                spacing: 0.0,
-                run_alignment: WrapAlignment::Start,
-                run_spacing: 0.0,
-                cross_axis_alignment: WrapCrossAlignment::Start,
-                vertical_direction: VerticalDirection::Down,
-                clip_behavior: Clip::None,
-                max_runs: None,
-            },
+            render: RenderWrap::new(),
             children,
             indicator: (),
             site: CreationSite::here(),
@@ -167,7 +106,7 @@ impl<C> Wrap<C> {
         build: impl Fn(usize) -> V + 'static,
     ) -> Wrap<C, OverflowIndicator> {
         Wrap {
-            layout: self.layout,
+            render: self.render.with_indicator(true),
             children: self.children,
             indicator: OverflowIndicator::new(build),
             site: self.site,
@@ -184,22 +123,22 @@ impl<C, I> Wrap<C, I> {
     /// for a clip layer it does not need. A wrap that DOES overflow paints
     /// past its own bounds until this is set.
     #[must_use]
-    pub const fn clip_behavior(mut self, clip_behavior: Clip) -> Self {
-        self.layout.clip_behavior = clip_behavior;
+    pub fn clip_behavior(mut self, clip_behavior: Clip) -> Self {
+        self.render = self.render.with_clip_behavior(clip_behavior);
         self
     }
 
     /// Sets the main-axis direction (`Horizontal` by default).
     #[must_use]
     pub fn direction(mut self, direction: Axis) -> Self {
-        self.layout.direction = direction;
+        self.render = self.render.with_direction(direction);
         self
     }
 
     /// Sets how children are aligned within each run along the main axis.
     #[must_use]
     pub fn alignment(mut self, alignment: WrapAlignment) -> Self {
-        self.layout.alignment = alignment;
+        self.render = self.render.with_alignment(alignment);
         self
     }
 
@@ -207,14 +146,14 @@ impl<C, I> Wrap<C, I> {
     /// negative or non-finite gap is taken as 0.
     #[must_use]
     pub fn spacing(mut self, spacing: f64) -> Self {
-        self.layout.spacing = spacing;
+        self.render = self.render.with_spacing(spacing);
         self
     }
 
     /// Sets how runs are aligned along the cross axis.
     #[must_use]
     pub fn run_alignment(mut self, run_alignment: WrapAlignment) -> Self {
-        self.layout.run_alignment = run_alignment;
+        self.render = self.render.with_run_alignment(run_alignment);
         self
     }
 
@@ -222,14 +161,14 @@ impl<C, I> Wrap<C, I> {
     /// gap is taken as 0.
     #[must_use]
     pub fn run_spacing(mut self, run_spacing: f64) -> Self {
-        self.layout.run_spacing = run_spacing;
+        self.render = self.render.with_run_spacing(run_spacing);
         self
     }
 
     /// Sets how each child is positioned within its run on the cross axis.
     #[must_use]
     pub fn cross_axis_alignment(mut self, alignment: WrapCrossAlignment) -> Self {
-        self.layout.cross_axis_alignment = alignment;
+        self.render = self.render.with_cross_axis_alignment(alignment);
         self
     }
 
@@ -238,7 +177,7 @@ impl<C, I> Wrap<C, I> {
     /// `End` on the vertical axis name the bottom and the top.
     #[must_use]
     pub fn vertical_direction(mut self, vertical_direction: VerticalDirection) -> Self {
-        self.layout.vertical_direction = vertical_direction;
+        self.render = self.render.with_vertical_direction(vertical_direction);
         self
     }
 
@@ -248,7 +187,7 @@ impl<C, I> Wrap<C, I> {
     /// out of focus and its tickers stop.
     #[must_use]
     pub fn max_runs(mut self, max_runs: NonZeroUsize) -> Self {
-        self.layout.max_runs = Some(max_runs);
+        self.render = self.render.with_max_runs(Some(max_runs));
         self
     }
 }
@@ -256,7 +195,7 @@ impl<C, I> Wrap<C, I> {
 impl<C: ViewSeq, I: fmt::Debug> fmt::Debug for Wrap<C, I> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Wrap")
-            .field("layout", &self.layout)
+            .field("render", &self.render)
             .field("children", &self.children.len())
             .field("indicator", &self.indicator)
             .finish_non_exhaustive()

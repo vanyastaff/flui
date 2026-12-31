@@ -5,13 +5,16 @@
 //!
 //! On the wire a frame is its body's length (`u32`, little-endian) and the
 //! body: the version, then each item as its kind, its length in UTF-16 units
-//! (`u32`) and the units (little-endian); the first instance answers with one
-//! byte, taken or refused. The body is read as untrusted input: its
+//! (`u32`) and the units (little-endian); the first instance answers with an
+//! [`Answer`]. The body is read as untrusted input: its
 //! length is checked before it is read, and a frame past any bound
 //! [`Opened`](flui_platform::Opened) keeps, or malformed, is refused whole,
 //! so its process runs as an instance of its own.
 
 use flui_platform::{MAX_OPENED_ITEMS, MAX_OPENED_URL_LEN};
+
+use crate::RefusedLinks;
+use crate::refused_links::MAX_REASON_LEN;
 
 /// The longest body the first instance reads.
 pub(crate) const MAX_FRAME_LEN: usize = 1 << 20;
@@ -190,6 +193,82 @@ pub(crate) fn body_len(prefix: [u8; 4]) -> Result<usize, FrameError> {
         .ok_or(FrameError::TooLong(u64::from(len)))
 }
 
+/// The first instance's answer to a launch, on the wire one byte and, where
+/// some links were refused, the reasons: their length in bytes (`u16`,
+/// little-endian), then each as its length (one byte) and its UTF-8.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Answer {
+    /// The launch was not taken: its process runs as an instance of its own.
+    HandedBack,
+    /// The application holds the launch, and does not open these links of it.
+    Taken(RefusedLinks),
+}
+
+/// What the first byte of an [`Answer`] says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnswerKind {
+    /// [`Answer::HandedBack`].
+    HandedBack,
+    /// [`Answer::Taken`] with no link refused.
+    Taken,
+    /// [`Answer::Taken`] with links refused: the reasons follow.
+    LinksRefused,
+}
+
+/// The first byte of an answer that hands the launch back.
+const HANDED_BACK: u8 = 0;
+/// The first byte of an answer that took the launch whole.
+const TAKEN: u8 = 1;
+/// The first byte of an answer that took the launch and refused links of it.
+const LINKS_REFUSED: u8 = 2;
+
+impl Answer {
+    /// The answer's bytes.
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let refused = match self {
+            Self::HandedBack => return vec![HANDED_BACK],
+            Self::Taken(refused) if refused.is_empty() => return vec![TAKEN],
+            Self::Taken(refused) => refused,
+        };
+        let mut reasons = Vec::new();
+        for reason in refused.reasons() {
+            let reason = &reason[..reason.floor_char_boundary(MAX_REASON_LEN)];
+            reasons.push(u8::try_from(reason.len()).expect("BUG: a cut reason fits one byte"));
+            reasons.extend_from_slice(reason.as_bytes());
+        }
+        let len = u16::try_from(reasons.len())
+            .expect("BUG: a launch's bounded links have reasons within u16");
+        let mut answer = vec![LINKS_REFUSED];
+        answer.extend_from_slice(&len.to_le_bytes());
+        answer.extend_from_slice(&reasons);
+        answer
+    }
+}
+
+/// What the answer that begins with `byte` says; a byte this build does not
+/// know hands the launch back.
+pub(crate) fn answer_kind(byte: u8) -> AnswerKind {
+    match byte {
+        TAKEN => AnswerKind::Taken,
+        LINKS_REFUSED => AnswerKind::LinksRefused,
+        _ => AnswerKind::HandedBack,
+    }
+}
+
+/// The refusal whose reasons `bytes` hold, read as untrusted input: the ones
+/// before a cut are kept, and text that is not UTF-8 is replaced.
+pub(crate) fn decode_reasons(mut bytes: &[u8]) -> RefusedLinks {
+    let mut reasons = Vec::new();
+    while let Some((&len, rest)) = bytes.split_first()
+        && let Some((reason, rest)) = rest.split_at_checked(usize::from(len))
+        && reasons.len() < MAX_OPENED_ITEMS
+    {
+        reasons.push(String::from_utf8_lossy(reason).into_owned());
+        bytes = rest;
+    }
+    RefusedLinks::heard(reasons)
+}
+
 /// Whether `path` is one a launch forwards: not empty, no longer than
 /// [`MAX_PATH_UNITS`], with no NUL.
 fn path_admitted(path: &[u16]) -> bool {
@@ -250,7 +329,11 @@ impl Forwarded {
 mod tests {
     use flui_platform::{MAX_OPENED_ITEMS, MAX_OPENED_URL_LEN};
 
-    use super::{Forwarded, FrameError, MAX_FRAME_LEN, MAX_PATH_UNITS, body_len};
+    use super::{
+        Answer, AnswerKind, Forwarded, FrameError, MAX_FRAME_LEN, MAX_PATH_UNITS, answer_kind,
+        body_len, decode_reasons,
+    };
+    use crate::RefusedLinks;
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().collect()
@@ -290,6 +373,33 @@ mod tests {
         ] {
             assert_eq!(Forwarded::decode(&body(&forwarded)), Ok(forwarded.clone()));
         }
+    }
+
+    /// The first instance's answers cross the pipe: handed back, taken whole,
+    /// and taken with a reason for each link the application does not open.
+    /// Reasons cut short keep the ones before the cut, and a refusal none of
+    /// whose reasons read is a refusal still.
+    #[test]
+    fn an_answer_crosses_the_pipe_with_its_reasons() {
+        assert_eq!(
+            answer_kind(Answer::HandedBack.encode()[0]),
+            AnswerKind::HandedBack
+        );
+        let whole = Answer::Taken(RefusedLinks::default()).encode();
+        assert_eq!((whole.len(), answer_kind(whole[0])), (1, AnswerKind::Taken));
+        assert_eq!(answer_kind(9), AnswerKind::HandedBack, "an unknown byte");
+
+        let refused = RefusedLinks::new(vec!["undeclared scheme"; MAX_OPENED_ITEMS]);
+        let answer = Answer::Taken(refused.clone()).encode();
+        assert_eq!(answer_kind(answer[0]), AnswerKind::LinksRefused);
+        let len = u16::from_le_bytes([answer[1], answer[2]]);
+        let reasons = &answer[3..];
+        assert_eq!(usize::from(len), reasons.len(), "the length counts them");
+        assert_eq!(decode_reasons(reasons), refused);
+
+        assert_eq!(decode_reasons(b"\x01a\x05cut"), RefusedLinks::new(["a"]));
+        assert_eq!(decode_reasons(b"").len(), 1);
+        assert_eq!(decode_reasons(&[0; 300]).len(), MAX_OPENED_ITEMS);
     }
 
     /// A launch past a bound the first holds it to is not sent: its process

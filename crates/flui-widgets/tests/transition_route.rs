@@ -98,6 +98,12 @@ fn dismiss(handle: &TransitionHandle) {
 /// the controller reports `ForwardSettled`.
 ///
 /// Red-check: return `PushCompletion::Immediate` from `TransitionRoute::did_push`.
+/// ```diff
+/// src/navigator/transition_route.rs
+/// -        PushCompletion::Animating(future)
+/// +        let _ = future;
+/// +        PushCompletion::Immediate
+/// ```
 pub(crate) fn push_transition_parks_the_entry_in_pushing_until_the_controller_completes() {
     let (navigator_handle, mut harness) = navigator();
     let (route, animation) = transition("second");
@@ -145,6 +151,10 @@ pub(crate) fn push_transition_parks_the_entry_in_pushing_until_the_controller_co
 /// Red-check: drop the `entry.state == RouteLifecycle::Pushing` guard in
 /// `RouteHistory::apply_pending_commands`'s `PushCompleted` arm — the stale
 /// command resurrects the entry to `Idle` instead of leaving it `Popping`.
+/// ```diff
+/// src/navigator/history.rs
+/// -                        && entry.state == RouteLifecycle::Pushing
+/// ```
 pub(crate) fn pop_mid_push_cancels_the_push_future_inside_the_flush_and_ends_popping() {
     let vsync = Vsync::new();
     let navigator_handle = NavigatorHandle::new(flui_foundation::BuildPhase::default());
@@ -269,8 +279,16 @@ pub(crate) fn status_listener_does_not_hold_a_lock_across_the_binding_call() {
 /// proxy: the hop's switch callback must not keep the proxy alive through the
 /// switch the proxy itself parents (`proxy -> switch -> callback -> proxy`).
 ///
-/// Red-check: capture `Arc<ProxyAnimation>` instead of a `Weak` in the
-/// `on_switched` callback of `TransitionRoute::update_secondary_animation`.
+/// Red-check: capture the proxy strongly instead of a `Weak` in the `on_switched` callback of
+/// `TransitionRoute::update_secondary_animation`.
+/// ```diff
+/// src/navigator/transition_route.rs
+/// -            let proxy = Rc::downgrade(&self.inner.secondary);
+/// +            let proxy = Rc::clone(&self.inner.secondary);
+/// @@
+/// -                    if let Some(proxy) = proxy.upgrade() {
+/// +                    if let Some(proxy) = Some(Rc::clone(&proxy)) {
+/// ```
 pub(crate) fn hopping_route_dropped_without_dispose_frees_proxy() {
     let (bottom, bottom_handle) = transition("bottom");
     let navigator_handle = NavigatorHandle::new(flui_foundation::BuildPhase::default());
@@ -387,9 +405,19 @@ impl Drop for ReadsControllerOnDrop {
 /// self-deadlock, so the scenario runs on its own thread and the row fails
 /// after ten seconds without a completion signal (the stuck thread is leaked).
 ///
-/// Red-check: dispose the controller inside
-/// `if let Some(controller) = self.inner.controller.lock().take() && …` in
-/// `TransitionRoute::dispose`.
+/// Red-check: hold the controller slot's borrow in `TransitionRoute::dispose` while the controller is
+/// disposed.
+/// ```diff
+/// src/navigator/transition_route.rs
+///              subscription.detach_with_recovery(&mut recovery.scope());
+///          }
+/// -        recovery.run(|| drop(outgoing));
+/// +        recovery.run(|| {
+/// +            let held = self.inner.controller.borrow_mut();
+/// +            drop(outgoing);
+/// +            drop(held);
+/// +        });
+/// ```
 pub(crate) fn dispose_releases_the_controller_slot_before_disposing_it() {
     let (done, finished) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

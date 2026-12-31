@@ -154,7 +154,7 @@ impl<T: CoordinateSpace> BoxDecoration<T, Logical> {
     /// Creates an empty decoration whose sides may follow the text direction.
     ///
     /// The parts that have a side are set by [`border`](Self::border),
-    /// [`border_radius`](Self::border_radius), [`gradient`](Self::gradient) and
+    /// [`border_gradient`](Self::border_gradient), [`border_radius`](Self::border_radius), [`gradient`](Self::gradient) and
     /// [`image`](Self::image). The rest is set as on a physical decoration, such as by
     /// [`set_color`](Self::set_color).
     ///
@@ -185,6 +185,14 @@ impl<T: CoordinateSpace> BoxDecoration<T, Logical> {
     #[must_use]
     pub fn border(mut self, border: impl Into<BorderGeometry<T>>) -> Self {
         self.border = Some(border.into());
+        self
+    }
+
+    /// Sets the gradient the border is drawn in, with anchors of any kind.
+    #[inline]
+    #[must_use]
+    pub fn border_gradient(mut self, gradient: impl Into<Gradient<AlignmentGeometry>>) -> Self {
+        self.border_gradient = Some(Box::new(gradient.into()));
         self
     }
 
@@ -220,6 +228,7 @@ impl<T: CoordinateSpace> BoxDecoration<T, Logical> {
             color,
             image,
             border,
+            border_gradient,
             border_radius,
             box_shadow,
             gradient,
@@ -233,6 +242,9 @@ impl<T: CoordinateSpace> BoxDecoration<T, Logical> {
                 .as_deref()
                 .map(|image| Box::new(image.clone().resolve(direction))),
             border: border.map(|border| border.resolve(direction)),
+            border_gradient: border_gradient
+                .as_deref()
+                .map(|gradient| Box::new(gradient.clone().resolve(direction))),
             border_radius: border_radius.map(|radius| radius.resolve(direction)),
             box_shadow: box_shadow.clone(),
             gradient: gradient

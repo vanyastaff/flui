@@ -38,6 +38,7 @@
 pub(crate) mod admission;
 mod capture;
 mod key;
+mod named_bases;
 mod splice;
 mod tail;
 mod window;
@@ -48,6 +49,7 @@ pub(crate) use self::key::{
     AmbientKey, CachePolicy, ChunkOrigin, ChunkSlot, RasterKey, RecordingKey, ResourceEpoch,
 };
 pub(crate) use self::splice::SpliceAmbient;
+pub(crate) use self::splice::outside_scissor;
 pub(crate) use self::window::CaptureWindow;
 
 use std::num::NonZeroU64;
@@ -1231,6 +1233,11 @@ mod tests {
     ///
     /// Red-check: key the recordings of both sources by one epoch, and the
     /// ordinary one answers for the plugin's content.
+    /// ```diff
+    /// src/record/cache.rs
+    /// -        self.epochs[self.source as usize]
+    /// +        self.epochs[0]
+    /// ```
     #[test]
     fn each_font_source_keeps_its_recordings() {
         let mut cache = RecordingCache::new();

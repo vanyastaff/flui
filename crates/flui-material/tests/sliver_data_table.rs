@@ -472,14 +472,14 @@ pub fn a_row_with_another_number_of_cells_is_squared_up() {
         0 => DataRow::new(vec![text_cell("Short")]),
         _ => DataRow::new(vec![text_cell("Long"), text_cell("1"), text_cell("Extra")]),
     });
-    let (texts, log) = capture(|| {
+    let ((t, texts), log) = capture(|| {
         let mut t = mount(table);
         let texts: Vec<String> = shown(&mut t).into_iter().map(|(text, _)| text).collect();
-        t.finish();
-        texts
+        (t, texts)
     });
     assert_eq!(texts, ["Name", "Age", "Short", "Long", "1", "Long", "1"]);
     assert_eq!(log.count_containing("one cell per column"), 1, "{log}");
+    t.finish();
 }
 
 /// A name that logs each state made for it, and shows the one its state was made for.

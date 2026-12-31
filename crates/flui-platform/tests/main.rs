@@ -80,6 +80,9 @@ mod http_admission;
 #[path = "http_authority.rs"]
 mod http_authority;
 
+#[path = "http_kept.rs"]
+mod http_kept;
+
 #[path = "http_redirect.rs"]
 mod http_redirect;
 
@@ -153,6 +156,9 @@ mod sound;
 #[cfg(feature = "testing")]
 #[path = "spelling.rs"]
 mod spelling;
+#[cfg(feature = "testing")]
+#[path = "video.rs"]
+mod video;
 #[cfg(feature = "testing")]
 #[path = "web_page.rs"]
 mod web_page;

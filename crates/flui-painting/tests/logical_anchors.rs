@@ -116,6 +116,7 @@ pub(crate) fn a_logical_decoration_resolves_every_part() {
             bottom_start: radius(3.0),
             bottom_end: radius(4.0),
         })
+        .border_gradient(LinearGradient::along_text(RAMP))
         .gradient(LinearGradient::along_text(RAMP))
         .image(image.clone().with_alignment(AlignmentDirectional::TOP_END));
     let physical = BoxDecoration::with_color(Color::BLUE)
@@ -134,6 +135,9 @@ pub(crate) fn a_logical_decoration_resolves_every_part() {
             bottom_right: radius(3.0),
         }))
         .set_gradient(Some(
+            LinearGradient::new(Alignment::CENTER_RIGHT, Alignment::CENTER_LEFT, RAMP).into(),
+        ))
+        .set_border_gradient(Some(
             LinearGradient::new(Alignment::CENTER_RIGHT, Alignment::CENTER_LEFT, RAMP).into(),
         ));
     let mut expected = physical.clone();
@@ -155,17 +159,19 @@ pub(crate) fn a_logical_decoration_resolves_every_part() {
     );
 }
 
-/// The frame of a decoration costs a physical one nothing: 304 bytes, as before it had one.
+/// The frame of a decoration costs a physical one nothing: 312 bytes, as before it had one, the
+/// word of its border gradient included.
 pub(crate) fn a_physical_decoration_keeps_its_size() {
     let size = size_of::<BoxDecoration>();
-    assert!(size <= 304, "a BoxDecoration takes {size} bytes");
+    assert!(size <= 312, "a BoxDecoration takes {size} bytes");
 }
 
 /// A physical decoration is stored as it was before it had a frame, so a stored one reads back,
 /// and a logical one is stored too.
 #[cfg(feature = "serde")]
 pub(crate) fn a_decoration_is_stored_in_either_frame() {
-    // Written by the form a decoration had before it named a frame.
+    // Written by the form a decoration had before it named a frame, and before a border had a
+    // gradient: it reads back, and is written with the field it has gained.
     let stored = r#"{"color":null,"image":null,"border":{"top":null,"right":null,"bottom":null,"left":{"color":{"srgb":[0.0,1.0,0.0],"alpha":1.0},"width":2.0,"style":"Solid","stroke_align":0.0}},"border_radius":{"top_left":{"x":3.0,"y":3.0},"top_right":{"x":0.0,"y":0.0},"bottom_right":{"x":0.0,"y":0.0},"bottom_left":{"x":0.0,"y":0.0}},"box_shadow":null,"gradient":{"Linear":{"begin":{"x":-1.0,"y":-1.0},"end":{"x":1.0,"y":0.0},"ramp":{"stops":[{"at":0.0,"color":{"srgb":[1.0,0.0,0.0],"alpha":1.0}},{"at":1.0,"color":{"srgb":[0.0,0.0,1.0],"alpha":1.0}}],"color_space":"Oklab","alpha":"Premultiplied"},"tile_mode":"Clamp"}},"shape":"Rectangle"}"#;
     let rule = Some(BorderSide::new(Color::GREEN, 2.0, BorderStyle::Solid));
     let physical = BoxDecoration::<f64>::with_gradient(
@@ -179,7 +185,11 @@ pub(crate) fn a_decoration_is_stored_in_either_frame() {
     let back: BoxDecoration = serde_json::from_str(stored).expect("a stored one reads back");
     assert_eq!(back, physical);
     let json = serde_json::to_string(&physical).expect("a decoration serializes");
-    assert_eq!(json, stored);
+    let written = stored.replace(
+        r#","border_radius""#,
+        r#","border_gradient":null,"border_radius""#,
+    );
+    assert_eq!(json, written);
 
     let logical = BoxDecoration::<f64, _>::directional()
         .border(BorderDirectional::new(rule, None, None, None))

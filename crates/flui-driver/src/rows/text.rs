@@ -14,6 +14,7 @@ use flui_protocol::layout::{LayoutReading, LayoutShiftsReading};
 use flui_protocol::locator::Matches;
 use flui_protocol::method::{Method as _, WindowSnapshot};
 use flui_protocol::overlay::SourceLocation;
+use flui_protocol::perf::PerfExplanation;
 use flui_protocol::session::{Qualified, RunMark};
 use flui_protocol::snapshot::{NodeChange, SnapshotDelta, SnapshotReading};
 use flui_protocol::trail::{MarksUnseen, Trail, TrailEntry, TrailEntryId};
@@ -48,7 +49,7 @@ impl Page<'_> {
 
 /// How an answer of type `T` is written, for the types that are read as lines.
 pub(super) fn of<T: 'static>() -> Option<Written> {
-    let types: [(TypeId, Written); 7] = [
+    let types: [(TypeId, Written); 8] = [
         (TypeId::of::<Tree>(), |answer, page| {
             Ok(tree(&Tree::deserialize(answer)?, page))
         }),
@@ -63,6 +64,9 @@ pub(super) fn of<T: 'static>() -> Option<Written> {
         }),
         (TypeId::of::<LayoutShiftsReading>(), |answer, _| {
             LayoutShiftsReading::deserialize(answer).map(|reading| reading.to_string())
+        }),
+        (TypeId::of::<PerfExplanation>(), |answer, page| {
+            PerfExplanation::deserialize(answer).map(|told| told.lines(page.budget))
         }),
         (TypeId::of::<Trail>(), |answer, page| {
             Ok(trail(&Trail::deserialize(answer)?, page))

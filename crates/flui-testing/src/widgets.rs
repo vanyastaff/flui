@@ -340,8 +340,8 @@ fn surface_for(constraints: &BoxConstraints) -> (u32, u32) {
 /// whole-pixel request reaches the caller as it is; anything else goes
 /// through an `Align` loosener, with the caller's constraints re-applied
 /// below it where the surface cannot carry them. Infinite maxes are restored
-/// with `UnconstrainedBox`, so a `ListBody` or `Flex` does not see the
-/// clamped surface and trip "must have unlimited space along its main axis".
+/// with `UnconstrainedBox`, so a flex does not take the clamped surface for
+/// the end of its room.
 pub fn lay_out(root: impl View, constraints: BoxConstraints) -> LaidOut {
     mount_laid_out(
         root,
@@ -1229,7 +1229,7 @@ impl LaidOut {
             node.downcast_render_object::<Mounted<RenderOpacity>>()
                 .expect("render node should be a RenderOpacity");
             node.paint_effects()
-                .opacity
+                .and_then(|effects| effects.opacity)
                 .map(flui_rendering::traits::PaintOpacity::alpha)
         })
     }
@@ -1296,34 +1296,43 @@ impl LaidOut {
         })
     }
 
-    /// Whether the render node at `id` must clip its children to its size:
-    /// the `has_visual_overflow()` of the boxes that clip at their overflow
-    /// (`RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderGrid`, `RenderFittedBox`,
-    /// `RenderAnimatedSize`, `RenderConstraintsTransformBox`,
-    /// `RenderAnimatedInset`). It is `true` when a child of the last layout
-    /// that committed an answer lies outside the box, and before the first
-    /// layout and after a layout that failed, that a descendant degraded or
-    /// whose size the walk refused. `RenderFittedBox`, `RenderAnimatedSize`,
-    /// `RenderConstraintsTransformBox`
-    /// and `RenderAnimatedInset` answer by the clip they report, so `false` under `Clip::None`. Panics
-    /// if `id` is none of them.
+    /// Whether the render node at `id` must clip its children to its size. It is one of the boxes
+    /// that clip at their overflow (`RenderStack`, `RenderIndexedStack`, `RenderWrap`,
+    /// `RenderGrid`, `RenderFittedBox`, `RenderAnimatedSize`, `RenderConstraintsTransformBox`,
+    /// `RenderAnimatedInset`), and the call panics for another.
+    ///
+    /// It is `true` when a child of the last layout that committed an answer lies outside the box,
+    /// and after a layout that failed, that a descendant degraded or whose size the walk refused.
+    /// It answers by the clip the box reports: `false` under `Clip::None` and before the first layout.
     pub fn has_visual_overflow(&self, id: RenderId) -> bool {
         self.pipeline_owner.with(|owner| {
             let node = owner
                 .render_tree()
                 .get(id)
                 .expect("render node should exist");
-            if let Some(render) = node.downcast_render_object::<RenderStack>() {
-                return render.has_visual_overflow();
+            if node
+                .downcast_render_object::<Mounted<RenderStack>>()
+                .is_some()
+            {
+                return clips_a_child(node);
             }
-            if let Some(render) = node.downcast_render_object::<RenderIndexedStack>() {
-                return render.has_visual_overflow();
+            if node
+                .downcast_render_object::<Mounted<RenderIndexedStack>>()
+                .is_some()
+            {
+                return clips_a_child(node);
             }
-            if let Some(render) = node.downcast_render_object::<RenderWrap>() {
-                return render.has_visual_overflow();
+            if node
+                .downcast_render_object::<Mounted<RenderWrap>>()
+                .is_some()
+            {
+                return clips_a_child(node);
             }
-            if let Some(render) = node.downcast_render_object::<RenderGrid>() {
-                return render.has_visual_overflow();
+            if node
+                .downcast_render_object::<Mounted<RenderGrid>>()
+                .is_some()
+            {
+                return clips_a_child(node);
             }
             if node
                 .downcast_render_object::<Mounted<RenderFittedBox>>()
@@ -1680,15 +1689,29 @@ impl LaidOut {
 
     /// Every draw operation in the last submitted scene's picture layers, in
     /// layer order, each with its recorded transform: what a paint test
-    /// samples at a virtual time.
+    /// samples at a virtual time. A picture the raster side moves is the one it shows now.
     pub fn draw_ops(&self) -> Vec<flui_painting::DrawCommandBuf> {
         let Some(tree) = self.layer_tree() else {
             return Vec::new();
         };
+        let is_replaced = |node: &flui_layer::LayerNode| {
+            let parent = node.parent().and_then(|parent| tree.get(parent));
+            // The one command under it bounds it and is not drawn.
+            parent
+                .is_some_and(|parent| matches!(parent.layer(), flui_layer::Layer::PictureMotion(_)))
+        };
         let mut ops = Vec::new();
-        for (_, node) in tree.iter() {
-            if let flui_layer::Layer::Picture(picture) = node.layer() {
-                ops.extend(picture.picture().iter().map(|command| command.to_buf()));
+        for (_, node) in tree.iter().filter(|(_, node)| !is_replaced(node)) {
+            match node.layer() {
+                flui_layer::Layer::Picture(picture) => {
+                    ops.extend(picture.picture().iter().map(|command| command.to_buf()));
+                }
+                flui_layer::Layer::PictureMotion(moving) => {
+                    let shown = self.host.ui_runtime().shown_at();
+                    let at = shown.unwrap_or(flui_layer::TrackTime::REST);
+                    ops.extend(moving.picture_at(at).iter().map(|command| command.to_buf()));
+                }
+                _ => {}
             }
         }
         ops
@@ -2129,14 +2152,16 @@ impl LaidOut {
     }
 }
 
-/// Whether a laid out box reports a clip for its first child.
+/// Whether a laid out box reports a clip for a child it shows.
 fn clips_a_child(node: &RenderNode) -> bool {
     node.as_box().is_some_and(|entry| {
         entry.state().geometry().is_some_and(|size| {
-            entry
-                .render_object()
-                .describe_approximate_paint_clip(0, size)
-                .is_some()
+            (0..node.children().len()).any(|slot| {
+                entry
+                    .render_object()
+                    .describe_approximate_paint_clip(slot, size)
+                    .is_some()
+            })
         })
     })
 }

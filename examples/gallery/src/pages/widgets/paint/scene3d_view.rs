@@ -2,11 +2,11 @@ use flui::geometry::{Matrix4, Size};
 use flui::painting::paint::Image;
 use flui::painting::scene3d::{
     Animation3d, Camera3d, EnvironmentLight3d, EnvironmentMap, Mesh3d, MeshInstance3d, Model3d,
-    PbrMaterial, PointLight3d, Scene3d,
+    ModelPose3d, PbrMaterial, PointLight3d, Scene3d,
 };
 use flui::prelude::*;
 use flui::widgets::{
-    AnimatedLerp, Center, ColoredBox, DragSlot, GestureDetector, MotionBuilder, Padding,
+    AnimatedLerp, Center, ColoredBox, DragSlot, GestureDetector, MotionBuilder, Padding, Semantics,
 };
 
 use crate::page::{Page, Story};
@@ -188,6 +188,9 @@ impl ViewState<Face> for FaceState {
     }
 }
 
+/// How far one "Turn left" or "Turn right" turns the cube, in radians.
+const STEP: f64 = std::f64::consts::FRAC_PI_8;
+
 /// The cube of cards, turned by a horizontal drag.
 #[derive(Clone, StatefulView)]
 struct CubeOfCards;
@@ -219,7 +222,17 @@ impl ViewState<CubeOfCards> for CubeOfCardsState {
                 .drag(DragSlot::horizontal().on_update(move |ctx, details| {
                     turn.update(ctx, |turn| *turn += details.delta.dx * 0.01)
                 }))
-                .child(cube),
+                .child(
+                    Semantics::new()
+                        .container(true)
+                        .custom_action("Turn left", move |ctx| {
+                            turn.update(ctx, |turn| *turn -= STEP)
+                        })
+                        .custom_action("Turn right", move |ctx| {
+                            turn.update(ctx, |turn| *turn += STEP)
+                        })
+                        .child(cube),
+                ),
         )
     }
 }
@@ -326,6 +339,10 @@ fn lamp_among_blocks() -> Scene3d {
 struct Playing {
     file: &'static [u8],
     animation: &'static str,
+    /// Whether it goes from its rest into the animation and out of it to its rest.
+    fades: bool,
+    /// The part of the model that plays it, the rest at its rest. All of it where there is none.
+    part: Option<&'static str>,
     eye: [f64; 3],
     target: [f64; 3],
 }
@@ -334,6 +351,8 @@ struct Playing {
 const WINDMILL: Playing = Playing {
     file: include_bytes!("../../../../assets/windmill.glb"),
     animation: "Turn",
+    fades: false,
+    part: None,
     eye: [0.0, 0.6, 4.1],
     target: [0.0; 3],
 };
@@ -342,8 +361,16 @@ const WINDMILL: Playing = Playing {
 const DANCER: Playing = Playing {
     file: include_bytes!("../../../../assets/tube-dancer.glb"),
     animation: "Dance",
+    fades: true,
+    part: None,
     eye: [0.0, 1.5, 4.6],
     target: [0.0, 1.1, 0.0],
+};
+
+/// The dancer who stands, and waves one arm as in the dance.
+const WAVING: Playing = Playing {
+    part: Some("left arm"),
+    ..DANCER
 };
 
 impl Playing {
@@ -353,7 +380,23 @@ impl Playing {
         let length = self.moves(&model).duration();
         let played = AnimatedLerp::new(presses as f64, move |plays: &f64| {
             let moves = self.moves(&model);
-            let scene = moves.scene_at(moves.duration().mul_f64(plays.fract()));
+            let part = plays.fract();
+            let shown = moves.pose_at(moves.duration().mul_f64(part));
+            let share = if self.fades {
+                (part.min(1.0 - part) * 6.0).min(1.0)
+            } else {
+                1.0
+            };
+            let rest = model.pose();
+            let pose = match self.part {
+                Some(name) => {
+                    let part = model.part(name);
+                    let part = part.expect("BUG: a file of this page has its part");
+                    ModelPose3d::lerp_part(&rest, &shown, part, share)
+                }
+                None => ModelPose3d::lerp(&rest, &shown, share),
+            };
+            let scene = pose.expect("BUG: two poses of one model").scene();
             let camera = Camera3d::perspective(self.eye, self.target, std::f64::consts::FRAC_PI_4);
             Scene3dView::new(scene.with_camera(camera))
         });
@@ -407,8 +450,12 @@ pub(super) const PAGE: Page = Page {
             build: || motion::on_press(|presses| WINDMILL.played(presses)),
         },
         Story {
-            name: "A dancer whose skin bends at its joints",
+            name: "A dancer whose skin bends at its joints, from its rest and back to it",
             build: || motion::on_press(|presses| DANCER.played(presses)),
+        },
+        Story {
+            name: "The same dancer at rest, one arm in the dance",
+            build: || motion::on_press(|presses| WAVING.played(presses)),
         },
     ],
 };

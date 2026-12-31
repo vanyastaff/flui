@@ -85,15 +85,16 @@ enum Affects {
 
 /// Expand `#[derive(RenderConfig)]`.
 pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
-    let (fields, memory) = Refusals::collect(|refusals| {
+    let (fields, memory, kept) = Refusals::collect(|refusals| {
         for attr in named(&input.attrs, "affects") {
             refusals.push(syn::Error::new_spanned(
                 attr,
                 "`#[affects(..)]` states what a change of one field marks; put it on the field",
             ));
         }
-        refuse_unread(input, &["affects", "remembers"], refusals);
-        let memory = remembered(input, refusals);
+        refuse_unread(input, &["affects", "remembers", "keeps"], refusals);
+        let memory = node_state(input, &REMEMBERS, refusals);
+        let kept = node_state(input, &KEEPS, refusals);
         let Data::Struct(data) = &input.data else {
             return Err(syn::Error::new(
                 input.ident.span(),
@@ -109,7 +110,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 Some((&field.ty, field_effect(field, &member, refusals)?, member))
             })
             .collect::<Vec<_>>();
-        Ok((fields, memory))
+        Ok((fields, memory, kept))
     })?;
 
     // Shape errors above are reported before the runtime path is needed, so
@@ -269,10 +270,16 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         |memory| quote_spanned! {memory.span()=> #rendering::layout::Remembered<#memory> },
     );
 
+    let left = kept.map_or_else(
+        || quote! { () },
+        |kept| quote_spanned! {kept.span()=> ::core::option::Option<#kept> },
+    );
+
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics #rendering::layout::RenderConfig for #name #ty_generics #where_clause {
             type Recall = #recall;
+            type Left = #left;
 
             fn update(&mut self, #next: &mut Self) -> #rendering::RenderUpdateImpact {
                 #body
@@ -283,28 +290,43 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     })
 }
 
-/// The type `#[remembers(..)]` names, or `None`, with the refusal recorded where it names none or
+/// An attribute of the struct that names a type the node holds beside its configuration.
+struct NodeState {
+    attribute: &'static str,
+    /// The refusal of the attribute on a field.
+    on_a_field: &'static str,
+    /// The refusal of a second one.
+    twice: &'static str,
+}
+
+const REMEMBERS: NodeState = NodeState {
+    attribute: "remembers",
+    on_a_field: "`#[remembers(..)]` names what the node remembers between frames; put it on the struct",
+    twice: "a node has one memory: name one struct in `#[remembers(..)]`",
+};
+
+const KEEPS: NodeState = NodeState {
+    attribute: "keeps",
+    on_a_field: "`#[keeps(..)]` names what a layout leaves for the hooks; put it on the struct",
+    twice: "a layout leaves one value: name one struct in `#[keeps(..)]`",
+};
+
+/// The type the attribute names, or `None`, with the refusal recorded where it names none or
 /// stands on a field.
-fn remembered(input: &DeriveInput, refusals: &mut Refusals) -> Option<Type> {
+fn node_state(input: &DeriveInput, state: &NodeState, refusals: &mut Refusals) -> Option<Type> {
     if let Data::Struct(data) = &input.data {
-        for attr in (data.fields.iter()).flat_map(|field| named(&field.attrs, "remembers")) {
-            refusals.push(syn::Error::new_spanned(
-                attr,
-                "`#[remembers(..)]` names what the node remembers between frames; put it on the struct",
-            ));
+        for attr in (data.fields.iter()).flat_map(|field| named(&field.attrs, state.attribute)) {
+            refusals.push(syn::Error::new_spanned(attr, state.on_a_field));
         }
     }
     let mut given = None;
-    for attr in named(&input.attrs, "remembers") {
+    for attr in named(&input.attrs, state.attribute) {
         if given.is_some() {
-            refusals.push(syn::Error::new_spanned(
-                attr,
-                "a node has one memory: name one struct in `#[remembers(..)]`",
-            ));
+            refusals.push(syn::Error::new_spanned(attr, state.twice));
             continue;
         }
         match attr.parse_args::<Type>() {
-            Ok(memory) => given = Some(memory),
+            Ok(named) => given = Some(named),
             Err(error) => refusals.push(error),
         }
     }
@@ -585,6 +607,23 @@ mod tests {
             struct S {}
         };
         assert_refused(expand(&unnamed), &["expected"]);
+    }
+
+    #[test]
+    fn what_a_layout_leaves_is_one_type_named_on_the_struct() {
+        let input: DeriveInput = parse_quote! {
+            #[keeps(Rows)]
+            #[keeps(Columns)]
+            struct S {
+                #[affects(none)]
+                #[keeps(Rows)]
+                field: f64,
+            }
+        };
+        assert_refused(
+            expand(&input),
+            &["put it on the struct", "a layout leaves one value"],
+        );
     }
 
     #[test]

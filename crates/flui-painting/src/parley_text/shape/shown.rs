@@ -6,11 +6,11 @@
 
 use std::ops::Range;
 
-use parley::Layout;
+use parley::{Alignment, Layout};
 
 use super::cutting::{CutLine, Hidden};
-use super::display::Placed;
-use super::hyphen::Hyphen;
+use super::display::{Placed, PlacedGlyphs, ShownHyphen};
+use super::hyphen::{Hyphen, Stands};
 use super::kept_line::{KeptCluster, KeptLine};
 use super::label::Label;
 use super::{ParagraphLayout, Unpainted};
@@ -82,7 +82,7 @@ pub(super) fn standing<'l>(
         })
 }
 
-/// How much wider `cluster` is for the `hyphen` its line ends with.
+/// How much wider `cluster` is for the `hyphen` its line ends with, there or past it.
 fn advance_beside(hyphen: Option<Hyphen>, cluster: &KeptCluster<'_>) -> f32 {
     hyphen
         .filter(|hyphen| hyphen.at == cluster.text_range().start)
@@ -117,7 +117,7 @@ pub(in crate::parley_text) struct ShownLine<'l> {
     pub(in crate::parley_text) hang: f32,
     pub(super) hidden: Option<&'l Hidden>,
     pub(super) ellipsis_width: f32,
-    /// The hyphen it ends with, in the place of the soft one.
+    /// The hyphen it ends with.
     pub(super) hyphen: Option<Hyphen>,
 }
 
@@ -126,11 +126,13 @@ pub(in crate::parley_text) struct Piece<'l> {
     pub(in crate::parley_text) left: f32,
     pub(in crate::parley_text) right: f32,
     pub(in crate::parley_text) rtl: bool,
+    /// How wide the hyphen is that stands past the letter it shows, up to `right`.
+    pub(in crate::parley_text) hyphen: f32,
     pub(in crate::parley_text) shows: Shows<'l>,
 }
 
 pub(in crate::parley_text) enum Shows<'l> {
-    /// A cluster, as wide as the hyphen where it is the soft one that shows it.
+    /// A cluster, with the hyphen it shows or that stands past it.
     Cluster(KeptCluster<'l>),
     /// The ellipsis, for these bytes of the text.
     Ellipsis(&'l Range<usize>),
@@ -143,6 +145,8 @@ impl<'l> ShownLine<'l> {
         let mut right = self.start;
         self.line.clusters().filter_map(move |cluster| {
             let rtl = cluster.is_rtl();
+            let past = hyphen.filter(|hyphen| hyphen.stands == Stands::Past);
+            let past = advance_beside(past, &cluster);
             let (advance, shows) = match hidden {
                 Some(hidden) if hidden.bytes.contains(&cluster.text_range().start) => {
                     if cluster.text_range().start != hidden.at {
@@ -164,6 +168,7 @@ impl<'l> ShownLine<'l> {
                 left,
                 right,
                 rtl,
+                hyphen: past,
                 shows,
             })
         })
@@ -177,7 +182,7 @@ impl<'l> ShownLine<'l> {
         &self,
         mut across: f32,
         place: impl Fn(usize, f32) -> Option<Placed>,
-        placed: &mut impl Extend<Option<Placed>>,
+        placed: &mut PlacedGlyphs,
     ) -> Option<f32> {
         let mut ellipsis_at = None;
         let mut set = self.start - across;
@@ -194,11 +199,24 @@ impl<'l> ShownLine<'l> {
             }
             set += advance;
             let to = hidden.is_none().then(|| place(start, across)).flatten();
+            let of_cluster = self.hyphen.filter(|hyphen| hyphen.at == start);
             let to = to.map(|to| Placed {
-                hyphen: self.hyphen.filter(|hyphen| hyphen.at == start),
+                hyphen: of_cluster
+                    .filter(|hyphen| hyphen.stands == Stands::InPlace)
+                    .map(|hyphen| ShownHyphen::InPlace(hyphen.glyph)),
                 ..to
             });
             placed.extend((0..cluster.glyph_count()).map(|_| to));
+            if let Some(hyphen) = of_cluster.filter(|hyphen| hyphen.stands == Stands::Past)
+                && to.is_some()
+                // The last letter of a ligature has no glyph of its own.
+                && let Some(Some(last)) = placed.last_mut()
+            {
+                last.hyphen = Some(ShownHyphen::Past {
+                    glyph: hyphen.glyph,
+                    x: set + across,
+                });
+            }
             across += after;
             let is_carriage_return = |hidden: &Hidden| hidden.carriage_return == Some(start);
             if self.hidden.is_some_and(is_carriage_return) {
@@ -230,10 +248,11 @@ impl ParagraphLayout {
             .parley_lines()
             .into_iter()
             .flat_map(move |layout| standing(layout, self.kept(), cuts));
+        let justified = self.alignment == Some(Alignment::Justify);
         let label = self
             .shaping
             .label()
-            .map(|label| alone(label, self.line_start(label.line.advance)));
+            .map(|label| alone(label, self.line_start(0.0, label.line.advance)));
         set.chain(label).map(move |stands| {
             let hyphen = match (stands.cut, &stands.line) {
                 (None, KeptLine::Set(line)) => Hyphen::ending(line, self.shaping.hyphenated()),
@@ -243,7 +262,7 @@ impl ParagraphLayout {
                 (Some(cut), _) => (self.start_of(cut), cut.shown, cut.hang),
                 (None, KeptLine::Set(line)) => (
                     stands.line.origin().0,
-                    Self::visible_line_width(line, self.shaping.hyphenated()),
+                    Self::visible_line_width(line, self.shaping.hyphenated(), justified),
                     line.metrics().hanging_advance,
                 ),
                 (None, KeptLine::Label { label, start }) => (*start, label.advances(), 0.0),
@@ -282,7 +301,7 @@ impl ParagraphLayout {
         } else {
             0.0
         };
-        let start = hanging + self.line_start(cut.shown + cut.indent);
+        let start = hanging + self.line_start(cut.indent, cut.shown);
         if self.shaping.is_rtl() {
             start
         } else {

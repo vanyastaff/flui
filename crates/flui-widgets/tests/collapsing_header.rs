@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::Vsync;
+use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::{ValueListenable, ValueNotifier};
 use flui_interaction::focus::FocusNode;
 use flui_interaction::gesture::RemainderHandoff;
@@ -16,7 +16,6 @@ use flui_interaction::gesture::{
 use flui_objects::StackFit;
 use flui_semantics::SemanticsRole;
 use flui_testing::a11y::{Action, ActionRequest, Role, TreeId};
-use flui_view::environment::VsyncScope;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
     Alternative, CollapsingHeader, Column, ControlSpec, Focus, GestureAlternatives, HeaderExtents,
@@ -26,10 +25,7 @@ use flui_widgets::{
     ViewportFraction,
 };
 
-use crate::common::LaidOut;
-use crate::nested_scroll::{
-    DEVICES, Device, Probe, Seen, at, drag, mounted, remainder_preset, seq, settle, show, slow,
-};
+use crate::nested_scroll::{DEVICES, Device, Probe, Seen, at, remainder_preset, seq, show};
 use flui_protocol::wire::ActionName;
 use flui_testing::scenario::{Tester, find};
 
@@ -203,54 +199,16 @@ impl Screen {
         ));
         self.settle();
     }
-}
 
-/// The screen on a host of the test's own, for the rows that read what the scenario tester has
-/// no name for: the scroll actions `ScrollUp` and `ScrollDown` a node offers and takes, and the
-/// window's device pixel ratio.
-struct HostScreen {
-    laid: LaidOut,
-    parts: Parts,
-}
-
-impl std::ops::Deref for HostScreen {
-    type Target = Parts;
-    fn deref(&self) -> &Parts {
-        &self.parts
-    }
-}
-
-impl HostScreen {
-    fn new(
-        extents: HeaderExtents,
-        configure: impl FnOnce(CollapsingHeader) -> CollapsingHeader,
-    ) -> Self {
-        let (tree, parts) = screen_tree(extents, configure, None, false);
-        let vsync = Vsync::new();
-        let mut laid = mounted(VsyncScope::new(vsync.clone(), tree).boxed(), vsync);
-        laid.tick();
-        Self { laid, parts }
+    /// The end of the test, which audits the screen.
+    fn finish(self) {
+        self.t.finish();
     }
 
-    fn settle(&mut self) {
-        settle(&mut self.laid);
-    }
-
-    fn drag_up(&mut self, device: Device, distance: f64) {
-        self.laid
-            .replay(&slow(device, at(150.0, 290.0), at(150.0, 290.0 - distance)));
-        self.settle();
-    }
-
-    fn drag_down(&mut self, device: Device, distance: f64) {
-        self.laid
-            .replay(&slow(device, at(150.0, 290.0 - distance), at(150.0, 290.0)));
-        self.settle();
-    }
-
-    fn act(&self, action: Action, node: flui_testing::a11y::NodeId) {
-        self.laid
-            .invoke_semantics_action(ActionRequest {
+    fn act(&mut self, action: Action, node: flui_testing::a11y::NodeId) {
+        self.t
+            .platform()
+            .accessibility_action(ActionRequest {
                 action,
                 target_tree: TreeId::ROOT,
                 target_node: node,
@@ -495,6 +453,7 @@ pub(crate) fn collapsing_header_takes_a_wheel_over_the_list_scrollbar() {
         0.0,
         "and the list stayed at its start"
     );
+    screen.finish();
 }
 
 /// A fling collapses the header with its own steps before it moves the
@@ -713,11 +672,10 @@ pub(crate) fn collapsing_header_reveals_focused_row_from_tab_and_assistive_reque
 /// up expands it, down collapses it, each offered only where it moves the
 /// header, and neither moves the content.
 pub(crate) fn collapsing_header_is_a_banner_assistive_scrolls_expand_and_collapse() {
-    let mut screen = HostScreen::new(extents(), |header| header);
-    screen.laid.enable_semantics();
-    screen.laid.tick();
-    let banner = |screen: &HostScreen| {
-        let tree = screen.laid.a11y_tree().expect("published semantics");
+    let mut screen = Screen::new(extents(), |header| header);
+    screen.t.pump();
+    let banner = |screen: &mut Screen| {
+        let tree = screen.t.platform().accessibility_tree();
         let node = tree.find(Role::Banner).expect("the header is a banner");
         (
             node.id(),
@@ -726,7 +684,7 @@ pub(crate) fn collapsing_header_is_a_banner_assistive_scrolls_expand_and_collaps
             node.supports_action(Action::ScrollDown),
         )
     };
-    let (id, label, can_expand, can_collapse) = banner(&screen);
+    let (id, label, can_expand, can_collapse) = banner(&mut screen);
     assert_eq!(label.as_deref(), Some("Inbox"));
     assert!(
         can_collapse && !can_expand,
@@ -739,7 +697,7 @@ pub(crate) fn collapsing_header_is_a_banner_assistive_scrolls_expand_and_collaps
         "collapsed, at {}",
         screen.extent()
     );
-    let (id, _, can_expand, can_collapse) = banner(&screen);
+    let (id, _, can_expand, can_collapse) = banner(&mut screen);
     assert!(
         can_expand && !can_collapse,
         "a collapsed header scrolls up only"
@@ -760,7 +718,7 @@ pub(crate) fn collapsing_header_is_a_banner_assistive_scrolls_expand_and_collaps
 pub(crate) fn collapsing_header_with_equal_extents_takes_no_scroll() {
     for device in DEVICES {
         let fixed = HeaderExtents::try_new(EXPANDED, EXPANDED).expect("equal extents");
-        let mut screen = HostScreen::new(fixed, |header| {
+        let mut screen = Screen::new(fixed, |header| {
             header
                 .expands(HeaderOrder::BeforeContent)
                 .snap_policy(Rc::new(PageSnap::new(ViewportFraction::FULL)))
@@ -777,9 +735,8 @@ pub(crate) fn collapsing_header_with_equal_extents_takes_no_scroll() {
         );
         screen.drag_down(device, 60.0);
         assert_eq!(screen.extent(), EXPANDED, "{device:?}: either way");
-        screen.laid.enable_semantics();
-        screen.laid.tick();
-        let tree = screen.laid.a11y_tree().expect("published semantics");
+        screen.t.pump();
+        let tree = screen.t.platform().accessibility_tree();
         let banner = tree.find(Role::Banner).expect("still a banner");
         assert!(
             !banner.supports_action(Action::ScrollUp)
@@ -813,15 +770,11 @@ pub(crate) fn collapsing_header_with_equal_extents_takes_no_scroll() {
 pub(crate) fn collapsing_header_rests_within_half_a_device_pixel() {
     for device in DEVICES {
         for (ratio, expanded) in [(0.5, true), (1.0, false)] {
-            let mut screen = HostScreen::new(extents(), |header| header);
-            screen.laid.pipeline_owner().with_mut(|owner| {
-                owner.set_device_pixel_ratio(
-                    flui_foundation::geometry::DevicePixelRatio::try_new(ratio)
-                        .expect("a ratio in range"),
-                );
-            });
-            screen.laid.enable_semantics();
-            screen.laid.replay(&drag(
+            let mut screen = Screen::new(extents(), |header| header);
+            let pixels = DevicePixelRatio::try_new(ratio).expect("a ratio in range");
+            screen.t.platform().set_scale_factor(pixels);
+            screen.t.pump();
+            screen.t.perform(&seq::drag(
                 device,
                 &[at(150.0, 290.0), at(150.0, 270.0), at(150.0, 289.25)],
                 Duration::from_millis(16),
@@ -833,7 +786,7 @@ pub(crate) fn collapsing_header_rests_within_half_a_device_pixel() {
                 0.75,
                 "{device:?}: the drag leaves the header three quarters short"
             );
-            let tree = screen.laid.a11y_tree().expect("published semantics");
+            let tree = screen.t.platform().accessibility_tree();
             let banner = tree.find(Role::Banner).expect("the header is a banner");
             assert_eq!(
                 !banner.supports_action(Action::ScrollUp),
@@ -969,6 +922,7 @@ pub(crate) fn two_kept_alive_bodies_under_one_header_scroll_apart() {
                 .collect::<Vec<_>>(),
             "{device:?}: each ends once"
         );
+        t.finish();
     }
 }
 
@@ -1052,6 +1006,7 @@ pub(crate) fn a_snapping_header_under_a_pull_to_refresh_settles_and_refreshes() 
                 0.0,
                 "{device:?}/{handoff:?}: the list stays at its start"
             );
+            screen.screen.finish();
         }
     }
 }

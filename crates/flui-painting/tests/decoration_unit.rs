@@ -1962,6 +1962,13 @@ pub(crate) fn a_side_that_fades_in_keeps_its_alignment() {
     for (from, to) in [(hidden, around), (around, hidden)] {
         assert_eq!(BorderSide::lerp(from, to, 0.5).stroke_align, 1.0);
     }
+    // A width alike on both sides is that width at every share of the way.
+    for width in [1.3, 0.7, f64::INFINITY] {
+        for share in [0.1, 0.3, 0.7, 0.9] {
+            let (red, blue) = (side(Color::RED, width), side(Color::BLUE, width));
+            assert_eq!(BorderSide::lerp(red, blue, share).width, width);
+        }
+    }
     // A share past either end is that end, and one that is not a number is inside.
     for (from, to, middle) in [
         (f64::INFINITY, f64::INFINITY, 1.0),
@@ -2181,4 +2188,167 @@ pub(crate) fn decorations_of_the_same_parts_blend_evenly() {
     ] {
         assert!(one.blends_evenly_with(&other), "{one:?}, {other:?}");
     }
+}
+
+fn dashed(color: Color, width: f64) -> BorderSide {
+    BorderSide::new(color, width, BorderStyle::Dashed)
+}
+
+/// A broken border takes the room a solid one does, is one line around a ring and a line a side
+/// about square corners, and is whole where a side is solid.
+pub(crate) fn a_broken_border_is_a_line_in_the_middle_of_its_band() {
+    let border = Border::all(dashed(Color::RED, 4.0));
+    let square = BoxDecoration::new().set_border(Some(border));
+    let one = flui_foundation::geometry::DevicePixelRatio::ONE;
+    assert_eq!(border.resolve(one).insets(), EdgeInsets::all(4.0));
+    assert_eq!(square.ink_bounds(rect100(), one), Some(rect100()));
+
+    let lines: Vec<_> = commands(&square)
+        .iter()
+        .map(|op| match op {
+            DrawOp::Line { p1, p2, paint } => (*p1, *p2, paint.dash_pattern.is_some()),
+            other => panic!("a line, not {other:?}"),
+        })
+        .collect();
+    let at = Point::new;
+    assert_eq!(
+        lines,
+        [
+            (at(0.0, 2.0), at(100.0, 2.0), true),
+            (at(98.0, 4.0), at(98.0, 46.0), true),
+            (at(100.0, 48.0), at(0.0, 48.0), true),
+            (at(2.0, 46.0), at(2.0, 4.0), true),
+        ]
+    );
+
+    let round = square
+        .clone()
+        .set_border_radius(Some(BorderRadius::circular(10.0)));
+    let circle = square.set_shape(BoxShape::Circle);
+    for ring in [round, circle] {
+        let ops = commands(&ring);
+        let [DrawOp::RRect { paint, .. } | DrawOp::Circle { paint, .. }] = &ops[..] else {
+            panic!("one line, not {ops:?}")
+        };
+        assert!(paint.dash_pattern.is_some());
+    }
+}
+
+/// Two styles that draw change places half way, and a side grows from nothing in its own style.
+pub(crate) fn a_broken_side_keeps_its_style_until_half_way() {
+    let solid = BorderSide::new(Color::RED, 2.0, BorderStyle::Solid);
+    let dashes = dashed(Color::BLUE, 4.0);
+    let style = |from, to, t| BorderSide::lerp(from, to, t).style;
+    assert_eq!(style(solid, dashes, 0.4), BorderStyle::Solid);
+    assert_eq!(style(solid, dashes, 0.6), BorderStyle::Dashed);
+    for nothing in [BorderSide::NONE, BorderSide::HAIRLINE] {
+        for t in [0.1, 0.9] {
+            assert_eq!(style(nothing, dashes, t), BorderStyle::Dashed);
+            assert_eq!(style(dashes, nothing, t), BorderStyle::Dashed);
+        }
+    }
+    let moved = BorderSide::lerp(solid, dashes, 0.4);
+    assert_eq!(moved.width, 2.8);
+}
+
+/// The gradient of a border is laid over the box, in place of the colours of the sides, and leaves
+/// no trace without a border.
+pub(crate) fn a_border_is_drawn_in_its_gradient() {
+    let gradient = Gradient::Linear(LinearGradient::horizontal([Color::RED, Color::BLUE]));
+    let plain = BoxDecoration::new().set_border_gradient(Some(gradient));
+    assert!(commands(&plain).is_empty());
+    let sides = Border::new(
+        Some(BorderSide::new(Color::GREEN, 2.0, BorderStyle::Solid)),
+        Some(BorderSide::new(Color::WHITE, 3.0, BorderStyle::Solid)),
+        None,
+        None,
+    );
+    for shape in [BoxShape::Rectangle, BoxShape::Circle] {
+        let ops = commands(&plain.clone().set_shape(shape).set_border(Some(sides)));
+        let [DrawOp::DRRect { paint, .. } | DrawOp::Path { paint, .. }] = &ops[..] else {
+            panic!("one ring, not {ops:?}")
+        };
+        assert_eq!(paint.color, Color::WHITE);
+        let Some(flui_painting::paint::Shader::LinearGradient { from, to, .. }) = &paint.shader
+        else {
+            panic!("a gradient")
+        };
+        assert_eq!((from.dx, to.dx), (0.0, 100.0));
+    }
+}
+
+/// A gradient of a border starts from the one colour of a border without one, stays as it is on a
+/// border that grows from nothing, and comes half way over one of several colours.
+pub(crate) fn the_gradient_of_a_border_blends_with_a_colour() {
+    let ring = |color| Border::all(BorderSide::new(color, 2.0, BorderStyle::Solid));
+    let gradient = Gradient::Linear(LinearGradient::horizontal([Color::RED, Color::BLUE]));
+    let shaded = BoxDecoration::<f64>::new()
+        .set_border(Some(ring(Color::RED)))
+        .set_border_gradient(Some(gradient.clone()));
+    let between = |other: &BoxDecoration, t| {
+        let there = BoxDecoration::lerp(other, &shaded, t).border_gradient;
+        let back = BoxDecoration::lerp(&shaded, other, 1.0 - t).border_gradient;
+        assert_eq!(there.is_some(), back.is_some(), "{t}");
+        there.map(|gradient| *gradient)
+    };
+    let green = BoxDecoration::new().set_border(Some(ring(Color::GREEN)));
+    let flat = Gradient::Linear(LinearGradient::horizontal([Color::GREEN; 2]));
+    let expected = Gradient::lerp(&flat, &gradient, 0.25);
+    assert_eq!(between(&green, 0.25), expected);
+
+    assert_eq!(between(&BoxDecoration::new(), 0.25), Some(gradient.clone()));
+
+    let mut two = ring(Color::GREEN);
+    two.left = Some(BorderSide::new(Color::BLUE, 2.0, BorderStyle::Solid));
+    let two = BoxDecoration::new().set_border(Some(two));
+    assert_eq!(between(&two, 0.25), None);
+    assert_eq!(between(&two, 0.75), Some(gradient));
+
+    assert!(!shaded.blends_evenly_with(&green));
+    assert!(shaded.blends_evenly_with(&shaded.clone().set_border(Some(ring(Color::BLUE)))));
+}
+
+/// A side of more dashes than a renderer lays out in one line is several, each of whole dashes.
+pub(crate) fn a_long_broken_side_is_drawn_in_parts() {
+    let height = 100_000.0;
+    let left = BorderSide::new(Color::RED, 1.0, BorderStyle::Dotted);
+    let border = Border::new(None, None, None, Some(left));
+    let decoration = BoxDecoration::new().set_border(Some(border));
+    let ops = commands_in(Rect::from_ltrb(0.0, 0.0, 50.0, height), &decoration);
+    let mut at = height;
+    for op in &ops {
+        let DrawOp::Line { p1, p2, paint } = op else {
+            panic!("a line, not {op:?}")
+        };
+        let cycle = paint.dash_pattern.as_ref().expect("dots").cycle_length();
+        assert_eq!(p1.y, at);
+        at = p2.y;
+        let dots = (p1.y - p2.y) / cycle;
+        assert!(dots <= 2048.5, "{dots}");
+        let is_last = at == 0.0;
+        assert!(is_last || (dots - dots.round()).abs() < 1e-6, "{dots}");
+    }
+    assert_eq!((at, ops.len()), (0.0, 25));
+    // A list has no longest length, and its picture has: past some hundreds of parts a side is whole.
+    for height in [1e9, 1e300] {
+        let ops = commands_in(Rect::from_ltrb(0.0, 0.0, 50.0, height), &decoration);
+        let [DrawOp::Line { paint, .. }] = &ops[..] else {
+            panic!("one line, not {} operations", ops.len())
+        };
+        assert!(paint.dash_pattern.is_none());
+    }
+}
+
+/// Dashes of sides that lie on one another would be drawn over each other: the band is whole. A
+/// single side is broken on a box of no more than its height.
+pub(crate) fn a_broken_border_needs_room_for_its_sides() {
+    let thick = BoxDecoration::new().set_border(Some(Border::all(dashed(Color::RED, 30.0))));
+    assert!(matches!(commands(&thick)[..], [DrawOp::DRRect { .. }]));
+    let bottom = Border::new(None, None, Some(dashed(Color::RED, 1.0)), None);
+    let divider = BoxDecoration::new().set_border(Some(bottom));
+    let ops = commands_in(Rect::from_ltrb(0.0, 0.0, 100.0, 1.0), &divider);
+    let [DrawOp::Line { paint, .. }] = &ops[..] else {
+        panic!("one line, not {ops:?}")
+    };
+    assert!(paint.dash_pattern.is_some());
 }

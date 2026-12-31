@@ -120,7 +120,9 @@ pub use flui_interaction::testing::{
     ClipboardRequest, ClipboardWriteHold, ClipboardWriteRequest, PrimarySelectionRequest,
     ScriptedClipboard, ScriptedPrimarySelection,
 };
-pub use flui_platform::testing::{FakeHaptics, ScriptedHttp, ScriptedResponse};
+pub use flui_platform::testing::{
+    FakeHaptics, ScriptedActivity, ScriptedAnswer, ScriptedHttp, ScriptedResponse,
+};
 pub(crate) use registrations::AppRegistrations;
 use registrations::{Registry, compose_registry};
 use scripted_built_ins::ScriptedBuiltIns;
@@ -131,15 +133,29 @@ pub use text_sizing::ScriptedTextSizing;
 pub use window::HeadlessWindow;
 use window_control::{install_window_control, register_close_requests};
 
+/// The Activity a host offers, ended as it goes.
+struct LiveActivity(Rc<flui_platform::testing::OfferedActivity>);
+
+impl Drop for LiveActivity {
+    fn drop(&mut self) {
+        self.0.end();
+    }
+}
+
 /// A [`UiRuntime`] hosted headlessly, driven frame by frame on a manual clock.
 /// See the [module docs](self).
 #[doc(alias = "HeadlessRuntime")]
 pub struct HeadlessHost {
+    /// The Activity offered to the providers. Declared first, so a dropped
+    /// host ends it while the widgets still hold what they asked of it.
+    activity: Option<LiveActivity>,
     /// The UI runtime, until the host's last window closes: a real host
     /// retires its UI runtime then, and so does this one
     /// ([`close_presentation`](Self::close_presentation)). Boxed so
     /// `HeadlessHost` stays small on worker-thread debug stacks.
     ui_runtime: Option<Box<UiRuntime>>,
+    /// The faces the UI runtime shapes with.
+    fonts: flui_painting::FontCollection,
     clock: ManualClock,
     sink: HeadlessSink,
     /// The window the UI runtime was built on, kept after it closed so a
@@ -506,6 +522,15 @@ impl HeadlessHost {
             kept_destructors.keep(report);
             mounts.witness(report);
         })));
+        let activity = window.activity.as_ref().map(|activity| {
+            let offered = activity.offer();
+            drop(
+                window
+                    .host_bridge
+                    .install_activity(Some(Rc::clone(&offered) as _)),
+            );
+            LiveActivity(offered)
+        });
         let primary = HostWindow {
             id: ui_runtime.presentation_id(),
             window,
@@ -513,8 +538,10 @@ impl HeadlessHost {
             text_store_host,
         };
         Self {
+            activity,
             ui_runtime_id: ui_runtime.id(),
             ui_runtime: Some(Box::new(ui_runtime)),
+            fonts,
             clock,
             sink: HeadlessSink::new(surface.0, surface.1),
             open: vec![primary.clone()],
@@ -1084,6 +1111,20 @@ impl HeadlessHost {
     /// after the runtime has committed the preference to its presentations.
     pub fn set_motion_override(&self, preference: flui_animation::MotionOverride) {
         self.enter(|runtime| runtime.set_motion_override(preference));
+    }
+
+    /// Adds the face in `bytes` to those text is shaped with, as an application that registers one does:
+    /// the next frame lays its text out again.
+    ///
+    /// # Panics
+    ///
+    /// Where the bytes hold no face.
+    #[track_caller]
+    pub fn register_font(&self, bytes: &'static [u8]) {
+        self.fonts
+            .register_font(bytes)
+            .expect("the bytes of a face");
+        self.enter(UiRuntime::fonts_changed);
     }
 
     /// The clock the UI runtime reads: the frame time, the gesture-arena

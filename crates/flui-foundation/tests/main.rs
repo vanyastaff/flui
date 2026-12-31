@@ -110,6 +110,7 @@ mod window_metrics;
 mod testing_kit;
 
 mod goals;
+mod pending_references;
 mod schedules;
 
 // The owner thread's seams carry no thread bound (ADR-0323 §4).
@@ -120,3 +121,6 @@ mod os_boundary;
 
 // A frame's raster counters sum field by field.
 mod raster_counters;
+
+#[path = "work_track.rs"]
+mod work_track;

@@ -42,6 +42,21 @@ impl RootRect {
         }
     }
 
+    /// The smallest rect of whole pixels that holds `rect`; `None` for one that is not finite.
+    pub(crate) fn covering(rect: Rect<f64>) -> Option<Self> {
+        if !rect.is_finite() {
+            return None;
+        }
+        // The casts saturate, and so does the extent past what a `u32` holds.
+        let (x, y) = (rect.left().floor() as i64, rect.top().floor() as i64);
+        Some(Self {
+            x,
+            y,
+            width: extent(x, rect.right().ceil() as i64),
+            height: extent(y, rect.bottom().ceil() as i64),
+        })
+    }
+
     /// Its bounds as a rect of root device pixels.
     pub(crate) fn bounds(self) -> Rect<f64> {
         Rect::from_xywh(

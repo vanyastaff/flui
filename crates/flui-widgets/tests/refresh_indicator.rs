@@ -2,13 +2,6 @@
 //! (ADR-0209): rows of the `nested_scroll_channel` table in
 //! `contracts.rs`, each driven by touch and pen contacts where a contact
 //! pulls, and its input-path matrix row in `gesture_alternatives`.
-//!
-//! The rows run on the scenario `Tester` except the ones whose read or verb it lacks, which keep
-//! the widget harness (`LaidOut`; the `lay_out` entry of `docs/gaps.md` lists the reads):
-//! - `refresh_during_refresh_is_refused`: a node's custom action by id and the focus manager's
-//!   answer to a key;
-//! - `refresh_indicator_with_a_visible_control`: `assert_gesture_alternatives` builds its rows on
-//!   the harness.
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -17,7 +10,6 @@ use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use flui_animation::Vsync;
 use flui_foundation::geometry::{Axis, Offset};
 use flui_interaction::gesture::{GestureSettingsSource, RemainderHandoff};
 use flui_objects::RenderCustomPaint;
@@ -30,10 +22,8 @@ use flui_testing::a11y::{Action, ActionData, ActionRequest, TreeId};
 use flui_testing::gesture_alternatives::{
     AlternativesSubject, GestureAlternativesCheck, assert_gesture_alternatives,
 };
-use flui_testing::replay::{PointerScript, TouchScript};
-use flui_testing::scenario::Tester;
-use flui_testing::scenario::gesture::{Gesture, Trackpad, Wheel};
-use flui_view::environment::VsyncScope;
+use flui_testing::scenario::gesture::{Gesture, Pointer, Trackpad, Wheel};
+use flui_testing::scenario::{Tester, WindowSpec};
 use flui_view::prelude::*;
 use flui_widgets::{
     Alternative, ControlSpec, GestureAlternatives, RefreshController, RefreshIndicator,
@@ -41,10 +31,7 @@ use flui_widgets::{
     SingleActivator, SingleChildScrollView, SizedBox,
 };
 
-use crate::common::{LaidOut, tight};
-use crate::nested_scroll::{
-    DEVICES, Device, at, framed, line, mounted, remainder_preset, seq, settle, show, slow,
-};
+use crate::nested_scroll::{DEVICES, Device, at, framed, line, remainder_preset, seq, show};
 use flui_testing::scenario::HeldPointer;
 
 const FRAME: Duration = Duration::from_millis(16);
@@ -186,14 +173,6 @@ impl Inbox {
         })
     }
 
-    fn mount(&self, axis: Axis) -> LaidOut {
-        let vsync = Vsync::new();
-        mounted(
-            VsyncScope::new(vsync.clone(), self.view(axis)).boxed(),
-            vsync,
-        )
-    }
-
     /// Mounted in a window of the content's size.
     fn show(&self, axis: Axis) -> Tester {
         show(300.0, 300.0, self.view(axis))
@@ -249,20 +228,6 @@ impl Inbox {
     }
 }
 
-/// `script` replayed, with the largest pull seen after any step.
-fn replay_watching(laid: &mut LaidOut, inbox: &Inbox, script: &PointerScript) -> f64 {
-    let most = Cell::new(0.0_f64);
-    laid.replay_with(script, |_, _| {
-        most.set(most.get().max(inbox.refresh.pull_distance_px()));
-    });
-    most.get()
-}
-
-/// A slow pull down from near the top by `distance`.
-fn pull(device: Device, distance: f64) -> PointerScript {
-    slow(device, at(100.0, 40.0), at(100.0, 40.0 + distance))
-}
-
 /// A contact through `points`, `sample` between moves and held still for `hold` before it
 /// lifts, with the largest pull seen after any of its points.
 fn drag_watching(
@@ -280,7 +245,7 @@ fn drag_watching(
     most.get()
 }
 
-/// [`pull`] on the scenario tester, with the largest pull seen.
+/// A slow pull down from near the top by `distance`, with the largest pull seen.
 fn pull_watching(t: &mut Tester, inbox: &Inbox, device: Device, distance: f64) -> f64 {
     let points = line(at(100.0, 40.0), at(100.0, 40.0 + distance), 10);
     drag_watching(t, inbox, device, &points, FRAME, Duration::from_millis(300))
@@ -705,20 +670,22 @@ pub(crate) fn a_trackpad_pan_and_its_momentum_never_pull() {
 /// so do assistive technology's action and the refresh key.
 pub(crate) fn refresh_during_refresh_is_refused() {
     let inbox = Inbox::new();
-    let mut laid = inbox.mount(Axis::Vertical);
-    laid.enable_semantics();
-    laid.replay(&pull(Device::Touch, 180.0));
-    settle(&mut laid);
+    let mut t = inbox.show(Axis::Vertical);
+    pull_watching(&mut t, &inbox, Device::Touch, 180.0);
+    rest(&mut t);
     assert_eq!(inbox.started(), 1);
 
-    let most = replay_watching(&mut laid, &inbox, &pull(Device::Touch, 180.0));
-    settle(&mut laid);
+    let most = pull_watching(&mut t, &inbox, Device::Touch, 180.0);
+    rest(&mut t);
     assert_eq!(most, 0.0, "a pull while refreshing reveals nothing");
-    invoke_refresh_action(&mut laid);
-    focus_row_and_press_f5(&mut laid);
-    settle(&mut laid);
+    invoke_refresh_action(&mut t);
+    focus_row_and_press_f5(&mut t);
+    rest(&mut t);
     assert_eq!(inbox.started(), 1, "and nothing refreshes again");
     assert!(inbox.refresh.is_refreshing());
+    inbox.refreshes.complete();
+    t.pump();
+    t.finish();
 }
 
 /// The future `on_refresh` returned completes between frames; the refresh
@@ -979,17 +946,19 @@ pub(crate) fn a_first_command_without_the_refresh_intent_is_reported() {
 pub(crate) fn refresh_indicator_with_a_visible_control() {
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "RefreshIndicator / visible control",
-        tight(300.0, 300.0),
-        TouchScript::new("pull")
-            .down(1, at(100.0, 40.0))
-            .wait(FRAME)
-            .move_to(1, at(100.0, 120.0))
-            .wait(FRAME)
-            .move_to(1, at(100.0, 220.0))
-            .wait(Duration::from_millis(300))
-            .up(1)
-            .build()
-            .expect("one whole contact"),
+        WindowSpec::new(300, 300),
+        Gesture::new()
+            .pointer(
+                Pointer::touch(LogicalPoint::new(100.0, 40.0))
+                    .down()
+                    .through(&[
+                        LogicalPoint::new(100.0, 120.0),
+                        LogicalPoint::new(100.0, 220.0),
+                    ])
+                    .hold(Duration::from_millis(300))
+                    .up(),
+            )
+            .build(),
         || {
             let inbox = Inbox::new();
             let view = inbox.view(Axis::Vertical);
@@ -1003,9 +972,9 @@ pub(crate) fn refresh_indicator_with_a_visible_control() {
 // Paths
 // ---------------------------------------------------------------------------
 
-fn invoke_refresh_action(laid: &mut LaidOut) {
+fn invoke_refresh_action(t: &mut Tester) {
     let (target, id) = {
-        let tree = laid.a11y_tree().expect("semantics are enabled");
+        let tree = t.platform().accessibility_tree();
         tree.nodes()
             .find_map(|node| {
                 node.raw()
@@ -1016,17 +985,17 @@ fn invoke_refresh_action(laid: &mut LaidOut) {
             })
             .expect("the row offers the refresh action")
     };
-    laid.invoke_semantics_action(ActionRequest {
-        action: Action::CustomAction,
-        target_tree: TreeId::ROOT,
-        target_node: target,
-        data: Some(ActionData::CustomAction(id)),
-    })
-    .expect("the action resolves");
+    t.platform()
+        .accessibility_action(ActionRequest {
+            action: Action::CustomAction,
+            target_tree: TreeId::ROOT,
+            target_node: target,
+            data: Some(ActionData::CustomAction(id)),
+        })
+        .expect("the action resolves");
 }
 
-fn press(laid: &LaidOut, activator: &SingleActivator) {
-    let manager = laid.focus_manager();
+fn press(t: &mut Tester, activator: &SingleActivator) {
     for state in [KeyState::Down(KeyPress::First), KeyState::Up] {
         let event = KeyEvent::new(
             state,
@@ -1035,24 +1004,23 @@ fn press(laid: &LaidOut, activator: &SingleActivator) {
             EventTime::from_nanos(0),
         )
         .with_modifiers(activator.modifiers());
-        let _ = manager.dispatch_key_event(&event);
+        let _ = t.platform().key(event);
     }
 }
 
-fn focus_row_and_press_f5(laid: &mut LaidOut) {
+fn focus_row_and_press_f5(t: &mut Tester) {
     for _ in 0..16 {
-        press(laid, &SingleActivator::named(NamedKey::Tab));
-        laid.pump();
-        let in_row = laid.a11y_tree().and_then(|tree| {
-            tree.focus().map(|node| {
-                node.raw()
-                    .custom_actions()
-                    .iter()
-                    .any(|action| action.description == LABEL)
-            })
+        press(t, &SingleActivator::named(NamedKey::Tab));
+        t.pump();
+        let tree = t.platform().accessibility_tree();
+        let in_row = tree.focus().map(|node| {
+            node.raw()
+                .custom_actions()
+                .iter()
+                .any(|action| action.description == LABEL)
         });
         if in_row == Some(true) {
-            press(laid, &SingleActivator::named(NamedKey::F5));
+            press(t, &SingleActivator::named(NamedKey::F5));
             return;
         }
     }

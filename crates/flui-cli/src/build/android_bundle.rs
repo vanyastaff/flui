@@ -436,6 +436,7 @@ mod tests {
                 signing: &self.signing,
                 assets: &self.assets,
                 locales: Some(&self.locales),
+                theme: &[],
             }
         }
     }

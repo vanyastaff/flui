@@ -1,3 +1,3 @@
 ### Changed
 
-- `RenderGrid` declares `RenderBox::HIT_TEST_STAYS_IN_SIZE` and binary-searches its committed row intervals and each candidate row's horizontal child range in `hit_test` when children have single-row spans, stay inside their cells, and appear in row-major order, entering O(1) children per hit test instead of scanning every child.
+- `RenderGrid` searches its children's laid-out rects in a hit test when they have single-row spans, stay inside their cells and appear in row-major order, and enters O(1) children instead of scanning every child (ADR-0440).

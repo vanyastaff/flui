@@ -410,9 +410,14 @@ mod tests {
         assert_eq!(enc4.work().texture_creations, 1);
     }
 
-    /// Red-check: release a slot's charge in `RetainedTarget::retire` instead
-    /// of keeping it beside its submission, and the bytes are gone while the
+    /// Red-check: release a slot's charge at once in `RetainedTarget::settle`
+    /// instead of retiring it behind its submission, and the bytes are gone while the
     /// queue still holds the work that reads the image.
+    /// ```diff
+    /// src/frame/retained_target.rs
+    /// -            ledger.retire(charge, after);
+    /// +            ledger.release(charge);
+    /// ```
     #[test]
     fn a_dropped_target_keeps_its_charge_until_its_submissions_retire() {
         let (device, queue) = crate::tests::support::noop_device_and_queue();
@@ -451,8 +456,7 @@ mod tests {
         assert_eq!(ledger.class_bytes(MemoryClass::Retained), 0);
     }
 
-    /// Red-check: put back a byte cap on `PreparedCost` at 256 MiB and the
-    /// last reservation is refused.
+    /// A 256 MiB byte cap on `PreparedCost` would refuse the last reservation.
     #[test]
     fn a_4k_rgba16float_window_is_admitted_above_the_old_256_mib_prepared_cap() {
         let (device, queue) = crate::tests::support::noop_device_and_queue();
@@ -488,6 +492,10 @@ mod tests {
     /// Red-check: drop the ledger's admission from
     /// `GpuResources::admit_foreground_target`, and the 8 MiB target is
     /// admitted under a 1 MiB budget.
+    /// ```diff
+    /// src/resources.rs
+    /// -        self.memory.admit("foreground attachment bytes", bytes)?;
+    /// ```
     #[test]
     fn a_foreground_target_past_the_hard_limit_refuses_the_frame() {
         let (device, queue) = crate::tests::support::noop_device_and_queue();

@@ -434,8 +434,28 @@ mod tests {
     /// two descriptors that differ in one state are two keys, and two that differ in their
     /// labels are one, an override that is no number included.
     ///
-    /// Red-check: leave any field out of `PipelineState::of` and the change of that field finds
-    /// the first pipeline; hash the labels and the last two descriptors are two keys.
+    /// Red-check: leave a field such as `primitive` or `multisample` out of
+    /// `PipelineState::of` and the change of that field finds the first pipeline.
+    /// ```diff
+    /// src/device/pipeline_table.rs
+    /// -            primitive: *primitive,
+    /// +            primitive: wgpu::PrimitiveState::default(),
+    /// ```
+    /// ```diff
+    /// src/device/pipeline_table.rs
+    /// -            multisample: *multisample,
+    /// +            multisample: wgpu::MultisampleState::default(),
+    /// ```
+    /// Hash the labels and the last two descriptors are two keys.
+    /// ```diff
+    /// src/device/pipeline_table.rs
+    ///  struct PipelineState {
+    /// +    label: String,
+    ///  layout: PipelineLayout,
+    /// @@
+    /// +            label: descriptor.label.to_string(),
+    ///  layout: layout.clone(),
+    /// ```
     #[test]
     fn each_state_of_a_pipeline_is_part_of_its_key() {
         let device = support::noop_device();
@@ -546,7 +566,17 @@ mod tests {
     /// that name them apart are one key; and what was let go is made anew.
     ///
     /// Red-check: leave `pipeline_layouts` out of `PipelineTable::forget` and the layout after it
-    /// is the one before; make a layout without asking `Interned` and two of equal groups differ.
+    /// is the one before.
+    /// ```diff
+    /// src/device/pipeline_table.rs
+    /// -        self.pipeline_layouts.forget();
+    /// ```
+    /// Make a layout without asking `Interned` and two of equal groups differ.
+    /// ```diff
+    /// src/device/pipeline_table.rs
+    /// +        self.pipeline_layouts.forget();
+    ///  let groups: Box<[_]> = groups.iter().map(|group| group.cloned()).collect();
+    /// ```
     #[test]
     fn equal_layouts_are_one_object_until_the_table_is_emptied() {
         let device = support::noop_device();

@@ -163,6 +163,14 @@ pub struct FrameTick {
     now: AnimationTime,
     normal: AnimationTime,
     policy: MotionPolicy,
+    interval: Interval,
+}
+
+/// The time from one frame to the next on both timelines; zero while it is not known.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Interval {
+    now: Duration,
+    normal: Duration,
 }
 
 impl FrameTick {
@@ -176,6 +184,14 @@ impl FrameTick {
         match behavior {
             crate::AnimationBehavior::Normal => self.normal,
             crate::AnimationBehavior::Preserve => self.now,
+        }
+    }
+
+    /// How long before this frame the one before it is taken to have been.
+    pub(crate) const fn interval(&self, behavior: crate::AnimationBehavior) -> Duration {
+        match behavior {
+            crate::AnimationBehavior::Normal => self.interval.normal,
+            crate::AnimationBehavior::Preserve => self.interval.now,
         }
     }
 
@@ -238,6 +254,12 @@ pub struct MotionClock {
     normal_epoch: AnimationTime,
     normal_epoch_time: Duration,
     normal: AnimationTime,
+    /// The raw time from one frame to the next; zero while it is not known.
+    interval: Duration,
+    /// The raw time between the last two frames.
+    gap: Duration,
+    /// What was [stepped](Self::step) since the last frame.
+    stepped: Duration,
 }
 
 impl Default for MotionClock {
@@ -253,6 +275,9 @@ impl Default for MotionClock {
             normal_epoch: AnimationTime::ZERO,
             normal_epoch_time: Duration::ZERO,
             normal: AnimationTime::ZERO,
+            interval: Duration::ZERO,
+            gap: Duration::ZERO,
+            stepped: Duration::ZERO,
         }
     }
 }
@@ -269,9 +294,10 @@ impl MotionClock {
     /// every earlier one, to this frame's animation time.
     ///
     /// A `raw` earlier than the last accepted one holds the timeline: the
-    /// tick repeats the current time and the clock is unchanged. Overflow
+    /// tick repeats the current time, no interval after the last. Overflow
     /// saturates at [`Duration::MAX`]. Never panics.
     pub fn frame(&mut self, raw: Duration) -> FrameTick {
+        self.gap = raw.saturating_sub(self.last_raw);
         if raw < self.last_raw {
             return self.tick();
         }
@@ -285,11 +311,39 @@ impl MotionClock {
         self.tick()
     }
 
-    fn tick(&self) -> FrameTick {
+    fn tick(&mut self) -> FrameTick {
+        // Two frames at one instant are no interval apart: a run is never ahead of the time that
+        // passed since the frame before.
+        let passed = scale(self.interval.min(self.gap), self.rate);
+        let interval = passed.max(self.stepped.min(self.interval));
+        self.stepped = Duration::ZERO;
         FrameTick {
             now: self.now,
             normal: self.normal,
             policy: self.policy(),
+            interval: Interval {
+                now: interval,
+                normal: self.normal_span(interval),
+            },
+        }
+    }
+
+    /// State the time from one frame to the next, by the display or what paces the frames; zero
+    /// while it is not known. A run that [answers an input](crate::AnimationController::animate_to_at_once)
+    /// is that far under way in its first frame, or as far as the frame before it is away if that is
+    /// less.
+    pub const fn set_frame_interval(&mut self, interval: Duration) {
+        self.interval = interval;
+    }
+
+    /// How long normal runs take `span` to be under the host's duration scale.
+    fn normal_span(&self, span: Duration) -> Duration {
+        match (self.preference, self.system) {
+            (MotionOverride::FollowSystem, flui_platform::MotionPreference::Scaled(scale)) => {
+                Duration::try_from_secs_f64(span.as_secs_f64() / scale.get())
+                    .unwrap_or(Duration::MAX)
+            }
+            _ => span,
         }
     }
 
@@ -334,13 +388,7 @@ impl MotionClock {
             return;
         }
         let span = self.now.saturating_duration_since(self.normal_epoch);
-        let span = match (self.preference, self.system) {
-            (MotionOverride::FollowSystem, flui_platform::MotionPreference::Scaled(scale)) => {
-                Duration::try_from_secs_f64(span.as_secs_f64() / scale.get())
-                    .unwrap_or(Duration::MAX)
-            }
-            _ => span,
-        };
+        let span = self.normal_span(span);
         self.normal = self
             .normal
             .max(AnimationTime(self.normal_epoch_time.saturating_add(span)));
@@ -371,6 +419,7 @@ impl MotionClock {
     /// Advance animation time by exactly `dt` at any rate, paused included,
     /// and return the new time. Saturates at [`Duration::MAX`].
     pub fn step(&mut self, dt: Duration) -> AnimationTime {
+        self.stepped = self.stepped.saturating_add(dt);
         self.epoch_time = self.epoch_time.saturating_add(dt);
         self.now = AnimationTime(self.now.0.saturating_add(dt));
         self.project_normal();

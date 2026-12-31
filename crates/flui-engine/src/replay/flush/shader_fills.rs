@@ -9,7 +9,6 @@
 
 use std::ops::Range;
 
-use flui_foundation::geometry::Rect;
 use flui_painting::paint::{FragmentShader, ImageShader};
 use smallvec::SmallVec;
 
@@ -24,6 +23,7 @@ use crate::{
     device::{
         RenderTarget,
         domain::PreparedCost,
+        encoder::CountedPass,
         samples::{DepthUse, PassDepth, SingleCoverage},
     },
     error::{Error, Result},
@@ -31,25 +31,25 @@ use crate::{
     pipelines::{
         fragment_program::{
             FillOutput, FragmentProgramHostUniforms, GradientPatchesUniforms, ImageShaderFlags,
-            ImageShaderUniforms, MeshGradientUniforms, ProgramGeometry, ProgramUse, TiledRead,
-            VertexBlendFactors, tile_code,
+            ImageShaderUniforms, LINE_POINT_BYTES, LineMeshUniforms, MeshGradientUniforms,
+            ProgramGeometry, ProgramUse, TiledRead, VertexBlendFactors, tile_code,
         },
         samplers::Tiling,
         textures::texture_bind_group,
     },
     record::{
         command_ir::{
-            DrawRun, DrawSegment, GradientPatches, MeshGradient, RecordedRun, ShaderFill,
-            ShaderFillGeometry, ShaderFillPaint,
+            DrawRun, DrawSegment, GradientPatches, Hides, LinePen, MeshGradient, RecordedRun,
+            ShaderFill, ShaderFillGeometry, ShaderFillPaint,
         },
-        ink::Reach,
+        ink::{PixelBox, Reach},
+        line_cache::LinePlace,
         path_tiles::pages::PlacedTiles,
         stage_geometry::invert_3x3_affine,
     },
     replay::{
         ReplayContext,
         clip::MaskFootprint,
-        composite::GroupCompositeSpec,
         pipeline_set::PipelineSet,
         portable_coverage::PreparedCoverage,
         sample_pass::{RenderTargetPass as _, TessellatedEdges},
@@ -76,6 +76,107 @@ pub(crate) enum PreparedFill {
         /// Group 2: what is this draw's own.
         block: DynamicUniformBinding,
     },
+    /// The segments of a line mesh, which read nothing at group 1.
+    Lines {
+        points: PreparedLines,
+        /// How far along its line each of the points is, where a pattern is drawn.
+        lengths: Option<PreparedLines>,
+        /// Group 2: what is this draw's own.
+        block: DynamicUniformBinding,
+    },
+    /// The triangles of an area mesh, which read nothing at group 1.
+    Area {
+        points: PreparedLines,
+        page: wgpu::Buffer,
+        /// Which indices of the page they are.
+        indices: Range<u32>,
+        /// Group 2: what is this draw's own.
+        block: DynamicUniformBinding,
+    },
+}
+
+/// A mask that draws nothing: its program does not compile, or an image it reads is missing.
+pub(crate) struct RefusedMask {
+    /// The root pixels it lies over.
+    pub(crate) pixels: PixelBox,
+    /// The layers whose segments are still to leave those out.
+    pub(crate) hides: Hides,
+}
+
+/// The points of a line mesh, which a page of the line cache holds.
+pub(crate) struct PreparedLines {
+    page: wgpu::Buffer,
+    /// Which bytes of the page they are.
+    bytes: Range<u64>,
+    /// The segments they make, those a break hides among them.
+    segments: u32,
+}
+
+impl PreparedLines {
+    /// Those at `place` of the cache; `None` where it holds others by now.
+    fn of(place: LinePlace, ctx: &ReplayContext<'_>) -> Option<Self> {
+        Self::on(ctx.line_cache?.placed(place)?)
+    }
+
+    /// The lengths along the lines of those at `place`.
+    fn lengths_of(place: LinePlace, ctx: &ReplayContext<'_>) -> Option<Self> {
+        Self::on(ctx.line_cache?.placed_lengths(place)?)
+    }
+
+    fn on((page, points): (&wgpu::Buffer, Range<u32>)) -> Option<Self> {
+        Some(Self {
+            page: page.clone(),
+            bytes: u64::from(points.start) * LINE_POINT_BYTES
+                ..u64::from(points.end) * LINE_POINT_BYTES,
+            segments: (points.end - points.start).checked_sub(3)?,
+        })
+    }
+
+    /// Binds the points once for each of `slots`, the first to the point `skipped` further on than the
+    /// first of all, and each after it a point further on.
+    fn bind(&self, slots: Range<u32>, skipped: u64, pass: &mut CountedPass<'_>) {
+        let first = self.bytes.start + skipped * LINE_POINT_BYTES;
+        for (slot, start) in slots.zip((first..).step_by(LINE_POINT_BYTES as usize)) {
+            pass.set_vertex_buffer(slot, self.page.slice(start..self.bytes.end));
+        }
+    }
+}
+
+/// What a fill by `pen` binds.
+fn prepare_mesh(fill: &ShaderFill, pen: LinePen, ctx: &mut ReplayContext<'_>) -> PreparedFill {
+    let place = fill.geometry.lines();
+    let Some(points) = place.and_then(|place| PreparedLines::of(place, ctx)) else {
+        return PreparedFill::Refused;
+    };
+    let ShaderFillGeometry::Area(place) = fill.geometry else {
+        let lengths = if pen.has_pattern() {
+            let lengths = place.and_then(|place| PreparedLines::lengths_of(place, ctx));
+            if lengths.is_none() {
+                return PreparedFill::Refused;
+            }
+            lengths
+        } else {
+            None
+        };
+        let block = prepare_line_mesh(fill, pen, ctx);
+        return PreparedFill::Lines {
+            points,
+            lengths,
+            block,
+        };
+    };
+    let triangles = ctx
+        .line_cache
+        .and_then(|cache| cache.placed_triangles(place));
+    let Some((page, indices)) = triangles.map(|(page, indices)| (page.clone(), indices)) else {
+        return PreparedFill::Refused;
+    };
+    PreparedFill::Area {
+        points,
+        page,
+        indices,
+        block: prepare_line_mesh(fill, pen, ctx),
+    }
 }
 
 /// The vertices a fill is drawn from.
@@ -88,6 +189,11 @@ enum FillVertices<'a> {
     Patches(u32),
     /// The tiles of a path.
     Tiles(PlacedTiles<'a>),
+    /// The points of a line mesh, a segment an instance, and the lengths along its lines where a pattern
+    /// is drawn.
+    Lines(&'a PreparedLines, Option<&'a PreparedLines>),
+    /// The points of an area mesh, and the page of the indices.
+    Area(&'a PreparedLines, &'a wgpu::Buffer),
 }
 
 /// Whose vertices and indices are bound, and with tiles the sheet of their pieces.
@@ -110,11 +216,12 @@ struct ShaderImage {
 /// What `fill` leaves of a pixel.
 fn output_of(fill: &ShaderFill) -> FillOutput {
     if fill.is_unclipped {
-        // A gradient of a mesh has such a pipeline too, with no program that compiles more for it.
+        // A gradient of a mesh and lines have such a pipeline too, with no program that compiles more
+        // for them.
         let geometry = match fill.paint {
-            ShaderFillPaint::Gradient(_) | ShaderFillPaint::Patches(_) => {
-                Some(ShaderGeometryKind::Quad)
-            }
+            ShaderFillPaint::Gradient(_)
+            | ShaderFillPaint::Patches(_)
+            | ShaderFillPaint::Pen(_) => Some(ShaderGeometryKind::Quad),
             _ => fill.geometry.kind(),
         };
         let unclipped = geometry.and_then(|geometry| FillOutput::unclipped(fill.blend, geometry));
@@ -129,16 +236,10 @@ fn output_of(fill: &ShaderFill) -> FillOutput {
     }
 }
 
-/// Whether `fill` leaves its coverage beside its colour, for
-/// [`PreparedCoverage`] to blend.
+/// Whether `fill` leaves its coverage beside its colour, for [`PreparedCoverage`] to blend: it is drawn
+/// over a region of its target in targets of its own then, under a clip bound for them.
 pub(super) fn keeps_coverage_apart(fill: &ShaderFill) -> bool {
     output_of(fill) == FillOutput::Isolated
-}
-
-/// Whether `fill` is drawn over a region of its target in targets of its own, under a clip bound
-/// for them, and then blended onto the target.
-pub(super) fn draws_over_a_region(fill: &ShaderFill) -> bool {
-    keeps_coverage_apart(fill) || fill.blend.is_advanced()
 }
 
 /// The pipeline that draws `fill` in a pass of `depth_use`.
@@ -156,14 +257,24 @@ fn pipeline_of<'p>(
     let geometry = match &fill.paint {
         ShaderFillPaint::Gradient(_) => return Ok(pipelines.mesh_gradient(gpu, output)),
         ShaderFillPaint::Patches(_) => return Ok(pipelines.gradient_patches(gpu, output)),
-        _ => (fill.geometry.kind()).expect("BUG: a gradient alone fills patches"),
+        ShaderFillPaint::Pen(pen) => {
+            return Ok(match fill.geometry {
+                ShaderFillGeometry::Area(_) => pipelines.area_mesh(gpu, output),
+                _ => pipelines.line_mesh(gpu, output, pen.has_pattern()),
+            });
+        }
+        _ => (fill.geometry.kind())
+            .expect("BUG: a gradient alone fills patches, and a pen alone draws lines and areas"),
     };
     let (program, program_use) = match &fill.paint {
-        ShaderFillPaint::Image(_) | ShaderFillPaint::Gradient(_) | ShaderFillPaint::Patches(_) => {
+        ShaderFillPaint::Image(_)
+        | ShaderFillPaint::Gradient(_)
+        | ShaderFillPaint::Patches(_)
+        | ShaderFillPaint::Pen(_) => {
             return Ok(pipelines.image_shader(gpu, output, geometry, depth_use));
         }
         ShaderFillPaint::Program { shader, .. } => (shader.program(), ProgramUse::Paint),
-        ShaderFillPaint::Mask(shader) => (shader.program(), ProgramUse::Mask),
+        ShaderFillPaint::Mask { shader, .. } => (shader.program(), ProgramUse::Mask),
     };
     let geometry = ProgramGeometry::from_kind(geometry, depth_use);
     pipelines.fragment_program(gpu, program, output, geometry, program_use)
@@ -208,13 +319,27 @@ impl GpuReplay {
                     let block = prepare_gradient_patches(fill, patches, base_stop, ctx);
                     Some((stops.clone(), block))
                 }
-                ShaderFillPaint::Program { shader, .. } | ShaderFillPaint::Mask(shader) => {
+                ShaderFillPaint::Program { shader, .. } | ShaderFillPaint::Mask { shader, .. } => {
                     self.prepare_program_fill(fill, shader, ctx)?
+                }
+                ShaderFillPaint::Pen(pen) => {
+                    prepared.push(prepare_mesh(fill, *pen, ctx));
+                    continue;
                 }
             };
             prepared.push(bound.map_or(PreparedFill::Refused, |(textures, block)| {
                 PreparedFill::Drawn { textures, block }
             }));
+        }
+        for (at, (fill, prepared)) in segment.shader_fills.iter().zip(&prepared).enumerate() {
+            if let (ShaderFillPaint::Mask { hides, .. }, PreparedFill::Refused) =
+                (&fill.paint, prepared)
+            {
+                self.refused_masks.push(RefusedMask {
+                    pixels: segment.ink_of(&DrawRun::ShaderFill(at..at + 1)),
+                    hides: *hides,
+                });
+            }
         }
         if !segment.shader_fills.is_empty() {
             ctx.resources
@@ -335,10 +460,11 @@ impl GpuReplay {
         host.transform_translate = [x, y, 0.0, 0.0];
         host.uv_box = match fill.paint {
             ShaderFillPaint::Program { uv_box, .. } => uv_box,
-            ShaderFillPaint::Mask(_)
+            ShaderFillPaint::Mask { .. }
             | ShaderFillPaint::Image(_)
             | ShaderFillPaint::Gradient(_)
-            | ShaderFillPaint::Patches(_) => [0.0, 0.0, fill.bounds[2], fill.bounds[3]],
+            | ShaderFillPaint::Patches(_)
+            | ShaderFillPaint::Pen(_) => [0.0, 0.0, fill.bounds[2], fill.bounds[3]],
         };
         host.paint_meta[0] = fill.opacity;
         host.clip = fill.clip;
@@ -381,8 +507,12 @@ impl GpuReplay {
         let mut bound_vertices = None;
         let fills = inputs.segment.shader_fills[range.clone()].iter();
         for (fill, prepared) in fills.zip(&inputs.shader_fills[range]) {
-            let PreparedFill::Drawn { textures, block } = prepared else {
-                continue;
+            let (textures, block) = match prepared {
+                PreparedFill::Refused => continue,
+                PreparedFill::Drawn { textures, block } => (Some(textures), block),
+                PreparedFill::Lines { block, .. } | PreparedFill::Area { block, .. } => {
+                    (None, block)
+                }
             };
             let Some(scissor) = scissor_texels(fill.scissor, *size, self.attachment_origin) else {
                 continue;
@@ -399,6 +529,27 @@ impl GpuReplay {
                         0..patches.vertices(),
                         FillVertices::Patches(patches.count()),
                     )
+                }
+                ShaderFillGeometry::Lines(_) => {
+                    let PreparedFill::Lines {
+                        points, lengths, ..
+                    } = prepared
+                    else {
+                        continue;
+                    };
+                    (0..4, FillVertices::Lines(points, lengths.as_ref()))
+                }
+                ShaderFillGeometry::Area(_) => {
+                    let PreparedFill::Area {
+                        points,
+                        page,
+                        indices,
+                        ..
+                    } = prepared
+                    else {
+                        continue;
+                    };
+                    (indices.clone(), FillVertices::Area(points, page))
                 }
                 ShaderFillGeometry::Mesh(indices) => {
                     (indices.clone(), FillVertices::Mesh(inputs.gradient_mesh))
@@ -427,7 +578,9 @@ impl GpuReplay {
                 pass.set_pipeline(pipeline);
                 bound_pipeline = Some(pipeline.clone());
             }
-            if bound_textures != Some(textures) {
+            if let Some(textures) = textures
+                && bound_textures != Some(textures)
+            {
                 pass.set_bind_group(1, textures, &[]);
                 bound_textures = Some(textures);
             }
@@ -439,6 +592,22 @@ impl GpuReplay {
             match geometry {
                 FillVertices::None => pass.draw(drawn, 0..1),
                 FillVertices::Patches(count) => pass.draw(drawn, 0..count),
+                FillVertices::Lines(points, lengths) => {
+                    points.bind(0..4, 0, pass);
+                    if let Some(lengths) = lengths {
+                        // Of the two ends of the segment alone.
+                        lengths.bind(4..6, 1, pass);
+                    }
+                    bound_vertices = None;
+                    pass.draw(drawn, 0..points.segments);
+                }
+                FillVertices::Area(points, page) => {
+                    // Bound from the first of its points, since WebGL2 has no other first vertex.
+                    pass.set_vertex_buffer(0, points.page.slice(points.bytes.clone()));
+                    pass.set_index_buffer(page.slice(..), wgpu::IndexFormat::Uint32);
+                    bound_vertices = None;
+                    pass.draw_indexed(drawn, 0, 0..1);
+                }
                 FillVertices::Mesh(buffers) => {
                     let buffers =
                         buffers.expect("BUG: a segment with the mesh of a fill uploads it");
@@ -477,18 +646,9 @@ impl GpuReplay {
         for index in range {
             let fill = &inputs.segment.shader_fills[index];
             if matches!(inputs.shader_fills[index], PreparedFill::Refused) {
-                if fill.is_mask() {
-                    // It lets through nothing of what its target holds, which must not be
-                    // composited unmasked (ADR-0467 §3).
-                    let _clear = target.begin_single_sample_pass(
-                        ctx.encoder,
-                        "FLUI FragmentMask Refused Clear",
-                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    );
-                }
                 continue;
             }
-            if !draws_over_a_region(fill) {
+            if !keeps_coverage_apart(fill) {
                 self.draw_fill_onto(inputs, index, ctx, target, wgpu::LoadOp::Load);
                 continue;
             }
@@ -496,11 +656,7 @@ impl GpuReplay {
             let Some(cropped) = self.crop_of(inputs.segment, &drawn, fill, ctx) else {
                 continue;
             };
-            if fill.blend.is_advanced() {
-                self.blend_advanced_fill(inputs, index, recorded, &cropped, ctx, target)?;
-            } else {
-                self.blend_isolated_fill(inputs, index, recorded, &cropped, ctx, target)?;
-            }
+            self.blend_isolated_fill(inputs, index, recorded, &cropped, ctx, target)?;
         }
         Ok(())
     }
@@ -659,65 +815,6 @@ impl GpuReplay {
             cropped.scissor,
         )
     }
-
-    /// Draws fill `index`, whose blend is an advanced one, into a layer of its own, and blends
-    /// the layer onto `target`.
-    fn blend_advanced_fill(
-        &mut self,
-        inputs: &PreparedSegment<'_>,
-        index: usize,
-        recorded: &RecordedRun,
-        cropped: &CoverageCrop,
-        ctx: &mut ReplayContext<'_>,
-        target: RenderTarget<'_>,
-    ) -> Result<()> {
-        let segment = inputs.segment;
-        let fill = &segment.shader_fills[index];
-        let region = cropped.region;
-        let layer = ctx.resources.layer_texture_pool_mut().acquire(
-            region.width(),
-            region.height(),
-            ctx.surface_format,
-        );
-        let drawn = self.over_region(segment, index, recorded, cropped, ctx, |replay, ctx| {
-            replay.draw_fill_onto(
-                inputs,
-                index,
-                ctx,
-                RenderTarget::sampleable(layer.view(), layer.texture()),
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-            );
-        });
-        let clip_of_run = self.viewport_bind_group.clone();
-        let blended = drawn.and_then(|()| {
-            let place = |origin: i64, texel: u32| origin as f64 + f64::from(texel);
-            self.composite_group_texture(
-                layer.view(),
-                GroupCompositeSpec {
-                    bounds: Rect::from_xywh(
-                        place(self.attachment_origin.x, region.x()),
-                        place(self.attachment_origin.y, region.y()),
-                        f64::from(region.width()),
-                        f64::from(region.height()),
-                    ),
-                    uv: [0.0, 0.0, 1.0, 1.0],
-                    foreground_sampling: wgpu::FilterMode::Nearest,
-                    opacity: 1.0,
-                    tint: [1.0; 3],
-                    mode: fill.blend,
-                    // The layer holds the fill as its clip left it.
-                    clip: None,
-                    scissor: fill.scissor,
-                    foreground_is_coverage: false,
-                    never_clamps: false,
-                },
-                ctx,
-                target,
-            )
-        });
-        self.viewport_bind_group = clip_of_run;
-        blended
-    }
 }
 
 /// The corners of the box `fill` covers and nothing, or, of a shape that has none, where tile space
@@ -729,12 +826,14 @@ fn corners_or_placement(fill: &ShaderFill) -> ([f32; 4], f32) {
             let combined = VertexBlendFactors::of(*blend);
             (combined.factors, combined.product)
         }
-        ShaderFillGeometry::Box | ShaderFillGeometry::Mesh(_) | ShaderFillGeometry::Patches => {
-            (fill.corner_radii, 0.0)
-        }
+        ShaderFillGeometry::Box
+        | ShaderFillGeometry::Mesh(_)
+        | ShaderFillGeometry::Patches
+        | ShaderFillGeometry::Lines(_)
+        | ShaderFillGeometry::Area(_) => (fill.corner_radii, 0.0),
         ShaderFillGeometry::Tiles(placed) => {
             let [x, y] = placed.origin;
-            ([placed.unit, x, y, 0.0], 0.0)
+            ([placed.unit, x, y, placed.lean.number()], 0.0)
         }
     }
 }
@@ -800,6 +899,32 @@ fn prepare_gradient_patches(
         RingBlock::GradientPatches,
         bytemuck::bytes_of(&uniforms),
         &pipelines.gradient_patches_block,
+    )
+}
+
+/// The block of a fill of lines or of an area by `pen`.
+fn prepare_line_mesh(
+    fill: &ShaderFill,
+    pen: LinePen,
+    ctx: &mut ReplayContext<'_>,
+) -> DynamicUniformBinding {
+    let [x, y] = fill.translate;
+    let [left, top, _, _] = fill.bounds;
+    let alpha = fill.opacity * pen.share();
+    let [red, green, blue] = pen.color().map(|channel| channel * alpha);
+    let uniforms = LineMeshUniforms {
+        transform: fill.transform,
+        placed: [x, y, left, top],
+        color: [red, green, blue, alpha],
+        half_width: pen.half_width(),
+        pattern: pen.pattern(),
+        clip: fill.clip,
+    };
+    let (_, pipelines) = ctx.pipelines.fragment_programs_on(ctx.device);
+    ctx.resources.uniform_pool_mut().alloc_block(
+        RingBlock::LineMesh,
+        bytemuck::bytes_of(&uniforms),
+        &pipelines.line_mesh_block,
     )
 }
 

@@ -454,6 +454,11 @@ mod tests {
     /// A translation past the lattice stays where it is, on the device grid and off it.
     ///
     /// Red-check: settle every offset, and the farthest one overflows to infinity.
+    /// ```diff
+    /// src/record/ctm.rs
+    /// -            if x.abs() < ON_THE_LATTICE {
+    /// +            if true {
+    /// ```
     #[test]
     fn an_offset_past_the_lattice_settles_on_itself() {
         for far in [ON_THE_LATTICE, -1e30, f64::MAX] {

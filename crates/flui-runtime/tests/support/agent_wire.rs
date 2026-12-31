@@ -264,7 +264,7 @@ pub(crate) fn client_bytes_are_answered_or_refused_in_whole_lines(
                 "{written:?}"
             );
             let answered = match serde_json::from_slice::<ServerLine<Value>>(&bytes) {
-                Ok(ServerLine::Event(_)) => continue,
+                Ok(ServerLine::Event(_) | ServerLine::Queued { .. }) => continue,
                 Ok(ServerLine::Answered { id, .. }) => {
                     exchanged.answered += 1;
                     Some(id)

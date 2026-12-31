@@ -210,6 +210,14 @@ fn component_contracts() {
             button::disabled_button_announces_disabled,
         ),
         (
+            "button::the focus ring follows the corners of the fill",
+            button::the_focus_ring_follows_the_corners_of_the_fill,
+        ),
+        (
+            "button::the title of a disabled button is grey in every style",
+            button::the_title_of_a_disabled_button_is_grey_in_every_style,
+        ),
+        (
             "button::the activation key presses a focused button and a disabled one takes no focus",
             button::the_activation_key_presses_a_focused_button_and_a_disabled_one_takes_no_focus,
         ),
@@ -371,6 +379,10 @@ fn navigation_contracts() {
         (
             "route::cupertino app page pops on an edge swipe through the tester",
             route::cupertino_app_page_pops_on_an_edge_swipe_through_the_tester,
+        ),
+        (
+            "route::the back swipe of a page is no finding and a card on it is",
+            route::the_back_swipe_of_a_page_is_no_finding_and_a_card_on_it_is,
         ),
         (
             "tab_scaffold::a tab that leaves with the focus gives it back",

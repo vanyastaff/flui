@@ -37,6 +37,7 @@ fn run_child(action: bool) {
             ElementRef::new(window.id(), ElementId::nth(1).expect("non-zero")),
             ActionName::Invoke,
         )
+        .timeout_ms(0)
     };
     let read = || ReadParams::new(window.id());
     if action {
@@ -55,7 +56,8 @@ fn run_child(action: bool) {
         assert!(answer.try_take().expect("owner answered").is_err());
     }
     assert!(!window.agent().is_open());
-    assert_eq!(closed.load(Ordering::Relaxed), 1);
+    // The call wakes the host, and an act asks once more, for the frame it would be held for.
+    assert_eq!(closed.load(Ordering::Relaxed), if action { 2 } else { 1 });
     assert_eq!(
         window
             .call::<method::WindowSnapshot>(read())

@@ -1,5 +1,6 @@
 //! What a window's widgets are built in: [`Environment`], which `window.environment` answers.
 
+use crate::emulation::EmulatedPreferences;
 use crate::geometry::LogicalInsets;
 use crate::input_recording::Brightness;
 use crate::native_recording::{
@@ -100,6 +101,14 @@ pub struct Environment {
     pub view_insets: LogicalInsets,
     /// The edges where a system gesture takes precedence over the application's own drag.
     pub system_gesture_insets: LogicalInsets,
+    /// The preferences the window's driver set in the place of the host's
+    /// (`emulation.set_preferences`), as it set them; `None` while it set none. The fields above
+    /// answer what the window was told, by the host or by the driver.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub emulated: Option<EmulatedPreferences>,
 }
 
 impl Environment {
@@ -132,6 +141,7 @@ impl Environment {
             text_sizing: TextSizing::Fixed,
             view_insets: LogicalInsets::new(0.0, 0.0, 0.0, 0.0),
             system_gesture_insets: LogicalInsets::new(0.0, 0.0, 0.0, 0.0),
+            emulated: None,
         }
     }
 

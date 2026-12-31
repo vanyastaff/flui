@@ -1486,6 +1486,66 @@ pub(super) fn harness_sliver_list_records_each_child_at_its_own_extent() {
     assert_eq!(run.sliver_geometry(run.id("list")).scroll_extent, 270.0);
 }
 
+/// A measured list estimates the rows it has not laid out at the mean of the band that last taught
+/// it a size. Scrolled between rows of 20 and rows of 100 it knows, it keeps its extent: were each
+/// band to set its own mean, the extent would change with each scroll, and an offset taken from one
+/// estimate would bring the other band in sight.
+pub(super) fn harness_sliver_list_keeps_its_estimate_over_rows_it_has_measured() {
+    const ROWS: usize = 1_000;
+    let deep = 500;
+    let seeded: Vec<(usize, f64)> = (0..3)
+        .map(|index| (index, 20.0))
+        .chain((deep..deep + 3).map(|index| (index, 100.0)))
+        .collect();
+    let node = with_seeds(
+        sliver_node(RenderSliverList::new(ROWS, 50.0)).label("list"),
+        &seeded,
+    );
+    let mut run = frame(scrolled(0.0, node));
+    let list = run.id("list");
+    let top = |run: &FrameRun, index| {
+        let list = run.owner().render_object::<RenderSliverList>(list);
+        list.expect("a list").item_offset(index).expect("a row")
+    };
+    let extent = |run: &FrameRun| run.sliver_geometry(list).scroll_extent;
+
+    let first = extent(&run);
+    let to_deep = top(&run, deep);
+    scroll_to(&mut run, to_deep);
+    let learned = extent(&run);
+    assert_ne!(
+        first, learned,
+        "precondition: the deep rows set another mean"
+    );
+    for pixels in [0.0, top(&run, deep), 0.0] {
+        scroll_to(&mut run, pixels);
+        assert_eq!(extent(&run), learned, "at {pixels}");
+    }
+}
+
+/// A row first laid out after the estimate shrank, in the pass that widened the band, counts in the
+/// mean the next layout takes: the list learned its height though that pass had read the estimate.
+pub(super) fn harness_sliver_list_counts_a_row_the_widened_band_measured() {
+    const ROWS: usize = 1_000;
+    let seeded: Vec<(usize, f64)> = (0..4)
+        .map(|index| (index, 10.0))
+        .chain([(4, 100.0), (5, 100.0)])
+        .collect();
+    let node = with_seeds(
+        sliver_node(RenderSliverList::new(ROWS, 200.0)).label("list"),
+        &seeded,
+    );
+    let mut run = frame(scrolled(0.0, node));
+    let list = run.id("list");
+    run.update::<RenderSliverList>(list, |_| {});
+    run.pump();
+    let measured = 4.0 * 10.0 + 2.0 * 100.0;
+    assert_eq!(
+        run.sliver_geometry(list).scroll_extent,
+        measured + (ROWS - 6) as f64 * measured / 6.0
+    );
+}
+
 /// A change of answers keeps the point of the list the viewport showed when it began, through
 /// the orders of events that interrupt it. 100 rows of 40 px scrolled to 2,000, row 50 on top,
 /// take a delegate answering 80 px:

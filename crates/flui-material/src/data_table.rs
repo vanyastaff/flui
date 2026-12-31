@@ -15,13 +15,16 @@
 use std::rc::Rc;
 
 use flui_sdk::foundation::{CreationSite, ViewKey};
+use flui_sdk::geometry::Axis;
 use flui_sdk::painting::styling::{Color, DecorationGeometry};
 use flui_sdk::painting::typography::TextStyle;
 use flui_sdk::rendering::TableCellVerticalAlignment;
 use flui_sdk::rendering::objects::TrackSize;
 use flui_sdk::view::handler::{event_callback, value_callback};
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{Container, SizedBox, Table, TableRow, WidgetStateProperty};
+use flui_sdk::widgets::{
+    Container, ScrollView, SingleChildScrollView, SizedBox, Table, TableRow, WidgetStateProperty,
+};
 
 use crate::material::Material;
 use crate::theme_data::DataTableThemeData;
@@ -225,11 +228,11 @@ impl DataRow {
 ///
 /// | Token | Value |
 /// |---|---|
-/// | heading row height | `56.0` |
+/// | heading row least height | `56.0` |
 /// | horizontal margin | `24.0` |
 /// | column spacing | `56.0` |
 /// | divider thickness | `1.0` |
-/// | data row min/max height | minimum interactive dimension, `48.0` |
+/// | data row least height | minimum interactive dimension, `48.0` |
 /// | heading text style | `TextTheme.titleSmall` |
 /// | data text style | `TextTheme.bodyMedium` |
 /// | selected row color | `colorScheme.primary` @ `8%` opacity |
@@ -256,6 +259,16 @@ impl DataRow {
 /// The ambient [`Directionality`](flui_sdk::widgets::Directionality) orders the columns from its start edge, so the
 /// checkbox column leads on the right in RTL, and each cell's padding and
 /// alignment name the start and end edges rather than left and right.
+///
+/// # Room: rows grow, then the table scrolls
+///
+/// A cell's text wraps in its column and its row grows with it, at a larger text scale too, unless
+/// [`DataTable::data_row_max_height`] or [`DataTable::heading_row_height`] says how tall a row is.
+/// Once the columns are as narrow as their longest words and the table is still wider than its
+/// room, it is scrolled sideways inside its decoration, and so is a table of fixed columns that do
+/// not fit. Flutter 3.50.4's `DataTable` keeps its rows 48 high and leaves the scroll view around it
+/// to the application. A [`TrackSize::Flex`] or a [`TrackSize::Fraction`] column takes a share of
+/// the room and counts for nothing in the least width, whatever its text.
 ///
 /// # Selection: tristate heading checkbox
 ///
@@ -407,7 +420,7 @@ impl DataTable {
         self
     }
 
-    /// Overrides each data row's maximum height.
+    /// Overrides each data row's maximum height. Without one a row is as tall as its tallest cell.
     #[must_use]
     pub fn data_row_max_height(mut self, height: f64) -> Self {
         self.style.data_row_max_height = Some(height);
@@ -428,7 +441,8 @@ impl DataTable {
         self
     }
 
-    /// Overrides the heading row's height.
+    /// Overrides the heading row's height. Without one it is as tall as its tallest label, and at
+    /// least `56.0`.
     #[must_use]
     pub fn heading_row_height(mut self, height: f64) -> Self {
         self.style.heading_row_height = Some(height);
@@ -524,14 +538,21 @@ impl StatelessView for DataTable {
             .collect();
         let table = Table::new(rows)
             .column_widths(look.tracks().into_iter().enumerate())
-            .default_vertical_alignment(TableCellVerticalAlignment::Middle);
+            // Each cell is as tall as its row, so a tap anywhere in the row lands on one.
+            .default_vertical_alignment(TableCellVerticalAlignment::IntrinsicHeight);
 
         let material = Material::new().color(Color::TRANSPARENT).child(table);
         let mut container = Container::new();
         if let Some(decoration) = look.style.decoration {
             container = container.decoration(decoration);
         }
-        container.child(material)
+        // Its text wraps in the room it is given, and past the least width of its columns it is
+        // scrolled inside its decoration.
+        let scrolled = SingleChildScrollView::new()
+            .scroll_direction(Axis::Horizontal)
+            .wraps_first(true)
+            .child(material);
+        container.child(scrolled)
     }
 }
 

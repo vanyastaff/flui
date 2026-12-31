@@ -57,11 +57,16 @@ fn scene(images: &[&Image], shift: f64) -> Scene {
 /// either slot counts any. In a build whose `flui-painting` decodes `ASTC`,
 /// its two levels decode in that first frame instead.
 ///
-/// Red-check: drop the refusals no frame drew at each frame end and every
-/// frame of the first slot warns and reports a refusal; leave
-/// `ktx2_images_refused` or `ktx2_levels_decoded` out of
-/// `PainterReports::report` and the first report counts none; log a refused
-/// load at the draw site and every frame logs a load error.
+/// A refusal dropped at a frame's end, or a refused load logged where it is drawn, shows
+/// only in a build that refuses `ASTC`, one without `ktx2-software-decode`.
+///
+/// Red-check: leave `ktx2_levels_decoded` out of `PainterReports::report` and the first
+/// report counts none.
+///
+/// ```diff
+/// src/frame/painter_reports.rs
+/// -        recorded.ktx2_levels_decoded = since.ktx2_levels_decoded;
+/// ```
 #[test]
 fn a_refusal_stands_across_the_frames_of_every_slot_and_is_reported_once() {
     let refuses = !Ktx2Format::Astc4x4RgbaUnorm.supports_cpu_decode();

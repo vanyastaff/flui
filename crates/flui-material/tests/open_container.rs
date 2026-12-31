@@ -14,14 +14,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use common::{LaidOut, lay_out_animated, tight};
 use flui_material::{CloseAction, ContainerTransition, MaterialApp, OpenAction, OpenContainer};
-use flui_sdk::animation::{Curve, MotionOverride, Vsync, curves};
+use flui_protocol::geometry::LogicalPoint;
+use flui_sdk::animation::{Curve, MotionOverride, curves};
 use flui_sdk::geometry::{EdgeInsets, Point, RRect, Radius};
 use flui_sdk::painting::styling::{BorderRadius, Color};
 use flui_sdk::painting::{Alignment, DrawOp};
 use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisSize};
-use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::navigation::{RouteParseError, RoutePath};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
@@ -29,6 +28,8 @@ use flui_sdk::widgets::{
     ScrollView, Semantics, SingleChildScrollView, SizedBox, Transform,
 };
 use flui_testing::a11y::{Action, ActionRequest, TreeId};
+use flui_testing::scenario::gesture::tap_at;
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find, matcher};
 
 const WIDTH: f64 = 400.0;
 const HEIGHT: f64 = 800.0;
@@ -59,8 +60,7 @@ struct Rig {
     inset: f64,
     /// The app's scale, from [`Setup::scale`].
     scale: f64,
-    app: LaidOut,
-    registry: Vsync,
+    app: Tester,
     scroll: ScrollController,
     results: Rc<RefCell<Vec<Closed>>>,
     close: Rc<RefCell<Option<CloseAction<i32>>>>,
@@ -142,7 +142,6 @@ fn rig_with(setup: Setup) -> Rig {
         scale,
         curve,
     } = setup;
-    let registry = Vsync::new();
     let scroll = ScrollController::new();
     let results = Rc::new(RefCell::new(Vec::new()));
     let close_slot = Rc::new(RefCell::new(None));
@@ -226,22 +225,17 @@ fn rig_with(setup: Setup) -> Rig {
         // position and its containers survive.
         MaterialApp::new(home).into_view().boxed()
     };
-    let app = lay_out_animated(
-        VsyncScope::new(
-            registry.clone(),
-            Transform::scale(scale, scale)
-                .alignment(Alignment::TOP_LEFT)
-                .child(Padding::new(EdgeInsets::new(inset, 0.0, 0.0, 0.0)).child(app)),
-        ),
-        tight(WIDTH, HEIGHT),
-        registry.clone(),
+    let app = Tester::mount_in(
+        Transform::scale(scale, scale)
+            .alignment(Alignment::TOP_LEFT)
+            .child(Padding::new(EdgeInsets::new(inset, 0.0, 0.0, 0.0)).child(app)),
+        TestWindow::new(WindowSpec::new(WIDTH as u32, HEIGHT as u32)),
     );
     Rig {
         home: home_slot,
         inset,
         scale,
         app,
-        registry,
         scroll,
         results,
         close: close_slot,
@@ -250,21 +244,19 @@ fn rig_with(setup: Setup) -> Rig {
 }
 
 impl Rig {
-    /// Tap the closed container and anchor the route's clock.
+    /// Tap the closed container: the frame that delivers the lift anchors the route.s clock.
     fn open(&mut self) {
         let (x, y) = (
             self.scale * (CLOSED_LEFT + CLOSED_WIDTH / 2.0),
             self.scale * (self.inset + CLOSED_TOP + CLOSED_HEIGHT / 2.0),
         );
-        self.app.dispatch_pointer_down(x, y);
-        self.app.dispatch_pointer_up(x, y);
-        self.app.pump_for(Duration::ZERO);
+        self.app.perform(&tap_at(LogicalPoint::new(x, y)));
     }
 
     /// Run the entrance to its end.
     fn settle(&mut self) {
         self.app.pump_for(ms(300));
-        self.app.tick();
+        self.app.pump();
     }
 
     /// Run the exit to its end, then the frames the route's removal and the
@@ -272,7 +264,7 @@ impl Rig {
     fn finish_exit(&mut self) {
         self.app.pump_for(ms(300));
         for _ in 0..3 {
-            self.app.tick();
+            self.app.pump();
         }
     }
 
@@ -280,7 +272,7 @@ impl Rig {
     fn dismiss(&mut self) {
         let close = self.close.borrow().clone().expect("the page was built");
         assert!(close.close(), "the page is the current route");
-        self.app.pump_for(Duration::ZERO);
+        self.app.pump();
     }
 
     /// How many routes are up: the home page alone, or the open page over it.
@@ -295,27 +287,31 @@ impl Rig {
     }
 }
 
-fn assert_page_settled(rig: &Rig) {
-    let page = sample_of(&rig.app, PAGE).expect("the page is painted");
+fn assert_page_settled(rig: &mut Rig) {
+    let page = sample_of(&mut rig.app, PAGE).expect("the page is painted");
     close(page.left, 0.0, PX, "settled left");
     close(page.top, 0.0, PX, "settled top");
     close(page.scale, 1.0, EPS, "settled scale");
     close(page.alpha, 1.0, EPS, "settled alpha");
-    assert!(!rig.registry.has_running(), "the transition has finished");
+    assert!(
+        !rig.app.freeze_at(Duration::ZERO).ticking(),
+        "the transition has finished"
+    );
 }
 
 /// The closed content is back where it was, fully opaque, and the page is gone.
-fn assert_closed_again(rig: &Rig) {
-    let content = sample_of(&rig.app, CLOSED_CONTENT).expect("the closed content is painted");
+fn assert_closed_again(rig: &mut Rig) {
+    let content = sample_of(&mut rig.app, CLOSED_CONTENT).expect("the closed content is painted");
     close(content.left, CLOSED_LEFT, PX, "closed left");
     close(content.top, CLOSED_TOP, PX, "closed top");
     close(content.alpha, 1.0, EPS, "closed alpha");
-    assert!(sample_of(&rig.app, PAGE).is_none(), "the page is gone");
+    assert!(sample_of(&mut rig.app, PAGE).is_none(), "the page is gone");
 }
 
 /// The outline the morph's surface paints in `color`, in its own coordinates.
-fn surface_outline(app: &LaidOut, color: Color) -> Option<RRect> {
-    app.draw_ops()
+fn surface_outline(app: &mut Tester, color: Color) -> Option<RRect> {
+    app.frame()
+        .draw_list()
         .into_iter()
         .find_map(|command| match &command.op {
             DrawOp::RRect { rrect, paint } if paint.color == color => {
@@ -326,8 +322,9 @@ fn surface_outline(app: &LaidOut, color: Color) -> Option<RRect> {
 }
 
 /// The elevation of the first shadow in the scene.
-fn shadow_elevation(app: &LaidOut) -> Option<f64> {
-    app.draw_ops()
+fn shadow_elevation(app: &mut Tester) -> Option<f64> {
+    app.frame()
+        .draw_list()
         .into_iter()
         .find_map(|command| match command.op {
             DrawOp::Shadow { elevation, .. } => Some(elevation),
@@ -345,7 +342,7 @@ fn eased(raw: f64) -> f64 {
 /// sits below it does not move.
 fn half_time_rect_is_between_and_the_placeholder_keeps_size() {
     let mut rig = rig(ContainerTransition::Fade);
-    let marker = sample_of(&rig.app, MARKER).expect("the marker is painted");
+    let marker = sample_of(&mut rig.app, MARKER).expect("the marker is painted");
     close(marker.top, CLOSED_TOP + CLOSED_HEIGHT, PX, "marker below");
 
     rig.open();
@@ -353,7 +350,7 @@ fn half_time_rect_is_between_and_the_placeholder_keeps_size() {
     let t = eased(0.5);
     assert!(0.3 < t && t < 0.9, "the curve is not linear here: {t}");
 
-    let page = sample_of(&rig.app, PAGE).expect("the page is painted mid-flight");
+    let page = sample_of(&mut rig.app, PAGE).expect("the page is painted mid-flight");
     assert!(
         0.0 < page.left && page.left < CLOSED_LEFT,
         "left is between: {}",
@@ -389,7 +386,7 @@ fn half_time_rect_is_between_and_the_placeholder_keeps_size() {
         "width follows the curve",
     );
 
-    let marker = sample_of(&rig.app, MARKER).expect("the marker is painted");
+    let marker = sample_of(&mut rig.app, MARKER).expect("the marker is painted");
     close(
         marker.top,
         CLOSED_TOP + CLOSED_HEIGHT,
@@ -399,12 +396,13 @@ fn half_time_rect_is_between_and_the_placeholder_keeps_size() {
     close(marker.left, 0.0, PX, "the marker's left");
 
     let color = Color::lerp(CLOSED_SURFACE, OPEN_SURFACE, t);
-    let outline = surface_outline(&rig.app, color).expect("the surface paints its morphed colour");
+    let outline =
+        surface_outline(&mut rig.app, color).expect("the surface paints its morphed colour");
     assert!(
-        surface_outline(&rig.app, CLOSED_SURFACE).is_none(),
+        surface_outline(&mut rig.app, CLOSED_SURFACE).is_none(),
         "the closed surface is not drawn beside the morph"
     );
-    let elevation = shadow_elevation(&rig.app).expect("the surface casts a shadow");
+    let elevation = shadow_elevation(&mut rig.app).expect("the surface casts a shadow");
     close(
         elevation,
         CLOSED_ELEVATION * (1.0 - t),
@@ -425,8 +423,9 @@ fn half_time_rect_is_between_and_the_placeholder_keeps_size() {
     );
 
     rig.app.pump_for(ms(150));
-    rig.app.tick();
-    assert_page_settled(&rig);
+    rig.app.pump();
+    assert_page_settled(&mut rig);
+    rig.app.finish();
 }
 
 /// The fade schedules: the closed copy and the open page trade places on the
@@ -440,7 +439,7 @@ fn the_transitions_fade_content_on_their_own_schedules() {
         rig.open();
         rig.app.pump_for(ms(30));
         let early = eased(0.1);
-        let closed = sample_of(&rig.app, CLOSED_CONTENT).expect("the closed copy is painted");
+        let closed = sample_of(&mut rig.app, CLOSED_CONTENT).expect("the closed copy is painted");
         close(
             closed.alpha,
             1.0 - early / closed_end,
@@ -454,7 +453,7 @@ fn the_transitions_fade_content_on_their_own_schedules() {
 
         rig.app.pump_for(ms(120));
         let late = eased(0.5);
-        let page = sample_of(&rig.app, PAGE).expect("the page is painted");
+        let page = sample_of(&mut rig.app, PAGE).expect("the page is painted");
         close(
             page.alpha,
             (late - open_start) / (1.0 - open_start),
@@ -462,9 +461,10 @@ fn the_transitions_fade_content_on_their_own_schedules() {
             &format!("{transition:?}: the open page fades in"),
         );
         assert!(
-            sample_of(&rig.app, CLOSED_CONTENT).is_none(),
+            sample_of(&mut rig.app, CLOSED_CONTENT).is_none(),
             "{transition:?}: the closed copy is gone by half time"
         );
+        rig.app.finish();
     }
 }
 
@@ -474,16 +474,16 @@ fn pop_with_a_result_resolves_on_closed() {
     let mut rig = rig(ContainerTransition::Fade);
     rig.open();
     rig.settle();
-    assert_page_settled(&rig);
+    assert_page_settled(&mut rig);
 
     let close_action = rig.close.borrow().clone().expect("the page was built");
     assert!(close_action.close_with(7));
-    rig.app.pump_for(Duration::ZERO);
+    rig.app.pump();
     // The route has resolved its result, but the exit morph is still on
     // screen: the result waits until the source is back.
     rig.app.pump_for(ms(150));
     assert!(
-        sample_of(&rig.app, CLOSED_CONTENT).is_some(),
+        sample_of(&mut rig.app, CLOSED_CONTENT).is_some(),
         "the exit is still running"
     );
     assert!(
@@ -493,7 +493,7 @@ fn pop_with_a_result_resolves_on_closed() {
     rig.app.pump_for(ms(150));
     rig.finish_exit();
     assert_eq!(*rig.results.borrow(), vec![Some(7)], "the result arrives");
-    assert_closed_again(&rig);
+    assert_closed_again(&mut rig);
     assert_eq!(rig.routes(), 1, "the page left the navigator");
 
     rig.open();
@@ -501,7 +501,8 @@ fn pop_with_a_result_resolves_on_closed() {
     rig.dismiss();
     rig.finish_exit();
     assert_eq!(*rig.results.borrow(), vec![Some(7), None]);
-    assert_closed_again(&rig);
+    assert_closed_again(&mut rig);
+    rig.app.finish();
 }
 
 /// The exit runs the same curve flipped: halfway back the rect is near the
@@ -513,7 +514,7 @@ fn the_exit_runs_the_curve_flipped() {
     rig.dismiss();
     rig.app.pump_for(ms(150));
     let t = 1.0 - eased(0.5);
-    let page = sample_of(&rig.app, PAGE).expect("the page is painted on the way back");
+    let page = sample_of(&mut rig.app, PAGE).expect("the page is painted on the way back");
     close(
         page.left,
         CLOSED_LEFT * (1.0 - t),
@@ -526,6 +527,7 @@ fn the_exit_runs_the_curve_flipped() {
         "more than halfway back at half time: {}",
         page.left
     );
+    rig.app.finish();
 }
 
 /// Scrolling the source while the page covers it moves where the exit lands:
@@ -544,7 +546,7 @@ fn scrolling_between_push_and_pop_moves_the_reverse_end() {
     // surface's top.
     let t = 1.0 - eased(0.95);
     let copy =
-        sample_of(&rig.app, CLOSED_CONTENT).expect("the closed copy is painted near the end");
+        sample_of(&mut rig.app, CLOSED_CONTENT).expect("the closed copy is painted near the end");
     close(
         copy.top,
         (CLOSED_TOP - shift) * (1.0 - t),
@@ -558,34 +560,36 @@ fn scrolling_between_push_and_pop_moves_the_reverse_end() {
     );
 
     rig.app.pump_for(ms(15));
-    rig.app.tick();
-    let content = sample_of(&rig.app, CLOSED_CONTENT).expect("the closed content is back");
+    rig.app.pump();
+    let content = sample_of(&mut rig.app, CLOSED_CONTENT).expect("the closed content is back");
     close(
         content.top,
         CLOSED_TOP - shift,
         PX,
         "it lands where it scrolled to",
     );
+    rig.app.finish();
 }
 
 /// Under reduced motion both directions settle on their first frame.
 fn reduced_motion_settles_on_the_first_frame() {
     let mut rig = rig(ContainerTransition::Fade);
-    rig.app.set_motion_override(MotionOverride::Reduce);
+    rig.app.platform().set_motion(MotionOverride::Reduce);
     rig.open();
-    rig.app.tick();
-    assert_page_settled(&rig);
+    rig.app.pump();
+    assert_page_settled(&mut rig);
 
     // The exit settles on its first frame too: the route has left by the next
     // one, with no time elapsed. (The tap's 100 ms pressed-state delay, paused
     // while the source was offstage, is a timer, not motion, so it keeps running.)
     rig.dismiss();
-    rig.app.tick();
+    rig.app.pump();
     assert_eq!(rig.routes(), 1, "the exit settled on its first frame");
-    assert!(sample_of(&rig.app, PAGE).is_none(), "the page is gone");
+    assert!(sample_of(&mut rig.app, PAGE).is_none(), "the page is gone");
     rig.finish_exit();
-    assert_closed_again(&rig);
+    assert_closed_again(&mut rig);
     assert_eq!(*rig.results.borrow(), vec![None]);
+    rig.app.finish();
 }
 
 /// The closed container is one button; while the page flies neither the frozen
@@ -593,10 +597,9 @@ fn reduced_motion_settles_on_the_first_frame() {
 /// opens the page with a click.
 fn the_closed_container_is_a_button_and_one_surface_is_announced() {
     let mut rig = rig(ContainerTransition::Fade);
-    rig.app.enable_semantics();
-    rig.app.pump_for(Duration::ZERO);
+    rig.app.pump();
 
-    let tree = rig.app.a11y_tree().expect("semantics enabled");
+    let tree = rig.app.platform().accessibility_tree();
     let buttons = tree.find_all_by_label(CLOSED_LABEL);
     assert_eq!(buttons.len(), 1, "{}", tree.describe());
     assert_eq!(buttons[0].role(), flui_testing::a11y::Role::Button);
@@ -604,7 +607,7 @@ fn the_closed_container_is_a_button_and_one_surface_is_announced() {
     let id = buttons[0].id();
     // The second is asked for before a frame shows what the first did.
     for expected in [ActionOutcome::Performed, ActionOutcome::NotPerformed] {
-        let did = rig.app.invoke_semantics_action(ActionRequest {
+        let did = rig.app.platform().accessibility_action(ActionRequest {
             action: Action::Click,
             target_tree: TreeId::ROOT,
             target_node: id,
@@ -612,11 +615,11 @@ fn the_closed_container_is_a_button_and_one_surface_is_announced() {
         });
         assert_eq!(did.expect("the button accepts a click"), expected);
     }
-    rig.app.pump_for(Duration::ZERO);
+    rig.app.pump();
     rig.app.pump_for(ms(150));
     assert_eq!(rig.routes(), 2, "the click opened the page");
 
-    let tree = rig.app.a11y_tree().expect("semantics enabled");
+    let tree = rig.app.platform().accessibility_tree();
     assert!(
         tree.find_all_by_label(CLOSED_LABEL).is_empty(),
         "neither the frozen source nor the closed copy is announced: {}",
@@ -630,16 +633,17 @@ fn the_closed_container_is_a_button_and_one_surface_is_announced() {
     );
 
     rig.app.pump_for(ms(150));
-    rig.app.tick();
+    rig.app.pump();
     rig.dismiss();
     rig.finish_exit();
-    let tree = rig.app.a11y_tree().expect("semantics enabled");
+    let tree = rig.app.platform().accessibility_tree();
     assert_eq!(
         tree.find_all_by_label(CLOSED_LABEL).len(),
         1,
         "the button is back: {}",
         tree.describe()
     );
+    rig.app.finish();
 }
 
 /// With the navigator below the window's origin, the frame the page is pushed
@@ -651,7 +655,7 @@ fn the_first_frame_keeps_the_source_in_place_under_an_offset_navigator() {
         inset,
         ..Setup::new(ContainerTransition::Fade)
     });
-    let content = sample_of(&rig.app, CLOSED_CONTENT).expect("the closed content is painted");
+    let content = sample_of(&mut rig.app, CLOSED_CONTENT).expect("the closed content is painted");
     close(
         content.top,
         inset + CLOSED_TOP,
@@ -660,7 +664,7 @@ fn the_first_frame_keeps_the_source_in_place_under_an_offset_navigator() {
     );
 
     rig.open();
-    let content = sample_of(&rig.app, CLOSED_CONTENT).expect("the closed content is painted");
+    let content = sample_of(&mut rig.app, CLOSED_CONTENT).expect("the closed content is painted");
     close(
         content.top,
         inset + CLOSED_TOP,
@@ -671,13 +675,14 @@ fn the_first_frame_keeps_the_source_in_place_under_an_offset_navigator() {
 
     rig.app.pump_for(ms(150));
     let t = eased(0.5);
-    let page = sample_of(&rig.app, PAGE).expect("the page is painted mid-flight");
+    let page = sample_of(&mut rig.app, PAGE).expect("the page is painted mid-flight");
     close(
         page.top,
         inset + CLOSED_TOP * (1.0 - t),
         PX,
         "the morph runs from the source's rect inside the navigator",
     );
+    rig.app.finish();
 }
 
 /// Under a scale above the navigator, the morph runs from where the source
@@ -689,7 +694,7 @@ fn a_scaled_navigator_morphs_from_the_source_as_it_appears() {
         scale,
         ..Setup::new(ContainerTransition::Fade)
     });
-    let content = sample_of(&rig.app, CLOSED_CONTENT).expect("the closed content is painted");
+    let content = sample_of(&mut rig.app, CLOSED_CONTENT).expect("the closed content is painted");
     close(
         content.left,
         scale * CLOSED_LEFT,
@@ -701,7 +706,7 @@ fn a_scaled_navigator_morphs_from_the_source_as_it_appears() {
     rig.open();
     rig.app.pump_for(ms(150));
     let t = eased(0.5);
-    let page = sample_of(&rig.app, PAGE).expect("the page is painted mid-flight");
+    let page = sample_of(&mut rig.app, PAGE).expect("the page is painted mid-flight");
     close(
         page.left,
         scale * CLOSED_LEFT * (1.0 - t),
@@ -721,6 +726,7 @@ fn a_scaled_navigator_morphs_from_the_source_as_it_appears() {
         EPS,
         "width from the source as it appears",
     );
+    rig.app.finish();
 }
 
 /// A custom curve may return any finite value. One that spikes to the edge of
@@ -736,7 +742,7 @@ fn a_spiking_curve_keeps_the_geometry_finite() {
     });
     rig.open();
     rig.app.pump_for(ms(150));
-    let page = sample_of(&rig.app, PAGE).expect("the page is painted at the bounded overshoot");
+    let page = sample_of(&mut rig.app, PAGE).expect("the page is painted at the bounded overshoot");
     for (value, what) in [
         (page.left, "left"),
         (page.top, "top"),
@@ -747,8 +753,9 @@ fn a_spiking_curve_keeps_the_geometry_finite() {
     assert!(page.scale > 1.0, "drawn past the open rect: {}", page.scale);
 
     rig.app.pump_for(ms(150));
-    rig.app.tick();
-    assert_page_settled(&rig);
+    rig.app.pump();
+    assert_page_settled(&mut rig);
+    rig.app.finish();
 }
 
 /// A zero duration settles the route before the morph mounts, so no animation
@@ -760,18 +767,19 @@ fn a_zero_duration_opens_at_once() {
         ..Setup::new(ContainerTransition::Fade)
     });
     rig.open();
-    rig.app.tick();
-    rig.app.tick();
-    assert_page_settled(&rig);
+    rig.app.pump();
+    rig.app.pump();
+    assert_page_settled(&mut rig);
     assert!(
-        sample_of(&rig.app, CLOSED_CONTENT).is_none(),
+        sample_of(&mut rig.app, CLOSED_CONTENT).is_none(),
         "the source is frozen under the page"
     );
 
     rig.dismiss();
     rig.finish_exit();
-    assert_closed_again(&rig);
+    assert_closed_again(&mut rig);
     assert_eq!(*rig.results.borrow(), vec![None]);
+    rig.app.finish();
 }
 
 /// Under a `Router`, the container opens its page as a popup over the
@@ -788,7 +796,7 @@ fn it_opens_under_a_router() {
     rig.open();
     assert_eq!(rig.routes(), 2, "the page was pushed");
     rig.app.pump_for(ms(150));
-    let page = sample_of(&rig.app, PAGE).expect("the page is painted mid-flight");
+    let page = sample_of(&mut rig.app, PAGE).expect("the page is painted mid-flight");
     assert!(
         0.0 < page.top && page.top < CLOSED_TOP,
         "the page morphs: {}",
@@ -798,10 +806,23 @@ fn it_opens_under_a_router() {
     rig.settle();
     let close_action = rig.close.borrow().clone().expect("the page was built");
     assert!(close_action.close_with(3));
-    rig.app.pump_for(Duration::ZERO);
+    rig.app.pump();
     rig.finish_exit();
     assert_eq!(*rig.results.borrow(), vec![Some(3)]);
-    assert_closed_again(&rig);
+    assert_closed_again(&mut rig);
+    rig.app.finish();
+}
+
+/// The closed container takes the keyboard focus, and Enter opens its page.
+fn a_key_opens_the_closed_container() {
+    let mut rig = rig(ContainerTransition::Fade);
+    rig.app.press_keys(&["Tab"]);
+    rig.app
+        .expect(&find::button(CLOSED_LABEL), matcher::focused());
+    rig.app.press_keys(&["Enter"]);
+    rig.settle();
+    assert_eq!(rig.routes(), 2, "Enter opened the page");
+    rig.app.finish();
 }
 
 /// A container that is not tappable is announced by its label but is no
@@ -812,10 +833,9 @@ fn an_untappable_container_is_no_button() {
         tappable: false,
         ..Setup::new(ContainerTransition::Fade)
     });
-    rig.app.enable_semantics();
-    rig.app.pump_for(Duration::ZERO);
+    rig.app.pump();
 
-    let tree = rig.app.a11y_tree().expect("semantics enabled");
+    let tree = rig.app.platform().accessibility_tree();
     let nodes = tree.find_all_by_label(CLOSED_LABEL);
     assert_eq!(nodes.len(), 1, "{}", tree.describe());
     assert_ne!(nodes[0].role(), flui_testing::a11y::Role::Button);
@@ -827,8 +847,9 @@ fn an_untappable_container_is_no_button() {
 
     let action = rig.open.borrow().clone().expect("the closed content built");
     action.open();
-    rig.app.pump_for(Duration::ZERO);
+    rig.app.pump();
     assert_eq!(rig.routes(), 2, "its OpenAction does");
+    rig.app.finish();
 }
 
 /// While the page is open the source cannot open a second one, whether the
@@ -843,25 +864,28 @@ fn the_page_opens_once() {
 
     action.open();
     action.open();
-    rig.app.dispatch_pointer_down(150.0, 160.0);
-    rig.app.dispatch_pointer_up(150.0, 160.0);
+    rig.app.perform(&tap_at(LogicalPoint::new(150.0, 160.0)));
     rig.app.pump_for(ms(16));
     assert_eq!(rig.routes(), 2, "no second page opened");
 
     rig.app.pump_for(ms(300));
-    rig.app.tick();
+    rig.app.pump();
     rig.dismiss();
     rig.finish_exit();
     action.open();
-    rig.app.pump_for(Duration::ZERO);
+    rig.app.pump();
     assert_eq!(rig.routes(), 2, "the page opens again once it has closed");
+    rig.app.finish();
 }
 
 /// Every `OpenContainer` row.
 ///
-/// Stays on the widget harness: the rows read the alpha the page and the
-/// closed content are composited at, and the scenario tester's draw list
-/// places a command through the layers above it without their opacity.
+/// Red-check: name a node around the button, not the button.
+/// ```diff
+/// src/open_container.rs
+/// -        let mut semantics = Semantics::new().container(!view.tappable);
+/// +        let mut semantics = Semantics::new().container(true);
+/// ```
 pub fn open_container_morph_by_scenario() {
     common::run_cases(&[
         (
@@ -884,6 +908,7 @@ pub fn open_container_morph_by_scenario() {
             the_closed_container_is_a_button_and_one_surface_is_announced,
         ),
         ("opens once", the_page_opens_once),
+        ("key", a_key_opens_the_closed_container),
         ("untappable", an_untappable_container_is_no_button),
         (
             "offset navigator",

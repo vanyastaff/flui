@@ -7,6 +7,8 @@
 #     budget, an exemption, a new `#[ignore]`, fewer tests in a file (item 14);
 #   - each mutant of the change's own lines that survived or that no test reached (item 10), from a
 #     cargo-gamma run in a worktree of its own, as docs/testing.md "A change's own lines" sets out;
+#   - each break of the code that a comment of the change names and its test does not notice (item
+#     10): only the breaks the change wrote are tried, and one that was never run is found here;
 #   - a review record for the author to fill in once the review ends: who read the change, in how
 #     many rounds, and the tokens the reads cost.
 #
@@ -21,11 +23,14 @@
 #   tools/preflight.sh --test-package <crate>  a crate whose tests also judge the mutants, beside the
 #                                            crates that own the changed lines (repeat it)
 #   tools/preflight.sh --no-mutants          no mutation run (a change with no `src/` Rust has none)
+#   tools/preflight.sh --no-breaks           the tests' breaks are not tried, and the report says how
+#                                            many the change wrote
 #   tools/preflight.sh --allow-dirty         allow uncommitted or untracked working-tree files
 set -euo pipefail
 
 since=''
 no_mutants=0
+no_breaks=0
 allow_dirty=0
 test_packages=()
 while [ $# -gt 0 ]; do
@@ -33,6 +38,7 @@ while [ $# -gt 0 ]; do
     --since) since="${2:?--since needs a commit}"; shift 2 ;;
     --test-package) test_packages+=(--test-package "${2:?--test-package needs a crate}"); shift 2 ;;
     --no-mutants) no_mutants=1; shift ;;
+    --no-breaks) no_breaks=1; shift ;;
     --allow-dirty) allow_dirty=1; shift ;;
     -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
     *) echo "preflight: unknown argument $1" >&2; exit 2 ;;
@@ -176,6 +182,11 @@ report_body() {
   mutants
   echo
 
+  echo "### Breaks the tests name"
+  echo
+  breaks
+  echo
+
   # Read once the review ends, so a later look at the reports can tell fewer findings from fewer
   # reads (#3456).
   echo "### Review record"
@@ -187,6 +198,46 @@ report_body() {
   echo "- Tokens: <the reads' output tokens as the workflow prints them, or \"not counted\">"
 }
 tests_in() { git show "$1:$2" 2>/dev/null | grep -cE '^[[:space:]]*#\[([a-z_]+::)?(test|rstest|test_case|wasm_bindgen_test)\b' || true; }
+
+breaks() {
+  local wrote log tried=() scheduler=()
+  if git diff --quiet "$base" "$head" -- '*.rs'; then
+    echo "None to try: the change touches no Rust source."
+    return
+  fi
+  if cargo heli --version >/dev/null 2>&1; then scheduler=(heli); fi
+  tried=(cargo ${scheduler[@]+"${scheduler[@]}"} run -q --locked -p red-checks -- --since "$base")
+  log="$(cd "$root/.." && pwd)/breaks-${head:0:12}.log"
+  if ! "${tried[@]}" --list > "$log" 2>&1; then
+    echo "The breaks do not read; the end of \`$log\`:"
+    echo
+    echo '```'
+    tail -n 15 "$log"
+    echo '```'
+    return 1
+  fi
+  wrote=$(grep -c ' breaks ' "$log" || true)
+  if [ "$wrote" = 0 ]; then
+    echo "None to try: the change writes no \`Red-check:\` diff."
+    return
+  fi
+  if [ "$no_breaks" = 1 ]; then
+    echo "$wrote written, not tried here (\`--no-breaks\`)."
+    return
+  fi
+  "${tried[@]}" > "$log" 2>&1 || true
+  # The last line counts them; without it the run stopped before its end.
+  if ! grep -qE '^[0-9]+ noticed, [0-9]+ not$' "$log"; then
+    echo "The run stopped before its end; the end of \`$log\`:"
+    echo
+    echo '```'
+    tail -n 15 "$log"
+    echo '```'
+    return 1
+  fi
+  sed -nE '/^ *[0-9.]+ s  .*: noticed$/d; s/^ *[0-9.]+ s  /- /p' "$log"
+  echo "$wrote written: $(tail -n 1 "$log"). A test that does not notice its break pins something else than it says, or a second guard gives the same answer."
+}
 
 mutants() {
   local mutation_paths=':(glob)**/src/**/*.rs' tree log status=0 report_json

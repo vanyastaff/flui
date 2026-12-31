@@ -1,7 +1,7 @@
 //! A value in a field of a configuration, with the track the view states of its motion.
 
 use flui_foundation::panic::FirstPanic;
-use flui_layer::{ColorTrack, TrackTime};
+use flui_layer::{ColorTrack, DecorationTrack, TrackTime};
 
 use super::{Reading, Sampling, Watches};
 use crate::RenderUpdateImpact;
@@ -14,6 +14,12 @@ pub trait Settles: PartialEq + 'static {
 }
 
 impl Settles for ColorTrack {
+    fn is_settled(&self, at: TrackTime) -> bool {
+        self.settles_at() <= at
+    }
+}
+
+impl Settles for DecorationTrack {
     fn is_settled(&self, at: TrackTime) -> bool {
         self.settles_at() <= at
     }
@@ -52,7 +58,10 @@ impl Settles for ColorTrack {
 #[derive(Debug, Clone)]
 pub struct Stated<V, T> {
     value: V,
-    drawn: Drawn<T>,
+    track: Option<T>,
+    /// Whether `track` was drawn to its end. Beside the value, not with the track, so that it lies in
+    /// the padding a value leaves: a configuration holds this field for the few that state a track.
+    settled: bool,
 }
 
 impl<V, T> Stated<V, T> {
@@ -61,7 +70,8 @@ impl<V, T> Stated<V, T> {
     pub const fn new(value: V) -> Self {
         Self {
             value,
-            drawn: Drawn::new(None),
+            track: None,
+            settled: false,
         }
     }
 
@@ -70,7 +80,8 @@ impl<V, T> Stated<V, T> {
     pub fn with_track(self, track: Option<T>) -> Self {
         Self {
             value: self.value,
-            drawn: Drawn::new(track),
+            track,
+            settled: false,
         }
     }
 
@@ -83,7 +94,7 @@ impl<V, T> Stated<V, T> {
     /// The track that is drawn in place of the value, until it settles.
     #[must_use]
     pub fn track(&self) -> Option<&T> {
-        self.drawn.track()
+        self.track.as_ref().filter(|_| !self.settled)
     }
 
     /// The value and the track drawn in its place.
@@ -99,40 +110,6 @@ impl<V, T> Stated<V, T> {
 impl<V: Default, T> Default for Stated<V, T> {
     fn default() -> Self {
         Self::new(V::default())
-    }
-}
-
-/// The track of a field, drawn until it settles.
-#[derive(Debug, Clone)]
-pub(super) struct Drawn<T> {
-    track: Option<T>,
-    /// Whether `track` was drawn to its end.
-    settled: bool,
-}
-
-impl<T> Drawn<T> {
-    pub(super) const fn new(track: Option<T>) -> Self {
-        Self {
-            track,
-            settled: false,
-        }
-    }
-
-    /// The track, until it settled.
-    pub(super) fn track(&self) -> Option<&T> {
-        self.track.as_ref().filter(|_| !self.settled)
-    }
-
-    /// Leaves the track out from now on, stated again or not.
-    pub(super) const fn settle(&mut self) {
-        self.settled = true;
-    }
-}
-
-impl<T: PartialEq> Drawn<T> {
-    /// Whether `next` states the track this one does. One drawn to its end is not drawn again.
-    pub(super) fn states_the_same(&self, next: &Self) -> bool {
-        self.track == next.track
     }
 }
 
@@ -169,7 +146,8 @@ where
     /// Takes over the value and the track of `next`, and answers what they mark. What was replaced
     /// is left in `next`.
     pub fn update(&mut self, next: &mut Stated<V, T>) -> RenderUpdateImpact {
-        let another_track = !self.field.drawn.states_the_same(&next.drawn);
+        // A track drawn to its end is not drawn again.
+        let another_track = self.field.track != next.track;
         // Asked before anything is taken over: the function is the render object's own.
         let impact = self.judge(
             self.field.reading(),
@@ -184,7 +162,8 @@ where
         );
         std::mem::swap(&mut self.field.value, &mut next.value);
         if another_track {
-            std::mem::swap(&mut self.field.drawn, &mut next.drawn);
+            std::mem::swap(&mut self.field.track, &mut next.track);
+            std::mem::swap(&mut self.field.settled, &mut next.settled);
         }
         impact
     }
@@ -217,7 +196,7 @@ where
         let Some(Some(impact)) = judged else {
             return RenderUpdateImpact::NONE;
         };
-        self.field.drawn.settle();
+        self.field.settled = true;
         impact
     }
 }

@@ -876,10 +876,14 @@ impl<R: Routable> ViewState<Router<R>> for RouterState<R> {
         // then loses none of them.
         let results = std::mem::take(&mut *self.shared.results.borrow_mut());
         let _results = RouterRetiredValues(results.into_iter().map(|(_, result)| result).collect());
-        // The hook and the guard may hold a handle to this router, which would
-        // keep its shared state alive past the unmount; they are retired here,
-        // out of their cells, rather than with the shared state.
+        // The page and the transition builders, the hook and the guard may hold
+        // a handle to this router, which would keep its shared state alive past
+        // the unmount; they are retired here, out of their cells, rather than
+        // with the shared state.
+        let blank: PageBuilder<R> = Rc::new(|_, _| SizedBox::shrink().boxed());
         drop((
+            Terminal::new(self.shared.page.replace(blank)),
+            Terminal::new(self.shared.transitions.take()),
             Terminal::new(self.shared.on_unknown.take()),
             Terminal::new(self.shared.guard.take()),
         ));

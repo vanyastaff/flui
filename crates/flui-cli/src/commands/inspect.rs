@@ -1,4 +1,5 @@
-//! `flui inspect`: open the inspector's window beside a running app, or with a trace of a session.
+//! `flui inspect`: open the inspector's window beside a running app, or with a trace of a session or a
+//! saved time line.
 //!
 //! The inspector (`tools/flui-inspector`) is a FLUI application, so it is built from the sources of
 //! the FLUI that the project depends on: it then speaks the protocol of the project's app.
@@ -9,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use flui_driver::session::Credentials;
+use flui_driver::time_line::TimeLine;
 use flui_protocol::launch::{ENDPOINT_ENV, TOKEN_ENV};
 
 use crate::build::util::cargo::metadata_failed;
@@ -27,6 +29,10 @@ pub(crate) struct InspectArgs {
     /// each, and what the step changed
     #[arg(long, value_name = "DIR", conflicts_with = "session")]
     trace: Option<PathBuf>,
+
+    /// Show the time line that the inspector saved to this file, in place of a running app
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["session", "trace"])]
+    profile: Option<PathBuf>,
 }
 
 /// Builds the inspector and shows it until its window is closed.
@@ -36,6 +42,11 @@ pub(crate) fn execute(args: &InspectArgs) -> CliResult<()> {
         super::drive::trace::open(dir)?;
         let dir = std::path::absolute(dir).context("no working directory")?;
         return show("--trace", dir.as_os_str(), None);
+    }
+    if let Some(file) = &args.profile {
+        TimeLine::open(file).context("no time line to show")?;
+        let file = std::path::absolute(file).context("no working directory")?;
+        return show("--profile", file.as_os_str(), None);
     }
     let app = crate::agent::find(args.session.as_deref())?;
     let file = Credentials::file(args.session.as_deref())

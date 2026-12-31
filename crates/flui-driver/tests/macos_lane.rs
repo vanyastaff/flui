@@ -346,6 +346,11 @@ impl front::Desktop for Stage {
 /// its way is not taken for one that arrived, and one that never stands is refused.
 ///
 /// Red-check: answer the first place read twice in a row and the slide that rests at 766 is where it stands.
+/// ```diff
+/// src/lane/macos/front.rs
+/// -        } else if waited.saturating_sub(since) >= STILL_FOR {
+/// +        } else if true {
+/// ```
 #[test]
 fn a_window_stands_where_it_stops_moving() {
     let stood = |places: &[i32]| {

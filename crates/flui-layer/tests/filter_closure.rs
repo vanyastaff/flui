@@ -6,8 +6,8 @@
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_layer::{BackdropFilterLayer, Closure, ImageFilterLayer, Layer, read_closure};
 use flui_painting::paint::{
-    BlendMode, BlurAxis, BlurKernel, FilterLength, ImageFilter, ImageSampling, ImageTransform,
-    MAX_MORPHOLOGY_RADIUS, TileMode,
+    BlendMode, BlurAxis, BlurKernel, ColorAdjustment, FilterLength, ImageFilter, ImageSampling,
+    ImageTransform, MAX_MORPHOLOGY_RADIUS, TileMode, UnitAmount,
 };
 
 const BOUNDS: Rect<f64> = Rect::from_ltrb(100.0, 100.0, 150.0, 150.0);
@@ -167,6 +167,168 @@ fn a_turned_kernel_reaches_the_box_around_it() {
                 outer.contains_rect(&inner.expand(reach))
                     && inner.expand(reach + 1.5).contains_rect(&outer),
                 "{filter:?} {at} reaches {outer:?} around {inner:?}, not {reach}"
+            );
+        }
+    }
+}
+
+/// The box over `points` as `map` takes them.
+fn box_of(map: &Matrix4, points: impl IntoIterator<Item = (f64, f64)>) -> Rect<f64> {
+    let mut points = points.into_iter().map(|(x, y)| map.transform_point(x, y));
+    let (x, y) = points.next().expect("a point");
+    points.fold(Rect::from_ltrb(x, y, x, y), |held, (x, y)| {
+        held.union(&Rect::from_ltrb(x, y, x, y))
+    })
+}
+
+fn corners(rect: Rect<f64>) -> [(f64, f64); 4] {
+    [
+        (rect.left(), rect.top()),
+        (rect.right(), rect.top()),
+        (rect.left(), rect.bottom()),
+        (rect.right(), rect.bottom()),
+    ]
+}
+
+/// A backdrop that moves what it reads takes every point the move takes a corner of its bounds
+/// to, and no farther than the side that moved most. A kernel after the move spreads by the
+/// moved lengths, and what it spreads is carried back through the move.
+#[test]
+fn a_moving_backdrop_reads_where_its_map_takes_its_bounds() {
+    let turned = Matrix4::translation(7.0, -3.0, 0.0)
+        * Matrix4::rotation_z(0.5)
+        * Matrix4::scaling(3.0, 0.5, 1.0);
+    let sheared = Matrix4::skew_2d(0.6, 0.2);
+    // Leans far enough that a surface axis is led by the other local one.
+    let steep = |x, y| Matrix4::rotation_z(1.2) * Matrix4::scaling(x, y, 1.0);
+    let radius = FilterLength::new(5.0);
+    // The map's first four numbers lean it to one axis or to the other.
+    let (wide, tall) = ([1.6, 0.5, -0.3, 0.7], [0.7, -0.3, 0.5, 1.6]);
+    for (ctm, sampling, [a, b, c, d], shift) in [
+        (
+            Matrix4::IDENTITY,
+            ImageSampling::MITCHELL,
+            wide,
+            (90.0, 0.0),
+        ),
+        (Matrix4::IDENTITY, ImageSampling::Linear, tall, (0.0, 90.0)),
+        (turned, ImageSampling::Linear, wide, (-90.0, 0.0)),
+        (turned, ImageSampling::Nearest, tall, (0.0, 90.0)),
+        (sheared, ImageSampling::MITCHELL, wide, (0.0, -90.0)),
+        (steep(0.5, 3.0), ImageSampling::Linear, wide, (0.0, 90.0)),
+        (steep(3.0, 0.5), ImageSampling::Linear, wide, (90.0, 0.0)),
+    ] {
+        let map =
+            ImageTransform::try_new(a, b, c, d, shift.0, shift.1).expect("a map with an inverse");
+        let [xx, yx, xy, yy, x0, y0] = map.inverse_coefficients();
+        let mut back = Matrix4::IDENTITY;
+        (back.m[0], back.m[1], back.m[4], back.m[5]) = (xx, yx, xy, yy);
+        (back.m[12], back.m[13]) = (x0, y0);
+        let step = ImageFilter::Transform {
+            transform: map,
+            sampling,
+        };
+
+        let writes = box_of(&ctm, corners(BOUNDS));
+        let source = box_of(&(ctm * back), corners(BOUNDS));
+        let moved = (writes.left() - source.left())
+            .max(writes.top() - source.top())
+            .max(source.right() - writes.right())
+            .max(source.bottom() - writes.bottom())
+            .max(0.0);
+
+        let forward = back.try_inverse().expect("a map with an inverse");
+        let [across, down] = ImageFilter::device_radius(radius, &(ctm * forward)).lengths();
+        let kernel = across.ceil().max(down.ceil());
+        let mut around = ctm * back * ctm.try_inverse().expect("a map with an inverse");
+        (around.m[12], around.m[13]) = (0.0, 0.0);
+        let square = Rect::from_ltrb(-kernel, -kernel, kernel, kernel);
+        let spread = box_of(&around, corners(square));
+        let carried = spread.right().max(spread.bottom());
+
+        for (filter, reach) in [
+            (step.clone(), moved),
+            (
+                ImageFilter::Compose(vec![step, ImageFilter::dilate(radius)]),
+                moved + carried,
+            ),
+        ] {
+            let layer = Layer::from(BackdropFilterLayer::new(
+                filter.clone(),
+                BlendMode::SrcOver,
+                BOUNDS,
+            ));
+            let Closure::Bounded { reads, .. } = read_closure(&layer, &ctm, BOUNDS) else {
+                panic!("{filter:?} under {ctm:?} is bounded");
+            };
+            let expected = writes.expand(reach + sampling.reach().max(1.0) + 1.0);
+            assert!(
+                reads.expand(1e-6).contains_rect(&expected)
+                    && expected.expand(1e-6).contains_rect(&reads),
+                "{filter:?} under {ctm:?}: {reads:?}, not {expected:?}"
+            );
+        }
+    }
+}
+
+/// A morphology under an uneven scale reads the farther of its two device radii, and a colour
+/// stage before it takes nothing from what it reads or writes.
+#[test]
+fn a_kernel_reads_its_farther_axis_and_a_colour_stage_adds_nothing() {
+    let ctm = Matrix4::scaling(3.0, 0.5, 1.0);
+    let grey = ImageFilter::color_adjust(ColorAdjustment::Grayscale(UnitAmount::ONE));
+    let dilate = ImageFilter::dilate(FilterLength::new(4.0));
+    let writes = box_of(&ctm, corners(BOUNDS));
+    for filter in [dilate.clone(), ImageFilter::Compose(vec![grey, dilate])] {
+        let backdrop = Layer::from(BackdropFilterLayer::new(
+            filter.clone(),
+            BlendMode::SrcOver,
+            BOUNDS,
+        ));
+        assert_eq!(
+            read_closure(&backdrop, &ctm, BOUNDS),
+            Closure::Bounded {
+                reads: writes.expand(12.0 + 1.0),
+                writes,
+            },
+            "{filter:?} on a backdrop"
+        );
+        let spread = BOUNDS.inflate(12.0, 2.0);
+        assert_eq!(
+            read_closure(
+                &Layer::from(ImageFilterLayer::new(filter.clone())),
+                &ctm,
+                BOUNDS
+            ),
+            Closure::Bounded {
+                reads: spread,
+                writes: spread,
+            },
+            "{filter:?} on a layer"
+        );
+    }
+}
+
+/// Under a map with a perspective no kernel has a bound, whichever cell of the last row makes it
+/// one.
+#[test]
+fn a_kernel_under_a_perspective_has_no_bound() {
+    for (cell, value) in [(3, 0.001), (7, 0.001), (15, 2.0)] {
+        let mut ctm = Matrix4::IDENTITY;
+        ctm.m[cell] = value;
+        let dilate = ImageFilter::dilate(FilterLength::new(4.0));
+        for layer in [
+            Layer::from(BackdropFilterLayer::new(
+                dilate.clone(),
+                BlendMode::SrcOver,
+                BOUNDS,
+            )),
+            Layer::from(ImageFilterLayer::new(dilate)),
+        ] {
+            assert_eq!(
+                read_closure(&layer, &ctm, BOUNDS),
+                Closure::Unbounded,
+                "cell {cell}: {layer:?}"
             );
         }
     }

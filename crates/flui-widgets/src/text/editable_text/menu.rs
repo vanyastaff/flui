@@ -15,7 +15,7 @@ use flui_foundation::geometry::Offset;
 use flui_painting::typography::TextPosition;
 use flui_view::prelude::*;
 
-use flui_interaction::focus::FocusNode;
+use flui_interaction::focus::{FocusCause, FocusNode};
 use flui_platform::text::store::OwnerCalls;
 
 use super::{CompositionCommit, EditableText};
@@ -87,7 +87,7 @@ pub(super) fn secondary_press(
     let mut calls = OwnerCalls::new();
     commit.run(&mut calls);
     calls.run(|| {
-        let _ = focus_node.request_focus();
+        let _ = focus_node.request_focus_with(FocusCause::Press);
     });
     let controller = controller.borrow().clone();
     let selection = controller.selection();

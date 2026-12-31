@@ -514,8 +514,14 @@ fn every_location_request_and_back_gesture_reaches_its_route() {
 /// from inside the route after it, and one that failed the route loses none
 /// behind it.
 ///
-/// Red-check: call the slot without keeping the report, and the one made from
-/// inside the route is lost.
+/// Red-check: call the slot without keeping the report, and the one made from inside the route is
+/// lost.
+/// ```diff
+/// src/app/runner/window_routes.rs
+/// -            self.held.borrow_mut().popups.push_back((id, event));
+/// -            self.deliver_held_popups();
+/// +            let _ = self.popup.call((id, event));
+/// ```
 fn every_popup_report_reaches_its_route_in_order() {
     let ids = flui_foundation::IdMint::<PopupId>::new();
     let (menu, submenu) = (ids.next().expect("an id"), ids.next().expect("an id"));
@@ -551,8 +557,14 @@ fn every_popup_report_reaches_its_route_in_order() {
 /// Reports of native views reach their route in order, one made from inside the route after it,
 /// and one that failed the route loses none behind it.
 ///
-/// Red-check: call the slot without keeping the report, and the one made from inside the route
-/// is lost.
+/// Red-check: call the slot without keeping the report, and the one made from inside the route is
+/// lost.
+/// ```diff
+/// src/app/runner/window_routes.rs
+/// -            self.held.borrow_mut().native_views.push_back((id, event));
+/// -            self.deliver_held_native_views();
+/// +            let _ = self.native_view.call((id, event));
+/// ```
 fn every_native_view_report_reaches_its_route_in_order() {
     let ids = flui_foundation::IdMint::<NativeViewId>::new();
     let (page, map) = (ids.next().expect("an id"), ids.next().expect("an id"));

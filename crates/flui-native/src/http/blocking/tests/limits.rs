@@ -4,6 +4,7 @@
 use flui_platform::http::BodySource;
 
 use super::super::exchange::{Chunks, Exchange, Stop};
+use super::super::kept::Era;
 use super::super::workers::SURE;
 use super::*;
 
@@ -35,7 +36,7 @@ fn a_request_left_or_past_its_deadline_aborts_its_connection() {
     let (mut stack, counters) = Scripted::new(Body::Endless);
     stack.abort_delay = Duration::from_millis(100);
     let held = block_on(
-        Http::new(Arc::new(BlockingClient::new(stack)))
+        Http::new(Arc::new(BlockingClient::new(stack, None)))
             .send(get("https://example.test/stream").deadline(Duration::from_millis(100))),
     )
     .expect("the head arrives within the deadline");
@@ -54,7 +55,11 @@ fn a_request_left_or_past_its_deadline_aborts_its_connection() {
 #[test]
 fn timed_out_body_stream_emits_timeout_once_then_terminates_and_watchdog_exits_after_drop() {
     // Direct `BodySource::poll_chunk` check on `Chunks` itself (without `ResponseBody`'s outer fuse).
-    let exchange = Arc::new(Exchange::new(get("https://example.test/a"), Instant::now()));
+    let exchange = Arc::new(Exchange::new(
+        get("https://example.test/a"),
+        Instant::now(),
+        Era::default(),
+    ));
     exchange.stop(Stop::Timeout);
     let mut chunks = Chunks { exchange };
     let noop_waker = CountingWaker::new().shared().waker();
@@ -72,7 +77,7 @@ fn timed_out_body_stream_emits_timeout_once_then_terminates_and_watchdog_exits_a
     drop(chunks);
 
     let (stack, _counters) = Scripted::new(Body::Endless);
-    let client = Arc::new(BlockingClient::new(stack));
+    let client = Arc::new(BlockingClient::new(stack, None));
     let response = block_on(
         Http::new(Arc::clone(&client) as Arc<dyn HttpClient>)
             .send(get("https://example.test/stream").deadline(Duration::from_millis(40))),
@@ -106,8 +111,8 @@ fn timed_out_body_stream_emits_timeout_once_then_terminates_and_watchdog_exits_a
     // and dropping `BlockingClient` while an `Exchange` (`resp`) is still held alive exits
     // promptly as soon as `Exchange::drop` wakes the closed watchdog!
     let (fast_stack, _) = Scripted::new(Body::Chunks(1));
-    let fast_client = Arc::new(BlockingClient::new(fast_stack));
-    let watchdog = Arc::clone(&fast_client.watchdog);
+    let fast_client = Arc::new(BlockingClient::new(fast_stack, None));
+    let watchdog = Arc::clone(&fast_client.service.watchdog);
     watchdog.fail_next_spawn.store(true, AtomicOrdering::SeqCst);
     let fast_http = Http::new(fast_client as Arc<dyn HttpClient>);
     assert!(matches!(
@@ -147,6 +152,19 @@ fn timed_out_body_stream_emits_timeout_once_then_terminates_and_watchdog_exits_a
 /// Red-check: count from the send alone (the body's silence lasts to the
 /// deadline); count a request's body as on its way from the send (a server
 /// that is never reached is waited for as long).
+/// ```diff
+/// src/http/blocking/body.rs
+/// -        self.exchange.listen();
+///          let read = self.connection.read();
+/// ```
+/// ```diff
+/// src/http/blocking/serving.rs
+/// -        exchange.listen();
+/// +        if request.body.is_empty() {
+/// +            exchange.listen();
+/// +        }
+///          let head = connection.send(&|upload| match upload {
+/// ```
 #[test]
 fn a_silent_server_ends_the_request_at_its_idle_limit() {
     let limit = Duration::from_millis(40);
@@ -180,6 +198,16 @@ fn a_silent_server_ends_the_request_at_its_idle_limit() {
 ///
 /// Red-check: count from the send (the upload times out); leave the count on
 /// while the queue is full (the paused reader's body fails).
+/// ```diff
+/// src/http/blocking/serving.rs
+/// -            Upload::Started => exchange.heard(),
+/// +            Upload::Started => {}
+/// ```
+/// ```diff
+/// src/http/blocking/body.rs
+///          let read = self.connection.read();
+/// -        self.exchange.heard();
+/// ```
 #[test]
 fn only_the_servers_silence_counts() {
     let limit = Duration::from_millis(40);
@@ -224,15 +252,60 @@ fn only_the_servers_silence_counts() {
 /// its turn comes.
 #[test]
 fn a_stopped_request_gives_its_body_up() {
-    let exchange = Exchange::new(get("https://example.test/a"), Instant::now());
+    let exchange = Exchange::new(
+        get("https://example.test/a"),
+        Instant::now(),
+        Era::default(),
+    );
     exchange.stop(Stop::Left);
     assert!(exchange.take_request().is_none());
 
-    let exchange = Exchange::new(get("https://example.test/a"), Instant::now());
+    let exchange = Exchange::new(
+        get("https://example.test/a"),
+        Instant::now(),
+        Era::default(),
+    );
     let request = exchange.take_request().expect("the first hop takes it");
     exchange.stop(Stop::Left);
     exchange.put_back(request);
     assert!(exchange.take_request().is_none(), "nor is it sent on");
+}
+
+/// Nothing would end the wait for a server whose request is answered already:
+/// its connection is not armed.
+///
+/// Red-check: look at the stop alone, and the thread and its place are held
+/// for as long as the server is silent.
+/// ```diff
+/// src/http/blocking/exchange.rs
+///      pub(super) fn arm(&self, abort: Arc<dyn Abort>) -> bool {
+///          {
+///              let mut state = self.lock();
+/// -            if !state.is_over() {
+/// +            if state.stop.is_none() {
+/// ```
+#[test]
+fn a_request_its_reserve_answered_opens_no_connection() {
+    struct Aborted(AtomicUsize);
+    impl super::super::Abort for Aborted {
+        fn abort(&self) {
+            self.0.fetch_add(1, AtomicOrdering::SeqCst);
+        }
+    }
+    let exchange = Exchange::new(
+        get("https://example.test/a"),
+        Instant::now(),
+        Era::default(),
+    );
+    let head = super::super::Head {
+        status: StatusCode::OK,
+        headers: flui_platform::http::Headers::new(),
+    };
+    exchange.hold_in_reserve(head, b"kept".to_vec(), true);
+    exchange.stop(Stop::Timeout);
+    let aborted = Arc::new(Aborted(AtomicUsize::new(0)));
+    assert!(!exchange.arm(Arc::clone(&aborted) as Arc<dyn super::super::Abort>));
+    assert_eq!(aborted.0.load(AtomicOrdering::SeqCst), 1);
 }
 
 /// A caller's waker that panics as its deadline falls leaves the next
@@ -240,6 +313,14 @@ fn a_stopped_request_gives_its_body_up() {
 ///
 /// Red-check: let the panic end the watchdog's thread (the second request
 /// waits for ever).
+/// ```diff
+/// src/http/blocking/watchdog.rs
+/// -            let next = catch(|| exchange?.upgrade()?.look(now)).unwrap_or_else(|panic| {
+/// -                discard_payload(panic.into_payload());
+/// -                None
+/// -            });
+/// +            let next = exchange.and_then(|exchange| exchange.upgrade()?.look(now));
+/// ```
 #[test]
 fn a_panicking_waker_leaves_the_other_deadlines() {
     let (stack, _) = Scripted::answering(|_| Ok(Reply::silent()));

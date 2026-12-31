@@ -72,6 +72,9 @@ impl GestureRecognizer for ThresholdDrag {
         Some(DownTake::Motion)
     }
 
+    fn gestures(&self) -> flui_interaction::gesture::PointerGestures {
+        flui_interaction::gesture::PointerGestures::DRAG
+    }
     fn add_pointer(&self, down: PointerDispatch<'_>) {
         let Some(kind) = down.local.pointer_kind() else {
             return;

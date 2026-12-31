@@ -90,6 +90,18 @@ fn a_mesh_of_many_patches_takes_fewer_steps() {
     assert!((100..10_000).contains(&few), "{few} vertices");
 }
 
+/// A mesh whose points no `f32` holds is an error of the frame, and not a picture of something else.
+#[test]
+fn a_mesh_at_no_place_is_refused() {
+    let mut stage = Stage::new((64, 64));
+    let _ = stage.next_frame(|painter| {
+        let over = Rect::from_ltrb(0.0, 0.0, 1e39, 1e39);
+        painter.draw_mesh_gradient(&mesh(), over, &Paint::fill(Color::WHITE));
+        assert!(painter.current_segment.recording_result().is_err());
+        assert!(painter.current_segment.shader_fills.is_empty());
+    });
+}
+
 /// A mesh over a box without area takes no room among the stops.
 #[test]
 fn a_mesh_over_nothing_records_nothing() {

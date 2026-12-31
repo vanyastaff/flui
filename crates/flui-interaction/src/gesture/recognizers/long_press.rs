@@ -445,6 +445,9 @@ impl GestureRecognizer for LongPressGestureRecognizer {
     fn takes_down(&self, down: PointerDispatch<'_>) -> Option<super::recognizer::DownTake> {
         is_primary_down(down.local).then_some(super::recognizer::DownTake::Press)
     }
+    fn gestures(&self) -> flui_foundation::PointerGestures {
+        flui_foundation::PointerGestures::LONG_PRESS
+    }
     fn add_pointer(&self, down: PointerDispatch<'_>) {
         let pointer = down.local.pointer_id();
         let _span = tracing::trace_span!(

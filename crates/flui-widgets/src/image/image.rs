@@ -229,7 +229,9 @@ impl Image {
     /// through the same image cache as [`asset`](Image::asset).
     ///
     /// Requires the `flui-widgets/images` feature. The URL is fetched with
-    /// the host's HTTP capability (`flui_platform::http::HttpCapability`).
+    /// the host's HTTP capability (`flui_platform::http::HttpCapability`), and
+    /// the encoded picture may lie on the user's disk for the next start:
+    /// [`NetworkImage`](super::NetworkImage) says how, and how one is not kept.
     #[cfg(feature = "images")]
     #[track_caller]
     pub fn network(url: impl Into<String>) -> Self {

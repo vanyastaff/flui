@@ -3,14 +3,16 @@
 
 use std::ops::Range;
 
+use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect, Size};
 
-use super::blocks::{Block, LaidBlock};
+use super::blocks::{Block, LaidBlock, LinesMemo};
 use super::{Laid, LongTextPainter, first_baseline};
+use crate::parley_text::{Beside, RunBeside};
 use crate::text_boundaries::word_at;
 use crate::typography::{
-    PlaceholderOrdinal, TextBaseline, TextBox, TextLineBounds, TextLineLayout, TextPosition,
-    TextRange,
+    LineSide, PlaceholderOrdinal, TextBaseline, TextBox, TextLineBounds, TextLineLayout,
+    TextPosition, TextRange,
 };
 
 /// Some lines of a [`LongTextPainter`]'s text as the layout they came from
@@ -20,14 +22,14 @@ use crate::typography::{
 pub struct LineLayouts<'a> {
     /// The byte of the text the lines count theirs from.
     pub start: usize,
-    /// How many lines of the text are above the first.
-    pub first_line: usize,
     /// How far down the text the lines count their tops from.
     pub top: f64,
     /// The text the lines hold, their breaks included.
     pub text: &'a str,
     /// The lines.
     pub lines: &'a [TextLineLayout],
+    /// What the last reader of these lines kept of them.
+    pub memo: &'a LinesMemo,
 }
 
 impl LongTextPainter {
@@ -136,6 +138,54 @@ impl LongTextPainter {
         TextPosition::new(position.offset + block.start, position.affinity)
     }
 
+    /// The text painted on `side` of the caret at `position`, and the line it is on.
+    pub(in crate::text_painter) fn beside(&self, position: TextPosition, side: LineSide) -> Beside {
+        let (block, laid, position) = self.locate(position, "step_to_side");
+        let Beside { line, run } = laid.layout.beside(position, side);
+        Beside {
+            line: line + block.first_line,
+            run: run.map(|run| RunBeside {
+                text: run.text.start + block.start..run.text.end + block.start,
+                ..run
+            }),
+        }
+    }
+
+    /// As [`painted_edge`](Self::painted_edge).
+    pub(in crate::text_painter) fn edge_of(
+        &self,
+        range: Range<usize>,
+        side: LineSide,
+    ) -> Option<TextPosition> {
+        let _ = self.measured("painted_edge");
+        let (block, laid) = self.laid(self.blocks.holding(range.start));
+        let within = range.start - block.start..range.end.checked_sub(block.start)?;
+        let position = laid.layout.painted_edge(within, side)?;
+        Some(TextPosition::new(
+            position.offset + block.start,
+            position.affinity,
+        ))
+    }
+
+    /// Where a caret stands at the `side` end of line `line`; `None` for a line that shows no
+    /// text.
+    pub(in crate::text_painter) fn line_edge(
+        &self,
+        line: usize,
+        side: LineSide,
+    ) -> Option<TextPosition> {
+        let (block, laid) = self.laid(self.blocks.holding_line(line)?);
+        let position = laid.layout.line_edge(line - block.first_line, side)?;
+        let position = TextPosition::new(position.offset + block.start, position.affinity);
+        Some(position)
+    }
+
+    /// The way the paragraph of line `line` reads; `None` where it turns, or has no word.
+    pub(in crate::text_painter) fn paragraph_reading(&self, line: usize) -> Option<TextDirection> {
+        let (block, laid) = self.laid(self.blocks.holding_line(line)?);
+        laid.layout.paragraph_reading(line - block.first_line)
+    }
+
     /// The line the caret at `position` is painted on: at a soft wrap the one
     /// that ends there upstream and the one that starts there downstream.
     #[must_use]
@@ -224,10 +274,10 @@ impl LongTextPainter {
             let (block, laid) = self.laid(index);
             LineLayouts {
                 start: block.start,
-                first_line: block.first_line,
                 top: block.top,
                 text: &self.text[block.text()],
                 lines: laid.layout.line_layouts(),
+                memo: &laid.memo,
             }
         })
     }

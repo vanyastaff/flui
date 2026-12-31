@@ -35,8 +35,8 @@ use crate::{
 /// ADR-0467 §3, ADR-0481 §4).
 ///
 /// The context builds one pipeline for each blend mode a draw of the program uses, but for the
-/// modes that share one: an advanced mode reads its destination in a composite of its own, so the
-/// program is drawn under `SrcOver`, and every mode whose coverage does not fold into the alpha
+/// modes that share one: a draw under an advanced mode, which reads what is under it, is a layer of its
+/// own drawn under `SrcOver`, and every mode whose coverage does not fold into the alpha
 /// is drawn with the two kept apart. A rectangle and a mask under `SrcOver` have a second one, for
 /// where nothing but a scissor cuts them (ADR-0510 §6).
 #[derive(Clone, Debug)]
@@ -178,8 +178,13 @@ impl ProgramDraws {
                 }
             }
         };
+        // As `FramePainter::mix_apart` records them.
+        let modes = self.blend_modes.iter().map(|mode| match mode {
+            mode if mode.is_advanced() => BlendMode::SrcOver,
+            mode => *mode,
+        });
         if self.paint {
-            for &mode in &self.blend_modes {
+            for mode in modes.clone() {
                 for (wanted, geometry) in geometries {
                     if wanted {
                         add(
@@ -196,7 +201,7 @@ impl ProgramDraws {
             add(replaced, ProgramGeometry::Quad, ProgramUse::Filter);
         }
         if self.mask {
-            for &mode in &self.blend_modes {
+            for mode in modes {
                 // The layer a mask lies in cuts it, so it covers whole pixels.
                 let mut outputs: SmallVec<_> =
                     FillOutput::unclipped(mode, ShaderGeometryKind::Quad)
@@ -504,6 +509,24 @@ mod tests {
     ///
     /// Red-check: ignore `blend_modes`, swap the geometries or drop the
     /// dedup in `ProgramDraws::pipelines` and the keys differ.
+    /// ```diff
+    /// src/pipelines/registered.rs
+    ///  if self.paint {
+    /// -            for mode in modes.clone() {
+    /// +            for mode in [BlendMode::SrcOver] {
+    /// ```
+    /// ```diff
+    /// src/pipelines/registered.rs
+    /// -            (self.mesh || self.stroked_mesh, ProgramGeometry::Tiles),
+    /// -            (self.mesh, ProgramGeometry::Mesh),
+    /// +            (self.mesh, ProgramGeometry::Mesh),
+    /// +            (self.mesh || self.stroked_mesh, ProgramGeometry::Tiles),
+    /// ```
+    /// ```diff
+    /// src/pipelines/registered.rs
+    /// -                if !keys.contains(&key) {
+    /// +                if true {
+    /// ```
     #[test]
     fn draws_ask_for_one_pipeline_per_output_and_geometry() {
         let draws = ProgramDraws::new(program("draws"))
@@ -537,17 +560,22 @@ mod tests {
             ]
             .map(|output| (output, ProgramGeometry::Quad, ProgramUse::Paint)),
         );
-        // A layer blends an advanced mode itself, and its mask is asked of the clipped pipeline alone.
-        let masks = ProgramDraws::new(program("mask"))
-            .blend_modes([BlendMode::Multiply])
-            .quad(false)
-            .mask(true);
-        assert!(
-            !masks
-                .pipelines()
-                .iter()
-                .any(|(output, ..)| *output == FillOutput::UnclippedOver)
-        );
+        // A layer blends an advanced mode, and what is drawn in it is asked for as under `SrcOver`.
+        for (use_of, masks) in [(ProgramUse::Mask, true), (ProgramUse::Paint, false)] {
+            let draws = ProgramDraws::new(program("advanced"))
+                .blend_modes([BlendMode::Multiply])
+                .quad(!masks)
+                .mask(masks);
+            assert_eq!(
+                draws.pipelines().as_slice(),
+                [
+                    FillOutput::UnclippedOver,
+                    FillOutput::Folded(BlendMode::SrcOver)
+                ]
+                .map(|output| (output, ProgramGeometry::Quad, use_of)),
+                "{use_of:?}"
+            );
+        }
     }
 
     /// Registering a program again replaces its draws, so the keys of the
@@ -555,8 +583,18 @@ mod tests {
     /// its bound, and takes a replacement at the bound.
     ///
     /// Red-check: append in `Programs::with` without removing the earlier
-    /// draws and the narrower keys keep the wider ones; drop the bound and
-    /// the program past it is taken.
+    /// draws and the narrower keys keep the wider ones.
+    /// ```diff
+    /// src/pipelines/registered.rs
+    /// -        let list: Arc<[ProgramDraws]> = others.cloned().chain(std::iter::once(draws)).collect();
+    /// +        let list: Arc<[ProgramDraws]> = self.0.iter().cloned().chain(std::iter::once(draws)).collect();
+    /// ```
+    /// Drop the bound and the program past it is taken.
+    /// ```diff
+    /// src/pipelines/registered.rs
+    /// -        if others.clone().count() >= MAX_REGISTERED_PROGRAMS {
+    /// +        if false {
+    /// ```
     #[test]
     fn a_registration_replaces_the_programs_draws_and_stops_at_the_bound() {
         let wide = program("wide");

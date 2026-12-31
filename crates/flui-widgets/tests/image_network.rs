@@ -39,6 +39,16 @@ fn fixture_bytes() -> Vec<u8> {
 /// Red-check: leave `HttpCapability` or `ImageCacheCapability` out of what
 /// `Image` acquires (the load answers `HttpUnavailable` or
 /// `ImageCacheUnavailable` and the image never decodes).
+/// ```diff
+/// src/image/resolve.rs
+/// -        Ok(http) => services = services.with_http(http),
+/// +        Ok(_http) => {}
+/// ```
+/// ```diff
+/// src/image/resolve.rs
+/// -        Ok(cache) => services = services.with_image_cache(cache),
+/// +        Ok(_cache) => {}
+/// ```
 #[test]
 fn network_image_loads_with_the_hosts_http_client() {
     let mut host = HeadlessHost::new(HeadlessWindow::new(100, 100));
@@ -65,6 +75,40 @@ fn network_image_loads_with_the_hosts_http_client() {
         .pixels;
     assert_eq!((image.width(), image.height()), (5, 3));
     assert_eq!(host.http().requests_to(URL), 1);
+}
+
+/// A picture of a person's stays off the disk where its widget says so.
+///
+/// Red-check: ask as every picture does.
+/// ```diff
+/// src/image/network_image.rs
+/// -        let source = ImageSource::network(Arc::clone(&self.url), http).keep(self.keep);
+/// +        let source = ImageSource::network(Arc::clone(&self.url), http);
+/// ```
+#[test]
+fn a_network_image_asks_the_host_to_keep_what_it_says() {
+    use flui_platform::http::Keep;
+
+    for (image, keep) in [
+        (Image::network(URL), Keep::OldFirst),
+        (
+            Image::new(NetworkImage::new(URL).keep(Keep::Never)),
+            Keep::Never,
+        ),
+    ] {
+        let mut host = HeadlessHost::new(HeadlessWindow::new(100, 100));
+        host.http()
+            .respond(URL, ScriptedResponse::ok(fixture_bytes()));
+        let _cache = image_cache::runtime_image_cache(&mut host);
+        host.attach(&image).expect("root attaches");
+        let deadline = Instant::now() + DECODE_BUDGET;
+        while host.http().requests_to(URL) == 0 {
+            assert!(Instant::now() < deadline, "nothing was asked for");
+            let _ = host.pump(Duration::ZERO);
+            std::thread::sleep(POLL_INTERVAL);
+        }
+        assert_eq!(host.http().requests()[0].keep, keep);
+    }
 }
 
 #[test]
@@ -248,6 +292,24 @@ fn an_image_missing_a_service_answers_which_one() {
 ///
 /// Red-check: answer the missing bundle as `NotFound`, or look for the
 /// bundle before the key (the bad key answers `AssetBundleUnavailable`).
+/// ```diff
+/// src/image/asset_image.rs
+/// -                .ok_or_else(|| ImageProviderError::AssetBundleUnavailable {
+/// -                    key: self.written.to_string(),
+/// +                .ok_or_else(|| ImageProviderError::SourceNotFound {
+/// +                    path: self.written.to_string(),
+/// ```
+/// ```diff
+/// src/image/asset_image.rs
+/// +        if services.asset_bundle().is_none() {
+/// +            return Err(ImageProviderError::AssetBundleUnavailable {
+/// +                key: self.written.to_string(),
+/// +            });
+/// +        }
+///          let key = self
+///              .key
+///              .clone()
+/// ```
 #[test]
 fn an_asset_image_without_a_bundle_or_with_a_bad_key_answers_which() {
     let no_bundle = ImageServices::new().with_image_cache(Arc::new(ImageCache::default()));

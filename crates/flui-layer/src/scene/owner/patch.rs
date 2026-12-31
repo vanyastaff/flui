@@ -57,6 +57,8 @@ impl Scratch {
         self.tops.clear();
         self.pending.clear();
         self.placed.clear();
+        // What a refused patch wrote is no cost of the next one.
+        self.spares.take_cost();
     }
 }
 
@@ -79,7 +81,6 @@ pub(super) struct Patch<'a> {
     slots: &'a Slots,
     scratch: &'a mut Scratch,
     next: VersionInner,
-    cost: TableCost,
     depth_updates: u64,
     /// Slots read to attach and detach the children of republished contents.
     slot_reads: u64,
@@ -97,17 +98,15 @@ impl<'a> Patch<'a> {
     ) -> Result<Built, SceneError> {
         scratch.reset();
         let base = current.inner();
-        // A refused patch drops `next` with the spares it took: they are
+        // A refused patch drops `next` with the spares it wrote into: they are
         // empty nodes, freed and nothing more.
-        let mut next = base.clone();
-        next.lend_spares(&mut scratch.spares);
+        let next = base.clone();
         let mut patch = Patch {
             lineage: base.id.lineage(),
             base,
             slots,
             scratch,
             next,
-            cost: TableCost::default(),
             depth_updates: 0,
             slot_reads: 0,
         };
@@ -136,7 +135,7 @@ impl<'a> Patch<'a> {
                     share,
                 },
                 surface,
-                &mut patch.cost,
+                &mut patch.scratch.spares.nodes,
                 &mut patch.scratch.damage,
             )
         });
@@ -155,7 +154,7 @@ impl<'a> Patch<'a> {
         let ((damage, footprint_cost), replaced) = footprint?;
         Ok(Built {
             next: patch.next,
-            cost: patch.cost,
+            cost: patch.scratch.spares.take_cost(),
             depth_updates: patch.depth_updates,
             slot_reads: patch.slot_reads,
             damage,
@@ -213,13 +212,17 @@ impl<'a> Patch<'a> {
                     return Err(SceneError::StaleNode(*node));
                 }
                 self.touch(key);
-                match self.next.nodes.get_mut(key.table_key(), &mut self.cost) {
+                match self
+                    .next
+                    .nodes
+                    .get_mut(key.table_key(), &mut self.scratch.spares.nodes)
+                {
                     Some(existing) => existing.set_content(Arc::clone(content)),
                     None => {
                         self.next.nodes.insert(
                             key.table_key(),
                             NodeRecord::new(key, Arc::clone(content)),
-                            &mut self.cost,
+                            &mut self.scratch.spares.nodes,
                         );
                     }
                 }
@@ -229,7 +232,7 @@ impl<'a> Patch<'a> {
                 self.scratch.placed.insert(key);
                 self.next
                     .nodes
-                    .get_mut(key.table_key(), &mut self.cost)
+                    .get_mut(key.table_key(), &mut self.scratch.spares.nodes)
                     .expect("BUG: an existing node is in the table")
                     .set_placement(*placement);
             }
@@ -239,7 +242,9 @@ impl<'a> Patch<'a> {
                     return Err(SceneError::RetiredInUse(*node));
                 }
                 self.touch(key);
-                self.next.nodes.remove(key.table_key(), &mut self.cost);
+                self.next
+                    .nodes
+                    .remove(key.table_key(), &mut self.scratch.spares.nodes);
                 self.scratch.retired.insert(key);
             }
         }
@@ -302,7 +307,7 @@ impl<'a> Patch<'a> {
                 if detached {
                     self.next
                         .nodes
-                        .get_mut(key.table_key(), &mut self.cost)
+                        .get_mut(key.table_key(), &mut self.scratch.spares.nodes)
                         .expect("BUG: a detached child is in the table")
                         .set_parent(None);
                     self.scratch.reparented.push(key);
@@ -367,7 +372,7 @@ impl<'a> Patch<'a> {
         }
         self.next
             .nodes
-            .get_mut(key.table_key(), &mut self.cost)
+            .get_mut(key.table_key(), &mut self.scratch.spares.nodes)
             .expect("BUG: a claimed child is in the table")
             .set_parent(Some(parent));
         self.scratch.reparented.push(key);
@@ -453,7 +458,7 @@ impl<'a> Patch<'a> {
                 let node = self
                     .next
                     .nodes
-                    .get_mut(key.table_key(), &mut self.cost)
+                    .get_mut(key.table_key(), &mut self.scratch.spares.nodes)
                     .expect("BUG: a node whose depth is recomputed is in the table");
                 node.set_depth(depth);
                 self.depth_updates += 1;
@@ -504,8 +509,8 @@ impl<'a> Patch<'a> {
                 self.next.holders.remove(
                     key,
                     &before,
+                    after.as_deref(),
                     &mut self.scratch.spares.holders,
-                    &mut self.cost,
                 );
             }
             if let Some(after) = after {
@@ -521,11 +526,10 @@ impl<'a> Patch<'a> {
             &links,
             &textures,
             |node| unindexed.contains(node),
-            &mut self.cost,
+            &mut self.scratch.spares,
         );
         for (key, after) in added.drain(..) {
-            self.next
-                .index(key, &after, &mut self.scratch.spares, &mut self.cost);
+            self.next.index(key, &after, &mut self.scratch.spares);
         }
         self.scratch.bucket_links = links;
         self.scratch.bucket_textures = textures;

@@ -243,12 +243,12 @@ fn raster_told(counted: &flui_foundation::RasterCounters) -> FrameRaster {
 }
 
 /// `span` in microseconds.
-fn us(span: Duration) -> u64 {
+pub(super) fn us(span: Duration) -> u64 {
     u64::try_from(span.as_micros()).unwrap_or(u64::MAX)
 }
 
 /// `at` in microseconds of the clock that `presentation`'s input is told on.
-fn clock_us(at: Instant, presentation: &PresentationState) -> u64 {
+pub(super) fn clock_us(at: Instant, presentation: &PresentationState) -> u64 {
     us(at.saturating_duration_since(presentation.clock().source().epoch()))
 }
 

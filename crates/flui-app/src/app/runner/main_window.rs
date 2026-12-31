@@ -2,6 +2,15 @@
 #[cfg(test)]
 #[path = "host_delivery_tests.rs"]
 mod host_delivery_tests;
+#[cfg(all(
+    test,
+    feature = "testing",
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[path = "installation_end_tests.rs"]
+mod installation_end_tests;
 use super::raster_host::RasterFactory;
 use super::{
     desktop::{OpeningWindow, RenderedMain, install_desktop_window},
@@ -743,6 +752,13 @@ pub(super) fn shutdown_main_window() {
     if let Some(controller) = controller.as_mut() {
         super::terminal::contain_terminal("main window cancellation", || controller.cancel());
     }
+    // The table goes with the loop, and a record it still holds then reads as
+    // `LoopGone`: the opens not finished yet are failed as the quit's first.
+    if let Some(desktop) = &reload {
+        super::terminal::contain_terminal("pending windows' cancellation", || {
+            super::secondary_window::cancel_windows_of(&desktop.windows);
+        });
+    }
     // The development reload detaches after the window's pending open is
     // cancelled and before its factory goes.
     super::terminal::contain_terminal("development reload detach", || drop(reload));
@@ -896,7 +912,9 @@ where
 /// windows carry as their class and app id), as its one instance when
 /// `one_instance` holds and there is an id to name it by
 /// (`CurrentHost::start_single`):
-/// `None` when another process of the application took this launch. The
+/// `None` when another process of the application took this launch, and
+/// [`LaunchError::LinksRefused`] when it took it but for links it does not
+/// open. The
 /// Wayland and X11 hosts run their IO sources (XIM, IBus, logind, the
 /// settings portal, the session bus), and the Windows host its single-instance
 /// pipe, on the application's IO runtime, so a process runs one (ADR-0327 §3);
@@ -925,6 +943,10 @@ fn start_host(
         {
             flui_native::HostStart::Started(platform) => Ok(Some(platform)),
             flui_native::HostStart::Forwarded => Ok(None),
+            flui_native::HostStart::Refused(refused) => Err(LaunchError::LinksRefused {
+                links: refused.len(),
+                reasons: refused.to_string(),
+            }),
         };
     }
     host.start_with(executor, app_id)
@@ -2488,6 +2510,14 @@ mod tests {
     ///
     /// Red-check: answer `HostStore::None` for a run without a directory in
     /// `host::install_host_storage`, and the engine of the last case has none.
+    /// ```diff
+    /// src/app/runner/host.rs
+    /// -        Some(store) => HostStore::Engine(
+    /// -            store,
+    /// -            refused(flui_platform::UnsupportedReason::NotRegistered),
+    /// -        ),
+    /// +        Some(_) => HostStore::None(refused(flui_platform::UnsupportedReason::NotRegistered)),
+    /// ```
     #[test]
     fn the_run_storage_dir_reaches_lifecycle_context() {
         let dir = || {

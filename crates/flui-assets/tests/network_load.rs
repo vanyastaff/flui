@@ -12,7 +12,8 @@ use flui_foundation::sync::CrossThreadMutex;
 use flui_painting::paint::{DecodedImage, ImageDecodeError, ImageRequest};
 use flui_platform::executor::{Lane, SpawnError};
 use flui_platform::http::{
-    Http, HttpAuthority, HttpClient, HttpError, HttpFuture, HttpRequest, HttpResponse, StatusCode,
+    Http, HttpAuthority, HttpClient, HttpError, HttpFuture, HttpRequest, HttpResponse, Keep,
+    StatusCode,
 };
 use flui_platform::testing::{ScriptedHttp, ScriptedResponse};
 
@@ -88,10 +89,38 @@ fn decode_error_then_recovery() {
     assert_eq!(limit, 256 * 1024 * 1024, "the cache bounds the body");
 }
 
+/// Red-check: send it without a word, and a second start loads every picture again.
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                .keep(keep),
+/// ```
+#[test]
+fn a_picture_may_come_from_what_the_host_keeps_unless_it_says_no() {
+    let http = ScriptedHttp::new();
+    http.respond(URL, ScriptedResponse::ok(PNG.to_vec()));
+    let lanes = ThreadLanes::new();
+    let load = |source: ImageSource| {
+        let cache = ImageCache::default();
+        block_on(cache.load(&source, &ImageRequest::full(), &lanes.services()))
+            .expect("the image loads");
+    };
+    load(ImageSource::network(URL, &http.handle()));
+    load(ImageSource::network(URL, &http.handle()).keep(Keep::Never));
+    let words: Vec<_> = http.requests().iter().map(|request| request.keep).collect();
+    assert_eq!(words, [Keep::OldFirst, Keep::Never]);
+}
+
 /// With no lanes the load runs where it is polled, and the client needs no
 /// async runtime there: a headless host loads network images.
 ///
-/// Red-check: put back a Tokio reactor check before the request.
+/// Red-check: refuse the request where no Tokio reactor runs.
+/// ```diff
+/// src/image_cache/loads.rs
+/// +    if tokio::runtime::Handle::try_current().is_err() {
+/// +        return Err(ImageLoadErrorKind::Panicked { message: None });
+/// +    }
+///      let url = HttpUrl::try_new(&url).map_err(ImageLoadErrorKind::Http)?;
+/// ```
 fn no_lanes() {
     let http = ScriptedHttp::new();
     http.respond(URL, ScriptedResponse::ok(PNG.to_vec()));
@@ -157,6 +186,10 @@ impl HttpClient for PanickingHttp {
     fn send(&self, _request: HttpRequest) -> HttpFuture<HttpResponse> {
         self.sends.fetch_add(1, Ordering::SeqCst);
         panic!("the client failed");
+    }
+
+    fn forget_kept(&self) -> HttpFuture<()> {
+        Box::pin(std::future::ready(Ok(())))
     }
 
     fn authority(&self) -> HttpAuthority {
@@ -475,6 +508,14 @@ const OTHER_PNG: &[u8] = include_bytes!("fixtures/tiny_5x3.png");
 ///
 /// Red-check: key network sources by URL alone (each load gets the image
 /// of the client that fetched first).
+/// ```diff
+/// src/image_cache/loads.rs
+/// -                authority: http.authority(),
+/// +                authority: {
+/// +                    static FIRST: std::sync::OnceLock<HttpAuthority> = std::sync::OnceLock::new();
+/// +                    FIRST.get_or_init(|| http.authority()).clone()
+/// +                },
+/// ```
 #[test]
 fn one_cache_keeps_two_clients_images_of_one_url_apart() {
     for in_flight in [false, true] {

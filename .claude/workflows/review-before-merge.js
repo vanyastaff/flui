@@ -236,6 +236,10 @@ const LENSES = [
   decide it?
 - New behaviour, a new branch or a new guard with no test through the public API under tests/.
 - A perf or bench row whose bound a regression could not cross, or whose warm-up measures nothing.
+- A property over random or explored cases that names no state its cases have to reach (\`Goals\`),
+  or a \`Red-check:\` diff that breaks something other than what the test's name says.
+- A golden, a layout or a baseline the change moved whose new value shows something the change does
+  not name.
 - What a mutation run cannot see, since it changes one line at a time: a scenario no test builds,
   an assertion that holds on an all-zero or empty result, a check whose bound is too loose to fail.`,
   },

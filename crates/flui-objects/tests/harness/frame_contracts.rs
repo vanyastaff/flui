@@ -8,21 +8,26 @@
 //! the type alone does. A type a contract cannot hold of is listed beside the contract with the
 //! reason, and the test fails when a listed type starts to hold it.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Point, Rect, Size};
 use flui_objects::{
     RenderColoredBox, RenderConstrainedBox, RenderContainer, RenderFlex, RenderSingleChildViewport,
-    RenderTable,
+    RenderTable, TrackSize,
 };
 use flui_painting::styling::{BoxDecoration, Color};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
 use flui_rendering::layout::Mounted;
 use flui_rendering::testing::frame::subtree;
+use flui_rendering::testing::strategy::bounded_constraints;
 use flui_rendering::testing::{
     FrameRun, Probe, RenderGeometry, RenderTester, TreeNode, box_node, seam,
 };
 use flui_rendering::view::{OffsetWriteCause, ScrollOffsetWriter, ScrollPosition};
 
+use super::any_constraints::each_row;
 use super::configuration::{BuildTree, ROWS, constraints};
 
 /// Each row under each of the table's constraints.
@@ -71,6 +76,82 @@ fn unsound(geometry: &RenderGeometry) -> Option<String> {
     (size || sliver || placed).then(|| format!("{geometry:?}"))
 }
 
+/// What the frame of row `name` under `constraints` gets wrong, and what the frame after it does.
+fn wrong_in_a_frame(name: &str, tree: BuildTree, constraints: BoxConstraints) -> Vec<String> {
+    let mut failures = Vec::new();
+    let mut run = RenderTester::mount(tree())
+        .with_constraints(constraints)
+        .run_frame();
+    for line in geometries(&run).iter().filter_map(unsound) {
+        failures.push(format!("{name} under {constraints:?} committed {line}"));
+    }
+    for command in &run.draw_list() {
+        let corner = command
+            .transform
+            .transform_rect(&Rect::from_origin_size(Point::ZERO, Size::new(1.0, 1.0)));
+        if !corner.is_finite() {
+            failures.push(format!(
+                "{name} under {constraints:?} placed {:?} by {:?}",
+                command.op, command.transform
+            ));
+        }
+    }
+    let next = run.pump();
+    if next.painted || next.dirty {
+        failures.push(format!(
+            "{name} under {constraints:?} did work in a frame nothing changed before: painted {}, \
+             dirty {}",
+            next.painted, next.dirty
+        ));
+    }
+    failures
+}
+
+/// One tree's geometry after three layouts: under one pair of constraints, under another, and under
+/// the first again.
+struct Layouts {
+    first: Vec<RenderGeometry>,
+    second: Vec<RenderGeometry>,
+    again: Vec<RenderGeometry>,
+}
+
+impl Layouts {
+    fn of(tree: BuildTree, [first, second]: [BoxConstraints; 2]) -> Self {
+        let mut run = RenderTester::mount(tree())
+            .with_constraints(first)
+            .run_layout();
+        let mut under = |constraints| {
+            run.owner_mut().set_root_constraints(Some(constraints));
+            run.relayout();
+            geometries(&run)
+        };
+        Self {
+            first: under(first),
+            second: under(second),
+            again: under(first),
+        }
+    }
+
+    /// The nodes of which `read` says something else after the third layout than after the first,
+    /// without those the first left out.
+    fn changed<T: PartialEq>(&self, read: impl Fn(&RenderGeometry) -> T) -> Vec<String> {
+        assert_eq!(
+            self.first.len(),
+            self.again.len(),
+            "a layout adds no node: {:?}",
+            self.first
+        );
+        self.first
+            .iter()
+            .zip(&self.again)
+            .filter(|(before, after)| {
+                (before.size.is_some() || before.sliver.is_some()) && read(before) != read(after)
+            })
+            .map(|(before, after)| format!("  {before:?}\n  then {after:?}"))
+            .collect()
+    }
+}
+
 /// Every type's frame commits finite geometry and records commands placed finitely, and the
 /// frame after it, of a tree nothing changed, paints nothing and leaves nothing dirty.
 ///
@@ -81,31 +162,7 @@ fn unsound(geometry: &RenderGeometry) -> Option<String> {
 fn every_frame_is_finite_and_the_next_one_is_idle() {
     let mut failures = Vec::new();
     for (name, tree, constraints) in cases() {
-        let mut run = RenderTester::mount(tree())
-            .with_constraints(constraints)
-            .run_frame();
-        for line in geometries(&run).iter().filter_map(unsound) {
-            failures.push(format!("{name} under {constraints:?} committed {line}"));
-        }
-        for command in &run.draw_list() {
-            let corner = command
-                .transform
-                .transform_rect(&Rect::from_origin_size(Point::ZERO, Size::new(1.0, 1.0)));
-            if !corner.is_finite() {
-                failures.push(format!(
-                    "{name} under {constraints:?} placed {:?} by {:?}",
-                    command.op, command.transform
-                ));
-            }
-        }
-        let next = run.pump();
-        if next.painted || next.dirty {
-            failures.push(format!(
-                "{name} under {constraints:?} did work in a frame nothing changed before: \
-                 painted {}, dirty {}",
-                next.painted, next.dirty
-            ));
-        }
+        failures.extend(wrong_in_a_frame(name, tree, constraints));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -120,37 +177,98 @@ fn every_frame_is_finite_and_the_next_one_is_idle() {
 /// order of the layouts and not on the constraints.
 #[test]
 fn a_layout_depends_on_its_constraints_and_not_on_the_layouts_before_it() {
-    let [first, second] = constraints();
     let mut failures = Vec::new();
     for (name, tree) in ROWS {
-        let mut run = RenderTester::mount(tree())
-            .with_constraints(first)
-            .run_layout();
-        let before = geometries(&run);
-        run.owner_mut().set_root_constraints(Some(second));
-        run.relayout();
-        let between = geometries(&run);
-        run.owner_mut().set_root_constraints(Some(first));
-        run.relayout();
-        let after = geometries(&run);
-        let differing = before
-            .iter()
-            .zip(&after)
-            .filter(|(before, after)| {
-                (before.size.is_some() || before.sliver.is_some()) && before != after
-            })
-            .map(|(before, after)| format!("  {before:?}\n  then {after:?}"))
-            .collect::<Vec<String>>();
+        let layouts = Layouts::of(*tree, constraints());
+        let differing = layouts.changed(Clone::clone);
         if !differing.is_empty() {
             failures.push(format!("{name}:\n{}", differing.join("\n")));
         }
-        assert_eq!(before.len(), after.len(), "{name}: a layout adds no node");
-        assert_ne!(
-            before, between,
+        assert!(
+            layouts.first != layouts.second,
             "{name}: the second constraints lay the row's tree out otherwise"
         );
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Fails if a type breaks the contract of [`every_frame_is_finite_and_the_next_one_is_idle`] under
+/// constraints within a window of 400 by 300 logical pixels, printing the smallest ones found.
+#[test]
+fn every_frame_is_finite_and_the_next_one_is_idle_under_any_constraints() {
+    let window = bounded_constraints(Size::new(400.0, 300.0));
+    each_row(&window, |name, tree, constraints| {
+        let failures = wrong_in_a_frame(name, tree, constraints);
+        failures
+            .is_empty()
+            .then_some(())
+            .ok_or_else(|| failures.join("\n"))
+    });
+}
+
+/// The types that keep a place from an earlier layout, each with two sizes of the window between
+/// which it does, and the reason.
+const KEEPS_A_PLACE: &[(&str, [Size; 2], &str)] = &[
+    ("RenderViewport", ROOMY, SCROLLED),
+    ("RenderShrinkWrappingViewport", ROOMY, SCROLLED),
+    ("RenderSingleChildViewport", ROOMY, SCROLLED),
+    (
+        "RenderToolbarItems",
+        [Size::new(24.0, 0.0), Size::new(0.0, 300.0)],
+        "a child it hides keeps the place it was last shown at, which no paint, hit test or \
+         semantics reads",
+    ),
+];
+
+/// A window with no room for the content, and one with room for all of it.
+const ROOMY: [Size; 2] = [Size::new(60.0, 0.0), Size::new(60.0, 300.0)];
+
+const SCROLLED: &str = "its offset is the scroll's state, which a window with room for all the \
+                        content sets back to the start and no later layout restores";
+
+/// Fails if a type breaks the contract of
+/// [`a_layout_depends_on_its_constraints_and_not_on_the_layouts_before_it`] under two constraints
+/// within a window of 400 by 300 logical pixels, printing the smallest ones found; if a type of
+/// [`KEEPS_A_PLACE`] lays a box out at another size, or keeps no place between its two windows; or
+/// if no second constraints laid a row's tree out otherwise, so that its contract was not tried.
+#[test]
+fn a_layout_depends_on_its_constraints_alone_under_any_constraints() {
+    let window = bounded_constraints(Size::new(400.0, 300.0));
+    let tried = RefCell::new(BTreeSet::new());
+    each_row(&(window.clone(), window), |name, tree, (first, second)| {
+        let layouts = Layouts::of(tree, [first, second]);
+        if layouts.first != layouts.second {
+            tried.borrow_mut().insert(name);
+        }
+        let keeps_a_place = KEEPS_A_PLACE.iter().any(|(kind, ..)| *kind == name);
+        let differing = if keeps_a_place {
+            layouts.changed(|geometry| geometry.size)
+        } else {
+            layouts.changed(Clone::clone)
+        };
+        differing
+            .is_empty()
+            .then_some(())
+            .ok_or_else(|| differing.join("\n"))
+    });
+    let untried: Vec<&str> = ROWS
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| !tried.borrow().contains(name))
+        .collect();
+    assert!(untried.is_empty(), "never laid out otherwise: {untried:?}");
+    for (kind, windows, reason) in KEEPS_A_PLACE {
+        let (_, tree) = ROWS
+            .iter()
+            .find(|(name, _)| name == kind)
+            .expect("a listed type has a row");
+        assert!(
+            !Layouts::of(*tree, windows.map(BoxConstraints::tight))
+                .changed(Clone::clone)
+                .is_empty(),
+            "{kind} keeps no place now, so it leaves the list ({reason})"
+        );
+    }
 }
 
 /// The points a row is probed at: a grid over the root's box, and one point past each edge.
@@ -250,7 +368,7 @@ fn page(
     scroll: f64,
 ) -> (FrameRun, ScrollOffsetWriter) {
     let (position, writer) = ScrollPosition::with_writer(scroll);
-    let column = box_node(RenderFlex::column())
+    let column = box_node(Mounted::new(RenderFlex::column()))
         .child(box_node(RenderColoredBox::red(10.0, ABOVE)))
         .child(box_node(Mounted::new(RenderConstrainedBox::new(constraints))).child(tree))
         .child(box_node(RenderColoredBox::red(10.0, ABOVE)));
@@ -280,6 +398,10 @@ const PAINTED_OUT_OF_VIEW: &[(&str, &str)] = &[
     (
         "RenderAnimatedBackdropBlur",
         "it filters what others drew, past any ink of its own",
+    ),
+    (
+        "RenderAnimatedMatrix",
+        "a paint keeps no box of what it draws under a matrix",
     ),
     (
         "RenderAnimatedTransform",
@@ -400,6 +522,7 @@ const DRAWN_TO_BE_MEASURED: &[(&str, &str)] = &[
         "RenderNativeView",
         "it draws one command, whose box is known",
     ),
+    ("RenderVideo", "it draws one command, whose box is known"),
     (
         "RenderSkeleton",
         "its band is laid over the anchor, which a paint alone reads",
@@ -417,8 +540,10 @@ fn a_type_that_bounds_all_it_draws_is_lent_no_canvas_out_of_view() {
     let decorated: [(&str, BuildTree); 2] = [
         ("RenderTable, a row of it striped", || {
             let red = BoxDecoration::with_color(Color::RED);
-            box_node(RenderTable::new(1).with_row_decorations(vec![Some(red)]))
-                .child(box_node(RenderColoredBox::red(20.0, 20.0)))
+            box_node(Mounted::new(
+                RenderTable::new([TrackSize::Flex(1.0)]).with_row_decorations(vec![Some(red)]),
+            ))
+            .child(box_node(RenderColoredBox::red(20.0, 20.0)))
         }),
         ("RenderContainer, decorated", || {
             let red = BoxDecoration::with_color(Color::RED);

@@ -98,9 +98,11 @@ impl BuildOwner {
     /// hit-tested, and assembled into semantics at whatever offset they
     /// last had. Evicting them here, and marking their sliver for the
     /// final layout, means nothing outside the committed region exists when
-    /// the frame paints. The hosts stay owed, so the post-frame service builds
-    /// the wanted keys for the next frame: the deferral the budget asked for,
-    /// without the stale residents.
+    /// the frame paints, but for a resident a reconcile moved, which waits for
+    /// the wanted keys to be built (ADR-0453 §6): a sliver paints, hit-tests and
+    /// describes the children its layout showed alone. The hosts stay owed, so
+    /// the post-frame service builds the wanted keys for the next frame: the
+    /// deferral the budget asked for, without the stale residents.
     pub(crate) fn service_child_requests_evict_only(
         &mut self,
         tree: &mut ElementTree,

@@ -292,7 +292,15 @@ impl MultiTapGestureRecognizer {
             }
             keep_first(
                 first,
-                caught(|| contact.entry.release()),
+                caught(|| {
+                    // As for a double tap: the end of a cancelled recognizer's hold settles the contest
+                    // after what cancels it.
+                    if abandon_self_driven {
+                        contact.entry.release_deferred();
+                    } else {
+                        contact.entry.release();
+                    }
+                }),
                 "multi tap hold release",
             );
         }
@@ -393,6 +401,14 @@ impl GestureRecognizer for MultiTapGestureRecognizer {
             && finite(down.local.position())
             && finite(down.global.position()))
         .then_some(super::recognizer::DownTake::Press)
+    }
+    /// A tap of one finger is a press.
+    fn gestures(&self) -> flui_foundation::PointerGestures {
+        if self.required_pointer_count > 1 {
+            flui_foundation::PointerGestures::MULTIPOINT
+        } else {
+            flui_foundation::PointerGestures::NONE
+        }
     }
     fn add_pointer(&self, down: PointerDispatch<'_>) {
         if self.takes_down(down).is_none() {

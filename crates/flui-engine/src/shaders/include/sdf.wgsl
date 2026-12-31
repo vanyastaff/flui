@@ -211,20 +211,65 @@ fn concentricBand(d: f32, width: f32) -> f32 {
     return select(d, abs(d + half_width) - half_width, width > 0.0);
 }
 
-/// The screen derivatives `dpdx(p)` and `dpdy(p)` of a local position `p`.
-/// WebGPU's uniformity analysis (Tint, in every browser) admits a derivative
-/// only in uniform control flow, and a field that branches per fragment
-/// (`ellipticalCorner`, `sdRoundedSuperellipse`) or a clip that may discard
-/// (`clipAlpha`) can precede the coverage that reads it. A shader takes these
-/// first, before its first branch on a per-fragment value, and every coverage
-/// below reads them instead of taking a derivative of its own.
+/// How far a step of one device pixel to the right and one down move the place in a box, in the
+/// box's units.
 struct ScreenDerivatives {
     dx: vec2<f32>,
     dy: vec2<f32>,
 }
 
-fn screenDerivatives(p: vec2<f32>) -> ScreenDerivatives {
-    return ScreenDerivatives(dpdx(p), dpdy(p));
+/// The steps of a box that the 2x2 map `linear` (column by column) takes to the screen, `dx` in
+/// `xy` and `dy` in `zw`: the columns of the map's inverse.
+///
+/// The map is divided by its largest term first, so that a chart whose axis runs in nanoseconds,
+/// a hundred thousand millionth of a pixel each, keeps its inverse. The bounds under both divisors
+/// hold the steps finite for a map onto a line, which has none.
+fn stepsThrough(linear: vec4<f32>) -> vec4<f32> {
+    let largest = max(max(abs(linear.x), abs(linear.y)), max(abs(linear.z), abs(linear.w)));
+    let scale = max(largest, 1e-18);
+    let turn = linear / scale;
+    let area = turn.x * turn.w - turn.y * turn.z;
+    let kept = select(max(area, 1e-18), min(area, -1e-18), area < 0.0);
+    return vec4<f32>(turn.w, -turn.y, -turn.z, turn.x) / kept / scale;
+}
+
+/// `value` as it was worked out, rounded there. Metal's compiler may put the terms of a sum in another
+/// order, as if numbers had no end, and so round what the order written here keeps. It takes no term past
+/// this: the number goes through its bits, of which one pattern, a NaN, would change.
+fn roundedToFloat(value: vec2<f32>) -> vec2<f32> {
+    return bitcast<vec2<f32>>(min(bitcast<vec2<u32>>(value), vec2<u32>(0xfffffffeu)));
+}
+
+/// Where the middle of `bounds` (`[x, y, width, height]`) lies in the pass, in device pixels from
+/// its first texel, under the map `linear` and `translate`. The pass begins at `origin`.
+///
+/// The place of the box and the origin, both large far down a page, are subtracted before the half
+/// size is added: past 2^23 pixels an `f32` holds their difference and not the half.
+fn middleInPass(linear: vec4<f32>, translate: vec2<f32>, bounds: vec4<f32>, origin: vec2<f32>) -> vec2<f32> {
+    let map = mat2x2<f32>(linear.xy, linear.zw);
+    let corner = roundedToFloat(map * bounds.xy + roundedToFloat(translate - origin));
+    return corner + map * (0.5 * bounds.zw);
+}
+
+/// Where a pixel lies in a box.
+struct PlaceInBox {
+    /// From the middle of the box, in its units.
+    p: vec2<f32>,
+    derivatives: ScreenDerivatives,
+}
+
+/// Where the pixel whose centre is `pixel` lies in a box whose middle is at `middle`
+/// (`middleInPass`) and whose steps are `steps` (`stepsThrough`). `pixel` is the fragment's
+/// `@builtin(position)`, which is that centre exactly.
+///
+/// It rests on the pixel's centre and on flat values alone. A place the card interpolates, or
+/// steps taken of it by `dpdx`, are a little off, by other amounts in a pass over the whole target
+/// and one over a part: the pixels along a side that stands on the grid would then let what lies
+/// beneath through.
+fn placeInBox(steps: vec4<f32>, middle: vec2<f32>, pixel: vec2<f32>) -> PlaceInBox {
+    let derivatives = ScreenDerivatives(steps.xy, steps.zw);
+    let across = pixel - middle;
+    return PlaceInBox(derivatives.dx * across.x + derivatives.dy * across.y, derivatives);
 }
 
 /// Local units per device pixel along `normal`: the length of the screen
@@ -329,7 +374,7 @@ struct SubpixelShape {
 /// under a rotation. The edges `p.x = ±half.x` lie `2 * half.x / |grad p.x|`
 /// device pixels apart under any affine map, so the shape's own axes measure
 /// it whatever the rotation, skew or scale. `derivatives` are
-/// `p`'s (`screenDerivatives`).
+/// `p`'s.
 fn subpixelShape(
     p: vec2<f32>,
     derivatives: ScreenDerivatives,

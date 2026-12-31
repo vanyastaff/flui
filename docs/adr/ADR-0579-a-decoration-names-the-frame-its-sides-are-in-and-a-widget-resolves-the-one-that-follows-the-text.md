@@ -1,6 +1,6 @@
 # ADR-0579: A decoration names the frame its sides are in, and a widget resolves the one that follows the text
 
-- **Status:** Proposed (2026-12-29)
+- **Status:** Implemented (2026-12-31)
 - **Date:** 2026-12-29
 - **Related:** [ADR-0027](ADR-0027-owner-affine-ui-realms.md)
   (types take the place of checks another framework makes at run time),
@@ -55,7 +55,7 @@ the type of each part that has a side:
 |---|---|---|
 | border | `Border` | `BorderGeometry` (`Border` or `BorderDirectional`) |
 | corners | `BorderRadius` | `BorderRadiusGeometry` (`BorderRadius` or `BorderRadiusDirectional`) |
-| anchors of the gradient and the image | `Alignment` | `AlignmentGeometry` (exists) |
+| anchors of the gradient, the border's gradient and the image | `Alignment` | `AlignmentGeometry` (exists) |
 
 `Logical` is the word of CSS for the frame of start and end. Its parts may still be physical, so one
 decoration can hold a rule along the start edge and a light that comes from the left.

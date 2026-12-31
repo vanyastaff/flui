@@ -900,6 +900,11 @@ pub(crate) mod support {
         /// A window reports a covering while no compositing manager runs, and
         /// says it cannot once one does: the server reads a redirected window
         /// unobscured. Red-check: keep `Native` whatever the compositing.
+        /// ```diff
+        /// src/window/linux/x11.rs
+        /// -capabilities.reports_occlusion = if support.composited {
+        /// +capabilities.reports_occlusion = if false {
+        /// ```
         #[test]
         fn a_compositing_manager_takes_away_the_covering_report() {
             let support = WindowManagerSupport::read(WindowManager::Extended, &[], &ATOMS);
@@ -918,6 +923,16 @@ pub(crate) mod support {
         /// manager, which shows the frame at a later pass of its own. Red-check:
         /// answer `Native` whatever the compositing, or before a present names
         /// its frame.
+        /// ```diff
+        /// src/window/linux/x11.rs
+        /// -(true, true) => WindowCapability::Emulated,
+        /// +(true, true) => Native,
+        /// ```
+        /// ```diff
+        /// src/window/linux/x11.rs
+        /// -(false, _) => Absent(CapabilityAbsence::NOT_ON_THIS_DEVICE),
+        /// +(false, _) => Native,
+        /// ```
         #[test]
         fn a_window_reports_presentation_once_a_present_names_its_frame() {
             let support = WindowManagerSupport::read(WindowManager::Extended, &[], &ATOMS);
@@ -1339,15 +1354,14 @@ pub(crate) mod hints {
     }
 
     /// The limits `constraints`, in logical pixels, set at `scale`. A window
-    /// the user cannot resize is held at `content`, its size now.
+    /// the user cannot resize is held at `fixed`, in device pixels.
     pub(crate) fn size_limits(
         constraints: SizeConstraints,
-        resizable: bool,
-        content: Size<i32>,
+        fixed: Option<Size<i32>>,
         scale: DevicePixelRatio,
     ) -> SizeLimits {
-        if !resizable {
-            let held = Some((content.width, content.height));
+        if let Some(fixed) = fixed {
+            let held = Some((fixed.width, fixed.height));
             return SizeLimits {
                 min: held,
                 max: held,
@@ -1373,7 +1387,10 @@ pub(crate) mod hints {
     pub(crate) struct ResizeSteps {
         /// `PResizeInc`: the step of the width and of the height.
         pub increment: Option<(i32, i32)>,
-        /// `PBaseSize`: the size the steps count from, the window's minimum.
+        /// `PBaseSize`: the size the steps count from, the window's minimum;
+        /// `None` beside a proportion, which a window manager would measure
+        /// with the base size taken away (ICCCM §4.1.2.3). The steps count
+        /// from the minimum without it.
         pub base: Option<(i32, i32)>,
         /// `PAspect`: the proportion, width to height, as both its least and
         /// its greatest.
@@ -1406,7 +1423,7 @@ pub(crate) mod hints {
         });
         ResizeSteps {
             increment,
-            base: increment.and(min),
+            base: increment.and(min).filter(|_| aspect.is_none()),
             aspect,
         }
     }
@@ -1529,12 +1546,12 @@ pub(crate) mod hints {
             )
             .expect("finite limits");
             let content = Size::new(640, 480);
-            // (case, constraints, resizable, scale, limits)
+            // (case, constraints, the fixed size, scale, limits)
             let table = [
                 (
                     "both limits",
                     constraints,
-                    true,
+                    None,
                     1.0,
                     SizeLimits {
                         min: Some((200, 150)),
@@ -1544,7 +1561,7 @@ pub(crate) mod hints {
                 (
                     "scaled",
                     constraints,
-                    true,
+                    None,
                     2.0,
                     SizeLimits {
                         min: Some((400, 300)),
@@ -1554,14 +1571,14 @@ pub(crate) mod hints {
                 (
                     "none",
                     SizeConstraints::NONE,
-                    true,
+                    None,
                     1.0,
                     SizeLimits::default(),
                 ),
                 (
                     "not resizable is held at its size",
                     constraints,
-                    false,
+                    Some(content),
                     1.0,
                     SizeLimits {
                         min: Some((640, 480)),
@@ -1575,7 +1592,7 @@ pub(crate) mod hints {
                         Some(Size::new(500.3, 500.3)),
                     )
                     .expect("finite limits"),
-                    true,
+                    None,
                     1.5,
                     SizeLimits {
                         min: Some((151, 151)),
@@ -1589,7 +1606,7 @@ pub(crate) mod hints {
                         Some(Size::new(100.3, 100.3)),
                     )
                     .expect("finite limits"),
-                    true,
+                    None,
                     1.5,
                     SizeLimits {
                         min: Some((151, 151)),
@@ -1603,7 +1620,7 @@ pub(crate) mod hints {
                         Some(Size::new(100.4, 100.4)),
                     )
                     .expect("finite limits"),
-                    true,
+                    None,
                     1.0,
                     SizeLimits {
                         min: Some((101, 101)),
@@ -1614,7 +1631,7 @@ pub(crate) mod hints {
                     "a limit past the extent is held at it",
                     SizeConstraints::try_new(None, Some(Size::new(1.0e9, 10.0)))
                         .expect("finite limits"),
-                    true,
+                    None,
                     1.0,
                     SizeLimits {
                         min: None,
@@ -1622,12 +1639,11 @@ pub(crate) mod hints {
                     },
                 ),
             ];
-            for (case, constraints, resizable, scale, expected) in table {
+            for (case, constraints, fixed, scale, expected) in table {
                 assert_eq!(
                     size_limits(
                         constraints,
-                        resizable,
-                        content,
+                        fixed,
                         DevicePixelRatio::try_new(scale).expect("a positive ratio")
                     ),
                     expected,
@@ -1705,6 +1721,18 @@ pub(crate) mod hints {
                     1.0,
                     ResizeSteps {
                         increment: None,
+                        base: None,
+                        aspect: Some((16, 9)),
+                    },
+                ),
+                (
+                    "a proportion beside a step is the whole window's",
+                    Some(cell),
+                    Some(ratio(32, 18)),
+                    Some((200, 150)),
+                    1.0,
+                    ResizeSteps {
+                        increment: Some((8, 16)),
                         base: None,
                         aspect: Some((16, 9)),
                     },

@@ -164,8 +164,8 @@ fn each_level_is_what_a_surface_of_its_roughness_reflects() {
 /// ```
 /// ```diff
 /// src/scene3d/environment_map/cube.rs
-/// -        let column = (x.atan2(-z) + PI) / TAU * self.width as f32 - 0.5;
-/// +        let column = (x.atan2(z) + PI) / TAU * self.width as f32 - 0.5;
+/// -        let column = (x.atan2(-z) + PI) / TAU * self.width as f32 + 0.5;
+/// +        let column = (x.atan2(z) + PI) / TAU * self.width as f32 + 0.5;
 /// ```
 #[test]
 fn the_sharpest_level_mirrors_the_panorama() {

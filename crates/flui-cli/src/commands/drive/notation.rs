@@ -16,6 +16,7 @@ use flui_protocol::framing::MAX_LINE;
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::inspect::InspectHandle;
 use flui_protocol::locator::{Locator, Pick, StateFilter, TextMatch};
+use flui_protocol::references::ChangeId;
 use flui_protocol::session::{Qualified, ReadQualifiedError};
 use flui_protocol::trail::TrailEntryId;
 use flui_protocol::tree::{ElementId, ElementRef, WindowId};
@@ -115,6 +116,16 @@ pub(super) fn dialog(text: &str) -> Result<Value, String> {
     handle::<DialogId>(text).ok_or_else(|| {
         format!("`{text}` is not a dialog; `flui drive window dialog` names it (`d3@7f2m`)")
     })
+}
+
+/// A change of a reference.
+pub(super) fn change(text: &str) -> Result<Value, String> {
+    let id = text.parse::<ChangeId>().map_err(|_| {
+        format!(
+            "`{text}` is not a change; `flui drive references list` names them (`0f3a9c2b6d417e58`)"
+        )
+    })?;
+    Ok(Value::from(id.to_string()))
 }
 
 /// A node of an inspected tree.

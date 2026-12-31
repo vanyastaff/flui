@@ -55,5 +55,5 @@ pub use animated_size::{AnimatedSize, AnimatedSizeState};
 pub use animated_slide::{AnimatedSlide, AnimatedSlideState};
 pub use color_motion::{ColorMotion, MotionScope};
 pub use implicitly_animated::MotionBuilder;
-pub use repeating_motion::RepeatingMotion;
+pub use repeating_motion::{RepeatingMotion, RepeatingPhase};
 pub use ticker_mode::{TickerMode, TickerModeState};

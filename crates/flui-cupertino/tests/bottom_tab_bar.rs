@@ -1,7 +1,7 @@
 //! Integration tests for [`CupertinoTabBar`]: that every item mounts, its items' semantics
 //! as tabs in a tab list and their activation, and the hairline top border.
 
-use flui_cupertino::{CupertinoTabBar, CupertinoTabBarItem};
+use flui_cupertino::{CupertinoColors, CupertinoTabBar, CupertinoTabBarItem};
 use flui_sdk::geometry::DevicePixelRatio;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
@@ -49,9 +49,18 @@ pub fn every_item_mounts_its_icon_and_label() {
 /// take, though its tab lists `select` as UI Automation offers it by role; the item is not
 /// disabled, as a `GestureDetector` without a handler is not.
 ///
-/// Red-check: give the item description another role than `Tab` (no node of role tab, and no
-/// action on a node with a selected state), or drop its `selected` (no item reports its
-/// selection).
+/// Red-check: give the item description the `Button` role (no node of role
+/// tab), or drop its `selected` (no item reports its selection).
+/// ```diff
+/// src/bottom_tab_bar.rs
+/// -                    .semantics(Description::new(SemanticsRole::Tab).selected(is_active));
+/// +                    .semantics(Description::new(SemanticsRole::Button).selected(is_active));
+/// ```
+/// ```diff
+/// src/bottom_tab_bar.rs
+/// -                    .semantics(Description::new(SemanticsRole::Tab).selected(is_active));
+/// +                    .semantics(Description::new(SemanticsRole::Tab));
+/// ```
 pub fn each_item_is_one_node_its_click_reaches_on_tap() {
     use std::cell::Cell;
     use std::rc::Rc;
@@ -117,15 +126,15 @@ pub fn each_item_is_one_node_its_click_reaches_on_tap() {
 }
 
 /// The default top border is one device pixel tall at the bar's top edge,
-/// `0x4D000000` in light and `0x29000000` in dark
-/// (`flutter/flutter@3.50.1 packages/flutter/lib/src/cupertino/bottom_tab_bar.dart:75`);
+/// the separator of the brightness (Flutter 3.50.1 draws black in the dark too, which a dark bar
+/// hides: `packages/flutter/lib/src/cupertino/bottom_tab_bar.dart:75`);
 /// `border(None)` removes it and a custom border replaces it.
 pub fn the_default_border_is_a_hairline_and_border_replaces_it() {
     use flui_sdk::painting::styling::{Border, BorderSide, BorderStyle, Color};
     use flui_sdk::platform::Brightness;
 
-    let light = Color::from_argb(0x4D00_0000);
-    let dark = Color::from_argb(0x2900_0000);
+    let light = CupertinoColors::SEPARATOR.color;
+    let dark = CupertinoColors::SEPARATOR.dark_color;
     let custom = Color::from_argb(0xFFFF_0000);
     let custom_border = Border::new(
         Some(BorderSide::new(custom, 2.0, BorderStyle::Solid)),

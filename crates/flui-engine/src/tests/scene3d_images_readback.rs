@@ -78,7 +78,19 @@ fn mesh(image: Image, alpha_mode: AlphaMode) -> Scene3d {
 /// colour its transparent texels carry shows nowhere.
 ///
 /// Red-check: answer `TextureKey::as_given` for a painted image in `color_key`, and the edge takes the
-/// hidden green; answer `is_premultiplied: false` in `load_color_texture`, and the edge is darker than its colour.
+/// hidden green.
+/// ```diff
+/// src/replay/scene3d/materials.rs
+/// -        _ => TextureKey::standalone(image, true),
+/// +        _ => TextureKey::as_given(image, true),
+/// ```
+/// Red-check: answer `is_premultiplied: false` in `load_color_texture`, and the edge is darker than its
+/// colour.
+/// ```diff
+/// src/replay/scene3d.rs
+/// -        is_premultiplied: cached.route() == TexelRoute::Sampled,
+/// +        is_premultiplied: false,
+/// ```
 #[test]
 fn a_cut_out_in_a_3d_scene_shows_no_hidden_colour_along_its_edge() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {

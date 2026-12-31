@@ -12,9 +12,11 @@ use tokio::sync::Notify;
 use crate::facts::Facts;
 use crate::look::Look;
 use crate::reader::{Connect, Reader};
+use crate::saving::Saving;
 use crate::subject::Code;
 use crate::timeline::{ChosenFrame, Strip};
 use crate::tree::{Stage, TreeKind};
+use crate::work::Sheet;
 
 /// How the conversation with the app stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +29,15 @@ pub(crate) enum Status {
     Troubled(Arc<str>),
     /// There is no app to read, and why; one that comes back is read again.
     Away(Arc<str>),
+}
+
+/// The two sets of panes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tab {
+    /// The trees, the picture and the properties.
+    Inspect,
+    /// The time line of the window's work.
+    Work,
 }
 
 /// What the app answered of the one that was chosen.
@@ -56,6 +67,16 @@ pub(crate) struct Desk {
     /// frame of an app that is animating otherwise.
     pub(crate) is_held: Signal<bool>,
     pub(crate) window: Signal<Option<Stage>>,
+    /// Which of the two sets of panes is shown.
+    pub(crate) tab: Signal<Tab>,
+    /// Whether the app is asked to record the time line of the window.
+    pub(crate) records: Signal<bool>,
+    /// The time line as it was read last; it stays once the app records no more.
+    pub(crate) sheet: Signal<Option<Sheet>>,
+    /// Why the app records none, where it was asked and does not.
+    pub(crate) no_sheet: Signal<Option<Arc<str>>>,
+    /// Writes the time line to a file.
+    pub(crate) saving: Rc<Saving>,
     /// Rung when the strip may move on.
     pub(crate) released: Rc<Notify>,
 }
@@ -79,7 +100,23 @@ impl Desk {
             Some(_) => Status::Connecting,
             None => Status::Away("this window has no background work to read the app with".into()),
         };
-        let desk = Self {
+        let desk = Self::with(ctx, status, None);
+        let reading = hands.map(|((background, timer), tasks)| {
+            let reader = Reader::new(desk.clone(), background, timer, ctx.writer_source());
+            tasks.spawn_local(Box::pin(reader.run(connect)))
+        });
+        (desk, reading)
+    }
+
+    /// A desk with `sheet` on it and no app.
+    pub(crate) fn of(ctx: &dyn LifecycleContext, sheet: Sheet) -> Self {
+        let status = Status::Away("a file is shown".into());
+        Self::with(ctx, status, Some(sheet))
+    }
+
+    /// A desk with `sheet` on it, and nothing else.
+    fn with(ctx: &dyn LifecycleContext, status: Status, sheet: Option<Sheet>) -> Self {
+        Self {
             look: Look::at(
                 ctx,
                 TreeKind::Widgets,
@@ -93,13 +130,13 @@ impl Desk {
             live: ctx.signal(true),
             is_held: ctx.signal(false),
             window: ctx.signal(None),
+            tab: ctx.signal(Tab::Inspect),
+            records: ctx.signal(false),
+            sheet: ctx.signal(sheet),
+            no_sheet: ctx.signal(None),
+            saving: Saving::new(ctx),
             released: Rc::new(Notify::new()),
-        };
-        let reading = hands.map(|((background, timer), tasks)| {
-            let reader = Reader::new(desk.clone(), background, timer, ctx.writer_source());
-            tasks.spawn_local(Box::pin(reader.run(connect)))
-        });
-        (desk, reading)
+        }
     }
 
     /// Looks into `window`.
@@ -121,6 +158,17 @@ impl Desk {
     ) -> Result<(), SignalError> {
         self.is_held.set_if_changed(ctx, is_held)?;
         self.released.notify_one();
+        Ok(())
+    }
+
+    /// Has the app record the time line of the window, or record no more.
+    pub(crate) fn record(
+        &self,
+        ctx: &mut EventContext<'_>,
+        records: bool,
+    ) -> Result<(), SignalError> {
+        self.records.set(ctx, records)?;
+        self.look.asked.notify_one();
         Ok(())
     }
 

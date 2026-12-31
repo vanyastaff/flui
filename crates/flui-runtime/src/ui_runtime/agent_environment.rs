@@ -9,18 +9,19 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::EdgeInsets;
 use flui_painting::TextSizingKind;
-use flui_platform::{Brightness, SystemPreferences};
+use flui_platform::SystemPreferences;
 use flui_protocol::geometry::LogicalInsets;
 use flui_protocol::native_recording::Preferences;
 use flui_protocol::tree::WindowId;
 use flui_protocol::window::{Environment, MotionPolicy, TextSizing};
-use flui_protocol::{input_recording, method, method::Method as _};
+use flui_protocol::{method, method::Method as _};
 
 use super::UiRuntime;
 use super::agent::AgentError;
+use super::agent_emulation::emulated_wire;
 use crate::agent::wire_platform;
 use crate::presentation::PresentationState;
-use crate::recording_wire::preferences_wire;
+use crate::recording_wire::{brightness_to_wire, preferences_wire};
 
 /// The environment of `window`, which presents `state`.
 ///
@@ -34,7 +35,7 @@ pub(super) fn read(
     window: WindowId,
 ) -> Result<Environment, AgentError> {
     let media = state.media_query.snapshot();
-    let mut environment = Environment::new(window, brightness_wire(media.platform_brightness));
+    let mut environment = Environment::new(window, brightness_to_wire(media.platform_brightness));
     environment.platform = wire_platform(state.platform);
     environment.motion = match media.motion {
         flui_animation::MotionPolicy::Full => MotionPolicy::Full,
@@ -56,7 +57,7 @@ pub(super) fn read(
         .as_ref()
         .map(|snapshot| Arc::clone(&snapshot.values));
     let Some(observed) = observed else {
-        return Ok(environment);
+        return Ok(emulated_over(environment, state));
     };
     // Taken apart whole: a preference added to the schema says here whether a window's widgets
     // are built in it. The haptics, the gestures and the wheel are the input's, and the energy
@@ -86,23 +87,32 @@ pub(super) fn read(
     environment.accent_color = accent_color;
     environment.scroll_bar_visibility = scroll_bar_visibility;
     environment.scroll_track_click = scroll_track_click;
-    Ok(match locales {
+    let environment = match locales {
         Some(tags) => environment.locales(tags),
         None => environment,
-    })
+    };
+    Ok(emulated_over(environment, state))
+}
+
+/// `environment` as `state` emulates it: the root holds the emulated values already, and the
+/// preferences the host observed give way to them.
+fn emulated_over(mut environment: Environment, state: &PresentationState) -> Environment {
+    let Some(emulated) = emulated_wire(state) else {
+        return environment;
+    };
+    if let Some(scale) = emulated.text_scale {
+        environment.text_scale = Some(scale.get());
+    }
+    environment.motion_preference = emulated.motion.or(environment.motion_preference);
+    environment.high_contrast = emulated.high_contrast.or(environment.high_contrast);
+    environment.emulated = Some(emulated);
+    environment
 }
 
 const UNNAMED: AgentError = AgentError::NotSupported {
     capability: method::WindowEnvironment::NAME,
     reason: "a preference holds a value this build's protocol has no name for",
 };
-
-const fn brightness_wire(brightness: Brightness) -> input_recording::Brightness {
-    match brightness {
-        Brightness::Light => input_recording::Brightness::Light,
-        Brightness::Dark => input_recording::Brightness::Dark,
-    }
-}
 
 const fn insets_wire(insets: EdgeInsets) -> LogicalInsets {
     LogicalInsets::new(insets.top, insets.right, insets.bottom, insets.left)

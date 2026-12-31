@@ -1,5 +1,5 @@
 //! The images of a segment whose texture is made outside the texture cache: an application's own, a
-//! backdrop, and the content of a layer that a step of the frame wrote.
+//! backdrop, the content of a layer that a step of the frame wrote, and the picture of a 3D scene.
 
 use std::{ops::Range, sync::Arc};
 
@@ -17,16 +17,17 @@ use crate::{
     pipelines::{
         external_yuv::{YuvConversionKey, conversion_buffer},
         samplers,
-        textures::{TextureCompositeKey, texture_bind_group},
+        textures::{ChainedQuadKey, TextureCompositeKey, texture_bind_group},
         variants::BlendKey,
     },
     record::{
         clip_chain::ClipForm,
-        command_ir::{DrawSegment, ExternalImage, ExternalSource, ShownBackdrop},
+        command_ir::{DrawSegment, ExternalImage, ExternalSource, ShownBackdrop, ShownContent},
+        image_source::QuadFilter,
         instancing::TextureInstance,
         texel_map::TexelMap,
     },
-    replay::{GpuReplay, ReplayContext, pipeline_set::PipelineSet, quad},
+    replay::{GpuReplay, ReplayContext, pipeline_set::PipelineSet, quad, scene3d::ResolvedImage},
     resources::{
         GpuResources,
         external_textures::{ExternalAllocationLease, ExternalSampling, ExternalWeakAllocation},
@@ -36,22 +37,41 @@ use crate::{
     shaders::keys::BlendSources,
 };
 
-/// The texture of the frame graph an image of the segment being flushed shows.
+/// A texture made in the frame outside its segments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum MadeTexture {
+    /// One of the frame graph.
+    Graph(TextureHandle),
+    /// The picture of a 3D scene ([`ScenePicture`]).
+    Scene(ShownContent),
+}
+
+/// The picture of a 3D scene, held until the segment that shows it was drawn.
+struct ScenePicture {
+    content: ShownContent,
+    image: ResolvedImage,
+    /// The root pixels it holds; `None` where it lies between them, and its quad says what each shows.
+    holds: Option<TexelMap>,
+    /// Whether the segment being flushed shows it.
+    is_bound: bool,
+}
+
+/// The texture made in the frame an image of the segment being flushed shows.
 #[derive(Clone, Copy, Debug)]
 struct ShownImage {
-    texture: TextureHandle,
-    /// The root pixels it holds.
-    holds: TexelMap,
+    texture: MadeTexture,
+    /// [`ScenePicture::holds`].
+    holds: Option<TexelMap>,
     /// Whether a pane of glass bends what it shows, which reads between the texels.
     is_bent: bool,
     /// Whether the quad is mixed with a copy of what is under it.
     reads_beneath: bool,
 }
 
-/// What tells apart the bindings of a segment to textures of the frame graph.
+/// What tells apart the bindings of a segment to textures made in the frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct MadeKey {
-    texture: TextureHandle,
+    texture: MadeTexture,
     /// Tiles of either kind may lie in one texture, and a pane that bends its backdrop beside one that
     /// does not.
     between_texels: bool,
@@ -65,7 +85,7 @@ impl ShownImage {
         // shadow is coarser than the pixels.
         MadeKey {
             texture: self.texture,
-            between_texels: self.is_bent || self.holds.is_reduced(),
+            between_texels: self.is_bent || self.holds.is_none_or(|holds| holds.is_reduced()),
             reads_beneath: self.reads_beneath,
         }
     }
@@ -75,6 +95,8 @@ impl ShownImage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum QuadShader {
     Texels(TexelRoute),
+    /// The texels of a texture made in the frame, through several colour filters.
+    Chained,
     /// The two planes of a Y'CbCr image.
     Yuv,
     /// A pane of glass over its backdrop.
@@ -128,10 +150,12 @@ pub(in crate::replay) struct ExternalImages {
     /// The conversion rows of each Y'CbCr matrix and range a frame drew, in a uniform buffer made once
     /// (ADR-0444).
     yuv_conversions: FxHashMap<YuvConversionKey, wgpu::Buffer>,
-    /// The textures of the frame graph the segment being flushed shows, in the order of their keys.
+    /// The textures made in the frame that the segment being flushed shows, in the order of their keys.
     made: Vec<(MadeKey, wgpu::BindGroup)>,
     /// What each image of that segment shows of them.
     shown: Vec<Option<ShownImage>>,
+    /// The pictures of 3D scenes no segment has drawn yet.
+    scenes: Vec<ScenePicture>,
 }
 
 impl ExternalImages {
@@ -148,6 +172,7 @@ impl ExternalImages {
             yuv_conversions: FxHashMap::default(),
             made: Vec::new(),
             shown: Vec::new(),
+            scenes: Vec::new(),
         }
     }
 
@@ -161,11 +186,13 @@ impl ExternalImages {
     pub(super) fn finish_segment(&mut self) {
         self.made.clear();
         self.shown.clear();
+        self.scenes.retain(|scene| !scene.is_bound);
     }
 
     /// Drops what only the frame reads, and gives back what its bindings cost it.
     pub(in crate::replay) fn finish_frame(&mut self) {
         self.finish_segment();
+        self.scenes.clear();
         self.drop_unleased();
         for captured in self.leased.values_mut() {
             captured.charge = None;
@@ -173,16 +200,42 @@ impl ExternalImages {
         }
     }
 
+    /// Drops the pictures no segment has drawn: the contents of the next submission are numbered afresh.
+    pub(in crate::replay) fn begin_submit(&mut self) {
+        self.scenes.clear();
+        self.drop_unleased();
+    }
+
     /// Drops every binding and the room for them.
     pub(in crate::replay) fn reclaim(&mut self) {
         self.leased = FxHashMap::default();
         self.made = Vec::new();
         self.shown = Vec::new();
+        self.scenes = Vec::new();
     }
 
     #[cfg(all(test, feature = "testing"))]
     pub(in crate::replay) fn capacity(&self) -> usize {
-        self.leased.capacity() + self.made.capacity() + self.shown.capacity()
+        self.leased.capacity()
+            + self.made.capacity()
+            + self.shown.capacity()
+            + self.scenes.capacity()
+    }
+
+    /// Has the segment that shows `content` draw `image`, which holds the root pixels of `holds`, or lies between
+    /// them.
+    pub(in crate::replay) fn bring(
+        &mut self,
+        content: ShownContent,
+        image: ResolvedImage,
+        holds: Option<TexelMap>,
+    ) {
+        self.scenes.push(ScenePicture {
+            content,
+            image,
+            holds,
+            is_bound: false,
+        });
     }
 
     /// Binds the textures `images` show, and enrolls those of applications in the submission in
@@ -207,7 +260,7 @@ impl ExternalImages {
         Ok(())
     }
 
-    /// Binds the texture of the frame graph `image` shows; `None` where the frame made none.
+    /// Binds the texture made in the frame that `image` shows; `None` where it made none.
     fn bind_made(
         &mut self,
         image: &ExternalImage,
@@ -215,11 +268,33 @@ impl ExternalImages {
         ctx: &mut ReplayContext<'_>,
     ) -> Result<Option<ShownImage>> {
         let graph: &FrameGraph = ctx.replay_resources.frame_graph();
-        let Some((step, holds)) = graph.shown(&image.texture) else {
+        let scene = match &image.texture {
+            ExternalSource::Content(content, _) => {
+                (self.scenes.iter()).position(|scene| scene.content == *content)
+            }
+            _ => None,
+        };
+        let target;
+        let made = if let Some(at) = scene {
+            self.scenes[at].is_bound = true;
+            let scene = &self.scenes[at];
+            let texture = MadeTexture::Scene(scene.content);
+            Some((texture, scene.image.view(), scene.holds))
+        } else if let Some((step, holds)) = graph.shown(&image.texture) {
+            target = graph.target(step);
+            Some((
+                MadeTexture::Graph(step.texture()),
+                &target.view,
+                Some(holds),
+            ))
+        } else {
+            None
+        };
+        let Some((texture, view, holds)) = made else {
             return Ok(None);
         };
         let shown = ShownImage {
-            texture: step.texture(),
+            texture,
             holds,
             is_bent: matches!(&image.texture, ExternalSource::Backdrop(shown) if shown.reads.is_some()),
             reads_beneath: image.reads_beneath,
@@ -242,7 +317,7 @@ impl ExternalImages {
                 ctx.device,
                 &ctx.pipelines.texture_bind_group_layout,
                 "Beneath Segment Binding",
-                (sampler, &graph.target(step).view),
+                (sampler, view),
                 range,
             );
             self.made.insert(place, (key, binding));
@@ -356,6 +431,8 @@ impl ExternalImages {
             QuadShader::Lens
         } else if shown.reads_beneath {
             QuadShader::Reading
+        } else if matches!(image.filter, Some(QuadFilter::Chain(_))) {
+            QuadShader::Chained
         } else {
             QuadShader::Texels(TexelRoute::Sampled)
         };
@@ -366,16 +443,16 @@ impl ExternalImages {
 /// The quad of `image`, which reads the part of the texture `shown` that holds what it shows.
 fn placed_instance(image: &ExternalImage, shown: Option<ShownImage>) -> TextureInstance {
     let mut instance = image.instance;
-    let Some(shown) = shown else {
+    let Some(holds) = shown.and_then(|shown| shown.holds) else {
         return instance;
     };
     match &image.texture {
         ExternalSource::Application(..) => {}
-        ExternalSource::Content(_, output) => instance.src_uv = shown.holds.uv(*output),
+        ExternalSource::Content(_, output) => instance.src_uv = holds.uv(*output),
         ExternalSource::Backdrop(ShownBackdrop { output, reads, .. }) => {
-            instance.src_uv = shown.holds.uv(*output);
+            instance.src_uv = holds.uv(*output);
             if let Some(reads) = reads {
-                instance.near = shown.holds.middles_of(*reads);
+                instance.near = holds.middles_of(*reads);
             }
         }
     }
@@ -395,14 +472,23 @@ impl GpuReplay {
             return Ok(None);
         }
         // What can be refused comes first, so that a refusal leaves no quad in the shared batch.
+        // The work of colour filters counts against the frame's, as that of an image filter's passes does.
+        let work = images.iter().filter_map(|image| {
+            let stages = image.filter.as_ref()?.stages();
+            Some(stages.saturating_mul(image.instance.area() as usize))
+        });
+        (ctx.resources).admit_effect_work(work.fold(0, usize::saturating_add))?;
         let beneath = self.make_room_beneath(segment, ctx)?;
         self.external_images.bind(images, beneath.as_ref(), ctx)?;
-        let filters = ImageFilters::upload(
-            images.iter().map(|image| image.filter),
-            ctx.device,
-            &ctx.pipelines.image_filter_layout,
-            ctx.resources,
-        )?;
+        let filters =
+            ImageFilters::upload(images.iter().map(|image| image.filter.as_ref()), |filter| {
+                let pipelines = &ctx.pipelines;
+                let layouts = [
+                    &pipelines.image_filter_layout,
+                    &pipelines.quad_filters_layout,
+                ];
+                filter.upload(ctx.device, layouts.map(|layout| &**layout), ctx.resources)
+            })?;
 
         self.texture_batch.clear();
         for (image, shown) in images.iter().zip(&self.external_images.shown) {
@@ -454,7 +540,7 @@ impl GpuReplay {
             (
                 self.external_images.read_through(at, image),
                 blend,
-                image.filter,
+                image.filter.as_ref(),
                 image.scissor,
             )
         };
@@ -482,6 +568,14 @@ impl GpuReplay {
                                 blend,
                                 route,
                                 filtered: filter.is_some(),
+                                samples,
+                                depth_use,
+                            },
+                        ),
+                        QuadShader::Chained => pipelines.chained_quad(
+                            device,
+                            ChainedQuadKey {
+                                blend,
                                 samples,
                                 depth_use,
                             },

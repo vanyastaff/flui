@@ -2,7 +2,7 @@
 
 use flui::animation::Animation;
 use flui::geometry::{DevicePixelRatio, Offset, Point, Rect, Size};
-use flui::painting::{Canvas, CustomPaintContext, CustomPainter, DrawOp, paint::Paint};
+use flui::painting::{Canvas, CustomPaintContext, CustomPainter, DrawOp, PainterLanguage, paint::Paint};
 use flui::prelude::*;
 use flui::rendering::{
     BoxConstraints, BoxDryLayoutContext, BoxLayoutContext, BoxParentData, BoxProtocol, Leaf,
@@ -303,7 +303,7 @@ impl RenderBox for SolidLeaf {
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
-        CustomPaintContext::paint_with(ctx, &RectanglePainter, None);
+        CustomPaintContext::paint_with(ctx, &RectanglePainter, None, &PainterLanguage::new(None));
         self.paints.set(self.paints.get() + 1);
     }
 }
@@ -632,6 +632,9 @@ impl flui::interaction::GestureRecognizer for DistanceRecognizer {
         Some(flui::interaction::DownTake::Motion)
     }
 
+    fn gestures(&self) -> flui::interaction::PointerGestures {
+        flui::interaction::PointerGestures::DRAG
+    }
     fn add_pointer(&self, dispatch: flui::interaction::PointerDispatch<'_>) {
         self.contact
             .begin(dispatch, &flui::interaction::GestureSettings::default())

@@ -9,7 +9,7 @@ use flui_driver::protocol::native_recording::{MAX_LINE_BYTES, MAX_RECORDING_BYTE
 use flui_driver::protocol::report::Report;
 use flui_driver::protocol::version::PROTOCOL_VERSION;
 use flui_driver::trace::{self, GapReason, Row, Trace, TraceOptions, native};
-use flui_driver::{Driver, Error, Launch, Locator};
+use flui_driver::{Driver, Error, Launch, Locator, TypeTextParams, method};
 
 use crate::fixtures::{Counter, Probe};
 use crate::trace::notes;
@@ -366,8 +366,7 @@ fn a_redacted_trace_replay_refuses_the_row_that_would_type_the_redaction() {
     driver
         .main_window()
         .expect("a window")
-        .locate(Locator::identifier("note"))
-        .type_text("hunter2")
+        .act::<method::ElementTypeText>(TypeTextParams::new(Locator::identifier("note"), "hunter2"))
         .expect("typed");
     driver.windows().expect("a command after the typing");
     driver.finish_trace(&mut Report::new()).expect("finished");

@@ -53,8 +53,13 @@ fn ticks_convert_through_the_queues_period() {
 /// gfx-rs/wgpu#9414), an equal pair (a quantized browser clock) and a later
 /// stamp below the first (a counter reset between them) are discarded.
 ///
-/// Red-check: drop the `begin == 0 || end == 0` test from `kept_pair` and the
-/// `begin = 0, end > 0` case answers a time.
+/// Red-check: keep a pair with a stamp of 0, and the `begin = 0, end > 0` case
+/// answers a time.
+/// ```diff
+/// src/device/timestamps.rs
+/// -    if begin == 0 || end == 0 {
+/// +    if false {
+/// ```
 #[test]
 fn the_ticks_are_the_second_stamp_less_the_first() {
     let mut bytes = [0_u8; 24];
@@ -158,8 +163,13 @@ fn noop_ring_and_queue() -> (Box<super::GpuTimestamps>, Arc<wgpu::Queue>) {
 /// set and none of the ring's buffers; the same adapter's device with the
 /// feature builds one.
 ///
-/// Red-check: drop the feature check from `GpuTimestamps::try_new` and the
-/// device without it builds a ring.
+/// Red-check: drop the feature check from `GpuTimestamps::try_new`, and it asks a
+/// device without the feature for timestamp queries.
+/// ```diff
+/// src/device/timestamps.rs
+/// -        if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+/// +        if false {
+/// ```
 #[cfg(feature = "testing")]
 #[test]
 fn a_device_without_timestamp_queries_builds_no_ring() {
@@ -190,9 +200,22 @@ fn read_frame(
 /// rests on is missing: a frame timed without the pass that ended last would
 /// come out short.
 ///
-/// Red-check: take the first pass's begin and the last pass's end and the
-/// overlapping passes answer 300; skip a missing end whoever's it is and the
+/// Red-check: take the first pass's begin and the last pass's end, and the
+/// overlapping passes answer 300; skip a missing end whoever's it is, and the
 /// drawn pass without one answers 100.
+/// ```diff
+/// src/device/timestamps.rs
+/// -            first = first.min(begin);
+/// +            first = if pair == 0 { begin } else { first };
+/// @@
+/// -                Some(end) if end >= begin => last = last.max(end),
+/// +                Some(end) if end >= begin => last = end,
+/// ```
+/// ```diff
+/// src/device/timestamps.rs
+/// -                None if !self.entries[index].drawn.has(pair) => {}
+/// +                None => {}
+/// ```
 #[cfg(feature = "testing")]
 #[test]
 fn a_frames_time_is_the_span_of_its_stamps() {
@@ -267,8 +290,13 @@ fn a_frames_time_is_the_span_of_its_stamps() {
 /// by this one: Metal resets no query. The begin of an older frame would make
 /// the time several frames long.
 ///
-/// Red-check: drop the comparison with `previous` from `written` and the
-/// second frame answers 8,300.
+/// Red-check: drop the comparison with `previous` from `written`, and the second
+/// frame answers 8,300.
+/// ```diff
+/// src/device/timestamps.rs
+/// -    (value != 0 && value != u64::MAX && previous.get(index) != Some(&value)).then_some(value)
+/// +    (value != 0 && value != u64::MAX).then_some(value)
+/// ```
 #[cfg(feature = "testing")]
 #[test]
 fn a_stamp_left_by_an_earlier_frame_is_not_this_frames() {
@@ -317,8 +345,23 @@ fn a_stamp_left_by_an_earlier_frame_is_not_this_frames() {
 /// whose stamps nobody reads, and keeps it when the frame never reached the
 /// queue.
 ///
-/// Red-check: drop any one `forget` from `claim` or `collect` and its case
-/// still knows every query.
+/// Red-check: drop any one `forget` from `claim` or `collect`, and its case still
+/// knows every query.
+/// ```diff
+/// src/device/timestamps.rs
+///                  if matches!(entry.in_use, Use::Encoded(stamped) if stamped.offered) {
+/// -                    entry.last.forget();
+/// ```
+/// ```diff
+/// src/device/timestamps.rs
+///                  MAP_FAILED => {
+/// -                    entry.last.forget();
+/// ```
+/// ```diff
+/// src/device/timestamps.rs
+///                  MAP_DROPPED => {
+/// -                    entry.last.forget();
+/// ```
 #[cfg(feature = "testing")]
 #[test]
 fn an_entry_forgets_stamps_that_nobody_read() {
@@ -354,8 +397,22 @@ fn an_entry_forgets_stamps_that_nobody_read() {
 /// encoder as a scene's worker does; one that only clears does not. A drawn
 /// pass owes its end, so a missing one makes the frame untimed.
 ///
-/// Red-check: drop `mark_drawn` from `CountedPass`'s `Drop`, or `drew = true`
-/// from either draw, and the pass counts as a clear.
+/// Red-check: leave the entry unmarked when a pass that drew ends, or forget the
+/// draw in either draw call, and the pass counts as a clear.
+/// ```diff
+/// src/device/encoder.rs
+/// -            stamp.mark_drawn();
+/// ```
+/// ```diff
+/// src/device/encoder.rs
+/// -        self.drew = true;
+///          bump(&mut self.work.draws);
+/// ```
+/// ```diff
+/// src/device/encoder.rs
+/// -        self.drew = true;
+///          self.pass.draw_indexed(indices, base_vertex, instances);
+/// ```
 #[cfg(feature = "testing")]
 #[test]
 fn a_pass_that_draws_owes_its_end() {
@@ -476,8 +533,13 @@ fn clear_pass(encoder: &mut crate::device::encoder::FrameEncoder, view: &wgpu::T
 /// back as any other, and has no time: one of the passes without a stamp may
 /// have ended last. The pass that found no pair is still recorded.
 ///
-/// Red-check: drop the `overflowed` test from `GpuTimestamps::span` and the
-/// frame is timed without its last pass.
+/// Red-check: time a frame whose passes overflowed, and it is timed without its
+/// last pass.
+/// ```diff
+/// src/device/timestamps.rs
+/// -        if stamped.overflowed {
+/// +        if false {
+/// ```
 #[cfg(feature = "testing")]
 #[test]
 fn a_frame_with_more_passes_than_pairs_has_no_time() {
@@ -520,9 +582,14 @@ fn a_frame_with_more_passes_than_pairs_has_no_time() {
 /// into its window does, gives its entry back with the readback it had: it
 /// queued no mapping, so nothing of it can still arrive.
 ///
-/// Red-check: keep the entry encoded in `close_frame` and `submitted` leaves
-/// it waiting for a mapping nobody asked for, so the ring's later frames are
-/// never read back.
+/// Red-check: keep the entry encoded in `close_frame` when no pass took a pair,
+/// and the last frame's entry stays taken.
+/// ```diff
+/// src/device/timestamps.rs
+///          if stamps.used == 0 {
+/// -            entry.in_use = Use::Free;
+///              return None;
+/// ```
 #[cfg(feature = "testing")]
 #[test]
 fn a_frame_without_a_pass_gives_its_entry_back() {
@@ -543,9 +610,14 @@ fn a_frame_without_a_pass_gives_its_entry_back() {
 /// worker records among them: a pass without one could end after the time
 /// says the frame did.
 ///
-/// Red-check: begin the passes of `Scene3dRecording` through
-/// `begin_render_pass`, whose encoder on the worker holds no stamps, and
-/// their pairs go unwritten; the frame has no time.
+/// Red-check: begin the passes of a scene without their stamps; the reserved
+/// pairs go unwritten and the frame has no time.
+/// ```diff
+/// src/replay/scene3d/passes.rs
+///          encoder.begin_reserved_pass(
+/// -            stamp,
+/// +            None,
+/// ```
 #[cfg(feature = "testing")]
 #[test]
 fn every_pass_of_a_timed_frame_carries_a_pair() {
@@ -577,9 +649,13 @@ fn every_pass_of_a_timed_frame_carries_a_pair() {
 /// generation, and the pass scopes of the frames encoded since are the
 /// only ones read.
 ///
-/// Red-check: read the pass scopes of any readback while armed (drop the
-/// `stamped.generation == self.generation` test in `publish_stamps`)
-/// and the earlier arm's pass reaches the reader.
+/// Red-check: read the pass scopes of any readback while armed, and the earlier
+/// arm's pass reaches the reader.
+/// ```diff
+/// src/device/timestamps.rs
+/// -        if !self.armed || stamped.generation != self.generation {
+/// +        if !self.armed {
+/// ```
 #[cfg(feature = "testing")]
 #[test]
 fn a_readback_of_an_earlier_arm_delivers_no_pass_scopes() {
@@ -657,8 +733,22 @@ fn a_readback_of_an_earlier_arm_delivers_no_pass_scopes() {
 /// command buffer after the frame's last, and the copy in the one after
 /// that, all of one submission.
 ///
-/// Red-check: drop either `encoder.split()` in `resolve_and_copy` and the
-/// resolve shares a buffer with the frame or with the copy.
+/// Red-check: drop either split in `resolve_and_copy`, and the resolve shares a
+/// buffer with the frame or with the copy.
+/// ```diff
+/// src/device/timestamps.rs
+/// -        let resolve = encoder.split();
+/// -        #[cfg(test)]
+/// -        let frame = resolve - 1;
+/// +        let resolve = encoder.command_buffers() - 1;
+/// +        #[cfg(test)]
+/// +        let frame = resolve;
+/// ```
+/// ```diff
+/// src/device/timestamps.rs
+/// -        let copy = encoder.split();
+/// +        let copy = resolve;
+/// ```
 #[test]
 fn a_frames_resolve_and_copy_follow_its_work_in_buffers_of_their_own() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -682,9 +772,18 @@ fn a_frames_resolve_and_copy_follow_its_work_in_buffers_of_their_own() {
 /// A timed frame with a trailing debug overlay pass still records `resolve`
 /// directly after `frame` and `copy` directly after `resolve` (ADR-0459 §4).
 ///
-/// Red-check: derive `frame` from `encoder.command_buffers() - 1` before
-/// `encoder.split()` in `GpuTimestamps::resolve_and_copy` and the trailing
-/// overlay buffer shifts `frame` onto `resolve`.
+/// Red-check: count `frame` from all the encoder's buffers before the split, and
+/// the trailing overlay buffer shifts `frame` onto `resolve`.
+/// ```diff
+/// src/device/timestamps.rs
+/// -        let resolve = encoder.split();
+/// -        #[cfg(test)]
+/// -        let frame = resolve - 1;
+/// +        let before = encoder.command_buffers() - 1;
+/// +        let resolve = encoder.split();
+/// +        #[cfg(test)]
+/// +        let frame = before;
+/// ```
 #[test]
 fn a_timed_frame_with_a_debug_overlay_keeps_resolve_after_frame() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -709,8 +808,13 @@ fn a_timed_frame_with_a_debug_overlay_keeps_resolve_after_frame() {
 /// A submission the domain refuses gives its entry back at once: the ring
 /// holds no entry encoded for a frame that will never be submitted.
 ///
-/// Red-check: drop `ring.abandon(timed)` on a refused submission in
-/// `draw_frame` and the entry stays encoded.
+/// Red-check: keep the entry when the submission is refused, and it stays
+/// encoded.
+/// ```diff
+/// src/frame/protocol.rs
+/// -            Err(_) => ring.abandon(timed),
+/// +            Err(_) => {}
+/// ```
 #[test]
 fn a_submission_the_domain_refuses_returns_its_entry() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -811,9 +915,14 @@ pub(super) mod frame_tests {
     /// A failed frame gives its entry back as it returns; an unwound one
     /// leaves it encoded, and the next frame's claim reclaims it.
     ///
-    /// Red-check: keep an entry `Encoded` at `claim` instead of reclaiming
-    /// it and, after a ring's worth of unwound frames, no frame is timed
-    /// again.
+    /// Red-check: keep an entry `Encoded` at `claim` instead of reclaiming it, and
+    /// after a ring's worth of unwound frames no frame is timed again.
+    /// ```diff
+    /// src/device/timestamps.rs
+    ///                  entry.last.forget();
+    ///              }
+    /// -            entry.reclaim(&self.device);
+    /// ```
     #[test]
     fn frames_that_never_submit_give_their_entries_back() {
         let Some(renderer) = crate::tests::support::renderer_or_skip() else {

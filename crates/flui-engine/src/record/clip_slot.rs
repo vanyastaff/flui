@@ -601,8 +601,13 @@ mod tests {
 
     /// A side that leans by what a sine rounds off faces where a level one does.
     ///
-    /// Red-check: with the slope told by its sign alone, the leaning side opens
-    /// the other end.
+    /// Red-check: with the slope told by its sign alone, the leaning side opens the
+    /// other end.
+    /// ```diff
+    /// src/record/clip_slot.rs
+    /// -    let ahead = if axis.x.abs() > LEVEL { axis.x } else { axis.y };
+    /// +    let ahead = if axis.x != 0.0 { axis.x } else { axis.y };
+    /// ```
     #[test]
     fn a_side_that_leans_by_a_rounding_is_level() {
         let level = hard_sides(2.5, 6.5, dvec2(0.0, 1.0));
@@ -618,6 +623,12 @@ mod tests {
     ///
     /// Red-check: with the next `f32` past 0 taken as it is, the open ends are
     /// 1.4e-45 from it.
+    /// ```diff
+    /// src/record/clip_slot.rs
+    ///  fn next_past(side: f32) -> f32 {
+    /// -    if side == 0.0 {
+    /// +    if false {
+    /// ```
     #[test]
     fn a_side_through_the_origin_is_open_by_a_normal_number() {
         let ahead = hard_sides(-6.5, 0.0, dvec2(1.0, 0.0));
@@ -629,8 +640,12 @@ mod tests {
     /// A slot holds a box a shader can measure: one whose sides squared stay
     /// within an `f32`, and one with an area. A mask answers for the rest.
     ///
-    /// Red-check: with the bound left out, the boxes of 10^19 and of 10^39
-    /// have a slot, the second of infinite sides.
+    /// Red-check: with the bound left out, the box of 10^19 has a slot.
+    /// ```diff
+    /// src/record/clip_slot.rs
+    /// -        if !(size.min_element() as f32 > 0.0 && size.max_element() <= LONGEST) {
+    /// +        if !(size.min_element() as f32 > 0.0) {
+    /// ```
     #[test]
     fn a_slot_holds_no_box_its_shader_cannot_measure() {
         for (side, held) in [
@@ -662,9 +677,19 @@ mod tests {
     ///
     /// The pixels are asked a quarter of one off, as an interpolated place may be.
     ///
-    /// Red-check: with corners a third as deep, a middle that reaches under a corner holds
-    /// pixels the curve cuts; without the box between the corners of the longer sides, a pill
-    /// has too little of itself there.
+    /// Red-check: with corners a third as deep, a middle that reaches under a corner
+    /// holds pixels the curve cuts; without the boxes between the corners, a pill has
+    /// too little of itself there.
+    /// ```diff
+    /// src/record/clip_slot.rs
+    /// -    let under = [at_first, at_last].map(|corners| corners * curve.depth() + EDGE);
+    /// +    let under = [at_first, at_last].map(|corners| corners * (curve.depth() / 3.0) + EDGE);
+    /// ```
+    /// ```diff
+    /// src/record/clip_slot.rs
+    /// -    let (from, to) = [under, between(DVec2::X), between(DVec2::Y)]
+    /// +    let (from, to) = [under]
+    /// ```
     #[test]
     fn the_middle_of_a_shape_holds_whole_pixels_and_most_of_it() {
         use crate::tests::support::Numbers;
@@ -770,8 +795,16 @@ mod tests {
     /// A shape that goes on for any number of pixels past the screen has a middle that ends within
     /// the sides in view, by the shader's own `f32`, and holds what lies far from them.
     ///
-    /// Red-check: without `FARTHEST` the offset of a shape of 10^9 pixels is rounded by tens of them:
-    /// the middle passes a side of one here, and leaves out pixels far from the sides of the others.
+    /// Red-check: without `FARTHEST` the offset of a shape of 10^9 pixels is rounded by
+    /// tens of them: the middle passes a side of one here, and leaves out pixels far
+    /// from the sides of the others.
+    /// ```diff
+    /// src/record/clip_slot.rs
+    /// -                (first + in_first).max(DVec2::splat(-FARTHEST)),
+    /// -                (last - in_last).min(DVec2::splat(FARTHEST)),
+    /// +                first + in_first,
+    /// +                last - in_last,
+    /// ```
     #[test]
     fn the_middle_of_a_shape_of_any_size_ends_within_the_sides_in_view() {
         use flui_foundation::geometry::Point;
@@ -805,13 +838,6 @@ mod tests {
         }
     }
 
-    /// A shape holds a box of pixels exactly where it holds each point of it, whatever its
-    /// corners are and however it is turned: told against the shape itself, at the points a
-    /// tenth of a pixel inside the box and as far outside it.
-    ///
-    /// Red-check: without the corners a box in one is held; with both corners of a side parted
-    /// at one height, or the last ones measured from the first side, boxes beside them are told
-    /// wrong.
     #[test]
     fn a_shape_tells_the_part_of_a_box_it_covers() {
         let slot = |radii: [Radius; 4], turn: f64| {
@@ -841,6 +867,28 @@ mod tests {
         assert_eq!(turned.part_held(boxed([-30.0, -5.0, 45.0, 75.0])), None);
     }
 
+    /// A shape holds a box of pixels exactly where it holds each point of it, whatever its
+    /// corners are and however it is turned: told against the shape itself, at the points a
+    /// tenth of a pixel inside the box and as far outside it.
+    ///
+    /// Red-check: without the corners a box in one is held; with both corners of a
+    /// side parted at one height, or the last ones measured from the first side, boxes
+    /// beside them are told wrong.
+    /// ```diff
+    /// src/record/clip_slot.rs
+    /// -        if radii[0] <= 0.0 || past[0] <= 0.0 || past[1] <= 0.0 {
+    /// +        if true {
+    /// ```
+    /// ```diff
+    /// src/record/clip_slot.rs
+    /// -        let is_below = at[1] > self.turn_down[usize::from(is_last)];
+    /// +        let is_below = at[1] > self.turn_down[0];
+    /// ```
+    /// ```diff
+    /// src/record/clip_slot.rs
+    /// -                    within_last[0]
+    /// +                    within_first[0]
+    /// ```
     #[test]
     fn a_shape_holds_a_box_it_covers_whole_and_no_other() {
         use crate::tests::support::Numbers;

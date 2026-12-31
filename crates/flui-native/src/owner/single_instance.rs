@@ -48,6 +48,7 @@ mod inbox {
 
     use flui_platform::Opened;
 
+    use crate::RefusedLinks;
     use crate::owner::app_delivery::AppDelivery;
 
     /// How many launches wait for the owner at once; a later one is refused.
@@ -86,13 +87,13 @@ mod inbox {
     }
 
     /// A launch waiting for the owner, and the claim its caller waits for.
-    type Waiting<T> = (T, oneshot::Sender<oneshot::Receiver<()>>);
+    type Waiting<T> = (T, oneshot::Sender<oneshot::Receiver<RefusedLinks>>);
 
     /// What the caller of [`Inbox::post`] waits on: the owner's claim of
     /// the launch, which carries the owner's answer to come, and when the
     /// launch reached the instance, from which its hold is measured.
     pub(crate) struct Posted {
-        claimed: oneshot::Receiver<oneshot::Receiver<()>>,
+        claimed: oneshot::Receiver<oneshot::Receiver<RefusedLinks>>,
         reached: Instant,
     }
 
@@ -100,25 +101,35 @@ mod inbox {
     /// application holds what the launch opens; dropped, the launch is
     /// refused to its caller, which then runs as an instance of its own.
     #[must_use = "a delivery dropped refuses its launch"]
-    pub(crate) struct Delivery(oneshot::Sender<()>);
+    pub(crate) struct Delivery(oneshot::Sender<RefusedLinks>);
 
     impl Delivery {
-        /// The application holds the launch: its caller hears it was taken.
-        pub(crate) fn delivered(self) {
+        /// The application holds the launch: its caller hears it was taken,
+        /// and the links of it the application does not open, `refused`.
+        pub(crate) fn delivered(self, refused: RefusedLinks) {
             // A caller that stopped waiting (its process ended) hears
             // nothing; the launch is delivered all the same.
-            let _ = self.0.send(());
+            let _ = self.0.send(refused);
         }
     }
 
     /// Hand what a launch the owner took opens to the application, and
-    /// answer its caller as taken once the application holds it, before its
-    /// handler runs. `false` when the application holds as many opened
-    /// launches as it keeps waiting (a handler in a modal loop while
-    /// launches come): the launch is refused to its caller, which runs as an
-    /// instance of its own, so it is neither lost nor opened twice.
+    /// answer its caller as taken once the application holds it, with the
+    /// links the application says it does not open, before its handler runs:
+    /// a caller waits for no window and no navigation. `false` when the
+    /// application holds as many opened launches as it keeps waiting (a
+    /// handler in a modal loop while launches come): the launch is refused to
+    /// its caller, which runs as an instance of its own, so it is neither lost
+    /// nor opened twice. So is one the application cannot answer for.
     fn hand_on(app: &AppDelivery, opened: Opened, delivery: Delivery) -> bool {
-        match app.try_opened(opened, move || delivery.delivered()) {
+        let Some(refused) = app.refused_links(&opened) else {
+            tracing::warn!(
+                "the application could not say which links of a forwarded launch it opens; the \
+                 launch is refused and runs as an instance of its own"
+            );
+            return false;
+        };
+        match app.try_opened(opened, move || delivery.delivered(refused)) {
             Ok(called) => {
                 called.or_contain((), "a launch another instance forwarded");
                 true
@@ -288,13 +299,14 @@ mod inbox {
         /// The owner takes it within the inbox's hold, or it is withdrawn
         /// and refused, so its process runs on its own and the owner never
         /// takes it; once taken, the owner's answer is awaited, which comes
-        /// once the application holds the launch or refuses it.
+        /// once the application holds the launch or refuses it: taken, with
+        /// the links of it the application does not open.
         ///
         /// # Errors
         ///
         /// Why the launch was refused: the owner ended before taking it, held
         /// it past the hold, or could not deliver it.
-        pub(crate) async fn answer(&self, posted: Posted) -> Result<(), &'static str> {
+        pub(crate) async fn answer(&self, posted: Posted) -> Result<RefusedLinks, &'static str> {
             const ENDED: &str = "the running instance ended before it took the launch";
             let Posted {
                 mut claimed,
@@ -330,8 +342,8 @@ mod inbox {
         /// just now: then the owner's answer to it.
         fn withdraw(
             &self,
-            mut claimed: oneshot::Receiver<oneshot::Receiver<()>>,
-        ) -> Result<oneshot::Receiver<()>, &'static str> {
+            mut claimed: oneshot::Receiver<oneshot::Receiver<RefusedLinks>>,
+        ) -> Result<oneshot::Receiver<RefusedLinks>, &'static str> {
             let claim = {
                 let mut queue = self.queue.lock();
                 let claim = claimed.try_recv();
@@ -374,6 +386,8 @@ mod inbox {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::time::{Duration, Instant};
+
+        use crate::RefusedLinks;
 
         use super::{Delivery, Inbox, MAX_WAITING, OwnerWake, Posted, Refused};
 
@@ -422,12 +436,12 @@ mod inbox {
                 (0..MAX_WAITING).collect::<Vec<usize>>()
             );
             for (_, delivery) in taken {
-                delivery.delivered();
+                delivery.delivered(RefusedLinks::default());
             }
             for posted in posted {
                 assert_eq!(
                     runtime.block_on(inbox.answer(posted)),
-                    Ok(()),
+                    Ok(RefusedLinks::default()),
                     "each caller hears its launch was taken"
                 );
             }
@@ -453,8 +467,11 @@ mod inbox {
             let posted = inbox.post("flui:b", Instant::now()).expect("room to wait");
             let (launch, delivery) = inbox.take_next().expect("the one launch is taken");
             assert_eq!(launch, "flui:b");
-            delivery.delivered();
-            assert_eq!(runtime.block_on(inbox.answer(posted)), Ok(()));
+            delivery.delivered(RefusedLinks::default());
+            assert_eq!(
+                runtime.block_on(inbox.answer(posted)),
+                Ok(RefusedLinks::default())
+            );
         }
 
         /// The hold is measured from when the launch reached the instance,
@@ -509,8 +526,11 @@ mod inbox {
                 !answering.is_finished(),
                 "a taken launch waits for its delivery past the hold"
             );
-            delivery.delivered();
-            assert_eq!(runtime.block_on(answering).expect("the answer ran"), Ok(()));
+            delivery.delivered(RefusedLinks::default());
+            assert_eq!(
+                runtime.block_on(answering).expect("the answer ran"),
+                Ok(RefusedLinks::default())
+            );
 
             let posted = inbox
                 .post("flui:undelivered", Instant::now())
@@ -544,8 +564,11 @@ mod inbox {
                 Err("the running instance did not take the launch in time"),
                 "the launch behind is handed back while the first is handled"
             );
-            delivery.delivered();
-            assert_eq!(runtime.block_on(inbox.answer(first)), Ok(()));
+            delivery.delivered(RefusedLinks::default());
+            assert_eq!(
+                runtime.block_on(inbox.answer(first)),
+                Ok(RefusedLinks::default())
+            );
             assert!(
                 inbox.take_next().is_none(),
                 "a launch handed back is not delivered as well"
@@ -642,7 +665,7 @@ mod inbox {
                 );
                 assert_eq!(
                     runtime.block_on(inbox.answer(posted)),
-                    Ok(()),
+                    Ok(RefusedLinks::default()),
                     "{case}: its caller is answered as taken"
                 );
                 assert_eq!(log.count(AppCall::Reopen), reopens, "{case}: reopens");
@@ -653,6 +676,100 @@ mod inbox {
                         .count(),
                     opens,
                     "{case}: what it opens reaches the application"
+                );
+            }
+        }
+
+        /// A launch's caller hears which of its links the application does
+        /// not open as the launch is answered, also while the application is
+        /// inside another handler, where the launch itself waits its turn.
+        /// A launch the application cannot answer for, one whose question
+        /// panicked among them, is handed back and not opened here.
+        #[test]
+        fn a_launch_is_answered_with_the_links_the_application_refuses() {
+            use std::cell::{Cell, RefCell};
+
+            use flui_platform::{Launch, OpenTarget, Opened, SystemNotice};
+
+            use crate::owner::app_delivery::testing::{AppCall, AppLog, bound};
+
+            let opened = || {
+                Opened::bounded(
+                    ["other:x".to_owned(), "notes:///note/3".to_owned()],
+                    [],
+                    OpenTarget::Application,
+                    Launch::Running,
+                )
+                .0
+            };
+            let refused = || RefusedLinks::new(["undeclared scheme"]);
+            #[derive(Clone, Copy, PartialEq)]
+            enum Answers {
+                Refusing,
+                NotKnowing,
+                Panicking,
+            }
+            for (case, answers, nested) in [
+                ("asked between handlers", Answers::Refusing, false),
+                ("asked inside a handler", Answers::Refusing, true),
+                ("an application that cannot say", Answers::NotKnowing, false),
+                ("a question that panics", Answers::Panicking, false),
+            ] {
+                let taken = answers == Answers::Refusing;
+                let runtime = timers();
+                let log = AppLog::new();
+                log.answer_refused_links_with(move |opened| {
+                    assert_eq!(opened.urls.len(), 2, "the whole launch is asked about");
+                    match answers {
+                        Answers::Refusing => Some(refused()),
+                        Answers::NotKnowing => None,
+                        Answers::Panicking => panic!("the application's answer"),
+                    }
+                });
+                let run = Rc::new(bound(Rc::clone(&log) as Rc<dyn crate::platform::AppHandler>));
+                let inbox = Inbox::new(Duration::from_secs(15), runtime.handle().clone());
+                let posted = inbox.post("launch", Instant::now()).expect("room to wait");
+                let (_, delivery) = inbox.take_next().expect("the launch is taken");
+                let hand_on = {
+                    let inside = Rc::downgrade(&run);
+                    let (waiting, ran) = (RefCell::new(Some(delivery)), Cell::new(None));
+                    let hand_on = Rc::new((waiting, ran));
+                    let shared = Rc::clone(&hand_on);
+                    let hand = move || {
+                        if let Some(delivery) = shared.0.take() {
+                            let run = inside.upgrade().expect("the run lives");
+                            shared.1.set(Some(super::hand_on_forwarded(
+                                &run.delivery,
+                                opened(),
+                                delivery,
+                                || true,
+                            )));
+                        }
+                    };
+                    if nested {
+                        log.react(move |call, _| {
+                            if matches!(call, AppCall::Notice(_)) {
+                                hand();
+                            }
+                        });
+                        run.delivery.host_notice(SystemNotice::Wake).or_resume(());
+                    } else {
+                        hand();
+                    }
+                    hand_on.1.get()
+                };
+                assert_eq!(hand_on, Some(taken), "{case}: taken");
+                let answer = runtime.block_on(inbox.answer(posted));
+                assert_eq!(
+                    answer.ok(),
+                    taken.then(refused),
+                    "{case}: its caller's answer"
+                );
+                let heard = log.opens();
+                assert_eq!(
+                    heard,
+                    if taken { vec![opened()] } else { Vec::new() },
+                    "{case}: the application hears the whole launch, or none of it"
                 );
             }
         }

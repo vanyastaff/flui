@@ -65,7 +65,7 @@ impl RenderBox for Moves {
         ctx.paint_child();
     }
 
-    fn paint_effects(&self, _: Size) -> PaintEffects {
+    fn paint_effects(&self, _: Size) -> Option<PaintEffects> {
         let effects = match self.clip {
             Some(rect) => PaintEffects::NONE.with_clip(PaintClip::Rect {
                 rect,
@@ -75,9 +75,9 @@ impl RenderBox for Moves {
         };
         if self.in_a_layer {
             let by = Matrix4::translation(self.by.dx, self.by.dy, 0.0);
-            effects.with_transform(PaintTransform::at_rest(by))
+            Some(effects.with_transform(PaintTransform::at_rest(by)))
         } else {
-            effects
+            Some(effects)
         }
     }
 
@@ -88,7 +88,7 @@ impl RenderBox for Moves {
 
 /// A 20 x 10 box that remembers the paint anchor it saw last.
 #[derive(Clone, Debug, Default)]
-struct Reads(Rc<Cell<Option<PaintAnchor>>>);
+pub(crate) struct Reads(pub(crate) Rc<Cell<Option<PaintAnchor>>>);
 
 impl flui_foundation::inspect::Inspect for Reads {
     fn kind(&self) -> &'static str {
@@ -124,7 +124,7 @@ fn inset(child: TreeNode) -> TreeNode {
     .child(child)
 }
 
-fn apart(child: TreeNode) -> TreeNode {
+pub(crate) fn apart(child: TreeNode) -> TreeNode {
     box_node(Mounted::new(RenderRepaintBoundary)).child(child)
 }
 
@@ -136,7 +136,7 @@ fn clipped(child: TreeNode) -> TreeNode {
     box_node(Mounted::new(RenderClipRect::new(Clip::HardEdge))).child(child)
 }
 
-fn run(tree: TreeNode) -> FrameRun {
+pub(crate) fn run(tree: TreeNode) -> FrameRun {
     RenderTester::mount(tree)
         .with_constraints(BoxConstraints::loose(Size::new(200.0, 200.0)))
         .run_frame()
@@ -144,7 +144,7 @@ fn run(tree: TreeNode) -> FrameRun {
 
 /// What the window shows of a frame, and the coordinates its nodes have.
 #[derive(Debug, PartialEq)]
-struct Shows {
+pub(crate) struct Shows {
     filled: Vec<(Rect, Color)>,
     clips: usize,
     /// The box of each node as it is drawn, and the part its clips leave.
@@ -153,7 +153,7 @@ struct Shows {
     leaf_reads: Option<PaintAnchor>,
 }
 
-fn shows(run: &FrameRun, reads: &Reads) -> Shows {
+pub(crate) fn shows(run: &FrameRun, reads: &Reads) -> Shows {
     let draws = run.draw_list();
     let owner = run.owner();
     Shows {
@@ -171,9 +171,9 @@ fn shows(run: &FrameRun, reads: &Reads) -> Shows {
 }
 
 /// How a tree puts the node that moves, over its leaf, into its surroundings.
-type Around = fn(TreeNode, TreeNode) -> TreeNode;
+pub(crate) type Around = fn(TreeNode, TreeNode) -> TreeNode;
 
-const AROUND: [(&str, Around); 10] = [
+pub(crate) const AROUND: [(&str, Around); 10] = [
     ("alone", |moves, leaf| inset(moves.child(leaf))),
     ("under a boundary", |moves, leaf| {
         inset(apart(inset(moves.child(leaf))))
@@ -266,8 +266,9 @@ fn an_own_move_shows_what_a_transform_layer_does() {
 /// Red-check: build the own effects at the moved origin.
 /// ```diff
 /// src/pipeline/owner/paint/node.rs
-/// -            own_effect_layers(render_node.paint_effects(), site.origin, own_effects);
-/// +            own_effect_layers(render_node.paint_effects(), inside.origin, own_effects);
+///                  let size = render_node.laid_out_size();
+/// -                own_effect_layers(effects, site.origin, size, own_effects);
+/// +                own_effect_layers(effects, inside.origin, size, own_effects);
 /// ```
 #[test]
 fn an_own_move_is_inside_the_nodes_own_clip() {

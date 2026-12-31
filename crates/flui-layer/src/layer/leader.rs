@@ -123,7 +123,7 @@ impl LeaderLayer {
         self.size
     }
 
-    /// The translation this leader applies to its children.
+    /// Where the leader is, from the corner of the layer it is in.
     #[inline]
     #[must_use]
     pub fn offset(&self) -> Offset<f64> {

@@ -60,6 +60,11 @@ impl WindowsReads {
 /// Every `UISettings` change event this Windows offers is observed, the
 /// accent's and the scroll bars' included: a setting whose only notice is
 /// its own event is not missed. Red-check: drop an event from the list.
+/// ```diff windows
+/// src/preferences/windows.rs
+/// -        for event in UiSettingsEvent::ALL {
+/// +        for event in UiSettingsEvent::ALL.into_iter().skip(1) {
+/// ```
 #[test]
 fn every_settings_event_is_observed() {
     let owner = CountedOwner::new();
@@ -186,6 +191,12 @@ fn a_receiver_the_os_keeps_stays_registered_and_inert() {
 /// The energy saver as the system tells the receiver: each of its two settings, on where either
 /// is. Red-check: read the battery saver alone, and the standard mode of Windows 11 24H2 is
 /// missed.
+/// ```diff windows
+/// src/preferences/windows/energy.rs
+/// -            .filter_map(|setting| setting.saves.get());
+/// +            .filter(|setting| setting.guid == GUID_POWER_SAVING_STATUS)
+/// +            .filter_map(|setting| setting.saves.get());
+/// ```
 #[test]
 fn the_energy_saver_is_what_the_receiver_heard() {
     use windows::Win32::System::SystemServices::{

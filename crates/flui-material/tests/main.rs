@@ -37,6 +37,9 @@ mod child_form;
 #[path = "chip.rs"]
 mod chip;
 
+#[path = "control_inks.rs"]
+mod control_inks;
+
 #[path = "control_rings.rs"]
 mod control_rings;
 
@@ -427,6 +430,10 @@ fn action_component_contracts() {
             chip::disabled_chip_and_its_delete_icon_are_both_inert_through_dispatch,
         ),
         (
+            "chip::the check of a filter chip fills three quarters of its cell",
+            chip::the_check_of_a_filter_chip_fills_three_quarters_of_its_cell,
+        ),
+        (
             "chip::tapping the delete icon fires on deleted only not the chip tap",
             chip::tapping_the_delete_icon_fires_on_deleted_only_not_the_chip_tap,
         ),
@@ -445,6 +452,22 @@ fn action_component_contracts() {
         (
             "control_rings::a control's ring is whole device pixels wide",
             control_rings::a_controls_ring_is_whole_device_pixels_wide,
+        ),
+        (
+            "control_rings::an outlined button draws its line and its focus ring along its shape",
+            control_rings::an_outlined_button_draws_its_line_and_its_focus_ring_along_its_shape,
+        ),
+        (
+            "control_inks::a tab's icon takes the colour of its label",
+            control_inks::a_tabs_icon_takes_the_colour_of_its_label,
+        ),
+        (
+            "control_inks::a disabled field's text fades",
+            control_inks::a_disabled_fields_text_fades,
+        ),
+        (
+            "control_inks::a dialog's text stands back from its title",
+            control_inks::a_dialogs_text_stands_back_from_its_title,
         ),
         (
             "control_rings::a control's ring stands where its side is aligned",
@@ -695,6 +718,18 @@ fn selection_control_contracts() {
             data_table::the_heading_checkbox_sums_up_the_rows,
         ),
         (
+            "data_table::a tap at the edge of a grown row selects it",
+            data_table::a_tap_at_the_edge_of_a_grown_row_selects_it,
+        ),
+        (
+            "data_table::a row is as tall as its wrapped text",
+            data_table::a_row_is_as_tall_as_its_wrapped_text,
+        ),
+        (
+            "data_table::a table wider than its window scrolls to its last column",
+            data_table::a_table_wider_than_its_window_scrolls_to_its_last_column,
+        ),
+        (
             "data_table::a text wider than its column wraps",
             data_table::a_text_wider_than_its_column_wraps,
         ),
@@ -882,8 +917,8 @@ fn text_input_contracts() {
             text_field::a_field_highlights_its_selection_in_the_theme_colours,
         ),
         (
-            "text_field::the input purpose reaches the text store",
-            text_field::the_text_input_reaches_the_text_store,
+            "text_field::the input purpose reaches the platform",
+            text_field::the_text_input_reaches_the_platform,
         ),
         (
             "text_field::the field carries its label hint and error for assistive technology",
@@ -904,6 +939,10 @@ fn text_input_contracts() {
         (
             "text_field::a field of many lines stands tall and takes breaks",
             text_field::a_field_of_many_lines_stands_tall_and_takes_breaks,
+        ),
+        (
+            "text_field::no debug output of a field holds what was typed",
+            text_field::no_debug_output_of_a_field_holds_what_was_typed,
         ),
         (
             "text_form_field::validator error reaches the input decorator error line",
@@ -964,6 +1003,18 @@ fn overlay_contracts() {
             dialog::a_tap_on_an_action_fires_its_handler,
         ),
         (
+            "dialog::actions too wide for a row stand in a column",
+            dialog::actions_too_wide_for_a_row_stand_in_a_column,
+        ),
+        (
+            "dialog::a dialog stands above the soft keyboard",
+            dialog::a_dialog_stands_above_the_soft_keyboard,
+        ),
+        (
+            "show_dialog::a shown dialog keeps clear of the safe area",
+            show_dialog::a_shown_dialog_keeps_clear_of_the_safe_area,
+        ),
+        (
             "show_dialog::dialog covers the page and a barrier tap dismisses it leaving page state intact",
             show_dialog::dialog_covers_the_page_and_a_barrier_tap_dismisses_it_leaving_page_state_intact,
         ),
@@ -1010,6 +1061,10 @@ fn overlay_contracts() {
         (
             "drawer::scrim mounts when open and a tap closes the drawer",
             drawer::scrim_mounts_when_open_and_a_tap_closes_the_drawer,
+        ),
+        (
+            "drawer::a drawer closes without its swipe by the button its scrim is",
+            drawer::a_drawer_closes_without_its_swipe_by_the_button_its_scrim_is,
         ),
         (
             "drawer::a_drawer_removed_while_open_comes_back_closed",
@@ -1067,6 +1122,18 @@ fn navigation_and_layout_contracts() {
             app_bar::a_title_stands_clear_of_the_edge_and_its_neighbours,
         ),
         (
+            "app_bar::a title grows with the text and stays on one line in the bar",
+            app_bar::a_title_grows_with_the_text_and_stays_on_one_line_in_the_bar,
+        ),
+        (
+            "app_bar::a title stops at the toolbar however the text is sized",
+            app_bar::a_title_stops_at_the_toolbar_however_the_text_is_sized,
+        ),
+        (
+            "app_bar::a title is told of no inset the bar took",
+            app_bar::a_title_is_told_of_no_inset_the_bar_took,
+        ),
+        (
             "app_bar::actions without a title stay at the end edge",
             app_bar::actions_without_a_title_stay_at_the_end_edge,
         ),
@@ -1093,6 +1160,14 @@ fn navigation_and_layout_contracts() {
         (
             "app_bar::a right to left app bar starts its toolbar at the right",
             app_bar::a_right_to_left_app_bar_starts_its_toolbar_at_the_right,
+        ),
+        (
+            "app_bar::a bar implies a button for each drawer of its scaffold",
+            app_bar::a_bar_implies_a_button_for_each_drawer_of_its_scaffold,
+        ),
+        (
+            "app_bar::a drawer's button takes the place of the way back",
+            app_bar::a_drawers_button_takes_the_place_of_the_way_back,
         ),
         (
             "sliver_app_bar::a pinned bar holds its collapsed height at deep scroll",
@@ -1314,6 +1389,14 @@ fn surface_contracts() {
             card::card_theme_slot_reaches_the_mounted_materials_color_and_elevation,
         ),
         (
+            "card::a card takes the look of its variant",
+            card::a_card_takes_the_look_of_its_variant,
+        ),
+        (
+            "card::the card theme overrides each variant",
+            card::the_card_theme_overrides_each_variant,
+        ),
+        (
             "child_form::optional child is a builder and may be absent",
             child_form::optional_child_is_a_builder_and_may_be_absent,
         ),
@@ -1401,6 +1484,18 @@ fn linear_progress_indeterminate_keyframes() {
             progress_indicator::indeterminate_bars_follow_the_published_timing,
         ),
         (
+            "progress_indicator::a retained indicator moves to another registry in its phase",
+            progress_indicator::a_retained_indicator_moves_to_another_registry_in_its_phase,
+        ),
+        (
+            "the bars are as thick as the track in a higher box",
+            progress_indicator::the_bars_are_as_thick_as_the_track_in_a_higher_box,
+        ),
+        (
+            "the bars move without the tree and with it alike",
+            progress_indicator::the_bars_move_without_the_tree_and_with_it_alike,
+        ),
+        (
             "progress_indicator::the track is cut around both indeterminate bars",
             progress_indicator::the_track_is_cut_around_both_indeterminate_bars,
         ),
@@ -1455,6 +1550,10 @@ fn progress_indicator_variants() {
         (
             "wave amplitude eases in",
             progress_variants::wave_amplitude_eases_in,
+        ),
+        (
+            "a short bar lies on its wave",
+            progress_variants::a_short_bar_lies_on_its_wave,
         ),
         (
             "flat waves need no frames",

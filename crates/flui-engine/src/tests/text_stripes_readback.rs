@@ -1140,6 +1140,11 @@ fn each_glyph_shader_draws_the_stripes() {
 ///
 /// Red-check: leave the text of a partial frame unsettled (`StripedText::settle` over its rects in
 /// `FramePainter::render_with_load`) and the glyph is gray beside the blot.
+/// ```diff
+/// src/painter.rs
+/// -                let parts = partial_rects.iter().map(PartialRectRun::part);
+/// -                StripedText::settle(order, items, parts);
+/// ```
 #[test]
 fn a_partial_frame_draws_text_as_the_whole_frame_does() {
     let Some(mut window) = window() else {

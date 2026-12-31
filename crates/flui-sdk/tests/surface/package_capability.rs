@@ -10,7 +10,7 @@ use flui_sdk::platform::capability::{Capability, CapabilityRegistrar, Plugin, Pr
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{LifecycleContext, LifecycleContextExt};
 use flui_sdk::widgets::SizedBox;
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
+use flui_testing::scenario::{ScriptedActivity, ScriptedAnswer, TestWindow, Tester, WindowSpec};
 
 /// The package's capability: the battery level, as a percentage.
 enum Battery {}
@@ -140,6 +140,11 @@ mod picker {
     }
 
     impl PickerHandle {
+        /// What the picks ended with, in the order heard.
+        pub(super) fn picked(&self) -> Vec<Picked> {
+            self.picked.borrow().clone()
+        }
+
         /// Start a pick; its outcome lands in what the handle has picked.
         pub(super) fn pick(&self) -> Result<ResultToken, ResultRefused> {
             let request: ResultRequest = self.activity.launch_for_result(
@@ -188,7 +193,8 @@ mod picker {
 }
 
 /// What acquiring the picker answered.
-type PickerAcquired = Rc<std::cell::RefCell<Option<Result<(), flui_sdk::platform::Unsupported>>>>;
+type PickerAcquired =
+    Rc<std::cell::RefCell<Option<Result<picker::PickerHandle, flui_sdk::platform::Unsupported>>>>;
 
 /// The picker's handle, acquired in `init_state`.
 #[derive(Clone)]
@@ -218,11 +224,8 @@ impl View for PickerView {
 
 impl ViewState<PickerView> for PickerViewState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        let acquired = ctx.capability::<picker::Picker>().map(|handle| {
-            // On Android the widget would pick from a callback.
-            let _ = handle.pick();
-        });
-        self.acquired.replace(Some(acquired));
+        self.acquired
+            .replace(Some(ctx.capability::<picker::Picker>()));
     }
 
     fn build(&self, _view: &PickerView, _ctx: &dyn BuildContext) -> impl IntoView {
@@ -239,7 +242,7 @@ impl Plugin for PickerPlugin {
 }
 
 /// A package names everything a provider of activity results writes through
-/// the SDK alone; on a host without an Activity its provider refuses.
+/// the SDK alone; in a window without an Activity its provider refuses.
 #[test]
 fn a_package_provides_activity_results_against_the_sdk_alone() {
     assert_eq!(picker::PICK.as_str(), "pick");
@@ -249,13 +252,46 @@ fn a_package_provides_activity_results_against_the_sdk_alone() {
         acquired: Rc::clone(&acquired),
     };
     Tester::mount_in(view, window().plugin(PickerPlugin)).finish();
-    let refusal = acquired
-        .borrow_mut()
-        .take()
-        .expect("init_state ran")
-        .expect_err("the headless host has no Activity");
+    let answered = acquired.borrow_mut().take().expect("init_state ran");
+    let refusal = answered
+        .map(|_| ())
+        .expect_err("the window has no Activity");
     assert_eq!(
         refusal.reason,
         flui_sdk::platform::UnsupportedReason::NotOnThisPlatform
     );
+}
+
+/// A package's test plays the Activity its service starts requests on, and
+/// answers them for the application the person would have chosen in.
+#[test]
+fn a_package_tests_what_an_activity_answers() {
+    use flui_sdk::platform::capability::{ResultCode, ResultRefused};
+
+    let activity = ScriptedActivity::new();
+    let acquired = PickerAcquired::default();
+    let view = PickerView {
+        acquired: Rc::clone(&acquired),
+    };
+    let mut tester = Tester::mount_in(view, window().plugin(PickerPlugin).activity(&activity));
+    let answered = acquired.borrow_mut().take().expect("init_state ran");
+    let picker = answered.expect("the window has an Activity");
+
+    picker.pick().expect("the Activity starts it");
+    activity.answer(0, ScriptedAnswer::with_intent(ResultCode::Ok));
+    tester.pump();
+    picker.pick().expect("the Activity starts it");
+    activity.finish();
+    tester.pump();
+    assert_eq!(
+        picker.picked(),
+        [
+            picker::Picked::Answered {
+                code: ResultCode::Ok,
+                read: true
+            },
+            picker::Picked::Refused(ResultRefused::ActivityEnded),
+        ]
+    );
+    tester.finish();
 }

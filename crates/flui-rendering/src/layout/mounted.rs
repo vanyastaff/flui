@@ -1,10 +1,11 @@
 //! A configuration as the render tree holds it.
 
+use flui_foundation::geometry::Size;
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::panic::FirstPanic;
 use flui_layer::TrackTime;
 
-use super::memory::{Draft, DueDraft, MemoryOf, Recall, Settled, Verdict};
+use super::memory::{Contribution, Draft, DueDraft, MemoryOf, Recall, Settled, Verdict};
 use super::shown::{ChildPlace, ChildRecord, SliverLaid};
 use super::{Children, Hooks, RenderConfig, Sampling, SubtreeAnchor};
 use crate::RenderUpdateImpact;
@@ -36,6 +37,8 @@ pub struct Mounted<T: Render> {
     /// The node, from its insertion to its removal.
     node: Option<LocalRenderInvalidationHandle>,
     child: <T::Children as Children>::Record,
+    /// What its last layout left for the hooks, by `#[keeps(..)]`.
+    left: T::Left,
     /// What the configuration `#[remembers(..)]`, and the draft of its last layout.
     recall: T::Recall,
 }
@@ -48,6 +51,7 @@ impl<T: Render> Mounted<T> {
             configuration,
             node: None,
             child: <T::Children as Children>::Record::EMPTY,
+            left: T::Left::default(),
             recall: T::Recall::default(),
         }
     }
@@ -100,14 +104,31 @@ impl<T: Render> Mounted<T> {
         self.child.begin();
     }
 
-    /// A layout ended with the child at `place`.
-    pub(super) fn end_layout(&mut self, place: ChildPlace) {
-        self.child.commit(place);
+    /// A layout of `size` ended with the child at `place`, or the children in those bounds.
+    pub(super) fn end_layout(&mut self, place: ChildPlace, size: Size) {
+        self.child.commit(place, size);
     }
 
     /// The layout of a sliver ended with `laid`.
     pub(super) fn end_sliver_layout(&mut self, laid: SliverLaid) {
         self.child.commit_sliver(laid);
+    }
+
+    pub(super) const fn left(&self) -> &T::Left {
+        &self.left
+    }
+
+    /// Shows what the layout that has ended left for the hooks. What it replaces is dropped last, with
+    /// the node complete.
+    pub(super) fn show(&mut self, left: T::Left) {
+        let _before = std::mem::replace(&mut self.left, left);
+    }
+
+    /// Hands over what the layout that has ended measured for others. A node in no tree has none.
+    pub(super) fn contribute(&self, contribution: Option<Contribution>) {
+        if let (Some(contribution), Some(node)) = (contribution, &self.node) {
+            contribution(node.id());
+        }
     }
 
     pub(super) fn memory(&self) -> &MemoryOf<T> {

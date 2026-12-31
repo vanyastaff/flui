@@ -361,6 +361,8 @@ pub struct RenderSemanticsAnnotations {
     scroll: Option<Watched<DescribedScroll>>,
     #[affects(semantics)]
     scroll_items: Option<DescribedItems>,
+    #[affects(semantics)]
+    silent_while_it_fits: bool,
     #[affects(by = CustomActions::change)]
     custom_actions: CustomActions,
     #[affects(semantics)]
@@ -382,6 +384,7 @@ impl RenderSemanticsAnnotations {
             routed_actions: None,
             scroll: None,
             scroll_items: None,
+            silent_while_it_fits: false,
             custom_actions: CustomActions::default(),
             refresh_sources: Vec::new(),
         }
@@ -425,6 +428,14 @@ impl RenderSemanticsAnnotations {
     #[must_use]
     pub fn with_scroll_items(mut self, items: Option<Rc<dyn ScrollItems>>) -> Self {
         self.scroll_items = items.map(DescribedItems);
+        self
+    }
+
+    /// Describes nothing while its scroll source has nowhere to go: content that fits its viewport is
+    /// read as though no scroll view held it.
+    #[must_use]
+    pub const fn with_silence_while_it_fits(mut self, silent: bool) -> Self {
+        self.silent_while_it_fits = silent;
         self
     }
 
@@ -495,6 +506,14 @@ impl RenderSemanticsAnnotations {
     }
 
     pub(crate) fn describe(&self, semantics: &mut SemanticsConfiguration) {
+        if self.silent_while_it_fits
+            && let Some(scroll) = &self.scroll
+        {
+            let position = &scroll.source().position;
+            if position.max_scroll_extent() <= position.min_scroll_extent() {
+                return;
+            }
+        }
         *semantics = self.configuration().into_owned();
         self.custom_actions.describe(semantics);
         // A configuration that declares itself a boundary (a set, by its size
