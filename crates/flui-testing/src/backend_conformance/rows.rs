@@ -13,6 +13,7 @@ use flui_runtime::HostInput;
 use super::drag_rows::{
     a_drag_source_starts_when_the_backend_declares,
     a_leaving_backend_escalates_when_the_pointer_leaves_the_window,
+    a_lifting_backend_starts_its_session_at_the_lift_alone,
     an_at_start_backend_never_escalates_mid_drag, outgoing_drag_is_delivered_as_claimed,
     start_decision_includes_sibling_presentation_with_identity_only_offer,
 };
@@ -93,6 +94,10 @@ pub(super) fn rows<B: BackendUnderTest>() -> Vec<Row<B>> {
         row!(DragAndDrop, outgoing_drag_is_delivered_as_claimed),
         row!(DragAndDrop, a_drag_source_starts_when_the_backend_declares),
         row!(DragAndDrop, an_at_start_backend_never_escalates_mid_drag),
+        row!(
+            DragAndDrop,
+            a_lifting_backend_starts_its_session_at_the_lift_alone
+        ),
         row!(
             DragAndDrop,
             start_decision_includes_sibling_presentation_with_identity_only_offer

@@ -43,7 +43,7 @@ fn every_backend_states_its_availability() {
         (
             "ios",
             table::ios(),
-            [Native, Unavailable, Unavailable, Native, Unavailable],
+            [Native, Unavailable, Unavailable, Native, Native],
         ),
         (
             "android with every input API",

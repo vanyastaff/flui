@@ -48,7 +48,6 @@ use super::dirty_queue::DirtyQueue;
 use super::global_key_registry::GlobalKeyRegistry;
 use super::global_key_reservations::GlobalKeyReservations;
 use super::global_key_scope::{self, GlobalKeyScope, OwnerTag};
-use super::inherited_dependencies::InheritedDependencies;
 use super::layout_builder::{LayoutBuilderEntry, LayoutBuilderRegistry};
 use super::recovered_panic::{
     LifecycleHook, LifecyclePanicHandoff, RecoveredAt, RecoveredPanic, StagedRecoveredPanic,
@@ -57,25 +56,22 @@ use crate::element::child_manager::{ChildManager, ChildManagerRegistry};
 use crate::tree::ElementNode;
 use crate::view::FrameworkError;
 use flui_foundation::RebuildReasons;
-use rustc_hash::FxHashMap;
 
 /// Borrowed live-tree access carried by [`ElementOwner`] while a
 /// `build_scope` drain runs an element's `build()`.
 ///
 /// Lets a behavior construct a live
-/// [`LiveBuildContext`](crate::context::LiveBuildContext) — reading the real tree and
-/// buffering inherited dependents — WITHOUT changing the object-safe
-/// `build_into_views` signature: the handle rides on the `ElementOwner`
-/// that is already threaded into every build. `dep_sink` collects the
-/// dependents recorded during the read-only build; `build_scope` drains it
-/// onto the provider nodes once it holds `&mut tree` again.
+/// [`LiveBuildContext`](crate::context::LiveBuildContext) reading the real
+/// tree WITHOUT changing the object-safe `build_into_views` signature: the
+/// handle rides on the `ElementOwner` that is already threaded into every
+/// build. What the build looks up is an edge of the reactive graph's ledger
+/// from the lookup on (ADR-0549 §1).
 ///
-/// Both references are `Copy`, so reading [`ElementOwner::build_view`] lifts
-/// them out by value without keeping the owner borrowed.
+/// The reference is `Copy`, so reading [`ElementOwner::build_view`] lifts it
+/// out by value without keeping the owner borrowed.
 #[derive(Clone, Copy)]
 pub(crate) struct BuildHandle<'a> {
     pub(crate) tree: &'a crate::tree::ElementTree,
-    pub(crate) dep_sink: &'a std::cell::RefCell<Vec<crate::context::DependentRecord>>,
 }
 
 /// When [`ElementOwner::schedule_build_for`] requests the frame its fresh
@@ -154,7 +150,7 @@ pub struct ElementOwner<'a> {
     pub(crate) partitioned_dirty_count: usize,
 
     /// Accumulated causes for ids already in `dirty_elements`.
-    pub(crate) dirty_reasons: &'a mut FxHashMap<ElementId, RebuildReasons>,
+    pub(crate) dirty_reasons: &'a mut super::DirtyReasons,
 
     /// Inactive elements queue (deactivated but not yet unmounted).
     /// Drained by `BuildOwner::finalize_tree` at end-of-frame.
@@ -166,9 +162,9 @@ pub struct ElementOwner<'a> {
     /// Where an element goes once it has left the tree, to be freed after the frame.
     pub(crate) retired: &'a mut Retired<ElementNode>,
 
-    /// Pending `did_change_dependencies` dispatch set. Populated by
-    /// [`InheritedBehavior::on_view_updated`](crate::element::InheritedBehavior)
-    /// when `update_should_notify == true`; drained by
+    /// Pending `did_change_dependencies` dispatch set. Populated by the
+    /// drain's absorb for a reader the fan-out woke through a lookup
+    /// (ADR-0549 §1), by a scope refresh and by an activation; drained by
     /// `BuildOwner::build_scope` immediately before each dependent's
     /// `perform_build` so the typed
     /// [`ViewState::did_change_dependencies`](crate::view::ViewState::did_change_dependencies)
@@ -176,8 +172,6 @@ pub struct ElementOwner<'a> {
     /// cycle.
     pub(crate) pending_dependency_changes: &'a mut flui_foundation::SlotSet<ElementId>,
 
-    /// Which element reads which inherited value, in both directions.
-    pub(crate) inherited_dependencies: &'a mut InheritedDependencies,
     /// The UI runtime's reactive graph (ADR-0074), for build-time reader
     /// registration and unmount-time release.
     pub(crate) reactive: &'a crate::reactive::Reactive,
@@ -422,17 +416,12 @@ impl ElementOwner<'_> {
     /// inside a build pass the wake is owed to the end of the pass.
     pub fn schedule_build_for(&mut self, id: ElementId, depth: usize, reason: RebuildReason) {
         self.external_inbox.note_local_admission();
-        let newly_queued = match self.dirty_reasons.entry(id) {
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(RebuildReasons::from_reason(reason));
-                self.dirty_elements.push(id, depth);
-                true
-            }
-            std::collections::hash_map::Entry::Occupied(mut entry) => {
-                entry.get_mut().insert(reason);
-                false
-            }
-        };
+        let newly_queued = self
+            .dirty_reasons
+            .add(id, RebuildReasons::from_reason(reason));
+        if newly_queued {
+            self.dirty_elements.push(id, depth);
+        }
         match &mut self.frame_wake {
             FrameWake::Now(request_frame) => self
                 .external_inbox
@@ -453,8 +442,8 @@ impl ElementOwner<'_> {
     /// Mark a dependent as having received an inherited-dependency
     /// change.
     ///
-    /// Called by `InheritedBehavior::on_view_updated` when
-    /// `update_should_notify == true` for each dependent in addition to
+    /// Called where an element is queued for a change of what it looked up:
+    /// an activation after a deactivation that ended a lookup, in addition to
     /// `schedule_build_for`. `BuildOwner::build_scope` consults this
     /// set immediately before each dependent's `perform_build` and, if
     /// the id is present, fires the typed
@@ -485,31 +474,28 @@ impl ElementOwner<'_> {
         self.reactive.release_element(element);
     }
 
-    /// Schedule every element that read a field of `changed` from `provider`, in the
-    /// order they first read it, with its `did_change_dependencies` pending.
-    pub(crate) fn notify_dependents(
+    /// `changed` fields of what the element of `source` publishes changed: mark its source
+    /// (ADR-0549 §3). Its readers are woken by the drain's fan-out before the next pop, with
+    /// their `did_change_dependencies` pending, and none of them is queued here. A mark that left
+    /// work pending moves the build premise and asks for a frame as
+    /// [`Self::schedule_build_for`] does: now outside a build pass, owed to its end inside one.
+    pub(crate) fn mark_published(
         &mut self,
-        provider: ElementId,
+        source: crate::reactive::SignalSlot,
         changed: crate::view::FieldSet,
     ) {
         if changed.is_empty() {
             return;
         }
-        let mut at = self.inherited_dependencies.first_dependent(provider);
-        while let Some(dependent) = self.inherited_dependencies.dependent_at(at) {
-            at = dependent.next;
-            if !dependent.fields.intersects(changed) {
-                continue;
-            }
-            // The flag is set here and the hook fires inside
-            // `BuildOwner::build_scope`, right before the dependent's build:
-            // `did_change_dependencies` runs once per change, before the build.
-            self.note_dependency_change(dependent.id);
-            self.schedule_build_for(
-                dependent.id,
-                dependent.depth,
-                crate::RebuildReason::DependencyChange,
-            );
+        let Some(fresh) = self.reactive.mark_published(source, changed) else {
+            return;
+        };
+        self.external_inbox.note_local_admission();
+        match &mut self.frame_wake {
+            FrameWake::Now(request_frame) => self
+                .external_inbox
+                .request_frame_contained(fresh, *request_frame),
+            FrameWake::AfterPass(owed) => **owed |= fresh,
         }
     }
 

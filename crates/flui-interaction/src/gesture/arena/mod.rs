@@ -96,6 +96,8 @@ use ownership::PanClaimNode;
 pub use ownership::{MotionRole, PanClaim};
 mod entry;
 use entry::{ArenaEntryData, ArenaFollowUp, PendingNotifications, Resolution};
+mod lift;
+pub(crate) use lift::{LiftRole, LiftsContact, PreparedLift};
 mod recovery;
 use recovery::ArenaRecovery;
 
@@ -115,6 +117,8 @@ pub(crate) struct AdmissionContext {
     pub(crate) feeder: Option<ContactFeeder>,
     /// How the member sees displacement, for the ownership table.
     pub(crate) frame: MotionFrame,
+    /// What a platform's lift of the contact means to the member.
+    pub(crate) lift: LiftRole,
 }
 
 /// How a member takes part in its contact's ownership (ADR-0208).
@@ -162,6 +166,7 @@ struct Admission {
     dormant: bool,
     feeder: Option<ContactFeeder>,
     frame: MotionFrame,
+    lift: LiftRole,
 }
 
 /// One member's vote on its contact.
@@ -195,6 +200,23 @@ struct Carried {
     /// Whether it moves: it latches the contact it is given.
     moves: bool,
     feeder: Option<ContactFeeder>,
+    lift: LiftRole,
+}
+
+impl Carried {
+    fn is_successor_of(&self, hold: &Rc<CompositionNode>) -> bool {
+        self.node
+            .upgrade()
+            .is_some_and(|candidate| Rc::ptr_eq(&candidate, hold))
+    }
+
+    /// Which of one hold's successors its contact goes to: the earliest live one that
+    /// asked for it, or else the earliest live one.
+    fn chosen<'a>(successors: impl Iterator<Item = &'a Self> + Clone) -> Option<&'a Self> {
+        let mut live = successors.filter(|carried| carried.member.strong_count() != 0);
+        let first = live.clone().next();
+        live.find(|carried| carried.requested).or(first)
+    }
 }
 
 /// A committed verdict and the exact contest it settles.
@@ -1569,6 +1591,7 @@ impl GestureArena {
                 requested: carried.requested,
                 moves: carried.moves,
                 feeder: carried.feeder,
+                lift: carried.lift,
             }));
         pending
     }
@@ -1581,24 +1604,13 @@ impl GestureArena {
         }
         let mut successors: SmallVec<[Carried; 2]> = SmallVec::new();
         self.shared.carried.borrow_mut().retain(|carried| {
-            let mine = carried.contest.pointer() == pointer
-                && carried
-                    .node
-                    .upgrade()
-                    .is_some_and(|candidate| Rc::ptr_eq(&candidate, node));
+            let mine = carried.contest.pointer() == pointer && carried.is_successor_of(node);
             if mine {
                 successors.push(carried.clone());
             }
             !mine
         });
-        let live = |carried: &&Carried| carried.member.strong_count() != 0;
-        let Some(chosen) = successors
-            .iter()
-            .filter(live)
-            .find(|carried| carried.requested)
-            .or_else(|| successors.iter().find(live))
-            .cloned()
-        else {
+        let Some(chosen) = Carried::chosen(successors.iter()).cloned() else {
             return false;
         };
         let mut verdicts = CarriedVerdicts::new();

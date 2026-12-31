@@ -940,10 +940,11 @@ fn a_state_whose_first_build_failed_follows_what_it_read_as_it_started() {
     assert_eq!((follows.started.get(), follows.told.get()), (1, 1));
 }
 
-/// What a state read before it failed to start goes with it: the state that starts in its place is
-/// not told of a change to a value it never read.
+/// What a state looked up before it failed to start stays a hook's lookup until its element is
+/// deactivated (ADR-0549 §1), whatever the builds after it read: the state that starts in its place
+/// is told of a change to that value, since its hook may read it again.
 #[test]
-fn a_state_that_failed_to_start_leaves_none_of_its_reads_to_the_next() {
+fn a_first_state_that_unwound_keeps_its_lookups_as_a_hooks() {
     let follows = FollowsShade::new(Start::FailsOver);
     let shaded = |value| {
         let child = follows.clone().boxed();
@@ -953,14 +954,23 @@ fn a_state_that_failed_to_start_leaves_none_of_its_reads_to_the_next() {
     trees.owner.capabilities_mut().error_view_builder = Some(no_error_view);
     trees.declare(shaded(1));
     assert_eq!(failure(&mut trees), "the error view cannot be made");
+    let shade = trees.children(trees.root)[0];
+    let follower = trees.children(shade)[0];
+    assert_eq!(trees.owner.inherited_dependents(shade), [follower]);
+
     follows.start.set(Start::Ignores);
     trees.build();
     assert_eq!((follows.started.get(), follows.told.get()), (1, 0));
+    assert_eq!(
+        trees.owner.inherited_dependents(shade),
+        [follower],
+        "a build that read nothing keeps the failed hook's lookup"
+    );
 
     trees.declare(shaded(2));
     trees.build();
 
-    assert_eq!((follows.started.get(), follows.told.get()), (1, 0));
+    assert_eq!((follows.started.get(), follows.told.get()), (1, 1));
 }
 
 /// A value that changes while a state that failed to start waits to be tried again tells nobody:

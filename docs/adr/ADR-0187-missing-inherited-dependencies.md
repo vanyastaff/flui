@@ -5,6 +5,8 @@
 - **Related:** [ADR-0074](ADR-0074-realm-scoped-signals.md).
 - **Revised:** 2026-12-23: a miss is an edge without a provider in the ledger of ADR-0074 §5.5, in
   place of two sets beside it.
+- **Revised:** 2026-12-29: the ledger is the reactive graph's (ADR-0549 §1), where a miss is an edge
+  whose source is `ABSENT`, and a deactivation that ended a lookup is a flag of the element.
 
 ## Context
 
@@ -16,21 +18,21 @@ inherited reads have the same missing-provider case.
 
 ## Decision
 
-A failed `depend_on` records dependence on ancestry. The build owner's ledger of
-inherited reads (ADR-0074 §5.5) holds it as an edge of the element that names no
-provider: it stands on the element's list and on no provider's, so nothing is
-notified through it. `get` remains a one-time lookup without registration.
+A failed `depend_on` records dependence on ancestry. The reactive graph's ledger of reads
+(ADR-0549 §1) holds it as an edge of the element whose source is `ABSENT`: it stands on the
+element's list and on no source's, so no mark reaches it, and a change of the types an element
+above publishes wakes it. `get` remains a one-time lookup without registration.
 
 The existing read lifetime rules apply to misses. Lifecycle reads accumulate
 until teardown. Each successful build replaces its missing build reads;
 recovery from an authored build failure preserves the previous ones and adds any
-new reads. Buffered records distinguish a provider identity from absence, so
+new reads. A miss is recorded at the lookup, in the build half or in a hook's window, so
 lifecycle reads during a build drain follow the same policy as direct contexts.
 
-Deactivation withdraws every edge of the element before
-reactivation can refresh dependencies. Reactivation consumes the existing
-dependency-change marker and invokes the lifecycle hook before building against
-the new ancestry. Permanent teardown removes active and inactive markers.
+Deactivation withdraws every lookup of the element, found or not, before
+reactivation can refresh dependencies, and the element keeps a flag that it did. Reactivation
+takes the flag and invokes the lifecycle hook before building against the new ancestry.
+Permanent teardown drops the edges and the flag with the element.
 
 ## Alternatives
 

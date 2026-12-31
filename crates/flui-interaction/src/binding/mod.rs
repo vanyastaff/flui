@@ -1662,6 +1662,19 @@ impl GestureBinding {
         });
     }
 
+    /// Give the contact of `press` to the drag a platform's lift of it starts (ADR-0586 §2):
+    /// the drag that succeeds a hold on it, or else an immediate drag that no long press
+    /// waits beside. Returns whether one took it; otherwise the contact goes on as it was.
+    pub(crate) fn lift(&self, press: flui_foundation::PressId) -> bool {
+        if self.close.is_closed() || self.contacts.is_retiring_any() {
+            return false;
+        }
+        let Some(pointer) = self.contacts.contact_of_press(press) else {
+            return false;
+        };
+        self.dispatch(|| self.arena.arena().lift(pointer))
+    }
+
     /// Whether any recognizer in the arena has an armed time-based deadline.
     ///
     /// The frame loop reads this right after [`tick_deadlines`](Self::tick_deadlines)
@@ -2971,7 +2984,13 @@ impl GestureBinding {
             cached.resampler.cancel_prepared_events();
         }
         let mut first_panic = FirstPanic::new();
-        if let Some(cached) = cached.as_ref()
+        let note_close_failure = |first: &FirstPanic| {
+            if self.close.is_closed() && first.is_held() {
+                self.close.tombstone().preserve();
+            }
+        };
+        if !self.close.withholds_delivery()
+            && let Some(cached) = cached.as_ref()
             && let Some(owner) = cached.capture.take_claim_debt()
             && let Some(token) = cached.token.clone()
         {
@@ -2981,8 +3000,10 @@ impl GestureBinding {
                 claimed_cancel,
                 "terminal claimed-contact cancellation",
             );
+            note_close_failure(&first_panic);
         }
-        if let Some(cached) = cached.as_ref()
+        if !self.close.withholds_delivery()
+            && let Some(cached) = cached.as_ref()
             && let Some(event) = pending_moves.iter().find_map(|state| match &state.pending {
                 Some(PendingMove::Contact { event, sequence }) if *sequence == cached.sequence => {
                     Some(event)
@@ -3000,23 +3021,32 @@ impl GestureBinding {
                 delivered,
                 "terminal pending Move dispatch",
             );
+            note_close_failure(&first_panic);
         }
 
         if let Some(cached) = cached.as_ref()
             && cached.resampler.is_tracked()
         {
-            cached.resampler.stop(|event| {
-                let delivered = self.dispatch_event_with_capture(
-                    &event,
-                    cached.token.as_ref(),
-                    Some(&cached.capture),
-                );
-                keep_first(
-                    &mut first_panic,
-                    delivered,
-                    "terminal resampled Move dispatch",
-                );
-            });
+            if self.close.withholds_delivery() {
+                cached.resampler.clear();
+            } else {
+                cached.resampler.stop(|event| {
+                    if self.close.withholds_delivery() {
+                        return;
+                    }
+                    let delivered = self.dispatch_event_with_capture(
+                        &event,
+                        cached.token.as_ref(),
+                        Some(&cached.capture),
+                    );
+                    keep_first(
+                        &mut first_panic,
+                        delivered,
+                        "terminal resampled Move dispatch",
+                    );
+                    note_close_failure(&first_panic);
+                });
+            }
         }
 
         // The regions hear the terminal after the motion the route was owed and before the
@@ -3025,21 +3055,30 @@ impl GestureBinding {
         if let Some(tap) = tap {
             if self.close.withholds_delivery() {
                 self.owed_taps.borrow_mut().push(tap);
+            } else if self.close.is_closed() {
+                tap.tell_cancel_for_close(|| self.close.withholds_delivery(), &mut first_panic);
+                note_close_failure(&first_panic);
             } else if let Some(remaining) =
                 tap.tell_while(|| self.close.withholds_delivery(), &mut first_panic)
             {
                 self.owed_taps.borrow_mut().push(remaining);
+                note_close_failure(&first_panic);
+            } else {
+                note_close_failure(&first_panic);
             }
         }
 
-        let delivered = self.dispatch_event_with_capture(
-            terminal,
-            cached.as_ref().and_then(|route| route.token.as_ref()),
-            cached.as_ref().map(|route| &route.capture),
-        );
-        keep_first(&mut first_panic, delivered, "terminal pointer dispatch");
+        if !self.close.withholds_delivery() {
+            let delivered = self.dispatch_event_with_capture(
+                terminal,
+                cached.as_ref().and_then(|route| route.token.as_ref()),
+                cached.as_ref().map(|route| &route.capture),
+            );
+            keep_first(&mut first_panic, delivered, "terminal pointer dispatch");
+            note_close_failure(&first_panic);
+        }
 
-        if self.close.tombstone().preserved() {
+        if self.close.withholds_delivery() {
             self.arena.defer_withdrawn(arena);
         } else {
             let lifecycle = caught(|| self.arena.settle(terminal, arena));
@@ -3048,6 +3087,7 @@ impl GestureBinding {
                 lifecycle,
                 "terminal gesture arena lifecycle",
             );
+            note_close_failure(&first_panic);
         }
 
         if let Some(cached) = cached {

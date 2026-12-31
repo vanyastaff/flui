@@ -1,0 +1,5 @@
+error: a model carries 64 fields: this is field 65; split the model, or make a group of fields a model of its own
+  --> tests/ui/observable_of_more_than_64_fields_is_refused.rs:70:5
+   |
+70 |     f64: u8,
+   |     ^^^

@@ -26,6 +26,11 @@ disallowed-methods = [
     # `#[expect(clippy::disallowed_methods, reason = "ADR-0287: <why>")]` on its statement or
     # function, never on a file or module; test code is exempt at the crate root (ADR-0303 §5).
     { path = "std::panic::catch_unwind", reason = "ADR-0287: run user code through flui_foundation::panic (commit, FirstPanic, catch), an OS entry through flui_foundation::panic::os_entry (ADR-0151 §16)" },
+    # ADR-0549 §1: an untyped set recorded as a dependency names no data, so a lowering of a typed
+    # mask and a set made of raw bits are the graph's crate's own. Each of its sites carries
+    # `#[expect(clippy::disallowed_methods, reason = "ADR-0549: <why>")]`.
+    { path = "flui_foundation::read_scope::fields::FieldMask::erase", reason = "ADR-0549 §1: name a field through its typed mask; only flui-view lowers one, after checking its data type" },
+    { path = "flui_foundation::read_scope::fields::FieldSet::from_bits", reason = "ADR-0549 §1: an untyped set names no data; only flui-view makes one, for the bit of a published type" },
     # A widget reads the platform whose conventions it follows from `PlatformConvention::of`;
     # only the app runner, which installs that value at the root, takes the compile target.
     { path = "flui_platform::TargetPlatform::current", reason = "ADR-0028: read the platform from flui_view::environment::PlatformConvention::of; the runner is the one root default" },

@@ -253,6 +253,7 @@ impl GestureBinding {
                 capture,
                 resampler,
                 pointer: down.pointer,
+                press: down.press(),
                 time: down.sample.time,
                 tap: tap.clone(),
             },

@@ -1877,6 +1877,19 @@ impl HeadlessHostWindow {
         self.delivery.is_menu_entry_enabled(id)
     }
 
+    /// Simulate the platform's own drag gesture completing on `press`: what it is given to
+    /// carry ([`WindowHandler::lift`]). A closed window gives nothing.
+    #[must_use]
+    pub fn simulate_lift(
+        &self,
+        press: flui_foundation::PressId,
+    ) -> Option<flui_platform::transfer::drag::OsDragRequest> {
+        if self.state.borrow().closed {
+            return None;
+        }
+        self.delivery.lift(press)
+    }
+
     /// Simulate the window system placing popup `id` or taking it away: the
     /// handler hears `event`, and a popup dismissed is on the screen no more.
     /// A popup the window does not show has nothing to report.
@@ -2388,6 +2401,12 @@ mod owner_tests {
         fn menu_bar(&self, _: flui_platform::menu::MenuBarEvent) {}
         fn is_menu_entry_enabled(&self, _: flui_platform::menu::MenuEntryId) -> bool {
             false
+        }
+        fn lift(
+            &self,
+            _: flui_foundation::PressId,
+        ) -> Option<flui_platform::transfer::drag::OsDragRequest> {
+            None
         }
 
         fn popup_input(

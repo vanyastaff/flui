@@ -8,11 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_foundation::panic::{FirstPanic, catch};
-use flui_platform::transfer::data::{
-    DropConclusion, RepresentationDescriptor, RepresentationIndex, TransferActions, TransferError,
-    TransferFormat, TransferLimits, TransferPayload,
-};
+use flui_platform::transfer::data::TransferActions;
 use flui_platform::transfer::drag::{
     DragError, DragImage, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
 };
@@ -27,9 +23,8 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSArray, NSData, NSObject, NSPoint, NSRect, NSSize, NSString};
 
-use super::super::session::{Ending, Provider, Told, items};
+use super::super::session::{OwnDrag, bytes_of, items_from};
 use super::MARK;
-use crate::clipboard::apple::markup::marked;
 use crate::owner::apple::NativeOwner;
 use crate::owner::apple::macos::bitmap;
 use crate::owner::apple::macos::content_view::FluiContentView;
@@ -37,71 +32,6 @@ use crate::owner::panic_boundary::{AfterPanic, contain_owner_callback, os_entry}
 
 /// The side of the frame a drag without a picture is measured by, in points.
 const NO_PICTURE: f64 = 32.0;
-
-/// A drag of the application: what it offers and who hears of its end. The views it passes over
-/// know it by its [`DragSession`], so its data never crosses the pasteboard to them.
-pub(super) struct OwnDrag {
-    pub(super) formats: Vec<TransferFormat>,
-    pub(super) allowed: TransferActions,
-    provider: RefCell<Provider>,
-    /// By the type of an item it is asked for.
-    promised: Vec<(String, RepresentationIndex)>,
-    ending: RefCell<Ending>,
-}
-
-impl OwnDrag {
-    /// The payload of representation `index`, from the source.
-    pub(super) fn serve(
-        &self,
-        index: RepresentationIndex,
-        limits: TransferLimits,
-    ) -> Result<TransferPayload, TransferError> {
-        let mut provider = self.provider.borrow_mut().take()?;
-        let served = catch(|| provider(index));
-        let gone = self.provider.borrow_mut().give_back(provider);
-        contain_owner_callback(|| drop(gone));
-        let payload = served.unwrap_or_else(|failure| {
-            drop(failure);
-            contain_owner_callback(|| tracing::error!("a drag's provider panicked"));
-            Err(TransferError::SourceGone)
-        })?;
-        limits.enforce(payload.byte_len())?;
-        Ok(payload)
-    }
-
-    /// Nobody asks for the data any more.
-    fn let_go(&self) {
-        let provider = self.provider.borrow_mut().let_go();
-        contain_owner_callback(|| drop(provider));
-    }
-
-    pub(super) fn dropped_here(&self, action: TransferActions) {
-        self.ending.borrow_mut().dropped_here(action);
-    }
-
-    pub(super) fn concluded(&self, conclusion: DropConclusion) {
-        self.let_go();
-        let told = self.ending.borrow_mut().concluded(conclusion);
-        tell(told);
-    }
-
-    fn session_ended(&self, action: Option<TransferActions>) {
-        if action.is_none() {
-            // No target asks for the data of a drag that dropped on nothing.
-            self.let_go();
-        }
-        let told = self.ending.borrow_mut().session_ended(action);
-        tell(told);
-    }
-}
-
-impl Drop for OwnDrag {
-    fn drop(&mut self) {
-        let told = self.ending.get_mut().abandoned();
-        tell(told);
-        self.let_go();
-    }
-}
 
 /// The place of the one drag AppKit runs for the loop, given back however the drag goes.
 struct Running(Rc<Cell<bool>>);
@@ -116,13 +46,6 @@ impl Running {
 impl Drop for Running {
     fn drop(&mut self) {
         self.0.set(false);
-    }
-}
-
-/// The hook is the runtime's, told with no borrow held.
-fn tell(told: Told) {
-    if let Some((hook, end)) = told {
-        contain_owner_callback(|| hook(end));
     }
 }
 
@@ -223,18 +146,8 @@ impl DragSession {
     }
 
     fn data_of(&self, name: &str) -> Option<Retained<NSData>> {
-        let drag = self.drag();
-        let (_, index) = drag.promised.iter().find(|(kind, _)| kind == name)?;
-        // The target's application bounds what it reads.
-        let everything = TransferLimits::default().with_max_bytes(u64::MAX);
-        Some(match drag.serve(*index, everything).ok()? {
-            TransferPayload::Html(markup) => NSData::with_bytes(&marked(markup.as_bytes())),
-            TransferPayload::Text(text) => NSData::with_bytes(text.as_bytes()),
-            TransferPayload::Custom { mime, bytes } if mime.essence() == "text/html" => {
-                NSData::with_bytes(&marked(&bytes))
-            }
-            TransferPayload::Custom { bytes, .. } => NSData::with_bytes(&bytes),
-        })
+        let payload = self.drag().serve_type(name)?;
+        Some(NSData::with_bytes(&bytes_of(&payload)))
     }
 }
 
@@ -322,33 +235,16 @@ fn start(
         image,
         ..
     } = request.into_parts();
-    // Read now: AppKit counts files by the items it is given.
-    let mut failure = FirstPanic::new();
-    let list = terms
-        .indexed()
-        .find(|(_, one)| one.format == TransferFormat::UriList)
-        .and_then(|(index, _)| failure.contain(|| provider(index).ok()).flatten());
-    if failure.is_held() {
-        drop(failure);
-        contain_owner_callback(|| tracing::error!("a drag's provider panicked"));
-    }
+    let mut items = items_from(&terms, &mut provider);
     // Another drag began while the source served its list.
     let Some(running) = Running::take(running) else {
         contain_owner_callback(|| drop((provider, on_end)));
         return Err(unavailable());
     };
-    let items = items(&terms, list.as_ref());
+    let promised = std::mem::take(&mut items[0].promised);
     let session = DragSession::new(
         SessionIvars {
-            drag: Rc::new(OwnDrag {
-                formats: (terms.representations().iter())
-                    .map(|one: &RepresentationDescriptor| one.format.clone())
-                    .collect(),
-                allowed: terms.allowed(),
-                provider: RefCell::new(Provider::Held(provider)),
-                promised: items[0].promised.clone(),
-                ending: RefCell::new(Ending::new(terms.allowed(), on_end)),
-            }),
+            drag: Rc::new(OwnDrag::new(&terms, promised, provider, on_end)),
             view: Weak::from_retained(view),
             running: RefCell::new(Some(running)),
         },
@@ -362,8 +258,8 @@ fn start(
             let written = NSPasteboardItem::new();
             if place == 0 {
                 written.setString_forType(&NSString::new(), &NSPasteboardType::from_str(MARK));
-                let types: Vec<_> = (one.promised.iter())
-                    .map(|(name, _)| NSPasteboardType::from_str(name))
+                let types: Vec<_> = (session.drag().promised())
+                    .map(NSPasteboardType::from_str)
                     .collect();
                 if !types.is_empty() {
                     written.setDataProvider_forTypes(

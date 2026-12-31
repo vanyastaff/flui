@@ -57,7 +57,7 @@ use flui_view::testing::lazy_window::{LazyWindow, lazy_window};
 use flui_view::{
     BoxedView, BuildContext, BuildContextExt as _, InheritedView, IntoView, KeepAliveHandle,
     KeepAliveLease, LifecycleContext, Provided, ProvidedValue, RenderObjectContext, RenderView,
-    Signal, StatefulView, StatelessView, View, ViewExt as _, ViewState,
+    Signal, SignalWriteExt as _, StatefulView, StatelessView, View, ViewExt as _, ViewState,
 };
 
 #[global_allocator]
@@ -65,6 +65,8 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 /// Every scenario that may hold a file, kept sorted.
 const SCENARIOS: &[&str] = &[
+    "clean_frame_10000_readers",
+    "clean_frame_100_readers",
     "equal_write_compared_large",
     "equal_write_compared_small",
     "equal_write_large",
@@ -77,6 +79,10 @@ const SCENARIOS: &[&str] = &[
     "published_change_small",
     "rebuild_one_large",
     "rebuild_one_small",
+    "release_under_10000_reads",
+    "release_under_100_reads",
+    "signal_write_600_readers",
+    "signal_write_6_readers",
 ];
 
 /// This target's baseline files.
@@ -909,4 +915,525 @@ fn perf_a_settled_lazy_pass_is_free() {
     let (mut page, _leases) = settled_lazy_page(5);
     let ((), cost) = measure(|| settled_lazy_pass(&mut page));
     let _held = baselines().hold_measured("lazy_list_settled_pass", &[], &cost);
+}
+
+// ============================================================================
+// A write marks its source (ADR-0549 §1)
+// ============================================================================
+
+/// A leaf that reads one signal and counts its builds.
+#[derive(Clone, StatelessView)]
+struct SignalLeaf {
+    sig: Signal<u32>,
+    builds: Rc<std::cell::Cell<usize>>,
+}
+
+impl StatelessView for SignalLeaf {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        self.builds.set(self.builds.get() + 1);
+        let _ = self.sig.get(ctx);
+        Leaf
+    }
+}
+
+/// `readers` leaves that read one signal, with the frames the owner asked for counted.
+struct OneSignal {
+    laid: flui_testing::widgets::LaidOut,
+    sig: Signal<u32>,
+    writer: flui_view::WriterSource,
+    builds: Rc<std::cell::Cell<usize>>,
+    frames: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl OneSignal {
+    fn mount(readers: usize) -> Self {
+        let mut laid =
+            flui_testing::widgets::lay_out(Leaf, flui_testing::widgets::tight(100.0, 100.0));
+        let (graph, writer) = laid
+            .with_build_owner_mut(|owner| (owner.signal_graph().clone(), owner.writer_source()));
+        let sig = graph.signal(0u32);
+        let builds = Rc::new(std::cell::Cell::new(0));
+        laid.pump_widget(Column {
+            children: (0..readers)
+                .map(|_| {
+                    BoxedView::new(SignalLeaf {
+                        sig,
+                        builds: Rc::clone(&builds),
+                    })
+                })
+                .collect(),
+        });
+        let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&frames);
+        laid.with_build_owner_mut(|owner| {
+            owner.set_on_build_scheduled(move || {
+                counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            });
+        });
+        laid.pump_for(Duration::from_millis(16));
+        Self {
+            laid,
+            sig,
+            writer,
+            builds,
+            frames,
+        }
+    }
+
+    fn write(&self, value: u32) {
+        self.writer
+            .write(|ctx| self.sig.set(ctx, value))
+            .expect("the signal is alive");
+    }
+
+    fn frames(&self) -> usize {
+        self.frames.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// The writes each window of the scaling scenario makes in one turn.
+const WRITES_PER_TURN: u32 = 8;
+
+/// The cost of [`WRITES_PER_TURN`] writes to a signal of `readers` readers, in one turn, after
+/// two warm turns with their frames.
+fn write_cost(readers: usize) -> Cost {
+    let mut mounted = OneSignal::mount(readers);
+    for turn in 0..2 {
+        mounted.write(turn + 1);
+        mounted.laid.pump_for(Duration::from_millis(16));
+    }
+    let ((), cost) = measure(|| {
+        for value in 0..WRITES_PER_TURN {
+            mounted.write(10 + value);
+        }
+    });
+    mounted.laid.pump_for(Duration::from_millis(16));
+    cost
+}
+
+/// A write marks its source and schedules nobody, so its cost does not depend on its readers:
+/// the same allocations, none, and the same instructions within `hold_scaling`'s 5% at 6 readers
+/// and at 600 (ADR-0549, Targets).
+#[test]
+fn perf_scaling_a_write_costs_the_same_for_any_number_of_readers() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the counts need the counting allocator"
+    );
+    let small = write_cost(6);
+    let large = write_cost(600);
+    let _baseline = baselines().hold_scaling(
+        ("signal_write_6_readers", &[], &small),
+        ("signal_write_600_readers", &[], &large),
+    );
+    for (readers, cost) in [(6, small), (600, large)] {
+        assert_eq!(
+            cost.heap().allocations,
+            0,
+            "{WRITES_PER_TURN} writes to a signal of {readers} readers allocate"
+        );
+    }
+}
+
+/// A burst of writes to one source in one turn asks for one frame and builds its reader once,
+/// and the writes ask the heap for nothing (ADR-0549, Targets).
+#[test]
+fn a_thousand_writes_in_one_turn_ask_for_one_frame_and_build_once() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the counts need the counting allocator"
+    );
+    let mut mounted = OneSignal::mount(1);
+    mounted.write(1);
+    mounted.laid.pump_for(Duration::from_millis(16));
+    let (frames, builds) = (mounted.frames(), mounted.builds.get());
+    let ((), cost) = measure(|| {
+        for value in 0..1_000 {
+            mounted.write(100 + value);
+        }
+    });
+    assert_eq!(mounted.frames() - frames, 1, "the burst asks for one frame");
+    assert_eq!(cost.heap().allocations, 0, "the writes allocate");
+    mounted.laid.pump_for(Duration::from_millis(16));
+    assert_eq!(
+        mounted.builds.get() - builds,
+        1,
+        "the burst builds its reader once"
+    );
+}
+
+/// A row that owns one signal and reads it, or, without `reads`, owns and reads nothing and
+/// keeps a state as large.
+#[derive(Clone, StatefulView)]
+struct OwningRow {
+    reads: bool,
+}
+
+/// The state of an [`OwningRow`]: the signal, or as many bytes of nothing.
+enum OwningRowState {
+    Reads(Signal<()>),
+    Plain(#[allow(dead_code, reason = "as large as the signal, read by no one")] [u32; 3]),
+}
+
+impl StatefulView for OwningRow {
+    type State = OwningRowState;
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> OwningRowState {
+        if self.reads {
+            OwningRowState::Reads(ctx.signal(()))
+        } else {
+            OwningRowState::Plain([0; 3])
+        }
+    }
+}
+
+impl ViewState<OwningRow> for OwningRowState {
+    fn build(&self, _view: &OwningRow, ctx: &dyn BuildContext) -> impl IntoView {
+        if let Self::Reads(signal) = self {
+            let () = signal.get(ctx);
+        }
+        Leaf
+    }
+}
+
+/// The bytes live after `rows` rows are mounted and the owner gave back its spare room.
+fn live_bytes_of_rows(rows: usize, reads: bool) -> u64 {
+    let before = HeapCounts::now();
+    let mut laid = flui_testing::widgets::lay_out(Leaf, flui_testing::widgets::tight(100.0, 100.0));
+    laid.pump_widget(Column {
+        children: (0..rows)
+            .map(|_| BoxedView::new(OwningRow { reads }))
+            .collect(),
+    });
+    laid.pump_for(Duration::from_millis(16));
+    laid.with_build_owner_mut(|owner| {
+        owner.reclaim(flui_foundation::memory::MemoryPressureLevel::Critical);
+    });
+    let live = HeapCounts::now().since(before).live_bytes;
+    drop(laid);
+    live
+}
+
+/// The ledger keeps 48 bytes an edge and 76 a source (64 in the arena, 4 of its generation, 8
+/// of its owner's links), and 8 for each element slot: a row that owns and reads its own signal
+/// adds at most that, and its value's own allocation, to what a row of the same state that owns
+/// and reads nothing keeps. The difference of two tree sizes leaves out every room that does not
+/// grow with the rows, so a table keyed by a row would exceed it (ADR-0549, Targets).
+#[test]
+fn ten_thousand_rows_keep_the_ledger_within_its_bytes() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the counts need the counting allocator"
+    );
+    let (small, large) = (1_000_u64, 10_000_u64);
+    let per_row = |reads: bool| {
+        let grew = live_bytes_of_rows(large as usize, reads)
+            .wrapping_sub(live_bytes_of_rows(small as usize, reads));
+        grew / (large - small)
+    };
+    let (reading, plain) = (per_row(true), per_row(false));
+    let value = HeapCounts::during(|| {
+        let value: Rc<RefCell<dyn std::any::Any>> = Rc::new(RefCell::new(()));
+        std::hint::black_box(value)
+    })
+    .0
+    .allocated_bytes;
+    // Two element slots a row: the row and its leaf.
+    let bar = 124 + 2 * 8 + value;
+    assert!(
+        reading.saturating_sub(plain) <= bar,
+        "a row that owns and reads a signal keeps {reading} bytes, one that does not {plain}: \
+         {} more, over the bar of {bar}",
+        reading.saturating_sub(plain)
+    );
+}
+
+/// `readers` mounted leaves, each reading a signal of its own.
+fn clean_frame_cost(readers: usize) -> (FrameReport, Cost) {
+    let mut t = Tester::mount_unobserved(
+        Column {
+            children: (0..readers)
+                .map(|_| BoxedView::new(OwningRow { reads: true }))
+                .collect(),
+        },
+        TestWindow::default(),
+    );
+    for _ in 0..2 {
+        t.pump();
+    }
+    let measured = t.measure(|t| t.pump());
+    let work = measured
+        .report()
+        .expect("the tester's window has a host at both ends")
+        .clone();
+    t.finish();
+    (work, measured.cost())
+}
+
+/// A frame with no change over 10 000 mounted readers builds nothing, asks the heap for
+/// nothing, and costs what it costs over 100: no pass over the readers asks whether one moved
+/// (ADR-0549, Targets).
+#[test]
+fn perf_scaling_a_clean_frame_costs_the_same_over_any_number_of_readers() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the counts need the counting allocator"
+    );
+    let (small_work, small) = clean_frame_cost(100);
+    let (large_work, large) = clean_frame_cost(10_000);
+    let _baseline = baselines().hold_scaling(
+        ("clean_frame_100_readers", &small_work.counters(), &small),
+        ("clean_frame_10000_readers", &large_work.counters(), &large),
+    );
+    for (work, cost) in [(&small_work, &small), (&large_work, &large)] {
+        assert_eq!(work.build.elements_built, 0, "a clean frame builds nothing");
+        assert_eq!(
+            cost.heap().allocations,
+            0,
+            "a clean frame asks the heap for nothing"
+        );
+    }
+}
+
+/// A row that owns a signal and hands it to the totals element, which reads every row's.
+#[derive(Clone, StatefulView)]
+struct SourceRow {
+    sources: Rc<RefCell<Vec<Signal<u32>>>>,
+}
+
+struct SourceRowState;
+
+impl StatefulView for SourceRow {
+    type State = SourceRowState;
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> SourceRowState {
+        self.sources.borrow_mut().push(ctx.signal(0));
+        SourceRowState
+    }
+}
+
+impl ViewState<SourceRow> for SourceRowState {
+    fn build(&self, _view: &SourceRow, _ctx: &dyn BuildContext) -> impl IntoView {
+        Leaf
+    }
+}
+
+/// Shows its row while `shown` reads true.
+#[derive(Clone, StatelessView)]
+struct ShownRow {
+    shown: Signal<bool>,
+    row: SourceRow,
+}
+
+impl StatelessView for ShownRow {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        Column {
+            children: if self.shown.get(ctx) {
+                vec![BoxedView::new(self.row.clone())]
+            } else {
+                Vec::new()
+            },
+        }
+    }
+}
+
+/// Reads every row's signal; `trigger` builds it again.
+#[derive(Clone, StatelessView)]
+struct Totals {
+    sources: Rc<RefCell<Vec<Signal<u32>>>>,
+    trigger: Signal<u32>,
+}
+
+impl StatelessView for Totals {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        let _ = self.trigger.get(ctx);
+        let total: u32 = self
+            .sources
+            .borrow()
+            .iter()
+            .filter_map(|source| source.try_get(ctx).ok())
+            .sum();
+        let _ = std::hint::black_box(total);
+        Leaf
+    }
+}
+
+/// The cost of the build pass that unmounts one of `rows` rows whose signals a totals element
+/// reads, its work, and the tombstones the ledger holds after the totals element builds again.
+/// The tree is driven by its owner alone, with no layout or paint, which a row's removal would
+/// make walk the column of every row.
+fn release_cost(rows: usize) -> ([(&'static str, u64); 2], Cost, usize) {
+    let mut owner = flui_view::__runtime::BuildOwner::new();
+    let mut tree = flui_view::__runtime::ElementTree::new();
+    let pipeline =
+        flui_rendering::pipeline::PipelineCell::new(flui_rendering::pipeline::PipelineOwner::new(
+            flui_rendering::TextContextHandle::standalone(),
+        ));
+    let (graph, writer) = (owner.signal_graph().clone(), owner.writer_source());
+    let sources = Rc::new(RefCell::new(Vec::new()));
+    let shown: Vec<Signal<bool>> = (0..rows).map(|_| graph.signal(true)).collect();
+    let trigger = graph.signal(0u32);
+    let mut children: Vec<BoxedView> = shown
+        .iter()
+        .map(|&shown| {
+            BoxedView::new(ShownRow {
+                shown,
+                row: SourceRow {
+                    sources: Rc::clone(&sources),
+                },
+            })
+        })
+        .collect();
+    children.push(BoxedView::new(Totals {
+        sources: Rc::clone(&sources),
+        trigger,
+    }));
+    let root = tree.mount_root_with_pipeline_owner(
+        &Column { children }.boxed(),
+        Some(pipeline),
+        &mut owner.element_owner_mut(),
+    );
+    owner.schedule_build_for(root, 0, flui_view::RebuildReason::InitialMount);
+    owner.build_scope(&mut tree);
+    owner.finalize_tree(&mut tree);
+    // A warm release grows what the measured one reuses.
+    writer.write(|ctx| shown[1].set(ctx, false)).expect("live");
+    owner.build_scope(&mut tree);
+    owner.finalize_tree(&mut tree);
+    let ((), cost) = measure(|| {
+        writer.write(|ctx| shown[0].set(ctx, false)).expect("live");
+        owner.build_scope(&mut tree);
+        owner.finalize_tree(&mut tree);
+    });
+    let report = owner.last_frame_build_report();
+    let work = [
+        ("elements_rebuilt", report.elements_built as u64),
+        ("elements_unmounted", report.elements_unmounted as u64),
+    ];
+    let tombstones = graph.tombstones();
+    assert!(
+        tombstones > 0,
+        "the released row left its edge on the totals element"
+    );
+    writer.write(|ctx| trigger.set(ctx, 1)).expect("live");
+    owner.build_scope(&mut tree);
+    owner.finalize_tree(&mut tree);
+    (work, cost, graph.tombstones())
+}
+
+/// A release costs the edges of the source released, whatever else their readers read: one row
+/// unmounted under a totals element that reads 100 rows costs what it costs under one that reads
+/// 10 000, and the totals element's next build frees the tombstone (ADR-0549, Targets).
+#[test]
+fn perf_scaling_a_release_costs_the_same_whatever_else_its_readers_read() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the counts need the counting allocator"
+    );
+    let (small_work, small, small_left) = release_cost(100);
+    let (large_work, large, large_left) = release_cost(10_000);
+    let _baseline = baselines().hold_scaling(
+        ("release_under_100_reads", &small_work, &small),
+        ("release_under_10000_reads", &large_work, &large),
+    );
+    assert_eq!(small_work[1].1, large_work[1].1, "one row left");
+    assert_eq!(
+        (small_left, large_left),
+        (0, 0),
+        "the totals element's next build freed the tombstones"
+    );
+}
+
+/// A model of twenty fields, the form of ADR-0074 §8.1.
+#[derive(Clone, Default, PartialEq, flui_view::Observable)]
+struct Twenty {
+    f0: u32,
+    f1: u32,
+    f2: u32,
+    f3: u32,
+    f4: u32,
+    f5: u32,
+    f6: u32,
+    f7: u32,
+    f8: u32,
+    f9: u32,
+    f10: u32,
+    f11: u32,
+    f12: u32,
+    f13: u32,
+    f14: u32,
+    f15: u32,
+    f16: u32,
+    f17: u32,
+    f18: u32,
+    f19: u32,
+}
+
+/// Reads every field of a [`Twenty`] in one `Model::read`.
+#[derive(Clone)]
+struct ReadsTwenty {
+    model: flui_view::Model<Twenty>,
+}
+
+impl StatelessView for ReadsTwenty {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        let _sum: u32 = self.model.read(ctx, |form| {
+            [
+                Twenty::FIELD_F0,
+                Twenty::FIELD_F1,
+                Twenty::FIELD_F2,
+                Twenty::FIELD_F3,
+                Twenty::FIELD_F4,
+                Twenty::FIELD_F5,
+                Twenty::FIELD_F6,
+                Twenty::FIELD_F7,
+                Twenty::FIELD_F8,
+                Twenty::FIELD_F9,
+                Twenty::FIELD_F10,
+                Twenty::FIELD_F11,
+                Twenty::FIELD_F12,
+                Twenty::FIELD_F13,
+                Twenty::FIELD_F14,
+                Twenty::FIELD_F15,
+                Twenty::FIELD_F16,
+                Twenty::FIELD_F17,
+                Twenty::FIELD_F18,
+                Twenty::FIELD_F19,
+            ]
+            .into_iter()
+            .map(|field| *form.get(field))
+            .sum()
+        });
+        Leaf.boxed()
+    }
+}
+
+impl View for ReadsTwenty {
+    fn create_element(self: Rc<Self>) -> ElementKind {
+        ElementKind::stateless(self)
+    }
+}
+
+/// Twenty fields of one model read by one element are one edge of the ledger; the model is one
+/// allocation, and a field of it none (ADR-0549 Targets).
+#[test]
+fn twenty_fields_of_one_model_are_one_edge_and_one_allocation() {
+    assert!(CountingAllocator::is_installed());
+    let mut laid = flui_testing::widgets::lay_out(Leaf, flui_testing::widgets::tight(100.0, 100.0));
+    let graph = laid.with_build_owner_mut(|owner| owner.signal_graph().clone());
+    // A slot made and given back, so the model's creation finds the arena's room.
+    let warm = graph.model(Twenty::default());
+    graph.release(warm.slot());
+
+    let (made, model) = HeapCounts::during(|| graph.model(Twenty::default()));
+    assert_eq!(made.allocations, 1, "the model is one allocation: {made:?}");
+    let (fielded, field) = HeapCounts::during(|| model.field(Twenty::FIELD_F19));
+    assert_eq!(fielded.allocations, 0, "a field is none: {fielded:?}");
+    assert_eq!(field.slot(), model.slot());
+
+    laid.pump_widget(ReadsTwenty { model });
+    laid.pump_for(Duration::from_millis(16));
+    assert_eq!(
+        graph.readers_of(model.slot()).len(),
+        1,
+        "one element reading twenty fields holds one edge"
+    );
 }

@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 
+use flui_foundation::geometry::Rect;
 use flui_foundation::{DataTransferId, DragSessionId, IdMint, PresentationId, UiRuntimeId};
 use flui_platform::transfer::data::{DataTransferOffer, TransferActions};
 use flui_platform::transfer::drag::{
@@ -74,6 +75,8 @@ pub(crate) struct Entry {
     /// The action a keyboard or assistive transfer holds the session for,
     /// until a paste or a cancel ends it.
     pub(crate) held: Option<TransferActions>,
+    /// Where the item is in its window, as its source said.
+    pub(crate) bounds: Option<Rect>,
     /// Where the pointer last moved to, in the window's space.
     pub(crate) last_position: Option<flui_foundation::geometry::Offset<f64>>,
     pub(crate) tracker: DropTracker,
@@ -183,6 +186,18 @@ pub(crate) struct Surface {
     pub(crate) hit_test: HitTestHandle,
 }
 
+/// What the runtime has for a platform that lifts a press, for the length of its one call.
+#[derive(Default)]
+pub(crate) enum LiftAnswer {
+    /// No platform is asking: no drag starts by a lift.
+    #[default]
+    Unasked,
+    /// A platform asks and no drag has started.
+    Asked,
+    /// The drag that started, for the platform to carry.
+    Ready(OsDragRequest),
+}
+
 pub(crate) struct DragSessions {
     pub(crate) entries: Slab<Entry>,
     pub(crate) mint: IdMint<DragSessionId>,
@@ -195,6 +210,8 @@ pub(crate) struct DragSessions {
     /// The offers those hovers belong to, kept until the OS is told a dropped
     /// one is done or the last hover of one that was not dropped leaves.
     pub(crate) offers: Vec<OfferState>,
+    /// The answer to a platform that asks for the drag of a press.
+    pub(crate) lift: LiftAnswer,
     /// The session a keyboard or assistive cut or copy holds for the next
     /// paste: at most one per runtime, as a clipboard holds one content.
     pub(crate) held: Option<(usize, DragSessionId)>,
@@ -214,6 +231,7 @@ impl DragSessions {
             pending: VecDeque::new(),
             incoming: Vec::new(),
             offers: Vec::new(),
+            lift: LiftAnswer::Unasked,
             held: None,
             stopped: false,
         }

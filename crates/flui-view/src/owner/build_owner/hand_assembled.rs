@@ -28,7 +28,7 @@ impl BuildOwner {
             location: node.parent().map(|parent| (parent, node.slot())),
             attaches_in_order: false,
         };
-        let built = self.run_build_half(tree, id, place, false, &mut false, &mut vec![]);
+        let built = self.run_build_half(tree, id, place, false, &mut false);
         let _views = built.unwrap_or_else(|caught| super::raise(caught));
     }
 }

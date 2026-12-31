@@ -908,6 +908,12 @@ fn a_measured_rebuild_costs_the_tester_what_it_costs_a_bare_host() {
     for _ in 0..2 {
         let _ = host.pump(FRAME);
     }
+    // One rebuild before the measure in both: the first queueing of an element sizes the index
+    // of the build reasons to its slot, which differs between the two trees (ADR-0549 §1).
+    number.set(9);
+    for _ in 0..2 {
+        let _ = host.pump(FRAME);
+    }
     let ((), bare) = measure(|| {
         frames(&number, &mut || {
             for _ in 0..2 {
@@ -925,6 +931,8 @@ fn a_measured_rebuild_costs_the_tester_what_it_costs_a_bare_host() {
         TestWindow::default(),
     );
     t.pump();
+    number.set(9);
+    t.pump_for(FRAME * 2);
     let pumped = t.measure(|t| frames(&number, &mut || t.pump_for(FRAME * 2)));
     assert!(
         t.frame().report().build.builds_run > 0,

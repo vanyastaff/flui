@@ -3,7 +3,7 @@
 - The view and the render object of a removed element are destroyed after the frame that removed it, once its scene is handed to the renderer, and no longer in the build (ADR-0541). `dispose`, unmount hooks and the drop of a state keep their time. Release what has to be released on time in the state, in `RenderObject::detach` or in `did_unmount_render_object`.
 - A destructor of a removed view or render object that panics fails no frame. The first of a window's turn is reported as `FrameFailureKind::DestructorPanic` with the type it came from, and the others are logged. The development agent's log lists it as `callback_panic` with that type as its `site`.
 - `ElementTree::remove` and `remove_finalized` answer whether the element left. Its node waits in the `BuildOwner`, which hands it out with `take_retired`.
-- `InheritedData` need not be `Clone`, so a provider that holds its data in an `Rc` can derive it.
+- `Observable` need not be `Clone`, so a provider that holds its data in an `Rc` can derive it.
 
 ### Added
 

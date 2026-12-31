@@ -3,7 +3,7 @@
 The procedural macros of FLUI. An author never names this crate: each macro is
 re-exported beside the trait or function it serves, at the path the table
 gives. An application reaches the same items through the facade:
-`flui::prelude` carries the view derives, `InheritedData` and `Routable`,
+`flui::prelude` carries the view derives, `Observable` and `Routable`,
 `RenderConfig` is `flui::rendering::layout::RenderConfig`,
 `Inspect` is `flui::foundation::inspect::Inspect`, `MotionValue` is in `flui::animation`, `Lerp` is in
 `flui::geometry`, and
@@ -12,7 +12,7 @@ the entry attribute is `flui::main`.
 | Macro | Writes | Import it from |
 |-------|--------|----------------|
 | `#[derive(StatelessView)]`, `#[derive(StatefulView)]` | `impl View` for a type that implements the authoring trait, with its key and creation site from the fields marked `#[view(key)]` and `#[view(site)]` | `flui_view` |
-| `#[derive(InheritedData)]` | one `FIELD_<NAME>` mask per field and `impl InheritedData` | `flui_view` |
+| `#[derive(Observable)]` | one `FIELD_<NAME>` constant of type `&'static FieldOf<Self, T>` per field, `impl Observable`, and a trait `<Type>Fields` with one accessor per field for a `Model<Type>`; a field marked `#[observable(uncompared)]` counts as changed in every comparison | `flui_view` |
 | `#[derive(Inspect)]` | `impl Inspect` for a struct or an enum | `flui_foundation::inspect` |
 | `#[derive(MotionValue)]` | `impl MotionValue` from each field's vector and rest distances; a field written `f64` states `#[motion(length)]` or `#[motion(fraction)]` | `flui_animation` |
 | `#[derive(Lerp)]` | a fieldwise `impl Lerp` | `flui_foundation::geometry` |

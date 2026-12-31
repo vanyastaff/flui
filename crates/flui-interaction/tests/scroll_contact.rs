@@ -578,3 +578,213 @@ fn cancel_active_pointers_retires_live_scroll_arbitration_proxy() {
         vec![(0.0, 0.0), (0.0, 80.0), (0.0, 0.0)]
     );
 }
+
+#[test]
+fn nested_scroll_targets_win_arbitration_against_feed() {
+    for (name, second_axis) in [
+        ("same_axis_nested_vertical", Axis::Vertical),
+        ("orthogonal_horizontal_and_vertical", Axis::Horizontal),
+    ] {
+        let lane = InteractionLane::try_new().expect("lane");
+        let handle = lane.dispatch_handle();
+        let binding = GestureBinding::new();
+        let started = Rc::new(RefCell::new(0u32));
+        let scrolled = Rc::new(RefCell::new(Vec::new()));
+        let mut path = HitTestResult::new();
+        lane.enter(|| {
+            let count = Rc::clone(&started);
+            let recognizer =
+                DragGestureRecognizer::builder(binding.arena().clone(), DragAxis::Horizontal)
+                    .on_start(move |_| *count.borrow_mut() += 1)
+                    .build();
+            let feed: PointerTarget = handle
+                .register_pointer(move |dispatch| {
+                    if matches!(dispatch.local, PointerEvent::Down(_)) {
+                        recognizer.add_pointer(dispatch);
+                    } else {
+                        recognizer.handle_event(dispatch);
+                    }
+                })
+                .expect("pointer handler");
+            handle
+                .declare_scroll_contact_feed(feed.clone())
+                .expect("declaration");
+
+            let log = Rc::clone(&scrolled);
+            let inner_scroll: ScrollTarget = handle
+                .register_scroll(move |event| {
+                    log.borrow_mut().push((event.delta.x(), event.delta.y()));
+                    EventPropagation::Stop
+                })
+                .expect("inner scroll target");
+            handle
+                .declare_scroll_target_axis(inner_scroll.clone(), Axis::Vertical, || true)
+                .expect("inner axis");
+
+            let outer_scroll: ScrollTarget = handle
+                .register_scroll(move |_| EventPropagation::Continue)
+                .expect("outer scroll target");
+            handle
+                .declare_scroll_target_axis(outer_scroll.clone(), second_axis, || true)
+                .expect("outer axis");
+
+            path.add(HitTestEntry::new(RenderId::new(1)).pointer_target(feed));
+            path.add(HitTestEntry::new(RenderId::new(2)).scroll_target(inner_scroll));
+            path.add(HitTestEntry::new(RenderId::new(3)).scroll_target(outer_scroll));
+        });
+
+        let send = |phase: ScrollPhase, dx: f64, dy: f64, nanos: u64| {
+            let event = PointerEvent::Scroll(
+                ScrollEvent::new(
+                    source(),
+                    EventTime::from_nanos(nanos),
+                    PointerPosition::try_new(Point::new(50.0, 60.0)).expect("position"),
+                    ScrollDelta::try_new(ScrollUnit::Pixels, dx, dy).expect("delta"),
+                )
+                .with_precision(ScrollPrecision::Precise)
+                .with_phase(phase),
+            );
+            lane.enter(|| {
+                binding.handle_pointer_event(&event, |_| path.clone());
+                binding.flush_pending_moves();
+            });
+        };
+
+        // Vertical pan: one scroll proxy wins while the other scroll proxy is rejected.
+        send(ScrollPhase::Began, 0.0, 0.0, 1);
+        send(ScrollPhase::Changed, 0.0, 4.0, 2);
+        send(ScrollPhase::Changed, 0.0, 80.0, 3);
+        send(ScrollPhase::Changed, 0.0, 5.0, 4);
+        send(ScrollPhase::Ended, 0.0, 0.0, 5);
+        send(ScrollPhase::MomentumBegan, 0.0, 3.0, 6);
+        assert_eq!(
+            *scrolled.borrow(),
+            vec![
+                (0.0, 0.0),
+                (0.0, 4.0),
+                (0.0, 80.0),
+                (0.0, 5.0),
+                (0.0, 0.0),
+                (0.0, 3.0),
+            ],
+            "{name}: winning scroll proxy must preserve Verdict::Scroll despite losing sibling proxy"
+        );
+        assert_eq!(*started.borrow(), 0, "{name}: horizontal feed lost");
+
+        // Horizontal pan with two vertical scroll proxies: feed wins when all proxies cancel.
+        if second_axis == Axis::Vertical {
+            scrolled.borrow_mut().clear();
+            send(ScrollPhase::Began, 0.0, 0.0, 10);
+            send(ScrollPhase::Changed, 80.0, 0.0, 11);
+            send(ScrollPhase::Changed, 5.0, 0.0, 12);
+            send(ScrollPhase::Ended, 0.0, 0.0, 13);
+            send(ScrollPhase::MomentumBegan, 3.0, 0.0, 14);
+            assert_eq!(*started.borrow(), 1, "{name}: feed must win horizontal pan");
+            assert!(
+                scrolled.borrow().is_empty(),
+                "{name}: scroll targets must not receive packets after feed wins"
+            );
+        }
+    }
+
+    // Refused proxy admission: test both `[inner_scroll, feed, outer_scroll]` (one proxy refused)
+    // and `[feed, inner_scroll]` (all proxies refused) when `feed` closes the arena on `Down`.
+    // When `feed` wins, scroll targets must see nothing on `Ended`.
+    for all_proxies_refused in [false, true] {
+        let lane = InteractionLane::try_new().expect("lane");
+        let handle = lane.dispatch_handle();
+        let binding = Rc::new(GestureBinding::new());
+        let started = Rc::new(RefCell::new(0u32));
+        let scrolled = Rc::new(RefCell::new(Vec::new()));
+        let mut path = HitTestResult::new();
+        lane.enter(|| {
+            let count = Rc::clone(&started);
+            let recognizer =
+                DragGestureRecognizer::builder(binding.arena().clone(), DragAxis::Horizontal)
+                    .on_start(move |_| *count.borrow_mut() += 1)
+                    .build();
+            let weak_binding = Rc::downgrade(&binding);
+            let feed: PointerTarget = handle
+                .register_pointer(move |dispatch| {
+                    if let PointerEvent::Down(down) = dispatch.local {
+                        recognizer.add_pointer(dispatch);
+                        if let Some(binding) = weak_binding.upgrade() {
+                            binding.arena().close(down.pointer.id);
+                        }
+                    } else {
+                        recognizer.handle_event(dispatch);
+                    }
+                })
+                .expect("pointer handler");
+            handle
+                .declare_scroll_contact_feed(feed.clone())
+                .expect("declaration");
+
+            let log_inner = Rc::clone(&scrolled);
+            let inner_scroll: ScrollTarget = handle
+                .register_scroll(move |event| {
+                    log_inner
+                        .borrow_mut()
+                        .push((event.delta.x(), event.delta.y()));
+                    EventPropagation::Stop
+                })
+                .expect("inner scroll target");
+            handle
+                .declare_scroll_target_axis(inner_scroll.clone(), Axis::Vertical, || true)
+                .expect("inner axis");
+
+            if all_proxies_refused {
+                path.add(HitTestEntry::new(RenderId::new(1)).pointer_target(feed));
+                path.add(HitTestEntry::new(RenderId::new(2)).scroll_target(inner_scroll));
+            } else {
+                let log_outer = Rc::clone(&scrolled);
+                let outer_scroll: ScrollTarget = handle
+                    .register_scroll(move |event| {
+                        log_outer
+                            .borrow_mut()
+                            .push((event.delta.x(), event.delta.y()));
+                        EventPropagation::Stop
+                    })
+                    .expect("outer scroll target");
+                handle
+                    .declare_scroll_target_axis(outer_scroll.clone(), Axis::Vertical, || true)
+                    .expect("outer axis");
+
+                path.add(HitTestEntry::new(RenderId::new(1)).scroll_target(inner_scroll));
+                path.add(HitTestEntry::new(RenderId::new(2)).pointer_target(feed));
+                path.add(HitTestEntry::new(RenderId::new(3)).scroll_target(outer_scroll));
+            }
+        });
+
+        let send = |phase: ScrollPhase, dx: f64, dy: f64, nanos: u64| {
+            let event = PointerEvent::Scroll(
+                ScrollEvent::new(
+                    source(),
+                    EventTime::from_nanos(nanos),
+                    PointerPosition::try_new(Point::new(50.0, 60.0)).expect("position"),
+                    ScrollDelta::try_new(ScrollUnit::Pixels, dx, dy).expect("delta"),
+                )
+                .with_precision(ScrollPrecision::Precise)
+                .with_phase(phase),
+            );
+            lane.enter(|| {
+                binding.handle_pointer_event(&event, |_| path.clone());
+                binding.flush_pending_moves();
+            });
+        };
+
+        send(ScrollPhase::Began, 0.0, 0.0, 20);
+        send(ScrollPhase::Changed, 80.0, 0.0, 21);
+        send(ScrollPhase::Changed, 5.0, 0.0, 22);
+        send(ScrollPhase::Ended, 0.0, 0.0, 23);
+        assert_eq!(
+            *started.borrow(),
+            1,
+            "all_proxies_refused={all_proxies_refused}: feed must win horizontal pan"
+        );
+        assert!(
+            scrolled.borrow().is_empty(),
+            "all_proxies_refused={all_proxies_refused}: refused scroll proxies must not strand Verdict::Pending and replay buffered packets"
+        );
+    }
+}

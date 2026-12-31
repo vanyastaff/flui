@@ -135,7 +135,7 @@ every refusal recorded, so a refusal that was recorded cannot be left
 unreported (`a_collection_is_its_value_or_every_refusal_in_the_order_found`).
 
 Two things end a reading early. A shape the macro does not take (a union, a
-struct where `Routable` takes an enum, a tuple struct where `InheritedData`
+struct where `Routable` takes an enum, a tuple struct where `Observable`
 takes named fields) leaves no variants or fields to read; what was recorded
 before it is reported with it. An attribute that is not a list of entries
 (`#[inspect = "x"]`, a literal or nothing where an entry's name goes:

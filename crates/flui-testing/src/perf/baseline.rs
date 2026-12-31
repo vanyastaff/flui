@@ -526,6 +526,15 @@ impl Held {
             instructions: None,
         }
     }
+
+    /// The instructions this hold counted of its window: `None` unless
+    /// `FLUI_PERF_INSTRUCTIONS=callgrind` is set and the hold measured one, so a
+    /// scenario that compares two windows compares them only where both were
+    /// counted.
+    #[must_use]
+    pub fn instructions(&self) -> Option<u64> {
+        self.instructions
+    }
 }
 
 impl Drop for Held {

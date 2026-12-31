@@ -3136,3 +3136,144 @@ fn arena_polls_pointer_deadlines_in_identity_order() {
     assert!(!arena.has_pending_deadlines());
     drop(rivals);
 }
+
+#[test]
+fn departed_holder_and_non_member_hold_do_not_deadlock_arena() {
+    // Subcase A: Live holder departs via `Rejected` before `sweep` without calling `release`.
+    {
+        let arena = GestureArena::new();
+        let pointer = id(101);
+        let [a, b, c]: [_; 3] = std::array::from_fn(|_| Rc::new(Verdicts::default()));
+        let entry_a = arena.add(pointer, &a);
+        arena.add(pointer, &b);
+        arena.add(pointer, &c);
+        arena.close(pointer);
+        entry_a.hold();
+        entry_a.resolve(GestureDisposition::Rejected);
+        arena.sweep(pointer);
+        arena.drain_deferred_resolutions();
+        assert_eq!(a.get(), (0, 1));
+        assert_eq!(b.get(), (1, 0), "departed holder must not block sweep");
+        assert_eq!(c.get(), (0, 1));
+        assert!(arena.is_empty());
+    }
+
+    // Subcase B: Live holder departs via `Rejected` after `sweep` without calling `release`.
+    {
+        let arena = GestureArena::new();
+        let pointer = id(102);
+        let [a, b, c]: [_; 3] = std::array::from_fn(|_| Rc::new(Verdicts::default()));
+        let entry_a = arena.add(pointer, &a);
+        arena.add(pointer, &b);
+        arena.add(pointer, &c);
+        arena.close(pointer);
+        entry_a.hold();
+        arena.sweep(pointer);
+        assert_eq!(b.get(), (0, 0), "active member holds sweep");
+        entry_a.resolve(GestureDisposition::Rejected);
+        arena.drain_deferred_resolutions();
+        assert_eq!(a.get(), (0, 1));
+        assert_eq!(
+            b.get(),
+            (1, 0),
+            "drain must settle once sole holder departed members"
+        );
+        assert_eq!(c.get(), (0, 1));
+        assert!(arena.is_empty());
+    }
+
+    // Subcase C: Already-rejected non-member calling `hold()` must not hold the contest.
+    {
+        let arena = GestureArena::new();
+        let pointer = id(103);
+        let [a, b, c]: [_; 3] = std::array::from_fn(|_| Rc::new(Verdicts::default()));
+        let entry_a = arena.add(pointer, &a);
+        arena.add(pointer, &b);
+        arena.add(pointer, &c);
+        arena.close(pointer);
+        entry_a.resolve(GestureDisposition::Rejected);
+        entry_a.hold();
+        arena.sweep(pointer);
+        assert_eq!(a.get(), (0, 1));
+        assert_eq!(b.get(), (1, 0), "non-member hold must be ignored");
+        assert_eq!(c.get(), (0, 1));
+        assert!(arena.is_empty());
+    }
+
+    // Subcase D: Discrete member holding while open is evicted by a `Hold`-role joiner
+    // (`reject_discrete`) and must not leave a stale hold behind.
+    {
+        let arena = GestureArena::new();
+        let pointer = id(104);
+        let a = Rc::new(Verdicts::default());
+        let entry_a = arena.add(pointer, &a);
+        entry_a.hold();
+        let holder = HoldGestureRecognizer::builder(arena.clone()).build();
+        let event = down(pointer, at(0.0, 0.0), PointerKind::Touch);
+        holder.add_pointer(PointerDispatch::at_root(&event));
+        let drag_b = DragGestureRecognizer::builder(arena.clone(), DragAxis::Horizontal).build();
+        let drag_c = DragGestureRecognizer::builder(arena.clone(), DragAxis::Vertical).build();
+        drag_b.add_pointer(PointerDispatch::at_root(&event));
+        drag_c.add_pointer(PointerDispatch::at_root(&event));
+        arena.close(pointer);
+        let _ = holder.cancel();
+        arena.sweep(pointer);
+        arena.drain_deferred_resolutions();
+        assert_eq!(
+            a.get(),
+            (0, 1),
+            "discrete member was evicted by Hold joiner"
+        );
+        assert!(
+            arena.is_empty(),
+            "evicted discrete member must not hold the contest after Hold leaves"
+        );
+        drop((drag_b, drag_c));
+    }
+
+    // Subcase E: Open-arena hold -> reject -> rejoin -> close -> sweep must not resurrect
+    // the stale hold from before departure (`prune_departed`).
+    {
+        let arena = GestureArena::new();
+        let pointer = id(105);
+        let [a, b, c]: [_; 3] = std::array::from_fn(|_| Rc::new(Verdicts::default()));
+        let entry_a = arena.add(pointer, &a);
+        arena.add(pointer, &b);
+        arena.add(pointer, &c);
+        entry_a.hold();
+        entry_a.resolve(GestureDisposition::Rejected);
+        let _rejoined = arena.add(pointer, &a);
+        arena.close(pointer);
+        arena.sweep(pointer);
+        assert_eq!(
+            b.get(),
+            (1, 0),
+            "rejoining member must not resurrect a hold from before its departure"
+        );
+        assert_eq!(c.get(), (0, 1));
+        assert!(arena.is_empty());
+    }
+
+    // Subcase F: Open-arena reject -> non-member `hold()` -> rejoin -> close -> sweep must
+    // ignore the non-member hold (`ArenaEntryData::hold`).
+    {
+        let arena = GestureArena::new();
+        let pointer = id(106);
+        let [a, b, c]: [_; 3] = std::array::from_fn(|_| Rc::new(Verdicts::default()));
+        let entry_a = arena.add(pointer, &a);
+        arena.add(pointer, &b);
+        arena.add(pointer, &c);
+        entry_a.resolve(GestureDisposition::Rejected);
+        entry_a.hold();
+        let _rejoined = arena.add(pointer, &a);
+        arena.close(pointer);
+        arena.sweep(pointer);
+        assert_eq!(
+            b.get(),
+            (1, 0),
+            "non-member hold must be rejected even if the member later rejoins while open"
+        );
+        assert_eq!(c.get(), (0, 1));
+        assert!(arena.is_empty());
+    }
+}

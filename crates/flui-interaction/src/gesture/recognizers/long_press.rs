@@ -14,7 +14,7 @@ use crate::gesture::observer::GestureContest;
 use crate::{
     containment::{CaughtPanic, FirstPanic, catch, caught},
     events::{PointerEvent, PointerEventExt, PointerKind},
-    gesture::arena::{GestureArena, GestureArenaMember},
+    gesture::arena::{GestureArena, GestureArenaMember, LiftRole},
     gesture::settings::GestureSettingsProvider,
     gesture::{PositionSmoother, VelocityTracker},
     pointer::PointerDispatch,
@@ -228,7 +228,9 @@ impl LongPressGestureRecognizerBuilder {
         Rc::new_cyclic(|this: &Weak<LongPressGestureRecognizer>| {
             let member: Weak<dyn GestureArenaMember> = this.clone();
             LongPressGestureRecognizer {
-                contact: PrimaryContact::new(ArenaMembership::new(self.arena, member)),
+                contact: PrimaryContact::new(
+                    ArenaMembership::new(self.arena, member).with_lift(LiftRole::AwaitsRest),
+                ),
                 pending_ups: RefCell::new(smallvec::SmallVec::new()),
                 callbacks: self.callbacks,
                 state: RefCell::default(),

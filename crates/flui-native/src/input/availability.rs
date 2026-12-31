@@ -68,7 +68,7 @@ pub const fn macos() -> InputCapabilities {
         .build()
 }
 
-/// The UIKit backend: Pencil touches carry pen input; system-gesture
+/// The UIKit backend: Pencil touches carry pen input; UIKit lifts the drags out of a window; system-gesture
 /// exclusion regions defer the screen edges they reach
 /// (`preferredScreenEdgesDeferringSystemGestures`).
 #[must_use]
@@ -76,6 +76,7 @@ pub const fn ios() -> InputCapabilities {
     InputCapabilities::builder()
         .pen(Native)
         .system_gesture_exclusion(Native)
+        .outgoing_drag(Native)
         .native_views(Native)
         .build()
 }
@@ -214,16 +215,16 @@ pub const fn x11(gestures: bool) -> InputCapabilities {
 pub const DESKTOP_DRAG_START: flui_platform::transfer::drag::OsDragStart =
     flui_platform::transfer::drag::OsDragStart::OnLeavingWindow;
 
-/// When an OS drag session can start on iOS and iPadOS: at lift, through
-/// `UIDragInteraction`, and never mid-drag (ADR-0211 §11).
+/// When an OS drag session can start on iOS and iPadOS: as UIKit lifts the press, through
+/// `UIDragInteraction` (ADR-0586 §1).
 pub const IOS_DRAG_START: flui_platform::transfer::drag::OsDragStart =
-    flui_platform::transfer::drag::OsDragStart::AtStart { eager_data: false };
+    flui_platform::transfer::drag::OsDragStart::AtLift;
 
 /// When an OS drag session can start on the web: at `dragstart`, with the
 /// representations materialized, since the browser allows no lazy data
 /// (ADR-0211 §11).
 pub const WEB_DRAG_START: flui_platform::transfer::drag::OsDragStart =
-    flui_platform::transfer::drag::OsDragStart::AtStart { eager_data: true };
+    flui_platform::transfer::drag::OsDragStart::AtStart;
 
 #[cfg(test)]
 mod tests;

@@ -277,6 +277,11 @@ impl GenSlots {
         self.live.len()
     }
 
+    /// Gives back the room grown beyond the slots minted, under memory pressure.
+    pub fn shrink_to_fit(&mut self) {
+        self.live.shrink_to_fit();
+    }
+
     /// The step a release of `slot` commits: peeked before the release runs
     /// user code, committed by [`GenSlots::commit`] once the release's own
     /// mutation is done. A caught panic between the two steps nothing, so the

@@ -130,6 +130,13 @@ pub(super) enum RuntimeWork {
         flui_platform::menu::MenuEntryId,
         Weak<Cell<bool>>,
     ),
+    /// The drag of a press the platform lifts, for as long as somebody waits for
+    /// the answer (`UiRuntime::lift`).
+    Lift(
+        PresentationAddress,
+        flui_foundation::PressId,
+        Weak<Cell<Option<flui_platform::transfer::drag::OsDragRequest>>>,
+    ),
     TextSizingSettled(
         PresentationAddress,
         crate::ui_runtime::TextSizingWork,
@@ -172,6 +179,7 @@ impl RuntimeWork {
             | Self::NativeView(address, ..)
             | Self::MenuBar(address, _)
             | Self::MenuEntry(address, ..)
+            | Self::Lift(address, ..)
             | Self::TextSizingSettled(address, ..)
             | Self::Input { address, .. } => *address,
             Self::Runtime(_, _) | Self::Preferences(_, _) | Self::PressedElsewhere(..) => {
@@ -252,6 +260,7 @@ impl RuntimeWork {
             | Self::NativeView(address, ..)
             | Self::MenuBar(address, _)
             | Self::MenuEntry(address, ..)
+            | Self::Lift(address, ..)
             | Self::TextSizingSettled(address, ..)
             | Self::Input { address, .. } => state.authorizer(*address),
             Self::Runtime(id, _) | Self::Preferences(id, _) | Self::PressedElsewhere(id, _) => {
@@ -285,6 +294,7 @@ impl RuntimeWork {
             | Self::NativeView(address, ..)
             | Self::MenuBar(address, _)
             | Self::MenuEntry(address, ..)
+            | Self::Lift(address, ..)
             | Self::TextSizingSettled(address, ..)
             | Self::Input { address, .. } => state.presentation_index(*address),
             Self::Runtime(id, _) | Self::Preferences(id, _) | Self::PressedElsewhere(id, _) => {
@@ -425,6 +435,11 @@ impl RuntimeWork {
             Self::MenuEntry(address, id, answer) => {
                 if let Some(answer) = answer.upgrade() {
                     answer.set(runtime.is_menu_entry_enabled(address.presentation_id, id));
+                }
+            }
+            Self::Lift(address, press, answer) => {
+                if let Some(answer) = answer.upgrade() {
+                    answer.set(runtime.lift(address.presentation_id, press));
                 }
             }
             Self::TextSizingSettled(address, work, outcome, held) => {

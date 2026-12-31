@@ -256,7 +256,7 @@ impl PlatformDragSource for HeadlessDragSource {
 #[cfg(feature = "scripted")]
 impl<H: Host<Loop = HeadlessLoop>> HostPlatform<H> {
     /// Let this backend's windows start OS drag sessions, starting them at
-    /// `timing` (desktop: `OnLeavingWindow`; iOS and the web: `AtStart`), and
+    /// `timing` (desktop: `OnLeavingWindow`; iOS: `AtLift`; the web: `AtStart`), and
     /// report outgoing drags `Native`. Without it its windows have no drag
     /// source, as a Linux/X11 window has none. The test plays the OS through
     /// [`drag_and_drop`](Self::drag_and_drop).

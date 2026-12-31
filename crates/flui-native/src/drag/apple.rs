@@ -24,11 +24,20 @@
 //! UIKit asks the same of the delegate of a window's `UIDropInteraction`. Its items are loaded, not read: a load
 //! begins only while the drop is performed and answers later on a thread of UIKit's, so every representation
 //! offered is loaded as the drop is taken, since a target may ask after it heard of the drop, and those
-//! still loading are cancelled once the target concludes it. A copy alone is permitted there. A file comes as its
-//! contents under its media type: a path names nothing outside the sandbox of its application.
+//! still loading are cancelled once the target concludes it. A copy alone is permitted to a drag of another
+//! application. A file comes as its contents under its media type: a path names nothing outside the sandbox
+//! of its application.
 //!
-//! What a drag offers and where it stands is [`drops`], what a drag of the application holds and how
-//! it ends is `session`, and what the items of a UIKit drag hold and how they arrive is `items`, with no
+//! A drag of the application's own starts there when UIKit lifts the press it is on: the delegate of the
+//! window's `UIDragInteraction` is asked for its items and answers with the request the window has for the
+//! press nearest to the place (ADR-0586). A window of the application knows the drag by its session's local
+//! context, so there too its data comes from the source, a move is permitted, and the source hears of the
+//! end once the target has the data. A target in another application is served as it loads an item, which
+//! it may do after the session ended.
+//!
+//! What a drag offers and where it stands is [`drops`], which lifts became drags is `lifts`, what a drag of
+//! the application holds and how it ends is `session`, and what the items of a UIKit drag hold and how they
+//! arrive is `items`, with no
 //! AppKit or UIKit call, so every host checks them.
 
 #[forbid(unsafe_code)]
@@ -38,13 +47,15 @@ mod ios;
 #[cfg(any(target_os = "ios", test))]
 #[forbid(unsafe_code)]
 mod items;
+#[cfg(any(target_os = "ios", test))]
+#[forbid(unsafe_code)]
+mod lifts;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(any(target_os = "macos", test))]
 #[forbid(unsafe_code)]
 mod session;
 
 #[cfg(target_os = "ios")]
-pub(crate) use ios::{DropTarget, UIKitDrops};
+pub(crate) use ios::{DragOut, DropTarget, LiftedDragSource, UIKitDrops};
 #[cfg(target_os = "macos")]
 pub(crate) use macos::AppKitDrops;

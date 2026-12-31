@@ -12,8 +12,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::MotionOverride;
-use flui_foundation::PopupId;
 use flui_foundation::geometry::DevicePixelRatio;
+use flui_foundation::{PopupId, PressId};
 use flui_interaction::focus::FocusManager;
 use flui_interaction::ids::InputSurface;
 use flui_platform::input::keyboard::KeyEvent;
@@ -410,6 +410,18 @@ where
     #[track_caller]
     pub fn deliver(&mut self, input: PlatformInput) -> &mut Self {
         self.report("platform.deliver", |host| host.dispatch(input))
+    }
+
+    /// The system's own drag gesture completes on `press`, as UIKit's lift does after its
+    /// delay, whatever the clock of a long press says. Whether a drag left with it. The press is
+    /// one [delivered](Self::deliver) with its id, and
+    /// [`os_drags`](Self::os_drags) says that sessions
+    /// [start at the lift](HeadlessOsDrags::start_at_the_lift).
+    #[track_caller]
+    pub fn lift_press(&mut self, press: PressId) -> bool {
+        self.query("platform.lift_press", |host| {
+            host.lift_press(host.primary_window(), press)
+        })
     }
 
     /// Hand the window one pointer `event` as it is written: the device, the time and the samples

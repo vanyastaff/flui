@@ -2,7 +2,6 @@
 
 use super::super::external_build_inbox::{ExternalBuildInbox, PendingBuilds};
 use super::{BuildOwner, BuildScopeTarget, raise};
-use crate::context::DependentRecord;
 use crate::tree::{ElementNode, ElementTree, SeatedReplacement};
 use crate::view::{ChildViews, NoErrorViewAbove};
 use flui_foundation::panic::FirstPanic;
@@ -14,7 +13,7 @@ use web_time::Duration;
 /// Upper bound on the mid-drain absorbs a frame grants to elements that were
 /// already built twice in it.
 ///
-/// A "re-entry" is a `Vacant` landing for an id that already completed a
+/// A "re-entry" is a landing with no entry for an id that already completed a
 /// build in this `build_scope` call: the element rescheduling itself from
 /// inside its own `build`, a child notifying its already-built parent, one
 /// half of an A↔B ping-pong, or a listener notified by an element built after
@@ -54,9 +53,6 @@ fn has_a_cause_of_its_own(reasons: RebuildReasons) -> bool {
 /// What the build half of one element returned.
 pub(super) struct BuiltViews {
     pub(super) views: ChildViews,
-    /// The build panicked and the element shows the error view instead: what
-    /// it read says nothing about what it depends on.
-    pub(super) recovered: bool,
     /// How long the build took, where a profile counts.
     pub(super) time: Option<Duration>,
 }
@@ -170,7 +166,7 @@ impl BuildOwner {
         if !self.layout_builder_registry.is_empty()
             && !has_partitioned_work
             && self.dirty_elements.is_empty()
-            && !self.external_inbox.has_pending()
+            && !self.has_unabsorbed_work()
         {
             // Settle any pending render-order marks (such as a lazy host's
             // key swap whose items skipped rebuild) without allocating the
@@ -253,7 +249,7 @@ impl BuildOwner {
             return Err(factory);
         };
 
-        self.dirty_reasons.remove(&failed);
+        self.dirty_reasons.remove(failed);
         self.pending_dependency_changes.remove(failed);
         let mut element_owner = self.element_owner_mut();
         let SeatedReplacement {
@@ -410,7 +406,7 @@ impl BuildOwner {
         // only route a cross-thread or listener-driven rebuild has), and that
         // schedule must join THIS drain rather than sit until the next
         // `build_scope`; the heap is re-sorted every iteration. See
-        // `Self::absorb_mid_drain_inbox` for the Occupied/Vacant/budget rules.
+        // `Self::absorb_mid_drain_inbox` for the entry and budget rules.
         //
         // Each iteration pops one entry first so `pop()`'s mutation of
         // `self.dirty_elements` (a field the split-borrow handle aliases)
@@ -425,15 +421,6 @@ impl BuildOwner {
         // one entry observed something land while THIS drain was actively
         // in progress, which is what the field name promises.
         let mut first_pop = true;
-        // One buffer of dependency records serves every element this drain
-        // builds: each build fills it, the drain below empties it. The owner
-        // keeps it between drains; a drain nested inside this one finds the
-        // field empty and starts its own.
-        let mut dependent_records = std::mem::take(&mut self.dependent_records);
-        debug_assert!(
-            dependent_records.is_empty(),
-            "every build's records were drained"
-        );
         let mut scope_memo = if matches!(target, BuildScopeTarget::All) {
             None
         } else {
@@ -492,11 +479,16 @@ impl BuildOwner {
                 continue;
             }
 
-            let reasons_at_start = self
-                .dirty_reasons
-                .get(&id)
-                .copied()
-                .expect("BUG: every dirty heap entry must own rebuild reasons");
+            let Some(reasons_at_start) = self.dirty_reasons.get(id) else {
+                // The element left while queued and another took its slot, whose entry replaced
+                // its own (`DirtyReasons`): the element queued here is gone.
+                debug_assert!(
+                    tree.get(id).is_none(),
+                    "BUG: every live dirty heap entry must own rebuild reasons"
+                );
+                self.pending_dependency_changes.remove(id);
+                continue;
+            };
 
             // If this dependent received an inherited-dependency change since its
             // last build, fire `ViewState::did_change_dependencies` BEFORE
@@ -514,7 +506,7 @@ impl BuildOwner {
             {
                 let Some(node) = tree.get_mut(id) else {
                     // Stale / removed id — nothing to build.
-                    self.dirty_reasons.remove(&id);
+                    self.dirty_reasons.remove(id);
                     self.pending_dependency_changes.remove(id);
                     continue;
                 };
@@ -522,7 +514,7 @@ impl BuildOwner {
                     node.element_mut().mark_needs_build();
                 }
                 if !node.element().lifecycle().can_build() || !node.element().is_dirty() {
-                    self.dirty_reasons.remove(&id);
+                    self.dirty_reasons.remove(id);
                     self.pending_dependency_changes.remove(id);
                     continue;
                 }
@@ -580,13 +572,8 @@ impl BuildOwner {
                 },
                 needs_did_change,
                 &mut capped_leftover.owed_frame,
-                &mut dependent_records,
             );
-            let BuiltViews {
-                views,
-                recovered,
-                time,
-            } = match built {
+            let BuiltViews { views, time } = match built {
                 Ok(built) => built,
                 Err(caught) => {
                     if let Err(caught) = self.replace_failed_lifecycle_element(
@@ -598,7 +585,7 @@ impl BuildOwner {
                         if tree.get(id).is_some() {
                             self.dirty_elements.requeue(dirty);
                         } else {
-                            self.dirty_reasons.remove(&id);
+                            self.dirty_reasons.remove(id);
                             self.pending_dependency_changes.remove(id);
                         }
                         raise(caught)
@@ -617,34 +604,13 @@ impl BuildOwner {
 
             let reasons = self
                 .dirty_reasons
-                .remove(&id)
+                .remove(id)
                 .expect("BUG: a completed rebuild must retain its rebuild reasons");
             result.any_rebuilt = true;
             result.target_rebuilt |=
                 matches!(target, BuildScopeTarget::LayoutBuilder(scope) if scope == id);
             self.pending_dependency_changes.remove(id);
             self.note_built(tree, id, reasons, time);
-
-            // Reset-on-build (ADR-0074 §5.5; dependencies do not
-            // accumulate until unmount): the fields this
-            // element is recorded as reading at each of its providers go back
-            // to NONE, the build's own reads are re-applied from the sink, and a
-            // provider it no longer read drops the entry. A field read only in
-            // an earlier build therefore stops rebuilding this element.
-            //
-            // A build that panicked and was recovered (ErrorView substituted;
-            // `build_or_recover` sets the owner's `build_recovered` flag) may
-            // have stopped before reading its providers: the empty sink says nothing
-            // about what the element depends on, so its previous masks are kept
-            // (the sink's records are still added) and it keeps receiving the
-            // notifications that let a fixed condition rebuild it.
-            if recovered {
-                self.record_reads(tree, &mut dependent_records);
-            } else {
-                self.inherited_dependencies.forget_build_reads(id);
-                self.record_reads(tree, &mut dependent_records);
-                self.inherited_dependencies.drop_unread(id);
-            }
 
             self.refresh_provided_scope(tree, id);
 
@@ -657,7 +623,6 @@ impl BuildOwner {
                     reasons,
                     views,
                     &mut capped_leftover.owed_frame,
-                    &mut dependent_records,
                 );
                 if let Some(memo) = scope_memo.as_mut() {
                     memo.clear();
@@ -689,20 +654,13 @@ impl BuildOwner {
                     raise(caught);
                 }
                 tree.mark_needs_build(id);
-                match self.dirty_reasons.entry(id) {
-                    std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert(reasons);
-                        self.dirty_elements.requeue(dirty);
-                    }
-                    std::collections::hash_map::Entry::Occupied(mut entry) => {
-                        entry.get_mut().merge(reasons);
-                    }
+                if self.dirty_reasons.add(id, reasons) {
+                    self.dirty_elements.requeue(dirty);
                 }
                 raise(caught);
             }
         }
 
-        self.dependent_records = dependent_records;
         if let (Some(queues), Some(memo)) = (self.build_scope_queues.as_mut(), scope_memo) {
             queues.scope_memo = memo;
         }
@@ -733,9 +691,9 @@ impl BuildOwner {
     ///
     /// Taking the element out frees the tree for a shared borrow, so its
     /// `build()` resolves inherited and ancestor lookups against the real
-    /// tree (`ElementOwner::build_view`). The providers it reads are buffered
-    /// in `records`, which is left empty when the build unwinds: what it read
-    /// by then is recorded here.
+    /// tree (`ElementOwner::build_view`). What it reads and looks up is an edge
+    /// of the graph's ledger from the read on, and the half this opens decides
+    /// what a build that did not complete keeps (ADR-0549 §1).
     ///
     /// User `build()` is recovered one level down. The lifecycle calls
     /// reachable here (stateful hooks, `update_render_object`) catch only
@@ -752,25 +710,23 @@ impl BuildOwner {
         }: BuildPlace,
         needs_did_change: bool,
         owed_frame: &mut bool,
-        records: &mut Vec<DependentRecord>,
     ) -> Result<BuiltViews, FirstPanic> {
         let mut element = tree
             .take_element(id)
             .expect("BUG: an element about to build stands in its slot");
         let had_render_object = element.element().render_id().is_some();
-        let dep_sink = std::cell::RefCell::new(std::mem::take(records));
         // Set by `build_or_recover` if this element's build panics and is
-        // recovered (reset-on-build then keeps its masks).
+        // recovered (its half then ends as one that unwound).
         let build_recovered = std::cell::Cell::new(false);
         let mut caught = FirstPanic::new();
+        // The element's reads are edges of the graph's ledger from the read on (ADR-0549 §1). A
+        // half that unwinds out of this function is ended by its drop as one that unwound.
+        let half = self.reactive.build_half(id);
         // Its own time alone: what it returns is mounted and built after this.
         let started = self.build_profiles.start();
         let views = caught.contain(|| {
             let mut owner = self.element_owner_in_pass(owed_frame);
-            owner.build_view = Some(super::super::BuildHandle {
-                tree: &*tree,
-                dep_sink: &dep_sink,
-            });
+            owner.build_view = Some(super::super::BuildHandle { tree: &*tree });
             owner.build_recovered = Some(&build_recovered);
             if needs_did_change {
                 if location.is_some() {
@@ -807,6 +763,9 @@ impl BuildOwner {
         // build returned or unwound.
         let created_render_object = !had_render_object && element.element().render_id().is_some();
         tree.put_element(id, element);
+        // Completed: the views came back and no `ErrorView` stands in for them. A build that
+        // unwound or was recovered says nothing about what the element reads.
+        half.end(views.is_some() && !build_recovered.get());
         // The new render object joined its render parent last, which is its place in slot order
         // only when everything before it is attached and nothing after it is.
         if created_render_object
@@ -815,23 +774,14 @@ impl BuildOwner {
         {
             tree.mark_render_reorder_needed_for(parent);
         }
-        *records = dep_sink.into_inner();
         let Some(views) = views else {
-            // The state may stay with its element, and its hooks do not run again for the next
-            // build: what they read is recorded now. What the build itself read is forgotten when
-            // the element builds again, as the reads of any build are.
-            self.record_reads(tree, records);
             return Err(caught);
         };
         debug_assert!(
             self.lifecycle_panic_handoff.take().is_disarmed(),
             "successful lifecycle windows must disarm their handoff immediately"
         );
-        Ok(BuiltViews {
-            views,
-            recovered: build_recovered.get(),
-            time,
-        })
+        Ok(BuiltViews { views, time })
     }
 
     /// Count a build that ran to completion, in `time` where a profile counts, and tell the tree
@@ -874,17 +824,6 @@ impl BuildOwner {
         }
     }
 
-    /// Record the reads of one build in the ledger, emptying `records`. This
-    /// runs before the next element builds, so a provider that notifies later in
-    /// the drain finds the dependent.
-    pub(super) fn record_reads(&mut self, tree: &ElementTree, records: &mut Vec<DependentRecord>) {
-        for read in records.drain(..) {
-            if read.provider.is_none_or(|provider| tree.contains(provider)) {
-                self.inherited_dependencies.record(&read);
-            }
-        }
-    }
-
     /// Absorb every id currently sitting in the out-of-frame inbox onto this
     /// drain's dirty work, routed to whichever bucket `target` accepts.
     /// Returns how many ids were absorbed (merged into existing work or
@@ -905,13 +844,13 @@ impl BuildOwner {
     /// listener-driven rebuild has, and a synchronous `schedule` call cannot
     /// tell "during my own build" from "after it").
     ///
-    /// # Occupied vs Vacant
+    /// # An id with an entry, and one without
     ///
     /// At the top of a pop nothing is "being served" as a distinct state:
-    /// `dirty_reasons` Occupied means the id is already on the heap or
+    /// An entry in `dirty_reasons` means the id is already on the heap or
     /// sitting in a deferred layout-builder-scope bucket, and the landed
     /// reasons simply merge into whichever bucket already holds it (a
-    /// deferred id stays in its bucket). Vacant means a fresh entry is
+    /// deferred id stays in its bucket). No entry means a fresh one is
     /// needed, keyed by the AUTHORITATIVE tree depth (never the depth
     /// captured at `schedule` time — `ElementCore` does not know its own
     /// tree depth), and pushed straight onto `self.dirty_elements` —
@@ -926,12 +865,12 @@ impl BuildOwner {
     ///
     /// # The re-entry budget
     ///
-    /// A RE-ENTRY is a Vacant landing for an id that already completed a
+    /// A RE-ENTRY is a landing with no entry for an id that already completed a
     /// build in this `build_scope` call. [`Self::build_pass`] is how
     /// that is recognized. An element rescheduling itself from inside its own
     /// build, a child notifying its already-built parent, one half of an A↔B
     /// ping-pong and a listener of something a later element changed land here
-    /// identically. Every other Vacant id is a first-time absorb this frame
+    /// identically. Every other id without an entry is a first-time absorb this frame
     /// and is free, and so is the first re-entry of each id of a pass: each
     /// happens once an id, so the free
     /// cases are finite however many listeners fire. Every further re-entry
@@ -978,22 +917,35 @@ impl BuildOwner {
         // The kept buffer leaves its field for the loop; a panic below drops
         // it, and the next absorb grows a new one.
         let mut landed = std::mem::take(&mut self.landed_builds);
-        if !self.external_inbox.take_all_into(&mut landed) {
+        // The fan-out first (ADR-0549 §1): the readers each marked source woke stand ahead of the
+        // inbox ids this absorb takes.
+        self.reactive.fan_out(&mut landed);
+        let woken = landed.len();
+        if !self.external_inbox.take_all_into(&mut landed) && woken == 0 {
             self.landed_builds = landed;
             return 0;
         }
 
         let mut absorbed = 0usize;
         let mut newly_capped_ids: Vec<ElementId> = Vec::new();
-        for (id, reasons) in landed.drain(..) {
-            // Mark dirty unconditionally, Occupied or Vacant, as the
+        for (at, (id, reasons)) in landed.drain(..).enumerate() {
+            // An id whose element has left is owed no build, and takes no entry of the reasons
+            // (`DirtyReasons::insert`).
+            if tree.get(id).is_none() {
+                continue;
+            }
+            // A reader the fan-out woke through a lookup runs `did_change_dependencies` before
+            // its build, also when the budget turns it away to the next frame.
+            if at < woken && reasons.contains(RebuildReason::DependencyChange) {
+                self.pending_dependency_changes.insert(id);
+            }
+            // Mark dirty unconditionally, with an entry or without, as the
             // drain's own call does. A `RebuildHandle`
             // carries no reference to the element's dirty flag (a plain
             // `(inbox, ElementId)` pair), so this is the one place that both
-            // knows the id and holds `&mut tree`. A node since unmounted is a
-            // no-op lookup.
+            // knows the id and holds `&mut tree`.
             tree.mark_needs_build(id);
-            if let Some(existing) = self.dirty_reasons.get_mut(&id) {
+            if let Some(existing) = self.dirty_reasons.get_mut(id) {
                 existing.merge(reasons);
                 absorbed += 1;
                 continue;
@@ -1007,7 +959,9 @@ impl BuildOwner {
                 };
                 self.mid_drain_absorbs_left = remaining;
             }
-            self.dirty_reasons.insert(id, reasons);
+            if !self.dirty_reasons.insert(id, reasons) {
+                continue;
+            }
             let depth = tree.get(id).map_or(0, crate::tree::ElementNode::depth);
             // Push straight onto the heap: `drain_build_scope`'s pop already
             // re-derives this id's scope and defers non-accepted ids, so

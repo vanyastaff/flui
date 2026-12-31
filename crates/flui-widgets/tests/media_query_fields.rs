@@ -91,9 +91,7 @@ impl ConfiguredByTextScale {
     fn read(&self, ctx: &RenderObjectContext<'_>) {
         self.configured.set(self.configured.get() + 1);
         let _ = ctx
-            .depend_on_field::<MediaQuery, _>(MediaQueryData::FIELD_TEXT_SIZING, |media| {
-                media.data().text_sizing.clone()
-            })
+            .depend_on_field::<MediaQuery, _, _>(MediaQueryData::FIELD_TEXT_SIZING, Clone::clone)
             .expect("MediaQuery ancestor");
     }
 }
