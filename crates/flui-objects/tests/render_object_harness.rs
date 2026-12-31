@@ -22027,6 +22027,10 @@ fn family_child_sized_header() {
         "child_sized_header",
         &[
             (
+                "a_header_at_the_edge_is_painted_once_while_the_content_scrolls",
+                child_sized_header::harness_a_header_at_the_edge_is_painted_once_while_the_content_scrolls,
+            ),
+            (
                 "pinned_header_takes_its_extent_from_its_child",
                 child_sized_header::harness_pinned_header_takes_its_extent_from_its_child,
             ),
@@ -22579,6 +22583,10 @@ fn family_sticky_rows() {
     run_family(
         "sticky_rows",
         &[
+            (
+                "sticky_row_is_painted_once_while_the_rows_scroll",
+                sticky_rows::harness_sticky_row_is_painted_once_while_the_rows_scroll,
+            ),
             (
                 "sticky_row_stays_at_the_leading_edge_within_its_section",
                 sticky_rows::harness_sticky_row_stays_at_the_leading_edge_within_its_section,

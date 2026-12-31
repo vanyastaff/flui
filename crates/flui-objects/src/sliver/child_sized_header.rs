@@ -430,7 +430,8 @@ impl RenderSliver for RenderPinnedHeaderSliver {
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
-        ctx.paint_child();
+        // It stands still while the space around it scrolls (ADR-0622 §5).
+        ctx.paint_child_in_own_space();
     }
 
     fn hit_test(&self, ctx: &mut SliverHitTestContext<'_, Single, Self::ParentData>) -> bool {
@@ -669,7 +670,8 @@ impl RenderSliver for RenderSliverFloatingHeader {
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
-        ctx.paint_child();
+        // It stands or slides while the space around it scrolls (ADR-0622 §5).
+        ctx.paint_child_in_own_space();
     }
 
     fn hit_test(&self, ctx: &mut SliverHitTestContext<'_, Single, Self::ParentData>) -> bool {
@@ -802,7 +804,7 @@ impl RenderSliverResizingHeader {
             child_extent,
         );
         ctx.position_child(0, offset);
-        pass.show(0, None);
+        pass.show_in_own_space(0);
         self.measured = min_measure.is_some() && max_measure.is_some();
         if self.measured {
             self.frame.commit(HeaderLayout {

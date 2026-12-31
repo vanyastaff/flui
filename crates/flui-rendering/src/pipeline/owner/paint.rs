@@ -887,7 +887,7 @@ impl PipelineOwner {
                 space,
                 anchor,
             } = standing;
-            let Some((slots, offset_override)) = composer.children_at(at) else {
+            let Some((slots, spliced)) = composer.children_at(at) else {
                 let held = composer
                     .child_under_transform(at)
                     .and_then(|child| self.box_of_child(node_id, render_node, child));
@@ -920,6 +920,10 @@ impl PipelineOwner {
                     held,
                 );
                 continue;
+            };
+            let offset_override = match spliced {
+                SplicedAt::Offset(offset) => Some(offset),
+                SplicedAt::LaidOut | SplicedAt::OwnSpace => None,
             };
             let mut next = slots.start;
             while next < slots.end {
@@ -975,13 +979,37 @@ impl PipelineOwner {
                 // paints at the origin of a layer of its own that holds both,
                 // so its recording holds neither and is kept when they change.
                 let transform = self.render_tree.child_transform(child_id, child_node);
+                // A repaint boundary is placed as a whole without one, and at the origin there is
+                // nothing to hold.
+                let own_space = (spliced == SplicedAt::OwnSpace
+                    && transform.is_none()
+                    && !child_node.is_repaint_boundary())
+                .then(|| origin + child_node.offset())
+                .filter(|&place| place != Offset::ZERO && place.is_finite());
                 let slot = match transform {
-                    None => ChildSlot {
-                        origin,
-                        offset_override,
-                        space,
-                        anchor,
-                    },
+                    None => {
+                        if let Some(place) = own_space {
+                            reach.open_move(place);
+                            let by_layer = Matrix4::translation(place.dx, place.dy, 0.0);
+                            composer.push_layer(
+                                node_id,
+                                Effect::from(TransformLayer::at_rest(by_layer)),
+                            );
+                        }
+                        let Standing {
+                            origin,
+                            space,
+                            anchor,
+                        } = own_space.map_or(standing, |place| standing.in_moved_space(place));
+                        ChildSlot {
+                            // Exactly the origin of the space, whatever the sum was rounded to.
+                            origin: own_space.map_or(origin, |_| Offset::ZERO),
+                            offset_override: own_space
+                                .map_or(offset_override, |_| Some(Offset::ZERO)),
+                            space,
+                            anchor,
+                        }
+                    }
                     Some(transform) => {
                         let place = origin + offset_override.unwrap_or_else(|| child_node.offset());
                         let matrix = Matrix4::translation(place.dx, place.dy, 0.0) * transform;
@@ -1033,7 +1061,7 @@ impl PipelineOwner {
                         // A child painted again leaves a stretch of its own for its own children to lie
                         // in, forgotten below with it: else they would be taken for the ones of the
                         // paint before.
-                        if leaves_out || repeated {
+                        if leaves_out || repeated || spliced == SplicedAt::OwnSpace {
                             self.paint_or_take_over(composer, child_id, child_node, site, inputs)
                         } else {
                             self.paint_subtree(composer, child_id, site, inputs)
@@ -1045,6 +1073,7 @@ impl PipelineOwner {
                 if let Some(blocks) = &mut blocks
                     && offset_override.is_none()
                     && transform.is_none()
+                    && own_space.is_none()
                     && !child_node.is_repaint_boundary()
                     && composer.work.reach.holds(child_id, false)
                 {
@@ -1060,6 +1089,9 @@ impl PipelineOwner {
                     reach.close();
                     // A measure stops at it.
                     reach.only_a_paint_answers();
+                } else if own_space.is_some() {
+                    composer.pop_layer();
+                    reach.close();
                 }
             }
         }
@@ -1155,7 +1187,7 @@ impl PipelineOwner {
         composer.work.reach.keep(child_id, origin, painted)
     }
 
-    /// Paints the child `child_id`, one of several, at `site`, or takes what it left in the
+    /// Paints the child `child_id`, one of several or in a space of its own, at `site`, or takes what it left in the
     /// content published before over whole where a walk of it would record the same.
     fn paint_or_take_over(
         &self,
@@ -1554,6 +1586,17 @@ impl AnchorFrame {
     }
 }
 
+/// Where a fragment splices the children of one operation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SplicedAt {
+    /// Each at its laid-out place.
+    LaidOut,
+    /// The one child at this offset in place of its own.
+    Offset(Offset),
+    /// The one child at its laid-out place, in a space of its own ([`FragmentOp::ChildInOwnSpace`]).
+    OwnSpace,
+}
+
 /// Where a parent splices one child into its content.
 #[derive(Clone, Copy, Debug)]
 struct ChildSlot {
@@ -1630,7 +1673,7 @@ fn replay_own(
         FragmentOp::PushMove(_) => {
             debug_assert!(false, "BUG: the walk moves the place it stands at itself");
         }
-        FragmentOp::Children(_) | FragmentOp::ChildAt { .. } => {
+        FragmentOp::Children(_) | FragmentOp::ChildAt { .. } | FragmentOp::ChildInOwnSpace(_) => {
             debug_assert!(
                 false,
                 "BUG: the walk reads the children of a fragment in place"

@@ -8,6 +8,7 @@ use flui_layer::GroupComposite;
 use flui_painting::paint::BlendMode;
 use smallvec::SmallVec;
 
+use crate::record::cache::outside_scissor;
 use crate::record::clip_slot::ClipSlot;
 use crate::record::command_ir::{
     DrawItem, DrawRun, DrawSegment, GroupClip, LayerFilter, LayerFilterChain, ScissorRect,
@@ -51,6 +52,12 @@ pub(super) struct OpacityGroup<'a> {
     /// content spliced into the parent as they cut the layer.
     pub(super) clip_bounds: Rect<f64>,
     pub(super) parent_scissor: ScissorRect,
+    /// What of its content can come to the target ([`LayerCompositor::reads`]). A letter outside shows
+    /// nowhere: a chunk being captured records some in a margin that its replay leaves out
+    /// (ADR-0562), and a group of letters and boxes is drawn by one route in both frames.
+    ///
+    /// [`LayerCompositor::reads`]: crate::record::compositor::LayerCompositor::reads
+    pub(super) reads: ScissorRect,
 }
 
 /// The colour that `filters` give all that is drawn in place of its own: the source of one
@@ -171,8 +178,12 @@ struct DrawnBox {
 }
 
 impl DrawnBox {
-    /// Those of all that `segment` draws; `None` for one that has no finite box.
-    fn all_in(segment: &DrawSegment) -> impl Iterator<Item = Option<Self>> + '_ {
+    /// Those of all that `segment` draws but the letters outside `reads`; `None` for one that has no
+    /// finite box.
+    fn all_in(
+        segment: &DrawSegment,
+        reads: ScissorRect,
+    ) -> impl Iterator<Item = Option<Self>> + '_ {
         let boxes = segment.rect_batch.instances.iter().map(|rect| {
             let (shape, ink) = sdf_box_bounds(
                 rect.bounds,
@@ -182,8 +193,9 @@ impl DrawnBox {
             )?;
             Some(Self { shape, ink })
         });
-        let letters = (segment.glyph_batch.instances.iter()).map(GlyphQuad::drawn_box);
-        let placed = (segment.placed_glyph_batch.instances.iter()).map(GlyphQuad::drawn_box);
+        let letters = letters_in(&segment.glyph_batch.instances, reads).map(GlyphQuad::drawn_box);
+        let placed =
+            letters_in(&segment.placed_glyph_batch.instances, reads).map(GlyphQuad::drawn_box);
         boxes.chain(
             letters
                 .chain(placed)
@@ -246,11 +258,17 @@ fn is_boxes_and_letters(segment: &DrawSegment) -> bool {
     })
 }
 
-/// Whether every letter of `segment` has one colour a tint can stand in place of: a colour image has
-/// none in its instance, and a gradient more than one.
-fn letters_have_a_colour(segment: &DrawSegment) -> bool {
-    (segment.glyph_batch.instances.iter()).all(GlyphQuad::is_in_its_own_colour)
-        && (segment.placed_glyph_batch.instances.iter()).all(GlyphQuad::is_in_its_own_colour)
+/// The letters of `letters` that share a pixel with `reads`.
+fn letters_in<T: GlyphQuad>(letters: &[T], reads: ScissorRect) -> impl Iterator<Item = &T> {
+    (letters.iter()).filter(move |&letter| !outside_scissor(letter, reads))
+}
+
+/// Whether every letter of `segment` in `reads` has one colour a tint can stand in place of: a colour
+/// image has none in its instance, and a gradient more than one.
+fn letters_have_a_colour(segment: &DrawSegment, reads: ScissorRect) -> bool {
+    letters_in(&segment.glyph_batch.instances, reads).all(GlyphQuad::is_in_its_own_colour)
+        && letters_in(&segment.placed_glyph_batch.instances, reads)
+            .all(GlyphQuad::is_in_its_own_colour)
 }
 
 /// Draws all of `segment`, boxes and letters, at `opacity`, in the colour of `tint` where there is one.
@@ -303,26 +321,25 @@ pub(super) fn try_elide_opacity_segment(
         || !(group.filters.is_empty() || tint.is_some())
         || !group.offscreen_items.is_empty()
         || !is_boxes_and_letters(segment)
-        || (tint.is_some() && !letters_have_a_colour(segment))
+        || (tint.is_some() && !letters_have_a_colour(segment, group.reads))
     {
         return false;
     }
 
-    let total =
-        segment.rect_batch.len() + segment.glyph_batch.len() + segment.placed_glyph_batch.len();
     let opacity = composite.alpha() as f32;
     // Source-over is associative, so ink of one opaque colour may lie on itself: a word whose
     // letters touch is the same drawn letter by letter. Through a colour that lets anything
     // through, the overlap would show twice.
     let may_overlap = tint.is_some_and(|[.., alpha]| alpha * opacity >= 1.0);
-    if total > MAX_APART && !may_overlap {
+    let drawn = || DrawnBox::all_in(segment, group.reads);
+    if !may_overlap && drawn().nth(MAX_APART).is_some() {
         return false;
     }
     let Some(room) = Room::of(&group) else {
         return false;
     };
-    if !DrawnBox::all_in(segment).all(|drawn| drawn.is_some_and(|drawn| room.holds(drawn)))
-        || !(may_overlap || are_apart(DrawnBox::all_in(segment).flatten()))
+    if !drawn().all(|drawn| drawn.is_some_and(|drawn| room.holds(drawn)))
+        || !(may_overlap || are_apart(drawn().flatten()))
     {
         return false;
     }

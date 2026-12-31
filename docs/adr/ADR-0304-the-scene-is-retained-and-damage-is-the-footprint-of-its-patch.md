@@ -263,15 +263,16 @@ update are such changes: they set a stretch aside at the points that forget its 
 the content published before is that paint's, so a content that was never published or a child its
 parent did not paint for a while is walked. The values decide and not the flags of the parent: by
 those a list that lays out again to replace one row would paint each of the others, which stand
-where they stood. A parent with one child keeps nothing, since its own stretch holds the child's.
-The record is 168 bytes for each child in the content that has siblings there, less than a boundary for
+where they stood. A parent with one child keeps nothing, since its own stretch holds the child's, but where it
+paints the child in a space of its own (ADR-0622 §5) and the child stands still while the parent moves.
+The record is 168 bytes for each child in the content that has siblings there or such a space, less than a boundary for
 each of them would take in a node and a content, and what surrounds the children of one parent is kept
 once for all of them. The records no lookup answers with, as those inside a child that left the content,
 go at the start of a pass once there may be as many of them as of the rest, so a page scrolled through
 keeps those of about what shows.
 
-A place is the same within 2⁻²⁰ of a pixel of the one the stretch was recorded at. Clips are the same when
-they are equal, or when they show all the child reached both when it was painted and now: a viewport's clip
+A place is the same within 2⁻²⁰ of a pixel of the one the stretch was recorded at. Clips are the same within that
+distance, or when they show all the child reached both when it was painted and now: a viewport's clip
 moves over the rows it scrolls ([ADR-0622](ADR-0622-a-viewport-paints-what-it-scrolls-in-a-space-that-moves-so-a-scroll-changes-one-layer.md) §4).
 The place of the layer space and the paint anchor count where the stretch slots a boundary or an anchor is
 in force, since nothing else in it is told of them.

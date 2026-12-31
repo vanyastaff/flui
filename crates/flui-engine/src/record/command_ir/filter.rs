@@ -1,11 +1,11 @@
 //! Layer-filter and image-filter Command IR types and support-bounds math.
 
-use crate::pixel_space::AttachmentOrigin;
+use crate::pixel_space::{AttachmentOrigin, RootRect};
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::{BlurKernel, ColorMatrix};
 use smallvec::SmallVec;
 
-use super::{DrawItem, GroupClip, SealedSegment, ShownContent, StageId};
+use super::{DrawItem, GroupClip, ScissorRect, SealedSegment, ShownContent, StageId};
 use crate::record::filter_sheet::SharedPasses;
 use crate::record::resample::{Homography, ResampleFilter};
 
@@ -794,6 +794,28 @@ impl ImageFilterSpec {
                 })
             })
         })
+    }
+
+    /// The pixels of its input the chain can read to draw `output`, or more. `None` where it goes
+    /// by all the input there is, however little of it shows: a blur that carries on, repeats or
+    /// mirrors the edges of its input, and a program, whose coordinates span it.
+    pub(crate) fn reads(&self, output: RootRect) -> ScissorRect {
+        /// The frame of an input begins on an even pixel and ends on a whole one, past what is
+        /// asked of it.
+        const PAST_WHAT_IS_ASKED: u32 = 2;
+        let spans_its_input = self.with_passes(|passes| {
+            passes
+                .iter()
+                .any(|pass| pass.tiles_its_input() || matches!(pass, ImageFilterPass::Program(_)))
+        });
+        if spans_its_input {
+            return None;
+        }
+        let output = output.bounds();
+        // A chain that is refused is reported where its layer opens.
+        let asked = self.required_input(output, output).ok()?;
+        let covering = RootRect::covering(asked)?;
+        Some(covering.grown(PAST_WHAT_IS_ASKED, PAST_WHAT_IS_ASKED))
     }
 
     /// Move the recorded chain into its replay operation without another allocation.
