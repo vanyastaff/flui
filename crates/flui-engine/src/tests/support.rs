@@ -901,6 +901,7 @@ pub(crate) fn path_around() -> flui_painting::paint::Path {
 /// Records `placement` in `dst` as a canvas does and draws the payload its list
 /// holds: a placement no list holds is one the program never recorded
 /// (ADR-0594), which replay refuses.
+#[cfg(feature = "testing")]
 pub(crate) fn draw_placement(
     painter: &mut crate::painter::FramePainter,
     dst: flui_foundation::geometry::Rect<f64>,

@@ -773,7 +773,12 @@ pub(crate) fn desktop_placement(
     }
 }
 
-#[cfg(all(test, feature = "testing"))]
+// Its windows wake on a clock the test installs, which mobile and web builds do not have.
+#[cfg(all(
+    test,
+    feature = "testing",
+    not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
+))]
 mod device_return_tests;
 #[cfg(all(test, feature = "testing"))]
 mod gpu_fault_tests;

@@ -285,9 +285,12 @@ impl SurfaceStep {
     /// # Errors
     /// This step again, when the window gives no surface now (it closed, or
     /// the system took its surface away): it waits for another window.
-    #[expect(
-        clippy::result_large_err,
-        reason = "the step is handed back whole, once per window that is gone"
+    #[cfg_attr(
+        target_pointer_width = "64",
+        expect(
+            clippy::result_large_err,
+            reason = "the step is handed back whole, once per window that is gone"
+        )
     )]
     pub fn over(self, window: &Arc<dyn SurfaceTarget>) -> std::result::Result<DriverStep, Self> {
         match checked_target(&*self.probe.display, window) {
@@ -561,10 +564,10 @@ mod tests {
         let warp = crate::device::backend::Family::Windows.order()[1];
         assert_eq!(warp.backend, GpuBackend::Dx12Warp);
         let step = DriverStep::over(Arc::new(NoDisplay), &[warp]);
-        let Ok(DriverAnswer::Adapters(listed)) = pollster::block_on(step.run()) else {
+        let Ok(super::DriverAnswer::Adapters(listed)) = pollster::block_on(step.run()) else {
             panic!("WARP ships with Windows");
         };
-        let Ok(DriverAnswer::Device(probed)) = pollster::block_on(listed.any().run()) else {
+        let Ok(super::DriverAnswer::Device(probed)) = pollster::block_on(listed.any().run()) else {
             panic!("WARP gives a device");
         };
         let report = probed.device.report().expect("a probed device reports");

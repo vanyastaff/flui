@@ -107,14 +107,12 @@ impl Slot {
 /// makes.
 #[inline]
 fn holds(slot: &Slot, ledger: &Ledger, id: RenderId) -> bool {
-    if u64::from(slot.occupant) == ledger.count_of(id) {
-        return true;
-    }
+    let held = u64::from(slot.occupant) == ledger.count_of(id);
     #[cfg(any(test, feature = "testing"))]
-    if slot.occupant != 0 {
+    if !held && slot.occupant != 0 {
         refuse_a_fixture_that_names_an_occupant(ledger, id);
     }
-    false
+    held
 }
 
 /// Panics when `id` is a fixture id (seal 0) whose slot is occupied at the id's count: the test
