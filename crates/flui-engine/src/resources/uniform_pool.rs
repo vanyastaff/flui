@@ -1,7 +1,7 @@
 //! Reusable per-frame uniform ring buffer for filter, clip, and composite passes.
 //!
-//! Every GPU filter pass (gamma, blur, morphology, color_matrix, mode,
-//! advanced_blend, resample), tessellated clip, and segment
+//! Every GPU filter pass (blur, morphology, colour chain,
+//! resample), tessellated clip, and segment
 //! clip table writes a small uniform block. Instead of creating dozens of
 //! per-size `wgpu::Buffer` objects, this pool bump-allocates 256-byte-aligned
 //! slices out of a single persistent `UNIFORM | COPY_DST` ring buffer.
@@ -48,7 +48,7 @@ pub(crate) const MESH_GRADIENT_UNIFORM_BYTES: u64 = 208;
 /// `pipelines::fragment_program` lays out and asserts.
 pub(crate) const GRADIENT_PATCHES_UNIFORM_BYTES: u64 = 176;
 
-/// Size in bytes of `LineMesh` (`line_mesh.wgsl`), which
+/// Size in bytes of `MeshPen` (`include/mesh_pen.wgsl`), which
 /// `pipelines::fragment_program` lays out and asserts.
 pub(crate) const LINE_MESH_UNIFORM_BYTES: u64 = 160;
 
@@ -59,6 +59,10 @@ pub(crate) const PROGRAM_HOST_UNIFORM_BYTES: u64 = 4512;
 /// Size in bytes of `ImageSourceFilter` (`color_filter.wgsl`), which
 /// `record::image_source` lays out and asserts.
 pub(crate) const IMAGE_FILTER_UNIFORM_BYTES: u64 = 112;
+
+/// Size in bytes of `ImageSourceFilters` (`image_source_filters.wgsl`), which
+/// `record::image_source` lays out and asserts.
+pub(crate) const QUAD_FILTERS_UNIFORM_BYTES: u64 = 1808;
 
 /// Initial ring capacity (64 KiB = 256 aligned 256-byte slots): four clip tables, each bound
 /// whole.
@@ -127,7 +131,7 @@ pub(crate) enum RingBlock {
     MeshGradient,
     /// A gradient over a grid of points, `GradientPatches`.
     GradientPatches,
-    /// The lines of a mesh, `LineMesh`.
+    /// The lines or the areas of a mesh, `MeshPen`.
     LineMesh,
     /// A draw of a fragment program, `FragmentProgramHost`, of which a draw
     /// writes the rows its program has.
@@ -136,10 +140,13 @@ pub(crate) enum RingBlock {
     BackgroundClear,
     /// The colour filter of an image, `ImageSourceFilter`.
     ImageFilter,
+    /// The colour filters of a quad that shows a layer, a filter's picture or a backdrop,
+    /// `ImageSourceFilters`, of which a draw writes the stages it has.
+    QuadFilters,
 }
 
 impl RingBlock {
-    const COUNT: usize = 9;
+    const COUNT: usize = 10;
 
     /// The bytes the shader declares, which the binding covers.
     const fn size(self) -> u64 {
@@ -153,6 +160,7 @@ impl RingBlock {
             Self::ProgramHost => PROGRAM_HOST_UNIFORM_BYTES,
             Self::BackgroundClear => std::mem::size_of::<[f32; 4]>() as u64,
             Self::ImageFilter => IMAGE_FILTER_UNIFORM_BYTES,
+            Self::QuadFilters => QUAD_FILTERS_UNIFORM_BYTES,
         }
     }
 
@@ -167,6 +175,7 @@ impl RingBlock {
             Self::ProgramHost => "Dynamic Program Host Bind Group",
             Self::BackgroundClear => "Dynamic Background Clear Bind Group",
             Self::ImageFilter => "Dynamic Image Filter Bind Group",
+            Self::QuadFilters => "Dynamic Quad Filters Bind Group",
         }
     }
 }

@@ -1,10 +1,15 @@
 // A gradient over a path, in the `VertexOutput` of the piece before. `drawn` is the instance's
 // `ResidentMeshDraw::color`: the place of the origin of the space the vertices are in, in the
-// box of the gradient, and the index of the gradient's header among the stops.
+// box of the gradient, the index of the gradient's header among the stops, and how that space
+// leans, beside `GRADIENT_DRAW`.
+//
+// Prepended with `include/path_lean.wgsl`.
+
+const GRADIENT_DRAW: f32 = -8.0;
 
 fn fillVertex(output: ptr<function, VertexOutput>, position: vec2<f32>, drawn: vec4<f32>) {
     let gradient = gradientHeader(u32(drawn.z));
-    (*output).place = drawn.xy + position * gradient.scale;
+    (*output).place = drawn.xy + pathUnleaned(position, drawn.w - GRADIENT_DRAW) * gradient.scale;
     (*output).box_size = gradient.box_size;
     (*output).ramp = gradient.ramp;
     (*output).geometry = gradient.geometry;

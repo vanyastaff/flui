@@ -16,8 +16,10 @@ use flui_view::BuildContext;
 use flui_view::environment::MediaQuery;
 use flui_view::prelude::*;
 
-use crate::text::AmbientText;
-use crate::{DefaultTextLimits, DefaultTextStyle, Directionality, Localizations};
+use crate::text::{AmbientText, TextBreaks};
+use crate::{
+    DefaultTextBreaks, DefaultTextLimits, DefaultTextStyle, Directionality, Localizations,
+};
 
 /// A value the columns were measured by, compared with the one of the next build.
 pub(super) trait MeasuredBy: Any {
@@ -51,6 +53,8 @@ struct CellInputs {
     text: Option<AmbientText>,
     /// The width a text needs at least has room for an ellipsis. The line limit changes no width.
     text_overflow: Option<TextOverflow>,
+    /// The width a text needs at least is of its longest part.
+    text_breaks: Option<TextBreaks>,
     text_sizing: Option<TextSizing>,
     font_weight_adjustment: Option<i32>,
     locale: Option<Locale>,
@@ -90,6 +94,7 @@ impl CellInputs {
             text_overflow: ctx
                 .depend_on::<DefaultTextLimits, _>(DefaultTextLimits::limits)
                 .and_then(|limits| limits.overflow),
+            text_breaks: ctx.depend_on::<DefaultTextBreaks, _>(DefaultTextBreaks::breaks),
             text_sizing: MediaQuery::text_sizing_of(ctx),
             font_weight_adjustment: MediaQuery::font_weight_adjustment_of(ctx),
             locale: Localizations::maybe_locale_of(ctx),
@@ -105,6 +110,7 @@ impl CellInputs {
             && self.has_widest == other.has_widest
             && self.text == other.text
             && self.text_overflow == other.text_overflow
+            && self.text_breaks == other.text_breaks
             && self.text_sizing == other.text_sizing
             && self.font_weight_adjustment == other.font_weight_adjustment
             && self.locale == other.locale

@@ -104,7 +104,7 @@ const _: () = assert!(
     std::mem::size_of::<GradientPatchesUniforms>() as u64 == GRADIENT_PATCHES_UNIFORM_BYTES
 );
 
-/// GPU uniform block matching `LineMesh` in `line_mesh.wgsl` (160 bytes).
+/// GPU uniform block matching `MeshPen` in `include/mesh_pen.wgsl` (160 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct LineMeshUniforms {
@@ -114,7 +114,9 @@ pub(crate) struct LineMeshUniforms {
     /// Premultiplied.
     pub(crate) color: [f32; 4],
     pub(crate) half_width: f32,
-    pub(crate) unused: [f32; 3],
+    /// How long a pattern is in the mesh, what part of it is a dash, and how many pixels a unit of the
+    /// mesh takes; zeros for whole lines and areas.
+    pub(crate) pattern: [f32; 3],
     pub(crate) clip: ClipSlot,
 }
 
@@ -125,8 +127,9 @@ pub(crate) const LINE_POINT_BYTES: u64 = 8;
 
 /// The points of a line mesh in four slots, each bound a point after the one before it, so an
 /// instance reads the two ends of a segment and the points beside it out of one list. A slot alone
-/// cannot: WebGPU refuses an attribute that reaches past the stride.
-const LINE_POINT_BUFFERS: &[Option<wgpu::VertexBufferLayout<'static>>] = {
+/// cannot: WebGPU refuses an attribute that reaches past the stride. [`LINE_POINT_BUFFERS`] and the lengths
+/// at the two ends of the segment, bound in the same way, are what a pattern takes.
+const PATTERN_POINT_BUFFERS: &[Option<wgpu::VertexBufferLayout<'static>>; 6] = {
     const fn point(
         attribute: &'static [wgpu::VertexAttribute; 1],
     ) -> wgpu::VertexBufferLayout<'static> {
@@ -141,8 +144,22 @@ const LINE_POINT_BUFFERS: &[Option<wgpu::VertexBufferLayout<'static>>] = {
         Some(point(&wgpu::vertex_attr_array![1 => Float32x2])),
         Some(point(&wgpu::vertex_attr_array![2 => Float32x2])),
         Some(point(&wgpu::vertex_attr_array![3 => Float32x2])),
+        Some(point(&wgpu::vertex_attr_array![4 => Float32x2])),
+        Some(point(&wgpu::vertex_attr_array![5 => Float32x2])),
     ]
 };
+
+/// The points alone, for whole lines.
+const LINE_POINT_BUFFERS: &[Option<wgpu::VertexBufferLayout<'static>>] =
+    PATTERN_POINT_BUFFERS.split_at(4).0;
+
+/// The points of an area mesh, which its triangles name.
+const AREA_POINT_BUFFERS: &[Option<wgpu::VertexBufferLayout<'static>>] =
+    &[Some(wgpu::VertexBufferLayout {
+        array_stride: LINE_POINT_BYTES,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![0 => Float32x2],
+    })];
 
 /// How `blendVertexColor` (`include/vertex_blend.wgsl`) weighs what a mesh's paint is at a pixel,
 /// `s`, and its vertex colour, `d`: each Porter-Duff mode is
@@ -528,10 +545,12 @@ pub(crate) struct FragmentProgramPipelines {
     pub(crate) gradient_patches_block: GroupLayout,
     gradient_patches_pipe_layout: PipelineLayout,
     gradient_patches_pipelines: FxHashMap<FillOutput, wgpu::RenderPipeline>,
-    /// Group 2 of the lines of a mesh, [`LineMeshUniforms`]; group 1 is empty.
+    /// Group 2 of the lines and of the areas of a mesh, [`LineMeshUniforms`]; group 1 is empty.
     pub(crate) line_mesh_block: GroupLayout,
     line_mesh_pipe_layout: PipelineLayout,
-    line_mesh_pipelines: FxHashMap<FillOutput, wgpu::RenderPipeline>,
+    /// By what they leave, and whether they draw by a pattern.
+    line_mesh_pipelines: FxHashMap<(FillOutput, bool), wgpu::RenderPipeline>,
+    area_mesh_pipelines: FxHashMap<FillOutput, wgpu::RenderPipeline>,
     /// The samplers image shaders were drawn with.
     tiling_samplers: FxHashMap<Tiling, wgpu::Sampler>,
     pub(crate) linear_sampler: wgpu::Sampler,
@@ -599,15 +618,9 @@ impl FillOutput {
         }
     }
 
-    /// What a fill of `mode` leaves where it covers every pixel it writes whole. An advanced
-    /// mode reads its destination in a composite of its own: the fill goes by `SrcOver` into the
-    /// layer that composite takes.
-    pub(crate) fn of_whole_pixels(mode: BlendMode) -> Self {
-        Self::Folded(if mode.is_advanced() {
-            BlendMode::SrcOver
-        } else {
-            mode
-        })
+    /// What a fill of `mode` leaves where it covers every pixel it writes whole.
+    pub(crate) const fn of_whole_pixels(mode: BlendMode) -> Self {
+        Self::Folded(mode)
     }
 
     /// What a fill of `mode` that nothing but its scissor cuts leaves, where it has a pipeline of its own:
@@ -765,6 +778,7 @@ impl FragmentProgramPipelines {
             line_mesh_block,
             line_mesh_pipe_layout,
             line_mesh_pipelines: FxHashMap::default(),
+            area_mesh_pipelines: FxHashMap::default(),
             tiling_samplers: FxHashMap::default(),
             linear_sampler,
             nearest_sampler,
@@ -895,22 +909,36 @@ impl FragmentProgramPipelines {
             })
     }
 
-    /// The pipeline that draws the segments of a line mesh, leaving `output`.
+    /// The pipeline that draws the segments of a line mesh, whole or by a pattern, leaving `output`.
     pub(crate) fn line_mesh(
         &mut self,
         gpu: PipelineDevice<'_>,
         output: FillOutput,
+        by_pattern: bool,
     ) -> &wgpu::RenderPipeline {
-        self.line_mesh_pipelines.entry(output).or_insert_with(|| {
-            let shader = gpu.shader("FLUI Line Mesh Module", crate::shaders::LINE_MESH);
+        let key = (output, by_pattern);
+        self.line_mesh_pipelines.entry(key).or_insert_with(|| {
+            let (label, shader, buffers) = if by_pattern {
+                (
+                    "FLUI Line Pattern Pipeline",
+                    gpu.shader("FLUI Line Pattern Module", crate::shaders::LINE_PATTERN),
+                    PATTERN_POINT_BUFFERS.as_slice(),
+                )
+            } else {
+                (
+                    "FLUI Line Mesh Pipeline",
+                    gpu.shader("FLUI Line Mesh Module", crate::shaders::LINE_MESH),
+                    LINE_POINT_BUFFERS,
+                )
+            };
             let entry = output.entry_point(self.surface_format);
             let targets = fill_targets(self.surface_format, output);
             gpu.render_pipeline(
                 &self.line_mesh_pipe_layout,
                 &PipelineDescriptor {
-                    label: "FLUI Line Mesh Pipeline",
+                    label,
                     vertex: Stage::new(&shader, "vs_segment"),
-                    buffers: LINE_POINT_BUFFERS,
+                    buffers,
                     fragment: Some((
                         Stage::new(&shader, entry).with_constants(output.constants()),
                         &targets,
@@ -919,6 +947,34 @@ impl FragmentProgramPipelines {
                         topology: wgpu::PrimitiveTopology::TriangleStrip,
                         ..wgpu::PrimitiveState::default()
                     },
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                },
+            )
+        })
+    }
+
+    /// The pipeline that draws the triangles of an area mesh, leaving `output`.
+    pub(crate) fn area_mesh(
+        &mut self,
+        gpu: PipelineDevice<'_>,
+        output: FillOutput,
+    ) -> &wgpu::RenderPipeline {
+        self.area_mesh_pipelines.entry(output).or_insert_with(|| {
+            let shader = gpu.shader("FLUI Area Mesh Module", crate::shaders::AREA_MESH);
+            let entry = output.entry_point(self.surface_format);
+            let targets = fill_targets(self.surface_format, output);
+            gpu.render_pipeline(
+                &self.line_mesh_pipe_layout,
+                &PipelineDescriptor {
+                    label: "FLUI Area Mesh Pipeline",
+                    vertex: Stage::new(&shader, "vs_area"),
+                    buffers: AREA_POINT_BUFFERS,
+                    fragment: Some((
+                        Stage::new(&shader, entry).with_constants(output.constants()),
+                        &targets,
+                    )),
+                    primitive: wgpu::PrimitiveState::default(),
                     depth_stencil: None,
                     multisample: wgpu::MultisampleState::default(),
                 },

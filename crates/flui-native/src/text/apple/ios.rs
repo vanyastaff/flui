@@ -155,6 +155,42 @@ impl crate::text::TextInput for WindowText {
         }
     }
 
+    fn keyboard_given(
+        &self,
+        usage: isize,
+        event: &flui_platform::input::keyboard::KeyEvent,
+        field: crate::input::apple::ios_keys::KeyboardField,
+    ) {
+        if let Some(marker) = MainThreadMarker::new() {
+            let client = self.responder.get(marker).client();
+            client.typing_key.borrow_mut().given(usage, event, field);
+        }
+    }
+
+    fn keyboard_left(&self) {
+        if let Some(marker) = MainThreadMarker::new() {
+            let client = self.responder.get(marker).client();
+            client.typing_key.borrow_mut().lost();
+        }
+    }
+
+    /// The responder has the keyboard while it serves a field alone: without
+    /// one it hands it to the window's view (`TextInputView::serve`).
+    fn keyboard_field(&self) -> crate::input::apple::ios_keys::KeyboardField {
+        use crate::input::apple::ios_keys::KeyboardField;
+        let Some(marker) = MainThreadMarker::new() else {
+            return KeyboardField::None;
+        };
+        let responder = self.responder.get(marker);
+        if !responder.isFirstResponder() {
+            KeyboardField::None
+        } else if responder.client().composes() {
+            KeyboardField::Composing
+        } else {
+            KeyboardField::Served
+        }
+    }
+
     /// The window closed: no capture of it stays current, the client lets
     /// the focused field go, and the keyboard leaves with the responder.
     fn detach(&self) {

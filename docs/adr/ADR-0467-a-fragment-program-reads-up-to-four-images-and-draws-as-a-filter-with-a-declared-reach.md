@@ -143,7 +143,10 @@ stays one for every program and use.
 A program refused at replay fails closed:
 - a filter or mask whose pipeline cannot be built, or whose slot image is missing, draws nothing
   for the content it covers;
-- the content is not drawn unfiltered or unmasked;
+- the content is not drawn unfiltered or unmasked: the quad that shows the layer of a refused mask, or the output
+  of a refused filter, is left out of its segment, and the layers beside it in the same target are shown
+  (ADR-0429 §4). A mask mixed by a mode that reads what is under it is a layer over the content it masks, and that
+  content is left out with it;
 - the refusal is counted.
 
 ### §4. Inputs written once

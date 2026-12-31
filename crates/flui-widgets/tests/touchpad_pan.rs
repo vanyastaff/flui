@@ -8,6 +8,7 @@ use std::{cell::RefCell, rc::Rc};
 use std::time::Duration;
 
 use flui_foundation::geometry::Size;
+use flui_protocol::audit::AuditRule;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::ScrollPhase;
 use flui_testing::fixture::Constrain;
@@ -17,6 +18,10 @@ use flui_view::IntoView;
 use flui_widgets::{
     DragSlot, GestureDetector, ScrollController, ScrollView, SingleChildScrollView, SizedBox,
 };
+
+/// Why a mounted subject of this file breaks a rule of the screen: it stands alone, and what
+/// answers for it (its name, its keys, the action beside the gesture) is the application's.
+const BARE: &str = "the subject stands alone, without what an application puts around it";
 
 /// `view` in a window 300 pixels square.
 fn mount(view: impl IntoView) -> Tester {
@@ -60,6 +65,8 @@ pub(crate) fn a_touchpad_pan_drives_a_pan_only_gesture_detector() {
     pan(&mut t, &[(0.0, 40.0), (0.0, 40.0), (0.0, 40.0)]);
     assert_eq!(*starts.borrow(), 1, "the pan began once");
     assert!(*updates.borrow() >= 1, "the pan moved the detector");
+    t.expect_finding(AuditRule::NoAlternative, BARE);
+    t.finish();
 }
 
 pub(crate) fn a_scrollable_inside_a_horizontal_drag_wins_a_vertical_pan() {
@@ -79,6 +86,8 @@ pub(crate) fn a_scrollable_inside_a_horizontal_drag_wins_a_vertical_pan() {
         controller.pixels()
     );
     assert_eq!(*drags.borrow(), 0, "the horizontal drag did not start");
+    t.expect_finding(AuditRule::NoAlternative, BARE);
+    t.finish();
 }
 
 pub(crate) fn a_horizontal_pan_beside_a_vertical_list_goes_to_the_drag() {
@@ -94,6 +103,8 @@ pub(crate) fn a_horizontal_pan_beside_a_vertical_list_goes_to_the_drag() {
     pan(&mut t, &[(40.0, 0.0), (40.0, 0.0), (40.0, 0.0)]);
     assert_eq!(*drags.borrow(), 1, "the horizontal drag took the pan");
     assert_eq!(controller.pixels(), 0.0, "the list stayed put");
+    t.expect_finding(AuditRule::NoAlternative, BARE);
+    t.finish();
 }
 
 pub(crate) fn a_list_with_nowhere_to_go_leaves_the_pan_to_the_drag() {
@@ -108,6 +119,8 @@ pub(crate) fn a_list_with_nowhere_to_go_leaves_the_pan_to_the_drag() {
     );
     pan(&mut t, &[(0.0, 40.0), (0.0, 40.0), (0.0, 40.0)]);
     assert_eq!(*drags.borrow(), 1, "the list sat the contest out");
+    t.expect_finding(AuditRule::NoAlternative, BARE);
+    t.finish();
 }
 
 pub(crate) fn a_plain_list_scrolls_with_a_touchpad_pan_as_before() {
@@ -115,6 +128,7 @@ pub(crate) fn a_plain_list_scrolls_with_a_touchpad_pan_as_before() {
     let mut t = mount(list(&controller, 1000.0));
     pan(&mut t, &[(0.0, 40.0), (0.0, 40.0)]);
     assert_eq!(controller.pixels(), 80.0);
+    t.finish();
 }
 
 /// A swipe recognizer for each axis, the vertical one around the horizontal
@@ -126,9 +140,14 @@ mod swipes {
     use std::rc::Rc;
     use std::time::Duration;
 
-    use flui_foundation::geometry::{Axis, Offset};
+    use flui_foundation::geometry::{Axis, Offset, Point};
+    use flui_interaction::events::{
+        PointerEvent, PointerId, PointerKind, PointerPosition, PointerRole, PointerSource,
+        SwipeOffset, TouchpadSwipeEvent, TouchpadSwipePhase,
+    };
     use flui_interaction::gesture::{PhysicalEdge, SwipeGestureRecognizer, SwipeStart};
-    use flui_platform::input::pointer::PointerKind;
+    use flui_platform::EventTime;
+    use flui_testing::scenario::Tester;
     use flui_view::environment::GestureArenaScope;
     use flui_view::prelude::*;
     use flui_widgets::prelude::HitTestBehavior;
@@ -200,20 +219,32 @@ mod swipes {
 
     /// A swipe of three fingers from the middle, `step` a sample, six samples
     /// 16 ms apart, then the lift.
-    pub(super) fn swipe(step: Offset<f64>) -> flui_testing::replay::PointerScript {
-        let mut script =
-            flui_testing::replay::TrackpadScript::new("swipe", Offset::new(150.0, 150.0))
-                .swipe_start(NonZeroU8::new(3).expect("three fingers"));
+    pub(super) fn swipe(t: &mut Tester, step: Offset<f64>) {
+        let mut at = Duration::ZERO;
+        let mut report = |t: &mut Tester, after: u64, phase: TouchpadSwipePhase| {
+            t.pump_for(Duration::from_millis(after));
+            at += Duration::from_millis(after);
+            t.platform()
+                .pointer(PointerEvent::TouchpadSwipe(TouchpadSwipeEvent::new(
+                    PointerSource::new(
+                        PointerId::try_from(9_u64).expect("nonzero"),
+                        PointerKind::Trackpad,
+                    )
+                    .with_role(PointerRole::Primary),
+                    EventTime::from_nanos(0) + at,
+                    PointerPosition::try_new(Point::new(150.0, 150.0)).expect("finite"),
+                    NonZeroU8::new(3).expect("three fingers"),
+                    phase,
+                )));
+        };
+        report(t, 0, TouchpadSwipePhase::Start);
         let mut travel = Offset::new(0.0, 0.0);
         for _ in 0..6 {
             travel += step;
-            script = script.wait(Duration::from_millis(16)).swipe_to(travel);
+            let travelled = SwipeOffset::try_new(travel).expect("finite");
+            report(t, 16, TouchpadSwipePhase::Update(travelled));
         }
-        script
-            .wait(Duration::from_millis(8))
-            .swipe_end()
-            .build()
-            .expect("a swipe that starts and ends")
+        report(t, 8, TouchpadSwipePhase::End);
     }
 }
 
@@ -256,20 +287,19 @@ pub(crate) fn a_touchpad_swipe_is_a_gesture_and_no_scroll() {
     ] {
         let swiped = swipes::Swiped::default();
         let list = ScrollController::new();
-        let mut laid = crate::common::lay_out(
-            swipes::Swipes {
-                swiped: Rc::clone(&swiped),
-                list: list.clone(),
-                horizontal,
-            },
-            crate::common::tight(300.0, 300.0),
-        );
-        laid.replay(&swipes::swipe(step));
+        let mut t = mount(swipes::Swipes {
+            swiped: Rc::clone(&swiped),
+            list: list.clone(),
+            horizontal,
+        });
+        swipes::swipe(&mut t, step);
         assert_eq!(
             *swiped.borrow(),
             expected,
             "a swipe of {step:?} over {horizontal:?}"
         );
         assert_eq!(list.pixels(), 0.0, "a swipe of {step:?} scrolled the list");
+        t.expect_finding(AuditRule::NoAlternative, BARE);
+        t.finish();
     }
 }

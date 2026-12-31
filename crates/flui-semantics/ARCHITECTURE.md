@@ -1086,6 +1086,9 @@ panel), nor is one a clip hides whole, which is published hidden and no agent re
 An enabled element that takes no focus is `no_keyboard`, unless it publishes the keys that do the same, as a modal
 barrier names Escape, or a node above it publishes a menu and the key that opens it, as a selection toolbar does. A
 tab, an option or a check box with no handler is not judged.
+`same_name` and `covered` (`audit/crowding.rs`) compare controls with each other: by what is read of them, and
+by the room the ones over a control leave of it. Which of two is over the other the tree does not say where
+neither holds the other, so the caller answers it by a hit test.
 `no_alternative` (`audit_no_alternative`, ADR-0596) judges claims its caller reads from the detectors: an element, the
 gestures taken on it, and whether the detector holds it. The way from the element to the root answers each kind of
 gesture by the kinds of action it meets, up to a scroll view, a dialog or a popup, past which only a scroll answers.

@@ -16,13 +16,14 @@ use smallvec::SmallVec;
 use crate::{
     record::effects::GradientStop,
     record::glyph_quad::GlyphInstance,
+    record::image_source::{ImageColoring, QuadFilter},
     record::ink::PixelBox,
     record::instancing::{
         ArcInstance, EllipticalRectInstance, InstanceBatch, LinearGradientInstance,
         PlacedGlyphInstance, RadialGradientInstance, RectInstance, ShadowInstance,
         SweepGradientInstance, TextureInstance,
     },
-    record::{lens::PaneLens, run_order::RunOrder, vertex::Vertex},
+    record::{lens::PaneLens, path_tiles::DrawnLean, run_order::RunOrder, vertex::Vertex},
     resources::{generation::Generation, texture_cache::TextureKey},
     shaders::keys::PipelineKey,
 };
@@ -49,8 +50,8 @@ pub(crate) use filter::{
 };
 
 pub(crate) use shader_fills::{
-    FillPass, GradientPatches, LinePen, MeshGradient, PlacedPath, ShaderFill, ShaderFillGeometry,
-    ShaderFillPaint, TexturedMeshVertex,
+    FillPass, GradientPatches, Hides, LinePen, MeshGradient, PlacedPath, ShaderFill,
+    ShaderFillGeometry, ShaderFillPaint, TexturedMeshVertex,
 };
 pub(crate) use shared_target::SharedTarget;
 pub(crate) use silhouette::{Silhouette, TilePlacement};
@@ -84,8 +85,8 @@ pub(crate) struct GradientRun {
     pub(crate) scissor: ScissorRect,
     /// The blend mode this run's pipeline is keyed by.
     ///
-    /// Always one the device draws in place (`BlendSources::draws_in_place`): `dispatch_shader`
-    /// diverts the others into `DrawItem::AdvancedShape` before a run is recorded.
+    /// Always one the device draws in place (`BlendSources::draws_in_place`): the painter
+    /// records the others as layers (`FramePainter::mix_apart`), so no run has one.
     pub(crate) blend: BlendMode,
     pub(crate) start: u32,
     pub(crate) count: u32,
@@ -301,16 +302,25 @@ const _: () = assert!(std::mem::size_of::<ResidentMeshDraw>() == 40);
 const _: () = assert!(std::mem::size_of::<DrawItem>() <= 448);
 
 impl ResidentMeshDraw {
-    /// What stands for the alpha of a draw in a gradient, whose stops hold its own.
-    const GRADIENT: f32 = -1.0;
+    /// What stands for the alpha of a draw in a gradient, whose stops hold its own, beside how
+    /// the space of its mesh leans ([`DrawnLean`]), which is at least -1 and at most 5. As
+    /// `GRADIENT_DRAW` of `path_fill_gradient.wgsl`.
+    const GRADIENT: f32 = -8.0;
 
     /// A draw in the gradient whose header stands at `header` of the segment's stops
     /// ([`GradientHeader`](crate::record::effects::gradient_header::GradientHeader)), the
-    /// origin of the mesh's space at `place` in the gradient's box.
-    pub(crate) const fn in_gradient(affine: [f32; 6], header: u32, place: [f32; 2]) -> Self {
+    /// origin of the mesh's space at `place` in the gradient's box, against which it leans by
+    /// `lean`.
+    pub(crate) const fn in_gradient(
+        affine: [f32; 6],
+        header: u32,
+        place: [f32; 2],
+        lean: DrawnLean,
+    ) -> Self {
+        let kind = Self::GRADIENT + lean.number();
         Self {
             affine,
-            color: [place[0], place[1], header as f32, Self::GRADIENT],
+            color: [place[0], place[1], header as f32, kind],
         }
     }
 
@@ -729,6 +739,14 @@ pub(crate) struct GroupClip {
     pub(crate) chain: crate::record::clip_chain::ClipChain,
 }
 
+impl GroupClip {
+    /// The error of the clip of a content no segment shows: its bounds are refused, and with them the frame.
+    pub(crate) fn refusal(clip: Option<&Self>) -> crate::error::Error {
+        clip.and_then(|clip| clip.chain.root_pixels().err())
+            .expect("BUG: a segment shows every content whose clip has bounds")
+    }
+}
+
 /// A compatible ordered run owns the exact clip snapshot active at recording.
 #[derive(Debug, Clone)]
 pub(crate) struct RecordedRun {
@@ -1009,38 +1027,6 @@ impl DrawSegment {
         Self::with_budget(crate::record::budget::RecordingBudget::default_frame())
     }
 
-    /// Records `record` into an empty sibling segment that draws on this
-    /// segment's budget, the one frame cap every segment shares, and keeps
-    /// the sibling: its charges and its first failure are this segment's
-    /// once `record` returns.
-    pub(crate) fn record_sibling<T>(&mut self, record: impl FnOnce(&mut Self) -> T) -> (Self, T) {
-        let mut sibling = Self::with_budget(self.budget.clone());
-        let kept = record(&mut sibling);
-        self.budget = sibling.budget.clone();
-        (sibling, kept)
-    }
-
-    /// [`Self::record_sibling`] for a recording that may discard its sibling.
-    ///
-    /// A sibling `record` keeps (`Some`) hands its budget back whole. A
-    /// sibling it discards (`None`) hands back only its first failure, so a
-    /// refused or invalid draw still fails the frame, or its list's scope where
-    /// the fault is the list's own (ADR-0463 §2), while the content no one
-    /// draws is not charged. The budget returns on every exit of `record`,
-    /// which is why no other path branches a sibling off.
-    pub(crate) fn try_record_sibling<T>(
-        &mut self,
-        record: impl FnOnce(&mut Self) -> Option<T>,
-    ) -> Option<(Self, T)> {
-        let mut sibling = Self::with_budget(self.budget.clone());
-        let Some(kept) = record(&mut sibling) else {
-            self.budget.adopt_error_from(&sibling.budget);
-            return None;
-        };
-        self.budget = sibling.budget.clone();
-        Some((sibling, kept))
-    }
-
     pub(crate) fn with_budget(budget: crate::record::budget::RecordingBudget) -> Self {
         Self {
             budget,
@@ -1085,7 +1071,7 @@ impl DrawSegment {
         }
     }
     /// Clears every arena while retaining their heap capacities, attaching a
-    /// new frame or sibling budget.
+    /// new budget.
     pub(crate) fn clear_for_reuse(&mut self, budget: crate::record::budget::RecordingBudget) {
         self.budget = budget;
         self.takes_stripes = false;
@@ -1332,10 +1318,6 @@ impl DrawSegment {
         add(self.placed_glyph_batch.instances.charged_footprint());
         (bytes, elems)
     }
-    pub(crate) fn seal(self) -> SealedSegment {
-        Box::new(self).seal_boxed()
-    }
-
     /// Seals an already-boxed segment with zero allocation.
     pub(crate) fn seal_boxed(mut self: Box<Self>) -> SealedSegment {
         if self.record_error.is_none() {
@@ -1671,51 +1653,6 @@ impl Default for DrawSegment {
     }
 }
 
-/// A single draw mixed with a copy of what is under it.
-///
-/// Recorded (by [`crate::record::batches::DrawBatcher::add_tessellated_with_key`] for a shape)
-/// where no blend state of the device draws the paint's mode
-/// (`BlendSources::draws_in_place`). Instead
-/// of batching the shape into the current `DrawSegment`, the shape's geometry is isolated here
-/// and rendered offscreen at replay time, so that `flush_advanced_layer` can read the backdrop
-/// and compute the blend.
-///
-/// ## Record-side contract
-///
-/// `AdvancedShapeOp` derives `Clone` like [`DrawSegment`]: it holds CPU data
-/// only, and a `PooledTexture` field (the one `!Clone` texture type here)
-/// cannot be added without the derive failing. See `DrawSegment`'s doc for
-/// what that does and does not prove.
-///
-/// ## AA note
-///
-/// The tessellated geometry draws into its offscreen target in a four-sample
-/// pass that resolves into it (ADR-0454 §2), so its edges are smoothed before
-/// the blend reads them.
-#[derive(Clone)]
-pub(crate) struct AdvancedShapeOp {
-    /// Tessellated geometry for this shape (vertices already baked to device
-    /// space; indices relative to segment-local base).
-    pub(crate) segment: SealedSegment,
-    /// The mode the shape is mixed with the backdrop by.
-    pub(crate) mode: BlendMode,
-    /// Device-space AABB of the producer's coverage in device pixels.
-    ///
-    /// For tessellated shapes: computed as the AABB of `segment.vertices[*].position`
-    /// (baked to device space at record time).
-    ///
-    /// For gradient and image producers: the transformed quad/rect or union of
-    /// tile/sprite destination rects in device space (no vertex array is stored for
-    /// these instanced producers).
-    ///
-    /// Used by `flush_advanced_layer` for the backdrop-copy region, the `src_uv`
-    /// remap, and the damage-straddle guard.
-    pub(crate) device_bounds: Rect<f64>,
-    /// The frame graph stage the lowering declared for the foreground
-    /// (ADR-0429); `None` until the frame that replays it lowers it.
-    pub(crate) stage: Option<StageId>,
-}
-
 /// How a segment shows a path shadow.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ShownShadow {
@@ -1730,7 +1667,7 @@ pub(crate) struct ShownShadow {
 /// tinted at its offset (ADR-0428), for a path no analytic shadow instance
 /// fits.
 ///
-/// CPU data only, like [`AdvancedShapeOp`]: the GPU passes and their textures
+/// CPU data only, like [`DrawSegment`]: the GPU passes and their textures
 /// are made at replay (`GpuReplay::replay_path_shadows`).
 #[derive(Clone)]
 pub(crate) struct PathShadowOp {
@@ -1766,23 +1703,17 @@ pub(crate) struct PathShadowOp {
 // ─── Draw item (top-level ordering enum) ─────────────────────────────────────
 
 /// An item in the draw order list: a segment of batched commands, or an item
-/// a pass of its own draws (a backdrop, a layer, an advanced shape, a shadow,
+/// a pass of its own draws (a backdrop, a layer, a shadow,
 /// a filter, a 3D scene).
 pub(crate) enum DrawItem {
     /// An ordered read/filter/write of the current attachment, before subsequent children.
     Backdrop(BackdropOp),
     /// A segment of instanced/tessellated/gradient draw commands.
     Segment(SealedSegment),
-    /// An opacity layer: a group of draw items to render offscreen and composite
-    /// with the given alpha. Created by `save_layer`/`restore_layer`.
+    /// A layer: a group of draw items to render offscreen and composite with the given alpha and mode. Created by
+    /// `save_layer` and `restore_layer`, and for a single draw under a mode that reads what is under it
+    /// (`FramePainter::mix_apart`).
     OpacityLayer(PendingOpacityLayer),
-    /// A single draw mixed with a copy of what is under it, under a mode no blend state of the
-    /// device draws.
-    ///
-    /// Isolated from its surrounding `DrawSegment` at record time so that
-    /// `GpuReplay::submit` can render it to an offscreen foreground and call
-    /// `flush_advanced_layer` for the backdrop-compositing pass.
-    AdvancedShape(AdvancedShapeOp),
     /// A path's blurred drop shadow, drawn at replay by a `RenderGraph` chain
     /// of mask, two blur passes and a tinted composite (ADR-0428).
     PathShadow(PathShadowOp),
@@ -1790,8 +1721,7 @@ pub(crate) enum DrawItem {
     ///
     /// The content segment is rendered to a full-viewport pooled offscreen at
     /// replay time, the pass chain is applied (ping-pong, ≤2 live textures),
-    /// and the filtered result is composited at `output_support` via the existing
-    /// premultiplied offscreen composite seam (`flush_texture_batch_premultiplied_with_mode_and_clip`).
+    /// and a segment shows the filtered result over `output_support`.
     ///
     /// Z-order is the insertion position in `draw_order`: every earlier item
     /// is on the target before the filter result is composited over it.
@@ -1809,7 +1739,7 @@ impl DrawItem {
             Self::Filter(op) => op.shown_as.is_some(),
             Self::PathShadow(op) => op.shown_as.is_some(),
             Self::Spatial(op) => op.shown_as.is_some(),
-            Self::Segment(_) | Self::Backdrop(_) | Self::AdvancedShape(_) => false,
+            Self::Segment(_) | Self::Backdrop(_) => false,
         }
     }
 }
@@ -1826,9 +1756,9 @@ pub(crate) struct BackdropOp {
     /// The filter's device passes, in the order they run over the one copy
     /// of the backdrop (ADR-0468); inline for the usual single step.
     pub(crate) chain: SmallVec<[ImageFilterPass; 1]>,
-    /// What its quad does to the texels the chain makes: the matrix of colours that ended the chain, of a pane drawn
+    /// What its quad does to the texels the chain makes: the matrices of colours that ended the chain, of a pane drawn
     /// over what is there with no lens, whose shader reads no filter.
-    pub(crate) coloring: Option<Box<crate::record::image_source::ImageColoring>>,
+    pub(crate) coloring: Option<Box<ImageColoring<QuadFilter>>>,
     pub(crate) blend: BlendMode,
     /// How the pane bends what it shows, if it is one of glass. It is then drawn over what is there,
     /// whatever `blend` says.
@@ -1898,9 +1828,9 @@ impl BackdropOp {
 ///
 /// Created by [`crate::painter::FramePainter::restore_layer`] when opacity < 1.0.
 /// During [`crate::painter::FramePainter::render`], the contained segments are
-/// flushed into the content transient the frame graph bound to its stage, its
-/// filter chain runs, and the last texture is composited onto
-/// its attachment with the layer opacity applied as tint alpha (ADR-0429).
+/// flushed into the content transient the frame graph bound to its stage, and the
+/// quad that composites it onto its attachment applies the layer's filters and then
+/// its opacity as tint alpha (ADR-0429).
 // Nested draw payloads are not debug-derived.
 pub(crate) struct PendingOpacityLayer {
     /// Draw items accumulated between save_layer and restore_layer
@@ -1923,14 +1853,10 @@ pub(crate) struct PendingOpacityLayer {
     /// the paint's mode, Porter-Duff or advanced, for `saveLayer` with an
     /// explicit one.
     pub(crate) blend: BlendMode,
-    /// The last of its filters, where the quad that shows it applies them (`record::layer_share`).
-    pub(crate) coloring: Option<Box<crate::record::image_source::ImageColoring>>,
-    /// Color-filter chain applied to the rendered layer before compositing.
+    /// The colour filters of the layer, which the quad that shows it applies first to last (ADR-0429 §4): at most
+    /// [`MOST_QUAD_FILTERS`](crate::record::image_source::MOST_QUAD_FILTERS).
     ///
-    /// Forwarded from [`SavedLayer::filters`](crate::record::compositor::SavedLayer::filters) at restore time. Empty chain =
-    /// plain premultiplied composite (the common fast path). Folded left-to-right
-    /// in `flush_opacity_layer`, each filter into the step the frame graph
-    /// bound to it (ADR-0429).
+    /// Forwarded from [`SavedLayer::filters`](crate::record::compositor::SavedLayer::filters) at restore time.
     pub(crate) filters: LayerFilterChain,
     /// The SDF clip applied to this layer's COMPOSITE: a
     /// `Clip::AntiAliasWithSaveLayer` layer's clip, or the clip a

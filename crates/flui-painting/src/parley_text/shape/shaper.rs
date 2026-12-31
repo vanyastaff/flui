@@ -7,7 +7,7 @@ use std::sync::{Arc, LazyLock, OnceLock};
 
 use flui_foundation::TextDirection;
 use parley::style::{FontFeatures, FontWeight, LineHeight, OverflowWrap, StyleProperty};
-use parley::{Alignment, AlignmentOptions, BaseDirection};
+use parley::{Alignment, AlignmentOptions, BaseDirection, LineBreakOverrideFn};
 use smallvec::SmallVec;
 
 use super::balance::{balanced_width, is_balanced};
@@ -26,10 +26,12 @@ use super::validity::{validate_items, validate_lines};
 use super::widths::Moved;
 use super::{ParagraphLayout, ParagraphSpec, ShapedSpan, ShapingBuffers, Unpainted};
 use crate::display_list::ShapedFamily;
+use crate::parley_text::breaks::{Breaks, Told};
 use crate::parley_text::indent::Indent;
 use crate::parley_text::inline_box;
 use crate::parley_text::shape_cache::{Held, Made, Shaping};
 use crate::parley_text::stable_widths::{StableWidths, break_lines};
+use crate::text_boundaries::Dictionaries;
 use crate::text_layout::{SPARE_SPAN_TEXT, TextContext, TextLayoutError};
 use crate::typography::{
     FontStyle, Hyphens, SharedText, TextAlign, TextIndent, TextOverflow, TextStyle, TextWrap,
@@ -290,10 +292,10 @@ impl TextContext {
         };
         let kept = if let Some(cutting) = &mut cutting {
             let max_lines = line_limit(paragraph.max_lines);
-            let text = shaped.text.clone();
+            let (text, breaks) = (shaped.text.clone(), shaped.breaks.clone());
             let text = Hyphenated {
                 text: &text,
-                hyphens: shaped.hyphens,
+                breaks: &breaks,
             };
             cutting.set_height(paragraph.max_height);
             let hard = cutting.cut_hard_lines(shaped.laid_out(), text.text, box_width, max_lines);
@@ -337,10 +339,10 @@ impl TextContext {
                     break_lines(layout, stable_widths, width, em, steps_back)
                 }
             };
-            let text = shaped.text.clone();
+            let (text, breaks) = (shaped.text.clone(), shaped.breaks.clone());
             let of = Hyphenated {
                 text: &text,
-                hyphens: shaped.hyphens,
+                breaks: &breaks,
             };
             // The widths beside this one were tried with no hyphen on a line.
             let stable_widths = if fit_hyphens(shaped.layout_mut(), of, width, usize::MAX, None) {
@@ -375,10 +377,10 @@ impl TextContext {
                 _ => usize::MAX,
             };
             let aligned = Some((alignment, alignment_width));
-            let text = shaped.text.clone();
+            let (text, breaks) = (shaped.text.clone(), shaped.breaks.clone());
             let of = Hyphenated {
                 text: &text,
-                hyphens: shaped.hyphens,
+                breaks: &breaks,
             };
             break_above(shaped.layout_mut(), of, broken_at, above, aligned);
             #[cfg(any(test, feature = "testing"))]
@@ -462,6 +464,7 @@ impl TextContext {
             wrap: TextWrap::NoWrap,
             overflow: TextOverflow::Visible,
             hyphens: Hyphens::Manual,
+            word_break: crate::typography::WordBreak::Normal,
             indent: TextIndent::None,
             ..*paragraph
         })?;
@@ -514,7 +517,7 @@ impl TextContext {
         if shaped.is_label() && shaped.room == 0 {
             shaped.shape_in(self.working_layout.take().unwrap_or_default());
         }
-        self.shape_spans_spaced(paragraph, &[], shaped)?;
+        self.shape_spans_spaced(paragraph, &[], None, shaped)?;
         let advances = bold_advances(
             shaped.laid_out(),
             paragraph.spans,
@@ -522,21 +525,27 @@ impl TextContext {
             paragraph.font_weight_adjustment,
         );
         if !advances.is_empty() {
-            self.shape_spans_spaced(paragraph, &advances, shaped)?;
+            let breaks = Some(shaped.breaks.clone());
+            self.shape_spans_spaced(paragraph, &advances, breaks, shaped)?;
         }
         Ok(shaping)
     }
 
-    /// [`Self::shape_spans`] with each of `advances` set over its byte range, into `into`.
+    /// [`Self::shape_spans`] with each of `advances` set over its byte range, into `into`; its lines may
+    /// end as `breaks` says where that is known.
     pub(super) fn shape_spans_spaced(
         &mut self,
         paragraph: &ParagraphSpec<'_>,
         advances: &[BoldAdvance],
+        breaks: Option<Breaks>,
         into: &mut Shaping,
     ) -> Result<(), TextLayoutError> {
         let spans = paragraph.spans;
         let text = self.joined_text(spans);
-        let breaks = one_break_per_crlf(&text);
+        let breaks = breaks.unwrap_or_else(|| Breaks::of(paragraph, &text));
+        let handed = one_break_per_crlf(&text);
+        let told = breaks.told_of(&handed);
+        let overrides = line_break_overrides(told, !paragraph.inline_boxes.is_empty());
 
         // Families are resolved against the collection before the builder
         // borrows it (`resolve_families`).
@@ -634,7 +643,9 @@ impl TextContext {
         // `tests/parley_metrics_oracle.rs` pins the agreement.
         let mut builder = self
             .layout_ctx
-            .ranged_builder(&mut self.font_ctx, &breaks, 1.0, false);
+            .ranged_builder(&mut self.font_ctx, &handed, 1.0, false);
+        builder.set_dictionary_provider(Dictionaries::for_lines_of(&handed));
+        builder.set_line_break_override(overrides.as_deref());
         // The explicit direction is the paragraph's bidi base direction, as
         // SkParagraph's `TextDirection` is: Latin-first text under `Rtl` is
         // ordered as a right-to-left paragraph (mapping decision 12).
@@ -733,7 +744,7 @@ impl TextContext {
         self.span_scratch = span_scratch;
         inline_box::push(&mut builder, paragraph.inline_boxes, &text);
         // It clears what the layout held, and allocates only past its capacity.
-        builder.build_into(into.layout_mut(), &breaks);
+        builder.build_into(into.layout_mut(), &handed);
         let indent = Indent::of(paragraph, shaped_size(None, paragraph));
         into.stand_in(indent);
         // Reject overflow before the line breaker consumes derived advances.
@@ -742,15 +753,14 @@ impl TextContext {
             return Err(TextLayoutError::NonFiniteGeometry);
         }
         let of_text = (widths.min, widths.max);
-        let hyphens = paragraph.hyphens;
         let of = Hyphenated {
             text: &text,
-            hyphens,
+            breaks: &breaks,
         };
         let narrowest = narrowest_with_hyphens(into.layout_mut(), of, indent, of_text);
         into.layout_mut().break_all_lines(paragraph.shaped_width());
         into.forget();
-        (into.text, into.hyphens) = (text, hyphens);
+        (into.text, into.breaks) = (text, breaks);
         into.language = paragraph.language;
         into.content_widths = indent.with_room((narrowest, widths.max));
         into.set_closer = sets_closer(paragraph);
@@ -819,5 +829,20 @@ pub(super) fn shaped_span(
             .and_then(TextStyle::font_style)
             .is_some_and(|font_style| font_style == FontStyle::Italic),
         size: style.and_then(TextStyle::font_size).map(|size| size as f32),
+    }
+}
+
+/// What Parley asks at each pair of characters whether a line may end between them: `told` first, and
+/// beside a box, where the text `has_boxes`, UAX #14 for its U+FFFC, since Parley's own answer for a box
+/// is a break on each side whatever stands there. `None` where neither says anything.
+fn line_break_overrides(told: Option<Told>, has_boxes: bool) -> Option<Box<LineBreakOverrideFn>> {
+    let beside_a_box = inline_box::breaks_beside_an_object;
+    match (told, has_boxes) {
+        (None, false) => None,
+        (None, true) => Some(Box::new(beside_a_box)),
+        (Some(told), false) => Some(Box::new(move |_| told.answer())),
+        (Some(told), true) => Some(Box::new(move |pair| {
+            told.answer().or_else(|| beside_a_box(pair))
+        })),
     }
 }

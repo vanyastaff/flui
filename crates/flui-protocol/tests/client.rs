@@ -71,6 +71,9 @@ fn a_test_s_end_asks_every_check_by_default() {
             AuditRule::FocusOrder,
             AuditRule::OffCentre,
             AuditRule::NoAlternative,
+            AuditRule::SameName,
+            AuditRule::Covered,
+            AuditRule::NearMiss,
         ]
     );
     assert_eq!(checks.expected, []);

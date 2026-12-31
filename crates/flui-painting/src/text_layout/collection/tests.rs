@@ -63,6 +63,7 @@ mod unbound_generics {
                 wrap: crate::typography::TextWrap::Wrap,
                 overflow: crate::typography::TextOverflow::Visible,
                 hyphens: crate::typography::Hyphens::Manual,
+                word_break: crate::typography::WordBreak::Normal,
                 indent: crate::typography::TextIndent::None,
                 max_height: None,
             })
@@ -351,6 +352,7 @@ fn a_source_that_panics_is_skipped_and_the_collection_stays_usable() {
             wrap: crate::typography::TextWrap::Wrap,
             overflow: TextOverflow::Visible,
             hyphens: crate::typography::Hyphens::Manual,
+            word_break: crate::typography::WordBreak::Normal,
             indent: crate::typography::TextIndent::None,
             max_height: None,
         })
@@ -673,6 +675,7 @@ fn a_host_file_of_two_bolds_and_a_bold_italic_join_no_bundled_family() {
                 wrap: crate::typography::TextWrap::Wrap,
                 overflow: TextOverflow::Visible,
                 hyphens: crate::typography::Hyphens::Manual,
+                word_break: crate::typography::WordBreak::Normal,
                 indent: crate::typography::TextIndent::None,
                 max_height: None,
             })
@@ -766,6 +769,7 @@ fn a_host_face_joins_a_bundled_family_with_a_weight_it_lacks() {
                 wrap: crate::typography::TextWrap::Wrap,
                 overflow: TextOverflow::Visible,
                 hyphens: crate::typography::Hyphens::Manual,
+                word_break: crate::typography::WordBreak::Normal,
                 indent: crate::typography::TextIndent::None,
                 max_height: None,
             })
@@ -1085,6 +1089,7 @@ mod family_resolution {
                 wrap: crate::typography::TextWrap::Wrap,
                 overflow: crate::typography::TextOverflow::Visible,
                 hyphens: crate::typography::Hyphens::Manual,
+                word_break: crate::typography::WordBreak::Normal,
                 indent: crate::typography::TextIndent::None,
                 max_height: None,
             })

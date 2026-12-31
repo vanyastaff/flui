@@ -40,6 +40,12 @@ vocabulary! {
         NoKeyboard => "no_keyboard",
         /// The label of a control stands a little above or below the centre of the box drawn around it.
         OffCentre => "off_centre",
+        /// A control read right after another of the same role, name and description.
+        SameName => "same_name",
+        /// A control others leave no room to press.
+        Covered => "covered",
+        /// A neighbour a few pixels off a line the others share.
+        NearMiss => "near_miss",
     }
 }
 
@@ -50,6 +56,7 @@ impl AuditRule {
         Self::ContentOverflow,
         Self::TextCut,
         Self::Unreachable,
+        Self::Covered,
         Self::OffCentre,
         Self::TargetSize,
     ];
@@ -63,7 +70,7 @@ impl AuditRule {
 pub struct AuditParams {
     /// The window.
     pub window: WindowId,
-    /// The rules to apply; every rule the method knows when empty.
+    /// The rules to apply; every one when empty.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Vec::is_empty")

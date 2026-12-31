@@ -22,7 +22,7 @@ use flui_sdk::widgets::scene::{SceneGestures, SceneInput};
 use flui_sdk::widgets::{
     Alternative, ClipRect, ColoredBox, ControlPlacement, ControlSpec, CustomPaint,
     GestureAlternatives, GestureCommand, GestureDetector, LayoutBuilder, MatrixTransition, Padding,
-    Positioned, Semantics, SizedBox, Stack, Text, WheelScaleGate, ZoomIntent,
+    Positioned, RepaintBoundary, Semantics, SizedBox, Stack, Text, WheelScaleGate, ZoomIntent,
 };
 
 use crate::geo::GeoPoint;
@@ -30,8 +30,8 @@ use crate::loader::Services;
 use crate::map::{Map, Seen};
 use crate::markers::{MapMarker, pins};
 use crate::rules::MapRules;
-use crate::sheet::{Look, Sheet, SheetMatrix, SheetPainter};
-use crate::source::TileSource;
+use crate::sheet::{Look, Next, Sheet, SheetMatrix, SheetPainter, WordsMatrix, WordsPainter};
+use crate::source::MapSource;
 
 /// How often at least the list is made while a tile comes in: at each frame of a run this long,
 /// which begins anew as long as one does.
@@ -47,7 +47,8 @@ pub struct MapTap {
     pub at: Offset<f64>,
 }
 
-/// Shows a [`Map`] with the tiles of a [`TileSource`].
+/// Shows a [`Map`] with the tiles of a [`MapSource`]: pictures of a [`TileSource`](crate::TileSource),
+/// or shapes of a [`VectorSource`](crate::VectorSource) in the colours of a style.
 ///
 /// It fills the room it is given. A finger pans it and two bring it nearer; a wheel, a double tap,
 /// the keys, the two controls in its corner and assistive technology zoom it. The words of the
@@ -58,11 +59,11 @@ pub struct MapTap {
 #[derive(Clone, StatefulView)]
 pub struct MapView {
     map: Map,
-    source: TileSource,
+    source: MapSource,
     label: Rc<str>,
     alternatives: Option<GestureAlternatives>,
     input: SceneInput,
-    background: Color,
+    background: Option<Color>,
     has_words: bool,
     markers: Rc<[MapMarker]>,
     on_tap: Option<ValueCallback<MapTap>>,
@@ -81,14 +82,14 @@ impl fmt::Debug for MapView {
 impl MapView {
     /// Shows `map` with the tiles of `source`.
     #[must_use]
-    pub fn new(map: &Map, source: TileSource) -> Self {
+    pub fn new(map: &Map, source: impl Into<MapSource>) -> Self {
         Self {
             map: map.clone(),
-            source,
+            source: source.into(),
             label: "Map".into(),
             alternatives: None,
             input: SceneInput::default(),
-            background: Color::rgb(0xE8, 0xE8, 0xE4),
+            background: None,
             has_words: true,
             markers: Rc::default(),
             on_tap: None,
@@ -136,10 +137,10 @@ impl MapView {
         self
     }
 
-    /// The colour where no tile is yet.
+    /// The colour where no tile is yet: a light grey, or the ground of a style, until told otherwise.
     #[must_use]
     pub fn background(mut self, background: Color) -> Self {
-        self.background = background;
+        self.background = Some(background);
         self
     }
 
@@ -204,7 +205,7 @@ impl StatefulView for MapView {
         if let (true, None, Some(address)) = (
             self.has_words,
             &self.on_link,
-            self.source.attribution().address(),
+            self.source.tiles().attribution().address(),
         ) {
             tracing::warn!(
                 %address,
@@ -291,7 +292,7 @@ impl Laid {
             return SizedBox::shrink().boxed();
         }
         let rules = MapRules {
-            zooms: view.source.zooms(),
+            zooms: view.source.tiles().zooms(),
             view: size,
         };
         let seen = Seen {
@@ -308,16 +309,31 @@ impl Laid {
         let look = Look {
             rules,
             ratio: self.ratio,
+            is_still: self.is_still,
         };
         let sheet = self.sheet(look);
         let picture = sheet.clone().map(|sheet| {
-            MatrixTransition::new(Rc::new(SheetMatrix(Rc::clone(&sheet))))
-                .child(CustomPaint::new().painter(SheetPainter { sheet }))
+            let words = sheet.has_words().then(|| {
+                let sheet = Rc::clone(&sheet);
+                MatrixTransition::new(Rc::new(WordsMatrix(Rc::clone(&sheet))))
+                    // What moves them does not paint them.
+                    .child(
+                        RepaintBoundary::new()
+                            .child(CustomPaint::new().painter(WordsPainter { sheet })),
+                    )
+                    .boxed()
+            });
+            let ground = MatrixTransition::new(Rc::new(SheetMatrix(Rc::clone(&sheet))))
+                .child(CustomPaint::new().painter(SheetPainter { sheet }));
+            [Some(ground.boxed()), words]
         });
-        let ground =
-            ColoredBox::new(view.background).child(ClipRect::new().child(
-                Stack::new(Vec::from_iter(picture.map(ViewExt::boxed))).fit(StackFit::Expand),
-            ));
+        let picture: Vec<_> = picture.into_iter().flatten().flatten().collect();
+        let style = view.source.style();
+        let background = (view.background)
+            .or_else(|| Some(style?.ground()))
+            .unwrap_or(Color::rgb(0xE8, 0xE8, 0xE4));
+        let ground = ColoredBox::new(background)
+            .child(ClipRect::new().child(Stack::new(picture).fit(StackFit::Expand)));
         let scene = match view.on_tap.clone() {
             None => ground.boxed(),
             Some(on_tap) => {
@@ -356,17 +372,21 @@ impl Laid {
             && shown.map.is(&view.map)
             && shown.sheet.serves(&view.source, look.ratio)
         {
+            shown.sheet.restyle(view.source.style());
             shown.sheet.look(look);
             return Some(Rc::clone(&shown.sheet));
         }
         let (clock, post_frame) = (self.clock.clone(), self.post_frame.clone());
         let sheet = Sheet::new(
             view.map.scene().clone(),
-            view.source.clone(),
+            &view.source,
             look,
             services,
-            move |coming| {
-                if !coming || clock.is_animating() || clock.forward_from(0.0).is_ok() {
+            move |next| {
+                if next == Next::Rest
+                    || clock.is_animating()
+                    || (next == Next::Look && clock.forward_from(0.0).is_ok())
+                {
                     return;
                 }
                 // A clock is not started while the view is built.
@@ -449,7 +469,7 @@ impl CustomPainter for Control {
 
 /// The words the source asks to be shown.
 fn words(view: &MapView) -> BoxedView {
-    let attribution = view.source.attribution();
+    let attribution = view.source.tiles().attribution();
     let style = TextStyle::default()
         .with_font_size(11.0)
         .with_color(Color::rgb(0x20, 0x20, 0x20));

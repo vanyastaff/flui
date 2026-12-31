@@ -4493,20 +4493,18 @@ mod cases {
             text.contains("a frame's handler panics"),
             "not a timeout: {text}"
         );
-        // Another connection reads the counter, so the server may answer it
-        // before it takes the window's last request.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while counter_value(&reader, extended) != 50 {
-            assert!(Instant::now() < deadline, "the resize is answered");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        // The frame that panicked may be of the new size and older than the request: the window
+        // reads its size from the server before it hears of the resize. The frame the resize
+        // then asks for answers.
+        handler.react_to_frame(|_| {});
+        turn_until(&fixture, "the answer after the panic", || {
+            counter_value(&reader, extended) == 50
+        });
         assert_eq!(
             counter_value(&reader, basic),
             0,
             "asked on the other counter"
         );
-        // A later frame of that width would panic as the fixture closes.
-        handler.react_to_frame(|_| {});
     }
 
     /// Two windows of one platform whose frame handlers both panic in one

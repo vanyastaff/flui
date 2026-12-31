@@ -18,10 +18,15 @@ use flui_widgets::{
     ScrollView, SingleChildScrollView, SizedBox, Stack, ViewportFraction,
 };
 
-use crate::common::{LaidOut, lay_out, pager_alternatives, tight};
+use crate::common::pager_alternatives;
 
 const WINDOW: f64 = 400.0;
 const TURN: Duration = Duration::from_millis(200);
+
+/// `view` filling a square of [`WINDOW`].
+fn square(view: impl IntoView) -> Constrain {
+    Constrain::tight(Size::new(WINDOW, WINDOW)).child(view)
+}
 
 /// An unpadded pager `width` wide of `count` pages.
 fn pager(controller: &PageController, count: u8, width: f64) -> impl View + use<> {
@@ -47,8 +52,8 @@ fn ease() -> SharedCurve {
 }
 
 /// The turns the pager offers to assistive technology.
-fn turns(laid: &LaidOut) -> Vec<String> {
-    let tree = laid.a11y_tree().expect("published semantics");
+fn turns(t: &mut Tester) -> Vec<String> {
+    let tree = t.platform().accessibility_tree();
     tree.nodes()
         .flat_map(|node| node.raw().custom_actions().to_vec())
         .map(|action| action.description)
@@ -98,7 +103,7 @@ fn a_pager_put_between_pages_stays_there_as_more_come() {
     t.settle();
     // Also through a time with no room at all.
     for (count, width) in [(3, WINDOW), (3, 0.0), (4, WINDOW)] {
-        t.replace_root(pager(&controller, count, width));
+        t.replace_root(square(pager(&controller, count, width)));
         t.settle();
         let place = if width > 0.0 { 100.0 } else { 0.0 };
         assert_eq!(pixels(&controller), place, "{count} pages, {width} wide");
@@ -222,19 +227,19 @@ fn a_pager_squeezed_to_nothing_turns_no_further_than_its_last_page() {
 #[test]
 fn the_turns_offered_follow_the_pages_a_pager_has() {
     let controller = on(1, 1.0);
-    let mut laid = lay_out(pager(&controller, 2, WINDOW), tight(WINDOW, WINDOW));
-    laid.enable_semantics();
-    laid.tick();
+    let mut t = Tester::mount(square(pager(&controller, 2, WINDOW)));
+    t.pump();
     for (count, width, expected) in [
         (3, WINDOW, &["Previous page", "Next page"][..]),
         (2, WINDOW, &["Previous page"][..]),
         (2, 0.0, &["Previous page"][..]),
         (3, 0.0, &["Previous page", "Next page"][..]),
     ] {
-        laid.pump_widget(pager(&controller, count, width));
-        laid.tick();
-        assert_eq!(turns(&laid), expected, "with {count} pages, {width} wide");
+        t.replace_root(square(pager(&controller, count, width)));
+        t.pump();
+        assert_eq!(turns(&mut t), expected, "with {count} pages, {width} wide");
     }
+    t.finish();
 }
 
 /// The button that opens a pager's menu shows while the keyboard is used, and a finger that lands
@@ -283,20 +288,20 @@ fn a_finger_beside_the_menu_button_of_a_pager_turns_the_page() {
 #[test]
 fn a_turn_of_a_pager_squeezed_to_nothing_changes_the_turns_it_offers() {
     let controller = on(0, 1.0);
-    let mut laid = lay_out(pager(&controller, 3, 0.0), tight(WINDOW, WINDOW));
-    laid.enable_semantics();
-    laid.tick();
-    assert_eq!(turns(&laid), ["Next page"]);
+    let mut t = Tester::mount(square(pager(&controller, 3, 0.0)));
+    t.pump();
+    assert_eq!(turns(&mut t), ["Next page"]);
     for _ in 0..3 {
         controller.next_page(TURN, ease()).expect("no build runs");
     }
-    laid.tick();
-    assert_eq!(turns(&laid), ["Previous page"]);
+    t.pump();
+    assert_eq!(turns(&mut t), ["Previous page"]);
     // A turn past the last page asked for none.
-    laid.pump_widget(pager(&controller, 5, 0.0));
-    laid.tick();
+    t.replace_root(square(pager(&controller, 5, 0.0)));
+    t.pump();
     assert_eq!(controller.page(), Some(2.0));
-    assert_eq!(turns(&laid), ["Previous page", "Next page"]);
+    assert_eq!(turns(&mut t), ["Previous page", "Next page"]);
+    t.finish();
 }
 
 /// Red-check: leave who follows the pager with the page it was over.
@@ -344,18 +349,19 @@ fn a_pager_squeezed_to_nothing_says_the_page_it_is_left_with() {
         let pager = Center::new().child(SizedBox::new(width, WINDOW).child(pager));
         Constrain::tight(Size::new(WINDOW, WINDOW)).child(pager)
     };
-    let mut laid = lay_out(shown(4, WINDOW), tight(WINDOW, WINDOW));
+    let mut t = Tester::mount(square(shown(4, WINDOW)));
     for (count, width, expected) in [
         (4, 0.0, &[][..]),
         (2, 0.0, &[1][..]),
         (4, 0.0, &[1, 3][..]),
         (4, WINDOW, &[1, 3][..]),
     ] {
-        laid.pump_widget(shown(count, width));
-        laid.tick();
-        laid.tick();
+        t.replace_root(square(shown(count, width)));
+        t.pump();
+        t.pump();
         assert_eq!(*told.borrow(), expected, "{count} pages, {width} wide");
     }
+    t.finish();
 }
 
 /// Two pagers that follow each other stand on one page, also while neither has room.
@@ -393,6 +399,7 @@ fn two_pagers_that_follow_each_other_agree_without_room() {
     t.replace_root(both(WINDOW));
     t.settle();
     assert_eq!(pagers.each_ref().map(PageController::page), [Some(2.0); 2]);
+    t.finish();
 }
 
 /// Pages that are all in sight leave no turn to offer.

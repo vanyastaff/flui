@@ -981,10 +981,14 @@ impl Walk<'_> {
                     }
                 }
                 DrawOp::LineMesh { lines, .. } => {
-                    let DrawnLines { mesh, width, .. } = command.payload(*lines);
-                    let local = mesh.bounds().expand(width.local_reach());
+                    let DrawnLines { mesh, stroke, .. } = command.payload(*lines);
+                    let local = mesh.bounds().expand(stroke.width.local_reach());
                     let shown = transform.transform_rect(&local);
-                    self.paint_other(Some(shown.expand(width.physical_reach())), &current);
+                    self.paint_other(Some(shown.expand(stroke.width.physical_reach())), &current);
+                }
+                DrawOp::AreaMesh { areas, .. } => {
+                    let local = command.payload(*areas).bounds();
+                    self.paint_other(Some(transform.transform_rect(&local)), &current);
                 }
                 DrawOp::MeshGradient { rect, mesh, .. } => {
                     let unit = command.payload(*mesh).bounds();
@@ -1185,6 +1189,32 @@ impl Walk<'_> {
         self.paints.push(Painted { may, mark });
     }
 
+    /// The halo of a word, whose lines take `bounds`, in `color`. A text whose box is in that of the
+    /// halo is the word drawn over it, and what surrounds its letters is the halo.
+    fn halo(
+        &mut self,
+        bounds: Rect<f64>,
+        color: Option<Color>,
+        transform: &Matrix4,
+        current: &Scope,
+    ) {
+        let bounds = transform.transform_rect(&bounds);
+        if color.is_some_and(|color| color.is_transparent()) {
+            return;
+        }
+        if !bounds.is_finite() || !keeps_rects(transform) {
+            self.push(
+                None,
+                Mark::Other(ContrastUnknown::UnresolvedEffect),
+                current,
+            );
+            return;
+        }
+        let sure = current.clip.sure.within(&[bounds]);
+        let mark = solid_mark(color, sure, current.clip.unresolved_shape, current);
+        self.push(Some(bounds), mark, current);
+    }
+
     /// A paragraph `painter` painted at `offset` with `fill`, under `transform` and `current`.
     fn text(
         &mut self,
@@ -1195,6 +1225,15 @@ impl Walk<'_> {
         transform: &Matrix4,
         current: &Scope,
     ) {
+        if paragraph.is_halo() {
+            self.halo(
+                text_box(paragraph, offset),
+                fill.color(),
+                transform,
+                current,
+            );
+            return;
+        }
         if self.reads == Reads::Drawings {
             let color = |run: ShapedRun<'_>| run.fill().unwrap_or(fill).color();
             let is_seen = |run| color(run).is_none_or(|color| !color.is_transparent());

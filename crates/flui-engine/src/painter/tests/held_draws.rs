@@ -11,7 +11,8 @@ use crate::{
 use flui_foundation::geometry::{Offset, Point, RRect, RSuperellipse, Radius};
 use flui_layer::{DamageRegion, FullReason, SceneBuilder};
 use flui_painting::{
-    BlurSigma, BoxShadowSide, Canvas, FontCollection, LineMesh, LineWidth, ShapedParagraph,
+    AreaMesh, BlurSigma, BoxShadowSide, Canvas, FontCollection, LineMesh, LineWidth,
+    ShapedParagraph,
     paint::{
         BlendMode, Clip, FilterQuality, FragmentProgram, Image, ImageShader, Paint, Path, Shader,
         TextureId, TileMode,
@@ -69,11 +70,18 @@ impl Contents {
 }
 
 /// How many kinds of draws are drawn at random.
-pub(super) const KINDS: u32 = 22;
+pub(super) const KINDS: u32 = 23;
 /// The kind whose coverage is kept apart from its colour, at four samples a pixel.
 const KEPT_APART: u32 = KINDS;
 /// The kind that is a layer mixed with a copy of what is under it.
 pub(super) const READING_LAYER: u32 = 20;
+/// The kind that is an image under such a mode, which is drawn as such a layer.
+const READING_IMAGE: u32 = 14;
+
+/// Whether a draw of `kind` is a layer mixed with a copy of what is under it.
+pub(super) fn reads_the_page(kind: u32) -> bool {
+    matches!(kind, READING_LAYER | READING_IMAGE)
+}
 
 /// One draw at random of the first `kinds`, within the frame or across its clip.
 fn draw_any(painter: &mut FramePainter, random: &mut Numbers, kinds: u32, contents: &Contents) {
@@ -148,7 +156,7 @@ pub(super) fn draw(
         12 => painter.draw_rect(area, &shaded(Shader::Fragment(contents.program.shader()))),
         13 => painter.draw_image(&contents.image, area, BlendMode::SrcOver),
         // Images, which are fitted to whole pixels: a rectangle of these modes is [`KEPT_APART`].
-        14 => painter.draw_image(&contents.image, area, BlendMode::Overlay),
+        READING_IMAGE => painter.draw_image(&contents.image, area, BlendMode::Overlay),
         15 => painter.draw_image(&contents.image, area, BlendMode::Src),
         16 => painter.draw_texture(TEXTURE, area, None, FilterQuality::Low, 0.8),
         17 => painter.draw_paragraph(&contents.line, area.min, color),
@@ -175,7 +183,21 @@ pub(super) fn draw(
             let mut lines = LineMesh::builder();
             lines.line([[left, bottom], [right, top], [right, bottom], [left, top]]);
             let mesh = lines.finish().expect("points within reach");
-            painter.draw_line_mesh(&mesh, &LineWidth::Local(3.0), color);
+            painter.draw_line_mesh(&mesh, &LineWidth::Local(3.0).into(), color);
+        }
+        22 => {
+            let [left, top, right, bottom] =
+                [area.left(), area.top(), area.right(), area.bottom()].map(|side| side as f32);
+            let mut areas = AreaMesh::builder();
+            let middle = f32::midpoint(left, right);
+            let notched = [
+                [left, top],
+                [right, top],
+                [middle, bottom],
+                [middle, top + 1.0],
+            ];
+            areas.area(&[notched]).expect("points within reach");
+            painter.draw_area_mesh(&areas.finish(), color);
         }
         KEPT_APART => painter.draw_rect(area, &fill.with_blend_mode(BlendMode::Src)),
         _ => unreachable!("a kind past the last"),

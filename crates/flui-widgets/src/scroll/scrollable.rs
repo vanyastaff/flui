@@ -69,7 +69,7 @@ use std::time::Duration;
 
 use flui_animation::{Animation, AnimationController, AnimationStatus, DrivenController, Vsync};
 use flui_foundation::Listenable;
-use flui_foundation::geometry::{Axis, DevicePixelRatio, Point, Rect, Vec2};
+use flui_foundation::geometry::{Axis, DevicePixelRatio, Point, Rect, Size, Vec2};
 use flui_foundation::panic::FirstPanic;
 use flui_interaction::gesture::PointerGestures;
 use flui_interaction::pointer::HitTestBehavior;
@@ -84,7 +84,8 @@ use flui_view::{
 use crate::interaction::ContactAdmission;
 use crate::interaction::focus_as_asked;
 use crate::interaction::focus_reveal::{
-    FocusRevealScope, RevealTarget, SharedRevealTarget, reveal_distance,
+    FocusRevealScope, RevealTarget, SharedRevealTarget, reveal_distance, reveal_distance_clear_by,
+    room_under,
 };
 use crate::localization::{
     BoxedWidgetsLocalizations, DefaultWidgetsLocalizations, WidgetsLocalizations,
@@ -2094,6 +2095,19 @@ impl ScrollReveal {
         drop(replaced);
     }
 
+    /// Bring `rect`, in root coordinates, into view in the scopes around this one, as [`RevealTarget::reveal`].
+    pub(crate) fn reveal_around(&self, rect: Rect<f64>, clearance: f64, target: Option<RenderId>) {
+        let around = self.parent.borrow().clone();
+        if let Some(around) = around {
+            around.reveal(rect, clearance, target);
+        }
+    }
+
+    /// [`RevealTarget::room`] of the scopes around this one.
+    pub(crate) fn room_around(&self) -> Size<f64> {
+        room_under(Size::ZERO, self.parent.borrow().as_ref())
+    }
+
     /// Take the configuration of a build: how to move (none for a scrollable
     /// that is not a scroll view) and the scope above.
     fn configure(&self, motion: Option<RevealMove>, ctx: &dyn BuildContext) {
@@ -2104,7 +2118,7 @@ impl ScrollReveal {
 }
 
 impl RevealTarget for ScrollReveal {
-    fn reveal(&self, rect: Rect<f64>, target: Option<RenderId>) {
+    fn reveal(&self, rect: Rect<f64>, clearance: f64, target: Option<RenderId>) {
         let motion = self.motion.borrow().clone();
         let parent = self.parent.borrow().clone();
         let viewport = Rc::clone(&self.viewport.borrow());
@@ -2137,7 +2151,12 @@ impl RevealTarget for ScrollReveal {
                     obstruction,
                     motion.reversed ^ reverse_half,
                 );
-                let distance = reveal_distance(start, end, effective_start, effective_end);
+                let clearance = match motion.axis {
+                    Axis::Vertical => clearance,
+                    Axis::Horizontal => 0.0,
+                };
+                let distance =
+                    reveal_distance_clear_by(clearance, start, end, effective_start, effective_end);
                 shown = motion.moved_by(distance, shown);
             }
             // The enclosing scope reveals what shows here, not the parts
@@ -2145,8 +2164,21 @@ impl RevealTarget for ScrollReveal {
             shown = shown.intersect(&viewport).unwrap_or(viewport);
         }
         if let Some(parent) = parent {
-            parent.reveal(shown, target);
+            parent.reveal(shown, clearance, target);
         }
+    }
+
+    fn room(&self) -> Size<f64> {
+        let above = self.parent.borrow().clone();
+        // The extent it was laid out in, which no zoom of a scene around it changes.
+        let own = self.motion.borrow().as_ref().map_or(Size::ZERO, |motion| {
+            let extent = motion.controller.viewport_dimension_pixels();
+            match motion.axis {
+                Axis::Vertical => Size::new(0.0, extent),
+                Axis::Horizontal => Size::new(extent, 0.0),
+            }
+        });
+        room_under(own, above.as_ref())
     }
 }
 

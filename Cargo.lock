@@ -2276,6 +2276,7 @@ dependencies = [
  "flui-interaction",
  "flui-platform",
  "flui-runtime",
+ "flui-system",
  "flui-testing",
  "rustc-hash 2.1.5",
  "serde_json",
@@ -2362,6 +2363,7 @@ dependencies = [
  "flui-testing",
  "image",
  "rustc-hash 2.1.5",
+ "smallvec",
  "thiserror 2.0.24",
  "tracing",
 ]
@@ -2523,7 +2525,9 @@ dependencies = [
  "flui-painting",
  "fontdb",
  "glam",
+ "hypher",
  "icu_properties",
+ "icu_provider",
  "icu_segmenter",
  "image",
  "kurbo",
@@ -2532,6 +2536,7 @@ dependencies = [
  "moxcms",
  "naga 31.0.1",
  "parley",
+ "parley_data",
  "png",
  "proptest",
  "roxmltree",
@@ -2697,6 +2702,7 @@ dependencies = [
  "flui-objects",
  "flui-painting",
  "flui-platform",
+ "flui-protocol",
  "flui-rendering",
  "flui-scheduler",
  "flui-semantics",
@@ -3402,6 +3408,12 @@ checksum = "bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89"
 dependencies = [
  "typenum",
 ]
+
+[[package]]
+name = "hypher"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "45f2b4f6b5da34d400d4c112eadcc14512cc5d04307a8eee182586d9bebd7ce6"
 
 [[package]]
 name = "icu_collections"

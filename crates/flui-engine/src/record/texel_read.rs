@@ -297,11 +297,13 @@ impl TexelRead {
     }
 
     /// This read in a quad that its own shader mixes by `mode` with a copy of what is under it
-    /// (`texture_reading.wgsl`).
+    /// (`texture_reading.wgsl`). The alpha of the texels chooses between what is there and the mixture
+    /// where it `is_coverage`; the quad says so where another says what the level after its own holds.
     #[must_use]
-    pub(crate) const fn mixed_with_a_copy(self, mode: BlendMode) -> Self {
+    pub(crate) const fn mixed_with_a_copy(self, mode: BlendMode, is_coverage: bool) -> Self {
         Self {
             bits: self.bits | (crate::shaders::blend_mode_number(mode) << READ_MODE_SHIFT),
+            far: [0.0, 0.0, if is_coverage { 1.0 } else { 0.0 }, 0.0],
             ..self
         }
     }

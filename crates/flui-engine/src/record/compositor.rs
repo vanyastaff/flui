@@ -22,8 +22,9 @@ use flui_foundation::geometry::Rect;
 use flui_layer::GroupComposite;
 use flui_painting::paint::BlendMode;
 
+use crate::pixel_space::RootRect;
 use crate::record::command_ir::{
-    DrawItem, DrawSegment, GroupClip, ImageFilterSpec, LayerFilter, LayerFilterChain,
+    DrawItem, DrawSegment, GroupClip, ImageFilterSpec, LayerFilter, LayerFilterChain, ScissorRect,
 };
 
 /// One of the two recordings of a layer that holds a native view, in the order they are composited
@@ -72,10 +73,7 @@ pub(crate) struct SavedLayer {
     /// Color-filter chain applied to the rendered layer before compositing.
     ///
     /// Empty chain = a plain premultiplied composite (the common fast path).
-    /// A non-empty chain is folded left-to-right in `flush_opacity_layer`:
-    /// each filter reads the previous output and writes into a fresh pooled
-    /// texture (ping-pong, ≤2 live textures regardless of chain length N).
-    /// `LayerFilter::ColorMatrix(_)` routes through the color-matrix GPU pass.
+    /// The quad that shows the layer applies the filters of any other, first to last.
     pub(crate) filters: LayerFilterChain,
     /// Image filter (bounds-GROWING) to apply via `DrawItem::Filter` instead of
     /// the normal `DrawItem::OpacityLayer` path.
@@ -100,6 +98,10 @@ pub(crate) struct SavedLayer {
     pub(crate) composite_clip: Option<GroupClip>,
     /// Which half of a layer with a native view in it this is, if one.
     pub(crate) half: Option<GroupHalf>,
+    /// The pixels of its content that can come to the target, whatever the clips and the damage
+    /// leave of them: the target's, taken through the image filters around it and its own. `None`
+    /// where a filter goes by all the content there is ([`ImageFilterSpec::reads`]).
+    pub(crate) reads: ScissorRect,
 }
 
 /// How a closed layer's content is drawn onto its parent.
@@ -242,46 +244,56 @@ impl LayerCompositor {
         self.layer_stack.len()
     }
 
+    /// The pixels of what is drawn now that can come to the target, whatever the clips and the
+    /// damage leave of them: all of the target's outside of layers, [`SavedLayer::reads`] inside.
+    pub(crate) fn reads(&self, size: (u32, u32)) -> ScissorRect {
+        match self.layer_stack.last() {
+            Some(layer) => layer.reads,
+            None => Some(RootRect::new(0, 0, size.0, size.1)),
+        }
+    }
+
     /// Open layers from outermost to innermost.
     pub(crate) fn layers(&self) -> &[SavedLayer] {
         &self.layer_stack
     }
 
-    /// The whole device pixels, inside the current scope, that the clips the
-    /// enclosing layers apply to their composites can show.
+    /// The whole device pixels, inside the current scope, that the clips the enclosing layers apply
+    /// to their composites can show in `viewport`.
     ///
-    /// A layer's children draw into it unclipped and the clip cuts its
-    /// composite once, so what lies past that bound is never shown, and the
-    /// scene's cull skips a node there. An image filter between a clip and
-    /// the scope draws the clip's pixels from the input it requires, so the
-    /// bound grows by that input on the way in. Each layer's clip is rounded
-    /// out before the next meets it: two layers whose exact clips do not meet
-    /// can both show, in part, the pixel their edges share. `None` when no such clip
-    /// encloses the scope.
-    pub(crate) fn composite_clip_bounds(&self) -> crate::Result<Option<Rect<f64>>> {
-        let mut bounds: Option<Rect<f64>> = None;
+    /// A layer's children draw into it unclipped and the clip cuts its composite once, so what lies
+    /// past that bound is never shown, and the scene's cull skips a node there. An image filter
+    /// between a clip and the scope draws what shows of it from the input it requires, so the bound
+    /// grows by that input on the way in; a pass that tiles its input shows all of what `viewport`
+    /// holds of it. Under a filter alone the bound is measured from `viewport`: the attachment it
+    /// reads is up to a pixel or two larger than what it asks for, and a partial frame, whose damage
+    /// is a clip, reads no more of it than a full one.
+    /// Each layer's clip is rounded out before the next meets it: two layers whose exact clips do
+    /// not meet can both show, in part, the pixel their edges share. `None` when no such clip or
+    /// filter encloses the scope.
+    pub(crate) fn composite_clip_bounds(
+        &self,
+        viewport: Rect<f64>,
+    ) -> crate::Result<Option<Rect<f64>>> {
+        let mut shown = viewport;
+        let mut is_cut = false;
         for layer in &self.layer_stack {
-            if let Some(rect) = match &layer.composite_clip {
-                Some(clip) => clip
-                    .chain
-                    .root_bounds()?
-                    .map(flui_foundation::geometry::cover),
-                None => None,
-            } {
-                bounds = Some(match bounds {
-                    Some(outer) => outer.intersect(&rect).unwrap_or(Rect::ZERO),
-                    None => rect,
-                });
+            if let Some(clip) = &layer.composite_clip
+                && let Some(rect) = clip.chain.root_bounds()?
+            {
+                is_cut = true;
+                let rect = flui_foundation::geometry::cover(rect);
+                shown = shown.intersect(&rect).unwrap_or(Rect::ZERO);
             }
-            if let (Some(filter), Some(shown)) = (&layer.image_filter, bounds)
+            if let Some(filter) = &layer.image_filter
                 && !shown.is_empty()
             {
-                bounds = Some(flui_foundation::geometry::cover(
-                    filter.required_input(shown)?,
-                ));
+                is_cut = true;
+                let asked = filter.required_input(shown, viewport)?;
+                shown = flui_foundation::geometry::cover(asked);
             }
         }
-        Ok(bounds)
+        Ok(is_cut.then_some(shown))
     }
 
     /// Return the `bounds` field of the top-of-stack `SavedLayer` without popping.
@@ -310,6 +322,7 @@ impl LayerCompositor {
             image_filter,
             composite_clip,
             half,
+            reads: _,
         } = self.layer_stack.pop()?;
         // An empty layer composites nothing only when its mode leaves the
         // destination alone under a transparent source. A destination-

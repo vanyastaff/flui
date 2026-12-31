@@ -185,7 +185,11 @@ impl MeshPipelines {
             "FLUI Scene3d Material BGL",
             &[
                 sampler(0, wgpu::SamplerBindingType::Filtering),
-                texture(1, FILTERABLE),
+                // The vertex stage asks for its size.
+                wgpu::BindGroupLayoutEntry {
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ..texture(1, FILTERABLE)
+                },
                 texture(2, FILTERABLE),
                 range_map,
                 range_params,

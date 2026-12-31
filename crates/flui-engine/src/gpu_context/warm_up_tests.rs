@@ -9,8 +9,8 @@
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
 use flui_layer::{
-    DamageRegion, ExternalSurface, FullReason, Scene, SceneBuilder, SurfaceAccess, SurfaceFormat,
-    SurfaceMemory, TextureUpdates, YuvColor, YuvMatrix, YuvRange,
+    DamageRegion, ExternalSurface, FullReason, Scene, SceneBuilder, ShaderMaskLayer, SurfaceAccess,
+    SurfaceFormat, SurfaceMemory, TextureUpdates, YuvColor, YuvMatrix, YuvRange,
 };
 use flui_painting::{
     BlurSigma, BoxShadowSide, Canvas, FontCollection, TextContext, TextPainter, VertexMesh,
@@ -214,12 +214,12 @@ fn draw_triangle(canvas: &mut Canvas, paint: &Paint) {
     );
 }
 
-/// Ends the pass the draws before it are in: a mode that reads what is under it mixes with a
-/// copy of that, between two passes. What follows opens a pass of the samples and the depth it
-/// asks for.
+/// Ends the pass the draws before it are in: a layer under a mode that reads what is under it, wide
+/// enough to lie on all of them, mixes with a copy taken after them. What follows opens a pass of
+/// the samples and the depth it asks for.
 fn end_the_pass(canvas: &mut Canvas) {
     canvas.draw_rect(
-        Rect::from_xywh(16.0, 64.0, 16.0, 16.0),
+        Rect::from_xywh(0.0, 0.0, 96.0, 96.0),
         &Paint::fill(Color::rgba(0, 128, 255, 200)).with_blend_mode(BlendMode::Overlay),
     );
 }
@@ -709,6 +709,45 @@ fn covered_scenes() -> [Scene; 2] {
     [alone, every]
 }
 
+/// A layer of two colour filters in each pass a frame opens, under a rounded clip where `is_clipped`.
+fn chained_scenes(is_clipped: bool) -> [Scene; 4] {
+    let mut path = Path::new();
+    path.move_to(Point::new(2.0, 2.0));
+    path.line_to(Point::new(14.0, 3.0));
+    path.line_to(Point::new(7.0, 14.0));
+    path.close();
+    let edge = Paint::stroke(Color::BLUE, 4.0).with_shared_edges(true);
+    let stroke = Paint::stroke(Color::rgba(255, 0, 0, 128), 4.0).with_shared_edges(true);
+    let at = Rect::from_xywh(16.0, 16.0, 32.0, 32.0);
+    let chained = |before: &dyn Fn(&mut Canvas)| {
+        let drawn = |draw: &dyn Fn(&mut Canvas)| {
+            let mut canvas = Canvas::new();
+            draw(&mut canvas);
+            canvas.finish()
+        };
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(drawn(before));
+        if is_clipped {
+            builder.push_clip_rrect(RRect::from_rect_circular(at, 6.0), Clip::AntiAlias);
+        }
+        builder.push_color_filter(ColorFilter::LinearToSrgbGamma);
+        builder.push_color_filter(ColorFilter::Matrix(ColorMatrix::grayscale()));
+        builder.add_picture(drawn(&|canvas| {
+            canvas.draw_rect(at, &Paint::fill(Color::RED));
+        }));
+        for _ in 0..2 + usize::from(is_clipped) {
+            builder.pop();
+        }
+        builder.build()
+    };
+    [
+        chained(&|_| ()),
+        chained(&|canvas| canvas.draw_path(&path, &edge)),
+        chained(&|canvas| canvas.draw_path(&path, &stroke)),
+        chained(&draw_covered_page),
+    ]
+}
+
 /// The images and the gradients a rounded clip cuts, in each pass a frame opens: what nothing but
 /// its scissor cuts draws by other pipelines (`BlendKey::UnclippedOver`).
 fn clipped_fill_scenes() -> [Scene; 4] {
@@ -845,12 +884,14 @@ fn builds_of_every_scene(context: &mut GpuContext, slot: SlotId, program: &Fragm
         filtered_scene(),
         wide_mipmap_scene(),
         mesh_gradient_scene(),
+        masked_scene(program),
         line_mesh_scene(),
     ];
     scenes.extend(everyday_scenes());
     scenes.extend(covered_scenes());
     scenes.extend(covered_scenes_under_modes());
     scenes.extend(clipped_fill_scenes());
+    scenes.extend([false, true].into_iter().flat_map(chained_scenes));
     scenes.extend(glass_scenes());
     scenes.extend(reading_scenes());
     scenes
@@ -952,18 +993,34 @@ fn wide_mipmap_scene() -> Scene {
 }
 
 fn line_mesh_scene() -> Scene {
-    use flui_painting::{LineMesh, LineWidth};
+    use flui_painting::{AreaMesh, LineMesh, LinePattern, LineWidth};
 
     let mut lines = LineMesh::builder();
     lines.line([[4.0, 4.0], [28.0, 20.0]]);
     let mesh = lines.finish().expect("a line within reach");
+    let mut areas = AreaMesh::builder();
+    (areas.area(&[[[4.0, 4.0], [28.0, 8.0], [10.0, 28.0]]])).expect("an area within reach");
+    let areas = areas.finish();
+    let dashes = LinePattern::dashes(2.0, 1.0).expect("two lengths");
     picture(|canvas| {
         canvas.draw_line_mesh(&mesh, LineWidth::Physical(3.0), Color::RED);
+        canvas.draw_line_mesh(
+            &mesh,
+            LineWidth::Physical(3.0).patterned(dashes),
+            Color::RED,
+        );
+        canvas.draw_area_mesh(&areas, Color::RED);
         canvas.clip_rrect(RRect::from_rect_circular(
             Rect::from_xywh(4.0, 4.0, 24.0, 24.0),
             6.0,
         ));
         canvas.draw_line_mesh(&mesh, LineWidth::Physical(3.0), Color::RED);
+        canvas.draw_line_mesh(
+            &mesh,
+            LineWidth::Physical(3.0).patterned(dashes),
+            Color::RED,
+        );
+        canvas.draw_area_mesh(&areas, Color::RED);
     })
 }
 
@@ -1023,6 +1080,24 @@ fn glass_scenes() -> [Scene; 4] {
     })
 }
 
+/// Pictures a program masks: under `SrcOver`, and under a mode that reads what is under it.
+fn masked_scene(program: &FragmentProgram) -> Scene {
+    let at = Rect::from_xywh(4.0, 4.0, 24.0, 24.0);
+    let mut builder = SceneBuilder::new();
+    for mode in [BlendMode::SrcOver, BlendMode::Overlay] {
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(at, &Paint::fill(Color::RED));
+        builder.push(ShaderMaskLayer::new(
+            Shader::fragment(program.shader()),
+            mode,
+            at,
+        ));
+        builder.add_picture(canvas.finish());
+        builder.pop();
+    }
+    builder.build()
+}
+
 /// A layer that is mixed with a copy of what is under it, first in each pass a frame has.
 fn reading_scenes() -> [Scene; 3] {
     let at = Rect::from_xywh(4.0, 4.0, 24.0, 24.0);
@@ -1074,7 +1149,11 @@ fn check_the_key_space(context: impl Fn() -> GpuContext, expected: &[(&str, usiz
     let program = program();
     let (mut warmed, slot, _mint) = with_slot(context());
     warmed
-        .register_fragment_program(ProgramDraws::new(program.clone()).stroked_mesh(true))
+        .register_fragment_program(
+            ProgramDraws::new(program.clone())
+                .stroked_mesh(true)
+                .mask(true),
+        )
         .expect("the program compiles");
     warmed.warm_every_key(FORMAT);
     assert_eq!(
@@ -1091,8 +1170,8 @@ fn check_the_key_space(context: impl Fn() -> GpuContext, expected: &[(&str, usiz
 }
 
 /// What the queue holds and the scenes of [`builds_of_every_scene`] do not reach: the clear of
-/// the part a partial frame draws, the levels of an image with straight alpha, an opaque
-/// `baked` shape in a pass of one sample, where it is drawn only if the device holds no
+/// the part a partial frame draws, the levels of an image with straight alpha, an opaque and a translucent
+/// `baked` shape in a pass of one sample, where they are drawn only if the device holds no
 /// four-sample target of the frame's size, and `resident` ones, whose mesh of 256 vertices or
 /// more is drawn on two frames in a row, or in a gradient in a frame that draws its paths from
 /// triangles (ADR-0515).
@@ -1102,7 +1181,7 @@ fn undrawn_but_for_shapes(resident: usize) -> [(&'static str, usize); 5] {
         ("FLUI Mipmap Downsample Pipeline", 1),
         ("Instanced Gradient Shape Pipeline", 3),
         ("Instanced Resident Shape Pipeline", resident),
-        ("Specialized Shape Pipeline", 1),
+        ("Specialized Shape Pipeline", 2),
     ]
 }
 

@@ -36,8 +36,7 @@ tracing = { workspace = true }
 # SDK surface does not re-export that runtime seam.
 flui-animation = { workspace = true }
 flui-painting = { workspace = true }
-# The scenario tester (`flui_testing::scenario`) and the headless harness
-# `tests/common/mod.rs` re-exports (`flui_testing::widgets`), a dev edge only, so
+# The scenario tester (`flui_testing::scenario`), a dev edge only, so
 # the normal build never links the test driver.
 flui-testing = { workspace = true }
 # The render object types a test reads a frame through (`Tester::frame`,

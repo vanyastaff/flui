@@ -74,6 +74,7 @@ const COMPOSED: &[&str] = &[
     method::ElementTap::NAME,
     method::ElementTypeText::NAME,
     method::InputPerformActions::NAME,
+    method::PerfExplain::NAME,
     method::SessionCapabilities::NAME,
 ];
 
@@ -240,6 +241,7 @@ pub(crate) fn call(driver: &mut Driver, name: &'static str, params: Value) -> Re
         method::ElementPressKeys::NAME => run(name, params, |p| press_keys(driver, p)),
         method::InputPerformActions::NAME => run(name, params, |p| perform(driver, p)),
         method::AuditTextScale::NAME => run(name, params, |p| text_scale(driver, &p)),
+        method::PerfExplain::NAME => run(name, params, |p| driver.explain_frames(&p)),
         method::SessionCapabilities::NAME => {
             run(name, params, |_: Empty| Ok(driver.capabilities()))
         }

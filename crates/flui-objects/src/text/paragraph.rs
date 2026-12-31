@@ -44,6 +44,7 @@ use flui_painting::text_boundaries;
 use flui_painting::typography::{
     Hyphens, InlineSpan, LineMetrics, PlaceholderSpan, SharedText, TextAffinity, TextAlign,
     TextBox, TextIndent, TextLanguage, TextOverflow, TextPosition, TextSpan, TextStyle, TextWrap,
+    WordBreak,
 };
 use flui_painting::{
     Canvas, Invalidation, PaintValue, TextConstraints, TextPainter, paint::Paint,
@@ -627,10 +628,17 @@ impl RenderParagraph {
         self
     }
 
-    /// Sets whether a line that ends at a soft hyphen (U+00AD) shows one (builder form).
+    /// Sets which words a line may end inside of, and whether it shows a hyphen there (builder form).
     #[must_use]
     pub fn with_hyphens(mut self, hyphens: Hyphens) -> Self {
         self.painter.set_hyphens(hyphens);
+        self
+    }
+
+    /// Sets inside which words of East Asian scripts a line may end (builder form).
+    #[must_use]
+    pub fn with_word_break(mut self, word_break: WordBreak) -> Self {
+        self.painter.set_word_break(word_break);
         self
     }
 
@@ -824,9 +832,14 @@ impl RenderParagraph {
         impact
     }
 
-    /// Sets whether a line that ends at a soft hyphen (U+00AD) shows one.
+    /// Sets which words a line may end inside of, and whether it shows a hyphen there.
     pub fn set_hyphens(&mut self, hyphens: Hyphens) -> flui_rendering::RenderUpdateImpact {
         text_invalidation_impact(self.painter.set_hyphens(hyphens), true)
+    }
+
+    /// Sets inside which words of East Asian scripts a line may end.
+    pub fn set_word_break(&mut self, word_break: WordBreak) -> flui_rendering::RenderUpdateImpact {
+        text_invalidation_impact(self.painter.set_word_break(word_break), true)
     }
 
     /// Sets which lines stand in from the side they start at, and how far.
@@ -1003,6 +1016,7 @@ impl Inspect for RenderParagraph {
         out.field("max_lines", &self.painter.max_lines());
         out.field("overflow", &self.painter.overflow());
         out.field("hyphens", &self.painter.hyphens());
+        out.field("word_break", &self.painter.word_break());
         out.field("indent", &self.painter.indent());
         out.field("indent_em", &self.painter.indent().em());
         // The plain text lets a test find a paragraph by its content without walking the

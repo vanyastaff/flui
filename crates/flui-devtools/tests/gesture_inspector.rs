@@ -344,13 +344,16 @@ struct App {
 impl StatelessView for App {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
         self.builds.set(self.builds.get() + 1);
-        flui_sdk::widgets::GestureDetector::new()
-            .on_tap(|_| {})
-            .essential_gestures("the contest is under test")
-            .on_long_press(|_| {})
-            .child(flui_sdk::widgets::ColoredBox::new(
-                flui_sdk::painting::styling::Color::RED,
-            ))
+        // The contest is under test, not what a reader meets: the names in the window are the overlay's.
+        flui_sdk::widgets::ExcludeSemantics::new().child(
+            flui_sdk::widgets::GestureDetector::new()
+                .on_tap(|_| {})
+                .essential_gestures("the contest is under test")
+                .on_long_press(|_| {})
+                .child(flui_sdk::widgets::ColoredBox::new(
+                    flui_sdk::painting::styling::Color::RED,
+                )),
+        )
     }
 }
 

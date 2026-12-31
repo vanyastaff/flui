@@ -28,7 +28,7 @@ pub(crate) struct CaptureWindow {
 impl CaptureWindow {
     /// The window of a chunk that can change the pixels `shown` in a target of `size`: both of them
     /// with a margin around. `None` keeps every glyph: such a chunk
-    /// stands in a layer whose filter may read past the target.
+    /// stands in a layer whose filter goes by all its content.
     pub(crate) fn around(size: (u32, u32), shown: ScissorRect) -> Self {
         let pixels = shown.map(|shown| {
             let target = RootRect::new(0, 0, size.0, size.1);
@@ -76,7 +76,7 @@ mod tests {
     use crate::record::batches::ParagraphDrawn;
 
     /// The window holds the target and the pixels that show, with half the target on each side. In a
-    /// layer (`None`) there is none, and a draw under a scissor of the chunk's own, or in a layer it
+    /// layer whose filter goes by all its content (`None`) there is none, and a draw under a scissor of the chunk's own, or in a layer it
     /// opened, is culled by that one.
     #[test]
     fn a_window_stands_around_the_target_and_the_scissor() {

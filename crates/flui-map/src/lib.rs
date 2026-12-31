@@ -1,9 +1,9 @@
-//! A map inside a FLUI interface: tiles of any server, the gestures of a map, and the words its
-//! source asks for (ADR-0613).
+//! A map inside a FLUI interface: tiles of any server, pictures or shapes, the gestures of a map,
+//! its words, and those its source asks for (ADR-0613, ADR-0624, ADR-0628).
 //!
 //! FLUI draws the map itself, so it is the same on every system, and what lies on it never lags.
 //! The application holds a [`Map`], which says where it is looked at from; a [`MapView`] shows it
-//! with the tiles of a [`TileSource`].
+//! with the tiles of a [`TileSource`] or a [`VectorSource`].
 //!
 //! | Name | What it is |
 //! |---|---|
@@ -11,6 +11,8 @@
 //! | [`MapCamera`], [`Zoom`] | what a map is looked at from |
 //! | [`Map`] | the map: where it is, and where it is told to go |
 //! | [`TileSource`], [`Attribution`] | the server of the pictures, and whom the map names for them |
+//! | [`VectorSource`] | a server of shapes, which the map draws itself |
+//! | [`MapStyle`], [`MapLayer`], [`MapPalette`] | which of them it draws, which names it writes, and in what colours |
 //! | [`MapView`] | the widget |
 //! | [`MapMarker`] | any widget that stands at a place of it |
 //!
@@ -19,7 +21,9 @@
 //! No server is built in, since every one has its terms. The one of OpenStreetMap is
 //! `https://tile.openstreetmap.org/{z}/{x}/{y}.png`; it is run by volunteers, and
 //! [asks](https://operations.osmfoundation.org/policies/tiles/) for its words on the map, for a
-//! client that names itself, and for no loading ahead of time. An application with users needs a
+//! client that names itself, and for no loading ahead of time. Its tiles of shapes are at
+//! `https://vector.openstreetmap.org/shortbread_v1/{z}/{x}/{y}.mvt`, by
+//! [terms](https://operations.osmfoundation.org/policies/vector/) much the same. An application with users needs a
 //! server it has a contract with.
 
 /// Counts what a pan asks of the heap (`sheet`).
@@ -29,22 +33,37 @@ static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
     flui_foundation::testing::heap::CountingAllocator;
 
 mod camera;
+mod cut;
 mod flight;
 mod geo;
 mod grid;
 mod loader;
 mod map;
 mod markers;
+mod mvt;
+mod names;
+mod palette;
 mod picture;
+mod room;
 mod rules;
 mod sheet;
 mod source;
+mod streets;
+mod style;
 mod tiles;
+mod turns;
 mod view;
+mod words;
+
+#[cfg(test)]
+#[path = "../tests/common/tile_writer.rs"]
+mod tile_writer;
 
 pub use camera::{MapCamera, Zoom};
 pub use geo::{GeoBounds, GeoError, GeoPoint};
 pub use map::Map;
 pub use markers::MapMarker;
-pub use source::{Attribution, TileSource, TileSourceError};
+pub use palette::MapPalette;
+pub use source::{Attribution, MapSource, TileSource, TileSourceError, VectorSource};
+pub use style::{ByZoom, MapLayer, MapStyle, MapValue};
 pub use view::{MapTap, MapView, MapViewState};
