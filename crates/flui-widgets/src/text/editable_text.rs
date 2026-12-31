@@ -1077,7 +1077,8 @@ impl EditableTextState {
             ctx.haptics(),
         );
         let policy = flui_view::environment::GesturePolicy::of(ctx);
-        self.drag_claim.build(policy.clone(), &self.selection_drag);
+        self.drag_claim
+            .build(policy.clone(), &self.selection_drag, &self.controller);
         let drag = Rc::downgrade(&self.selection_drag);
         self.long_press.build(
             policy,

@@ -17,7 +17,7 @@ use flui_objects::SubtreeAnchor;
 use flui_painting::typography::TextPosition;
 use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::Modifiers;
-use flui_platform::input::pointer::PointerKind;
+use flui_platform::input::pointer::{ButtonChange, PointerKind};
 use flui_platform::text::store::OwnerCalls;
 use flui_rendering::pipeline::PipelineCell;
 use flui_view::prelude::*;
@@ -305,6 +305,9 @@ impl FieldPointer {
             calls.resume();
             return;
         }
+        if press.button() != PointerButton::PRIMARY {
+            return;
+        }
         let Some(provisional) = self.resolve(position) else {
             return;
         };
@@ -327,7 +330,8 @@ impl FieldPointer {
             } else {
                 ContactMotion::Selects {
                     anchor: (provisional.offset, provisional.offset),
-                    held_at: (!self.placeholders.is_the_fields(dispatch)).then_some(position),
+                    held_at: (touch || !self.placeholders.is_the_fields(dispatch))
+                        .then_some(position),
                 }
             },
         };
@@ -538,6 +542,11 @@ impl EditableTextState {
             move |_: &mut EventContext<'_>, dispatch: PointerDispatch<'_>| match dispatch.local {
                 PointerEvent::Down(_) => pointer.down(dispatch),
                 PointerEvent::Up(_) => pointer.up(dispatch),
+                PointerEvent::ButtonChange(ButtonChange::Released(release))
+                    if release.button() == PointerButton::PRIMARY =>
+                {
+                    pointer.up(dispatch);
+                }
                 PointerEvent::Cancel(_) => pointer.cancel(dispatch),
                 _ => pointer.moved(dispatch),
             },

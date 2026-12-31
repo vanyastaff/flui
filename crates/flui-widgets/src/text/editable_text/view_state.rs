@@ -755,6 +755,12 @@ impl ViewState<EditableText> for EditableTextState {
             let settings = GestureArenaScope::settings_or_default_of(ctx);
             self.install_pointer_handlers(field, view, settings, Rc::clone(&drag_anchor))
         } else {
+            // Pointer handlers are stripped while disabled or while the
+            // platform owns selection UI, so any in-flight press will never
+            // see its Up here. Clear it so later pointer input is not blocked
+            // when gestures return.
+            self.selection_drag.set(None);
+            self.presses.set(None);
             field
         };
         let field = self.wrap_double_tap_word_select(field, view, gestures, drag_anchor);

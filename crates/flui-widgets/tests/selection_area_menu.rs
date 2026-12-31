@@ -540,8 +540,8 @@ pub(crate) fn an_area_s_toolbar_stands_over_the_shown_part_of_a_clipped_selectio
 /// Red-check: attach no secondary tap to the area (no popup).
 /// ```diff
 /// src/text/selection_area/input.rs
-/// -            listener.recognizer(&self.secondary_tap)
-/// +            listener
+/// -        let listener = listener.recognizer_when(&self.secondary_tap, move |_| has_menu);
+/// +        let listener = listener.recognizer_when(&self.secondary_tap, |_| false);
 /// ```
 pub(crate) fn an_area_s_secondary_click_opens_its_popup() {
     let mut scene = Scene::with(|area| area);
@@ -720,8 +720,8 @@ pub(crate) fn an_area_s_handle_drag_hides_its_toolbar_until_it_lets_go() {
 /// menu (the enclosing menu never opens).
 /// ```diff
 /// src/text/selection_area/input.rs
-/// -        let listener = if view.model.handles.menu.look().is_some() {
-/// +        let listener = if true {
+/// -        let has_menu = view.model.handles.menu.look().is_some();
+/// +        let has_menu = true;
 /// ```
 pub(crate) fn an_enclosing_menu_answers_only_for_an_area_without_one() {
     let enclosing = |page: BoxedView| {

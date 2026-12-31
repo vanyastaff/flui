@@ -1202,12 +1202,10 @@ impl ViewState<SelectionGestures> for SelectionGesturesState {
             .recognizer(&self.touch_tap)
             .recognizer(&self.touch_long_press);
         // An area with no menu leaves a secondary click to whatever encloses
-        // it.
-        let listener = if view.model.handles.menu.look().is_some() {
-            listener.recognizer(&self.secondary_tap)
-        } else {
-            listener
-        };
+        // it, while keeping the recognizer attached so an in-flight secondary
+        // press still receives its release if the menu hides mid-click.
+        let has_menu = view.model.handles.menu.look().is_some();
+        let listener = listener.recognizer_when(&self.secondary_tap, move |_| has_menu);
         listener.child(view.child.clone())
     }
 }
