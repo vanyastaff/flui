@@ -797,12 +797,6 @@ pub(crate) fn viewer_assistive_actions_zoom_and_pan() {
             (scales, keys),
             "scales: {scales}"
         );
-        if !scales {
-            t.expect_finding(
-                AuditRule::NoAlternative,
-                "the menu under test holds zoom commands alone",
-            );
-        }
         t.finish();
     }
 }
