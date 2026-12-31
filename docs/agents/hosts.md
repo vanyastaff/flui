@@ -17,7 +17,8 @@ applies too; [`AGENTS.md`](../../AGENTS.md) says what "Rules a reader holds" are
   only after a run on that platform. `docs/platform-parity.md` is rendered from the first with
   `FLUI_OVERWRITE=1 cargo test -p flui-native --lib parity_document_matches_its_source`, not edited. In
   a section marked `held_nightly` a cell that claims support names the test its nightly runner passes
-  (`nightly`) or why there is none (`unheld`); a test holds both.
+  (`nightly`) or why there is none (`unheld`); a test holds both, and the night is told as red where
+  a test named there did not pass on its host (`tools/nightly-tests.sh <run id>`).
 
 ## Rules a reader holds
 

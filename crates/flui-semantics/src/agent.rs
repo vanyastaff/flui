@@ -11,7 +11,7 @@
 //! (a hidden subtree dropped, a `GenericContainer` lifted into its parent),
 //! the name a static text is given, and which UI Automation patterns a node
 //! offers are therefore the adapter's own predicates, not a second copy of
-//! them. What UI Automation reports for a node is what the desktop server
+//! them. What UI Automation reports for a node is what the driver's Windows lane
 //! reads through the OS; the in-process read reports the same role, name,
 //! state and actions without the OS in between (ADR-0095 §2, as amended there:
 //! the mapping lives here, because only this crate sees both the semantics model and
@@ -19,11 +19,11 @@
 //!
 //! # Roles
 //!
-//! `wire_role` folds an AccessKit role to the wire role the desktop server
-//! would report for it on Windows: the UI Automation control type
-//! `accesskit_windows` 0.35 gives it, read through the desktop server's
-//! control-type table, with the two refinements that server applies (a
-//! password field, a dialog) and the ARIA roles it restores (cells, rows,
+//! `wire_role` folds an AccessKit role to the wire role a client of UI Automation
+//! reads for it on Windows: the UI Automation control type
+//! `accesskit_windows` 0.35 gives it, by its name in ADR-0080's
+//! vocabulary, with the two refinements UI Automation publishes beside it (a
+//! password field, a dialog) and the ARIA roles (cells, rows,
 //! headers, a switch). `native_role` keeps the AccessKit name, so nothing the
 //! fold erases is lost.
 //!
@@ -200,12 +200,10 @@ fn clicks(action: ActionName) -> bool {
 #[cfg(test)]
 const WIRE_ROLE_TRANSCRIBED_FROM: &str = "0.35.3";
 
-/// The wire role the desktop server reports for a node AccessKit publishes as
+/// The wire role a client of UI Automation reads for a node AccessKit publishes as
 /// `role` on Windows: UI Automation's control type for it
-/// (`accesskit_windows` 0.35, `NodeWrapper::control_type`), named by the
-/// desktop server's table (`tools/desktop-mcp`, `uia.rs` `role_of`), with the
-/// ARIA roles that server restores (`role.rs` `role_from_aria`) and its
-/// password and dialog refinements (`uia.rs` `refine_role`).
+/// (`accesskit_windows` 0.35, `NodeWrapper::control_type`) by the name of ADR-0080, with the ARIA roles it
+/// publishes beside that and the refinements of a password field and a dialog.
 ///
 /// The match names every AccessKit role: `accesskit::Role` is not
 /// `#[non_exhaustive]`, so a release that adds one stops this compiling until
@@ -420,10 +418,10 @@ fn reads_selected(node: &NodeRef<'_>) -> bool {
     }
 }
 
-/// The tools that act on `node`, in the order the desktop server lists them:
+/// The tools that act on `node`, in this order:
 /// its UI Automation patterns (`Invoke`, `Toggle`, `Value`, `SelectionItem`,
 /// `ExpandCollapse`, `ScrollItem`), then focus, then the context menu, which
-/// no UI Automation pattern offers and the desktop server never lists.
+/// no UI Automation pattern offers.
 ///
 /// `set_value`, `expand`, `collapse`, `scroll_into_view`, `focus` and
 /// `show_context_menu` are listed only when the node carries the AccessKit
@@ -446,7 +444,7 @@ fn wire_actions(node: &NodeRef<'_>) -> Vec<ActionName> {
         actions.push(ActionName::Select);
     }
     if node.supports_expand_collapse() {
-        // Only the transition the state allows, as the desktop server lists
+        // Only the transition the state allows, as UI Automation lists
         // it; a leaf offers neither.
         match node.data().is_expanded() {
             Some(false) if supports(Action::Expand) => actions.push(ActionName::Expand),
