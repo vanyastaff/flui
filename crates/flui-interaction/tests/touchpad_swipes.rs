@@ -308,3 +308,100 @@ fn an_end_settles_its_own_contest_not_a_newer_one() {
     fixture.send(&swipe(1, TouchpadSwipePhase::End));
     assert_eq!(fixture.lines().last().map(String::as_str), Some("won"));
 }
+
+#[test]
+fn ordinary_close_during_swipe_end_defers_arena_settlement() {
+    for panics_after_close in [false, true] {
+        let fixture = Fixture::new(
+            false,
+            Some(Box::new(move |binding: &Rc<GestureBinding>| {
+                close_gestures(binding, CloseMode::Ordinary);
+                if panics_after_close {
+                    std::panic::panic_any("swipe end closer failed");
+                }
+            })),
+        );
+        fixture.send(&start(1));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            fixture.send(&swipe(1, TouchpadSwipePhase::End));
+        }));
+        if panics_after_close {
+            let payload = result.expect_err("panic after Ordinary close must resume");
+            assert_eq!(
+                payload.downcast_ref::<&str>(),
+                Some(&"swipe end closer failed")
+            );
+            assert_eq!(
+                fixture.lines(),
+                ["1 Start", "1 End"],
+                "preserving retirement must run neither accept nor reject"
+            );
+        } else {
+            result.expect("Ordinary close without panic succeeds");
+            assert_eq!(
+                fixture.lines(),
+                ["1 Start", "1 End", "lost"],
+                "Ordinary close during swipe End must reject via deferred retirement, never accept"
+            );
+        }
+    }
+
+    // Also cover `cancel_touchpad_swipe` (triggered by `cancel_active_pointers`): an Ordinary
+    // close followed by a panic in the `Cancelled` handler must suppress arena `reject_gesture`.
+    {
+        let lane = InteractionLane::try_new().expect("lane");
+        let binding = Rc::new(GestureBinding::new());
+        let log = Log::default();
+        let joiner = Rc::new_cyclic(|this: &Weak<Joiner>| Joiner {
+            membership: ArenaMembership::new(binding.arena().clone(), this.clone()),
+            entry: RefCell::new(None),
+            log: Rc::clone(&log),
+        });
+        let mut set = RecognizerSet::default();
+        set.attach(&joiner);
+        let heard = Rc::clone(&log);
+        let owner = Rc::downgrade(&binding);
+        let target = lane.enter(|| {
+            lane.dispatch_handle()
+                .register_pointer(move |dispatch| {
+                    set.dispatch(dispatch);
+                    if let PointerEvent::TouchpadSwipe(swipe) = dispatch.local {
+                        heard.borrow_mut().push(format!(
+                            "{} {:?}",
+                            swipe.pointer().id.get(),
+                            swipe.phase
+                        ));
+                        if swipe.phase == TouchpadSwipePhase::Cancelled {
+                            let binding = owner.upgrade().expect("binding");
+                            close_gestures(&binding, CloseMode::Ordinary);
+                            std::panic::panic_any("swipe cancel closer failed");
+                        }
+                    }
+                })
+                .expect("target")
+        });
+        lane.enter(|| {
+            binding.handle_pointer_event(&start(1), |_| {
+                let mut path = HitTestResult::new();
+                path.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target.clone()));
+                path
+            });
+        });
+        let payload = lane
+            .enter(|| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    binding.cancel_active_pointers();
+                }))
+            })
+            .expect_err("panic after Ordinary close during cancel_touchpad_swipe must resume");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"swipe cancel closer failed")
+        );
+        assert_eq!(
+            *log.borrow(),
+            ["1 Start", "1 Cancelled"],
+            "cancel_touchpad_swipe must defer arena cleanup when closed mid-cancel"
+        );
+    }
+}

@@ -429,8 +429,8 @@ impl ArenaEntryData {
 
     pub(super) fn prune_departed(&mut self) {
         self.members.retain(|member| member.strong_count() != 0);
-        self.holders.retain(|holder| holder.strong_count() != 0);
         let members = &self.members;
+        self.holders.retain(|holder| contains(members, holder));
         self.admissions
             .retain(|(member, _)| contains(members, member));
         self.requested.retain(|member| contains(members, member));
@@ -559,12 +559,17 @@ impl ArenaEntryData {
             }
             pending.push((member, GestureDisposition::Rejected));
         }
+        self.prune_departed();
         pending
     }
 
     /// Hold the arena open for `member` (delay resolution).
     pub(super) fn hold(&mut self, member: &Member) {
-        if !self.is_resolved && !contains(&self.holders, member) {
+        if !self.is_resolved
+            && member.strong_count() != 0
+            && contains(&self.members, member)
+            && !contains(&self.holders, member)
+        {
             self.holders.push(Weak::clone(member));
         }
     }
@@ -577,7 +582,9 @@ impl ArenaEntryData {
     /// Whether a member that is still there holds the arena open. One that went without letting go
     /// holds nothing: the next drain delivers the sweep it kept.
     pub(super) fn is_held(&self) -> bool {
-        self.holders.iter().any(|holder| holder.strong_count() != 0)
+        self.holders
+            .iter()
+            .any(|holder| holder.strong_count() != 0 && contains(&self.members, holder))
     }
 
     /// Mark an empty contest resolved and clear hold/sweep/claim state so it
