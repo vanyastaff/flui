@@ -1003,6 +1003,12 @@ fn a_pixel_that_shows_ink_through_a_clip_is_never_lost() {
     clipped_ink::a_pixel_that_shows_ink_through_a_clip_is_never_lost();
 }
 
+/// Nor one while a motion track turns or scales the two (ADR-0517).
+#[test]
+fn a_pixel_that_shows_ink_through_a_clip_in_a_motion_is_never_lost() {
+    clipped_ink::a_pixel_that_shows_ink_through_a_clip_in_a_motion_is_never_lost();
+}
+
 /// A blur a clip cuts is spent there, beside ink that has no bound too (ADR-0517).
 #[test]
 fn a_blur_beside_ink_without_a_bound_ends_at_the_clip() {

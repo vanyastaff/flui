@@ -1020,13 +1020,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The raster side samples a track ([ADR-0439](adr/ADR-0439-a-motion-track-is-a-pure-function-of-time-in-the-scene-that-the-raster-side-samples-on-a-cadence-and-the-hit-test-reads-at-the-events-time.md)), while a follower takes its leader's transform at rest ([ADR-0276](adr/ADR-0276-a-follower-takes-its-leaders-full-transform-and-may-hide-with-its-clips.md)). The text travels and its follower waits at the end; an observer reports that end once.
 - The entry closes when a follower outside the track of its leader is resolved from the track sampled for the frame, with a readback of a frame in the middle of a slide.
 
-### A turning track between scales far apart
-
-> **Environments:** all · **Who it hurts:** An application that turns a clipped picture by a motion track between transforms that scale one axis further than the other, about three times each or six times in one · **Parity:** [Quality bar](platform-parity.md#quality-bar)
-
-- A reader of the whole chain, the cull and the footprint of a node, adds three device pixels for a motion track that turns (`Sweep::loose`). A turned pixel that shows what a clip in a child node or a display list left stands up to half a pixel beside it, as many times farther as a map above the track scales the axes apart, and a map below the track takes what the child holds as many times farther as it does, twice over ([ADR-0517](adr/ADR-0517-a-stored-bound-holds-under-any-upright-scale-above-its-node-and-a-blurs-reach-is-kept-beside-it.md)). The two multiply, so the three pixels can be short past a ratio of about six in one map alone, or of about three in one above the track and in one below it together, and a pixel beside the corner of a cut is left stale. A bound a node stores takes the track step by step and is not short. No test pins this miss.
-- The entry closes when the chain's fold carries that distance through a track as `Scope::turned` does, with a case of a track in `a_pixel_that_shows_ink_through_a_clip_is_never_lost`.
-
 ### A partial frame asks about each slot of a long list alone
 
 > **Environments:** all · **Who it hurts:** Apps where a long unclipped list, or a wide grid, holds every row as a boundary, and one repaints · **Parity:** [Quality bar](platform-parity.md#quality-bar)
