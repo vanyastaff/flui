@@ -43,6 +43,8 @@ struct Tailored {
 enum Kind {
     /// A line may end there, with a hyphen.
     Hyphen,
+    /// A line may end there, and shows nothing.
+    Unmarked,
     /// No line ends there.
     Kept,
 }
@@ -59,8 +61,8 @@ impl Breaks {
     pub(super) fn of(paragraph: &ParagraphSpec<'_>, text: &str) -> Self {
         let mut tailored = Vec::new();
         if paragraph.hyphens == Hyphens::Auto {
-            hyphenation::places(paragraph, text, |byte| {
-                tailored.extend(Tailored::new(byte, Kind::Hyphen));
+            hyphenation::places(paragraph, text, |byte, kind| {
+                tailored.extend(Tailored::new(byte, kind));
             });
         }
         let of_hyphens = tailored.len();
@@ -117,7 +119,7 @@ impl Breaks {
                 };
                 let byte = place.byte as usize;
                 told.next_if_eq(&byte);
-                if place.kind == Kind::Hyphen {
+                if place.kind != Kind::Kept {
                     return Some(byte);
                 }
             }
@@ -137,7 +139,7 @@ impl Breaks {
             after_hard_break = is_hard_break;
             while let Some(place) = tailored.next_if(|place| place.byte as usize <= byte) {
                 if asked && place.byte as usize == byte {
-                    places.push((pairs, place.kind == Kind::Hyphen));
+                    places.push((pairs, place.kind != Kind::Kept));
                 }
             }
             if tailored.peek().is_none() {
@@ -190,9 +192,9 @@ impl Told {
 /// Tells `found` the places UAX #14 lets a line of `text` end at and `word_break` does not, in order.
 ///
 /// Where Korean is broken at its spaces, UAX #14 (LB27) has its syllables taken for the letters of an
-/// alphabet. That keeps a bracket or a particle on the line of its word (`한국(韓國)은`), which the
-/// segmenter's `keep-all` parts, and it lets a line end between a syllable and an ideograph, which
-/// `keep-all` does not.
+/// alphabet, so that a bracket or a particle stays on the line of its word (`한국(韓國)은`), which the
+/// segmenter's `keep-all` parts. That lets a line end between a syllable and an ideograph, which `keep-all`
+/// does not, and beside the brackets of East Asian width (`《기생충》은`), which neither keeps.
 fn kept_places(word_break: WordBreak, text: &str, mut found: impl FnMut(usize)) {
     // A line ends inside a word only beside a character past them.
     const FIRST_HANGUL: char = '\u{1100}';
@@ -213,18 +215,35 @@ fn kept_places(word_break: WordBreak, text: &str, mut found: impl FnMut(usize)) 
     for place in line_segmenter().segment_str(text) {
         while of_letters.next_if(|&other| other < place).is_some() {}
         while of_words.next_if(|&other| other < place).is_some() {}
-        let beside_hangul = || {
-            let before = text[..place].chars().next_back();
-            let after = text[place..].chars().next();
-            before.into_iter().chain(after).any(is_hangul)
-        };
+        let before = text[..place].chars().next_back();
+        let after = text[place..].chars().next();
         let is_in_a_word = of_letters.peek() != Some(&place)
             || of_words.peek() != Some(&place)
-                && (word_break == WordBreak::KeepAll || beside_hangul());
+                && (word_break == WordBreak::KeepAll
+                    || before.into_iter().chain(after).any(is_hangul))
+            || before.zip(after).is_some_and(|(before, after)| {
+                is_hangul(before) && closes_or_opens(after)
+                    || closes_or_opens(before) && is_hangul(after)
+            });
         if is_in_a_word {
             found(place);
         }
     }
+}
+
+/// Whether `c` belongs to the word beside it: a bracket or a quotation mark, or what ends a sentence and
+/// may be of a name (`야후!`).
+fn closes_or_opens(c: char) -> bool {
+    use icu_properties::props::GeneralCategory as Category;
+    let category = Properties::get(c).general_category();
+    matches!(c, '!' | '?' | '！' | '？')
+        || matches!(
+            category,
+            Category::OpenPunctuation
+                | Category::ClosePunctuation
+                | Category::InitialPunctuation
+                | Category::FinalPunctuation
+        )
 }
 
 fn is_hangul(c: char) -> bool {

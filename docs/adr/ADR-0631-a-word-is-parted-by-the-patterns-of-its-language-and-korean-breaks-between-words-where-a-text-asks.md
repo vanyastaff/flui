@@ -43,7 +43,7 @@ Chosen: option 1.
 ### §1. One list of places
 
 `parley_text::breaks::Breaks` is found once where a text is shaped and kept with the shaping. It holds the places
-where a line may end though UAX #14 forbids it, with a hyphen (`Hyphen`), and those where it may not though UAX #14
+where a line may end though UAX #14 forbids it, with a hyphen (`Hyphen`) or with nothing (`Unmarked`), and those where it may not though UAX #14
 allows it (`Kept`). The text itself is not changed, so no offset is.
 
 Parley has `set_line_break_override`, a function of the two characters beside a place and not of where it is. It is
@@ -63,8 +63,8 @@ and an application in the three languages would have to choose by language for e
 all of it. Apple's text system has the same rule as `NSLineBreakStrategyHangulWordPriority`.
 
 Hangul is taken for the letters of an alphabet, as LB27 of UAX #14 has it for Korean broken at its spaces. So a bracket
-and a particle stay with their word: `K팝(대중음악)을` is one, where the `keep-all` of ICU4X lets a line end before and
-after the brackets.
+and a particle stay with their word, those of East Asian width too: `K팝(대중음악)을` and `《기생충》은` are one word each,
+where the `keep-all` of ICU4X lets a line end before and after the brackets.
 
 A word wider than its line is cut under each of them.
 
@@ -79,14 +79,18 @@ anything. They are compiled in by a feature, both off by default:
 | Feature | Languages | Added to a release binary, x86-64 Linux |
 |---|---|---|
 | `english-hyphenation` | English | 36 KB, 27 KB packed by gzip |
-| `hyphenation` | 47, English among them | 1.18 MB, 0.85 MB packed |
+| `hyphenation` | 48, English among them | 1.18 MB, 0.85 MB packed |
 
 An application of a few languages takes the first and turns on their features of `hypher` in its own manifest. Without a
 feature, or for a language without patterns, `Auto` is `Manual`.
 
 A word stays whole where parting it misleads or its author had a say: one under five letters, in a camel-case name,
-beside a digit, with a soft hyphen, U+200B or U+2060 of its own, and each part of an address (`https://…`, `a.b@c`,
+beside a digit, with a soft hyphen, U+200B or U+2060 of its own, with an accent written apart from its letter
+(U+0301; no pattern has one), and each part of an address (`https://…`, `a.b@c`,
 `path/to/file`, `snake_case`).
+
+A word is letters of one script: between two (`한국company`) a line ends by UAX #14, with no hyphen. The scripts of
+India part a word with nothing to show it, as `hypher` says of its language, and so does a line of them.
 
 ### §4. The hyphen
 
@@ -106,7 +110,8 @@ card.
 - Good, because selection, links, search and semantics know nothing of a parted word.
 - Good, because a text that asks for neither holds one empty pointer more (8 bytes) and does no work.
 - Bad, because a text parted by `Auto` is broken by Parley at each width that moves its lines: the table of line ends
-  leaves out a line that shows a hyphen, as it did for a soft one ([gaps](../gaps.md)).
+  leaves out a line that shows a hyphen, as it did for a soft one ([gaps](../gaps.md)). A paragraph of 2 900 letters takes
+  0.62 ms a width in place of 0.04, and 1.5 ms to lay out first in place of 0.55 (x86-64, optimized tests).
 - Bad, because the letters beside a break stay as they were shaped: a spelling that changes there (Hungarian `ssz`, old
   German `ck`) is not made, and the hyphen Czech and Polish repeat on the next line is not either.
 - Bad, because nothing limits how many lines in a row end with a hyphen, and a balanced text may part a word to even its
@@ -118,7 +123,8 @@ card.
 
 - `hyphenation`: `a_parted_word_shows_the_hyphen_it_would_have_written` holds a parted text to the one with its hyphens
   written, glyph for glyph, over widths and alignments; `a_dragged_text_is_parted_as_a_fresh_one`;
-  `a_word_is_parted_by_its_language`; `a_word_is_parted_beside_a_box`.
+  `a_word_is_parted_by_its_language`; `a_word_is_parted_beside_a_box`;
+  `a_word_beside_another_script_is_parted_alone`; `a_word_of_an_indian_script_is_parted_without_a_hyphen`.
 - `word_break`: `a_line_of_korean_ends_between_words`,
   `chinese_and_japanese_break_between_ideographs_where_hangul_is_kept`, `korean_is_kept_past_hard_breaks_and_a_box`.
 - `parley_text::breaks::hyphenation`: `an_address_a_name_and_a_word_its_author_parted_stay_whole`.

@@ -7,7 +7,7 @@
 use flui_foundation::geometry::{Offset, Size};
 use flui_painting::typography::{
     Hyphens, InlineSpan, PlaceholderAlignment, PlaceholderDimensions, PlaceholderSpan, TextAlign,
-    TextIndent, TextLanguage, TextOverflow, TextPosition, TextSpan, TextStyle,
+    TextIndent, TextLanguage, TextOverflow, TextPosition, TextSpan, TextStyle, WordBreak,
 };
 use flui_painting::{
     Invalidation, TextConstraints, TextContext, TextMeasurement, TextPainter, TextSizing,
@@ -316,4 +316,55 @@ fn a_text_is_kept_apart_from_the_same_one_that_is_not_parted() {
             "{hyphens:?}: {shown}"
         );
     }
+}
+
+/// A word beside another script is parted as it is alone, with no hyphen between the two, where a line
+/// ends without one; and what comes after is parted and kept as asked.
+#[test]
+fn a_word_beside_another_script_is_parted_alone() {
+    let mut ctx = TextContext::new(&fonts());
+    let text = "한국company international 대한민국의 中国phone";
+    let mut set = hyphenated(TextSpan::new(text), "en").with_word_break(WordBreak::KeepHangul);
+    let narrowest = set.min_intrinsic_width(&mut ctx).expect("measures");
+    let mut ends = Vec::new();
+    for step in 0..60 {
+        let width = narrowest + f64::from(step) * 5.0;
+        set.layout(&mut ctx, 0.0, width).expect("lays out");
+        ends.extend(set.line_metrics().iter().map(|line| line.end_index));
+        let mut alone = keeping_nothing(&fonts());
+        let mut fresh = hyphenated(TextSpan::new(text), "en");
+        fresh.set_word_break(WordBreak::KeepHangul);
+        fresh.layout(&mut alone, 0.0, width).expect("lays out");
+        let lines = |painter: &TextPainter| format!("{:?}", painter.line_metrics());
+        assert_eq!(lines(&set), lines(&fresh), "{width}");
+    }
+    let at = str::len;
+    assert!(ends.contains(&at("한국company interna")), "{ends:?}");
+    let korean = at("한국company international ");
+    assert!(ends.contains(&korean), "{ends:?}");
+    let inside = korean + 1..korean + "대한민국의".len();
+    assert!(!ends.iter().any(|end| inside.contains(end)), "{ends:?}");
+
+    // Between the ideograph and the word the line ends as it did, and shows nothing.
+    let mut beside = hyphenated(TextSpan::new("中国phone"), "en");
+    let width = width_of("phone", &mut ctx) + 0.01;
+    beside.layout(&mut ctx, 0.0, width).expect("lays out");
+    assert_eq!(beside.line_metrics()[0].end_index, "中国".len());
+    assert_eq!(inked(&beside).len(), "中国phone".chars().count());
+}
+
+/// The scripts of India part a word and show nothing there.
+#[test]
+fn a_word_of_an_indian_script_is_parted_without_a_hyphen() {
+    let mut ctx = TextContext::new(&fonts());
+    let word = "தமிழ்நாடு";
+    let first = hyphenated(TextSpan::new("தமிழ்"), "ta");
+    let width = first.max_intrinsic_width(&mut ctx).expect("measures") + 0.01;
+    let mut parted = hyphenated(TextSpan::new(word), "ta");
+    parted.layout(&mut ctx, 0.0, width).expect("lays out");
+    assert_eq!(parted.line_metrics()[0].end_index, "தமிழ்".len());
+
+    let mut by_hand = hyphenated(TextSpan::new("தமிழ்\nநாடு"), "ta");
+    by_hand.layout(&mut ctx, 0.0, width).expect("lays out");
+    assert_eq!(inked(&parted), inked(&by_hand));
 }

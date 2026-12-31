@@ -288,11 +288,11 @@ fn a_text_shows_or_hides_the_hyphen_it_breaks_at() {
 /// application, and a change around it lays the text out again.
 #[test]
 fn a_text_breaks_its_words_as_the_breaks_around_it_say() {
-    const KOREAN: &str = "대한민국의 국어";
+    const KOREAN: &str = "국어 대한민국";
     let ambient = |word_break| {
         let styled = DefaultTextStyle::new(TextStyle::new(), Text::new(KOREAN));
         let breaks = DefaultTextBreaks::new(styled).word_break(word_break);
-        page(breaks.hyphens(Hyphens::Hidden), 60.0, 100.0)
+        page(breaks.hyphens(Hyphens::Hidden), 35.0, 100.0)
     };
     let of_paragraph = |t: &mut Tester| {
         let mut all = t.frame().read_all::<RenderParagraph, _>(|paragraph| {
@@ -304,10 +304,10 @@ fn a_text_breaks_its_words_as_the_breaks_around_it_say() {
     };
     let mut t = Tester::mount(ambient(WordBreak::Normal));
     let (first, ..) = of_paragraph(&mut t);
-    assert!(first < "대한민국의 ".len(), "{first}");
+    assert!(first > "국어 ".len(), "{first}");
     t.replace_root(ambient(WordBreak::KeepHangul));
     t.settle();
-    let kept = ("대한민국의 ".len(), WordBreak::KeepHangul, Hyphens::Hidden);
+    let kept = ("국어 ".len(), WordBreak::KeepHangul, Hyphens::Hidden);
     assert_eq!(of_paragraph(&mut t), kept);
     t.finish();
 
@@ -317,7 +317,7 @@ fn a_text_breaks_its_words_as_the_breaks_around_it_say() {
     let breaks = DefaultTextBreaks::new(own)
         .word_break(WordBreak::Normal)
         .hyphens(Hyphens::Hidden);
-    let mut t = Tester::mount(page(breaks, 60.0, 100.0));
+    let mut t = Tester::mount(page(breaks, 35.0, 100.0));
     let (_, word_break, hyphens) = of_paragraph(&mut t);
     assert_eq!((word_break, hyphens), (WordBreak::KeepAll, Hyphens::Manual));
     t.finish();

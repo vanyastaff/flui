@@ -801,14 +801,14 @@ fn hiding_a_hyphen_lays_the_paragraph_out_again() {
 #[test]
 fn keeping_the_words_of_korean_lays_the_paragraph_out_again() {
     let first_line = |paragraph: RenderParagraph| {
-        let run = shown(paragraph, Size::new(60.0, 100.0));
+        let run = shown(paragraph, Size::new(35.0, 100.0));
         of_paragraph(&run, |paragraph| {
             paragraph.painter().line_metrics()[0].end_index
         })
     };
-    let of = || RenderParagraph::new(TextSpan::new("대한민국의 국어"), TextDirection::Ltr);
-    let word = "대한민국의 ".len();
-    assert!(first_line(of()) < word);
+    let of = || RenderParagraph::new(TextSpan::new("국어 대한민국"), TextDirection::Ltr);
+    let word = "국어 ".len();
+    assert!(first_line(of()) > word);
     assert_eq!(
         first_line(of().with_word_break(WordBreak::KeepHangul)),
         word

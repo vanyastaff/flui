@@ -10,7 +10,7 @@ use flui_painting::{
     TextSizing,
 };
 
-const KOREAN: &str = "대한민국의 국어는 한국어이다. 2026년에 K팝(대중음악)을 듣는 親한국파";
+const KOREAN: &str = "대한민국의 국어는 한국어이다. 2026년에 K팝(대중음악)을 듣는 親한국파, 《기생충》은 야후!는 50%로";
 const CHINESE: &str = "文字處理的基本單位是字";
 const JAPANESE: &str = "今日はとても良い天気です";
 

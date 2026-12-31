@@ -121,7 +121,7 @@ flui = { path = "…" }
 | `southeast-asian-words` | off | the dictionaries of Thai, Lao, Khmer and Burmese (1.0 MB): lines end between words, and a word can be selected |
 | `chinese-japanese-words` | off | the dictionary of Chinese and Japanese (2.0 MB): a double tap selects a word in place of a character |
 | `english-hyphenation` | off | the patterns `Hyphens::Auto` parts the words of English by (27 KB) |
-| `hyphenation` | off | those of 47 languages, English among them (1.2 MB) |
+| `hyphenation` | off | those of 48 languages, English among them (1.2 MB) |
 | `serde` | off | serialization for supported geometry, painting, locale, layout, interaction, and animation values |
 | `animation-diagnostics` | off | structured animation transition events and CPU spans through `tracing`; devtools `profiling` also enables them |
 | `native` | off | `flui::native`, the escape hatch: `with_window` and what one operating system's windows offer beyond the window contract (`flui::native::windows`, `flui::native::macos`, Liquid Glass among it); Evolving, not Stable |

@@ -192,7 +192,7 @@ southeast-asian-words = []
 chinese-japanese-words = []
 
 # english-hyphenation, hyphenation: the patterns that part words with a hyphen where `Hyphens::Auto` asks
-# (ADR-0631 §3), of English alone (27 KB) or of the 47 languages `hypher` has (1.2 MB). An application of
+# (ADR-0631 §3), of English alone (27 KB) or of the 48 languages `hypher` has (1.2 MB). An application of
 # a few languages names `english-hyphenation` and turns on those features of `hypher` itself.
 english-hyphenation = ["dep:hypher"]
 hyphenation = ["english-hyphenation", "hypher/full"]

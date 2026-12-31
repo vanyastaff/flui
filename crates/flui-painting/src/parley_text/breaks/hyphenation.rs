@@ -1,12 +1,15 @@
 //! Where the words of a text are parted with a hyphen, by the patterns of their language
 //! (ADR-0631 §3).
 
+use super::Kind;
 use crate::parley_text::shape::ParagraphSpec;
 
-/// Tells `found` the places a word of `paragraph`, whose spans hold `text`, may be parted at, in order.
+/// Tells `found` the places a word of `paragraph`, whose spans hold `text`, may be parted at, in order, and
+/// what is shown there.
 /// A build without patterns has none.
 #[cfg(not(feature = "english-hyphenation"))]
-pub(super) fn places(_paragraph: &ParagraphSpec<'_>, _text: &str, _found: impl FnMut(usize)) {}
+pub(super) fn places(_paragraph: &ParagraphSpec<'_>, _text: &str, _found: impl FnMut(usize, Kind)) {
+}
 
 #[cfg(feature = "english-hyphenation")]
 pub(super) use patterns::places;
@@ -16,10 +19,10 @@ mod patterns {
     use std::ops::Range;
 
     use hypher::Lang;
-    use icu_properties::props::GraphemeClusterBreak;
+    use icu_properties::props::{GraphemeClusterBreak, Script};
     use parley_data::Properties;
 
-    use super::ParagraphSpec;
+    use super::{Kind, ParagraphSpec};
     use crate::typography::{TextLanguage, TextStyle};
 
     /// The shortest word that is parted, in characters: a hyphen takes the room of one.
@@ -28,11 +31,16 @@ mod patterns {
     pub(in crate::parley_text::breaks) fn places(
         paragraph: &ParagraphSpec<'_>,
         text: &str,
-        mut found: impl FnMut(usize),
+        mut found: impl FnMut(usize, Kind),
     ) {
         for (stretch, language) in stretches(paragraph) {
             let Some(patterns) = language.and_then(patterns_of) else {
                 continue;
+            };
+            // The scripts of India part a word with nothing to show it.
+            let kind = match patterns.hyphenation_character() {
+                Some(_) => Kind::Hyphen,
+                None => Kind::Unmarked,
             };
             for word in words(&text[stretch.clone()]) {
                 let start = stretch.start + word.start;
@@ -41,7 +49,7 @@ mod patterns {
                 for part in hypher::hyphenate(word, patterns) {
                     at += part.len();
                     if word[at..].chars().next().is_some_and(|next| !extends(next)) {
-                        found(start + at);
+                        found(start + at, kind);
                     }
                 }
             }
@@ -49,11 +57,7 @@ mod patterns {
     }
 
     fn patterns_of(language: TextLanguage) -> Option<Lang> {
-        match language.two_letters()? {
-            // Both written forms of Norwegian are parted by one set.
-            [b'n', b'b' | b'n'] => Lang::from_iso(*b"no"),
-            code => Lang::from_iso(code),
-        }
+        Lang::from_iso(language.two_letters()?)
     }
 
     /// The stretches of the text in one language each, in order.
@@ -89,16 +93,30 @@ mod patterns {
     fn words(text: &str) -> impl Iterator<Item = Range<usize>> {
         let tokens = text.split_whitespace().filter(|token| !is_address(token));
         tokens
-            .flat_map(|token| {
-                token
-                    .split(|c| !is_of_a_word(c))
-                    .map(move |word| (token, word))
-            })
+            .flat_map(|token| of_one_script(token).map(move |word| (token, word)))
             .filter(|(token, word)| may_be_parted(token, word))
             .map(|(_, word)| {
                 let start = offset_in(text, word);
                 start..start + word.len()
             })
+    }
+
+    /// The stretches of `token` that are letters of one script. A line may end between two scripts
+    /// already (`한국company`), and shows no hyphen there.
+    fn of_one_script(token: &str) -> impl Iterator<Item = &str> {
+        let mut rest = token;
+        std::iter::from_fn(move || {
+            rest = rest.trim_start_matches(|c| !is_of_a_word(c));
+            let mut script = None;
+            let is_past = |c: char| {
+                let own = Properties::get(c).script();
+                let has_one = !matches!(own, Script::Common | Script::Inherited);
+                !is_of_a_word(c) || has_one && *script.get_or_insert(own) != own
+            };
+            let (word, after) = rest.split_at(rest.find(is_past).unwrap_or(rest.len()));
+            rest = after;
+            (!word.is_empty()).then_some(word)
+        })
     }
 
     /// Where `part`, a slice of `whole`, starts in it.
@@ -170,8 +188,7 @@ mod patterns {
 
         #[test]
         fn a_word_is_parted_where_nothing_forbids_it() {
-            let text =
-                "The internationalisation, of well-established SEHENSWÜRDIGKEITEN (naïveté).";
+            let text = "The internationalisation, of well-established SEHENSWÜRDIGKEITEN (naïveté) 한국company galaxy폰.";
             let found: Vec<_> = words(text).map(|word| &text[word]).collect();
             assert_eq!(
                 found,
@@ -179,7 +196,9 @@ mod patterns {
                     "internationalisation",
                     "established",
                     "SEHENSWÜRDIGKEITEN",
-                    "naïveté"
+                    "naïveté",
+                    "company",
+                    "galaxy"
                 ]
             );
         }
