@@ -396,20 +396,6 @@ pub(crate) fn a_pixel_that_shows_ink_through_a_clip_is_never_lost() {
 /// third, is damaged when the ink is painted again or goes, and met by a cull, at every place of the motion:
 /// a patch holds whatever tick shows it. However far the maps above the track and below it scale the
 /// axes apart, and where a clip inside the track cuts what the first left once more.
-///
-/// Red-check: a clip in a motion cuts where the motion is told from alone
-/// ```diff
-/// src/scene/geometry/chain.rs
-/// -                    let past = self.carried + self.spans;
-/// +                    let past = self.carried;
-/// ```
-///
-/// Red-check: so does one above an effect that goes
-/// ```diff
-/// src/scene/geometry/chain.rs
-/// -            Link::Clip(..) => ctms.push((ctm, carried + spans)),
-/// +            Link::Clip(..) => ctms.push((ctm, carried)),
-/// ```
 pub(crate) fn a_pixel_that_shows_ink_through_a_clip_in_a_motion_is_never_lost() {
     let goals = Goals::new();
     let thrice = goals.must_times(20, "a second clip cuts what shows");

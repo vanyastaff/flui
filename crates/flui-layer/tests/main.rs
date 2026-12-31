@@ -1004,6 +1004,20 @@ fn a_pixel_that_shows_ink_through_a_clip_is_never_lost() {
 }
 
 /// Nor one while a motion track turns or scales the two (ADR-0517).
+///
+/// Red-check: a clip in a motion cuts where the motion is told from alone
+/// ```diff
+/// src/scene/geometry/chain.rs
+/// -                    let past = self.carried + self.spans;
+/// +                    let past = self.carried;
+/// ```
+///
+/// Red-check: so does one above an effect that goes
+/// ```diff
+/// src/scene/geometry/chain.rs
+/// -            Link::Clip(..) => ctms.push((ctm, carried + spans)),
+/// +            Link::Clip(..) => ctms.push((ctm, carried)),
+/// ```
 #[test]
 fn a_pixel_that_shows_ink_through_a_clip_in_a_motion_is_never_lost() {
     clipped_ink::a_pixel_that_shows_ink_through_a_clip_in_a_motion_is_never_lost();
