@@ -31,6 +31,9 @@ mod slot_index;
 #[path = "sequence.rs"]
 mod sequence;
 
+#[path = "reached.rs"]
+mod reached;
+
 #[path = "short_sort.rs"]
 mod short_sort;
 

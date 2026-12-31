@@ -5,14 +5,13 @@ use std::cell::RefCell;
 
 use flui_sdk::animation::MotionPolicy;
 use flui_sdk::foundation::{ChangeNotifier, CreationSite};
+use flui_sdk::scheduler::PostFrameHandle;
 use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, EventContext};
 use flui_sdk::widgets::{Action, ActionOutcome, Actions, PageController, PageView};
 
-use crate::tab_controller::{
-    DefaultTabController, PagerAttachment, PagerSuspender, TabController, TabStep,
-};
+use crate::tab_controller::{DefaultTabController, PagerAttachment, TabController, TabStep};
 
 /// A [`TabController`]-synced pager: one page per tab, swiped or switched
 /// by the controller (see [`TabBarView`]'s docs).
@@ -127,22 +126,24 @@ impl std::fmt::Debug for TabBarView {
 /// and the pager attached to it.
 pub struct TabBarViewState {
     attached: RefCell<Option<(TabController, PagerAttachment)>>,
+    post_frame: Option<PostFrameHandle>,
 }
 
 impl std::fmt::Debug for TabBarViewState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TabBarViewState")
             .field("attached", &self.attached.borrow())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 impl StatefulView for TabBarView {
     type State = TabBarViewState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         TabBarViewState {
             attached: RefCell::new(None),
+            post_frame: ctx.post_frame_handle(),
         }
     }
 }
@@ -168,13 +169,13 @@ impl TabBarViewState {
     /// The pager attached to `resolved`, attaching anew when the controller
     /// identity changed. Called only for a view that passed its length check,
     /// so a failed build never leaves a claim on the controller.
-    fn pager_for(&self, resolved: &TabController) -> (PageController, PagerSuspender) {
+    fn pager_for(&self, resolved: &TabController) -> PageController {
         let current = self
             .attached
             .borrow()
             .as_ref()
             .filter(|(controller, _)| controller == resolved)
-            .map(|(_, attachment)| (attachment.pager().clone(), attachment.suspender()));
+            .map(|(_, attachment)| attachment.pager().clone());
         if let Some(current) = current {
             return current;
         }
@@ -184,65 +185,13 @@ impl TabBarViewState {
         // to its owned source, which notifies its listeners.
         let displaced = self.attached.borrow_mut().take();
         drop(displaced);
-        let attachment = resolved.attach_pager().expect(
+        let attachment = resolved.attach_pager(self.post_frame.clone()).expect(
             "TabBarView: this TabController already drives another mounted TabBarView — a \
              controller's position has one source, so give each TabBarView its own controller",
         );
-        let current = (attachment.pager().clone(), attachment.suspender());
+        let current = attachment.pager().clone();
         *self.attached.borrow_mut() = Some((resolved.clone(), attachment));
         current
-    }
-}
-
-/// A transparent wrapper around the first page that tells the controller when
-/// the view is being removed. Unmounting runs deepest first, so a page hears
-/// of it before the scrollable above it stops the pager's activity; that stop
-/// is then not mistaken for the user letting go of a drag.
-#[derive(Clone, StatefulView)]
-struct LeaveGate {
-    child: BoxedView,
-    suspender: PagerSuspender,
-}
-
-impl std::fmt::Debug for LeaveGate {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LeaveGate").finish_non_exhaustive()
-    }
-}
-
-struct LeaveGateState {
-    suspender: PagerSuspender,
-}
-
-impl StatefulView for LeaveGate {
-    type State = LeaveGateState;
-
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        LeaveGateState {
-            suspender: self.suspender.clone(),
-        }
-    }
-}
-
-impl ViewState<LeaveGate> for LeaveGateState {
-    fn did_update_view(&mut self, _old: &LeaveGate, new: &LeaveGate) {
-        self.suspender = new.suspender.clone();
-    }
-
-    fn deactivate(&mut self) {
-        self.suspender.set(true);
-    }
-
-    fn activate(&mut self) {
-        self.suspender.set(false);
-    }
-
-    fn dispose(&mut self) {
-        self.suspender.set(true);
-    }
-
-    fn build(&self, view: &LeaveGate, _ctx: &dyn BuildContext) -> impl IntoView {
-        view.child.clone()
     }
 }
 
@@ -272,17 +221,9 @@ impl ViewState<TabBarView> for TabBarViewState {
 
         // The claim comes first: a refused view must not change the policy
         // of the view that holds the controller.
-        let (pager, suspender) = self.pager_for(&controller);
+        let pager = self.pager_for(&controller);
         controller.set_reduce_pager(MediaQuery::motion_of(ctx) == Some(MotionPolicy::Reduce));
-        let mut pages = view.children.clone();
-        if let Some(first) = pages.first_mut() {
-            *first = LeaveGate {
-                child: first.clone(),
-                suspender,
-            }
-            .into_view()
-            .boxed();
-        }
+        let pages = view.children.clone();
         Actions::new(PageView::new(controller.step_alternatives(), pages).controller(pager))
             .action(TabStepAction { controller })
     }

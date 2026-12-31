@@ -795,6 +795,8 @@ impl AppConfig {
         mut self,
         make: impl Fn() -> H + 'static,
     ) -> Self {
+        // A hook may lend a scene that a library recorded with a framework of its own.
+        flui_painting::DisplayList::accept_from_other_images();
         self.dev_scene = Some(DevSceneFactory::new(make));
         self
     }

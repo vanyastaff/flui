@@ -5,7 +5,7 @@
 [app_type_title]
 allocated_bytes = 19092
 allocations = 202
-elements = 676
+elements = 650
 instructions = 636555
 reallocations = 4
-render_objects = 335
+render_objects = 309

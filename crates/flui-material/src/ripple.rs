@@ -1,5 +1,5 @@
 //! Material 3 press feedback: the state layer and the ripple an [`InkWell`](crate::InkWell)
-//! paints under its child.
+//! paints under its child or over it.
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -1055,7 +1055,7 @@ impl Indication {
     }
 }
 
-/// Paints an [`Indication`] under the well's child, clipped to its shape.
+/// Paints an [`Indication`] in the well's box, clipped to its shape.
 #[derive(Debug)]
 pub(crate) struct IndicationPainter {
     pub(crate) indication: Rc<Indication>,
@@ -1092,10 +1092,5 @@ impl CustomPainter for IndicationPainter {
 
     fn motion_settled(&self, at: TrackTime) {
         self.indication.motion_settled(at);
-    }
-
-    /// The feedback is decoration: hits belong to the child and the well.
-    fn hit_test(&self, _position: flui_sdk::geometry::Offset) -> Option<bool> {
-        Some(false)
     }
 }

@@ -14,8 +14,8 @@
   the picture of a 3D scene is drawn in the pass of the page, and so is what a mask cuts, and a draw under a mode that
   reads what is under it is a layer of that draw, and so is a program that masks a layer under such a mode
 - **Revised:** 2026-12-31: §4, the filters of a segment share their passes whatever their steps, but for a program, a map
-  after another step, and a map before a blur that reads past an edge, and the quad that shows a layer applies all of its
-  colour filters
+  after another step, and a map before a blur that reads past an edge, what they read is laid out in tiles, and the quad
+  that shows a layer applies all of its colour filters
 - **Superseded-by:**
   - [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for the SSAA tile it counts among the pool paths and the targets the graph needs: the tile is deleted, and the multisample attachments are held by a cache of their own, outside the graph (ADR-0454 §3)
   - [ADR-0458](ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md) for §1's owner of `FrameGraph` only: `replay::ReplayResources`, owned by `FramePainter` beside `GpuResources`, replaces `GpuResources` (ADR-0458 §3 M12)
@@ -283,7 +283,7 @@ that more than half of one sheet, and more than 131 072 texels, would lie empty.
 **The filters one segment shows share their passes.** Pictures under chains of blurs, dilations, erosions, colour
 matrices and tables of colours, a map of an image filter or the camera of a turned layer (ADR-0437 §2) first among
 them where there is one, go through their steps side by side
-(`record::filter_sheet`): what they hold is drawn in one pass, in one texture where the pictures lie apart, and each
+(`record::filter_sheet`): what they hold is drawn in one pass, in one texture where they fit it, and each
 pass of the filters writes one sheet with a tile for every picture, laid out like the shadows' (`record::sheet_layout`).
 A tile is a draw of its own, with its pipeline and its uniforms, so pictures of any sigma, tile mode and map share: one
 whose filter takes fewer passes is done in the first of them. Past the first pass of a blur the shader clamps its reads
@@ -295,10 +295,22 @@ texture; one with a map after another step, which would read past the tile that 
 blur whose tile mode reads past an edge, where the layer has to end with its texture, so that the map gives the blur a
 whole colour to carry on.
 What a picture of no other filter blurs has a texture without the
-margin a kernel reaches: past it a decal blur reads transparency. A picture is held against the four latest inputs,
-and joins one of up to 256 by the rule of layers, where none draws on a pixel another reads. The inputs of a sheet
-hold no more pixels together than the attachment, the empty ones between pictures counted, or are one, and each may
-be a quarter longer than it up to 2048 texels, which every device holds, since what comes near a camera is spread past the edges of the window: the picture
+margin a kernel reaches: past it a decal blur reads transparency.
+
+What the filters of a sheet read is laid out in tiles as well (`filter_sheet::pack_inputs`), so pictures on each other
+share a texture, and pictures far apart one with little empty in it. Once the lists of the frame are joined, the draws of
+each picture are cut to the pixels its filter reads and moved to a tile by whole pixels, with their scissors and the
+shapes that cut them (`DrawSegment::append_moved`), as the draws of a kept chunk move when it scrolls. So a tile holds
+what the picture's own texture would, within the rounding of an `f32`, and the noise of a gradient, which goes by the pixel.
+A segment that has no room for a picture, by its clips or its stops, begins another texture there.
+Some keep the place they are drawn at: a picture with items of its own (a group, or a filter in it), one a mask or a hard shape cuts
+(or that some device mixes by a mask, as one under `Plus` that a clip cuts),
+one that shows a content or reads what is under it, and one that begins more than 2^19 pixels away, where a move rounds by more. Such a one is held against
+the four latest inputs, and joins one of up to 256 by the rule of layers, where none draws on a pixel another reads. The pictures of a sheet
+hold no more pixels together than the attachment, or are one: of a picture that moves the pixels its filter reads count, of the others the
+whole texture, the empty ones between them too. What is left empty between tiles is not counted: the layout keeps it under what they
+hold, or the price of a pass, but where a full segment refuses some, whose tiles stay empty. An input of those that stay may
+be a quarter longer than the attachment up to 2048 texels, which every device holds, since what comes near a camera is spread past the edges of the window: the picture
 past that begins another sheet, which the same segment shows.
 
 A page of 24 cards that fade in is two passes, with the ground under them and the labels between, in
@@ -313,7 +325,8 @@ the arenas of every segment, where one segment has its runs joined
 joined, which keeps every texture bound at once; and joining while recording, since a part of the
 scene that faults is taken back by its place in the order. One pass kept open over two segments with
 arenas of their own was rejected too: every buffer of the second has to be written before the pass
-begins, and the runs of the two stay apart.
+begins, and the runs of the two stay apart. So was a viewport for each picture of a sheet in place of moving its draws,
+for the same reason, and letting a sheet hold more texels than the attachment, which pays for the passes in memory.
 
 ### Consequences
 

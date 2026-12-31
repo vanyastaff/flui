@@ -1,7 +1,7 @@
 //! [`ThemeData`] — the value [`crate::Theme`] publishes to a subtree.
 
 use flui_sdk::geometry::EdgeInsets;
-use flui_sdk::painting::styling::{BorderRadius, BorderSide, BoxDecoration, Color};
+use flui_sdk::painting::styling::{BorderRadius, BorderSide, Color, DecorationGeometry};
 use flui_sdk::painting::typography::TextStyle;
 use flui_sdk::platform::Brightness;
 use flui_sdk::rendering::objects::FocusRingStyle;
@@ -696,7 +696,7 @@ pub struct RadioThemeData {
 pub struct DataTableThemeData {
     /// Overrides the table's background/border decoration. Defaults to no
     /// decoration.
-    pub decoration: Option<BoxDecoration>,
+    pub decoration: Option<DecorationGeometry>,
     /// Overrides the data rows' background color, per state (`Selected`
     /// resolves the M3 default: `colorScheme.primary` at 8% opacity).
     pub data_row_color: Option<StateColor>,

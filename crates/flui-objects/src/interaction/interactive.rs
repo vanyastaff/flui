@@ -15,16 +15,20 @@
 //! Like its parts, it stores only data-plane identities (ADR-0027): the
 //! handlers live with the element that owns it.
 
+use std::rc::Rc;
+
 use flui_foundation::inspect::{Fields, Inspect};
+use flui_rendering::delegates::CustomPainter;
 use flui_rendering::layout::{Hit, Hooks, Render, RenderConfig, Through};
 
-use super::{FocusRingStyle, RenderListener, RenderMouseRegion};
+use super::drawing::Drawing;
+use super::{FocusRingStyle, PaintOrder, RenderListener, RenderMouseRegion};
 use crate::{RenderSemanticsAnnotations, SubtreeAnchor, SurfaceOutline};
 
 /// A single-child box of its child's size that is hit as its pointer part
 /// says, carries the targets of its pointer and mouse parts on one hit
-/// entry, describes its semantics part and paints its focus ring over the
-/// child.
+/// entry, describes its semantics part, paints its drawing under or over the
+/// child and its focus ring over both.
 #[derive(Debug, RenderConfig)]
 pub struct RenderInteractive {
     #[affects(part)]
@@ -36,6 +40,10 @@ pub struct RenderInteractive {
     /// semantics has no part, and holds no room for one.
     #[affects(part = semantics)]
     semantics: Option<Box<RenderSemanticsAnnotations>>,
+    /// What the control draws beside its child. Out of line: a control draws only while a state
+    /// or a press shows.
+    #[affects(part = paint)]
+    drawing: Option<Box<Drawing>>,
     #[affects(paint)]
     focus_ring: Option<Box<(FocusRingStyle, SurfaceOutline)>>,
     #[affects(none)]
@@ -51,6 +59,7 @@ impl RenderInteractive {
             pointer,
             mouse: None,
             semantics: None,
+            drawing: None,
             focus_ring: None,
             anchor: None,
         }
@@ -69,6 +78,19 @@ impl RenderInteractive {
     #[must_use]
     pub fn with_semantics(mut self, semantics: Option<RenderSemanticsAnnotations>) -> Self {
         self.semantics = semantics.map(Box::new);
+        self
+    }
+
+    /// The same, with `painter` drawing in the box, under the child or over it as `order` says,
+    /// and under the focus ring. The object reads nothing of the painter but its picture: where
+    /// the painter is hit, its cursor and its semantics are not asked (ADR-0593 §2).
+    #[must_use]
+    pub fn with_drawing(
+        mut self,
+        painter: Option<Rc<dyn CustomPainter>>,
+        order: PaintOrder,
+    ) -> Self {
+        self.drawing = painter.map(|painter| Box::new(Drawing::new(painter, order)));
         self
     }
 
@@ -106,6 +128,12 @@ impl RenderInteractive {
     pub fn semantics(&self) -> Option<&RenderSemanticsAnnotations> {
         self.semantics.as_deref()
     }
+
+    /// The painter of what the control draws, if it draws.
+    #[must_use]
+    pub fn painter(&self) -> Option<&Rc<dyn CustomPainter>> {
+        self.drawing.as_deref().and_then(Drawing::painter)
+    }
 }
 
 impl Inspect for RenderInteractive {
@@ -123,6 +151,8 @@ impl Inspect for RenderInteractive {
         out.field("has_mouse_part", &self.mouse.is_some())
             .default(&false);
         out.field("has_semantics_part", &self.semantics.is_some())
+            .default(&false);
+        out.field("has_drawing", &self.drawing.is_some())
             .default(&false);
         out.field("focus_ring", &self.focus_ring.is_some())
             .default(&false);
@@ -142,7 +172,14 @@ impl Render for RenderInteractive {
         // The ring is painted after the child and inside its outline, so a
         // neighbour painted later cannot cover it.
         .paint(|shown, ctx| {
+            let drawing = shown.node.drawing.as_deref();
+            if let Some(drawing) = drawing {
+                drawing.paint_at(PaintOrder::UnderChild, ctx);
+            }
             ctx.paint_child();
+            if let Some(drawing) = drawing {
+                drawing.paint_at(PaintOrder::OverChild, ctx);
+            }
             if let Some((style, outline)) = shown.node.focus_ring.as_deref() {
                 let ratio = ctx.device_pixel_ratio();
                 style.paint_inside(ctx.canvas(), outline.resolve(shown.size), ratio);

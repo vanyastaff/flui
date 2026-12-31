@@ -68,6 +68,11 @@ impl ClipTable {
             .filter(|clip| !clip.is_none())
     }
 
+    /// Whether an entry is a hard shape ([`ClipSlot::is_hard`]).
+    pub(crate) fn holds_a_hard_one(&self) -> bool {
+        self.entries.iter().any(ClipSlot::is_hard)
+    }
+
     /// Whether `clip` is already interned or can be inserted without sealing the segment.
     #[inline]
     pub(crate) fn can_intern(&self, clip: ClipSlot) -> bool {

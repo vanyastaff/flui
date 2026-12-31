@@ -21,13 +21,17 @@ smallvec = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
+[features]
+# The icons of places in the font "Material Icons" (`MapPlace::material_icon`), with the font.
+material-icons = ["flui-sdk/material-icons"]
+
 [dev-dependencies]
 # The pictures a scripted server answers with.
 image = { workspace = true }
 # The headless host and its scripted HTTP client.
 flui-testing = { workspace = true }
-# The images a frame draws, read from its scene.
-flui-painting = { workspace = true }
+# The images a frame draws, read from its scene, and the font of the icons in it.
+flui-painting = { workspace = true, features = ["material-icons"] }
 # What the test window is told: its scale, the motion its person wants.
 flui-platform = { workspace = true }
 # The clock and the tasks a loader is made with, and the allocator that counts.

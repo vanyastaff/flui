@@ -682,19 +682,21 @@ impl<S: Sink> Fingerprint<S> {
         let Some(payload) = payload else { return };
         self.tag(payload);
         match payload {
-            StoredPayload::Path(path) => path.fingerprint(self),
-            StoredPayload::RRect(rrect) => self.rrect(rrect),
-            StoredPayload::RSuperellipse(rse) => self.rsuperellipse(rse),
-            StoredPayload::NestedRRects(NestedRRects { outer, inner }) => {
+            StoredPayload::Path(path) => path.read().fingerprint(self),
+            StoredPayload::RRect(rrect) => self.rrect(rrect.read()),
+            StoredPayload::RSuperellipse(rse) => self.rsuperellipse(rse.read()),
+            StoredPayload::NestedRRects(rrects) => {
+                let NestedRRects { outer, inner } = rrects.read();
                 self.rrect(outer);
                 self.rrect(inner);
             }
-            StoredPayload::BorderBand(BorderBand {
-                outer,
-                widths,
-                colors,
-                edges,
-            }) => {
+            StoredPayload::BorderBand(band) => {
+                let BorderBand {
+                    outer,
+                    widths,
+                    colors,
+                    edges,
+                } = band.read();
                 self.rrect(outer);
                 for width in [widths.left, widths.top, widths.right, widths.bottom] {
                     self.f64(width);
@@ -704,13 +706,14 @@ impl<S: Sink> Fingerprint<S> {
                 }
                 self.bool(*edges == EdgePlacement::DeviceGrid);
             }
-            StoredPayload::ImageRegion(ImageRegionPlacement {
-                src,
-                dst,
-                tile,
-                repeat,
-                filter,
-            }) => {
+            StoredPayload::ImageRegion(region) => {
+                let ImageRegionPlacement {
+                    src,
+                    dst,
+                    tile,
+                    repeat,
+                    filter,
+                } = region.read();
                 self.rect(src);
                 self.rect(dst);
                 self.option_rect(tile.as_ref());
@@ -721,16 +724,19 @@ impl<S: Sink> Fingerprint<S> {
                 }
             }
             StoredPayload::ImageNineSlice(slice) => {
+                let slice = slice.read();
                 self.rect(&slice.center_slice);
                 self.rect(&slice.dst);
             }
             StoredPayload::Texture(placement) => {
+                let placement = placement.read();
                 self.rect(&placement.dst);
                 self.option_rect(placement.src.as_ref());
                 self.tag(&placement.filter_quality);
                 self.f64(placement.opacity);
             }
             StoredPayload::Vertices(mesh) => {
+                let mesh = mesh.read();
                 self.tag(&mesh.mode);
                 self.points(&mesh.vertices);
                 self.colors(mesh.colors.as_deref());
@@ -744,6 +750,7 @@ impl<S: Sink> Fingerprint<S> {
                 }
             }
             StoredPayload::MeshGradient(mesh) => {
+                let mesh = mesh.read();
                 self.len(mesh.columns());
                 self.tag(&mesh.color_space());
                 self.len(mesh.points().len());
@@ -766,7 +773,8 @@ impl<S: Sink> Fingerprint<S> {
                     }
                 }
             }
-            StoredPayload::Lines(DrawnLines { mesh, stroke }) => {
+            StoredPayload::Lines(lines) => {
+                let DrawnLines { mesh, stroke } = lines.read();
                 let LineStroke { width, pattern } = stroke;
                 self.line_mesh(mesh);
                 self.tag(width);
@@ -789,8 +797,9 @@ impl<S: Sink> Fingerprint<S> {
                     }
                 }
             }
-            StoredPayload::Areas(areas) => self.line_mesh(areas.outline()),
+            StoredPayload::Areas(areas) => self.line_mesh(areas.read().outline()),
             StoredPayload::Atlas(atlas) => {
+                let atlas = atlas.read();
                 self.len(atlas.sprites.len());
                 for sprite in &atlas.sprites {
                     self.rect(sprite);
@@ -802,8 +811,9 @@ impl<S: Sink> Fingerprint<S> {
                 self.colors(atlas.colors.as_deref());
                 self.tag(&atlas.blend_mode);
             }
-            StoredPayload::ColorFilter(filter) => self.color_filter(filter),
+            StoredPayload::ColorFilter(filter) => self.color_filter(filter.read()),
             StoredPayload::Spatial(spatial) => {
+                let spatial = spatial.read();
                 self.tag(spatial);
                 match spatial {
                     super::payload::SpatialPlacement::Scene3d(scene) => {

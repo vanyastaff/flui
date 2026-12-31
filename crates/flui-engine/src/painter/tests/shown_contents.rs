@@ -323,9 +323,9 @@ fn a_blur_is_held_as_the_texels_it_leaves() {
             blurred(painter, 6.0, |painter| label(painter, area));
         }
     });
-    // Two of them are blurred at once, what they hold being most of the window: an input each and three
-    // passes for both.
-    assert_eq!(drawn.work.render_passes, 2 * (2 + 3) + 1);
+    // Two of them are blurred at once, what they hold being most of the window: a pass for the input of both and
+    // three for their blurs.
+    assert_eq!(drawn.work.render_passes, 2 * (1 + 3) + 1);
 }
 
 /// The last segment of a frame shows contents of each kind from one texture each: the shadows from

@@ -18,31 +18,24 @@ use flui_sdk::foundation::{
 use flui_sdk::geometry::{Matrix4, Offset, Rect, Size};
 use flui_sdk::painting::paint::{FilterQuality, Paint};
 use flui_sdk::painting::styling::Color;
-use flui_sdk::painting::{Canvas, CustomPaintContext, CustomPainter, LineWidth, WidthStops};
+use flui_sdk::painting::{
+    Canvas, CustomPaintContext, CustomPainter, LineWidth, SemanticsRegion, WidthStops,
+};
 use flui_sdk::widgets::scene::SceneController;
 
 use crate::camera::MapCamera;
 use crate::cut::Shape;
 use crate::geo::World;
 use crate::grid::{self, Span, Tile, add_spans, by_level, cells_of, tiles_a_side};
-use crate::loader::{Loader, Services, Wanted};
+use crate::loader::{Services, Viewer, Wanted};
 use crate::picture::{Drawn, compose};
 use crate::rules::{MapRules, Place};
+use crate::shapes::Over;
 use crate::source::{MapSource, TileSource};
 use crate::style::{ByZoom, MapStyle};
-use crate::tiles::Content;
+use crate::tiles::{Content, KEEPS};
 use crate::words::{Moment, Words};
 
-/// The most a map keeps, in bytes of pixels, beside what it shows.
-const KEEPS: usize = if cfg!(any(
-    target_os = "android",
-    target_os = "ios",
-    target_arch = "wasm32"
-)) {
-    48 << 20
-} else {
-    192 << 20
-};
 /// It keeps this many times what it shows, within [`KEEPS`].
 const SHOWN_TIMES: usize = 3;
 
@@ -104,6 +97,15 @@ impl Base {
             row: block(y),
         }
     }
+
+    /// Where the numbers are counted from.
+    fn corner(self) -> World {
+        let tiles = tiles_a_side(self.level);
+        World {
+            x: self.column / tiles,
+            y: self.row / tiles,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -155,7 +157,7 @@ impl Wishes {
 /// The tiles one view shows.
 pub(crate) struct Sheet {
     scene: SceneController<Place>,
-    loader: Rc<Loader>,
+    loader: Viewer,
     look: Cell<Look>,
     /// How shapes are drawn; none for pictures.
     style: RefCell<Option<MapStyle>>,
@@ -166,7 +168,9 @@ pub(crate) struct Sheet {
     changed: Rc<ChangeNotifier>,
     /// The list drawn is not the one painted last.
     unpainted: Cell<bool>,
-    words: Words,
+    pub(crate) words: Words,
+    /// What the application draws over the ground.
+    pub(crate) over: Over,
     /// A tile is coming in.
     coming: Cell<bool>,
     /// Hears whether a tile or a word is coming in, for which the next frame has to look again.
@@ -193,8 +197,8 @@ impl Sheet {
             let own = own.clone();
             Self {
                 scene,
-                loader: Loader::new(
-                    source.tiles().clone(),
+                loader: services.depot.view(
+                    source.tiles(),
                     wanted(source, look.ratio),
                     services,
                     move || {
@@ -210,6 +214,7 @@ impl Sheet {
                 changed: Rc::new(ChangeNotifier::new()),
                 unpainted: Cell::new(true),
                 words: Words::new(),
+                over: Over::default(),
                 coming: Cell::new(false),
                 comes_in: Box::new(comes_in),
             }
@@ -243,6 +248,7 @@ impl Sheet {
             self.restyled.set(true);
         }
         let _ = self.list();
+        let _ = self.follow_with_shapes();
         self.follow_with_words();
     }
 
@@ -251,7 +257,31 @@ impl Sheet {
         if self.list() {
             self.changed.notify_listeners();
         }
+        if self.follow_with_shapes() {
+            self.over.changed.notify_listeners();
+        }
         self.follow_with_words();
+    }
+
+    /// Whether the shapes of the application need another picture for the place the map is at.
+    fn follow_with_shapes(&self) -> bool {
+        /// How far past the view a stroke may begin, in points.
+        const REACHES: f64 = 64.0;
+        let look = self.look.get();
+        let camera = self.camera(self.scene.place());
+        let source = self.loader.source();
+        let base = Base::of(camera, source);
+        let view = look.rules.view;
+        let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)];
+        let across = corners.map(|(x, y)| {
+            let at = Offset::new(x * view.width, y * view.height);
+            camera.to_world(at, view).x
+        });
+        let past = REACHES / camera.zoom().side();
+        let west = across.into_iter().fold(f64::INFINITY, f64::min) - past;
+        let east = across.into_iter().fold(f64::NEG_INFINITY, f64::max) + past;
+        let side = tiles_a_side(base.level) * source.side();
+        (self.over).follow(base.corner(), side, [west, east], look.ratio)
     }
 
     /// Whether the style writes anything.
@@ -277,7 +307,7 @@ impl Sheet {
             view: look.rules.view,
             beside: self.beside(),
             ratio: look.ratio,
-            tiles: self.loader.tiles.borrow().state(),
+            tiles: self.loader.tiles().borrow().state(),
             now: self.loader.now(),
             is_still: look.is_still,
         }
@@ -326,7 +356,7 @@ impl Sheet {
         if !self.scene.is_moving() && !seen.is_empty() {
             add_spans(camera, wider, level, around);
         }
-        if lists.settled_at == Some(self.loader.tiles.borrow().state())
+        if lists.settled_at == Some(self.loader.tiles().borrow().state())
             && is_as_before(&lists)
             && lists.next_spans == lists.spans
         {
@@ -365,19 +395,22 @@ impl Sheet {
             .sort_unstable_by_key(|cell| (cell.row, cell.column));
         let budget = self.budget(lists.cells.len());
         let coming = {
-            let mut tiles = self.loader.tiles.borrow_mut();
             let see_through = source.is_see_through();
-            compose(
-                &lists.cells,
-                see_through,
-                |cell| tiles.seen(cell.tile(), now),
-                &mut lists.next,
-            );
+            {
+                let tiles = self.loader.tiles().borrow();
+                compose(
+                    &lists.cells,
+                    see_through,
+                    |cell| tiles.seen(cell.tile(), now),
+                    &mut lists.next,
+                );
+            }
             let shown = || lists.next.iter().map(|drawn| drawn.cell.tile());
             // What is wished for stays: a tile sent away for it to come in would be asked for
             // again, and send another away, for as long as the map is looked at.
             let stays = shown().chain(lists.wishes.tiles.iter().copied());
-            tiles.look(stays, budget);
+            self.loader.look(stays, budget);
+            let mut tiles = self.loader.tiles().borrow_mut();
             let coming = tiles.come_in(shown(), now);
             let has_all = !coming
                 && (lists.wishes.tiles.iter()).all(|&tile| tiles.asks_at(tile, now).is_none());
@@ -410,7 +443,7 @@ impl Sheet {
                 let pixels = usize::from(self.loader.source().pixels(*dense));
                 pixels * pixels * 4
             }
-            Wanted::Shapes(_) => SHAPES_A_TILE.max(self.loader.tiles.borrow().usual()),
+            Wanted::Shapes(_) => SHAPES_A_TILE.max(self.loader.tiles().borrow().usual()),
         }
     }
 
@@ -430,11 +463,7 @@ impl Sheet {
         let source = self.loader.source();
         let base = Base::of(camera, source);
         let tiles = tiles_a_side(base.level);
-        let corner = World {
-            x: base.column / tiles,
-            y: base.row / tiles,
-        };
-        let at = camera.to_view_as_is(corner, look.rules.view);
+        let at = camera.to_view_as_is(base.corner(), look.rules.view);
         let scale = camera.zoom().side() / (tiles * source.side());
         // Tiles that are whole pixels wide and not turned lie on the pixels of the display, at rest
         // and in a pan, so that their words stay sharp. Others lie on them nowhere, and would only
@@ -469,7 +498,7 @@ impl Sheet {
         let source = self.loader.source();
         let ratio = self.look.get().ratio;
         let zoom = self.camera(self.scene.place()).zoom().get();
-        let tiles = self.loader.tiles.borrow();
+        let tiles = self.loader.tiles().borrow();
         let ground = Paint::fill(style.ground()).with_anti_alias(false);
         for level in drawn.chunk_by(|a, b| a.cell.level == b.cell.level) {
             let deeper = i32::from(level[0].cell.level) - i32::from(base.level);
@@ -530,7 +559,7 @@ impl Sheet {
     fn paint_words(&self, ctx: &mut CustomPaintContext<'_>) {
         let style = self.style.borrow();
         let Some(style) = &*style else { return };
-        let (lists, tiles) = (self.lists.borrow(), self.loader.tiles.borrow());
+        let (lists, tiles) = (self.lists.borrow(), self.loader.tiles().borrow());
         let shown = lists
             .drawn
             .iter()
@@ -549,7 +578,7 @@ impl Sheet {
     fn paint_pictures(&self, canvas: &mut Canvas, base: Base, drawn: &[Drawn]) {
         let source = self.loader.source();
         let reach = if source.is_see_through() { 0.0 } else { REACH };
-        let tiles = self.loader.tiles.borrow();
+        let tiles = self.loader.tiles().borrow();
         for drawn in drawn {
             let Some(Content::Picture(image)) = tiles.content(drawn.cell.tile()) else {
                 continue;
@@ -602,7 +631,7 @@ fn corner_of(cell: grid::Cell, base: Base, own_side: f64, side: f64) -> Offset<f
 
 /// `width`, which goes by the zoom, by the scale at which a tile is drawn that has its own size at
 /// `own_zoom`, on a display of `ratio`.
-fn line_width(width: &ByZoom, own_zoom: f64, ratio: f64) -> LineWidth {
+pub(crate) fn line_width(width: &ByZoom, own_zoom: f64, ratio: f64) -> LineWidth {
     let stops = (width.stops().iter())
         .map(|(zoom, width)| ((zoom - own_zoom).exp2() * ratio, width * ratio));
     WidthStops::try_new(stops).map_or(LineWidth::Physical(0.0), LineWidth::PhysicalByScale)
@@ -717,6 +746,10 @@ impl CustomPainter for WordsPainter {
     fn repaint(&self) -> Option<Rc<dyn Listenable>> {
         Some(Rc::clone(&self.sheet.words.changed) as Rc<dyn Listenable>)
     }
+
+    fn semantics_regions(&self, _size: Size<f64>) -> Vec<SemanticsRegion> {
+        self.sheet.words.regions()
+    }
 }
 
 /// Paints the list of a [`Sheet`].
@@ -821,7 +854,7 @@ mod tests {
         let now = sheet.loader.now();
         let tile = sheet.lists.borrow().wishes.tiles[0];
         let picture = Image::from_rgba8(1, 1, vec![255; 4]);
-        (sheet.loader.tiles.borrow_mut()).keep(tile, picture, now, now);
+        (sheet.loader.tiles().borrow_mut()).keep(tile, picture, now, now);
         sheet.look(look);
         assert!(painter().should_repaint(&painter()));
     }
@@ -924,12 +957,12 @@ mod tests {
         let now = sheet.loader.now();
         assert!(!step(-8.9).is_empty(), "nothing is here");
         for &tile in &wished {
-            (sheet.loader.tiles.borrow_mut()).keep(tile, picture.clone(), now, now);
+            (sheet.loader.tiles().borrow_mut()).keep(tile, picture.clone(), now, now);
         }
         assert_eq!(step(-8.8), wished, "all of it came");
         assert_eq!(step(-8.7), []);
         let late = now + Duration::from_secs(1);
-        (sheet.loader.tiles.borrow_mut()).keep(wished[0], picture, now, late);
+        (sheet.loader.tiles().borrow_mut()).keep(wished[0], picture, now, late);
         assert_eq!(step(-8.8), wished, "one is there anew, and comes in");
         assert_eq!(step(-8.7), wished, "frame by frame");
         assert_ne!(step(9.0).first(), None, "others are seen");
@@ -970,7 +1003,7 @@ mod tests {
             let now = sheet.loader.now();
             let wishes = sheet.lists.borrow().wishes.tiles.clone();
             for tile in wishes {
-                (sheet.loader.tiles.borrow_mut()).keep(tile, picture.clone(), now, now);
+                (sheet.loader.tiles().borrow_mut()).keep(tile, picture.clone(), now, now);
             }
         }
         pan();

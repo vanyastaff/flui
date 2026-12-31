@@ -977,7 +977,7 @@ impl FramePainter {
             let of = (self.blends, past_one);
             share_targets(items, rects, of, &mut self.segment_pool);
         }
-        self.segment_pool.join_runs(items);
+        self.segment_pool.join_runs(items, self.size);
 
         let resident_uploaded = self
             .batcher
@@ -1438,6 +1438,7 @@ impl FramePainter {
             });
     }
 
+    /// Records `op` at the painter's clip, as an item of its own.
     pub(crate) fn emit_spatial_op(&mut self, mut op: crate::record::spatial::SpatialOp) {
         op.scissor = self.state.current_scissor();
         op.clip = (!self.state.clip_chain_ref().is_unclipped()).then(|| {

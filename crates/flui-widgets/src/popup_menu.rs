@@ -24,7 +24,9 @@ use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::{CrossAxisAlignment, MainAxisSize, SubtreeAnchor};
 use flui_painting::AlignmentDirectional;
 use flui_painting::paint::ImageFilter;
-use flui_painting::styling::{BorderRadius, BorderRadiusExt, BoxDecoration, Color};
+use flui_painting::styling::{
+    BorderRadius, BorderRadiusExt, BoxDecoration, Color, DecorationGeometry,
+};
 use flui_painting::typography::TextStyle;
 use flui_platform::input::keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey};
 use flui_platform::input::pointer::PointerKind;
@@ -338,7 +340,7 @@ fn menu_placement() -> PopupPlacement {
 /// with no hover. The design packages give their own.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuStyle {
-    surface: BoxDecoration,
+    surface: DecorationGeometry,
     backdrop: Option<ImageFilter>,
     padding: EdgeInsets,
     width: Option<f64>,
@@ -364,7 +366,7 @@ impl MenuStyle {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            surface: BoxDecoration::with_color(MENU_SURFACE),
+            surface: BoxDecoration::with_color(MENU_SURFACE).into(),
             backdrop: None,
             padding: EdgeInsets::symmetric(4.0, 0.0),
             width: None,
@@ -382,8 +384,8 @@ impl MenuStyle {
 
     /// The surface under the items: its colour, border, corners and shadow.
     #[must_use]
-    pub fn surface(mut self, decoration: BoxDecoration) -> Self {
-        self.surface = decoration;
+    pub fn surface(mut self, decoration: impl Into<DecorationGeometry>) -> Self {
+        self.surface = decoration.into();
         self
     }
 
@@ -983,16 +985,15 @@ impl ViewState<MenuPanel> for MenuPanelState {
                 .boxed();
         }
         let content = Padding::new(style.padding).child(lines);
+        let surface = style.surface.resolve_with(|| *direction);
         let surface = match &style.backdrop {
             Some(_) if OnPopupSurface::of(ctx) => {
-                let mut surface = style.surface.clone();
+                let mut surface = surface;
                 surface.color = surface.color.map(|color| color.with_alpha(u8::MAX));
                 DecoratedBox::new(surface).child(content).boxed()
             }
-            Some(filter) => frosted(&style.surface, filter.clone(), content),
-            None => DecoratedBox::new(style.surface.clone())
-                .child(content)
-                .boxed(),
+            Some(filter) => frosted(surface, filter.clone(), content),
+            None => DecoratedBox::new(surface).child(content).boxed(),
         };
         let sized = match style.width {
             Some(width) => ConstrainedBox::new(BoxConstraints::tight_for(Some(width), None))
@@ -1040,10 +1041,9 @@ impl ViewState<MenuPanel> for MenuPanelState {
     }
 }
 
-/// `content` on `surface`, over the backdrop `filter` leaves within the surface's
+/// `content` on `pane`, over the backdrop `filter` leaves within the pane's
 /// corners. The shadow is cast outside the filter, which would cut it off.
-fn frosted(surface: &BoxDecoration, filter: ImageFilter, content: impl IntoView) -> BoxedView {
-    let mut pane = surface.clone();
+fn frosted(mut pane: BoxDecoration, filter: ImageFilter, content: impl IntoView) -> BoxedView {
     let shadow = pane.box_shadow.take();
     let radius = pane.border_radius;
     let glass = BackdropFilter::new(filter).child(DecoratedBox::new(pane).child(content));

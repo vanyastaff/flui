@@ -527,12 +527,6 @@ fn lay(content: impl IntoView) -> LaidOut {
 /// src/tooltip.rs
 /// -            described = described.tooltip(&*view.message);
 /// ```
-/// An empty label is a name.
-/// ```diff
-/// ../flui-semantics/src/accesskit_translation.rs
-/// -        let is_named = node.label().is_some_and(|label| !label.is_empty())
-/// +        let is_named = node.label().is_some()
-/// ```
 /// Nothing takes the tip away.
 /// ```diff
 /// src/tooltip.rs

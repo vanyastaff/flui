@@ -1233,7 +1233,9 @@ warns past 2% under it so the line follows a fall; the job's summary lists
 each size beside its line, and a line is moved by hand from it, with the
 reason in the PR. The summary also lists the counter's machine code by crate beside what it was when
 the line was set (`[size.counter_code]`), so that a rise names the crate it came from; the two move
-together, and no crate has a limit of its own. A change that can move a size runs the `full` lane on its
+together, and no crate has a limit of its own. The job also fails when the counter, which draws no 3D
+scene, mesh gradient, vertex mesh or sprite atlas, holds a function that draws one (ADR-0594).
+A change that can move a size runs the `full` lane on its
 branch (`gh workflow run CI --ref <branch>`) before it merges: a manifest,
 `Cargo.lock`, the toolchain or the `flui create` templates. The checkout's `.cargo/` is not among them: the projects are
 generated outside the checkout, so it does not apply to their builds. Other
@@ -1693,9 +1695,14 @@ controller and its user follow one another before the last is over, while the ap
 all, another controller and, while it has room, another number of pages. At rest the frame shows the model's page at its place, and the
 controller, the label and the listener name it.
 
+`crates/flui-material/tests/tabs_model.rs` holds a `TabBar`, its `TabBarView` and their controller to one selected tab.
+Taps, the controller, keys, drags, flings and a finger that catches the pages follow one another before the pages rest,
+while the tabs change in number and the pages leave, come back or lose their room. At rest the controller, the position, the
+indicator, the page in sight and the listener name the model's tab.
+
 ### A deep run of the models
 
-A pull request draws a model's usual cases: 256 for the gestures, the drags, the reorderable list and the pager, 512 for the lazy list, the field and the selection, 1 024 for the Router and the tabs, 4 096 for the text
+A pull request draws a model's usual cases: 256 for the gestures, the drags, the reorderable list, the pager and the tabs of Material, 512 for the lazy list, the field and the selection, 1 024 for the Router and the tabs, 4 096 for the text
 controller and the focus tree, 3 000 for the composition ledger (`crates/flui-interaction/tests/composition_ledger.rs`). The
 `models` job of `fuzz.yml` draws 64 times as many every night against main, and a red run keeps the "Fuzzing
 failed on main" issue open. `FLUI_CASES_TIMES` is that factor, read by
