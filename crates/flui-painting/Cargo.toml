@@ -118,7 +118,14 @@ tempfile = { workspace = true }
 # Self dev-dependency that turns the off-by-default `testing` feature on for
 # this crate's own integration tests, so `tests/*.rs` can reach the harness.
 # Checkout-only test edge: versionless, so Cargo drops it from the published manifest.
-flui-painting = { path = ".", features = ["testing", "decode", "pixels", "draco", "southeast-asian-words", "chinese-japanese-words"] }
+flui-painting = { path = ".", features = [
+    "testing",
+    "decode",
+    "pixels",
+    "draco",
+    "southeast-asian-words",
+    "chinese-japanese-words",
+] }
 
 # libFuzzer's runtime, for the fuzz target below. Named under `cfg(fuzzing)`,
 # which only `.cargo/fuzz.toml` sets, so no other build compiles it.
