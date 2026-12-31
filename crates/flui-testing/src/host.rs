@@ -154,6 +154,8 @@ pub struct HeadlessHost {
     /// ([`close_presentation`](Self::close_presentation)). Boxed so
     /// `HeadlessHost` stays small on worker-thread debug stacks.
     ui_runtime: Option<Box<UiRuntime>>,
+    /// The faces the UI runtime shapes with.
+    fonts: flui_painting::FontCollection,
     clock: ManualClock,
     sink: HeadlessSink,
     /// The window the UI runtime was built on, kept after it closed so a
@@ -539,6 +541,7 @@ impl HeadlessHost {
             activity,
             ui_runtime_id: ui_runtime.id(),
             ui_runtime: Some(Box::new(ui_runtime)),
+            fonts,
             clock,
             sink: HeadlessSink::new(surface.0, surface.1),
             open: vec![primary.clone()],
@@ -1108,6 +1111,20 @@ impl HeadlessHost {
     /// after the runtime has committed the preference to its presentations.
     pub fn set_motion_override(&self, preference: flui_animation::MotionOverride) {
         self.enter(|runtime| runtime.set_motion_override(preference));
+    }
+
+    /// Adds the face in `bytes` to those text is shaped with, as an application that registers one does:
+    /// the next frame lays its text out again.
+    ///
+    /// # Panics
+    ///
+    /// Where the bytes hold no face.
+    #[track_caller]
+    pub fn register_font(&self, bytes: &'static [u8]) {
+        self.fonts
+            .register_font(bytes)
+            .expect("the bytes of a face");
+        self.enter(UiRuntime::fonts_changed);
     }
 
     /// The clock the UI runtime reads: the frame time, the gesture-arena

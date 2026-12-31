@@ -302,6 +302,20 @@ does not count in yet ([gaps](../../docs/gaps.md)).
 `harness_viewport_lays_out_at_a_whole_device_pixel_of_its_offset` covers the
 three viewport types at four ratios.
 
+### A viewport holds its scroll in one layer
+
+The three viewports paint their children in `PaintContext::in_moved_space`, moved by `scrolled_by` of the
+offset the last layout used (`src/sliver/viewport/core.rs`,
+[ADR-0622](../../docs/adr/ADR-0622-a-viewport-paints-what-it-scrolls-in-a-space-that-moves-so-a-scroll-changes-one-layer.md)).
+A row that the scroll moved is recorded at the place it was recorded at before, so a scroll records the rows its
+edges cut and changes one layer. A sliver paints and is hit tested where layout put it in the window. What it
+keeps still there moves in the space, so it is painted with `paint_child_in_own_space`: the headers that pin or
+float, and the stuck row of a list (`PartsBuilder::show_in_own_space`). A new sliver that holds something at the edge
+does the same, or each frame of a scroll paints it whole. The offset is taken modulo
+`MOVED_SPACE_EXTENT`, so that places keep their precision; across that step the rows are painted once more.
+`harness_viewport_holds_its_scroll_in_one_layer` covers the three types in four directions.
+`harness_a_header_at_the_edge_is_painted_once_while_the_content_scrolls` counts the paints of each header.
+
 ### A viewport is a repaint boundary
 
 `RenderViewport`, `RenderShrinkWrappingViewport` and `RenderSingleChildViewport`
@@ -645,13 +659,14 @@ shaped or laid out, so a new one marks `PAINT` alone. The icon multiplies its op
 as it paints. `harness_paragraph_follows_its_live_color` and `harness_icon_follows_its_live_color`
 hold the marks, the change of source and the detach.
 
-### A physical surface reads a live colour or elevation at paint
+### A physical surface reads a live colour, elevation or side at paint
 
 `RenderPhysicalModel` and `RenderPhysicalShape` take a `PaintValue` for the fill, the shadow
-colour and the elevation (ADR-0423 §3).
+colour and the elevation (ADR-0423 §3), and `RenderPhysicalModel` one for its side, the line along
+its outline, painted over the fill and under the child, so a focus ring over the child covers it.
 A `Live` value reads one field of its owner's
 `PaintSource` through flui-painting's own reader, so no application code runs at paint.
-The three are one `Source` in one `Watched` field, `SurfacePaint` (`proxy/surface_paint.rs`). It
+The four are one `Source` in one `Watched` field, `SurfacePaint` (`proxy/surface_paint.rs`). It
 listens once to each distinct source the values read, compared by its `Rc`, so a button's fill and
 elevation, read from one source, are one subscription, and a surface whose values are fixed asks
 the heap for nothing. Two are the same source when each value paints alike: an update that brings
@@ -664,7 +679,8 @@ same function.
 `harness_physical_shape_values_of_one_source_subscribe_once`,
 `harness_physical_shape_detached_live_values_mark_nothing` (a relocation's detach and attach, and
 an update while detached), `harness_physical_shape_swapped_live_value_resubscribes_once` and the
-live case of `harness_physical_model_unusable_elevation_casts_no_shadow` pin it.
+live case of `harness_physical_model_unusable_elevation_casts_no_shadow` pin it, and
+`harness_physical_model_paints_its_side_along_its_outline` the side.
 
 ### A decorated box reads its fill and border at paint
 

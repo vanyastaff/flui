@@ -69,13 +69,19 @@ application does and survives the application restarting.
    edit that a save applies, call it before the edit too, and give the name it was kept as (`l3`) as `from` after.
 9. When something does not work, `window_log` has the panics a view or a callback contained, and
    `app_process` how the application ended and the last lines it wrote.
-10. `clock_set` pauses (`rate` 0) or steps the animation clock so a read sees a settled frame;
+10. When the application is slow, call `perf_start` with `timeline: true`, do what is slow, then
+   `perf_explain`: how many frames ran past their budget, the views, layouts and paints that took the most
+   time with their lines, the steps of the raster and the GPU that did, the slowest frames, and under
+   `Read with care` why a number may mislead. A debug build is slow in itself: judge times under
+   `flui run --release --agent`. `perf_stop` ends the span and says why each view was built. Both are
+   listed where the person started the server with `--caps perf`.
+11. `clock_set` pauses (`rate` 0) or steps the animation clock so a read sees a settled frame;
    `rate` 1 lets it run again.
-11. From a script or a terminal, `flui drive` makes one such call and prints the same lines:
+12. From a script or a terminal, `flui drive` makes one such call and prints the same lines:
    `flui drive element tap --name Save`, `flui drive wait until --settled`. What a call leaves, a
    paused clock or a key held down, ends with its command unless `flui drive session start` runs in
    the background: then it stays until `flui drive session stop`.
-12. To turn what you did into a test, start that session with `--trace login.flui-trace --keep-text`,
+13. To turn what you did into a test, start that session with `--trace login.flui-trace --keep-text`,
    do it with `flui drive` commands (handles are fine), end it with `flui drive session stop`, and run
    `flui drive trace codegen login.flui-trace -o tests/login.rs`: a scenario of `flui::testing`, which
    starts the application, or with `--root <function that answers its view>` runs in memory. Each wait
@@ -95,12 +101,13 @@ application does and survives the application restarting.
    not fit, each kind once, with its element and the steps to it.
 14. To find what makes the application slow, or whether an edit made it worse, call `app_check` before the edit and
    after it. It explores as `app_explore` does and answers with one report: a score, the failures, the steps whose
-   frames ran late with the view behind each, the views that could be skipped and how, the defects of the screens,
+   frames ran late with what kept each, the views that could be skipped and how, the defects of the screens,
    and the ways there and back that leave memory behind. Ask for both with the same parameters: the second says
    under `since` what is new, and so does each after it until that is mended. What it did not see this time may be
    there still, and what it calls new may be old where the earlier check did not come to it. `afresh` takes the
    application as it is for the new measure. It takes `avoid` as `app_explore` does.
-15. When `flui test` ends with changes that wait, a golden or a layout no longer is what its test draws. With
+15. When `flui test` ends with changes that wait, a reference (a golden, a layout, the baseline of a capture) no longer is
+   what its test draws. With
    `--caps pixels`, `references_list` names each and `references_show` has what differs, before, after and marked;
    from a terminal it is `flui drive references list` and `show --id <id> -o shown.png`. A list that has `omitted`
    more goes on `after` the id of its last one. Neither needs the

@@ -91,6 +91,10 @@ upright scale, so there is nothing to pick between.
   every angle. The distance is rounded up to halves, so a node that turns on changes its box alone and
   its parent folds nothing. A clip keeps its strip under a turn as under any map, whether a layer of the
   same content, a display list or a child node holds it.
+- **A clip in a motion.** A known chain is cut where a track is told from, and there two points of one
+  pixel lie further apart than a pixel: a diagonal under a track that turns, times what the maps above it
+  stretch one direction more than another, and three pixels under one that scales (`Sweep::spans`). The clip
+  is taken as that much larger, or ink it shows in one pixel at another place of the motion is cut away.
 - **The blur.** A scope carries, beside its box, how far its widest blur reaches in units of its space,
   the blur itself being in the box:
 
@@ -149,6 +153,8 @@ upright scale, so there is nothing to pick between.
   random clips, sharp and blurred ink, scales, stretches and turns in the content, above it, in both and in
   a node between, against the pixels they share, as the
   ink is painted again, loses its effects and goes.
+- `a_pixel_that_shows_ink_through_a_clip_in_a_motion_is_never_lost` (the same file) over the places of a track
+  that turns or scales, between maps that scale the axes apart, with a second clip inside the track or none.
 - `stored_bounds_are_a_function_of_the_version` and `rows_under_one_effect_keep_the_lists_bound`: what
   patches leave equals a fold of the version. `a_patch_over_a_list_reads_only_what_it_has_to`: a blur that
   grows in one row of a list, and a row that turns on, read none of the others.
@@ -193,5 +199,7 @@ alike on both axes and up to a quarter under one of the axes far apart.
 
 A reader of the whole chain adds three pixels for a motion track that turns, whatever the maps around it.
 Between maps that scale the axes apart, about six times in one or three times in one above the track and
-in one below it together, a turned pixel can stand further, which stays as
-[a gap](../gaps.md#a-turning-track-between-scales-far-apart).
+in one below it together, a turned pixel can stand further beside what a clip left. The box a turn sweeps is
+as many times larger as the map above stretches one direction more than another (`Sweep::under`), and covers
+that: 5000 random layouts, scaled up to 100 times further along one axis than the other above the track and
+below it, lost no pixel. That it always does is not proven.

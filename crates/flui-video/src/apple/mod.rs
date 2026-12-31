@@ -433,9 +433,12 @@ impl Film {
         }
     }
 
-    /// The player stands: for `why`, where we did not ask it to.
+    /// The player stands: for `why`, where we did not ask it to. It stands by itself until the film
+    /// begins, and says so as it takes the film: nobody stopped it then.
     fn stood(&self, why: Stop) {
-        if self.control() != AVPlayerTimeControlStatus::Paused && why != Stop::Interrupted {
+        let was_stopped =
+            self.has_begun.get() && self.control() == AVPlayerTimeControlStatus::Paused;
+        if !was_stopped && why != Stop::Interrupted {
             return;
         }
         let order = self.order.get();

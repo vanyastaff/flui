@@ -196,15 +196,13 @@ pub(crate) fn a_rebuilt_transform_comes_to_rest_with_its_run() {
 /// Red-check: let go of a scene without a word to whoever draws it.
 /// ```diff
 /// src/scroll/scene_gestures/controller.rs
-///         let movers = self.inner.movers.get() - 1;
-///         self.inner.movers.set(movers);
-/// -        if movers == 0 {
-/// +        if false {
+/// -        if movers == 0 || self.leads {
+/// +        if self.leads {
 /// ```
 pub(crate) fn two_viewers_of_one_controller_move_and_rest_together() {
     let controller = TransformationController::new();
-    let half = || SizedBox::new(PAGE, PAGE).child(viewer(&controller));
-    let mut t = show(2.0 * PAGE, PAGE, Row::new((half(), half())));
+    let half = |name: &str| SizedBox::new(PAGE, PAGE).child(viewer(&controller).label(name));
+    let mut t = show(2.0 * PAGE, PAGE, Row::new((half("Left"), half("Right"))));
     let finger = HeldPointer::touch();
     finger.press(&mut t, seq::point(at(250.0, 150.0)));
     for x in [230.0, 200.0, 170.0, 150.0] {
@@ -229,8 +227,10 @@ pub(crate) fn two_viewers_of_one_controller_move_and_rest_together() {
 /// +            if let Some(hold) = None::<super::controller::SceneMove<R::Place>> {
 /// ```
 pub(crate) fn a_viewer_given_another_controller_leaves_the_first_at_rest() {
+    // A scale is stated at rest too, where a translation is an offset then: the two controllers
+    // are told apart.
     let (first, second) = (
-        TransformationController::new(),
+        TransformationController::with_value(Matrix4::scaling(2.0, 2.0, 1.0)),
         TransformationController::new(),
     );
     let half =
@@ -253,8 +253,8 @@ pub(crate) fn a_viewer_given_another_controller_leaves_the_first_at_rest() {
     assert_ne!(second.value(), Matrix4::IDENTITY);
     assert_eq!(
         stated_motions(&mut t),
-        [Motion::Moving],
-        "the first controller's translation is an offset again"
+        [Motion::Moving, Motion::AtRest],
+        "the second moves and the first is at rest"
     );
 
     // The viewer under the finger goes away; the other shows its controller.

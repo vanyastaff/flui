@@ -3,8 +3,8 @@
 struct Lut1dUniforms {
     preserve_alpha: u32,
     _pad0: u32,
-    _pad1: u32,
-    _pad2: u32,
+    /// From a texel written to the one of the source under it.
+    shift: vec2<i32>,
 }
 
 @group(0) @binding(0)
@@ -35,7 +35,7 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let texel_coord = vec2<i32>(floor(in.position.xy));
+    let texel_coord = vec2<i32>(in.position.xy) + u.shift;
     let src = textureLoad(src_texture, texel_coord, 0);
     let alpha = clamp(src.a, 0.0, 1.0);
     var straight = vec3<f32>(0.0);

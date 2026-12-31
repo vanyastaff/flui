@@ -9,7 +9,6 @@ pub fn acts_on_text(c: char) -> bool {
 }
 
 /// Adds `text` as far as `most` characters, and how many more there are.
-#[cfg(feature = "references")]
 pub(crate) fn push_cut(to: &mut String, text: &str, most: usize) {
     use std::fmt::Write as _;
 
@@ -23,11 +22,9 @@ pub(crate) fn push_cut(to: &mut String, text: &str, most: usize) {
 }
 
 /// The room that what says how much is cut takes.
-#[cfg(feature = "references")]
 const CUT: usize = 40;
 
 /// The bytes `c` takes in a string of JSON.
-#[cfg(feature = "references")]
 const fn bytes_in_json(c: char) -> usize {
     match c {
         '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
@@ -37,7 +34,6 @@ const fn bytes_in_json(c: char) -> usize {
 }
 
 /// How many of `text` take no more than `most` bytes in a string of JSON; `None` where all do.
-#[cfg(feature = "references")]
 fn fitting(text: impl Iterator<Item = char> + Clone, most: usize) -> Option<usize> {
     let as_many_as = |most: usize| {
         let mut bytes = 0_usize;
@@ -52,7 +48,6 @@ fn fitting(text: impl Iterator<Item = char> + Clone, most: usize) -> Option<usiz
 
 /// `text` in at most `most` bytes of a string of JSON, or in the few that say how much of it is cut: its
 /// first part, and how many characters more there are.
-#[cfg(feature = "references")]
 pub(crate) fn first_of(text: &str, most: usize) -> String {
     let mut first = String::new();
     push_cut(
@@ -64,7 +59,6 @@ pub(crate) fn first_of(text: &str, most: usize) -> String {
 }
 
 /// [`first_of`] a path, whose end says which file it is: its last part, after how many are left out.
-#[cfg(feature = "references")]
 pub(crate) fn last_of(path: &str, most: usize) -> String {
     let Some(shown) = fitting(path.chars().rev(), most) else {
         return path.to_owned();
@@ -74,7 +68,7 @@ pub(crate) fn last_of(path: &str, most: usize) -> String {
     format!("… {left_out} characters before …{last}")
 }
 
-#[cfg(all(test, feature = "references"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

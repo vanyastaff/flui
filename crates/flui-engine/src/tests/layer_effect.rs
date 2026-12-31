@@ -1415,16 +1415,22 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
             ImageFilter::blur_directional(FilterLength::new(2.0), FilterLength::new(0.0)),
         ]),
     ];
-    for (filter, (extent, mode)) in chains.iter().flat_map(|filter| {
-        [
-            (32_u32, BlendMode::Src),
-            (96, BlendMode::Src),
-            (32, BlendMode::Multiply),
-            (96, BlendMode::Multiply),
-            (32, BlendMode::Plus),
-            (96, BlendMode::Plus),
-        ]
-        .map(|case| (filter, case))
+    let lens = flui_painting::paint::GlassLens::new(6.0).depth(FilterLength::new(5.0));
+    // The mode, whether a lens bends the pane and whether a mask cuts it.
+    let looks = [
+        (BlendMode::Src, false, false),
+        (BlendMode::Multiply, false, false),
+        (BlendMode::Plus, false, false),
+        (BlendMode::SrcOver, false, false),
+        (BlendMode::SrcOver, true, false),
+        (BlendMode::SrcOver, false, true),
+        (BlendMode::Multiply, false, true),
+    ];
+    for (filter, (extent, (mode, bends, is_masked))) in chains.iter().flat_map(|filter| {
+        [32_u32, 96]
+            .into_iter()
+            .flat_map(|extent| looks.map(|look| (extent, look)))
+            .map(move |case| (filter, case))
     }) {
         let target = || {
             device.create_texture(&wgpu::TextureDescriptor {
@@ -1484,8 +1490,20 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
                 },
             );
             painter.begin_frame().expect("begin resized backdrop");
+            if is_masked {
+                let corners = [
+                    bounds.top_left(),
+                    bounds.bottom_right(),
+                    bounds.bottom_left(),
+                ];
+                painter.clip_path_operation(
+                    &flui_painting::paint::Path::polygon(&corners),
+                    flui_painting::paint::Clip::AntiAlias,
+                    crate::record::clip_chain::ClipOp::Intersect,
+                );
+            }
             painter
-                .record_backdrop_filter(bounds, filter, mode, None, None)
+                .record_backdrop_filter(bounds, filter, mode, None, bends.then_some(&lens))
                 .expect("record resized backdrop");
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let mut encoder = crate::device::encoder::FrameEncoder::new(&device, None);
@@ -1512,7 +1530,7 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
         let mismatch = actual.iter().zip(&expected).position(|(a, b)| a != b);
         assert!(
             mismatch.is_none(),
-            "{filter:?} over attachment {extent}, {mode:?}: first mismatched channel {mismatch:?}"
+            "{filter:?} over attachment {extent}, {mode:?}, lens {bends}, mask {is_masked}: first mismatched channel {mismatch:?}"
         );
         assert_ne!(actual, seed, "blur fixture must change stripe pixels");
         if mode == BlendMode::Src {

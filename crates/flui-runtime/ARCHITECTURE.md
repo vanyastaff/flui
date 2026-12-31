@@ -1702,17 +1702,19 @@ text a render object describes itself with is in no answer; pinned by
 own: `unnamed`, `target_size`, `unreachable` and `no_keyboard` are `flui-semantics`' `SemanticsOwner::audit_unnamed`,
 `audit_target_size` (by `flui-rendering`'s `PipelineOwner::revealed_size`), `audit_unreachable` and `audit_no_keyboard` over the committed tree, `content_overflow` and `text_cut`
 are `flui-rendering`'s `PipelineOwner::audit_content_fit` over the committed layout, `off_centre` is its
-`PipelineOwner::labels_off_centre` for the controls of `SemanticsOwner::pressed_controls`, and `text_contrast` its
+`PipelineOwner::labels_off_centre` for the controls of `SemanticsOwner::pressed_controls`, `near_miss` its
+`PipelineOwner::near_misses`, and `text_contrast` its
 `PipelineOwner::audit_text_contrast` over the version the presentation's scene last applied
 (`SceneSlot::current_version`; the scene keeps holding it, so the copy releases nothing when it
-drops). `no_alternative` (`agent_audit/gestures.rs`, ADR-0596) takes the shown pointer targets from the
+drops). `same_name` is `SemanticsOwner::audit_same_name`, and `covered` `audit_covered`, given a hit test that
+says which of two controls a press comes to. `no_alternative` (`agent_audit/gestures.rs`, ADR-0596) takes the shown pointer targets from the
 pipeline (`PipelineOwner::shown_pointer_targets`), asks their handlers what they take with the pipeline
 borrowed by nobody (`PressProbe::gestures`), and gives `SemanticsOwner::audit_no_alternative` the claims.
 The target-size minimum is the presentation's gesture settings' `min_target` for the
 platform's primary pointer: touch on Android, iOS and Fuchsia, mouse elsewhere. An empty `rules`
 asks for every rule the protocol names, and a rule asked twice runs once; a rule that cannot run
 (one this agent does not run, a semantics rule before the first committed tree, `text_contrast`
-before the first applied frame, `no_alternative`, `off_centre` and the rules of layout before the first paint) is listed in `not_checked` and the verdict is never `pass`, and
+before the first applied frame, `no_alternative`, `off_centre`, `near_miss` and the rules of layout before the first paint) is listed in `not_checked` and the verdict is never `pass`, and
 the rules of layout with a shown box that awaits its layout, or a misfit no element names, are listed there
 beside what they found, and `text_contrast` with any text it could not judge is listed there too, with how many and the
 first three quoted, beside the findings of the texts it judged. The text of a disabled control
@@ -1757,11 +1759,12 @@ the `worst` frames asked for and refuses a second start through the same lease `
 span. A span goes when its lease ends, and
 a closed window drops its spans with its slot.
 A span that asks with `timeline` holds the window's time line (`agent_perf/time_line.rs`,
-ADR-0603): one `WorkTrack` the window's build owner and pipeline owner write each build, layout
-and paint to, and a journal of what became of each segment's frame. The spans hold it and the
+ADR-0603): one `WorkTrack` the window's build owner and pipeline owner write each build, layout,
+paint and pass to, and a journal of what became of each segment's frame. The spans hold it and the
 window's agent slot holds it weakly, so the first asking span makes it, a later one joins it and
-it goes with the last. The frame path tells it five things through `AgentSide::frame_fact`: a
-segment began, it ended, its frame was handed over under an epoch, an epoch was counted under a frame number,
+it goes with the last. The frame path tells it through `AgentSide::frame_fact` that a
+segment began, the making of its scene began and ended, it ended, its frame was handed over under an
+epoch, an epoch was counted under a frame number,
 and the steps and passes the sink timed, which the runtime asks of the sink only while
 `AgentSide::times_frames`. `perf.read` answers one journal after `since` and takes nothing, so a
 read asked again answers the same; it is refused `invalid_argument` through a lease whose span
@@ -2111,8 +2114,9 @@ frame's span carries the interval of the window it is produced for
 `WindowPace` with its haptics host, whose frame deadline is ADR-0212's metric:
 `flui_interaction::haptic_frame_deadline` multiplies that interval by the
 preset's factor, and a period that is unknown or whose product overflows uses the 60 Hz
-fallback with a diagnostic (`unknown_refresh_period_uses_the_60_hz_fallback`). No tick or
-media-query field carries the period: nothing in animation reads it from there.
+fallback with a diagnostic (`unknown_refresh_period_uses_the_60_hz_fallback`). The frame tick
+carries that interval for one reader, a run that answers an input (`animate_to_at_once`, `animate_with_at_once`), whose
+first step it is; no media-query field carries it.
 
 ### A presentation owns the cadence its tracks are sampled and hit on
 

@@ -794,6 +794,25 @@ impl Matrix4 {
         *self = Matrix4::translation(x, y, z) * *self;
     }
 
+    /// Moves the space this matrix maps from by `(x, y)` in its own plane: what
+    /// `*self * Matrix4::translation(x, y, 0.0)` gives, for the price of one column.
+    ///
+    /// A child stands in its parent this way, so a walk down a tree composes by it.
+    ///
+    /// # Example
+    /// ```
+    /// use flui_foundation::geometry::Matrix4;
+    /// let mut m = Matrix4::scaling(2.0, 3.0, 1.0);
+    /// m.translate_within(5.0, 7.0);
+    /// assert_eq!(m.transform_point(0.0, 0.0), (10.0, 21.0));
+    /// ```
+    #[inline]
+    pub fn translate_within(&mut self, x: f64, y: f64) {
+        for row in 0..4 {
+            self.m[12 + row] += self.m[row] * x + self.m[4 + row] * y;
+        }
+    }
+
     /// Applies a scaling to this matrix (modifies in place).
     #[inline]
     pub fn scale(&mut self, x: f64, y: f64, z: f64) {

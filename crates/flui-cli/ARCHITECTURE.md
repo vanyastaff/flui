@@ -1086,7 +1086,7 @@ report do not account for it, the last 64 KiB of those lines are shown.
 
 ### `flui test --review` takes the bytes it showed
 
-What differs from a golden or a layout waits in `<target>/flui-pending`, which a run names to its tests
+What differs from a reference waits in `<target>/flui-pending`, which a run names to its tests
 (ADR-0610). `flui_driver::references` reads that store, compares, takes, refuses and drops, and draws the
 page of `--page`; this crate has no reader of its own. `commands/test/review.rs` shows and asks, over any
 reader and writer, so its tests need no terminal. `flui drive references` and the host of `flui mcp` hand the

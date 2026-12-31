@@ -4589,6 +4589,107 @@ fn with_layout_id(node: TreeNode, id: &str) -> TreeNode {
     )
 }
 
+/// A layout whose children carry the ids of the last one asks the heap for nothing, and one whose
+/// children traded their ids places each where its new id belongs.
+pub(super) fn harness_custom_multi_child_layout_keeps_its_ids_between_layouts() {
+    let meter = flui_rendering::testing::BoxLayoutHeapMeter::default();
+    let spent = Rc::clone(&meter.layout);
+    let toolbar = over(
+        box_node(RenderCustomMultiChildLayoutBox::new(Rc::new(
+            HeaderBodyFooterDelegate,
+        )))
+        .label("toolbar"),
+        vec![
+            with_layout_id(leaf(10.0, 10.0), "body"),
+            with_layout_id(leaf(10.0, 30.0), "footer"),
+            with_layout_id(leaf(10.0, 20.0), "header"),
+        ],
+    );
+    let mut run = RenderTester::mount(box_node(meter).label("meter").child(toolbar))
+        .with_constraints(BoxConstraints::tight(Size::new(200.0, 100.0)))
+        .run_mount();
+    run.relayout();
+    for label in ["toolbar", "meter"] {
+        let id = run.id(label);
+        run.owner_mut().mark_needs_layout(id);
+    }
+    run.relayout();
+    let warm = spent.get();
+    assert_eq!((warm.allocations, warm.reallocations), (0, 0));
+
+    for (label, id) in [("c1", "header"), ("c2", "footer")] {
+        let child = run.id(label);
+        let _ = run.owner_mut().update_parent_data(child, |slot| {
+            slot.set(Box::new(MultiChildLayoutParentData::zero().with_id(id)));
+            flui_rendering::RenderUpdateImpact::LAYOUT
+        });
+    }
+    run.relayout();
+    let placed_at = |label| {
+        let id = run.id(label);
+        (run.offset(id), run.box_geometry(id))
+    };
+    // header (200, 30) at 0; footer (10, 20) at 100 − 20; body (100, 100 − 30 − 20) at (50, 30)
+    assert_eq!(placed_at("c0"), placed(50.0, 30.0, 100.0, 50.0));
+    assert_eq!(placed_at("c1"), placed(0.0, 0.0, 200.0, 30.0));
+    assert_eq!(placed_at("c2"), placed(0.0, 80.0, 10.0, 20.0));
+
+    // A child takes the place of the header.
+    let toolbar = run.id("toolbar");
+    let header = run.id("c1");
+    let _ = run.owner_mut().remove_render_object(header);
+    let fresh = run
+        .owner_mut()
+        .insert_child_render_object::<flui_rendering::protocol::BoxProtocol>(
+            toolbar,
+            Box::new(RenderColoredBox::red(10.0, 40.0)),
+        )
+        .expect("the toolbar is in the tree");
+
+    let _ = run.owner_mut().update_parent_data(fresh, |slot| {
+        slot.set(Box::new(
+            MultiChildLayoutParentData::zero().with_id("header"),
+        ));
+        flui_rendering::RenderUpdateImpact::LAYOUT
+    });
+    run.relayout();
+    assert_eq!(run.box_geometry(fresh), Size::new(200.0, 40.0));
+
+    // One child fewer than the last layout had.
+    let footer = run.id("c2");
+    let _ = run.owner_mut().remove_render_object(footer);
+    run.relayout();
+    let body = run.id("c0");
+    assert_eq!(
+        (run.offset(body), run.box_geometry(body)),
+        placed(50.0, 40.0, 100.0, 60.0)
+    );
+}
+
+/// Two children of one id, and a child its delegate forgot, fail the layout.
+pub(super) fn harness_custom_multi_child_layout_refuses_a_repeated_and_a_forgotten_id() {
+    for extra in ["header", "aside"] {
+        let toolbar = over(
+            box_node(RenderCustomMultiChildLayoutBox::new(Rc::new(
+                HeaderBodyFooterDelegate,
+            ))),
+            vec![
+                with_layout_id(leaf(10.0, 10.0), "body"),
+                with_layout_id(leaf(10.0, 20.0), "header"),
+                with_layout_id(leaf(10.0, 30.0), extra),
+            ],
+        );
+        let failed = RenderTester::mount(toolbar)
+            .with_constraints(BoxConstraints::tight(Size::new(200.0, 100.0)))
+            .try_run_layout()
+            .expect_err("the layout is refused");
+        assert!(
+            matches!(failed, flui_rendering::RenderError::Poisoned { .. }),
+            "{extra}: {failed}"
+        );
+    }
+}
+
 /// `RenderCustomMultiChildLayoutBox.performLayout`: the box is
 /// `constraints.constrain(delegate.getSize(c))`, and the delegate's
 /// `performLayout` sees that size and reaches each child by its layout id,

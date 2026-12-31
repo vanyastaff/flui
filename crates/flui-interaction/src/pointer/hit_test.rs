@@ -229,25 +229,47 @@ pub enum CursorRequest {
 /// put it there. Owner-local: it may hold `Rc` state, and clones share one
 /// value.
 #[derive(Clone)]
-pub struct HitMetadata(std::rc::Rc<dyn std::any::Any>);
+pub struct HitMetadata(Payload);
+
+#[derive(Clone)]
+enum Payload {
+    Shared(std::rc::Rc<dyn std::any::Any>),
+    Constant(&'static dyn std::any::Any),
+}
 
 impl HitMetadata {
     /// Wraps `value` for attachment to hit-test entries.
     #[must_use]
     pub fn new(value: impl std::any::Any) -> Self {
-        Self(std::rc::Rc::new(value))
+        Self(Payload::Shared(std::rc::Rc::new(value)))
+    }
+
+    /// Attaches the constant `value`, which costs a hit no allocation: a mark that says something
+    /// by its type alone.
+    #[must_use]
+    pub const fn constant(value: &'static impl std::any::Any) -> Self {
+        Self(Payload::Constant(value))
     }
 
     /// The value as a `T`, or `None` when it holds another type.
     #[must_use]
     pub fn downcast_ref<T: std::any::Any>(&self) -> Option<&T> {
-        self.0.downcast_ref::<T>()
+        self.value().downcast_ref::<T>()
     }
 
-    /// Whether `self` and `other` are clones of one value.
+    /// Whether `self` and `other` are clones of one value, or the same constant.
     #[must_use]
     pub fn ptr_eq(&self, other: &Self) -> bool {
-        std::rc::Rc::ptr_eq(&self.0, &other.0)
+        let (own, other) = (self.value(), other.value());
+        // Constants of no size may share an address.
+        own.type_id() == other.type_id() && std::ptr::addr_eq(own, other)
+    }
+
+    fn value(&self) -> &dyn std::any::Any {
+        match &self.0 {
+            Payload::Shared(value) => &**value,
+            Payload::Constant(value) => *value,
+        }
     }
 }
 

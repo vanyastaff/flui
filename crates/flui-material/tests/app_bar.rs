@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use flui_material::{AppBar, Theme, ThemeData};
+use flui_material::{AppBar, Drawer, Scaffold, SliverAppBar, Theme, ThemeData};
 use flui_objects::RenderPhysicalModel;
 
 use flui_protocol::wire::Role;
@@ -16,7 +16,9 @@ use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::platform::SystemPreferences;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{PageHandle, Restore, Routable, Router, RouterHandle, Text};
+use flui_sdk::widgets::{
+    CustomScrollView, PageHandle, Restore, Routable, Router, RouterHandle, Text,
+};
 use flui_testing::scenario::{AuditRule, TestWindow, Tester, WindowSpec, find};
 
 // ── Implied leading: a BackButton synthesized when the route can pop ──
@@ -474,6 +476,124 @@ pub fn a_page_names_the_icons_over_its_picture() {
             });
         let named: Vec<_> = named.into_iter().map(|(_, style)| style).collect();
         assert_eq!(named, [Some(light)]);
+        t.finish();
+    }
+}
+
+/// A page whose scaffold has the drawers named, each with a line of text, under `bar`.
+#[derive(Clone, StatelessView)]
+struct Drawers {
+    start: bool,
+    end: bool,
+    bar: AppBar,
+}
+
+impl StatelessView for Drawers {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let mut scaffold = Scaffold::new().app_bar(self.bar.clone());
+        if self.start {
+            scaffold = scaffold.drawer(Drawer::new().child(Text::new("Start")));
+        }
+        if self.end {
+            scaffold = scaffold.end_drawer(Drawer::new().child(Text::new("End")));
+        }
+        Theme::new(ThemeData::light(), scaffold)
+    }
+}
+
+/// A bar shows a menu button at its start for the scaffold's drawer and, with no actions of its
+/// own, one at its end for the end drawer. Each opens its drawer, and goes with it.
+pub fn a_bar_implies_a_button_for_each_drawer_of_its_scaffold() {
+    let page = |start, end, bar| Drawers { start, end, bar };
+    let bar = || AppBar::new().title(Text::new("Title"));
+    let menus = |t: &mut Tester| -> Vec<flui_protocol::tree::Rect> {
+        let found = t.find_all(&find::button("Open navigation menu").all());
+        found
+            .iter()
+            .map(|found| found.node.surface_rect.expect("a button has a place"))
+            .collect()
+    };
+    let mount = |page| Tester::mount_in(page, TestWindow::new(WindowSpec::new(400, 600)));
+
+    // The same bar, so that only the scaffold's news of its drawers can rebuild it.
+    let kept = bar();
+    let mut t = mount(page(false, false, kept.clone()));
+    assert_eq!(menus(&mut t), []);
+    t.replace_root(page(true, true, kept.clone()));
+    t.pump();
+    let shown = menus(&mut t);
+    assert_eq!(shown.len(), 2);
+    assert!(shown[0].x < 56 && shown[1].x > 340, "{shown:?}");
+    t.replace_root(page(false, true, kept));
+    t.pump();
+    assert_eq!(menus(&mut t), [shown[1]]);
+    t.finish();
+
+    for (start, end, opened) in [(true, false, "Start"), (false, true, "End")] {
+        let mut t = mount(page(start, end, bar()));
+        assert!(
+            t.find_all(&find::text(opened).all()).is_empty(),
+            "{opened} is closed"
+        );
+        t.tap(&find::button("Open navigation menu"));
+        t.settle();
+        let _shown = t.read(&find::text(opened));
+        t.finish();
+    }
+
+    let quiet = [
+        bar()
+            .automatically_imply_leading(false)
+            .automatically_imply_actions(false),
+        bar()
+            .leading(Text::new("Leading"))
+            .actions(vec![Text::new("Action").boxed()]),
+    ];
+    for bar in quiet {
+        let mut t = mount(page(true, true, bar));
+        assert_eq!(menus(&mut t), []);
+        t.finish();
+    }
+
+    for implied in [true, false] {
+        let bar = SliverAppBar::new().automatically_imply_actions(implied);
+        let page = Scaffold::new()
+            .end_drawer(Drawer::new())
+            .body(CustomScrollView::new((bar,)));
+        let mut t = Tester::mount_in(
+            Theme::new(ThemeData::light(), page),
+            TestWindow::new(WindowSpec::new(400, 600)),
+        );
+        assert_eq!(menus(&mut t).len(), usize::from(implied));
+        t.finish();
+    }
+}
+
+/// On a page that can pop, the drawer's button stands where the way back would; an end drawer's
+/// stands at the other end and leaves it.
+pub fn a_drawers_button_takes_the_place_of_the_way_back() {
+    for (start, end, names) in [
+        (false, false, ["Back"].as_slice()),
+        (true, false, &["Open navigation menu"]),
+        (false, true, &["Back", "Open navigation menu"]),
+    ] {
+        let page = Drawers {
+            start,
+            end,
+            bar: AppBar::new().title(Text::new("Title")),
+        };
+        let pages = move |_: &Screen, _: &dyn BuildContext| page.clone().boxed();
+        let stack = Restore::new(vec![Screen::Home, Screen::Details]);
+        let mut t = Tester::mount_in(
+            Router::new(Screen::Home, pages).restore(stack),
+            TestWindow::new(WindowSpec::new(400, 600)),
+        );
+        t.settle();
+        let shown: Vec<_> = ["Back", "Open navigation menu"]
+            .into_iter()
+            .filter(|name| !t.find_all(&find::button(*name).all()).is_empty())
+            .collect();
+        assert_eq!(shown, names, "start {start}, end {end}");
         t.finish();
     }
 }

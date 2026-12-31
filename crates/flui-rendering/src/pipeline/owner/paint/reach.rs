@@ -23,6 +23,7 @@ use smallvec::SmallVec;
 
 use super::child_blocks::BlockCache;
 use super::own_reach::OwnReach;
+use super::stretches::{Stretches, stands_at};
 use crate::context::FragmentScope;
 use crate::storage::RenderTree;
 use crate::traits::PaintClip;
@@ -176,6 +177,41 @@ impl Cull {
         }
     }
 
+    /// Whether `there` shows what `self` does, within the rounding of a place in a moved space
+    /// ([`stands_at`]).
+    pub(super) fn stands_at(self, there: Self) -> bool {
+        let corner = |point: Point<f64>| Offset::new(point.x, point.y);
+        match (self, there) {
+            (Self::To(here), Self::To(there)) => {
+                stands_at(corner(here.min), corner(there.min))
+                    && stands_at(corner(here.max), corner(there.max))
+            }
+            _ => self == there,
+        }
+    }
+
+    /// Whether every clip shows all of what `reached` that far, with room to spare: none of its
+    /// parts is hidden, whichever cull that shows all of it they are asked under.
+    pub(super) fn shows_all(self, reached: Reach) -> bool {
+        match (self, reached) {
+            (Self::To(seen), Reach::Within(rect)) => {
+                seen.min.x < rect.min.x
+                    && seen.min.y < rect.min.y
+                    && rect.max.x < seen.max.x
+                    && rect.max.y < seen.max.y
+            }
+            _ => false,
+        }
+    }
+
+    /// The cull inside a space whose origin sits at `offset` in this one.
+    fn moved_by(self, offset: Offset) -> Self {
+        match self {
+            Self::To(seen) => Self::To(seen.translate_offset(offset)),
+            Self::Open | Self::Shut => self,
+        }
+    }
+
     /// The cull inside a transform: its space is not the one the clips were given in, so none
     /// of them bounds what is drawn there, but nothing drawn there shows where nothing does.
     pub(super) fn under_transform(self) -> Self {
@@ -197,6 +233,8 @@ pub(super) enum ScopeReach {
     Everywhere,
     /// A clip that shows ink from this rect alone: its own, grown by [`EDGE`].
     Clipped(Rect<f64>),
+    /// The ink lands where it was drawn, moved by the offset.
+    Moved(Offset),
     /// The ink lands where a transform puts it.
     Transformed,
     /// The scope is read by the scene besides its pixels, or its ink is not drawn in the
@@ -257,6 +295,7 @@ impl ScopeReach {
         match self {
             Self::Through | Self::Everywhere => outside,
             Self::Clipped(seen) => outside.clipped_to(seen),
+            Self::Moved(by) => outside.moved_by(-by),
             Self::Transformed => outside.under_transform(),
             // What the scene reads of the scope it reads wherever the clips are.
             Self::Pinned => Cull::Open,
@@ -269,6 +308,7 @@ impl ScopeReach {
             Self::Through => inside,
             Self::Everywhere => inside.filled(),
             Self::Clipped(seen) => inside.clipped_to(seen),
+            Self::Moved(by) => inside.moved_by(by),
             Self::Transformed => inside.transformed(),
             Self::Pinned => Reach::Pinned,
         }
@@ -361,6 +401,16 @@ impl FragmentReach {
     /// Opens a scope that draws under a transform.
     pub(super) fn open_transform(&mut self) {
         self.open(ScopeReach::Transformed);
+    }
+
+    /// Opens a scope that moves what is drawn in it by `by`.
+    pub(super) fn open_move(&mut self, by: Offset) {
+        self.open(ScopeReach::Moved(by));
+    }
+
+    /// Whether the scope opened last is one of [`Self::open_move`].
+    pub(super) fn is_in_move(&self) -> bool {
+        matches!(self.open.last(), Some((_, _, ScopeReach::Moved(_))))
     }
 
     fn open(&mut self, scope: ScopeReach) {
@@ -510,6 +560,8 @@ pub(super) struct ReachCache {
     pass: u32,
     /// The unions of what is kept of neighbours, for the parents with many children.
     pub(super) blocks: BlockCache,
+    /// What the last paint of each child left in the content.
+    pub(super) stretches: Stretches,
 }
 
 impl ReachCache {
@@ -526,6 +578,7 @@ impl ReachCache {
     pub(in crate::pipeline::owner) fn clear(&mut self) {
         self.learned.clear();
         self.blocks.clear();
+        self.stretches.clear();
     }
 
     /// Forgets how far `child` reaches: something below it changed without a mark that
@@ -545,6 +598,7 @@ impl ReachCache {
         while let Some(node) = at {
             self.forget(node);
             self.blocks.unsettle(node);
+            self.stretches.unsettle(node);
             at = tree.parent(node);
         }
     }

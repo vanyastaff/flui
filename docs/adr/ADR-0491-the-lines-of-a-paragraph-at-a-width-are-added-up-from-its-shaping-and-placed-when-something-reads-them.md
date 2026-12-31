@@ -5,6 +5,8 @@
 - **Supersedes:** [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md)
   §1's clause that one Parley layout answers a paragraph's size: the size at a new width comes from sums
   over its shaping, and a layout holds its lines once something reads where they stand
+- **Superseded-by:** [ADR-0627](ADR-0627-the-words-of-a-script-without-spaces-are-told-by-dictionaries-a-feature-brings.md)
+  §2, for §1 only (its exception for a script whose words are looked up in a dictionary)
 - **Superseded-by:** [ADR-0503](ADR-0503-a-text-that-does-not-fit-hides-a-range-of-its-line-and-an-ellipsis-stands-in-its-place.md)
   for §2's clause that a paragraph an ellipsis cuts at the new width is shaped again;
   [ADR-0533](ADR-0533-a-text-on-one-line-is-kept-as-its-glyphs-until-a-narrower-box-asks-of-it.md)

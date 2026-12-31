@@ -164,7 +164,12 @@ impl BandParts<'_> {
             slot,
             child_paint_offset(self.items.constraints, self.items.geometry, main, extent),
         );
-        pass.show(slot, None);
+        // Where its own offset is, it scrolls with the rows.
+        if main > virtualizer.offset_of(header) {
+            pass.show_in_own_space(slot);
+        } else {
+            pass.show(slot, None);
+        }
         Ok(Stuck {
             kept: Some(header),
             obstruction: extent,

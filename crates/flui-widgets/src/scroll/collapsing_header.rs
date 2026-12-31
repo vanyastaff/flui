@@ -27,9 +27,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{Animation, AnimationController, DrivenController};
-use flui_foundation::geometry::{DevicePixelRatio, Rect, Vec2};
+use flui_foundation::geometry::{DevicePixelRatio, Rect, Size, Vec2};
 use flui_foundation::{ChangeNotifier, Listenable};
-use flui_foundation::{CreationSite, InputSequenceId};
+use flui_foundation::{CreationSite, InputSequenceId, RenderId};
 use flui_interaction::focus::FocusNode;
 use flui_objects::CrossAxisAlignment;
 use flui_painting::Alignment;
@@ -45,7 +45,9 @@ use super::nested::{
 use super::scroll_owner::{SharedSnapPolicy, settle_spring, snap_target};
 use super::scroll_physics::rest_slop;
 use super::{ClampingScrollPhysics, ScrollMetrics, ScrollPhysics};
-use crate::interaction::focus_reveal::{FocusRevealScope, RevealTarget, SharedRevealTarget};
+use crate::interaction::focus_reveal::{
+    FocusRevealScope, RevealTarget, SharedRevealTarget, room_under,
+};
 use crate::{AnimatedBuilder, ClipRect, Column, Expanded, Focus, OverflowBox, Semantics, SizedBox};
 use flui_semantics::SemanticsRole;
 use flui_view::environment::VsyncScope;
@@ -487,7 +489,7 @@ struct HeaderReveal {
 }
 
 impl RevealTarget for HeaderReveal {
-    fn reveal(&self, rect: Rect<f64>, target: Option<flui_foundation::RenderId>) {
+    fn reveal(&self, rect: Rect<f64>, clearance: f64, target: Option<RenderId>) {
         let visible = self.header.rect();
         let mut shown = rect;
         if !visible.contains_rect(&rect) {
@@ -502,8 +504,33 @@ impl RevealTarget for HeaderReveal {
         }
         let parent = self.parent.borrow().clone();
         if let Some(parent) = parent {
-            parent.reveal(shown, target);
+            parent.reveal(shown, clearance, target);
         }
+    }
+
+    fn room(&self) -> Size<f64> {
+        let above = self.parent.borrow().clone();
+        // All it has when it is not collapsed: a scroll takes the rest and gives it back.
+        let own = Size::new(0.0, self.model.config.get().extents.expanded);
+        room_under(own, above.as_ref())
+    }
+}
+
+/// What scrolls under the header, in the scopes around both.
+struct BodyReveal(Rc<HeaderReveal>);
+
+impl RevealTarget for BodyReveal {
+    fn reveal(&self, rect: Rect<f64>, clearance: f64, target: Option<RenderId>) {
+        let parent = self.0.parent.borrow().clone();
+        if let Some(parent) = parent {
+            parent.reveal(rect, clearance, target);
+        }
+    }
+
+    fn room(&self) -> Size<f64> {
+        // What the header has now it takes from the body and gives back.
+        let above = self.0.parent.borrow().clone();
+        room_under(Size::new(0.0, self.0.model.extent()), above.as_ref())
     }
 }
 
@@ -514,6 +541,7 @@ pub struct CollapsingHeaderState {
     settle: DrivenController,
     settle_listener: Option<flui_foundation::Subscription>,
     reveal: Rc<HeaderReveal>,
+    body_reveal: SharedRevealTarget,
 }
 
 impl std::fmt::Debug for CollapsingHeaderState {
@@ -542,12 +570,14 @@ impl StatefulView for CollapsingHeader {
             self.snap.clone(),
             settle.controller().clone(),
         ));
+        let reveal = Rc::new(HeaderReveal {
+            model: Rc::clone(&model),
+            header: FocusNode::with_debug_label("CollapsingHeader"),
+            parent: RefCell::new(None),
+        });
         CollapsingHeaderState {
-            reveal: Rc::new(HeaderReveal {
-                model: Rc::clone(&model),
-                header: FocusNode::with_debug_label("CollapsingHeader"),
-                parent: RefCell::new(None),
-            }),
+            body_reveal: Rc::new(BodyReveal(Rc::clone(&reveal))),
+            reveal,
             model,
             settle,
             settle_listener: None,
@@ -614,9 +644,10 @@ impl ViewState<CollapsingHeader> for CollapsingHeaderState {
                 header_box(&model, &reveal, &header, label.as_deref())
             });
         let connection = Rc::clone(&self.model) as Rc<dyn NestedScrollConnection>;
+        let body = FocusRevealScope::new(Rc::clone(&self.body_reveal), view.body.clone());
         Column::new(vec![
             header_box.boxed(),
-            Expanded::new(NestedScroll::new(connection, view.body.clone())).boxed(),
+            Expanded::new(NestedScroll::new(connection, body)).boxed(),
         ])
         // The body fills the rest across the scroll as well, whatever its content's width.
         .cross_axis_alignment(CrossAxisAlignment::Stretch)

@@ -451,11 +451,13 @@ pub enum MemoryHolderKind {
     /// pass or a 3D scene and the depth of either: pinned while the open
     /// frame's passes hold them, transient when idle.
     PassAttachments,
+    /// The points of the line meshes drawn of late.
+    LineMeshes,
 }
 
 impl MemoryHolderKind {
     /// How many holders there are.
-    pub const COUNT: usize = 15;
+    pub const COUNT: usize = 16;
 
     /// Every holder, in the order [`EngineMemory::holder`] stores them.
     pub const ALL: [Self; Self::COUNT] = [
@@ -474,6 +476,7 @@ impl MemoryHolderKind {
         Self::OffscreenTargets,
         Self::SceneImages,
         Self::PassAttachments,
+        Self::LineMeshes,
     ];
 
     const fn index(self) -> usize {
@@ -493,6 +496,7 @@ impl MemoryHolderKind {
             Self::OffscreenTargets => 12,
             Self::SceneImages => 13,
             Self::PassAttachments => 14,
+            Self::LineMeshes => 15,
         }
     }
 
@@ -516,6 +520,7 @@ impl MemoryHolderKind {
             Self::OffscreenTargets => "offscreen_targets",
             Self::SceneImages => "scene_images",
             Self::PassAttachments => "pass_attachments",
+            Self::LineMeshes => "line_meshes",
         }
     }
 }

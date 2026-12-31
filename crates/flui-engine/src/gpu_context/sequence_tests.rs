@@ -113,7 +113,7 @@ impl Draw {
             Self::Lent => rig.context.render_immediate(slot, &scene, FontReset::Keep),
             Self::Capture => rig
                 .context
-                .render_slot(slot, &scene)
+                .render_slot(slot, &scene, flui_layer::TrackTime::REST)
                 .map(|()| PresentOutcome::Presented),
         };
         (answered, rig.context.take_last_counters(slot))
@@ -554,7 +554,7 @@ fn an_armed_submission_fault_waits_for_a_frame_that_submits() {
 }
 
 /// A headless capture draws a whole frame that may replay what the painter
-/// keeps, samples its scene's tracks at rest and is not timed on the GPU:
+/// keeps, samples its scene's tracks at the time asked and is not timed on the GPU:
 /// once the chunk is admitted the next capture replays it, a card on a
 /// translation track stands where the track has it at rest, and the slot
 /// makes no GPU timer.
@@ -571,8 +571,9 @@ fn an_armed_submission_fault_waits_for_a_frame_that_submits() {
 /// ```
 /// ```diff
 /// src/gpu_context/draw.rs
-/// -            SlotDraw::Capture | SlotDraw::Lent { .. } => TrackTime::REST,
-/// +            SlotDraw::Capture | SlotDraw::Lent { .. } => TrackTime::from_nanos(0),
+/// -            SlotDraw::Frame { at, .. } | SlotDraw::Capture { at } => at,
+/// +            SlotDraw::Frame { at, .. } => at,
+/// +            SlotDraw::Capture { .. } => TrackTime::from_nanos(0),
 /// ```
 /// ```diff
 /// src/gpu_context/draw.rs
@@ -611,11 +612,11 @@ fn a_capture_replays_kept_recordings_samples_tracks_at_rest_and_is_untimed() {
     let scene = super::tests::one_chunk_scene();
     for _ in 0..crate::record::cache::admission::DRAWS_TO_ADMIT {
         context
-            .render_slot(slot, &scene)
+            .render_slot(slot, &scene, flui_layer::TrackTime::REST)
             .expect("the capture draws");
     }
     context
-        .render_slot(slot, &scene)
+        .render_slot(slot, &scene, flui_layer::TrackTime::REST)
         .expect("the capture draws");
     let counters = context.slot_counters(slot);
     assert_eq!(
@@ -650,7 +651,7 @@ fn a_capture_replays_kept_recordings_samples_tracks_at_rest_and_is_untimed() {
     ));
     builder.add_picture(canvas.finish());
     context
-        .render_slot(slot, &builder.build())
+        .render_slot(slot, &builder.build(), flui_layer::TrackTime::REST)
         .expect("the capture draws");
     let pixels = context.read_slot(slot).expect("readback");
     let red = |x: u32, y: u32| {

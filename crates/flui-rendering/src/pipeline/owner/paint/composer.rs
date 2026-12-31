@@ -12,16 +12,19 @@ use flui_layer::{
     SceneNodeId, SceneOp, SceneWriter,
 };
 use flui_painting::DisplayList;
+use rustc_hash::FxHashSet;
 use smallvec::SmallVec;
 
 use super::super::{PipelineOwner, counters::PaintCounts};
 use super::{
+    SplicedAt,
     effect_layers::{EffectSlots, scope_layer},
     kept_chunks::PreviousChunks,
     own_reach::OwnReach,
-    reach::Reach,
+    reach::{Reach, Walked},
     records::{BoundaryRecord, FrameRecord, Placed, RecordedFollowers, Refreshed, StagedScene},
     scratch::{ComposerScratch, EffectSlotPool},
+    stretches::{Around, PaintSerial, Place, Spot, Stretch},
 };
 use crate::context::{AbandonedRecording, FragmentOp, FragmentScope};
 
@@ -32,7 +35,7 @@ pub(super) struct BoundaryBuild {
     boundary: Option<RenderId>,
     /// Which content of the pass this is: the key its render objects'
     /// ordinals and effect slots are filed under in the composer.
-    serial: u64,
+    serial: PaintSerial,
     builder: ContentBuilder,
     open: DisplayList,
     /// The paint whose runs `open` holds, `None` while it is empty: a chunk
@@ -47,12 +50,18 @@ pub(super) struct BoundaryBuild {
     /// Where this content's part of the pass's `regrown` begins: the ones before it are the
     /// outer contents'.
     regrown: usize,
+    /// The entries copied out of the content published before, whose ordinals are filed only once a
+    /// render object may be painted a second time ([`FragmentComposer::file_taken_over`]).
+    taken_over: SmallVec<[Range<usize>; 2]>,
+    /// The slots of boundaries painted at more than one place of this content that are not the
+    /// one place each keeps ([`FragmentComposer::slot`]).
+    given_up: SmallVec<[EntryIndex; 2]>,
 }
 
 impl BoundaryBuild {
     fn new(
         boundary: Option<RenderId>,
-        serial: u64,
+        serial: PaintSerial,
         open: DisplayList,
         previous: Option<PreviousChunks>,
         builder: ContentBuilder,
@@ -71,7 +80,33 @@ impl BoundaryBuild {
             children: SmallVec::new(),
             previous,
             regrown,
+            taken_over: SmallVec::new(),
+            given_up: SmallVec::new(),
         }
+    }
+
+    /// Takes the slots given up out of the content, and moves what names an entry after them.
+    fn remove_given_up(&mut self) {
+        if self.given_up.is_empty() {
+            return;
+        }
+        self.given_up.sort_unstable();
+        let gone = &self.given_up[..];
+        self.builder.remove_slots(gone);
+        for at in (self.effect_slots.iter_mut()).flat_map(|(_, slots)| &mut slots.indices) {
+            *at = at.moved_up_past(gone);
+        }
+        for (_, at, _) in &mut self.followers {
+            *at = at.moved_up_past(gone);
+        }
+        let mut met = FxHashSet::default();
+        self.children.retain(|(id, _)| met.insert(*id));
+    }
+
+    /// The paint a later one may look up what this one left in: `None` where a slot was taken
+    /// out, after which no stretch kept of the content says where it lies.
+    fn painted_in(&self) -> Option<PaintSerial> {
+        self.given_up.is_empty().then_some(self.serial)
     }
 
     /// The record of the content built, published at `node`.
@@ -82,6 +117,7 @@ impl BoundaryBuild {
         reach: Reach,
         effect_pool: &mut EffectSlotPool,
     ) -> BoundaryRecord {
+        let painted_in = self.painted_in();
         let effect_slots = if self.effect_slots.is_empty() {
             effect_pool.give_back(self.effect_slots);
             None
@@ -89,6 +125,7 @@ impl BoundaryBuild {
             Some(self.effect_slots)
         };
         BoundaryRecord {
+            painted_in,
             node,
             content: self.builder.finish_shared(),
             placed,
@@ -103,6 +140,18 @@ impl BoundaryBuild {
             stale: false,
         }
     }
+}
+
+/// What became of the slot of a boundary ([`FragmentComposer::slot`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Slotted {
+    /// It is the first of the content.
+    Once,
+    /// It replaces the slot of an earlier paint: the pass placed the boundary there, so it is
+    /// placed again wherever the last frame left it.
+    Again,
+    /// The boundary stays at the slot of an earlier paint.
+    StandsElsewhere,
 }
 
 /// One paint of a render object in a content.
@@ -161,8 +210,6 @@ pub(super) struct FragmentComposer<'w, 'o, 's> {
     pub(super) writer: &'w mut SceneWriter<'o>,
     /// The pass's working collections, which the owner keeps between passes.
     pub(super) work: &'s mut ComposerScratch,
-    /// The serial the next content begun takes.
-    next_serial: u64,
     staged: StagedScene,
     /// Set when the owner's sequence ran out for a chunk: the patch is then
     /// refused by `apply` too, which renews the lineage (ADR-0304 §10).
@@ -195,7 +242,6 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         Self {
             writer,
             work,
-            next_serial: 0,
             staged,
             exhausted: false,
             counts: PaintCounts::default(),
@@ -212,13 +258,15 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         self.counts.nodes_measured += 1;
     }
 
-    /// The children the operation at `at` splices, each at its laid-out place or at the one the
-    /// operation names; `None` for any other operation. They are read in place: an operation is
-    /// as large as a run, and most are this.
-    pub(super) fn children_at(&mut self, at: usize) -> Option<(Range<usize>, Option<Offset>)> {
+    /// The children the operation at `at` splices, and where; `None` for any other operation. They
+    /// are read in place: an operation is as large as a run, and most are this.
+    pub(super) fn children_at(&mut self, at: usize) -> Option<(Range<usize>, SplicedAt)> {
         match self.work.recorder.0.ops_mut().get(at)? {
-            FragmentOp::Children(slots) => Some((slots.clone(), None)),
-            &FragmentOp::ChildAt { index, offset } => Some((index..index + 1, Some(offset))),
+            FragmentOp::Children(slots) => Some((slots.clone(), SplicedAt::LaidOut)),
+            &FragmentOp::ChildAt { index, offset } => {
+                Some((index..index + 1, SplicedAt::Offset(offset)))
+            }
+            &FragmentOp::ChildInOwnSpace(index) => Some((index..index + 1, SplicedAt::OwnSpace)),
             _ => None,
         }
     }
@@ -235,6 +283,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         let (slots, offset) = match inside.get(groups)? {
             FragmentOp::Children(slots) => (slots.clone(), None),
             &FragmentOp::ChildAt { index, offset } => (index..index + 1, Some(offset)),
+            &FragmentOp::ChildInOwnSpace(index) => (index..index + 1, None),
             _ => return None,
         };
         let mut after = inside[groups + 1..].iter().take(groups + 1);
@@ -298,9 +347,11 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             }
             FragmentOp::Push(_)
             | FragmentOp::PushTransform(_)
+            | FragmentOp::PushMove(_)
             | FragmentOp::Pop
             | FragmentOp::Children(_)
             | FragmentOp::ChildAt { .. }
+            | FragmentOp::ChildInOwnSpace(_)
             | FragmentOp::Measured(_)
             | FragmentOp::Unplaced
             | FragmentOp::Unmeasured => {}
@@ -344,11 +395,8 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         &mut self,
         boundary: Option<RenderId>,
         previous: Option<&Arc<BoundaryContent>>,
+        serial: PaintSerial,
     ) {
-        let serial = self.next_serial;
-        self.next_serial = serial
-            .checked_add(1)
-            .expect("BUG: a pass begins fewer than 2^64 contents");
         let previous = previous
             .filter(|_| self.keep_chunks)
             .map(|content| PreviousChunks::new(serial, content));
@@ -380,6 +428,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         self.work.regrown.truncate(build.regrown);
         // Its last run was sealed, which emptied it.
         self.work.open.take_room(&mut build.open);
+        build.remove_given_up();
         build
     }
 
@@ -544,8 +593,13 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
     }
 
     /// Slots the child boundary `id`, published at `node`, where the
-    /// innermost content stands.
-    pub(super) fn slot(&mut self, id: RenderId, node: SceneNodeId) {
+    /// innermost content stands, and answers whether that is where it is placed.
+    ///
+    /// A scene node has one place (ADR-0304 §3), so a boundary painted twice in one content
+    /// keeps the last, or the last that shows where a group shows nothing of a later one: the place
+    /// the presented nodes and the input regions count it at, but where a clip hides a later one whole. The slot of the
+    /// other goes when the content ends, so that until then no index into it moves.
+    pub(super) fn slot(&mut self, id: RenderId, node: SceneNodeId) -> Slotted {
         self.seal_picture();
         let ComposerScratch {
             builds,
@@ -556,9 +610,29 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         let build = builds
             .last_mut()
             .expect("BUG: paint replays only inside a boundary's content");
-        build.builder.slot(node);
+        let at = build.builder.slot(node);
         child_lists.push(&mut build.children, (id, node));
-        slotted.insert(node);
+        if slotted.insert(node) {
+            return Slotted::Once;
+        }
+        let entries = build.builder.entries();
+        let earlier = (0..at.get()).rev().find_map(|earlier| {
+            let slot = EntryIndex::try_from(earlier).ok()?;
+            let is_slot = matches!(&entries[earlier], Entry::Slot { node: of, .. } if *of == node);
+            (is_slot && !build.given_up.contains(&slot)).then_some(slot)
+        });
+        // One that a patched content keeps, from which the boundary moved here, is no slot of this
+        // content.
+        let Some(earlier) = earlier else {
+            return Slotted::Once;
+        };
+        if build.builder.is_faded_out(at) && !build.builder.is_faded_out(earlier) {
+            build.given_up.push(at);
+            Slotted::StandsElsewhere
+        } else {
+            build.given_up.push(earlier);
+            Slotted::Again
+        }
     }
 
     /// Seals the open run and answers where the innermost content stands, for
@@ -573,6 +647,178 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             regrown,
             followers: build.followers.len(),
             children: build.children.len(),
+        }
+    }
+
+    /// Where the innermost content stands once its open run is sealed: where what is painted
+    /// next begins, if it adds anything.
+    pub(super) fn place_now(&mut self) -> Place {
+        let build = self.build();
+        Place::after(
+            build.builder.entries().len() + usize::from(!build.open.is_empty()),
+            build.effect_slots.len(),
+            build.followers.len(),
+            build.children.len(),
+        )
+    }
+
+    /// The paint whose run is open in the innermost content.
+    pub(super) fn open_visit(&mut self) -> Option<u64> {
+        self.build().open_run.map(|visit| visit.id)
+    }
+
+    /// Keeps what a paint of `child` at `spot` added to the innermost content since it stood at
+    /// `start` with the run of `open` open, in the stretch that begins at `around`.
+    pub(super) fn keep_stretch(
+        &mut self,
+        child: RenderId,
+        spot: Spot,
+        (start, open): (Place, Option<u64>),
+        around: Around,
+        walked: Walked,
+    ) {
+        // The last run of the subtree is one of another paint than any run after it, which would
+        // seal it: sealed here, it is counted with the subtree.
+        if self.open_visit() != open {
+            self.seal_picture();
+        }
+        let len = self.place_now().since(start);
+        let serial = self.build().serial;
+        let stretch = Stretch {
+            within: around.of,
+            start: start.since(around.now),
+            len,
+            walked,
+            left_by: serial,
+            walked_in: serial,
+        };
+        self.work.reach.stretches.keep(child, stretch, spot);
+    }
+
+    /// Copies `left`, the stretch of `child`, out of the content published before, where it
+    /// begins at `from`, into the innermost content, in the stretch that begins there at
+    /// `around`. Whether it did: nothing is added where the stretch holds the slot of a boundary
+    /// that is owed more than its slot.
+    pub(super) fn take_over(
+        &mut self,
+        owner: &PipelineOwner,
+        child: RenderId,
+        left: &Stretch,
+        from: Place,
+        around: Place,
+    ) -> bool {
+        self.try_take_over(owner, child, left, from, around)
+            .is_some()
+    }
+
+    fn try_take_over(
+        &mut self,
+        owner: &PipelineOwner,
+        child: RenderId,
+        left: &Stretch,
+        from: Place,
+        around: Place,
+    ) -> Option<()> {
+        let end = from.past(left.len);
+        let boundary = self.current_boundary();
+        let (effect_slots, followers, children) = if let Some(id) = boundary {
+            let record = owner.boundary_records.get(&id)?;
+            let slots = (record.effect_slots()).get(from.run(end, |at| at.effect_slots))?;
+            (slots, &record.followers.entries, &record.children)
+        } else {
+            // Its effects are never patched, so it files none.
+            let frame = owner.scene_frame.as_ref()?;
+            (&[][..], &frame.followers.entries, &frame.children)
+        };
+        let followers = followers.get(from.run(end, |at| at.followers))?;
+        let children = children.get(from.run(end, |at| at.children))?;
+        let slots_stand = children.iter().all(|(id, node)| {
+            !self.work.served.contains(id)
+                && !self.work.unsettled.contains(id)
+                && owner.boundary_records.get(id).is_some_and(|record| {
+                    record.node == *node && !record.stale && !record.reach_stale
+                })
+        });
+        // What is owed below a child unsettles its stretch, so each stands. A slot of another node
+        // would lose the whole frame, so a release build walks the child instead.
+        debug_assert!(
+            slots_stand,
+            "BUG: a settled stretch holds a boundary that is owed more"
+        );
+        if !slots_stand {
+            return None;
+        }
+        let range = from.run(end, |at| at.entries);
+        if range.end > self.build().previous.as_ref()?.content().entries().len() {
+            debug_assert!(false, "BUG: a stretch lies in the content it was left in");
+            return None;
+        }
+        let start = self.place_now().since(around);
+        if !range.is_empty() {
+            self.seal_picture();
+        }
+        let ComposerScratch {
+            builds,
+            child_lists,
+            slotted,
+            effect_owner,
+            reach,
+            ..
+        } = &mut *self.work;
+        let build = builds.last_mut()?;
+        reach.stretches.copied(child, start, build.serial);
+        let previous = build.previous.as_mut()?;
+        let base = build.builder.entries().len();
+        build.builder.splice(previous.content(), range.clone());
+        previous.pass(range.end);
+        // Children that stand side by side make one run.
+        match build.taken_over.last_mut() {
+            Some(last) if last.end == base => last.end += range.len(),
+            _ => build.taken_over.push(base..base + range.len()),
+        }
+        let moved = |at: EntryIndex| {
+            EntryIndex::try_from(at.get() - range.start + base)
+                .expect("BUG: the entry was pushed under this index")
+        };
+        for (id, slots) in effect_slots {
+            effect_owner.insert((build.serial, *id), build.effect_slots.len());
+            let indices = slots.indices.iter().map(|&at| moved(at)).collect();
+            build
+                .effect_slots
+                .push((*id, EffectSlots { indices, ..*slots }));
+        }
+        let followers = followers
+            .iter()
+            .map(|&(id, at, origin)| (id, moved(at), origin));
+        build.followers.extend(followers);
+        for &(id, node) in children {
+            child_lists.push(&mut build.children, (id, node));
+            slotted.insert(node);
+        }
+        self.counts.layers_reused += (range.len() - children.len()) as u64;
+        Some(())
+    }
+
+    /// Files the ordinals of what the innermost content took over, before a render object of it
+    /// may be painted there a second time: the paint goes on from them.
+    pub(super) fn file_taken_over(&mut self) {
+        let ComposerScratch {
+            builds, ordinals, ..
+        } = &mut *self.work;
+        let Some(build) = builds.last_mut() else {
+            return;
+        };
+        for range in build.taken_over.drain(..) {
+            for entry in &build.builder.entries()[range] {
+                let (owner, ordinal, chunk) = match entry {
+                    Entry::Effect { owner, ordinal, .. } => (*owner, *ordinal, false),
+                    Entry::Chunk { chunk, .. } => (chunk.owner(), chunk.ordinal(), true),
+                    Entry::Slot { .. } => continue,
+                };
+                let (effects, chunks) = ordinals.entry((build.serial, owner)).or_default();
+                let next = if chunk { chunks } else { effects };
+                *next = (*next).max(ordinal + 1);
+            }
         }
     }
 
@@ -613,6 +859,12 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
                 *next = (*next).min(ordinal);
             }
         }
+        let stays =
+            build.builder.entries().len() - build.builder.entries_since(&mark.content).len();
+        build.taken_over.retain(|taken| {
+            taken.end = taken.end.min(stays);
+            taken.start < taken.end
+        });
         self.writer.truncate(&mut build.builder, mark.content);
         // An index a record made before the mark took since names an entry
         // the truncation dropped; a record made since goes whole below.
@@ -797,9 +1049,11 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             Some(frame) if frame.node.lineage() == lineage => frame.node,
             _ => self.mint_node(),
         };
+        let painted_in = build.painted_in();
         let content = build.builder.finish_shared();
         self.publish(node, Arc::clone(&content));
         self.staged.frame = Some(FrameRecord {
+            painted_in,
             node,
             root,
             root_is_boundary,

@@ -1112,11 +1112,10 @@ fn a_box_shadow_without_blur_is_a_solid_shape() {
 /// Red-check: recorded as a `draw_drrect`, the border's edge does.
 /// ```diff
 /// /crates/flui-painting/src/styling/box_decoration_paint.rs
-/// -    let mut band = border.band(&circle_rrect(circle));
+/// -    let mut band = border.band(&shape);
 /// -    band.edges = edges;
 /// -    canvas.draw_border(band);
 /// +    let _ = edges;
-/// +    let shape = circle_rrect(circle);
 /// +    canvas.draw_drrect(
 /// +        border.outer_edge(&shape),
 /// +        border.inner_edge(&shape),

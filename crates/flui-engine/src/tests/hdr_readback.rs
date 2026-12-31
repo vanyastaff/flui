@@ -79,10 +79,12 @@ fn cell_means(row_major: &[f32], width: usize, height: usize) -> Vec<f32> {
 
 /// ADR-0470 §4: a gradient from `#202020` to `#242424` across 1024 pixels on an
 /// 8-bit target dithers, so the mean of each 8x8 cell tracks the exact ramp within
-/// `0.125` of a code step where rounding alone is off by up to `0.5`. The dither is
-/// sign-preserving and not clamped: an extended stop keeps its range on a float
-/// target. The presentation blit does not dither, so the capture reads the
-/// working target's values.
+/// `0.225` of a code step where rounding alone is off by up to `0.5`: 0.1 since noise of 0.4 of
+/// a step (ADR-0525 §4) leaves a colour as near to a code as that alone, 0.1 since Direct3D
+/// lets a card round a colour 0.6 of a step away, and the rest for a cell of 64 pixels. The
+/// dither is sign-preserving and not clamped: an extended stop keeps its range on a float
+/// target. The presentation blit does not dither, so the capture reads the working target's
+/// values.
 #[test]
 fn a_dithered_ramp_tracks_the_exact_ramp() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -130,8 +132,8 @@ fn a_dithered_ramp_tracks_the_exact_ramp() {
         worst_cell = worst_cell.max((mean - expected).abs());
     }
     assert!(
-        worst_cell <= 0.125,
-        "each 8x8 cell's mean is within 0.125 of a code step of the exact ramp: {worst_cell}"
+        worst_cell <= 0.225,
+        "each 8x8 cell's mean is within 0.225 of a code step of the exact ramp: {worst_cell}"
     );
     // Undithered, a pixel rounds to the nearest step: some cells sit near a half step off.
     let rounded_worst = (0..WIDTH / 8)

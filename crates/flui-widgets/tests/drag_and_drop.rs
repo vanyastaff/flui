@@ -27,8 +27,12 @@ use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, Na
 use flui_platform::transfer::data::{TransferActions, TransferFormat};
 use flui_platform::transfer::drag::OsDragEnd;
 use flui_platform::{Cursor, CursorIcon, EventTime, HapticFeedback, TargetPlatform};
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::PointerDevice;
 use flui_rendering::protocol::BoxProtocol;
 use flui_testing::a11y::{Action, ActionData, ActionRequest, Role, TreeId};
+use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::{HeldPointer, Tester};
 use flui_testing::widgets::SharedSignal;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
@@ -40,7 +44,7 @@ use flui_widgets::{
     SizedBox, Stack, Text,
 };
 
-use crate::common::{LaidOut, lay_out, tight};
+use crate::common::{in_window, texts_at};
 
 /// What the desk's commands and drops change.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -330,22 +334,28 @@ fn shared() -> Rc<Shared> {
     })
 }
 
-fn mount(shared: &Rc<Shared>) -> LaidOut {
-    let mut laid = lay_out(
+/// The finger a row holds between its steps.
+fn finger() -> HeldPointer {
+    HeldPointer::touch()
+}
+
+fn mount(shared: &Rc<Shared>) -> Tester {
+    let mut t = in_window(
         Desk {
             shared: Rc::clone(shared),
         },
-        tight(400.0, 400.0),
+        400,
+        400,
     );
-    laid.pump();
-    laid
+    t.pump();
+    t
 }
 
 /// Press on Alice's card with the mouse and move to `(x, y)`.
-fn lift_alice_to(laid: &LaidOut, (x, y): (f64, f64)) {
-    laid.dispatch_pointer_down(100.0, 30.0);
-    laid.dispatch_pointer_move(100.0, 45.0);
-    laid.dispatch_pointer_move(x, y);
+fn lift_alice_to(t: &mut Tester, (x, y): (f64, f64)) {
+    finger().press(t, LogicalPoint::new(100.0, 30.0));
+    finger().move_to(t, LogicalPoint::new(100.0, 45.0));
+    finger().move_to(t, LogicalPoint::new(x, y));
 }
 
 // --- Keys and assistive technology ------------------------------------------------------------
@@ -363,9 +373,9 @@ fn chord(letter: &str) -> SingleActivator {
     }
 }
 
-fn press(laid: &LaidOut, activator: &SingleActivator) {
+fn press(t: &mut Tester, activator: &SingleActivator) {
     for state in [KeyState::Down(KeyPress::First), KeyState::Up] {
-        laid.dispatch_key(
+        t.platform().key(
             KeyEvent::new(
                 state,
                 activator.trigger().clone(),
@@ -377,24 +387,23 @@ fn press(laid: &LaidOut, activator: &SingleActivator) {
     }
 }
 
-fn escape(laid: &LaidOut) {
-    press(laid, &SingleActivator::new(Key::Named(NamedKey::Escape)));
+fn escape(t: &mut Tester) {
+    press(t, &SingleActivator::new(Key::Named(NamedKey::Escape)));
 }
 
 /// Tab until the row offering `label` as a custom action has focus.
-fn focus_row(laid: &mut LaidOut, label: &str) {
+fn focus_row(t: &mut Tester, label: &str) {
     for _ in 0..32 {
-        press(laid, &SingleActivator::named(NamedKey::Tab));
-        laid.pump();
-        let focused = laid.a11y_tree().and_then(|tree| {
-            tree.focus().map(|node| {
-                node.raw()
-                    .custom_actions()
-                    .iter()
-                    .any(|action| action.description == label)
-            })
+        press(t, &SingleActivator::named(NamedKey::Tab));
+        t.pump();
+        let tree = t.platform().accessibility_tree();
+        let focused = tree.focus().is_some_and(|node| {
+            node.raw()
+                .custom_actions()
+                .iter()
+                .any(|action| action.description == label)
         });
-        if focused == Some(true) {
+        if focused {
             return;
         }
     }
@@ -402,84 +411,57 @@ fn focus_row(laid: &mut LaidOut, label: &str) {
 }
 
 /// Invoke the custom action labelled `label`, as assistive technology does.
-pub(crate) fn custom_action(laid: &mut LaidOut, label: &str) {
-    let (target, id) = laid
-        .a11y_tree()
-        .and_then(|tree| {
-            tree.nodes().find_map(|node| {
-                node.raw()
-                    .custom_actions()
-                    .iter()
-                    .find(|action| action.description == label)
-                    .map(|action| (node.id(), action.id))
-            })
+pub(crate) fn custom_action(t: &mut Tester, label: &str) {
+    let (target, id) = t
+        .platform()
+        .accessibility_tree()
+        .nodes()
+        .find_map(|node| {
+            node.raw()
+                .custom_actions()
+                .iter()
+                .find(|action| action.description == label)
+                .map(|action| (node.id(), action.id))
         })
         .unwrap_or_else(|| panic!("no node offers {label:?}"));
-    laid.invoke_semantics_action(ActionRequest {
-        action: Action::CustomAction,
-        target_tree: TreeId::ROOT,
-        target_node: target,
-        data: Some(ActionData::CustomAction(id)),
-    })
-    .expect("the custom action is delivered");
-}
-
-/// The pointer a visible control is pressed with.
-#[derive(Clone, Copy, Debug)]
-enum Pointer {
-    Mouse,
-    Finger,
-    /// A dwell or switch device reporting a pointer of its own.
-    Virtual,
-}
-
-/// Press the visible control labelled `label` with `pointer`, after checking
-/// that it is drawn at least the touch minimum target square.
-fn press_control(laid: &mut LaidOut, label: &str, pointer: Pointer) {
-    let bounds = laid
-        .a11y_tree()
-        .and_then(|tree| {
-            let node = tree.find_by_role_and_label(Role::Button, label).ok()?;
-            tree.window_bounds(&node)
+    t.platform()
+        .accessibility_action(ActionRequest {
+            action: Action::CustomAction,
+            target_tree: TreeId::ROOT,
+            target_node: target,
+            data: Some(ActionData::CustomAction(id)),
         })
+        .expect("the custom action is delivered");
+}
+
+/// Press the visible control labelled `label` with a pointer of `device`, after checking
+/// that it is drawn at least the touch minimum target square.
+fn press_control(t: &mut Tester, label: &str, device: PointerDevice) {
+    let tree = t.platform().accessibility_tree();
+    let bounds = tree
+        .find_by_role_and_label(Role::Button, label)
+        .ok()
+        .and_then(|node| tree.window_bounds(&node))
         .unwrap_or_else(|| panic!("no control {label:?}"));
     let min_target = flui_interaction::gesture::GestureSettings::default().min_target();
     assert!(
         bounds.x1 - bounds.x0 >= min_target && bounds.y1 - bounds.y0 >= min_target,
         "the control {label:?} is {bounds:?}, under the {min_target} minimum target"
     );
-    let at = flui_foundation::geometry::Offset::new(
+    let at = LogicalPoint::new(
         f64::midpoint(bounds.x0, bounds.x1),
         f64::midpoint(bounds.y0, bounds.y1),
     );
-    let wait = Duration::from_millis(16);
-    let press = match pointer {
-        Pointer::Mouse => flui_testing::replay::MouseScript::new("mouse press")
-            .press(at)
-            .wait(wait)
-            .release()
+    t.perform(
+        &Gesture::new()
+            .pointer(Pointer::new(device, at).down().up())
             .build(),
-        Pointer::Finger => flui_testing::replay::TouchScript::new("touch press")
-            .down(1, at)
-            .wait(wait)
-            .up(1)
-            .build(),
-        Pointer::Virtual => flui_testing::replay::VirtualScript::new(
-            "virtual press",
-            flui_platform::input::pointer::DeviceId::try_from(7_u64).expect("a nonzero device id"),
-        )
-        .press(at)
-        .wait(wait)
-        .release()
-        .build(),
-    }
-    .expect("the press releases its contact");
-    laid.replay(&press);
+    );
 }
 
-fn settle(laid: &mut LaidOut) {
+fn settle(t: &mut Tester) {
     for _ in 0..4 {
-        laid.pump_for(Duration::from_millis(16));
+        t.pump_for(Duration::from_millis(16));
     }
 }
 
@@ -537,32 +519,32 @@ pub(crate) fn the_feedback_shows_over_a_popup() {
     let page = Positioned::new(page).left(0.0).top(DONE.0);
     let children = vec![desk.into_view().boxed(), page.into_view().boxed()];
     let window = Stack::new(children).fit(StackFit::Expand);
-    let mut laid = lay_out(
-        Directionality::new(TextDirection::Ltr, window),
-        tight(400.0, 400.0),
-    );
+    let mut t = in_window(Directionality::new(TextDirection::Ltr, window), 400, 400);
     // Where the page shows the window's point `at`, for each layer over it.
-    let over = |laid: &LaidOut, at: Offset| -> Vec<(f64, f64)> {
-        let version = laid.sink().version().expect("a painted scene");
-        let over = version.over_popup(popup);
-        over.map(|(_, to_page)| to_page.transform_point(at.dx, at.dy))
+    let over = |t: &mut Tester, at: Offset| -> Vec<(f64, f64)> {
+        t.frame()
+            .over_popup(popup)
+            .into_iter()
+            .map(|to_page| to_page.transform_point(at.dx, at.dy))
             .collect()
     };
-    lift_alice_to(&laid, inside(LOCKED));
-    laid.pump();
-    assert_eq!(over(&laid, Offset::ZERO), [], "below the page");
-    laid.dispatch_pointer_move(inside(DONE).0, inside(DONE).1);
-    laid.pump();
-    let feedback = laid.find_text("feedback").expect("it shows");
-    let at = laid.absolute_offset(feedback);
+    lift_alice_to(&mut t, inside(LOCKED));
+    t.pump();
+    assert_eq!(over(&mut t, Offset::ZERO), [], "below the page");
+    finger().move_to(&mut t, LogicalPoint::new(inside(DONE).0, inside(DONE).1));
+    t.pump();
+    let [at] = texts_at(&mut t, "feedback")[..] else {
+        panic!("it shows once");
+    };
     assert_eq!(
-        over(&laid, at),
+        over(&mut t, at),
         [(at.dx, at.dy - DONE.0)],
         "from the corner of the page"
     );
-    laid.dispatch_pointer_up(inside(DONE).0, inside(DONE).1);
-    settle(&mut laid);
-    assert_eq!(over(&laid, Offset::ZERO), [], "the drag ended");
+    finger().release(&mut t);
+    settle(&mut t);
+    assert_eq!(over(&mut t, Offset::ZERO), [], "the drag ended");
+    t.finish();
 }
 
 /// A drag within the window: the feedback follows the pointer in the overlay,
@@ -572,22 +554,23 @@ pub(crate) fn the_feedback_shows_over_a_popup() {
 /// drag drops nothing.
 pub(crate) fn a_drag_drops_on_the_target_that_accepted_its_last_move() {
     let shared = shared();
-    let mut laid = mount(&shared);
-    lift_alice_to(&laid, inside(LOCKED));
-    laid.pump();
-    let feedback = laid
-        .find_text("feedback")
-        .expect("the feedback shows in the overlay");
-    let at = laid.absolute_offset(feedback);
+    let mut t = mount(&shared);
+    touch(&mut t, 7, (100.0, 30.0), 0);
+    touch(&mut t, 7, (100.0, 45.0), 1);
+    touch(&mut t, 7, inside(LOCKED), 1);
+    t.pump();
+    let [at] = texts_at(&mut t, "feedback")[..] else {
+        panic!("the feedback shows once, in the overlay");
+    };
     // The card was grabbed 100 px from its left and 30 px from its top.
     assert_eq!((at.dx, at.dy), (0.0, LOCKED.0 + LOCKED.1 / 2.0 - 30.0));
     assert!(
-        laid.find_text("Alice lifted").is_some(),
+        !texts_at(&mut t, "Alice lifted").is_empty(),
         "the card shows it is lifted"
     );
     assert_eq!(shared.hover("Locked"), DropHover::Declined);
-    laid.dispatch_pointer_move(inside(DONE).0, inside(DONE).1);
-    laid.pump();
+    touch(&mut t, 7, inside(DONE), 1);
+    t.pump();
     assert_eq!(
         shared.hover("Locked"),
         DropHover::Idle,
@@ -597,13 +580,13 @@ pub(crate) fn a_drag_drops_on_the_target_that_accepted_its_last_move() {
         shared.hover("Done"),
         DropHover::Accepting(TransferActions::MOVE)
     );
-    laid.dispatch_pointer_up(inside(DONE).0, inside(DONE).1);
+    touch(&mut t, 7, inside(DONE), 2);
     assert_eq!(
-        laid.window().haptic_actuator().feedback(),
+        t.platform().haptics().feedback(),
         [HapticFeedback::DragLift],
         "the drop is felt with the frame that shows it, not before"
     );
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(shared.board(), moved_alice());
     assert_eq!(
         *shared.log.borrow(),
@@ -614,26 +597,30 @@ pub(crate) fn a_drag_drops_on_the_target_that_accepted_its_last_move() {
         ]
     );
     assert!(
-        laid.find_text("feedback").is_none(),
+        texts_at(&mut t, "feedback").is_empty(),
         "the feedback left with the drop"
     );
     assert_eq!(shared.hover("Done"), DropHover::Idle);
     assert_eq!(
-        laid.window().haptic_actuator().feedback(),
+        t.platform().haptics().feedback(),
         [HapticFeedback::DragLift, HapticFeedback::Drop]
     );
 
     // Bob, released over the target that declines: nothing moves.
-    laid.dispatch_pointer_down(100.0, 30.0);
-    laid.dispatch_pointer_move(100.0, 45.0);
-    laid.dispatch_pointer_move(inside(LOCKED).0, inside(LOCKED).1);
-    laid.dispatch_pointer_up(inside(LOCKED).0, inside(LOCKED).1);
-    settle(&mut laid);
+    finger().press(&mut t, LogicalPoint::new(100.0, 30.0));
+    finger().move_to(&mut t, LogicalPoint::new(100.0, 45.0));
+    finger().move_to(
+        &mut t,
+        LogicalPoint::new(inside(LOCKED).0, inside(LOCKED).1),
+    );
+    finger().release(&mut t);
+    settle(&mut t);
     assert_eq!(shared.board(), moved_alice());
     assert_eq!(
         shared.log.borrow().last().map(String::as_str),
         Some("end Bob Cancelled")
     );
+    t.finish();
 }
 
 /// A drag that may reach outside the app becomes the operating system's drag
@@ -648,16 +635,16 @@ pub(crate) fn a_drag_leaving_the_window_escalates_to_the_os_when_it_may_reach_it
         TransferActions::MOVE,
         TransferActions::COPY,
     ));
-    let mut laid = mount(&shared);
-    laid.window()
+    let mut t = mount(&shared);
+    t.platform()
         .os_drags()
         .end_with(OsDragEnd::Dropped(TransferActions::COPY));
-    lift_alice_to(&laid, inside(DONE));
-    laid.pump();
-    assert!(laid.find_text("feedback").is_some());
-    laid.dispatch_pointer_move(600.0, 30.0);
-    settle(&mut laid);
-    let started = laid.window().os_drags().started();
+    lift_alice_to(&mut t, inside(DONE));
+    t.pump();
+    assert_ne!(texts_at(&mut t, "feedback"), []);
+    finger().move_to(&mut t, LogicalPoint::new(600.0, 30.0));
+    settle(&mut t);
+    let started = t.platform().os_drags().started();
     assert_eq!(started.len(), 1, "one OS session started");
     assert_eq!(
         started[0].allowed,
@@ -670,7 +657,7 @@ pub(crate) fn a_drag_leaving_the_window_escalates_to_the_os_when_it_may_reach_it
         "the text, then the identity"
     );
     assert!(
-        laid.find_text("feedback").is_none(),
+        texts_at(&mut t, "feedback").is_empty(),
         "the OS draws the drag now"
     );
     assert_eq!(
@@ -682,30 +669,32 @@ pub(crate) fn a_drag_leaving_the_window_escalates_to_the_os_when_it_may_reach_it
         shared.log.borrow().last().map(String::as_str),
         Some("end Alice Dropped { action: TransferActions(COPY) }")
     );
-    laid.dispatch_pointer_up(600.0, 30.0);
-    settle(&mut laid);
+    finger().release(&mut t);
+    settle(&mut t);
     assert_eq!(
         shared.board().todo,
         ["Alice", "Bob"],
         "a copy elsewhere keeps the card"
     );
+    t.finish();
 
     let shared = self::shared();
-    let mut laid = mount(&shared);
-    laid.window()
+    let mut t = mount(&shared);
+    t.platform()
         .os_drags()
         .end_with(OsDragEnd::Dropped(TransferActions::COPY));
-    lift_alice_to(&laid, (600.0, 30.0));
-    laid.dispatch_pointer_up(600.0, 30.0);
-    settle(&mut laid);
+    lift_alice_to(&mut t, (600.0, 30.0));
+    finger().release(&mut t);
+    settle(&mut t);
     assert!(
-        laid.window().os_drags().started().is_empty(),
+        t.platform().os_drags().started().is_empty(),
         "an in-app drag stays in its window"
     );
     assert_eq!(
         shared.log.borrow().last().map(String::as_str),
         Some("end Alice Cancelled")
     );
+    t.finish();
 }
 
 /// On a platform that takes a drag over as it starts, the feedback is not shown beside the image the
@@ -728,24 +717,25 @@ pub(crate) fn a_drag_the_os_takes_at_its_start_shows_no_feedback_in_the_window()
         TransferActions::MOVE,
         TransferActions::COPY,
     ));
-    let mut laid = mount(&shared);
-    laid.window().os_drags().start_with_the_drag();
+    let mut t = mount(&shared);
+    t.platform().os_drags().start_with_the_drag();
     let pointer = flui_interaction::ids::PointerId::try_from(43).expect("nonzero contact");
     let position = flui_foundation::geometry::Offset::new(100.0, 30.0);
     let down = make_down_event_for_id(pointer, position, PointerKind::Touch).expect("a contact");
-    laid.dispatch_pointer_event(&down);
-    laid.pump_for(Duration::from_secs(1));
-    settle(&mut laid);
-    assert_eq!(laid.window().os_drags().started().len(), 1);
-    assert!(laid.find_text("feedback").is_none());
-    laid.window()
+    t.platform().pointer(down);
+    t.pump_for(Duration::from_secs(1));
+    settle(&mut t);
+    assert_eq!(t.platform().os_drags().started().len(), 1);
+    assert_eq!(texts_at(&mut t, "feedback"), []);
+    t.platform()
         .os_drags()
         .finish(OsDragEnd::Dropped(TransferActions::COPY));
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(
         shared.log.borrow().last().map(String::as_str),
         Some("end Alice Dropped { action: TransferActions(COPY) }")
     );
+    t.finish();
 }
 
 /// Escape cancels a drag in its window before focus sees the key: the target
@@ -753,24 +743,25 @@ pub(crate) fn a_drag_the_os_takes_at_its_start_shows_no_feedback_in_the_window()
 /// that follows drops nothing.
 pub(crate) fn escape_cancels_a_drag_in_its_window() {
     let shared = shared();
-    let mut laid = mount(&shared);
-    lift_alice_to(&laid, inside(DONE));
-    laid.pump();
+    let mut t = mount(&shared);
+    lift_alice_to(&mut t, inside(DONE));
+    t.pump();
     assert_eq!(
         shared.hover("Done"),
         DropHover::Accepting(TransferActions::MOVE)
     );
-    escape(&laid);
-    laid.pump();
+    escape(&mut t);
+    t.pump();
     assert_eq!(shared.hover("Done"), DropHover::Idle);
-    assert!(laid.find_text("feedback").is_none());
+    assert_eq!(texts_at(&mut t, "feedback"), []);
     assert_eq!(
         shared.log.borrow().last().map(String::as_str),
         Some("end Alice Cancelled")
     );
-    laid.dispatch_pointer_up(inside(DONE).0, inside(DONE).1);
-    settle(&mut laid);
+    finger().release(&mut t);
+    settle(&mut t);
     assert_eq!(shared.board().done, Vec::<&str>::new());
+    t.finish();
 }
 
 /// The keyboard reaches the same drop: the cut key on the focused card holds
@@ -779,44 +770,44 @@ pub(crate) fn escape_cancels_a_drag_in_its_window() {
 /// keeps the card; Escape cancels a held cut.
 pub(crate) fn cut_and_paste_by_keyboard_drop_like_a_drag() {
     let shared = shared();
-    let mut laid = mount(&shared);
-    laid.enable_semantics();
-    laid.pump();
-    focus_row(&mut laid, "Cut Alice");
-    press(&laid, &chord("x"));
-    laid.pump();
+    let mut t = mount(&shared);
+    t.pump();
+    focus_row(&mut t, "Cut Alice");
+    press(&mut t, &chord("x"));
+    t.pump();
     assert!(
-        laid.find_text("Alice lifted").is_some(),
+        !texts_at(&mut t, "Alice lifted").is_empty(),
         "a cut card shows it is lifted"
     );
-    focus_row(&mut laid, "Paste into Done");
-    press(&laid, &chord("v"));
-    settle(&mut laid);
+    focus_row(&mut t, "Paste into Done");
+    press(&mut t, &chord("v"));
+    settle(&mut t);
     assert_eq!(shared.board(), moved_alice());
     assert_eq!(
         shared.log.borrow().last().map(String::as_str),
         Some("end Alice Dropped { action: TransferActions(MOVE) }")
     );
 
-    focus_row(&mut laid, "Copy Bob");
-    press(&laid, &chord("c"));
-    focus_row(&mut laid, "Paste into Copies");
-    press(&laid, &chord("v"));
-    settle(&mut laid);
+    focus_row(&mut t, "Copy Bob");
+    press(&mut t, &chord("c"));
+    focus_row(&mut t, "Paste into Copies");
+    press(&mut t, &chord("v"));
+    settle(&mut t);
     assert_eq!(shared.board().copies, ["Bob"]);
     assert_eq!(shared.board().todo, ["Bob"], "a copy keeps the card");
 
-    focus_row(&mut laid, "Cut Bob");
-    press(&laid, &chord("x"));
-    escape(&laid);
-    focus_row(&mut laid, "Paste into Done");
-    press(&laid, &chord("v"));
-    settle(&mut laid);
+    focus_row(&mut t, "Cut Bob");
+    press(&mut t, &chord("x"));
+    escape(&mut t);
+    focus_row(&mut t, "Paste into Done");
+    press(&mut t, &chord("v"));
+    settle(&mut t);
     assert_eq!(shared.board().todo, ["Bob"], "Escape cancelled the cut");
     assert_eq!(
         shared.log.borrow().last().map(String::as_str),
         Some("end Bob Cancelled")
     );
+    t.finish();
 }
 
 /// A target that leaves the tree while a drag is over it takes no drop: the
@@ -824,18 +815,21 @@ pub(crate) fn cut_and_paste_by_keyboard_drop_like_a_drag() {
 /// card.
 pub(crate) fn a_target_removed_mid_drag_takes_no_drop() {
     let shared = shared();
-    let mut laid = mount(&shared);
-    lift_alice_to(&laid, inside(DONE));
-    laid.pump();
+    let mut t = mount(&shared);
+    lift_alice_to(&mut t, inside(DONE));
+    t.pump();
     assert_eq!(
         shared.hover("Done"),
         DropHover::Accepting(TransferActions::MOVE)
     );
     shared.board.update(|board| board.done_shown = false);
-    laid.pump();
-    laid.dispatch_pointer_move(inside(DONE).0, inside(DONE).1 + 1.0);
-    laid.dispatch_pointer_up(inside(DONE).0, inside(DONE).1 + 1.0);
-    settle(&mut laid);
+    t.pump();
+    finger().move_to(
+        &mut t,
+        LogicalPoint::new(inside(DONE).0, inside(DONE).1 + 1.0),
+    );
+    finger().release(&mut t);
+    settle(&mut t);
     assert!(
         !shared
             .log
@@ -848,6 +842,7 @@ pub(crate) fn a_target_removed_mid_drag_takes_no_drop() {
         Some("end Alice Cancelled")
     );
     assert_eq!(shared.board().todo, ["Alice", "Bob"]);
+    t.finish();
 }
 
 /// A source that leaves the tree mid-drag cancels its drag: the target is
@@ -855,26 +850,27 @@ pub(crate) fn a_target_removed_mid_drag_takes_no_drop() {
 /// nothing.
 pub(crate) fn unmounting_the_source_mid_drag_cancels_it() {
     let shared = shared();
-    let mut laid = mount(&shared);
-    lift_alice_to(&laid, inside(DONE));
-    laid.pump();
+    let mut t = mount(&shared);
+    lift_alice_to(&mut t, inside(DONE));
+    t.pump();
     // Without keys a remaining card would take over the mounted draggable,
     // so every card goes.
     shared.board.update(|board| board.todo.clear());
-    laid.pump();
-    laid.pump();
+    t.pump();
+    t.pump();
     assert_eq!(shared.hover("Done"), DropHover::Idle, "the target was left");
     assert!(
-        laid.find_text("feedback").is_none(),
+        texts_at(&mut t, "feedback").is_empty(),
         "the feedback left with the source"
     );
     assert_eq!(
         shared.log.borrow().last().map(String::as_str),
         Some("end Alice Cancelled")
     );
-    laid.dispatch_pointer_up(inside(DONE).0, inside(DONE).1);
-    settle(&mut laid);
+    finger().release(&mut t);
+    settle(&mut t);
     assert_eq!(shared.board().done, Vec::<&str>::new());
+    t.finish();
 }
 
 /// A drop callback that panics does not strand the drag: the panic reaches
@@ -883,32 +879,33 @@ pub(crate) fn unmounting_the_source_mid_drag_cancels_it() {
 pub(crate) fn a_panicking_drop_callback_ends_the_drag_cancelled_and_the_next_drops() {
     let shared = shared();
     shared.panic_next_drop.set(true);
-    let mut laid = mount(&shared);
-    lift_alice_to(&laid, inside(DONE));
+    let mut t = mount(&shared);
+    lift_alice_to(&mut t, inside(DONE));
     let released = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        laid.dispatch_pointer_up(inside(DONE).0, inside(DONE).1);
+        finger().release(&mut t);
     }));
     assert!(
         released.is_err(),
         "the drop callback's panic reaches the dispatch"
     );
-    settle(&mut laid);
+    settle(&mut t);
     assert_eq!(
         shared.log.borrow().last().map(String::as_str),
         Some("end Alice Cancelled")
     );
-    assert!(laid.find_text("feedback").is_none());
+    assert_eq!(texts_at(&mut t, "feedback"), []);
     assert_ne!(
-        laid.cursor(),
+        t.platform().cursor(),
         Cursor::Icon(CursorIcon::Grabbing),
         "the drag gave the cursor back"
     );
     assert_eq!(shared.board().todo, ["Alice", "Bob"]);
 
-    lift_alice_to(&laid, inside(DONE));
-    laid.dispatch_pointer_up(inside(DONE).0, inside(DONE).1);
-    settle(&mut laid);
+    lift_alice_to(&mut t, inside(DONE));
+    finger().release(&mut t);
+    settle(&mut t);
     assert_eq!(shared.board(), moved_alice());
+    t.finish_unchecked("the contained panic poisoned the tester");
 }
 
 /// A paste drops at the target's reading-start top corner: its top-left, or
@@ -917,12 +914,11 @@ pub(crate) fn a_paste_drops_at_the_targets_reading_start_corner() {
     for (direction, x) in [(TextDirection::Ltr, 0.0), (TextDirection::Rtl, 400.0)] {
         let shared = shared();
         shared.direction.set(direction);
-        let mut laid = mount(&shared);
-        laid.enable_semantics();
-        laid.pump();
-        custom_action(&mut laid, "Cut Alice");
-        custom_action(&mut laid, "Paste into Done");
-        settle(&mut laid);
+        let mut t = mount(&shared);
+        t.pump();
+        custom_action(&mut t, "Cut Alice");
+        custom_action(&mut t, "Paste into Done");
+        settle(&mut t);
         let drops = shared.drops.borrow().clone();
         assert_eq!(drops.len(), 1, "{direction:?}: the paste dropped");
         assert_eq!(drops[0].local.dy, 0.0, "{direction:?}: the top edge");
@@ -936,6 +932,7 @@ pub(crate) fn a_paste_drops_at_the_targets_reading_start_corner() {
             (x, DONE.0),
             "{direction:?}"
         );
+        t.finish();
     }
 }
 
@@ -946,69 +943,66 @@ pub(crate) fn a_paste_drops_at_the_targets_reading_start_corner() {
 /// finger's drag leaves the cursor alone.
 pub(crate) fn the_cursor_shows_what_a_drop_would_do() {
     let shared = shared();
-    let mut laid = mount(&shared);
-    laid.dispatch_pointer_hover(100.0, 30.0);
-    assert_eq!(laid.cursor(), Cursor::Icon(CursorIcon::Grab));
-    laid.dispatch_pointer_down_with_kind(100.0, 30.0, PointerKind::Mouse);
-    laid.dispatch_pointer_move(100.0, 45.0);
-    laid.dispatch_pointer_move(300.0, 120.0);
+    let mut t = mount(&shared);
+    let mouse = HeldPointer::mouse();
+    mouse.move_to(&mut t, LogicalPoint::new(100.0, 30.0));
+    assert_eq!(t.platform().cursor(), Cursor::Icon(CursorIcon::Grab));
+    mouse.press(&mut t, LogicalPoint::new(100.0, 30.0));
+    mouse.move_to(&mut t, LogicalPoint::new(100.0, 45.0));
+    mouse.move_to(&mut t, LogicalPoint::new(300.0, 120.0));
     assert_eq!(
-        laid.cursor(),
+        t.platform().cursor(),
         Cursor::Icon(CursorIcon::Grabbing),
         "over nothing"
     );
-    laid.dispatch_pointer_move(inside(DONE).0, inside(DONE).1);
+    mouse.move_to(&mut t, LogicalPoint::new(inside(DONE).0, inside(DONE).1));
     assert_eq!(
-        laid.cursor(),
+        t.platform().cursor(),
         Cursor::Icon(CursorIcon::Grabbing),
         "over a target that would move it"
     );
-    laid.dispatch_pointer_move(inside(COPIES).0, inside(COPIES).1);
+    mouse.move_to(
+        &mut t,
+        LogicalPoint::new(inside(COPIES).0, inside(COPIES).1),
+    );
     assert_eq!(
-        laid.cursor(),
+        t.platform().cursor(),
         Cursor::Icon(CursorIcon::Copy),
         "over a target that would copy it"
     );
-    laid.dispatch_pointer_move(inside(LOCKED).0, inside(LOCKED).1);
+    mouse.move_to(
+        &mut t,
+        LogicalPoint::new(inside(LOCKED).0, inside(LOCKED).1),
+    );
     assert_eq!(
-        laid.cursor(),
+        t.platform().cursor(),
         Cursor::Icon(CursorIcon::NoDrop),
         "over a target that declines"
     );
-    laid.dispatch_pointer_up(inside(LOCKED).0, inside(LOCKED).1);
-    settle(&mut laid);
+    mouse.release(&mut t);
+    settle(&mut t);
     assert_eq!(
-        laid.cursor(),
+        t.platform().cursor(),
         Cursor::Icon(CursorIcon::Default),
         "the hovered regions have the cursor back"
     );
 
-    let touch = |id: u64, (x, y): (f64, f64), phase: u8| {
-        let pointer = flui_interaction::ids::PointerId::try_from(id).expect("nonzero contact");
-        let position = flui_foundation::geometry::Offset::new(x, y);
-        let event = match phase {
-            0 => make_down_event_for_id(pointer, position, PointerKind::Touch),
-            1 => make_move_event_for_id(pointer, position, PointerKind::Touch),
-            _ => make_up_event_for_id(pointer, position, PointerKind::Touch),
-        }
-        .expect("finite contact");
-        laid.dispatch_pointer_event(&event);
-    };
-    touch(40, (100.0, 30.0), 0);
-    touch(40, (100.0, 60.0), 1);
-    touch(40, inside(COPIES), 1);
+    touch(&mut t, 40, (100.0, 30.0), 0);
+    touch(&mut t, 40, (100.0, 60.0), 1);
+    touch(&mut t, 40, inside(COPIES), 1);
     assert_eq!(
-        laid.cursor(),
+        t.platform().cursor(),
         Cursor::Icon(CursorIcon::Default),
         "a finger has no cursor to change"
     );
-    touch(40, inside(COPIES), 2);
-    settle(&mut laid);
+    touch(&mut t, 40, inside(COPIES), 2);
+    settle(&mut t);
     assert_eq!(
         shared.board().copies,
         ["Alice"],
         "the finger's drag dropped"
     );
+    t.finish();
 }
 
 /// A target spring-loads once per hover: a drag resting over it past the
@@ -1019,21 +1013,25 @@ pub(crate) fn spring_loading_fires_once_per_hover() {
     shared.spring.set(Some(SpringLoading {
         delay: Duration::from_millis(300),
     }));
-    let mut laid = mount(&shared);
-    lift_alice_to(&laid, inside(DONE));
-    laid.pump_for(Duration::from_millis(200));
+    let mut t = mount(&shared);
+    lift_alice_to(&mut t, inside(DONE));
+    t.pump_for(Duration::from_millis(200));
     assert_eq!(shared.springs.get(), 0, "not before the delay");
     for _ in 0..10 {
-        laid.pump_for(Duration::from_millis(100));
+        t.pump_for(Duration::from_millis(100));
     }
     assert_eq!(shared.springs.get(), 1, "once for the hover");
-    laid.dispatch_pointer_move(inside(LOCKED).0, inside(LOCKED).1);
-    laid.dispatch_pointer_move(inside(DONE).0, inside(DONE).1);
+    finger().move_to(
+        &mut t,
+        LogicalPoint::new(inside(LOCKED).0, inside(LOCKED).1),
+    );
+    finger().move_to(&mut t, LogicalPoint::new(inside(DONE).0, inside(DONE).1));
     for _ in 0..5 {
-        laid.pump_for(Duration::from_millis(100));
+        t.pump_for(Duration::from_millis(100));
     }
     assert_eq!(shared.springs.get(), 2, "once more for the new hover");
-    laid.dispatch_pointer_up(inside(DONE).0, inside(DONE).1);
+    finger().release(&mut t);
+    t.finish();
 }
 
 /// A long-press trigger lifts the card only after the hold: a finger that
@@ -1042,39 +1040,29 @@ pub(crate) fn spring_loading_fires_once_per_hover() {
 pub(crate) fn a_long_press_trigger_lifts_after_the_hold() {
     let shared = shared();
     shared.trigger.set(DragTrigger::LongPress);
-    let mut laid = mount(&shared);
-    let touch = |laid: &LaidOut, id: u64, (x, y): (f64, f64), phase: u8| {
-        let pointer = flui_interaction::ids::PointerId::try_from(id).expect("nonzero contact");
-        let position = flui_foundation::geometry::Offset::new(x, y);
-        let event = match phase {
-            0 => make_down_event_for_id(pointer, position, PointerKind::Touch),
-            1 => make_move_event_for_id(pointer, position, PointerKind::Touch),
-            _ => make_up_event_for_id(pointer, position, PointerKind::Touch),
-        }
-        .expect("finite contact");
-        laid.dispatch_pointer_event(&event);
-    };
-    touch(&laid, 41, (100.0, 30.0), 0);
-    touch(&laid, 41, inside(DONE), 1);
-    touch(&laid, 41, inside(DONE), 2);
-    settle(&mut laid);
+    let mut t = mount(&shared);
+    touch(&mut t, 41, (100.0, 30.0), 0);
+    touch(&mut t, 41, inside(DONE), 1);
+    touch(&mut t, 41, inside(DONE), 2);
+    settle(&mut t);
     assert!(
         shared.log.borrow().is_empty(),
         "a quick move starts no drag"
     );
 
-    touch(&laid, 42, (100.0, 30.0), 0);
-    laid.pump_for(Duration::from_secs(1));
+    touch(&mut t, 42, (100.0, 30.0), 0);
+    t.pump_for(Duration::from_secs(1));
     assert_eq!(
         *shared.log.borrow(),
         ["start Alice"],
         "the hold lifted the card"
     );
-    touch(&laid, 42, (100.0, 60.0), 1);
-    touch(&laid, 42, inside(DONE), 1);
-    touch(&laid, 42, inside(DONE), 2);
-    settle(&mut laid);
+    touch(&mut t, 42, (100.0, 60.0), 1);
+    touch(&mut t, 42, inside(DONE), 1);
+    touch(&mut t, 42, inside(DONE), 2);
+    settle(&mut t);
     assert_eq!(shared.board(), moved_alice());
+    t.finish();
 }
 
 /// Matrix row: `Draggable` and `DropTarget`. Alice reaches Done by the
@@ -1091,57 +1079,59 @@ pub(crate) fn a_long_press_trigger_lifts_after_the_hold() {
 pub(crate) fn draggable_and_drop_target_by_every_path() {
     let reference = {
         let shared = shared();
-        let mut laid = mount(&shared);
-        lift_alice_to(&laid, inside(DONE));
-        laid.dispatch_pointer_up(inside(DONE).0, inside(DONE).1);
-        settle(&mut laid);
-        shared.board()
+        let mut t = mount(&shared);
+        lift_alice_to(&mut t, inside(DONE));
+        finger().release(&mut t);
+        settle(&mut t);
+        let outcome = shared.board();
+        t.finish();
+        outcome
     };
     assert_eq!(reference, moved_alice(), "the gesture moves Alice");
-    type Path = fn(&mut LaidOut);
+    type Path = fn(&mut Tester);
     let paths: [(&str, Path); 6] = [
-        ("assistive technology", |laid| {
-            custom_action(laid, "Cut Alice");
-            custom_action(laid, "Paste into Done");
+        ("assistive technology", |t| {
+            custom_action(t, "Cut Alice");
+            custom_action(t, "Paste into Done");
         }),
-        ("keys", |laid| {
-            focus_row(laid, "Cut Alice");
-            press(laid, &chord("x"));
-            focus_row(laid, "Paste into Done");
-            press(laid, &chord("v"));
+        ("keys", |t| {
+            focus_row(t, "Cut Alice");
+            press(t, &chord("x"));
+            focus_row(t, "Paste into Done");
+            press(t, &chord("v"));
         }),
-        ("visible controls pressed with a mouse", |laid| {
-            press_control(laid, "Cut Alice", Pointer::Mouse);
-            press_control(laid, "Paste into Done", Pointer::Mouse);
+        ("visible controls pressed with a mouse", |t| {
+            press_control(t, "Cut Alice", PointerDevice::Mouse);
+            press_control(t, "Paste into Done", PointerDevice::Mouse);
         }),
-        ("visible controls pressed with a finger", |laid| {
-            press_control(laid, "Cut Alice", Pointer::Finger);
-            press_control(laid, "Paste into Done", Pointer::Finger);
+        ("visible controls pressed with a finger", |t| {
+            press_control(t, "Cut Alice", PointerDevice::Touch);
+            press_control(t, "Paste into Done", PointerDevice::Touch);
         }),
-        ("visible controls pressed with a virtual pointer", |laid| {
-            press_control(laid, "Cut Alice", Pointer::Virtual);
-            press_control(laid, "Paste into Done", Pointer::Virtual);
+        ("visible controls pressed with a virtual pointer", |t| {
+            press_control(t, "Cut Alice", PointerDevice::Virtual);
+            press_control(t, "Paste into Done", PointerDevice::Virtual);
         }),
-        ("Escape after a cut", |laid| {
-            focus_row(laid, "Cut Alice");
-            press(laid, &chord("x"));
-            escape(laid);
-            custom_action(laid, "Paste into Done");
+        ("Escape after a cut", |t| {
+            focus_row(t, "Cut Alice");
+            press(t, &chord("x"));
+            escape(t);
+            custom_action(t, "Paste into Done");
         }),
     ];
     for (name, path) in paths {
         let shared = shared();
-        let mut laid = mount(&shared);
-        laid.enable_semantics();
-        laid.pump();
-        path(&mut laid);
-        settle(&mut laid);
+        let mut t = mount(&shared);
+        t.pump();
+        path(&mut t);
+        settle(&mut t);
         let expected = if name == "Escape after a cut" {
             initial_board()
         } else {
             reference.clone()
         };
         assert_eq!(shared.board(), expected, "by {name}");
+        t.finish();
     }
     // Under reduced motion, the user's setting or an animator duration scale
     // of 0, assistive technology's transfer settles within two frames.
@@ -1151,17 +1141,17 @@ pub(crate) fn draggable_and_drop_target_by_every_path() {
             .expect("a zero duration scale is a valid observation"),
     ] {
         let shared = shared();
-        let mut laid = mount(&shared);
-        laid.set_system_preferences(
+        let mut t = mount(&shared);
+        t.platform().set_system_preferences(
             flui_platform::SystemPreferences::default().with_motion(motion),
         );
-        laid.enable_semantics();
-        laid.pump();
-        custom_action(&mut laid, "Cut Alice");
-        custom_action(&mut laid, "Paste into Done");
-        laid.pump_for(Duration::from_millis(16));
-        laid.pump_for(Duration::from_millis(16));
+        t.pump();
+        custom_action(&mut t, "Cut Alice");
+        custom_action(&mut t, "Paste into Done");
+        t.pump_for(Duration::from_millis(16));
+        t.pump_for(Duration::from_millis(16));
         assert_eq!(shared.board(), reference, "under {motion:?}");
+        t.finish();
     }
 }
 
@@ -1195,9 +1185,10 @@ fn quiet_draggable(started: Rc<Cell<u32>>, ended: Rc<Cell<u32>>) -> Draggable {
     .on_drag_end(move |_, _| ended.set(ended.get() + 1))
 }
 
-fn touch(laid: &LaidOut, id: u64, y: f64, phase: u8) {
+/// One event of the contact `id` as the platform sends it, with no frame run.
+fn touch(t: &mut Tester, id: u64, (x, y): (f64, f64), phase: u8) {
     let pointer = flui_interaction::ids::PointerId::try_from(id).expect("nonzero touch");
-    let position = flui_foundation::geometry::Offset::new(50.0, y);
+    let position = flui_foundation::geometry::Offset::new(x, y);
     let event = match phase {
         0 => make_down_event_for_id(pointer, position, PointerKind::Touch),
         1 => make_move_event_for_id(pointer, position, PointerKind::Touch),
@@ -1205,7 +1196,7 @@ fn touch(laid: &LaidOut, id: u64, y: f64, phase: u8) {
         _ => unreachable!("scripted touch phase"),
     }
     .expect("finite touch fixture");
-    laid.dispatch_pointer_event(&event);
+    t.platform().pointer(event);
 }
 
 pub(crate) fn draggable_reads_admission_profiles_and_retires_authored_owners() {
@@ -1234,34 +1225,36 @@ fn draggable_retains_down_profile_and_refreshes_next_contact() {
     };
     let source = GestureSettingsSource::new(profile(20.0));
     let starts = Rc::new(Cell::new(0));
-    let laid = lay_out(
+    let mut t = in_window(
         crate::gesture_settings::SettingsScope::new(
             source.provider(),
             GestureDetector::new()
                 .on_tap(|_| {})
                 .child(quiet_draggable(Rc::clone(&starts), Rc::new(Cell::new(0)))),
         ),
-        tight(400.0, 400.0),
+        400,
+        400,
     );
-    touch(&laid, 1, 50.0, 0);
+    touch(&mut t, 1, (50.0, 50.0), 0);
     source.replace(profile(100.0));
-    touch(&laid, 1, 90.0, 1);
+    touch(&mut t, 1, (50.0, 90.0), 1);
     assert_eq!(
         starts.get(),
         1,
         "active contact retains its admitted short slop"
     );
-    touch(&laid, 1, 90.0, 2);
-    touch(&laid, 2, 50.0, 0);
-    touch(&laid, 2, 90.0, 1);
+    touch(&mut t, 1, (50.0, 90.0), 2);
+    touch(&mut t, 2, (50.0, 50.0), 0);
+    touch(&mut t, 2, (50.0, 90.0), 1);
     assert_eq!(starts.get(), 1, "next contact reads the updated large slop");
-    touch(&laid, 2, 170.0, 1);
+    touch(&mut t, 2, (50.0, 170.0), 1);
     assert_eq!(
         starts.get(),
         2,
         "new threshold still permits a deliberate drag"
     );
-    touch(&laid, 2, 170.0, 2);
+    touch(&mut t, 2, (50.0, 170.0), 2);
+    t.finish();
 }
 
 fn draggable_cancels_authored_replacement_before_stale_terminal() {
@@ -1289,29 +1282,30 @@ fn draggable_cancels_authored_replacement_before_stale_terminal() {
                     .child(quiet_draggable(started.clone(), ended.clone())),
             )
         });
-    let mut laid = lay_out(probe.view(), tight(400.0, 400.0));
-    touch(&laid, 1, 50.0, 0);
-    touch(&laid, 1, 90.0, 1);
+    let mut t = in_window(probe.view(), 400, 400);
+    touch(&mut t, 1, (50.0, 50.0), 0);
+    touch(&mut t, 1, (50.0, 90.0), 1);
     assert_eq!(starts.get(), 1);
     probe
         .write(|ctx| signal.get().expect("mounted probe").set(ctx, 1))
         .expect("publish equal authored draggable policy");
-    laid.pump();
+    t.pump();
     assert_eq!(ends.get(), 0, "equal policy keeps the accepted drag");
     threshold.set(100.0);
     probe
         .write(|ctx| signal.get().expect("mounted probe").set(ctx, 2))
         .expect("replace authored draggable policy");
-    laid.pump();
+    t.pump();
     assert_eq!(ends.get(), 1, "outgoing drag is cancelled once");
-    touch(&laid, 1, 90.0, 2);
+    touch(&mut t, 1, (50.0, 90.0), 2);
     assert_eq!(ends.get(), 1, "stale release cannot end a replacement");
-    touch(&laid, 2, 50.0, 0);
-    touch(&laid, 2, 90.0, 1);
+    touch(&mut t, 2, (50.0, 50.0), 0);
+    touch(&mut t, 2, (50.0, 90.0), 1);
     assert_eq!(starts.get(), 1, "replacement keeps the authored threshold");
-    touch(&laid, 2, 170.0, 1);
-    touch(&laid, 2, 170.0, 2);
+    touch(&mut t, 2, (50.0, 170.0), 1);
+    touch(&mut t, 2, (50.0, 170.0), 2);
     assert_eq!((starts.get(), ends.get()), (2, 2));
+    t.finish();
 }
 
 /// A draggable's and a target's alternatives are built from the appearance
@@ -1394,17 +1388,18 @@ pub(crate) fn unmounting_a_target_releases_its_receiver() {
     .on_drop(move |_ctx, _drag, _at, _action| {
         std::hint::black_box(&captured);
     });
-    let mut laid = lay_out(target, tight(400.0, 400.0));
+    let mut t = in_window(target, 400, 400);
     assert!(
         witness.upgrade().is_some(),
         "the mounted target holds its callbacks"
     );
-    laid.pump_widget(SizedBox::shrink());
+    t.replace_root(SizedBox::shrink());
     assert!(
         witness.upgrade().is_none(),
         "the unmounted target's receiver, and what its callbacks captured, leave the owner \
          lane with the target"
     );
+    t.finish();
 }
 
 /// A drag reports to the callbacks it started with: a draggable that a
@@ -1413,20 +1408,21 @@ pub(crate) fn unmounting_a_target_releases_its_receiver() {
 /// hears how it ended.
 pub(crate) fn a_drag_reports_to_the_callbacks_it_started_with() {
     let shared = shared();
-    let mut laid = mount(&shared);
-    lift_alice_to(&laid, inside(DONE));
-    laid.pump();
+    let mut t = mount(&shared);
+    lift_alice_to(&mut t, inside(DONE));
+    t.pump();
     shared
         .board
         .update(|board| board.todo.retain(|card| *card != "Alice"));
-    laid.pump();
-    laid.dispatch_pointer_up(inside(DONE).0, inside(DONE).1);
-    settle(&mut laid);
+    t.pump();
+    finger().release(&mut t);
+    settle(&mut t);
     assert_eq!(
         shared.log.borrow().last().map(String::as_str),
         Some("end Alice Dropped { action: TransferActions(MOVE) }")
     );
     assert_eq!(shared.board(), moved_alice(), "Bob stays where he is");
+    t.finish();
 }
 
 /// An overlay inset from the window by [`INSET`], holding one card at its
@@ -1503,25 +1499,25 @@ pub(crate) fn the_feedback_keeps_its_anchor_in_an_inset_overlay() {
         ("pointer", DragAnchor::Pointer, (0.0, 0.0)),
     ];
     for (label, anchor, (back_x, back_y)) in rows {
-        let mut laid = lay_out(InsetDesk { anchor }, tight(400.0, 400.0));
-        laid.pump();
+        let mut t = in_window(InsetDesk { anchor }, 400, 400);
+        t.pump();
         let (x, y) = (INSET.0 + grab_x, INSET.1 + grab_y);
-        laid.dispatch_pointer_down(x, y);
-        laid.dispatch_pointer_move(x, y + 15.0);
+        finger().press(&mut t, LogicalPoint::new(x, y));
+        finger().move_to(&mut t, LogicalPoint::new(x, y + 15.0));
         let (to_x, to_y) = (250.0, 300.0);
-        laid.dispatch_pointer_move(to_x, to_y);
-        laid.pump();
-        let feedback = laid
-            .find_text("feedback")
-            .unwrap_or_else(|| panic!("{label}: the feedback shows in the overlay"));
-        let at = laid.absolute_offset(feedback);
+        finger().move_to(&mut t, LogicalPoint::new(to_x, to_y));
+        t.pump();
+        let [at] = texts_at(&mut t, "feedback")[..] else {
+            panic!("{label}: the feedback shows once, in the overlay");
+        };
         assert_eq!(
             (at.dx, at.dy),
             (to_x - back_x, to_y - back_y),
             "{label}: the feedback's corner in the window"
         );
-        laid.dispatch_pointer_up(to_x, to_y);
-        settle(&mut laid);
+        finger().release(&mut t);
+        settle(&mut t);
+        t.finish();
     }
 }
 
@@ -1537,15 +1533,22 @@ pub(crate) fn autoscroll_finds_the_target_scrolled_under_a_resting_pointer() {
 
 fn autoscroll_through(fixed_extent: bool) {
     let hovers: Rc<RefCell<BTreeMap<usize, DropHover>>> = Rc::default();
+    // Every row the drag entered, in order: the list scrolls in the frame of the move itself.
+    let order: Rc<RefCell<Vec<usize>>> = Rc::default();
     let row = {
         let hovers = Rc::clone(&hovers);
+        let order = Rc::clone(&order);
         move |index: usize| -> BoxedView {
             let hovers = Rc::clone(&hovers);
+            let order = Rc::clone(&order);
             let paste = CommandAppearance::new(format!("Paste into {index}"), Text::new("v"));
             DropTarget::try_new(
                 DropCommands::new(paste),
                 |drag| drag.value::<&'static str>().map(|_| TransferActions::MOVE),
                 move |hover| {
+                    if matches!(hover, DropHover::Accepting(_)) {
+                        order.borrow_mut().push(index);
+                    }
                     hovers.borrow_mut().insert(index, hover);
                     SizedBox::new(200.0, 50.0).into_view().boxed()
                 },
@@ -1567,7 +1570,7 @@ fn autoscroll_through(fixed_extent: bool) {
         SizedBox::new(200.0, ROW).child(Text::new("Alice")),
     )
     .expect("one labelled command");
-    let mut laid = lay_out(
+    let mut t = in_window(
         Stack::new(vec![
             Positioned::new(card)
                 .left(0.0)
@@ -1585,19 +1588,21 @@ fn autoscroll_through(fixed_extent: bool) {
                 .boxed(),
         ])
         .fit(StackFit::Expand),
-        tight(400.0, 400.0),
+        400,
+        400,
     );
-    laid.pump();
+    t.pump();
     // In the band along the list's bottom edge, over the fourth row.
     let resting = (100.0, ROW + 196.0);
-    lift_alice_to(&laid, resting);
-    laid.pump();
+    lift_alice_to(&mut t, resting);
+    t.pump();
     assert_eq!(
-        hovers.borrow().get(&3),
-        Some(&DropHover::Accepting(TransferActions::MOVE))
+        order.borrow().first(),
+        Some(&3),
+        "the drag entered the row under it"
     );
     for _ in 0..3 {
-        laid.pump_for(Duration::from_millis(16));
+        t.pump_for(Duration::from_millis(16));
     }
     let entered: Vec<usize> = hovers
         .borrow()
@@ -1614,7 +1619,8 @@ fn autoscroll_through(fixed_extent: bool) {
         entered[0] > 3,
         "a later row scrolled under the resting pointer: {entered:?}"
     );
-    laid.dispatch_pointer_up(resting.0, resting.1);
+    finger().release(&mut t);
+    t.finish();
 }
 
 /// A dragged row of a lazy list stays alive while its drag runs: the list
@@ -1667,7 +1673,7 @@ pub(crate) fn a_dragged_row_scrolled_out_of_a_lazy_list_keeps_its_drag() {
         |_hover| SizedBox::new(400.0, 100.0).into_view().boxed(),
     )
     .expect("one labelled command");
-    let mut laid = lay_out(
+    let mut t = in_window(
         Stack::new(vec![
             Positioned::new(list)
                 .left(0.0)
@@ -1685,20 +1691,21 @@ pub(crate) fn a_dragged_row_scrolled_out_of_a_lazy_list_keeps_its_drag() {
                 .boxed(),
         ])
         .fit(StackFit::Expand),
-        tight(400.0, 400.0),
+        400,
+        400,
     );
-    laid.pump();
-    laid.dispatch_pointer_down(100.0, 25.0);
+    t.pump();
+    finger().press(&mut t, LogicalPoint::new(100.0, 25.0));
     // Across first, so the list's vertical drag does not take the contact.
-    laid.dispatch_pointer_move(140.0, 25.0);
+    finger().move_to(&mut t, LogicalPoint::new(140.0, 25.0));
     // Resting in the band along the list's bottom edge scrolls it down.
-    laid.dispatch_pointer_move(100.0, 196.0);
+    finger().move_to(&mut t, LogicalPoint::new(100.0, 196.0));
     for _ in 0..240 {
-        laid.pump_for(Duration::from_millis(16));
+        t.pump_for(Duration::from_millis(16));
     }
-    laid.dispatch_pointer_move(100.0, 350.0);
-    laid.dispatch_pointer_up(100.0, 350.0);
-    settle(&mut laid);
+    finger().move_to(&mut t, LogicalPoint::new(100.0, 350.0));
+    finger().release(&mut t);
+    settle(&mut t);
     assert_eq!(
         *outcomes.borrow(),
         [DragOutcome::Dropped {
@@ -1713,6 +1720,7 @@ pub(crate) fn a_dragged_row_scrolled_out_of_a_lazy_list_keeps_its_drag() {
         "the autoscroll kept going with the drag: row {}",
         deepest.get()
     );
+    t.finish();
 }
 
 /// A `Draggable` at the root of its application, with no widget of its own above it, drags as any
@@ -1744,14 +1752,15 @@ fn a_draggable_at_the_root_reaches_a_target() {
     )
     .expect("the draggable's label names it")
     .on_drag_end(move |_ctx, outcome| ended.note(format!("{outcome:?}")));
-    let mut laid = lay_out(root, tight(400.0, 400.0));
-    laid.pump();
-    laid.dispatch_pointer_down(100.0, 30.0);
-    laid.dispatch_pointer_move(100.0, 45.0);
-    laid.dispatch_pointer_move(200.0, 200.0);
-    laid.dispatch_pointer_up(200.0, 200.0);
+    let mut t = in_window(root, 400, 400);
+    t.pump();
+    finger().press(&mut t, LogicalPoint::new(100.0, 30.0));
+    finger().move_to(&mut t, LogicalPoint::new(100.0, 45.0));
+    finger().move_to(&mut t, LogicalPoint::new(200.0, 200.0));
+    finger().release(&mut t);
     assert_eq!(
         *shared.log.borrow(),
         ["dropped", "Dropped { action: TransferActions(MOVE) }"]
     );
+    t.finish();
 }

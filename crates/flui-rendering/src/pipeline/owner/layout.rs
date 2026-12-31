@@ -1,6 +1,7 @@
 //! Layout phase implementation: the body of `FramePass<Layout>::run_layout`.
 
 use flui_foundation::geometry::Size;
+use flui_foundation::work_track::WorkKind;
 use flui_foundation::{RenderId, SlotSet};
 
 use crate::{constraints::BoxConstraints, pipeline::scheduler::PhaseKind};
@@ -42,6 +43,11 @@ impl PipelineOwner {
         // the pass already failed, that failure is the first one: a wake that
         // panics after it is discarded (ADR-0281 §2).
         let has_work = self.scheduler.has_layout_work();
+        // Written before the wake: a subscriber's code is no layout.
+        let track = has_work.then(|| self.work_track.upgrade()).flatten();
+        let pass = track
+            .as_deref()
+            .map(|track| track.open_pass(WorkKind::Layout, "layout pass"));
         let mut paint_queued = false;
         #[expect(
             clippy::disallowed_methods,
@@ -50,6 +56,7 @@ impl PipelineOwner {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.run_layout_batches(&mut paint_queued)
         }));
+        drop(pass);
         if has_work {
             self.layout_buffers.end_pass();
         }
@@ -674,6 +681,7 @@ impl PipelineOwner {
         let layout_successes = arena.take_layout_successes();
         let dry_cache_invalidations = arena.take_dry_cache_invalidations();
         let mut laid_out = arena.take_laid_out();
+        let few_laid_out = arena.take_few_laid_out();
         let laid_out_count = arena.take_laid_out_count();
         let acquired_count = arena.take_acquired_count();
         let walk_degraded = arena.degraded();
@@ -774,16 +782,19 @@ impl PipelineOwner {
         // else: the accessibility tree would go on describing where the content
         // used to be.
         //
-        // ONE entry, on the dirty root, not one per laid-out node: each of the
-        // others advanced its layout generation, which the semantics pass compares
-        // before it keeps a subtree. A session with no accessibility client
-        // attached pays one predictable branch.
+        // ONE entry, on the dirty root, not one per laid-out node. The nodes the layout went through are
+        // told beside it where they are few and none failed: each may stand (ADR-0483 §2). Of the others
+        // each advanced its layout generation, which the semantics pass compares before it keeps a
+        // subtree. A session with no accessibility client attached pays one predictable branch.
         if self.semantics_enabled()
             && let Some(node) = self.render_tree.get(id)
         {
-            *queued |= self
-                .scheduler
-                .commit_node_needing_semantics(id, usize::from(node.depth()));
+            let all_stood =
+                layout_failures.is_empty() && !walk_degraded && matches!(walked, Ok(Ok(_)));
+            *queued |= self.scheduler.commit_layout_for_semantics(
+                DirtyNode::new(id, usize::from(node.depth())),
+                few_laid_out.as_deref().filter(|_| all_stood),
+            );
         }
 
         // A parent that read a line of this root, or of a box above it whose

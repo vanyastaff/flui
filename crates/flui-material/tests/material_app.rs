@@ -2,29 +2,22 @@
 //! ambient platform brightness), publication through [`Theme`], and the
 //! shell's composition bands, all through mounted trees.
 //!
-//! The live-republish tests drive brightness and contrast through the
-//! window's `MediaQuery`, which the UI runtime publishes in production
-//! (`flui-app`'s `media_query_root.rs`); the UI runtime half (platform
-//! appearance event → source update) is pinned in `flui-app`, and these tests
-//! pin the widget half (ambient republish → `ThemeMode::System`
-//! re-resolution). The scenario tester's window reports no platform
-//! brightness and does not resize, so the two tests that vary them stay on the
-//! widget harness under a `MediaQuery` of their own, each doc naming it.
-
-use crate::common;
+//! Brightness and contrast are the user's preferences, set for the window under test
+//! ([`Tester::emulate`]); the widget half is pinned here (a changed `MediaQuery` is a
+//! `ThemeMode::System` resolved again), and in `flui-app` the runtime half (a platform appearance
+//! event is a changed `MediaQuery`).
 
 use std::cell::RefCell;
+use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::time::Duration;
 
-use common::{LaidOut, lay_out, loose};
 use flui_material::{MaterialApp, Theme, ThemeData, ThemeMode};
 use flui_sdk::painting::styling::Color;
 use flui_sdk::platform::Brightness;
-use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::SizedBox;
-use flui_testing::scenario::Tester;
+use flui_testing::scenario::{Emulated, Tester};
 
 /// A light theme with a sentinel primary color no preset uses, so an
 /// assertion can tell "my theme arrived" from "some default arrived".
@@ -39,13 +32,6 @@ fn dark_sentinel() -> ThemeData {
     let mut theme = ThemeData::dark();
     theme.color_scheme.primary = Color::from_argb(0xFF40_5060);
     theme
-}
-
-fn media(brightness: Brightness) -> MediaQueryData {
-    MediaQueryData {
-        platform_brightness: brightness,
-        ..MediaQueryData::default()
-    }
 }
 
 /// Captures [`Theme::of`] during `build()`. Stays `None` when the probe
@@ -76,13 +62,6 @@ fn theme_capture() -> (ThemeCapture, Rc<RefCell<Option<ThemeData>>>) {
     )
 }
 
-/// Runs a theme change's animation to its end on the widget harness:
-/// `MaterialApp` animates themes over the default 200 ms.
-fn settle_theme(tree: &mut LaidOut) {
-    tree.pump_for(Duration::ZERO);
-    tree.pump_for(Duration::from_millis(250));
-}
-
 fn captured_theme(cell: &Rc<RefCell<Option<ThemeData>>>) -> ThemeData {
     cell.borrow()
         .clone()
@@ -93,8 +72,6 @@ fn captured_theme(cell: &Rc<RefCell<Option<ThemeData>>>) -> ThemeData {
 // Live brightness republish — the ui_runtime-source pattern
 // ============================================================================
 
-/// Stays on the widget harness: the scenario tester's window reports no
-/// platform brightness, so a test cannot open one of its two windows dark.
 pub fn two_presentations_resolve_different_themes_simultaneously() {
     // The issue's per-presentation criterion: appearance is scoped to one
     // window's tree (ADR-0027, ADR-0042 §1). Two presentations — two
@@ -108,18 +85,20 @@ pub fn two_presentations_resolve_different_themes_simultaneously() {
             .theme(light_sentinel())
             .dark_theme(dark_sentinel())
             .theme_mode(ThemeMode::System);
-        (
-            lay_out(MediaQuery::new(media(ambient), app), loose(800.0)),
-            captured,
-        )
+        let mut t = Tester::mount(app);
+        t.emulate(Emulated::new().brightness(ambient));
+        t.settle();
+        (t, captured)
     };
 
-    let (_tree_light, captured_light) = app_under(Brightness::Light);
-    let (_tree_dark, captured_dark) = app_under(Brightness::Dark);
+    let (light, captured_light) = app_under(Brightness::Light);
+    let (dark, captured_dark) = app_under(Brightness::Dark);
 
     // Both trees are alive here; read both while mounted.
     assert_eq!(captured_theme(&captured_light), light_sentinel());
     assert_eq!(captured_theme(&captured_dark), dark_sentinel());
+    light.finish();
+    dark.finish();
 }
 
 // ============================================================================
@@ -192,12 +171,7 @@ pub fn theme_mode_switch_on_a_live_app_updates_descendants() {
     t.finish();
 }
 
-/// Stays on the widget harness: the scenario tester's window reports no
-/// platform brightness and does not resize, and the size row reads that a
-/// width change rebuilds no theme selection.
 pub fn contrast_selects_authored_themes_in_a_retained_app() {
-    use crate::rebuild_exactness::StaticChild;
-
     let high_light = {
         let mut theme = light_sentinel();
         theme.color_scheme.primary = Color::rgb(70, 80, 90);
@@ -236,9 +210,10 @@ pub fn contrast_selects_authored_themes_in_a_retained_app() {
                 if has_high_dark {
                     app = app.high_contrast_dark_theme(high_dark.clone());
                 }
-                let child = StaticChild { inner: app.boxed() };
-                let mut data = media(brightness);
-                let mut tree = lay_out(MediaQuery::new(data.clone(), child.clone()), loose(800.0));
+                let mut t = Tester::mount(app);
+                let user = Emulated::new().brightness(brightness);
+                t.emulate(user);
+                t.settle();
                 let dark = mode == ThemeMode::Dark
                     || (mode == ThemeMode::System && brightness == Brightness::Dark);
                 let normal = if dark && has_dark {
@@ -247,9 +222,8 @@ pub fn contrast_selects_authored_themes_in_a_retained_app() {
                     light_sentinel()
                 };
                 assert_eq!(captured_theme(&captured), normal);
-                data.high_contrast = true;
-                tree.pump_widget(MediaQuery::new(data.clone(), child.clone()));
-                settle_theme(&mut tree);
+                t.emulate(user.high_contrast(true));
+                t.settle();
                 let expected = match (dark, has_high_light, has_high_dark) {
                     (true, _, true) => &high_dark,
                     (false, true, _) => &high_light,
@@ -261,17 +235,16 @@ pub fn contrast_selects_authored_themes_in_a_retained_app() {
                     "mode={mode:?}, brightness={brightness:?}, slots={has_dark}/{has_high_light}/{has_high_dark}"
                 );
                 let count = builds.get();
-                data.size.width += 1.0;
-                tree.pump_widget(MediaQuery::new(data.clone(), child.clone()));
+                t.resize(801, 600, NonZeroU32::MIN);
                 assert_eq!(
                     builds.get(),
                     count,
                     "theme selection does not depend on size"
                 );
-                data.high_contrast = false;
-                tree.pump_widget(MediaQuery::new(data, child));
-                settle_theme(&mut tree);
+                t.emulate(user);
+                t.settle();
                 assert_eq!(captured_theme(&captured), normal);
+                t.finish();
             }
         }
     }

@@ -714,12 +714,12 @@ pub(crate) fn a_version_is_send_and_sync() {
 // scene_table_cost
 
 /// The fewest levels that index `slots` slots: leaves of eight under
-/// branches of 32.
+/// branches of 16.
 fn height(slots: usize) -> u64 {
     let mut height = 1;
     let mut capacity = 8usize;
     while capacity < slots {
-        capacity *= 32;
+        capacity *= 16;
         height += 1;
     }
     height
@@ -751,7 +751,7 @@ fn places(leaves: &[SceneNodeId], k: usize, stride: usize) -> Vec<SceneOp> {
 pub(crate) fn an_apply_copies_the_patch_not_the_scene() {
     const K: usize = 8;
     let mut same_slots = Vec::new();
-    for n in [100usize, 1_100, 8_000, 100_000] {
+    for n in [100usize, 2_500, 30_000, 100_000] {
         let (mut owner, leaves) = owner_with_leaves(n);
         // The root takes slot 0 and the leaves the slots after it.
         let height = height(n + 1);
@@ -774,18 +774,18 @@ pub(crate) fn an_apply_copies_the_patch_not_the_scene() {
             .find(|(nodes, ..)| *nodes == n)
             .expect("measured")
     };
-    let (_, height_small, copies_small) = at(1_100);
-    let (_, height_large, copies_large) = at(8_000);
+    let (_, height_small, copies_small) = at(2_500);
+    let (_, height_large, copies_large) = at(30_000);
     assert_eq!(height_small, height_large);
     assert_eq!(copies_small, copies_large, "{same_slots:?}");
 }
 
 /// A parent republished with the slots it had, plus one, copies the same
-/// table nodes whether it names 40 children or 200: both tables are two
+/// table nodes whether it names 40 children or 120: both tables are two
 /// levels high, and a child named before and after is not written.
 pub(crate) fn a_republished_parent_costs_its_change_not_its_slots() {
     let mut copies = Vec::new();
-    for n in [40usize, 200] {
+    for n in [40usize, 120] {
         let (mut owner, leaves) = owner_with_leaves(n);
         assert_eq!(height(n + 1), 2);
         let root = owner.current().root();

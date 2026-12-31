@@ -2,11 +2,14 @@
 //! each reading and back.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use flui::painting::paint::Image as PixelImage;
 use flui_driver::protocol::error::Retry;
-use flui_driver::protocol::events::{Event, EventFilter, EventName, SubscribeParams, Subscription};
+use flui_driver::protocol::events::{
+    Event, EventFilter, EventName, GapEvent, SubscribeParams, Subscription,
+};
 use flui_driver::protocol::geometry::LogicalSize;
 use flui_driver::protocol::inspect::{InspectHandle, InspectLevel, InspectParams, InspectReading};
 use flui_driver::protocol::method::{
@@ -22,7 +25,7 @@ use flui_driver::protocol::tree::{ReadQuery, TreeRevision, WindowId};
 use flui_driver::protocol::window::ScreenshotParams;
 use flui_driver::time_line::TimeLine;
 use flui_driver::{Driver, Endpoint, Error};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 use crate::facts::{Facts, Property, announced, properties};
 use crate::timeline::{ChosenFrame, Timeline};
@@ -31,6 +34,10 @@ use crate::work::{Sheet, Take};
 
 /// How long the app has for an answer.
 const ANSWER: Duration = Duration::from_secs(10);
+
+/// How many inputs and frames the app may tell between two readings of a time line: what comes past
+/// them is not on it.
+const TOLD: usize = 8192;
 
 /// How long the app has to show the frame its layers are read from. A window that is covered shows
 /// none, and the rest of it is worth the look.
@@ -240,6 +247,10 @@ pub struct Subject {
     last: Option<Scene>,
     /// The time line the app records for this conversation, and the window it is of.
     recorded: Option<(Take, TimeLine)>,
+    /// The inputs and the frames the app told, which a time line that is recorded takes in.
+    told: mpsc::Receiver<Event>,
+    /// How many of those found no room since the last reading.
+    refused: Arc<AtomicU64>,
 }
 
 /// What the app was asked to tell unasked of one window.
@@ -264,8 +275,23 @@ impl Subject {
         let (tell, news) = watch::channel(News::default());
         let timeline = Arc::new(watch::Sender::new(Timeline::default()));
         let frames = Arc::clone(&timeline);
+        let (telling, told) = mpsc::channel(TOLD);
+        let refused = Arc::<AtomicU64>::default();
+        let refusing = Arc::clone(&refused);
         let mut driver = Driver::observe_events(endpoint, token, ANSWER, move |event| {
             frames.send_if_modified(|timeline| timeline.hear(&event));
+            let is_told = matches!(
+                event,
+                Event::InputEntryAdded(_) | Event::WindowFrame(_) | Event::EventsGap(_)
+            );
+            // Refused also where no time line is recorded and nothing takes them.
+            if is_told && telling.try_send(event.clone()).is_err() {
+                let missed = match &event {
+                    Event::EventsGap(gap) => gap.missed,
+                    _ => 1,
+                };
+                refusing.fetch_add(missed, Ordering::Relaxed);
+            }
             tell.send_if_modified(|news| {
                 match event {
                     Event::WindowFrame(told) if told.presented => {
@@ -292,6 +318,8 @@ impl Subject {
             followed: None,
             last: None,
             recorded: None,
+            told,
+            refused,
         })
     }
 
@@ -405,8 +433,8 @@ impl Subject {
     }
 
     /// Has the app record the time line of the window that was read last while it is `wanted`,
-    /// and answers what it recorded so far, or why it records none. `None` where none is wanted
-    /// or no window was read yet.
+    /// and answers what it recorded so far, or why it records none. One that is wanted no longer is
+    /// read a last time. `None` where none was, or no window was read yet.
     ///
     /// The app keeps a time line for as long as a span of this conversation asks, so one that is
     /// wanted no longer costs the app nothing more.
@@ -423,14 +451,24 @@ impl Subject {
         let wanted = window
             .filter(|_| wanted)
             .map(|window| Stage { run, window });
-        if let Some((take, _)) = &self.recorded
-            && wanted != Some(take.stage)
+        if let Some((take, mut line)) = self
+            .recorded
+            .take_if(|(take, _)| wanted != Some(take.stage))
         {
+            // What the app did since the last reading, unless it is another window that is wanted.
+            let last = wanted.is_none().then(|| line.read(&mut self.driver));
             // The window may have closed, and its span with it.
             let _ = self
                 .driver
                 .call::<PerfStop>(WindowParams::new(take.stage.window));
-            self.recorded = None;
+            if let Some(read) = last {
+                self.hear_out(&mut line);
+                return match self.or_why(read) {
+                    Ok(Ok(_)) => Ok(Some(Ok(Sheet::of(take, &line)))),
+                    Ok(Err(_)) => Ok(None),
+                    Err(error) => Err(self.failed(error)),
+                };
+            }
         }
         let Some(stage) = wanted else {
             return Ok(None);
@@ -438,6 +476,9 @@ impl Subject {
         let (take, mut line) = if let Some(recorded) = self.recorded.take() {
             recorded
         } else {
+            // Those from before it are none of its own.
+            while self.told.try_recv().is_ok() {}
+            self.refused.store(0, Ordering::Relaxed);
             let mut start = PerfStartParams::new(stage.window);
             start.timeline = Some(true);
             let started = self.driver.call::<PerfStart>(start);
@@ -448,6 +489,7 @@ impl Subject {
             }
         };
         let read = line.read(&mut self.driver);
+        self.hear_out(&mut line);
         let sheet = Sheet::of(take, &line);
         self.recorded = Some((take, line));
         match self.or_why(read) {
@@ -464,6 +506,15 @@ impl Subject {
             }
             Err(error) => Err(self.failed(error)),
         }
+    }
+
+    /// Tells `line` what the app told unasked since the last reading.
+    fn hear_out(&mut self, line: &mut TimeLine) {
+        while let Ok(event) = self.told.try_recv() {
+            line.tell(&event);
+        }
+        let refused = self.refused.swap(0, Ordering::Relaxed);
+        line.tell(&Event::EventsGap(GapEvent::new(refused)));
     }
 
     /// `error`, which a call answered with, by what it means for the next reading.

@@ -3,9 +3,10 @@
 
 use flui_foundation::geometry::Rect;
 
+use crate::pixel_space::RootRect;
 use crate::record::command_ir::{
     DrawRun, DrawSegment, GradientRun, ResidentMeshBatch, ScissorRect, ScissorRegion, ShaderFill,
-    ShaderFillGeometry, TessellatedBatch, spans_within,
+    ShaderFillGeometry, ShaderFillPaint, TessellatedBatch, spans_within,
 };
 use crate::record::glyph_quad::GlyphQuad;
 use crate::record::path_tiles::MAX_HALF_BOX;
@@ -89,6 +90,28 @@ impl PixelBox {
                 edge(self.top),
                 edge(self.right),
                 edge(self.bottom),
+            )
+        })
+    }
+
+    /// The whole pixels the box touches as a scissor, `None` where they are not finite.
+    pub(crate) fn scissor(self) -> ScissorRect {
+        let Self {
+            left,
+            top,
+            right,
+            bottom,
+        } = self.rounded_out();
+        let is_finite = [left, top, right, bottom]
+            .iter()
+            .all(|edge| edge.is_finite());
+        is_finite.then(|| {
+            let side = |from: f32, to: f32| (to - from).max(0.0) as u32;
+            RootRect::new(
+                left as i64,
+                top as i64,
+                side(left, right),
+                side(top, bottom),
             )
         })
     }
@@ -715,6 +738,17 @@ impl DrawSegment {
         let within = |range: &std::ops::Range<u32>| range.start as usize..range.end as usize;
         let [_, _, width, height] = fill.bounds;
         let unit = match &fill.geometry {
+            ShaderFillGeometry::Box if fill.is_mask() => {
+                // A mask gives its box no edge: it changes all its quad covers, the half pixel and one
+                // more the vertex stage adds around the box among it.
+                let [m00, m10, m01, m11] = fill.transform;
+                let [across, down] =
+                    [length(m00, m10), length(m01, m11)].map(|side| 1.5 / side.max(1e-6));
+                let quad = [-across, -down, width + 2.0 * across, height + 2.0 * down];
+                let quad = transform_quad_aabb(quad, fill.transform, fill.translate)?;
+                visit(quad, fill.scissor);
+                return Some(());
+            }
             ShaderFillGeometry::Box => {
                 let quad = [0.0, 0.0, width, height];
                 let boxes = sdf_box_bounds(quad, fill.transform, fill.translate, 0.0)?;
@@ -729,9 +763,31 @@ impl DrawSegment {
                 visit(reach.of(([left, top, right, bottom], drawn)), fill.scissor);
                 return Some(());
             }
+            ShaderFillGeometry::Lines(_) => {
+                let ShaderFillPaint::Pen(pen) = &fill.paint else {
+                    return None;
+                };
+                let around =
+                    transform_quad_aabb([0.0, 0.0, width, height], fill.transform, fill.translate)?;
+                let grown = |by: f32| {
+                    let [left, top, right, bottom] = around;
+                    [left - by, top - by, right + by, bottom + by]
+                };
+                visit(
+                    reach.of((grown(pen.half_width()), grown(pen.reach()))),
+                    fill.scissor,
+                );
+                return Some(());
+            }
+            ShaderFillGeometry::Area(_) => {
+                let quad = [0.0, 0.0, width, height];
+                let around = transform_quad_aabb(quad, fill.transform, fill.translate)?;
+                visit(around, fill.scissor);
+                return Some(());
+            }
             ShaderFillGeometry::Tiles(placed) => {
                 // A pixel is coloured whose box meets the contour.
-                let grown = MAX_HALF_BOX * placed.unit;
+                let grown = MAX_HALF_BOX * placed.unit * placed.lean.reach();
                 let around = |by: f32| {
                     let local = [-by, -by, width + 2.0 * by, height + 2.0 * by];
                     transform_quad_aabb(local, fill.transform, fill.translate)

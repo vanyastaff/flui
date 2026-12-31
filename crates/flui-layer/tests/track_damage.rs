@@ -611,13 +611,19 @@ pub(crate) fn corners_that_differ_damage_their_own_places() {
         });
         tick(&shown, START, after(50))
     };
-    let radii = [10.0, 20.0, 30.0, 40.0].map(|radius| (radius, radius));
-    for (side, strip) in [
-        (0, covering(100.0, 100.0, 700.0, 130.0)),
-        (1, covering(660.0, 100.0, 700.0, 500.0)),
-        (2, covering(100.0, 450.0, 700.0, 500.0)),
-        (3, covering(100.0, 100.0, 150.0, 500.0)),
+    // The wider corner at the one end of a side, then at the other.
+    let (rising, falling) = ([10.0, 20.0, 30.0, 40.0], [40.0, 30.0, 20.0, 10.0]);
+    for (radii, side, strip) in [
+        (rising, 0, covering(100.0, 100.0, 700.0, 130.0)),
+        (rising, 1, covering(660.0, 100.0, 700.0, 500.0)),
+        (rising, 2, covering(100.0, 450.0, 700.0, 500.0)),
+        (rising, 3, covering(100.0, 100.0, 150.0, 500.0)),
+        (falling, 0, covering(100.0, 100.0, 700.0, 150.0)),
+        (falling, 1, covering(660.0, 100.0, 700.0, 500.0)),
+        (falling, 2, covering(100.0, 470.0, 700.0, 500.0)),
+        (falling, 3, covering(100.0, 100.0, 150.0, 500.0)),
     ] {
+        let radii = radii.map(|radius| (radius, radius));
         // It goes 10 in the first half.
         let mut to = [0.0; 4];
         to[side] = 20.0;

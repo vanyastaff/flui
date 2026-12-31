@@ -100,6 +100,8 @@ mod frame_clock;
 #[path = "contracts/error_view.rs"]
 mod error_view;
 
+#[path = "contracts/agent_queued.rs"]
+mod agent_queued;
 #[path = "contracts/agent_service.rs"]
 mod agent_service;
 #[path = "support/agent_wire.rs"]

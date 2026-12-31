@@ -96,14 +96,21 @@ struct LaidAs {
     /// The collection the layouts were shaped on and its generation.
     fonts: FontsKey,
     sizing: Policy,
+    /// The language they were shaped in where the style names none.
+    language: Option<TextLanguage>,
     resolved: Resolved,
     /// The width their lines are broken at.
     max_width: Option<f32>,
 }
 
 impl LaidAs {
-    fn stands_for(&self, fonts: &FontsKey, sizing: &TextSizing) -> bool {
-        self.fonts.matches(fonts) && self.sizing.matches(sizing)
+    fn stands_for(
+        &self,
+        fonts: &FontsKey,
+        sizing: &TextSizing,
+        language: Option<TextLanguage>,
+    ) -> bool {
+        self.fonts.matches(fonts) && self.sizing.matches(sizing) && self.language == language
     }
 }
 
@@ -307,7 +314,7 @@ impl LongTextPainter {
     /// Lays the text out within the given width constraints.
     ///
     /// A block keeps its layout while its text, the settings and `measurement`'s
-    /// fonts and sizing are the ones it was laid out with. At another width the
+    /// fonts, sizing and language are the ones it was laid out with. At another width the
     /// lines it moves are added up from its shaping, and broken again where sums do
     /// not tell them (ADR-0491).
     ///
@@ -321,6 +328,7 @@ impl LongTextPainter {
     ) -> Result<(), TextMeasurementError> {
         measurement.context.note_lent();
         let sizing = measurement.sizing.selected(self.text_sizing.as_ref());
+        let language = self.language.or(measurement.default_language);
         let fonts = TextPainter::font_key(measurement.context);
         // Taken for the time of the layout: where it ends early, by an error or a
         // panic, the blocks are in no state to be read.
@@ -328,7 +336,7 @@ impl LongTextPainter {
             Laid::Whole(with, _) | Laid::InPart(with) => Some(with),
             Laid::No => None,
         }
-        .filter(|with| with.stands_for(&fonts, &sizing));
+        .filter(|with| with.stands_for(&fonts, &sizing, language));
         let kept = laid_as.is_some();
         let boxes = boxes_at(&self.text, &self.placeholders, measurement.placeholders)?;
         let (least, most) = shaping_widths(min_width, max_width)?;
@@ -340,6 +348,7 @@ impl LongTextPainter {
             LaidAs {
                 fonts,
                 sizing: sizing.0,
+                language,
                 resolved,
                 max_width: most,
             }
@@ -351,7 +360,7 @@ impl LongTextPainter {
             resolved: &laid_as.resolved,
             text_align: self.text_align,
             text_direction: self.text_direction,
-            language: self.language,
+            language,
             font_weight_adjustment: self.font_weight_adjustment,
             boxes: &boxes,
             own_boxes: Boxes::new(),
@@ -438,10 +447,11 @@ impl LongTextPainter {
     ) -> Result<(), TextMeasurementError> {
         measurement.context.note_lent();
         let sizing = measurement.sizing.selected(self.text_sizing.as_ref());
+        let language = self.language.or(measurement.default_language);
         let fonts = TextPainter::font_key(measurement.context);
         let kept = match &self.laid {
             Laid::Whole(with, _) | Laid::InPart(with) => {
-                Some(with).filter(|with| with.stands_for(&fonts, &sizing))
+                Some(with).filter(|with| with.stands_for(&fonts, &sizing, language))
             }
             Laid::No => None,
         };
@@ -462,7 +472,7 @@ impl LongTextPainter {
             resolved,
             text_align: self.text_align,
             text_direction: self.text_direction,
-            language: self.language,
+            language,
             font_weight_adjustment: self.font_weight_adjustment,
             boxes: &boxes,
             own_boxes: Boxes::new(),
@@ -639,6 +649,7 @@ impl Shaper<'_> {
                 wrap: TextWrap::Wrap,
                 overflow: TextOverflow::Visible,
                 hyphens: Hyphens::Manual,
+                word_break: crate::typography::WordBreak::Normal,
                 indent: TextIndent::None,
                 max_height: None,
             },

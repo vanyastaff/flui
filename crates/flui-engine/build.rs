@@ -2,8 +2,8 @@
 //!
 //! ## Generated filter bindings
 //!
-//! `wgsl_bindgen` writes Rust bindings of the filter shaders, the advanced
-//! blend and the decoded-image source filter into `OUT_DIR`. The engine includes
+//! `wgsl_bindgen` writes Rust bindings of the filter shaders
+//! and the decoded-image source filter into `OUT_DIR`. The engine includes
 //! each file once, in the `generated.rs` of its filter or in
 //! `record/image_source.rs`, takes the uniform struct and the bind-group layout
 //! from it, and builds the pipeline itself.
@@ -11,11 +11,9 @@
 //! | Shader              | OUT_DIR file                  | Uniform size | Imports        |
 //! |---------------------|-------------------------------|--------------|----------------|
 //! | blur.wgsl           | blur_generated.rs             | 160 bytes    | none           |
-//! | morphology.wgsl     | morphology_generated.rs       | 48 bytes     | none           |
+//! | morphology.wgsl     | morphology_generated.rs       | 64 bytes     | none           |
 //! | resample.wgsl       | resample_generated.rs         | 80 bytes     | cubic          |
-//! | color_matrix.wgsl   | color_matrix_generated.rs     | 80 bytes     | color_filter   |
 //! | image_source_filter_layout.wgsl | image_source_filter_generated.rs | 112 bytes | color_filter |
-//! | advanced_blend.wgsl | advanced_blend_generated.rs   | 80 bytes     | blend_math     |
 //!
 //! ## Import resolution for the composed shaders
 //!
@@ -28,9 +26,9 @@
 //! - the pipelines compile that finished WGSL (a constant of `shaders`), and
 //!   no shader composer runs or ships at run time;
 //! - `wgsl_bindgen` reads the composed copy and never resolves an import
-//!   itself. Its workspace root for `effects/color_matrix.wgsl` is the composed
-//!   `effects/`, so the generated module is named `color_matrix`, not
-//!   `effects::color_matrix`.
+//!   itself. Its workspace root for `effects/resample.wgsl` is the composed
+//!   `effects/`, so the generated module is named `resample`, not
+//!   `effects::resample`.
 //!
 //! ## Shader text for the binary
 //!
@@ -53,15 +51,8 @@ use std::{
 
 use regex::Regex;
 use wgsl_bindgen::{
-    GlamWgslTypeMap,
-    OverrideSamplerType,
-    OverrideStructFieldType,
-    OverrideTextureFilterability,
-    SamplerType,
-    WgslBindgenOptionBuilder,
-    WgslTypeSerializeStrategy,
-    // proc_macro2 TokenStream, re-exported by wgsl_bindgen — no extra build-dep needed.
-    qs::TokenStream,
+    GlamWgslTypeMap, OverrideSamplerType, OverrideTextureFilterability, SamplerType,
+    WgslBindgenOptionBuilder, WgslTypeSerializeStrategy,
 };
 
 // ── Per-shader binding overrides ──────────────────────────────────────────────
@@ -70,12 +61,11 @@ use wgsl_bindgen::{
 ///
 /// `wgsl_bindgen` defaults every float texture to `filterable: true` and every
 /// sampler to `SamplerBindingType::Filtering`.  Shaders that sample texel-aligned
-/// data (gamma / morphology / color_matrix / mode) must override
+/// data (the decoded-image source filter) must override
 /// both to non-filtering, or wgpu rejects the bind group at runtime (a Filtering
-/// sampler paired with a non-filterable texture is a validation error).  Blur,
-/// resample and advanced_blend are filterable: bilinear composes with the
-/// Gaussian, a resample reads between texels, and advanced_blend reads its
-/// foreground with the sampling its caller picks.
+/// sampler paired with a non-filterable texture is a validation error).  Blur
+/// and resample are filterable: bilinear composes with the Gaussian, and a
+/// resample reads between texels.
 struct BindingOverrides {
     /// Regex matching the texture binding name(s).  Use an alternation
     /// (`a|b`) for a shader with more than one sampled texture.
@@ -88,7 +78,7 @@ struct BindingOverrides {
     sampler_type: SamplerType,
 }
 
-/// The overrides of a shader that reads its source through a nearest sampler.
+/// The overrides of a shader that reads its source texel by texel, through no sampler or a nearest one.
 const NEAREST_SRC: BindingOverrides = BindingOverrides {
     texture_regex: "src_texture",
     texture_filterable: false,
@@ -138,14 +128,14 @@ const SHADER_CONFIGS: &[ShaderConfig] = &[
 /// `OUT_DIR/shaders/<path>.wgsl`; the constants of `shaders` include that output
 /// and `wgsl_bindgen` reads it too.
 const WESL_ENTRIES: &[&str] = &[
-    "advanced_blend",
-    "effects/color_chain",
     "effects/color_matrix",
     "effects/resample",
     // A fragment of the decoded-image assemblies in `shaders.rs`: it has
     // no entry point, so the compiler keeps every declaration it makes.
     "image_source_filter",
     "image_source_filter_layout",
+    // Its twin for a quad that applies several filters.
+    "image_source_filters",
     "portable_coverage",
 ];
 
@@ -163,16 +153,6 @@ struct ComposedShaderConfig {
     workspace_rel: &'static str,
     /// Binding overrides for this shader.
     overrides: BindingOverrides,
-    /// Per-field Rust-type overrides as `(struct_regex, field_regex, rust_type)`.
-    ///
-    /// Required for the `vec3<f32>` tight-pack: `wgsl_bindgen` 0.22 maps a WGSL
-    /// `vec3<f32>` to `[f32; 4]` (16 bytes, rounding to vec4) under the Bytemuck
-    /// strategy, which shifts every following field — its own generated layout
-    /// asserts then fail (naga reports the WGSL offset, the padded Rust struct
-    /// has a different one).  Forcing the field to `[f32; 3]` restores the tight
-    /// WGSL pack; the tool-derived offset asserts (computed from naga) still
-    /// validate the full layout, so byte-identity is preserved.
-    field_type_overrides: &'static [(&'static str, &'static str, &'static str)],
 }
 
 /// The composed shaders whose bindings are generated.
@@ -182,14 +162,6 @@ const COMPOSED_SHADER_CONFIGS: &[ComposedShaderConfig] = &[
         out_file: "image_source_filter_generated.rs",
         workspace_rel: "",
         overrides: NEAREST_SRC,
-        field_type_overrides: &[],
-    },
-    ComposedShaderConfig {
-        entry_rel: "effects/color_matrix.wgsl",
-        out_file: "color_matrix_generated.rs",
-        workspace_rel: "effects",
-        overrides: NEAREST_SRC,
-        field_type_overrides: &[],
     },
     ComposedShaderConfig {
         entry_rel: "effects/resample.wgsl",
@@ -203,27 +175,6 @@ const COMPOSED_SHADER_CONFIGS: &[ComposedShaderConfig] = &[
             sampler_regex: "src_sampler",
             sampler_type: SamplerType::Filtering,
         },
-        field_type_overrides: &[],
-    },
-    ComposedShaderConfig {
-        entry_rel: "advanced_blend.wgsl",
-        out_file: "advanced_blend_generated.rs",
-        // advanced_blend.wgsl sits at the root of shaders/.
-        // Filterable: a backdrop resampled through a transform is read
-        // bilinearly as its foreground; the rest bind a nearest sampler.
-        workspace_rel: "",
-        overrides: BindingOverrides {
-            texture_regex: "foreground_tex|backdrop_tex",
-            texture_filterable: true,
-            sampler_regex: "blend_sampler",
-            sampler_type: SamplerType::Filtering,
-        },
-        // BlendUniforms.tint_rgb is a `vec3<f32>` packed tight before `mode: u32`
-        // — force [f32; 3] so the generated layout matches the WGSL (see the
-        // field doc above).  The `BlendUniforms` regex is intentionally a
-        // substring match: it must also retype the generated `BlendUniformsInit`
-        // constructor-mirror struct's `tint_rgb` field to the same `[f32; 3]`.
-        field_type_overrides: &[("BlendUniforms", "tint_rgb", "[f32; 3]")],
     },
 ];
 
@@ -264,7 +215,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &entry_path,
             &out_path,
             &cfg.overrides,
-            &[],
             padding_regex.clone(),
         )?;
     }
@@ -278,7 +228,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &entry_path,
             &out_path,
             &cfg.overrides,
-            cfg.field_type_overrides,
             padding_regex.clone(),
         )?;
     }
@@ -340,7 +289,6 @@ fn run_wgsl_bindgen(
     entry_path: &Path,
     out_path: &Path,
     overrides: &BindingOverrides,
-    field_type_overrides: &[(&str, &str, &str)],
     padding_regex: Regex,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Texture-filterability override: wgsl_bindgen defaults to `filterable: true`,
@@ -355,17 +303,6 @@ fn run_wgsl_bindgen(
             .expect("shader sampler binding regex is a valid literal"),
         sampler_type: overrides.sampler_type,
     };
-
-    // Per-field Rust-type overrides (e.g. forcing a `vec3<f32>` to `[f32; 3]`).
-    let struct_field_overrides: Vec<OverrideStructFieldType> = field_type_overrides
-        .iter()
-        .map(|&(struct_regex, field_regex, rust_type)| {
-            let rust_type: TokenStream = rust_type
-                .parse()
-                .expect("field-type override is a valid Rust type token stream");
-            OverrideStructFieldType::from((struct_regex, field_regex, rust_type))
-        })
-        .collect();
 
     let mut builder = WgslBindgenOptionBuilder::default();
     builder
@@ -383,7 +320,6 @@ fn run_wgsl_bindgen(
         .type_map(GlamWgslTypeMap)
         .override_texture_filterability(vec![texture_override])
         .override_sampler_type(vec![sampler_override])
-        .override_struct_field_type(struct_field_overrides)
         .add_custom_padding_field_regexp(padding_regex)
         // `main` watches the whole source tree; a watch on the composed copies in
         // OUT_DIR, which this script rewrites, would rerun it on every build.

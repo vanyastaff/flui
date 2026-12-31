@@ -599,11 +599,14 @@ app's trees, frames and input, and this crate composes that with what only the O
   `rendered` are the app's own, the rows of RGBA that follow its answer (`Image::of_screenshot`),
   refused when they are not as long as the answer's size takes; one the app does not serve is
   `not_supported` naming the method.
-- **A baseline check passes only by matching.** `pixels::Baselines::compare` answers `Matched`
-  or a status that fails (`Missing`, `SizeDiffers`, `Differs`, `Written`): a baseline an update
-  wrote fails its check, and `FLUI_DRIVER_UPDATE_BASELINES` is refused under `CI`. A missing or
-  differing baseline leaves `.new.png` (and `.diff.png`) beside it; a match or a write removes
-  them. A stable capture compares masked images, so what a mask hides cannot keep it unstable,
+- **A baseline is a reference as a golden is.** `pixels::Baselines` (feature `testing`) holds the masked capture by the
+  policy of the run, `flui_foundation::testing::references::ReferenceRun` (ADR-0610): a bless writes one that has
+  other pixels and its check passes; otherwise it passes by matching, and `Missing`, `SizeDiffers` and `Differs`
+  fail, write nothing beside the baseline and leave the bytes a bless would write in the store of
+  `flui test --review`. The baseline is read once, for the comparison and for the store. The writer of that store is
+  behind `flui-foundation/testing`, which the program that ships does not turn on
+  (`the_program_that_ships_has_no_feature_of_the_tests`), so all of it is behind `testing` here. A stable capture
+  compares masked images, so what a mask hides cannot keep it unstable,
   and it ends after `MAX_STABLE_CAPTURES` captures whatever its clock does.
 - **Every image and trace the driver reads is bounded before it is decoded.** A PNG's file
   length, then its declared size, then the decoder's allocations (`pixels::codec`); a trace's
@@ -807,7 +810,7 @@ app's trees, frames and input, and this crate composes that with what only the O
   only describes.
 - **An answer that holds elements has one text** (`rows::Row::text`, ADR-0486 §1), which the MCP
   server sends a model and `flui drive` prints. It is found by the output type (`Tree`, `Matches`,
-  `ActOutcome`, `WaitOutcome`, `Trail`), so a new method that answers with one needs no code here. The
+  `ActOutcome`, `WaitOutcome`, `Trail` and the like), so a new method that answers with one needs no code here. The
   server gives it a budget (`mcp::budget`). `flui_protocol::tree::TextLimit` first cuts the longest
   texts to one length, so a document in a field hides nothing beside it; what then does not fit
   `outline_within` leaves out level by level.
@@ -816,7 +819,14 @@ app's trees, frames and input, and this crate composes that with what only the O
   size, scale and length of what is sent.
 - **A client's time line is bounded and never changes what was read** (`time_line`, ADR-0603 §3). A
   `TimeLine` keeps as many bars and steps as the app's own ring has events, and 4096 steps a
-  segment; a fact of the journal of frames waits for its segment among 4096 at most, and one read
-  asks each journal for 64 answers at most. A segment
+  segment, and 8 MiB of what the work is about; a fact of the journal of frames waits for its segment among
+  4096 and 8 MiB of them at most, the names of the steps take 8 MiB, and one read asks each journal for 64 answers at most and says whether that was all
+  (`Reach`). Where facts were lost, the segments they could have named say so. A segment
   is behind an `Arc` that is replaced when more is learned of it, so a reader that kept the
-  segments of an earlier moment still holds them as they were.
+  segments of an earlier moment still holds them as they were. `perf.explain` (§7) tells the breakdown
+  of its segments (`time_line::explain`): the `Driver` keeps the time line of the last four windows asked
+  about, since the span is a hold of its connection's lease, and lets one go where a `perf.start` or a
+  `perf.stop` may have ended the span.
+- **A saved time line reads back as it was, and a viewer nests it right** (`time_line::file`,
+  ADR-0625). What a viewer draws a bar from is laid out so that nothing covers what ran before it;
+  the measured number stands in the arguments wherever that is another, and a reading takes it.

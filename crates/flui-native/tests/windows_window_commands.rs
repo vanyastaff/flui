@@ -1475,6 +1475,51 @@ fn a_minimized_fullscreen_window_comes_back_fullscreen() {
     assert_eq!(window.state().mode, WindowMode::Normal);
 }
 
+/// The monitor a fullscreen window covers takes another resolution, while it
+/// is shown and while it is minimized: Win32 leaves the window at its old
+/// size, which stands in here as a rectangle the monitor no longer has.
+fn a_fullscreen_window_covers_a_monitor_that_changed() {
+    let platform = platform();
+    let window = open(&platform, options());
+    let hwnd = hwnd_of(&window);
+    apply(&window, WindowCommand::SetMode(WindowMode::Fullscreen));
+    let monitor = monitor_rect(&window);
+    let old_size = || {
+        // SAFETY: a plain call on this test's own live window.
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                monitor.left,
+                monitor.top,
+                (monitor.right - monitor.left) / 2,
+                (monitor.bottom - monitor.top) / 2,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        }
+        .expect("resize");
+        assert!(!covers_its_monitor(&window));
+    };
+    old_size();
+    send(&window, WM_DISPLAYCHANGE, 32, 0);
+    assert!(
+        !covers_its_monitor(&window),
+        "nothing moves inside the broadcast"
+    );
+    settle();
+    assert!(covers_its_monitor(&window), "shown");
+
+    old_size();
+    apply(&window, WindowCommand::SetMode(WindowMode::Minimized));
+    send(&window, WM_DISPLAYCHANGE, 32, 0);
+    settle();
+    assert_eq!(window.state().mode, WindowMode::Minimized);
+    // SAFETY: as above.
+    let _ = unsafe { ShowWindow(hwnd, SW_RESTORE) };
+    assert_eq!(window.state().mode, WindowMode::Fullscreen);
+    assert!(covers_its_monitor(&window), "restored");
+}
+
 // --- what the system changes under the window ------------------------------
 
 fn a_title_the_system_sets_reaches_the_snapshot() {
@@ -3468,7 +3513,7 @@ fn a_window_shows_the_cursor_it_is_asked_for() {
     use flui_platform::{Cursor, CursorIcon, CursorImage};
     use windows::Win32::Graphics::Gdi::{DeleteObject, HGDIOBJ};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursor, GetIconInfo, HCURSOR, HICON, HTCLIENT, ICONINFO, IDC_ARROW, IDC_IBEAM,
+        GetCursor, GetIconInfo, HCURSOR, HICON, HTCLIENT, ICONINFO, IDC_ARROW, IDC_HELP, IDC_IBEAM,
         LoadCursorW, WM_MOUSEMOVE, WM_SETCURSOR,
     };
 
@@ -3496,6 +3541,7 @@ fn a_window_shows_the_cursor_it_is_asked_for() {
     // SAFETY: a system cursor by its ordinal, which the system owns.
     let system = |ordinal| unsafe { LoadCursorW(None, ordinal) }.expect("a system cursor");
     assert_eq!(shown(CursorIcon::Text.into()), system(IDC_IBEAM));
+    assert_eq!(shown(CursorIcon::Help.into()), system(IDC_HELP));
     assert!(shown(Cursor::Hidden).is_invalid(), "no cursor is shown");
 
     let image = CursorImage::try_new(8, 4, (6, 2), [255_u8; 8 * 4 * 4]).expect("its pixels");
@@ -4567,6 +4613,10 @@ fn native_window_commands() {
         (
             "a_minimized_fullscreen_window_comes_back_fullscreen",
             a_minimized_fullscreen_window_comes_back_fullscreen,
+        ),
+        (
+            "a_fullscreen_window_covers_a_monitor_that_changed",
+            a_fullscreen_window_covers_a_monitor_that_changed,
         ),
         (
             "a_title_the_system_sets_reaches_the_snapshot",

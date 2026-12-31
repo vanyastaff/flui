@@ -27,7 +27,8 @@ that needs a decision no accepted ADR makes does not land ahead of that ADR.
   under a rotation and a non-uniform scale, with a stroke's joins and a filter's spread, not only
   axis-aligned.
 - **A fast route gives the general route's answer:** the same pixels, geometry and events for every
-  input it accepts, and a test compares the two.
+  input it accepts, and a test compares the two. A new draw or effect layer joins the engine's random
+  scenes ([testing](../testing.md#random-scenes)), which compare a frame drawn in part with one drawn whole.
 - **A resource is charged once and released once,** and a cache does not evict an entry the current
   frame still uses. What a device rebuild invalidates is cleared with it.
 - **Shapes and filters are tested off the easy case:** four different elliptical corner radii, zero

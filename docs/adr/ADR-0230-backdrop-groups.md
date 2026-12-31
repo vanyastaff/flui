@@ -9,6 +9,10 @@
 - **Revised:** 2026-12-30: panes in no group share a backdrop where nothing they read was drawn since, and the
   runs of one capture blur in the same passes.
 - **Revised:** 2026-12-30: a display list that meets no pane before it is recorded beneath them.
+- **Revised:** 2026-12-30: panes a mask cuts are drawn beneath a segment too, and the quad of a pane applies the
+  colour matrix that ends its filter.
+- **Revised:** 2026-12-31: the runs of one capture share their passes whatever their filter, a pane of colour matrices
+  alone has none, and the quad applies all the matrices that end a filter.
 - **Related:** ADR-0115 (image source regions)
 
 ## Context
@@ -45,9 +49,9 @@ the device may cut short, one that repeats it, whose period is what the
 frame reads, a program, which reads the box of its content, and a resample. So does a pane whose
 shared frame a texture of the device would cut short.
 
-Runs of one capture that are a blur each, and lie too far apart to be one run, blur in the same passes: each pass
-writes a sheet with a tile for every run, as those of blurred pictures do (ADR-0429 §4,
-`FrameGraphBuilder::blurred_runs`). Two bars and the page between them take the passes of one bar. What the runs copy is
+Runs of one capture that lie too far apart to be one run, or whose filters are unlike, share their passes: each pass
+writes a sheet with a tile for every run, as those of filtered pictures do (ADR-0429 §4,
+`FrameGraphBuilder::runs_of_a_sheet`). Two bars and the page between them take the passes of one bar. What the runs copy is
 held until the first of the passes, so as many share as copy no more texels together than the attachment has, and the
 rest run their chains one after another as before.
 
@@ -62,8 +66,12 @@ copied its part from again.
 A pane is a quad of the segment recorded after it, drawn beneath its other draws in the same pass
 (`SealedSegment::show_beneath`, called by the lowering), and not a pass of its own: a pass loads and
 stores its whole attachment, which on a GPU that renders by tiles costs more than the pane. Its quad
-is the pixels whose centres it holds, in either pass, so four samples cover it as one does. It keeps
-a pass where a mask cuts it, it is mixed by another mode than `SrcOver`, the segment's table of clips
+is the pixels whose centres it holds, in either pass, so four samples cover it as one does. Panes a mask
+cuts stand beneath too, each run of one mask in a draw of its own. The colour matrices that end the filter of
+a pane mixed by `SrcOver`, and turn no transparent pixel into a visible one, are applied by the quad,
+which reads each texel once, and not by passes before it. Matrices that are the whole filter are applied so even if they
+colour transparency, since such a pane covers its shape and no more: its quad reads the copy. A pane keeps
+a pass where it is mixed by another mode than `SrcOver`, the segment's table of clips
 has no room for its shape, no segment follows it in its layer, or it ends a rect of a partial frame,
 since the next rect is drawn in a pass that may hold none of its pixels. A pane that captures reads
 what the panes before it drew, so those stay in passes before its copy.

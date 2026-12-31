@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-11-24)
 - **Date:** 2026-11-24
+- **Revised:** 2026-12-30 (§6: a catalog's goldens are sheets of the facade's `golden` target, and the seam takes the time the tracks are drawn at)
+- **Revised:** 2026-12-30 (§1: the driver keeps its type, `Driver`, the methods of its window and its in-process lane, which exploration starts the app in; §8: `HeadlessHost` stays public as the bench of the runtime)
 - **Revised:** 2026-12-30 (§2: an action asked of a node by name waits for the node as a gesture does)
 - **Revised:** 2026-12-30 (`platform` is the host's report alone, `Tester::emulate` the preferences on every connection, [ADR-0605](ADR-0605-a-client-emulates-the-users-preferences-as-a-hold-of-its-window.md))
 - **Revised:** 2026-12-29 (§5: the instrument of a place, [ADR-0582](ADR-0582-an-elements-place-is-answered-as-a-distance-and-whose-doing-it-is.md))
@@ -11,8 +13,8 @@
   [ADR-0243](ADR-0243-one-testing-kit-per-layer.md): D2's list of the kit's harnesses, D5 and D6
   (§8; D1, D3, D4 and D7's naming rules stand);
   [ADR-0238](ADR-0238-flui-driver-protocol.md): §5's last sentence and §6's "the driver repeats"
-  for the synthetic and semantic paths (§2), §8's `headless` feature and its edge to
-  `flui-testing` (§1), §9's Rust front end, `Driver`, `Window`, `Element` and `expect` (§1), and
+  for the synthetic and semantic paths (§2), §9's `Element`, `expect` and its Rust front end as
+  the way a test is written (§1), and
   §10's "the rules live in `flui-semantics` and `flui-testing` shares them": each rule lives with
   its facts, target size in `flui-semantics` and contrast in `flui-rendering::audit` (§5);
   [ADR-0215](ADR-0215-input-recording-and-backend-conformance.md) §6, the script builders (§2);
@@ -151,7 +153,7 @@ pub struct Unobserved; // no agent was handed the window: the state a cost basel
 | `Headless<Observed>` | a view mounted as `run_app` mounts it | yes | `AutomatedTestWidgetsFlutterBinding` |
 | `Headless<Unobserved>` | the same host with no agent attached, for cost scenarios (§4) | yes | none: Flutter's benchmarks are a separate harness |
 | `flui_app::testing::AppRun` | a whole `Application` on the headless platform | yes | none |
-| `flui_driver::Device` | a running application on a real target | no | `IntegrationTestWidgetsFlutterBinding` |
+| `flui_driver::Driver` | a running application on a real target | no | `IntegrationTestWidgetsFlutterBinding` |
 
 `Connection` lives in `flui-protocol` because it is the one crate both the kit and the driver
 reach. It names protocol types and `std` alone, so it is schema in ADR-0095 §1's sense, a
@@ -167,11 +169,13 @@ a connection to one of its windows; `AppRun::next_window` is one more, to the wi
 application opens next, and the application ends with the last of them.
 
 `Headless<Unobserved>` is not a `Connection`: with no agent nothing resolves a locator (§4). It is
-a `VirtualClock`, as are `Headless<Observed>` and `AppRun`; `Device` is not.
-`HeadlessHost` becomes private to the kit. `LaidOut`, `Harness`, the driver's `Driver`, `Window`,
-`ElementLocator`, `Element`, `Expect`, `SoftExpect`, `compose.rs` and in-process lane, and
-`flui-cli`'s own agent client are deleted. `Device` is what `Driver` was: one launched target, its
-lanes and its connection; `flui drive`, `flui mcp` and `flui-cli`'s other clients use it.
+a `VirtualClock`, as are `Headless<Observed>` and `AppRun`; `Driver` is not.
+`LaidOut`, `Harness`, the driver's `ElementLocator`, `Element`, `Expect` and `SoftExpect`, and
+`flui-cli`'s own agent client are deleted. `Driver` is one launched target, its lanes and its
+connection; `flui drive`, `flui mcp` and `flui-cli`'s other clients use it. Its in-process lane
+(`Launch::headless`, the feature `headless`) stays, for what starts the app again and again on a
+virtual clock: exploration, and the tests it writes. A test an author writes has no use for it, since
+`Tester::mount` reaches the same host without the driver.
 
 An author writes what Flutter's author writes, without `await`: the frame path is synchronous.
 
@@ -184,9 +188,9 @@ t.expect(&find::id("count"), value("1"));
 A scenario for every target is a function over the connection, and `scenarios!` lists it once
 with the root it mounts and its window. The macro makes a headless `#[test]` of each and a
 generic `pub fn each<C: Connection>(visit: impl FnMut(&'static str, fn(&mut Tester<C>)))`, which
-a crate's `device` target monomorphizes for `Device`. That target takes `flui-driver` as a
+a crate's `device` target monomorphizes for `Driver`. That target takes `flui-driver` as a
 dev-dependency, which ADR-0238 §8 allows, and attaches through
-`Tester::attach(Device::launch(..)?, spec)`; the facade has no `device` feature.
+`Tester::attach(Driver::launch(..)?, spec)`; the facade has no `device` feature.
 
 ```rust
 fn increments<C: Connection>(t: &mut Tester<C>) { /* … */ }
@@ -194,13 +198,13 @@ flui::testing::scenarios! { root: counter, window: WindowSpec::phone(), [increme
 ```
 
 `attach` takes a `WindowSpec` (size, platform convention, scale, safe area). A headless
-connection builds the window to it; a `Device` reads the window's `Placement`, which gains the
+connection builds the window to it; a `Driver` reads the window's `Placement`, which gains the
 platform convention and the safe area, and refuses another with `TestError::WindowMismatch`
 (ADR-0238 §11: a scenario fixes its window). A spec that names no platform convention is met by
 a window of any, so one list runs on every target. `attach` panics as the other verbs do, and
 `try_attach` returns the error. What only a real target has (`perform_via` on the
 `os` path, `os_tree`, `release_input`, pixel predicates with their stated tolerance) is a method
-of `Device` itself, reached through `Tester::connection_mut`, so no crate needs an edge it lacks;
+of `Driver` itself, reached through `Tester::connection_mut`, so no crate needs an edge it lacks;
 a capability a lane lacks is `TestError::NotSupported`.
 
 ### §2. The vocabulary is the agent protocol, evaluated in the application
@@ -315,7 +319,7 @@ The input held between steps has one owner on each path: for synthetic and seman
 window's driver lease in the agent (keys down, pointers down, ADR-0421) and the agent's device in that
 window (a scroll or trackpad gesture under way, ADR-0410), and the lane's own record for `os`
 input. The `Tester` keeps no copy: a chord's keys that the path's owner already holds are not
-pressed again, whichever step pressed them, and `Device::release_input` and the teardown release
+pressed again, whichever step pressed them, and `Driver::release_input` and the teardown release
 every owner.
 
 A recording stays ADR-0215's `HostInput` stream, replayed by `Tester<Headless<_>>::replay`. The
@@ -559,7 +563,7 @@ was answered on and its `SettleScope`, not a `Settled`.
 `golden` exists on `Settled<'_, Headless<S>>`, which renders the frame's layer tree with the
 engine's own `HeadlessRenderer`. `flui-testing` is in tier K, above `flui-engine`'s tier R, and
 tier K may not reach the engine, nor the engine name a crate above it. So the seam (`Rasterize`,
-a layer tree in, pixels out) is declared in `flui_layer::testing`, which both name; the kit
+a layer tree and the time its tracks are drawn at in, pixels out) is declared in `flui_layer::testing`, which both name; the kit
 re-exports it as `golden::Rasterize`, and `flui-engine`'s `testing` feature implements it
 (ADR-0406 §5 adds one method to it and a second trait beside it). The facade's `golden` feature
 joins the two, and a crate below the facade names `flui-engine` as a dev-dependency (ADR-0081's
@@ -567,7 +571,7 @@ tiers stand): the kit's `Goldens` holds the store and the renderer it is handed,
 facade's `goldens!()` hands it the engine's. `Settled::screenshot` draws the same frame through
 the same seam and compares nothing: a picture for a page or a document, never a check.
 `AppRun` runs on a stand-in
-renderer and a `Device` presents on a real one, so neither has `golden`: a device's pixels are
+renderer and a `Driver` presents on a real one, so neither has `golden`: a device's pixels are
 the driver's pixel predicates with the tolerance each call states (ADR-0238 §10), reached through
 `Tester::connection_mut`.
 
@@ -595,7 +599,9 @@ differ across processors on one rasteriser version, the bound it measured is wri
 Goldens are a thin tier. A paint claim is an assertion over `DrawList` first (§5), and a crate
 keeps few, small images; a text golden (an outline of a tree or a scene) is held by the same
 `Goldens` holder and blessed the same way. `FLUI_BLESS=1` rewrites, and a run that failed writes
-nothing. A crate's goldens are one `golden` test target that runs one test at a time.
+nothing. A crate's goldens are one `golden` test target that runs one test at a time, and a
+catalog's are sheets of the facade's: a crate below the facade reaches the engine only through a
+dev-dependency, and the facade already joins the two.
 
 The bounded PNG codec moves beside the one image decoder, into `flui-painting`'s `codec`
 feature, and the pixel metric and the baseline store into its `pixels` feature: the kit's `golden`
@@ -638,7 +644,7 @@ the `TestError`s still alive. Every exit reads it:
   from the unmount on is held (`FirstPanic`) while the release steps still run; the checks after
   it are skipped, what the earlier ones found is written to the test's output, and the held panic
   is resumed as the test's failure. `Connection::finish`
-  carries the part a connection can perform: a `Device` releases both owners of held input (§2)
+  carries the part a connection can perform: a `Driver` releases both owners of held input (§2)
   and checks nothing it cannot read (no ledger, no exact frame). It says so in
   `Connection::end_checks`, which the test's end asks before it asks for the checks, so a
   scenario's `finish` passes there and a device scenario audits with `Tester::audit`; a check
@@ -661,8 +667,8 @@ matchers, `gesture`, the diagnosis and teardown), `frame`, `audit`, `perf` and `
 paths), `doubles`, `ownership`, `fixture`, and behind features `golden` and `conformance`
 (the suites a backend or a store author runs, out of the default build and out of the facade).
 `flui::testing` re-exports all but `conformance`, with `rendering::RenderTester`. No crate is added
-and no proc-macro. The host's own tests become unit tests of the kit, since `HeadlessHost` is
-private.
+and no proc-macro. `HeadlessHost` stays public in the kit, as the bench the suites of the runtime and
+of the platform contracts drive, and is not in the facade.
 
 ADR-0243's D1, D3, D4 and D7's naming rules stand. D2 stands with its list of the kit's harnesses
 replaced by §1. D5 is replaced: the kit has no finder or wait of its own because the application
@@ -720,7 +726,7 @@ link-time test registry; a testing crate beside `flui-testing`.
 ### Confirmation
 
 - The compiler: `Tester::tap(&Find<Many>)`, `Frame` on a generic `C: Connection`, `pump_for` and
-  `settle` on a `Device`, and `golden` on anything but `Settled<'_, Headless<_>>` are compile-fail
+  `settle` on a `Driver`, and `golden` on anything but `Settled<'_, Headless<_>>` are compile-fail
   fixtures of `flui-testing`.
 - clippy: `deprecated` on the old forms with the `#[expect]` marker of §8, until the last one is
   deleted.
@@ -748,8 +754,8 @@ link-time test registry; a testing crate beside `flui-testing`.
   injection plays, played on a headless host with no agent; `flui-driver`'s
   `gesture_conformance` compares the three for nine gesture kinds.
 - One scenario of an example package runs headless in its `#[test]` and on a device in the
-  nightly platform lanes through `each::<Device>`.
-- `flui-driver` has no `headless` feature and no edge to `flui-testing`.
+  nightly platform lanes through `each::<Driver>`.
+- `flui-driver` has no edge to `flui-testing` but the one its feature `headless` turns on.
 
 ## Pros and cons of the options
 

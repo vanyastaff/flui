@@ -73,11 +73,9 @@ pub(crate) fn record_spatial_draw(
     };
     painter.emit_spatial_op(SpatialOp {
         payload,
-        origin_and_x: quad.origin_and_x,
-        axis_y: quad.axis_y,
+        place: quad.place,
         viewport_px: quad.pixels,
         logical_size,
-        pixel_exact: quad.is_pixel_exact,
         clamped,
         shown_as: None,
         scissor: None,

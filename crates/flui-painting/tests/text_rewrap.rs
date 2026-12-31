@@ -400,6 +400,7 @@ pub(crate) fn a_dragged_paragraph_is_broken_only_where_sums_do_not_tell_its_line
             | "ideographs"
             | "ideographs among words"
             | "hyphens"
+            | "words of a dictionary"
             | "a break set as the text after another" => 0..=0,
             "tight letters" | "a letter set back" | "a letter wider than the line" => {
                 1..=placed + widths
@@ -1793,6 +1794,15 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
             boxes: &[(0.0, 1.2), (1.0, 24.0)],
         },
         Taken {
+            what: "a hard break past the last line its box may have",
+            spans: &[("a long word\n", 16.0, 0.0, 0.0)],
+            align: Start,
+            direction: Ltr,
+            shown: (Ellipsis, Wrap),
+            indent: TextIndent::None,
+            boxes: &[(400.0, 24.0), (300.0, 24.0), (200.0, 24.0), (150.0, 24.0)],
+        },
+        Taken {
             what: "a stretched line above the one that is cut",
             spans: &[("a long word", 16.0, 0.0, 0.0)],
             align: Justify,
@@ -1895,6 +1905,98 @@ pub(crate) fn a_text_taken_to_another_box_is_what_a_fresh_one_is() {
                     "{}, {way:?}: the same {same}, {measured:?} measured, {drawn:?} drawn",
                     case.what
                 ));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// An ellipsis that has nothing to stand for leaves a text as it is without one: its lines, where
+/// they start in each direction, its boxes and its glyphs.
+///
+/// Red-check: let the white space a right-to-left line ends with push it into its box.
+/// ```diff
+/// src/parley_text/shape/shown.rs
+/// -            -cut.hang
+/// +            0.0
+/// ```
+pub(crate) fn an_ellipsis_that_hides_nothing_changes_nothing() {
+    use TextAlign::{Center, End, Start};
+    use TextDirection::{Ltr, Rtl};
+    use TextWrap::{Balance, NoWrap, Wrap};
+    let fonts = fonts();
+    let mut ctx = keeping_nothing(&fonts);
+    let mut failed = Vec::new();
+    let mut compare =
+        |(text, lines): (&str, u32), direction, shown: (TextAlign, TextWrap, TextIndent), width| {
+            let laid_out = |overflow| {
+                let mut painter = painter(TextSpan::new(text))
+                    .with_text_direction(direction)
+                    .with_text_align(shown.0)
+                    .with_wrap(shown.1)
+                    .with_indent(shown.2)
+                    .with_max_lines(Some(lines))
+                    .with_overflow(overflow);
+                painter
+                    .layout(&mut keeping_nothing(&fonts), width, width)
+                    .expect("lays out");
+                painter
+            };
+            let cut = laid_out(TextOverflow::Ellipsis);
+            if cut.hidden_text().next().is_some() {
+                // A line that does not wrap in the narrow box.
+                assert_eq!((shown.1, width), (NoWrap, NARROW), "{text:?}");
+                return;
+            }
+            let plain = everything(&laid_out(TextOverflow::Visible), &mut ctx, text.len());
+            let cut = everything(&cut, &mut ctx, text.len());
+            // The narrowest box has room for the ellipsis too.
+            let others = plain
+                .iter()
+                .zip(&cut)
+                .filter(|(plain, cut)| plain != cut && !plain.starts_with("Ok("));
+            failed.extend(others.map(|(plain, cut)| {
+                format!("{text:?}, {direction:?}, {shown:?} in {width}: {cut}, not {plain}")
+            }));
+        };
+    // Boxes with room for the word and for a part of the white space after it, which the rest of
+    // hangs past.
+    let word = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
+    let mut alone = painter(TextSpan::new(word));
+    alone
+        .layout(&mut keeping_nothing(&fonts), 0.0, f64::INFINITY)
+        .expect("lays out");
+    for direction in [Ltr, Rtl] {
+        for align in [Start, Center, End] {
+            for text in [(&*format!("{word}   "), 1), (&*format!("a\n{word}   "), 2)] {
+                for past in [1.0, 5.0] {
+                    let width = alone.size().width + past;
+                    compare(text, direction, (align, Wrap, TextIndent::None), width);
+                }
+            }
+        }
+    }
+    for text in [
+        ("a few words of it  ", 9),
+        ("two lines  \nand a longer one\n", 9),
+        // White space alone is left out, which no ellipsis stands for.
+        ("one line  \n \n", 1),
+        (
+            "\u{5e9}\u{5dc}\u{5d5}\u{5dd}  \n\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd} ",
+            9,
+        ),
+        ("a co\u{ad}operative inter\u{ad}national of ours", 9),
+        ("\n", 9),
+    ] {
+        for direction in [Ltr, Rtl] {
+            for align in [Start, Center, End] {
+                for wrap in [Wrap, NoWrap, Balance] {
+                    for indent in [TextIndent::None, TextIndent::FirstLine(0.5)] {
+                        for width in [NARROW, WIDE] {
+                            compare(text, direction, (align, wrap, indent), width);
+                        }
+                    }
+                }
             }
         }
     }

@@ -342,9 +342,13 @@ it cuts a blur ([ADR-0517](../../docs/adr/ADR-0517-a-stored-bound-holds-under-an
 Under a motion track that turns, a clip is kept whole. A chain with a perspective is read as the renderer
 draws it ([ADR-0437](../../docs/adr/ADR-0437-a-transform-layer-with-a-perspective-row-draws-its-subtree-offscreen-and-composites-it-through-a-per-fragment-projective-resample.md) §2):
 everything inside the layer lands flat, in the pixels around it, and `Camera` (`scene/geometry/camera.rs`)
-takes the box of that to the box of its projected corners. A stored bound has none across a camera, so a
-placed or slotted node that holds a 3D layer, and an effect above one in the same content, still damage
-all their clips show.
+takes the box of that to the box of its projected corners. A stored bound has none across a camera: where the
+bound of a placed or slotted node, or of an effect in a content, says no more than "anywhere", its
+footprint is read by its parts (`scene/geometry/by_part.rs`), each through the whole chain from its own bound
+where it has one, and at most 1024 of them; a scope that holds more, or a part that draws anywhere, damages
+all its clips show. A filter inside a perspective reads and writes in the pixels it is drawn in, and
+both rects reach the surface through its cameras and motions; one that reaches past a clip around a camera, or
+past the surface, takes all that shows there (`scene/geometry/effect_space.rs`).
 A node's foreground filter inputs are read
 only once the damage meets its subtree footprint, in one fold; until then only the content's
 closure entries are visited, never its other chunks. A surface
