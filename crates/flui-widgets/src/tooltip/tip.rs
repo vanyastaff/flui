@@ -112,6 +112,8 @@ pub(super) struct Tip {
     around: RefCell<Weak<Tip>>,
     /// Tips of views inside this one that have the pointer, and that have the focus.
     covered: [Cell<usize>; 2],
+    /// Whether this one has the pointer, and the focus, of the tip around it.
+    taken: Cell<[bool; 2]>,
     wait: RefCell<Option<(Then, TaskToken)>>,
     shown: RefCell<Option<Shown>>,
 }
@@ -128,6 +130,7 @@ impl Tip {
             dismissed: Cell::default(),
             around: RefCell::new(Weak::new()),
             covered: Default::default(),
+            taken: Cell::default(),
             wait: RefCell::new(None),
             shown: RefCell::new(None),
         })
@@ -140,8 +143,7 @@ impl Tip {
         if Weak::ptr_eq(&before, &around) {
             return;
         }
-        let reasons = self.reasons.get();
-        for (axis, has) in [reasons.hovered, reasons.focused].into_iter().enumerate() {
+        for (axis, has) in self.taken.get().into_iter().enumerate() {
             if has {
                 before.upgrade().inspect(|tip| tip.let_go(axis));
                 around.upgrade().inspect(|tip| tip.cover(axis, true));
@@ -160,15 +162,24 @@ impl Tip {
         self.reasons.set(now);
         self.forget_ended();
         // The view around keeps back first, so only one of the two begins to wait.
-        if let Some(around) = self.around() {
-            if now.hovered != before.hovered {
-                around.cover(0, now.hovered);
-            }
-            if now.focused != before.focused {
-                around.cover(1, now.focused);
+        self.take_over(Self::cover);
+        self.reconsider(before);
+    }
+
+    /// Takes the pointer and the focus over from the view around, or gives them back: a tip that
+    /// says nothing leaves them to it. `change` tells the view around of each that changed hands.
+    fn take_over(&self, change: impl Fn(&Self, usize, bool)) {
+        let (reasons, speaks) = (self.reasons.get(), !self.said.borrow().message.is_empty());
+        let now = [reasons.hovered && speaks, reasons.focused && speaks];
+        let before = self.taken.replace(now);
+        let Some(around) = self.around() else {
+            return;
+        };
+        for (axis, (now, before)) in now.into_iter().zip(before).enumerate() {
+            if now != before {
+                change(&around, axis, now);
             }
         }
-        self.reconsider(before);
     }
 
     /// A reason that ended is dismissed no more.
@@ -407,6 +418,14 @@ impl Tip {
     pub(super) fn say(&self, said: Said) {
         let is_silent = said.message.is_empty();
         drop(self.said.replace(said));
+        // The view around is in the middle of a build too.
+        self.take_over(|around, axis, takes| {
+            if takes {
+                around.cover(axis, true);
+            } else {
+                around.let_go(axis);
+            }
+        });
         if is_silent {
             self.hide();
         } else if let Some(shown) = &*self.shown.borrow() {
@@ -419,9 +438,9 @@ impl Tip {
     /// The view is going away.
     pub(super) fn retire(&self) {
         self.hide();
-        let reasons = self.reasons.take();
+        self.reasons.set(Reasons::default());
         if let Some(around) = self.around() {
-            for (axis, has) in [reasons.hovered, reasons.focused].into_iter().enumerate() {
+            for (axis, has) in self.taken.take().into_iter().enumerate() {
                 if has {
                     around.let_go(axis);
                 }

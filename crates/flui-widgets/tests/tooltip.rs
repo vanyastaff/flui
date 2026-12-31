@@ -9,6 +9,7 @@ use flui_foundation::geometry::{Point, Rect, Size};
 use flui_painting::Alignment;
 use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::constraints::BoxConstraints;
+use flui_semantics::SemanticsRole;
 use flui_testing::a11y::{Action, ActionRequest, NodeId, Role, TreeId};
 use flui_testing::scenario::gesture::{Gesture, Wheel};
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec};
@@ -413,6 +414,38 @@ fn the_tip_of_the_inner_view_shows() {
     scene.t.finish();
 }
 
+/// A tooltip that says nothing takes nothing from the one around it, whether it was silent as the
+/// pointer came or its words went while they showed.
+///
+/// Red-check: it keeps the pointer.
+/// ```diff
+/// src/tooltip/tip.rs
+/// -        let (reasons, speaks) = (self.reasons.get(), !self.said.borrow().message.is_empty());
+/// +        let (reasons, speaks) = (self.reasons.get(), true);
+/// ```
+#[test]
+fn a_silent_inner_tip_leaves_the_pointer_to_the_one_around() {
+    let app = |shown: &Shown, inner: &str| {
+        let row = Row::new((SizedBox::new(100.0, 40.0), shown.tip(inner, button())));
+        let around = shown.tip("Letter from Anna", row);
+        WidgetsApp::new(Align::new(Alignment::TOP_LEFT).child(around))
+    };
+    let mut scene = Scene::toolbar();
+    let shown = scene.shown.clone();
+    scene.t.replace_root(app(&shown, ""));
+    scene.point(150.0, 20.0);
+    scene.wait(ms(550));
+    assert_eq!(scene.words(), ["Letter from Anna"]);
+
+    scene.t.replace_root(app(&shown, "Delete"));
+    scene.wait(ms(1000));
+    assert_eq!(scene.words(), ["Delete"]);
+    scene.t.replace_root(app(&shown, ""));
+    scene.wait(ms(1000));
+    assert_eq!(scene.words(), ["Letter from Anna"]);
+    scene.t.finish();
+}
+
 /// The tip stands over a view with no room under it, and goes along as the page is scrolled.
 ///
 /// Red-check: it stays where it opened.
@@ -494,6 +527,12 @@ fn lay(content: impl IntoView) -> LaidOut {
 /// src/tooltip.rs
 /// -            described = described.tooltip(&*view.message);
 /// ```
+/// An empty label is a name.
+/// ```diff
+/// ../flui-semantics/src/accesskit_translation.rs
+/// -        let is_named = node.label().is_some_and(|label| !label.is_empty())
+/// +        let is_named = node.label().is_some()
+/// ```
 /// Nothing takes the tip away.
 /// ```diff
 /// src/tooltip.rs
@@ -506,9 +545,16 @@ fn a_tip_names_an_icon() {
         shown.tip("Cut", button()),
         shown.tip("Paste", RawButton::new(SizedBox::new(20.0, 20.0))),
         shown.tip("Online", SizedBox::new(20.0, 20.0)),
+        Semantics::new()
+            .role(SemanticsRole::Button)
+            .label("")
+            .tooltip("Offline")
+            .child(SizedBox::new(20.0, 20.0)),
     )));
     let (_, role, does) = read(&laid, "Online");
     assert_eq!((role, does), (Role::Image, false));
+    let (_, role, _) = read(&laid, "Offline");
+    assert_eq!(role, Role::Button, "an empty label is none");
     let (off, role, does) = read(&laid, "Paste");
     assert_eq!((role, does), (Role::Button, false));
     let (on, role, does) = read(&laid, "Cut");

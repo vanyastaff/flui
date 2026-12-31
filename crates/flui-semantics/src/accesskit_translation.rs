@@ -1074,7 +1074,7 @@ pub(crate) fn to_published_node(
     if let Some(tooltip) = tooltip(data.attrs) {
         let is_leaf = data.children.is_empty();
         let is_group = node.role() == Role::Group;
-        let is_named = node.label().is_some()
+        let is_named = node.label().is_some_and(|label| !label.is_empty())
             || !node.labelled_by().is_empty()
             || !(is_leaf || is_group)
             || node.role() == Role::Label

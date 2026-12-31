@@ -2,16 +2,17 @@
 
 use std::time::Duration;
 
-use flui_material::{BackButton, IconButton, MaterialApp, ThemeData};
+use flui_material::{BackButton, IconButton, MaterialApp, ThemeData, Tooltip};
 use flui_objects::{RenderContainer, RenderParagraph};
+use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::locator::Locator;
 use flui_protocol::wire::Role;
 use flui_rendering::layout::Mounted;
 use flui_sdk::geometry::Rect;
 use flui_sdk::painting::Alignment;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{Align, Icon};
-use flui_testing::scenario::{Find, TestWindow, Tester, WindowSpec, find};
+use flui_sdk::widgets::{Align, Icon, SizedBox};
+use flui_testing::scenario::{Find, HeldPointer, TestWindow, Tester, WindowSpec, find};
 
 fn mount(button: impl IntoView) -> Tester {
     let app = MaterialApp::new(Align::new(Alignment::TOP_CENTER).child(button));
@@ -85,5 +86,27 @@ fn the_back_button_shows_its_name() {
     let _ = t.read(&Find::from_locator(
         Locator::role(Role::Button).name("Back"),
     ));
+    t.finish();
+}
+
+/// The time the pointer rests before the tip shows can be set.
+///
+/// Red-check: the time is not handed on.
+/// ```diff
+/// src/tooltip.rs
+/// -        self.hover_delay = Some(delay);
+/// +        let _ = delay;
+/// ```
+#[test]
+fn a_tip_waits_as_long_as_it_is_told() {
+    let tip = Tooltip::new("Cut", SizedBox::new(100.0, 40.0)).hover_delay(Duration::from_secs(2));
+    let app = MaterialApp::new(Align::new(Alignment::TOP_LEFT).child(tip));
+    let mut t = Tester::mount_in(app, TestWindow::new(WindowSpec::new(400, 300)));
+    HeldPointer::mouse().move_to(&mut t, LogicalPoint::new(50.0, 20.0));
+    t.pump_for(Duration::from_millis(1500));
+    assert!(t.frame().only::<Mounted<RenderContainer>>().is_err());
+    t.pump_for(Duration::from_millis(600));
+    t.pump_for(Duration::from_millis(16));
+    let _ = rect_of::<Mounted<RenderContainer>>(&mut t);
     t.finish();
 }
