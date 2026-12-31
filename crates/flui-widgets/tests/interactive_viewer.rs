@@ -3,13 +3,11 @@
 //! double tap, degenerate geometry and a rebuild from its own callback.
 
 use std::cell::RefCell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, Point};
-use flui_foundation::panic::payload_text;
 use flui_painting::styling::Color;
 use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
 use flui_platform::input::pointer::{
@@ -490,10 +488,10 @@ pub(crate) fn viewer_release_failure_still_ends_the_sequence() {
             .map(seq::point)
             .collect();
         contact.press(&mut t, path[0]);
-        let released = catch_unwind(AssertUnwindSafe(|| contact.flick(&mut t, &path[1..])));
+        let released = flui_foundation::panic::catch(|| contact.flick(&mut t, &path[1..]));
         let failures: Vec<String> = released
             .err()
-            .and_then(|payload| payload_text(payload.as_ref()).map(str::to_owned))
+            .and_then(|payload| payload.text().map(str::to_owned))
             .into_iter()
             .collect();
         for _ in 0..120 {

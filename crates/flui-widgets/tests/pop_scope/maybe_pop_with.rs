@@ -291,13 +291,9 @@ fn a_panicking_scope_of_a_refused_maybe_pop_unwinds() {
     let (_t, app) = refusing(Picker, "outer");
     *app.on_pop.borrow_mut() = Some(Box::new(|| panic!("the first scope")));
     let page = app.asker();
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the test reads the panic the ask resumes"
-    )]
-    let panic = catch_unwind(AssertUnwindSafe(|| page.maybe_pop()))
+    let panic = flui_foundation::panic::catch(|| page.maybe_pop())
         .expect_err("a bool has no place for the panic");
-    assert_eq!(payload_text(panic.as_ref()), Some("the first scope"));
+    assert_eq!(panic.text(), Some("the first scope"));
     let refusals = ["outer", "inner"].map(refused);
     assert_eq!(app.take_heard(), refusals, "the next scope heard it");
     assert!(page.maybe_pop(), "the veto handles the next one");

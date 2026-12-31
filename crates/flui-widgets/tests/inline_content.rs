@@ -3,7 +3,6 @@
 //! state outlives a change of the text around them.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Rect, Size};
@@ -400,9 +399,10 @@ fn a_measured_placeholder_appended_as_a_span_is_a_layout_error() {
         ("From", by_hand().into(), "1 measured placeholders, and 0"),
     ];
     for (name, content, expected) in cases {
-        let failure = catch_unwind(AssertUnwindSafe(|| mounted(Text::rich(content)).finish()))
+        let failure = flui_foundation::panic::catch(|| mounted(Text::rich(content)).finish())
             .expect_err("the frame reports the layout that failed");
         let message = failure
+            .payload()
             .downcast_ref::<String>()
             .cloned()
             .unwrap_or_default();
@@ -543,9 +543,9 @@ fn a_widget_whose_building_panics_leaves_the_builder_as_it_was() {
     }
     let mut builder = InlineContentBuilder::new();
     builder.text("one ").widget(Text::new("a"));
-    let appended = catch_unwind(AssertUnwindSafe(|| {
+    let appended = flui_foundation::panic::catch(|| {
         builder.widget(Refuses);
-    }));
+    });
     assert!(appended.is_err());
     let mut t = mounted(Text::rich(builder.text(" two").build()));
     assert_eq!(read(&mut t), ["one ", "a", " two"]);

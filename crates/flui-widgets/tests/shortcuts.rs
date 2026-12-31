@@ -338,8 +338,6 @@ pub(crate) mod tab_tests {
     }
 
     fn policy_and_candidate_retirement_child() {
-        use std::panic::{AssertUnwindSafe, catch_unwind};
-
         for (panic_sort, panic_capture, expected, expected_policy_drops) in [
             (true, false, "first traversal sort failure", 1),
             (false, true, "first policy capture retirement", 1),
@@ -388,13 +386,10 @@ pub(crate) mod tab_tests {
                 },
             }));
 
-            let outcome = catch_unwind(AssertUnwindSafe(|| t.platform().key(tab(false))));
+            let outcome = flui_foundation::panic::catch(|| t.platform().key(tab(false)));
             let payload = outcome.expect_err("the first traversal failure propagates");
-            assert_eq!(
-                flui_foundation::panic::payload_text(payload.as_ref()),
-                Some(expected)
-            );
-            flui_foundation::panic::discard_payload(payload);
+            assert_eq!(payload.text(), Some(expected));
+            drop(payload);
             assert_eq!(policy_drops.get(), expected_policy_drops);
             assert_eq!(
                 candidate_drops.get(),

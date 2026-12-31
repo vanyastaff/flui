@@ -305,18 +305,18 @@ pub(crate) fn size_completion_keeps_owner_event_order_and_lifetime() {
         app.post_frame_handle()
             .schedule(move |_| peer_events.borrow_mut().push((0, "peer")))
             .expect("admit the event after completion");
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             match delivery {
                 "replaced" | "late" => generation.set(2),
                 "unmounted" => mounted.set(false),
                 _ => {}
             }
             app.pump_widget(root());
-        }));
+        });
         assert_eq!(result.is_err(), delivery == "panicking");
         if let Err(payload) = result {
             assert_eq!(
-                payload.downcast_ref::<&str>(),
+                payload.payload().downcast_ref::<&str>(),
                 Some(&"size completion failure")
             );
             assert_eq!(*events.borrow(), [(1, "completion")]);

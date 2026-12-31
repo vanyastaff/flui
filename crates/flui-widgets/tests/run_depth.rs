@@ -873,11 +873,7 @@ fn go_cut_short(app: &mut App, on: &str, location: &str) {
     );
     app.settle();
     let router = handle(&app.seen.app);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the test observes the panic a popup's callback raises in an edit"
-    )]
-    let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| router.go(location)));
+    let gone = flui_foundation::panic::catch(|| router.go(location));
     assert!(gone.is_err(), "the popup's panic reaches the caller");
     assert_eq!(router.location().expect("an entry").to_string(), location);
 }
@@ -1262,13 +1258,7 @@ fn a_popup_that_fails_above_the_outermost_shell_keeps_none_above_the_shell_insid
     );
     app.settle();
     let photos = handle(&app.seen.photos);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the test observes the panic a popup's callback raises in an edit"
-    )]
-    let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        photos.push(PhotoRoute::Photo { id: 4 })
-    }));
+    let gone = flui_foundation::panic::catch(|| photos.push(PhotoRoute::Photo { id: 4 }));
     assert!(gone.is_err(), "the popup's panic reaches the caller");
     app.settle();
     assert!(menu.try_take().is_some(), "the popup inside goes as well");

@@ -1906,12 +1906,12 @@ mod seed_tests {
             drop(router);
             RouteId::leave_process_identities(1);
             armed.store(true, Ordering::SeqCst);
-            let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let failure = flui_foundation::panic::catch(|| {
                 state.seed_opening_pages();
-            }))
+            })
             .expect_err("the second seed is refused");
             assert_eq!(
-                flui_foundation::panic::payload_text(failure.as_ref()),
+                failure.text(),
                 Some("BUG: route identity capacity exhausted"),
                 "the capacity failure stays authoritative"
             );
@@ -1989,7 +1989,7 @@ mod seed_tests {
             };
             let router = Router::new(route(false), |_, _| crate::Text::new("page").boxed());
             let router = router.restore(Restore::new(vec![route(false), route(true)]));
-            let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let failure = flui_foundation::panic::catch(|| {
                 drop(RouterState::new(
                     &router,
                     router.opening(),
@@ -1997,12 +1997,9 @@ mod seed_tests {
                     None,
                     None,
                 ));
-            }))
+            })
             .expect_err("the second route's copy fails");
-            assert_eq!(
-                flui_foundation::panic::payload_text(failure.as_ref()),
-                Some("second route clone failure")
-            );
+            assert_eq!(failure.text(), Some("second route clone failure"));
             assert_eq!(
                 copies_dropped.load(Ordering::SeqCst),
                 1,

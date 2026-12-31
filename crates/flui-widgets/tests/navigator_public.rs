@@ -74,14 +74,11 @@ fn default_back_stack_parser_failure_destroys_accepted_routes() {
         }
 
         let path = RoutePath::parse("/a/b").expect("fixture path");
-        let failure = std::panic::catch_unwind(|| {
+        let failure = flui_foundation::panic::catch(|| {
             let _ = ParsedRoute::back_stack(&path);
         })
         .expect_err("later prefix parser failure propagates");
-        assert_eq!(
-            flui_foundation::panic::payload_text(failure.as_ref()),
-            Some("first prefix parser failure")
-        );
+        assert_eq!(failure.text(), Some("first prefix parser failure"));
         assert_eq!(
             FULL_DROPS.load(Ordering::Relaxed),
             1,

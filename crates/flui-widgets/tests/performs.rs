@@ -2,7 +2,6 @@
 //! itself, and a contact, a key and an agent press it through the same binding.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_foundation::ChangeNotifier;
@@ -382,7 +381,7 @@ fn an_action_that_failed_to_answer_is_asked_again() {
     let mut t = restless.mounted();
     restless.is_broken.set(true);
     // Whether the notifier passes the failure on is its own affair.
-    let _ = catch_unwind(AssertUnwindSafe(|| restless.changed.notify_listeners()));
+    let _ = flui_foundation::panic::catch(|| restless.changed.notify_listeners());
     restless.is_broken.set(false);
     restless.is_open.set(true);
     restless.changed.notify_listeners();

@@ -291,7 +291,7 @@ fn a_scope_of_a_slot_may_navigate_as_it_hears_and_a_panic_there_keeps_the_rest()
     let app = Opened::on(stack, true);
     *app.left.does.borrow_mut() = Some(Box::new(|| panic!("a scope fails")));
     let heard = app.told_by(|router| {
-        let went = catch_unwind(AssertUnwindSafe(|| router.go("/tabs/user/7")));
+        let went = flui_foundation::panic::catch(|| router.go("/tabs/user/7"));
         assert!(went.is_err(), "the panic of the scope is resumed");
     });
     assert_eq!(heard, of_three);
@@ -313,7 +313,7 @@ fn a_page_above_that_panics_as_it_leaves_keeps_nothing_from_a_slot() {
     let mut app = Opened::on(&["/tabs/user/7", "/tabs/user/3", "/other"], true);
     *app.left.does.borrow_mut() = Some(Box::new(|| panic!("a scope fails")));
     let heard = app.told_by(|router| {
-        let went = catch_unwind(AssertUnwindSafe(|| router.go("/tabs/user/7")));
+        let went = flui_foundation::panic::catch(|| router.go("/tabs/user/7"));
         assert!(went.is_err(), "the panic of the scope is resumed");
     });
     assert_eq!(heard, ["other", "user/3/", "user/3"]);

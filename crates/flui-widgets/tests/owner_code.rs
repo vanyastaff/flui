@@ -43,8 +43,8 @@ impl Drop for PanicsOnDrop {
 
 /// The text of the panic `run` raised, if it raised one.
 fn raised(run: impl FnOnce()) -> Option<String> {
-    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).err()?;
-    Some(text_of(payload))
+    let caught = flui_foundation::panic::catch(run).err()?;
+    Some(caught.text().unwrap_or("an opaque payload").to_owned())
 }
 
 fn text_of(payload: Box<dyn std::any::Any + Send>) -> String {

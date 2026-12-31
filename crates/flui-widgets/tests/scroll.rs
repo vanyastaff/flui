@@ -1277,7 +1277,7 @@ pub(crate) fn replacing_pending_scroll_motion_delivers_and_recovers_after_user_f
                 drop(owned_identity.borrow_mut().take());
             }));
             *identity.borrow_mut() = Some(self_removing);
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let outcome = flui_foundation::panic::catch(|| {
                 if jumps {
                     controller.jump_to(200.0).expect("no build is running");
                 } else {
@@ -1289,7 +1289,7 @@ pub(crate) fn replacing_pending_scroll_motion_delivers_and_recovers_after_user_f
                         )
                         .expect("no build is running");
                 }
-            }));
+            });
             assert_eq!(
                 drops.load(Ordering::SeqCst),
                 1,
@@ -1977,18 +1977,18 @@ pub(crate) fn replacing_vsync_releases_old_seats_and_drives_fresh_contacts() {
                 panic!("clock replacement activity failure");
             }
         }));
-        let replacement = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let replacement = flui_foundation::panic::catch(|| {
             t.replace_root(VsyncScope::new(second.vsync(), child.clone()));
             if family == "scrollable" && fail_stop {
                 // Clock transfer preserves scrolling. Explicit cancellation
                 // still exercises the one-shot activity failure and recovery.
                 scroll.jump_to(pixels()).expect("no build is running");
             }
-        }));
+        });
         if let Err(payload) = replacement {
             assert!(fail_stop, "healthy clock replacement must not unwind");
             assert_eq!(
-                flui_foundation::panic::payload_text(payload.as_ref()),
+                payload.text(),
                 Some("clock replacement activity failure"),
                 "clock replacement preserves the first callback failure"
             );
@@ -4468,11 +4468,9 @@ fn assert_notification_failures(log: &flui_testing::log_capture::CapturedLog, ex
     );
 }
 
-fn assert_scroll_failure(payload: &Box<dyn std::any::Any + Send>, expected: &str) {
+fn assert_scroll_failure(payload: &flui_foundation::panic::CaughtPanic, expected: &str) {
     let text = payload
-        .downcast_ref::<&str>()
-        .copied()
-        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .text()
         .expect("the scroll boundary preserves the first failure text");
     assert!(text.contains(expected), "first failure: {text}");
 }
@@ -4943,9 +4941,9 @@ pub(crate) fn show_on_screen_failure_continues_live_ancestors_and_fresh_requests
             );
         }));
         let (failure, log) = flui_testing::log_capture::capture(|| {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 request_reveal_target(&mut t);
-            }))
+            })
             .expect_err("reveal reports its first failure after delivering live ancestors")
         });
         assert_scroll_failure(&failure, "first inner reveal notification");
@@ -5021,7 +5019,7 @@ pub(crate) fn show_on_screen_same_pipeline_reentry_keeps_one_reveal_and_recovers
         // pending request without making that request cross-thread ownership.
         let invocation = PENDING_REVEAL.with(|slot| slot.borrow_mut().take());
         if let Some(invocation) = invocation {
-            let _ = invocation.invoke();
+            let _ = crate::common::run_here(invocation);
         }
     }));
     request_reveal_target(&mut t);
@@ -5127,7 +5125,7 @@ pub(crate) fn show_on_screen_sibling_reentry_delivers_last_target_without_stale_
             seen.fetch_add(1, Ordering::SeqCst);
             let invocation = PENDING_SIBLING.with(|slot| slot.borrow_mut().take());
             if let Some(invocation) = invocation {
-                let _ = invocation.invoke();
+                let _ = crate::common::run_here(invocation);
             }
         }));
         t.platform()

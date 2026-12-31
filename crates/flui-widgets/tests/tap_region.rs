@@ -900,9 +900,9 @@ fn a_panicking_region_callback_still_runs_the_handler() {
     )));
 
     // The first panic resumes once the handler ran, out of the step that asked for the action.
-    let raised = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let raised = flui_foundation::panic::catch(|| {
         t.try_semantics_action(&find::text("Target"), ActionName::Invoke)
-    }));
+    });
     assert!(raised.is_err(), "the region's panic resumed: {raised:?}");
     assert_eq!(clicks.get(), 1, "the handler ran after the region panicked");
     assert_eq!(drain(&log), tap_lines("older", "Inside"));

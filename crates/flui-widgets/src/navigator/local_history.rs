@@ -458,7 +458,6 @@ impl_inherited_view!(LocalHistoryScope);
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use flui_foundation::panic::FirstPanic;
     use flui_scheduler::{OwnerFrame, UpdateScheduler};
@@ -478,17 +477,13 @@ mod tests {
         post_frame: Option<&flui_scheduler::PostFrameHandle>,
         callbacks: Vec<OnRemoveCallback>,
     ) -> Option<String> {
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             let mut failure = FirstPanic::new();
             deliver_on_remove(post_frame, callbacks, &mut failure);
             failure.resume();
-        }))
-        .err()
-        .map(|payload| {
-            flui_foundation::panic::payload_text(payload.as_ref())
-                .unwrap_or_default()
-                .to_owned()
         })
+        .err()
+        .map(|payload| payload.text().unwrap_or_default().to_owned())
     }
 
     /// A queue that closed healthily hands each owed callback back, and each

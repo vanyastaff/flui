@@ -20,7 +20,7 @@ use flui_widgets::{
     Semantics, SizedBox,
 };
 
-use crate::common::{LaidOut, lay_out, loose, tight};
+use crate::common::{LaidOut, lay_out, loose, run_here, tight};
 
 type Proposals = Rc<RefCell<Vec<ExpansionState>>>;
 
@@ -284,7 +284,7 @@ pub(crate) fn disclosure_proposes_controlled_changes_and_retains_real_header_foc
     app.dispatch_pointer_down(rect.x0.midpoint(rect.x1), rect.y0.midpoint(rect.y1));
     app.dispatch_pointer_up(rect.x0.midpoint(rect.x1), rect.y0.midpoint(rect.y1));
     assert_eq!(taps.get(), 1, "expanded body receives actual input");
-    let _ = app.enter_owner_scope(|| retained_expand.invoke());
+    let _ = app.enter_owner_scope(|| run_here(retained_expand));
     assert_eq!(
         proposals.borrow().len(),
         4,
@@ -302,7 +302,7 @@ pub(crate) fn disclosure_proposes_controlled_changes_and_retains_real_header_foc
         })
         .expect("expanded header advertises Collapse");
     app.pump_widget(section(ExpansionState::Collapsed, Some(&proposals), &taps));
-    let _ = app.enter_owner_scope(|| retained_collapse.invoke());
+    let _ = app.enter_owner_scope(|| run_here(retained_collapse));
     assert_eq!(
         proposals.borrow().len(),
         5,
@@ -472,7 +472,7 @@ pub(crate) fn disclosure_retained_expand_after_unmount_cannot_reach_a_new_contro
         })
         .expect("mounted header advertises Expand");
     app.pump_widget(SizedBox::new(20.0, 20.0));
-    let _ = app.enter_owner_scope(|| cached.invoke());
+    let _ = app.enter_owner_scope(|| run_here(cached));
     assert!(
         old.borrow().is_empty(),
         "retained action cannot invoke unmounted owner"
@@ -551,9 +551,9 @@ pub(crate) fn disclosure_owns_constructor_clone_and_retirement_failure_tails() {
             },
             clone_fails: false,
         };
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             Disclosure::new(ExpansionState::Collapsed, FailingConversion("header"), body)
-        }));
+        });
         assert_panic(failure, "header conversion");
         assert_eq!(
             *log.borrow(),
@@ -571,9 +571,9 @@ pub(crate) fn disclosure_owns_constructor_clone_and_retirement_failure_tails() {
             },
             clone_fails: false,
         };
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             Disclosure::new(ExpansionState::Collapsed, header, FailingConversion("body"))
-        }));
+        });
         assert_panic(failure, "body conversion");
         assert_eq!(
             *log.borrow(),
@@ -629,7 +629,7 @@ pub(crate) fn disclosure_owns_constructor_clone_and_retirement_failure_tails() {
     }
     fn active_unwind() {
         let log = Rc::new(RefCell::new(Vec::new()));
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             let _view = Disclosure::new(
                 ExpansionState::Collapsed,
                 HostileView {
@@ -650,7 +650,7 @@ pub(crate) fn disclosure_owns_constructor_clone_and_retirement_failure_tails() {
                 },
             );
             panic!("outer failure");
-        }));
+        });
         assert_panic(failure, "outer failure");
         assert_eq!(
             *log.borrow(),
@@ -673,15 +673,11 @@ pub(crate) fn disclosure_owns_constructor_clone_and_retirement_failure_tails() {
     );
 }
 
-fn assert_panic<T>(failure: std::thread::Result<T>, expected: &str) {
+fn assert_panic<T>(failure: Result<T, flui_foundation::panic::CaughtPanic>, expected: &str) {
     let Err(payload) = failure else {
         panic!("expected {expected}");
     };
-    let message = payload
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| payload.downcast_ref::<&str>().copied())
-        .expect("ordinary string panic");
+    let message = payload.text().expect("ordinary string panic");
     assert!(message.contains(expected), "first failure: {message}");
 }
 
@@ -712,17 +708,13 @@ fn drop_case(header_fails: bool, body_fails: bool, callback_fails: bool) {
         },
     )
     .on_changed(move |_ctx, _state| callback.observe());
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(view)));
+    let failure = flui_foundation::panic::catch(|| drop(view));
     assert_eq!(
         failure.is_err(),
         header_fails || body_fails || callback_fails
     );
     if let Err(payload) = failure {
-        let message = payload
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| payload.downcast_ref::<&str>().copied())
-            .expect("ordinary string panic");
+        let message = payload.text().expect("ordinary string panic");
         let first = if header_fails {
             "header retirement"
         } else if body_fails {

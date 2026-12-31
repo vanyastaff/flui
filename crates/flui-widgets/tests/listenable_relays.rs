@@ -2,7 +2,6 @@
 //! enclosing notification's failure custody, whichever controller forwards it.
 
 use std::cell::Cell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_foundation::Listenable;
@@ -24,7 +23,7 @@ fn relay_sees_the_enclosing_failure(listenable: &dyn Listenable, notify: impl Fn
             seen.set(Some(recovery.has_failure()));
         }))
     };
-    let unwound = catch_unwind(AssertUnwindSafe(notify)).is_err();
+    let unwound = flui_foundation::panic::catch(notify).is_err();
     first.detach();
     relay.detach();
     assert!(unwound, "the first listener's panic propagates");

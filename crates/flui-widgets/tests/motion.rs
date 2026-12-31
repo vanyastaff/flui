@@ -1111,7 +1111,7 @@ pub(crate) fn a_repeating_motion_outlives_a_listener_that_fails_as_it_changes_ha
         fails.set(true);
         assert!(driver.set_real_time(real), "a frame is owed");
         let mut frame = || driver.tick_all(&clock.frame(Duration::ZERO));
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut frame));
+        let failure = flui_foundation::panic::catch(&mut frame);
         assert!(failure.is_err(), "the failure reaches the frame: {real}");
         t.pump();
         assert_eq!(turn.on_track.get(), real, "rebuilt for the one that has it");

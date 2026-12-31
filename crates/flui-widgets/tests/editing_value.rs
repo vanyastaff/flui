@@ -195,9 +195,7 @@ fn composing(range: Range<usize>) -> Composition {
 }
 
 fn raised(run: impl FnOnce()) -> bool {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
-        .map_err(flui_foundation::panic::discard_payload)
-        .is_err()
+    flui_foundation::panic::catch(run).is_err()
 }
 
 /// A focused field, on Linux, whose clipboard, primary selection and input method the test reads.

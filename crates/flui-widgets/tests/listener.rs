@@ -539,12 +539,12 @@ pub(crate) fn listener_raw_observer_panic_still_delivers_the_recognizer_event() 
             .child(SizedBox::new(80.0, 80.0)),
         Size::new(80.0, 80.0),
     );
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         finger().press(&mut t, LogicalPoint::new(40.0, 40.0));
-    }))
+    })
     .expect_err("the raw callback's first panic leaves dispatch");
     assert_eq!(
-        failure.downcast_ref::<&str>(),
+        failure.payload().downcast_ref::<&str>(),
         Some(&"raw observer first failure")
     );
     assert_eq!(

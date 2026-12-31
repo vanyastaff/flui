@@ -3,7 +3,6 @@
 //! once it falls quiet, and a fling coasts to its target.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -440,7 +439,7 @@ fn a_step_that_panics_or_is_not_finite_leaves_the_wheel_where_it_stands() {
         32.0
     })));
     let mut t = scrolled(view(&scroll, 32.0, policy));
-    let _ = catch_unwind(AssertUnwindSafe(|| turn(&mut t, 1.0)));
+    let _ = flui_foundation::panic::catch(|| turn(&mut t, 1.0));
     run(&mut t, Duration::from_millis(400));
     assert_eq!(scroll.pixels(), 0.0, "a policy that panics moves nothing");
     armed.set(false);
@@ -895,7 +894,7 @@ fn a_travel_that_panics_settles_by_the_spring() {
         VIEW,
         view(&scroll, 32.0, Rc::new(Fails(Rc::clone(&asked)))),
     );
-    let lift = catch_unwind(AssertUnwindSafe(|| fling(&mut t, 600.0)));
+    let lift = flui_foundation::panic::catch(|| fling(&mut t, 600.0));
     assert!(lift.is_err(), "the policy's panic is the lift's");
     t.pump_for(Duration::from_secs(2));
     assert_eq!(*asked.borrow(), 1);
@@ -957,7 +956,7 @@ fn a_listener_that_panics_on_a_packet_leaves_the_settle_owed() {
             Modifiers::NONE,
         );
     };
-    let _ = catch_unwind(AssertUnwindSafe(|| pixels(&mut t)));
+    let _ = flui_foundation::panic::catch(|| pixels(&mut t));
     assert!(!armed.get(), "premise: it failed");
     assert_eq!(scroll.pixels(), 70.0, "premise: after the packet moved it");
     run(&mut t, Duration::from_secs(1));
@@ -1106,7 +1105,7 @@ fn a_packet_that_failed_leaves_no_target_for_the_next_notch() {
     let listener = scroll.listenable().listen(Rc::new(move || {
         assert!(!fails.replace(false), "the listener fails");
     }));
-    let _ = catch_unwind(AssertUnwindSafe(|| {
+    let _ = flui_foundation::panic::catch(|| {
         packet(
             &mut t,
             ScrollUnit::Pixels,
@@ -1114,7 +1113,7 @@ fn a_packet_that_failed_leaves_no_target_for_the_next_notch() {
             (0.0, 70.0),
             Modifiers::NONE,
         );
-    }));
+    });
     assert!(!armed.get(), "premise: it failed");
     scroll.jump_to(320.0).expect("it is laid out");
     run(&mut t, FRAME * 2);

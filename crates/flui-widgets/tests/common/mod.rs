@@ -18,6 +18,22 @@ pub mod cases;
 )]
 pub mod paragraphs;
 
+/// Runs a held accessibility action where the test stands: in a callback the action re-enters,
+/// outside any UI runtime, or on a harness that dispatches only what it looked up itself.
+#[allow(
+    dead_code,
+    reason = "each integration-test binary includes this module and uses a different subset of it"
+)]
+pub fn run_here(
+    action: flui_semantics::SemanticsActionInvocation,
+) -> Result<flui_widgets::ActionOutcome, flui_widgets::arguments::WrongArguments> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0424: the window's door looks an action up and runs it in one step, and the test needs time or a callback between the two"
+    )]
+    action.invoke()
+}
+
 /// Alternatives for a `Dismissible` under test whose alternatives are not
 /// what the test is about: a context menu nobody opens, so the card keeps
 /// its whole row. Its long press competes with a finger's drag, not a

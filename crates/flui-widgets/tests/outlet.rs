@@ -824,11 +824,7 @@ fn a_go_whose_page_fails_to_build_changes_nothing() {
     let (mut t, seen, _) = open(stack.clone());
     let router = seen.router();
     LIT.set(true);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the test observes the panic a route's `to_path` raises in `go`"
-    )]
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| router.go("/boom/1")));
+    let failed = flui_foundation::panic::catch(|| router.go("/boom/1"));
     LIT.set(false);
     assert!(failed.is_err(), "the page's `to_path` panics");
     assert_eq!(router.stack(), stack, "the stack is as it was");
@@ -1097,11 +1093,7 @@ fn a_run_handed_over_while_a_page_fails_to_build_is_whole_after_the_next_edit() 
     seen.shell_layout.set(2);
     rebuild.notify();
     LIT.set(true);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the test observes the panic a route's `to_path` raises in a hand-over"
-    )]
-    let _handed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.pump()));
+    let _handed = flui_foundation::panic::catch(|| t.pump());
     LIT.set(false);
     settle(&mut t);
     seen.router()
@@ -1248,11 +1240,7 @@ fn an_outlet_whose_page_fails_to_build_hands_its_run_back() {
         .go("/settings/note/1")
         .expect("the location is a route");
     LIT.set(true);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the test observes the panic a route's `to_path` raises as its `Outlet` mounts"
-    )]
-    let _mounted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.pump()));
+    let _mounted = flui_foundation::panic::catch(|| t.pump());
     LIT.set(false);
     // Another `Outlet` in its place finds the run free.
     seen.shell_layout.set(3);
@@ -1493,13 +1481,7 @@ fn go_cut_short(seen: &Rc<Seen>, t: &mut Tester) {
     );
     settle(t);
     let router = seen.router();
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the test observes the panic a popup's callback raises in an edit"
-    )]
-    let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        router.go("/settings/note/1")
-    }));
+    let gone = flui_foundation::panic::catch(|| router.go("/settings/note/1"));
     assert!(gone.is_err(), "the popup's panic reaches the caller");
     let note = SettingsRoute::Note { fuse: Fuse(1) };
     assert_eq!(router.stack().last(), Some(&settings(note.clone())));
@@ -1563,13 +1545,9 @@ fn a_popup_that_fails_as_an_edit_dismisses_it_keeps_none_of_the_others() {
         }
         settle(&mut t);
         let router = seen.router();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: the test observes the panic a popup's callback raises in an edit"
-        )]
-        let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| edit(&router)));
+        let gone = flui_foundation::panic::catch(|| edit(&router));
         let failure = gone.expect_err("the panic reaches the caller");
-        assert_eq!(failure.downcast_ref(), Some(&"first"), "{name}");
+        assert_eq!(failure.payload().downcast_ref(), Some(&"first"), "{name}");
         settle(&mut t);
         assert_eq!(outer.route_ids().len(), 2, "{name}: home and the shell");
         assert_eq!(inner.route_ids().len(), left, "{name}: the pages alone");
@@ -1602,11 +1580,7 @@ fn a_go_takes_the_popups_under_a_page_that_leaves_though_they_fail() {
         4,
         "a push keeps its level's popups"
     );
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the test observes the panic a popup's callback raises in an edit"
-    )]
-    let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| router.go("/settings")));
+    let gone = flui_foundation::panic::catch(|| router.go("/settings"));
     assert!(gone.is_err(), "the panic reaches the caller");
     settle(&mut t);
     assert_eq!(inner.route_ids().len(), 1, "the page the entry shows");
@@ -1945,7 +1919,7 @@ fn a_go_moves_the_pages_though_a_result_it_ends_wakes_a_panic() {
     let mut poll = std::task::Context::from_waker(&waker);
     assert!(privacy.as_mut().poll(&mut poll).is_pending());
     let shell = seen.shells.borrow().last().expect("a shell").1.clone();
-    let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| router.go("/")));
+    let gone = flui_foundation::panic::catch(|| router.go("/"));
     assert!(gone.is_err(), "the waker's panic reaches the caller");
     settle(&mut t);
     assert_eq!(router.stack(), [AppRoute::Home]);
@@ -1972,7 +1946,7 @@ fn a_pop_is_told_though_the_result_it_ends_wakes_a_panic() {
     let waker = std::task::Waker::from(std::sync::Arc::new(Fails));
     let mut poll = std::task::Context::from_waker(&waker);
     assert!(privacy.as_mut().poll(&mut poll).is_pending());
-    let popped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| router.pop()));
+    let popped = flui_foundation::panic::catch(|| router.pop());
     assert!(popped.is_err(), "the waker's panic reaches the caller");
     settle(&mut t);
     assert_eq!(router.stack().len(), 2);
@@ -2325,11 +2299,7 @@ fn an_outlet_takes_its_run_over_though_an_earlier_page_panics_as_it_goes() {
     BURNS_ON_DROP.set(true);
     app.place.set(Place::Shell);
     app.rebuild.notify();
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the test observes the panic a page raises as it is dropped"
-    )]
-    let frame = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| settle(&mut app.t)));
+    let frame = flui_foundation::panic::catch(|| settle(&mut app.t));
     assert!(
         !BURNS_ON_DROP.get(),
         "the earlier page was dropped: {frame:?}"
@@ -2434,11 +2404,7 @@ fn a_popup_that_fails_as_its_page_leaves_keeps_none_of_the_others() {
             Some(shell) => shell.dismiss().is_ok(),
             None => seen.router().go("/other").is_ok(),
         };
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: the test observes the panic a popup's result wakes in an edit"
-        )]
-        let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(edit));
+        let gone = flui_foundation::panic::catch(edit);
         assert!(gone.is_err(), "the waker's panic reaches the caller");
         settle(&mut t);
         assert_eq!(seen.outer_pages(), 2, "home and the login page");

@@ -5,7 +5,6 @@
 //! the menu, and nothing of the page.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -919,7 +918,7 @@ fn a_menu_closed_as_it_opens_does_not_stay_after_a_panic() {
     t.pump_for(Duration::from_millis(16));
     t.press_keys(&["Tab"]);
     armed.set(true);
-    let _ = catch_unwind(AssertUnwindSafe(|| t.press_keys(&["Enter"])));
+    let _ = flui_foundation::panic::catch(|| t.press_keys(&["Enter"]));
     assert!(!armed.get(), "the listener ran");
     for _ in 0..4 {
         t.pump_for(Duration::from_millis(16));

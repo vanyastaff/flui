@@ -3,13 +3,11 @@
 
 use std::cell::{Cell, RefCell};
 use std::future::Future as _;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
-use flui_foundation::panic::payload_text;
 use flui_testing::log_capture;
 use flui_testing::scenario::Tester;
 use flui_widgets::__test_access::{LocalHistoryHandle, NavigatorHandle};
@@ -351,11 +349,7 @@ fn a_page_a_panic_kept_in_a_run_hears_the_go_that_takes_the_run_off() {
     let mut t = open(&app, vec![Home, shop(), sold, Login]);
     *app.on_pop.borrow_mut() = Some(Box::new(|| panic!("a scope fails")));
     let router = app.router();
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the test observes the panic a page's scope raises in an edit"
-    )]
-    let cut = catch_unwind(AssertUnwindSafe(|| router.go("/shop")));
+    let cut = flui_foundation::panic::catch(|| router.go("/shop"));
     assert!(cut.is_err(), "the panic reaches the caller");
     assert_eq!(app.take_heard(), left(&["outer", "inner"]), "of the login");
     assert_eq!(router.stack(), [Home, shop()]);
@@ -416,13 +410,9 @@ fn a_panicking_pop_scope_does_not_lose_the_result() {
             push_popup(&mut t, &app);
         }
         *app.on_pop.borrow_mut() = Some(Box::new(|| panic!("the first scope")));
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: the test reads the panic the pop resumes"
-        )]
-        let panic = catch_unwind(AssertUnwindSafe(|| app.router().pop_with(7_u32)))
+        let panic = flui_foundation::panic::catch(|| app.router().pop_with(7_u32))
             .expect_err("the scope's panic resumes");
-        assert_eq!(payload_text(panic.as_ref()), Some("the first scope"));
+        assert_eq!(panic.text(), Some("the first scope"));
         assert_eq!(
             app.take_heard(),
             scopes_of(&Picker, Some(7)),

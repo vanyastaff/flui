@@ -928,7 +928,6 @@ pub(crate) mod terminal_tests {
         assert!(!is_valid_flight(Rect::ZERO, overflowing));
     }
     use std::hash::{Hash, Hasher};
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -972,12 +971,8 @@ pub(crate) mod terminal_tests {
             Box::new(flui_animation::Tween { begin, end })
         })
     }
-    pub(crate) fn assert_failure(payload: Box<dyn std::any::Any + Send>, label: &str) {
-        let actual = payload
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| payload.downcast_ref::<&str>().copied());
-        assert_eq!(actual, Some(label));
+    pub(crate) fn assert_failure(payload: flui_foundation::panic::CaughtPanic, label: &str) {
+        assert_eq!(payload.text(), Some(label));
     }
     #[test]
     fn hero_controller_terminal_retirement() {
@@ -1033,10 +1028,10 @@ pub(crate) mod terminal_tests {
             assert_eq!(tail_drops.load(Ordering::SeqCst), 1);
             return;
         }
-        let result = catch_unwind(AssertUnwindSafe(move || {
+        let result = flui_foundation::panic::catch(move || {
             let _controller = controller;
             assert!(!incoming, "incoming failure");
-        }));
+        });
         if incoming {
             assert_failure(result.expect_err("incoming panic"), "incoming failure");
         } else if first_failure {

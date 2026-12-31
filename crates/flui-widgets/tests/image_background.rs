@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::common::{LaidOut, lay_out, loose, size};
+use flui_foundation::testing::eventually;
 use flui_painting::paint::{DecodedImage, Image as PixelImage};
 use flui_widgets::{
     DecodeJob, FileImage, Image, ImageCacheKey, ImageProvider, ImageProviderError, MemoryImage,
@@ -249,17 +250,12 @@ fn an_untrusted_image_is_bounded_before_it_is_held() {
         let mut load =
             provider.resolve_async(&services, &flui_painting::paint::ImageRequest::full());
         let mut ctx = std::task::Context::from_waker(std::task::Waker::noop());
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            if let std::task::Poll::Ready(answer) = load.as_mut().poll(&mut ctx) {
-                break answer;
+        eventually("the load answers", Duration::from_secs(10), || {
+            match load.as_mut().poll(&mut ctx) {
+                std::task::Poll::Ready(answer) => Some(answer),
+                std::task::Poll::Pending => None,
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the load did not answer"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        })
     };
 
     let header = png_declaring(60_000, 60_000);

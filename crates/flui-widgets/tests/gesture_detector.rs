@@ -2413,9 +2413,9 @@ pub(crate) mod event_context {
             100,
             100,
         );
-        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let panicked = flui_foundation::panic::catch(|| {
             invoke_labelled_action(&mut t, Action::Click);
-        }));
+        });
         assert!(
             panicked.is_err(),
             "the user callback panic still propagates"

@@ -718,11 +718,7 @@ fn an_edit_ends_the_go_a_panic_cut_short_on_the_outer_pages() {
         let mut app = open(stack, &seen);
         *seen.on_leave.borrow_mut() = Some(Box::new(|| panic!("the page fails")));
         let router = seen.router();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: the test observes the panic a page's callback raises in an edit"
-        )]
-        let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| router.go("/")));
+        let gone = flui_foundation::panic::catch(|| router.go("/"));
         assert!(gone.is_err(), "{name}: the page's panic reaches the caller");
         assert_eq!(seen.stack(), [AppRoute::Home], "{name}");
         assert!(edit(&seen, &seen.index, &mut app), "{name}");
@@ -810,11 +806,7 @@ fn a_back_on_a_page_a_panic_left_takes_that_page_alone() {
         let mut app = open(stack, &seen);
         *seen.on_leave.borrow_mut() = Some(Box::new(|| panic!("the page fails")));
         let router = seen.router();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: the test observes the panic a page's callback raises in an edit"
-        )]
-        let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| router.go("/note/0")));
+        let gone = flui_foundation::panic::catch(|| router.go("/note/0"));
         assert!(gone.is_err(), "{name}: the page's panic reaches the caller");
         assert!(back(&seen, &seen.privacy, &mut app), "{name}: handled");
         settle(&mut app);
