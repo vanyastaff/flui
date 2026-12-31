@@ -40,6 +40,7 @@ use crate::ink_well::InkWell;
 use crate::material::Material;
 use crate::shape::MaterialShape;
 use crate::theme::Theme;
+use crate::tooltip::Tooltip;
 
 /// The container's target height when its content fits within it.
 pub(crate) const CHIP_HEIGHT: f64 = 32.0;
@@ -365,11 +366,8 @@ type FilterChipSelectCallback = Rc<dyn Fn(&mut flui_sdk::view::EventContext<'_>,
 /// - **Custom `delete_icon` widget override** — the delete affordance
 ///   always renders the M3 default glyph (`cancel` for [`Chip`], `clear` for
 ///   [`FilterChip`]).
-/// - **Delete-button tooltip** — Flutter shows `deleteButtonTooltipMessage`
-///   as the tooltip and names the delete button's node with it, falling back
-///   to `MaterialLocalizations.deleteButtonTooltip`. Here the node is named by
-///   the ambient [`WidgetsLocalizations::delete_button_tooltip`] and no
-///   tooltip shows; there is no `delete_button_tooltip_message` override.
+/// - **`delete_button_tooltip_message`**: the delete button's tooltip and name are always the
+///   ambient [`WidgetsLocalizations::delete_button_tooltip`].
 /// - **`focus_node`/`autofocus`** — [`InkWell`] itself has no `autofocus`
 ///   hook yet, matching every other selection-control's own deferred list.
 /// - **Avatar/delete-icon box constraints** — the avatar
@@ -913,7 +911,7 @@ impl StatelessView for FilterChip {
 /// `deleteButtonTooltipMessage`, which falls back to
 /// `MaterialLocalizations.deleteButtonTooltip`. Here `label`, that localized
 /// text, names it through the glyph's label, which a labelled icon gives the
-/// button it sits in; no tooltip shows (see [`Chip`]'s docs' deferrals). Off,
+/// button it sits in, and shows as its [`Tooltip`]. Off,
 /// it is a disabled button that takes no tap.
 fn delete_button(
     glyph: IconData,
@@ -933,7 +931,7 @@ fn delete_button(
     if enabled {
         button = button.on_tap(move |ctx| on_deleted(ctx));
     }
-    button.boxed()
+    Tooltip::new(label, button).boxed()
 }
 
 /// Assembles a chip's `leading? / label / delete?` content row. Shared by

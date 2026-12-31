@@ -300,6 +300,7 @@ support = [
     "RawGestureDetectorState",
     "RawTextFieldState",
     "RawTextFormFieldState",
+    "RawTooltipState",
     "Recheck",
     "RecognizerContext",
     "RefreshController",

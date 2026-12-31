@@ -8,6 +8,8 @@ use flui_painting::paint::{ImageRequest, decode_step};
 use flui_painting::{BoxFit, ImagePlacement};
 use flui_rendering::constraints::BoxConstraints;
 
+use super::image::Placement;
+
 /// What an `Image` needs of its source: all of it, or the pixels its layout
 /// draws, a step of `2^(-1/4)` at most above them on each axis.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,7 +38,7 @@ impl DisplaySize {
     pub(super) fn of(
         constraints: BoxConstraints,
         ratio: f64,
-        placement: ImagePlacement,
+        placement: Placement,
         full_resolution: bool,
     ) -> Self {
         if full_resolution {
@@ -264,7 +266,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                DisplaySize::of(constraints, 0.5, placement, full_resolution),
+                DisplaySize::of(constraints, 0.5, placement.into(), full_resolution),
                 expected,
                 "{case}"
             );

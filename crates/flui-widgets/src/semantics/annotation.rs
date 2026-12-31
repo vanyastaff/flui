@@ -253,6 +253,13 @@ impl Semantics {
         self
     }
 
+    /// Set the words a tooltip shows for this node. They name the node where it has no label.
+    #[must_use]
+    pub fn tooltip(mut self, tooltip: impl AsRef<str>) -> Self {
+        self.declared().set_tooltip(tooltip);
+        self
+    }
+
     /// Set the accessible hint.
     #[must_use]
     pub fn hint(mut self, hint: impl AsRef<str>) -> Self {

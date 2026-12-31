@@ -143,8 +143,8 @@ fn fab_shape() -> MaterialShape {
 ///   corner radii, icon sizes, and (for `extended`) an icon+label row
 ///   composition. Only the regular 56×56 variant ships.
 /// - **`disabled_elevation`/`focus_elevation`/`hover_elevation`/
-///   `highlight_elevation` overrides**, `heroTag`/`Hero` wrapping, `tooltip`/
-///   `Tooltip` wrapping, `mouseCursor`, `clipBehavior`, focus node/autofocus,
+///   `highlight_elevation` overrides**, `heroTag`/`Hero` wrapping, `mouseCursor`,
+///   `clipBehavior`, focus node/autofocus,
 ///   `materialTapTargetSize`, `enableFeedback` — no override surface yet;
 ///   every FAB uses the M3 default token table verbatim.
 /// - **Own `foreground_color`/`background_color` overrides** — Flutter's

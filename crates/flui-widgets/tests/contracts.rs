@@ -134,6 +134,7 @@ fn reactivity_and_dependencies() {
             ("directionality_dependency::a_direction_flip_reconfigures_preserved_render_objects_in_place", crate::directionality_dependency::a_direction_flip_reconfigures_preserved_render_objects_in_place),
             ("directionality_dependency::shifted_boxes_resolve_a_directional_alignment_against_the_ambient_direction", crate::directionality_dependency::shifted_boxes_resolve_a_directional_alignment_against_the_ambient_direction),
             ("directionality_dependency::a_fitted_child_moved_by_a_direction_flip_moves_its_semantics", crate::directionality_dependency::a_fitted_child_moved_by_a_direction_flip_moves_its_semantics),
+            ("directionality_dependency::an_image_and_a_container_align_by_the_direction", crate::directionality_dependency::an_image_and_a_container_align_by_the_direction),
             ("localizations::the_global_delegate_makes_an_rtl_locale_subtree_rtl", crate::localizations::the_global_delegate_makes_an_rtl_locale_subtree_rtl),
             ("localizations::texts_are_drawn_in_the_language_of_the_locale", crate::localizations::texts_are_drawn_in_the_language_of_the_locale),
             ("localizations::a_custom_painter_writes_in_the_language_of_the_locale", crate::localizations::a_custom_painter_writes_in_the_language_of_the_locale),
