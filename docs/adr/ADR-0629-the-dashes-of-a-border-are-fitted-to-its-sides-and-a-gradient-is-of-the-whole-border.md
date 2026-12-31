@@ -1,4 +1,4 @@
-# ADR-0628: The dashes of a border are fitted to its sides, and a gradient is of the whole border
+# ADR-0629: The dashes of a border are fitted to its sides, and a gradient is of the whole border
 
 - **Status:** Implemented (2026-12-31)
 - **Date:** 2026-12-31

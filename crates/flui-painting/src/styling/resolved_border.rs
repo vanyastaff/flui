@@ -3,7 +3,7 @@
 //! An authored [`Border`] has no paint and no insets: a painter or a layout resolves it at the
 //! presentation's ratio first, so the band it paints and the inset a child is placed at are
 //! one number, and the engine fits both edges of each band `width × ratio` pixels apart, but for the
-//! sides of a border under a radius that differ where one is of dashes (ADR-0628).
+//! sides of a border under a radius that differ where one is of dashes (ADR-0629).
 
 use flui_foundation::geometry::{
     DevicePixelRatio, EdgeInsets, RRect, Radius, Rect, StrokeWidth, resolve_stroke_width,

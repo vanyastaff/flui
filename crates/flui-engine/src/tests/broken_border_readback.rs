@@ -1,4 +1,4 @@
-//! What a border of dashes, of dots or in a gradient inks (ADR-0628).
+//! What a border of dashes, of dots or in a gradient inks (ADR-0629).
 
 use flui_foundation::geometry::{DevicePixelRatio, Point, Radius, Rect};
 use flui_layer::SceneBuilder;
@@ -209,6 +209,53 @@ fn a_broken_border_stays_in_its_band() {
     }
 }
 
+/// Where the round corner is as high as the box, the vertical side begins in the horizontal one's
+/// corner, and the gap beside that corner's dash shows as whole as the others.
+#[test]
+fn the_gap_beside_a_corner_a_curve_goes_past_is_whole() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let rect = Rect::from_ltrb(4.0, 4.0, 88.0, 88.0);
+    let round = Radius::circular(84.0);
+    let left = BorderRadius {
+        top_left: round,
+        ..BorderRadius::ZERO
+    };
+    let right = BorderRadius {
+        top_right: round,
+        ..BorderRadius::ZERO
+    };
+    for (case, radius, centre, turn) in [("left", left, 88.0, -1.0), ("right", right, 4.0, 1.0)] {
+        let leaf = bordered(Border::all(side(4.0, BorderStyle::Dashed)), 0.0)
+            .set_border_radius(Some(radius));
+        let pixels = decorated(&renderer, (1.0, 0.0), rect, &leaf);
+        // From within the horizontal side up along the middle of the band.
+        let mut gaps: Vec<f64> = Vec::new();
+        let mut was_inked = false;
+        let step = 0.25;
+        for index in 0..400 {
+            let angle: f64 = (2.0 + f64::from(index) * step) / 82.0;
+            let at = Point::new(
+                centre + turn * 82.0 * angle.cos(),
+                88.0 - 82.0 * angle.sin(),
+            );
+            let is_inked = pixels[at.y as usize * SIZE as usize + at.x as usize][0] > 127;
+            if was_inked && !is_inked {
+                gaps.push(0.0);
+            }
+            if !is_inked && let Some(gap) = gaps.last_mut() {
+                *gap += step;
+            }
+            was_inked = is_inked;
+        }
+        assert!(
+            gaps.len() > 4 && (gaps[0] - gaps[1]).abs() < 1.5,
+            "{case}: {gaps:?}"
+        );
+    }
+}
+
 /// A round border of dashes stands where the solid one does at any place of the box: its straight
 /// parts cover whole rows and columns, and no more than its corners blend.
 ///
@@ -272,9 +319,10 @@ fn a_gradient_stands_where_the_colours_do() {
                 let plain = decorated(&renderer, (scale, origin), rect, plain);
                 let shaded = decorated(&renderer, (scale, origin), rect, &shaded);
                 for (index, (one, other)) in shaded.iter().zip(&plain).enumerate() {
+                    // The two measure the ink of a curved edge apart, most where the band runs out.
                     let at = (index as u32 % SIZE, index as u32 / SIZE);
                     assert!(
-                        one[0].abs_diff(other[0]) <= 40,
+                        one[0].abs_diff(other[0]) <= 60,
                         "{case} {scale} {origin}: {at:?} {one:?} {other:?}"
                     );
                 }

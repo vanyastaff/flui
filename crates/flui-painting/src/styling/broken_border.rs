@@ -1,4 +1,4 @@
-//! How a border of dashes or dots is laid along its box (ADR-0628).
+//! How a border of dashes or dots is laid along its box (ADR-0629).
 //!
 //! A side of [`BorderStyle::Dashed`] or [`BorderStyle::Dotted`] is one stroke along the middle of
 //! its band. The pattern is fitted to the length of the line: a whole number of dashes, each as

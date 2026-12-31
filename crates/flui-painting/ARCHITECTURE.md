@@ -1882,7 +1882,7 @@ resolved width, which the engine fits like a rectangle; a stroked path is never 
 
 A border with a side of dashes or dots is laid by `styling/broken_border.rs` as strokes along the middle of its band,
 its pattern fitted so that corners are whole and a ring has no seam
-([ADR-0628](../../docs/adr/ADR-0628-the-dashes-of-a-border-are-fitted-to-its-sides-and-a-gradient-is-of-the-whole-border.md)).
+([ADR-0629](../../docs/adr/ADR-0629-the-dashes-of-a-border-are-fitted-to-its-sides-and-a-gradient-is-of-the-whole-border.md)).
 `BoxDecoration::border_gradient` is laid over the box and drawn in the same band. Insets and `ink_bounds` read widths
 alone.
 
