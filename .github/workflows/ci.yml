@@ -648,9 +648,14 @@ jobs:
     # The suite runs as three parts on three runners, each building what it
     # runs: on one runner the workspace's tests took 10 of the job's 24 min,
     # bound by its 4 cores. The parts:
-    #   workspace-1, workspace-2  the workspace but flui-native, split by
-    #                             nextest's count partition: its tests, then
-    #                             the GPU readbacks, from one build
+    #   workspace-1               the workspace but flui-native, without the
+    #                             test targets of workspace-2: every unit
+    #                             test, then the GPU readbacks and the goldens
+    #   workspace-2               the test targets UPPER_TESTS names, which are
+    #                             the longest to build and to run, over the
+    #                             optimized crates of `.cargo/ci-tests.toml`
+    # Split by target and not by nextest's count, a part builds only what it
+    # runs, and `workspace-2` optimizes libraries without their own tests.
     #   native                    flui-native's suites, and in the full lane the link
     #                             of every example and bench
     # The readbacks have no part of their own, which would compile wgpu three
@@ -671,9 +676,9 @@ jobs:
     # workspace crates took 534 s at the dev profile's opt-level 1 and 117 s
     # at 0. The tests themselves run slower at 0, and the slowest one sets
     # the floor (.config/nextest.toml), so the crates its longest tests spend
-    # their time in are optimized all the same: `.cargo/ci-tests.toml`, which
-    # the first step that builds the workspace gives to Cargo. Locally the dev
-    # profile stays at opt-level 1, which incremental builds amortize.
+    # their time in are optimized in `workspace-2`: `.cargo/ci-tests.toml`.
+    # Locally the dev profile stays at opt-level 1, which incremental builds
+    # amortize.
     #
     # TEST_FEATURES: the facade turns no catalog on by default, so both are
     # named rather than left to whichever member enables one through feature
@@ -690,6 +695,11 @@ jobs:
     env:
       CARGO_PROFILE_DEV_OPT_LEVEL: 0
       TEST_FEATURES: flui/material,flui/cupertino,flui/native,flui/serde,flui/golden,flui-showcase/golden
+      # What `workspace-2` tests; every other target is `workspace-1`'s, a new one too. A name with
+      # no target fails the build.
+      UPPER_TESTS: >-
+        app_it cupertino_it devtools_it driver_it flui_testing_it gallery_it image image_async
+        image_network inspector_it map_it material_it painting_it render_object_harness widgets_it
       # What the GPU steps run, as nextest filtersets, and the workspace step leaves to them
       # (nightly-platforms.yml names the suites of GPU_SUITES by package):
       # the engine's readbacks and unit tests with its path-recording allocations, and the
@@ -859,7 +869,8 @@ jobs:
       # only in perf.yml, nightly and on request (ADR-0572), and the wide lane leaves
       # out the driver's `x11_desktop::`, `orca::` and `input_methods::` cases, which
       # the full lane runs. What the "GPU readbacks" and "Goldens" steps below run is left to
-      # them. The two parts split each run by nextest's count partition.
+      # them. Each part names its targets once, in TEST_TARGETS, for every step that follows. Two
+      # targets are left out: `perf` runs in perf.yml, and `heap_sites` needs a feature of its own.
       - name: cargo nextest run (the workspace but flui-native)
         if: startsWith(matrix.part, 'workspace-')
         env:
@@ -867,16 +878,25 @@ jobs:
           LANE: ${{ needs.plan.outputs.lane }}
         run: |
           set -euo pipefail
-          # For every build of this job from here on, the later steps' and the tests' own.
-          cat .cargo/ci-tests.toml >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+          if [ "$PART" = workspace-2 ]; then
+            # For every build of this job from here on, the tests' own too.
+            cat .cargo/ci-tests.toml >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+            targets=$(jq -nr --arg upper "$UPPER_TESTS" '$upper | split(" ") | map("--test \(.)") | join(" ")')
+          else
+            targets=$(cargo metadata --no-deps --format-version 1 --locked | jq -r --arg upper "$UPPER_TESTS" '
+              [.packages[] | select(.name != "flui-native") | .targets[] | select(.kind == ["test"]) | .name]
+              | unique - ($upper | split(" ")) - ["perf", "heap_sites"]
+              | ["--lib", "--bins"] + map("--test \(.)") | join(" ")')
+          fi
+          echo "TEST_TARGETS=$targets" >> "$GITHUB_ENV"
           left_out='group(nested-cargo) | group(trybuild) | binary(perf)'
           left_out="$left_out | $GPU_SUITES | $GPU_VULKAN_ONLY | $GOLDENS"
           if [ "$LANE" != full ]; then
             left_out="$left_out | (binary_id(flui-driver::driver_it) & test(/^(x11_desktop|orca|input_methods)::/))"
           fi
+          # shellcheck disable=SC2086 # a list of flags
           cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast \
-            --lib --bins --tests --features "$TEST_FEATURES" \
-            -E "not ($left_out)" --partition "count:${PART#workspace-}/2"
+            $targets --features "$TEST_FEATURES" -E "not ($left_out)"
 
       # flui-native with every feature (the test kits and the native capture
       # are off under `default = ["desktop"]`). The Xvfb runs with
@@ -953,16 +973,15 @@ jobs:
       # `FLUI_READBACK_DUMP_DIR` keeps each frame a readback helper reads, which the
       # upload below takes when a step fails.
       - name: GPU readbacks on Vulkan
-        if: ${{ !cancelled() && startsWith(matrix.part, 'workspace-') }}
+        if: ${{ !cancelled() && matrix.part == 'workspace-1' }}
         env:
-          PART: ${{ matrix.part }}
           FLUI_REQUIRE_GPU: "1"
           WGPU_BACKEND: vulkan
           FLUI_READBACK_DUMP_DIR: ${{ runner.temp }}/readback-frames/vulkan
         run: >-
           cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast
-          --lib --bins --tests --features "$TEST_FEATURES" --run-ignored all
-          -E "$GPU_SUITES | $GPU_VULKAN_ONLY" --partition "count:${PART#workspace-}/2"
+          $TEST_TARGETS --features "$TEST_FEATURES" --run-ignored all
+          -E "$GPU_SUITES | $GPU_VULKAN_ONLY"
 
       # The goldens on the canonical adapter of ADR-0400 §6: lavapipe
       # on Vulkan with one rasteriser thread and a 256-bit vector width, held
@@ -986,12 +1005,11 @@ jobs:
           FLUI_READBACK_DUMP_DIR: ${{ runner.temp }}/readback-frames/goldens
         run: >-
           cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast
-          --lib --bins --tests --features "$TEST_FEATURES" -E "$GOLDENS" --test-threads 1
+          $TEST_TARGETS --features "$TEST_FEATURES" -E "$GOLDENS" --test-threads 1
 
       - name: GPU readbacks on GL
-        if: ${{ !cancelled() && needs.plan.outputs.lane == 'full' && startsWith(matrix.part, 'workspace-') }}
+        if: ${{ !cancelled() && needs.plan.outputs.lane == 'full' && matrix.part == 'workspace-1' }}
         env:
-          PART: ${{ matrix.part }}
           FLUI_REQUIRE_GPU: "1"
           WGPU_BACKEND: gl
           # llvmpipe rasterizes on the calling thread. With its worker
@@ -1004,13 +1022,13 @@ jobs:
           FLUI_READBACK_DUMP_DIR: ${{ runner.temp }}/readback-frames/gl
         run: >-
           cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast
-          --lib --bins --tests --features "$TEST_FEATURES" --run-ignored all
-          -E "$GPU_SUITES" --partition "count:${PART#workspace-}/2"
+          $TEST_TARGETS --features "$TEST_FEATURES" --run-ignored all
+          -E "$GPU_SUITES"
 
       # The frames the readback steps kept and the golden images of a frame
       # that differed or could not be verified, per step.
       - name: Upload readback frames and golden images on failure
-        if: failure() && startsWith(matrix.part, 'workspace-')
+        if: failure() && matrix.part == 'workspace-1'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: readback-frames-${{ matrix.part }}
