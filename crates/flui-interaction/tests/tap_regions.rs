@@ -998,8 +998,11 @@ fn a_close_tells_regions_as_it_tells_arena_members() {
         let route = path([listener_entry(&target, 1)]);
         bed.send(&down(1, at(0.0, 0.0)), &route);
         // Two members, so the closed arena resolves nothing before the up sweeps it.
+        let second_probe = Rc::new(Probe {
+            log: Rc::clone(&bed.log),
+        });
         let _entry = bed.binding.arena().add(id(1), &probe);
-        let _second = bed.binding.arena().add(id(1), &probe);
+        let _second = bed.binding.arena().add(id(1), &second_probe);
         bed.lines();
         match row {
             Row::Ordinary => close_gestures(&bed.binding, CloseMode::Ordinary),

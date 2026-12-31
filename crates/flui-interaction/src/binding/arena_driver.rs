@@ -94,7 +94,7 @@ impl ArenaDriver {
     }
 
     pub(super) fn detach(&self, pointer: PointerId) -> DetachedArenaBatch {
-        self.arena.detach(pointer)
+        self.arena.detach_active(pointer)
     }
 
     /// Park a batch already detached by a terminal path whose dispatch closed

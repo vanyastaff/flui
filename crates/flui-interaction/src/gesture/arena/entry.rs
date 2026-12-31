@@ -482,9 +482,7 @@ impl ArenaEntryData {
             return None;
         }
         let identity = Rc::downgrade(member);
-        if contains(&self.members, &identity)
-            && (branch.is_some() || self.branch_of(&identity).is_some())
-        {
+        if contains(&self.members, &identity) {
             return None;
         }
         // Hold on Down (ADR-0208 rule 4): once a member holds the contact, a

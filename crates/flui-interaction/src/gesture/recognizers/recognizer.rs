@@ -254,14 +254,19 @@ pub(crate) fn measured_travel(
 pub(crate) struct EventTimeline {
     anchor: Option<(u64, Instant)>,
     last: Option<Instant>,
+    unstamped_ahead: bool,
 }
 
 impl EventTimeline {
     pub(crate) fn instant(&mut self, event_nanos: Option<u64>, now: Instant) -> Instant {
         let raw = match (event_nanos, self.anchor) {
-            (None, _) => now,
+            (None, _) => {
+                self.unstamped_ahead = true;
+                now
+            }
             (Some(event_nanos), None) => {
                 self.anchor = Some((event_nanos, now));
+                self.unstamped_ahead = false;
                 now
             }
             (Some(event_nanos), Some((anchor_nanos, anchor))) => {
@@ -270,10 +275,11 @@ impl EventTimeline {
             }
         };
         let instant = self.last.map_or(raw, |last| last.max(raw));
-        if instant != raw
-            && let Some(event_nanos) = event_nanos
-        {
-            self.anchor = Some((event_nanos, instant));
+        if let Some(event_nanos) = event_nanos {
+            if self.unstamped_ahead && instant != raw {
+                self.anchor = Some((event_nanos, instant));
+            }
+            self.unstamped_ahead = false;
         }
         self.last = Some(instant);
         instant

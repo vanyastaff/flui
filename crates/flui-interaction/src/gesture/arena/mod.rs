@@ -2492,6 +2492,24 @@ impl GestureArena {
         Self::abandon_detached(batch, ContestCancel::Abandoned);
     }
 
+    /// Remove only the active generation for `pointer` (and its carried
+    /// successors), preserving any previously completed generations held in
+    /// `retained` for that pointer ID.
+    pub(crate) fn detach_active(&self, pointer: PointerId) -> DetachedArenaBatch {
+        let mut slots = SmallVec::new();
+        if let Some(slot) = self.shared.entries.borrow_mut().remove(&pointer) {
+            slots.push(slot);
+        }
+
+        DetachedArenaBatch {
+            slots,
+            carried: self.take_carried(|carried| carried.contest.pointer() == pointer),
+            deadlines: Rc::clone(&self.shared.deadlines),
+            recovery: Rc::clone(&self.shared.recovery),
+            observers: Rc::clone(&self.shared.observers),
+        }
+    }
+
     /// Remove every generation for `pointer` from maps visible to new input.
     /// The returned owned batch keeps members alive until the caller finishes
     /// its causal route/lifecycle transaction.
@@ -3051,7 +3069,6 @@ impl GestureArena {
                 ArenaFollowUp::None => {}
             }
         }
-        let queued = std::mem::take(&mut *self.shared.deferred.borrow_mut());
         let mut resolved = 0;
         self.run_owned_recovery(|scope| {
             for (contest, orphans) in orphaned {
@@ -3062,7 +3079,10 @@ impl GestureArena {
                     scope,
                 );
             }
-            for token in queued {
+            loop {
+                let Some(token) = self.shared.deferred.borrow_mut().pop_front() else {
+                    break;
+                };
                 let Some(slot) = token.slot.upgrade() else {
                     continue;
                 };

@@ -1430,19 +1430,23 @@ impl ScaleGestureRecognizer {
     /// - **Ratio alone** cannot see a pinch that starts wide. Fingers 1000 px
     ///   apart moving 40 px further apart are 4% — under the 5% tier — while
     ///   having moved twice any slop.
-    /// - **Span arms alone** cannot see a two-finger *pan*. Fingers moving
-    ///   together hold both the span and the ratio exactly constant; only the
-    ///   focal point moves. This is the arm a two-finger pan rides.
+    /// - **Span arms alone** cannot see a two-finger *pan* or *rotation*.
+    ///   Fingers moving together hold span and ratio constant (focal pan);
+    ///   fingers rotating symmetrically about a fixed center hold span, ratio
+    ///   and focal point constant (rotational arc `rotation.abs() * baseline.span`).
     ///
     /// The span and focal tiers are per-kind (`computeScaleSlop` /
     /// `computePanSlop`); the ratio tier is dimensionless and so has no kind.
     fn should_accept(
         baseline: Measure,
         current: Measure,
+        rotation: f64,
+        two_contacts: bool,
         kind: PointerKind,
         settings: &GestureSettings,
     ) -> bool {
-        if (current.span - baseline.span).abs() > settings.span_slop_for(kind) {
+        let span_slop = settings.span_slop_for(kind);
+        if (current.span - baseline.span).abs() > span_slop {
             return true;
         }
         // An initial span within the span slop means the pointers started
@@ -1452,6 +1456,9 @@ impl ScaleGestureRecognizer {
             span_ratio(1.0, current.span, baseline.span, span_floor(settings, kind))
             && settings.exceeds_scale_slop(ratio)
         {
+            return true;
+        }
+        if two_contacts && rotation.abs() * baseline.span > span_slop {
             return true;
         }
         settings.exceeds_pan_slop_for(kind, current.focal - baseline.focal)
@@ -1559,9 +1566,20 @@ impl ScaleGestureRecognizer {
             let timestamp = state.timeline.instant(stamp, now);
             state.contacts[index].position = position;
             let measure = state.sample();
+            let two_contacts = state.contacts.len() >= 2;
+            let rotation = state.rotation;
             crossed |= state.contacts.len() >= state.start_mode.minimum_contacts()
                 && measure.is_some_and(|measure| {
-                    baseline.is_some_and(|b| Self::should_accept(b, measure, kind, &state.settings))
+                    baseline.is_some_and(|b| {
+                        Self::should_accept(
+                            b,
+                            measure,
+                            rotation,
+                            two_contacts,
+                            kind,
+                            &state.settings,
+                        )
+                    })
                 });
             if measure.is_some() && state.contacts.len() >= 2 {
                 let scale = state.current.scale;
@@ -1608,9 +1626,19 @@ impl ScaleGestureRecognizer {
                 // invoke callbacks: `accept_gesture` (or `claim`) is the start
                 // transition, so an observer never sees `on_start` for a
                 // gesture a competitor then takes.
+                let two_contacts = state.contacts.len() >= 2;
+                let rotation = state.rotation;
                 crossed |= state.contacts.len() >= state.start_mode.minimum_contacts()
-                    && baseline
-                        .is_some_and(|b| Self::should_accept(b, measure, kind, &state.settings));
+                    && baseline.is_some_and(|b| {
+                        Self::should_accept(
+                            b,
+                            measure,
+                            rotation,
+                            two_contacts,
+                            kind,
+                            &state.settings,
+                        )
+                    });
                 if crossed && !state.won {
                     state.claiming = true;
                     drop(state);
