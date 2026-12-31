@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use flui_sdk::painting::styling::Color;
+use flui_sdk::painting::typography::TextStyle;
 
 use crate::mvt::Value;
 use crate::palette::MapPalette;
@@ -16,7 +17,7 @@ use crate::palette::MapPalette;
 /// until its tiles are read again, from the disk where the server lets them be kept.
 ///
 /// ```
-/// use flui_map::{MapLayer, MapStyle, MapWidth};
+/// use flui_map::{MapLayer, MapStyle, ByZoom};
 /// use flui_sdk::painting::styling::Color;
 ///
 /// let style = MapStyle::new(Color::rgb(0xF4, 0xF2, 0xEC))
@@ -24,7 +25,7 @@ use crate::palette::MapPalette;
 ///     .layer(
 ///         MapLayer::lines(
 ///             "streets",
-///             MapWidth::by_zoom([(12.0, 0.5), (16.0, 6.0), (20.0, 60.0)]),
+///             ByZoom::new([(12.0, 0.5), (16.0, 6.0), (20.0, 60.0)]),
 ///             Color::WHITE,
 ///         )
 ///         .only("kind", ["primary", "secondary"])
@@ -39,6 +40,8 @@ pub struct MapStyle {
     /// What is cut out of a tile, each once, and which of it each layer draws.
     picks: Arc<[Pick]>,
     drawn: Vec<usize>,
+    /// What the names are asked for in first.
+    language: Option<Arc<str>>,
 }
 
 impl MapStyle {
@@ -51,6 +54,7 @@ impl MapStyle {
             layers: Vec::new(),
             picks: Arc::default(),
             drawn: Vec::new(),
+            language: None,
         }
     }
 
@@ -63,17 +67,35 @@ impl MapStyle {
     /// Lays `layers` over those there are, one after another.
     #[must_use]
     pub fn layers(mut self, layers: impl IntoIterator<Item = MapLayer>) -> Self {
-        let mut picks = self.picks.to_vec();
-        for layer in layers {
-            let same = picks.iter().position(|pick| *pick == layer.pick);
+        self.layers.extend(layers);
+        self.pick();
+        self
+    }
+
+    /// Writes the words in `language` where the tiles have them, as `"de"` or `"zh-Hant"`, and as the
+    /// place itself writes them elsewhere and until told otherwise. The tiles are cut anew.
+    #[must_use]
+    pub fn language(mut self, language: impl Into<Arc<str>>) -> Self {
+        self.language = Some(language.into());
+        self.pick();
+        self
+    }
+
+    fn pick(&mut self) {
+        let mut picks: Vec<Pick> = Vec::new();
+        self.drawn.clear();
+        for layer in &self.layers {
+            let mut wanted = layer.pick.clone();
+            if let What::Words(words) = &mut wanted.what {
+                words.language.clone_from(&self.language);
+            }
+            let same = picks.iter().position(|pick| *pick == wanted);
             self.drawn.push(same.unwrap_or_else(|| {
-                picks.push(layer.pick.clone());
+                picks.push(wanted);
                 picks.len() - 1
             }));
-            self.layers.push(layer);
         }
         self.picks = picks.into();
-        self
     }
 
     /// A map of streets, water, woods and buildings in the colours of `palette`, for tiles of the
@@ -108,26 +130,52 @@ impl MapStyle {
 pub struct MapLayer {
     pick: Pick,
     color: Color,
-    /// Of lines alone.
-    width: MapWidth,
+    /// How wide the lines are, or how large the words.
+    size: ByZoom,
     from: f64,
+    lettering: Lettering,
 }
 
 impl MapLayer {
     /// Fills the areas of `source`, a layer of the tiles by the name their schema has for it.
     #[must_use]
     pub fn areas(source: impl Into<Arc<str>>, color: Color) -> Self {
-        Self::of(What::Areas, source.into(), MapWidth::from(0.0), color)
+        Self::of(What::Areas, source.into(), ByZoom::from(0.0), color)
     }
 
     /// Draws the lines of `source`, and the borders of its areas, as wide on the screen as `width`
     /// says. Ends and bends are round.
     #[must_use]
-    pub fn lines(source: impl Into<Arc<str>>, width: impl Into<MapWidth>, color: Color) -> Self {
+    pub fn lines(source: impl Into<Arc<str>>, width: impl Into<ByZoom>, color: Color) -> Self {
         Self::of(What::Lines, source.into(), width.into(), color)
     }
 
-    const fn of(what: What, source: Arc<str>, width: MapWidth, color: Color) -> Self {
+    /// Writes the names of what is in `source`, `size` points large: over a place, or along a street. They
+    /// stand upright however the map is turned, and one lies over no other: a layer goes before those
+    /// under it, and in a layer those that are greatest ([`Self::greatest_first`]). A size below 6
+    /// writes nothing.
+    ///
+    /// ```
+    /// use flui_map::{ByZoom, MapLayer};
+    /// use flui_sdk::painting::styling::Color;
+    ///
+    /// let towns = MapLayer::words("place_labels", ByZoom::new([(8.0, 11.0), (14.0, 18.0)]), Color::BLACK)
+    ///     .halo(Color::WHITE, 1.5)
+    ///     .only("kind", ["town"])
+    ///     .greatest_first("population");
+    /// # let _ = towns;
+    /// ```
+    #[must_use]
+    pub fn words(source: impl Into<Arc<str>>, size: impl Into<ByZoom>, ink: Color) -> Self {
+        let names = Naming {
+            says: "name".into(),
+            language: None,
+            greatest: None,
+        };
+        Self::of(What::Words(names), source.into(), size.into(), ink)
+    }
+
+    fn of(what: What, source: Arc<str>, size: ByZoom, color: Color) -> Self {
         Self {
             pick: Pick {
                 what,
@@ -135,9 +183,55 @@ impl MapLayer {
                 rules: Vec::new(),
             },
             color,
-            width,
+            size,
             from: 0.0,
+            lettering: Lettering::default(),
         }
+    }
+
+    /// Lays the words over an edge of `color` that reaches `width` points past the letters, at most a
+    /// third of their size, so that they are read on whatever they lie. Of words alone.
+    #[must_use]
+    pub const fn halo(mut self, color: Color, width: f64) -> Self {
+        self.lettering.halo = Some((color, width));
+        self
+    }
+
+    /// Sets the words in `style`, but for its size and its colours, which are the layer's. Of words alone.
+    #[must_use]
+    pub fn set_in(mut self, style: TextStyle) -> Self {
+        self.lettering.style = style;
+        self
+    }
+
+    /// Gives room first to the words that have the greatest number under `key`. Of words alone.
+    #[must_use]
+    pub fn greatest_first(mut self, key: impl Into<Arc<str>>) -> Self {
+        if let What::Words(words) = &mut self.pick.what {
+            words.greatest = Some(key.into());
+        }
+        self
+    }
+
+    /// Writes only the names of what is as large on the screen as a square of `points` a side, by its
+    /// area under `key`, and gives room first to the largest. The area is in square metres of the map's
+    /// projection, as `way_area` is in tiles made of OpenStreetMap. Of words alone.
+    #[must_use]
+    pub fn as_large_as(self, points: f64, key: impl Into<Arc<str>>) -> Self {
+        let mut layer = self.greatest_first(key);
+        if layer.is_words() {
+            layer.lettering.least = points;
+        }
+        layer
+    }
+
+    /// Writes what is under `key` in place of the name: a house's number. Of words alone.
+    #[must_use]
+    pub fn saying(mut self, key: impl Into<Arc<str>>) -> Self {
+        if let What::Words(words) = &mut self.pick.what {
+            words.says = key.into();
+        }
+        self
     }
 
     /// Draws only shapes that have one of `values` under `key`. Each rule added holds beside the
@@ -187,21 +281,47 @@ impl MapLayer {
         self.color
     }
 
-    pub(crate) const fn width(&self) -> &MapWidth {
-        &self.width
+    /// How wide its lines are, or how large its words, by the zoom.
+    pub(crate) const fn size(&self) -> &ByZoom {
+        &self.size
+    }
+
+    pub(crate) const fn is_words(&self) -> bool {
+        matches!(self.pick.what, What::Words(_))
+    }
+
+    pub(crate) const fn text_style(&self) -> &TextStyle {
+        &self.lettering.style
+    }
+
+    /// The least [`Naming::greatest`] a name has to have at `zoom`, if any.
+    pub(crate) fn least_at(&self, zoom: f64) -> Option<f64> {
+        /// The side of the world in the projection.
+        const METRES: f64 = 40_075_016.685_578_49;
+        let least = self.lettering.least;
+        (least > 0.0).then(|| {
+            // The world is 256 points a side at zoom 0.
+            let points = 256.0 * zoom.exp2();
+            let side = least * METRES / points;
+            side * side
+        })
+    }
+
+    pub(crate) const fn halo_drawn(&self) -> Option<(Color, f64)> {
+        self.lettering.halo
     }
 }
 
-/// How wide the lines of a [`MapLayer`] are, in points of the screen.
+/// How wide the lines of a [`MapLayer`] are, or how large its words, in points of the screen.
 #[derive(Debug, Clone, PartialEq)]
-pub struct MapWidth(Vec<(f64, f64)>);
+pub struct ByZoom(Vec<(f64, f64)>);
 
-impl MapWidth {
-    /// Widths by the zoom of the camera, in any order: between two the width goes evenly from one to
-    /// the other, and past the first and the last it stays. A width of zero is no line. What is not a
+impl ByZoom {
+    /// Sizes by the zoom of the camera, in any order: between two the size goes evenly from one to
+    /// the other, and past the first and the last it stays. A size of zero is no line. What is not a
     /// number is left out.
     #[must_use]
-    pub fn by_zoom(stops: impl IntoIterator<Item = (f64, f64)>) -> Self {
+    pub fn new(stops: impl IntoIterator<Item = (f64, f64)>) -> Self {
         let mut stops: Vec<_> = (stops.into_iter())
             .filter(|(zoom, width)| zoom.is_finite() && width.is_finite())
             .map(|(zoom, width)| (zoom, width.max(0.0)))
@@ -223,16 +343,31 @@ impl MapWidth {
         self
     }
 
+    /// The size at `zoom`; none without a stop.
+    pub(crate) fn at(&self, zoom: f64) -> f64 {
+        let next = self.0.partition_point(|stop| stop.0 <= zoom);
+        let (Some(before), after) = (self.0.get(next.saturating_sub(1)), self.0.get(next)) else {
+            return 0.0;
+        };
+        match after {
+            Some(after) if next > 0 => {
+                let share = (zoom - before.0) / (after.0 - before.0);
+                share.mul_add(after.1 - before.1, before.1)
+            }
+            _ => before.1,
+        }
+    }
+
     /// The stops, by rising zoom.
     pub(crate) fn stops(&self) -> &[(f64, f64)] {
         &self.0
     }
 }
 
-impl From<f64> for MapWidth {
-    /// One width at every zoom.
-    fn from(width: f64) -> Self {
-        Self::by_zoom([(0.0, width)])
+impl From<f64> for ByZoom {
+    /// The same at every zoom.
+    fn from(size: f64) -> Self {
+        Self::new([(0.0, size)])
     }
 }
 
@@ -277,13 +412,41 @@ impl PartialEq<Value<'_>> for MapValue {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum What {
     Areas,
     Lines,
+    Words(Naming),
 }
 
-/// Which shapes are cut out of a tile into one mesh.
+/// Which words of a shape are written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Naming {
+    /// The key they are under.
+    says: Arc<str>,
+    language: Option<Arc<str>>,
+    /// The key of the number that says which go first.
+    pub(crate) greatest: Option<Arc<str>>,
+}
+
+impl Naming {
+    /// The keys the words may be under, the best first.
+    pub(crate) fn keys(&self) -> impl Iterator<Item = String> {
+        let own = (self.language.iter()).map(|language| format!("{}_{language}", self.says));
+        own.chain(std::iter::once(self.says.to_string()))
+    }
+}
+
+/// How words are set, whatever they say.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Lettering {
+    style: TextStyle,
+    halo: Option<(Color, f64)>,
+    /// The side of the least square that is named, in points; none by zero.
+    least: f64,
+}
+
+/// Which shapes are cut out of a tile into one mesh, or one list of words.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Pick {
     pub(crate) what: What,
@@ -319,7 +482,7 @@ mod tests {
 
     #[test]
     fn an_edge_grows_with_its_line() {
-        let edge = MapWidth::by_zoom([(15.0, 1.0), (14.0, 0.0), (17.0, 5.0)]).and(1.5);
+        let edge = ByZoom::new([(15.0, 1.0), (14.0, 0.0), (17.0, 5.0)]).and(1.5);
         assert_eq!(edge.stops(), [(14.0, 0.0), (15.0, 2.5), (17.0, 6.5)]);
     }
 }

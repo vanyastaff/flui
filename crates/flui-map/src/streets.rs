@@ -1,9 +1,10 @@
 //! A style for tiles of the [Shortbread](https://shortbread-tiles.org/schema/1.0/) schema.
 
 use flui_sdk::painting::styling::Color;
+use flui_sdk::painting::typography::{FontStyle, FontWeight, TextStyle};
 
 use crate::palette::MapPalette;
-use crate::style::{MapLayer, MapStyle, MapWidth};
+use crate::style::{ByZoom, MapLayer, MapStyle};
 
 /// The kinds of `land` in each colour.
 const TOWN: [&str; 6] = [
@@ -117,13 +118,9 @@ const CLASSES: [Class; 5] = [
 pub(crate) fn style(palette: &MapPalette) -> MapStyle {
     let p = palette;
     let water_ways = |kinds: &[&'static str], width: &[(f64, f64)]| {
-        MapLayer::lines(
-            "water_lines",
-            MapWidth::by_zoom(width.iter().copied()),
-            p.water,
-        )
-        .only("kind", kinds.iter().copied())
-        .but_not("tunnel", [true])
+        MapLayer::lines("water_lines", ByZoom::new(width.iter().copied()), p.water)
+            .only("kind", kinds.iter().copied())
+            .but_not("tunnel", [true])
     };
     let mut layers = vec![
         MapLayer::areas("land", p.town).only("kind", TOWN),
@@ -143,7 +140,7 @@ pub(crate) fn style(palette: &MapPalette) -> MapStyle {
         MapLayer::areas("pier_polygons", p.ground),
         MapLayer::lines(
             "pier_lines",
-            MapWidth::by_zoom([(14.0, 0.6), (17.0, 3.0), (20.0, 16.0)]),
+            ByZoom::new([(14.0, 0.6), (17.0, 3.0), (20.0, 16.0)]),
             p.ground,
         ),
         MapLayer::areas("street_polygons", p.street).but_not("tunnel", [true]),
@@ -151,7 +148,7 @@ pub(crate) fn style(palette: &MapPalette) -> MapStyle {
         MapLayer::lines("buildings", 1.0, p.building_edge).from_zoom(16.0),
     ];
 
-    let streets = |kinds: &[&'static str], width: MapWidth, color| {
+    let streets = |kinds: &[&'static str], width: ByZoom, color| {
         MapLayer::lines("streets", width, color)
             .only("kind", kinds.iter().copied())
             .but_not("tunnel", [true])
@@ -159,7 +156,7 @@ pub(crate) fn style(palette: &MapPalette) -> MapStyle {
     layers.push(
         streets(
             &PATHS,
-            MapWidth::by_zoom([(14.0, 0.0), (15.0, 0.7), (17.0, 1.6), (20.0, 6.0)]),
+            ByZoom::new([(14.0, 0.0), (15.0, 0.7), (17.0, 1.6), (20.0, 6.0)]),
             p.path,
         )
         .from_zoom(14.0),
@@ -168,7 +165,7 @@ pub(crate) fn style(palette: &MapPalette) -> MapStyle {
     layers.push(
         MapLayer::lines(
             "streets",
-            MapWidth::by_zoom([
+            ByZoom::new([
                 (9.0, 0.0),
                 (10.0, 0.6),
                 (15.0, 4.0),
@@ -181,7 +178,7 @@ pub(crate) fn style(palette: &MapPalette) -> MapStyle {
         .only("tunnel", [true]),
     );
     // All edges lie under all streets, so where two meet there is no edge across.
-    let width = |class: &Class| MapWidth::by_zoom(class.width.iter().copied());
+    let width = |class: &Class| ByZoom::new(class.width.iter().copied());
     let edges = [
         p.street_edge,
         p.street_edge,
@@ -198,7 +195,7 @@ pub(crate) fn style(palette: &MapPalette) -> MapStyle {
     }
     layers.push(streets(
         &RAILS,
-        MapWidth::by_zoom([
+        ByZoom::new([
             (9.0, 0.0),
             (10.0, 0.5),
             (14.0, 1.0),
@@ -210,11 +207,116 @@ pub(crate) fn style(palette: &MapPalette) -> MapStyle {
     layers.push(
         MapLayer::lines(
             "boundaries",
-            MapWidth::by_zoom([(2.0, 0.6), (8.0, 1.4), (14.0, 2.4)]),
+            ByZoom::new([(2.0, 0.6), (8.0, 1.4), (14.0, 2.4)]),
             p.border,
         )
         .only("admin_level", [2.0])
         .but_not("maritime", [true]),
     );
+    layers.extend(words(p));
     MapStyle::new(p.ground).layers(layers)
+}
+
+/// The names, the least first: a greater one is given room before it.
+fn words(p: &MapPalette) -> Vec<MapLayer> {
+    let halo = p.halo.with_opacity(0.9);
+    let words = |source: &'static str, sizes: &[(f64, f64)], ink| {
+        MapLayer::words(source, ByZoom::new(sizes.iter().copied()), ink).halo(halo, 1.5)
+    };
+    let water = |source, sizes: &[(f64, f64)]| {
+        words(source, sizes, p.water_words)
+            .set_in(TextStyle::new().with_font_style(FontStyle::Italic))
+    };
+    let faint = Color::lerp(p.ground, p.words, 0.72);
+    let streets = |kinds: &[&'static str], sizes: &[(f64, f64)]| {
+        words("street_labels", sizes, p.words).only("kind", kinds.iter().copied())
+    };
+    // A name is let go of once its place is larger than the view.
+    let places = |kinds: &[&'static str], sizes: &[(f64, f64)], ink, weight| {
+        words("place_labels", sizes, ink)
+            .only("kind", kinds.iter().copied())
+            .set_in(TextStyle::new().with_font_weight(weight))
+            .greatest_first("population")
+    };
+    vec![
+        words("addresses", &[(17.5, 9.5), (20.0, 12.0)], faint)
+            .saying("housenumber")
+            .from_zoom(17.5),
+        water(
+            "water_polygons_labels",
+            &[(6.0, 10.0), (12.0, 11.0), (17.0, 14.0)],
+        )
+        .as_large_as(24.0, "way_area"),
+        water("water_lines_labels", &[(11.0, 10.0), (17.0, 13.0)])
+            .only("kind", ["river", "canal", "stream"])
+            .from_zoom(12.0),
+        streets(
+            &[
+                "service",
+                "pedestrian",
+                "footway",
+                "path",
+                "cycleway",
+                "track",
+            ],
+            &[(16.0, 9.5), (19.0, 13.0)],
+        )
+        .from_zoom(16.0),
+        streets(
+            &["unclassified", "residential", "living_street"],
+            &[(15.0, 9.5), (17.0, 11.5), (19.0, 14.0)],
+        )
+        .from_zoom(15.0),
+        streets(
+            &["secondary", "tertiary"],
+            &[(13.5, 9.5), (17.0, 12.5), (19.0, 15.0)],
+        )
+        .from_zoom(13.5),
+        streets(
+            &["motorway", "trunk", "primary"],
+            &[(12.0, 9.5), (17.0, 13.0), (19.0, 16.0)],
+        )
+        .from_zoom(12.0),
+        places(
+            &["neighbourhood", "quarter"],
+            &[(13.5, 10.5), (16.0, 13.0), (16.5, 0.0)],
+            faint,
+            FontWeight::W500,
+        )
+        .from_zoom(13.5),
+        places(
+            &["hamlet", "locality", "isolated_dwelling", "farm"],
+            &[(13.0, 10.0), (16.0, 12.5), (17.5, 0.0)],
+            faint,
+            FontWeight::NORMAL,
+        )
+        .from_zoom(13.0),
+        places(
+            &["village", "suburb"],
+            &[(10.5, 10.0), (15.0, 14.0), (16.0, 0.0)],
+            p.words,
+            FontWeight::W500,
+        )
+        .from_zoom(10.5),
+        places(
+            &["town"],
+            &[(8.0, 10.5), (14.0, 17.0), (15.5, 0.0)],
+            p.words,
+            FontWeight::W500,
+        )
+        .from_zoom(8.0),
+        places(
+            &["city"],
+            &[(5.0, 11.0), (12.0, 20.0), (14.0, 22.0), (15.0, 0.0)],
+            p.words,
+            FontWeight::W600,
+        )
+        .from_zoom(5.0),
+        places(
+            &["capital", "state_capital"],
+            &[(3.0, 11.0), (12.0, 22.0), (14.0, 24.0), (15.0, 0.0)],
+            p.words,
+            FontWeight::W700,
+        ),
+    ]
 }

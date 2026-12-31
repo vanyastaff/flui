@@ -10,3 +10,5 @@ mod markers;
 mod shapes;
 #[path = "tiles.rs"]
 mod tiles;
+#[path = "words.rs"]
+mod words;

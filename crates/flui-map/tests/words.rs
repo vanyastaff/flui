@@ -1,0 +1,469 @@
+//! The words of a map of shapes: where they stand, which have room, and what a map that moves does
+//! with them.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use flui_map::{Attribution, ByZoom, MapCamera, MapLayer, MapStyle, MapView, VectorSource};
+use flui_painting::{DrawOp, GlyphFill, ShapedParagraph};
+use flui_platform::testing::{ScriptedHttp, ScriptedResponse};
+use flui_sdk::animation::MotionOverride;
+use flui_sdk::geometry::{Offset, Rect};
+use flui_sdk::painting::styling::Color;
+use flui_testing::scenario::WindowSpec;
+
+use crate::common::tile_writer::{Feature, Is, Says, tile};
+use crate::common::{VIEW, World, camera};
+
+const GROUND: Color = Color::rgb(0xF0, 0xF0, 0xF0);
+const INK: Color = Color::rgb(0x20, 0x20, 0x20);
+const HALO: Color = Color::rgb(0xFF, 0xFF, 0xF0);
+
+/// A place in a tile of 4096 units a side, and how many live there.
+fn place(name: &'static str, people: f64, at: [i32; 2]) -> Feature {
+    let says = vec![("name", Says::Text(name)), ("people", Says::Number(people))];
+    (Is::Point, says, vec![vec![at]])
+}
+
+fn street(name: &'static str, line: &[[i32; 2]]) -> Feature {
+    let says = vec![("name", Says::Text(name))];
+    (Is::Line, says, vec![line.to_vec()])
+}
+
+/// A world whose every tile of levels 0 to 2 but those of `only` is empty, and has `places` and `streets`
+/// there.
+fn world(
+    only: &[(u8, u8, u8)],
+    (places, streets): (Vec<Feature>, Vec<Feature>),
+    camera: MapCamera,
+    style: impl Fn() -> MapStyle + 'static,
+) -> World {
+    let server = ScriptedHttp::new();
+    let full = tile(&[("places", 4096, places), ("streets", 4096, streets)]);
+    let empty = tile(&[("nothing", 4096, vec![])]);
+    for level in 0..3_u8 {
+        for (x, y) in (0..1 << level).flat_map(|x| (0..1 << level).map(move |y| (x, y))) {
+            let is_full = only.contains(&(level, x, y));
+            let bytes = if is_full { full.clone() } else { empty.clone() };
+            let address = format!("https://words.test/{level}/{x}/{y}.mvt");
+            server.respond(address, ScriptedResponse::ok(bytes));
+        }
+    }
+    World::in_window(
+        server,
+        camera,
+        WindowSpec::new(VIEW, VIEW),
+        move |map, _| {
+            let words = Attribution::new("© nobody");
+            let source =
+                VectorSource::try_new("https://words.test/{z}/{x}/{y}.mvt", words, style())
+                    .and_then(|source| source.try_levels(0..=2));
+            MapView::new(map, source.expect("a source"))
+        },
+    )
+}
+
+/// Places over streets.
+fn style() -> MapStyle {
+    MapStyle::new(GROUND).layers([
+        MapLayer::words("streets", 12.0, INK).halo(HALO, 1.5),
+        MapLayer::words("places", 14.0, INK)
+            .halo(HALO, 1.5)
+            .greatest_first("people"),
+    ])
+}
+
+/// One text of the map as it is seen.
+#[derive(Debug, Clone)]
+struct Word {
+    says: String,
+    text: Arc<ShapedParagraph>,
+    /// The box of its letters in the view: from the capitals to the line they stand on, and for a street
+    /// that of the pens they are drawn at.
+    place: Rect,
+    /// Which way its letters go, each a direction in the view.
+    ways: Vec<Offset<f64>>,
+    is_halo: bool,
+    color: Color,
+}
+
+impl Word {
+    fn middle(&self) -> Offset<f64> {
+        self.place.center().into()
+    }
+
+    #[track_caller]
+    fn stands_at(&self, x: f64, y: f64) {
+        let away = (self.middle() - Offset::new(x, y)).distance();
+        // A pen is at the first edge of its letter, and on its line.
+        assert!(away < 8.0, "{} is at {:?}", self.says, self.middle());
+    }
+}
+
+fn letters(word: &ShapedParagraph) -> Option<Rect> {
+    if let Some(letters) = word.letters() {
+        return letters.rect();
+    }
+    let mut pens = word.runs().flat_map(|run| {
+        let baseline = run.baseline();
+        run.glyphs()
+            .iter()
+            .map(move |glyph| Offset::new(f64::from(glyph.x), f64::from(baseline + glyph.dy)))
+    });
+    let first = pens.next()?;
+    let at = |pen: Offset<f64>| Rect::from_ltwh(pen.dx, pen.dy, 0.0, 0.0);
+    Some(pens.fold(at(first), |all, pen| all.union(&at(pen))))
+}
+
+/// All of the map's texts, halos too, in the order they are painted.
+fn painted(world: &mut World) -> Vec<Word> {
+    let commands = world.t.frame().shown_commands();
+    (commands.iter())
+        .filter_map(|shown| {
+            let DrawOp::Paragraph {
+                paragraph,
+                offset,
+                fill,
+            } = &shown.command.op
+            else {
+                return None;
+            };
+            if paragraph.text().starts_with('©') {
+                return None;
+            }
+            let transform = &shown.command.transform;
+            let GlyphFill::Color(color) = *fill else {
+                panic!("one colour");
+            };
+            let place = letters(paragraph)?.translate_offset(*offset);
+            let (ox, oy) = transform.transform_point(0.0, 0.0);
+            let turns = paragraph.runs().flat_map(|run| {
+                let turns = run.turns().unwrap_or_default().iter();
+                turns.map(|turn| turn.cos_sin()).collect::<Vec<_>>()
+            });
+            let mut ways: Vec<_> = turns
+                .map(|(cos, sin)| {
+                    let (x, y) = transform.transform_point(f64::from(cos), f64::from(sin));
+                    Offset::new(x - ox, y - oy)
+                })
+                .collect();
+            if ways.is_empty() {
+                let (x, y) = transform.transform_point(1.0, 0.0);
+                ways.push(Offset::new(x - ox, y - oy));
+            }
+            Some(Word {
+                says: paragraph.text().to_owned(),
+                text: Arc::clone(paragraph),
+                place: transform.transform_rect(&place),
+                ways,
+                is_halo: paragraph.is_halo(),
+                color,
+            })
+        })
+        .collect()
+}
+
+/// The words without their halos, by what they say.
+fn words(world: &mut World) -> Vec<Word> {
+    let mut words = painted(world);
+    words.retain(|word| !word.is_halo);
+    words.sort_by(|a, b| a.says.cmp(&b.says));
+    words
+}
+
+fn said(world: &mut World) -> Vec<String> {
+    words(world).into_iter().map(|word| word.says).collect()
+}
+
+/// Waits until the words are `says` and all have come in.
+#[track_caller]
+fn until(world: &mut World, says: &[&str]) {
+    world.until("the words are here", |world| {
+        let words = words(world);
+        words.iter().all(|word| word.color == INK)
+            && words
+                .iter()
+                .map(|word| &*word.says)
+                .eq(says.iter().copied())
+    });
+}
+
+/// A name of a place stands over it and one of a street along it, each upright and over its halo.
+///
+/// Red-check: an upright word is moved to its place twice.
+/// ```diff
+/// src/words.rs
+/// -        let at = -Offset::from(self.letters.center());
+/// +        let at = middle - Offset::from(self.letters.center());
+/// ```
+#[test]
+fn a_name_stands_over_its_place_and_along_its_street() {
+    let places = vec![place("Sintra", 1.0, [1024, 1024])];
+    // Down to the left, by 45 degrees: its name is read from below.
+    let streets = vec![street("Rua Augusta", &[[3584, 512], [2560, 1536]])];
+    let mut world = world(
+        &[(0, 0, 0)],
+        (places, streets),
+        camera(0.0, 0.0, 1.0),
+        style,
+    );
+    until(&mut world, &["Rua Augusta", "Sintra"]);
+    let [street, place] = &words(&mut world)[..] else {
+        panic!("two words");
+    };
+    place.stands_at(128.0, 128.0);
+    assert!(!place.text.is_along());
+    street.stands_at(384.0, 128.0);
+    let up = Offset::new(0.5_f64.sqrt(), -(0.5_f64.sqrt()));
+    for way in &street.ways {
+        assert!((*way - up).distance() < 1e-3, "{way:?}");
+    }
+    let all = painted(&mut world);
+    assert_eq!(all.len(), 4);
+    for pair in all.chunks(2) {
+        assert!(pair[0].is_halo && !pair[1].is_halo && pair[0].says == pair[1].says);
+        assert_eq!(pair[0].color, HALO);
+        assert!((pair[0].middle() - pair[1].middle()).distance() < 0.5);
+    }
+}
+
+/// Where there is no room for all, the greatest are there, and no word lies over another.
+///
+/// Red-check: the least go first.
+/// ```diff
+/// src/words.rs
+/// -                .then_with(|| b.name.rank.total_cmp(&a.name.rank))
+/// +                .then_with(|| a.name.rank.total_cmp(&b.name.rank))
+/// ```
+#[test]
+fn the_greatest_places_have_room_first() {
+    let names = [
+        "Almada", "Barreiro", "Cascais", "Damaia", "Estoril", "Foros",
+    ];
+    let mut places = Vec::new();
+    for (at, name) in names.into_iter().enumerate() {
+        let across = 1024 + 150 * at as i32;
+        places.push(place(name, at as f64, [across, 2048]));
+    }
+    places.push(place("Lisboa", 500.0, [1150, 2060]));
+    // It goes under the row of places, and has to stand beside them.
+    let streets = vec![street("Avenida da Ponte", &[[0, 2048], [4096, 2048]])];
+    let mut world = world(
+        &[(0, 0, 0)],
+        (places, streets),
+        camera(0.0, 0.0, 1.0),
+        style,
+    );
+    world.until("Lisboa is here", |world| {
+        said(world).contains(&"Lisboa".into())
+    });
+    world.until_quiet();
+    let shown = words(&mut world);
+    let says: Vec<_> = shown.iter().map(|word| &*word.says).collect();
+    assert!(
+        says.contains(&"Lisboa") && says.contains(&"Foros"),
+        "{says:?}"
+    );
+    assert!(says.contains(&"Avenida da Ponte"), "{says:?}");
+    assert!(!says.contains(&"Almada"), "{says:?}");
+    for (at, one) in shown.iter().enumerate() {
+        for other in &shown[at + 1..] {
+            assert!(
+                !one.place.overlaps(&other.place),
+                "{} and {}: {:?} {:?}",
+                one.says,
+                other.says,
+                one.place,
+                other.place
+            );
+        }
+    }
+}
+
+/// A map that is turned over keeps its places upright, and its streets are read from the other end.
+///
+/// Red-check: a street is read the way it was drawn.
+/// ```diff
+/// src/words.rs
+/// -        if under[under.len() - 1].x < under[0].x {
+/// +        if false {
+/// ```
+#[test]
+fn a_turned_map_is_read_from_left_to_right() {
+    let places = vec![place("Sintra", 1.0, [1024, 1024])];
+    let streets = vec![street("Rua Augusta", &[[512, 3072], [3584, 3072]])];
+    let from = camera(0.0, 0.0, 1.0);
+    let mut world = world(&[(0, 0, 0)], (places, streets), from, style);
+    until(&mut world, &["Rua Augusta", "Sintra"]);
+    world.until_quiet();
+
+    // At once, before they are placed anew, the street's name goes with its street.
+    world.map().jump_to(from.facing(30.0));
+    world.t.pump();
+    let turned = words(&mut world);
+    let tilt = 30.0_f64.to_radians();
+    let along = Offset::new(tilt.cos(), -tilt.sin());
+    assert!((turned[0].ways[0] - along).distance() < 1e-3, "{turned:?}");
+    // The map is nearer, or the corners of the view would show past the edge of the world.
+    let away = 128.0 * (tilt.sin() + tilt.cos());
+    turned[0].stands_at(256.0 + away * tilt.sin(), 256.0 + away * tilt.cos());
+    assert_eq!(turned[1].ways, [Offset::new(1.0, 0.0)]);
+
+    world.map().jump_to(from.facing(180.0));
+    until(&mut world, &["Rua Augusta", "Sintra"]);
+    world.until_quiet();
+    let over = words(&mut world);
+    for way in over.iter().flat_map(|word| &word.ways) {
+        assert!((*way - Offset::new(1.0, 0.0)).distance() < 1e-3, "{way:?}");
+    }
+    over[0].stands_at(256.0, 128.0);
+    over[1].stands_at(384.0, 384.0);
+}
+
+/// Names the next level has too stay where they are and as they are, and a pan moves them by as much
+/// as the map.
+///
+/// Red-check: a word that was there is not known again.
+/// ```diff
+/// src/words.rs
+/// -                    && shown.says == name.says
+/// +                    && shown.says != name.says
+/// ```
+#[test]
+fn a_name_stays_over_the_levels_and_goes_with_a_pan() {
+    // The same place in the tile of level 0 and in the one of level 1.
+    let server_places = |at| (vec![place("Sintra", 1.0, at)], vec![]);
+    let mut world = world(
+        &[(0, 0, 0), (1, 0, 0), (1, 1, 0), (1, 0, 1), (1, 1, 1)],
+        server_places([2048, 2048]),
+        camera(0.0, 0.0, 1.9),
+        style,
+    );
+    until(&mut world, &["Sintra"]);
+    world.until_quiet();
+    let before = words(&mut world);
+    before[0].stands_at(256.0, 256.0);
+
+    // A quarter of a view to the east.
+    world.map().jump_to(camera(0.0, 40.0, 1.9));
+    world.t.pump();
+    let after = words(&mut world);
+    let moved = after[0].middle() - before[0].middle();
+    let wide = 256.0 * 1.9_f64.exp2();
+    let by = Offset::new(-wide * 40.0 / 360.0, 0.0);
+    assert!((moved - by).distance() < 1.0, "{moved:?} for {by:?}");
+    assert!(Arc::ptr_eq(&before[0].text, &after[0].text));
+    assert_eq!(after[0].color, INK);
+}
+
+/// What comes in does so slowly, and what goes too.
+#[test]
+fn a_word_comes_in_and_goes() {
+    let places = vec![place("Sintra", 1.0, [1024, 1024])];
+    let mut world = world(
+        &[(0, 0, 0)],
+        (places, vec![]),
+        camera(0.0, 0.0, 1.6),
+        || MapStyle::new(GROUND).layer(MapLayer::words("places", 14.0, INK).from_zoom(1.5)),
+    );
+    let mut faint = 0;
+    world.until("the word has come in", |world| {
+        let shown = words(world);
+        faint += usize::from(shown.iter().any(|word| word.color != INK));
+        shown.iter().any(|word| word.color == INK)
+    });
+    assert!(faint > 3, "{faint}");
+    world.until_quiet();
+    // Below its zoom.
+    world.map().jump_to(camera(0.0, 0.0, 1.4));
+    let mut faint = 0;
+    world.until("the word is gone", |world| {
+        let shown = words(world);
+        faint += usize::from(shown.iter().any(|word| word.color != INK));
+        shown.is_empty()
+    });
+    assert!(faint > 3, "{faint}");
+}
+
+/// Names are in the language asked for where a tile has them, and small waters have none.
+#[test]
+fn names_are_in_a_language_and_for_what_is_large_enough() {
+    let named = |own: &'static str, german: Option<&'static str>, area: f64, at| {
+        let mut says = vec![("name", Says::Text(own)), ("way_area", Says::Number(area))];
+        says.extend(german.map(|german| ("name_de", Says::Text(german))));
+        (Is::Point, says, vec![vec![at]])
+    };
+    // At zoom 1 the world is 512 points: a point is 78 km.
+    let square = |points: f64| (points * 40_075_016.7 / 512.0).powi(2);
+    let places = vec![
+        named("Lisboa", Some("Lissabon"), square(41.0), [1024, 1024]),
+        named("Porto", None, square(41.0), [3072, 1024]),
+        named("Poço", None, square(39.0), [2048, 3072]),
+    ];
+    let style = || {
+        MapStyle::new(GROUND)
+            .layer(MapLayer::words("places", 14.0, INK).as_large_as(40.0, "way_area"))
+            .language("de")
+    };
+    let mut world = world(&[(0, 0, 0)], (places, vec![]), camera(0.0, 0.0, 1.0), style);
+    until(&mut world, &["Lissabon", "Porto"]);
+}
+
+/// A size by the zoom sets the words, and none are left below the least that can be read.
+#[test]
+fn words_grow_with_the_zoom_and_end() {
+    let style = || {
+        let size = ByZoom::new([(1.0, 10.0), (1.5, 20.0), (1.6, 0.0)]);
+        MapStyle::new(GROUND).layer(MapLayer::words("places", size, INK))
+    };
+    let places = vec![place("Sintra", 1.0, [2048, 2048])];
+    let mut world = world(&[(0, 0, 0)], (places, vec![]), camera(0.0, 0.0, 1.0), style);
+    until(&mut world, &["Sintra"]);
+    let small = words(&mut world)[0].place.width();
+    world.map().jump_to(camera(0.0, 0.0, 1.5));
+    world.until("it is as large", |world| {
+        let shown = words(world);
+        shown.len() == 1 && (shown[0].text.largest_font_size() - 20.0).abs() < 0.01
+    });
+    assert!(words(&mut world)[0].place.width() > small * 1.7);
+    world.map().jump_to(camera(0.0, 0.0, 1.6));
+    until(&mut world, &[]);
+}
+
+/// Whoever asked for less motion sees a word at once, and a change of its colour paints it anew at once.
+///
+/// Red-check: words fade whatever was asked for.
+/// ```diff
+/// src/words.rs
+/// -        let begins = (!moment.is_still).then_some(moment.now);
+/// +        let begins = Some(moment.now);
+/// ```
+#[test]
+fn a_word_is_there_at_once_for_who_asked_for_less_motion() {
+    let ink = Rc::new(Cell::new(INK));
+    let of_words = Rc::clone(&ink);
+    let places = vec![place("Sintra", 1.0, [2048, 2048])];
+    let style = move || {
+        MapStyle::new(GROUND).layer(MapLayer::words("places", 14.0, of_words.get()).from_zoom(1.5))
+    };
+    let mut world = world(&[(0, 0, 0)], (places, vec![]), camera(0.0, 0.0, 1.4), style);
+    world.t.platform().set_motion(MotionOverride::Reduce);
+    world.until_quiet();
+    assert!(words(&mut world).is_empty());
+    world.map().jump_to(camera(0.0, 0.0, 1.6));
+    world.until("the word is there", |world| !words(world).is_empty());
+    assert_eq!(words(&mut world)[0].color, INK);
+    ink.set(Color::RED);
+    // The page reads where the map is, and is built again.
+    world.map().jump_to(camera(0.0, 0.001, 1.6));
+    world.until("the word is red", |world| {
+        let shown = words(world);
+        assert!(
+            shown
+                .iter()
+                .all(|word| [INK, Color::RED].contains(&word.color))
+        );
+        shown.iter().any(|word| word.color == Color::RED)
+    });
+}

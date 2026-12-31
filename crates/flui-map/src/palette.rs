@@ -52,6 +52,12 @@ pub struct MapPalette {
     pub rail: Color,
     /// Between two countries.
     pub border: Color,
+    /// The names of places and streets.
+    pub words: Color,
+    /// The names of waters.
+    pub water_words: Color,
+    /// Around all names, so that they are read over anything.
+    pub halo: Color,
 }
 
 impl MapPalette {
@@ -89,6 +95,9 @@ impl MapPalette {
             path: over(ink, 0.2),
             rail: over(ink, 0.38),
             border: over(ink, 0.55),
+            words: over(ink, 0.88),
+            water_words: Color::lerp(over(BLUE, 0.8), ink, 0.35),
+            halo: if surface.is_dark() { ground } else { surface },
         }
     }
 }
