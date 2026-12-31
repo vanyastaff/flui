@@ -1405,6 +1405,9 @@ impl FluiView {
                     }
                     _ => {}
                 }
+                if self.window().is_none() {
+                    break;
+                }
                 any |= self.delivery().dispatch_input(event).default_prevented;
             }
             if any {
@@ -2458,6 +2461,9 @@ impl IOSWindow {
         {
             self.native.get(marker).view.stop_key_repeat();
             failure.contain(|| self.locks.withdraw(self.id, marker));
+        }
+        if matches!(observation, Background | Detached) {
+            failure.contain(|| self.delivery.report_hover(false));
         }
         // Execution, visibility and focus are published in one revision.
         failure.contain(|| self.delivery.publish_state());

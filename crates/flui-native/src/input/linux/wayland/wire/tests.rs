@@ -1407,15 +1407,19 @@ fn tool_sensors_reset_on_proximity_out_and_surface_gone() {
     let _ = send(3, eraser(ToolWire::ProximityIn { surface: WINDOW }));
     let _ = send(3, eraser(ToolWire::Motion { x: 20.0, y: 20.0 }));
     let reenter = send(3, eraser(ToolWire::Frame));
-    let has_stale_pressure = reenter.iter().any(|r| {
-        matches!(
-            r,
-            Routed::To(_, PlatformInput::Pointer(PointerEvent::Move(m)))
-                if m.current().pressure.is_some()
-        )
-    });
+    let reenter_moves: Vec<_> = reenter
+        .iter()
+        .filter_map(|r| match r {
+            Routed::To(_, PlatformInput::Pointer(PointerEvent::Move(m))) => Some(m),
+            _ => None,
+        })
+        .collect();
     assert!(
-        !has_stale_pressure,
+        !reenter_moves.is_empty(),
+        "re-entering proximity must emit a hover Move"
+    );
+    assert!(
+        reenter_moves.iter().all(|m| m.current().pressure.is_none()),
         "re-entering proximity after ProximityOut must not carry stale pressure"
     );
 
@@ -1428,15 +1432,19 @@ fn tool_sensors_reset_on_proximity_out_and_surface_gone() {
     let _ = send(6, eraser(ToolWire::ProximityIn { surface: OTHER }));
     let _ = send(6, eraser(ToolWire::Motion { x: 30.0, y: 30.0 }));
     let after_gone = send(6, eraser(ToolWire::Frame));
-    let has_stale_after_gone = after_gone.iter().any(|r| {
-        matches!(
-            r,
-            Routed::To(_, PlatformInput::Pointer(PointerEvent::Move(m)))
-                if m.current().pressure.is_some()
-        )
-    });
+    let gone_moves: Vec<_> = after_gone
+        .iter()
+        .filter_map(|r| match r {
+            Routed::To(_, PlatformInput::Pointer(PointerEvent::Move(m))) => Some(m),
+            _ => None,
+        })
+        .collect();
     assert!(
-        !has_stale_after_gone,
+        !gone_moves.is_empty(),
+        "re-entering proximity after SurfaceGone must emit a hover Move"
+    );
+    assert!(
+        gone_moves.iter().all(|m| m.current().pressure.is_none()),
         "re-entering proximity after SurfaceGone must not carry stale pressure"
     );
 }

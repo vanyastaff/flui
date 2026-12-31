@@ -456,6 +456,7 @@ impl MacInputState {
         self.control_click.forget(surface);
         self.resting = crate::input::apple::resting::RestingFingers::default();
         self.force.reset();
+        self.tablet = TabletState::default();
         self.pressed_as = crate::input::keys::PressedAs::default();
         (self.contacts).cancel_surface(surface, time, NativeCancel::FocusLost)
     }
