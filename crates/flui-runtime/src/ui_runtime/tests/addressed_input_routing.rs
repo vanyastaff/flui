@@ -1,5 +1,4 @@
 use std::cell::Cell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -132,15 +131,15 @@ pub(crate) fn panicking_keyboard_dispatch_keeps_priority_over_a_panicking_wake()
     panic_on_wake.store(true, Ordering::Release);
 
     let key_event = KeyEventBuilder::new(flui_interaction::events::Code::KeyA).build();
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
+    let outcome = flui_foundation::panic::catch(|| {
         ui_runtime.enter(|ui_runtime| {
             ui_runtime.handle_input_addressed(a_id, PlatformInput::Keyboard(key_event));
         });
-    }));
+    });
 
     let payload = outcome.expect_err("the original keyboard panic must resume");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&"keyboard updater probe"),
         "the secondary wake panic must not replace the dispatch failure"
     );
@@ -634,10 +633,10 @@ pub(crate) fn a_panicking_key_cancel_still_moves_window_focus() {
         ui_runtime.set_frame_failure_handler(Some(crate::frame_failure::FrameFailureHandler::new(
             move |report| reported.borrow_mut().push(report.address.presentation_id),
         )));
-        let outcome = catch_unwind(AssertUnwindSafe(|| match sibling {
+        let outcome = flui_foundation::panic::catch(|| match sibling {
             Some(sibling) => ui_runtime.update_window_focus(sibling, true),
             None => ui_runtime.update_window_focus(id, false),
-        }));
+        });
         if to_sibling {
             // The handler is the window's that lost the focus, not the
             // change's: it is reported against that window (ADR-0345 §2).
@@ -645,7 +644,10 @@ pub(crate) fn a_panicking_key_cancel_still_moves_window_focus() {
             assert_eq!(*reports.borrow(), [id]);
         } else {
             let payload = outcome.expect_err("the handler's panic reaches the caller");
-            assert_eq!(payload.downcast_ref::<&str>(), Some(&"key cancel handler"));
+            assert_eq!(
+                payload.payload().downcast_ref::<&str>(),
+                Some(&"key cancel handler")
+            );
         }
         let presentation = ui_runtime.presentations.get(id).expect("installed");
         assert!(!presentation.window_focused.get(), "sibling: {to_sibling}");
@@ -716,17 +718,18 @@ pub(crate) fn a_windows_failure_in_a_pass_nested_in_its_own_stays_its_own() {
             .update_window_focus(sibling, true);
     }));
 
-    let payload = catch_unwind(AssertUnwindSafe(|| {
+    let payload = flui_foundation::panic::catch(|| {
         ui_runtime.synchronize_window_snapshot(
             id,
             flui_platform::WindowExecutionState::Running,
             false,
             false,
         );
-    }))
+    })
     .expect_err("the hidden window's failure reaches its change");
     assert!(
         payload
+            .payload()
             .downcast_ref::<String>()
             .is_some_and(|message| message.contains("the hidden window's observer fails")),
         "the observer's panic is the one resumed"

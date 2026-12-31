@@ -497,9 +497,9 @@ mod tests {
         binding.first_frame_deferred_count.set(u32::MAX);
         for _ in 0..2 {
             assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                flui_foundation::panic::catch(|| {
                     binding.defer_first_frame();
-                }))
+                })
                 .is_err()
             );
             assert!(!binding.send_frames_to_engine());

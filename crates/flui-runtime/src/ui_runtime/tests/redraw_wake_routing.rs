@@ -343,16 +343,12 @@ pub(crate) fn a_tail_panic_whose_wake_panics_keeps_its_report_and_backoff() {
     ui_runtime.enter(|ui_runtime| {
         ui_runtime.mark_needs_full_repaint_for(ui_runtime.presentations.primary());
     });
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test observes the wake's panic leaving the pump"
-    )]
-    let turn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let turn = flui_foundation::panic::catch(|| {
         ui_runtime.pump(
             &mut crate::pump::SampledClock(web_time::Instant::now()),
             &mut sink,
         )
-    }));
+    });
     panics.store(false, AtomicOrdering::SeqCst);
     assert!(!probe_armed.get(), "the tail ran and panicked");
     assert!(turn.is_err(), "the wake's panic reaches the host");

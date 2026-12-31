@@ -6,7 +6,6 @@
 
 use std::sync::atomic::AtomicU32;
 use std::sync::mpsc;
-use std::{panic::AssertUnwindSafe, panic::catch_unwind};
 
 use flui_view::{Reactive, Signal, SignalError};
 
@@ -185,11 +184,11 @@ pub(crate) fn a_panicking_signal_write_destroys_its_envelope() {
         })
         .expect("send");
 
-    let outcome = catch_unwind(AssertUnwindSafe(|| ui_runtime.drain_commands()));
+    let outcome = flui_foundation::panic::catch(|| ui_runtime.drain_commands());
 
     let payload = outcome.expect_err("the command panic resumes");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&"signal write command probe")
     );
     assert_eq!(
@@ -255,11 +254,11 @@ pub(crate) fn stale_signal_command_disposal_panic_rearms_its_fifo_tail() {
         .expect("tail command enqueues");
     let wakes_after_sends = wake_count.load(Ordering::Relaxed);
 
-    let outcome = catch_unwind(AssertUnwindSafe(|| ui_runtime.drain_commands()));
+    let outcome = flui_foundation::panic::catch(|| ui_runtime.drain_commands());
 
     let payload = outcome.expect_err("the capture destructor panic must propagate");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&"stale command capture destructor probe")
     );
     assert!(
@@ -310,9 +309,9 @@ pub(crate) fn stale_signal_command_disposal_panic_rearms_a_queued_owner_job() {
     resolver.resolve(5).expect("owner live");
     let wakes_after_answer = wake_count.load(Ordering::Relaxed);
 
-    let outcome = catch_unwind(AssertUnwindSafe(|| ui_runtime.drain_commands()));
+    let outcome = flui_foundation::panic::catch(|| ui_runtime.drain_commands());
 
-    outcome.expect_err("the capture destructor panic must propagate");
+    let _ = outcome.expect_err("the capture destructor panic must propagate");
     assert_eq!(settled.get(), None, "the answer is still queued");
     assert_eq!(
         wake_count.load(Ordering::Relaxed),
@@ -356,11 +355,11 @@ pub(crate) fn a_failed_signal_write_rearm_retries_at_the_next_owner_boundary() {
     let wakes_after_sends = wake_count.load(Ordering::Relaxed);
     panic_on_wake.store(true, Ordering::Relaxed);
 
-    let outcome = catch_unwind(AssertUnwindSafe(|| ui_runtime.drain_commands()));
+    let outcome = flui_foundation::panic::catch(|| ui_runtime.drain_commands());
 
     let payload = outcome.expect_err("the command panic must resume");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&"command updater probe"),
         "the secondary wake panic must not replace the updater panic"
     );
@@ -425,7 +424,7 @@ pub(crate) fn an_older_overlapping_wake_cannot_clear_newer_failed_delivery_debt(
     let first = std::thread::spawn(move || first_sender.request_redraw());
     first_started.wait();
     let second = std::thread::spawn(move || {
-        catch_unwind(AssertUnwindSafe(|| second_sender.request_redraw()))
+        flui_foundation::panic::catch(|| second_sender.request_redraw())
     });
     let second_outcome = second
         .join()

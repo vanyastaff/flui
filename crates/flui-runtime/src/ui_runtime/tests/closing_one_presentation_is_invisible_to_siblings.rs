@@ -325,16 +325,15 @@ fn run_custom_key_child(fail: bool) {
         }));
     });
     armed.store(true, Ordering::Relaxed);
-    let close = catch_unwind(AssertUnwindSafe(|| {
-        ui_runtime.close_presentation_entered(a)
-    }));
+    let close = flui_foundation::panic::catch(|| ui_runtime.close_presentation_entered(a));
     CLOSE_REENTRY.with(|hook| hook.borrow_mut().take());
     if fail {
         let first = close.expect_err("first key retirement failure");
         let message = first
+            .payload()
             .downcast_ref::<String>()
             .map(String::as_str)
-            .or_else(|| first.downcast_ref::<&str>().copied());
+            .or_else(|| first.payload().downcast_ref::<&str>().copied());
         assert!(message.is_some_and(|message| message.contains("custom key retirement failure")));
     } else {
         assert!(close.expect("healthy custom key close"));
@@ -603,17 +602,16 @@ fn run_platform_ownership_child(kind: &str) {
     bridge.armed.store(true, Ordering::Relaxed);
     drop(window);
     drop(bridge);
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        ui_runtime.close_presentation_entered(a)
-    }));
+    let result = flui_foundation::panic::catch(|| ui_runtime.close_presentation_entered(a));
     if healthy {
         assert!(result.expect("ordinary platform close"));
     } else {
         let payload = result.expect_err("first platform failure survives");
         let message = payload
+            .payload()
             .downcast_ref::<String>()
             .map(String::as_str)
-            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .or_else(|| payload.payload().downcast_ref::<&str>().copied())
             .expect("string failure");
         let expected = if cursor_first {
             "cursor capture retirement failure"
@@ -762,15 +760,14 @@ fn run_scoped_routes_child(fail_cursor: bool) {
         .set_cursor_change_callback(Rc::new(move |_, _| {
             let _ = &cursor;
         }));
-    let close = catch_unwind(AssertUnwindSafe(|| {
-        ui_runtime.close_presentation_entered(a)
-    }));
+    let close = flui_foundation::panic::catch(|| ui_runtime.close_presentation_entered(a));
     if fail_cursor {
         let first = close.expect_err("cursor failure");
         let message = first
+            .payload()
             .downcast_ref::<String>()
             .map(String::as_str)
-            .or_else(|| first.downcast_ref::<&str>().copied());
+            .or_else(|| first.payload().downcast_ref::<&str>().copied());
         assert!(
             message.is_some_and(|message| message.contains("cursor capture retirement failure"))
         );
@@ -836,13 +833,13 @@ fn run_scoped_routes_child(fail_cursor: bool) {
                 }
             }
             let unwind_drops = Arc::new(AtomicUsize::new(0));
-            let rejected = catch_unwind(AssertUnwindSafe(|| {
+            let rejected = flui_foundation::panic::catch(|| {
                 let _guard = RejectDuringUnwind {
                     handle: a_handle.clone(),
                     drops: Arc::clone(&unwind_drops),
                 };
                 panic!("unrelated outer rejection unwind");
-            }));
+            });
             assert!(rejected.is_err());
             assert_eq!(unwind_drops.load(Ordering::Relaxed), 2);
         }
@@ -1288,18 +1285,19 @@ pub(crate) fn run_presentation_close_child(kind: &str) {
                 drop(self.0.take());
             }
         }
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let outcome = flui_foundation::panic::catch(|| {
             if outer_unwind {
                 let _close = CloseDuringUnwind(Some(ui_runtime));
                 panic!("outer unwind remains authoritative");
             }
             drop(ui_runtime);
-        }));
+        });
         let payload = outcome.expect_err("whole ui_runtime keeps the lifecycle failure");
         let actual = payload
+            .payload()
             .downcast_ref::<String>()
             .map(String::as_str)
-            .or_else(|| payload.downcast_ref::<&str>().copied());
+            .or_else(|| payload.payload().downcast_ref::<&str>().copied());
         assert!(
             actual.is_some_and(|message| message.contains(if outer_unwind {
                 "outer unwind remains authoritative"
@@ -1363,14 +1361,12 @@ pub(crate) fn run_presentation_close_child(kind: &str) {
                 self.0.close_presentation_entered(self.1);
             }
         }
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             let _close = CloseEnteredDuringUnwind(&mut ui_runtime, a);
             panic!("outer unwind remains authoritative");
-        }))
+        })
     } else {
-        catch_unwind(AssertUnwindSafe(|| {
-            ui_runtime.close_presentation_entered(a)
-        }))
+        flui_foundation::panic::catch(|| ui_runtime.close_presentation_entered(a))
     };
     if let Some(entry) = rejected_member {
         CLOSE_REENTRY.with(|hook| hook.borrow_mut().take());
@@ -1399,9 +1395,10 @@ pub(crate) fn run_presentation_close_child(kind: &str) {
             let payload = outcome.expect_err("the original close failure propagates");
             // assert! formats its failure as a String on the host toolchain.
             let actual = payload
+                .payload()
                 .downcast_ref::<String>()
                 .map(String::as_str)
-                .or_else(|| payload.downcast_ref::<&str>().copied());
+                .or_else(|| payload.payload().downcast_ref::<&str>().copied());
             assert!(
                 actual.is_some_and(|actual| actual.contains(message)),
                 "first failure must remain authoritative: {actual:?}"
@@ -1762,10 +1759,10 @@ fn failing_teardown_runtime() -> UiRuntime {
 /// terminal at loop exit), and the process does not abort.
 fn a_failing_dispose_and_future_drop_do_not_abort() {
     let ui_runtime = failing_teardown_runtime();
-    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(ui_runtime)));
+    let dropped = flui_foundation::panic::catch(|| drop(ui_runtime));
     let failure = dropped.expect_err("a contained teardown failure is the drop's");
     assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
+        failure.text(),
         Some("a pending future's destructor failed"),
         "the first contained failure, the future's, is the drop's"
     );
@@ -1782,21 +1779,18 @@ fn a_failing_dispose_and_future_drop_do_not_abort() {
 /// outer failure is the one that unwinds.
 fn a_runtime_dropped_inside_an_unwind_destroys_its_values() {
     let ui_runtime = failing_teardown_runtime();
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+    let unwound = flui_foundation::panic::catch(move || {
         let _held = ui_runtime;
         panic!("outer failure");
-    }));
+    });
     let payload = unwound.expect_err("the outer failure unwound");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*payload),
-        Some("outer failure")
-    );
+    assert_eq!(payload.text(), Some("outer failure"));
     assert_eq!(
         FUTURES_DROPPED.load(std::sync::atomic::Ordering::SeqCst),
         1,
         "the pending future was dropped once inside the unwind"
     );
-    flui_foundation::panic::discard_payload(payload);
+    drop(payload);
 }
 
 /// A runtime whose drop raises a failure, a post-frame capture's, while a
@@ -1826,13 +1820,10 @@ fn a_queued_command_outliving_a_teardown_failure_does_not_abort() {
             let _ = &capture;
         })
         .expect("the callback is queued");
-    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(ui_runtime)));
+    let dropped = flui_foundation::panic::catch(|| drop(ui_runtime));
     let payload = dropped.expect_err("the runtime's drop raised its first failure");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*payload),
-        Some("post-frame capture failed")
-    );
-    flui_foundation::panic::discard_payload(payload);
+    assert_eq!(payload.text(), Some("post-frame capture failed"));
+    drop(payload);
 }
 
 /// The teardown rows that would abort a process when broken, each run in a
@@ -1892,15 +1883,12 @@ fn a_close_that_holds_a_failure_detaches_once() {
     let held: Box<dyn std::any::Any + Send> = Box::new("presentation retirement failed");
     let mut held_failure = flui_foundation::panic::FirstPanic::new();
     held_failure.record(held);
-    let closed = catch_unwind(AssertUnwindSafe(|| {
+    let closed = flui_foundation::panic::catch(|| {
         ui_runtime.close_presentation_after_failure(a, held_failure)
-    }));
+    });
     let payload = closed.expect_err("the close resumes the failure it holds");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*payload),
-        Some("presentation retirement failed")
-    );
-    flui_foundation::panic::discard_payload(payload);
+    assert_eq!(payload.text(), Some("presentation retirement failed"));
+    drop(payload);
     assert_eq!(
         observer.0.get(),
         1,
@@ -1941,8 +1929,8 @@ impl Drop for SendsOnDrop {
             let _ = &held;
         }) {
             WRITE_REFUSED.store(true, std::sync::atomic::Ordering::SeqCst);
-            if let Err(dropped) = catch_unwind(AssertUnwindSafe(|| drop(refused))) {
-                flui_foundation::panic::discard_payload(dropped);
+            if let Err(dropped) = flui_foundation::panic::catch(|| drop(refused)) {
+                drop(dropped);
             }
         }
         panic!("handler capture failed");
@@ -1968,11 +1956,8 @@ fn a_handler_capture_sending_on_drop_is_refused() {
             let _ = &capture;
         },
     )));
-    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(ui_runtime)));
+    let dropped = flui_foundation::panic::catch(|| drop(ui_runtime));
     let payload = dropped.expect_err("the runtime's drop raised the capture's failure");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*payload),
-        Some("handler capture failed")
-    );
+    assert_eq!(payload.text(), Some("handler capture failed"));
     assert!(WRITE_REFUSED.load(std::sync::atomic::Ordering::SeqCst));
 }

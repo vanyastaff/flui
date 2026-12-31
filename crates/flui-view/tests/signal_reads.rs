@@ -358,16 +358,13 @@ pub(crate) fn owner_release_commits_the_batch_before_the_first_destructor_failur
         },
     );
     let tail = graph.signal_owned_by(element, Tail(Rc::clone(&tail_drops)));
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         owners
             .tree
             .remove(element, &mut owners.build_owner.element_owner_mut());
-    }))
+    })
     .expect_err("the first destructor failure propagates");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*failure),
-        Some("first release destructor")
-    );
+    assert_eq!(failure.text(), Some("first release destructor"));
     assert_eq!(
         (drops.get(), tail_drops.get()),
         (1, 1),
@@ -481,14 +478,15 @@ pub(crate) fn owner_release_refuses_signals_its_destructors_reintroduce() {
             attempts: Rc::clone(&attempts),
         },
     );
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         owners
             .tree
             .remove(element, &mut owners.build_owner.element_owner_mut());
-    }))
+    })
     .expect_err("the refused recreation propagates from the destructor");
     assert!(
-        flui_foundation::panic::payload_text(&*failure)
+        failure
+            .text()
             .is_some_and(|text| text.starts_with("Reactive::signal_owned_by")),
         "the refusal is the reported failure"
     );
@@ -620,15 +618,15 @@ pub(crate) fn a_panicking_refusal_diagnostic_cannot_unwind_into_a_retained_value
     );
     let subscriber = tracing_subscriber::registry().with(HostileSignalsLayer);
     let failure = tracing::subscriber::with_default(subscriber, || {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             owners
                 .tree
                 .remove(element, &mut owners.build_owner.element_owner_mut());
-        }))
+        })
     })
     .expect_err("the subscriber's panic propagates from the release");
     assert_eq!(
-        failure.downcast_ref::<&str>(),
+        failure.payload().downcast_ref::<&str>(),
         Some(&"hostile signals subscriber"),
         "the subscriber's panic is the reported failure, not a second refusal"
     );
@@ -714,14 +712,14 @@ pub(crate) fn a_partially_committed_panicking_update_rebuilds_its_mounted_reader
     laid.pump_widget(root);
     laid.pump_for(FRAME);
 
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let outcome = flui_foundation::panic::catch(|| {
         writer.write(|ctx| {
             signal.update(ctx, |value| {
                 *value = 9;
                 panic!("update probe");
             })
         })
-    }));
+    });
     assert!(outcome.is_err());
     assert_eq!(signal.peek(&graph, |value| *value), Ok(9));
 
@@ -794,15 +792,12 @@ fn released_loan_case(case: &str) {
         let writer = owner.writer_source();
         let drops = Rc::new(Cell::new(0));
         let signal = graph.signal(Counted(Rc::clone(&drops)));
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             let _release = ReleaseOnUnwind(graph.clone(), signal.slot());
             panic!("primary release failure");
-        }))
+        })
         .expect_err("the primary panic propagates");
-        assert_eq!(
-            flui_foundation::panic::payload_text(&*failure),
-            Some("primary release failure")
-        );
+        assert_eq!(failure.text(), Some("primary release failure"));
         assert_eq!(
             drops.get(),
             1,
@@ -860,7 +855,7 @@ fn released_loan_case(case: &str) {
     let capture_drops = Rc::new(Cell::new(0));
     let capture = Bomb(Rc::clone(&capture_drops), true);
     let callback_graph = graph.clone();
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         if update {
             writer.write(move |ctx| {
                 signal.update(ctx, move |_| {
@@ -876,10 +871,10 @@ fn released_loan_case(case: &str) {
                 assert!(!callback_fails, "primary callback failure");
             })
         }
-    }))
+    })
     .expect_err("callback failed");
     assert_eq!(
-        flui_foundation::panic::payload_text(&*failure),
+        failure.text(),
         Some(if callback_fails {
             "primary callback failure"
         } else {
@@ -1635,14 +1630,14 @@ pub(crate) fn a_tracked_update_that_panics_marks_the_fields_it_borrowed() {
     let readers = [&of_name, &of_agree];
     mount_readers(&mut laid, &readers);
 
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         writer.write(|ctx| {
             form.update(ctx, |form| {
                 form.set(Form::FIELD_NAME, "Ada".to_owned());
                 panic!("an authored update failure");
             })
         })
-    }));
+    });
     assert!(failure.is_err(), "the update's panic resumes");
     assert_eq!(
         form.peek(&graph, |form| form.name.clone()),

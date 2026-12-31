@@ -182,7 +182,7 @@ fn stopping_the_realm_mid_animation_cancels_every_run() {
         assert!(first.controller.value() > 0.0 && first.controller.is_animating());
         assert!(next.controller.value() > 0.0 && next.controller.is_animating());
         let mut runtime = Some(runtime);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             if incoming {
                 let _unwinding_runtime = runtime.take();
                 std::panic::panic_any("outer runtime shutdown");
@@ -196,7 +196,7 @@ fn stopping_the_realm_mid_animation_cancels_every_run() {
             } else {
                 drop(runtime.take());
             }
-        }));
+        });
         let expected_failure = if incoming {
             Some("outer runtime shutdown")
         } else {
@@ -204,7 +204,10 @@ fn stopping_the_realm_mid_animation_cancels_every_run() {
         };
         assert_eq!(result.is_err(), expected_failure.is_some());
         if let Err(failure) = result {
-            assert_eq!(failure.downcast_ref::<&str>().copied(), expected_failure);
+            assert_eq!(
+                failure.payload().downcast_ref::<&str>().copied(),
+                expected_failure
+            );
         }
         assert!(first.registry.is_empty(), "primary seat is withdrawn");
         assert!(matches!(
@@ -503,10 +506,12 @@ fn native_close_failure_preserves_first_error_and_does_not_restore_the_runtime()
     let closing = owner
         .presentation_dispatcher(address)
         .expect("close authority");
-    let failure =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| closing.close(&effects)))
-            .expect_err("first failure resumes");
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"native retirement"));
+    let failure = flui_foundation::panic::catch(|| closing.close(&effects))
+        .expect_err("first failure resumes");
+    assert_eq!(
+        failure.payload().downcast_ref::<&str>(),
+        Some(&"native retirement")
+    );
     assert_eq!(owner.runtime_count(), 0);
     assert_eq!(closing.close(&effects), Err(DispatchError::UnknownRuntime));
     let next = owner
@@ -566,16 +571,16 @@ fn a_runtime_dropped_during_an_unwind_skips_dispose() {
             .expect("mount dispose probe");
         let id = runtime.presentation_id();
         runtime.enter(|runtime| runtime.presentation_widgets_for_test(id).draw_frame());
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let result = flui_foundation::panic::catch(move || {
             let _runtime = runtime;
             if incoming {
                 std::panic::panic_any("outer runtime shutdown");
             }
-        }));
+        });
         if incoming {
             let failure = result.expect_err("the outer failure unwinds");
             assert_eq!(
-                failure.downcast_ref::<&str>().copied(),
+                failure.payload().downcast_ref::<&str>().copied(),
                 Some("outer runtime shutdown")
             );
             assert_eq!(disposed.get(), 0, "no dispose runs during an unwind");

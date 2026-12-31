@@ -1598,13 +1598,13 @@ fn retained_deadline_failure_case(background: bool, fail_query: bool) {
         ),
         &member,
     );
-    let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let attempt = flui_foundation::panic::catch(|| {
         if background {
             runtime.pump_background();
         } else {
             let _ = runtime.pump(&mut clock, &mut sink);
         }
-    }));
+    });
     assert_eq!(
         effects.get(),
         1,
@@ -2793,9 +2793,7 @@ fn sampling_report_replacement_case(late_preparation: bool) {
         }
     }));
     clock.advance(Duration::from_millis(20));
-    let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        runtime.pump(&mut clock, &mut sink)
-    }));
+    let attempt = flui_foundation::panic::catch(|| runtime.pump(&mut clock, &mut sink));
     let _ = attempt.expect("sampling report delivery cannot escape the pump");
     assert!(!armed.get(), "the actual animation listener failed");
     assert_eq!(
@@ -3140,7 +3138,6 @@ fn invalid_authored_text_waits_for_changed_input_and_then_presents() {
 #[test]
 fn stalled_text_sizing_deferred_grant_panic_does_not_deadlock_owner_host() {
     use std::cell::{Cell, RefCell};
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
     use std::time::Duration;
 
@@ -3267,9 +3264,7 @@ fn stalled_text_sizing_deferred_grant_panic_does_not_deadlock_owner_host() {
         .clock
         .borrow_mut()
         .advance(Duration::from_millis(100));
-    let failed = catch_unwind(AssertUnwindSafe(|| {
-        dispatcher.deliver(crate::VSYNC, &effects)
-    }));
+    let failed = flui_foundation::panic::catch(|| dispatcher.deliver(crate::VSYNC, &effects));
     assert!(grant_ran.get(), "setup: deferred grant ran on stall");
     assert!(failed.is_err(), "deferred grant panic propagates");
 

@@ -2,10 +2,9 @@
 //! owns something, and the view drops with the element (ADR-0541 §1).
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
-use flui_foundation::panic::payload_text;
+use flui_foundation::panic::CaughtPanic;
 use flui_foundation::{ChangeNotifier, Listenable};
 use flui_objects::RenderSizedBox;
 use flui_rendering::RenderUpdateImpact;
@@ -231,17 +230,16 @@ fn remove_view(
     owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
     owner.build_scope(&mut tree);
     assert_eq!(*log.borrow(), [""; 0], "nothing drops while it is mounted");
-    let removed = catch_unwind(AssertUnwindSafe(|| {
-        tree.remove(root, &mut owner.element_owner_mut())
-    }));
+    let removed =
+        flui_foundation::panic::catch(|| tree.remove(root, &mut owner.element_owner_mut()));
     let in_removal = log.borrow().clone();
     let raised = removed
         .as_ref()
         .err()
-        .and_then(|payload| payload_text(&**payload))
+        .and_then(CaughtPanic::text)
         .map(str::to_owned);
     while let Some(element) = owner.take_retired() {
-        drop(catch_unwind(AssertUnwindSafe(|| drop(element))));
+        drop(flui_foundation::panic::catch(|| drop(element)));
     }
     let at_the_end = log.borrow().clone();
     (in_removal, raised, at_the_end)

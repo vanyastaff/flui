@@ -290,14 +290,11 @@ fn a_sink_that_panics_handing_out_gpu_times_still_gets_its_retry() {
     let mut now = web_time::Instant::now();
 
     now += std::time::Duration::from_millis(16);
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         runtime.pump(&mut flui_runtime::pump::SampledClock(now), &mut sink)
-    }));
+    });
     let payload = failure.expect_err("the sink's panic resumes after the frame");
-    assert_eq!(
-        flui_foundation::panic::payload_text(payload.as_ref()),
-        Some("the sink's GPU times failed")
-    );
+    assert_eq!(payload.text(), Some("the sink's GPU times failed"));
     assert_eq!(sink.submitted, 1);
 
     now += std::time::Duration::from_millis(16);

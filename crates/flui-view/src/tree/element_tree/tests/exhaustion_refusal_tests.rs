@@ -2,8 +2,6 @@
 //! §3): the preflight peek happens before any teardown runs, the occupant
 //! stays live, and the refusal does not expose the slot to the next insert.
 
-use std::panic::AssertUnwindSafe;
-
 use super::*;
 
 /// A slot's terminal seed: only this injection is private; refusal and reuse
@@ -60,14 +58,15 @@ fn exhausted_generation_refuses_removal(mode: u8) {
         .expect("root")
         .set_child_ids(&[candidate]);
     for _ in 0..2 {
-        let failure = std::panic::catch_unwind(AssertUnwindSafe(|| match mode {
+        let failure = flui_foundation::panic::catch(|| match mode {
             0 => tree.remove(candidate, &mut owner.element_owner_mut()),
             1 => tree.remove_finalized(candidate, &mut owner.element_owner_mut()),
             _ => tree.discard_unannounced(candidate, &mut owner.element_owner_mut()),
-        }))
+        })
         .expect_err("exhausted removal must refuse");
         assert!(
-            flui_foundation::panic::payload_text(&*failure)
+            failure
+                .text()
                 .expect("generation failure text")
                 .contains("exhausted its generations")
         );
@@ -145,12 +144,13 @@ fn exhausted_subtree_refuses_before_teardown(target: usize, mode: SubtreeRemoval
         tree.get_mut(child).expect("child").parent = Some(parent);
     }
     for _ in 0..2 {
-        let failure = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             tree.remove_subtree(root, &mut owner.element_owner_mut(), mode);
-        }))
+        })
         .expect_err("whole subtree retirement must refuse");
         assert!(
-            flui_foundation::panic::payload_text(&*failure)
+            failure
+                .text()
                 .expect("generation refusal")
                 .contains("exhausted its generations")
         );
@@ -257,13 +257,13 @@ fn exhausted_wrapper_refuses_before_keyed_descendant_deactivation() {
         .set_child_ids(&[keyed]);
     tree.get_mut(keyed).expect("keyed").set_child_ids(&[leaf]);
     for _ in 0..2 {
-        std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let _ = flui_foundation::panic::catch(|| {
             tree.remove_subtree(
                 wrapper,
                 &mut owner.element_owner_mut(),
                 SubtreeRemoval::DeactivateKeyed,
             );
-        }))
+        })
         .expect_err("wrapper refuses before any keyed detach");
         assert_eq!(tree.get(parent).expect("parent").child_ids(), &[wrapper]);
         assert_eq!(tree.get(wrapper).expect("wrapper").child_ids(), &[keyed]);

@@ -367,8 +367,6 @@ fn runtime_with_a_panicking_render_object(
 /// the runtime is gone.
 #[test]
 fn a_render_object_that_panics_while_read_answers_platform_before_the_owner_resumes() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
     let (ui_runtime, window, panics) =
         runtime_with_a_panicking_render_object(Arc::new(|| {}), Asked::Kind);
 
@@ -379,7 +377,7 @@ fn a_render_object_that_panics_while_read_answers_platform_before_the_owner_resu
         InspectParams::new(window_id(&ui_runtime)),
     )
     .expect("the inbox has room");
-    let unwound = catch_unwind(AssertUnwindSafe(|| ui_runtime.drain_commands()));
+    let unwound = flui_foundation::panic::catch(|| ui_runtime.drain_commands());
     panics.store(false, Ordering::SeqCst);
     assert!(unwound.is_err(), "the panic continues on the owner");
     let failed = reply
@@ -454,8 +452,6 @@ fn a_withdrawn_layout_has_no_places() {
 /// that fails does not replace it. With nothing queued the owner is not woken.
 #[test]
 fn an_agent_job_that_panics_wakes_the_owner_for_its_queued_tail_and_stays_first() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
     for (queued_behind, wakes_expected) in [(true, 1), (false, 0)] {
         let wakes = Arc::new(AtomicUsize::new(0));
         let wake_fails = Arc::new(AtomicBool::new(false));
@@ -482,12 +478,12 @@ fn an_agent_job_that_panics_wakes_the_owner_for_its_queued_tail_and_stays_first(
         wake_fails.store(true, Ordering::SeqCst);
         let before = wakes.load(Ordering::SeqCst);
 
-        let unwound = catch_unwind(AssertUnwindSafe(|| ui_runtime.drain_commands()));
+        let unwound = flui_foundation::panic::catch(|| ui_runtime.drain_commands());
         panics.store(false, Ordering::SeqCst);
 
         let payload = unwound.expect_err("the job's panic continues on the owner");
         assert_eq!(
-            flui_foundation::panic::payload_text(&*payload),
+            payload.text(),
             Some("a render object that cannot answer Kind"),
             "the job's panic, not the wake's (queued behind: {queued_behind})"
         );
@@ -790,8 +786,6 @@ fn a_layer_read_of_a_skipped_frame_asks_for_another_scene() {
 /// take the replies behind it with it.
 #[test]
 fn every_reply_is_attempted_and_the_first_panic_is_returned() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
     use super::super::agent_inspect::deliver_each;
 
     let mut seen = Vec::new();
@@ -803,12 +797,18 @@ fn every_reply_is_attempted_and_the_first_panic_is_returned() {
     .into_payload()
     .expect("a panic was returned");
     assert_eq!(seen, [1, 2, 3], "every reply was attempted");
-    let message = catch_unwind(AssertUnwindSafe(|| std::panic::resume_unwind(panicked)))
+    let message = flui_foundation::panic::catch(|| std::panic::resume_unwind(panicked))
         .expect_err("it resumes");
     let message = message
+        .payload()
         .downcast_ref::<String>()
         .cloned()
-        .or_else(|| message.downcast_ref::<&str>().map(ToString::to_string))
+        .or_else(|| {
+            message
+                .payload()
+                .downcast_ref::<&str>()
+                .map(ToString::to_string)
+        })
         .unwrap_or_default();
     assert!(message.contains("the first receiver panics"), "{message}");
 }
@@ -864,8 +864,6 @@ fn with_panicking_subscriber<R>(needles: &'static [&'static str], run: impl FnOn
 /// receiver whose trace a subscriber refuses) must not leave the layer read behind it unanswered.
 #[test]
 fn a_reply_that_panics_while_a_window_closes_does_not_strand_its_layer_read() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
     use flui_protocol::{locator::Locator, wait::Condition, wait::WaitParams};
 
     let mut ui_runtime = UiRuntime::for_test();
@@ -888,9 +886,7 @@ fn a_reply_that_panics_while_a_window_closes_does_not_strand_its_layer_read() {
     assert!(parked.try_take().is_none());
 
     let closed = with_panicking_subscriber(&["nobody waits for"], || {
-        catch_unwind(AssertUnwindSafe(|| {
-            ui_runtime.close_presentation_entered(second)
-        }))
+        flui_foundation::panic::catch(|| ui_runtime.close_presentation_entered(second))
     });
     assert!(closed.is_err(), "the trace's panic continues");
     let error = parked
@@ -904,8 +900,6 @@ fn a_reply_that_panics_while_a_window_closes_does_not_strand_its_layer_read() {
 /// the layer reads staged for it: they are answered before anything else that can panic.
 #[test]
 fn a_panic_after_the_scene_is_shown_does_not_strand_its_layer_read() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
     let (ui_runtime, window) = shown();
     let mut parked = park_layers(
         &ui_runtime,
@@ -914,9 +908,9 @@ fn a_panic_after_the_scene_is_shown_does_not_strand_its_layer_read() {
     );
 
     let unwound = with_panicking_subscriber(&["tree_revision_committed"], || {
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             frame(&ui_runtime, &mut ScriptedSink::always_presents());
-        }))
+        })
     });
     assert!(unwound.is_err(), "the trace's panic continues");
     parked
@@ -929,8 +923,6 @@ fn a_panic_after_the_scene_is_shown_does_not_strand_its_layer_read() {
 /// parked again for the next scene, not left staged or dropped.
 #[test]
 fn a_sink_that_panics_on_submit_leaves_the_layer_reads_parked_for_the_next_scene() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
     let (ui_runtime, window) = shown();
     let mut parked = park_layers(
         &ui_runtime,
@@ -939,7 +931,7 @@ fn a_sink_that_panics_on_submit_leaves_the_layer_reads_parked_for_the_next_scene
     );
 
     let mut panicking = ScriptedSink::new(|_, _| panic!("a sink that cannot submit"));
-    let unwound = catch_unwind(AssertUnwindSafe(|| frame(&ui_runtime, &mut panicking)));
+    let unwound = flui_foundation::panic::catch(|| frame(&ui_runtime, &mut panicking));
     assert!(unwound.is_err(), "the sink's panic continues");
 
     let presentation = ui_runtime
@@ -956,8 +948,6 @@ fn a_sink_that_panics_on_submit_leaves_the_layer_reads_parked_for_the_next_scene
 /// resumes; the second does not replace it.
 #[test]
 fn the_first_panic_after_a_shown_scene_is_the_one_that_resumes() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
     use crate::sink::SubmitVerdict;
 
     let (ui_runtime, window) = shown();
@@ -974,15 +964,21 @@ fn the_first_panic_after_a_shown_scene_is_the_one_that_resumes() {
 
     let unwound =
         with_panicking_subscriber(&["nobody waits for", "tree_revision_committed"], || {
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 frame(&ui_runtime, &mut sink);
-            }))
+            })
         })
         .expect_err("the traces' panics continue");
     let message = unwound
+        .payload()
         .downcast_ref::<String>()
         .cloned()
-        .or_else(|| unwound.downcast_ref::<&str>().map(ToString::to_string))
+        .or_else(|| {
+            unwound
+                .payload()
+                .downcast_ref::<&str>()
+                .map(ToString::to_string)
+        })
         .unwrap_or_default();
     assert!(
         message.contains("nobody waits for"),
@@ -1067,8 +1063,6 @@ impl tracing::Subscriber for PanicsOnSpanExit {
 /// Fails when the span's teardown replaces the sink's verdict with its panic.
 #[test]
 fn a_subscriber_that_panics_as_the_submit_span_closes_does_not_lose_the_verdict() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
     let (ui_runtime, window) = shown();
     let mut parked = park_layers(
         &ui_runtime,
@@ -1079,9 +1073,9 @@ fn a_subscriber_that_panics_as_the_submit_span_closes_does_not_lose_the_verdict(
     let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let unwound = tracing::subscriber::with_default(PanicsOnSpanExit("submit"), || {
         tracing::callsite::rebuild_interest_cache();
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             frame(&ui_runtime, &mut ScriptedSink::always_presents());
-        }))
+        })
     });
     assert!(unwound.is_err(), "the subscriber's panic continues");
     parked

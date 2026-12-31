@@ -270,7 +270,6 @@ pub(crate) fn the_pipeline_and_the_vsync_share_the_presentation_ratio() {
     use crate::owner::WindowObservation;
     use flui_foundation::PresentationAddress;
     use flui_foundation::geometry::{DevicePixelRatio, Size, WindowMetrics};
-    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     let ratio = |value: f64| DevicePixelRatio::try_new(value).expect("a ratio in range");
     let shared = |ui_runtime: &UiRuntime, id: PresentationId| {
@@ -331,13 +330,13 @@ pub(crate) fn the_pipeline_and_the_vsync_share_the_presentation_ratio() {
     );
 
     // A surface resize that panics leaves both at the old ratio.
-    let failed = catch_unwind(AssertUnwindSafe(|| {
+    let failed = flui_foundation::panic::catch(|| {
         ui_runtime.apply_window_observation(
             address,
             WindowObservation::Metrics(metrics(1.5)),
             &|_| panic!("surface resize failure"),
         );
-    }));
+    });
     assert!(failed.is_err(), "the resize failure resumes");
     assert_eq!(shared(&ui_runtime, second), ratio(3.0));
 }

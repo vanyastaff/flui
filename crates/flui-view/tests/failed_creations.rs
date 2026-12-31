@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use flui_foundation::Leaf;
 use flui_foundation::geometry::Size;
 use flui_foundation::inspect::{Fields, Inspect};
-use flui_foundation::panic::payload_text;
 use flui_interaction::pointer::{InteractionLane, PointerTarget};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::context::BoxLayoutContext;
@@ -195,8 +194,7 @@ fn a_creation_that_fails_leaves_no_target() {
                 };
                 let mut built = Ok(());
                 with_a_subscriber_that_fails_at(told_of_it, || {
-                    built =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()));
+                    built = flui_foundation::panic::catch(|| trees.build());
                 });
                 wake_panics.store(false, Ordering::Relaxed);
 
@@ -210,7 +208,7 @@ fn a_creation_that_fails_leaves_no_target() {
                 if host_fails {
                     assert!(told.load(Ordering::Relaxed), "the object was created");
                     let payload = built.expect_err("the panic of the host goes on");
-                    assert_eq!(payload_text(payload.as_ref()), Some("the host cannot wake"));
+                    assert_eq!(payload.text(), Some("the host cannot wake"));
                     assert!(records.is_empty(), "the view did not fail: {records:?}");
                     continue;
                 }

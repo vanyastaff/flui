@@ -2,8 +2,6 @@
 //! subscriber is user code and is contained too, so the session end goes on
 //! to its next step and the platform gets its answer.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
 use flui_runtime::owner_turn::SessionEndStep;
 
 /// A log subscriber that fails on every event, as a faulty one does.
@@ -46,7 +44,7 @@ fn a_step_report_contains_its_subscriber() {
     ] {
         let payload: Box<dyn std::any::Any + Send> = Box::new("a step panicked");
         assert!(
-            catch_unwind(AssertUnwindSafe(|| step.log(payload))).is_ok(),
+            flui_foundation::panic::catch(|| step.log(payload)).is_ok(),
             "{step:?}: the report returns"
         );
     }

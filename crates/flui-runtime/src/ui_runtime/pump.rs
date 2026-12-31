@@ -31,7 +31,7 @@ pub(super) fn rejected_nested_pump_preserves_outer_commits_and_animation_time() 
         LockGrant, LockOutcome, LockTiming, TextStore, TextStoreError,
     };
     use flui_view::SignalWriteExt as _;
-    use std::{cell::Cell, panic::AssertUnwindSafe, rc::Rc, sync::Arc, time::Duration};
+    use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
     let input: Rc<dyn flui_platform::PlatformTextInput> =
         Rc::new(flui_native::testing::FakeTextInput::new());
@@ -88,17 +88,20 @@ pub(super) fn rejected_nested_pump_preserves_outer_commits_and_animation_time() 
                 ),
                 Ok(LockOutcome::Deferred),
             );
-            let nested = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let nested = flui_foundation::panic::catch(|| {
                 runtime.pump_entered(
                     &mut crate::pump::SampledClock(first + Duration::from_secs(5)),
                     &mut crate::testing::ScriptedSink::always_presents(),
                 )
-            }));
+            });
             let failure = nested.expect_err("recursive runtime execution is refused");
             assert!(
-                failure.downcast_ref::<String>().is_some_and(|message| {
-                    message.contains("must admit its frame transaction")
-                }),
+                failure
+                    .payload()
+                    .downcast_ref::<String>()
+                    .is_some_and(|message| {
+                        message.contains("must admit its frame transaction")
+                    }),
                 "the runtime maps owner admission refusal to its invariant failure",
             );
             assert_eq!(observed_grants.get(), 0, "rejection runs no commit anchor");

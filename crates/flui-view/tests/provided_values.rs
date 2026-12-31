@@ -1048,9 +1048,9 @@ pub(crate) fn a_replaced_value_that_panics_in_drop_keeps_its_notification() {
         assert_eq!(probe.tone.get(), Some(1), "{name}: published");
 
         armed.set(true);
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let unwound = flui_foundation::panic::catch(|| {
             frames.update(&view(2));
-        }));
+        });
         assert!(unwound.is_err(), "{name}: the root's failure unwinds");
         let _ = frames.owner.borrow_mut().take_recovered_panics();
         frames.update(&view(2));
@@ -1139,7 +1139,7 @@ pub(crate) fn a_failure_after_provide_ends_the_build_phase() {
     let signal = frames.owner.borrow().signal_graph().signal(0u32);
     let writer = frames.owner.borrow().writer_source();
     let armed = Rc::new(Cell::new(false));
-    let mounted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let mounted = flui_foundation::panic::catch(|| {
         frames.mounted(
             &Group(vec![
                 Brittle {
@@ -1149,7 +1149,7 @@ pub(crate) fn a_failure_after_provide_ends_the_build_phase() {
             ])
             .boxed(),
         )
-    }));
+    });
     assert!(!armed.get(), "the authored failure fired");
     drop(mounted);
     writer

@@ -3,13 +3,11 @@
 //! idle, where its host composes none.
 
 use std::cell::Cell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use flui_foundation::panic::payload_text;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::testing::{CountingWaker, panicking_waker};
 use flui_foundation::trail::Trail;
@@ -888,7 +886,7 @@ fn a_turn_s_end_answers_settled_waits_behind_the_turn_s_first_failure() {
         until.register(&panicking_waker(WAKER_PANIC));
 
         armed.store(row.turn_fails, Ordering::SeqCst);
-        let turn = catch_unwind(AssertUnwindSafe(|| runtime.drain_owner_inbox()));
+        let turn = flui_foundation::panic::catch(|| runtime.drain_owner_inbox());
         armed.store(false, Ordering::SeqCst);
 
         match turn {
@@ -904,7 +902,7 @@ fn a_turn_s_end_answers_settled_waits_behind_the_turn_s_first_failure() {
                     row.name
                 );
                 assert_eq!(
-                    payload_text(&*payload),
+                    payload.text(),
                     Some("host wake 1"),
                     "{}: the turn's own failure, the first",
                     row.name
@@ -989,9 +987,9 @@ fn a_settlement_answers_settled_waits_behind_its_own_first_failure() {
         // The settlement comes past the wait's deadline.
         clock.advance(Duration::from_millis(20));
         armed.store(row.settlement_fails, Ordering::SeqCst);
-        let settled = catch_unwind(AssertUnwindSafe(|| {
+        let settled = flui_foundation::panic::catch(|| {
             runtime.settle_frame(FrameSettlement::new(address, epoch, row.verdict))
-        }));
+        });
         armed.store(false, Ordering::SeqCst);
 
         match settled {
@@ -1010,7 +1008,7 @@ fn a_settlement_answers_settled_waits_behind_its_own_first_failure() {
                     row.name
                 );
                 assert_eq!(
-                    payload_text(&*payload),
+                    payload.text(),
                     Some("host wake 1"),
                     "{}: the settlement's own failure, the first",
                     row.name

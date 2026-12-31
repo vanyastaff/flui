@@ -588,16 +588,16 @@ pub(crate) fn ending_a_surfaces_input_asks_for_a_frame_and_raises_a_handler_pani
         ui_runtime.enter(|ui_runtime| {
             ui_runtime.handle_input_on(id, surface, PlatformInput::Pointer(down));
         });
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             if release {
                 ui_runtime.release_surface(id, embedded)
             } else {
                 ui_runtime.rebind_surface(id, embedded, root)
             }
-        }));
+        });
         let payload = failure.expect_err("the cancel handler's failure is raised");
         assert_eq!(
-            flui_foundation::panic::payload_text(&*payload),
+            payload.text(),
             Some("cancel handler failed"),
             "release {release}"
         );

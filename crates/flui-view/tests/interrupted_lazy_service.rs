@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use flui_foundation::ElementId;
 use flui_foundation::geometry::Size;
-use flui_foundation::panic::payload_text;
 use flui_objects::{RenderConstrainedBox, RenderSizedBox};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
@@ -91,11 +90,8 @@ pub(crate) fn viewport(count: usize, item: impl Fn(usize) -> BoxedView + 'static
 /// The message of the panic that leaves `frame`.
 #[track_caller]
 fn failure(frame: impl FnOnce()) -> String {
-    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(frame))
-        .expect_err("the panic goes on");
-    payload_text(payload.as_ref())
-        .expect("a panic with a message")
-        .to_owned()
+    let payload = flui_foundation::panic::catch(frame).expect_err("the panic goes on");
+    payload.text().expect("a panic with a message").to_owned()
 }
 
 fn standing(list: &LazyList) -> Vec<(usize, ElementId)> {

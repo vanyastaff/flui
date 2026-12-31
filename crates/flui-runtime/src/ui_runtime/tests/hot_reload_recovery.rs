@@ -2,7 +2,6 @@
 //! must not strand an already accepted command behind the reload.
 use super::*;
 use flui_protocol::{error::ErrorCode, method, tree::ReadParams};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 fn reload_failure(failures: usize, fail_reassemble: bool) {
     let failures_left = Arc::new(AtomicUsize::new(0));
@@ -40,17 +39,17 @@ fn reload_failure(failures: usize, fail_reassemble: bool) {
     let _ = ui_runtime.take_redraw_request();
     let before = delivered.load(Ordering::Relaxed);
     failures_left.store(failures, Ordering::Relaxed);
-    let payload = catch_unwind(AssertUnwindSafe(|| ui_runtime.drain_commands()))
+    let payload = flui_foundation::panic::catch(|| ui_runtime.drain_commands())
         .expect_err("reload wake failed");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&if fail_reassemble {
             "reassemble first"
         } else {
             "reload wake first"
         })
     );
-    flui_foundation::panic::discard_payload(payload);
+    drop(payload);
     assert!(
         tail.try_take().is_none(),
         "the failure leaves the accepted FIFO tail queued"

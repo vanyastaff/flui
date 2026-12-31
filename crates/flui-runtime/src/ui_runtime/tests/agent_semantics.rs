@@ -3,7 +3,6 @@
 //! the read is served at a drain, an action reaches the widget's own handler,
 //! and every failure answers the agent with its code.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicU32;
 
 use super::LeasedWindow;
@@ -474,9 +473,8 @@ fn a_panic_while_resolving_is_not_reported_as_the_handlers() {
         .call::<method::ElementPerformAction>(act_params(&window, button, ActionName::Invoke))
         .expect("the inbox has room");
     let pipeline = ui_runtime.pipeline_for_test();
-    let unwound = catch_unwind(AssertUnwindSafe(|| {
-        pipeline.with_mut(|_| ui_runtime.drain_commands())
-    }));
+    let unwound =
+        flui_foundation::panic::catch(|| pipeline.with_mut(|_| ui_runtime.drain_commands()));
     assert!(
         unwound.is_err(),
         "resolving against a borrowed pipeline panics"
@@ -603,10 +601,10 @@ fn a_panicking_handler_fails_its_act_reply_first_and_the_queued_read_is_served_n
         .expect("the inbox has room");
     let wakes_before = wakes.load(Ordering::Relaxed);
 
-    let unwound = catch_unwind(AssertUnwindSafe(|| ui_runtime.drain_commands()))
+    let unwound = flui_foundation::panic::catch(|| ui_runtime.drain_commands())
         .expect_err("the handler's panic escapes the drain");
     assert_eq!(
-        unwound.downcast_ref::<&str>().copied(),
+        unwound.payload().downcast_ref::<&str>().copied(),
         Some("handler boom"),
         "the handler's panic is the one resumed"
     );

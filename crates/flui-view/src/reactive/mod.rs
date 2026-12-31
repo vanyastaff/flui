@@ -1765,16 +1765,19 @@ mod tests {
         let a = r.signal(String::from("alive"));
         r.read_in_build(ElementId::new(1), &[a.slot()]);
 
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let outcome = flui_foundation::panic::catch(|| {
             let _ = a.update(&w(&r), |value| {
                 value.push_str(" but lent");
                 r.release(a.slot());
                 panic!("release wins");
             });
-        }));
+        });
 
         let payload = outcome.expect_err("the updater panic must resume");
-        assert_eq!(payload.downcast_ref::<&str>(), Some(&"release wins"));
+        assert_eq!(
+            payload.payload().downcast_ref::<&str>(),
+            Some(&"release wins")
+        );
         assert!(matches!(
             a.peek(&r, String::len),
             Err(SignalError::Released { .. })
@@ -1789,16 +1792,16 @@ mod tests {
         let (r, _) = graph_with_inbox();
         let signal = r.signal(DropBomb("value destructor probe"));
 
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let outcome = flui_foundation::panic::catch(|| {
             let _ = signal.peek(&r, |_| {
                 r.release(signal.slot());
                 panic!("reader probe");
             });
-        }));
+        });
 
         let payload = outcome.expect_err("the reader panic must resume");
         assert_eq!(
-            payload.downcast_ref::<&str>(),
+            payload.payload().downcast_ref::<&str>(),
             Some(&"reader probe"),
             "the released value's destructor panic must remain secondary"
         );
@@ -1812,9 +1815,7 @@ mod tests {
         r.read_in_build(e1, &[a.slot()]);
         r.read_in_build(e2, &[a.slot()]);
 
-        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            a.peek(&r, |_| panic!("reader panics"))
-        }));
+        let read = flui_foundation::panic::catch(|| a.peek(&r, |_| panic!("reader panics")));
         assert!(read.is_err());
         assert_eq!(
             a.peek(&r, |v| *v),
@@ -1822,14 +1823,17 @@ mod tests {
             "the value came back after the read panic"
         );
 
-        let write = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let write = flui_foundation::panic::catch(|| {
             a.update(&w(&r), |v| {
                 *v = 99;
                 panic!("writer panics");
             })
-        }));
+        });
         let payload = write.expect_err("writer panic must resume after the mark");
-        assert_eq!(payload.downcast_ref::<&str>(), Some(&"writer panics"));
+        assert_eq!(
+            payload.payload().downcast_ref::<&str>(),
+            Some(&"writer panics")
+        );
         assert_eq!(
             a.peek(&r, |v| *v),
             Ok(99),
@@ -1861,15 +1865,18 @@ mod tests {
             r.read_in_build(reader, &[signal.slot()]);
         }
 
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let outcome = flui_foundation::panic::catch(|| {
             signal.update(&w(&r), |value| {
                 *value = 1;
                 panic!("updater probe");
             })
-        }));
+        });
 
         let payload = outcome.expect_err("the updater panic must resume");
-        assert_eq!(payload.downcast_ref::<&str>(), Some(&"updater probe"));
+        assert_eq!(
+            payload.payload().downcast_ref::<&str>(),
+            Some(&"updater probe")
+        );
         assert_eq!(woken(&r), readers);
         assert_eq!(signal.peek(&r, |value| *value), Ok(1));
     }
@@ -1881,17 +1888,17 @@ mod tests {
         r.read_in_build(reader, &[signal.slot()]);
         let capture = DropBomb("updater capture destructor probe");
 
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let outcome = flui_foundation::panic::catch(|| {
             signal.update(&w(&r), move |value| {
                 let _capture_stays_owned_by_the_updater = &capture;
                 *value = 1;
                 panic!("updater probe");
             })
-        }));
+        });
 
         let payload = outcome.expect_err("the updater panic must resume");
         assert_eq!(
-            payload.downcast_ref::<&str>(),
+            payload.payload().downcast_ref::<&str>(),
             Some(&"updater probe"),
             "the capture destructor panic must remain secondary"
         );
@@ -1923,12 +1930,12 @@ mod tests {
         let capture_dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let capture = DropFlagged(Arc::clone(&capture_dropped));
 
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let outcome = flui_foundation::panic::catch(|| {
             signal.update(&w(&r), move |value| {
                 let _capture_stays_owned_by_the_updater = &capture;
                 *value = 1;
             })
-        }));
+        });
 
         assert!(
             matches!(outcome, Ok(Ok(()))),

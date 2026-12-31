@@ -334,7 +334,6 @@ impl Drop for LifecycleSource {
 mod tests {
     use super::*;
     use AppLifecycleState::{Detached, Hidden, Inactive, Resumed};
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::{cell::RefCell, rc::Rc};
     static_assertions::assert_not_impl_any!(LifecycleHandle: Send, Sync);
     static_assertions::assert_not_impl_any!(LifecycleSubscription: Send, Sync);
@@ -401,10 +400,9 @@ mod tests {
             .subscribe(move |state| log.borrow_mut().push((2, state)))
             .expect("second");
         source.commit(Inactive).expect("commit");
-        let failure =
-            catch_unwind(AssertUnwindSafe(|| source.drain())).expect_err("panic retained");
+        let failure = flui_foundation::panic::catch(|| source.drain()).expect_err("panic retained");
         assert_eq!(
-            failure.downcast_ref::<&str>(),
+            failure.payload().downcast_ref::<&str>(),
             Some(&"earlier queued callback")
         );
         assert_eq!(

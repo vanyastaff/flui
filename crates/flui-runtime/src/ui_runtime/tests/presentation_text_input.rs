@@ -270,12 +270,12 @@ fn unwound_frame_with_a_queued_grant() -> (
             assert_eq!(outcome, Ok(LockOutcome::Deferred), "the frame queues it");
             panic!("the frame's post-frame callback panics");
         }));
-    let unwound = catch_unwind(AssertUnwindSafe(|| {
+    let unwound = flui_foundation::panic::catch(|| {
         ui_runtime.pump(
             &mut flui_foundation::ManualClock::new(),
             &mut ScriptedSink::always_presents(),
         )
-    }));
+    });
     assert!(unwound.is_err(), "the post-frame panic leaves the pump");
     assert!(
         phases.borrow().is_empty(),
@@ -332,7 +332,7 @@ pub(crate) fn a_grant_deferred_by_a_panicking_frame_runs_without_another_frame()
     let failed: Vec<&str> = turns
         .iter()
         .filter(|(_, turn)| {
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 let (mut ui_runtime, store, phases) = unwound_frame_with_a_queued_grant();
                 turn(&mut ui_runtime, &phases);
                 assert_eq!(
@@ -346,7 +346,7 @@ pub(crate) fn a_grant_deferred_by_a_panicking_frame_runs_without_another_frame()
                     "commits are open again"
                 );
                 assert!(!ui_runtime.owes_anchor(), "the debt is paid");
-            }))
+            })
             .is_err()
         })
         .map(|(name, _)| *name)
@@ -392,7 +392,7 @@ pub(crate) fn a_failed_anchor_stays_owed_and_asks_for_a_wake() {
         Ok(LockOutcome::Deferred)
     );
     drop(blocked);
-    let failed = catch_unwind(AssertUnwindSafe(|| ui_runtime.drain_owner_inbox()));
+    let failed = flui_foundation::panic::catch(|| ui_runtime.drain_owner_inbox());
     assert!(failed.is_err(), "the anchor's failure reaches the turn");
     assert!(ui_runtime.owes_anchor(), "a failed anchor keeps the debt");
     assert!(ui_runtime.needs_redraw(), "and asks for a wake again");
@@ -463,10 +463,10 @@ pub(crate) fn a_failure_parked_by_a_platform_grant_reaches_the_next_owner_turn()
         Ok(LockOutcome::Granted),
         "the grant stands; its owner's failure is parked"
     );
-    let reported = catch_unwind(AssertUnwindSafe(|| ui_runtime.drain_owner_inbox()))
+    let reported = flui_foundation::panic::catch(|| ui_runtime.drain_owner_inbox())
         .expect_err("the next owner turn reports the parked failure");
     assert_eq!(
-        reported.downcast_ref::<&str>(),
+        reported.payload().downcast_ref::<&str>(),
         Some(&"the field's on_changed panics")
     );
     assert_eq!(store.text(), "abcd", "the edit the grant made stays");
@@ -582,16 +582,16 @@ pub(crate) fn a_pump_whose_owed_anchor_and_frame_both_fail_resumes_the_anchors_f
             std::panic::panic_any(NamedPayload("frame failure", log));
         }));
 
-    let reported = catch_unwind(AssertUnwindSafe(|| {
+    let reported = flui_foundation::panic::catch(|| {
         ui_runtime.pump(
             &mut flui_foundation::ManualClock::new(),
             &mut ScriptedSink::always_presents(),
         )
-    }))
+    })
     .expect_err("both failures leave the pump");
 
     assert_eq!(
-        reported.downcast_ref::<&str>(),
+        reported.payload().downcast_ref::<&str>(),
         Some(&"the anchor failure"),
         "the anchor's failure came first"
     );

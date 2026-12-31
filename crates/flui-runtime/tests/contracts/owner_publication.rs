@@ -103,11 +103,11 @@ fn cancelled_proposal_preserves_retirement_and_retention_policy() {
             .schedule(move |_| drop(local_capture))
             .expect("live runtime accepts capture");
         let prepared = owner.prepare_runtime(runtime);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             let permit = owner.publication(prepared).expect("reserve publication");
             assert!(!outer_failure, "outer failure");
             drop(permit);
-        }));
+        });
         // Every capture is destroyed, after a held failure and during an
         // outer unwind alike (ADR-0281 §3).
         assert_eq!(local_retired.load(Ordering::SeqCst), 1);
@@ -124,7 +124,7 @@ fn cancelled_proposal_preserves_retirement_and_retention_policy() {
         match expected {
             Some(expected) => {
                 let failure = result.expect_err("first failure propagates");
-                assert_eq!(failure.downcast_ref::<&str>(), Some(&expected));
+                assert_eq!(failure.payload().downcast_ref::<&str>(), Some(&expected));
             }
             None => result.expect("healthy cancellation"),
         }
@@ -257,7 +257,7 @@ fn owner_retirement_preserves_the_first_failure_and_releases_every_runtime() {
                 .expect("install runtime")
                 .commit();
         }
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(owner)));
+        let result = flui_foundation::panic::catch(|| drop(owner));
         assert_eq!(
             retired.load(Ordering::SeqCst),
             2,
@@ -266,7 +266,7 @@ fn owner_retirement_preserves_the_first_failure_and_releases_every_runtime() {
         match first.or(second) {
             Some(expected) => {
                 let failure = result.expect_err("retirement failure must propagate");
-                assert_eq!(failure.downcast_ref::<&str>(), Some(&expected));
+                assert_eq!(failure.payload().downcast_ref::<&str>(), Some(&expected));
             }
             None => result.expect("healthy retirement"),
         }

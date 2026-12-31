@@ -232,7 +232,7 @@ fn a_popup_hook_that_panics_costs_the_settlement_nothing_else() {
     assert_eq!(scene.downs(), [0, 0, 0], "held for the frame that commits");
 
     scene.trip.0.set(true);
-    let settled = catch_unwind(AssertUnwindSafe(|| scene.settle(&sink)));
+    let settled = flui_foundation::panic::catch(|| scene.settle(&sink));
     assert!(settled.is_err(), "the hook's panic resumes");
     assert_eq!(scene.downs(), [1, 0, 0], "the held press is delivered");
     assert!(!scene.is_shown());
@@ -322,7 +322,7 @@ fn a_page_that_panics_for_its_corner_keeps_no_contact() {
     let (_window, lease) = agent;
     scene.trip.0.set(true);
     lease.end();
-    let ended = catch_unwind(AssertUnwindSafe(|| scene.ui_runtime.drain_commands()));
+    let ended = flui_foundation::panic::catch(|| scene.ui_runtime.drain_commands());
     assert!(!scene.trip.0.get(), "the hook was asked");
     assert_eq!(scene.cancels.get(), 1);
     assert!(ended.is_err(), "the hook's panic resumes");
@@ -330,7 +330,7 @@ fn a_page_that_panics_for_its_corner_keeps_no_contact() {
     scene.press(scene.popup);
     assert_eq!(scene.downs(), [0, 0, 2]);
     scene.trip.0.set(true);
-    let cancelled = catch_unwind(AssertUnwindSafe(|| {
+    let cancelled = flui_foundation::panic::catch(|| {
         scene.ui_runtime.enter(|runtime| {
             runtime.handle_input_on(
                 runtime.presentation_id(),
@@ -338,7 +338,7 @@ fn a_page_that_panics_for_its_corner_keeps_no_contact() {
                 PlatformInput::Pointer(make_cancel_event(PointerKind::Touch)),
             )
         });
-    }));
+    });
     assert_eq!(scene.cancels.get(), 2);
     assert!(cancelled.is_err(), "the hook's panic resumes");
 }

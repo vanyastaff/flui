@@ -9,7 +9,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use flui_foundation::ViewKey;
-use flui_foundation::panic::payload_text;
 use flui_view::__runtime::BuildOwner;
 use flui_view::{
     BoxedView, BuildContext, BuildContextExt, ErrorView, IntoView, LifecycleContext, Signal,
@@ -181,11 +180,10 @@ fn assert_first_goes_on(bombs: &[&Holds], log: &BuildLog, remove: impl FnOnce())
     for bomb in bombs {
         bomb.armed.set(true);
     }
-    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(remove))
-        .expect_err("the panic goes on");
+    let payload = flui_foundation::panic::catch(remove).expect_err("the panic goes on");
     let dropped = log.borrow();
     assert_eq!(dropped.len(), bombs.len(), "each was dropped: {dropped:?}");
-    assert_eq!(payload_text(payload.as_ref()), Some(dropped[0]));
+    assert_eq!(payload.text(), Some(dropped[0]));
 }
 
 /// A subtree the parent gives up is gone when the panic goes on, and the next build finds an empty
@@ -287,10 +285,10 @@ fn a_wake_that_panics_strands_no_keyed_child() {
 
         trees.declare(declared);
         wake_panics.store(true, Ordering::Relaxed);
-        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
-            .expect_err("the panic goes on");
+        let payload =
+            flui_foundation::panic::catch(|| trees.build()).expect_err("the panic goes on");
         assert_eq!(
-            payload_text(payload.as_ref()),
+            payload.text(),
             Some("the host cannot wake"),
             "the child stands after: {stands}"
         );
@@ -458,9 +456,9 @@ fn a_copy_of_a_key_that_panics_keeps_no_child_whose_insert_failed() {
     // The mount is announced once the parent has claimed the key.
     let announces = |target: &str| target == "flui.tree.reconcile";
     with_a_subscriber_that_fails_at(announces, || {
-        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
-            .expect_err("the panic goes on");
-        assert_eq!(payload_text(payload.as_ref()), Some("the subscriber fails"));
+        let payload =
+            flui_foundation::panic::catch(|| trees.build()).expect_err("the panic goes on");
+        assert_eq!(payload.text(), Some("the subscriber fails"));
     });
 
     assert_eq!(*log.borrow(), ["the key"], "one copy panicked");
@@ -494,9 +492,9 @@ fn an_element_whose_build_did_not_start_stays_in_the_queue() {
         };
         let starts = move |name: &str| subscriber_fails && name == "element_rebuild";
         with_a_subscriber_that_fails_at(starts, || {
-            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| trees.build()))
-                .expect_err("the panic goes on");
-            assert_eq!(payload_text(payload.as_ref()), Some(error));
+            let payload =
+                flui_foundation::panic::catch(|| trees.build()).expect_err("the panic goes on");
+            assert_eq!(payload.text(), Some(error));
         });
         assert_eq!(trees.children(trees.root).len(), 1, "nothing was built");
         assert_eq!(trees.owner.dirty_count(), 1, "the root waits");

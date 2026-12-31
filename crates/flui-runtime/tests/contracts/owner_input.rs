@@ -600,9 +600,9 @@ fn a_leave_of_the_window_asks_for_its_frame_past_a_panic() {
         }
         heard.borrow_mut().clear();
         asked.store(false, Ordering::Relaxed);
-        let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let left = flui_foundation::panic::catch(|| {
             hover(&runtime, false);
-        }));
+        });
         assert_eq!(left.is_err(), !closing, "closing: {closing}");
         let expected: &[&str] = if closing { &[] } else { &["exit"] };
         assert_eq!(*heard.borrow(), expected, "closing: {closing}");

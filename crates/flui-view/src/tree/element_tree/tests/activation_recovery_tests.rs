@@ -2,8 +2,6 @@
 
 use std::any::TypeId;
 
-use flui_foundation::panic::payload_text;
-
 use super::*;
 use crate::view::FrameworkError;
 
@@ -96,7 +94,7 @@ fn activation_factory_panic_drops_staged_record_and_preserves_prior_record() {
     owner.capabilities_mut().error_view_builder = Some(recovery_factory_panics);
 
     let (payload, captured_log) = flui_testing::log_capture::capture(|| {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             let _guard = tree.begin_reconcile(destination);
             let _ = tree.mount_or_substitute(
                 &keyed.clone().boxed(),
@@ -106,12 +104,9 @@ fn activation_factory_panic_drops_staged_record_and_preserves_prior_record() {
                 ProvisionalOrder::NONE,
                 "active retake factory failure",
             );
-        }))
+        })
         .expect_err("the configured recovery factory must remain fatal")
     });
-    assert_eq!(
-        payload_text(payload.as_ref()),
-        Some("activation recovery factory panic")
-    );
+    assert_eq!(payload.text(), Some("activation recovery factory panic"));
     assert_failed_activation_diagnostic(&mut owner, prior, &captured_log);
 }

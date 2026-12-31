@@ -2,7 +2,6 @@
 //! the headless host cannot reach drive. Its wake panics while the test says so, each time with its
 //! own number, and its window can answer the gesture geometry a host reports.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -157,10 +156,11 @@ impl Rig {
     /// An owner turn with no frame whose wakes fail: the panic it continues with.
     pub(crate) fn failing_turn(&mut self) -> String {
         self.failing.store(true, Ordering::SeqCst);
-        let turned = catch_unwind(AssertUnwindSafe(|| self.runtime.pump_background()));
+        let turned = flui_foundation::panic::catch(|| self.runtime.pump_background());
         self.failing.store(false, Ordering::SeqCst);
         let payload = turned.expect_err("a panic continues out of the turn");
         payload
+            .payload()
             .downcast_ref::<String>()
             .cloned()
             .unwrap_or_else(|| "a payload of another type".to_owned())
@@ -169,10 +169,11 @@ impl Rig {
     /// A 16 ms frame whose wakes fail: the panic it continued with, if one did.
     pub(crate) fn failing_frame(&mut self) -> Option<String> {
         self.failing.store(true, Ordering::SeqCst);
-        let framed = catch_unwind(AssertUnwindSafe(|| self.frame()));
+        let framed = flui_foundation::panic::catch(|| self.frame());
         self.failing.store(false, Ordering::SeqCst);
         framed.err().map(|payload| {
             payload
+                .payload()
                 .downcast_ref::<String>()
                 .cloned()
                 .unwrap_or_else(|| "a payload of another type".to_owned())

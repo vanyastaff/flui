@@ -347,9 +347,9 @@ fn a_reconcile_that_stops_has_moved_every_survivor() {
             key.key_eq(&ValueKey::new(id))
         })
     };
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let _ = flui_foundation::panic::catch(|| {
         reconcile_from(&mut fx, None, &builder, Some(&find));
-    }))
+    })
     .expect_err("the panic of the factory goes on");
 
     for (index, child) in (5..).zip(moved) {

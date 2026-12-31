@@ -1017,7 +1017,7 @@ mod tests {
     fn lifecycle_subscription_direct_drop_preserves_outer_unwind_and_invalidates_handle() {
         let retained = Rc::new(RefCell::new(None));
         let output = Rc::clone(&retained);
-        let outer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let outer = flui_foundation::panic::catch(move || {
             let ui_runtime = UiRuntime::for_test();
             let source = ui_runtime
                 .presentations
@@ -1030,9 +1030,9 @@ mod tests {
                 .expect("open");
             output.replace(Some((handle, token)));
             panic!("outer panic");
-        }))
+        })
         .expect_err("outer survives");
-        assert_eq!(outer.downcast_ref::<&str>(), Some(&"outer panic"));
+        assert_eq!(outer.payload().downcast_ref::<&str>(), Some(&"outer panic"));
         assert_eq!(
             retained.borrow().as_ref().expect("retained").0.snapshot(),
             Err(flui_view::LifecycleClosed)
@@ -1234,11 +1234,14 @@ mod tests {
         let _hears = handles[1]
             .subscribe_notices(move |_| seen.set(true))
             .expect("open presentation");
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             ui_runtime.deliver_host_notice(&HostNotice::Wake);
-        }))
+        })
         .expect_err("the first panic resumes after delivery");
-        assert_eq!(failure.downcast_ref::<&str>(), Some(&"a subscriber fails"));
+        assert_eq!(
+            failure.payload().downcast_ref::<&str>(),
+            Some(&"a subscriber fails")
+        );
         assert!(reached.get(), "the other presentation still heard it");
     }
 
@@ -1389,14 +1392,9 @@ mod tests {
             .subscribe(move |state| heard_by_subscriber.borrow_mut().push(state))
             .expect("lifecycle subscription while open");
 
-        let closed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            ui_runtime.close_presentation_entered(id)
-        }));
+        let closed = flui_foundation::panic::catch(|| ui_runtime.close_presentation_entered(id));
         let payload = closed.expect_err("the close resumes the commit's failure");
-        assert_eq!(
-            flui_foundation::panic::payload_text(&*payload),
-            Some("the field's on_changed failed")
-        );
+        assert_eq!(payload.text(), Some("the field's on_changed failed"));
         assert!(
             !heard.borrow().contains(&AppLifecycleState::Detached),
             "no Detached after the failed commit: {:?}",

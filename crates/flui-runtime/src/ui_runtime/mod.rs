@@ -39,8 +39,6 @@ pub use crate::occluded_frame::OwedFrameRequest;
 
 use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
-#[cfg(test)]
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 #[cfg(any(test, feature = "testing"))]
@@ -59,7 +57,6 @@ use flui_foundation::panic::FirstPanic;
 use flui_interaction::pointer::InteractionLane;
 #[cfg(test)]
 use flui_platform::{PlatformInput, PlatformWindow};
-#[cfg(test)]
 #[cfg(test)]
 use flui_rendering::constraints::BoxConstraints;
 #[cfg(test)]

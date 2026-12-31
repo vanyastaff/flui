@@ -1548,19 +1548,17 @@ mod tests {
 #[cfg(test)]
 #[test]
 fn reconcile_guard_rejects_nesting_and_recovers_after_unwind() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
     let tree = ElementTree::new();
     let parent = ElementId::new(1);
     let outer = tree.begin_reconcile(parent);
-    assert!(catch_unwind(AssertUnwindSafe(|| tree.begin_reconcile(parent))).is_err());
+    assert!(flui_foundation::panic::catch(|| tree.begin_reconcile(parent)).is_err());
     drop(outer);
 
     assert!(
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             let _guard = tree.begin_reconcile(parent);
             panic!("probe unwind");
-        }))
+        })
         .is_err()
     );
 

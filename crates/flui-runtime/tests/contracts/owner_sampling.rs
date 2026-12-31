@@ -633,9 +633,7 @@ fn query_report_case(fail_handler: bool, fail_diagnostics: bool, fail_operation:
         .then(|| crate::scoped_diagnostics(FailingDiagnostics(Arc::clone(&diagnostic_calls))));
     member.fail.set(true);
     effects.fail_operation.set(fail_operation);
-    let delivered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        frame.deliver(crate::VSYNC, effects.as_ref())
-    }));
+    let delivered = flui_foundation::panic::catch(|| frame.deliver(crate::VSYNC, effects.as_ref()));
     drop(diagnostics);
     if fail_operation {
         // The operation's own panic is contained (ADR-0258 §1), and it is the
@@ -1233,10 +1231,8 @@ fn standalone_owner_drain_delivers_its_query_report_and_progresses() {
     runtime.enter(UiRuntime::drain_owner_inbox);
     let before = queries.get();
     member.fail.set(true);
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        runtime.enter(UiRuntime::drain_owner_inbox)
-    }))
-    .expect("standalone owner drain contains discovery failure");
+    flui_foundation::panic::catch(|| runtime.enter(UiRuntime::drain_owner_inbox))
+        .expect("standalone owner drain contains discovery failure");
     {
         let observed = reports.borrow_mut();
         assert_eq!(
@@ -1338,9 +1334,7 @@ impl tracing::Subscriber for PendingDiagnostics {
             .and_then(|owner| owner.upgrade());
         if let Some(runtime) = runtime {
             self.0.reentries.fetch_add(1, Ordering::Relaxed);
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| runtime.has_pending_work()))
-                .is_err()
-            {
+            if flui_foundation::panic::catch(|| runtime.has_pending_work()).is_err() {
                 self.0.refused_reentries.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -1781,9 +1775,7 @@ fn presentation_span_failure_case(at_exit: bool) {
         runtime_observation: RefCell::new(None),
     });
     let diagnostics = crate::scoped_diagnostics(FailingPresentationSpan { at_exit });
-    let delivered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        frame.deliver(crate::VSYNC, effects.as_ref())
-    }));
+    let delivered = flui_foundation::panic::catch(|| frame.deliver(crate::VSYNC, effects.as_ref()));
     drop(diagnostics);
     assert_eq!(
         delivered.expect("the span failure is contained"),

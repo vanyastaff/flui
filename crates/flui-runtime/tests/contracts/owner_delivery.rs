@@ -543,7 +543,7 @@ fn bounded_opportunities_preserve_every_frame_when_waking_fails() {
             wake,
         };
         for expected_count in [32, 64, 80] {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let result = flui_foundation::panic::catch(|| {
                 if expected_count == 32 {
                     effects
                         .first
@@ -552,11 +552,12 @@ fn bounded_opportunities_preserve_every_frame_when_waking_fails() {
                 } else {
                     owner.continue_work(&effects);
                 }
-            }));
+            });
             if wake.is_err() && expected_count != 80 {
                 assert_eq!(
                     result
                         .expect_err("wake panic propagates")
+                        .payload()
                         .downcast_ref::<&str>(),
                     Some(&"wake failed")
                 );
@@ -1174,13 +1175,12 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
         .expect("captured policy authority")
         .install_captured_text_sizing(source.clone(), delivery_effects)
         .expect("install the native owner's read source");
-    let delivered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        dispatcher.deliver(crate::VSYNC, delivery_effects)
-    }));
+    let delivered =
+        flui_foundation::panic::catch(|| dispatcher.deliver(crate::VSYNC, delivery_effects));
     if case == TextServiceCase::Panic {
         let failure = delivered.expect_err("native failure remains authoritative");
         assert_eq!(
-            failure.downcast_ref::<&str>(),
+            failure.payload().downcast_ref::<&str>(),
             Some(&"native sizing service failed after receiving the frontier")
         );
     } else {

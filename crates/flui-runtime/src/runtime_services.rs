@@ -427,7 +427,7 @@ pub(crate) fn exhausted_incarnations_never_alias_previous_ui_runtimes() {
     assert_ne!(before_last, last);
     assert_ne!(before_last_presentation, last_presentation);
     for _ in 0..3 {
-        assert!(std::panic::catch_unwind(|| next_identity_with_counter(&counter)).is_err());
+        assert!(flui_foundation::panic::catch(|| next_identity_with_counter(&counter)).is_err());
     }
     let fresh = AtomicU32::new(1);
     let (ui_runtime, presentation) = next_identity_with_counter(&fresh);

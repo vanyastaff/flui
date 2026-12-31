@@ -13,7 +13,6 @@ use flui_view::{
 use std::{
     any::TypeId,
     cell::Cell,
-    panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
     sync::{
         Arc,
@@ -203,7 +202,7 @@ fn in_child(kind: &str) {
         drops: Arc::clone(&report_drops),
     }));
     let result = tracing::subscriber::with_default(subscriber, || {
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             if incoming {
                 let _drain = Drain {
                     tree: &mut tree,
@@ -212,12 +211,12 @@ fn in_child(kind: &str) {
                 panic!("incoming lifecycle retirement failure");
             }
             owner.build_scope(&mut tree);
-        }))
+        })
     });
     if incoming {
         let payload = result.expect_err("incoming failure remains authoritative");
         assert_eq!(
-            flui_foundation::panic::payload_text(payload.as_ref()),
+            payload.text(),
             Some("incoming lifecycle retirement failure")
         );
     } else {

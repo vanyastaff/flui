@@ -245,11 +245,12 @@ fn cancellation_failures_preserve_the_first_and_finish_the_pending_tail() {
         let effects = Effects::new(&owner, true);
         effects.cancellation_failures.set(failures);
         let frame = owner.frame_dispatcher(initial).expect("frame");
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            frame.deliver(crate::VSYNC, &effects)
-        }))
-        .expect_err("cancellation failure resumes");
-        assert_eq!(failure.downcast_ref::<&str>(), Some(&"first cancellation"));
+        let failure = flui_foundation::panic::catch(|| frame.deliver(crate::VSYNC, &effects))
+            .expect_err("cancellation failure resumes");
+        assert_eq!(
+            failure.payload().downcast_ref::<&str>(),
+            Some(&"first cancellation")
+        );
         assert_eq!(effects.retired.get(), 2);
         assert!(effects.pending.borrow().is_empty());
         assert_eq!(
@@ -307,15 +308,18 @@ fn native_shutdown_covers_all_presentations_and_preserves_its_failure() {
             .commit();
         effects.native_failure.set(fail);
         effects.cancellation_failures.set(usize::from(fail));
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             owner
                 .frame_dispatcher(initial)
                 .expect("frame")
                 .deliver(crate::VSYNC, &effects)
-        }));
+        });
         if fail {
             let failure = result.expect_err("native failure resumes after cancellation");
-            assert_eq!(failure.downcast_ref::<&str>(), Some(&"native retirement"));
+            assert_eq!(
+                failure.payload().downcast_ref::<&str>(),
+                Some(&"native retirement")
+            );
             assert_eq!(
                 *effects.recoveries.borrow(),
                 [RecoveryState::PreservingFailure; 2]
