@@ -767,6 +767,11 @@ pub fn a_drawer_closes_without_its_swipe_by_the_button_its_scrim_is() {
         place("Card").is_some() && place("Card") < place("Dismiss"),
         "a reader meets the panel before the scrim: {names:?}"
     );
+    assert_eq!(
+        place(MENU),
+        None,
+        "the page under it is not read: {names:?}"
+    );
     t.semantics_action(&find::button("Dismiss"), wire::ActionName::Invoke);
     t.settle();
     assert!(!handle.is_drawer_open());

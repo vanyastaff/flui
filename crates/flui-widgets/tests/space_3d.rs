@@ -8,6 +8,7 @@ use std::rc::Rc;
 use flui_foundation::ValueKey;
 use flui_foundation::geometry::{Matrix4, Size};
 use flui_objects::RenderConstrainedBox;
+use flui_protocol::audit::AuditRule;
 use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
@@ -82,6 +83,8 @@ fn a_turn_of_a_space_paints_nothing_on_its_planes() {
     let made = t.frame().report().pipeline;
     // The boundary around the space, and the space.
     assert_eq!((made.nodes_painted, made.nodes_laid_out), (2, 0));
+    let shown_through = "neither side is hidden from behind, so the back is drawn over the front";
+    t.expect_finding(AuditRule::Covered, shown_through);
     t.finish();
 }
 

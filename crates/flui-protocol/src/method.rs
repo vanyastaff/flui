@@ -686,7 +686,7 @@ macro_rules! __method_table {
             AppTrail = "app.trail", Agent, ReadOnly, leaves nothing, Control,
                 $crate::trail::TrailParams => $crate::trail::Trail;
             /// What is wrong with the screen a window shows: content with no room, cut text, controls
-            /// nobody can reach, name or read. Says what was checked and what was not.
+            /// nobody can reach, name or read. Says what was not checked.
             AuditScreen = "audit.screen", Agent(window), ReadOnly, leaves nothing, Core,
                 $crate::audit::AuditParams => $crate::audit::AuditReport;
             /// What of a window's layout breaks as its text grows: the window is laid out at each scale, and

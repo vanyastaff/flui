@@ -7,25 +7,27 @@ use std::rc::Rc;
 use flui_foundation::geometry::Axis;
 use flui_foundation::{IdMint, PopupId};
 use flui_interaction::focus::{FocusNode, FocusTraversalPolicy, ReadingOrderPolicy};
-use flui_objects::{MainAxisSize, TrackSize, VerticalDirection};
+use flui_interaction::pointer::HitTestBehavior;
+use flui_objects::{CrossAxisAlignment, MainAxisSize, TrackSize, VerticalDirection};
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
 use flui_painting::styling::Color;
-use flui_painting::typography::{TextOverflow, TextWrap};
+use flui_painting::typography::{TextOverflow, TextStyle, TextWrap};
 use flui_protocol::audit::AuditRule::{
-    self, ContentOverflow, OffCentre, TargetSize, TextCut, Unreachable,
+    self, ContentOverflow, Covered, NearMiss, OffCentre, SameName, TargetSize, TextCut, Unreachable,
 };
 use flui_protocol::client::{Connection as _, EndChecks};
+use flui_semantics::SemanticsRole;
 use flui_testing::scenario::{TestError, TestWindow, Tester, WindowSpec};
 use flui_view::Child;
 use flui_view::prelude::*;
 use flui_widgets::{
     Align, Center, ClipRect, ColoredBox, Column, CustomScrollView, Expanded, FocusTraversalGroup,
-    Grid, ListView, Offstage, Opacity, OverflowBar, OverflowBox, Padding, PinnedHeaderSliver,
-    Positioned, RawButton, RotatedBox, Row, ScrollController, ScrollView as _, SelectionArea,
-    SingleChildScrollView, SizedBox, SliverClipRect, SliverConstrainedCrossAxis,
-    SliverMainAxisGroup, SliverToBoxAdapter, Stack, StickyRows, Table, TableRow, Text, Transform,
-    UnconstrainedBox, Wrap,
+    GestureDetector, Grid, IgnorePointer, ListView, Offstage, Opacity, OverflowBar, OverflowBox,
+    Padding, PinnedHeaderSliver, Positioned, RawButton, RotatedBox, Row, ScrollController,
+    ScrollView as _, SelectionArea, Semantics, SingleChildScrollView, SizedBox, SliverClipRect,
+    SliverConstrainedCrossAxis, SliverMainAxisGroup, SliverToBoxAdapter, Stack, StickyRows, Table,
+    TableRow, Text, Transform, UnconstrainedBox, Wrap,
 };
 
 use crate::popups::Page;
@@ -935,4 +937,468 @@ fn a_label_is_not_judged_by_the_focus_ring_around_it() {
     t.press_keys(&["Tab"]);
     t.audit(&[OffCentre]);
     t.finish();
+}
+
+/// Each case has one finding with all of `said` in it, or none where nothing is said.
+fn is_judged(rule: AuditRule, cases: Vec<(&str, BoxedView, &[&str])>) {
+    for (name, screen, said) in cases {
+        let found = findings(name, screen, &[rule]);
+        assert_eq!(
+            found.len(),
+            usize::from(!said.is_empty()),
+            "{name}: {found:?}"
+        );
+        for part in said {
+            assert!(found[0].1.contains(part), "{name}: {part}: {found:?}");
+        }
+    }
+}
+
+/// Two controls read one after the other as the same are found on the second; what says something between
+/// them, another role, name or description, and two texts of one wording are not.
+#[test]
+fn two_controls_that_read_the_same_are_found() {
+    let delete = || button("Delete", 80.0, 48.0);
+    let of = |what: &'static str| Semantics::new().hint(what).child(delete()).boxed();
+    let is_judged_so = |cases| is_judged(SameName, cases);
+    is_judged_so(vec![
+        (
+            "side by side",
+            Row::new((delete(), delete())).boxed(),
+            &["the button \"Delete\"", "name what each acts on"],
+        ),
+        (
+            "in rows that say nothing else",
+            Column::new((Row::new((delete(),)), Row::new((delete(),)))).boxed(),
+            &["the button \"Delete\""],
+        ),
+        (
+            "in rows that say what they are of",
+            Column::new((
+                Row::new((Text::new("Milk"), delete())),
+                Row::new((Text::new("Eggs"), delete())),
+            ))
+            .boxed(),
+            &[],
+        ),
+        (
+            "with a paragraph between them",
+            Column::new((
+                delete(),
+                Semantics::new()
+                    .role(SemanticsRole::Paragraph)
+                    .label("Eggs")
+                    .child(SizedBox::new(40.0, 20.0)),
+                delete(),
+            ))
+            .boxed(),
+            &[],
+        ),
+        (
+            "described apart",
+            Row::new((of("Milk"), of("Eggs"))).boxed(),
+            &[],
+        ),
+        (
+            "of another name",
+            Row::new((delete(), button("Undo", 80.0, 48.0), delete())).boxed(),
+            &[],
+        ),
+        (
+            "texts",
+            Column::new((Text::new("Delete"), Text::new("Delete"))).boxed(),
+            &[],
+        ),
+    ]);
+}
+
+/// A control the ones over it leave no room of is found, whether they stand beside it in the tree or in it.
+/// One with room left, one that touches its neighbour, one under what takes no press, one that scrolls out
+/// from under what covers it and one shown turned are not.
+#[test]
+fn a_control_under_others_is_found() {
+    let at =
+        |left: f64, top: f64, child: BoxedView| Positioned::new(child).left(left).top(top).boxed();
+    let tile = |child: BoxedView| RawButton::new(child).on_pressed(|_| {}).boxed();
+    let card = |inner: BoxedView| {
+        tile(
+            SizedBox::new(200.0, 100.0)
+                .child(Align::new(Alignment::TOP_LEFT).child(inner))
+                .boxed(),
+        )
+    };
+    is_judged(
+        Covered,
+        vec![
+            (
+                "whole under another",
+                Stack::new((
+                    at(20.0, 20.0, button("Low", 60.0, 40.0)),
+                    at(10.0, 10.0, button("High", 100.0, 80.0)),
+                ))
+                .boxed(),
+                &[
+                    "the button \"Low\" is 60 × 40",
+                    "under the button \"High\"",
+                    "24 × 20 px",
+                ],
+            ),
+            (
+                "whole under another, a third on the middle of both",
+                Stack::new((
+                    at(20.0, 20.0, button("Low", 60.0, 40.0)),
+                    at(10.0, 10.0, button("High", 100.0, 80.0)),
+                    at(40.0, 30.0, button("Dot", 20.0, 20.0)),
+                ))
+                .boxed(),
+                &["\"Low\"", "under the button \"High\""],
+            ),
+            (
+                "low ones that overlap by their edges",
+                Stack::new((
+                    at(0.0, 0.0, button("One", 100.0, 20.0)),
+                    at(0.0, 18.0, button("Two", 100.0, 20.0)),
+                ))
+                .boxed(),
+                &[],
+            ),
+            (
+                "a card scrolled up to the button at its bottom",
+                scrolled(
+                    Axis::Vertical,
+                    200.0,
+                    200.0,
+                    60.0,
+                    first_of_a_list(tile(
+                        SizedBox::new(200.0, 100.0)
+                            .child(
+                                Align::new(Alignment::BOTTOM_LEFT)
+                                    .child(button("Inner", 200.0, 40.0)),
+                            )
+                            .boxed(),
+                    )),
+                ),
+                &[],
+            ),
+            (
+                "under one that lets the press through",
+                Stack::new((
+                    at(0.0, 0.0, button("Low", 60.0, 40.0)),
+                    at(
+                        0.0,
+                        0.0,
+                        Semantics::new()
+                            .role(SemanticsRole::Button)
+                            .label("High")
+                            .child(
+                                GestureDetector::new()
+                                    .behavior(HitTestBehavior::Translucent)
+                                    .on_tap(|_| {})
+                                    .child(SizedBox::new(100.0, 80.0)),
+                            )
+                            .boxed(),
+                    ),
+                ))
+                .boxed(),
+                &[],
+            ),
+            (
+                "under one over the whole window",
+                Stack::new((
+                    at(0.0, 0.0, button("Low", 60.0, 40.0)),
+                    button("Barrier", 400.0, 300.0),
+                ))
+                .boxed(),
+                &[],
+            ),
+            (
+                "a row under the header that sticks",
+                scrolled_slivers(
+                    20.0,
+                    vec![
+                        PinnedHeaderSliver::new(button("Header", 100.0, 48.0)).boxed(),
+                        sliver(button("Row", 100.0, 40.0)),
+                    ],
+                ),
+                &[],
+            ),
+            (
+                "all that shows of it under another, the rest out of the window",
+                Stack::new((
+                    at(-60.0, 0.0, button("Low", 100.0, 48.0)),
+                    at(0.0, 0.0, button("High", 45.0, 48.0)),
+                ))
+                .boxed(),
+                &["\"Low\" is 40 × 48", "under the button \"High\""],
+            ),
+            (
+                "under one pressed in a corner alone",
+                Stack::new((
+                    at(0.0, 0.0, button("Low", 100.0, 80.0)),
+                    at(
+                        0.0,
+                        0.0,
+                        Semantics::new()
+                            .role(SemanticsRole::Button)
+                            .label("High")
+                            .child(
+                                SizedBox::new(100.0, 80.0).child(
+                                    Align::new(Alignment::TOP_LEFT).child(
+                                        GestureDetector::new()
+                                            .behavior(HitTestBehavior::Opaque)
+                                            .on_tap(|_| {})
+                                            .child(SizedBox::new(30.0, 30.0)),
+                                    ),
+                                ),
+                            )
+                            .boxed(),
+                    ),
+                ))
+                .boxed(),
+                &[],
+            ),
+            (
+                "under two that leave a strip each",
+                Stack::new((
+                    at(0.0, 0.0, button("Low", 100.0, 48.0)),
+                    at(0.0, 0.0, button("One", 45.0, 48.0)),
+                    at(60.0, 0.0, button("Two", 60.0, 48.0)),
+                ))
+                .boxed(),
+                &["\"Low\"", "the button \"One\" and the button \"Two\""],
+            ),
+            (
+                "under one that leaves room on its right",
+                Stack::new((
+                    at(0.0, 0.0, button("Low", 100.0, 48.0)),
+                    at(0.0, 0.0, button("One", 75.0, 48.0)),
+                ))
+                .boxed(),
+                &[],
+            ),
+            (
+                "filled by a control in it",
+                Align::new(Alignment::TOP_LEFT)
+                    .child(tile(button("Inner", 100.0, 48.0)))
+                    .boxed(),
+                &["100 × 48", "under the button \"Inner\""],
+            ),
+            (
+                "a card with a button in it",
+                Align::new(Alignment::TOP_LEFT)
+                    .child(card(button("Inner", 60.0, 48.0)))
+                    .boxed(),
+                &[],
+            ),
+            (
+                "side by side",
+                Row::new((button("One", 60.0, 48.0), button("Two", 60.0, 48.0))).boxed(),
+                &[],
+            ),
+            (
+                "under a picture that takes no press",
+                Stack::new((
+                    at(0.0, 0.0, button("Low", 60.0, 40.0)),
+                    at(
+                        0.0,
+                        0.0,
+                        IgnorePointer::new()
+                            .child(button("High", 100.0, 80.0))
+                            .boxed(),
+                    ),
+                ))
+                .boxed(),
+                &[],
+            ),
+            (
+                "in a list under a button that floats",
+                Stack::new((
+                    scrolled(Axis::Vertical, 400.0, 300.0, 0.0, button("Row", 60.0, 40.0)),
+                    at(0.0, 0.0, button("New", 100.0, 80.0)),
+                ))
+                .boxed(),
+                &[],
+            ),
+            (
+                "turned",
+                Stack::new((
+                    at(
+                        40.0,
+                        40.0,
+                        Transform::rotation(0.7)
+                            .child(button("Low", 60.0, 40.0))
+                            .boxed(),
+                    ),
+                    at(20.0, 20.0, button("High", 120.0, 100.0)),
+                ))
+                .boxed(),
+                &[],
+            ),
+        ],
+    );
+}
+
+/// A neighbour a few pixels off the line the others share is found, with how far and by whose doing. One
+/// that shares another line with them, one further off on purpose, one of two alone, one whose letters
+/// alone keep room in its box, and texts centred under full-width boxes are not.
+#[test]
+fn a_neighbour_a_little_off_the_line_is_found() {
+    let block = |width: f64| {
+        SizedBox::new(width, 20.0)
+            .child(ColoredBox::new(Color::rgb(0, 0, 80)))
+            .boxed()
+    };
+    let moved =
+        |left: f64, child: BoxedView| Padding::only(left, 0.0, 0.0, 0.0).child(child).boxed();
+    let placed =
+        |left: f64, top: f64, child: BoxedView| Positioned::new(child).left(left).top(top).boxed();
+    let words = |text: &str, size: f64| {
+        Text::new(text)
+            .style(TextStyle::default().with_font_size(size))
+            .boxed()
+    };
+    let lowered =
+        |top: f64, child: BoxedView| Padding::only(0.0, top, 0.0, 0.0).child(child).boxed();
+    let column = |children: Vec<BoxedView>| {
+        Column::new(children)
+            .cross_axis_alignment(CrossAxisAlignment::Start)
+            .boxed()
+    };
+    let row = |children: Vec<BoxedView>| {
+        Row::new(children)
+            .cross_axis_alignment(CrossAxisAlignment::Start)
+            .boxed()
+    };
+    is_judged(
+        NearMiss,
+        vec![
+            (
+                "two pixels right of two others",
+                column(vec![block(100.0), block(140.0), moved(2.0, block(60.0))]),
+                &[
+                    "left edge stands 2 px right of the one its neighbours share",
+                    "2 px by RenderPadding (padding=left 2",
+                    "screen_audit.rs:",
+                ],
+            ),
+            (
+                "between them",
+                column(vec![block(100.0), moved(3.0, block(60.0)), block(140.0)]),
+                &["left edge stands 3 px right of the one"],
+            ),
+            (
+                "three pixels lower in a row",
+                row(vec![block(30.0), lowered(3.0, block(40.0)), block(50.0)]),
+                &["3 px below the one its neighbours share"],
+            ),
+            (
+                "in line",
+                column(vec![block(100.0), block(140.0), block(60.0)]),
+                &[],
+            ),
+            (
+                "indented",
+                column(vec![block(100.0), block(140.0), moved(16.0, block(60.0))]),
+                &[],
+            ),
+            (
+                "off at the left and in line at the right",
+                column(vec![block(100.0), block(100.0), moved(3.0, block(97.0))]),
+                &[],
+            ),
+            (
+                "points of a chart",
+                Stack::new((
+                    placed(0.0, 100.0, block(20.0)),
+                    placed(50.0, 100.0, block(20.0)),
+                    placed(100.0, 103.0, block(20.0)),
+                ))
+                .boxed(),
+                &[],
+            ),
+            (
+                "indented and shown small",
+                Transform::scale(0.25, 0.25)
+                    .child(column(vec![
+                        block(100.0),
+                        block(140.0),
+                        moved(16.0, block(60.0)),
+                    ]))
+                    .boxed(),
+                &[],
+            ),
+            (
+                "off by less than is seen and shown large",
+                Align::new(Alignment::TOP_LEFT)
+                    .child(Transform::scale(2.0, 2.0).child(column(vec![
+                        block(50.0),
+                        block(70.0),
+                        moved(0.4, block(30.0)),
+                    ])))
+                    .boxed(),
+                &[],
+            ),
+            (
+                "words on the first baseline, one of two lines",
+                Row::new((
+                    words("A", 20.0),
+                    words("two\nlines", 14.0),
+                    words("B", 20.0),
+                ))
+                .cross_axis_alignment(CrossAxisAlignment::Baseline)
+                .boxed(),
+                &[],
+            ),
+            (
+                "words whose letters start in their boxes each at its own place",
+                column(vec![
+                    words("Harm", 90.0),
+                    words("Hum", 90.0),
+                    words("jam", 90.0),
+                ]),
+                &[],
+            ),
+            (
+                "a list scrolled a little under two headings",
+                column(vec![
+                    moved(16.0, block(100.0)),
+                    moved(16.0, block(140.0)),
+                    scrolled(
+                        Axis::Horizontal,
+                        300.0,
+                        40.0,
+                        3.0,
+                        moved(16.0, block(600.0)),
+                    ),
+                ]),
+                &[],
+            ),
+            (
+                "two pixels right of two others and shown small",
+                Transform::scale(0.5, 0.5)
+                    .child(column(vec![
+                        block(100.0),
+                        block(140.0),
+                        moved(2.0, block(60.0)),
+                    ]))
+                    .boxed(),
+                &["left edge stands 2 px right of", "2 px by RenderPadding"],
+            ),
+            (
+                "one of two",
+                column(vec![block(100.0), moved(2.0, block(60.0))]),
+                &[],
+            ),
+            (
+                "off by less than is seen",
+                column(vec![block(100.0), block(140.0), moved(0.4, block(60.0))]),
+                &[],
+            ),
+            (
+                "its middle near that of wide boxes",
+                column(vec![block(200.0), block(200.0), moved(63.0, block(80.0))]),
+                &[],
+            ),
+        ],
+    );
 }
