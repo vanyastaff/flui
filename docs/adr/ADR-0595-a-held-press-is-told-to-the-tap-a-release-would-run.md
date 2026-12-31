@@ -1,10 +1,10 @@
 # ADR-0595: A held press is told to the tap a release would run
 
-- **Status:** Proposed (2026-12-30)
+- **Status:** Implemented (2026-12-31)
 - **Date:** 2026-12-30
-- **Related:** [ADR-0322](ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) §3 (the
-  meaning of `Pressed`, which §2 here changes),
-  [ADR-0208](ADR-0208-gesture-ownership-table-and-composition.md) (who owns a contact, unchanged),
+- **Supersedes:** [ADR-0322](ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) §3 only where a
+  contact that is down and not yet rejected is a source of `Pressed`
+- **Related:** [ADR-0208](ADR-0208-gesture-ownership-table-and-composition.md) (who owns a contact, unchanged),
   [ADR-0593](ADR-0593-a-well-owns-its-ink-and-its-interactive-node-paints-it.md) (who paints the
   ink, independent of this record)
 - **Sources:** `flutter/flutter@fd84ba6db81a` (3.50.4),
