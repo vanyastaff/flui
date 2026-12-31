@@ -5,7 +5,7 @@
 //! the arena once it drags a selection: a page that scrolls and a
 //! [`SelectionArea`](crate::SelectionArea) around the field then lose it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use flui_interaction::events::{PointerEvent, PointerEventExt};
@@ -17,8 +17,9 @@ use flui_interaction::pointer::PointerDispatch;
 use flui_platform::input::pointer::PointerKind;
 use flui_view::environment::GesturePolicy;
 
-use super::press::SelectionDrag;
+use super::press::{ContactMotion, SelectionDrag};
 use crate::interaction::recognizer_attachment::RecognizerAttachment;
+use crate::text::controller::TextEditingController;
 
 /// Takes the contact of the field's drag once it selects, by what the drag's record says.
 pub(super) struct SelectionClaim {
@@ -26,6 +27,7 @@ pub(super) struct SelectionClaim {
     settings: GestureSettingsProvider,
     /// The field's contact. Its `Listener` handlers, which run before its recognizers, keep it.
     drag: Rc<Cell<Option<SelectionDrag>>>,
+    controller: Rc<RefCell<TextEditingController>>,
 }
 
 impl GestureArenaMember for SelectionClaim {
@@ -34,6 +36,22 @@ impl GestureArenaMember for SelectionClaim {
     fn reject_gesture(&self, contest: GestureContest) {
         if self.contact.tracks_contest(contest) {
             let _ = self.contact.withdraw();
+            if let Some(drag) = self.drag.get()
+                && drag.contact == contest.pointer()
+                && drag.touch
+            {
+                self.drag.set(None);
+                // If an enclosing Scrollable claimed this touch contact on the
+                // slop-crossing move after `Listener` already extended a
+                // provisional drag selection, collapse back to the press anchor.
+                if let ContactMotion::Selects { anchor, .. } = drag.motion {
+                    let ctrl = self.controller.borrow().clone();
+                    ctrl.move_caret_to(
+                        flui_painting::typography::TextPosition::downstream(anchor.0),
+                        false,
+                    );
+                }
+            }
         }
     }
 }
@@ -119,7 +137,12 @@ pub(super) struct FieldDragClaim {
 
 impl FieldDragClaim {
     /// Builds the recognizer for `policy`, once per policy, over the field's contact `drag`.
-    pub(super) fn build(&mut self, policy: GesturePolicy, drag: &Rc<Cell<Option<SelectionDrag>>>) {
+    pub(super) fn build(
+        &mut self,
+        policy: GesturePolicy,
+        drag: &Rc<Cell<Option<SelectionDrag>>>,
+        controller: &Rc<RefCell<TextEditingController>>,
+    ) {
         if self
             .built
             .as_ref()
@@ -134,6 +157,7 @@ impl FieldDragClaim {
             )),
             settings: policy.settings().clone(),
             drag: Rc::clone(drag),
+            controller: Rc::clone(controller),
         });
         self.attachment.attach(&claim);
         if let Some((_, outgoing)) = self.built.replace((policy, claim)) {

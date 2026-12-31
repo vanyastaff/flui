@@ -147,8 +147,6 @@ impl EditableTextState {
         let cursor_area_alive_for_focus = Rc::clone(&self.cursor_area_alive);
         let platform_selection = Rc::clone(&self.platform_selection);
         let handles_for_platform = Rc::downgrade(&self.touch_handles);
-        let drag_for_platform = Rc::clone(&self.selection_drag);
-        let presses_for_platform = Rc::clone(&self.presses);
         let read_only_for_focus = Rc::clone(&self.read_only);
         let ime_focus_transition: ImeFocusTransition = Rc::new(move |now_focused| {
             let Some(handle) = &ime_handle_for_focus else {
@@ -196,16 +194,10 @@ impl EditableTextState {
                 // resumed once the cursor-area loop below has started.
                 let mut failure = FirstPanic::new();
                 platform_selection.follow(Some(handle.selection_ui(token)));
-                if platform_selection.is_active() {
-                    // The platform takes over pointer handling, so the field's
-                    // Listener callbacks are stripped before Up arrives. Clear
-                    // any in-flight drag/press run so later pointer input is
-                    // not blocked if platform_selection turns off while focused.
-                    drag_for_platform.set(None);
-                    presses_for_platform.set(None);
-                    if let Some(handles) = handles_for_platform.upgrade() {
-                        handles.platform_took_over(&mut failure);
-                    }
+                if platform_selection.is_active()
+                    && let Some(handles) = handles_for_platform.upgrade()
+                {
+                    handles.platform_took_over(&mut failure);
                 }
 
                 if let Some(post_frame) = post_frame_handle_for_focus.clone() {
@@ -763,6 +755,12 @@ impl ViewState<EditableText> for EditableTextState {
             let settings = GestureArenaScope::settings_or_default_of(ctx);
             self.install_pointer_handlers(field, view, settings, Rc::clone(&drag_anchor))
         } else {
+            // Pointer handlers are stripped while disabled or while the
+            // platform owns selection UI, so any in-flight press will never
+            // see its Up here. Clear it so later pointer input is not blocked
+            // when gestures return.
+            self.selection_drag.set(None);
+            self.presses.set(None);
             field
         };
         let field = self.wrap_double_tap_word_select(field, view, gestures, drag_anchor);

@@ -369,12 +369,6 @@ impl FieldPointer {
                     if kind.is_none_or(|kind| !self.left_tap(kind, from, position)) {
                         return;
                     }
-                    if drag.touch {
-                        // A single-line touch press that crosses touch slop is a
-                        // scroll for an enclosing Scrollable, not drag selection.
-                        self.drag.set(None);
-                        return;
-                    }
                     self.drag.set(Some(SelectionDrag {
                         motion: ContactMotion::Selects {
                             anchor,
