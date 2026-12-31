@@ -88,17 +88,17 @@ impl PrivateServer {
         let started = flui_platform::testing::xvfb::start(|command| {
             command.args(["-screen", "0", "640x480x24"]);
         });
-        match started {
-            Ok((server, display)) => Some(Self {
-                server,
-                display,
-                _one_at_a_time: one_at_a_time,
-            }),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Capability::Xvfb.offered(None)
-            }
+        let started = match started {
+            Ok(started) => Some(started),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => panic!("Xvfb starts: {error}"),
-        }
+        };
+        let (server, display) = Capability::Xvfb.offered(started)?;
+        Some(Self {
+            server,
+            display,
+            _one_at_a_time: one_at_a_time,
+        })
     }
 }
 

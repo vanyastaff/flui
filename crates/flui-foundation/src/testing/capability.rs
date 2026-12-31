@@ -63,6 +63,7 @@ impl Capability {
     /// On GitHub Actions, where nothing was found and the job does not name the capability in
     /// `FLUI_LACKS`; and anywhere, where the variable holds a name that is none of [`Self::ALL`].
     #[track_caller]
+    #[must_use = "`None` tells the test to end"]
     pub fn offered<T>(self, found: Option<T>) -> Option<T> {
         let named = self.is_named_lacking();
         if found.is_none() {
@@ -86,7 +87,11 @@ impl Capability {
 
     #[track_caller]
     fn is_named_lacking(self) -> bool {
-        let lacks = std::env::var(LACKS).unwrap_or_default();
+        let lacks = match std::env::var(LACKS) {
+            Ok(lacks) => lacks,
+            Err(std::env::VarError::NotPresent) => return false,
+            Err(error) => panic!("{LACKS}: {error}"),
+        };
         let mut named = false;
         for name in lacks
             .split(',')

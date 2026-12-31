@@ -52,6 +52,13 @@ fn a_job_names_only_capabilities_there_are() {
     elsewhere("unknown")
         .env(LACKS, "x12")
         .run(|| assert!(refusal(Some(7)).contains("x12")));
+    #[cfg(unix)]
+    elsewhere("not text")
+        .env(
+            LACKS,
+            <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"x11,\xff"),
+        )
+        .run(|| assert!(refusal(Some(7)).contains(LACKS)));
     for known in Capability::ALL {
         elsewhere(known.name())
             .env(LACKS, known.name())

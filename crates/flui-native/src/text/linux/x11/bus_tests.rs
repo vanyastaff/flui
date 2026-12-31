@@ -96,11 +96,13 @@ impl PrivateBus {
             .spawn();
         let mut daemon = Capability::DbusDaemon.offered(daemon.ok())?;
         let mut address = String::new();
-        BufReader::new(daemon.stdout.take()?)
+        // A daemon that started and names no address is broken, not missing.
+        BufReader::new(daemon.stdout.take().expect("its output is piped"))
             .read_line(&mut address)
-            .ok()?;
+            .expect("dbus-daemon prints its address");
         let address = address.trim().to_owned();
-        (!address.is_empty()).then_some(Self {
+        assert!(!address.is_empty(), "dbus-daemon ended with no address");
+        Some(Self {
             daemon,
             address,
             _services: services,
