@@ -112,6 +112,19 @@ impl ParagraphRoute {
         Self { grid, field }
     }
 
+    /// The route of a paragraph set along a line, at `position` under `state`'s transform: no
+    /// glyph of it stands on the device grid, one that happens to be upright neither, or letters of
+    /// one word would be drawn two ways.
+    pub(super) fn along(state: &GpuStateStack, position: Point<f64>) -> Self {
+        let m = state.current_transform();
+        let origin = state.apply_transform(position);
+        let field = GlyphRoute::Field {
+            linear: [m.x_axis.x, m.x_axis.y, m.y_axis.x, m.y_axis.y],
+            origin: [origin.x as f32, origin.y as f32],
+        };
+        Self { grid: None, field }
+    }
+
     /// The device grid, whatever a run's size: where a colour glyph of a run
     /// on the field route draws at its device size (ADR-0471 §2). A frame
     /// whose translation moves keeps its grid, since it carries the moving

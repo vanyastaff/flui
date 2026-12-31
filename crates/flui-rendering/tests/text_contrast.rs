@@ -6,6 +6,7 @@
 
 use std::fmt;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use flui_foundation::geometry::{
     DevicePixelRatio, EdgeInsets, Matrix4, Offset, Point, RRect, RSuperellipse, Rect, Size,
@@ -375,6 +376,36 @@ fn contrast_is_judged_against_the_threshold_its_size_and_weight_need() {
         }));
         assert_eq!(found(name, &texts), expect, "{name}: {texts:#?}");
     }
+}
+
+/// A word is read against the halo drawn under it, and the halo is no word.
+///
+/// Red-check: a halo is read as a text is.
+/// ```diff
+/// src/audit/backdrop.rs
+/// -        if paragraph.is_halo() {
+/// +        if false {
+/// ```
+#[test]
+fn a_word_is_judged_against_its_halo() {
+    let texts = judged(leaf(|ctx| {
+        let mut label = TextPainter::new()
+            .with_text(TextSpan::styled(TEXT, TextStyle::default()))
+            .with_text_direction(TextDirection::Ltr);
+        ctx.text()
+            .expect("the paint pass lends the text context")
+            .measurement()
+            .layout(&mut label, TextConstraints::of_width(0.0, 300.0))
+            .expect("the label lays out");
+        fill(ctx, Color::rgb(0x60, 0x60, 0x60));
+        let word = label.shaped();
+        let halo = Arc::new(word.halo(2.0).expect("a width"));
+        ctx.canvas().draw_paragraph(&halo, AT, Color::WHITE);
+        ctx.canvas().draw_paragraph(&word, AT, Color::BLACK);
+    }));
+    assert_eq!(texts.len(), 1, "{texts:#?}");
+    let (_, reading) = reading_of("a word over its halo", &texts);
+    assert!((reading.ratio - 21.0).abs() < 0.01, "{reading:?}");
 }
 
 /// A glyph run that paints nothing, its colour fully transparent, is not judged: a text of

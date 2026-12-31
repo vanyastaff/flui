@@ -54,9 +54,9 @@ pub use line_mesh::{
     WidthStopsError,
 };
 pub use paragraph::{
-    FontBlob, FontFace, GridPlacement, Letters, ShapedGlyph, ShapedParagraph, ShapedRun,
+    FontBlob, FontFace, GlyphTurn, GridPlacement, Letters, ShapedGlyph, ShapedParagraph, ShapedRun,
 };
-pub(crate) use paragraph::{GenericFamily, RunData, ShapedFamily, SpanDescription};
+pub(crate) use paragraph::{GenericFamily, GlyphTurns, RunData, ShapedFamily, SpanDescription};
 pub(crate) use paragraph::{INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_RUNS, INLINE_SPANS};
 use payload::StoredPayload;
 pub use payload::{

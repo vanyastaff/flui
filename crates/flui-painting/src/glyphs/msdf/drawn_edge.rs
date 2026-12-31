@@ -44,7 +44,7 @@ fn way_to(chords: &[(Point, Point)], at: Point) -> f32 {
 /// How far from the outline, in texels, the field draws a point on the wrong
 /// side of it: 0 for a field that is right everywhere.
 fn stray(outline: &OutlineBuf) -> f32 {
-    let image = generate_msdf(outline, PX_RANGE).expect("the outline fits a field");
+    let image = generate_msdf(outline, PX_RANGE, 0.0).expect("the outline fits a field");
     let texels = image.data().as_chunks::<4>().0;
     let (width, height) = (image.width() as usize, image.height() as usize);
     let chords = fine_chords(outline);
@@ -157,7 +157,7 @@ fn contours_that_cross_are_one_shape() {
     let strays = stray(&plus);
     assert!(strays < 0.4, "the plus strays {strays} texels");
 
-    let image = generate_msdf(&plus, PX_RANGE).expect("the plus fits a field");
+    let image = generate_msdf(&plus, PX_RANGE, 0.0).expect("the plus fits a field");
     let texels = image.data().as_chunks::<4>().0;
     for (x, y) in [(14, 20), (20, 14), (25, 20), (20, 25)] {
         let row = usize::try_from(image.top() - 1 - y).expect("a row of the field");
@@ -278,7 +278,7 @@ fn an_outline_of_many_curves_is_still_drawn() {
             .extend([Verb::MoveTo, Verb::QuadTo, Verb::QuadTo, Verb::Close]);
     }
     assert!(flattened(&outline, CHORD_ERROR).is_none());
-    assert!(generate_msdf(&outline, PX_RANGE).is_some_and(|field| field.width() > 0));
+    assert!(generate_msdf(&outline, PX_RANGE, 0.0).is_some_and(|field| field.width() > 0));
 }
 
 /// The segments of an outline, `None` where they are more than a field takes.

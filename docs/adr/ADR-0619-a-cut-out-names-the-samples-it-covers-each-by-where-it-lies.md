@@ -105,7 +105,8 @@ The light is drawn as before (ADR-0583 §2), where the depth is equal and a samp
 - `scene3d_cutout_readback`: `cut_outs_that_meet_at_an_edge_leave_no_gap`, `a_cut_out_and_a_solid_edge_leave_no_gap`,
   `a_cut_out_ends_where_its_alpha_meets_the_cutoff`, `a_texel_is_there_or_not`,
   `a_cut_out_keeps_its_area_as_it_goes_away`. All but the first two run on OpenGL too.
-- That it cures the phone is reasoned from the measured half and is not measured: `docs/gaps.md` has the run owed.
+- All of `scene3d_cutout_readback` passes on a Galaxy S21 (Adreno, Vulkan, 2026-12-30). Without the derivatives of each
+  pixel and the reach of §1 two of its tests found gaps there in 79 pixels.
 
 ## Pros and cons of the options
 

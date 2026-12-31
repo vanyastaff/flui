@@ -667,6 +667,14 @@ impl<S: Sink> Fingerprint<S> {
             self.f32(glyph.x);
             self.f32(glyph.dy);
         }
+        self.bool(paragraph.turns.is_some());
+        if let Some(turns) = &paragraph.turns {
+            for turn in &turns.0 {
+                let (cos, sin) = turn.cos_sin();
+                self.f32(cos);
+                self.f32(sin);
+            }
+        }
     }
 
     fn stored(&mut self, payload: Option<&StoredPayload>) {
