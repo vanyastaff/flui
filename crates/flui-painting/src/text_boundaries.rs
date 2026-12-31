@@ -23,7 +23,7 @@
 //! line, not of the text.
 //!
 //! The words of a script without spaces are told by the dictionaries of this build
-//! ([`dictionaries`], ADR-0627). Where it does not hold the one a character asks for, each
+//! (`dictionaries.rs`, ADR-0627). Where it does not hold the one a character asks for, each
 //! grapheme is a word segment, as UAX #29 says (WB999), and a line ends inside a run of Thai,
 //! Khmer or Burmese only where a word is cut. No word segment ends inside a grapheme.
 //!
