@@ -150,7 +150,9 @@ mod writer_source;
 fn run_table(table: &str, cases: &[(&str, fn())]) {
     let failed: Vec<&str> = cases
         .iter()
-        .filter(|(_, case)| std::panic::catch_unwind(*case).is_err())
+        .filter(|(name, case)| {
+            std::panic::catch_unwind(|| flui_foundation::testing::child::part(name, case)).is_err()
+        })
         .map(|(name, _)| *name)
         .collect();
     assert!(failed.is_empty(), "{table}: failing cases: {failed:?}");
@@ -200,42 +202,6 @@ fn global_key_contract_matrix() {
 
 #[test]
 fn lifecycle_panic_containment_matrix() {
-    if let Ok(kind) = std::env::var("FLUI_OWNER_KEY_LOOKUP_REENTRY_CHILD") {
-        owner_key_lookup_reentry::dispatch_child(&kind);
-        return;
-    }
-    if let Ok(kind) = std::env::var("FLUI_OWNER_KEY_RETIREMENT_CHILD") {
-        owner_key_retirement::dispatch_child(&kind);
-        return;
-    }
-    if let Ok(kind) = std::env::var("FLUI_STATIC_CHILDREN_RETIREMENT_CHILD") {
-        static_children_retirement::dispatch_child(&kind);
-        return;
-    }
-    if let Ok(kind) = std::env::var("FLUI_CHILD_PAYLOAD_RECOVERY_CHILD") {
-        child_payload_recovery::dispatch_child(&kind);
-        return;
-    }
-    if let Ok(kind) = std::env::var("FLUI_REMOVAL_HOOK_PAYLOAD_CHILD") {
-        lifecycle_hook_payload_retirement::dispatch_child(&kind);
-        return;
-    }
-    if let Ok(kind) = std::env::var("FLUI_ASYNC_SNAPSHOT_CHILD") {
-        async_snapshot_recovery::dispatch_child(&kind);
-        return;
-    }
-    if let Ok(kind) = std::env::var("FLUI_LIFECYCLE_RECOVERY_CHILD") {
-        lifecycle_recovery::dispatch_child(&kind);
-        return;
-    }
-    if let Ok(kind) = std::env::var("FLUI_BUILD_PAYLOAD_RECOVERY_CHILD") {
-        lifecycle_panic_containment::build_payload_recovery::dispatch_child(&kind);
-        return;
-    }
-    if let Ok(kind) = std::env::var("FLUI_OBSERVER_RECOVERY_CHILD") {
-        lifecycle_panic_containment::observer_recovery::dispatch_child(&kind);
-        return;
-    }
     run_table(
         "lifecycle_panic_containment_matrix",
         &[
@@ -455,9 +421,6 @@ fn close_guard_matrix() {
 
 #[test]
 fn signal_read_and_write_matrix() {
-    if signal_reads::run_released_loan_child() {
-        return;
-    }
     run_table(
         "signal_read_and_write_matrix",
         &[

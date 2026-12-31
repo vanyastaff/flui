@@ -14,6 +14,7 @@
 //! registry and reports only what still ticks (`Tester::ticking`).
 
 use flui_animation::__runtime::VsyncDriver;
+use flui_foundation::testing::child;
 use flui_view::LifecycleContext;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -1138,132 +1139,122 @@ pub(crate) fn switching_entries_finish_migration_before_a_wake_failure() {
 }
 
 pub(crate) fn outgoing_switcher_retirement_preserves_independent_captures() {
-    let Some(case) = crate::common::child_process::selected_case() else {
-        crate::common::child_process::run_rows(
-            "contracts::animation_and_visibility",
-            &["switcher_outgoing_retirement"],
+    child::of_this_test().run(|| {
+        use flui_view::{BoxedView, StatelessView, ValueKey};
+        use flui_widgets::AnimatedSwitcher;
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
+        #[derive(Clone, StatelessView)]
+        struct ObservedView {
+            #[view(key)]
+            key: ValueKey<u64>,
+            role: &'static str,
+            child: BoxedView,
+            armed: Rc<Cell<bool>>,
+            fail_once: Rc<Cell<bool>>,
+            drops: Rc<RefCell<Vec<(&'static str, bool)>>>,
+        }
+        impl StatelessView for ObservedView {
+            fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+                self.child.clone()
+            }
+        }
+        impl Drop for ObservedView {
+            fn drop(&mut self) {
+                if !self.armed.get() {
+                    return;
+                }
+                let panicking = std::thread::panicking();
+                self.drops.borrow_mut().push((self.role, panicking));
+                assert!(
+                    !(self.role == "outgoing child" && self.fail_once.replace(false)),
+                    "outgoing switcher capture failed"
+                );
+            }
+        }
+
+        let registry = Vsync::new();
+        let armed = Rc::new(Cell::new(false));
+        let fail_once = Rc::new(Cell::new(true));
+        let drops = Rc::new(RefCell::new(Vec::new()));
+        let template = AnimatedSwitcher::new(RUN).transition_builder({
+            let (armed, fail_once, drops) = (armed.clone(), fail_once.clone(), drops.clone());
+            move |child, animation| {
+                ObservedView {
+                    key: ValueKey::new(99),
+                    role: "transition",
+                    child: AnimatedSwitcher::default_transition_builder(child, animation),
+                    armed: armed.clone(),
+                    fail_once: fail_once.clone(),
+                    drops: drops.clone(),
+                }
+                .boxed()
+            }
+        });
+        let tree = |replacement| {
+            VsyncScope::new(
+                registry.clone(),
+                template.clone().child(ObservedView {
+                    key: ValueKey::new(u64::from(replacement)),
+                    role: if replacement {
+                        "incoming child"
+                    } else {
+                        "outgoing child"
+                    },
+                    child: SizedBox::new(100.0, 100.0).boxed(),
+                    armed: armed.clone(),
+                    fail_once: fail_once.clone(),
+                    drops: drops.clone(),
+                }),
+            )
+        };
+        let mut laid = lay_out_animated(tree(false), tight(100.0, 100.0), registry.clone());
+        laid.pump_widget(tree(true));
+        for _ in 0..4 {
+            laid.pump_for(FRAME);
+        }
+        assert_eq!(
+            laid.find_all_by_render_type("RenderAnimatedOpacity").len(),
+            2
         );
-        return;
-    };
-    if case != "switcher_outgoing_retirement" {
-        return;
-    }
-
-    use flui_view::{BoxedView, StatelessView, ValueKey};
-    use flui_widgets::AnimatedSwitcher;
-    use std::cell::{Cell, RefCell};
-    use std::rc::Rc;
-
-    #[derive(Clone, StatelessView)]
-    struct ObservedView {
-        #[view(key)]
-        key: ValueKey<u64>,
-        role: &'static str,
-        child: BoxedView,
-        armed: Rc<Cell<bool>>,
-        fail_once: Rc<Cell<bool>>,
-        drops: Rc<RefCell<Vec<(&'static str, bool)>>>,
-    }
-    impl StatelessView for ObservedView {
-        fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-            self.child.clone()
-        }
-    }
-    impl Drop for ObservedView {
-        fn drop(&mut self) {
-            if !self.armed.get() {
-                return;
+        armed.set(true);
+        for _ in 0..4 {
+            laid.pump_for(FRAME);
+            if !fail_once.get() {
+                break;
             }
-            let panicking = std::thread::panicking();
-            self.drops.borrow_mut().push((self.role, panicking));
-            assert!(
-                !(self.role == "outgoing child" && self.fail_once.replace(false)),
-                "outgoing switcher capture failed"
-            );
         }
-    }
-
-    let registry = Vsync::new();
-    let armed = Rc::new(Cell::new(false));
-    let fail_once = Rc::new(Cell::new(true));
-    let drops = Rc::new(RefCell::new(Vec::new()));
-    let template = AnimatedSwitcher::new(RUN).transition_builder({
-        let (armed, fail_once, drops) = (armed.clone(), fail_once.clone(), drops.clone());
-        move |child, animation| {
-            ObservedView {
-                key: ValueKey::new(99),
-                role: "transition",
-                child: AnimatedSwitcher::default_transition_builder(child, animation),
-                armed: armed.clone(),
-                fail_once: fail_once.clone(),
-                drops: drops.clone(),
-            }
-            .boxed()
+        armed.set(false);
+        assert!(!fail_once.get(), "the actual outgoing capture must retire");
+        // The last owner of the shared view is its element, freed once the frame is out: the frame is
+        // shown and the failure is told of by the view (ADR-0541 §4).
+        let late = laid.take_destructor_panics();
+        let [panic] = late.as_slice() else {
+            panic!("one failure, got {late:?}");
+        };
+        assert!(panic.destroyed.ends_with("ObservedView"), "{panic}");
+        assert_eq!(panic.message, "outgoing switcher capture failed");
+        assert!(
+            !drops
+                .borrow()
+                .iter()
+                .any(|(role, panicking)| *role == "transition" && *panicking),
+            "an independent transition cannot retire during the outgoing child failure: {:?}",
+            drops.borrow()
+        );
+        laid.pump_widget(SizedBox::new(100.0, 100.0));
+        assert!(registry.is_empty(), "faulted switcher owners are withdrawn");
+        laid.pump_widget(tree(false));
+        laid.pump_widget(tree(true));
+        for _ in 0..6 {
+            laid.pump_for(FRAME);
         }
+        assert_eq!(
+            laid.find_all_by_render_type("RenderAnimatedOpacity").len(),
+            1
+        );
     });
-    let tree = |replacement| {
-        VsyncScope::new(
-            registry.clone(),
-            template.clone().child(ObservedView {
-                key: ValueKey::new(u64::from(replacement)),
-                role: if replacement {
-                    "incoming child"
-                } else {
-                    "outgoing child"
-                },
-                child: SizedBox::new(100.0, 100.0).boxed(),
-                armed: armed.clone(),
-                fail_once: fail_once.clone(),
-                drops: drops.clone(),
-            }),
-        )
-    };
-    let mut laid = lay_out_animated(tree(false), tight(100.0, 100.0), registry.clone());
-    laid.pump_widget(tree(true));
-    for _ in 0..4 {
-        laid.pump_for(FRAME);
-    }
-    assert_eq!(
-        laid.find_all_by_render_type("RenderAnimatedOpacity").len(),
-        2
-    );
-    armed.set(true);
-    for _ in 0..4 {
-        laid.pump_for(FRAME);
-        if !fail_once.get() {
-            break;
-        }
-    }
-    armed.set(false);
-    assert!(!fail_once.get(), "the actual outgoing capture must retire");
-    // The last owner of the shared view is its element, freed once the frame is out: the frame is
-    // shown and the failure is told of by the view (ADR-0541 §4).
-    let late = laid.take_destructor_panics();
-    let [panic] = late.as_slice() else {
-        panic!("one failure, got {late:?}");
-    };
-    assert!(panic.destroyed.ends_with("ObservedView"), "{panic}");
-    assert_eq!(panic.message, "outgoing switcher capture failed");
-    assert!(
-        !drops
-            .borrow()
-            .iter()
-            .any(|(role, panicking)| *role == "transition" && *panicking),
-        "an independent transition cannot retire during the outgoing child failure: {:?}",
-        drops.borrow()
-    );
-    laid.pump_widget(SizedBox::new(100.0, 100.0));
-    assert!(registry.is_empty(), "faulted switcher owners are withdrawn");
-    laid.pump_widget(tree(false));
-    laid.pump_widget(tree(true));
-    for _ in 0..6 {
-        laid.pump_for(FRAME);
-    }
-    assert_eq!(
-        laid.find_all_by_render_type("RenderAnimatedOpacity").len(),
-        1
-    );
-    crate::common::child_process::pass();
 }
 
 fn exercise_switching_registry(fail_wake: bool) {
@@ -2678,97 +2669,87 @@ pub(crate) fn an_invalid_first_placement_is_refused_as_a_whole() {
 /// destructor failure reaches the caller, and the second anchor is destroyed
 /// by that unwind (ADR-0281).
 pub(crate) fn animated_lerp_retires_each_anchor_on_unmount() {
-    let Some(case) = crate::common::child_process::selected_case() else {
-        crate::common::child_process::run_rows(
-            "contracts::animation_and_visibility",
-            &["lerp_anchor_teardown"],
+    child::of_this_test().run(|| {
+        use flui_foundation::geometry::Lerp;
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        /// Each drop while charges remain panics, unwinding or not.
+        #[derive(Clone)]
+        struct Anchor {
+            width: f64,
+            charges: Rc<Cell<u32>>,
+            unwinding: Rc<std::cell::RefCell<Vec<f64>>>,
+        }
+        impl PartialEq for Anchor {
+            fn eq(&self, other: &Self) -> bool {
+                self.width == other.width
+            }
+        }
+        impl Lerp for Anchor {
+            fn lerp_to(&self, other: &Self, t: f64) -> Self {
+                Self {
+                    width: self.width.lerp_to(&other.width, t),
+                    charges: Rc::clone(&self.charges),
+                    unwinding: Rc::clone(&self.unwinding),
+                }
+            }
+        }
+        impl Drop for Anchor {
+            fn drop(&mut self) {
+                if std::thread::panicking() {
+                    self.unwinding.borrow_mut().push(self.width);
+                    return;
+                }
+                // Only the run's start anchor is charged: the view never holds
+                // it, so only the state and its built subtree retire it.
+                let charges = self.charges.get();
+                if charges > 0 && self.width == START {
+                    self.charges.set(charges - 1);
+                    panic!("anchor retirement failed");
+                }
+            }
+        }
+
+        const START: f64 = 20.0;
+        let charges = Rc::new(Cell::new(0));
+        let unwinding = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let tree = |width: f64| {
+            framed(
+                Center::new().child(
+                    AnimatedLerp::new(
+                        Anchor {
+                            width,
+                            charges: Rc::clone(&charges),
+                            unwinding: Rc::clone(&unwinding),
+                        },
+                        |anchor: &Anchor| SizedBox::new(anchor.width, 10.0),
+                    )
+                    .duration(RUN),
+                ),
+                loose(400.0),
+            )
+        };
+        let mut t = Tester::mount(tree(START));
+        t.replace_root(tree(80.0));
+        t.pump_for(RUN / 2);
+        charges.set(1);
+        let unmounted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            t.replace_root(SizedBox::new(10.0, 10.0));
+        }));
+        charges.set(0);
+        let failure = unmounted.expect_err("the first anchor's failure reaches the caller");
+        assert!(
+            flui_foundation::panic::payload_text(failure.as_ref())
+                .is_some_and(|text| text.ends_with("anchor retirement failed")),
+            "the failure reported is the anchor's"
         );
-        return;
-    };
-    if case != "lerp_anchor_teardown" {
-        return;
-    }
-
-    use flui_foundation::geometry::Lerp;
-    use std::cell::Cell;
-    use std::rc::Rc;
-
-    /// Each drop while charges remain panics, unwinding or not.
-    #[derive(Clone)]
-    struct Anchor {
-        width: f64,
-        charges: Rc<Cell<u32>>,
-        unwinding: Rc<std::cell::RefCell<Vec<f64>>>,
-    }
-    impl PartialEq for Anchor {
-        fn eq(&self, other: &Self) -> bool {
-            self.width == other.width
-        }
-    }
-    impl Lerp for Anchor {
-        fn lerp_to(&self, other: &Self, t: f64) -> Self {
-            Self {
-                width: self.width.lerp_to(&other.width, t),
-                charges: Rc::clone(&self.charges),
-                unwinding: Rc::clone(&self.unwinding),
-            }
-        }
-    }
-    impl Drop for Anchor {
-        fn drop(&mut self) {
-            if std::thread::panicking() {
-                self.unwinding.borrow_mut().push(self.width);
-                return;
-            }
-            // Only the run's start anchor is charged: the view never holds
-            // it, so only the state and its built subtree retire it.
-            let charges = self.charges.get();
-            if charges > 0 && self.width == START {
-                self.charges.set(charges - 1);
-                panic!("anchor retirement failed");
-            }
-        }
-    }
-
-    const START: f64 = 20.0;
-    let charges = Rc::new(Cell::new(0));
-    let unwinding = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let tree = |width: f64| {
-        framed(
-            Center::new().child(
-                AnimatedLerp::new(
-                    Anchor {
-                        width,
-                        charges: Rc::clone(&charges),
-                        unwinding: Rc::clone(&unwinding),
-                    },
-                    |anchor: &Anchor| SizedBox::new(anchor.width, 10.0),
-                )
-                .duration(RUN),
-            ),
-            loose(400.0),
-        )
-    };
-    let mut t = Tester::mount(tree(START));
-    t.replace_root(tree(80.0));
-    t.pump_for(RUN / 2);
-    charges.set(1);
-    let unmounted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        t.replace_root(SizedBox::new(10.0, 10.0));
-    }));
-    charges.set(0);
-    let failure = unmounted.expect_err("the first anchor's failure reaches the caller");
-    assert!(
-        flui_foundation::panic::payload_text(failure.as_ref())
-            .is_some_and(|text| text.ends_with("anchor retirement failed")),
-        "the failure reported is the anchor's"
-    );
-    assert_eq!(
-        *unwinding.borrow(),
-        vec![80.0],
-        "the end anchor is destroyed by the start anchor's unwind"
-    );
-    crate::common::child_process::pass();
+        assert_eq!(
+            *unwinding.borrow(),
+            vec![80.0],
+            "the end anchor is destroyed by the start anchor's unwind"
+        );
+    });
 }
 
 /// Two shapeable styles that trade a huge size against a huge relative line

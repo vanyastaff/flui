@@ -13,9 +13,9 @@ use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use crate::child_process;
 use flui_animation::{Animation, AnimationController, AnimationRunFuture, AnimationStatus};
 use flui_foundation::Listenable;
+use flui_foundation::testing::child;
 
 /// A one-second `[0, 1]` controller advanced only by explicit times.
 fn controller() -> AnimationController {
@@ -206,14 +206,5 @@ fn frame_path_reentry() {
             last_owner_released_from_its_own_listener_mid_walk,
         ),
     ];
-    if let Some(selected) = child_process::selected_case() {
-        cases
-            .iter()
-            .find(|(name, _)| *name == selected)
-            .expect("known child case")
-            .1();
-        child_process::pass();
-    }
-    let names: Vec<_> = cases.iter().map(|(name, _)| *name).collect();
-    child_process::run_rows("frame_path::frame_path_reentry", &names);
+    child::of_this_test().rows(cases);
 }

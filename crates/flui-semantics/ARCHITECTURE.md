@@ -86,9 +86,9 @@ for the target and its full ancestor path; clones carry no authority, and
 replacement, reparenting or mutable geometry access revokes stale snapshots.
 
 Invocation and intentional snapshot destruction retire each callback separately
-outside pipeline borrows. The first failure remains authoritative; remaining
-user ownership is retained, live ancestor delivery continues, and healthy
-destruction still runs. Public family
+outside pipeline borrows. The first failure remains authoritative, and it
+retains nothing: the remaining callbacks are destroyed too (ADR-0281), and live
+ancestor delivery continues. Public family
 `descendant_reveal_snapshots_preserve_identity_failure_and_recovery` checks stale
 paths, single/competing body failure, recovery and healthy/failed capture
 retirement, including an uninvoked last-owner snapshot.

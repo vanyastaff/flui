@@ -24,6 +24,7 @@
 //! 7. edge cases — zero sizes and empty containers;
 //! 8. churn stress — 20 remove+reinsert cycles.
 
+use flui_foundation::testing::child;
 use flui_objects::{RenderColoredBox, RenderPadding};
 use flui_rendering::layout::Mounted;
 use flui_rendering::{
@@ -42,8 +43,8 @@ fn pipeline_callback_replacement_reentry() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    const CHILD: &str = "FLUI_PIPELINE_REPLACEMENT_CHILD";
-    if let Ok(case) = std::env::var(CHILD) {
+    const CASES: &[&str] = &["visual-healthy", "visual-drop", "visual-inflight"];
+    child::of_this_test().each(CASES, |case| {
         struct RetiredWake {
             handle: RenderInvalidationHandle,
             drops: Arc<AtomicUsize>,
@@ -71,6 +72,7 @@ fn pipeline_callback_replacement_reentry() {
         let (event, failure) = case.split_once('-').expect("event/failure case");
         if failure == "inflight" {
             replace_during_a_wake_in_flight(event, install);
+            return;
         }
         assert!(matches!(failure, "healthy" | "drop"));
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
@@ -130,20 +132,7 @@ fn pipeline_callback_replacement_reentry() {
             1,
             "subsequent replacement stays authoritative"
         );
-        crate::common::isolated_case_passed();
-    }
-    let failures: Vec<String> = ["visual-healthy", "visual-drop", "visual-inflight"]
-        .into_iter()
-        .filter_map(|case| {
-            crate::common::run_isolated(
-                "pipeline_scenarios::pipeline_callback_replacement_reentry",
-                CHILD,
-                case,
-            )
-            .err()
-        })
-        .collect();
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    });
 }
 
 /// A worker's handle mark runs the visual-update wake, which holds until the
@@ -153,7 +142,7 @@ fn pipeline_callback_replacement_reentry() {
 fn replace_during_a_wake_in_flight(
     event: &str,
     install: fn(&mut flui_rendering::pipeline::PipelineOwner, &str, Box<dyn Fn() + Send + Sync>),
-) -> ! {
+) {
     use flui_foundation::sync::CrossThreadMutex;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, mpsc};
@@ -221,7 +210,6 @@ fn replace_during_a_wake_in_flight(
             "the wake in flight destroys the capture it took"
         );
     }
-    crate::common::isolated_case_passed()
 }
 
 /// Loose `0..=hi x 0..=hi` constraints (children settle at natural size).

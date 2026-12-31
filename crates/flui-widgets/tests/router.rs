@@ -13,9 +13,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use crate::common::{LaidOut, child_process, lay_out_animated, tight};
+use crate::common::{LaidOut, lay_out_animated, tight};
 use flui_animation::Vsync;
 use flui_foundation::Listenable;
+use flui_foundation::testing::child;
 use flui_painting::styling::Color;
 use flui_view::environment::VsyncScope;
 use flui_view::navigation::RouteParseError;
@@ -739,35 +740,7 @@ fn a_go_observer_failure_destroys_temporary_route_values() {
 /// run in their own bounded processes rather than the ordinary contract table.
 #[test]
 fn router_observer_failure_and_terminal_retirement() {
-    if let Some(case) = child_process::selected_case() {
-        match case.as_str() {
-            "replace" => an_observer_failure_destroys_the_replaced_router_value(),
-            "go" => a_go_observer_failure_destroys_temporary_route_values(),
-            "terminal-observers" => terminal_observer_competition(),
-            "terminal-incoming" => terminal_navigator_during_incoming_unwind(),
-            "terminal-aliases" => terminal_aliases_preserve_healthy_observers(),
-            "terminal-router" => terminal_router_config_destroys_factories_after_route_failure(),
-            "terminal-route" => terminal_route_result_failure_destroys_later_observer(),
-            "terminal-record-waker" => terminal_route_record_destroys_pending_waker(),
-            "terminal-result-waker" => {
-                a_panicking_waker_leaves_the_other_unmount_results_delivered();
-            }
-            "terminal-overlay" => terminal_overlay_entries_compete(),
-            "terminal-modal-cycle" => terminal_seeded_modal_releases_its_factories(),
-            "terminal-modal-alias" => terminal_modal_aliases_remain_usable_until_last_release(),
-            "terminal-mounted-router" => terminal_mounted_router_retires_accepted_values(),
-            "router-parser" | "router-clone" => {
-                terminal_router_construction_matrix(&case);
-            }
-            "page-healthy" | "page-result" | "page-factory" | "page-incoming" => {
-                terminal_page_route_matrix(&case);
-            }
-            _ => panic!("unknown child case"),
-        }
-        child_process::pass();
-    }
-    child_process::run_rows(
-        "router::router_observer_failure_and_terminal_retirement",
+    child::of_this_test().each(
         &[
             "replace",
             "go",
@@ -789,6 +762,30 @@ fn router_observer_failure_and_terminal_retirement() {
             "page-factory",
             "page-incoming",
         ],
+        |case| match case {
+            "replace" => an_observer_failure_destroys_the_replaced_router_value(),
+            "go" => a_go_observer_failure_destroys_temporary_route_values(),
+            "terminal-observers" => terminal_observer_competition(),
+            "terminal-incoming" => terminal_navigator_during_incoming_unwind(),
+            "terminal-aliases" => terminal_aliases_preserve_healthy_observers(),
+            "terminal-router" => terminal_router_config_destroys_factories_after_route_failure(),
+            "terminal-route" => terminal_route_result_failure_destroys_later_observer(),
+            "terminal-record-waker" => terminal_route_record_destroys_pending_waker(),
+            "terminal-result-waker" => {
+                a_panicking_waker_leaves_the_other_unmount_results_delivered();
+            }
+            "terminal-overlay" => terminal_overlay_entries_compete(),
+            "terminal-modal-cycle" => terminal_seeded_modal_releases_its_factories(),
+            "terminal-modal-alias" => terminal_modal_aliases_remain_usable_until_last_release(),
+            "terminal-mounted-router" => terminal_mounted_router_retires_accepted_values(),
+            "router-parser" | "router-clone" => {
+                terminal_router_construction_matrix(case);
+            }
+            "page-healthy" | "page-result" | "page-factory" | "page-incoming" => {
+                terminal_page_route_matrix(case);
+            }
+            _ => panic!("unknown child case"),
+        },
     );
 }
 

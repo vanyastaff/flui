@@ -14,11 +14,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use crate::child_process;
 use flui_animation::{
     Animation, AnimationController, AnimationStatus, AnimationSwitch, CurvedAnimation,
     ProxyAnimation, RepeatMode, ReverseAnimation, Tween, TweenAnimation, Vsync, curves,
 };
+use flui_foundation::testing::child;
 use flui_foundation::{ChangeNotifier, Listenable};
 
 static_assertions::assert_not_impl_any!(AnimationController: Send, Sync);
@@ -540,11 +540,10 @@ fn ancestor_changes_stop_descendants(mute: bool) {
 
 #[test]
 fn reentrant_settles_leave_the_next_run_for_a_later_entry() {
-    const TEST: &str = "ownership::reentrant_settles_leave_the_next_run_for_a_later_entry";
-    let Some(case) = child_process::selected_case() else {
-        child_process::run_rows(TEST, &["finite", "instant", "zero repeat"]);
-        return;
-    };
+    child::of_this_test().each(&["finite", "instant", "zero repeat"], settle_reentrantly);
+}
+
+fn settle_reentrantly(case: &str) {
     let duration = if case == "finite" {
         Duration::from_secs(1)
     } else {
@@ -584,7 +583,6 @@ fn reentrant_settles_leave_the_next_run_for_a_later_entry() {
         "the listener's next run remains accepted"
     );
     drop(owner);
-    child_process::pass();
 }
 
 /// A one-second `[0, 1]` controller advanced only by explicit times.

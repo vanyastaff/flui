@@ -167,7 +167,9 @@ mod numerical_geometry;
 pub(crate) fn run_table(cases: &[(&str, fn())]) {
     let mut failures = Vec::new();
     for &(name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(case) {
+        if let Err(payload) =
+            std::panic::catch_unwind(|| flui_foundation::testing::child::part(name, case))
+        {
             failures.push(name);
             flui_foundation::panic::discard_payload(payload);
         }

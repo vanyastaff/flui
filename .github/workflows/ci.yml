@@ -795,13 +795,13 @@ jobs:
       # through the real IBus and Fcitx5, each with its Pinyin engine. A missing program is a
       # failure here (`FLUI_REQUIRE_ORCA`, `FLUI_REQUIRE_INPUT_METHODS`).
       - name: Ensure Orca, IBus and Fcitx5 are available (flui-driver's runs of the real programs)
-        if: needs.plan.outputs.lane == 'full' && startsWith(matrix.part, 'workspace-')
+        if: needs.plan.outputs.lane == 'full' && matrix.part == 'workspace-2'
         uses: ./.github/actions/apt-install
         with:
           packages: orca ibus ibus-libpinyin fcitx5 fcitx5-pinyin
 
       - name: Require Orca and the input methods
-        if: needs.plan.outputs.lane == 'full' && startsWith(matrix.part, 'workspace-')
+        if: needs.plan.outputs.lane == 'full' && matrix.part == 'workspace-2'
         run: |
           {
             echo "FLUI_REQUIRE_ORCA=1"
@@ -880,9 +880,11 @@ jobs:
           set -euo pipefail
           if [ "$PART" = workspace-2 ]; then
             # For every build of this job from here on, the tests' own too.
-            cat .cargo/ci-tests.toml >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+            { echo; cat .cargo/ci-tests.toml; } >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
             targets=$(jq -nr --arg upper "$UPPER_TESTS" '$upper | split(" ") | map("--test \(.)") | join(" ")')
           else
+            # Cargo refuses a `--test` whose `required-features` are off: a target of features outside
+            # TEST_FEATURES joins `perf` and `heap_sites` here, and a step of its own runs it.
             targets=$(cargo metadata --no-deps --format-version 1 --locked | jq -r --arg upper "$UPPER_TESTS" '
               [.packages[] | select(.name != "flui-native") | .targets[] | select(.kind == ["test"]) | .name]
               | unique - ($upper | split(" ")) - ["perf", "heap_sites"]

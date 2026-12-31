@@ -5,9 +5,7 @@ use super::*;
 use crate::AnimationRunFuture;
 use crate::repeat::RepeatMode;
 use flui_foundation::Listenable;
-
-#[path = "../tests/support/child_process.rs"]
-mod child_process;
+use flui_foundation::testing::child;
 
 fn controller(ms: u64) -> AnimationController {
     AnimationController::builder(Duration::from_millis(ms)).build()
@@ -121,10 +119,7 @@ fn disposed_value_registrations_retire_their_captures() {
             );
         }
     }
-    child_process::run_single(
-        "controller::tests::disposed_value_registrations_retire_their_captures",
-        row,
-    );
+    child::of_this_test().run(row);
 }
 
 fn exhausted_sample_identities_cancel_without_reissuing_a_stale_sample() {

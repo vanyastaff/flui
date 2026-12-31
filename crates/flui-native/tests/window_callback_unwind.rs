@@ -9,10 +9,9 @@
 use std::{
     cell::Cell,
     rc::{Rc, Weak},
-    thread,
-    time::Duration,
 };
 
+use flui_foundation::testing::child;
 use flui_native::testing::{HeadlessHostWindow, HeadlessPlatform};
 use flui_native::{HostWindow, Platform as _};
 use flui_platform::{CloseDecision, WindowCommand, WindowOptions};
@@ -170,8 +169,7 @@ fn panics_in_callbacks_and_tasks_leave_the_dispatcher_usable() {
 /// process neither aborts nor loses the method's failure.
 #[test]
 fn a_retirement_notice_contains_its_capture_failure() {
-    const CHILD: &str = "FLUI_DISCARDED_NOTICE_CHILD";
-    if std::env::var_os(CHILD).is_some() {
+    child::of_this_test().run(|| {
         struct Hostile;
         impl Drop for Hostile {
             fn drop(&mut self) {
@@ -196,28 +194,5 @@ fn a_retirement_notice_contains_its_capture_failure() {
             flui_foundation::panic::payload_text(failure.as_ref()),
             Some("first failure")
         );
-        std::process::exit(86);
-    }
-    let mut child = std::process::Command::new(std::env::current_exe().expect("binary"))
-        .args([
-            "--exact",
-            "window_callback_unwind::a_retirement_notice_contains_its_capture_failure",
-            "--nocapture",
-        ])
-        .env(CHILD, "1")
-        .env("RUST_BACKTRACE", "0")
-        .spawn()
-        .expect("child");
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    loop {
-        if let Some(status) = child.try_wait().expect("wait") {
-            assert_eq!(status.code(), Some(86));
-            break;
-        }
-        if std::time::Instant::now() >= deadline {
-            child.kill().expect("kill timed-out child");
-            panic!("handler retirement timed out");
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
+    });
 }

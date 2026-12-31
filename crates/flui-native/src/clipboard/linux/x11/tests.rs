@@ -6,6 +6,7 @@
 //! tests skip without it.
 
 use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
+use flui_foundation::testing::child;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -636,31 +637,6 @@ fn a_read_past_the_waiting_limit_is_refused_at_once() {
     }
 }
 
-/// Set in the child process a teardown case runs in.
-const CHILD: &str = "FLUI_X11_CLIPBOARD_TEARDOWN_CHILD";
-
-/// Run `case` in a child of this test binary: a second panic during an
-/// unwind aborts the process, which only a child can report.
-fn in_child(test: &str, case: impl FnOnce()) {
-    if std::env::var_os(CHILD).is_some() {
-        case();
-        return;
-    }
-    let path = module_path!()
-        .split_once("::")
-        .map_or(module_path!(), |(_, path)| path);
-    let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
-        .args(["--exact", &format!("{path}::{test}"), "--test-threads=1"])
-        .env(CHILD, "1")
-        .output()
-        .expect("the child runs");
-    assert!(
-        output.status.success(),
-        "the child failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
 /// Reads still waiting when the clipboard drops are each abandoned, though
 /// the abandonment of the first fails: the thread contains each.
 #[test]
@@ -668,7 +644,7 @@ fn reads_waiting_at_the_end_are_each_abandoned() {
     let Some(_server) = server() else {
         return;
     };
-    in_child("reads_waiting_at_the_end_are_each_abandoned", || {
+    child::of_this_test().run(|| {
         let _owner = silent_owner();
         let posts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = Arc::clone(&posts);
@@ -700,34 +676,31 @@ fn an_own_read_whose_selection_fails_keeps_the_first_failure() {
     let Some(_server) = server() else {
         return;
     };
-    in_child(
-        "an_own_read_whose_selection_fails_keeps_the_first_failure",
-        || {
-            let posts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let counted = Arc::clone(&posts);
-            let poster = OwnerPoster::new(move |_| {
-                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                panic!("the owner's queue failed")
-            });
-            let source = CompletionSource::new(poster, PendingCompletions::new());
-            let owner = clipboard();
-            owner.offer(Rc::new(|| panic!("the selection failed")));
-            let (_completion, answer) = source.pending::<ClipboardRead>();
-            let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                NativePrimarySelection::read_text(&owner, answer);
-            }))
-            .expect_err("the read fails");
-            assert_eq!(
-                flui_foundation::panic::payload_text(&*failure),
-                Some("the selection failed")
-            );
-            assert_eq!(
-                posts.load(std::sync::atomic::Ordering::SeqCst),
-                1,
-                "the read is answered once"
-            );
-        },
-    );
+    child::of_this_test().run(|| {
+        let posts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&posts);
+        let poster = OwnerPoster::new(move |_| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            panic!("the owner's queue failed")
+        });
+        let source = CompletionSource::new(poster, PendingCompletions::new());
+        let owner = clipboard();
+        owner.offer(Rc::new(|| panic!("the selection failed")));
+        let (_completion, answer) = source.pending::<ClipboardRead>();
+        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            NativePrimarySelection::read_text(&owner, answer);
+        }))
+        .expect_err("the read fails");
+        assert_eq!(
+            flui_foundation::panic::payload_text(&*failure),
+            Some("the selection failed")
+        );
+        assert_eq!(
+            posts.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the read is answered once"
+        );
+    });
 }
 
 /// Another client asking for a selection into a window of its own, as a

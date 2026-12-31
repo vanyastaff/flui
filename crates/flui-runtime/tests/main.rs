@@ -22,28 +22,14 @@ fn scoped_diagnostics(
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn scoped_diagnostics_observes_a_callsite_first_used_without_a_subscriber() {
-    const CHILD: &str = "FLUI_SCOPED_DIAGNOSTICS_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        // Other contract tests also install scoped dispatchers. A fresh process
-        // prevents those dispatchers from masking the single-dispatch defect.
-        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
-            .args([
-                "--exact",
-                "scoped_diagnostics_observes_a_callsite_first_used_without_a_subscriber",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .output()
-            .expect("run scoped diagnostics regression in a fresh process");
-        assert!(
-            output.status.success(),
-            "scoped diagnostics child failed:\n{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return;
-    }
+    // Other contract tests also install scoped dispatchers. A fresh process
+    // prevents those dispatchers from masking the single-dispatch defect.
+    flui_foundation::testing::child::of_this_test()
+        .run(a_callsite_first_used_without_a_subscriber_reports);
+}
 
+#[cfg(not(target_arch = "wasm32"))]
+fn a_callsite_first_used_without_a_subscriber_reports() {
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},

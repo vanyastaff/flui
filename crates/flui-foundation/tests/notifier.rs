@@ -1,11 +1,11 @@
 //! Notification ownership and recovery, exercised through the public API.
 
+use flui_foundation::testing::child;
 use flui_foundation::{
     ChangeNotifier, Listenable, Notifier, Subscription, ValueListenable, ValueNotifier,
 };
 use parking_lot::Mutex;
 use std::cell::RefCell;
-use std::io::Read;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -704,128 +704,67 @@ fn recursive_relay_retirement_preserves_failure() {
 
 #[test]
 fn notifier_ownership_and_recovery() {
-    const CHILD: &str = "FLUI_NOTIFIER_RECOVERY_CASE";
-    if let Ok(case) = std::env::var(CHILD) {
-        match case.as_str() {
-            "recursive_relay_retirement_preserves_failure" => {
-                recursive_relay_retirement_preserves_failure();
-            }
-            "failure_propagates_after_healthy_tail" => failure_propagates_after_healthy_tail(),
-            "adapted_listener_propagates_after_healthy_tail" => {
-                adapted_listener_propagates_after_healthy_tail();
-            }
-            "disposal_silences_the_snapshot_tail" => disposal_silences_the_snapshot_tail(),
-            "caught_failure_preserves_reentrant_retirement" => {
-                caught_failure_preserves_reentrant_retirement();
-            }
-            "non_clone_argument" => non_clone_argument(),
-            "borrowed_argument_type_accepts_a_non_static_reference" => {
-                borrowed_argument_type_accepts_a_non_static_reference();
-            }
-            "non_clone_owned_value" => non_clone_owned_value(),
-            "cloneable_values_keep_independent_values_and_shared_listeners" => {
-                cloneable_values_keep_independent_values_and_shared_listeners();
-            }
-            "retirement_competition" => retirement_competition(),
-            "terminal_retirement_competition" => terminal_retirement_competition(),
-            "terminal_retirement_during_unwind_destroys_captures" => {
-                terminal_retirement_during_unwind_destroys_captures();
-            }
-            "healthy_terminal_retirement_waits_for_the_last_owner" => {
-                healthy_terminal_retirement_waits_for_the_last_owner();
-            }
-            "value_terminal_retirement_preserves_the_first_failure" => {
-                value_terminal_retirement_preserves_the_first_failure();
-            }
-            "value_retirement_failure_releases_the_shared_channel" => {
-                value_retirement_failure_releases_the_shared_channel();
-            }
-            "value_terminal_retirement_during_unwind_destroys_both" => {
-                value_terminal_retirement_during_unwind_destroys_both();
-            }
-            "healthy_value_extraction_preserves_reentry_and_shared_channel_disposal" => {
-                healthy_value_extraction_preserves_reentry_and_shared_channel_disposal();
-            }
-            _ => panic!("unknown child case"),
-        }
-        return;
-    }
-    let mut failures = Vec::new();
-    for case in [
-        "recursive_relay_retirement_preserves_failure",
-        "failure_propagates_after_healthy_tail",
-        "adapted_listener_propagates_after_healthy_tail",
-        "disposal_silences_the_snapshot_tail",
-        "caught_failure_preserves_reentrant_retirement",
-        "non_clone_argument",
-        "borrowed_argument_type_accepts_a_non_static_reference",
-        "non_clone_owned_value",
-        "cloneable_values_keep_independent_values_and_shared_listeners",
-        "retirement_competition",
-        "terminal_retirement_competition",
-        "terminal_retirement_during_unwind_destroys_captures",
-        "healthy_terminal_retirement_waits_for_the_last_owner",
-        "value_terminal_retirement_preserves_the_first_failure",
-        "value_retirement_failure_releases_the_shared_channel",
-        "value_terminal_retirement_during_unwind_destroys_both",
-        "healthy_value_extraction_preserves_reentry_and_shared_channel_disposal",
-    ] {
-        let mut child =
-            std::process::Command::new(std::env::current_exe().expect("test executable"))
-                .args([
-                    "--exact",
-                    "notifier::notifier_ownership_and_recovery",
-                    "--nocapture",
-                ])
-                .env(CHILD, case)
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .expect("start isolated ownership case");
-        // Drain both pipes while the child runs: panic backtraces must not fill
-        // a pipe and turn the parent's timeout wait into a writer deadlock.
-        let mut child_stdout = child.stdout.take().expect("piped child stdout");
-        let stdout_reader = std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            child_stdout
-                .read_to_end(&mut bytes)
-                .expect("read child stdout");
-            bytes
-        });
-        let mut child_stderr = child.stderr.take().expect("piped child stderr");
-        let stderr_reader = std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            child_stderr
-                .read_to_end(&mut bytes)
-                .expect("read child stderr");
-            bytes
-        });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        let mut timed_out = false;
-        let status = loop {
-            if let Some(status) = child.try_wait().expect("poll ownership child") {
-                break status;
-            }
-            if std::time::Instant::now() >= deadline {
-                timed_out = true;
-                // The child may have exited between the poll and kill. Reap
-                // either outcome before joining readers or advancing the table.
-                let _ = child.kill();
-                break child.wait().expect("reap timed-out ownership child");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        };
-        let stdout_bytes = stdout_reader.join().expect("join child stdout reader");
-        let stderr_bytes = stderr_reader.join().expect("join child stderr reader");
-        let stdout = String::from_utf8_lossy(&stdout_bytes);
-        if timed_out || !status.success() || !stdout.contains("1 passed; 0 failed") {
-            failures.push(format!(
-                "{case}: {status}, timed_out={timed_out}\n{stdout}\n{}",
-                String::from_utf8_lossy(&stderr_bytes)
-            ));
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    child::of_this_test().rows(&[
+        (
+            "recursive_relay_retirement_preserves_failure",
+            recursive_relay_retirement_preserves_failure,
+        ),
+        (
+            "failure_propagates_after_healthy_tail",
+            failure_propagates_after_healthy_tail,
+        ),
+        (
+            "adapted_listener_propagates_after_healthy_tail",
+            adapted_listener_propagates_after_healthy_tail,
+        ),
+        (
+            "disposal_silences_the_snapshot_tail",
+            disposal_silences_the_snapshot_tail,
+        ),
+        (
+            "caught_failure_preserves_reentrant_retirement",
+            caught_failure_preserves_reentrant_retirement,
+        ),
+        ("non_clone_argument", non_clone_argument),
+        (
+            "borrowed_argument_type_accepts_a_non_static_reference",
+            borrowed_argument_type_accepts_a_non_static_reference,
+        ),
+        ("non_clone_owned_value", non_clone_owned_value),
+        (
+            "cloneable_values_keep_independent_values_and_shared_listeners",
+            cloneable_values_keep_independent_values_and_shared_listeners,
+        ),
+        ("retirement_competition", retirement_competition),
+        (
+            "terminal_retirement_competition",
+            terminal_retirement_competition,
+        ),
+        (
+            "terminal_retirement_during_unwind_destroys_captures",
+            terminal_retirement_during_unwind_destroys_captures,
+        ),
+        (
+            "healthy_terminal_retirement_waits_for_the_last_owner",
+            healthy_terminal_retirement_waits_for_the_last_owner,
+        ),
+        (
+            "value_terminal_retirement_preserves_the_first_failure",
+            value_terminal_retirement_preserves_the_first_failure,
+        ),
+        (
+            "value_retirement_failure_releases_the_shared_channel",
+            value_retirement_failure_releases_the_shared_channel,
+        ),
+        (
+            "value_terminal_retirement_during_unwind_destroys_both",
+            value_terminal_retirement_during_unwind_destroys_both,
+        ),
+        (
+            "healthy_value_extraction_preserves_reentry_and_shared_channel_disposal",
+            healthy_value_extraction_preserves_reentry_and_shared_channel_disposal,
+        ),
+    ]);
 }
 
 /// The subscription's channel binding: an id's value alone cannot name

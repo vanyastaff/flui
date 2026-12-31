@@ -21,6 +21,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use flui_foundation::testing::child;
 use flui_foundation::{IdMint, NativeViewId, RenderId};
 use flui_semantics::{ActionOutcome, SemanticsNode, SemanticsOwner, TreeUpdate};
 use std::cell::{Cell, RefCell};
@@ -871,7 +872,7 @@ fn configuration_capture_retirement_preserves_first_failure_and_healthy_destruct
     }
 }
 
-fn unused_reveal_snapshot_retirement_worker(competing: bool) {
+fn unused_reveal_snapshot_retirement(competing: bool) {
     let mut fixture = RevealFixture::with_retirement_failures([true, competing]);
     let held = fixture.resolve();
     fixture.owner.clear();
@@ -883,8 +884,8 @@ fn unused_reveal_snapshot_retirement_worker(competing: bool) {
     );
     assert_eq!(
         fixture.retired.load(Ordering::SeqCst),
-        1,
-        "first failed retirement retains remaining snapshot ownership"
+        2,
+        "a retirement failure still destroys the remaining callback"
     );
     assert!(
         fixture.calls.borrow().is_empty(),
@@ -903,38 +904,10 @@ fn unused_reveal_snapshot_retirement_worker(competing: bool) {
 }
 
 fn unused_reveal_snapshot_contains_single_and_competing_capture_retirement() {
-    // The baseline owns both failing captures in a Vec: its implicit Drop can
-    // double-panic before an outer catch is reached. Keep that causal failure
-    // isolated without introducing a hostile panic-payload destructor.
-    let executable = std::env::current_exe().expect("integration test executable");
-    let mut failures = Vec::new();
-    for competing in [false, true] {
-        let result = std::process::Command::new(&executable)
-            .args([
-                "--exact",
-                "descendant_reveal_snapshots_preserve_identity_failure_and_recovery",
-                "--nocapture",
-            ])
-            .env(
-                "FLUI_REVEAL_RETIREMENT_WORKER",
-                if competing { "competing" } else { "single" },
-            )
-            .env("RUST_BACKTRACE", "0")
-            .output()
-            .expect("start isolated capture-retirement witness");
-        if !result.status.success() {
-            failures.push(competing);
-            eprintln!(
-                "unused snapshot competing={competing}: {}\n{}",
-                String::from_utf8_lossy(&result.stdout),
-                String::from_utf8_lossy(&result.stderr)
-            );
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "unused reveal snapshot retirement failed for competing={failures:?}"
-    );
+    // A second failure while the first unwinds must not end the process.
+    child::of_this_test().each(&["single", "competing"], |case| {
+        unused_reveal_snapshot_retirement(case == "competing");
+    });
 }
 
 /// A node given no reveal rect is revealed by its rect, and a reveal rect set
@@ -1004,10 +977,6 @@ fn a_reveal_measures_a_node_by_its_rect_until_a_reveal_rect_is_set() {
 
 #[test]
 fn descendant_reveal_snapshots_preserve_identity_failure_and_recovery() {
-    if let Ok(mode) = std::env::var("FLUI_REVEAL_RETIREMENT_WORKER") {
-        unused_reveal_snapshot_retirement_worker(mode == "competing");
-        return;
-    }
     let cases: &[(&str, fn())] = &[
         (
             "replaced membership and recovery",
@@ -1032,7 +1001,7 @@ fn descendant_reveal_snapshots_preserve_identity_failure_and_recovery() {
     ];
     let mut failures = Vec::new();
     for &(name, run) in cases {
-        if let Err(payload) = catch_unwind(run) {
+        if let Err(payload) = catch_unwind(|| child::part(name, run)) {
             failures.push(name);
             flui_foundation::panic::discard_payload(payload);
         }

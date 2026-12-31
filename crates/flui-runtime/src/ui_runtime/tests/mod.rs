@@ -439,10 +439,6 @@ fn wake_debt_and_signal_write_matrix() {
 
 #[test]
 fn ui_runtime_and_presentation_isolation_matrix() {
-    if let Ok(kind) = std::env::var("FLUI_PRESENTATION_CLOSE_CHILD") {
-        closing_one_presentation_is_invisible_to_siblings::run_presentation_close_child(&kind);
-        return;
-    }
     crate::table_test::run_table(
         "ui_runtime_and_presentation_isolation_matrix",
         &[
@@ -549,10 +545,6 @@ fn frame_pacing_and_pump_matrix() {
 
 #[test]
 fn frame_failure_containment_matrix() {
-    if let Ok(kind) = std::env::var("FLUI_OPAQUE_FRAME_CHILD") {
-        frame_failure_containment::run_opaque_frame_child(&kind);
-        return;
-    }
     crate::table_test::run_table(
         "frame_failure_containment_matrix",
         &[

@@ -342,6 +342,7 @@ impl fmt::Debug for HeroRegistry {
 #[cfg(test)]
 mod registry_tests {
     use super::*;
+    use flui_foundation::testing::child;
     use std::any::Any;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -420,9 +421,7 @@ mod registry_tests {
 
     #[test]
     fn hero_registry_matching_preserves_authority_under_reentry() {
-        let Some(case) = super::super::hero_controller::terminal_tests::children(
-            "navigator::hero::registry_tests::hero_registry_matching_preserves_authority_under_reentry",
-            "FLUI_HERO_MATCH_CASE",
+        child::of_this_test().each(
             &[
                 "replacement",
                 "repeated_mutation",
@@ -436,9 +435,11 @@ mod registry_tests {
                 "terminal_alias",
                 "terminal_incoming",
             ],
-        ) else {
-            return;
-        };
+            matching_preserves_authority,
+        );
+    }
+
+    fn matching_preserves_authority(case: &'static str) {
         let registry = HeroRegistry::new();
         let hero = Hero::new(
             flui_foundation::ValueKey::new("configuration"),
@@ -513,13 +514,12 @@ mod registry_tests {
             let replacement = replacement.clone();
             let seat = seat.clone();
             let calls = Rc::clone(&calls);
-            let case = case.clone();
             Rc::new(move |operation| {
                 let count = registry.len();
                 if operation == "drop" && case == "passive_release" {
                     assert_eq!(count, 0, "withdrawal precedes authored key retirement");
                 }
-                match (case.as_str(), operation) {
+                match (case, operation) {
                     ("replacement" | "snapshot_retirement", "equality") if calls.get() == 0 => {
                         calls.set(1);
                         registry.deregister(&seat);
@@ -545,7 +545,7 @@ mod registry_tests {
             })
         };
         HOOK.with(|slot| *slot.borrow_mut() = Some(hook));
-        match case.as_str() {
+        match case {
             "replacement" => {
                 let found = registry
                     .get(&key(1))
@@ -577,7 +577,7 @@ mod registry_tests {
             _ => {
                 let failure = catch_unwind(AssertUnwindSafe(|| registry.get(&key(1))))
                     .expect_err("the authored failure or bounded refusal propagates");
-                let expected = match case.as_str() {
+                let expected = match case {
                     "repeated_mutation" => "Hero tag comparison changed registry repeatedly",
                     "hash_failure" => "authored Hero hash failure",
                     "equality_failure" => "authored Hero equality failure",
@@ -613,13 +613,10 @@ mod registry_tests {
 
     #[test]
     fn nested_hero_resolution_preserves_local_identity_through_cycles() {
-        let Some(_case) = super::super::hero_controller::terminal_tests::children(
-            "navigator::hero::registry_tests::nested_hero_resolution_preserves_local_identity_through_cycles",
-            "FLUI_HERO_NESTED_CASE",
-            &["cycle"],
-        ) else {
-            return;
-        };
+        child::of_this_test().run(cyclic_resolution_ends);
+    }
+
+    fn cyclic_resolution_ends() {
         let registry = HeroRegistry::new();
         let tag = HeroTag::new(flui_foundation::ValueKey::new("local"));
         let hero = Hero::new(

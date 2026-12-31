@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset};
+use flui_foundation::testing::child;
 use flui_interaction::events::{
     Modifiers, PointerButtons, PointerEvent, PointerKind, PointerPosition, PointerSource,
     ScrollDelta, ScrollEvent, make_move_event_for_id, pointer::ScrollUnit,
@@ -832,39 +833,9 @@ fn region_destructor_may_reenter_the_tracker() {
 }
 
 fn region_retirement_preserves_first_failure_and_recovers() {
-    const SELECTED: &str = "FLUI_MOUSE_REGION_RETIREMENT_CASE";
-    if let Ok(selected) = std::env::var(SELECTED) {
-        assert_region_retirement_recovery(selected == "competing");
-        return;
-    }
-
-    for selected in ["single", "competing"] {
-        let mut child =
-            std::process::Command::new(std::env::current_exe().expect("test executable"))
-                .args([
-                    "--exact",
-                    "mouse_tracking::released_region_destructor_reenters_tracker",
-                    "--nocapture",
-                ])
-                .env(SELECTED, selected)
-                .env("RUST_BACKTRACE", "0")
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .expect("mouse retirement child");
-        let start = std::time::Instant::now();
-        while child.try_wait().expect("child status").is_none() {
-            if start.elapsed() > std::time::Duration::from_secs(10) {
-                child.kill().expect("kill stalled mouse retirement child");
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert!(
-            child.wait().expect("child exit").success(),
-            "mouse retirement {selected} failed"
-        );
-    }
+    child::of_this_test().each(&["single", "competing"], |case| {
+        assert_region_retirement_recovery(case == "competing");
+    });
 }
 
 fn assert_region_retirement_recovery(competing: bool) {
@@ -2051,7 +2022,7 @@ fn perspective_vectors_follow_the_current_focal_and_preserve_counts() {
 fn run_rows(table: &str, rows: &[(&str, fn())]) {
     let mut failures = Vec::new();
     for &(name, case) in rows {
-        if let Err(payload) = catch_unwind(case) {
+        if let Err(payload) = catch_unwind(|| child::part(name, case)) {
             flui_foundation::panic::discard_payload(payload);
             failures.push(name);
         }

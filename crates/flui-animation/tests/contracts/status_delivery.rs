@@ -16,12 +16,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use crate::child_process;
 use flui_animation::{
     Animation, AnimationController, AnimationStatus, AnimationSwitch, ConstantAnimation, Curve,
     DrivenController, ProxyAnimation, StatusCallback, Vsync,
 };
 use flui_foundation::testing::CountingWaker;
+use flui_foundation::testing::child;
 use flui_foundation::{ChangeNotifier, Listenable, ListenerCallback};
 enum Subscription {
     Value(flui_foundation::Subscription),
@@ -698,16 +698,7 @@ fn status_delivery_failure_custody() {
         ("sibling", frame_failure_drops_a_siblings_run_captures),
         ("child", child_failure_drops_the_parents_run_captures),
     ];
-    if let Some(selected) = child_process::selected_case() {
-        let (_, row) = rows
-            .iter()
-            .find(|(name, _)| *name == selected)
-            .expect("selected row");
-        row();
-        child_process::pass();
-    }
-    let names: Vec<_> = rows.iter().map(|(name, _)| *name).collect();
-    child_process::run_rows("status_delivery::status_delivery_failure_custody", &names);
+    child::of_this_test().rows(rows);
 }
 
 fn status_failure_drops_removed_value_captures() {
@@ -2026,18 +2017,12 @@ fn reentrant_status_keeps_commit_order() {
 
 #[test]
 fn switch_parent_value_reentry() {
-    child_process::run_single(
-        "status_delivery::switch_parent_value_reentry",
-        switch_parent_value_may_read_the_switch,
-    );
+    child::of_this_test().run(switch_parent_value_may_read_the_switch);
 }
 
 #[test]
 fn switch_parent_status_reentry() {
-    child_process::run_single(
-        "status_delivery::switch_parent_status_reentry",
-        switch_parent_status_may_read_the_switch,
-    );
+    child::of_this_test().run(switch_parent_status_may_read_the_switch);
 }
 
 #[test]

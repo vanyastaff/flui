@@ -107,7 +107,7 @@ jobs:
       - name: cargo build (every target, with the tests' features)
         # The crates ci.yml's `workspace-2` optimizes: the tests run under the same time limits here.
         run: |
-          cat .cargo/ci-tests.toml >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+          { echo; cat .cargo/ci-tests.toml; } >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
           cargo build --workspace --exclude flui-native --all-targets --features "$TEST_FEATURES"
 
       # Apart: its features differ from the tests' and would build the rest again for them.

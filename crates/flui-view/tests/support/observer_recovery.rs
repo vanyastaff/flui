@@ -176,38 +176,12 @@ fn run_child(kind: &str) {
 }
 
 fn child(kind: &str) {
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-    let mut child = Command::new(std::env::current_exe().expect("test executable"))
-        .args([
-            "--exact",
-            "lifecycle_panic_containment_matrix",
-            "--nocapture",
-        ])
-        .env("FLUI_OBSERVER_RECOVERY_CHILD", kind)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("observer child");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while child.try_wait().expect("status").is_none() {
-        if Instant::now() >= deadline {
-            child.kill().expect("kill blocked child");
-            let output = child.wait_with_output().expect("reap child");
-            panic!("observer recovery blocked: {output:?}");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let output = child.wait_with_output().expect("output");
-    assert!(
-        output.status.success()
-            && String::from_utf8_lossy(&output.stdout)
-                .contains("test result: ok. 1 passed; 0 failed;"),
-        "observer recovery failed: {output:?}"
-    );
+    flui_foundation::testing::child::of_this_test()
+        .case(kind)
+        .run(|| in_child(kind));
 }
 
-pub(crate) fn dispatch_child(kind: &str) {
+fn in_child(kind: &str) {
     assert!(matches!(
         kind,
         "emit_payload"

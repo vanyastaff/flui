@@ -12,6 +12,7 @@ use std::time::Duration;
 use flui_animation::{Interval, curves};
 use flui_foundation::ValueKey;
 use flui_foundation::geometry::Rect;
+use flui_foundation::testing::child;
 use flui_view::ViewExt;
 use flui_view::prelude::*;
 
@@ -634,22 +635,15 @@ fn rect_mapping_reentry(phase: &'static str) {
 
 #[test]
 fn hero_rect_mappings_are_owner_local_and_reentrant() {
-    use crate::common::child_process;
-
-    if let Some(case) = child_process::selected_case() {
-        let phase = match case.as_str() {
+    child::of_this_test().each(&["factory", "transform", "drop"], |case| {
+        let phase = match case {
             "factory" => "factory",
             "transform" => "transform",
             "drop" => "drop",
             _ => panic!("unknown mapping phase"),
         };
         rect_mapping_reentry(phase);
-        child_process::pass();
-    }
-    child_process::run_rows(
-        "hero_flight::hero_rect_mappings_are_owner_local_and_reentrant",
-        &["factory", "transform", "drop"],
-    );
+    });
 }
 
 struct FailingRectMapping {
@@ -751,10 +745,8 @@ fn rect_mapping_failure(phase: &'static str) {
 
 #[test]
 fn hero_rect_mapping_failures_preserve_recovery() {
-    use crate::common::child_process;
-
-    if let Some(case) = child_process::selected_case() {
-        let phase = match case.as_str() {
+    child::of_this_test().each(&["healthy", "factory", "transform", "drop"], |case| {
+        let phase = match case {
             "healthy" => "healthy",
             "factory" => "factory",
             "transform" => "transform",
@@ -762,12 +754,7 @@ fn hero_rect_mapping_failures_preserve_recovery() {
             _ => panic!("unknown mapping case"),
         };
         rect_mapping_failure(phase);
-        child_process::pass();
-    }
-    child_process::run_rows(
-        "hero_flight::hero_rect_mapping_failures_preserve_recovery",
-        &["healthy", "factory", "transform", "drop"],
-    );
+    });
 }
 
 /// A hero that shrinks to nothing along an overshooting curve: the curve passes 1

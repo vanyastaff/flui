@@ -11,6 +11,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{MotionOverride, Vsync};
+use flui_foundation::testing::child;
 use flui_layer::Layer;
 use flui_painting::{DrawOp, styling::Color};
 use flui_view::environment::VsyncScope;
@@ -310,37 +311,31 @@ impl PageTransitionBuilder for NavigatorAwareFade {
 ///
 /// Runs in a child process: the failure mode is a hang.
 pub(crate) fn an_adopted_builder_may_query_its_navigator() {
-    if crate::common::child_process::selected_case().is_none() {
-        crate::common::child_process::run_rows(
-            "contracts::page_transition_builders_reach_their_navigator",
-            &["can_pop"],
+    child::of_this_test().run(|| {
+        let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
+        let queries = Rc::new(Cell::new(0));
+        let fade: Rc<dyn PageTransitionBuilder> = Rc::new(NavigatorAwareFade {
+            navigator: navigator.clone(),
+            queries: Rc::clone(&queries),
+        });
+        let registry = Vsync::new();
+        navigator.seed_initial(SimpleRoute::<()>::new(|_ctx| {
+            SizedBox::new(10.0, 10.0).into_view().boxed()
+        }));
+        let mut app = lay_out_animated(
+            VsyncScope::new(
+                registry.clone(),
+                PageTransitions::new(Navigator::new(navigator.clone())).page(fade),
+            ),
+            tight(200.0, 100.0),
+            registry,
         );
-        return;
-    }
-    let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
-    let queries = Rc::new(Cell::new(0));
-    let fade: Rc<dyn PageTransitionBuilder> = Rc::new(NavigatorAwareFade {
-        navigator: navigator.clone(),
-        queries: Rc::clone(&queries),
+        let _result = navigator.push(PageRoute::<()>::new(page));
+        app.pump_for(Duration::ZERO);
+        app.pump_for(ms(200));
+        assert_alpha(&app, 0.5, "half way through the 400 ms read at adoption");
+        assert!(queries.get() > 0, "the builder queried its navigator");
     });
-    let registry = Vsync::new();
-    navigator.seed_initial(SimpleRoute::<()>::new(|_ctx| {
-        SizedBox::new(10.0, 10.0).into_view().boxed()
-    }));
-    let mut app = lay_out_animated(
-        VsyncScope::new(
-            registry.clone(),
-            PageTransitions::new(Navigator::new(navigator.clone())).page(fade),
-        ),
-        tight(200.0, 100.0),
-        registry,
-    );
-    let _result = navigator.push(PageRoute::<()>::new(page));
-    app.pump_for(Duration::ZERO);
-    app.pump_for(ms(200));
-    assert_alpha(&app, 0.5, "half way through the 400 ms read at adoption");
-    assert!(queries.get() > 0, "the builder queried its navigator");
-    crate::common::child_process::pass();
 }
 
 /// Under reduced motion the route animation settles on its first frame, and

@@ -1,5 +1,6 @@
 use flui_animation::__runtime::VsyncDriver;
 use flui_foundation::Subscription;
+use flui_foundation::testing::child;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -776,17 +777,5 @@ fn owning_status_subscription_contract() {
             admission_after_disposal_retires_captures_outside_the_state_borrow,
         ),
     ];
-    if let Some(selected) = crate::child_process::selected_case() {
-        let (_, case) = cases
-            .iter()
-            .find(|(name, _)| *name == selected)
-            .expect("selected status subscription case");
-        case();
-        crate::child_process::pass();
-    }
-    let names: Vec<_> = cases.iter().map(|(name, _)| *name).collect();
-    crate::child_process::run_rows(
-        "status_subscription::owning_status_subscription_contract",
-        &names,
-    );
+    child::of_this_test().rows(cases);
 }

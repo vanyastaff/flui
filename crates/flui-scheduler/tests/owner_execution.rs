@@ -2,12 +2,12 @@
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
-use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
+use flui_foundation::testing::child;
 use flui_scheduler::__runtime::DriveFrame as _;
 use flui_scheduler::{
     ExecutionError, FrameOutcome, Instant, OwnerFrame, UpdateScheduler, WeakUpdateScheduler,
@@ -322,58 +322,5 @@ fn admitted_frame_preparation_contract() {
             terminal_release_closes_authority_and_destroys_the_result,
         ),
     ];
-    if let Ok(selected) = std::env::var("FLUI_OWNER_EXECUTION_CASE") {
-        let (_, case) = cases
-            .iter()
-            .find(|(name, _)| *name == selected)
-            .expect("child case");
-        case();
-        return;
-    }
-    let mut failures = Vec::new();
-    for (name, _) in cases {
-        let mut child =
-            std::process::Command::new(std::env::current_exe().expect("test executable"))
-                .args([
-                    "owner_execution::admitted_frame_preparation_contract",
-                    "--exact",
-                    "--nocapture",
-                ])
-                .env("FLUI_OWNER_EXECUTION_CASE", name)
-                .env("RUST_BACKTRACE", "0")
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .expect("child test process");
-        let mut stdout = child.stdout.take().expect("stdout pipe");
-        let mut stderr = child.stderr.take().expect("stderr pipe");
-        let stdout_reader = std::thread::spawn(move || {
-            let mut text = String::new();
-            stdout.read_to_string(&mut text).expect("child stdout");
-            text
-        });
-        let stderr_reader = std::thread::spawn(move || {
-            let mut text = String::new();
-            stderr.read_to_string(&mut text).expect("child stderr");
-            text
-        });
-        let started = std::time::Instant::now();
-        while child.try_wait().expect("child status").is_none() {
-            if started.elapsed() > std::time::Duration::from_secs(10) {
-                child.kill().expect("kill hung child");
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let status = child.wait().expect("child exit");
-        let stdout = stdout_reader.join().expect("stdout reader");
-        let stderr = stderr_reader.join().expect("stderr reader");
-        if !status.success()
-            || !stdout.contains("running 1 test")
-            || !stdout.contains("test result: ok. 1 passed; 0 failed;")
-        {
-            failures.push(format!("{name}: {status}\n{stdout}\n{stderr}"));
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    child::of_this_test().rows(cases);
 }

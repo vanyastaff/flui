@@ -557,25 +557,8 @@ fn containment_and_isolation_matrix() {
 /// so the case runs in a child process.
 #[test]
 fn background_work_callback_keeps_its_captures() {
-    if std::env::var(background_work::CALLBACK_UNWIND_CHILD).is_ok() {
-        background_work::an_on_complete_panic_keeps_its_captures();
-        return;
-    }
-    let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
-        .args([
-            "--exact",
-            "background_work_callback_keeps_its_captures",
-            "--test-threads=1",
-        ])
-        .env(background_work::CALLBACK_UNWIND_CHILD, "1")
-        .env("RUST_BACKTRACE", "0")
-        .output()
-        .expect("child test process");
-    assert!(
-        output.status.success(),
-        "the child aborted: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    flui_foundation::testing::child::of_this_test()
+        .run(background_work::an_on_complete_panic_keeps_its_captures);
 }
 
 #[test]

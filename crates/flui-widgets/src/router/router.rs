@@ -1851,7 +1851,7 @@ mod seed_tests {
 
     use super::*;
     use crate::navigator::RouteId;
-    use crate::support::child_process::child_test;
+    use flui_foundation::testing::child;
 
     /// A route value that counts its destruction once armed, unless it is the
     /// base page that seeds successfully.
@@ -1886,11 +1886,12 @@ mod seed_tests {
         }
     }
 
-    child_test! {
-        /// Route-identity refusal while seeding the opening stack keeps the
-        /// pages already seeded, and destroys the value being seeded and the
-        /// unseeded tail (ADR-0281).
-        fn seeding_refusal_destroys_the_opening_tail() {
+    /// Route-identity refusal while seeding the opening stack keeps the
+    /// pages already seeded, and destroys the value being seeded and the
+    /// unseeded tail (ADR-0281).
+    #[test]
+    fn seeding_refusal_destroys_the_opening_tail() {
+        child::of_this_test().run(|| {
             let armed = Arc::new(AtomicBool::new(false));
             let drops = Arc::new(AtomicUsize::new(0));
             let value = |index| InitialValue {
@@ -1915,12 +1916,20 @@ mod seed_tests {
                 "the capacity failure stays authoritative"
             );
             // The refused value, the clone its page holds, and the tail.
-            assert_eq!(drops.load(Ordering::SeqCst), 3, "the refused value and the tail are destroyed");
+            assert_eq!(
+                drops.load(Ordering::SeqCst),
+                3,
+                "the refused value and the tail are destroyed"
+            );
             armed.store(false, Ordering::SeqCst);
-            assert_eq!(state.shared.stack.borrow().len(), 1, "the seeded page stays committed");
+            assert_eq!(
+                state.shared.stack.borrow().len(),
+                1,
+                "the seeded page stays committed"
+            );
             assert_eq!(state.navigator.route_ids().len(), 1);
             drop(state);
-        }
+        });
     }
 
     /// A route whose copy fails for the second route of a stack, and counts
@@ -1966,11 +1975,12 @@ mod seed_tests {
         }
     }
 
-    child_test! {
-        /// A copy of the opening stack that fails while the state is made
-        /// destroys the copies made before it (ADR-0281), and the router
-        /// keeps its own stack.
-        fn state_construction_destroys_the_copies_before_a_failing_clone() {
+    /// A copy of the opening stack that fails while the state is made
+    /// destroys the copies made before it (ADR-0281), and the router
+    /// keeps its own stack.
+    #[test]
+    fn state_construction_destroys_the_copies_before_a_failing_clone() {
+        child::of_this_test().run(|| {
             let copies_dropped = Arc::new(AtomicUsize::new(0));
             let route = |second| CloneFails {
                 second,
@@ -2003,6 +2013,6 @@ mod seed_tests {
                 Some(2),
                 "the router keeps its own stack"
             );
-        }
+        });
     }
 }

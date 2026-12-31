@@ -6,6 +6,10 @@ use flui_native::testing::app;
 #[path = "support/linux_preferences.rs"]
 mod fixture;
 
+/// The code a process ends with once the case it was started for came to its end.
+#[cfg(target_os = "linux")]
+const CASE_RAN: i32 = 86;
+
 fn main() {
     #[cfg(target_os = "linux")]
     {
@@ -17,29 +21,29 @@ fn main() {
                 libtest_mimic::Trial::test(name, move || {
                     if std::env::var_os("FLUI_PRIVATE_PORTAL_TEST_BUS").is_some() {
                         fixture::linux::run_case(name);
+                        // A code of its own: a name that matches no case also ends with 0.
+                        std::process::exit(CASE_RAN);
+                    }
+                    // Every case reads its languages from this environment.
+                    let status = std::process::Command::new("dbus-run-session")
+                        .arg(concat!(
+                            "--config-file=",
+                            env!("CARGO_MANIFEST_DIR"),
+                            "/tests/support/private_bus.conf"
+                        ))
+                        .arg("--")
+                        .arg(std::env::current_exe()?)
+                        .args(["--exact", name, "--nocapture"])
+                        .env("FLUI_PRIVATE_PORTAL_TEST_BUS", "1")
+                        .env("LANG", "fr_CA.UTF-8")
+                        .env("LANGUAGE", "fr_CA:en")
+                        .env_remove("LC_ALL")
+                        .env_remove("LC_MESSAGES")
+                        .status()?;
+                    if status.code() == Some(CASE_RAN) {
                         Ok(())
                     } else {
-                        // Every case reads its languages from this environment.
-                        let status = std::process::Command::new("dbus-run-session")
-                            .arg(concat!(
-                                "--config-file=",
-                                env!("CARGO_MANIFEST_DIR"),
-                                "/tests/support/private_bus.conf"
-                            ))
-                            .arg("--")
-                            .arg(std::env::current_exe()?)
-                            .args(["--exact", name, "--nocapture"])
-                            .env("FLUI_PRIVATE_PORTAL_TEST_BUS", "1")
-                            .env("LANG", "fr_CA.UTF-8")
-                            .env("LANGUAGE", "fr_CA:en")
-                            .env_remove("LC_ALL")
-                            .env_remove("LC_MESSAGES")
-                            .status()?;
-                        if status.success() {
-                            Ok(())
-                        } else {
-                            Err(format!("isolated portal case failed: {status}").into())
-                        }
+                        Err(format!("isolated portal case failed: {status}").into())
                     }
                 })
             })

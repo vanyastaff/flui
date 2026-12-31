@@ -1,11 +1,11 @@
 //! Controller-owned user code runs without its state lock and cannot commit stale samples.
 
-use crate::child_process;
 use flui_animation::{
     Animation, AnimationController, AnimationStatus, AnimationSwitch, ConstantAnimation, Curve,
     CurvedAnimation, DrivenController, ProxyAnimation, Simulation, Split, Vsync,
 };
 use flui_animation::{AnimationRunFuture, RunCanceled};
+use flui_foundation::testing::child;
 use flui_foundation::{IdMint, Listenable, ListenerCallback, ListenerId};
 use std::{
     cell::RefCell,
@@ -1723,17 +1723,5 @@ fn controller_sources_allow_reentry_and_preserve_run_ownership() {
         ("initial failure drops source", initial_failure_drops_source),
         ("sample failure drops source", sample_failure_drops_source),
     ];
-    if let Some(selected) = child_process::selected_case() {
-        cases
-            .iter()
-            .find(|(name, _)| *name == selected)
-            .expect("known child case")
-            .1();
-        child_process::pass();
-    }
-    let names: Vec<_> = cases.iter().map(|(name, _)| *name).collect();
-    child_process::run_rows(
-        "controller_sources::controller_sources_allow_reentry_and_preserve_run_ownership",
-        &names,
-    );
+    child::of_this_test().rows(cases);
 }

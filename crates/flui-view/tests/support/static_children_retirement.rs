@@ -49,7 +49,7 @@ fn child_view(
     .boxed()
 }
 
-pub(crate) fn dispatch_child(kind: &str) {
+fn in_child(kind: &str) {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let children = vec![
         child_view("first", matches!(kind, "first" | "competition"), &seen),
@@ -106,7 +106,9 @@ pub(crate) fn dispatch_child(kind: &str) {
 }
 
 fn run(kind: &str) {
-    super::child_payload_recovery::run_child("FLUI_STATIC_CHILDREN_RETIREMENT_CHILD", kind);
+    flui_foundation::testing::child::of_this_test()
+        .case(kind)
+        .run(|| in_child(kind));
 }
 
 pub(crate) fn healthy_static_children_release_in_order() {

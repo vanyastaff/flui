@@ -112,6 +112,7 @@ mod window_metrics;
 // The `testing` feature's wakers.
 mod testing_kit;
 
+mod child;
 mod goals;
 mod pending_references;
 mod schedules;

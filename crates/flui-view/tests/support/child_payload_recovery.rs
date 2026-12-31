@@ -86,7 +86,7 @@ impl<S: tracing::Subscriber> Layer<S> for FailedTelemetry {
     }
 }
 
-pub(crate) fn dispatch_child(kind: &str) {
+fn in_child(kind: &str) {
     let hook = if kind.starts_with("update") {
         Hook::Update
     } else if kind.starts_with("render_mount") {
@@ -218,59 +218,10 @@ pub(crate) fn dispatch_child(kind: &str) {
     assert_eq!(original_drops.load(Ordering::SeqCst), 1);
 }
 
-pub(super) fn run_child(variable: &str, kind: &str) {
-    use std::io::Read;
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-    let mut child = Command::new(std::env::current_exe().expect("test executable"))
-        .args([
-            "--exact",
-            "lifecycle_panic_containment_matrix",
-            "--nocapture",
-        ])
-        .env(variable, kind)
-        .env("RUST_BACKTRACE", "0")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("child recovery process");
-    let mut stdout = child.stdout.take().expect("child stdout");
-    let mut stderr = child.stderr.take().expect("child stderr");
-    let stdout_reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout.read_to_end(&mut bytes).expect("drain child stdout");
-        bytes
-    });
-    let stderr_reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stderr.read_to_end(&mut bytes).expect("drain child stderr");
-        bytes
-    });
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut timed_out = false;
-    while child.try_wait().expect("child status").is_none() {
-        if Instant::now() >= deadline {
-            child.kill().expect("kill blocked child");
-            timed_out = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let output = std::process::Output {
-        status: child.wait().expect("reap child"),
-        stdout: stdout_reader.join().expect("stdout reader"),
-        stderr: stderr_reader.join().expect("stderr reader"),
-    };
-    assert!(!timed_out, "child recovery blocked: {output:?}");
-    assert!(
-        output.status.success()
-            && String::from_utf8_lossy(&output.stdout)
-                .contains("test result: ok. 1 passed; 0 failed;"),
-        "child recovery failed: {output:?}"
-    );
-}
 fn run(kind: &str) {
-    run_child("FLUI_CHILD_PAYLOAD_RECOVERY_CHILD", kind);
+    flui_foundation::testing::child::of_this_test()
+        .case(kind)
+        .run(|| in_child(kind));
 }
 pub(crate) fn create_payload_is_dropped_before_child_recovery() {
     run("create");

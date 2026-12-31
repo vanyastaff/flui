@@ -192,48 +192,22 @@ fn retirement_child(mode: &str) {
     );
 }
 
-const RETIREMENT_CASE: &str = "FLUI_RENDER_TREE_RETIREMENT_CASE";
-
-/// Child-process entry for one row of
-/// [`render_tree_retirement_preserves_independent_envelopes`]; a no-op
-/// unless the parent names the row.
-#[test]
-#[ignore = "runs only as a child of render_tree_retirement_preserves_independent_envelopes"]
-fn render_tree_retirement_case() {
-    if let Ok(mode) = std::env::var(RETIREMENT_CASE) {
-        retirement_child(&mode);
-        crate::common::isolated_case_passed();
-    }
-}
-
 /// Each row runs in a bounded child process, so a panicking probe never
 /// shares a process with another row. One failing destructor leaves the rest
 /// to drop during the unwind, as std does (ADR-0281).
 pub(crate) fn render_tree_retirement_preserves_independent_envelopes() {
-    let failures: Vec<String> = [
-        "healthy",
-        "object",
-        "data",
-        "second-object",
-        "second-data",
-        "pipeline",
-        "shared",
-        "sparse",
-    ]
-    .into_iter()
-    .filter_map(|mode| {
-        crate::common::run_isolated(
-            "dispose_eviction::render_tree_retirement_case",
-            RETIREMENT_CASE,
-            mode,
-        )
-        .err()
-    })
-    .collect();
-    assert!(
-        failures.is_empty(),
-        "retirement children failed:\n{}",
-        failures.join("\n")
+    flui_foundation::testing::child::of_this_test().each(
+        &[
+            "healthy",
+            "object",
+            "data",
+            "second-object",
+            "second-data",
+            "pipeline",
+            "shared",
+            "sparse",
+        ],
+        retirement_child,
     );
 }
 

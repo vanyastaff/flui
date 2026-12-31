@@ -5,6 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_foundation::geometry::Offset;
+use flui_foundation::testing::child;
 use flui_interaction::events::{PointerKind, make_down_event};
 use flui_interaction::pointer::{
     EventPropagation, MouseRegionCallbacks, MouseTracker, MouseTrackerAnnotation, PointerMotionKind,
@@ -828,106 +829,53 @@ fn competing_payloads() {
 
 #[test]
 fn lane_terminal_retirement_contract() {
-    if std::env::var_os("FLUI_LANE_RETIREMENT_CHILD").is_some() {
-        let cases: &[(&str, fn())] = &[
-            ("healthy_every_storage_family", healthy_every_storage_family),
-            ("competing_payloads", competing_payloads),
-            (
-                "failures_across_storage_families",
-                failures_across_storage_families,
-            ),
-            (
-                "first_failure_covers_later_storage_families",
-                first_failure_covers_later_storage_families,
-            ),
-            (
-                "mouse_callbacks_retire_individually",
-                mouse_callbacks_retire_individually,
-            ),
-            (
-                "existing_unwind_destroys_every_family",
-                existing_unwind_destroys_every_family,
-            ),
-            (
-                "non_last_payload_owners_are_released",
-                non_last_payload_owners_are_released,
-            ),
-            (
-                "non_last_mouse_callbacks_are_released",
-                non_last_mouse_callbacks_are_released,
-            ),
-            (
-                "saved_mouse_cell_follows_terminal_retirement_policy",
-                saved_mouse_cell_follows_terminal_retirement_policy,
-            ),
-            (
-                "late_mouse_retirement_preserves_original_lane_failure",
-                late_mouse_retirement_preserves_original_lane_failure,
-            ),
-            (
-                "raw_rejection_observes_only_the_active_close_window",
-                raw_rejection_observes_only_the_active_close_window,
-            ),
-            (
-                "saved_routes_are_stale_after_exceptional_retirement",
-                saved_routes_are_stale_after_exceptional_retirement,
-            ),
-            (
-                "retirement_reentry_observes_closed_lane",
-                retirement_reentry_observes_closed_lane,
-            ),
-        ];
-        for &(name, case) in cases {
-            if std::env::var("FLUI_LANE_RETIREMENT_CASE").is_ok_and(|selected| selected != name) {
-                continue;
-            }
-            if let Err(failure) = catch_unwind(case) {
-                eprintln!("lane retirement case `{name}` failed");
-                std::panic::resume_unwind(failure);
-            }
-        }
-        return;
-    }
-    use std::io::Read;
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-    let mut child = Command::new(std::env::current_exe().expect("test executable"))
-        .args([
-            "--exact",
-            "lane_retirement::lane_terminal_retirement_contract",
-            "--nocapture",
-        ])
-        .env("FLUI_LANE_RETIREMENT_CHILD", "competing")
-        .env("RUST_BACKTRACE", "0")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("retirement child");
-    let mut stdout = child.stdout.take().expect("child stdout");
-    let mut stderr = child.stderr.take().expect("child stderr");
-    let output = std::thread::spawn(move || {
-        let mut text = String::new();
-        stdout.read_to_string(&mut text).expect("stdout");
-        text
-    });
-    let errors = std::thread::spawn(move || {
-        let mut text = String::new();
-        stderr.read_to_string(&mut text).expect("stderr");
-        text
-    });
-    let started = Instant::now();
-    while child.try_wait().expect("child status").is_none() {
-        if started.elapsed() > Duration::from_secs(60) {
-            child.kill().expect("kill stalled child");
-            panic!("lane retirement child did not make progress within 60 seconds");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let status = child.wait().expect("child exit");
-    assert!(
-        status.success(),
-        "retirement child failed:\n{}\n{}",
-        output.join().expect("stdout reader"),
-        errors.join().expect("stderr reader")
-    );
+    let cases: &[(&str, fn())] = &[
+        ("healthy_every_storage_family", healthy_every_storage_family),
+        ("competing_payloads", competing_payloads),
+        (
+            "failures_across_storage_families",
+            failures_across_storage_families,
+        ),
+        (
+            "first_failure_covers_later_storage_families",
+            first_failure_covers_later_storage_families,
+        ),
+        (
+            "mouse_callbacks_retire_individually",
+            mouse_callbacks_retire_individually,
+        ),
+        (
+            "existing_unwind_destroys_every_family",
+            existing_unwind_destroys_every_family,
+        ),
+        (
+            "non_last_payload_owners_are_released",
+            non_last_payload_owners_are_released,
+        ),
+        (
+            "non_last_mouse_callbacks_are_released",
+            non_last_mouse_callbacks_are_released,
+        ),
+        (
+            "saved_mouse_cell_follows_terminal_retirement_policy",
+            saved_mouse_cell_follows_terminal_retirement_policy,
+        ),
+        (
+            "late_mouse_retirement_preserves_original_lane_failure",
+            late_mouse_retirement_preserves_original_lane_failure,
+        ),
+        (
+            "raw_rejection_observes_only_the_active_close_window",
+            raw_rejection_observes_only_the_active_close_window,
+        ),
+        (
+            "saved_routes_are_stale_after_exceptional_retirement",
+            saved_routes_are_stale_after_exceptional_retirement,
+        ),
+        (
+            "retirement_reentry_observes_closed_lane",
+            retirement_reentry_observes_closed_lane,
+        ),
+    ];
+    child::of_this_test().rows(cases);
 }
