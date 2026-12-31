@@ -5,6 +5,7 @@
 //! screen: it turns the screen off and on again, which nobody wants done to
 //! their desktop.
 
+use flui_foundation::testing::capability::Capability;
 use std::os::fd::AsFd;
 use std::sync::Arc;
 use std::time::Duration;
@@ -72,14 +73,15 @@ fn a_refused_request_is_a_state_in_flux_not_a_dead_session() {
 
 #[test]
 fn a_randr_reconfiguration_on_a_real_server_is_published() {
-    if std::env::var_os("DISPLAY").is_none_or(|display| display.is_empty()) {
-        eprintln!("skipped: no X server (DISPLAY is not set); CI runs this under xvfb-run");
+    let present = std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty());
+    if Capability::X11.offered(present.then_some(())).is_none() {
         return;
     }
     let mut session = X11Session::connect().expect("the X server answers");
     let before = session.views();
-    if before.len() != 1 || before[0].name != "screen" {
-        eprintln!("skipped: not a bare Xvfb screen, which this test reconfigures");
+    // The test reconfigures the screen, which is not to be a person's own.
+    let bare = before.len() == 1 && before[0].name == "screen";
+    if Capability::X11.offered(bare.then_some(())).is_none() {
         return;
     }
     let natives = before[0].natives.clone();

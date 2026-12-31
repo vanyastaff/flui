@@ -25,7 +25,7 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -65,7 +65,6 @@ thread_local! {
 /// When no test runs on this thread, by its name: call this from the test's own thread. A harness
 /// that runs tests on the main thread has no name to give.
 #[track_caller]
-#[must_use = "a child starts with `run` or `rows`"]
 pub fn of_this_test() -> Child {
     Child {
         test: this_test(),
@@ -86,6 +85,7 @@ pub fn part(name: &str, body: impl FnOnce()) {
 
 /// A child process that has not started: see [`of_this_test`].
 #[derive(Debug)]
+#[must_use = "a child starts with `run`, `rows` or `each`"]
 pub struct Child {
     test: String,
     case: String,
@@ -94,7 +94,8 @@ pub struct Child {
 }
 
 impl Child {
-    /// Names the child, for a test that has more than one.
+    /// Names the child, or the table of children [`rows`](Self::rows) and [`each`](Self::each) start,
+    /// for a test that has more than one.
     pub fn case(mut self, name: &str) -> Self {
         name.clone_into(&mut self.case);
         self
@@ -156,7 +157,20 @@ impl Child {
     }
 
     #[track_caller]
-    fn all<'a, Body: FnOnce()>(self, children: impl ExactSizeIterator<Item = (&'a str, Body)>) {
+    fn all<'a, Body: FnOnce()>(mut self, children: impl ExactSizeIterator<Item = (&'a str, Body)>) {
+        let table = std::mem::take(&mut self.case);
+        if table.is_empty() {
+            self.start_each(children);
+        } else {
+            part(&table, || self.start_each(children));
+        }
+    }
+
+    #[track_caller]
+    fn start_each<'a, Body: FnOnce()>(
+        self,
+        children: impl ExactSizeIterator<Item = (&'a str, Body)>,
+    ) {
         let count = children.len();
         let mut failures = Vec::new();
         for (name, body) in children {
@@ -366,9 +380,12 @@ impl Printed {
         thread::spawn(move || {
             let _reading = reading;
             let mut chunk = [0; 4096];
-            while let Ok(read @ 1..) = pipe.read(&mut chunk) {
-                let mut bytes = bytes.lock();
-                bytes.extend_from_slice(&chunk[..read]);
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(read @ 1..) => bytes.lock().extend_from_slice(&chunk[..read]),
+                    Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                    Ok(0) | Err(_) => break,
+                }
             }
         });
     }

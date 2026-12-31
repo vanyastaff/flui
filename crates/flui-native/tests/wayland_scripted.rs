@@ -33,6 +33,7 @@ mod private_bus;
 
 #[cfg(target_os = "linux")]
 mod cases {
+    use flui_foundation::testing::capability::Capability;
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::sync::mpsc::{RecvTimeoutError, Sender};
@@ -1371,8 +1372,7 @@ mod cases {
         // A compositor that inhibits nothing leaves it to the desktop's session.
         let without = Session::open(Offer::default(), WindowOptions::default().title("a film"));
         assert_eq!(lit(&without), WindowCapability::Emulated);
-        let Some(desktop) = SessionSaver::serve() else {
-            eprintln!("skipped: no dbus-daemon for a session bus of the harness's own");
+        let Some(desktop) = Capability::DbusDaemon.offered(SessionSaver::serve()) else {
             return;
         };
         for (command, heard) in [

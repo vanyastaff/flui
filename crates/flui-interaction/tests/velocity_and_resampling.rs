@@ -62,8 +62,9 @@ fn ms(value: f64) -> Duration {
     Duration::from_secs_f64(value / 1000.0)
 }
 
+/// Holds the estimate of a tracker that has samples: it is there, finite and within the fling bound.
 fn assert_bounded(estimate: Option<VelocityEstimate>, what: &str) {
-    let Some(estimate) = estimate else { return };
+    let estimate = estimate.unwrap_or_else(|| panic!("{what}: no estimate of its samples"));
     assert!(
         estimate.is_valid(),
         "{what}: estimate must be finite with confidence in [0, 1]: {estimate:?}"
@@ -431,6 +432,12 @@ fn coordinate() -> impl Strategy<Value = f64> {
 }
 
 proptest! {
+    /// Red-check: have no estimate of samples that lie far apart.
+    /// ```diff
+    /// src/gesture/velocity_tracker.rs
+    /// -            VelocityEstimator::LeastSquares => self.compute_estimate(),
+    /// +            VelocityEstimator::LeastSquares => self.compute_estimate().filter(|fit| fit.magnitude() < 1.0),
+    /// ```
     #[test]
     fn any_finite_samples_give_a_finite_bounded_velocity(
         samples in prop::collection::vec((time_offset(), coordinate(), coordinate()), 1..40),

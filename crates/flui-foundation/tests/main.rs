@@ -16,6 +16,9 @@ mod hosted;
 #[path = "app_id.rs"]
 mod app_id;
 
+#[path = "capability.rs"]
+mod capability;
+
 #[path = "claim_slot.rs"]
 mod claim_slot;
 

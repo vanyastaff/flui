@@ -11,6 +11,7 @@
     reason = "zbus's `interface` expansion names std's `HashMap` for the `a{sv}` dictionaries it serializes"
 )]
 
+use flui_foundation::testing::capability::Capability;
 use std::{
     collections::VecDeque,
     io::{BufRead, BufReader},
@@ -182,10 +183,7 @@ impl Harness {
         locked: bool,
         session_delay: Duration,
     ) -> Option<Self> {
-        let bus = PrivateBus::start().or_else(|| {
-            eprintln!("skipped: no dbus-daemon to host a stand-in for logind");
-            None
-        })?;
+        let bus = Capability::DbusDaemon.offered(PrivateBus::start())?;
         let held = Arc::new(Held::default());
         *held.session_delay.lock() = session_delay;
         let server = zbus::connection::Builder::address(bus.address.as_str())

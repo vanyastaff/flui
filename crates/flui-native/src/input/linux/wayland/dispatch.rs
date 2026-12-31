@@ -1758,6 +1758,7 @@ fn read_keymap(fd: OwnedFd, size: u32) -> std::io::Result<KeymapSource> {
 
 #[cfg(test)]
 mod tests {
+    use flui_foundation::testing::capability::Capability;
     use std::os::fd::OwnedFd;
     use std::time::Duration;
 
@@ -1892,8 +1893,10 @@ mod tests {
     /// held that nothing will release.
     #[test]
     fn a_seat_that_goes_releases_the_keys_it_held() {
-        if xkbcommon_dl::xkbcommon_option().is_none() {
-            eprintln!("skipped: libxkbcommon is not installed");
+        if Capability::Xkbcommon
+            .offered(xkbcommon_dl::xkbcommon_option())
+            .is_none()
+        {
             return;
         }
         let (fd, size) = shared(format!("{TWO_LAYOUTS}\n\0").as_bytes(), "seat-keymap");
@@ -1960,8 +1963,10 @@ mod tests {
     /// ```
     #[test]
     fn a_key_pressed_with_no_focus_names_no_press() {
-        if xkbcommon_dl::xkbcommon_option().is_none() {
-            eprintln!("skipped: libxkbcommon is not installed");
+        if Capability::Xkbcommon
+            .offered(xkbcommon_dl::xkbcommon_option())
+            .is_none()
+        {
             return;
         }
         let (fd, size) = shared(format!("{TWO_LAYOUTS}\n\0").as_bytes(), "unfocused-keymap");
@@ -2005,8 +2010,10 @@ mod tests {
     /// newer keyboard waits for its compositor's `repeat_info`.
     #[test]
     fn a_keymap_of_an_old_keyboard_brings_its_repeat() {
-        if xkbcommon_dl::xkbcommon_option().is_none() {
-            eprintln!("skipped: libxkbcommon is not installed");
+        if Capability::Xkbcommon
+            .offered(xkbcommon_dl::xkbcommon_option())
+            .is_none()
+        {
             return;
         }
         for (version, repeats) in [(3, true), (4, false)] {
@@ -2048,8 +2055,10 @@ mod tests {
     /// changes follow.
     #[test]
     fn a_layout_switch_reads_no_keymap() {
-        if xkbcommon_dl::xkbcommon_option().is_none() {
-            eprintln!("skipped: libxkbcommon is not installed");
+        if Capability::Xkbcommon
+            .offered(xkbcommon_dl::xkbcommon_option())
+            .is_none()
+        {
             return;
         }
         let (fd, size) = shared(&wide_keymap(), "wide-keymap");

@@ -894,6 +894,7 @@ mod tests {
 /// installed): two launches of one application, as two processes make them.
 #[cfg(all(test, linux_host))]
 mod bus_tests {
+    use flui_foundation::testing::capability::Capability;
     use std::io::{BufRead as _, BufReader};
     use std::process::{Child, Command, Stdio};
     use std::sync::Arc;
@@ -993,8 +994,7 @@ mod bus_tests {
     /// name is free and the next launch is first.
     #[test]
     fn a_second_launch_hands_the_first_what_it_opens() {
-        let Some(bus) = PrivateBus::start() else {
-            eprintln!("skipped: no dbus-daemon");
+        let Some(bus) = Capability::DbusDaemon.offered(PrivateBus::start()) else {
             return;
         };
         let executor = NativeExecutor::own();
@@ -1072,8 +1072,7 @@ mod bus_tests {
     /// the reasons.
     #[test]
     fn a_second_launch_hears_the_links_the_application_does_not_open() {
-        let Some(bus) = PrivateBus::start() else {
-            eprintln!("skipped: no dbus-daemon");
+        let Some(bus) = Capability::DbusDaemon.offered(PrivateBus::start()) else {
             return;
         };
         let executor = NativeExecutor::own();
@@ -1168,8 +1167,7 @@ mod bus_tests {
     /// it. Where the name is free it takes it, as any launch does.
     #[test]
     fn a_launch_that_hands_nothing_on_leaves_the_first_alone() {
-        let Some(bus) = PrivateBus::start() else {
-            eprintln!("skipped: no dbus-daemon");
+        let Some(bus) = Capability::DbusDaemon.offered(PrivateBus::start()) else {
             return;
         };
         let executor = NativeExecutor::own();
@@ -1192,8 +1190,7 @@ mod bus_tests {
     /// signature, so no caller waits for an answer that never comes.
     #[test]
     fn calls_the_first_instance_does_not_serve_are_refused_by_name() {
-        let Some(bus) = PrivateBus::start() else {
-            eprintln!("skipped: no dbus-daemon");
+        let Some(bus) = Capability::DbusDaemon.offered(PrivateBus::start()) else {
             return;
         };
         let executor = NativeExecutor::own();
@@ -1249,8 +1246,7 @@ mod bus_tests {
     /// the bound, only brings the application forward.
     #[test]
     fn a_pressed_notification_opens_its_link() {
-        let Some(bus) = PrivateBus::start() else {
-            eprintln!("skipped: no dbus-daemon");
+        let Some(bus) = Capability::DbusDaemon.offered(PrivateBus::start()) else {
             return;
         };
         let executor = NativeExecutor::own();
@@ -1320,8 +1316,7 @@ mod bus_tests {
     /// of its own.
     #[test]
     fn a_claim_made_inside_the_lent_runtime_answers() {
-        let Some(bus) = PrivateBus::start() else {
-            eprintln!("skipped: no dbus-daemon");
+        let Some(bus) = Capability::DbusDaemon.offered(PrivateBus::start()) else {
             return;
         };
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -1345,8 +1340,7 @@ mod bus_tests {
     /// released; the first instance does not take it later.
     #[test]
     fn a_launch_not_taken_in_time_is_refused_to_its_caller() {
-        let Some(bus) = PrivateBus::start() else {
-            eprintln!("skipped: no dbus-daemon");
+        let Some(bus) = Capability::DbusDaemon.offered(PrivateBus::start()) else {
             return;
         };
         let executor = NativeExecutor::own();
@@ -1393,8 +1387,7 @@ mod bus_tests {
     /// anything of it runs after the owner took the launch.
     #[test]
     fn a_launch_taken_as_the_instance_ends_is_answered_as_taken() {
-        let Some(bus) = PrivateBus::start() else {
-            eprintln!("skipped: no dbus-daemon");
+        let Some(bus) = Capability::DbusDaemon.offered(PrivateBus::start()) else {
             return;
         };
         let host = tokio::runtime::Builder::new_current_thread()
@@ -1505,8 +1498,7 @@ mod bus_tests {
             );
             return;
         }
-        let Some(bus) = PrivateBus::start() else {
-            eprintln!("skipped: no dbus-daemon");
+        let Some(bus) = Capability::DbusDaemon.offered(PrivateBus::start()) else {
             return;
         };
         let executor = NativeExecutor::own();

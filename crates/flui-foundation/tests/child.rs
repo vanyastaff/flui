@@ -160,10 +160,16 @@ fn a_child_has_a_child() {
 
 #[test]
 fn a_table_names_every_child_that_failed() {
+    fn broken() {
+        // As in `failure`: the child ends at its panic, not at the assertions below.
+        if catch(|| panic!("the broken row")).is_err() {
+            std::process::exit(101);
+        }
+    }
     let caught = catch(|| {
         child::of_this_test().rows(&[
             ("sound", || {}),
-            ("broken", || panic!("the broken row")),
+            ("broken", broken),
             ("aborted", || std::process::abort()),
         ]);
     })
@@ -172,6 +178,51 @@ fn a_table_names_every_child_that_failed() {
     assert!(said.contains("2 of 3 children failed"), "{said}");
     assert!(said.contains("\"broken\"") && said.contains("\"aborted\""));
     assert!(!said.contains("\"sound\""), "{said}");
+}
+
+/// Tables of one test may hold rows of one name when `case` names the tables.
+#[test]
+fn a_named_table_keeps_its_rows_from_those_of_another() {
+    for table in ["first", "second"] {
+        child::of_this_test()
+            .case(table)
+            .env(TOLD, table)
+            .each(&["row", "other row"], |_| {
+                assert_eq!(std::env::var(TOLD).as_deref(), Ok(table));
+            });
+    }
+}
+
+#[test]
+fn each_runs_its_body_for_every_case_in_a_child_of_that_case() {
+    let caught = catch(|| {
+        child::of_this_test().each(&["sound", "broken", "aborted"], |case| match case {
+            "sound" => {}
+            "broken" => std::process::exit(101),
+            _ => std::process::abort(),
+        });
+    })
+    .expect_err("two cases fail");
+    let said = caught.text().expect("it has a text");
+    assert!(said.contains("2 of 3 children failed"), "{said}");
+    assert!(!said.contains("\"sound\""), "{said}");
+}
+
+/// A child inherits what its parent has, unless told to lose it.
+#[test]
+fn a_child_loses_the_variable_it_is_told_to_lose() {
+    child::of_this_test()
+        .case("parent")
+        .env(TOLD, "told")
+        .run(|| {
+            child::of_this_test()
+                .case("inherits")
+                .run(|| assert!(told()));
+            child::of_this_test()
+                .case("loses")
+                .env_remove(TOLD)
+                .run(|| assert!(!told()));
+        });
 }
 
 /// Two parts hold a child of the same name, and each child comes to its own part alone.

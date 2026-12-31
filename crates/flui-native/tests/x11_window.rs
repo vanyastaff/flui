@@ -48,6 +48,7 @@ mod native_recording;
 #[cfg(target_os = "linux")]
 mod cases {
     use flui_foundation::sync::CrossThreadMutex;
+    use flui_foundation::testing::capability::Capability;
     use std::cell::{Cell, RefCell};
     use std::process::{Child, Command, Stdio};
     use std::rc::Rc;
@@ -1828,8 +1829,8 @@ mod cases {
         const APP_ID: &str = "org.flui.X11WindowCases.Reopened";
         /// `_NET_ACTIVE_WINDOW`'s source indication for an application.
         const SOURCE_APPLICATION: u32 = 1;
-        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
-            eprintln!("skipped: no dbus-daemon for a session bus of the harness's own");
+        let bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS");
+        if Capability::DbusDaemon.offered(bus).is_none() {
             return;
         }
         let watcher = watch_root();
@@ -1939,8 +1940,8 @@ mod cases {
     /// and ends.
     fn a_later_launch_while_no_window_is_shown_asks_to_reopen() {
         const APP_ID: &str = "org.flui.X11WindowCases";
-        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
-            eprintln!("skipped: no dbus-daemon for a session bus of the harness's own");
+        let bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS");
+        if Capability::DbusDaemon.offered(bus).is_none() {
             return;
         }
         let HostStart::Started(platform) = CurrentHost::X11
@@ -2002,8 +2003,8 @@ mod cases {
     /// that instance, which still takes the next person's launch.
     fn a_launch_told_to_run_beside_leaves_the_running_one_alone() {
         const APP_ID: &str = "org.flui.X11WindowCases.Beside";
-        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
-            eprintln!("skipped: no dbus-daemon for a session bus of the harness's own");
+        let bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS");
+        if Capability::DbusDaemon.offered(bus).is_none() {
             return;
         }
         let start =
@@ -4201,8 +4202,7 @@ mod cases {
     /// +if let Err(error) = Ok::<(), zbus::Error>(()) {
     /// ```
     fn a_window_keeps_the_desktops_session_from_idling() {
-        let Some(session) = SessionSaver::serve() else {
-            eprintln!("skipped: no dbus-daemon for a session bus of the harness's own");
+        let Some(session) = Capability::DbusDaemon.offered(SessionSaver::serve()) else {
             return;
         };
         let program = std::env::current_exe().expect("the test's executable");

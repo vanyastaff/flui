@@ -1,6 +1,7 @@
 //! The thread's state driven by the case on its own thread, over the run's X
 //! server.
 
+use flui_foundation::testing::capability::Capability;
 use std::sync::Arc;
 
 use flui_foundation::panic::FirstPanic;
@@ -35,10 +36,8 @@ use crate::testing::clipboard::SettlingOwner;
 /// The clipboard thread's state on the run's X server, driven by the case
 /// on its own thread; `None` without an X server.
 fn selections() -> Option<Selections> {
-    if std::env::var_os("DISPLAY").is_none_or(|display| display.is_empty()) {
-        eprintln!("skipped: no X server (DISPLAY is not set); CI runs this under xvfb-run");
-        return None;
-    }
+    let present = std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty());
+    let () = Capability::X11.offered(present.then_some(()))?;
     Some(selections_on(None))
 }
 

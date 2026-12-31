@@ -6,6 +6,7 @@
 //! live cases skip without it. The model's cases need no server.
 
 use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
+use flui_foundation::testing::capability::Capability;
 use std::cell::Cell;
 use std::num::NonZeroU64;
 use std::rc::Rc;
@@ -453,10 +454,7 @@ impl Target {
     /// A window at (10, 20) on the root window, at `scale`.
     fn open(scale: f64) -> Option<Self> {
         let present = std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty());
-        if !present {
-            eprintln!("skipped: no X server (DISPLAY is not set); CI runs this under xvfb-run");
-            return None;
-        }
+        Capability::X11.offered(present.then_some(()))?;
         let connection = X11Connection::connect().expect("the X server answers");
         let wakes = Arc::new(AtomicUsize::new(0));
         let rung = Arc::clone(&wakes);
@@ -1410,11 +1408,10 @@ fn the_loop_ends_a_drag_whose_source_goes() {
 
     let _server = server();
     let present = std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty());
-    let Some(platform) = present
+    let platform = present
         .then(crate::X11Platform::try_new)
-        .and_then(Result::ok)
-    else {
-        eprintln!("skipped: no X server answers; CI runs this under xvfb-run");
+        .and_then(Result::ok);
+    let Some(platform) = Capability::X11.offered(platform) else {
         return;
     };
     let handler = RecordingWindowHandler::new();

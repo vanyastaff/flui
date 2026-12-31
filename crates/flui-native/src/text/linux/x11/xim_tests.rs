@@ -7,6 +7,7 @@
 //! on the key's code: one key it commits for and swallows, one it sends
 //! back, one it composes, one it never answers.
 
+use flui_foundation::testing::capability::Capability;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -83,10 +84,7 @@ fn unique_name() -> String {
 
 fn has_display() -> bool {
     let present = std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty());
-    if !present {
-        eprintln!("skipped: no X server (DISPLAY is not set); CI runs this under xvfb-run");
-    }
-    present
+    Capability::X11.offered(present.then_some(())).is_some()
 }
 
 /// Serve the client the listener accepts, by the script, until it goes or

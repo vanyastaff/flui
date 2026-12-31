@@ -635,15 +635,7 @@ fn rect_mapping_reentry(phase: &'static str) {
 
 #[test]
 fn hero_rect_mappings_are_owner_local_and_reentrant() {
-    child::of_this_test().each(&["factory", "transform", "drop"], |case| {
-        let phase = match case {
-            "factory" => "factory",
-            "transform" => "transform",
-            "drop" => "drop",
-            _ => panic!("unknown mapping phase"),
-        };
-        rect_mapping_reentry(phase);
-    });
+    child::of_this_test().each(&["factory", "transform", "drop"], rect_mapping_reentry);
 }
 
 struct FailingRectMapping {
@@ -745,16 +737,10 @@ fn rect_mapping_failure(phase: &'static str) {
 
 #[test]
 fn hero_rect_mapping_failures_preserve_recovery() {
-    child::of_this_test().each(&["healthy", "factory", "transform", "drop"], |case| {
-        let phase = match case {
-            "healthy" => "healthy",
-            "factory" => "factory",
-            "transform" => "transform",
-            "drop" => "drop",
-            _ => panic!("unknown mapping case"),
-        };
-        rect_mapping_failure(phase);
-    });
+    child::of_this_test().each(
+        &["healthy", "factory", "transform", "drop"],
+        rect_mapping_failure,
+    );
 }
 
 /// A hero that shrinks to nothing along an overshooting curve: the curve passes 1
