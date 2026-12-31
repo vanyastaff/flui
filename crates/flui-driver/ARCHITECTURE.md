@@ -827,3 +827,6 @@ app's trees, frames and input, and this crate composes that with what only the O
   of its segments (`time_line::explain`): the `Driver` keeps the time line of the last four windows asked
   about, since the span is a hold of its connection's lease, and lets one go where a `perf.start` or a
   `perf.stop` may have ended the span.
+- **A saved time line reads back as it was, and a viewer nests it right** (`time_line::file`,
+  ADR-0625). What a viewer draws a bar from is laid out so that nothing covers what ran before it;
+  the measured number stands in the arguments wherever that is another, and a reading takes it.

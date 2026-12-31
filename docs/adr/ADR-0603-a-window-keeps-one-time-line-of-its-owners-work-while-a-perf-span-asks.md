@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-12-30)
 - **Date:** 2026-12-30
+- **Superseded-by:** [ADR-0625](ADR-0625-a-saved-time-line-is-a-chrome-trace-the-driver-writes-and-reads-back-as-it-was.md)
+  for §5 (the file), with the driver and the consequence of one writer of trace files
 - **Revised:** 2026-12-30 (§7 added: a driver sums a span up for a model; §4: a read tells the period of the display)
 - **Related:** [ADR-0238](ADR-0238-flui-driver-protocol.md) §10 (`perf.start` and `perf.stop`, which
   this extends); [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md)
@@ -286,6 +288,7 @@ that are told are broken down one by one. No second reckoning is written, in the
 - The cost of a write is measured by `crates/flui-foundation/benches/work_track.rs`, run by hand;
   no check in CI holds a wall-clock bar, and no perf scenario holds the cost on a whole screen yet
   ([gaps](../gaps.md#accepted-adr-sections-not-built-yet)).
+- §5 is replaced, and what holds the file stands in ADR-0625.
 - `flui-driver`, §7: `the_sums_are_those_of_the_breakdowns`,
   `the_steps_of_the_engine_are_named_where_it_took_the_longest`,
   `a_list_whose_row_is_slow_to_build_names_the_row_first` over an app that runs,
@@ -297,8 +300,6 @@ that are told are broken down one by one. No second reckoning is written, in the
   `a_frame_whose_passes_were_not_all_timed_is_counted`,
   `a_type_deep_in_modules_keeps_its_own_name`; `flui-runtime`:
   `a_read_of_the_time_line_tells_the_display_of_the_moment`.
-- §5 is held by `a_saved_time_line_reads_back_as_it_was_written` of `flui-inspector` once it is
-  built, and by the file opened in `ui.perfetto.dev` once by hand.
 
 ## Pros and cons of the options
 

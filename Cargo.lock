@@ -2276,6 +2276,7 @@ dependencies = [
  "flui-interaction",
  "flui-platform",
  "flui-runtime",
+ "flui-system",
  "flui-testing",
  "rustc-hash 2.1.5",
  "serde_json",

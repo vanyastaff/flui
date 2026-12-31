@@ -10,6 +10,7 @@
 mod breakdown;
 mod call_tree;
 mod explain;
+mod file;
 mod input;
 mod step_names;
 
@@ -471,7 +472,8 @@ impl TimeLine {
         segment.bars.extend(
             events.map(|((((began_us, spent_us), kind), depth), subject)| Bar {
                 began_us,
-                spent_us,
+                // A time that is no number, or below none, is none.
+                spent_us: spent_us.max(0.0),
                 kind,
                 depth,
                 subject,
