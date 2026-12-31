@@ -48,6 +48,22 @@ pub(super) struct TouchpadSwipes {
 }
 
 impl TouchpadSwipes {
+    /// Remove only open swipes on `pointer` (on any surface), without evicting
+    /// unrelated swipes at the simultaneous-pointer cap.
+    pub(super) fn take_pointer(&self, pointer: PointerId) -> SmallVec<[OpenSwipe; 1]> {
+        let mut open = self.open.borrow_mut();
+        let mut taken = SmallVec::new();
+        let mut index = 0;
+        while index < open.len() {
+            if open[index].pointer() == pointer {
+                taken.push(open.remove(index));
+            } else {
+                index += 1;
+            }
+        }
+        taken
+    }
+
     /// Remove the swipes a new swipe on `pointer` displaces before it opens:
     /// any open swipe on `pointer` (on any surface, since the gesture arena is
     /// keyed by `PointerId`) and the oldest swipe once the bound is reached.
@@ -223,6 +239,24 @@ impl GestureBinding {
                     first_panic.resume();
                     return;
                 }
+                // Supersede any active pointer contact sharing this pointer ID
+                // before opening the swipe so their arenas do not collide.
+                if self.contacts.contains(pointer)
+                    || self.moves.contains_pointer(pointer)
+                    || arena.has_active(pointer)
+                {
+                    let cleanup = self.supersede(pointer);
+                    keep_first(
+                        &mut first_panic,
+                        cleanup,
+                        "touchpad swipe superseded contact teardown",
+                    );
+                    if self.close.is_closed() {
+                        path.retire_metadata(&mut first_panic);
+                        first_panic.resume();
+                        return;
+                    }
+                }
                 // If a displaced callback reentrantly opened a swipe on the same
                 // pointer or filled the table, evict once more, then refuse if
                 // reentrancy still leaves the pointer occupied or the table full.
@@ -236,6 +270,8 @@ impl GestureBinding {
                 }
                 if self.close.is_closed()
                     || self.touchpad_swipes.contains_pointer(pointer)
+                    || self.contacts.contains(pointer)
+                    || arena.has_active(pointer)
                     || self.touchpad_swipes.len() >= MAX_SIMULTANEOUS_POINTERS
                 {
                     path.retire_metadata(&mut first_panic);

@@ -36,6 +36,24 @@ impl GestureBinding {
         hit_test: HitTestOnce<'_>,
     ) {
         let mut first_panic = FirstPanic::new();
+        // Cancel any open touchpad swipe sharing this pointer ID so its later
+        // End/Cancelled cannot detach or sweep this new contact's arena.
+        for earlier in self.touchpad_swipes.take_pointer(pointer_id) {
+            if self.close.withholds_delivery() {
+                earlier.path.retire_metadata(&mut first_panic);
+                continue;
+            }
+            self.cancel_touchpad_swipe(earlier, &mut first_panic);
+        }
+        if self.close.is_closed() {
+            keep_first(
+                &mut first_panic,
+                caught(|| drop(hit_test)),
+                "closed down hit test retirement",
+            );
+            first_panic.resume();
+            return;
+        }
         let has_superseded_sequence = self.contacts.contains(pointer_id)
             || self.moves.contains_pointer(pointer_id)
             || self.arena.arena().has_active(pointer_id);
