@@ -128,12 +128,14 @@ const SHADER_CONFIGS: &[ShaderConfig] = &[
 /// `OUT_DIR/shaders/<path>.wgsl`; the constants of `shaders` include that output
 /// and `wgsl_bindgen` reads it too.
 const WESL_ENTRIES: &[&str] = &[
-    "effects/color_chain",
+    "effects/color_matrix",
     "effects/resample",
     // A fragment of the decoded-image assemblies in `shaders.rs`: it has
     // no entry point, so the compiler keeps every declaration it makes.
     "image_source_filter",
     "image_source_filter_layout",
+    // Its twin for a quad that applies several filters.
+    "image_source_filters",
     "portable_coverage",
 ];
 

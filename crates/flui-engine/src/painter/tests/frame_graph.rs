@@ -87,6 +87,7 @@ pub(super) fn lowered_onto(
             crate::record::command_ir::Onto {
                 pixels: PixelBox::of_size(size),
                 sources: painter.blends,
+                past_one: false,
             },
             &mut painter.segment_pool,
         );
@@ -95,7 +96,8 @@ pub(super) fn lowered_onto(
             .partial_rects
             .iter_mut()
             .map(PartialRectRun::shared_part);
-        share_targets(&mut items, rects, painter.blends, &mut painter.segment_pool);
+        let of = (painter.blends, false);
+        share_targets(&mut items, rects, of, &mut painter.segment_pool);
     }
     lower_onto(size, &mut painter, &mut items);
     (painter, items)
@@ -400,7 +402,7 @@ fn nested_layers(painter: &mut FramePainter, origin: f64) {
     painter.restore_layer();
 }
 
-/// Every layer's content and filter chain, nested layers included, and the
+/// Every layer's content, that of nested layers included, and the
 /// layer of a draw that reads what is under it are transients of the frame graph: a second
 /// sibling layer of one size draws into the first one's slots, a nested
 /// layer composites into its parent's content while that stays bound, and
@@ -454,11 +456,7 @@ fn layers_and_a_draw_that_reads_them_lower_onto_one_aliased_graph() {
     };
     let steps_of = |layer: &crate::record::command_ir::PendingOpacityLayer| {
         let inner = nested_layer(layer);
-        let (outer_content, outer_filters) = frame.layer(layer.stage);
-        let (inner_content, inner_filters) = frame.layer(inner.stage);
-        assert!(outer_filters.is_empty(), "the opacity layer has no filter");
-        assert_eq!(inner_filters.len(), 1, "the gamma filter is one step");
-        [outer_content, inner_content, inner_filters[0]]
+        [layer, inner].map(|layer| frame.layer(layer.stage))
     };
     let slots_of =
         |layer| steps_of(layer).map(|step| interval(schedule, step.texture()).physical_slot);
@@ -468,15 +466,13 @@ fn layers_and_a_draw_that_reads_them_lower_onto_one_aliased_graph() {
         "the second sibling layer draws into the first one's slots"
     );
 
-    let [outer, inner, gamma] = steps_of(first).map(|step| interval(schedule, step.texture()));
-    for nested in [inner, gamma] {
-        assert!(
-            outer.first_step < nested.first_step && nested.last_step < outer.last_step,
-            "the parent's content {outer:?} stays bound across the nested layer {nested:?}"
-        );
-        assert_ne!(outer.physical_slot, nested.physical_slot);
-    }
-    let [outer_content, _, gamma_step] = steps_of(first);
+    let [outer, nested] = steps_of(first).map(|step| interval(schedule, step.texture()));
+    assert!(
+        outer.first_step < nested.first_step && nested.last_step < outer.last_step,
+        "the parent's content {outer:?} stays bound across the nested layer {nested:?}"
+    );
+    assert_ne!(outer.physical_slot, nested.physical_slot);
+    let [outer_content, inner_content] = steps_of(first);
     let reader_of = |texture: TextureHandle| {
         (0..graph.pass_count())
             .map(|index| {
@@ -488,14 +484,14 @@ fn layers_and_a_draw_that_reads_them_lower_onto_one_aliased_graph() {
             .expect("a composite reads the stage's last texture")
     };
     assert!(
-        reader_of(gamma_step.texture())
+        reader_of(inner_content.texture())
             .color_writes
             .iter()
             .any(|write| write.target == outer_content.texture()),
-        "the nested layer composites its filtered content into its parent's content"
+        "the nested layer composites its content into its parent's content"
     );
 
-    let (foreground, _) = frame.layer(shape.stage);
+    let foreground = frame.layer(shape.stage);
     let composite = reader_of(foreground.texture());
     let (textures, _) = graph.textures_and_schedule();
     assert!(
@@ -507,64 +503,10 @@ fn layers_and_a_draw_that_reads_them_lower_onto_one_aliased_graph() {
     );
     let written = assert_stored_only_for_later_readers(graph);
     assert_eq!(
-        written, 10,
-        "two layers of three textures, the three of the pane and the layer of the draw"
+        written, 8,
+        "two layers of two textures, the three of the pane and the layer of the draw"
     );
     painter.release_frame_graph_for_test();
-}
-
-/// A layer's filter chain fuses up to `MAX_FUSED_COLOR_FILTERS` stages into
-/// one pass, and multi-chunk chains ping-pong on the frame graph in two slots.
-#[test]
-fn a_layer_filter_chain_binds_two_textures_of_its_size() {
-    let (device, queue) = crate::tests::support::test_device_and_queue("Layer filter chain");
-    let mut painter = FramePainter::with_shared_device(device, queue, FORMAT, (SIZE, SIZE));
-    let pool = painter.resources.layer_texture_pool_mut();
-
-    // 3 filters (<= MAX_FUSED_COLOR_FILTERS) collapse into a single fused pass.
-    let mut frame = crate::graph::FrameGraph::default();
-    let mut builder = frame.begin(FORMAT, 8192);
-    let attachment = builder.import_attachment("Frame Attachment");
-    let content = builder.filter_input((40, 40));
-    let filters: crate::record::command_ir::LayerFilterChain = smallvec::smallvec![
-        LayerFilter::ColorMatrix(ColorMatrix::identity()),
-        LayerFilter::Mode {
-            color: [1.0, 0.0, 0.0, 0.5],
-            blend_mode: BlendMode::Multiply,
-        },
-        LayerFilter::Gamma(GammaDirection::LinearToSrgb),
-    ];
-    let stage = builder.layer_chain(content, &filters, (40, 40), attachment);
-    frame.finish(pool).expect("the fused layer chain compiles");
-    let (_, steps) = frame.layer(Some(stage));
-    assert_eq!(steps.len(), 1, "3 filters must fuse into 1 pass");
-    assert_stored_only_for_later_readers(frame.graph());
-    frame.release();
-
-    // 17 filters (> 2 * MAX_FUSED_COLOR_FILTERS) emit 3 fused passes that
-    // ping-pong four textures of one size in two physical slots.
-    let mut frame = crate::graph::FrameGraph::default();
-    let mut builder = frame.begin(FORMAT, 8192);
-    let attachment = builder.import_attachment("Frame Attachment");
-    let content = builder.filter_input((40, 40));
-    let mut long_filters: crate::record::command_ir::LayerFilterChain = smallvec::SmallVec::new();
-    for _ in 0..17 {
-        long_filters.push(LayerFilter::ColorMatrix(ColorMatrix::identity()));
-    }
-    let stage = builder.layer_chain(content, &long_filters, (40, 40), attachment);
-    frame
-        .finish(pool)
-        .expect("the chunked layer chain compiles");
-    let (_, steps) = frame.layer(Some(stage));
-    assert_eq!(steps.len(), 3);
-    let (declared, bound) = transient_bytes(frame.graph());
-    assert_eq!(
-        bound * 2,
-        declared,
-        "four textures of one size in two slots"
-    );
-    assert_stored_only_for_later_readers(frame.graph());
-    frame.release();
 }
 
 /// The one layer `layer` holds.
@@ -670,7 +612,7 @@ fn backdrop_reads_lower_onto_one_aliased_graph() {
         textures[copied(0).0 as usize].kind,
         TextureBacking::Imported { exported: true }
     ));
-    let (layer_content, _) = frame.layer(layer.stage);
+    let layer_content = frame.layer(layer.stage);
     assert_eq!(copied(1), layer_content.texture());
     assert_stored_only_for_later_readers(graph);
     painter.release_frame_graph_for_test();
@@ -846,7 +788,7 @@ fn a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path() {
         "the filter's frame is the lone chain's"
     );
 
-    let (content, _) = frame.layer(layer.stage);
+    let content = frame.layer(layer.stage);
     let (runs, ..) = frame.backdrop(backdrop.stage.expect("a lowered read"));
     let (copy, effect) = frame.backdrop_steps(frame.backdrop_run(runs.start));
     let backdrop_bytes = std::iter::once(copy)
@@ -988,8 +930,8 @@ fn fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_regi
             panic!("expected one filtered OpacityLayer for {filter:?}");
         };
         assert_eq!(layer.bounds, Rect::from_xywh(100.0, 200.0, 24.0, 24.0));
-        // Content target (24x24) + filtered target (24x24).
-        assert_eq!(filter_declared, 2 * ICON_4K_TRANSIENT_BYTES);
+        // The content (24x24), which the quad that shows it filters.
+        assert_eq!(filter_declared, ICON_4K_TRANSIENT_BYTES);
         p.release_frame_graph_for_test();
     }
 
@@ -1001,9 +943,10 @@ fn fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_regi
         lut_bytes[i * 4 + 3] = i as u8;
     }
     let transparent_preserving_lut = ColorLut::try_from_1d_rgba8(lut_bytes).expect("valid 1D LUT");
-    for img_filter in [
-        ImageFilter::ColorAdjust(ColorAdjustment::Brightness(FilterAmount::new(0.1))),
-        ImageFilter::ColorLut(transparent_preserving_lut),
+    let brighter = ColorAdjustment::Brightness(FilterAmount::new(0.1));
+    for (img_filter, targets) in [
+        (ImageFilter::ColorAdjust(brighter), 1),
+        (ImageFilter::ColorLut(transparent_preserving_lut), 2),
     ] {
         let mut tree = LayerTree::new(Layer::from(ImageFilterLayer::new(img_filter.clone())));
         tree.push_child(
@@ -1013,7 +956,7 @@ fn fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_regi
         let (mut p, _, (img_declared, _)) = lower_4k_scene(&Scene::new(tree), None);
         assert_eq!(
             img_declared,
-            2 * ICON_4K_TRANSIENT_BYTES,
+            targets * ICON_4K_TRANSIENT_BYTES,
             "transparent-preserving {img_filter:?} must size transients to 24x24"
         );
         p.release_frame_graph_for_test();
@@ -1039,7 +982,7 @@ fn fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_regi
             panic!("expected one filtered OpacityLayer for {modifying:?}");
         };
         assert_eq!(layer.bounds, Rect::from_xywh(0.0, 0.0, 3840.0, 2160.0));
-        assert_eq!(mod_declared, 2 * FULL_4K_TRANSIENT_BYTES);
+        assert_eq!(mod_declared, FULL_4K_TRANSIENT_BYTES);
         p.release_frame_graph_for_test();
     }
 }

@@ -178,6 +178,11 @@ mod tests {
                 true,
             ),
             (
+                "TEXTURE_SAMPLED_CHAINED.folded",
+                shaders::TEXTURE_SAMPLED_CHAINED.folded,
+                true,
+            ),
+            (
                 "TEXTURE_WALKED_FILTERED.weighted",
                 shaders::TEXTURE_WALKED_FILTERED.weighted,
                 true,

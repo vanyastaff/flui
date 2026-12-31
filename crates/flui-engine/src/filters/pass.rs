@@ -120,7 +120,7 @@ mod tests {
             ("PRESENT_TRANSFORM", shaders::PRESENT_TRANSFORM),
             ("MIPMAP_DOWNSAMPLE", shaders::MIPMAP_DOWNSAMPLE),
             ("BLUR", shaders::BLUR),
-            ("COLOR_CHAIN", shaders::COLOR_CHAIN),
+            ("COLOR_MATRIX", shaders::COLOR_MATRIX),
             ("LUT_1D", shaders::LUT_1D),
             ("LUT_3D", shaders::LUT_3D),
             ("MORPHOLOGY", shaders::MORPHOLOGY),
@@ -138,7 +138,7 @@ mod tests {
             );
         }
         for (name, shader) in [
-            ("COLOR_CHAIN", shaders::COLOR_CHAIN),
+            ("COLOR_MATRIX", shaders::COLOR_MATRIX),
             ("MORPHOLOGY", shaders::MORPHOLOGY),
             ("LUT_1D", shaders::LUT_1D),
             ("LUT_3D", shaders::LUT_3D),

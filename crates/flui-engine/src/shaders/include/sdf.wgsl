@@ -233,6 +233,13 @@ fn stepsThrough(linear: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(turn.w, -turn.y, -turn.z, turn.x) / kept / scale;
 }
 
+/// `value` as it was worked out, rounded there. Metal's compiler may put the terms of a sum in another
+/// order, as if numbers had no end, and so round what the order written here keeps. It takes no term past
+/// this: the number goes through its bits, of which one pattern, a NaN, would change.
+fn roundedToFloat(value: vec2<f32>) -> vec2<f32> {
+    return bitcast<vec2<f32>>(min(bitcast<vec2<u32>>(value), vec2<u32>(0xfffffffeu)));
+}
+
 /// Where the middle of `bounds` (`[x, y, width, height]`) lies in the pass, in device pixels from
 /// its first texel, under the map `linear` and `translate`. The pass begins at `origin`.
 ///
@@ -240,7 +247,8 @@ fn stepsThrough(linear: vec4<f32>) -> vec4<f32> {
 /// size is added: past 2^23 pixels an `f32` holds their difference and not the half.
 fn middleInPass(linear: vec4<f32>, translate: vec2<f32>, bounds: vec4<f32>, origin: vec2<f32>) -> vec2<f32> {
     let map = mat2x2<f32>(linear.xy, linear.zw);
-    return (map * bounds.xy + (translate - origin)) + map * (0.5 * bounds.zw);
+    let corner = roundedToFloat(map * bounds.xy + roundedToFloat(translate - origin));
+    return corner + map * (0.5 * bounds.zw);
 }
 
 /// Where a pixel lies in a box.

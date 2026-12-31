@@ -270,9 +270,12 @@ fn a_clamped_blur_of_content_past_every_pixel_index_draws_nothing() {
 ///
 /// ```diff
 /// src/shaders/include/sdf.wgsl
-/// -    return (map * bounds.xy + (translate - origin)) + map * (0.5 * bounds.zw);
+/// -    let corner = roundedToFloat(map * bounds.xy + roundedToFloat(translate - origin));
+/// -    return corner + map * (0.5 * bounds.zw);
 /// +    return (map * (bounds.xy + 0.5 * bounds.zw) + translate) - origin;
 /// ```
+///
+/// Metal's compiler draws that picture by itself where a sum does not go through `roundedToFloat`.
 #[test]
 fn a_box_past_the_half_pixels_of_f32_keeps_its_sides() {
     let shown = |away: f64| {
