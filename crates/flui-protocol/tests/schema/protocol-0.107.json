@@ -2023,6 +2023,32 @@
       ],
       "type": "object"
     },
+    "CheckedWork": {
+      "properties": {
+        "created_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/WorkKind"
+        },
+        "ms": {
+          "format": "double",
+          "type": "number"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "ms"
+      ],
+      "type": "object"
+    },
     "ClearedBy": {
       "oneOf": [
         {
@@ -7433,7 +7459,7 @@
         "longest": {
           "anyOf": [
             {
-              "$ref": "#/$defs/WorkCost"
+              "$ref": "#/$defs/CheckedWork"
             },
             {
               "type": "null"

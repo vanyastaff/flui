@@ -16,10 +16,10 @@ use std::time::Duration;
 use flui_driver::explore::{Exploration, Growth, Repeated};
 use flui_protocol::audit::without_measures;
 use flui_protocol::check::{
-    CheckPart, CheckReport, CheckVerdict, CheckedDefect, CheckedView, LateStep, MAX_LISTED,
-    SkippableView,
+    CheckPart, CheckReport, CheckVerdict, CheckedDefect, CheckedView, CheckedWork, LateStep,
+    MAX_LISTED, SkippableView,
 };
-use flui_protocol::perf::{BuildCause, PerfReport, ViewCost, WorkCost, short_type_name};
+use flui_protocol::perf::{BuildCause, PerfReport, ViewCost, short_type_name};
 use flui_protocol::timeline::WorkKind;
 use serde::{Deserialize, Serialize, Serializer};
 
@@ -85,7 +85,7 @@ pub(super) struct SlowStep {
     /// The frames that missed their deadline, where the window says.
     pub(super) dropped: Option<u32>,
     /// What its longest frame spent the most time of its own on.
-    pub(super) longest: Option<WorkCost>,
+    pub(super) longest: Option<CheckedWork>,
     /// The view whose builds took the longest in it.
     pub(super) costliest_view: Option<ViewAt>,
 }
@@ -684,7 +684,7 @@ fn at(created_at: Option<&str>) -> String {
 }
 
 /// What `work` was, in words: `layout of Row`.
-fn done(work: &WorkCost) -> String {
+fn done(work: &CheckedWork) -> String {
     let kind = work.kind.name();
     match work.kind {
         WorkKind::Phase => "work of the frame beside its build, layout and paint".to_owned(),
@@ -726,7 +726,7 @@ impl Report<'_> {
                     "      in that frame: {}{}, {:.2} ms",
                     done(work),
                     at(work.created_at.as_deref()),
-                    work.own_ms
+                    work.ms
                 )?;
             } else if let Some(view) = &slow.costliest_view {
                 writeln!(
@@ -1298,8 +1298,12 @@ pub(super) mod tests {
         let mut built = view("shop::Row", BuildCause::ParentUpdate, 5, Some("on_press"));
         built.created_at = Some("src/shop.rs:14:9".to_owned());
         built.ms = 3.5;
-        let mut laid_out = WorkCost::new(WorkKind::Layout, "flui_objects::flex::RenderFlex", None);
-        laid_out.own_ms = 21.5;
+        let laid_out = CheckedWork::new(
+            WorkKind::Layout,
+            "flui_objects::flex::RenderFlex",
+            None,
+            21.5,
+        );
         let shown = Shown {
             frames: measured,
             slow: vec![
@@ -1410,7 +1414,7 @@ The same steps again: flui check --seed 7 --steps 12 --for 45s
             .longest
             .as_ref()
             .expect("what kept its longest frame");
-        assert_eq!((longest.kind, longest.own_ms), (WorkKind::Layout, 21.5));
+        assert_eq!((longest.kind, longest.ms), (WorkKind::Layout, 21.5));
         let view = slowest.view.as_ref().expect("the view it built longest");
         assert_eq!(view.created_at.as_deref(), Some("src/shop.rs:14:9"));
         assert_eq!(told.costliest_views, std::slice::from_ref(view));

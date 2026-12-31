@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::explore::{DEFAULT_SECONDS, FoundFailure};
 use crate::locator::Locator;
-use crate::perf::WorkCost;
+use crate::timeline::WorkKind;
 
 /// The most failures a check looks for.
 pub const MAX_FAILURES: u32 = 5;
@@ -136,13 +136,51 @@ pub struct LateStep {
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
-    pub longest: Option<WorkCost>,
+    pub longest: Option<CheckedWork>,
     /// The view whose builds took the longest in it.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub view: Option<CheckedView>,
+}
+
+/// The work that a check names as what kept a frame.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct CheckedWork {
+    /// What was done.
+    pub kind: WorkKind,
+    /// The type of the view that was built, or of the render object.
+    pub name: String,
+    /// Where the view is created, `src/lib.rs:46:26`, in a build that keeps it.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub created_at: Option<String>,
+    /// How long it took in that frame, without the work it held, in milliseconds.
+    pub ms: f64,
+}
+
+impl CheckedWork {
+    /// `kind` on `name`, which took `ms` milliseconds.
+    #[must_use]
+    pub fn new(
+        kind: WorkKind,
+        name: impl Into<String>,
+        created_at: Option<String>,
+        ms: f64,
+    ) -> Self {
+        Self {
+            kind,
+            name: name.into(),
+            created_at,
+            ms,
+        }
+    }
 }
 
 /// A view of the application that a check names.

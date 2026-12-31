@@ -24,11 +24,10 @@ use std::time::{Duration, Instant};
 use flui_driver::explore::{Exploration, Progress, Tried};
 use flui_driver::{Driver, Explore, Interrupt, Launch};
 use flui_protocol::audit::{AuditParams, AuditReport, without_measures};
+use flui_protocol::check::CheckedWork;
 use flui_protocol::locator::Locator;
 use flui_protocol::method::{AuditScreen, PerfExplain, PerfStart, PerfStop};
-use flui_protocol::perf::{
-    FrameCost, PerfExplainParams, PerfReport, PerfStartParams, ViewCost, WorkCost,
-};
+use flui_protocol::perf::{FrameCost, PerfExplainParams, PerfReport, PerfStartParams, ViewCost};
 use flui_protocol::session::WindowParams;
 use flui_protocol::tree::{ElementRef, WindowId};
 
@@ -114,7 +113,7 @@ fn quoted(word: &str) -> String {
 struct Measured {
     report: PerfReport,
     /// What the longest of its frames spent the most time of its own on, where the app told it.
-    longest: Option<WorkCost>,
+    longest: Option<CheckedWork>,
 }
 
 /// The app, as the check asks it about a window.
@@ -145,7 +144,9 @@ impl Asked for Driver {
             let work = |frame: &FrameCost| frame.parts.work_ms();
             let frames = told.slowest.into_iter();
             let frame = frames.max_by(|one, other| work(one).total_cmp(&work(other)))?;
-            frame.work.into_iter().next()
+            let most = frame.work.into_iter().next()?;
+            let (name, place) = (most.name, most.created_at);
+            Some(CheckedWork::new(most.kind, name, place, most.own_ms))
         });
         Some(Measured { report, longest })
     }
