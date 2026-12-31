@@ -112,9 +112,9 @@ pub use flui_rendering::layout::SubtreeAnchor;
 
 // --- flat re-exports (interaction) ---
 pub use interaction::{
-    FocusRingStyle, HitShape, MinTarget, RenderAbsorbPointer, RenderContentShape, RenderHitSlop,
-    RenderIgnorePointer, RenderInputRegion, RenderInteractive, RenderListener, RenderMetadata,
-    RenderMouseRegion, RenderOffstage, RenderPressPassThrough, RenderTapRegion,
+    FocusRingStyle, HitShape, MinTarget, PaintOrder, RenderAbsorbPointer, RenderContentShape,
+    RenderHitSlop, RenderIgnorePointer, RenderInputRegion, RenderInteractive, RenderListener,
+    RenderMetadata, RenderMouseRegion, RenderOffstage, RenderPressPassThrough, RenderTapRegion,
     RenderTapRegionScope,
 };
 

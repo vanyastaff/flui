@@ -102,7 +102,7 @@
 //! | `RenderIgnoreBaseline` | `harness_ignore_baseline_*` | yes | yes | — | yes | baseline hidden |
 //! | `RenderListener` | `harness_listener_*` | yes | yes | — | yes | — |
 //! | `RenderMouseRegion` | `harness_mouse_region_*` | yes | yes | — | yes | cursor/annotation |
-//! | `RenderInteractive` | `harness_interactive_*` | yes | yes | yes | yes | targets, semantics, baseline, identity |
+//! | `RenderInteractive` | `harness_interactive_*` | yes | yes | yes | yes | targets, semantics, baseline, identity, drawing |
 //! | `RenderSliverCarousel` | `harness_sliver_carousel_*`, `harness_a_sliver_part_*` | yes | yes | yes | yes | frames, shown record |
 //! | `RenderSliverWheel` | `harness_wheel_*`, `harness_sliver_wheel_*` | yes | yes | yes | yes | shown record, a transform for each child |
 //! | `RenderSliverFixedExtentList` | `harness_sliver_fixed_extent_list_*` | yes | yes | yes | yes | shown record |
@@ -218,6 +218,8 @@ mod icon;
 mod image_paint;
 #[path = "harness/inline_children.rs"]
 mod inline_children;
+#[path = "harness/interactive_drawing.rs"]
+mod interactive_drawing;
 #[path = "harness/item_effect.rs"]
 mod item_effect;
 #[path = "harness/layout_geometry.rs"]
@@ -18690,6 +18692,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     image_paint,
     item_effect,
     inline_children,
+    interactive_drawing,
     layout_geometry,
     lazy_demand,
     live_paint,
@@ -21380,6 +21383,22 @@ fn family_pointer() {
             (
                 "mouse_region_preserves_child_baselines",
                 harness_mouse_region_preserves_child_baselines,
+            ),
+            (
+                "interactive_draws_a_track_until_it_rests",
+                interactive_drawing::harness_interactive_draws_a_track_until_it_rests,
+            ),
+            (
+                "interactive_keeps_a_drawing_through_a_panic_of_its_painter",
+                interactive_drawing::harness_interactive_keeps_a_drawing_through_a_panic_of_its_painter,
+            ),
+            (
+                "interactive_listens_to_the_painter_it_shows",
+                interactive_drawing::harness_interactive_listens_to_the_painter_it_shows,
+            ),
+            (
+                "interactive_draws_under_its_child_or_over_it",
+                interactive_drawing::harness_interactive_draws_under_its_child_or_over_it,
             ),
             (
                 "interactive_carries_its_pointer_and_mouse_targets_on_one_entry",

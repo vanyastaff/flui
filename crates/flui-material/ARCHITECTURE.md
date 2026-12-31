@@ -30,8 +30,8 @@ Each `InkWell` owns its feedback (Compose's `Indication` model): a state layer
 whose colour goes to the one of the strongest active state at its `StateLayerAlpha`
 (a `ColorMotion`: the well states the run and the raster side draws it, so a
 fade costs a paint at its start and one at its end),
-and a short queue of waves, painted by a background `CustomPaint` under the
-child and clipped to the well's shape. A wave is recorded once, as the disc of its last
+and a short queue of waves, painted by that node (ADR-0593 §2) under the
+child, or over it with `ink_over_child`, and clipped to the well's shape. A wave is recorded once, as the disc of its last
 radius, and states its growth as a scale track and its fades as alpha tracks (an
 `InkMotion`) from the times of the press and of the release, so a press costs a paint at
 its start, one at its release, one at its end and, held past its growth, one as it rests.
