@@ -1650,11 +1650,15 @@ fn drives_a_page(executable: &Path, dialect: Dialect) {
 
 #[test]
 fn chromium_is_driven_over_the_devtools_protocol() {
-    let Some(chromium) = installed_browser(
+    use flui_foundation::testing::capability::Capability;
+
+    let found = installed_browser(
         "FLUI_TEST_CHROMIUM",
         &["google-chrome", "chromium", "chromium-browser"],
-    ) else {
-        eprintln!("skipped: no Chromium on PATH or in FLUI_TEST_CHROMIUM");
+    );
+    let Some(chromium) =
+        Capability::Chrome.tried(found.ok_or("no Chromium on PATH or in FLUI_TEST_CHROMIUM"))
+    else {
         return;
     };
     drives_a_page(&chromium, Dialect::Cdp);
@@ -1662,8 +1666,12 @@ fn chromium_is_driven_over_the_devtools_protocol() {
 
 #[test]
 fn firefox_is_driven_over_webdriver_bidi() {
-    let Some(firefox) = installed_browser("FLUI_TEST_FIREFOX", &["firefox"]) else {
-        eprintln!("skipped: no Firefox on PATH or in FLUI_TEST_FIREFOX");
+    use flui_foundation::testing::capability::Capability;
+
+    let found = installed_browser("FLUI_TEST_FIREFOX", &["firefox"]);
+    let Some(firefox) =
+        Capability::Firefox.tried(found.ok_or("no Firefox on PATH or in FLUI_TEST_FIREFOX"))
+    else {
         return;
     };
     drives_a_page(&firefox, Dialect::Bidi);

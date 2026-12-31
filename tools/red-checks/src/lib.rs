@@ -36,4 +36,4 @@ pub use scan::{Break, Site, in_words};
 pub use sources::Sources;
 pub use switch::Switched;
 pub use tree::{Passed, Tree};
-pub use verdict::Verdict;
+pub use verdict::{Tally, Verdict};
