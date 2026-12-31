@@ -295,12 +295,6 @@ fn a_word_made_bolder_is_parted() {
     assert_eq!(glyphs(&parted), glyphs(&by_hand));
 }
 
-/// Red-check: find the text laid out before, whatever parted it.
-/// ```diff
-/// src/parley_text/shape_cache.rs
-/// -            && *hyphens == spec.hyphens
-/// +            && (*hyphens == spec.hyphens || spec.hyphens == Hyphens::Auto)
-/// ```
 #[test]
 fn a_text_is_kept_apart_from_the_same_one_that_is_not_parted() {
     let mut ctx = TextContext::new(&fonts());

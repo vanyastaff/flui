@@ -9,14 +9,19 @@ use std::rc::Rc;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
 use flui_objects::RenderParagraph;
-use flui_painting::typography::{Hyphens, TextAlign, TextOverflow, TextSpan, TextStyle, TextWrap};
+use flui_painting::typography::{
+    Hyphens, TextAlign, TextOverflow, TextSpan, TextStyle, TextWrap, WordBreak,
+};
 use flui_protocol::audit::AuditRule;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::matcher::exists;
 use flui_testing::scenario::{Tester, find};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
-use flui_widgets::{AnimatedDefaultTextStyle, DefaultTextLimits, DefaultTextStyle, RichText, Text};
+use flui_widgets::{
+    AnimatedDefaultTextStyle, DefaultTextBreaks, DefaultTextLimits, DefaultTextStyle, RichText,
+    Text,
+};
 
 const NAME: &str = "Quarterly report for the board.pdf";
 
@@ -277,4 +282,43 @@ fn a_text_shows_or_hides_the_hyphen_it_breaks_at() {
         assert_eq!(first_line(Hyphens::Hidden), hidden);
         t.finish();
     }
+}
+
+/// How a word is broken comes from the text, then from the breaks around it, named once for a whole
+/// application, and a change around it lays the text out again.
+#[test]
+fn a_text_breaks_its_words_as_the_breaks_around_it_say() {
+    const KOREAN: &str = "대한민국의 국어";
+    let ambient = |word_break| {
+        let styled = DefaultTextStyle::new(TextStyle::new(), Text::new(KOREAN));
+        let breaks = DefaultTextBreaks::new(styled).word_break(word_break);
+        page(breaks.hyphens(Hyphens::Hidden), 60.0, 100.0)
+    };
+    let of_paragraph = |t: &mut Tester| {
+        let mut all = t.frame().read_all::<RenderParagraph, _>(|paragraph| {
+            let painter = paragraph.painter();
+            let first = painter.line_metrics()[0].end_index;
+            (first, painter.word_break(), painter.hyphens())
+        });
+        all.remove(0).1
+    };
+    let mut t = Tester::mount(ambient(WordBreak::Normal));
+    let (first, ..) = of_paragraph(&mut t);
+    assert!(first < "대한민국의 ".len(), "{first}");
+    t.replace_root(ambient(WordBreak::KeepHangul));
+    t.settle();
+    let kept = ("대한민국의 ".len(), WordBreak::KeepHangul, Hyphens::Hidden);
+    assert_eq!(of_paragraph(&mut t), kept);
+    t.finish();
+
+    let own = Text::new(KOREAN)
+        .word_break(WordBreak::KeepAll)
+        .hyphens(Hyphens::Manual);
+    let breaks = DefaultTextBreaks::new(own)
+        .word_break(WordBreak::Normal)
+        .hyphens(Hyphens::Hidden);
+    let mut t = Tester::mount(page(breaks, 60.0, 100.0));
+    let (_, word_break, hyphens) = of_paragraph(&mut t);
+    assert_eq!((word_break, hyphens), (WordBreak::KeepAll, Hyphens::Manual));
+    t.finish();
 }

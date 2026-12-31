@@ -17,7 +17,7 @@ use flui_objects::{
 use flui_painting::DrawOp;
 use flui_painting::styling::Color;
 use flui_painting::typography::{
-    Hyphens, TextOverflow, TextPosition, TextSpan, TextStyle, TextWrap,
+    Hyphens, TextOverflow, TextPosition, TextSpan, TextStyle, TextWrap, WordBreak,
 };
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::audit::MisfitContent;
@@ -795,6 +795,33 @@ fn hiding_a_hyphen_lays_the_paragraph_out_again() {
     let again = changed.set_hyphens(Hyphens::Hidden);
     assert_eq!(again, RenderUpdateImpact::NONE);
     assert_eq!(widths(changed), hidden);
+}
+
+/// A paragraph that keeps the words of Korean is laid out again, and not twice for the same.
+#[test]
+fn keeping_the_words_of_korean_lays_the_paragraph_out_again() {
+    let first_line = |paragraph: RenderParagraph| {
+        let run = shown(paragraph, Size::new(60.0, 100.0));
+        of_paragraph(&run, |paragraph| {
+            paragraph.painter().line_metrics()[0].end_index
+        })
+    };
+    let of = || RenderParagraph::new(TextSpan::new("대한민국의 국어"), TextDirection::Ltr);
+    let word = "대한민국의 ".len();
+    assert!(first_line(of()) < word);
+    assert_eq!(
+        first_line(of().with_word_break(WordBreak::KeepHangul)),
+        word
+    );
+
+    let mut changed = of();
+    assert_eq!(
+        changed.set_word_break(WordBreak::KeepHangul),
+        RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS
+    );
+    let again = changed.set_word_break(WordBreak::KeepHangul);
+    assert_eq!(again, RenderUpdateImpact::NONE);
+    assert_eq!(first_line(changed), word);
 }
 
 /// A box cuts its text where an ellipsis stands for some of it, the line limit drops some or the

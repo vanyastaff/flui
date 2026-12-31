@@ -18,6 +18,7 @@ use flui_view::{
 };
 
 use super::anchor::{AnchorClaims, AnchoredPlaces, TextAnchor};
+use super::default_text_breaks::DefaultTextBreaks;
 use super::default_text_limits::DefaultTextLimits;
 use super::default_text_style::DefaultTextStyle;
 use super::inline_content::InlineContent;
@@ -38,6 +39,7 @@ use smallvec::SmallVec;
 ///   style's alignment where it sets none;
 /// - the ambient [`DefaultTextLimits`], where it sets no line limit or
 ///   overflow;
+/// - the ambient [`DefaultTextBreaks`], where it sets no hyphens or word break;
 /// - the ambient [`MediaQuery`]'s text sizing and its bold-text weight
 ///   adjustment (ADR-0174), as Flutter's reads `MediaQuery.textScalerOf` and
 ///   `boldTextOf` (`text.dart:757` and `:729`);
@@ -92,8 +94,8 @@ pub struct Text {
     max_lines: Option<u32>,
     wrap: TextWrap,
     overflow: Option<TextOverflow>,
-    hyphens: Hyphens,
-    word_break: WordBreak,
+    hyphens: Option<Hyphens>,
+    word_break: Option<WordBreak>,
     indent: TextIndent,
     links: Option<Rc<ReachedLinks>>,
     anchors: AnchoredPlaces,
@@ -167,8 +169,8 @@ impl Text {
             max_lines: None,
             wrap: TextWrap::Wrap,
             overflow: None,
-            hyphens: Hyphens::Manual,
-            word_break: WordBreak::Normal,
+            hyphens: None,
+            word_break: None,
             indent: TextIndent::None,
             links: None,
             anchors: AnchoredPlaces::default(),
@@ -241,23 +243,23 @@ impl Text {
         self
     }
 
-    /// Which words a line may end inside of, and whether it shows a hyphen there. Unset, a line ends
-    /// at a soft hyphen (U+00AD) with a hyphen ([`Hyphens::Manual`]).
+    /// Which words a line may end inside of, and whether it shows a hyphen there. Unset, as the
+    /// ambient [`DefaultTextBreaks`] says, then at a soft hyphen (U+00AD) with one ([`Hyphens::Manual`]).
     ///
     /// With [`Hyphens::Auto`] a word is parted by the rules of its language, which an application
     /// compiles in with the feature `english-hyphenation` or `hyphenation`.
     #[must_use]
     pub fn hyphens(mut self, hyphens: Hyphens) -> Self {
-        self.hyphens = hyphens;
+        self.hyphens = Some(hyphens);
         self
     }
 
-    /// Inside which words of East Asian scripts a line may end. Unset, inside each
-    /// ([`WordBreak::Normal`]); [`WordBreak::KeepHangul`] keeps the words of Korean whole, as its
+    /// Inside which words of East Asian scripts a line may end. Unset, as the ambient [`DefaultTextBreaks`] says, then
+    /// inside each ([`WordBreak::Normal`]); [`WordBreak::KeepHangul`] keeps the words of Korean whole, as its
     /// headings and interfaces mostly have them.
     #[must_use]
     pub fn word_break(mut self, word_break: WordBreak) -> Self {
-        self.word_break = word_break;
+        self.word_break = Some(word_break);
         self
     }
 
@@ -384,6 +386,9 @@ impl Text {
         let limits = ctx
             .depend_on::<DefaultTextLimits, _>(DefaultTextLimits::limits)
             .unwrap_or_default();
+        let breaks = ctx
+            .depend_on::<DefaultTextBreaks, _>(DefaultTextBreaks::breaks)
+            .unwrap_or_default();
         let (sizing, weight) = ctx
             .depend_on_field::<MediaQuery, _>(
                 MediaQueryData::FIELD_TEXT_SIZING | MediaQueryData::FIELD_FONT_WEIGHT_ADJUSTMENT,
@@ -414,8 +419,8 @@ impl Text {
             max_lines: self.max_lines.or(limits.max_lines),
             wrap: self.wrap,
             overflow: self.overflow.or(limits.overflow).unwrap_or_default(),
-            hyphens: self.hyphens,
-            word_break: self.word_break,
+            hyphens: self.hyphens.or(breaks.hyphens).unwrap_or_default(),
+            word_break: self.word_break.or(breaks.word_break).unwrap_or_default(),
             indent: self.indent,
             text_sizing: sizing,
             font_weight_adjustment: weight,

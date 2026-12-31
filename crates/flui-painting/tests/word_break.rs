@@ -131,14 +131,6 @@ fn korean_is_kept_past_hard_breaks_and_a_box() {
     assert!(lines.len() >= 9, "{lines:?}");
 }
 
-/// Red-check: find the text laid out before, wherever it may break.
-/// ```diff
-/// src/parley_text/shape_cache.rs
-/// -            && *word_break == spec.word_break
-/// +            && (*word_break == spec.word_break || true)
-/// -        spec.word_break.hash(&mut hasher);
-/// +
-/// ```
 #[test]
 fn a_text_is_kept_apart_from_the_same_one_that_breaks_elsewhere() {
     let mut ctx = TextContext::new(&FontCollection::new());
