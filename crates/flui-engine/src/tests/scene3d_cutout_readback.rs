@@ -233,7 +233,7 @@ fn an_edge_of_a_low_alpha_lies_where_that_of_a_whole_one_does() {
 /// Red-check: a cut-out ends right at its edge
 /// ```diff
 /// src/shaders/scene3d/pbr.wgsl
-/// -    let share = there.share + CUTOUT_REACH * (1.0 - texel.past);
+/// -    let share = there.share + max(CUTOUT_REACH * (1.0 - texel.past), CUTOUT_FAR_REACH);
 /// +    let share = there.share;
 /// ```
 ///
