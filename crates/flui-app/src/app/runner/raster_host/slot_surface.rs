@@ -8,7 +8,7 @@ use web_time::Instant;
 use super::shared_host::resume_unless_unwinding;
 #[cfg(not(target_arch = "wasm32"))]
 use super::thread_link::Leaving;
-use super::{BeforeFrame, Placed, RasterHost, RestorePace, device_retry};
+use super::{BeforeFrame, Placed, RasterHost, RestorePace};
 
 use flui_engine::{
     Error as EngineError,
@@ -250,13 +250,15 @@ impl RasterHost {
             return;
         }
         slot.visibility = visibility;
+        let slot_id = slot.slot;
         // A window shown again tries for a surface it is owed at once, not
         // at the end of a backoff run up while it could not be seen.
         if visibility == SlotVisibility::Shown {
             slot.restore = RestorePace::default();
+            placed.user_acted();
         }
         let command = RasterCommand::Configure {
-            slot: slot.slot,
+            slot: slot_id,
             change: SlotChange::Visibility(visibility),
         };
         Self::follow_window(placed, address, caught);
@@ -292,11 +294,17 @@ impl RasterHost {
             return None;
         };
         let size = DeviceSize::new(width, height);
-        placed
+        let slot = placed
             .slots
             .get_mut(&address)
-            .expect("BUG: the slot was found above")
-            .wanted = Some(size);
+            .expect("BUG: the slot was found above");
+        let resized = slot
+            .wanted
+            .replace(size)
+            .is_some_and(|before| before != size);
+        if resized {
+            placed.user_acted();
+        }
         let slot = placed.slots.get(&address)?;
         // Nothing is drawn at a size the device refused, and asking again
         // is refused the same way: the window waits for another size, or
@@ -352,6 +360,11 @@ impl RasterHost {
         // surface the platform gives back, a lent frame): a surface made for
         // it would only be refused and dropped again.
         if placed.sender.health() == flui_engine::executor::ExecutorHealth::Died {
+            return false;
+        }
+        // Neither does a given-up device: the next one makes its surfaces with
+        // its own factory.
+        if placed.is_given_up() {
             return false;
         }
         let Some(slot) = placed.slots.get_mut(&address) else {
@@ -428,15 +441,9 @@ impl RasterHost {
             #[cfg(not(target_arch = "wasm32"))]
             self.leaving
                 .retain(|wait| wait.slot != id || wait.leaving != Leaving::Surface);
-            // A given-up device is replaced before the surface is made: a
-            // restore configured on the given-up device would be refused, and
-            // the surface is made with the factory of the device's instance.
-            let retry = device_retry::retry_given_up(&self.factory, placed, |placed, command| {
-                Self::send_with_room(placed, address, command, caught)
-            });
-            if retry == device_retry::Retry::Sent {
-                let _turned = caught.contain(|| Self::turn_for(placed, address));
-            }
+            // A given-up device is tried for at once (ADR-0602): the surface waits
+            // for the device, whose factory makes it.
+            placed.user_acted();
             Self::restore_surface(placed, address, crate::app::runner::run_now())
         } else {
             // The native window behind the surface goes when the platform's
@@ -559,13 +566,19 @@ impl RasterHost {
         wanted: SurfaceWants,
         retry: bool,
     ) -> BeforeFrame {
-        let retry_failed = retry && self.retry_device(address) == device_retry::Retry::Failed;
+        #[cfg(not(target_arch = "wasm32"))]
+        let retry_failed = self.turn_device_return(address, now, retry);
+        // The web replaces its whole context (ADR-0305 §8): no try is made here.
+        #[cfg(target_arch = "wasm32")]
+        let retry_failed = retry;
         let restored = self.restore_due(address, now);
         let changed = self.follow_display(address, wanted.display)
             | self.follow_text_stripes(address, wanted.stripes)
             | self.follow_swap_mode(address, wanted.swap_mode)
             | self.follow_frame_latency(address, wanted.frame_latency);
         self.service(address);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.follow_device(now);
         let painter_reset = self.follow_painter(address);
         if painter_reset {
             self.redraw_popups(address);
@@ -615,7 +628,10 @@ impl RasterHost {
     /// When `address`'s own window may try for the surface it is owed: the
     /// deadline only that window's frame serves.
     fn surface_retry_at_for(&self, address: PresentationAddress) -> Option<Instant> {
-        let placed = self.placed.as_ref()?;
+        let placed = self
+            .placed
+            .as_ref()
+            .filter(|placed| !placed.is_given_up())?;
         let slot = placed.slots.get(&address)?;
         let record = placed.sender.slot_status(slot.slot)?;
         slot.surface_on_pace(&record.surface)
@@ -631,6 +647,38 @@ impl RasterHost {
     /// window's: counted here, it would render this window on every wake
     /// while the other's frames are off, and never move.
     pub(crate) fn window_deadline(&self, address: PresentationAddress) -> Option<Instant> {
+        super::super::host::merge_wake_deadlines(
+            self.rebuild_deadline(address),
+            self.return_deadline(address, crate::app::runner::run_now()),
+        )
+    }
+
+    /// What makes `address`'s frame due at `now` for the gate of a wake: as
+    /// [`window_deadline`](Self::window_deadline), with the return of a given-up
+    /// device counted only once it is due. Its waits are minutes long, and a
+    /// frame drawn meanwhile is dropped (ADR-0602 §2).
+    pub(crate) fn frame_deadline(
+        &self,
+        address: PresentationAddress,
+        now: Instant,
+    ) -> Option<Instant> {
+        super::super::host::merge_wake_deadlines(
+            self.rebuild_deadline(address),
+            self.return_deadline(address, now).filter(|at| *at <= now),
+        )
+    }
+
+    /// The return of a given-up device, which any window's frame moves on, and
+    /// the answer to the request of `address`'s application, which its own takes.
+    fn return_deadline(&self, address: PresentationAddress, now: Instant) -> Option<Instant> {
+        self.placed
+            .as_ref()
+            .filter(|_| !self.executor_died())
+            .and_then(|placed| placed.return_deadline(address, now))
+    }
+
+    /// The rebuild of a lost device and the surfaces the window is owed.
+    fn rebuild_deadline(&self, address: PresentationAddress) -> Option<Instant> {
         // A dead executor rebuilds nothing and restores nothing: a deadline it
         // left in its record would wake the loop at a past instant for good.
         if self.executor_died() {

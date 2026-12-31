@@ -511,6 +511,21 @@ fn sent(method: &str, params: &Value, within: Option<Duration>, uses: &mut Uses)
     })
 }
 
+/// The size of text set in the window opened last, where `params` say that alone and name no window.
+fn text_scale_code(params: &Value, uses: &mut Uses) -> Option<String> {
+    let fields = params.as_object()?;
+    let scale = match (fields.len(), fields.get("text_scale")) {
+        (0, _) => "None".to_owned(),
+        (1, Some(scale)) => {
+            uses.name("TextScale");
+            let scale = scale.as_f64()?;
+            format!("Some(TextScale::try_new({scale:?}).expect(\"a text scale\"))")
+        }
+        _ => return None,
+    };
+    Some(format!("driver.top_window()?.set_text_scale({scale})?;"))
+}
+
 /// The gesture `method` as an act of the driver's window.
 fn by_the_driver(
     method: &str,
@@ -518,6 +533,9 @@ fn by_the_driver(
     within: Option<Duration>,
     uses: &mut Uses,
 ) -> Option<String> {
+    if method == method::EmulationSetPreferences::NAME {
+        return text_scale_code(params, uses);
+    }
     let gesture = Gesture::read(method, params, uses)?;
     let Some(target) = gesture.target else {
         let keys = gesture.arguments.join(", ");

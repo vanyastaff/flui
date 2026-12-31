@@ -155,7 +155,7 @@ fn count_gradient_stop_rows(items: &[DrawItem], max_rows: u32) -> u32 {
                 acc.saturating_add(count_gradient_stop_rows(&surface.items, max_rows))
                     .saturating_add(segment_gradient_stop_rows(&surface.final_segment, max_rows))
             }),
-            DrawItem::Backdrop(_) | DrawItem::PathShadow(_) => 0,
+            DrawItem::Backdrop(_) | DrawItem::PathShadow(_) | DrawItem::PicturePart(_) => 0,
         };
         total = total.saturating_add(added).min(max_rows);
     }

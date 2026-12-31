@@ -40,13 +40,13 @@
 | FD16 | Linux lanes (X11, Wayland) | done | `crates/flui-driver/tests/x11_lane.rs`, `wayland_lane.rs`; device runs: `docs/gaps.md` |
 | FD17 | `flui drive` CLI and `flui mcp` adapter | in progress | ADR-0421 §1–§2 (window leases) and §5 (run identity) built, the handles of the front ends as ADR-0502 has them; `flui drive <group> <member>` and `flui drive call` built (`crates/flui-cli/src/commands/drive/`), `flui drive session` (`src/agent/drive_session.rs`) without `launch`, and `flui drive trace codegen` and `replay` (`src/commands/drive/trace.rs`) without `pack`; `flui mcp` serves the adapter (`crates/flui-driver/src/mcp.rs`, `tests/mcp.rs`), whose missing parts `docs/gaps.md` lists under ADR-0421; R16's `boxes` waits for a node's bounds in the window's points, which are surface pixels now |
 | FD18 | Inspector app and `flui inspect` | done | `tools/flui-inspector/tests/inspecting.rs`, `tools/flui-inspector/tests/playing.rs`, `crates/flui-cli/tests/cli_inspect.rs` |
-| FD19 | Gallery suite, deletions, docs | not started | `tools/desktop-mcp` still exists; the old gallery, probes, device checks and `cargo xtask device` went with #1827 |
+| FD19 | Gallery suite, deletions, docs | partly | `tools/desktop-mcp`, the old gallery, probes, device checks and `cargo xtask device` went with #1827 |
 | FD20 | Performance: samples, `PerfReport`, budgets, `perf.expect` | partly | protocol types in `crates/flui-protocol/src/perf.rs`; the runtime's part moved to testing-platform TP2; where the time of a span's frames went, for a model, by `perf.explain` (ADR-0603 §7, `crates/flui-driver/src/time_line/explain.rs`); per-target budgets and the driver's `perf.expect` are missing |
 | FD21 | Accessibility audit | done | `crates/flui-runtime/src/ui_runtime/agent_audit.rs`, `crates/flui-semantics/src/audit.rs`; the runtime's part moved to testing-platform TP2; `Explore::audits` in `crates/flui-driver/src/explore/defects.rs`; `no_alternative` (ADR-0596); `same_name` and `covered` in `crates/flui-semantics/src/audit/crowding.rs` |
 | FD22 | Exploration | done | `crates/flui-driver/src/explore.rs`, `tests/explore.rs`: the search, what must hold, shortening, a failure written as a test; `flui drive explore` (`crates/flui-cli/src/commands/drive/explore.rs`); `app.explore` of a run (`crates/flui-cli/src/agent/explorer.rs`), so `app_explore` through MCP |
-| FD23 | Layout facts, assertions and lint | partly | WCAG text contrast, overflowing content and cut text in `crates/flui-rendering/src/audit.rs`, unreachable controls in `crates/flui-semantics/src/audit.rs`, all by `audit.screen`; where an element stands and by whose doing in `layout.explain` (ADR-0582, `crates/flui-rendering/src/standing.rs`); a label off the middle of its control by `audit.screen`; `Tester::expect_centred` and `Tester::expect_even_gaps` in place of `layout.expect`; what breaks as the text grows by `audit.text_scale` (ADR-0605, `crates/flui-protocol/src/client/text_scale.rs`); neighbours that nearly line up in `crates/flui-rendering/src/standing/near_miss.rs`; waivers an application states are missing |
+| FD23 | Layout facts, assertions and lint | partly | WCAG text contrast, overflowing content and cut text in `crates/flui-rendering/src/audit.rs`, unreachable controls in `crates/flui-semantics/src/audit.rs`, all by `audit.screen`; where an element stands and by whose doing in `layout.explain` (ADR-0582, `crates/flui-rendering/src/standing.rs`); a label off the middle of its control by `audit.screen`; `Tester::expect_centred` and `Tester::expect_even_gaps` in place of `layout.expect`; what breaks as the text grows by `audit.text_scale` (ADR-0605, `crates/flui-protocol/src/client/text_scale.rs`) and, on each screen an exploration comes by, by `Explore::at_larger_text`; neighbours that nearly line up in `crates/flui-rendering/src/standing/near_miss.rs`; waivers an application states are missing |
 | FD24 | A layout kept and compared | done | ADR-0589: `LayoutPin`, `Settled::expect_layout`, `window.layout_shifts` |
-| FD25 | Parity coverage | partly | the matrix is held by `crates/flui-native/src/testing/parity.rs`; the sections without `held_nightly`, and a check that the named tests ran, are missing |
+| FD25 | Parity coverage | partly | the matrix is held by `crates/flui-native/src/testing/parity.rs`; that the named tests ran by `tools/nightly-tests.sh`; the sections without `held_nightly` are missing |
 | FD26 | Self-contained: review of changed references | done | ADR-0610: `crates/flui-driver/src/references.rs`, `tests/references.rs`; `flui test --review`, `flui drive references`, `references_*` of `flui mcp`; captures: `a_capture_that_differs_waits_and_is_what_a_bless_writes` (`crates/flui-driver/tests/pixels.rs`); JUnit: `a_passing_test_says_in_the_report_what_it_did_not_verify` (`crates/flui-cli/tests/cli_test_goldens.rs`) |
 | FD27 | `Inspect` core | done | #1773; `crates/flui-foundation/tests/inspect.rs` |
 | FD28 | Migration onto `Inspect`; `Diagnosticable` deleted | done | #2163, #2168 |
@@ -112,13 +112,14 @@ graph LR
     default and `--caps control,input,inspect,pixels,record,perf,audit,explore,layout,vision`,
     each tool named for its method (ADR-0403 §7), `isError` errors, snapshot deltas after acts
     and image content for screenshots;
-  - the output directory of recordings, `--keep-text` of them, and `--allow os,attach` on `flui mcp`.
+  - the output directory of recordings and `--keep-text` of them on `flui mcp`; `--allow os` once the server has a lane, and
+    `session.attach` never (ADR-0421 §9).
 - **Done when:**
   - the record "Open design" below asks for is accepted, and this card states what it decided;
   - coverage tests show every method has a typed subcommand and is reachable as an MCP tool under
     some tier;
   - `tools/list` without `--caps` lists only the core set;
-  - an MCP stdio round trip (the client moved from desktop-mcp's `tests/support`) launches a
+  - an MCP stdio round trip launches a
     headless-capable example, locates, taps and asserts;
   - CLI calls across invocations reuse handles.
 - **Open design.** ADR-0403 names the methods and does not say how a front end whose connection
@@ -194,7 +195,7 @@ graph LR
   - a test asserts every interactive node of the scenario apps carries an identifier; the
     scenario suite runs every gesture through each input path on each target, and
     a seeded exploration that audits its screens runs per target;
-  - deleted: `tools/desktop-mcp`; the old gallery, probes, `tools/device-checks` and
+  - deleted: `tools/desktop-mcp`, and the old gallery, probes, `tools/device-checks` and
     `cargo xtask device` went with #1827;
   - docs: `docs/testing.md` (a driver section replaces the live-test sections), `docs/crates.md`,
     `docs/platform-parity.md` and `docs/gaps.md` (no Android/iOS/web accessibility tree; no iOS
@@ -269,12 +270,10 @@ graph LR
 - **Built elsewhere:** the matrix is rendered from `crates/flui-native/platform-parity.toml`
   (`parity_document_matches_its_source`), and in a section that is `held_nightly` each cell names a test
   of the sources or says why none can hold it (`every_nightly_test_is_one_test_of_the_sources`).
-- **Left:**
-  - the sections that are not `held_nightly` yet, one a change;
-  - a named test that is filtered out, ignored or skipped leaves its cell standing: a test of
-    `flui-native` reads the host and nextest's JUnit file of the night from two variables and fails for a
-    name that is absent or skipped. The nightly job of each host runs it last, which the owner starts.
-- **Done when:** every section is `held_nightly`, and a night without one of its tests is red.
+  `tools/nightly-tests.sh` reads the logs of the night, and of the full lane for X11 and Wayland, and
+  names each of these tests that did not pass on its host.
+- **Left:** the sections that are not `held_nightly` yet, one a change.
+- **Done when:** every section is `held_nightly`.
 
 ### FD30. Creation sites and tree context on errors
 

@@ -255,6 +255,8 @@ pub(super) struct Stretches {
     out_of_use: Vec<RenderId>,
     /// How many stretches there are when it looks for them again.
     next_drop: usize,
+    /// How many there were when the last pass started.
+    at_last_pass: usize,
     /// Emptied room for the paints that left the contents published.
     contents: Vec<PaintSerial>,
 }
@@ -330,12 +332,18 @@ impl Stretches {
         }
     }
 
-    /// Drops the stretches no lookup answers with, once there are twice as many as were left the last
-    /// time: the content or the stretch around it was dropped, or painted since without coming to the
-    /// child. `contents` names the paint that left each content published.
+    /// Drops the stretches no lookup answers with: the content or the stretch around it was dropped,
+    /// or painted since without coming to the child. Looks for them once there are twice as many as
+    /// were left the last time or as one pass added since. `contents` names the paint that left each
+    /// content published.
     ///
     /// Made between two passes, when no content is half painted.
     pub(super) fn drop_out_of_use(&mut self, contents: impl Iterator<Item = PaintSerial>) {
+        // What the last pass added shows, so a look right after a page was built would come to each
+        // child of it and drop none.
+        let added = self.kept.len().saturating_sub(self.at_last_pass);
+        self.at_last_pass = self.kept.len();
+        self.next_drop = self.next_drop.max(2 * added);
         if self.kept.len() < self.next_drop.max(FEWEST_DROPPED) {
             return;
         }
@@ -368,6 +376,7 @@ impl Stretches {
         }
         self.out_of_use = out_of_use;
         self.next_drop = 2 * self.kept.len();
+        self.at_last_pass = self.kept.len();
     }
 
     /// Notes that the paint `by` copied the stretch of `child` to `start` of the one around it.
@@ -418,6 +427,7 @@ impl Stretches {
         self.kept = PagedSlab::new();
         self.surroundings = PagedSlab::new();
         self.last = None;
+        self.at_last_pass = 0;
     }
 }
 

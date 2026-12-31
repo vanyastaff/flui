@@ -58,3 +58,7 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+    ignore:
+      # Each channel of this action is a branch, and a bump takes the newest commit of any of them:
+      # the pins named `stable` were moved to the `nightly` branch, whose default is a nightly.
+      - dependency-name: "dtolnay/rust-toolchain"

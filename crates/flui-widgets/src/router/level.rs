@@ -342,8 +342,8 @@ pub(super) trait NestedValue {
     fn child(&self) -> Option<&dyn NestedValue>;
 
     /// Whether `other`, a value of the same level, continues a run this value
-    /// is in: both are one `#[nest]` variant with one printed prefix. A
-    /// prefix with parameters is printed; one without is not.
+    /// is in: both are one `#[nest]` variant and the parameters of its prefix are
+    /// equal by their `==`, which is user code.
     fn continues(&self, other: &dyn NestedValue) -> bool;
 
     /// The branch the child is of, when this value's variant keeps a stack per

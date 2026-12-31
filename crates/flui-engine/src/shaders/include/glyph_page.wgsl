@@ -5,6 +5,8 @@
 // green of the colour page, between the coverages of a pixel's left and right stripe, and
 // GLYPH_RGB or GLYPH_BGR above it that the glyph is drawn in the three of them, on a display
 // whose stripes stand in that order (`include/fragment_stripes.wgsl`, ADR-0528).
+// Beside a `3` the same two bits are GLYPH_TWICE and GLYPH_FOUR_TIMES, the texels the field has
+// for each one of the canonical size, along each axis (ADR-0620).
 //
 // The colour the coverage is drawn in is told by two more: GLYPH_SHADOW for a text shadow's,
 // whose coverage is not corrected, since its blur and its colour come later than the blend
@@ -14,9 +16,11 @@ const GLYPH_SHADOW: u32 = 4u;
 const GLYPH_STRIPES: u32 = 8u;
 const GLYPH_RGB: u32 = 16u;
 const GLYPH_BGR: u32 = 32u;
+const GLYPH_TWICE: u32 = 16u;
+const GLYPH_FOUR_TIMES: u32 = 32u;
 const GLYPH_GRADIENT: u32 = 64u;
 
-// The distance range, in texels, every MSDF slot is generated with:
+// The distance range, in texels of the canonical size, every MSDF slot is generated with:
 // `GlyphContent::MSDF_PX_RANGE` (`msdf_px_range_matches_the_atlas`).
 const MSDF_PX_RANGE: f32 = 4.0;
 
@@ -39,8 +43,17 @@ fn glyphPageSize(page: u32) -> vec2<f32> {
     return vec2<f32>(textureDimensions(color_page));
 }
 
+// The texels a quad of `page` has for each one of the canonical size, along each axis: one for all
+// but a finer distance field.
+fn fieldFineness(page: u32) -> f32 {
+    if ((page & 3u) != 3u) {
+        return 1.0;
+    }
+    return select(1.0, 2.0, (page & GLYPH_TWICE) != 0u) * select(1.0, 4.0, (page & GLYPH_FOUR_TIMES) != 0u);
+}
+
 // The coverage of a glyph of any kind but a colour image at `uv`, whose derivatives over
-// the screen are `uv_fwidth`; a distance field's outline is grown by `edge_bias` of its
+// the screen are `uv_fwidth`; a distance field's outline is grown by `edge_bias` canonical
 // texels.
 fn glyphCoverage(page: u32, uv: vec2<f32>, uv_fwidth: vec2<f32>, edge_bias: f32) -> f32 {
     let kind = page & 3u;
@@ -59,14 +72,14 @@ fn glyphCoverage(page: u32, uv: vec2<f32>, uv_fwidth: vec2<f32>, edge_bias: f32)
     let sd = max(min(texel.r, texel.g), min(max(texel.r, texel.g), texel.b)) - 0.5;
     let unit_texel = vec2<f32>(1.0) / vec2<f32>(textureDimensions(color_page));
     let screen_tex_size = vec2<f32>(1.0) / max(uv_fwidth, vec2<f32>(1e-6));
-    // Screen pixels per field texel. The antialiasing ramp is kept at least a pixel wide.
+    // Screen pixels per texel of the canonical size. The antialiasing ramp is kept at least a pixel wide.
     // The edge bias moves the 0.5 contour outward by its own texels: it is added in `sd`
     // units (a texel is 1 / MSDF_PX_RANGE of the range) and scaled by the ramp, so the
     // contour moves by the same field distance whether or not the ramp's floor widened it.
     // Where the field has saturated (`sd` at -0.5, farther out than its range encodes) the
     // bias fades to nothing over its own reach, so the slot's padding and a glyph's
     // counters take no tint.
-    let texel_px = 0.5 * dot(unit_texel, screen_tex_size);
+    let texel_px = 0.5 * fieldFineness(page) * dot(unit_texel, screen_tex_size);
     let screen_px_range = max(MSDF_PX_RANGE * texel_px, 1.0);
     let bias_reach = edge_bias / MSDF_PX_RANGE;
     let bias = clamp(sd + 0.5, 0.0, bias_reach);

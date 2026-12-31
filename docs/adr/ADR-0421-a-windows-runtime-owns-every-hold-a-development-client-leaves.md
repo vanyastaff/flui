@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08
+- **Revised:** 2026-12-31 (§9: `session.attach` is no tool, so `attach` is granted to nobody, and `os` waits for a server that has a lane)
 - **Revised:** 2026-12-30 (§4, §7: what a call after a wait brings about is not missed, since the app says that the wait is queued; a wait no window queues is refused within `reply_timeout`)
 - **Revised:** 2026-12-30 (§9: the authority `references` of [ADR-0610](ADR-0610-what-a-test-run-would-change-waits-in-one-store-and-is-taken-as-it-was-seen.md) §6, held by what the adapter lists since its rows open no connection)
 - **Revised:** 2026-12-30 (§1, §2, §3, §6: the hold `emulation` of [ADR-0605](ADR-0605-a-client-emulates-the-users-preferences-as-a-hold-of-its-window.md))
@@ -983,7 +984,7 @@ pub struct Grant {
     pub tiers: Vec<Tier>,            // --caps; `core` is always in
     pub only: Vec<String>,           // --tools
     pub except: Vec<String>,         // --exclude-tools
-    pub authorities: Vec<Authority>, // --allow launch,files,references; os and attach once a tool needs one
+    pub authorities: Vec<Authority>, // --allow launch,files,references; os once a tool needs it
     pub keep_text: bool,             // --keep-text, of a recording a model asks for (§8); not built
     pub read_only: bool,             // --read-only: no driver connection
     pub idle_timeout: Option<Duration>, // --idle-timeout, 5 minutes; `never` is None
@@ -1010,6 +1011,15 @@ pub struct Grant {
 - A person is offered the authorities a tool of the server needs, and no other. One granted where no
   listed tool needs it (`--allow files` without `--caps control`) is refused as the server starts,
   naming the tools that do.
+- **`session.attach` is no tool, and `attach` is granted to nobody.** Which app a model drives is the
+  person's to choose, when they start the server: `--session` names the file, and one server is of one app.
+  A model that named an endpoint and its token would have read them somewhere, in a log or a file of another
+  project, and could be led to another app by what one app shows. A model that needs a second app is given a
+  second server, or starts one by `app.launch` under `launch`. The row stays the name of what a front end does
+  when it is started: `flui drive` refuses it too, and names `--session`.
+- **`os` waits for a server with a lane.** `flui mcp` opens none, so no listed tool needs `os` and `--allow os`
+  is refused as any authority without a tool is. A real key is pressed by a test that opens a lane; what brings
+  the lane to the server brings the flag.
 - With no flag the server lists the core set, connects to the session it was started for, and
   reaches nothing but that app. `app.launch` moves from the core tier to `control` and needs
   `launch`; `window.log` takes its place, so the read the shipped server already lists stays
@@ -1105,7 +1115,7 @@ keeps is in §7.
 | 3 | A front end that redials | It says the connection was replaced and that everything it held was released, which §2 makes true with no record of holds; `session.holds` answers what is held now; a handle a front end shows carries a mark of its run and the hello names the epoch; a request of another run is `stale`; neither front end sends a call naming a handle of a replaced app (§5, §6, §7; ADR-0502) |
 | 4 | A front end that connects for each command | It sends a holding row only when the call passes; anything else needs `flui drive session`, whose file is written and removed only under its lock; a read connects as an observer and leaves the seat alone (§7) |
 | 5 | Events and recordings over MCP | Journals read with `since` and a recording as a linked file named for its run, its window and its number; no `subscriptions/listen`, no resources, no prompts, so nothing is listened to across a redial or an `events.gap`; a filter that can select nothing is refused; the connection hands each line to its sink and keeps none (§8) |
-| 6 | What a model may cause | `app.launch` and `session.attach` need an authority and are off with no flag, a lane's rows and the `os` path need `os`, checked at the driver's seam; `app.reload` is in `control`; a recording keeps no text without `--keep-text`; a model that only reads takes no driver's seat (§7, §8, §9) |
+| 6 | What a model may cause | `app.launch` needs an authority and is off with no flag, `session.attach` is no tool, a lane's rows and the `os` path need `os`, checked at the driver's seam; `app.reload` is in `control`; a recording keeps no text without `--keep-text`; a model that only reads takes no driver's seat (§7, §8, §9) |
 | 7 | Hints | Each from the row's effect, `leaves` and `needs`; all four always written (§10) |
 | 8 | Revisions | Both eras on stdio; another version is answered with the supported ones (§10) |
 | 9 | Observers' recordings, and who counts | At most 6 of a runtime's 8, counted by the runtime from its lease tables, since a lease states its role; observers hold at most 7 of a window's 8 leases (§1) |

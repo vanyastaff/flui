@@ -248,6 +248,9 @@ impl ViewState<RawTextFormField> for RawTextFormFieldState {
                 .autofocus(input.autofocus)
                 .invalid(error.is_some())
                 .on_changed(input.on_changed());
+            if let Some(error) = &error {
+                field = field.semantic_hint(error.as_str());
+            }
             if let Some(node) = &input.focus_node {
                 field = field.focus_node(Rc::clone(node));
             }

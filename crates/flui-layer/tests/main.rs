@@ -1199,6 +1199,10 @@ fn camera_damage() {
                 d::a_filter_on_a_card_takes_the_damage_it_reads,
             ),
             (
+                "a_plane_with_a_whole_part_is_drawn_anew_as_a_whole",
+                d::a_plane_with_a_whole_part_is_drawn_anew_as_a_whole,
+            ),
+            (
                 "glass_on_a_plane_drawn_in_parts_takes_them_all",
                 d::glass_on_a_plane_drawn_in_parts_takes_them_all,
             ),

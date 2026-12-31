@@ -664,3 +664,24 @@ impl flui_view::ViewState<CompletionLane> for () {
         flui_widgets::SizedBox::square(10.0)
     }
 }
+
+/// A covered window whose device rebuild was given up owes no frame: it would be dropped, and
+/// the host would show the window for it. The device's return owes it again.
+#[test]
+fn a_covered_window_without_a_device_owes_no_frame() {
+    use flui_runtime::frame_failure::DeviceRecovery;
+    let mut sink = Queues::holding(2);
+    let mut covering = Covering::open(OccludedSurface::Kept, &mut sink);
+    covering.settle(sink.last(), SubmitVerdict::Presented);
+    covering.cover();
+    covering.change();
+    covering
+        .runtime
+        .note_primary_device_recovery(Some(DeviceRecovery::Abandoned { attempts: 3 }));
+    let frames = sink.epochs.len();
+    covering.serve_after(Duration::from_secs(2), &mut sink);
+    assert_eq!(sink.epochs.len(), frames, "no frame to drop");
+    covering.runtime.note_primary_device_recovery(None);
+    covering.serve_after(Duration::from_secs(2), &mut sink);
+    assert_eq!(sink.epochs.len(), frames + 1, "owed again");
+}

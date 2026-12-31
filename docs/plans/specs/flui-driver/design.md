@@ -481,8 +481,8 @@ exploration, which starts the app many times on a virtual clock.
 - `Driver` owns one launched target, its lanes and its connection, and implements
   `flui_protocol::client::Connection`. It is `Send` but not `Sync`; front ends wrap it in a worker
   when they need concurrency. Methods are synchronous. Lanes that need a thread affinity (UIA's
-  COM apartment, AppKit's main thread) run on a lane worker thread the target owns, as
-  desktop-mcp's `worker.rs` does today. A queued job is cancellable by one compare-and-swap.
+  COM apartment, AppKit's main thread) run on a lane worker thread the target owns.
+  A queued job is cancellable by one compare-and-swap.
 - `Tester` holds the scenario's verbs; `Driver` holds the method table. A finder is a
   `flui_testing::Find` over the protocol's `Locator`, resolved again at each use, and an action
   takes a `Find<One>`, so a locator that matches two elements is `TestError::Ambiguous` with every
@@ -624,7 +624,7 @@ event is sent.
 
 | Lane | Real input | OS accessibility read | OS capture | Process |
 |---|---|---|---|---|
-| windows | `SendInput` (mouse, keys, `VK_PACKET` text); `InjectSyntheticPointerInput` (touch, pen); TSF IME through the target's text store is out of the lane's reach, so IME uses `input.inject`. The safety checks are ported from desktop-mcp (`input/{mod,device}.rs`): the input desktop, foreground, window under each point, physical state, shell hotkeys and Sticky Keys, held-input recovery | UIA through the `windows` crate, the role table from `tools/xtask/src/device/uia_role_table.rs` (`lane::windows::roles`) | Windows Graphics Capture through the `windows` crate, window-scoped | `CreateProcess` in a kill-on-close job |
+| windows | `SendInput` (mouse, keys, `VK_PACKET` text); `InjectSyntheticPointerInput` (touch, pen); TSF IME through the target's text store is out of the lane's reach, so IME uses `input.inject`. The safety checks (`lane/windows/safety.rs`): the input desktop, foreground, window under each point, physical state, shell hotkeys and Sticky Keys, held-input recovery | UIA through the `windows` crate, the role table from `tools/xtask/src/device/uia_role_table.rs` (`lane::windows::roles`) | Windows Graphics Capture through the `windows` crate, window-scoped | `CreateProcess` in a kill-on-close job |
 | macos | `CGEventPost` into the session (mouse, scroll in points, the repeats of a held key and the release after them) and `CGEventPostToPid` (every other key event) from a private, tagged event source via `objc2-core-graphics`; a pen is refused while the AppKit host reads tablet events as the mouse | AX via `objc2-application-services` (`AXUIElement`), replacing `macos-ax-client.swift` | ScreenCaptureKit window capture from macOS 14, the framework loaded by name through the Objective-C runtime since FLUI runs on releases without it, replacing `screencapture -l` | a process group led by the driver's keeper (`launch::tree`, on every Unix host), killed whole with the session and with the driver's process |
 | x11 | XTEST (`x11rb`): keys by the server's keymap, a character on no key through a spare key mapped for the text; touch and pen refused | AT-SPI (`atspi`), the role table `lane::atspi::roles` | `GetImage` on the window | same as macos |
 | wayland | libei (`reis`) from a compositor's EIS socket or the RemoteDesktop portal (asked over zbus); keys and text through EI's text interface; portal refusal is cannot-verify | AT-SPI | none: the ScreenCast portal's PipeWire stream needs a C library no Linux build links (`docs/gaps.md`) | same as macos |
@@ -747,7 +747,8 @@ pure functions in `flui-semantics::audit`, the ones of layout and contrast in `f
 `flui-testing`'s minimum-target check admits a size by the same `MinimumTarget`; its
 `assert_gesture_alternatives` compares a typed model for each input path and is no part of the audit.
 Whether two ways do the same no method compares: an application has no reset (ADR-0596 §4). An
-exploration (`Explore::audits`) runs `audit.screen` over every screen it comes by.
+exploration (`Explore::audits`) runs `audit.screen` over every screen it comes by, and over each different one with
+larger text (`Explore::at_larger_text`).
 
 ### Layout and design checks
 
@@ -905,7 +906,7 @@ becomes a cannot-verify check, never a failure.
     `element_scroll_into_view`, `wait_until`, `window_screenshot`, `audit_screen`, and `session_close`
     (it lets the app go, which runs on). Acting tools answer a snapshot
     delta by default.
-  - **Groups (`--caps a,b`):** `control` (`app_launch`, `session_attach`, `session_capabilities`,
+  - **Groups (`--caps a,b`):** `control` (`app_launch`, `session_capabilities`,
     `app_reload`, `window_placement`, `wait_frames`, `wait_settled`, `clock_set`,
     `overlay_show_build_status`, `app_build`, `app_config`, `window_environment`), `input`
     (`input_perform_actions`, `input_inject`, `os_perform_actions`, the
@@ -1047,7 +1048,7 @@ fixture, with an identifier on every interactive widget.
   driver never resends an `Acts` method on timeout; front ends surface the effect.
 - Injected contacts and keys are held by the window's runtime under the caller's lease and released
   when the lease ends (F2, R14, ADR-0421). OS
-  lanes release what they pressed on drop and on error, as desktop-mcp's `input_held` recovery does.
+  lanes release what they pressed on drop and on error.
 - The endpoint never runs user code. User code runs only inside owner jobs, after the job's answer
   slot is committed.
 

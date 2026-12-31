@@ -66,7 +66,8 @@ export function semanticsTree() {
 export function hostOpacity() { return getComputedStyle(host()).opacity; }
 export function clickNode(id) { document.querySelector(`[data-flui-id="${id}"]`).click(); }
 export function clickText(text) {
-    [...host().querySelectorAll('flui-node')].find(element => element.textContent === text).click();
+    // The last match is the innermost, the element a reader's cursor is on.
+    [...host().querySelectorAll('flui-node')].findLast(element => element.textContent === text).click();
 }
 // The host's box, the canvas's client box and the increment button's in the viewport, each [left, top,
 // width, height].
@@ -427,6 +428,37 @@ fn a_click_on_an_element_reaches_the_action_listener() {
         .map(|request| (request.action, request.target_node))
         .collect();
     assert_eq!(asked, [(Action::Click, BUTTON)], "the label has no action");
+    drop(actions);
+    window.close_now();
+}
+
+/// A screen reader clicks the element its cursor is on: the text inside a card
+/// that is pressed as a whole presses the card.
+#[wasm_bindgen_test]
+fn a_click_on_the_text_of_a_card_presses_the_card() {
+    let (_platform, window, accessibility) = open();
+    let actions: Arc<CrossThreadMutex<Vec<ActionRequest>>> = Arc::default();
+    let heard = Arc::clone(&actions);
+    accessibility.set_action_listener(Arc::new(move |request| {
+        heard.lock().push(request);
+    }));
+    let mut update = counter(0);
+    update.nodes[0].1.set_children(vec![BUTTON]);
+    let mut card = Node::new(Role::GenericContainer);
+    card.set_children(vec![COUNT]);
+    card.add_action(Action::Click);
+    card.set_bounds(Rect::new(20.0, 20.0, 220.0, 100.0));
+    update.nodes[1].1 = card;
+    accessibility.publish(&update);
+    activate_placeholder();
+
+    click_text("Count 0");
+    let actions = actions.lock();
+    let asked: Vec<_> = actions
+        .iter()
+        .map(|request| (request.action, request.target_node))
+        .collect();
+    assert_eq!(asked, [(Action::Click, BUTTON)]);
     drop(actions);
     window.close_now();
 }
