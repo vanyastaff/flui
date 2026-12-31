@@ -6,9 +6,7 @@
 //! large each is and how it is aligned only end and place the lines, so a layout whose boxes
 //! stand where another's do takes their sizes without a shaping.
 
-use parley::{
-    InlineBox, Layout, LineBreakContext, LineBreakOverrideFn, RangedBuilder, VerticalAlign,
-};
+use parley::{InlineBox, Layout, LineBreakContext, RangedBuilder, VerticalAlign};
 
 use smallvec::SmallVec;
 
@@ -176,9 +174,7 @@ fn validate_lengths(dimensions: PlaceholderDimensions) -> Result<(), TextLayoutE
     }
 }
 
-/// Has `builder`, which builds `text`, set `boxes` in it, each by its index in the list, and
-/// break the lines beside them as UAX #14 breaks the lines beside a U+FFFC: Parley's own answer
-/// for a box is a break on each side whatever stands there.
+/// Has `builder`, which builds `text`, set `boxes` in it, each by its index in the list.
 ///
 /// A U+FFFC with no box is made a cluster of its own too, as the boundaries carets snap to have
 /// it: UAX #29 would join a mark beside it to it.
@@ -187,10 +183,6 @@ pub(super) fn push(
     boxes: &[InlineBoxSpec],
     text: &str,
 ) {
-    const BREAKS: &LineBreakOverrideFn = &breaks_beside_an_object;
-    if !boxes.is_empty() {
-        builder.set_line_break_override(Some(BREAKS));
-    }
     let mut boxes = (0..).zip(boxes).peekable();
     for (at, object) in text.match_indices(OBJECT_REPLACEMENT) {
         if let Some((id, placed)) = boxes.next_if(|(_, placed)| placed.offset == at) {
@@ -210,7 +202,8 @@ pub(super) fn push(
     }
 }
 
-fn breaks_beside_an_object(pair: LineBreakContext) -> Option<bool> {
+/// Whether a line may end between `pair`, one of which is a U+FFFC; `None` for any other pair.
+pub(super) fn breaks_beside_an_object(pair: LineBreakContext) -> Option<bool> {
     let (before, after) = (pair.before, pair.after);
     [before, after]
         .contains(&OBJECT_REPLACEMENT)

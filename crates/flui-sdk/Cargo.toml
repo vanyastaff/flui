@@ -82,6 +82,10 @@ draco = ["flui-painting/draco"]
 # Chinese and Japanese (ADR-0627).
 southeast-asian-words = ["flui-painting/southeast-asian-words"]
 chinese-japanese-words = ["flui-painting/chinese-japanese-words"]
+# The rules that part words with a hyphen under `Hyphens::Auto`: of English, or of every language there are
+# some of (ADR-0631).
+english-hyphenation = ["flui-painting/english-hyphenation"]
+hyphenation = ["flui-painting/hyphenation"]
 # Additive. Re-exports the handle-less input capabilities
 # (`platform::input_capabilities`) and the second haptic tier with its requests
 # and outcomes (`platform::haptics`) until every backend passes its conformance

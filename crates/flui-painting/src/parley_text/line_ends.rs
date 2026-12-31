@@ -41,7 +41,7 @@ use super::cut::{Unit, units_of};
 use super::indent::{After, Indent, box_for};
 use super::shape::{Hyphen, Hyphenated, SOFT_HYPHEN, Unpainted, longest_line};
 use super::stable_widths::{StableWidths, is_wrapped};
-use crate::text_boundaries::{is_line_break, line_segmenter};
+use crate::text_boundaries::is_line_break;
 
 /// Whether `c` hangs past the end of a line it ends, a hard break included
 /// (`whitespace_hangs` in Parley, for whitespace that is preserved and wraps).
@@ -364,39 +364,44 @@ impl CountedLine {
 }
 
 impl LineEnds {
-    /// The places the lines of `layout`, a layout of `text` nothing else needs, may
+    /// The places the lines of `layout`, a layout of the text `of` nothing else needs, may
     /// end. `None` where sums do not tell the lines: a cluster moves the pen back or
     /// by a sum of its own, a line may end inside one, the
     /// runs give lines boxes of several heights, or a word changes at a line's edge.
     /// With `cut` it holds the units an ellipsis may hide too.
-    pub(super) fn read(mut layout: Layout<Unpainted>, text: &str, cut: bool) -> Option<Self> {
+    pub(super) fn read(
+        mut layout: Layout<Unpainted>,
+        of: Hyphenated<'_>,
+        cut: bool,
+    ) -> Option<Self> {
         if layout.lines().any(|line| is_wrapped(line.break_reason())) {
             // An edge inside the text has the clusters beside it shaped anew.
             layout.break_all_lines(None);
         }
-        let mut ends = Self::of(&layout, text)?;
+        let mut ends = Self::of(&layout, of)?;
         // Each word is told by its own width.
         Indent::NONE.set(&mut layout);
         if cut {
             let mut units = Vec::with_capacity(ends.steps.len());
             for line in layout.lines() {
-                units_of(&line, text, &mut units);
+                units_of(&line, of.text, &mut units);
             }
             ends.units = units.into_boxed_slice();
         }
         if !ends.stand_alone(&mut layout) {
             return None;
         }
-        ends.find_clean_edges(&mut layout, text);
+        ends.find_clean_edges(&mut layout, of);
         Some(ends)
     }
 
     /// As [`read`](Self::read) finds them in a layout none of whose lines wrapped.
-    fn of(layout: &Layout<Unpainted>, text: &str) -> Option<Self> {
+    fn of(layout: &Layout<Unpainted>, of: Hyphenated<'_>) -> Option<Self> {
         if !has_one_line_box(layout) {
             return None;
         }
-        let mut opportunities = line_segmenter().segment_str(text).peekable();
+        let text = of.text;
+        let mut opportunities = of.breaks.places(text).peekable();
         let (mut ends, mut steps) = (Vec::new(), Vec::with_capacity(text.len()));
         let mut here = End {
             clusters: 0,
@@ -543,7 +548,7 @@ impl LineEnds {
     /// the two before it or past it, which an edge beside the one between reaches too. Ideographs of
     /// nearly every face stand so, and a hyphen the face does not kern. A soft hyphen is not one of
     /// them, since it shows a hyphen where a line ends with it.
-    fn find_clean_edges(&mut self, layout: &mut Layout<Unpainted>, text: &str) {
+    fn find_clean_edges(&mut self, layout: &mut Layout<Unpainted>, of: Hyphenated<'_>) {
         if self.ends.iter().all(|end| end.last != Last::Word) {
             return;
         }
@@ -553,24 +558,28 @@ impl LineEnds {
         }
         for (index, end) in self.ends.iter_mut().enumerate() {
             let around = index.saturating_sub(1)..(index + 3).min(kept.len());
-            let is_soft_hyphen = text[..end.bytes as usize].ends_with(SOFT_HYPHEN);
-            if end.last == Last::Word && !is_soft_hyphen && kept[around].iter().all(|&kept| kept) {
+            let bytes = end.bytes as usize;
+            let shows_a_hyphen =
+                of.breaks.parts_a_word_at(bytes) || of.text[..bytes].ends_with(SOFT_HYPHEN);
+            if end.last == Last::Word && !shows_a_hyphen && kept[around].iter().all(|&kept| kept) {
                 end.last = Last::Clean;
             }
         }
     }
 
-    /// An estimate of the bytes the table of `text` holds: a step for each
+    /// An estimate of the bytes the table of the text `of` holds: a step for each
     /// character, and a place for the end and for each character a line may end
     /// beside: one that is part of no word, and one from the first ideograph on
     /// (U+2E80), between any two of which it may. Four characters of the scripts
     /// whose words a dictionary tells, from Thai to Khmer, are taken for a word. A
-    /// combining diacritical mark goes with the character it is on. With `cut`, a
+    /// combining diacritical mark goes with the character it is on, and a place where a word is
+    /// parted is one more. With `cut`, a
     /// unit for each character too.
-    pub(super) fn bytes_for(text: &str, cut: bool) -> usize {
+    pub(super) fn bytes_for(of: Hyphenated<'_>, cut: bool) -> usize {
         const OF_A_WORD: usize = 4;
-        let (mut characters, mut places, mut in_words) = (0, 1, 0_usize);
-        for c in text.chars() {
+        let (mut characters, mut in_words) = (0, 0_usize);
+        let mut places = 1 + of.breaks.parted_words();
+        for c in of.text.chars() {
             characters += 1;
             match c {
                 '\u{300}'..='\u{36f}' => {}

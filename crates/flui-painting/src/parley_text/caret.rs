@@ -30,6 +30,8 @@ pub(super) struct Placed {
     right: f32,
     rtl: bool,
     hard_break: bool,
+    /// How much of its right end is a hyphen that stands past its letter.
+    hyphen: f32,
 }
 
 impl Placed {
@@ -52,7 +54,7 @@ impl Placed {
     fn x_at(&self, offset: usize) -> f32 {
         let len = self.range.len().max(1) as f32;
         let progress = offset.saturating_sub(self.range.start) as f32 / len;
-        let width = self.right - self.left;
+        let width = self.right - self.left - self.hyphen;
         if self.rtl {
             self.right - width * progress
         } else {
@@ -298,6 +300,7 @@ impl ParagraphLayout {
                         right: piece.right,
                         rtl: piece.rtl,
                         hard_break,
+                        hyphen: piece.hyphen,
                     });
                 }
             }
@@ -567,7 +570,7 @@ impl ParagraphLayout {
         else {
             return TextPosition::downstream(line.line.text_start);
         };
-        let left_half = x <= f32::midpoint(cluster.left, cluster.right);
+        let left_half = x <= f32::midpoint(cluster.left, cluster.right - cluster.hyphen);
         let (offset, affinity) = if cluster.hard_break || left_half != cluster.rtl {
             (cluster.range.start, TextAffinity::Downstream)
         } else {
@@ -888,6 +891,7 @@ mod tests {
                     wrap: TextWrap::Wrap,
                     overflow: TextOverflow::Visible,
                     hyphens: Hyphens::Manual,
+                    word_break: crate::typography::WordBreak::Normal,
                     indent: TextIndent::None,
                     max_height: None,
                 })

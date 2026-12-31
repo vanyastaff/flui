@@ -26,6 +26,7 @@ path = "tests/main.rs"
 flui = { path = "../..", features = [
     "material",
     "cupertino",
+    "hyphenation",
     "images",
     "map",
     "video",
@@ -66,6 +67,7 @@ objc2-ui-kit = { workspace = true, features = [
 flui = { path = "../..", features = [
     "material",
     "cupertino",
+    "hyphenation",
     "images",
     "map",
     "testing",

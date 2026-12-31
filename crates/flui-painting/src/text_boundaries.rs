@@ -55,22 +55,33 @@ fn grapheme_segmenter() -> GraphemeClusterSegmenterBorrowed<'static> {
 
 /// The segmenter Parley's analysis runs over text whose style asks for no other
 /// (`SegmenterKey::DEFAULT` in `parley_engine`), with the dictionaries it is given.
+pub(crate) fn line_segmenter() -> LineSegmenterBorrowed<'static> {
+    static LINES: LazyLock<LineSegmenter> =
+        LazyLock::new(|| line_segmenter_with(LineBreakWordOption::Normal));
+    LINES.as_borrowed()
+}
+
+/// [`line_segmenter`] that ends no line between two letters, those of Chinese, Japanese and Korean
+/// among them (`word-break: keep-all` of CSS).
+pub(crate) fn line_segmenter_keeping_words() -> LineSegmenterBorrowed<'static> {
+    static LINES: LazyLock<LineSegmenter> =
+        LazyLock::new(|| line_segmenter_with(LineBreakWordOption::KeepAll));
+    LINES.as_borrowed()
+}
+
 #[expect(
     clippy::expect_used,
     reason = "a dictionary fails to load only where the provider answers another error than an unknown one"
 )]
-pub(crate) fn line_segmenter() -> LineSegmenterBorrowed<'static> {
-    static LINES: LazyLock<LineSegmenter> = LazyLock::new(|| {
-        let mut options = LineBreakOptions::default();
-        options.strictness = Some(LineBreakStrictness::Strict);
-        options.word_option = Some(LineBreakWordOption::Normal);
-        let mut segmenter = LineSegmenter::new_for_non_complex_scripts(options).static_to_owned();
-        segmenter
-            .load_dictionary_unstable(&Dictionaries::OF_LINES)
-            .expect("BUG: a dictionary this build lacks is refused as unknown");
-        segmenter
-    });
-    LINES.as_borrowed()
+fn line_segmenter_with(words: LineBreakWordOption) -> LineSegmenter {
+    let mut options = LineBreakOptions::default();
+    options.strictness = Some(LineBreakStrictness::Strict);
+    options.word_option = Some(words);
+    let mut segmenter = LineSegmenter::new_for_non_complex_scripts(options).static_to_owned();
+    segmenter
+        .load_dictionary_unstable(&Dictionaries::OF_LINES)
+        .expect("BUG: a dictionary this build lacks is refused as unknown");
+    segmenter
 }
 
 /// Whether a line may end between `before` and `after`, two characters in a row

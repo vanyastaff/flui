@@ -649,6 +649,7 @@ impl Shaper<'_> {
                 wrap: TextWrap::Wrap,
                 overflow: TextOverflow::Visible,
                 hyphens: Hyphens::Manual,
+                word_break: crate::typography::WordBreak::Normal,
                 indent: TextIndent::None,
                 max_height: None,
             },
