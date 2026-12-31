@@ -438,10 +438,8 @@ const APART: [(f64, f64); 6] = [
 /// Begin a mask between two tiles.
 /// ```diff
 /// src/replay/clip_mask/sheet.rs
-/// -            width.next_multiple_of(TILE),
-/// -            height.next_multiple_of(TILE),
-/// +            width,
-/// +            height,
+/// -(width.next_multiple_of(TILE), height.next_multiple_of(TILE))
+/// +(width, height)
 /// ```
 /// Forget where a kept mask lies.
 /// ```diff

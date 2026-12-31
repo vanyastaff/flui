@@ -111,9 +111,8 @@ fn both_ways(planes: Vec<(Node, Vec<PlanePart>)>) -> [Vec<Node>; 2] {
 /// shows.
 /// ```diff
 /// src/record/command_ir/external.rs
-/// -let over = Mixed::by(BlendMode::SrcOver, self.clip.as_ref());
-/// +let over = Mixed::by(BlendMode::SrcOver, None);
-///  PlacedQuad::of(self.output, over, ImageColoring::PLAIN, on)
+/// -let mixed = Mixed::by(BlendMode::SrcOver, self.clip.as_ref());
+/// +let mixed = Mixed::by(BlendMode::SrcOver, None);
 /// ```
 /// ```diff
 /// src/layers/recorder.rs

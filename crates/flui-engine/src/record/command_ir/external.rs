@@ -275,8 +275,8 @@ impl FilterOp {
 impl PicturePart {
     /// The quad that shows the part, cut to the pixels it is placed `on`; `None` where the clip has no bounds.
     pub(crate) fn placed_quads(&self, on: Onto) -> Option<PlacedQuads> {
-        let over = Mixed::by(BlendMode::SrcOver, self.clip.as_ref());
-        PlacedQuad::of(self.output, over, ImageColoring::PLAIN, on)
+        let mixed = Mixed::by(BlendMode::SrcOver, self.clip.as_ref());
+        PlacedQuad::of(self.output, mixed, ImageColoring::PLAIN, on)
     }
 }
 
