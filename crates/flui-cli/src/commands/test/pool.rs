@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use super::goldens::TestLog;
 use super::harness_report::{HarnessReport, Outcome, Reported};
 use super::last_failed::TestName;
 use super::output_tail::{Printed, Tail};
@@ -86,6 +87,8 @@ pub(super) struct Ran {
     /// How many times it ran.
     pub(super) attempts: u32,
     pub(super) printed: Printed,
+    /// What its last attempt came to with the files it holds something against, as it says so in the log.
+    pub(super) goldens: String,
     /// The tests a whole program told of.
     pub(super) told: Vec<Reported>,
 }
@@ -97,6 +100,7 @@ impl Ran {
             outcome: Outcome::Failed,
             took: Duration::ZERO,
             attempts: 1,
+            goldens: String::new(),
             printed: Printed {
                 text: why,
                 is_cut: false,
@@ -181,10 +185,10 @@ fn attempt(job: &Job<'_>, rules: &Rules) -> Option<Ran> {
         let started = Instant::now();
         let ended = match &job.test {
             Some(name) => run_test(job.program, name, rules)
-                .map(|(outcome, printed)| (outcome, printed, Vec::new())),
+                .map(|(outcome, printed, goldens)| (outcome, printed, goldens, Vec::new())),
             None => run_program(job.program, rules),
         };
-        let Some((outcome, printed, told)) = ended else {
+        let Some((outcome, printed, goldens, told)) = ended else {
             // A user who stops the run is told that the test failed. In a watch it runs again, and
             // may pass.
             return failed.filter(|_| !rules.stop.is_supersedable());
@@ -194,6 +198,7 @@ fn attempt(job: &Job<'_>, rules: &Rules) -> Option<Ran> {
             took: started.elapsed(),
             attempts,
             printed,
+            goldens,
             told,
         };
         if !outcome.is_failure() || attempts > rules.retries {
@@ -203,8 +208,9 @@ fn attempt(job: &Job<'_>, rules: &Rules) -> Option<Ran> {
     }
 }
 
-/// Runs the test `name` of `program`; `None` when the run was stopped.
-fn run_test(program: &Program, name: &str, rules: &Rules) -> Option<(Outcome, Printed)> {
+/// Runs the test `name` of `program`, with what it said in the log of its goldens; `None` when the run was
+/// stopped.
+fn run_test(program: &Program, name: &str, rules: &Rules) -> Option<(Outcome, Printed, String)> {
     // Uncaptured, so what the test printed is there when it aborts or is stopped; quiet, so the
     // harness adds the least of its own; an ignored test is here because the run asked for it.
     let its_own = [
@@ -216,6 +222,8 @@ fn run_test(program: &Program, name: &str, rules: &Rules) -> Option<(Outcome, Pr
     ];
     let passed_on = rules.passed_on.iter().map(String::as_str);
     let mut command = program.command(its_own.into_iter().chain(passed_on));
+    let log = TestLog::of(program, &mut command);
+    let its_goldens = || log.map_or_default(TestLog::end);
     if rules.shows_output {
         // Under `--json` standard output is the events'.
         if ui::is_json() {
@@ -223,15 +231,17 @@ fn run_test(program: &Program, name: &str, rules: &Rules) -> Option<(Outcome, Pr
         }
         let end =
             ProcessTree::spawn(command, Some(rules.limit), &rules.stop).and_then(ProcessTree::wait);
+        let goldens = its_goldens();
         let (outcome, why) = judge(end, rules.limit)?;
         let text = why.unwrap_or_default();
         let is_cut = false;
-        return Some((outcome, Printed { text, is_cut }));
+        return Some((outcome, Printed { text, is_cut }, goldens));
     }
     let mut tail = Tail::default();
     let end = follow(command, Some(rules.limit), &rules.stop, |chunk| {
         tail.push(chunk);
     });
+    let goldens = its_goldens();
     let (outcome, why) = judge(end, rules.limit)?;
     let mut printed = tail.finish();
     // A flag passed on may have the harness do something else, and end well.
@@ -243,7 +253,7 @@ fn run_test(program: &Program, name: &str, rules: &Rules) -> Option<(Outcome, Pr
         (outcome, why)
     };
     printed.text = without_harness(&printed.text, name);
-    Some((outcome, printed.and(why)))
+    Some((outcome, printed.and(why), goldens))
 }
 
 /// What the end of a test's process says of the test, and what its output does not say of it;
@@ -268,10 +278,14 @@ fn judge(end: std::io::Result<End>, limit: Duration) -> Option<(Outcome, Option<
     })
 }
 
-/// Runs a program without the standard harness, whose report may be in the standard form; `None`
-/// when the run was stopped.
-fn run_program(program: &Program, rules: &Rules) -> Option<(Outcome, Printed, Vec<Reported>)> {
-    let command = program.command(&rules.arguments);
+/// Runs a program without the standard harness, whose report may be in the standard form, with what it said in
+/// the log of its goldens; `None` when the run was stopped.
+fn run_program(
+    program: &Program,
+    rules: &Rules,
+) -> Option<(Outcome, Printed, String, Vec<Reported>)> {
+    let mut command = program.command(&rules.arguments);
+    let log = TestLog::of(program, &mut command);
     let mut report = HarnessReport::of(program.target.clone());
     let mut told = Vec::new();
     let mut lines = Lines::default();
@@ -289,6 +303,7 @@ fn run_program(program: &Program, rules: &Rules) -> Option<(Outcome, Printed, Ve
             tail.push(chunk);
         }
     });
+    let goldens = log.map_or_default(TestLog::end);
     lines.finish(&mut |line: &str| report.read(line, &mut keep));
     report.end(&mut keep);
     let (outcome, why) = match end {
@@ -298,7 +313,7 @@ fn run_program(program: &Program, rules: &Rules) -> Option<(Outcome, Printed, Ve
         Ok(End::OverTime) => unreachable!("BUG: a run without a limit is not over it"),
         Err(error) => (Outcome::Failed, Some(format!("it failed: {error}"))),
     };
-    Some((outcome, tail.finish().and(why), told))
+    Some((outcome, tail.finish().and(why), goldens, told))
 }
 
 /// What the test `name` printed, without the lines the harness writes around it.

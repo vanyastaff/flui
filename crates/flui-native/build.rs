@@ -20,6 +20,13 @@ fn main() {
         // The AppKit host or the UIKit one, which share Foundation, Core
         // Text and the CFRunLoop.
         apple_host: { any(target_os = "macos", target_os = "ios") },
+        // A host whose HTTP client drives the system's stack, under the `http` feature.
+        system_http_host: {
+            all(
+                feature = "http",
+                any(target_os = "android", target_os = "windows", target_os = "macos", target_os = "ios")
+            )
+        },
         // The `ureq` HTTP client: the native hosts without a system stack
         // (Linux and the BSDs), under the `http` feature.
         ureq_host: {

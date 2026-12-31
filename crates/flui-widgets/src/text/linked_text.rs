@@ -31,7 +31,9 @@ use flui_foundation::{CreationSite, ReadingPlace, RenderId, Subscription, ValueK
 use flui_interaction::events::PointerEvent;
 use flui_interaction::focus::{FocusNode, FocusPosition};
 use flui_interaction::{
-    gesture::{GestureRecognizer, RecognizerSet, TapGestureRecognizer, cancel_all},
+    gesture::{
+        GestureRecognizer, PointerGestures, RecognizerSet, TapGestureRecognizer, cancel_all,
+    },
     pointer::{
         InteractionDispatchError, LocalPayloadTarget, PointerDispatch, PointerTarget,
         PointerTargetHandler, resolve_local_payload,
@@ -716,6 +718,10 @@ impl PointerTargetHandler for LinkPointer {
 
     fn claims_press(&self, down: PointerDispatch<'_>) -> bool {
         self.recognizers.claims_press(down)
+    }
+
+    fn gestures(&self) -> PointerGestures {
+        self.recognizers.gestures()
     }
 }
 

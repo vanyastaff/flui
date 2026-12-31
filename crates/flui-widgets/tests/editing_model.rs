@@ -24,7 +24,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use flui_foundation::Listenable as _;
-use flui_foundation::testing::goals::{Goal, Goals};
+use flui_foundation::testing::goals::{Goal, Goals, cases};
 use flui_painting::text_boundaries::{graphemes, word_starts};
 use flui_view::{BoxedView, ViewExt as _};
 use flui_widgets::{
@@ -219,10 +219,11 @@ impl Field {
 /// What an edit did, as far as the edit after it asks.
 #[derive(Clone, Debug)]
 enum Edit {
-    /// This one character was put in where nothing was selected, and ends at `end`.
+    /// This one character was put in, `over` a selection or at a caret, and ends at `end`.
     Typed {
         text: &'static str,
         end: usize,
+        over: bool,
     },
     /// This one character was taken out.
     Deleted(Range<usize>),
@@ -242,7 +243,16 @@ impl Change {
         // The caret is where the step left it.
         self.after == *before
             && match (&self.last, edit) {
-                (Edit::Typed { text: typed, end }, Edit::Typed { text, end: next }) => {
+                (
+                    Edit::Typed {
+                        text: typed, end, ..
+                    },
+                    Edit::Typed {
+                        text,
+                        end: next,
+                        over: false,
+                    },
+                ) => {
                     let begins_a_word = typed.ends_with(char::is_whitespace)
                         && !text.starts_with(char::is_whitespace);
                     *end + text.len() == *next && !begins_a_word
@@ -291,15 +301,16 @@ impl Model {
 
     /// `with` stands where `range` stood, and the caret after it.
     fn write(&mut self, range: Range<usize>, with: &'static str) {
-        let typed = self.field.selected().is_empty()
-            && range.is_empty()
-            && with != "\n"
-            && graphemes(with).count() == 1;
+        let typed = range == self.field.selected() && with != "\n" && graphemes(with).count() == 1;
         let taken = &self.field.text[range.clone()];
         let deleted = with.is_empty() && !taken.contains(MARK) && graphemes(taken).count() == 1;
         let end = range.start + with.len();
         let edit = if typed {
-            Edit::Typed { text: with, end }
+            Edit::Typed {
+                text: with,
+                end,
+                over: !range.is_empty(),
+            }
         } else if deleted {
             Edit::Deleted(range.clone())
         } else {
@@ -564,6 +575,7 @@ fn follow(steps: &[Step], reached: &Reached) {
 
     for (at, &step) in steps.iter().enumerate() {
         let (before, history) = (model.field.clone(), model.undo.len());
+        let beside = controller.caret_position();
         told.set(0);
         both(step, &controller, &mut kept, &alive, &mut model, reached);
 
@@ -578,8 +590,12 @@ fn follow(steps: &[Step], reached: &Reached) {
             (!model.undo.is_empty(), !model.redo.is_empty()),
             "what can be undone and redone after {steps:?}"
         );
-        // An insertion says it happened though it put nothing in.
-        let changed = model.field != before || matches!(step, Step::Insert(_));
+        // An insertion says it happened though it put nothing in, and an undo and a redo say what
+        // can be undone now, though they may give back the same field.
+        let changed = model.field != before
+            || matches!(step, Step::Insert(_))
+            || matches!(step, Step::Undo | Step::Redo) && model.undo.len() != history
+            || controller.caret_position() != beside;
         assert_eq!(
             told.get(),
             usize::from(changed),
@@ -641,7 +657,20 @@ fn a_controller_does_what_the_model_of_editing_says() {
         redone: goals.must("a step was made again"),
         whole_history: goals.must("three steps and more were undone and made again"),
     };
-    proptest!(ProptestConfig::with_cases(4096), |(steps in vec(step(), 1..48))| {
+    // Letters typed over a selection and selected again are the field from before them, and the
+    // undo of them is told of all the same.
+    let given_back = [
+        Step::SetText("b"),
+        Step::Insert("ab"),
+        Step::Move(Way::Left),
+        Step::Extend(Way::WordLeft),
+        Step::Insert("b"),
+        Step::Insert("a"),
+        Step::Extend(Way::WordLeft),
+        Step::Undo,
+    ];
+    follow(&given_back, &reached);
+    proptest!(ProptestConfig::with_cases(cases(4096)), |(steps in vec(step(), 1..48))| {
         follow(&steps, &reached);
     });
 }

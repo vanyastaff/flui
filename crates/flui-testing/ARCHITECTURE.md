@@ -89,10 +89,10 @@ Its frame driver is `HeadlessHost`, which pumps a
   `UiRuntime::update_host_lifecycle`, the flush runs the queued writes without
   waiting for a held one, teardown closes every window, a phone's background
   hold lasts until the queued writes end, and a contained panic is raised
-  after the session end instead of logged. The tables
-  `close_guard_hosting` (`a_close_handler_is_asked_after_the_guard_and_first_at_a_session_end`,
+  after the session end instead of logged. The rules of
+  `close_conformance` (`a_close_handler_is_asked_after_the_guard_and_first_at_a_session_end`,
   `a_session_end_query_reaches_the_subscribers_and_their_block_holds_it`,
-  `a_quit_asks_every_windows_handler_and_waits_for_each_record`) and
+  `a_quit_asks_the_handler_for_every_window_and_waits_for_each_record`) and the table
   `a_session_end_writes_before_the_runtime_is_torn_down` fail against the
   guard-only copies this host kept before. A quit the host commits closes
   every window and then writes, as a runner's loop exit tears its runtimes
@@ -113,10 +113,21 @@ Its frame driver is `HeadlessHost`, which pumps a
   (`a_runtime_without_a_primary_selection_answers_not_registered`,
   `a_plugin_the_test_registers_answers_and_an_override_replaces_it`). The
   native-window capability names a type of `flui-app`, above this crate,
-  which registers it as a host-specific built-in, and the registry's host
-  bridge carries no activity results: a test of a widget that reaches
-  `flui::native` or an activity result runs on `flui_app::testing`
-  ([gap](../../docs/gaps.md#the-headless-host-lacks-the-runners-host-bridge-and-its-owner-turn-rows-run-only-headless)).
+  which registers it as a host-specific built-in: a test of a widget that
+  reaches `flui::native` runs on `flui_app::testing`.
+- **A test answers for the Activity.** `HeadlessWindow::with_activity` and
+  `TestWindow::activity` offer the providers a `ScriptedActivity`, which keeps
+  the Android host's rules for a request (its bound, its cancellation, an answer
+  that outlives the Activity) while the test gives the answers; without one a
+  provider refuses, as on every other platform
+  (`an_answer_reaches_the_service_at_the_next_turn`,
+  `an_answer_that_outlives_its_activity_reaches_the_next_run`).
+- **Both hosts keep one table of close rules.** `close_conformance` holds what
+  a close, a quit and a session end do to an application whatever host runs it,
+  and `the_headless_host_keeps_the_close_rules` here and
+  `the_runner_keeps_the_close_rules` in `flui-app` run each rule. What only one
+  host can show (its clock, the window system a window plays) stays in that
+  host's own tests.
 - **A phone's trip is delivered in a phone's order.** The deprecated
   `tester::Tester::background` (the scenario tester has no phone trip yet;
   [gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet))
@@ -378,6 +389,9 @@ Its frame driver is `HeadlessHost`, which pumps a
   recomputation that sent its reassemble always has two comparable captures
   (`a_window_the_reassemble_minimizes_presents_the_frame_it_computed`,
   `a_resize_asked_by_the_reassemble_leaves_the_window_compared`).
+  With `FLUI_TEST_RECOMPUTE` set to anything but an empty value the end of every headless tester, one with
+  no agent too, makes the same comparison after its other reads of the tree and before the unmount, as the
+  check `recompute` (`Headless::stale_at_the_end`, `a_stale_result_fails_the_end_of_its_test`).
 - **A scenario's window is its `WindowSpec`, and the harness wraps nothing that lays out.**
   `scenario::WindowSpec` is the window's logical size, scale, platform convention and safe area;
   a `TestWindow` holds one and nothing else names them. `TestWindow::headless` is the one place
@@ -527,6 +541,12 @@ Its frame driver is `HeadlessHost`, which pumps a
   An empty list asks every rule the protocol names, so it fails on a window
   that does not run them all. `Tester::audit` judges the frame last
   presented and `Settled::audit` the frame its settle holds still.
+- **Larger text is audited by the protocol's own loop.** `Tester::audit_text_scale` runs
+  `flui_protocol::client::audit_text_scale` over the test's connection, and `Tester::emulate` is
+  `emulation.set_preferences` (ADR-0605), so both mean the same on a device. A scale the window
+  did not settle at, or drew no frame at, fails the audit with its reason
+  (`a_scale_the_window_was_not_judged_at_is_no_pass`). `TestPlatform::set_system_preferences` is
+  the host's own report and stands under what is emulated.
 - **A tester with no agent is not a connection.** `Headless<Unobserved>`
   (`Tester::mount_unobserved`) attaches no agent and takes no lease, so it
   implements the sealed `scenario::Target`, which the tester's end and

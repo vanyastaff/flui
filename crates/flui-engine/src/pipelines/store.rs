@@ -686,8 +686,13 @@ mod tests {
     /// one; a rebuild onto another adapter key or after corruption invalidation
     /// starts cold.
     ///
-    /// Red-check: delegate `PipelineStore::restart` to `PipelineStore::cold`
-    /// and `rebuilt.is_seeded()` is `false`.
+    /// Red-check: have `PipelineStore::restart` keep nothing of what was
+    /// retained, and `rebuilt.is_seeded()` is `false`.
+    /// ```diff
+    /// src/pipelines/store.rs
+    /// -                .filter(|verified| *verified.key == **adapter)
+    /// +                .filter(|_| false)
+    /// ```
     #[test]
     #[expect(
         unsafe_code,
@@ -791,8 +796,20 @@ mod tests {
     /// rebuilt device keeps it without a read. What another compiler left, or bytes that are no
     /// entries, are emptied, and the context starts cold.
     ///
-    /// Red-check: start `PipelineStore::restart` cold and the rebuilt device compiles again;
-    /// drop the `empty` after `Bytecode::from_payload` and the malformed value stays.
+    /// Red-check: start `PipelineStore::restart` cold and the rebuilt device
+    /// compiles again.
+    /// ```diff
+    /// src/pipelines/store.rs
+    /// -            (KeptAs::Bytecode(_), Kept::Bytecode(_)) => return Some(self),
+    /// +            (KeptAs::Bytecode(_), Kept::Bytecode(_)) => None,
+    /// ```
+    ///
+    /// Red-check: drop the `empty` after `Bytecode::from_payload` and the
+    /// malformed value stays.
+    /// ```diff
+    /// src/pipelines/store.rs
+    /// -                            empty(&*storage);
+    /// ```
     #[test]
     #[cfg(all(feature = "testing", not(windows)))]
     #[expect(
@@ -872,7 +889,12 @@ mod tests {
 
     /// A save the storage panics in is made up for by the next one.
     ///
-    /// Red-check: leave `save_again` out of `PipelineStore::save_contained` and nothing is stored.
+    /// Red-check: leave `save_again` out of `PipelineStore::save_contained` and
+    /// nothing is stored.
+    /// ```diff
+    /// src/pipelines/store.rs
+    /// -                bytecode.save_again();
+    /// ```
     #[test]
     #[cfg(all(feature = "testing", not(windows)))]
     fn a_save_the_storage_panicked_in_is_made_again() {

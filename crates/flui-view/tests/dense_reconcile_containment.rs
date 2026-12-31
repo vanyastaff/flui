@@ -3,6 +3,7 @@
 //! A `BUG:` payload prefix classifies a recovered panic as an internal
 //! invariant; it never routes the panic or expands the containment window.
 
+use flui_rendering::layout::Mounted;
 use std::any::TypeId;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -26,13 +27,13 @@ pub(super) struct DenseRow {
 
 impl RenderView for DenseRow {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderFlex;
+    type RenderObject = Mounted<RenderFlex>;
 
     fn create_render_object(
         &self,
         _ctx: &flui_view::RenderObjectContext<'_>,
     ) -> Self::RenderObject {
-        RenderFlex::row()
+        Mounted::new(RenderFlex::row())
     }
 
     fn update_render_object(

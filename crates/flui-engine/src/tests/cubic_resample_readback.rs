@@ -218,11 +218,10 @@ fn cubic_resamplers_match_2d_four_channel_oracle_and_feather_backdrop_edges() {
         let device = std::sync::Arc::clone(domain.device());
         let queue = std::sync::Arc::clone(domain.queue());
         let mut resources = crate::resources::GpuResources::new(domain);
-        let filter_samplers = crate::filters::pass::FilterSamplers::new(&device);
         let pipeline = crate::filters::resample::ResamplePipeline::new(
             crate::device::pipeline_device::PipelineSource::default().ahead(&device),
             wgpu::TextureFormat::Rgba16Float,
-            &filter_samplers,
+            &crate::filters::pass::filter_sampler(&device),
         );
         let src_tex =
             resources
@@ -283,18 +282,22 @@ fn cubic_resamplers_match_2d_four_channel_oracle_and_feather_backdrop_edges() {
             resources
                 .layer_texture_pool_mut()
                 .acquire(2, 2, wgpu::TextureFormat::Rgba16Float);
-        crate::filters::resample::apply_resample(
-            glam::DMat3::from(map),
-            crate::filters::resample::ResampleFilter::Cubic(CubicResampler::CATMULL_ROM),
-            src_tex.view(),
-            (8, 8),
-            Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
-            &crate::graph::PassTarget::pooled(&out_tex),
+        let draw = crate::filters::resample::draw(
+            &crate::filters::resample::ResamplePlan {
+                map: glam::DMat3::from(map),
+                filter: crate::filters::resample::ResampleFilter::Cubic(
+                    CubicResampler::CATMULL_ROM,
+                ),
+                decal: Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
+                source_size: (8, 8),
+                size: (2, 2),
+            },
+            None,
             &pipeline,
             resources.uniform_pool_mut(),
-            &device,
-            &mut encoder,
         );
+        let target = crate::graph::PassTarget::pooled(&out_tex);
+        draw.encode(src_tex.view(), &target, &device, &mut encoder);
         queue.submit(encoder.finish());
         let raw_out =
             crate::tests::support::readback_texels(&device, &queue, out_tex.texture(), 2, 2, 8);
@@ -466,6 +469,11 @@ fn periodic_blur_without_transform_keeps_viewport_bounded_offscreen() {
 /// far edge of the moved layer, the pixel whose centre lies on that edge included.
 ///
 /// Red-check: let `inside` of `resample.wgsl` leave the far edge out, and the row fades to half.
+/// ```diff
+/// src/shaders/effects/resample.wgsl
+/// -    let inside = front && all(source >= u.decal.xy) && all(source <= u.decal.zw);
+/// +    let inside = front && all(source >= u.decal.xy) && all(source < u.decal.zw);
+/// ```
 #[test]
 fn a_clamped_blur_after_a_move_carries_on_the_edge_of_the_layer() {
     use flui_painting::paint::{FilterLength, TileMode};

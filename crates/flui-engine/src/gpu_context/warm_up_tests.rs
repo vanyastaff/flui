@@ -9,8 +9,8 @@
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
 use flui_layer::{
-    DamageRegion, ExternalSurface, FullReason, Scene, SceneBuilder, SurfaceAccess, SurfaceFormat,
-    SurfaceMemory, TextureUpdates, YuvColor, YuvMatrix, YuvRange,
+    DamageRegion, ExternalSurface, FullReason, Scene, SceneBuilder, ShaderMaskLayer, SurfaceAccess,
+    SurfaceFormat, SurfaceMemory, TextureUpdates, YuvColor, YuvMatrix, YuvRange,
 };
 use flui_painting::{
     BlurSigma, BoxShadowSide, Canvas, FontCollection, TextContext, TextPainter, VertexMesh,
@@ -76,7 +76,7 @@ fn plain_scene() -> Scene {
 fn clipped_scene() -> Scene {
     picture(|canvas| {
         canvas.save();
-        for (offset, side) in [(8.0, 48.0), (12.0, 40.0)] {
+        for (offset, side) in [(4.0, 40.0), (20.0, 40.0)] {
             canvas.clip_rrect_with(
                 RRect::from_rect_circular(Rect::from_xywh(offset, offset, side, side), 12.0),
                 ClipOp::Intersect,
@@ -214,12 +214,12 @@ fn draw_triangle(canvas: &mut Canvas, paint: &Paint) {
     );
 }
 
-/// Ends the pass the draws before it are in: a mode that reads what is under it mixes with a
-/// copy of that, between two passes. What follows opens a pass of the samples and the depth it
-/// asks for.
+/// Ends the pass the draws before it are in: a layer under a mode that reads what is under it, wide
+/// enough to lie on all of them, mixes with a copy taken after them. What follows opens a pass of
+/// the samples and the depth it asks for.
 fn end_the_pass(canvas: &mut Canvas) {
     canvas.draw_rect(
-        Rect::from_xywh(16.0, 64.0, 16.0, 16.0),
+        Rect::from_xywh(0.0, 0.0, 96.0, 96.0),
         &Paint::fill(Color::rgba(0, 128, 255, 200)).with_blend_mode(BlendMode::Overlay),
     );
 }
@@ -709,6 +709,45 @@ fn covered_scenes() -> [Scene; 2] {
     [alone, every]
 }
 
+/// A layer of two colour filters in each pass a frame opens, under a rounded clip where `is_clipped`.
+fn chained_scenes(is_clipped: bool) -> [Scene; 4] {
+    let mut path = Path::new();
+    path.move_to(Point::new(2.0, 2.0));
+    path.line_to(Point::new(14.0, 3.0));
+    path.line_to(Point::new(7.0, 14.0));
+    path.close();
+    let edge = Paint::stroke(Color::BLUE, 4.0).with_shared_edges(true);
+    let stroke = Paint::stroke(Color::rgba(255, 0, 0, 128), 4.0).with_shared_edges(true);
+    let at = Rect::from_xywh(16.0, 16.0, 32.0, 32.0);
+    let chained = |before: &dyn Fn(&mut Canvas)| {
+        let drawn = |draw: &dyn Fn(&mut Canvas)| {
+            let mut canvas = Canvas::new();
+            draw(&mut canvas);
+            canvas.finish()
+        };
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(drawn(before));
+        if is_clipped {
+            builder.push_clip_rrect(RRect::from_rect_circular(at, 6.0), Clip::AntiAlias);
+        }
+        builder.push_color_filter(ColorFilter::LinearToSrgbGamma);
+        builder.push_color_filter(ColorFilter::Matrix(ColorMatrix::grayscale()));
+        builder.add_picture(drawn(&|canvas| {
+            canvas.draw_rect(at, &Paint::fill(Color::RED));
+        }));
+        for _ in 0..2 + usize::from(is_clipped) {
+            builder.pop();
+        }
+        builder.build()
+    };
+    [
+        chained(&|_| ()),
+        chained(&|canvas| canvas.draw_path(&path, &edge)),
+        chained(&|canvas| canvas.draw_path(&path, &stroke)),
+        chained(&draw_covered_page),
+    ]
+}
+
 /// The images and the gradients a rounded clip cuts, in each pass a frame opens: what nothing but
 /// its scissor cuts draws by other pipelines (`BlendKey::UnclippedOver`).
 fn clipped_fill_scenes() -> [Scene; 4] {
@@ -845,11 +884,14 @@ fn builds_of_every_scene(context: &mut GpuContext, slot: SlotId, program: &Fragm
         filtered_scene(),
         wide_mipmap_scene(),
         mesh_gradient_scene(),
+        masked_scene(program),
+        line_mesh_scene(),
     ];
     scenes.extend(everyday_scenes());
     scenes.extend(covered_scenes());
     scenes.extend(covered_scenes_under_modes());
     scenes.extend(clipped_fill_scenes());
+    scenes.extend([false, true].into_iter().flat_map(chained_scenes));
     scenes.extend(glass_scenes());
     scenes.extend(reading_scenes());
     scenes
@@ -950,6 +992,38 @@ fn wide_mipmap_scene() -> Scene {
     })
 }
 
+fn line_mesh_scene() -> Scene {
+    use flui_painting::{AreaMesh, LineMesh, LinePattern, LineWidth};
+
+    let mut lines = LineMesh::builder();
+    lines.line([[4.0, 4.0], [28.0, 20.0]]);
+    let mesh = lines.finish().expect("a line within reach");
+    let mut areas = AreaMesh::builder();
+    (areas.area(&[[[4.0, 4.0], [28.0, 8.0], [10.0, 28.0]]])).expect("an area within reach");
+    let areas = areas.finish();
+    let dashes = LinePattern::dashes(2.0, 1.0).expect("two lengths");
+    picture(|canvas| {
+        canvas.draw_line_mesh(&mesh, LineWidth::Physical(3.0), Color::RED);
+        canvas.draw_line_mesh(
+            &mesh,
+            LineWidth::Physical(3.0).patterned(dashes),
+            Color::RED,
+        );
+        canvas.draw_area_mesh(&areas, Color::RED);
+        canvas.clip_rrect(RRect::from_rect_circular(
+            Rect::from_xywh(4.0, 4.0, 24.0, 24.0),
+            6.0,
+        ));
+        canvas.draw_line_mesh(&mesh, LineWidth::Physical(3.0), Color::RED);
+        canvas.draw_line_mesh(
+            &mesh,
+            LineWidth::Physical(3.0).patterned(dashes),
+            Color::RED,
+        );
+        canvas.draw_area_mesh(&areas, Color::RED);
+    })
+}
+
 fn mesh_gradient_scene() -> Scene {
     use flui_painting::styling::MeshGradient;
 
@@ -1006,6 +1080,24 @@ fn glass_scenes() -> [Scene; 4] {
     })
 }
 
+/// Pictures a program masks: under `SrcOver`, and under a mode that reads what is under it.
+fn masked_scene(program: &FragmentProgram) -> Scene {
+    let at = Rect::from_xywh(4.0, 4.0, 24.0, 24.0);
+    let mut builder = SceneBuilder::new();
+    for mode in [BlendMode::SrcOver, BlendMode::Overlay] {
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(at, &Paint::fill(Color::RED));
+        builder.push(ShaderMaskLayer::new(
+            Shader::fragment(program.shader()),
+            mode,
+            at,
+        ));
+        builder.add_picture(canvas.finish());
+        builder.pop();
+    }
+    builder.build()
+}
+
 /// A layer that is mixed with a copy of what is under it, first in each pass a frame has.
 fn reading_scenes() -> [Scene; 3] {
     let at = Rect::from_xywh(4.0, 4.0, 24.0, 24.0);
@@ -1057,7 +1149,11 @@ fn check_the_key_space(context: impl Fn() -> GpuContext, expected: &[(&str, usiz
     let program = program();
     let (mut warmed, slot, _mint) = with_slot(context());
     warmed
-        .register_fragment_program(ProgramDraws::new(program.clone()).stroked_mesh(true))
+        .register_fragment_program(
+            ProgramDraws::new(program.clone())
+                .stroked_mesh(true)
+                .mask(true),
+        )
         .expect("the program compiles");
     warmed.warm_every_key(FORMAT);
     assert_eq!(
@@ -1074,8 +1170,8 @@ fn check_the_key_space(context: impl Fn() -> GpuContext, expected: &[(&str, usiz
 }
 
 /// What the queue holds and the scenes of [`builds_of_every_scene`] do not reach: the clear of
-/// the part a partial frame draws, the levels of an image with straight alpha, an opaque
-/// `baked` shape in a pass of one sample, where it is drawn only if the device holds no
+/// the part a partial frame draws, the levels of an image with straight alpha, an opaque and a translucent
+/// `baked` shape in a pass of one sample, where they are drawn only if the device holds no
 /// four-sample target of the frame's size, and `resident` ones, whose mesh of 256 vertices or
 /// more is drawn on two frames in a row, or in a gradient in a frame that draws its paths from
 /// triangles (ADR-0515).
@@ -1085,7 +1181,7 @@ fn undrawn_but_for_shapes(resident: usize) -> [(&'static str, usize); 5] {
         ("FLUI Mipmap Downsample Pipeline", 1),
         ("Instanced Gradient Shape Pipeline", 3),
         ("Instanced Resident Shape Pipeline", resident),
-        ("Specialized Shape Pipeline", 1),
+        ("Specialized Shape Pipeline", 2),
     ]
 }
 
@@ -1099,6 +1195,16 @@ fn undrawn_but_for_shapes(resident: usize) -> [(&'static str, usize); 5] {
 /// Red-check: drop an entry from `DeferredPipeline::unlikely` and the warmed
 /// frame builds that one; add an entry no draw reaches and it is among the
 /// undrawn.
+/// ```diff
+/// src/replay/pipeline_deferred.rs
+/// -        list.extend([Self::BackgroundClear, Self::ClipMasks]);
+/// +        list.extend([Self::BackgroundClear]);
+/// ```
+/// ```diff
+/// src/replay/pipeline_deferred.rs
+///          list.push(Self::PathShadow);
+/// +        list.extend(Self::stripes(device));
+/// ```
 #[test]
 fn a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline() {
     check_the_key_space(two_source_context, &undrawn_but_for_shapes(34));
@@ -1112,6 +1218,14 @@ fn a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline() {
 /// `DeferredPipeline::unlikely` only for a device that blends from two
 /// sources and the warmed frame builds the pipelines this device isolates its
 /// gradients with.
+/// ```diff
+/// src/replay/pipeline_deferred.rs
+/// -                    GradientKind::ALL.map(|kind| Self::GradientIsolation(kind, samples, depth_use)),
+/// +                    GradientKind::ALL
+/// +                        .into_iter()
+/// +                        .filter(|_| sources == BlendSources::Two)
+/// +                        .map(|kind| Self::GradientIsolation(kind, samples, depth_use)),
+/// ```
 #[test]
 fn a_one_source_devices_key_space_is_every_pipeline_its_frames_ask_for() {
     let context = || {
@@ -1139,6 +1253,11 @@ fn a_one_source_devices_key_space_is_every_pipeline_its_frames_ask_for() {
 /// nothing. The two that save the driver's pipeline cache run on the adapter as well.
 ///
 /// Red-check: create a pipeline of the key space with three samples and the log names it.
+/// ```diff
+/// src/replay/background_clear.rs
+/// -                    count: Samples::One.count(),
+/// +                    count: Samples::One.count() + 2,
+/// ```
 #[test]
 fn the_adapter_draws_through_every_cache_with_what_the_threads_built() {
     let Some(context) = context_or_skip() else {
@@ -1168,6 +1287,10 @@ fn the_adapter_draws_through_every_cache_with_what_the_threads_built() {
 ///
 /// Red-check: leave `rest` as it is in `PipelineWarmup::enqueue`, and the software rasterizer
 /// compiles some four hundred pipelines more.
+/// ```diff
+/// src/gpu_context/pipeline_warmup.rs
+/// -            rest.clear();
+/// ```
 #[test]
 fn a_processors_warm_up_builds_the_likely_pipelines_alone() {
     let mut reference = two_source_context();
@@ -1246,9 +1369,19 @@ fn context_keeping_bytecode() -> GpuContext {
 /// here takes no bytecode, and each pipeline is then created from the shader's text: none is
 /// refused.
 ///
-/// Red-check: count samplers among the textures in `hlsl::options`, or leave the buffers of a
-/// dynamic offset out, and naga finds no register for a binding; answer the refused pipeline in
-/// `PipelineRequest::create_keeping` and the table holds none.
+/// Red-check: leave the buffers of a dynamic offset out in `hlsl::options`, and naga finds no
+/// register for a binding; answer the refused pipeline in `PipelineDevice::create_from_bytecode`
+/// and wgpu never has the texts.
+/// ```diff
+/// src/device/bytecode/hlsl.rs
+/// -        for binding in of(Register::RootConstantBuffer) {
+/// +        for binding in of(Register::RootConstantBuffer).take(0) {
+/// ```
+/// ```diff
+/// src/device/pipeline_device.rs
+/// -            .map_or(Ok(pipeline), Err)
+/// +            .map_or(Ok(pipeline.clone()), |_| Ok(pipeline))
+/// ```
 #[test]
 fn every_stage_is_written_as_hlsl_and_refused_bytecode_is_left_to_wgpu() {
     let mut context = context_keeping_bytecode();
@@ -1272,6 +1405,21 @@ fn every_stage_is_written_as_hlsl_and_refused_bytecode_is_left_to_wgpu() {
 /// Red-check: find a pipeline in `PipelineSet::new` and the first frame builds two; hand
 /// `ClipMaskPipeline` or `Scene3dPipelines::try_new` a `PipelineSource::ahead` device and the
 /// frame builds more than it reports.
+/// ```diff
+/// src/replay/pipeline_set.rs
+/// -            background_clear: OnceCell::new(),
+/// +            background_clear: OnceCell::from(BackgroundClearPipeline::new(gpu, surface_format)),
+/// ```
+/// ```diff
+/// src/replay/clip_mask.rs
+/// -        let pipeline = self.find(gpu);
+/// +        let pipeline = self.find(gpu.owned_source().ahead(gpu.device()));
+/// ```
+/// ```diff
+/// src/replay/pipeline_set.rs
+/// -                self.source.on_frame(device, &self.demanded),
+/// +                self.source.ahead(device),
+/// ```
 #[test]
 fn a_first_frame_builds_only_what_it_draws_with() {
     let (mut context, slot, _mint) = context_and_slot();
@@ -1294,8 +1442,15 @@ fn a_first_frame_builds_only_what_it_draws_with() {
 /// one: a context, a painter and the sets of the warm-up's threads name ten each and make none. A
 /// driver may take a fifth of a second for one it has never seen.
 ///
-/// Red-check: call `PipelineLayout::made` in `PipelineDevice::pipeline_layout`, and the attach makes
-/// them.
+/// Red-check: call `PipelineTable::made` in `PipelineDevice::pipeline_layout`, and the layouts a
+/// frame only names are made.
+/// ```diff
+/// src/device/pipeline_device.rs
+/// -        self.source.table.pipeline_layout(label, groups)
+/// +        let layout = self.source.table.pipeline_layout(label, groups);
+/// +        let _ = self.source.table.made(&layout, self.device);
+/// +        layout
+/// ```
 #[test]
 fn a_layout_is_made_with_the_first_pipeline_over_it() {
     let (mut context, slot, _mint) = context_and_slot();
@@ -1310,6 +1465,14 @@ fn a_layout_is_made_with_the_first_pipeline_over_it() {
 ///
 /// Red-check: leave `forget_parsed` out of `Shared::work`, or the programs out of
 /// `Shared::forget_parsed`, and they stay.
+/// ```diff
+/// src/gpu_context/pipeline_warmup.rs
+/// -                        self.forget_parsed();
+/// ```
+/// ```diff
+/// src/gpu_context/pipeline_warmup.rs
+/// -        self.programs.forget_parsed();
+/// ```
 #[test]
 fn a_warm_up_that_built_every_order_leaves_no_parsed_shader() {
     let mut context = context_keeping_bytecode();
@@ -1335,6 +1498,11 @@ fn a_warm_up_that_built_every_order_leaves_no_parsed_shader() {
 /// presentation's pipeline is of no set.
 ///
 /// Red-check: have `PipelineWarmup::step` ask whether a set is there, and they stay.
+/// ```diff
+/// src/gpu_context/pipeline_warmup.rs
+/// -        if self.stepping.asked {
+/// +        if !self.stepping.sets.is_empty() {
+/// ```
 #[test]
 fn a_warm_up_in_steps_leaves_no_parsed_shader() {
     let mut context = context_keeping_bytecode();
@@ -1350,8 +1518,8 @@ fn a_warm_up_in_steps_leaves_no_parsed_shader() {
 /// A frame waits for no build but of what it draws with: it draws while a thread of the warm-up
 /// stands in the build of another pipeline.
 ///
-/// Red-check: have `GpuContext::draw_slot` wait until the warm-up is done, or hold a lock of the
-/// table while a pipeline is built, and the frame never ends.
+/// A frame that waited for the warm-up, or for a lock of the table held while a pipeline is
+/// built, would never end.
 #[test]
 fn a_frame_waits_for_no_pipeline_it_does_not_draw_with() {
     let (mut context, slot, _mint) = context_and_slot();
@@ -1369,10 +1537,27 @@ fn a_frame_waits_for_no_pipeline_it_does_not_draw_with() {
 /// pipeline of a device once, whoever comes first, in two formats at a time,
 /// and compile each shader once for both.
 ///
-/// Red-check: give the warm-up a table of its own in
-/// `GpuContext::new_warmup` and the context's table misses what the threads
-/// built; let a thread build in `BuiltOnce::get_or_build` while another does
-/// and some are begun twice.
+/// Red-check: give the warm-up a table of its own in `GpuContext::new_warmup` and the
+/// context's table misses what the threads built; let a thread build in
+/// `BuiltOnce::get_or_build` while another does and some are begun twice.
+/// ```diff
+/// src/gpu_context/warmup.rs
+/// -            self.pipeline_source(),
+/// +            PipelineSource::new(None, &Default::default()),
+///              self.programs.clone(),
+///              #[cfg(not(target_arch = "wasm32"))]
+/// ```
+/// ```diff
+/// src/device/built_once.rs
+/// -                    Place::Building => {
+/// -                        found = Found::Awaited;
+/// -                        self.ended.wait(&mut place);
+/// -                        // Whoever waits for this thread sees the other get on.
+/// -                        crate::pulse::beat();
+/// -                    }
+/// -                    Place::Empty => break,
+/// +                    Place::Building | Place::Empty => break,
+/// ```
 #[test]
 fn a_warm_up_and_its_frames_build_each_pipeline_once() {
     let (mut context, rgba, mut mint) = context_and_slot();
@@ -1389,7 +1574,7 @@ fn a_warm_up_and_its_frames_build_each_pipeline_once() {
         }
     }
     context.finish_warmup();
-    let table = context.domain.pipeline_table();
+    let table = context.domain.pipeline_table().clone();
     assert_eq!(context.builds().pipelines, table.pipelines());
     let mut compiled = table.watch.take_compiled();
     // A program nobody registered is compiled by each set that draws it, once a module.
@@ -1401,6 +1586,15 @@ fn a_warm_up_and_its_frames_build_each_pipeline_once() {
     compiled.retain(|text| !modules.iter().any(|module| text.starts_with(&**module)));
     let texts: rustc_hash::FxHashSet<_> = compiled.iter().collect();
     assert_eq!(compiled.len(), texts.len(), "a shader compiled twice");
+
+    // No frame draws in this format, so only the threads build for it.
+    let drawn = table.pipelines();
+    context.order([Order::Frames(wgpu::TextureFormat::Rgba16Float)]);
+    context.finish_warmup();
+    assert!(
+        table.pipelines() > drawn,
+        "the threads build into the context's table"
+    );
 }
 
 /// One pipeline draws an image of bytes at every quality, since the sampler reads it
@@ -1412,6 +1606,18 @@ fn a_warm_up_and_its_frames_build_each_pipeline_once() {
 /// Red-check: answer `TexelRoute::Walked` for premultiplied texels in
 /// `CachedTexture::route` and the third image builds one pipeline fewer;
 /// answer `Sampled` for straight ones and it builds none at `Low`.
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -            TexelAlpha::Opaque | TexelAlpha::Premultiplied => TexelRoute::Sampled,
+/// -            TexelAlpha::Straight => TexelRoute::Walked,
+/// +            TexelAlpha::Opaque => TexelRoute::Sampled,
+/// +            TexelAlpha::Premultiplied | TexelAlpha::Straight => TexelRoute::Walked,
+/// ```
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -            TexelAlpha::Straight => TexelRoute::Walked,
+/// +            TexelAlpha::Straight => TexelRoute::Sampled,
+/// ```
 #[test]
 fn an_image_of_bytes_draws_with_one_pipeline_at_every_quality() {
     let (mut context, slot, _mint) = context_and_slot();
@@ -1451,6 +1657,12 @@ fn an_image_of_bytes_draws_with_one_pipeline_at_every_quality() {
 ///
 /// Red-check: let the panic out of `Shared::build` and the thread ends with it: `settle`
 /// resumes it.
+/// ```diff
+/// src/gpu_context/pipeline_warmup.rs
+///          let panics = std::mem::take(&mut self.queue.lock().panics);
+/// +        #[cfg(test)]
+/// +        assert!(!panics, "injected panic in a pipeline warm-up");
+/// ```
 #[test]
 fn a_panic_in_a_build_costs_that_entry_alone() {
     let (mut whole, _slot, _mint) = context_and_slot();
@@ -1472,6 +1684,15 @@ fn a_panic_in_a_build_costs_that_entry_alone() {
 /// Red-check: drop the `is_lost` test from `GpuContext::order` and a warm-up
 /// starts on the lost device; drop the `rebuilding` test and one starts on
 /// the device under installation.
+/// ```diff
+/// src/gpu_context/warmup.rs
+///              || self.rebuilding
+/// -            || self.domain.is_lost()
+/// ```
+/// ```diff
+/// src/gpu_context/warmup.rs
+/// -            || self.rebuilding
+/// ```
 #[test]
 fn a_lost_device_is_ordered_no_pipelines() {
     let (mut context, slot, _mint) = context_and_slot();
@@ -1498,6 +1719,10 @@ fn a_lost_device_is_ordered_no_pipelines() {
 ///
 /// Red-check: leave out `forget_undrawn_formats` in `GpuContext::detach` and the queue is built
 /// for the slot that has gone.
+/// ```diff
+/// src/gpu_context.rs
+/// -        first.contain(|| self.forget_undrawn_formats());
+/// ```
 #[test]
 fn a_format_no_slot_draws_leaves_the_queue() {
     let (mut context, _rgba, mut mint) = context_and_slot();
@@ -1527,9 +1752,13 @@ fn a_format_no_slot_draws_leaves_the_queue() {
 /// The driver's pipeline cache is saved when the pipelines of a first frame are built, and once
 /// more when the key space is.
 ///
-/// Red-check: leave `save_now` out of `Queue::next` and the presentation's pipelines are saved
-/// all the same, at the end of their queue; leave out the save after the last entry and nothing
-/// is stored.
+/// Red-check: save only every `SAVE_EVERY` pipelines in `Queue::next` and nothing is stored once
+/// the presentation's pipelines are built.
+/// ```diff
+/// src/gpu_context/pipeline_warmup.rs
+/// -            && (self.save_now || self.unsaved >= SAVE_EVERY || (done && self.owes_a_save))
+/// +            && self.unsaved >= SAVE_EVERY
+/// ```
 #[test]
 fn the_warm_up_saves_the_pipeline_cache_again_once_the_key_space_is_built() {
     use crate::pipelines::store::{PIPELINE_CACHE, decode};
@@ -1562,6 +1791,12 @@ fn the_warm_up_saves_the_pipeline_cache_again_once_the_key_space_is_built() {
 ///
 /// Red-check: make the warm-up in `GpuContext::order` with nothing to order, and it keeps the
 /// context without a cache it was made from: nothing is stored.
+/// ```diff
+/// src/gpu_context/warmup.rs
+/// -        if orders.peek().is_none()
+/// -            || !self.warms_pipelines
+/// +        if !self.warms_pipelines
+/// ```
 #[test]
 fn a_cache_loaded_after_a_registration_is_the_warm_ups() {
     use crate::pipelines::store::PIPELINE_CACHE;
@@ -1585,6 +1820,11 @@ fn a_cache_loaded_after_a_registration_is_the_warm_ups() {
 /// one too.
 ///
 /// Red-check: leave the overlays out of what `GpuContext::order_formats` orders.
+/// ```diff
+/// src/gpu_context/warmup.rs
+/// -                .chain(has_overlays.then_some(overlays)),
+/// +                .chain(has_overlays.then_some(overlays).filter(|_| false)),
+/// ```
 #[test]
 fn a_slot_that_turns_its_overlays_on_is_ordered_their_pipeline() {
     use flui_foundation::DebugOverlays;
@@ -1613,6 +1853,18 @@ const RECTANGLE_PIPELINES: usize = 2;
 ///
 /// Red-check: build the program in `GpuContext::register_fragment_program` and it is there
 /// before the step; queue it after the likely entries and the first step builds another.
+/// ```diff
+/// src/gpu_context/warmup.rs
+///          self.order_programs();
+/// +        let _ = self.step_warmup(web_time::Duration::ZERO);
+///          Ok(())
+/// ```
+/// ```diff
+/// src/gpu_context/pipeline_warmup.rs
+/// -            (&mut self.programs, true),
+///              (&mut self.likely, true),
+/// +            (&mut self.programs, true),
+/// ```
 #[test]
 fn a_registration_builds_nothing_itself() {
     let (mut context, slot, _mint) = context_and_slot();
@@ -1636,6 +1888,10 @@ fn a_registration_builds_nothing_itself() {
 /// built for the format it will capture in.
 ///
 /// Red-check: leave out `expect_captures` in `HeadlessRenderer::over`.
+/// ```diff
+/// src/headless.rs
+/// -        context.expect_captures(CAPTURE_FORMAT);
+/// ```
 #[test]
 fn a_program_registered_before_the_first_capture_is_built_for_it() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -1657,6 +1913,23 @@ fn a_program_registered_before_the_first_capture_is_built_for_it() {
 /// Red-check: order the programs for the format of the last slot alone in
 /// `GpuContext::order_programs`; clear the registered pipelines in
 /// `FragmentProgramPipelines::reclaim`, or none at all.
+/// ```diff
+/// src/gpu_context/warmup.rs
+///              .map(|formats| formats.working)
+/// +            .last()
+/// +            .into_iter()
+///              .chain(self.capture_format)
+/// ```
+/// ```diff
+/// src/pipelines/fragment_program.rs
+///          self.fragment_pipelines.clear();
+/// +        self.registered.clear();
+/// +        self.programs.forget_built();
+/// ```
+/// ```diff
+/// src/pipelines/fragment_program.rs
+/// -        self.fragment_pipelines.clear();
+/// ```
 #[test]
 fn a_registered_program_has_a_pipeline_a_format() {
     let (mut context, rgba, mut mint) = context_and_slot();
@@ -1695,6 +1968,20 @@ fn a_registered_program_has_a_pipeline_a_format() {
 /// Red-check: leave `ProgramGeometry::VertexMesh` out of `ProgramDraws::pipelines`, or key the
 /// shaders of `ProgramTable` by the program alone. Keep every module of a listed program in
 /// `ProgramTable::replace` and two are left once no mesh is drawn.
+/// ```diff
+/// src/pipelines/registered.rs
+/// -            (self.vertex_mesh, ProgramGeometry::VertexMesh),
+/// ```
+/// ```diff
+/// src/pipelines/registered.rs
+/// -            .entry((key.0, key.2.module()))
+/// +            .entry((key.0, ProgramModule::Shape))
+/// ```
+/// ```diff
+/// src/pipelines/registered.rs
+/// -                .extract_if(|shader, _| !drawn.contains(shader))
+/// +                .extract_if(|shader, _| !drawn.iter().any(|(id, _)| *id == shader.0))
+/// ```
 #[test]
 fn a_program_registered_for_a_vertex_mesh_builds_nothing_in_its_frame() {
     let (mut context, slot, _mint) = context_and_slot();
@@ -1727,10 +2014,19 @@ fn a_program_registered_for_a_vertex_mesh_builds_nothing_in_its_frame() {
 /// from the painter that drew with them too, and it is the frame's to build
 /// again.
 ///
-/// Red-check: start the new device's `ProgramTable` empty in
-/// `GpuContext::install` and nothing is built for it; leave the painter's sets
-/// out of `GpuContext::follow_registrations` and the frame after the
-/// unregistration builds none.
+/// Red-check: start the new device's `ProgramTable` empty in `GpuContext::install` and nothing
+/// is built for it; keep an unregistered program's pipeline in a painter's set
+/// (`FragmentProgramPipelines::follow_registrations`) and the frame after the unregistration
+/// builds none.
+/// ```diff
+/// src/gpu_context/rebuild.rs
+/// -        self.programs = self.programs.on_a_new_device();
+/// +        self.programs = Default::default();
+/// ```
+/// ```diff
+/// src/pipelines/fragment_program.rs
+/// -        self.registered.retain(|key, _| wanted.contains(key));
+/// ```
 #[test]
 fn an_unregistered_programs_pipeline_leaves_the_table() {
     let (mut context, slot, _mint) = context_and_slot();
@@ -1764,6 +2060,16 @@ fn an_unregistered_programs_pipeline_leaves_the_table() {
 /// `FragmentProgramPipelines::follow_registrations` and nothing is there
 /// before the queue is served; keep the earlier keys in
 /// `ProgramTable::replace` and seven are left.
+/// ```diff
+/// src/pipelines/fragment_program.rs
+/// -            self.programs
+/// -                .offer(self.surface_format, key, cached.pipeline);
+/// ```
+/// ```diff
+/// src/pipelines/registered.rs
+/// -                .extract_if(|(_, key), _| !wanted.contains(key))
+/// +                .extract_if(|_, _| false)
+/// ```
 #[test]
 fn a_registration_takes_over_what_was_built_and_lets_go_of_what_it_no_longer_draws() {
     let (mut context, slot, _mint) = context_and_slot();
@@ -1801,6 +2107,11 @@ fn a_registration_takes_over_what_was_built_and_lets_go_of_what_it_no_longer_dra
 /// nothing, and an unregistration then lets a program in again.
 ///
 /// Red-check: drop the bound in `registered::Programs::with`.
+/// ```diff
+/// src/pipelines/registered.rs
+/// -        if others.clone().count() >= MAX_REGISTERED_PROGRAMS {
+/// +        if others.clone().count() >= usize::MAX {
+/// ```
 #[test]
 fn a_registration_past_the_bound_is_refused_until_another_is_unregistered() {
     let (mut context, _slot, _mint) = context_and_slot();
@@ -1841,6 +2152,17 @@ fn a_registration_past_the_bound_is_refused_until_another_is_unregistered() {
 /// Red-check: look at the budget before anything is built in
 /// `PipelineWarmup::step` and the first call answers `true` for ever; leave it
 /// out and the first call builds the whole queue.
+/// ```diff
+/// src/gpu_context/pipeline_warmup.rs
+/// -                if built && !queue.is_empty() && started.elapsed() >= budget {
+/// +                if !queue.is_empty() && started.elapsed() >= budget {
+/// ```
+/// ```diff
+/// src/gpu_context/pipeline_warmup.rs
+/// -                if built && !queue.is_empty() && started.elapsed() >= budget {
+/// -                    return true;
+/// -                }
+/// ```
 #[test]
 fn step_warmup_builds_the_queue_in_bounded_slices() {
     let (mut context, rgba, mut mint) = context_and_slot();
@@ -1882,8 +2204,13 @@ fn step_warmup_builds_the_queue_in_bounded_slices() {
 /// While a thread serves the queue, `GpuContext::step_warmup` builds nothing
 /// and answers `false`, so the frames' thread does no work the thread will.
 ///
-/// Red-check: drop the look at `threads` in `PipelineWarmup::step` and it
-/// builds what is queued.
+/// Red-check: answer `true` from `PipelineWarmup::step` while a thread takes the entries.
+/// ```diff
+/// src/gpu_context/pipeline_warmup.rs
+///                  if queue.threads > 0 {
+/// -                    return false;
+/// +                    return true;
+/// ```
 #[test]
 fn step_warmup_leaves_the_queue_to_the_threads() {
     let (mut context, _slot, _mint) = context_and_slot();
@@ -1904,6 +2231,15 @@ fn step_warmup_leaves_the_queue_to_the_threads() {
 /// Red-check: find the pipeline in `GpuMipmapGenerator::encode` through
 /// `PipelineSource::ahead` and the cold frame reports one; leave the later
 /// downsamplers out of `PipelineWarmup::entries` and the others report one.
+/// ```diff
+/// src/resources/mipmap.rs
+/// -            .get_or_init(|| kind.find(self.source.on_frame(device, &self.demanded)));
+/// +            .get_or_init(|| kind.find(self.source.ahead(device)));
+/// ```
+/// ```diff
+/// src/gpu_context/pipeline_warmup.rs
+/// -                    rest.extend(MipmapPipeline::later(self.can_mipmap_wide).map(Entry::Mipmap));
+/// ```
 #[test]
 fn a_wide_image_with_mipmaps_builds_no_pipeline_after_the_warm_up() {
     let scene = wide_mipmap_scene();
@@ -1968,10 +2304,23 @@ fn vulkan_cached_context(
 /// cache already. A device rebuild seeds the replacement device's cache from
 /// the last save, so what that device saves loses nothing of it.
 ///
-/// Red-check: leave `owes_a_save` out of `Queue::next` and every idle call
-/// saves; set it for a build alone and the program a frame built is not
-/// stored; start `PipelineStore::restart` cold and the save after `install`
-/// is the size of two pipelines.
+/// Red-check: save on every call of `PipelineWarmup::step` that finds nothing to build and an
+/// idle call saves; start `PipelineStore::restart` cold and the rebuilt device's cache is not
+/// seeded.
+/// ```diff
+/// src/gpu_context/pipeline_warmup.rs
+/// -                Next::Wait | Next::End => break,
+/// +                Next::Wait | Next::End => {
+/// +                    shared.save();
+/// +                    break;
+/// +                }
+/// ```
+/// ```diff
+/// src/pipelines/store.rs
+///              kept_as,
+/// -            retained,
+/// +            None,
+/// ```
 #[test]
 fn step_warmup_saves_the_pipeline_cache_once_an_order_and_a_rebuild_keeps_it() {
     use crate::pipelines::store::{PIPELINE_CACHE, decode};
@@ -2050,6 +2399,11 @@ fn step_warmup_saves_the_pipeline_cache_once_an_order_and_a_rebuild_keeps_it() {
 /// Red-check: drop `Lifecycle::RegisterFragmentProgram` handling in
 /// `RasterExecutor::step` and the window slot's first frame reports `1` build,
 /// matching the unregistered control window below.
+/// ```diff
+/// src/executor.rs
+/// -                        if let Err(error) = self.backend.register_fragment_program(draws) {
+/// +                        if let Err(error) = Ok::<(), crate::error::Error>(()) {
+/// ```
 #[test]
 fn window_slot_draws_executor_registered_fragment_program_on_first_frame_with_zero_builds() {
     use std::sync::Arc;

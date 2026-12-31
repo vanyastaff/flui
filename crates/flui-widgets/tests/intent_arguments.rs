@@ -9,7 +9,7 @@ use std::str::FromStr;
 
 use flui_foundation::inspect::Inspect;
 use flui_protocol::error::ErrorCode;
-use flui_testing::scenario::{CommandCall, TestError, Tester, find};
+use flui_testing::scenario::{CommandCall, TestError, TestWindow, Tester, WindowSpec, find};
 use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_widgets::arguments::{
@@ -20,8 +20,7 @@ use flui_widgets::{
     GestureCommand, Intent, Semantics, SizedBox, Text,
 };
 
-use crate::common::{lay_out, tight};
-use crate::drag_and_drop::custom_action;
+use flui_testing::a11y::{self, ActionData, ActionRequest, TreeId};
 
 /// A day of the year, which reads and writes itself as `03-31`.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
@@ -739,17 +738,35 @@ fn a_command_that_cannot_be_done_as_filled_is_not_offered() {
     t.finish();
 }
 
+/// Do the custom action named `label`, as a screen reader does it from its menu.
+fn custom_action(t: &mut Tester, label: &str) {
+    let tree = t.platform().accessibility_tree();
+    let named = tree.nodes().find_map(|node| {
+        let mut actions = node.raw().custom_actions().iter();
+        let action = actions.find(|action| action.description == label)?;
+        Some((node.id(), action.id))
+    });
+    let (target_node, id) = named.unwrap_or_else(|| panic!("no node offers {label:?}"));
+    let request = ActionRequest {
+        action: a11y::Action::CustomAction,
+        target_tree: TreeId::ROOT,
+        target_node,
+        data: Some(ActionData::CustomAction(id)),
+    };
+    let did = t.platform().accessibility_action(request);
+    did.expect("the custom action is delivered");
+}
+
 /// Assistive technology knows no arguments: it does the command as it is filled in.
 #[test]
 fn a_screen_reader_does_the_command_as_it_is_filled() {
     let shop = shop(20);
     let shelf = shop.shelf.clone();
-    let mut laid = lay_out(shop, tight(400.0, 300.0));
-    laid.enable_semantics();
-    laid.pump();
-    custom_action(&mut laid, "Take Apples");
-    laid.pump();
+    let mut t = Tester::mount_in(shop, TestWindow::new(WindowSpec::new(400, 300)));
+    custom_action(&mut t, "Take Apples");
+    t.pump();
     assert_eq!(shelf.peek(|shelf| shelf.taken.clone()), [1]);
+    t.finish();
 }
 
 /// An action that performs no intent takes arguments of its own.

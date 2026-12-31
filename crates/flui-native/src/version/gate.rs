@@ -745,7 +745,7 @@ pub(crate) mod android {
         const SINCE: u64 = 34;
     }
 
-    /// `Configuration.getLocales` (API 24). Without it the preferred languages are the
+    /// `LocaleList.getDefault` (API 24). Without it the preferred languages are the
     /// configuration's one `locale`.
     #[derive(Debug, Clone, Copy)]
     pub(crate) struct LocaleList;

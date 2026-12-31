@@ -6,22 +6,19 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::Vsync;
-use flui_foundation::geometry::Vec2;
+use flui_foundation::geometry::{Offset, Vec2};
 use flui_interaction::gesture::{GestureSettingsSource, RemainderHandoff};
-use flui_testing::replay::TouchScript;
-use flui_view::environment::VsyncScope;
+use flui_protocol::input::PointerDevice;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
     Column, NestedScroll, PageSnap, ScrollCause, ScrollController, ScrollEndReason, ScrollView,
     SingleChildScrollView, SizedBox, ViewportFraction,
 };
 
-use crate::common::LaidOut;
+use flui_testing::scenario::{HeldPointer, Tester};
 
 use super::{
-    DEVICES, Device, Probe, SAMPLE, Seen, at, drag, fling, line, list, mounted, remainder_preset,
-    replay_contained, settle, slow,
+    DEVICES, Device, Probe, SAMPLE, Seen, at, framed, line, list, remainder_preset, seq, show,
 };
 
 /// A 200-pixel list at the top of a bouncing outer list, `middle` between
@@ -32,7 +29,6 @@ fn list_at_the_top_of_a_springing_list(
     middle: &Rc<Probe>,
     top: &Rc<Probe>,
     handoff: RemainderHandoff,
-    vsync: &Vsync,
 ) -> BoxedView {
     let content = Column::new(vec![
         SizedBox::new(300.0, 200.0)
@@ -51,12 +47,12 @@ fn list_at_the_top_of_a_springing_list(
         )
         .boxed(),
     };
-    VsyncScope::new(vsync.clone(), tree).boxed()
+    tree.boxed()
 }
 
 /// The springing layout's controllers and probes, mounted.
 struct Springing {
-    laid: LaidOut,
+    t: Tester,
     outer: ScrollController,
     inner: ScrollController,
     middle: Rc<Probe>,
@@ -64,21 +60,21 @@ struct Springing {
 
 impl Springing {
     fn new(handoff: RemainderHandoff, inner_at: f64) -> Self {
-        let (outer, inner, middle, top, vsync) = (
+        let (outer, inner, middle, top) = (
             ScrollController::new(),
             ScrollController::new(),
             Probe::new(),
             Probe::new(),
-            Vsync::new(),
         );
-        let mut laid = mounted(
-            list_at_the_top_of_a_springing_list(&outer, &inner, &middle, &top, handoff, &vsync),
-            vsync,
+        let mut t = show(
+            300.0,
+            300.0,
+            list_at_the_top_of_a_springing_list(&outer, &inner, &middle, &top, handoff),
         );
         inner.jump_to(inner_at).expect("no build is running");
-        laid.tick();
+        t.pump();
         Self {
-            laid,
+            t,
             outer,
             inner,
             middle,
@@ -88,8 +84,8 @@ impl Springing {
     /// Drag the outer list down past its top by its own content and let it
     /// go at rest: its spring runs.
     fn pull_past_the_top(&mut self, device: Device) -> f64 {
-        self.laid
-            .replay(&slow(device, at(150.0, 205.0), at(150.0, 299.0)));
+        self.t
+            .perform(&seq::slow(device, at(150.0, 205.0), at(150.0, 299.0)));
         let pulled = self.outer.pixels();
         assert!(
             pulled < -10.0,
@@ -122,12 +118,17 @@ pub(crate) fn a_remainder_catches_a_springing_ancestor_and_moves_it_once() {
         for device in DEVICES {
             let mut scene = Springing::new(handoff, 800.0);
             scene.pull_past_the_top(device);
-            let script = slow(device, at(150.0, 200.0), at(150.0, 100.0));
             let mut track = Vec::new();
             let (outer, middle) = (scene.outer.clone(), Rc::clone(&scene.middle));
-            scene.laid.replay_with(&script, |_, _| {
-                track.push((posts(&middle), outer.pixels()));
-            });
+            seq::slow_watched(
+                &mut scene.t,
+                device,
+                at(150.0, 200.0),
+                at(150.0, 100.0),
+                |_, _| {
+                    track.push((posts(&middle), outer.pixels()));
+                },
+            );
             let caught = track
                 .iter()
                 .position(|(posts, _)| *posts > 0)
@@ -146,6 +147,7 @@ pub(crate) fn a_remainder_catches_a_springing_ancestor_and_moves_it_once() {
                      finger's step alone, {moved} for {finger}: {track:?}"
                 );
             }
+            scene.t.finish();
         }
     }
 }
@@ -158,17 +160,16 @@ pub(crate) fn an_outward_remainder_leaves_the_spring_running() {
         for device in DEVICES {
             let mut scene = Springing::new(handoff, 0.0);
             let pulled = scene.pull_past_the_top(device);
-            let script = drag(
+            let mut track = Vec::new();
+            let outer = scene.outer.clone();
+            seq::drag_watched(
+                &mut scene.t,
                 device,
                 &line(at(150.0, 120.0), at(150.0, 280.0), 16),
                 SAMPLE,
                 Duration::from_millis(300),
+                |_, _| track.push(outer.pixels()),
             );
-            let mut track = Vec::new();
-            let outer = scene.outer.clone();
-            scene
-                .laid
-                .replay_with(&script, |_, _| track.push(outer.pixels()));
             assert!(
                 posts(&scene.middle) > 0,
                 "{device:?}/{handoff:?}: the inner list left its pull to the chain"
@@ -183,6 +184,7 @@ pub(crate) fn an_outward_remainder_leaves_the_spring_running() {
                 "{device:?}/{handoff:?}: its spring brings it back while the finger moves: \
                  {track:?}"
             );
+            scene.t.finish();
         }
     }
 }
@@ -194,21 +196,22 @@ pub(crate) fn a_new_contact_holds_a_springing_ancestor_until_the_inner_drag_take
     for device in DEVICES {
         let mut scene = Springing::new(RemainderHandoff::NextSequence, 400.0);
         scene.pull_past_the_top(device);
-        let script = drag(
+        let mut track = Vec::new();
+        let (outer, middle) = (scene.outer.clone(), Rc::clone(&scene.middle));
+        seq::drag_watched(
+            &mut scene.t,
             device,
             &line(at(150.0, 200.0), at(150.0, 140.0), 20),
             SAMPLE,
             Duration::from_millis(300),
+            |_, _| {
+                let dragging = middle
+                    .steps()
+                    .iter()
+                    .any(|step| step.cause == ScrollCause::UserInput);
+                track.push((dragging, outer.pixels()));
+            },
         );
-        let mut track = Vec::new();
-        let (outer, middle) = (scene.outer.clone(), Rc::clone(&scene.middle));
-        scene.laid.replay_with(&script, |_, _| {
-            let dragging = middle
-                .steps()
-                .iter()
-                .any(|step| step.cause == ScrollCause::UserInput);
-            track.push((dragging, outer.pixels()));
-        });
         let taken = track
             .iter()
             .position(|(dragging, _)| *dragging)
@@ -217,13 +220,15 @@ pub(crate) fn a_new_contact_holds_a_springing_ancestor_until_the_inner_drag_take
             taken > 1,
             "{device:?}: the drag waits for its slop: {track:?}"
         );
+        // The step before the first scroll is the one that takes the contact: its frame already
+        // moves the ancestor on.
         assert!(
-            track[..taken]
+            track[..taken - 1]
                 .iter()
                 .all(|(_, pixels)| *pixels == track[0].1),
             "{device:?}: the ancestor holds still from the press to the drag: {track:?}"
         );
-        settle(&mut scene.laid);
+        scene.t.settle();
         assert_eq!(
             scene.outer.pixels(),
             0.0,
@@ -233,6 +238,7 @@ pub(crate) fn a_new_contact_holds_a_springing_ancestor_until_the_inner_drag_take
             scene.inner.pixels() > 400.0,
             "{device:?}: the drag moved the list"
         );
+        scene.t.finish();
     }
 }
 
@@ -242,30 +248,21 @@ fn list_on_the_first_page_of_a_pager(
     pager: &ScrollController,
     inner: &ScrollController,
     top: &Rc<Probe>,
-    vsync: &Vsync,
 ) -> BoxedView {
     let pages = Column::new(vec![
         SizedBox::new(300.0, 300.0).child(list(inner)).boxed(),
         SizedBox::new(300.0, 900.0).boxed(),
     ]);
-    pager_over(pager, top, pages.boxed(), vsync)
+    pager_over(pager, top, pages.boxed())
 }
 
-fn pager_over(
-    pager: &ScrollController,
-    top: &Rc<Probe>,
-    pages: BoxedView,
-    vsync: &Vsync,
-) -> BoxedView {
-    VsyncScope::new(
-        vsync.clone(),
-        NestedScroll::new(
-            top.connection(),
-            SingleChildScrollView::new()
-                .controller(pager.clone())
-                .snap_policy(Rc::new(PageSnap::new(ViewportFraction::FULL)))
-                .child(pages),
-        ),
+fn pager_over(pager: &ScrollController, top: &Rc<Probe>, pages: BoxedView) -> BoxedView {
+    NestedScroll::new(
+        top.connection(),
+        SingleChildScrollView::new()
+            .controller(pager.clone())
+            .snap_policy(Rc::new(PageSnap::new(ViewportFraction::FULL)))
+            .child(pages),
     )
     .boxed()
 }
@@ -282,32 +279,42 @@ fn on_a_page(pixels: f64) -> bool {
 pub(crate) fn a_caught_ancestor_settles_at_release_with_the_latched_velocity() {
     for device in DEVICES {
         for flung in [false, true] {
-            let (pager, inner, top, vsync) = (
+            let (pager, inner, top) = (
                 ScrollController::new(),
                 ScrollController::new(),
                 Probe::new(),
-                Vsync::new(),
             );
-            let mut laid = mounted(
-                list_on_the_first_page_of_a_pager(&pager, &inner, &top, &vsync),
-                vsync,
+            let mut t = show(
+                300.0,
+                300.0,
+                list_on_the_first_page_of_a_pager(&pager, &inner, &top),
             );
             inner.jump_to(700.0).expect("no build is running");
-            laid.tick();
+            t.pump();
             top.take();
-            let script = if flung {
-                fling(device, at(150.0, 250.0), at(150.0, 180.0))
+            let (points, sample, hold) = if flung {
+                (
+                    line(at(150.0, 250.0), at(150.0, 180.0), 6),
+                    Duration::from_millis(8),
+                    Duration::ZERO,
+                )
             } else {
-                slow(device, at(150.0, 250.0), at(150.0, 150.0))
+                (
+                    line(at(150.0, 250.0), at(150.0, 150.0), 10),
+                    SAMPLE,
+                    Duration::from_millis(300),
+                )
             };
             let dragged = Cell::new(0.0);
-            laid.replay_with(&script, |_, _| dragged.set(pager.pixels()));
+            seq::drag_watched(&mut t, device, &points, sample, hold, |_, _| {
+                dragged.set(pager.pixels());
+            });
             assert!(
                 dragged.get() > 0.0 && !on_a_page(dragged.get()),
                 "{device:?}/flung={flung}: the remainder moved the pager off its page, to {}",
                 dragged.get()
             );
-            settle(&mut laid);
+            t.settle();
             assert_eq!(
                 pager.pixels(),
                 if flung { 300.0 } else { 0.0 },
@@ -326,17 +333,17 @@ pub(crate) fn a_caught_ancestor_settles_at_release_with_the_latched_velocity() {
                  which ends once: {:?}",
                 top.seen()
             );
+            t.finish();
         }
 
         // A pull that latches the pager and then reverses: the list could
         // fling the way the finger left, but the pager holds the axis, so
         // the release settles the pager alone. A participant between the
         // two hears no step of a run of the list's.
-        let (pager, inner, middle, vsync) = (
+        let (pager, inner, middle) = (
             ScrollController::new(),
             ScrollController::new(),
             Probe::new(),
-            Vsync::new(),
         );
         let pages = Column::new(vec![
             SizedBox::new(300.0, 300.0)
@@ -344,25 +351,26 @@ pub(crate) fn a_caught_ancestor_settles_at_release_with_the_latched_velocity() {
                 .boxed(),
             SizedBox::new(300.0, 900.0).boxed(),
         ]);
-        let mut laid = mounted(
-            pager_over(&pager, &Probe::new(), pages.boxed(), &vsync),
-            vsync,
+        let mut t = show(
+            300.0,
+            300.0,
+            pager_over(&pager, &Probe::new(), pages.boxed()),
         );
         inner.jump_to(700.0).expect("no build is running");
-        laid.tick();
+        t.pump();
         let mut points = line(at(150.0, 250.0), at(150.0, 150.0), 10);
         points.extend(
             line(at(150.0, 150.0), at(150.0, 230.0), 4)
                 .into_iter()
                 .skip(1),
         );
-        laid.replay(&drag(
+        t.perform(&seq::drag(
             device,
             &points,
             Duration::from_millis(8),
             Duration::ZERO,
         ));
-        settle(&mut laid);
+        t.settle();
         assert_eq!(
             pager.pixels(),
             0.0,
@@ -381,29 +389,30 @@ pub(crate) fn a_caught_ancestor_settles_at_release_with_the_latched_velocity() {
         for handoff in HANDOFFS {
             let mut scene = Springing::new(handoff, 800.0);
             scene.pull_past_the_top(device);
-            let script = drag(
+            let held = Cell::new(0.0);
+            let outer = scene.outer.clone();
+            seq::drag_watched(
+                &mut scene.t,
                 device,
                 &line(at(150.0, 200.0), at(150.0, 176.0), 8),
                 SAMPLE,
                 Duration::from_millis(300),
+                |_, _| held.set(outer.pixels()),
             );
-            let held = Cell::new(0.0);
-            let outer = scene.outer.clone();
-            scene
-                .laid
-                .replay_with(&script, |_, _| held.set(outer.pixels()));
             assert!(
                 held.get() < 0.0 && posts(&scene.middle) > 0,
                 "{device:?}/{handoff:?}: caught past its top, at {}",
                 held.get()
             );
-            settle(&mut scene.laid);
+            scene.t.settle();
             assert_eq!(
                 scene.outer.pixels(),
                 0.0,
                 "{device:?}/{handoff:?}: the release settles it on its top"
             );
+            scene.t.finish();
         }
+        t.finish();
     }
 }
 
@@ -412,54 +421,42 @@ pub(crate) fn a_caught_ancestor_settles_at_release_with_the_latched_velocity() {
 /// ends, and every participant hears the end once.
 pub(crate) fn a_caught_ancestor_settles_when_the_sequence_ends_without_release() {
     for unmount in [false, true] {
-        let (pager, inner, top, vsync) = (
+        let (pager, inner, top) = (
             ScrollController::new(),
             ScrollController::new(),
             Probe::new(),
-            Vsync::new(),
         );
-        let mut laid = mounted(
-            list_on_the_first_page_of_a_pager(&pager, &inner, &top, &vsync),
-            vsync.clone(),
+        let mut t = show(
+            300.0,
+            300.0,
+            list_on_the_first_page_of_a_pager(&pager, &inner, &top),
         );
         inner.jump_to(700.0).expect("no build is running");
-        laid.tick();
+        t.pump();
         top.take();
-        let mut script = TouchScript::new("pull").down(1, at(150.0, 250.0));
-        for point in line(at(150.0, 250.0), at(150.0, 150.0), 10)
-            .into_iter()
-            .skip(1)
-        {
-            script = script.wait(SAMPLE).move_to(1, point);
+        let finger = HeldPointer::touch();
+        let path = line(at(150.0, 250.0), at(150.0, 150.0), 10);
+        finger.press(&mut t, seq::point(path[0]));
+        for next in &path[1..] {
+            finger.move_to(&mut t, seq::point(*next));
         }
-        let script = if unmount {
-            script.wait(SAMPLE).up(1)
+        let dragged = Cell::new(pager.pixels());
+        if unmount {
+            t.replace_root(framed(
+                300.0,
+                300.0,
+                pager_over(&pager, &top, SizedBox::new(300.0, 1200.0).boxed()),
+            ));
+            finger.release(&mut t);
         } else {
-            script.wait(SAMPLE).cancel(1)
+            finger.cancel(&mut t);
         }
-        .build()
-        .expect("one whole contact");
-        let last_move = script.steps().len() - 2;
-        let dragged = Cell::new(0.0);
-        laid.replay_with(&script, |laid, index| {
-            if index == last_move {
-                dragged.set(pager.pixels());
-                if unmount {
-                    laid.pump_widget(pager_over(
-                        &pager,
-                        &top,
-                        SizedBox::new(300.0, 1200.0).boxed(),
-                        &vsync,
-                    ));
-                }
-            }
-        });
         assert!(
             dragged.get() > 0.0 && !on_a_page(dragged.get()),
             "unmount={unmount}: the remainder moved the pager off its page, to {}",
             dragged.get()
         );
-        settle(&mut laid);
+        t.settle();
         assert_eq!(pager.pixels(), 0.0, "unmount={unmount}: it rests on a page");
         let contact = top.started()[0];
         assert_eq!(
@@ -468,6 +465,7 @@ pub(crate) fn a_caught_ancestor_settles_when_the_sequence_ends_without_release()
             "unmount={unmount}: the sequence ends once: {:?}",
             top.seen()
         );
+        t.finish();
     }
 }
 
@@ -477,60 +475,48 @@ pub(crate) fn a_caught_ancestor_settles_when_the_sequence_ends_without_release()
 pub(crate) fn a_caught_ancestor_touched_directly_follows_its_own_contact() {
     let mut scene = Springing::new(RemainderHandoff::NextSequence, 800.0);
     scene.pull_past_the_top(Device::Touch);
-    let mut script = TouchScript::new("two fingers").down(1, at(150.0, 200.0));
-    for point in line(at(150.0, 200.0), at(150.0, 150.0), 5)
-        .into_iter()
-        .skip(1)
-    {
-        script = script.wait(SAMPLE).move_to(1, point);
-    }
-    script = script.wait(SAMPLE).down(2, at(150.0, 290.0));
-    for point in line(at(150.0, 290.0), at(150.0, 230.0), 6)
-        .into_iter()
-        .skip(1)
-    {
-        script = script.wait(SAMPLE).move_to(2, point);
-    }
-    script = script.wait(SAMPLE).up(1);
-    for point in line(at(150.0, 230.0), at(150.0, 200.0), 3)
-        .into_iter()
-        .skip(1)
-    {
-        script = script.wait(SAMPLE).move_to(2, point);
-    }
-    let script = script
-        .wait(Duration::from_millis(300))
-        .up(2)
-        .build()
-        .expect("two whole contacts");
-    // The Down, five moves, the second Down and its six moves come before
-    // the inner list lifts.
-    let lifted = 1 + 5 + 1 + 6;
+    let (first, second) = (
+        HeldPointer::named("first finger", PointerDevice::Touch),
+        HeldPointer::named("second finger", PointerDevice::Touch),
+    );
     let mut track = Vec::new();
     let outer = scene.outer.clone();
-    scene
-        .laid
-        .replay_with(&script, |_, _| track.push(outer.pixels()));
+    let t = &mut scene.t;
+    let mut follow = |t: &mut Tester, finger: &HeldPointer, path: &[Offset<f64>]| {
+        for next in path.iter().skip(1) {
+            finger.move_to(t, seq::point(*next));
+            track.push(outer.pixels());
+        }
+    };
+    first.press(t, seq::point(at(150.0, 200.0)));
+    follow(t, &first, &line(at(150.0, 200.0), at(150.0, 150.0), 5));
+    second.press(t, seq::point(at(150.0, 290.0)));
+    follow(t, &second, &line(at(150.0, 290.0), at(150.0, 230.0), 6));
+    // The inner list lifts first.
+    let held = outer.pixels();
+    first.release(t);
+    let lifted = outer.pixels();
+    follow(t, &second, &line(at(150.0, 230.0), at(150.0, 200.0), 3));
+    t.pump_for(Duration::from_millis(300));
+    second.release(t);
+    track.push(outer.pixels());
     assert!(
         posts(&scene.middle) > 0,
         "the inner list's remainder reached the outer one"
     );
     assert_eq!(
-        track[lifted],
-        track[lifted - 1],
+        lifted, held,
         "the inner list's release starts nothing on the outer one, which its own finger \
          holds: {track:?}"
     );
-    assert!(
-        track[lifted + 1] > track[lifted],
-        "which it goes on following: {track:?}"
-    );
+    assert!(track[11] > lifted, "which it goes on following: {track:?}");
     let lifted_outer = *track.last().expect("a track");
-    settle(&mut scene.laid);
+    scene.t.settle();
     assert!(
         lifted_outer >= 0.0 && scene.outer.pixels() == lifted_outer,
         "its own finger brought it into its range, where its release leaves it: {track:?}"
     );
+    scene.t.finish();
 }
 
 /// An ancestor a remainder moved and that a rebuild retires mid-drag hands
@@ -538,46 +524,48 @@ pub(crate) fn a_caught_ancestor_touched_directly_follows_its_own_contact() {
 /// successor, and the release settles it (ADR-0209 §8).
 pub(crate) fn a_caught_ancestor_retired_mid_drag_is_settled_by_its_successor() {
     for device in DEVICES {
-        let (pager, inner, vsync) = (
-            ScrollController::new(),
-            ScrollController::new(),
-            Vsync::new(),
-        );
-        let mut laid = mounted(
-            list_on_the_first_page_of_a_pager(&pager, &inner, &Probe::new(), &vsync),
-            vsync.clone(),
+        let (pager, inner) = (ScrollController::new(), ScrollController::new());
+        let mut t = show(
+            300.0,
+            300.0,
+            list_on_the_first_page_of_a_pager(&pager, &inner, &Probe::new()),
         );
         inner.jump_to(700.0).expect("no build is running");
-        laid.tick();
-        let script = slow(device, at(150.0, 280.0), at(150.0, 120.0));
+        t.pump();
         let (rebuilt_at, before, after) = (5, Cell::new(0.0), Cell::new(0.0));
-        laid.replay_with(&script, |laid, index| {
-            if index == rebuilt_at {
-                before.set(pager.pixels());
-                // A new connection above the pager gives it a new chain
-                // node: its owner retires into a successor on the same
-                // position.
-                laid.pump_widget(list_on_the_first_page_of_a_pager(
-                    &pager,
-                    &inner,
-                    &Probe::new(),
-                    &vsync,
-                ));
-            }
-            after.set(pager.pixels());
-        });
+        seq::slow_watched(
+            &mut t,
+            device,
+            at(150.0, 280.0),
+            at(150.0, 120.0),
+            |t, index| {
+                if index == rebuilt_at {
+                    before.set(pager.pixels());
+                    // A new connection above the pager gives it a new chain
+                    // node: its owner retires into a successor on the same
+                    // position.
+                    t.replace_root(framed(
+                        300.0,
+                        300.0,
+                        list_on_the_first_page_of_a_pager(&pager, &inner, &Probe::new()),
+                    ));
+                }
+                after.set(pager.pixels());
+            },
+        );
         assert!(
             before.get() > 0.0 && after.get() > before.get(),
             "{device:?}: the drag goes on moving the pager after the rebuild, {} then {}",
             before.get(),
             after.get()
         );
-        settle(&mut laid);
+        t.settle();
         assert!(
             on_a_page(pager.pixels()),
             "{device:?}: the release settles the successor on a page, at {}",
             pager.pixels()
         );
+        t.finish();
     }
 }
 
@@ -585,18 +573,18 @@ pub(crate) fn a_caught_ancestor_retired_mid_drag_is_settled_by_its_successor() {
 /// ancestor its settle: the release still lands the pager on a page, and the
 /// first failure is the one resumed (ADR-0127).
 pub(crate) fn a_panic_above_a_caught_ancestor_keeps_its_settle(device: Device) {
-    let (pager, inner, top, vsync) = (
+    let (pager, inner, top) = (
         ScrollController::new(),
         ScrollController::new(),
         Probe::new(),
-        Vsync::new(),
     );
-    let mut laid = mounted(
-        list_on_the_first_page_of_a_pager(&pager, &inner, &top, &vsync),
-        vsync,
+    let mut t = show(
+        300.0,
+        300.0,
+        list_on_the_first_page_of_a_pager(&pager, &inner, &top),
     );
     inner.jump_to(700.0).expect("no build is running");
-    laid.tick();
+    t.pump();
     let (steps, moved) = (Cell::new(0), pager.clone());
     top.set_pre(move |step| {
         if step.cause == ScrollCause::UserInput && moved.pixels() > 0.0 {
@@ -605,8 +593,8 @@ pub(crate) fn a_panic_above_a_caught_ancestor_keeps_its_settle(device: Device) {
         }
         Vec2::ZERO
     });
-    let failures = replay_contained(&mut laid, &slow(device, at(150.0, 250.0), at(150.0, 150.0)));
-    settle(&mut laid);
+    let failures = seq::slow_contained(&mut t, device, at(150.0, 250.0), at(150.0, 150.0));
+    t.settle();
     assert_eq!(
         failures,
         vec!["first participant failure".to_owned()],
@@ -618,6 +606,8 @@ pub(crate) fn a_panic_above_a_caught_ancestor_keeps_its_settle(device: Device) {
         pager.pixels()
     );
 
+    t.finish_unchecked("the contained panic poisoned the tester");
+
     // The pager's own listener fails while the pager publishes the one
     // remainder of the contact: the sequence still owes the pager its
     // settle. A touch whose moves stay under its slop until the last but one
@@ -625,25 +615,26 @@ pub(crate) fn a_panic_above_a_caught_ancestor_keeps_its_settle(device: Device) {
     if device != Device::Touch {
         return;
     }
-    let (pager, inner, top, vsync) = (
+    let (pager, inner, top) = (
         ScrollController::new(),
         ScrollController::new(),
         Probe::new(),
-        Vsync::new(),
     );
-    let mut laid = mounted(
-        list_on_the_first_page_of_a_pager(&pager, &inner, &top, &vsync),
-        vsync,
+    let mut t = show(
+        300.0,
+        300.0,
+        list_on_the_first_page_of_a_pager(&pager, &inner, &top),
     );
     inner.jump_to(700.0).expect("no build is running");
-    laid.tick();
+    t.pump();
     let (armed, moved) = (Rc::new(Cell::new(true)), pager.clone());
     let trigger = Rc::clone(&armed);
     let _listening = pager.listenable().listen(Rc::new(move || {
         let fails = moved.pixels() > 0.0 && trigger.replace(false);
         assert!(!fails, "first participant failure");
     }));
-    let script = drag(
+    let failures = seq::drag_contained(
+        &mut t,
         device,
         &[
             at(150.0, 250.0),
@@ -656,7 +647,6 @@ pub(crate) fn a_panic_above_a_caught_ancestor_keeps_its_settle(device: Device) {
         SAMPLE,
         Duration::from_millis(300),
     );
-    let failures = replay_contained(&mut laid, &script);
     assert_eq!(
         failures,
         vec!["first participant failure".to_owned()],
@@ -669,10 +659,11 @@ pub(crate) fn a_panic_above_a_caught_ancestor_keeps_its_settle(device: Device) {
         moved > 0.0 && !on_a_page(moved),
         "{device:?}: the one remainder moved the pager off its page, to {moved}"
     );
-    settle(&mut laid);
+    t.settle();
     assert_eq!(
         pager.pixels(),
         0.0,
         "{device:?}: and the release settles it on its page"
     );
+    t.finish_unchecked("the contained panic poisoned the tester");
 }

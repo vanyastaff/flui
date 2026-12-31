@@ -46,6 +46,24 @@ fn a_check_that_did_not_pass_says_why() {
             Some("the audit could not check 0 of its rules"),
         ),
         (
+            "audit.text_scale",
+            json!({ "verdict": "cannot_verify", "checked": ["text_cut"], "text_scales_not_checked": [
+                { "scale": 1.5, "reason": "the window did not settle" },
+                { "scale": 2.0, "reason": "the window did not settle" },
+            ] }),
+            Some("the audit could not judge the window at 2 of its text scales"),
+        ),
+        (
+            "audit.text_scale",
+            json!({ "verdict": "cannot_verify", "checked": ["text_cut"],
+                "not_checked": [{ "rule": "unreachable", "reason": "at 1: a region is unread" }],
+                "text_scales_not_checked": [{ "scale": 2.0, "reason": "the window did not settle" }] }),
+            Some(
+                "the audit could not judge the window at 1 of its text scales, nor check 1 of its \
+                 rules at the others",
+            ),
+        ),
+        (
             "app.reload",
             json!({ "outcome": "unchanged", "elapsed_ms": 4 }),
             None,
@@ -113,6 +131,26 @@ fn a_check_that_did_not_pass_says_why() {
             ] }),
             Some("the audit found 1 defect(s)"),
         ),
+        (
+            "references.accept",
+            json!({ "project": "/app", "done": [{ "id": "00000000000000a3", "reference": "a.png" }], "failed": [] }),
+            None,
+        ),
+        (
+            "references.refuse",
+            json!({ "project": "/app", "done": [{ "id": "00000000000000a3", "reference": "a.png" }], "failed": [
+                { "id": "00000000000000a2", "error": { "code": "not_found", "message": "no such change", "retry": "never" } },
+            ] }),
+            Some("the change 00000000000000a2 was not refused: no such change"),
+        ),
+        (
+            "references.accept",
+            json!({ "project": "/app", "done": [], "failed": [
+                { "id": "00000000000000a1", "error": { "code": "not_found", "message": "it is stale", "retry": "never" } },
+                { "id": "00000000000000a2", "error": { "code": "not_found", "message": "no such change", "retry": "never" } },
+            ] }),
+            Some("the change 00000000000000a1 was not taken: it is stale, and 1 more with it"),
+        ),
         ("window.list", json!({ "windows": [] }), None),
         ("perf.expect", judged("pass"), None),
         (
@@ -134,7 +172,12 @@ fn an_unreadable_answer_passes_no_check() {
         matches!(row.method().group(), "wait" | "audit")
             || matches!(
                 row.name,
-                "perf.expect" | "app.reload" | "app.explore" | "app.check"
+                "perf.expect"
+                    | "app.reload"
+                    | "app.explore"
+                    | "app.check"
+                    | "references.accept"
+                    | "references.refuse"
             )
     });
     for row in checks {

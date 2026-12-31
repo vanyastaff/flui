@@ -1,5 +1,5 @@
-//! Pages of GPU memory that hold the geometry of many cached paths: a shelf of pages for each kind
-//! of element, each page lent out in spans.
+//! Pages of GPU memory that hold the geometry of many cached paths and line meshes: a shelf of
+//! pages for each kind of element, each page lent out in spans.
 //!
 //! A page is made at one size and never grows or moves, so a path's spans
 //! stay where they were placed for as long as its cache entry lives and a
@@ -100,6 +100,8 @@ pub(crate) enum Held {
     /// The vertices of a mesh, `[f32; 2]` each.
     Positions,
     Indices,
+    /// The points of line meshes.
+    Points,
 }
 
 impl Held {
@@ -108,7 +110,7 @@ impl Held {
         match self {
             Self::Pieces => size_of::<TileSegment>() as u32,
             Self::Vertices => size_of::<TileVertex>() as u32,
-            Self::Positions => size_of::<[f32; 2]>() as u32,
+            Self::Positions | Self::Points => size_of::<[f32; 2]>() as u32,
             Self::Indices => size_of::<u32>() as u32,
         }
     }
@@ -118,7 +120,7 @@ impl Held {
     pub(crate) const fn first_capacity(self) -> u32 {
         match self {
             Self::Pieces => 2 * SHEET_WIDTH,
-            Self::Vertices | Self::Positions => 4096,
+            Self::Vertices | Self::Positions | Self::Points => 4096,
             Self::Indices => 8192,
         }
     }
@@ -134,7 +136,9 @@ impl Held {
     pub(crate) const fn largest_capacity(self) -> u32 {
         match self {
             Self::Pieces => self.largest_shared(),
-            Self::Vertices | Self::Positions | Self::Indices => (32 << 20) / self.each(),
+            Self::Vertices | Self::Positions | Self::Indices | Self::Points => {
+                (32 << 20) / self.each()
+            }
         }
     }
 
@@ -149,7 +153,7 @@ impl Held {
         Some(match self {
             // A sheet is whole rows.
             Self::Pieces => wanted.next_multiple_of(SHEET_WIDTH),
-            Self::Vertices | Self::Positions | Self::Indices => wanted,
+            Self::Vertices | Self::Positions | Self::Indices | Self::Points => wanted,
         })
     }
 
@@ -159,6 +163,7 @@ impl Held {
             Self::Vertices => "Path Tile Vertices",
             Self::Positions => "Path Mesh Positions",
             Self::Indices => "Path Indices",
+            Self::Points => "Line Mesh Points",
         }
     }
 }

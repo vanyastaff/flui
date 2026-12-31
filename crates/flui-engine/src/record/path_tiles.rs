@@ -35,7 +35,7 @@ pub(crate) mod stroke;
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec2, dvec2};
 
-pub(crate) use contours::TileScale;
+pub(crate) use contours::{DrawnLean, TileScale};
 
 /// The side of a tile, in tile units.
 pub(crate) const TILE: f64 = 4.0;
@@ -228,6 +228,10 @@ pub(crate) struct PathTiles {
     /// tile space: the box of its contours, grown by half the widest pixel
     /// box.
     pub(crate) bounds: [f32; 4],
+    /// The box of the contours in the path's own space, as many units to one of the path as
+    /// tile space has, `[left, top, right, bottom]`: that of [`Self::bounds`] but for half the
+    /// widest pixel box, where tile space does not lean.
+    pub(crate) contour: [f64; 4],
 }
 
 impl PathTiles {
@@ -236,6 +240,7 @@ impl PathTiles {
         self.indices.clear();
         self.segments.clear();
         self.bounds = [0.0; 4];
+        self.contour = [0.0; 4];
     }
 
     /// Has every pixel whole or empty.
@@ -271,7 +276,7 @@ impl PathTiler {
     ) -> Result<&mut PathTiles, TileRefusal> {
         contours::lay_out(path, scale, anchor, &mut self.edges)?;
         let even_odd = path.fill_type() == flui_painting::paint::PathFillType::EvenOdd;
-        self.cut(even_odd)
+        self.cut(even_odd, scale)
     }
 
     /// The tiles of `path` stroked by `stroke`, as [`Self::tiles`] of a fill.
@@ -285,11 +290,16 @@ impl PathTiler {
         let outline = self.strokes.outline(path, stroke, scale, anchor)?;
         contours::lay_out_commands(
             outline.iter().copied(),
-            |point| dvec2(point.x, point.y),
+            |point| scale.leaned(dvec2(point.x, point.y)),
             scale,
             &mut self.edges,
         )?;
-        self.cut(false)
+        self.cut(false, scale)
+    }
+
+    /// What the last cut that was not refused made.
+    pub(crate) const fn last(&mut self) -> &mut PathTiles {
+        &mut self.tiles
     }
 
     /// What outlines the strokes.
@@ -297,11 +307,24 @@ impl PathTiler {
         &mut self.strokes
     }
 
-    fn cut(&mut self, even_odd: bool) -> Result<&mut PathTiles, TileRefusal> {
+    fn cut(&mut self, even_odd: bool, scale: TileScale) -> Result<&mut PathTiles, TileRefusal> {
         self.binner.bin(&self.edges, even_odd, &mut self.tiles)?;
         if self.tiles.is_empty() {
             return Err(TileRefusal::Empty);
         }
+        self.tiles.contour = if scale.is_upright() {
+            let grown = f64::from(MAX_HALF_BOX);
+            let [left, top, right, bottom] = self.tiles.bounds.map(f64::from);
+            [left + grown, top + grown, right - grown, bottom - grown]
+        } else {
+            let (mut low, mut high) = (DVec2::INFINITY, DVec2::NEG_INFINITY);
+            // The contours are closed, so each point starts an edge.
+            for edge in &self.edges {
+                let at = scale.before_it_leans(edge.from);
+                (low, high) = (low.min(at), high.max(at));
+            }
+            [low.x, low.y, high.x, high.y]
+        };
         Ok(&mut self.tiles)
     }
 }

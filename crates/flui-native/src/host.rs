@@ -89,6 +89,8 @@ use crate::error::PlatformError;
 use crate::host_window::HostWindow;
 use crate::owner::OpenWindowError;
 use crate::platform::{AppHandler, Platform};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::storage::CacheFolder;
 use crate::storage::DataStore;
 use crate::text::TextInput;
 
@@ -538,6 +540,10 @@ pub trait Lifecycle<O> {
 pub trait Storage<O> {
     /// [`OwnerPlatform::data_store`](crate::OwnerPlatform::data_store).
     fn data_store(owner: &O, app: &AppDataDir) -> Option<DataStore>;
+
+    /// [`OwnerPlatform::cache_folder`](crate::OwnerPlatform::cache_folder).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn cache_folder(owner: &O, app: &AppDataDir) -> Option<CacheFolder>;
 }
 
 /// The positions [`Absent`] is named with.
@@ -816,6 +822,11 @@ impl<W: ?Sized> Chrome<W> for Absent<position::Chrome> {
 
 impl<O> Storage<O> for Absent<position::Storage> {
     fn data_store(_: &O, _: &AppDataDir) -> Option<DataStore> {
+        None
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn cache_folder(_: &O, _: &AppDataDir) -> Option<CacheFolder> {
         None
     }
 }

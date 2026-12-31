@@ -1323,6 +1323,31 @@ pub(crate) fn an_obscured_field_never_hands_its_real_text_to_the_render_object()
     t.finish();
 }
 
+/// Every widget of a password field prints its controller, and none of them, nor the controller
+/// alone, prints what was typed, its length or its selection.
+pub(crate) fn no_debug_output_of_a_field_holds_what_was_typed() {
+    use flui_widgets::{RawTextField, RawTextFormField};
+
+    let controller = TextEditingController::with_text("hunter2");
+    controller.set_selection(1, 6);
+    let of_another = TextEditingController::with_text("no");
+    assert_eq!(format!("{controller:?}"), format!("{of_another:?}"));
+
+    let printed: [&dyn std::fmt::Debug; 5] = [
+        &controller,
+        &EditableText::new(controller.clone(), FocusNode::with_debug_label("password"))
+            .obscure_text(true),
+        &RawTextField::new(controller.clone()).obscure_text(true),
+        &RawTextFormField::new(controller.clone()).obscure_text(true),
+        &RawTextFormField::with_initial_value("hunter2").obscure_text(true),
+    ];
+    for value in printed {
+        for text in [format!("{value:?}"), format!("{value:#?}")] {
+            assert!(!text.contains("hunter2"), "{text}");
+        }
+    }
+}
+
 /// A tap places the caret where it landed.
 ///
 /// The x is chosen from the field's own geometry rather than guessed: the
@@ -1721,7 +1746,7 @@ pub(crate) fn a_press_reentered_by_its_commit_is_not_a_second_contact() {
 /// selection stays collapsed at the down position.
 /// ```diff
 /// src/text/editable_text/pointer.rs
-/// -ctrl.select_to(source_anchor, to);
+/// -self.select(drag.unit, anchor.0, end);
 /// ```
 pub(crate) fn a_drag_selects_from_its_start_to_the_pointer() {
     let controller = TextEditingController::with_text("hello world");
@@ -3860,7 +3885,7 @@ pub(crate) fn enter_moves_the_focus_as_the_fields_enter_key_says() {
                 TextEditingController::with_text(text),
                 Rc::clone(&nodes[index]),
             )
-            .semantic_label("Field")
+            .semantic_label(["First", "Second", "Third"][index])
             .text_input(TextInputOptions::TEXT.enter_action(actions[index]));
             let submitted = Rc::clone(&submitted);
             match submit {
@@ -4151,7 +4176,7 @@ pub(crate) fn a_read_only_field_offers_no_value_to_assistive_technology() {
 /// the word modifier, by word; Shift extends the selection the same way. The
 /// field is flipped while mounted, so the keys follow its current direction.
 ///
-/// Red-check: map Left to the step toward the start whatever the direction,
+/// Red-check: map Left with Shift to the step toward the start whatever the direction,
 /// and a right-to-left row steps the wrong way.
 /// ```diff
 /// src/text/editable_text/key_handler.rs
@@ -4169,17 +4194,18 @@ pub(crate) fn arrow_keys_step_toward_the_side_of_the_line_they_name() {
     use flui_platform::input::keyboard::NamedKey;
     use flui_widgets::Directionality;
 
-    // From the start of "cd": a character toward the start is 2, toward the
-    // end 4; a word toward the start is 0, toward the end the start of "ef", 6.
-    const TEXT: &str = "ab cd ef";
-    const FROM: usize = 3;
-    let reached = |toward_start: bool, by_word: bool| match (toward_start, by_word) {
-        (true, false) => 2,
-        (false, false) => 4,
+    // Three words of two letters, the field's own way: from the start of the second a character
+    // toward the start is over the space, and a word on is the start of the third.
+    const LATIN: &str = "ab cd ef";
+    const HEBREW: &str = "\u{5D0}\u{5D1} \u{5D2}\u{5D3} \u{5D4}\u{5D5}";
+    // How many bytes a letter takes, and where the keys go from the second word.
+    let reached = |letter: usize, toward_start: bool, by_word: bool| match (toward_start, by_word) {
+        (true, false) => 2 * letter,
+        (false, false) => 3 * letter + 1,
         (true, true) => 0,
-        (false, true) => 6,
+        (false, true) => 4 * letter + 2,
     };
-    let controller = TextEditingController::with_text(TEXT);
+    let controller = TextEditingController::with_text(LATIN);
     let node = FocusNode::with_debug_label("arrowed field");
     let field = |direction: TextDirection| {
         Directionality::new(
@@ -4191,7 +4217,12 @@ pub(crate) fn arrow_keys_step_toward_the_side_of_the_line_they_name() {
     let _ = node.request_focus();
     harness.tick();
 
-    for direction in [TextDirection::Ltr, TextDirection::Rtl] {
+    for (direction, text, letter) in [
+        (TextDirection::Ltr, LATIN, 1),
+        (TextDirection::Rtl, HEBREW, 2),
+    ] {
+        let from = 2 * letter + 1;
+        controller.set_text(text);
         harness.swap_root(field(direction));
         harness.tick();
         for (key, code) in [
@@ -4208,7 +4239,7 @@ pub(crate) fn arrow_keys_step_toward_the_side_of_the_line_they_name() {
                     if shift {
                         modifiers |= Modifiers::SHIFT;
                     }
-                    controller.set_caret_byte_offset(FROM);
+                    controller.set_caret_byte_offset(from);
                     let event = KeyEvent::new(
                         KeyState::Down(KeyPress::First),
                         Key::Named(key),
@@ -4222,9 +4253,9 @@ pub(crate) fn arrow_keys_step_toward_the_side_of_the_line_they_name() {
                             .dispatch_key_event(&event)
                             .is_handled()
                     );
-                    let to = reached(toward_start, by_word);
+                    let to = reached(letter, toward_start, by_word);
                     let expected = if shift {
-                        FROM.min(to)..FROM.max(to)
+                        from.min(to)..from.max(to)
                     } else {
                         to..to
                     };

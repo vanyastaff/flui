@@ -9,7 +9,7 @@ use flui_foundation::geometry::DevicePixelRatio;
 use flui_foundation::{PresentationId, TextSizeRequest};
 use flui_painting::{
     RetiredTextSizingCohort, TextPreparationPendingError, TextSizing, TextSizingCohort,
-    TextSizingSource,
+    TextSizingKind, TextSizingSource,
 };
 use flui_rendering::{LayoutPremise, constraints::BoxConstraints, pipeline::PipelineOwner};
 use flui_view::__runtime::BuildPremise;
@@ -145,6 +145,8 @@ pub(crate) fn retained_sample(presentation: &PresentationState) -> Option<Retain
 pub(crate) struct TextPreparation {
     installed: Option<TextSizingSource>,
     replacement_barrier: bool,
+    /// How the text of the last layout a frame completed is sized; `None` before the first.
+    laid_out: Option<TextSizingKind>,
     pub(crate) segment: Option<SavedTextSegment>,
     seals: IdMint<NonZeroU64>,
     /// The last finished segment's attempt allocation, which the next
@@ -179,11 +181,10 @@ impl TextPreparation {
                 .as_ref()
                 .is_some_and(|segment| !matches!(segment.wait, Wait::Parked | Wait::Stalled { .. }))
     }
-    pub(crate) fn next_wake(&self) -> Option<Instant> {
-        match &self.segment.as_ref()?.wait {
-            Wait::InFlight { retry_at, .. } => Some(*retry_at),
-            _ => None,
-        }
+    /// How the text of the last layout a frame completed is sized: a policy set since is laid out by
+    /// the next frame, and a window that draws none keeps this one.
+    pub(crate) fn laid_out(&self) -> Option<TextSizingKind> {
+        self.laid_out
     }
     pub(crate) fn installed_policy(&self) -> Option<TextSizing> {
         self.installed.as_ref().map(TextSizingSource::policy)
@@ -200,6 +201,19 @@ fn accepts(presentation: &PresentationState, saved: &SavedTextSegment) -> bool {
         && presentation
             .widgets()
             .with_build_owner(|owner| owner.accepts_build_premise(&saved.build))
+}
+
+/// When the saved segment is served next without an answer: its receipt is lost or late. A segment
+/// its premises refuse has no such instant, since no export serves it
+/// ([`UiRuntime::take_text_sizing_frontiers`]): the next frame withdraws it, and a host that woke
+/// for it would wake again at once for as long as no frame runs.
+pub(crate) fn next_wake(presentation: &PresentationState) -> Option<Instant> {
+    let state = presentation.text_preparation.borrow();
+    let saved = state.segment.as_ref()?;
+    match &saved.wait {
+        Wait::InFlight { retry_at, .. } if accepts(presentation, saved) => Some(*retry_at),
+        _ => None,
+    }
 }
 
 /// A late observer can admit new input after retained compatibility was checked.
@@ -413,6 +427,19 @@ pub(crate) fn pending(
     registered
 }
 
+/// `presentation`'s frame succeeded: its layout stands at the sizing it was made with, which is
+/// kept for the reader of that layout, and its segment is finished.
+pub(crate) fn finish_laid_out(presentation: &PresentationState) {
+    {
+        let mut state = presentation.text_preparation.borrow_mut();
+        let laid_out = state.segment.as_ref().map(|segment| segment.policy.kind());
+        if laid_out.is_some() {
+            state.laid_out = laid_out;
+        }
+    }
+    finish(presentation);
+}
+
 pub(crate) fn finish(presentation: &PresentationState) {
     let Some(finished) = ({
         let mut state = presentation.text_preparation.borrow_mut();
@@ -431,7 +458,8 @@ pub(crate) fn finish(presentation: &PresentationState) {
 }
 
 impl UiRuntime {
-    /// Install one captured authority in both the render and inherited paths.
+    /// Install one captured authority in both the render and inherited paths: the host's read of
+    /// its user's setting, size by size. A scale emulated in the window stands over it.
     pub fn install_captured_text_sizing_for(
         &self,
         id: PresentationId,
@@ -449,7 +477,7 @@ impl UiRuntime {
             if state.installed.as_ref() == Some(&source) {
                 return true;
             }
-            state.installed = Some(source.clone());
+            state.installed = Some(source);
             state.replacement_barrier = true;
             state.outcome_moved();
             state.segment.take()
@@ -457,7 +485,8 @@ impl UiRuntime {
         presentation.pipeline().withdraw_layout();
         presentation.text_input().set_transaction_open(true);
         drop(retired);
-        let policy = source.policy();
+        // A scale emulated in the window stands over the source, which waits under it.
+        let policy = super::preferences::effective_sizing(presentation, None);
         let wake = presentation
             .pipeline()
             .with_mut(|owner| owner.set_text_sizing(policy.clone()));
@@ -474,7 +503,8 @@ impl UiRuntime {
         true
     }
 
-    /// Remove an exact installed producer and restore the accepted scalar fallback.
+    /// Remove an exact installed producer and restore the accepted scalar fallback, under a scale
+    /// emulated in the window.
     pub fn withdraw_captured_text_sizing_for(
         &self,
         id: PresentationId,
@@ -496,13 +526,9 @@ impl UiRuntime {
         presentation.pipeline().withdraw_layout();
         presentation.text_input().set_transaction_open(true);
         drop(retired);
-        let factor = self
-            .preferences
-            .borrow()
-            .as_ref()
-            .and_then(|snapshot| snapshot.values.text_scale())
-            .unwrap_or(1.0);
-        let policy = TextSizing::linear(factor).expect("BUG: accepted scalar fallback");
+        let host = (self.preferences.borrow().as_ref())
+            .map(|snapshot| std::sync::Arc::clone(&snapshot.values));
+        let policy = super::preferences::effective_sizing(presentation, host.as_deref());
         let wake = presentation
             .pipeline()
             .with_mut(|owner| owner.set_text_sizing(policy.clone()));

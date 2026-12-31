@@ -21,21 +21,21 @@
 | TP5 | `flui-view` и `flui-rendering`: `Recorder<V>`, `FrameRun::paint()` | сделана | `crates/flui-view/tests/recorder.rs` (`a_recorder_records_each_lifecycle_call_and_runs_its_hooks`) |
 | TP5a | Чтения кадра на уровне рендера, контракты каждого типа | сделана | `RenderReads`, `crates/flui-objects/tests/render_object_harness.rs` (`harness/frame_contracts.rs`) |
 | TP6 | `flui-material`: кнопки и элементы выбора | сделана | `crates/flui-material/tests/{elevated_button,icon_button,floating_action_button,checkbox,switch,radio,chip}.rs` без `lay_out`, `LaidOut`, `HeadlessHost` |
-| TP7 | `flui-material`: поверхности, чернила, списки, поля, тема, прогресс | частично | остальные файлы на `scenario::Tester`; нет: тесты в `ink_well.rs`, `ink_ripple.rs`, `text_field.rs`, `theme.rs`, `progress_indicator.rs`, `progress_variants.rs` |
-| TP8 | `flui-material`: навигация, диалоги, приложение, каркас | частично | `dialog.rs`, `show_dialog.rs`, `navigation_bar.rs` и др. на `scenario::Tester`; нет: тесты в `drawer.rs`, `gesture_alternatives.rs`, `material_app.rs`, `open_container.rs`, `page_transitions.rs`, `scaffold.rs`, `snack_bar.rs`, `tabs.rs` |
+| TP7 | `flui-material`: поверхности, чернила, списки, поля, тема, прогресс | сделана | `crates/flui-material/tests` без `lay_out`, `LaidOut`, `HeadlessHost` |
+| TP8 | `flui-material`: навигация, диалоги, приложение, каркас | сделана | `crates/flui-material/tests/{drawer,open_container,page_transitions}.rs` на `scenario::Tester` |
 | TP9 | `flui-widgets`: раскладка | частично | `wrap.rs`, `table.rs`, `composition.rs`, `layout_builder.rs` на `scenario::Tester`; нет: часть `stack_positioned.rs`, `overflow_probe.rs`, `directionality_dependency.rs` |
-| TP10 | `flui-widgets`: текст и редактирование | частично | `text.rs`, `toolbar_items.rs`, `text_field_widget.rs`, `selection_area_controller.rs` на `scenario::Tester`; нет: остаток `editable_text*.rs`, `selection_area*.rs`, `selection_menu.rs`, `context_menu_area.rs` |
-| TP11 | `flui-widgets`: прокрутка и сливеры | частично | `lazy_grid.rs`, `scrollbar.rs`, часть `scroll.rs`, `page_view.rs`, `nested_scroll.rs`; нет: остаток этих файлов и `reorderable_grid.rs`, `interactive_viewer.rs` и др. |
-| TP12 | `flui-widgets`: жесты и ввод | частично | `hit_slop.rs`, `absorb_pointer.rs`, `gesture_detector_advanced.rs`; нет: остаток `gesture_detector.rs`, `raw_button.rs`, `first_click.rs`, `pointer_vocabulary.rs`, `drag_and_drop.rs`, `listener.rs`, `touchpad_pan.rs`, `swipe_actions.rs` |
+| TP10 | `flui-widgets`: текст и редактирование | частично | `text.rs`, `toolbar_items.rs`, `text_field_widget.rs`, `selection_area_controller.rs` на `scenario::Tester`; нет: остаток `editable_text*.rs`, `selection_area*.rs`, `selection_menu.rs` |
+| TP11 | `flui-widgets`: прокрутка и сливеры | частично | `lazy_grid.rs`, `scrollbar.rs`, `scroll.rs`, `page_view*.rs`, `nested_scroll*.rs`, `refresh_indicator.rs`, `reorderable_grid.rs`, `interactive_viewer.rs`, `carousel.rs`, `snap_step.rs`, `list_wheel.rs`, `collapsing_header.rs`, `sliver_persistent_header.rs`; нет: названные ниже |
+| TP12 | `flui-widgets`: жесты и ввод | частично | `hit_slop.rs`, `absorb_pointer.rs`, `gesture_detector.rs`, `gesture_detector_advanced.rs`, `raw_button.rs`, `first_click.rs`, `pointer_vocabulary.rs`, `drag_and_drop.rs`, `listener.rs`, `touchpad_pan.rs`, `swipe_actions.rs`, `system_gesture_exclusion.rs`, `tap_region.rs`, `anchored_drag.rs`, `reorderable.rs`, `gesture_alternatives.rs`, `context_menu_area.rs`, `dismissible.rs` без одного теста; нет: остаток, названный ниже |
 | TP13 | `flui-widgets`: навигация и анимация | частично | `motion.rs` целиком, часть `implicit_animations.rs`, `transitions.rs`, `activity_indicator.rs` на `scenario::Tester`; нет: навигация (`navigator.rs`, `router.rs`, `hero*.rs`), остаток анимаций |
-| TP14 | `flui-widgets`: фокус, семантика, изображения | не начата | `focus.rs`, `semantics.rs`, `image*.rs`, `keyboard_focus/` на `lay_out` |
+| TP14 | `flui-widgets`: фокус, семантика, изображения | частично | `focus.rs`, `keyboard_focus/`, `keyboard_modifiers.rs`, `shortcuts.rs`, `actions.rs`, `action_outcome.rs`, `semantics.rs`, `collection_semantics.rs`, `screen_reader_reach.rs`, `spoken_language.rs` на `scenario::Tester`; нет: `image*.rs` и тесты, названные ниже |
 | TP15 | Цель `perf` в `flui-widgets` на `measure` | не начата | `crates/flui-widgets/tests/perf.rs` держит `const FRAME`, цель не зовёт `Tester::measure` |
 | TP16 | Доступность и движение, удаление `A11yQuery` | не начата | `A11yQuery` в `crates/flui-testing/src/a11y.rs` и `tests/a11y_query.rs` |
 | TP17 | `HeadlessHost`, `AppRun` и остальные пользователи | частично | `AppRun` в `crates/flui-app/src/testing/app_run.rs`, его сценарии `crates/flui-app/tests/app_run.rs`, доступ `flui::testing::app`; каталоги и `flui-sdk` на `Tester`, кроме названных в записи ADR-0400 в `docs/gaps.md`; `HeadlessHost` остаётся публичным стендом среды и контрактов платформы (`flui-runtime`, `flui-native`, `flui-system`, тесты нескольких окон); нет: половины хоста в `Unsettled` раннера |
-| TP18 | Драйвер и CLI: `Device`, удаление `Window`, `Element` | частично | клиент агента в `flui-cli` удалён, команды зовут `flui_driver::Driver` (`rg agent::client crates/flui-cli` пуст); `Tester::attach` над `Driver` и список на все цели: `crates/flui-driver/tests/device.rs` (`every_scenario_runs_over_the_drivers_connection`), `x11_desktop.rs` (`one_list_of_scenarios_runs_in_the_window_and_through_the_x_server`); тест из записанной сессии пишется сценарием `Tester` (`trace_generated`, `trace_generated_mounted`); `expect` и `expect_soft` удалены, общие сценарии драйвера (`tests/scenarios.rs`) идут через `Tester::attach_any`; нет: в `crates/flui-driver/src` остались `window.rs`, `compose.rs`, типа `Device` нет |
+| TP18 | Драйвер и CLI: `Driver` как соединение, удаление `Element` | сделано | клиент агента в `flui-cli` удалён, команды зовут `flui_driver::Driver` (`rg agent::client crates/flui-cli` пуст); `Tester::attach` над `Driver` и список на все цели: `crates/flui-driver/tests/device.rs` (`every_scenario_runs_over_the_drivers_connection`), `x11_desktop.rs` (`one_list_of_scenarios_runs_in_the_window_and_through_the_x_server`); тест из записанной сессии пишется сценарием `Tester` (`trace_generated`, `trace_generated_mounted`); `expect`, `expect_soft`, `Element` и `ElementLocator` удалены, действие в окне шлёт `Window::act`, `element.perform_action` ждёт свой элемент в приложении; `Launch::headless`, `Window` и имя `Driver` остаются (ADR-0400 §1); сценарии на дорожках Windows, macOS, Android, iOS и Chrome через `each`: `docs/gaps.md`, ADR-0400 |
 | TP19 | Двойники по швам | не начата | `ScriptedSink`, `HeadlessSink` и двойники окна на месте |
-| TP20 | Золотые снимки | частично | `crates/flui-painting/src/pixels/{golden,run}.rs`, шов `flui_layer::testing::Rasterize`, `Settled::golden` и `Settled::screenshot`, цели `golden` `flui-engine` и фасада (`tests/golden.rs`) с шагом CI; `flui test --goldens` и `--bless` (`crates/flui-cli/tests/cli_test_goldens.rs`); нет: цель `golden` `flui-material`, перенос `.snap` `flui-objects`, опыты E5 и E10 |
-| TP21 | Устойчивость: `strategy`, `model`, `proptest!` | частично | модель редактирования текста `crates/flui-widgets/tests/editing_model.rs` (без композиции: её ведёт только хранилище поля) и модель стека `Router` с оболочками и всплывающими окнами `crates/flui-widgets/tests/router_model.rs` и охраной переходов (без блокировщиков и веток); нет: модулей `strategy` в китах, `flui_testing::model` над `Tester`, ночной фаззинг-цели |
+| TP20 | Золотые снимки | частично | `crates/flui-painting/src/pixels/{golden,run}.rs`, шов `flui_layer::testing::Rasterize`, `Settled::golden` и `Settled::screenshot`, цели `golden` `flui-engine` и фасада (`tests/golden.rs`) с шагом CI; `flui test --goldens` и `--bless` (`crates/flui-cli/tests/cli_test_goldens.rs`); каталог Material (12 листов) и Cupertino (3) в двух темах в цели фасада (`tests/material_sheets.rs`, `tests/cupertino_sheets.rs`); нет: перенос `.snap` `flui-objects`, опыты E5 и E10 |
+| TP21 | Устойчивость: `strategy`, модели, `proptest!` | частично | модель редактирования текста `crates/flui-widgets/tests/editing_model.rs` (без композиции: она в модели поля ввода) и модель стека `Router` с оболочками, всплывающими окнами, охраной переходов и блокировщиками `crates/flui-widgets/tests/router_model.rs`, модель вкладок `Branches` `crates/flui-widgets/tests/branches_model.rs`, модель ленивых списков и сетки `crates/flui-widgets/tests/list_model.rs`, модель вложенных `GestureDetector` `crates/flui-widgets/tests/gesture_model.rs`, модель поля ввода между методом ввода, клавишами и приложением `crates/flui-widgets/tests/field_model.rs`, модель дерева фокуса `crates/flui-interaction/tests/focus_model.rs`, модель перетаскивания между карточками и приёмниками `crates/flui-widgets/tests/drag_model.rs`, модель списка с перестановкой строк `crates/flui-widgets/tests/reorder_model.rs`, модель выделения текста `crates/flui-widgets/tests/selection_model.rs` и модель страниц `PageView` `crates/flui-widgets/tests/pages_model.rs`; все одиннадцать и журнал композиции ночью проходят в 64 раза больше сценариев (задание `models` в `fuzz.yml`); модуль `strategy` в ките `flui-rendering` (ограничения бокса; три контракта каждого типа на случайных ограничениях, `any_constraints.rs`); в китах `flui-foundation` и `flui-painting` модуля нет, пока его некому использовать; общего типажа `Model` не будет: то, что у двенадцати моделей общее, уже держит `flui_foundation::testing::goals` |
 | TP22 | Умолчания и удаление старых форм | не начата | `lay_out`, `LaidOut`, `A11yQuery`, `control_cost.rs`, `replay.rs` на месте |
 
 Разделы и подтверждения сделанных задач лежат в этом файле на коммите 0afed8f:
@@ -55,8 +55,7 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
 - Старые формы, которые уходят: `lay_out` и все `lay_out_*`, `LaidOut`, `Harness`,
   `harness::mount*`, `dispatch_pointer_*`, `PointerScript` и его четыре построителя,
   `find_by_render_type` и его `try_`/`find_all_` формы, `A11yQuery`, `ProbeRoot`,
-  `ScriptedSink`, `HeadlessSink`, `pump_report`; `Window`, `ElementLocator`, `Element`
-  драйвера с TP18.
+  `ScriptedSink`, `HeadlessSink`, `pump_report`.
   Форма получает `#[deprecated(note = "use …")]` в том PR, где на `main` есть её замена; до
   этого её строка в `docs/gaps.md` называет, чего замене не хватает. Ещё не перенесённый модуль
   тестов несёт на строке `mod`, а где модуля нет (бенч, модульный тест в `src/`) на самом
@@ -103,45 +102,12 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
 - **Проверка:** счётчик использований из правил по `crates/flui-cupertino` = 0 (держится);
   `FLUI_PERF_BASELINE=check` по правилу E2.
 
-### TP6–TP8. `flui-material`: остаток
+### TP6–TP8. `flui-material`
 
-- **Проверка:** nextest `-p flui-material`; счётчик использований из правил по крейту равен
-  числу мест, ждущих названного чтения; perf по правилу E2.
-- **TP7, остались на `lay_out`** (документ каждого теста называет недостающее чтение):
-  - `ink_well::a_well_with_its_painter_attached_follows_its_states_without_rebuilding` (сборки
-    кадра, который доставляет событие указателя; `Frame::report` отчитывает кадры последнего
-    хода часов);
-  - `text_field::replacing_and_unmounting_the_field_withdraws_its_node_subscription` (ожидающие
-    внешние сборки и узел в корневой области фокуса);
-  - `text_field::the_field_carries_its_label_hint_and_error_for_assistive_technology` (у `Node`
-    нет placeholder, invalid, required и live);
-  - `text_field::the_text_input_reaches_the_text_store` (активное хранилище текста);
-  - `theme::retained_theme_roles_paint_distinct_numeric_sizing_answers` (`TextSizing` по
-    профилю);
-  - `ink_ripple::a_well_without_a_frame_clock_shows_the_pressed_layer`, случай `detached scope`
-    в `progress_indicator::initially_inactive_loading_stays_visible_without_a_percentage` и часть
-    «без тикающей области» в `progress_variants::loading_indicator_stands_still` (окно
-    тестера всегда ставит свои часы кадров);
-  - `progress_indicator::indeterminate_bars_follow_the_published_timing` (второй реестр кадров
-    на часах своего начала);
-  - `progress_variants::circular_determinate_arcs` (числовое значение узла и его максимум).
-- **TP8, остались на `lay_out`:**
-  - `material_app::two_presentations_resolve_different_themes_simultaneously` и
-    `material_app::contrast_selects_authored_themes_in_a_retained_app` (у окна тестера нет
-    яркости платформы и смены размера);
-  - `snack_bar::a_shown_snack_bar_is_announced_as_a_polite_status` (у `Node` нет live);
-  - `gesture_alternatives::the_end_tabs_have_no_step_beyond_them` и
-    `gesture_alternatives::replacing_the_controller_moves_the_pager_and_bar_to_the_new_one`
-    (тестер не читает и не вызывает custom actions узла);
-  - `tabs::a_tab_is_one_node_that_takes_its_contents_and_their_actions` (нет действия фокуса
-    доступности и чтения менеджера фокуса);
-  - `drawer::grabbing_a_closing_drawer_preserves_its_panel` (снятие регистрации тикера ящика;
-    `Settled::ticking` видит идущие тикеры, а не зарегистрированные) и
-    `drawer::drawer_slides_without_rebuilding_per_frame` (сборки кадра, который доставляет
-    движение указателя);
-  - `page_transitions.rs` и `open_container.rs` (альфа, с которой страница и закрытое
-    содержимое композитятся: `Frame::draw_list` ставит команду через слои без их
-    непрозрачности).
+- **Проверка:** nextest `-p flui-material`; счётчик использований из правил по крейту = 0
+  (держится); perf по правилу E2.
+- Проверка жестов без замены (`flui_testing::gesture_alternatives`) ведёт каждый путь на своём
+  `Tester` и берёт жест как `ActionSequence` (держится `crates/flui-testing/tests/gesture_alternatives.rs`).
 
 ### TP9–TP14. `flui-widgets`: остаток
 
@@ -156,36 +122,25 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
   время ввода, лупа: виды слоёв, тактильная отдача, выделение текста в дереве доступности);
   `editable_text_platform_selection.rs`, `editable_text_clipboard.rs` и 42 теста
   `editable_text.rs` (хост ввода и текстовое хранилище в `TestWindow`, события IME, буфер
-  обмена и первичное выделение, ответ «клавиша поглощена» у `press_keys`, чтение внутренних
+  обмена и первичное выделение, чтение внутренних
   размеров, предки картинки в дереве слоёв); остатки `selection_area_input.rs`,
-  `selection_area_handles.rs`, `selection_area_menu.rs`, `selection_menu.rs`,
-  `context_menu_area.rs` (буфер обмена, действия узла `ShowContextMenu` и `Click`, хуки сбоя,
-  паника шага, преобразования слоёв, `SignalProbe`, таблица `flui_testing::gesture_alternatives`)
+  `selection_area_handles.rs`, `selection_area_menu.rs`, `selection_menu.rs`
+  (буфер обмена, действия узла `ShowContextMenu` и `Click`, хуки сбоя,
+  паника шага, преобразования слоёв, `SignalProbe`)
   и весь `selection_area.rs` (дерево AccessKit, текст узла, `SetTextSelection`, первичное
   выделение).
-- **TP11, остались на старой форме:** `page_view.rs` (ответ менеджера фокуса, действия узла),
-  `page_view_events.rs` (паника в обратном вызове, семантическое действие прокрутки),
-  `sliver_persistent_header.rs` (замена `Vsync` окна), `animated_list.rs` (прозрачность строки
+- **TP11, остались на старой форме:** `animated_list.rs` (прозрачность строки
   как произведение, переопределение движения, паника при сбросе элемента), `lazy_list.rs`
-  (бюджет проходов полосы, размер не размещённого элемента), `carousel.rs` (номер в наборе,
-  порядок узлов, фокус вспомогательной технологии), `nested_scroll.rs` (прокрутка по направлению
-  у узла по идентификатору, ответ менеджера фокуса, перехват паники по шагам, владелец
-  платформенного перетаскивания), `refresh_indicator.rs` (действие узла по идентификатору,
-  таблица соответствия), 18 тестов `scroll.rs` (диапазон прокрутки и флаг скрытого узла, замена
-  `Vsync`, второе устройство ввода, колёсико в щелчках и страницах, пальцы на трекпаде без
-  движения, граф сигналов), остальные файлы прокрутки и жестов.
-- **TP12, остались на старой форме:** `first_click.rs` (отметка первого клика), `raw_button.rs`,
-  `pointer_vocabulary.rs`, `drag_and_drop.rs` (вибрация, курсор, перетаскивание ОС, действия
-  доступности узла); части `listener.rs`, `touchpad_pan.rs` (свайп тремя пальцами),
-  `swipe_actions.rs`, `gesture_detector.rs` (`PanZoom`, события с заданным временем,
-  `SignalProbe`, паника шага), `anchored_drag.rs` (`Increment` и `Decrement`, клавиши, тактильная
-  отдача, проверка попадания), `collapsing_header.rs` (`ScrollUp` и `ScrollDown`, коэффициент
-  пикселей окна).
+  (бюджет проходов полосы, размер не размещённого элемента).
+- **TP12, остались на старой форме:** `dismissal_updates_follow_owner_lifetime` в `dismissible.rs`
+  (свой обратный вызов после кадра рядом с обновлениями, паника позднего деструктора).
 - **TP13, остались на старой форме:** `navigator.rs`, `router.rs`, `hero*.rs`,
   `page_route.rs`, `transition_route.rs`, часть `implicit_animations.rs`, `transitions.rs` и
   `activity_indicator.rs` (строки, которые ведут контроллер на реестре, принадлежащем тесту).
-- **TP14:** фокус, семантика и изображения (`focus.rs`, `semantics.rs`, `keyboard_focus/`,
-  `collection_semantics.rs`, `image*.rs` и соседние файлы) целиком на старой форме.
+- **TP14, остались на старой форме:** 8 тестов `semantics.rs` (обновления, которые окно отдаёт
+  платформе по одному, прозрачность слоя, исчерпание номеров узлов, коэффициент
+  пикселей у владельца конвейера, паника подписчика журнала), по одному в `focus.rs` (сбой запроса
+  кадра) и `tab_order.rs` (снятая раскладка) и все `image*.rs`.
 
 ### TP15. Цель `perf` в `flui-widgets`
 
@@ -218,23 +173,18 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
 
 ### TP18. Драйвер и CLI
 
-- **Что:** `Driver` становится `Device: Connection`; `Window`, `ElementLocator`, `Element`,
-  `Launch::headless`, `compose.rs` (кроме сборки жеста для пути `os`),
-  `scenario.rs`, `steps.rs`, закрытый `trait Connection`, `in_process.rs` и фича `headless`
-  удалены; методы только устройства (`perform_via`, `os_tree`, `release_input`, пиксельные
-  предикаты) остаются у `Device`; кодек PNG уходит в фичу `codec` `flui-painting` рядом с фичей
-  `decode` и её границей размера, метрика и хранилище эталонов в её фичу `pixels`, дорожки,
-  трасса и снятие кадров драйвера зовут их, инварианты `pixels::Baselines` и `pixels::codec`
-  переезжают из `crates/flui-driver/ARCHITECTURE.md` в `flui-painting`; команды `flui-cli`,
-  которые зовут `Driver`, получают `Device`; нативным раннерам, ещё не
-  собирающим половину хоста, заводится пункт в `docs/gaps.md` и строка в
-  `crates/flui-native/platform-parity.toml`; `scenarios::gallery` и остальные сценарии драйвера
-  переносятся в `scenarios!`, а первый пример получает цель `device`, которую ночные
-  платформенные прогоны запускают через `each::<Device>`. Спека `flui-driver` правится тем же PR.
-- **Проверка:** nextest драйвера, CLI и `flui-painting` с тестом живого агента;
-  `rg -w 'ElementLocator' --glob '*.rs'` и `rg 'Launch::headless' --glob '*.rs'` = 0;
-  `cargo heli tree -p flui-driver -e normal` не называет `flui-testing`; compile-fail на `pump_for`
-  у `Tester<Device>`; прогон цели `device` на Linux в CI-образе, ссылка в теле PR.
+- **Что:** `Driver` реализует `Connection`; `Element`, `ElementLocator`, `expect` и `expect_soft`
+  удалены, сценарии драйвера идут через `Tester`; команды `flui-cli`, которые говорили своим
+  клиентом, зовут `Driver`.
+- **Остаётся нарочно:** имя `Driver` (переименование ничего не даёт), чтения окна (`window.rs`),
+  `compose.rs` (его зовут CLI, MCP и путь `os`), запуск в памяти (`Launch::headless`, фича
+  `headless`, `in_process.rs`): исследование приложения и тесты, которые оно пишет, запускают
+  приложение десятки раз на виртуальных часах. Кодек PNG и метрика остаются в драйвере, пока у
+  них один потребитель.
+- **Ушло в `docs/gaps.md` (ADR-0400):** список `scenarios!` на дорожках Windows, macOS, Android,
+  iOS и Chrome и цель `device` у пакета с примером.
+- **Проверка:** nextest драйвера и CLI с тестом живого агента; `rg expect_soft crates/flui-driver/src`
+  пуст.
 
 ### TP19. Двойники
 
@@ -248,12 +198,11 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
 
 - **Построено:** хранилище и метрика эталонов `crates/flui-painting/src/pixels/golden.rs`,
   цель `golden` `flui-engine` с `crates/flui-engine/tests/goldens/goldens.toml`.
-- **Осталось:** шов `golden::Rasterize` (объявлен в `flui_layer::testing`, кит его
-  реэкспортирует: ADR-0400 §6), который реализует фича `testing` `flui-engine`, а фича `golden`
-  фасада соединяет их; `Settled::golden`; цель `golden` в `flui-material`, около 30 снимков,
-  шаг в задании `test` рядом с readback на Vulkan; `flui test --goldens`; два снимка `.snap`
-  `flui-objects` становятся текстовыми снимками того же держателя (шесть снимков сгенерированных
-  файлов `flui-cli` остаются как есть).
+  Шов `golden::Rasterize` (ADR-0400 §6), `Settled::golden`, `flui test --goldens` и `--bless`,
+  шаг CI. 30 снимков каталогов Material и Cupertino листами в цели `golden` фасада: отдельная цель
+  каталога требовала бы движка в его dev-зависимостях, а фасад их уже соединяет.
+- **Осталось:** два снимка `.snap` `flui-objects` становятся текстовыми
+  снимками того же держателя (шесть снимков сгенерированных файлов `flui-cli` остаются как есть).
 - **Опыт:** E5, E10.
 - **Проверка:** несовпадение пишет diff; упавший прогон ничего не переснимает; адаптер, который
   отличается от названного, даёт `CannotVerify`; compile-fail на `golden` вне
@@ -261,9 +210,9 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
 
 ### TP21. Устойчивость
 
-- **Что:** модули `strategy` в китах `flui-foundation`, `flui-painting`, `flui-rendering`; `model`;
+- **Что:** модули `strategy` в китах `flui-foundation`, `flui-painting`, `flui-rendering`;
   32 блока `proptest!` на общих стратегиях; первые модели на редактировании текста и стеке
-  `Router`; та же модель как ночная фаззинг-цель.
+  `Router`; ночью те же модели проходят в 64 раза больше сценариев.
 - **Проверка:** подложенный дефект воспроизводится по напечатанному зерну и сжимается за 1 024
   прогона.
 

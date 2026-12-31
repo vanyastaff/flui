@@ -53,9 +53,9 @@ pub trait ErasedLayoutContext<P: Protocol> {
     /// context asserts in a debug build that it is its own.
     fn parent_data_type_id(&self) -> Option<std::any::TypeId>;
 
-    /// Whether a descendant's layout was degraded during this node's pass, at any depth: a
+    /// How many layouts of descendants were degraded in this node's pass so far, at any depth: a
     /// failure turned into a stand-in, or a poisoned node that served its stand-in.
-    fn descendant_layout_degraded(&self) -> bool;
+    fn descendant_failures(&self) -> u64;
 
     /// Marks this node's pass as provisional: a layout builder whose child is built later in this
     /// frame. An enclosing viewport publishes no scroll dimensions from such a pass.
@@ -162,8 +162,8 @@ impl<P: Protocol> ErasedLayoutContext<P> for LeafLayoutContext<'_, P> {
         None
     }
 
-    fn descendant_layout_degraded(&self) -> bool {
-        false
+    fn descendant_failures(&self) -> u64 {
+        0
     }
 
     fn note_provisional_layout(&mut self) {
@@ -211,10 +211,10 @@ impl<'ctx> DegradationProbe<'ctx> {
         }
     }
 
-    /// Whether the counter moved since the probe was taken.
+    /// How far the counter moved since the probe was taken.
     #[must_use]
-    pub(crate) fn degraded(&self) -> bool {
-        self.events.get() > self.baseline
+    pub(crate) fn count(&self) -> u64 {
+        self.events.get() - self.baseline
     }
 }
 

@@ -5,16 +5,6 @@
 //! technology reads, and the menu's long press handing its contact to a drag.
 //! Its rows of the input-path matrix sit with the other behavioural widgets'
 //! in `gesture_alternatives`.
-//!
-//! The placement from a pointer, the keys inside the menu, the unmounting of
-//! the area, the reading direction and colour of the labels and the hand-off to a drag run
-//! on the scenario `Tester`. The rest keep the widget harness for a read or
-//! verb the tester lacks, which the `Harness` entry of `docs/gaps.md` lists:
-//! `assistive_technology_reads_a_menu_of_menu_items` and
-//! `a_missing_navigator_is_reported` send a node an action; `escape_and_an_outside_tap_close_the_menu_and_restore_focus`
-//! reads the focus through a node's custom actions;
-//! `a_panicking_item_leaves_no_menu_open` takes a panic out of a step;
-//! the matrix rows are built on the harness by `flui_testing::gesture_alternatives`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -25,17 +15,16 @@ use flui_foundation::geometry::{EdgeInsets, Offset};
 use flui_interaction::drag::{DragItem, DragTrigger};
 use flui_painting::styling::Color;
 use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
-use flui_platform::input::pointer::PointerButton;
 use flui_platform::{EventTime, KeyboardPlacement, SoftKeyboard, TargetPlatform, WindowInsets};
 use flui_protocol::geometry::{LogicalPoint, LogicalRect};
-use flui_protocol::input::PointerButton as WireButton;
+use flui_protocol::input::{ActionSequence, PointerButton};
 use flui_protocol::locator::Locator;
 use flui_protocol::wire::{ActionName, Role as WireRole};
 use flui_testing::a11y::{A11yRect, A11yTree, Action, ActionRequest, Role, TreeId};
 use flui_testing::gesture_alternatives::{
     AlternativesSubject, GestureAlternativesCheck, assert_gesture_alternatives,
 };
-use flui_testing::replay::{MouseScript, PointerScript};
+use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::tree::nodes_below_window;
 use flui_testing::scenario::{Find, TestWindow, Tester, WindowSpec, find};
 use flui_testing::widgets::SharedSignal;
@@ -50,8 +39,8 @@ use flui_widgets::{
     Positioned, SingleActivator, SizedBox, Stack, WidgetsApp,
 };
 
+use crate::common::in_window;
 use crate::common::paragraphs::paragraph_with;
-use crate::common::{LaidOut, lay_out, tight};
 use flui_testing::scenario::HeldPointer;
 
 /// Delete the message.
@@ -213,67 +202,59 @@ impl Scene {
             Actions::new(Self::area()).action(CallbackAction::new(move |_ctx, _: &Delete| {
                 delete.borrow_mut().push(DELETE);
             }));
-        let mut laid = lay_out(flui_widgets::WidgetsApp::new(home), tight(400.0, 300.0));
-        laid.enable_semantics();
-        laid.pump();
-        Mounted { laid, log }
+        let mut t = in_window(flui_widgets::WidgetsApp::new(home), 400, 300);
+        t.pump();
+        Mounted { t, log }
     }
 
     /// The scene mounted in a 400 × 300 window, semantics on.
     fn mount(self) -> Mounted {
         let shown = SharedSignal::new(true);
         let (view, log) = self.view(&shown);
-        let mut laid = lay_out(view, tight(400.0, 300.0));
-        laid.enable_semantics();
-        laid.pump();
-        Mounted { laid, log }
+        let mut t = in_window(view, 400, 300);
+        t.pump();
+        Mounted { t, log }
     }
+}
+
+/// The secondary button of a mouse pressed at `at` and let go.
+fn secondary_click(at: Offset<f64>) -> Pointer {
+    Pointer::mouse(LogicalPoint::new(at.dx, at.dy))
+        .press(PointerButton::Secondary)
+        .release(PointerButton::Secondary)
 }
 
 /// A mounted scene.
 struct Mounted {
-    laid: LaidOut,
+    t: Tester,
     log: Log,
 }
 
 impl Mounted {
-    fn tree(&self) -> A11yTree {
-        self.laid.a11y_tree().expect("semantics enabled")
+    fn tree(&mut self) -> A11yTree {
+        self.t.platform().accessibility_tree()
     }
 
     fn settle(&mut self) {
         for _ in 0..4 {
-            self.laid.pump_for(Duration::from_millis(16));
+            self.t.pump_for(Duration::from_millis(16));
         }
     }
 
-    fn replay(&mut self, script: &PointerScript) {
-        self.laid.replay(script);
+    fn play(&mut self, pointer: Pointer) {
+        self.t.perform(&Gesture::new().pointer(pointer).build());
         self.settle();
     }
 
     fn secondary_click(&mut self, at: Offset<f64>) {
-        let click = MouseScript::new("secondary click")
-            .press_button(at, PointerButton::SECONDARY)
-            .wait(Duration::from_millis(16))
-            .release()
-            .build()
-            .expect("the click releases its button");
-        self.replay(&click);
+        self.play(secondary_click(at));
     }
 
     fn click(&mut self, at: Offset<f64>) {
-        let click = MouseScript::new("click")
-            .press(at)
-            .wait(Duration::from_millis(16))
-            .release()
-            .build()
-            .expect("the click releases its button");
-        self.replay(&click);
+        self.play(Pointer::mouse(LogicalPoint::new(at.dx, at.dy)).down().up());
     }
 
     fn key(&mut self, key: NamedKey) {
-        let manager = self.laid.focus_manager();
         for state in [KeyState::Down(KeyPress::First), KeyState::Up] {
             let event = KeyEvent::new(
                 state,
@@ -281,7 +262,7 @@ impl Mounted {
                 Code::Unidentified,
                 EventTime::from_nanos(0),
             );
-            let _ = manager.dispatch_key_event(&event);
+            let _ = self.t.platform().key(event);
         }
         self.settle();
     }
@@ -306,8 +287,9 @@ impl Mounted {
                 .expect("the row offers ShowContextMenu")
                 .id()
         };
-        self.laid
-            .invoke_semantics_action(ActionRequest {
+        self.t
+            .platform()
+            .accessibility_action(ActionRequest {
                 action: Action::ShowContextMenu,
                 target_tree: TreeId::ROOT,
                 target_node: row,
@@ -317,7 +299,7 @@ impl Mounted {
         self.settle();
     }
 
-    fn focus_is_on_row(&self) -> bool {
+    fn focus_is_on_row(&mut self) -> bool {
         self.tree().focus().is_some_and(|node| {
             node.raw()
                 .custom_actions()
@@ -326,20 +308,20 @@ impl Mounted {
         })
     }
 
-    fn focused_label(&self) -> Option<String> {
+    fn focused_label(&mut self) -> Option<String> {
         self.tree()
             .focus()
             .and_then(|node| node.label().map(str::to_owned))
     }
 
     /// The open menu's window bounds; `None` while no menu is open.
-    fn menu(&self) -> Option<A11yRect> {
+    fn menu(&mut self) -> Option<A11yRect> {
         let tree = self.tree();
         let menu = tree.find(Role::Menu).ok()?;
         tree.window_bounds(&menu)
     }
 
-    fn item(&self, label: &str) -> A11yRect {
+    fn item(&mut self, label: &str) -> A11yRect {
         let tree = self.tree();
         let item = tree
             .find_by_role_and_label(Role::MenuItem, label)
@@ -347,7 +329,7 @@ impl Mounted {
         tree.window_bounds(&item).expect("the item has bounds")
     }
 
-    fn item_center(&self, label: &str) -> Offset<f64> {
+    fn item_center(&mut self, label: &str) -> Offset<f64> {
         let bounds = self.item(label);
         Offset::new(
             f64::midpoint(bounds.x0, bounds.x1),
@@ -356,7 +338,7 @@ impl Mounted {
     }
 
     /// Whether assistive technology reaches the row.
-    fn row_is_reachable(&self) -> bool {
+    fn row_is_reachable(&mut self) -> bool {
         self.tree().nodes().any(|node| {
             node.raw()
                 .custom_actions()
@@ -401,9 +383,9 @@ impl Live {
 
     fn secondary_click(&mut self, at: LogicalPoint) {
         let mouse = HeldPointer::mouse();
-        mouse.press_button(&mut self.t, at, WireButton::Secondary);
+        mouse.press_button(&mut self.t, at, PointerButton::Secondary);
         self.t.pump_for(Duration::from_millis(16));
-        mouse.release_button(&mut self.t, WireButton::Secondary);
+        mouse.release_button(&mut self.t, PointerButton::Secondary);
         self.settle();
     }
 
@@ -529,6 +511,11 @@ fn assert_placed(name: &str, menu: (f64, f64, f64, f64), expected: Edges) {
 ///
 /// Red-check: grow the menu the same way whatever the reading direction
 /// (the right-to-left row grows rightwards from the click).
+/// ```diff
+/// src/popup_menu.rs
+/// -        let mut anchor = PageAnchor::new(anchor, menu_placement(), self.direction);
+/// +        let mut anchor = PageAnchor::new(anchor, menu_placement(), TextDirection::Ltr);
+/// ```
 pub(crate) fn the_menu_opens_where_the_pointer_points() {
     let rows: [(&str, Scene, Trigger, Edges); 7] = [
         (
@@ -615,6 +602,17 @@ fn menu_height() -> f64 {
 /// Red-check: place the menu in the whole overlay (the first row opens
 /// under the click); shrink it to the roomier side (the second row's menu
 /// is shorter).
+/// ```diff
+/// src/overlay/placement.rs
+/// -        self.area
+/// -            .within(Rect::from_ltwh(0.0, 0.0, size.width, size.height))
+/// +        Rect::from_ltwh(0.0, 0.0, size.width, size.height)
+/// ```
+/// ```diff
+/// src/popup_menu.rs
+/// -        .no_fit(NoFit::Overlap)
+/// +        .no_fit(NoFit::Shrink)
+/// ```
 pub(crate) fn the_menu_keeps_clear_of_the_safe_area_and_overlaps_on_the_roomier_side() {
     let height = menu_height();
 
@@ -700,6 +698,11 @@ fn an_inset_navigator_does_not_deduct_a_safe_area_it_does_not_reach() {
 ///
 /// Red-check: place the menu afresh on each layout (it goes under the click
 /// at the first growth).
+/// ```diff
+/// src/overlay/placement.rs
+/// -            self.memory.0.get(),
+/// +            None,
+/// ```
 pub(crate) fn the_menu_keeps_its_side_until_its_preferred_side_has_room_to_spare() {
     let height = menu_height();
     let click = (height + 50.0).round();
@@ -734,6 +737,11 @@ pub(crate) fn the_menu_keeps_its_side_until_its_preferred_side_has_room_to_spare
 ///
 /// Red-check: give each build of the menu a new memory (it goes back under
 /// the row at the first lowering of the keyboard).
+/// ```diff
+/// src/navigator/anchored_page.rs
+/// -            self.memory.clone(),
+/// +            PlacementMemory::new(),
+/// ```
 pub(crate) fn the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes() {
     let docked = |bottom: f64| {
         WindowInsets::ZERO.with_keyboard(
@@ -823,6 +831,10 @@ pub(crate) fn the_menu_opens_below_the_row_for_assistive_technology() {
 /// Red-check: bind no End key in the menu (the focus stays on Delete after
 /// it). Down and Up are also moved by the default focus traversal, so only Home
 /// and End pin the menu's own keys.
+/// ```diff
+/// src/popup_menu.rs
+/// -            (NamedKey::End, MenuStep::Last),
+/// ```
 pub(crate) fn arrow_keys_home_and_end_move_between_items() {
     let mut live = Scene::new().live();
     live.secondary_click(LogicalPoint::new(150.0, 25.0));
@@ -909,6 +921,10 @@ pub(crate) fn escape_and_an_outside_tap_close_the_menu_and_restore_focus() {
 /// routes afterwards.
 ///
 /// Red-check: leave the menu open when its area unmounts (it stays).
+/// ```diff
+/// src/context_menu.rs
+/// -        self.session.close_current();
+/// ```
 pub(crate) fn the_menu_closes_when_its_area_unmounts() {
     let mut live = Scene::new().live();
     live.secondary_click(LogicalPoint::new(150.0, 25.0));
@@ -933,24 +949,25 @@ pub(crate) fn the_menu_closes_when_its_area_unmounts() {
 /// warning, not a silent no-op.
 pub(crate) fn a_missing_navigator_is_reported() {
     let ((), log) = flui_testing::log_capture::capture(|| {
-        let mut laid = lay_out(Scene::area(), tight(400.0, 300.0));
-        laid.enable_semantics();
-        laid.pump();
+        let mut t = in_window(Scene::area(), 400, 300);
+        t.pump();
         let row = {
-            let tree = laid.a11y_tree().expect("semantics enabled");
+            let tree = t.platform().accessibility_tree();
             tree.nodes()
                 .find(|node| node.supports_action(Action::ShowContextMenu))
                 .expect("the row offers ShowContextMenu")
                 .id()
         };
-        laid.invoke_semantics_action(ActionRequest {
-            action: Action::ShowContextMenu,
-            target_tree: TreeId::ROOT,
-            target_node: row,
-            data: None,
-        })
-        .expect("the row takes ShowContextMenu");
-        laid.pump();
+        t.platform()
+            .accessibility_action(ActionRequest {
+                action: Action::ShowContextMenu,
+                target_tree: TreeId::ROOT,
+                target_node: row,
+                data: None,
+            })
+            .expect("the row takes ShowContextMenu");
+        t.pump();
+        t.finish();
     });
     assert!(
         log.records()
@@ -966,6 +983,11 @@ pub(crate) fn a_missing_navigator_is_reported() {
 ///
 /// Red-check: lay the labels out left to right whatever the area's direction
 /// (the right-to-left label is laid out Ltr).
+/// ```diff
+/// src/popup_menu.rs
+/// -            words(self.shows.label(), self.direction, text.label.clone()),
+/// +            words(self.shows.label(), TextDirection::Ltr, text.label.clone()),
+/// ```
 pub(crate) fn items_read_in_the_area_direction() {
     for (direction, scene) in [
         (TextDirection::Ltr, Scene::new()),
@@ -1092,6 +1114,13 @@ fn long_press_card(events: &Events, own_menu: bool) -> Draggable {
 ///
 /// Red-check: leave the menu open when the drag takes the contact (the
 /// moved row still shows the menu).
+/// ```diff
+/// src/context_menu.rs
+/// -                move |_ctx| session.close_current(),
+/// +                move |_ctx| {
+/// +                    let _ = &session;
+/// +                },
+/// ```
 pub(crate) fn a_held_press_moved_past_the_slop_closes_the_menu_and_drags() {
     let at = LogicalPoint::new(150.0, 25.0);
     let area = |events: &Events| {
@@ -1213,8 +1242,9 @@ pub(crate) fn assistive_technology_reads_a_menu_of_menu_items() {
         "open, the menu is all assistive technology reaches"
     );
     mounted
-        .laid
-        .invoke_semantics_action(ActionRequest {
+        .t
+        .platform()
+        .accessibility_action(ActionRequest {
             action: Action::Click,
             target_tree: TreeId::ROOT,
             target_node: archive,
@@ -1240,18 +1270,13 @@ fn subject(scene: Scene) -> AlternativesSubject<Vec<&'static str>> {
 
 /// The area's own gesture: a secondary click on the row, then a click on the
 /// menu's first item, which the click put at `item`.
-fn click_the_first_item(row: Offset<f64>, item: Offset<f64>) -> PointerScript {
-    MouseScript::new("secondary click, then the first item")
-        .press_button(row, PointerButton::SECONDARY)
-        .wait(Duration::from_millis(16))
-        .release()
-        .wait(Duration::from_millis(100))
-        .move_to(item)
-        .press(item)
-        .wait(Duration::from_millis(16))
-        .release()
-        .build()
-        .expect("both clicks release their buttons")
+fn click_the_first_item(row: Offset<f64>, item: Offset<f64>) -> ActionSequence {
+    let both = secondary_click(row)
+        .hold(Duration::from_millis(100))
+        .through(&[LogicalPoint::new(item.dx, item.dy)])
+        .down()
+        .up();
+    Gesture::new().pointer(both).build()
 }
 
 /// Matrix row: `ContextMenuArea`. Delete, Archive and Pin are each reached
@@ -1261,7 +1286,7 @@ fn click_the_first_item(row: Offset<f64>, item: Offset<f64>) -> PointerScript {
 pub(crate) fn context_menu_area() {
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "ContextMenuArea",
-        tight(400.0, 300.0),
+        WindowSpec::new(400, 300),
         click_the_first_item(Offset::new(150.0, 25.0), Offset::new(170.0, 40.0)),
         || subject(Scene::new()),
     ));
@@ -1272,7 +1297,7 @@ pub(crate) fn context_menu_area() {
 pub(crate) fn context_menu_area_right_to_left() {
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "ContextMenuArea / right-to-left",
-        tight(400.0, 300.0),
+        WindowSpec::new(400, 300),
         click_the_first_item(Offset::new(150.0, 25.0), Offset::new(130.0, 40.0)),
         || subject(Scene::new().rtl().pin_is_on()),
     ));
@@ -1336,10 +1361,9 @@ fn entries_of_two_submenus_may_share_a_name() {
     )
     .expect("each is in a menu of its own");
     let row = area.child(SizedBox::new(100.0, 40.0));
-    let mut laid = lay_out(flui_widgets::WidgetsApp::new(row), tight(400.0, 300.0));
-    laid.enable_semantics();
-    laid.pump();
-    let tree = laid.a11y_tree().expect("semantics enabled");
+    let mut t = in_window(flui_widgets::WidgetsApp::new(row), 400, 300);
+    t.pump();
+    let tree = t.platform().accessibility_tree();
     let offered = tree.nodes().find_map(|node| {
         let actions = node.raw().custom_actions();
         let names = actions.iter().map(|action| action.description.clone());
@@ -1364,6 +1388,7 @@ fn entries_of_two_submenus_may_share_a_name() {
         let refused = ContextMenuArea::try_new(command("Open"), [entry]);
         assert_eq!(refused.map(drop), Err(error));
     }
+    t.finish();
 }
 
 /// A row tells assistive technology every key of its command in the grammar of
@@ -1381,24 +1406,24 @@ fn a_row_names_its_keys_as_aria_writes_them() {
         .expect("two commands");
         let row = area.child(SizedBox::new(100.0, 40.0));
         let page = PlatformConvention::new(platform, WidgetsApp::new(row));
-        let mut laid = lay_out(page, tight(400.0, 300.0));
-        laid.enable_semantics();
-        laid.pump();
-        let tree = laid.a11y_tree().expect("semantics enabled");
+        let mut t = in_window(page, 400, 300);
+        t.pump();
+        let tree = t.platform().accessibility_tree();
         let opener = tree
             .nodes()
             .find(|node| node.supports_action(Action::ShowContextMenu))
             .expect("the row offers its menu");
-        laid.invoke_semantics_action(ActionRequest {
-            action: Action::ShowContextMenu,
-            target_tree: TreeId::ROOT,
-            target_node: opener.id(),
-            data: None,
-        })
-        .expect("the row takes ShowContextMenu");
-        laid.pump();
-        laid.pump();
-        let tree = laid.a11y_tree().expect("semantics enabled");
+        t.platform()
+            .accessibility_action(ActionRequest {
+                action: Action::ShowContextMenu,
+                target_tree: TreeId::ROOT,
+                target_node: opener.id(),
+                data: None,
+            })
+            .expect("the row takes ShowContextMenu");
+        t.pump();
+        t.pump();
+        let tree = t.platform().accessibility_tree();
         ["Archive", "Pin"].map(|label| {
             let item = tree
                 .nodes()

@@ -1,6 +1,7 @@
 //! What a rounded clip layer clips to: one shape, or one whose sides and corners move.
 
 use std::fmt::Debug;
+use std::sync::Arc;
 
 use flui_foundation::geometry::{Offset, Point, RRect, RSuperellipse, Rect};
 
@@ -13,6 +14,9 @@ pub trait RoundedShape: Copy + Debug + PartialEq + sealed::Sealed + 'static {
 
     /// The box around the shape.
     fn outer(&self) -> Rect;
+
+    /// The horizontal radius of the top left corner.
+    fn first_radius(&self) -> f64;
 
     /// The shape moved by `offset`.
     #[must_use]
@@ -37,6 +41,10 @@ impl RoundedShape for RRect {
         self.bounding_rect()
     }
 
+    fn first_radius(&self) -> f64 {
+        self.top_left.x
+    }
+
     fn moved(&self, offset: Offset) -> Self {
         self.translate_offset(offset)
     }
@@ -59,6 +67,10 @@ impl RoundedShape for RSuperellipse {
 
     fn outer(&self) -> Rect {
         self.outer_rect()
+    }
+
+    fn first_radius(&self) -> f64 {
+        self.tl_radius().x
     }
 
     fn moved(&self, offset: Offset) -> Self {
@@ -86,24 +98,51 @@ impl RoundedShape for RSuperellipse {
 #[derive(Debug, Clone, PartialEq)]
 pub struct LayerClip<S>(Kind<S>);
 
+/// The shape in the fewest bytes it takes, so that a clip layer sits inline in a
+/// [`Layer`](crate::Layer): a card, a pill or a chip is one radius, and its clip asks the heap for
+/// nothing. A shape takes the first form that holds it whole ([`Kind::of`]), so two equal shapes
+/// have one form.
 #[derive(Debug, Clone, PartialEq)]
 enum Kind<S> {
-    Still(S),
+    /// Four round corners of one radius.
+    Round {
+        outer: Rect,
+        radius: f64,
+    },
+    /// Any other corners.
+    Cornered(Arc<S>),
     Moving(ClipTrack),
+}
+
+impl<S: RoundedShape> Kind<S> {
+    fn of(shape: S) -> Self {
+        let (outer, radius) = (shape.outer(), shape.first_radius());
+        if round::<S>(outer, radius) == shape {
+            Self::Round { outer, radius }
+        } else {
+            Self::Cornered(Arc::new(shape))
+        }
+    }
+}
+
+/// `outer` with four round corners of `radius`.
+fn round<S: RoundedShape>(outer: Rect, radius: f64) -> S {
+    S::like(RRect::from_rect_circular(outer, radius))
 }
 
 impl<S: RoundedShape> LayerClip<S> {
     /// A shape that stands still.
     #[must_use]
-    pub const fn still(shape: S) -> Self {
-        Self(Kind::Still(shape))
+    pub fn still(shape: S) -> Self {
+        Self(Kind::of(shape))
     }
 
     /// The shape at `at`: the one read the raster side takes at each tick.
     #[must_use]
     pub fn at(&self, at: TrackTime) -> S {
         match &self.0 {
-            Kind::Still(shape) => *shape,
+            Kind::Round { outer, radius } => round(*outer, *radius),
+            Kind::Cornered(shape) => **shape,
             Kind::Moving(track) => S::like(track.shape_at(at)),
         }
     }
@@ -119,7 +158,8 @@ impl<S: RoundedShape> LayerClip<S> {
     #[must_use]
     pub fn bounds(&self) -> Rect {
         match &self.0 {
-            Kind::Still(shape) => shape.outer(),
+            Kind::Round { outer, .. } => *outer,
+            Kind::Cornered(shape) => shape.outer(),
             Kind::Moving(track) => track.bounds(),
         }
     }
@@ -128,7 +168,7 @@ impl<S: RoundedShape> LayerClip<S> {
     #[must_use]
     pub const fn track(&self) -> Option<&ClipTrack> {
         match &self.0 {
-            Kind::Still(_) => None,
+            Kind::Round { .. } | Kind::Cornered(_) => None,
             Kind::Moving(track) => Some(track),
         }
     }
@@ -137,7 +177,11 @@ impl<S: RoundedShape> LayerClip<S> {
     #[must_use]
     pub fn translate_offset(&self, origin: Offset) -> Self {
         Self(match &self.0 {
-            Kind::Still(shape) => Kind::Still(shape.moved(origin)),
+            Kind::Round { outer, radius } => Kind::Round {
+                outer: outer.translate_offset(origin),
+                radius: *radius,
+            },
+            Kind::Cornered(shape) => Kind::Cornered(Arc::new(shape.moved(origin))),
             Kind::Moving(track) => Kind::Moving(track.translate_offset(origin)),
         })
     }

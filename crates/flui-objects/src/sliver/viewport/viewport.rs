@@ -77,6 +77,10 @@ impl PassRecord for ViewportLayout {
         self.has_visual_overflow
     }
 
+    fn scroll_offset(&self) -> f64 {
+        self.scroll_offset
+    }
+
     fn staged_positions_mut(&mut self) -> &mut Vec<StagedPosition> {
         &mut self.staged_positions
     }

@@ -781,11 +781,34 @@ mod tests {
     ///
     /// Red-check: truncating every edge gives `(0, 0, 10, 10)` for the identity
     /// row, keeping column 0 whose centre is outside and dropping column 10
-    /// whose centre is inside; a scissor that covers the rectangle keeps column
-    /// 10 of the row that ends at 10.4; edges told in `f64` and not on a mask's
-    /// grid begin the row from 27.500000000000004 at column 28; with the
-    /// rounding of a cosine left in the matrix, the quarter turned row is no
-    /// scissor.
+    /// whose centre is inside.
+    /// ```diff
+    /// src/record/clip_chain.rs
+    /// -    let [first, last] = corners_of(bounds).map(|corner| (corner - 0.5).ceil());
+    /// +    let [first, last] = corners_of(bounds).map(|corner| corner.trunc());
+    /// ```
+    /// A scissor that covers the rectangle keeps column 10 of the row that ends
+    /// at 10.4.
+    /// ```diff
+    /// src/record/state_stack.rs
+    /// -            if let Some(pixels) = held_pixels(rect, affine, hard) {
+    /// +            if let Some(pixels) = held_pixels(rect, affine, hard).filter(|_| false) {
+    /// ```
+    /// Edges told in `f64` and not on a mask's grid begin the row from
+    /// 27.500000000000004 at column 28.
+    /// ```diff
+    /// src/record/clip_chain.rs
+    /// -        on_grid(dvec2(bounds.left(), bounds.top())),
+    /// -        on_grid(dvec2(bounds.right(), bounds.bottom())),
+    /// +        dvec2(bounds.left(), bounds.top()),
+    /// +        dvec2(bounds.right(), bounds.bottom()),
+    /// ```
+    /// With the rounding of a cosine left in the matrix, the quarter turned row
+    /// is no scissor.
+    /// ```diff
+    /// src/record/clip_geometry.rs
+    /// -            (across.x, down.y) = (0.0, 0.0);
+    /// ```
     #[test]
     fn a_hard_rect_clip_keeps_the_pixels_whose_centres_are_inside() {
         use flui_foundation::geometry::Matrix4;
@@ -903,8 +926,20 @@ mod tests {
     /// one leaves nothing outside those pixels.
     ///
     /// Red-check: with the edges told in `f64` and not on a mask's grid, the
-    /// boxes whose edge comes back beside 0 take a slot, and a rounded clip to
-    /// one holds a column or a row more.
+    /// boxes whose edge comes back beside 0 take a slot.
+    /// ```diff
+    /// src/record/clip_chain.rs
+    /// -        on_grid(dvec2(bounds.left(), bounds.top())),
+    /// -        on_grid(dvec2(bounds.right(), bounds.bottom())),
+    /// +        dvec2(bounds.left(), bounds.top()),
+    /// +        dvec2(bounds.right(), bounds.bottom()),
+    /// ```
+    /// A rounded clip to one, told so, holds a column or a row more.
+    /// ```diff
+    /// src/record/clip_chain.rs
+    /// -        let low = on_grid(dvec2(bounds.left(), bounds.top()))
+    /// +        let low = dvec2(bounds.left(), bounds.top())
+    /// ```
     #[test]
     fn a_box_turned_onto_whole_pixels_is_a_scissor() {
         use std::f64::consts::FRAC_PI_2;
@@ -1210,16 +1245,54 @@ mod tests {
     /// A clip over itself is one clip.
     ///
     /// Red-check: with a second rounded link left to the slot, which holds the
-    /// last alone, "two rounded shapes" is `Slot`; with a hard rectangle left
-    /// to a scissor on whole pixels alone, "a rectangle in motion between two
-    /// pixels" is `Slot`; with an antialiased one's edges not asked for, the
-    /// rows of `SoftRect` between two pixels are `Scissor`; with a chain's slot
-    /// taken from the first link that has a box, "a hard rectangle in an
-    /// antialiased one" names the hard one; with the slot taken wherever there
-    /// is one, the rows squeezed to a pixel and skewed by two are `Slot`; with
-    /// a draw's slot made from the transform as it came, "a rounded one a
-    /// quarter turned" has two slots; with an antialiased rectangle on whole
-    /// pixels recorded as it came, its row has an edge to blend.
+    /// last alone, "two rounded shapes" is `Slot`.
+    /// ```diff
+    /// src/record/clip_chain.rs
+    /// -            (Self::Mask, _) | (_, Self::Mask) | (Self::Slot, Self::Slot) => Self::Mask,
+    /// +            (Self::Mask, _) | (_, Self::Mask) => Self::Mask,
+    /// ```
+    /// With a hard rectangle left to a scissor on whole pixels alone, "a
+    /// rectangle in motion between two pixels" is `Slot`.
+    /// ```diff
+    /// src/record/clip_chain.rs
+    /// -    if !hard && !corners_of(bounds).iter().all(whole) {
+    /// +    if !corners_of(bounds).iter().all(whole) {
+    /// ```
+    /// With an antialiased one's edges not asked for, the rows of `SoftRect`
+    /// between two pixels are `Scissor`.
+    /// ```diff
+    /// src/record/clip_chain.rs
+    /// -    if !hard && !corners_of(bounds).iter().all(whole) {
+    /// +    if false {
+    /// ```
+    /// With a chain's slot taken from the first link that has a box, "a hard
+    /// rectangle in an antialiased one" names the hard one.
+    /// ```diff
+    /// src/record/clip_chain.rs
+    /// -            ValidatedClip::Rect(rect) if held_pixels(*rect, affine, hard).is_none() => {
+    /// +            ValidatedClip::Rect(rect) if true => {
+    /// ```
+    /// With a link taken for a slot whether it has one or not, the rows
+    /// squeezed to a pixel and skewed by two are `Slot`.
+    /// ```diff
+    /// src/record/clip_chain.rs
+    /// -            _ if Self::slot_of(shape, affine, hard).is_some() => Self::Slot,
+    /// +            _ if true => Self::Slot,
+    /// ```
+    /// With a draw's slot made from the transform as it came, "a rounded one a
+    /// quarter turned" has two slots.
+    /// ```diff
+    /// src/record/state_stack.rs
+    /// -            ClipSlot::rrect(rrect, &self.clip_mapping(), hard).unwrap_or(ClipSlot::NONE);
+    /// +            ClipSlot::rrect(rrect, self.ctm.draw(), hard).unwrap_or(ClipSlot::NONE);
+    /// ```
+    /// With an antialiased rectangle on whole pixels recorded as it came, its
+    /// row has an edge to blend.
+    /// ```diff
+    /// src/record/clip_chain.rs
+    /// -        let hard = hard
+    /// -            || matches!(shape, ValidatedClip::Rect(rect) if held_pixels(rect, affine, hard).is_some());
+    /// ```
     #[test]
     fn a_chain_is_cut_by_what_its_draws_carry() {
         use crate::record::{

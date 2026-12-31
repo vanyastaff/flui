@@ -323,8 +323,18 @@ mod tests {
     /// follows; one with a frame a refresh leaves that to its display. A frame that keeps to no
     /// refresh says how often the window's tracks are drawn, and nothing of the next one.
     ///
-    /// Red-check: say nothing with such a frame, and it reads as the end of the saving; say it
-    /// of the frames, and the next one is awaited too late.
+    /// Red-check: say nothing with such a frame, and it reads as the end of the saving.
+    /// ```diff
+    /// src/owner/frame_timing.rs
+    /// -        Some(interval) => request.track_interval(interval),
+    /// +        Some(_) => request,
+    /// ```
+    /// Or say it of the frames, and the next one is awaited too late.
+    /// ```diff
+    /// src/owner/frame_timing.rs
+    /// -        Some(interval) => request.track_interval(interval),
+    /// +        Some(interval) => request.interval(interval),
+    /// ```
     #[test]
     fn a_frame_shown_for_several_refreshes_says_when_the_next_one_follows() {
         let refresh = std::time::Duration::from_nanos(6_944_444);

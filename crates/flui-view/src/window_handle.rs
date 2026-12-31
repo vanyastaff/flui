@@ -133,6 +133,13 @@ pub struct WindowHandle {
     states: WeakObservation<WindowState>,
 }
 
+/// Two are equal where they are of the same window.
+impl PartialEq for WindowHandle {
+    fn eq(&self, other: &Self) -> bool {
+        self.shared.ptr_eq(&other.shared)
+    }
+}
+
 impl std::fmt::Debug for WindowHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WindowHandle").finish_non_exhaustive()

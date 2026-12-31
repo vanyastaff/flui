@@ -1,7 +1,7 @@
 //! Pipeline for the resample pass.
 //!
 //! [`ResamplePipeline`] owns the `wgpu::RenderPipeline` that
-//! [`super::apply_resample`] draws with, built for one target format.
+//! [`super::draw`] draws with, built for one target format.
 //!
 //! ## Bind-group layout (group 0)
 //!
@@ -11,7 +11,7 @@
 //! |---------|-------|-------------------|--------------------------------|
 //! | 0       | FS    | Uniform buffer    | `ResampleUniforms` (80 bytes)  |
 //! | 1       | FS    | 2D float texture  | Source (premultiplied RGBA)    |
-//! | 2       | FS    | Filtering sampler | Nearest or linear, clamped     |
+//! | 2       | FS    | Filtering sampler | Linear, clamped                |
 
 use super::generated::resample;
 use crate::device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout};
@@ -37,8 +37,7 @@ const _RESAMPLE_UNIFORMS_LAYOUT_CHECK: () = {
 pub(crate) struct ResamplePipeline {
     pub(crate) pipeline: wgpu::RenderPipeline,
     pub(crate) bind_group_layout: GroupLayout,
-    pub(crate) nearest_sampler: wgpu::Sampler,
-    pub(crate) linear_sampler: wgpu::Sampler,
+    pub(crate) sampler: wgpu::Sampler,
 }
 
 impl ResamplePipeline {
@@ -46,7 +45,7 @@ impl ResamplePipeline {
     pub(crate) fn new(
         gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
-        samplers: &crate::filters::pass::FilterSamplers,
+        sampler: &wgpu::Sampler,
     ) -> Self {
         let bind_group_layout = gpu.bind_group_layout(
             "resample layout",
@@ -65,8 +64,7 @@ impl ResamplePipeline {
         Self {
             pipeline,
             bind_group_layout,
-            nearest_sampler: samplers.nearest.clone(),
-            linear_sampler: samplers.linear.clone(),
+            sampler: sampler.clone(),
         }
     }
 }

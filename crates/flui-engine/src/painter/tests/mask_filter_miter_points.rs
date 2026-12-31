@@ -172,6 +172,15 @@ fn mask_filter_readback_arbitrary_path() {
 ///
 /// Red-check: return `false` from the image arm of
 /// `DrawOp::drops_mask_filter` and the count is one.
+///
+/// ```diff
+/// /crates/flui-painting/src/display_list/finite.rs
+/// -            | DrawOp::Atlas { paint, .. } => paint.as_deref().is_some_and(blurs),
+/// +            | DrawOp::Atlas { paint, .. } => {
+/// +                let _ = paint;
+/// +                false
+/// +            }
+/// ```
 #[test]
 fn an_image_and_a_mesh_with_a_mask_filter_draw_sharp_and_count_once() {
     use flui_painting::{
@@ -231,6 +240,13 @@ fn an_image_and_a_mesh_with_a_mask_filter_draw_sharp_and_count_once() {
 ///
 /// Red-check: drop `r > 0.0` from `FramePainter::draw_circle` and a
 /// negative radius takes the blurred route.
+///
+/// ```diff
+/// src/painter/draw.rs
+/// -        if r > 0.0
+/// -            && self.draw_mask_blurred_shader(
+/// +        if self.draw_mask_blurred_shader(
+/// ```
 #[test]
 fn a_shaded_circle_of_no_radius_draws_as_without_its_mask_filter() {
     let (device, queue) = test_device_and_queue();
@@ -638,9 +654,25 @@ fn a_hairline_point_draws_one_device_pixel() {
 ///
 /// Red-check: drop the `draw_path` fallback in `shapes.rs` and unshaded
 /// stroked shapes or non-`SrcOver` filled shapes draw sharp; drop
-/// `FOREGROUND_IS_COVERAGE` in `advanced_blend.wgsl` and `Clear`, `Src`,
+/// the coverage in `texture_reading.wgsl` and `Clear`, `Src`,
 /// `SrcIn`, `SrcOut`, `DstIn`, `DstAtop`, `Modulate`, and `Plus` fail on the
 /// blurred fringe or wipe the tile's corners outside the halo.
+///
+/// ```diff
+/// src/record/batches/shapes.rs
+/// -            self.draw_path(target, state, &Path::rectangle(rect), paint);
+/// +            self.draw_path(target, state, &Path::rectangle(rect), &{
+/// +                let mut sharp = paint.clone();
+/// +                sharp.mask_filter = None;
+/// +                sharp
+/// +            });
+/// ```
+///
+/// ```diff
+/// src/shaders/texture_reading.wgsl
+/// -    if (in.far.z != 0.0) {
+/// +    if (false) {
+/// ```
 #[test]
 fn mask_filter_shapes_blur_strokes_and_every_blend_mode() {
     use flui_foundation::geometry::RSuperellipse;

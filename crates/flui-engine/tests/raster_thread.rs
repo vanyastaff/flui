@@ -157,8 +157,14 @@ fn settled(thread: &Thread, slot: SlotId) -> Vec<FrameOutcome> {
 /// A send wakes the thread, its frame settles into the owner's record and the
 /// owner is woken; a stop takes the slot down and later sends come back.
 ///
-/// Red-check: without the ring in `RasterSender::send` the thread waits for a
-/// ring that never comes, and the attach is never applied.
+/// Red-check: without the ring in `RasterSender::send` no ring wakes the thread,
+/// and a frame sent once it waits is never drawn.
+/// ```diff
+/// src/executor/sender.rs
+///      if sent.is_ok() {
+/// -        self.shared.ring();
+///      }
+/// ```
 #[test]
 fn a_send_wakes_the_raster_thread_and_its_frame_settles_for_the_owner() {
     let mut thread = spawn();
@@ -199,9 +205,19 @@ fn a_send_wakes_the_raster_thread_and_its_frame_settles_for_the_owner() {
 ///
 /// Red-check: at the inline depth the second frame waits for a drain that
 /// never comes; without the ring in `drain_outcomes` the third frame waits
-/// for a send that never comes. That red-check rests on the pause after the
+/// for a send that never comes. The second break rests on the pause after the
 /// trim: a drain that lands inside the turn holding the third frame lets
 /// that turn render it; the assertions hold either way.
+/// ```diff
+/// src/executor/shared.rs
+/// -            THREADED_DEPTH,
+/// +            THREADED_DEPTH.min(INLINE_DEPTH),
+/// ```
+/// ```diff
+/// src/executor/sender.rs
+///      // A full ring held the slot's next frame: a raster thread may start it.
+/// -    self.shared.ring();
+/// ```
 #[test]
 fn a_raster_thread_slot_renders_two_frames_before_the_owner_drains() {
     let thread = spawn();
@@ -238,8 +254,14 @@ fn a_raster_thread_slot_renders_two_frames_before_the_owner_drains() {
         "a full ring holds the frame"
     );
     let mut drained = Vec::new();
+    let asked = Instant::now();
     assert_eq!(thread.sender.drain_outcomes(at.slot, &mut drained), 2);
     eventually("rendered the held frame once drained", || undrained(1));
+    // An idle thread wakes by itself in the end, to give its memory back.
+    assert!(
+        asked.elapsed() < PATIENCE / 2,
+        "the drain itself wakes the thread"
+    );
     assert_eq!(thread.backend.renders().len(), 3);
 }
 
@@ -248,6 +270,12 @@ fn a_raster_thread_slot_renders_two_frames_before_the_owner_drains() {
 ///
 /// Red-check: with the thread waiting for a ring alone, the device stays
 /// `Rebuilding` after its first failed rebuild.
+/// ```diff
+/// src/executor/thread.rs
+/// -        shared.wait_for_ring([due, tick, idle, snapshot].into_iter().flatten().min());
+/// +        let _ = (due, tick, idle, snapshot);
+/// +        shared.wait_for_ring(None);
+/// ```
 #[test]
 fn a_raster_thread_rebuilds_a_lost_device_when_its_backoff_ends() {
     let (wake, woken) = mpsc::channel();
@@ -296,9 +324,22 @@ fn a_raster_thread_rebuilds_a_lost_device_when_its_backoff_ends() {
 /// and the render's answer folds no record.
 ///
 /// Red-check: without `ExecutorHandle::die` the executor still reads
-/// `Running`; with the owner settling the queued frame while the render
-/// holds the slot, the queued frame settles first; with the handle's drop
-/// waiting again it takes another `WEDGED_AFTER`.
+/// `Running`; with the handle's drop waiting again it takes another
+/// `WEDGED_AFTER`.
+/// ```diff
+/// src/executor/thread.rs
+/// -        self.shared.die(ExecutorFailure::Wedged { waited });
+/// -        self.shared
+/// -            .death()
+/// -            .expect("BUG: a died executor keeps its cause")
+/// +        ExecutorFailure::Wedged { waited }
+/// ```
+/// ```diff
+/// src/executor/thread.rs
+/// -        if let Some(death) = self.shared.death() {
+/// +        if let Some(death) = self.shared.death().filter(|_| false) {
+///              self.shared.shutdown();
+/// ```
 #[test]
 fn a_raster_thread_that_does_not_answer_a_detach_dies_at_its_deadline() {
     let thread = spawn();
@@ -379,6 +420,11 @@ fn a_raster_thread_that_does_not_answer_a_detach_dies_at_its_deadline() {
 /// Red-check: with the owner settling every pending inbox frame at the
 /// death, the queued frame settles while the render still holds the slot,
 /// ahead of it.
+/// ```diff
+/// src/executor/sender.rs
+/// -                let behind_a_render = state.in_flight > 1;
+/// +                let behind_a_render = false;
+/// ```
 #[test]
 fn a_frame_queued_behind_a_wedged_render_settles_after_it() {
     let thread = spawn();
@@ -460,7 +506,12 @@ fn a_frame_queued_behind_a_wedged_render_settles_after_it() {
 /// the window the owner gave up gets no present (ADR-0305 §9).
 ///
 /// Red-check: without the health check before the render in `Turn::draw`, the
-/// frame renders and settles presented.
+/// frame settles as not shown in place of failed.
+/// ```diff
+/// src/executor/turn.rs
+/// -        if self.died() {
+/// +        if self.died() && false {
+/// ```
 #[test]
 fn a_frame_whose_resize_the_executor_died_during_is_not_rendered() {
     let thread = spawn();
@@ -560,6 +611,13 @@ fn a_frame_whose_resize_the_executor_died_during_is_not_rendered() {
 ///
 /// Red-check: contain the calls after the draw without asking whether the executor lives, and the
 /// first of them panics into the settlement.
+/// ```diff
+/// src/executor/turn.rs
+/// -        let answer = self
+/// -            .shared
+/// -            .ask_backend(&mut caught, || call(self.backend, self.slot.id));
+/// +        let answer = caught.contain(|| call(self.backend, self.slot.id));
+/// ```
 #[test]
 fn a_dead_executor_asks_nothing_about_the_render_it_died_during() {
     type Answer = fn() -> ScriptedAnswer;
@@ -650,6 +708,12 @@ fn a_dead_executor_asks_nothing_about_the_render_it_died_during() {
 /// though a trim was asked for meanwhile (ADR-0305 §9).
 ///
 /// Red-check: contain the reclaim without asking whether the executor lives.
+/// ```diff
+/// src/executor.rs
+/// -            self.shared
+/// -                .ask_backend(&mut first, || self.backend.reclaim(level));
+/// +            first.contain(|| self.backend.reclaim(level));
+/// ```
 #[test]
 fn an_executor_that_died_on_a_memory_budget_reclaims_nothing() {
     let thread = spawn();
@@ -711,6 +775,11 @@ impl flui_foundation::MonotonicClock for HeldClock {
 /// asking for another, asks for none (ADR-0305 §9).
 ///
 /// Red-check: ask for the device whenever one is due.
+/// ```diff
+/// src/executor.rs
+/// -        if self.shared.work_goes_on() && self.rebuilds.is_due(now) {
+/// +        if self.rebuilds.is_due(now) {
+/// ```
 #[test]
 fn an_executor_that_died_at_the_clock_asks_for_no_device() {
     let clock = Arc::new(HeldClock::default());
@@ -753,7 +822,12 @@ fn an_executor_that_died_at_the_clock_asks_for_no_device() {
 /// reports; the thread serves on.
 ///
 /// Red-check: without the containment in `serve` the thread unwinds, and the
-/// second frame is never rendered.
+/// executor reads died.
+/// ```diff
+/// src/executor/thread.rs
+/// -        let _outcome = caught.contain(|| executor.step());
+/// +        let _outcome = executor.step();
+/// ```
 #[test]
 fn a_panic_in_the_hosts_wake_reaches_the_owner_and_the_thread_serves_on() {
     flui_foundation::panic::location::install_hook();
@@ -818,6 +892,11 @@ fn a_panic_in_the_hosts_wake_reaches_the_owner_and_the_thread_serves_on() {
 ///
 /// Red-check: without the wake after `hand_over` in `serve`, no wake comes and
 /// the owner never learns of the panic until something else settles.
+/// ```diff
+/// src/executor/thread.rs
+/// -        if std::mem::take(&mut owed) {
+/// +        if std::mem::take(&mut owed) && false {
+/// ```
 #[test]
 fn a_panic_in_a_turn_that_settles_nothing_wakes_the_owner() {
     let thread = spawn();
@@ -866,6 +945,27 @@ impl flui_foundation::MonotonicClock for BrokenClock {
 /// for a failure held before the first turn, the owner is never woken; with
 /// `rebuild_due_in` answering a zero wait for a clock that panics, the thread
 /// turns in a loop and the reads climb.
+/// ```diff
+/// src/executor/thread.rs
+/// -            let read_at = first_read
+/// -                .contain(|| clock.now())
+/// -                .unwrap_or_else(web_time::Instant::now);
+/// +            let read_at = clock.now();
+/// ```
+/// ```diff
+/// src/executor/thread.rs
+/// -            let owed = hand_over(first_read, &served);
+/// +            let owed = hand_over(first_read, &served) && false;
+/// ```
+/// ```diff
+/// src/executor/thread.rs
+///      let due = shared.device().snapshot.retry_at?;
+///      let mut caught = FirstPanic::new();
+///      let now = caught.contain(|| executor.clock.now());
+///      *owed |= hand_over(caught, shared);
+/// -    Some(due.saturating_duration_since(now?))
+/// +    Some(now.map_or(Duration::ZERO, |now| due.saturating_duration_since(now)))
+/// ```
 #[test]
 fn a_clock_that_panics_is_reported_and_does_not_spin_the_raster_thread() {
     let clock = Arc::new(BrokenClock::default());
@@ -926,6 +1026,11 @@ fn a_clock_that_panics_is_reported_and_does_not_spin_the_raster_thread() {
 ///
 /// Red-check: with the death read only from the held failure, the second take
 /// answers `None` and the owner never learns the executor died.
+/// ```diff
+/// src/executor/shared.rs
+/// -        if held.is_none() {
+/// +        if held.is_none() && false {
+/// ```
 #[test]
 fn a_held_panic_does_not_hide_the_executors_death() {
     let thread = spawn();
@@ -969,6 +1074,11 @@ fn a_held_panic_does_not_hide_the_executors_death() {
 ///
 /// Red-check: without the wake on the stop path the owner is never woken for
 /// it.
+/// ```diff
+/// src/executor/thread.rs
+/// -    if shared.note_step() || owed {
+/// +    if (shared.note_step() || owed) && false {
+/// ```
 #[test]
 fn a_panic_in_the_stop_wakes_the_owner_and_reaches_it() {
     let mut thread = spawn();
@@ -1010,6 +1120,11 @@ impl flui_foundation::MonotonicClock for GatedClock {
 ///
 /// Red-check: without the stop path's wake for a failure owed from before the
 /// first turn, the owner is never woken for the first read's panic.
+/// ```diff
+/// src/executor/thread.rs
+/// -    let owed = hand_over(caught, shared) || owed;
+/// +    let owed = hand_over(caught, shared);
+/// ```
 #[test]
 fn a_failure_held_before_a_stop_that_comes_first_wakes_the_owner() {
     let clock = Arc::new(GatedClock::default());
@@ -1056,6 +1171,15 @@ impl Drop for BlockingDrop {
 ///
 /// Red-check: with the wake dropped after the thread tells the stop, the
 /// stop answers `Ok` only once the destructor ends.
+/// ```diff
+/// src/executor/thread.rs
+/// -            let mut released = FirstPanic::new();
+/// -            released.contain(move || drop(wake));
+/// -            let _held = hand_over(released, &served);
+/// -            drop(told);
+/// +            drop(told);
+/// +            drop(wake);
+/// ```
 #[test]
 fn a_wake_whose_destructor_blocks_does_not_hold_the_stop_past_its_deadline() {
     let gate = Arc::new(AtomicBool::new(false));
@@ -1088,6 +1212,11 @@ fn a_wake_whose_destructor_blocks_does_not_hold_the_stop_past_its_deadline() {
 ///
 /// Red-check: answer `ExecutorHandle::await_attach` at once and the record
 /// is still `Attaching` when it returns.
+/// ```diff
+/// src/executor/thread.rs
+/// -            if answered {
+/// +            if answered || true {
+/// ```
 #[test]
 fn the_owner_waits_for_the_threads_answer_to_an_attach() {
     for refused in [false, true] {
@@ -1146,6 +1275,11 @@ fn the_owner_waits_for_the_threads_answer_to_an_attach() {
 ///
 /// Red-check: answer `ExecutorHandle::release` once the record reads `Released`, and the wait
 /// for a release already sent ends with the frame still in the thread's hands.
+/// ```diff
+/// src/executor/thread.rs
+/// -            let let_go = !on_its_way && record.surface.state == SurfaceState::Released;
+/// +            let let_go = record.surface.state == SurfaceState::Released;
+/// ```
 #[test]
 fn the_owner_waits_for_the_thread_to_let_go_of_a_surface() {
     for sent_before in [false, true] {
@@ -1217,7 +1351,21 @@ fn the_owner_waits_for_the_thread_to_let_go_of_a_surface() {
 ///
 /// Red-check: answer `ExecutorHandle::await_frames` at once, and the frame is
 /// still in flight when it returns; let its deadline mark the executor died,
-/// and the frame after it is refused.
+/// and the executor no longer reads running.
+/// ```diff
+/// src/executor/thread.rs
+/// -            if settled || self.shared.death().is_some() {
+/// +            if settled || self.shared.death().is_some() || true {
+/// ```
+/// ```diff
+/// src/executor/thread.rs
+///      if settled || self.shared.death().is_some() {
+///          return true;
+///      }
+///      if waited >= timeout {
+/// +        let _ = self.die(timeout);
+///          return false;
+/// ```
 #[test]
 fn the_owner_waits_for_its_frames_no_longer_than_it_says() {
     let thread = spawn();
@@ -1275,6 +1423,11 @@ fn the_owner_waits_for_its_frames_no_longer_than_it_says() {
 ///
 /// Red-check: settle every frame unmarked and the panicked frame reads as
 /// an ordinary retry.
+/// ```diff
+/// src/executor/inbox.rs
+/// -            panicked: std::mem::take(&mut self.panicked),
+/// +            panicked: std::mem::take(&mut self.panicked) && false,
+/// ```
 #[test]
 fn a_frame_that_panicked_settles_marked_so() {
     let thread = spawn();
@@ -1309,6 +1462,20 @@ fn a_frame_that_panicked_settles_marked_so() {
 /// Red-check: answer the deadline without the death and the executor is
 /// still running when the wait returns; wait for the frames of a dead executor,
 /// and the one it held is still in flight.
+/// ```diff
+/// src/executor/thread.rs
+///      if let Some(death) = self.shared.death() {
+///          return Err(death);
+///      }
+///      if waited >= timeout {
+/// -        return Err(self.die(timeout));
+/// +        return Err(ExecutorFailure::Wedged { waited: timeout });
+/// ```
+/// ```diff
+/// src/executor/thread.rs
+/// -            if settled || self.shared.death().is_some() {
+/// +            if settled {
+/// ```
 #[test]
 fn a_raster_thread_that_does_not_answer_an_attach_dies_at_its_deadline() {
     let thread = spawn();
@@ -1344,6 +1511,11 @@ fn a_raster_thread_that_does_not_answer_an_attach_dies_at_its_deadline() {
 ///
 /// Red-check: tell the owner of a turn's end alone, and the turn that took the
 /// attach has told it nothing while its frame is held.
+/// ```diff
+/// src/executor.rs
+/// -        let mut told = outcome.commands > 0 && self.shared.note_step();
+/// +        let mut told = false;
+/// ```
 #[test]
 fn an_answered_attach_waits_for_no_frame_drawn_after_it() {
     let backend = ScriptedSlots::new();
@@ -1384,6 +1556,12 @@ fn an_answered_attach_waits_for_no_frame_drawn_after_it() {
 ///
 /// Red-check: count the deadline from the start of the wait, and the executor is
 /// dead with the thread still drawing.
+/// ```diff
+/// src/executor/shared.rs
+/// -        self.pulse()
+/// -            .map_or_else(|| asked.elapsed(), |pulse| pulse.still_since(asked))
+/// +        asked.elapsed()
+/// ```
 #[test]
 fn a_raster_thread_that_gets_on_is_waited_for_past_the_deadline() {
     const WINDOWS: usize = 8;
@@ -1476,6 +1654,11 @@ fn frame_that_panics_on_drop(at: Attached, epoch: u64) -> RasterCommand {
 ///
 /// Red-check: drop the replaced scene uncontained in `RasterSender::frame`, and
 /// the send unwinds with the new frame in the slot and nobody told of it.
+/// ```diff
+/// src/executor/sender.rs
+/// -        caught.contain(move || drop(superseded));
+/// +        drop(superseded);
+/// ```
 #[test]
 fn a_replaced_scene_that_panics_leaves_the_send_its_answer() {
     let thread = spawn();
@@ -1514,8 +1697,13 @@ fn a_replaced_scene_that_panics_leaves_the_send_its_answer() {
 /// destructor that panics there is that frame's slot's failure, held with
 /// its settlement's mark, and never the draining window's (ADR-0305 §9).
 ///
-/// Red-check: resume the drop's panic at the end of `settle_after_death`
+/// Red-check: drop the frames uncontained in `settle_after_death`
 /// and the wedged slot's drain unwinds with the other slot's panic.
+/// ```diff
+/// src/executor/sender.rs
+/// -            let _dropped = dropped.contain(move || drop(frame));
+/// +            drop(frame);
+/// ```
 #[test]
 fn a_scene_dropped_at_the_death_panics_into_its_own_slot() {
     let thread = spawn();
@@ -1573,9 +1761,27 @@ fn a_scene_dropped_at_the_death_panics_into_its_own_slot() {
 /// threads on each other until the deadline (ADR-0305 §9, ADR-0523 §3).
 ///
 /// Red-check: have `SharedState::wait_for_step` wait on its condition
-/// variable whatever the platform's wait, and the detach dies `Wedged`; have
-/// `ExecutorHandle::await_end` wait on the condition variable alone, and the stop
+/// variable whatever the platform's wait, and the wait for the frames times out;
+/// have `ExecutorHandle::await_end` only sleep between its reads, and the stop
 /// answers `Wedged`.
+/// ```diff
+/// src/executor/shared.rs
+/// -        if let Some(wait) = &doorbell.owner_wait {
+/// +        if let Some(wait) = &None::<Arc<dyn flui_platform::OwnerWait>> {
+///              if *doorbell.steps.lock() == seen {
+/// ```
+/// ```diff
+/// src/executor/thread.rs
+///      if self.shared.has_ended() {
+///          return true;
+///      }
+///      if waited >= timeout {
+///          return false;
+///      }
+/// -    self.shared
+/// -        .wait_for_step(seen, timeout.saturating_sub(waited));
+/// +    std::thread::sleep(std::time::Duration::from_millis(1));
+/// ```
 #[test]
 fn an_owner_that_waits_through_its_platforms_wait_serves_the_raster_thread() {
     let backend = ScriptedSlots::new();
@@ -1635,8 +1841,13 @@ fn an_owner_that_waits_through_its_platforms_wait_serves_the_raster_thread() {
 /// take the thread down: the panic is held for the owner as a turn's, and the
 /// owner is woken to take it.
 ///
-/// Red-check: drop the wake `serve` owes for a panic `SharedState::note_step`
-/// held, and the owner is never woken.
+/// Red-check: have `SharedState::note_step` not say it newly held the panic, and
+/// no wake is owed: the owner is never woken.
+/// ```diff
+/// src/executor/shared.rs
+/// -                return self.hold_failure(ExecutorFailure::of_panic(caught));
+/// +                let _ = self.hold_failure(ExecutorFailure::of_panic(caught));
+/// ```
 #[test]
 fn a_panic_in_the_platforms_wait_reaches_the_owner() {
     let (wake, woken) = mpsc::channel();
@@ -1693,7 +1904,18 @@ impl flui_foundation::MonotonicClock for LeapingClock {
 ///
 /// Red-check: without the idle deadline in the thread's wait the thread
 /// sleeps until a ring and never releases; with the deadline left set after
-/// the release the thread turns again at once and the reads climb.
+/// the release the thread turns again at once and the release repeats.
+/// ```diff
+/// src/executor/thread.rs
+/// -        shared.wait_for_ring([due, tick, idle, snapshot].into_iter().flatten().min());
+/// +        let _ = idle;
+/// +        shared.wait_for_ring([due, tick, snapshot].into_iter().flatten().min());
+/// ```
+/// ```diff
+/// src/executor/idle.rs
+/// -            *self = Self::Released;
+/// +            let _ = Self::Released;
+/// ```
 #[test]
 fn a_raster_thread_gives_its_transient_pools_back_once_its_slots_stand_idle() {
     let clock = Arc::new(LeapingClock {

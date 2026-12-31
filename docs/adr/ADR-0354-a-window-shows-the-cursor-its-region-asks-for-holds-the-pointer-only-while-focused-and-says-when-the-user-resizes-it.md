@@ -161,7 +161,9 @@ refuses whole, so its format version moves and protocol 0.24 is a break relative
   `an_x11_window_has_the_capabilities_it_names`, `crates/flui-native/src/window/capabilities.rs`
   and its `native_capability_absences`, where UIKit locks from iPadOS 14 on an iPad and an
   Activity from API 26).
-- Android: `a_captured_mouse_moves_by_raw_motion_and_clicks_where_it_rests`
+- Android: `a_captured_mouse_moves_by_raw_motion_and_clicks_where_it_rests`,
+  `a_mouse_captured_out_of_its_hover_rests_where_it_was` and
+  `a_captured_touchpad_moves_the_locked_pointer`
   (`crates/flui-native/src/input/android/motion/tests.rs`), and the capture owner's table
   `android_pointer_capture` (`crates/flui-native/src/window/pointer_capture.rs`): a grant is
   published for the window asked for (`a_grant_holds_the_capture_for_the_window_asked_for`); the

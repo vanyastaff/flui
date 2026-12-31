@@ -36,7 +36,7 @@ impl BlurPipeline {
     pub(crate) fn new(
         gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
-        samplers: &crate::filters::pass::FilterSamplers,
+        sampler: &wgpu::Sampler,
     ) -> Self {
         let bind_group_layout = gpu.bind_group_layout(
             "Blur Bind Group Layout",
@@ -61,7 +61,7 @@ impl BlurPipeline {
             gauss: build("Blur Gaussian Pipeline", "fs_gauss"),
             double: build("Blur Double Pipeline", "fs_double"),
             bind_group_layout,
-            sampler: samplers.linear.clone(),
+            sampler: sampler.clone(),
         }
     }
 }

@@ -201,10 +201,11 @@ fn unserved(row: &MethodRow) -> Option<&'static str> {
         ServedBy::Agent | ServedBy::Supervisor => None,
         ServedBy::Driver if crate::compose::composes(row.name) => None,
         // The server's own: its host starts the app, it ends the connections it keeps, and it keeps the
-        // layouts it compares.
+        // layouts it compares, and reads what the tests of the project would change.
         ServedBy::Driver if row.name == AppLaunch::NAME => None,
         ServedBy::Driver if row.name == SessionClose::NAME => None,
         ServedBy::Driver if row.name == WindowLayoutShifts::NAME => None,
+        ServedBy::Driver if crate::references::answers(row.name) => None,
         ServedBy::Driver if row.needs.is_some() => {
             Some("it reaches past the app the server was started for")
         }

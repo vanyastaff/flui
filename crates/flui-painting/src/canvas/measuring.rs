@@ -37,7 +37,8 @@ pub(crate) struct Outline {
 ///
 /// [`Self::start_at`] lends the canvas and [`Self::take`] ends the recording and answers how far
 /// what was drawn reaches. A draw whose extent is known before what it draws is built (a
-/// paragraph's, a text shadow's) adds the extent and builds nothing. The canvas counts it and
+/// paragraph's, a text shadow's) adds the extent and builds nothing, and the backgrounds and the
+/// decorations of a text may be one such box. The canvas counts it and
 /// its bounds ([`Canvas::len`], [`Canvas::bounds`]), and its list lacks the command, so a painter
 /// that reads the list back, or takes it, does not find what it drew. A bounded drawing
 /// ([`Canvas::draw_within`]) is not run: it adds its bound to the extent and counts once, whatever
@@ -138,7 +139,7 @@ impl MeasuringCanvas {
 
     fn learned(&mut self) -> Measured {
         let Self { canvas, bounded } = self;
-        let extent = match (bounded.take(), canvas.display_list.damage_extent()) {
+        let extent = match (bounded.take(), canvas.display_list.extent_at_any_scale()) {
             (Some(bounded), Some(drawn)) => Some(bounded.union(drawn)),
             (bounded, drawn) => bounded.or(drawn),
         };
@@ -201,6 +202,17 @@ impl Canvas {
     ) {
         self.count_in_doubt = true;
         self.draw_or_measure(outline, draw);
+    }
+
+    /// Leaves the count and the box of this recording untold, as after
+    /// [`Self::draw_or_measure_in_doubt`]: a measure of what is about to be drawn may add it as one.
+    pub(crate) fn leave_count_in_doubt(&mut self) {
+        self.count_in_doubt = true;
+    }
+
+    /// Whether what is drawn is only measured.
+    pub(crate) fn only_measures(&self) -> bool {
+        matches!(self.mode, Mode::Measures { .. })
     }
 
     /// How many draws were recorded or, on a canvas that only measures, left unbuilt.

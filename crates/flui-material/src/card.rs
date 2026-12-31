@@ -1,13 +1,13 @@
-//! [`Card`] — a [`Material`] surface with the M3 elevated-card token
-//! defaults: a colored, softly-rounded, lightly-elevated panel wrapped in a
+//! [`Card`]: a [`Material`] surface with the M3 card token
+//! defaults: an elevated, filled or outlined rounded panel wrapped in a
 //! fixed margin.
 
 use flui_sdk::foundation::CreationSite;
 use flui_sdk::geometry::EdgeInsets;
 use flui_sdk::geometry::Radius;
 use flui_sdk::painting::paint::Clip;
-use flui_sdk::painting::styling::BorderRadius;
 use flui_sdk::painting::styling::Color;
+use flui_sdk::painting::styling::{BorderRadius, BorderSide, BorderStyle};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::Padding;
 
@@ -16,17 +16,15 @@ use crate::shape::MaterialShape;
 use crate::theme::Theme;
 use crate::theme_data::ThemeData;
 
-/// The M3 elevated card's corner radius.
+/// The M3 card's corner radius.
 const DEFAULT_CORNER_RADIUS: f64 = 12.0;
 /// The M3 elevated card's elevation.
 const DEFAULT_ELEVATION: f64 = 1.0;
-/// The M3 elevated card's margin.
+/// The M3 card's margin.
 const DEFAULT_MARGIN: f64 = 4.0;
 
-/// A Material Design elevated card — a panel with rounded corners and an
-/// elevation shadow, wrapped in a fixed outer margin.
-///
-/// Elevated only; the filled and outlined variants are listed under "Deferred" below.
+/// A Material Design card: a panel with rounded corners, wrapped in a fixed
+/// outer margin, in the three variants of M3.
 ///
 /// ```rust
 /// use flui_material::Card;
@@ -35,38 +33,34 @@ const DEFAULT_MARGIN: f64 = 4.0;
 /// let _card = Card::new().child(Text::new("A related panel of content"));
 /// ```
 ///
-/// # M3 elevated card
+/// # Variants
 ///
-/// This is the M3 **elevated** variant only. Its token defaults:
+/// | | [`Card::new`], elevated | [`Card::filled`] | [`Card::outlined`] |
+/// |---|---|---|---|
+/// | `color` | `surface_container_low` | `surface_container_highest` | `surface` |
+/// | `elevation` | 1 | 0 | 0 |
+/// | [`side`](Card::side) | none | none | 1 wide, `outline_variant` |
 ///
-/// | Token | Value |
-/// |---|---|
-/// | `color` | `ColorScheme.surfaceContainerLow` |
-/// | `shadowColor` | `ColorScheme.shadow` |
-/// | `elevation` | `1.0` |
-/// | `shape` | rounded rectangle, radius `12.0` |
-/// | `clipBehavior` | `Clip::None` |
-/// | `margin` | `EdgeInsets::all(4.0)` |
+/// Each has a shadow in `ColorScheme.shadow`, corners of 12, a margin of 4 and
+/// no clip. The theme's [`CardThemeData`](crate::CardThemeData) comes before
+/// the defaults of every variant.
 ///
 /// A card has no surface tint: see [`Material`]'s "No surface tint".
 ///
 /// The M3 card also wraps the child in two `Semantics` nodes (semantic
 /// container / explicit child nodes) and threads a border-on-foreground flag
 /// (painting the shape's border in front of vs. behind the child) — neither
-/// has a home in this crate yet ([`Material`] paints no border at all,
-/// and FLUI's semantics tree has no container merge knob wired to
+/// has a home in this crate yet ([`Material::side`] is painted under the
+/// child, and FLUI's semantics tree has no container merge knob wired to
 /// a `StatelessView` this shallow). Both are named, not silently dropped.
 ///
 /// # Deferred, and named
 ///
-/// - **`Card::filled` / `Card::outlined`** — the two other M3 variants. Add
-///   them once a caller needs them; the M3 token tables are already known
-///   (`surfaceContainerHighest`/`elevation 0.0` for filled,
-///   `ColorScheme.surface` + an `OutlinedBorder` side in
-///   `ColorScheme.outlineVariant` for outlined) but nothing is wired.
 /// - **`borderOnForeground`**, **`semanticContainer`** — see above.
 #[derive(Clone, StatelessView)]
 pub struct Card {
+    variant: CardVariant,
+    side: Option<BorderSide>,
     color: Option<Color>,
     elevation: Option<f64>,
     shadow_color: Option<Color>,
@@ -78,9 +72,19 @@ pub struct Card {
     site: CreationSite,
 }
 
+/// Which of the M3 cards gives the defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CardVariant {
+    Elevated,
+    Filled,
+    Outlined,
+}
+
 impl std::fmt::Debug for Card {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Card")
+            .field("variant", &self.variant)
+            .field("side", &self.side)
             .field("color", &self.color)
             .field("elevation", &self.elevation)
             .field("shape", &self.shape)
@@ -98,13 +102,32 @@ impl Default for Card {
 }
 
 impl Card {
-    /// A `Card` with no child, with every visual property falling through
-    /// to `_CardDefaultsM3` (see [`Card`]'s docs' token table). Flutter's
-    /// `Card.child` is nullable: an empty card is its margin around an
-    /// empty surface.
+    /// An elevated card with no child: its margin around an empty surface.
+    #[must_use]
     #[track_caller]
     pub fn new() -> Self {
+        Self::of(CardVariant::Elevated)
+    }
+
+    /// A card told from the page by a stronger fill, with no shadow of its own.
+    #[must_use]
+    #[track_caller]
+    pub fn filled() -> Self {
+        Self::of(CardVariant::Filled)
+    }
+
+    /// A card told from the page by a line along its edge, with no shadow of its own.
+    #[must_use]
+    #[track_caller]
+    pub fn outlined() -> Self {
+        Self::of(CardVariant::Outlined)
+    }
+
+    #[track_caller]
+    fn of(variant: CardVariant) -> Self {
         Self {
+            variant,
+            side: None,
             color: None,
             elevation: None,
             shadow_color: None,
@@ -120,6 +143,13 @@ impl Card {
     #[must_use]
     pub fn child(mut self, child: impl IntoView) -> Self {
         self.child = Some(BoxedView::new(child.into_view()));
+        self
+    }
+
+    /// Overrides the line along the card's shape ([`Material::side`]).
+    #[must_use]
+    pub fn side(mut self, side: BorderSide) -> Self {
+        self.side = Some(side);
         self
     }
 
@@ -187,6 +217,7 @@ struct ResolvedCardStyle {
 /// constant.
 fn resolve_style(
     theme: &ThemeData,
+    variant: CardVariant,
     color: Option<Color>,
     elevation: Option<f64>,
     shadow_color: Option<Color>,
@@ -197,10 +228,17 @@ fn resolve_style(
 
     let color = color
         .or_else(|| card_theme.and_then(|t| t.color))
-        .unwrap_or(theme.color_scheme.surface_container_low);
+        .unwrap_or(match variant {
+            CardVariant::Elevated => theme.color_scheme.surface_container_low,
+            CardVariant::Filled => theme.color_scheme.surface_container_highest,
+            CardVariant::Outlined => theme.color_scheme.surface,
+        });
     let elevation = elevation
         .or_else(|| card_theme.and_then(|t| t.elevation))
-        .unwrap_or(DEFAULT_ELEVATION);
+        .unwrap_or(match variant {
+            CardVariant::Elevated => DEFAULT_ELEVATION,
+            CardVariant::Filled | CardVariant::Outlined => 0.0,
+        });
     let shadow_color = shadow_color
         .or_else(|| card_theme.and_then(|t| t.shadow_color))
         .unwrap_or(theme.color_scheme.shadow);
@@ -233,6 +271,7 @@ impl StatelessView for Card {
             margin,
         } = resolve_style(
             &theme,
+            self.variant,
             self.color,
             self.elevation,
             self.shadow_color,
@@ -246,6 +285,11 @@ impl StatelessView for Card {
             .shadow_color(shadow_color)
             .shape(shape)
             .clip_behavior(self.clip_behavior.unwrap_or(Clip::None));
+        let outline = (self.variant == CardVariant::Outlined)
+            .then(|| BorderSide::new(theme.color_scheme.outline_variant, 1.0, BorderStyle::Solid));
+        if let Some(side) = self.side.or(outline) {
+            material = material.side(side);
+        }
         if let Some(child) = &self.child {
             material = material.child(child.clone());
         }

@@ -165,6 +165,22 @@ fn caret_told(compositor: &mut UnixStream, input: u32) -> Option<(i32, i32)> {
 ///
 /// Red-check: take the popup's surface for one of no window, the caret for the window's, or a move
 /// for one the input method hears of with the next text.
+/// ```diff linux
+/// src/text/linux/wayland.rs
+/// -        let popup = self.popups.iter().find(|held| held.surface == *surface)?;
+/// -        Some((popup.window, Rc::clone(&popup.corner)))
+/// +        None
+/// ```
+/// ```diff linux
+/// src/text/linux/wayland.rs
+/// -        let (left, top) = self.corner.borrow().get();
+/// +        let (left, top) = (0.0, 0.0);
+/// ```
+/// ```diff linux
+/// src/text/linux/wayland.rs
+/// -            contain_owner_callback(|| client.surface_moved(&*wire));
+/// +            let _ = (client, wire);
+/// ```
 #[test]
 fn a_field_on_a_popup_keeps_its_input_method() {
     let (socket, mut compositor) = UnixStream::pair().expect("a socket pair");

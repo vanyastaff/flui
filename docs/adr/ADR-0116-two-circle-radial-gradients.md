@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-04)
 - **Date:** 2026-10-04
+- **Revised:** 2026-12-30: the coverage of the box and of the clip takes no screen derivative.
 - **Related:** ADR-0098 (owned f64 geometry values)
 
 ## Context
@@ -35,8 +36,7 @@ is the explicit exception.
 Clamp extends endpoint colours. Repeat reduces the parameter modulo one;
 Mirror folds it modulo two. Decal contributes zero coverage outside `[0,1]`.
 These operations follow root selection. Rounded-box and inherited clip
-coverage remain independent and evaluate derivatives before per-fragment
-root branches.
+coverage remain independent of the root and of its branches.
 
 Nonfinite centres/radii, negative radii and unsupported numeric packing produce
 typed geometry errors before stop storage or advanced destination-read work.

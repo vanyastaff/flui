@@ -3,13 +3,16 @@
 use std::fmt;
 
 use flui_foundation::PopupId;
-use flui_foundation::geometry::{Offset, Rect};
+use flui_foundation::geometry::{Axis, Offset, Rect};
 use flui_foundation::inspect::Fields;
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::CursorRequest;
 use flui_semantics::{SemanticsConfiguration, SemanticsRegions};
 
-use super::{Children, Hit, Pose, Presented, Render, Room, Shown, SubtreeAnchor, Targets};
+use super::{
+    Children, Hit, Leaves, Pose, Presented, Render, RenderConfig, Room, Shown, SubtreeAnchor,
+    Targets,
+};
 use crate::context::PaintContext;
 use crate::input_regions::InputRegionSink;
 use crate::traits::{PaintClip, PaintEffects, TextBaseline};
@@ -31,12 +34,33 @@ pub enum Boundary {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Line {
-    /// Where the child's is, that of the first one where there are several.
+    /// Where the child's is; of several, that of the first in their order that the box shows and that
+    /// has one.
     Child,
+    /// Where that of the child in this slot is, whatever the others have. A box that does not show it has
+    /// no line.
+    Of(usize),
+    /// Where the one nearest to the top of the box is, of the children the box shows.
+    Highest,
     /// Nowhere: the box has no baseline, whatever its child has.
     None,
     /// This far below the top of the box, whatever its child has.
     At(f64),
+}
+
+/// How a box places its children in runs, for [`Hooks::in_runs`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "two axes and the edge each begins at (ADR-0440)"
+)]
+pub struct Runs {
+    /// The axis the children of a run lie one after another along. The runs lie so along the other.
+    pub along: Axis,
+    /// Whether the first child of a run is the one at its right or lower end.
+    pub children_from_far: bool,
+    /// Whether the first run is the one furthest to the right or down.
+    pub runs_from_far: bool,
 }
 
 /// What a position outside a node's own size meets.
@@ -56,6 +80,9 @@ type Paint<T> =
 
 /// Where the line of a box is, by [`Hooks::line`].
 type LineOf<T> = fn(&T, TextBaseline) -> Line;
+
+/// Where the line of a box is in what its layout left, by [`Hooks::kept_line`].
+type KeptLine<T> = fn(&<<T as RenderConfig>::Left as Leaves>::Value, TextBaseline) -> Option<f64>;
 
 /// What cuts a node with its child, by [`Hooks::clip`] or [`Hooks::clip_in_paint`], or the child
 /// alone, by [`Hooks::clip_child`].
@@ -99,6 +126,9 @@ pub(super) type HitAt<T> = fn(&Shown<'_, T>, Offset) -> Option<CursorRequest>;
 /// The accessible parts of what a node draws, by [`Hooks::semantics_regions`].
 type RegionsOf<T> = fn(&Shown<'_, T>) -> SemanticsRegions;
 
+/// How a box placed its children in runs, by [`Hooks::in_runs`].
+type RunsOf<T> = fn(&Shown<'_, T>) -> Option<Runs>;
+
 /// The area a pointer of a kind reaches a node from, by [`Hooks::hit_area`].
 type HitArea<T> = fn(&Shown<'_, T>, PointerKind) -> Option<Rect>;
 
@@ -136,6 +166,7 @@ pub struct Hooks<T: Render> {
     pub(super) boundary: Option<Boundary>,
     pub(super) popup: Option<fn(&T) -> PopupId>,
     pub(super) line: Option<LineOf<T>>,
+    pub(super) kept_line: Option<KeptLine<T>>,
     pub(super) present: Option<Present<T>>,
     pub(super) transform: Option<TransformOf<T>>,
     pub(super) same_room: Option<fn(&T, Room, Room) -> bool>,
@@ -147,6 +178,9 @@ pub struct Hooks<T: Render> {
     pub(super) hit_over_child: Option<HitAt<T>>,
     pub(super) hit_under_child: Option<HitAt<T>>,
     pub(super) outside: Outside,
+    pub(super) in_sequence: Option<fn(&T) -> Option<Axis>>,
+    pub(super) in_runs: Option<RunsOf<T>>,
+    pub(super) holds_children: bool,
     pub(super) hit_area: Option<HitArea<T>>,
     pub(super) targets: Option<fn(&T) -> Targets>,
     pub(super) adds_regions: Option<fn(&Shown<'_, T>, &mut InputRegionSink)>,
@@ -173,6 +207,7 @@ impl<T: Render> Hooks<T> {
         boundary: None,
         popup: None,
         line: None,
+        kept_line: None,
         present: None,
         transform: None,
         same_room: None,
@@ -184,6 +219,9 @@ impl<T: Render> Hooks<T> {
         hit_over_child: None,
         hit_under_child: None,
         outside: Outside::Misses,
+        in_sequence: None,
+        in_runs: None,
+        holds_children: false,
         hit_area: None,
         targets: None,
         adds_regions: None,
@@ -200,7 +238,7 @@ impl<T: Render> Hooks<T> {
     };
 
     /// The opacity and the filter the node's picture is shown under, its own paint included.
-    /// Without the hook, [`PaintEffects::NONE`]. A clip belongs to [`clip`](Self::clip), which cuts
+    /// Without the hook, the node has none of its own. A clip belongs to [`clip`](Self::clip), which cuts
     /// the hits and the semantics too; a transform here would change the picture alone, since hits
     /// and semantics do not read this hook: [`transform`](Self::transform) and
     /// [`present`](Self::present) move all of them.
@@ -397,11 +435,26 @@ impl<T: Render> Hooks<T> {
 
     /// Where the line of text of each kind is in a box, for a question before a layout and one
     /// after it. A field that changes the answer marks a layout. Without the hook, [`Line::Child`], and
-    /// [`Line::None`] for the kind [`Many`](super::Many), which says no line of its own. A sliver has no
+    /// [`Line::None`] for the kind [`Many`](super::Many), whose children may each have one. A box without
+    /// children (`()`) has no line, and the hook does not compile there. A sliver has no
     /// line, so there it says nothing.
     #[must_use]
     pub const fn line(mut self, hook: fn(&T, TextBaseline) -> Line) -> Self {
         self.line = Some(hook);
+        self
+    }
+
+    /// How far below the top of the box the line of text of a kind is, read from what the layout gave to
+    /// [`Cx::keep`](super::Cx::keep), for a box that knows its line once it is laid out: the one that the
+    /// cells of a table's first row share. A question about the line runs the body and reads what it
+    /// leaves. In place of [`line`](Self::line): a type with both does not compile. Of a type without
+    /// `#[keeps(..)]` the hook is never called, and the box has no line.
+    ///
+    /// A question places no child laid by [`Kid::overlay`](super::Kid::overlay), so the line does not follow
+    /// from what the body learns there.
+    #[must_use]
+    pub const fn kept_line(mut self, hook: KeptLine<T>) -> Self {
+        self.kept_line = Some(hook);
         self
     }
 
@@ -515,7 +568,9 @@ impl<T: Render> Hooks<T> {
         self
     }
 
-    /// What a position in the node's area meets. Without the hook, [`Hit::CHILD`].
+    /// What a position in the node's area meets. Without the hook, [`Hit::CHILD`], and for a box with
+    /// no children (`()`) the node itself. A type with [`hit_over_child`](Self::hit_over_child) or
+    /// [`hit_under_child`](Self::hit_under_child) has no `hit`: beside them the child alone is asked.
     #[must_use]
     pub const fn hit(mut self, hook: fn(&T) -> Hit) -> Self {
         self.hit = Some(hook);
@@ -630,6 +685,42 @@ impl<T: Render> Hooks<T> {
     #[must_use]
     pub const fn bounds_no_hits(mut self) -> Self {
         self.outside = Outside::ChildAsked;
+        self
+    }
+
+    /// The axis along which the layout places every child after the one before it or, for each, before
+    /// it, none over another; `None` where they may lie over each other. A hit test then finds
+    /// the child under a position by a search, in place of asking one after another (ADR-0440).
+    ///
+    /// The hook answers for the last layout, so a field that changes the answer marks one. Beside
+    /// [`only_drawn`](Self::only_drawn) each child is asked in turn.
+    #[must_use]
+    pub const fn in_sequence(mut self, hook: fn(&T) -> Option<Axis>) -> Self {
+        self.in_sequence = Some(hook);
+        self
+    }
+
+    /// States that the layout places the children in runs that lie one after another, as [`Runs`] says
+    /// and none over another. It may leave out children after some of them, and place the last child
+    /// anywhere. A hit test then finds the child under a position by a search (ADR-0440). `None` says that
+    /// the last layout did not: a box that learns it from its children keeps the answer
+    /// ([`Cx::keep`](super::Cx::keep)).
+    ///
+    /// The hook answers for the last layout, as [`in_sequence`](Self::in_sequence) does. Beside
+    /// [`only_drawn`](Self::only_drawn) each child is asked in turn.
+    #[must_use]
+    pub const fn in_runs(mut self, hook: fn(&Shown<'_, T>) -> Option<Runs>) -> Self {
+        self.in_runs = Some(hook);
+        self
+    }
+
+    /// States that the children are meant to stand inside the box, so that an audit of the screen
+    /// reports one past its edge as content without room
+    /// ([`ContentFit::HoldsChildren`](crate::traits::ContentFit::HoldsChildren)). Without the
+    /// hook, a child may stand anywhere.
+    #[must_use]
+    pub const fn holds_children(mut self) -> Self {
+        self.holds_children = true;
         self
     }
 
@@ -788,6 +879,7 @@ impl<T: Render> fmt::Debug for Hooks<T> {
             .field("boundary", &self.boundary)
             .field("popup", &self.popup.is_some())
             .field("line", &self.line.is_some())
+            .field("kept_line", &self.kept_line.is_some())
             .field("present", &self.present.is_some())
             .field("transform", &self.transform.is_some())
             .field("same_room", &self.same_room.is_some())
@@ -799,6 +891,9 @@ impl<T: Render> fmt::Debug for Hooks<T> {
             .field("hit_over_child", &self.hit_over_child.is_some())
             .field("hit_under_child", &self.hit_under_child.is_some())
             .field("outside", &self.outside)
+            .field("in_sequence", &self.in_sequence.is_some())
+            .field("in_runs", &self.in_runs.is_some())
+            .field("holds_children", &self.holds_children)
             .field("hit_area", &self.hit_area.is_some())
             .field("targets", &self.targets.is_some())
             .field("adds_regions", &self.adds_regions.is_some())

@@ -154,6 +154,20 @@ pub fn a_checkbox_paints_each_colour_of_its_theme() {
 /// Red-check: leave `Disabled` to the well's node, and the new theme is asked for
 /// an enabled selection first; write the states outside `before_build`, and the old theme's
 /// resolver runs for a selection it never showed.
+/// ```diff
+/// src/painted_control.rs
+/// -            self.states.update(WidgetState::Disabled, !interactive);
+/// +            let _ = interactive;
+/// ```
+/// ```diff
+/// src/painted_control.rs
+/// -        self.source.before_build(|| {
+/// -            self.states.update(WidgetState::Disabled, !interactive);
+/// -            self.states.update(WidgetState::Selected, selected);
+/// -        });
+/// +        self.states.update(WidgetState::Disabled, !interactive);
+/// +        self.states.update(WidgetState::Selected, selected);
+/// ```
 pub fn a_replaced_theme_never_resolves_the_states_of_the_new_view() {
     let resolves = Rc::new(Cell::new(0_u32));
     let counted = Rc::clone(&resolves);
@@ -250,6 +264,12 @@ pub fn a_checkbox_changed_with_no_state_change_repaints() {
 /// contains it. The checkbox then builds again and paints its hover.
 ///
 /// Red-check: skip the rebuild on a resolver's panic, and no build raises it.
+/// ```diff
+/// src/state_source.rs
+///                  discard_payload(payload);
+///              }
+/// -            rebuild();
+/// ```
 pub fn a_checkbox_resolver_that_panics_on_hover_reaches_the_error_view() {
     const REFUSAL: &str = "the outline resolver refuses Hovered";
     let refusals = Rc::new(Cell::new(2_u32));

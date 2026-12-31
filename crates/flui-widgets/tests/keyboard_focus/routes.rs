@@ -7,13 +7,14 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_foundation::geometry::Offset;
 use flui_interaction::focus::FocusNode;
 use flui_painting::Alignment;
 use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::{Key, Modifiers, NamedKey};
-use flui_platform::input::pointer::PointerButton;
-use flui_testing::replay::MouseScript;
+
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::PointerButton;
+use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, BuildContext};
 use flui_widgets::__test_access::{Navigator, NavigatorHandle, NavigatorObserver, NavigatorRoute};
@@ -24,8 +25,7 @@ use flui_widgets::{
 };
 
 use super::{chord, down, press, tab, up};
-use crate::common::harness::{Harness, mount};
-use crate::common::{lay_out, tight};
+use flui_testing::scenario::Tester;
 
 const FRAME: Duration = Duration::from_millis(50);
 
@@ -90,24 +90,24 @@ fn field_page(
 }
 
 /// A navigator whose home page is one control at the top left.
-fn home(activations: &Rc<Cell<u32>>) -> (NavigatorHandle, Harness) {
+fn home(activations: &Rc<Cell<u32>>) -> (NavigatorHandle, Tester) {
     let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
     let counted = Rc::clone(activations);
     navigator.seed_initial(PageRoute::<i32>::new(move |_, _, _| {
         control("home", &counted)
     }));
-    let harness = mount(Navigator::new(navigator.clone()));
-    (navigator, harness)
+    let t = Tester::mount(Navigator::new(navigator.clone()));
+    (navigator, t)
 }
 
-fn settle(harness: &mut Harness) {
+fn settle(t: &mut Tester) {
     for _ in 0..10 {
-        harness.pump_for(FRAME);
+        t.pump_for(FRAME);
     }
 }
 
-fn focused(harness: &Harness) -> Option<String> {
-    harness
+fn focused(t: &mut Tester) -> Option<String> {
+    t.platform()
         .focus_manager()
         .primary_focus()
         .and_then(|node| node.debug_label().map(str::to_owned))
@@ -135,19 +135,19 @@ fn back_chord() -> (Key, Modifiers) {
 /// on the covered page.
 pub(crate) fn first_tab_enters_the_current_route() {
     let (home_count, popup_count) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
-    let (navigator, mut harness) = home(&home_count);
-    harness.tick();
-    let manager = harness.focus_manager();
-    assert_eq!(focused(&harness), None, "mounting takes no focus");
-    assert!(tab(&manager));
-    assert_eq!(focused(&harness).as_deref(), Some("home"));
+    let (navigator, mut t) = home(&home_count);
+    t.pump();
+    let manager = t.platform().focus_manager();
+    assert_eq!(focused(&mut t), None, "mounting takes no focus");
+    assert!(tab(&mut t));
+    assert_eq!(focused(&mut t).as_deref(), Some("home"));
 
     drop(navigator.push(dialog("dialog", &popup_count)));
-    settle(&mut harness);
+    settle(&mut t);
     manager.unfocus();
-    assert!(tab(&manager));
+    assert!(tab(&mut t));
     assert_eq!(
-        focused(&harness).as_deref(),
+        focused(&mut t).as_deref(),
         Some("dialog"),
         "the covered page is not a Tab stop"
     );
@@ -161,7 +161,7 @@ pub(crate) fn first_tab_enters_the_current_route() {
         .into_view()
         .boxed()
     })));
-    settle(&mut harness);
+    settle(&mut t);
     for (entry, shift, expected) in [("Tab", false, "first"), ("Shift+Tab", true, "last")] {
         manager.unfocus();
         let modifiers = if shift {
@@ -169,13 +169,14 @@ pub(crate) fn first_tab_enters_the_current_route() {
         } else {
             Modifiers::NONE
         };
-        assert!(chord(&manager, &Key::Named(NamedKey::Tab), modifiers));
+        assert!(chord(&mut t, &Key::Named(NamedKey::Tab), modifiers));
         assert_eq!(
-            focused(&harness).as_deref(),
+            focused(&mut t).as_deref(),
             Some(expected),
             "{entry} with nothing focused enters the top route at its {expected} control"
         );
     }
+    t.finish();
 }
 
 /// A push moves the focus out of the page below into the new route: the first
@@ -183,10 +184,10 @@ pub(crate) fn first_tab_enters_the_current_route() {
 /// until the user moves the focus themselves.
 pub(crate) fn push_moves_focus_into_the_new_route() {
     let home_count = Rc::new(Cell::new(0));
-    let (navigator, mut harness) = home(&home_count);
-    harness.tick();
-    assert!(tab(&harness.focus_manager()));
-    assert_eq!(focused(&harness).as_deref(), Some("home"));
+    let (navigator, mut t) = home(&home_count);
+    t.pump();
+    assert!(tab(&mut t));
+    assert_eq!(focused(&mut t).as_deref(), Some("home"));
 
     drop(navigator.push(PopupRoute::<i32>::new(|_, _, _| {
         Column::new((
@@ -196,9 +197,9 @@ pub(crate) fn push_moves_focus_into_the_new_route() {
         .into_view()
         .boxed()
     })));
-    settle(&mut harness);
+    settle(&mut t);
     assert_eq!(
-        focused(&harness).as_deref(),
+        focused(&mut t).as_deref(),
         Some("first"),
         "the new route takes the focus from the page below"
     );
@@ -213,34 +214,35 @@ pub(crate) fn push_moves_focus_into_the_new_route() {
         .into_view()
         .boxed()
     })));
-    settle(&mut harness);
+    settle(&mut t);
     assert_eq!(
-        focused(&harness).as_deref(),
+        focused(&mut t).as_deref(),
         Some("title"),
         "the autofocus control replaces the route's provisional first focus"
     );
 
     drop(navigator.push(PopupRoute::<i32>::new(field_page(""))));
-    settle(&mut harness);
+    settle(&mut t);
     assert_eq!(
-        focused(&harness).as_deref(),
+        focused(&mut t).as_deref(),
         Some("field"),
         "a text field's autofocus replaces it too"
     );
 
     let late = LateAutofocus::new();
     drop(navigator.push(late.route()));
-    settle(&mut harness);
-    assert_eq!(focused(&harness).as_deref(), Some("opening"));
-    assert!(tab(&harness.focus_manager()));
-    assert_eq!(focused(&harness).as_deref(), Some("next"));
+    settle(&mut t);
+    assert_eq!(focused(&mut t).as_deref(), Some("opening"));
+    assert!(tab(&mut t));
+    assert_eq!(focused(&mut t).as_deref(), Some("next"));
     late.show();
-    settle(&mut harness);
+    settle(&mut t);
     assert_eq!(
-        focused(&harness).as_deref(),
+        focused(&mut t).as_deref(),
         Some("next"),
         "once the user moved the focus, an autofocus no longer replaces it"
     );
+    t.finish();
 }
 
 /// A page whose `autofocus` control appears only when [`show`](Self::show) is
@@ -295,27 +297,28 @@ pub(crate) fn late_autofocus_does_not_override_the_restored_focus() {
     let counts = Rc::new(Cell::new(0));
     let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
     navigator.seed_initial(page("base", &counts));
-    let mut harness = mount(Navigator::new(navigator.clone()));
-    harness.tick();
+    let mut t = Tester::mount(Navigator::new(navigator.clone()));
+    t.pump();
 
     let late = LateAutofocus::new();
     drop(navigator.push(late.route()));
-    settle(&mut harness);
-    assert_eq!(focused(&harness).as_deref(), Some("opening"));
+    settle(&mut t);
+    assert_eq!(focused(&mut t).as_deref(), Some("opening"));
 
     drop(navigator.push(dialog("dialog", &counts)));
-    settle(&mut harness);
+    settle(&mut t);
     assert!(navigator.pop());
-    settle(&mut harness);
-    assert_eq!(focused(&harness).as_deref(), Some("opening"));
+    settle(&mut t);
+    assert_eq!(focused(&mut t).as_deref(), Some("opening"));
 
     late.show();
-    settle(&mut harness);
+    settle(&mut t);
     assert_eq!(
-        focused(&harness).as_deref(),
+        focused(&mut t).as_deref(),
         Some("opening"),
         "the restored focus is final"
     );
+    t.finish();
 }
 
 /// Closing the top route returns the focus to the control that was focused
@@ -329,21 +332,20 @@ pub(crate) fn pop_restores_the_opening_element() {
             .into_view()
             .boxed()
     }));
-    let mut harness = mount(Navigator::new(navigator.clone()));
-    harness.tick();
-    let manager = harness.focus_manager();
-    assert!(tab(&manager));
-    assert!(tab(&manager));
-    assert_eq!(focused(&harness).as_deref(), Some("second"));
+    let mut t = Tester::mount(Navigator::new(navigator.clone()));
+    t.pump();
+    assert!(tab(&mut t));
+    assert!(tab(&mut t));
+    assert_eq!(focused(&mut t).as_deref(), Some("second"));
 
     drop(navigator.push(dialog("dialog", &counts)));
-    settle(&mut harness);
-    assert_eq!(focused(&harness).as_deref(), Some("dialog"));
+    settle(&mut t);
+    assert_eq!(focused(&mut t).as_deref(), Some("dialog"));
 
     assert!(navigator.pop());
-    settle(&mut harness);
+    settle(&mut t);
     assert_eq!(
-        focused(&harness).as_deref(),
+        focused(&mut t).as_deref(),
         Some("second"),
         "the focus returns to the element that opened the route"
     );
@@ -364,28 +366,30 @@ pub(crate) fn pop_restores_the_opening_element() {
             .into_view()
             .boxed()
     }));
-    let mut harness = mount(Navigator::new(navigator.clone()));
-    harness.tick();
-    let manager = harness.focus_manager();
-    assert!(tab(&manager));
-    settle(&mut harness);
-    assert_eq!(focused(&harness).as_deref(), Some("row0"));
+    t.finish();
+
+    let mut t = Tester::mount(Navigator::new(navigator.clone()));
+    t.pump();
+    assert!(tab(&mut t));
+    settle(&mut t);
+    assert_eq!(focused(&mut t).as_deref(), Some("row0"));
     for _ in 0..3 {
-        assert!(press(&manager, &Key::Named(NamedKey::ArrowDown)));
-        settle(&mut harness);
+        assert!(press(&mut t, &Key::Named(NamedKey::ArrowDown)));
+        settle(&mut t);
     }
-    assert_eq!(focused(&harness).as_deref(), Some("row3"));
+    assert_eq!(focused(&mut t).as_deref(), Some("row3"));
 
     drop(navigator.push(dialog("dialog", &counts)));
-    settle(&mut harness);
-    assert_eq!(focused(&harness).as_deref(), Some("dialog"));
+    settle(&mut t);
+    assert_eq!(focused(&mut t).as_deref(), Some("dialog"));
     assert!(navigator.pop());
-    settle(&mut harness);
+    settle(&mut t);
     assert_eq!(
-        focused(&harness).as_deref(),
+        focused(&mut t).as_deref(),
         Some("row3"),
         "the focus returns to the list row that opened the route"
     );
+    t.finish();
 }
 
 /// The labels of the list rows in `pop_restores_the_opening_element`.
@@ -426,13 +430,13 @@ pub(crate) fn a_panicking_restored_focus_listener_still_closes_the_route() {
     }));
     let removals = Rc::new(Removals::default());
     navigator.add_observer(Rc::clone(&removals) as Rc<dyn NavigatorObserver>);
-    let mut harness = mount(Navigator::new(navigator.clone()));
-    harness.tick();
-    let manager = harness.focus_manager();
-    assert!(tab(&manager));
+    let mut t = Tester::mount(Navigator::new(navigator.clone()));
+    t.pump();
+    let manager = t.platform().focus_manager();
+    assert!(tab(&mut t));
     drop(navigator.push(dialog("dialog", &counts)));
-    settle(&mut harness);
-    assert_eq!(focused(&harness).as_deref(), Some("dialog"));
+    settle(&mut t);
+    assert_eq!(focused(&mut t).as_deref(), Some("dialog"));
 
     let dialog = *navigator.route_ids().last().expect("the dialog is on top");
     armed.set(true);
@@ -447,17 +451,18 @@ pub(crate) fn a_panicking_restored_focus_listener_still_closes_the_route() {
         [dialog],
         "observers hear the removal"
     );
-    settle(&mut harness);
+    settle(&mut t);
     assert_eq!(navigator.route_ids().len(), 1);
     manager.unfocus();
     for _ in 0..3 {
-        assert!(tab(&manager));
+        assert!(tab(&mut t));
         assert_eq!(
-            focused(&harness).as_deref(),
+            focused(&mut t).as_deref(),
             Some("home"),
             "the closed dialog is no Tab stop"
         );
     }
+    t.finish();
 }
 
 /// A capture whose destructor panics unless a panic is already unwinding.
@@ -512,25 +517,26 @@ pub(crate) fn a_panicking_observer_keeps_the_removal_failure_first() {
         }
     }
     let counts = Rc::new(Cell::new(0));
-    let (navigator, mut harness) = home(&counts);
-    harness.tick();
+    let (navigator, mut t) = home(&counts);
+    t.pump();
     let disposals = Rc::new(Cell::new(0));
     drop(navigator.push(BombRoute {
         settings: RouteSettings::default(),
         bomb: RefCell::new(Some(Bomb)),
         disposals: Rc::clone(&disposals),
     }));
-    settle(&mut harness);
+    settle(&mut t);
     let route = *navigator.route_ids().last().expect("the route is on top");
     navigator.add_observer(Rc::new(PanicsOnRemove));
-    harness.swap_root(SizedBox::new(1.0, 1.0));
-    settle(&mut harness);
+    t.replace_root(SizedBox::new(1.0, 1.0));
+    settle(&mut t);
 
     let payload = catch_unwind(AssertUnwindSafe(|| navigator.remove_route(route)))
         .expect_err("the observer's panic reaches the caller");
     assert_eq!(payload.downcast_ref::<&str>(), Some(&"remove observer"));
     assert_eq!(navigator.route_ids().len(), 1, "the route is gone");
     assert_eq!(disposals.get(), 1, "and disposed");
+    t.finish();
 }
 
 /// A nested navigator whose top changed while a dialog covered its page does
@@ -550,82 +556,81 @@ pub(crate) fn a_covered_nested_navigator_does_not_take_the_restored_focus() {
         .into_view()
         .boxed()
     }));
-    let mut harness = mount(Navigator::new(outer.clone()));
-    harness.tick();
-    let manager = harness.focus_manager();
-    assert!(tab(&manager));
-    assert_eq!(focused(&harness).as_deref(), Some("opener"));
+    let mut t = Tester::mount(Navigator::new(outer.clone()));
+    t.pump();
+    assert!(tab(&mut t));
+    assert_eq!(focused(&mut t).as_deref(), Some("opener"));
 
     drop(outer.push(dialog("dialog", &counts)));
-    settle(&mut harness);
-    assert_eq!(focused(&harness).as_deref(), Some("dialog"));
+    settle(&mut t);
+    assert_eq!(focused(&mut t).as_deref(), Some("dialog"));
     drop(inner.push(page("inner-detail", &counts)));
-    settle(&mut harness);
+    settle(&mut t);
     assert_eq!(
-        focused(&harness).as_deref(),
+        focused(&mut t).as_deref(),
         Some("dialog"),
         "the covered page's navigator takes no focus from the dialog"
     );
 
     assert!(outer.pop());
-    settle(&mut harness);
+    settle(&mut t);
     assert_eq!(
-        focused(&harness).as_deref(),
+        focused(&mut t).as_deref(),
         Some("opener"),
         "the focus returns to the control that opened the dialog"
     );
+    t.finish();
 }
 
 /// While a route enters or leaves, a key reaches only the route on top: the
 /// page it covers or uncovers is neither focused nor activated by it.
 pub(crate) fn keys_during_transition_reach_only_the_top_route() {
     let (home_count, popup_count) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
-    let (navigator, mut harness) = home(&home_count);
-    harness.tick();
-    let manager = harness.focus_manager();
-    assert!(tab(&manager));
+    let (navigator, mut t) = home(&home_count);
+    t.pump();
+    assert!(tab(&mut t));
 
     // The push has just begun: the popup has not built yet, so the page it
     // covers is the only thing that could take the key.
     drop(navigator.push(dialog("dialog", &popup_count)));
-    let _ = press(&manager, &enter());
+    let _ = press(&mut t, &enter());
     assert_eq!(home_count.get(), 0, "the covered page ignores the key");
 
-    harness.pump_for(FRAME);
-    assert_eq!(focused(&harness).as_deref(), Some("dialog"));
+    t.pump_for(FRAME);
+    assert_eq!(focused(&mut t).as_deref(), Some("dialog"));
     for _ in 0..3 {
-        let _ = tab(&manager);
-        assert_eq!(focused(&harness).as_deref(), Some("dialog"));
+        let _ = tab(&mut t);
+        assert_eq!(focused(&mut t).as_deref(), Some("dialog"));
     }
-    let _ = press(&manager, &enter());
+    let _ = press(&mut t, &enter());
     assert_eq!((home_count.get(), popup_count.get()), (0, 1));
-    settle(&mut harness);
+    settle(&mut t);
 
     // The popup is leaving: the page below is current again.
     assert!(navigator.pop());
-    harness.pump_for(FRAME);
-    let _ = press(&manager, &enter());
+    t.pump_for(FRAME);
+    let _ = press(&mut t, &enter());
     assert_eq!(
         (home_count.get(), popup_count.get()),
         (1, 1),
         "the leaving popup does not take the key"
     );
-    settle(&mut harness);
+    settle(&mut t);
 
     // A push cancelled by Back mid-transition hands the focus back to the
     // element that opened it, and the cancelled page takes no key.
     let (back, modifiers) = back_chord();
     drop(navigator.push(page("detail", &popup_count)));
-    harness.pump_for(FRAME);
-    assert_eq!(focused(&harness).as_deref(), Some("detail"));
-    assert!(chord(&manager, &back, modifiers), "Back cancels the push");
-    harness.pump_for(FRAME);
+    t.pump_for(FRAME);
+    assert_eq!(focused(&mut t).as_deref(), Some("detail"));
+    assert!(chord(&mut t, &back, modifiers), "Back cancels the push");
+    t.pump_for(FRAME);
     assert_eq!(
-        focused(&harness).as_deref(),
+        focused(&mut t).as_deref(),
         Some("home"),
         "the cancelled push restores the opening element"
     );
-    let _ = press(&manager, &enter());
+    let _ = press(&mut t, &enter());
     assert_eq!(
         (home_count.get(), popup_count.get()),
         (2, 1),
@@ -635,69 +640,69 @@ pub(crate) fn keys_during_transition_reach_only_the_top_route() {
     // Space held on the page while a push moves the focus into the popup:
     // its release activates neither the covered page nor the popup.
     let space = Key::character(" ");
-    let _ = down(&manager, &space);
+    let _ = down(&mut t, &space);
     drop(navigator.push(dialog("dialog", &popup_count)));
-    harness.pump_for(FRAME);
-    assert_eq!(focused(&harness).as_deref(), Some("dialog"));
-    up(&manager, &space);
+    t.pump_for(FRAME);
+    assert_eq!(focused(&mut t).as_deref(), Some("dialog"));
+    up(&mut t, &space);
     assert_eq!(
         (home_count.get(), popup_count.get()),
         (2, 1),
         "a release whose press the covered page took activates nothing"
     );
+    t.finish();
 }
 
 /// Back pops the current page and nothing at the bottom of the stack;
 /// Escape pops a dismissible popup and never a page.
 pub(crate) fn back_keys_pop_only_the_current_page() {
     let counts = Rc::new(Cell::new(0));
-    let (navigator, mut harness) = home(&counts);
-    harness.tick();
-    let manager = harness.focus_manager();
+    let (navigator, mut t) = home(&counts);
+    t.pump();
     let (back, modifiers) = back_chord();
     let escape = Key::Named(NamedKey::Escape);
 
-    assert!(tab(&manager));
+    assert!(tab(&mut t));
     assert!(
-        !chord(&manager, &back, modifiers),
+        !chord(&mut t, &back, modifiers),
         "nothing to go back to: the key reaches the host"
     );
     assert_eq!(navigator.route_ids().len(), 1);
 
     drop(navigator.push(page("detail", &counts)));
-    settle(&mut harness);
-    assert_eq!(focused(&harness).as_deref(), Some("detail"));
-    assert!(!press(&manager, &escape), "Escape never pops a page");
-    settle(&mut harness);
+    settle(&mut t);
+    assert_eq!(focused(&mut t).as_deref(), Some("detail"));
+    assert!(!press(&mut t, &escape), "Escape never pops a page");
+    settle(&mut t);
     assert_eq!(navigator.route_ids().len(), 2);
 
-    assert!(chord(&manager, &back, modifiers));
-    settle(&mut harness);
+    assert!(chord(&mut t, &back, modifiers));
+    settle(&mut t);
     assert_eq!(navigator.route_ids().len(), 1, "Back popped the page");
-    assert_eq!(focused(&harness).as_deref(), Some("home"));
+    assert_eq!(focused(&mut t).as_deref(), Some("home"));
 
     drop(navigator.push(PageRoute::<i32>::new(field_page("draft"))));
-    settle(&mut harness);
-    assert_eq!(focused(&harness).as_deref(), Some("field"));
-    assert!(chord(&manager, &back, modifiers));
-    settle(&mut harness);
+    settle(&mut t);
+    assert_eq!(focused(&mut t).as_deref(), Some("field"));
+    assert!(chord(&mut t, &back, modifiers));
+    settle(&mut t);
     assert_eq!(
         navigator.route_ids().len(),
         1,
         "Back from inside a text field pops the page; the field does not take it"
     );
-    assert_eq!(focused(&harness).as_deref(), Some("home"));
+    assert_eq!(focused(&mut t).as_deref(), Some("home"));
 
     drop(navigator.push(dialog("dialog", &counts)));
-    settle(&mut harness);
-    assert!(press(&manager, &escape), "Escape dismisses the popup");
-    settle(&mut harness);
+    settle(&mut t);
+    assert!(press(&mut t, &escape), "Escape dismisses the popup");
+    settle(&mut t);
     assert_eq!(navigator.route_ids().len(), 1);
 
     drop(navigator.push(dialog("dialog", &counts)));
-    settle(&mut harness);
-    assert!(press(&manager, &Key::Named(NamedKey::BrowserBack)));
-    settle(&mut harness);
+    settle(&mut t);
+    assert!(press(&mut t, &Key::Named(NamedKey::BrowserBack)));
+    settle(&mut t);
     assert_eq!(
         navigator.route_ids().len(),
         1,
@@ -711,31 +716,32 @@ pub(crate) fn back_keys_pop_only_the_current_page() {
     navigator.seed_initial(PageRoute::<i32>::new(move |_, _, _| {
         control("home", &counted)
     }));
-    let mut laid = lay_out(Navigator::new(navigator.clone()), tight(800.0, 600.0));
-    let back_button = || {
-        MouseScript::new("back button")
-            .press_button(Offset::new(10.0, 10.0), PointerButton::BACK)
-            .release()
-            .build()
-            .expect("the back button is released")
-    };
+    t.finish();
+
+    let mut t = Tester::mount(Navigator::new(navigator.clone()));
+    let mouse = Pointer::mouse(LogicalPoint::new(10.0, 10.0));
+    let click = mouse
+        .press(PointerButton::Back)
+        .release(PointerButton::Back);
+    let back_button = Gesture::new().pointer(click).build();
     drop(navigator.push(page("detail", &counts)));
-    laid.pump_for(Duration::from_millis(500));
+    t.pump_for(Duration::from_millis(500));
     assert_eq!(navigator.route_ids().len(), 2);
-    laid.replay(&back_button());
-    laid.pump_for(Duration::from_millis(500));
+    t.perform(&back_button);
+    t.pump_for(Duration::from_millis(500));
     assert_eq!(
         navigator.route_ids().len(),
         1,
         "the back button popped the page"
     );
-    laid.replay(&back_button());
-    laid.pump_for(Duration::from_millis(500));
+    t.perform(&back_button);
+    t.pump_for(Duration::from_millis(500));
     assert_eq!(
         navigator.route_ids().len(),
         1,
         "and does nothing at the bottom of the stack"
     );
+    t.finish();
 }
 
 /// Back from inside a nested navigator pops the nested navigator while it has
@@ -743,7 +749,7 @@ pub(crate) fn back_keys_pop_only_the_current_page() {
 /// either, the key reaches the host.
 pub(crate) fn back_keys_pop_the_enclosing_navigator_at_a_nested_root() {
     let counts = Rc::new(Cell::new(0));
-    let (outer, mut harness) = home(&counts);
+    let (outer, mut t) = home(&counts);
     let inner = NavigatorHandle::new(flui_foundation::BuildPhase::default());
     inner.seed_initial(page("inner-home", &counts));
     let nested = inner.clone();
@@ -753,38 +759,38 @@ pub(crate) fn back_keys_pop_the_enclosing_navigator_at_a_nested_root() {
             .into_view()
             .boxed()
     })));
-    settle(&mut harness);
-    let manager = harness.focus_manager();
-    if focused(&harness).as_deref() != Some("inner-home") {
-        assert!(tab(&manager));
+    settle(&mut t);
+    if focused(&mut t).as_deref() != Some("inner-home") {
+        assert!(tab(&mut t));
     }
-    assert_eq!(focused(&harness).as_deref(), Some("inner-home"));
+    assert_eq!(focused(&mut t).as_deref(), Some("inner-home"));
     let (back, modifiers) = back_chord();
 
     drop(inner.push(page("inner-detail", &counts)));
-    settle(&mut harness);
-    assert_eq!(focused(&harness).as_deref(), Some("inner-detail"));
-    assert!(chord(&manager, &back, modifiers));
-    settle(&mut harness);
+    settle(&mut t);
+    assert_eq!(focused(&mut t).as_deref(), Some("inner-detail"));
+    assert!(chord(&mut t, &back, modifiers));
+    settle(&mut t);
     assert_eq!(
         (inner.route_ids().len(), outer.route_ids().len()),
         (1, 2),
         "Back pops the nested navigator first"
     );
 
-    assert_eq!(focused(&harness).as_deref(), Some("inner-home"));
+    assert_eq!(focused(&mut t).as_deref(), Some("inner-home"));
     assert!(
-        chord(&manager, &back, modifiers),
+        chord(&mut t, &back, modifiers),
         "the nested navigator's first route lets Back reach the enclosing one"
     );
-    settle(&mut harness);
+    settle(&mut t);
     assert_eq!(outer.route_ids().len(), 1, "Back popped the enclosing page");
-    assert_eq!(focused(&harness).as_deref(), Some("home"));
+    assert_eq!(focused(&mut t).as_deref(), Some("home"));
 
     assert!(
-        !chord(&manager, &back, modifiers),
+        !chord(&mut t, &back, modifiers),
         "nothing to go back to: the key reaches the host"
     );
+    t.finish();
 }
 
 /// A page whose build fails while `fails` is set, so the page is an error
@@ -813,9 +819,9 @@ impl flui_view::View for FailingPage {
 /// dismissible popup.
 pub(crate) fn back_keys_leave_a_page_with_nothing_focusable() {
     let counts = Rc::new(Cell::new(0));
-    let (navigator, mut harness) = home(&counts);
-    harness.tick();
-    let manager = harness.focus_manager();
+    let (navigator, mut t) = home(&counts);
+    t.pump();
+    let manager = t.platform().focus_manager();
     let (back, modifiers) = back_chord();
     let route_scope = || {
         manager
@@ -829,7 +835,7 @@ pub(crate) fn back_keys_leave_a_page_with_nothing_focusable() {
         drop(navigator.push(PageRoute::<i32>::new(move |_, _, _| {
             FailingPage { fails }.into_view().boxed()
         })));
-        settle(&mut harness);
+        settle(&mut t);
         let pushed = navigator.route_ids().len();
         assert_eq!(pushed, 2, "{page}");
         assert_eq!(
@@ -837,8 +843,8 @@ pub(crate) fn back_keys_leave_a_page_with_nothing_focusable() {
             Some("ModalRoute Focus Scope"),
             "{page}"
         );
-        assert!(chord(&manager, &back, modifiers), "{page}: Back is handled");
-        settle(&mut harness);
+        assert!(chord(&mut t, &back, modifiers), "{page}: Back is handled");
+        settle(&mut t);
         assert_eq!(navigator.route_ids().len(), 1, "{page}: Back popped it");
     }
 
@@ -848,14 +854,15 @@ pub(crate) fn back_keys_leave_a_page_with_nothing_focusable() {
                 .barrier_dismissible(true),
         ),
     );
-    settle(&mut harness);
-    assert!(press(&manager, &Key::Named(NamedKey::Escape)));
-    settle(&mut harness);
+    settle(&mut t);
+    assert!(press(&mut t, &Key::Named(NamedKey::Escape)));
+    settle(&mut t);
     assert_eq!(
         navigator.route_ids().len(),
         1,
         "Escape dismissed the failed popup"
     );
+    t.finish();
 }
 
 /// `GoBack` pops a second page, invokes a root route's `PopScope(can_pop: false)`
@@ -892,45 +899,45 @@ pub(crate) fn go_back_pops_and_honours_root_pop_scope() {
         .into_view()
         .boxed()
     }));
-    let mut harness = mount(Navigator::new(navigator.clone()));
-    settle(&mut harness);
-    let manager = harness.focus_manager();
-    assert!(tab(&manager));
+    let mut t = Tester::mount(Navigator::new(navigator.clone()));
+    settle(&mut t);
+    assert!(tab(&mut t));
     assert!(
         navigator.handles_back(),
         "root PopScope(can_pop: false) claims system Back"
     );
 
     drop(navigator.push(page("detail", &counts)));
-    settle(&mut harness);
+    settle(&mut t);
     assert_eq!(navigator.route_ids().len(), 2);
     assert!(
-        press(&manager, &Key::Named(NamedKey::GoBack)),
+        press(&mut t, &Key::Named(NamedKey::GoBack)),
         "GoBack pops the second page"
     );
-    settle(&mut harness);
+    settle(&mut t);
     assert_eq!(navigator.route_ids().len(), 1);
     assert!(outcomes.borrow().is_empty());
 
     assert!(
-        press(&manager, &Key::Named(NamedKey::GoBack)),
+        press(&mut t, &Key::Named(NamedKey::GoBack)),
         "GoBack on a root route with PopScope(can_pop: false) is consumed"
     );
-    settle(&mut harness);
+    settle(&mut t);
     assert_eq!(navigator.route_ids().len(), 1);
     assert_eq!(*outcomes.borrow(), [PopOutcome::Refused]);
 
     can_pop.set(true);
     toggle.notify_listeners();
-    settle(&mut harness);
+    settle(&mut t);
     assert!(
         !navigator.handles_back(),
         "unguarded root route releases system Back to the host"
     );
     assert!(
-        !press(&manager, &Key::Named(NamedKey::GoBack)),
+        !press(&mut t, &Key::Named(NamedKey::GoBack)),
         "GoBack at an unguarded root route reaches the host"
     );
+    t.finish();
 }
 
 /// A page a callback opens while another leaves keeps the keyboard: a scope of
@@ -964,10 +971,10 @@ pub(crate) fn a_page_pushed_as_another_leaves_takes_the_focus() {
                 .into_view()
                 .boxed()
         }));
-        let mut harness = mount(Navigator::new(navigator.clone()));
-        settle(&mut harness);
-        assert!(tab(&harness.focus_manager()));
-        assert_eq!(focused(&harness).as_deref(), Some("home"));
+        let mut t = Tester::mount(Navigator::new(navigator.clone()));
+        settle(&mut t);
+        assert!(tab(&mut t));
+        assert_eq!(focused(&mut t).as_deref(), Some("home"));
 
         let left = Rc::clone(&open);
         let detail = Rc::clone(&counts);
@@ -982,26 +989,27 @@ pub(crate) fn a_page_pushed_as_another_leaves_takes_the_focus() {
                 .into_view()
                 .boxed()
         })));
-        settle(&mut harness);
-        assert_eq!(focused(&harness).as_deref(), Some("detail"));
+        settle(&mut t);
+        assert_eq!(focused(&mut t).as_deref(), Some("detail"));
 
         opens.set(true);
         assert!(navigator.pop());
-        settle(&mut harness);
+        settle(&mut t);
         assert_eq!(navigator.route_ids().len(), 2, "the callback opened a page");
         assert_eq!(
-            focused(&harness).as_deref(),
+            focused(&mut t).as_deref(),
             Some("opened"),
             "from a scope: {from_scope}"
         );
-        let manager = harness.focus_manager();
+        let manager = t.platform().focus_manager();
         manager.unfocus();
-        assert!(tab(&manager));
+        assert!(tab(&mut t));
         assert_eq!(
-            focused(&harness).as_deref(),
+            focused(&mut t).as_deref(),
             Some("opened"),
             "the opened page is a Tab stop, from a scope: {from_scope}"
         );
+        t.finish();
     }
 }
 
@@ -1011,15 +1019,15 @@ pub(crate) fn a_back_during_a_refusal_goes_no_further() {
     use flui_widgets::{PopOutcome, PopScope};
 
     let counts = Rc::new(Cell::new(0));
-    let (outer, mut harness) = home(&counts);
-    let manager = harness.focus_manager();
+    let (outer, mut t) = home(&counts);
+    let manager = t.platform().focus_manager();
     let inner = NavigatorHandle::new(flui_foundation::BuildPhase::default());
     inner.seed_initial(page("inner-home", &counts));
     let nested = inner.clone();
     drop(outer.push(PageRoute::<i32>::new(move |_, _, _| {
         Navigator::new(nested.clone()).into_view().boxed()
     })));
-    settle(&mut harness);
+    settle(&mut t);
     let heard = Rc::new(RefCell::new(Vec::new()));
     let taken = Rc::new(Cell::new(None));
     let (told, answer, keys) = (Rc::clone(&heard), Rc::clone(&taken), Rc::clone(&manager));
@@ -1030,18 +1038,22 @@ pub(crate) fn a_back_during_a_refusal_goes_no_further() {
             .on_pop_invoked(move |_ctx, pop| {
                 told.borrow_mut().push(pop.outcome());
                 if answer.get().is_none() {
-                    answer.set(Some(press(&keys, &Key::Named(NamedKey::GoBack))));
+                    answer.set(Some(super::to_manager::press(
+                        &keys,
+                        &Key::Named(NamedKey::GoBack),
+                    )));
                 }
             })
             .into_view()
             .boxed()
     })));
-    settle(&mut harness);
-    assert_eq!(focused(&harness).as_deref(), Some("guarded"));
+    settle(&mut t);
+    assert_eq!(focused(&mut t).as_deref(), Some("guarded"));
 
     assert!(inner.maybe_pop(), "the veto handles it");
-    settle(&mut harness);
+    settle(&mut t);
     assert_eq!(*heard.borrow(), [PopOutcome::Refused], "heard once");
     assert_eq!(taken.get(), Some(true), "the key is consumed");
     assert_eq!(outer.route_ids().len(), 2, "the page around it stays");
+    t.finish();
 }

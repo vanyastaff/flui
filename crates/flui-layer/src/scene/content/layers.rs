@@ -59,6 +59,11 @@ impl Layers {
         }
     }
 
+    /// The effect at `position` among the effects.
+    pub(super) fn effect(&self, position: usize) -> &Effect {
+        &self.get(position).effect
+    }
+
     /// The layer of the effect at `position` among the effects.
     pub(super) fn layer(&self, position: usize) -> &Layer {
         self.get(position).effect.as_layer()

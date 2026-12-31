@@ -924,7 +924,7 @@ impl ViewState<InkWell> for InkWellState {
             node = node.semantics(description.clone());
         }
         if view.focus_indicator == FocusIndicator::Ring {
-            node = node.focus_ring();
+            node = node.focus_ring(view.shape.outline());
         }
         if active {
             let painter = IndicationPainter {
@@ -1132,6 +1132,11 @@ mod tests {
     ///
     /// Red-check: take the switch from the handler alone (`is_enabled`
     /// ignoring `enabled`), and the well without a handler is disabled.
+    /// ```diff
+    /// src/ink_well.rs
+    /// -        self.enabled.unwrap_or(self.has_handler())
+    /// +        self.has_handler()
+    /// ```
     #[test]
     fn the_switch_writes_disabled_whatever_the_handler() {
         for handler in [true, false] {
@@ -1158,6 +1163,16 @@ mod tests {
     /// Red-check: give the node's mouse part to every enabled control (its
     /// press not asked for), and the well without a handler mounts one; drop
     /// the well's cursor, and the one with a handler defers.
+    /// ```diff
+    /// /crates/flui-widgets/src/interaction/node.rs
+    /// -        let hover = view.states.as_ref().filter(|_| view.operable());
+    /// +        let hover = view.states.as_ref().filter(|_| view.enabled);
+    /// ```
+    /// ```diff
+    /// src/ink_well.rs
+    /// -            .cursor(ControlCursor::ADAPTIVE_CLICKABLE)
+    /// +
+    /// ```
     #[test]
     fn an_enabled_well_without_a_handler_tracks_no_pointer() {
         use flui_interaction::events::{Cursor, CursorIcon};
@@ -1203,6 +1218,11 @@ mod tests {
     ///
     /// Red-check: carry `Hovered` while the well is merely enabled
     /// (`write_states` gating on `enabled`), and the hover sticks.
+    /// ```diff
+    /// /crates/flui-widgets/src/interaction/node.rs
+    /// -        if carried.contains(WidgetStates::HOVERED) && self.operable {
+    /// +        if carried.contains(WidgetStates::HOVERED) && self.enabled {
+    /// ```
     #[test]
     fn a_well_that_loses_its_handler_keeps_no_hover() {
         struct Outer(Rc<RefCell<u32>>);

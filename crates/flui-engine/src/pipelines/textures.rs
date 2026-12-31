@@ -30,6 +30,14 @@ pub(crate) struct TextureCompositeKey {
     pub(crate) depth_use: DepthUse,
 }
 
+/// What tells apart the pipelines of a quad that applies several colour filters to a texture made in the frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ChainedQuadKey {
+    pub(crate) blend: BlendKey,
+    pub(crate) samples: Samples,
+    pub(crate) depth_use: DepthUse,
+}
+
 /// The texture composition and coverage-isolation pipelines of a
 /// [`PipelineSet`](crate::replay::pipeline_set::PipelineSet), each found the first time a frame
 /// or the warm-up asks for it.
@@ -41,6 +49,9 @@ pub(crate) struct TextureCompositePipelines {
     composite_cache: FxHashMap<TextureCompositeKey, wgpu::RenderPipeline>,
     /// `None` on a device that binds no fourth group.
     filtered_layout: Option<PipelineLayout>,
+    /// As [`Self::filtered_layout`], for several filters.
+    chained_layout: Option<PipelineLayout>,
+    chained_cache: FxHashMap<ChainedQuadKey, wgpu::RenderPipeline>,
     /// Keyed by the route and whether a colour filter follows.
     isolation_cache: FxHashMap<(TexelRoute, bool), (GroupLayout, wgpu::RenderPipeline)>,
 }
@@ -52,6 +63,7 @@ pub(crate) struct TextureLayouts {
     pub(crate) texture: GroupLayout,
     pub(crate) clip_table: GroupLayout,
     pub(crate) image_filter: GroupLayout,
+    pub(crate) quad_filters: GroupLayout,
 }
 
 impl TextureCompositePipelines {
@@ -66,6 +78,7 @@ impl TextureCompositePipelines {
             texture,
             clip_table,
             image_filter,
+            quad_filters,
         } = &layouts;
         let composite_layout = gpu.pipeline_layout(
             "Instanced Texture Pipeline Layout",
@@ -73,18 +86,21 @@ impl TextureCompositePipelines {
         );
         let can_filter_image =
             crate::record::image_source::ImageSourceFilter::can_build_pipelines(gpu.device());
-        let filtered_layout = can_filter_image.then(|| {
-            gpu.pipeline_layout(
-                "Filtered decoded image",
-                &[viewport, texture, clip_table, image_filter].map(Some),
-            )
-        });
+        let with_filters = |label, filters| {
+            can_filter_image.then(|| {
+                gpu.pipeline_layout(label, &[viewport, texture, clip_table, filters].map(Some))
+            })
+        };
+        let filtered_layout = with_filters("Filtered decoded image", image_filter);
+        let chained_layout = with_filters("Quad through several filters", quad_filters);
         Self {
             surface_format,
             layouts,
             composite_layout,
             composite_cache: FxHashMap::default(),
             filtered_layout,
+            chained_layout,
+            chained_cache: FxHashMap::default(),
             isolation_cache: FxHashMap::default(),
         }
     }
@@ -113,6 +129,32 @@ impl TextureCompositePipelines {
                     self.surface_format,
                 ),
                 "Texture Composite Pipeline",
+                key.samples,
+                PassDepth::passthrough(key.depth_use),
+            )
+        })
+    }
+
+    /// The pipeline of a quad that applies several colour filters, as `key` says.
+    pub(crate) fn chained(
+        &mut self,
+        gpu: PipelineDevice<'_>,
+        key: ChainedQuadKey,
+    ) -> &wgpu::RenderPipeline {
+        let layout = self.chained_layout.as_ref().expect(
+            "BUG: the filters of a quad reach their pipeline only where the device can build it",
+        );
+        self.chained_cache.entry(key).or_insert_with(|| {
+            create_instanced_texture_pipeline(
+                gpu,
+                self.surface_format,
+                layout,
+                &BlendAssembly::of(
+                    key.blend,
+                    &crate::shaders::TEXTURE_SAMPLED_CHAINED,
+                    self.surface_format,
+                ),
+                "Chained Quad Pipeline",
                 key.samples,
                 PassDepth::passthrough(key.depth_use),
             )
@@ -352,7 +394,13 @@ mod tests {
 
     const ROUTES: [TexelRoute; 2] = [TexelRoute::Sampled, TexelRoute::Walked];
 
-    /// Red-check: leave the route out of the key of a cache, and a count or a comparison fails.
+    /// Red-check: leave the route out of the key of the isolation cache, and a count or a
+    /// comparison fails.
+    /// ```diff
+    /// src/pipelines/textures.rs
+    /// -            .entry((route, filtered))
+    /// +            .entry((TexelRoute::Sampled, filtered))
+    /// ```
     #[test]
     fn a_texture_pipeline_is_built_once_for_each_blend_and_route() {
         let device = crate::tests::support::noop_device();

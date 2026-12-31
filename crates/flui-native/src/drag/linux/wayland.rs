@@ -853,6 +853,21 @@ impl SeatDrag {
         }
     }
 
+    /// A drag of a seat whose data device went is over: the compositor tells
+    /// it no more, its `leave` included, so the window hears it leave.
+    fn leave_with_the_seat(&self) {
+        let gone = {
+            let state = self.state.borrow();
+            let hover = state.hover.as_ref();
+            hover
+                .map(|hover| hover.seat.clone())
+                .filter(|seat| !self.devices.serves(seat))
+        };
+        if let Some(seat) = gone {
+            self.leave(&seat);
+        }
+    }
+
     /// Retire the dropped offer `id` the window will not conclude, and
     /// destroy it unfinished; an offer the window concluded already is gone.
     /// A failure on the way is discarded under containment: no caller resumes it.
@@ -1017,8 +1032,9 @@ impl WaylandDrag for SeatDrag {
         self.finish(after);
     }
 
-    /// The fetches' outcomes, then the wires the devices and the session's
-    /// source recorded, each in its own containment: a handler or waker
+    /// The fetches' outcomes, then the wires the devices recorded, the end of
+    /// a drag whose seat went, and the wires of the session's source, each in
+    /// its own containment: a handler or waker
     /// that panics leaves the rest delivered, and the first panic goes on
     /// once they are.
     fn deliver(&self) {
@@ -1031,6 +1047,7 @@ impl WaylandDrag for SeatDrag {
             };
             failure.contain(|| self.wire(seat, wire));
         }
+        failure.contain(|| self.leave_with_the_seat());
         failure.contain(|| self.deliver_sources());
         failure.resume();
     }

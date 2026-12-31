@@ -128,8 +128,21 @@ mod tests {
     /// instant that was served, withdrawn or replaced do nothing. A request
     /// for the instant the live tick serves arms no second tick. Red-check:
     /// serve every tick whose instant has come (the wake deadline's rule
-    /// without its frame count), and the instant served is served again; or
-    /// arm a tick for every request, and two ticks are queued for one instant.
+    /// without its frame count), and the instant served is served again.
+    /// ```diff
+    /// src/owner/timed_frame.rs
+    /// -        if self.live != Some(tick) {
+    /// -            return TimedTick::Stale;
+    /// -        }
+    /// ```
+    /// Or arm a tick for every request, and two ticks are queued for one
+    /// instant.
+    /// ```diff
+    /// src/owner/timed_frame.rs
+    /// -        if self.live.map(|tick| tick.at) == at {
+    /// -            return None;
+    /// -        }
+    /// ```
     #[test]
     fn a_timed_request_is_served_once_at_its_instant() {
         let mut frame = TimedFrame::default();
@@ -188,6 +201,11 @@ mod tests {
     /// last serves it, so one tick is live, and the window is asked once.
     /// Red-check: serve any tick whose instant is the one asked, and the first
     /// A's tick and the last A's both serve it.
+    /// ```diff
+    /// src/owner/timed_frame.rs
+    /// -        if self.live != Some(tick) {
+    /// +        if self.live.map(|live| live.at) != Some(tick.at) {
+    /// ```
     #[test]
     fn only_the_tick_armed_last_serves_an_instant_asked_again() {
         let mut frame = TimedFrame::default();
@@ -207,9 +225,14 @@ mod tests {
     }
 
     /// A window whose tick generations are exhausted arms no tick, never one
-    /// that reuses a generation a stale tick still carries. Red-check: wrap
-    /// or saturate the generation, and the tick armed past the end shares its
+    /// that reuses a generation a stale tick still carries. Red-check:
+    /// saturate the generation, and the tick armed past the end shares its
     /// generation with one armed before it.
+    /// ```diff
+    /// src/owner/timed_frame.rs
+    /// -        let generation = self.generations.next().ok()?;
+    /// +        let generation = self.generations.next().unwrap_or(NonZeroU64::MAX);
+    /// ```
     #[test]
     fn an_exhausted_generation_mint_arms_no_tick() {
         let mut frame = TimedFrame {
@@ -232,6 +255,11 @@ mod tests {
     /// and served at once, once. Red-check: treat an instant served before as
     /// the one the live tick serves, and the frame a hold kept from drawing is
     /// never asked for again.
+    /// ```diff
+    /// src/owner/timed_frame.rs
+    /// -        self.live = None;
+    ///          TimedTick::Serve
+    /// ```
     #[test]
     fn a_served_instant_asked_again_is_served_again() {
         let mut frame = TimedFrame::default();
@@ -259,6 +287,11 @@ mod tests {
     /// its frame once, and the shown window, which asked for none, never.
     /// Red-check: leave the instant live once served, which asks the covered
     /// window again at the shown window's frame rate.
+    /// ```diff
+    /// src/owner/timed_frame.rs
+    /// -        self.live = None;
+    ///          TimedTick::Serve
+    /// ```
     #[test]
     fn a_shown_windows_frames_do_not_serve_a_covered_windows_request_again() {
         let mut covered = TimedFrame::default();

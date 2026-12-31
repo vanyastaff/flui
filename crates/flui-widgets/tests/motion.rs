@@ -854,6 +854,11 @@ pub(crate) fn a_shimmer_sweeps_once_per_default_period() {
 /// was.
 ///
 /// Red-check: leave the track out of what `Shimmer` hands its skeletons.
+/// ```diff
+/// src/motion/shimmer.rs
+/// -                    track: self.sweep.track().filter(|_| sweeping),
+/// +                    track: None,
+/// ```
 pub(crate) fn a_shimmer_sweeps_with_no_frame_of_the_tree() {
     let mut t = mount(Shimmer::new(two_skeletons()));
     for _ in 0..5 {
@@ -871,6 +876,20 @@ pub(crate) fn a_shimmer_sweeps_with_no_frame_of_the_tree() {
 ///
 /// Red-check: answer `Run::sync` with no hold at the phase shown, start a track at the phase `0.0`, or
 /// leave `Vsync::listen_pace` out of `RepeatingMotion::follow`.
+/// ```diff
+/// src/animated/repeating_motion.rs
+/// -            failure.contain(|| self.hold(phase));
+/// ```
+/// ```diff
+/// src/animated/repeating_motion.rs
+/// -            let into = self.period.get().mul_f64(phase.clamp(0.0, 1.0));
+/// +            let into = Duration::ZERO;
+/// ```
+/// ```diff
+/// src/animated/repeating_motion.rs
+/// -        drop(run.pace.replace(pace));
+/// +        drop(pace);
+/// ```
 pub(crate) fn a_shimmer_keeps_its_place_as_the_clock_changes_pace() {
     let driver = VsyncDriver::new();
     let mut clock = MotionClock::new();
@@ -918,6 +937,29 @@ pub(crate) fn a_shimmer_keeps_its_place_as_the_clock_changes_pace() {
 /// Red-check: leave the hold or the end of the track out of `RepeatingMotion::set_period`, start the
 /// track a part of a round ago in place of `RepeatTrack::advanced`, or drop the phase in
 /// `RepeatingMotion::run`.
+/// ```diff
+/// src/animated/repeating_motion.rs
+/// -        run.sync(phase, true);
+/// +        run.sync(phase, false);
+/// ```
+/// ```diff
+/// src/animated/repeating_motion.rs
+/// -        if anew || before.is_some() || start.is_some() || !self.runs.get() {
+/// +        if before.is_some() || start.is_some() || !self.runs.get() {
+/// ```
+/// ```diff
+/// src/animated/repeating_motion.rs
+/// -        let track = RepeatTrack::try_new(start, self.run.period.get(), 0.0, 1.0).ok()?;
+/// -        Some(track.advanced(into))
+/// +        let ago = TrackTime::from_nanos(start.as_nanos().saturating_sub(into.as_nanos() as u64));
+/// +        RepeatTrack::try_new(ago, self.run.period.get(), 0.0, 1.0).ok()
+/// ```
+/// ```diff
+/// src/animated/repeating_motion.rs
+/// -            self.run.sync(phase, false);
+/// +            let _ = phase;
+/// +            self.run.sync(0.0, false);
+/// ```
 pub(crate) fn a_shimmer_keeps_its_place_over_a_new_period_and_a_stop() {
     let view = |seconds, enabled| {
         let period = Duration::from_secs(seconds);
@@ -944,6 +986,33 @@ pub(crate) fn a_shimmer_keeps_its_place_over_a_new_period_and_a_stop() {
     assert_eq!(skeleton_fills(&mut t)[0].1, None, "stopped");
     t.replace_root(view(100, true));
     close(band_leads(&mut t), from, 1.0, "from where it stopped");
+    t.finish_unchecked("a shimmer sweeps for as long as it is mounted");
+
+    // At another rate the tree runs it, and the new period is what its controller repeats.
+    let driver = VsyncDriver::new();
+    let mut clock = MotionClock::new();
+    let under = |seconds| {
+        VsyncScope::new(
+            driver.vsync().clone(),
+            Shimmer::new(two_skeletons()).period(Duration::from_secs(seconds)),
+        )
+    };
+    let mut t = mount(under(1));
+    t.pump_for(ms(500));
+    assert!(driver.set_real_time(false), "a frame is owed");
+    driver.tick_all(&clock.frame(Duration::ZERO));
+    t.pump();
+    t.replace_root(shown(under(100)));
+    let from = band_leads(&mut t);
+    driver.tick_all(&clock.frame(Duration::ZERO));
+    driver.tick_all(&clock.frame(ms(5_000)));
+    t.pump();
+    close(
+        band_leads(&mut t),
+        from + SWEEP / 20.0,
+        1.0,
+        "at its pace by the clock's frames",
+    );
     t.finish_unchecked("a shimmer sweeps for as long as it is mounted");
 }
 
@@ -1010,6 +1079,16 @@ impl ViewState<Turning> for TurningState {
 ///
 /// Red-check: let the hold in `Run::sync` out of its `contain`, or the call of `Run::sync` in
 /// `Run::pace_changed`.
+/// ```diff
+/// src/animated/repeating_motion.rs
+/// -            failure.contain(|| self.hold(phase));
+/// +            self.hold(phase);
+/// ```
+/// ```diff
+/// src/animated/repeating_motion.rs
+/// -        failure.contain(|| run.sync(run.phase(), false));
+/// +        run.sync(run.phase(), false);
+/// ```
 pub(crate) fn a_repeating_motion_outlives_a_listener_that_fails_as_it_changes_hands() {
     let driver = VsyncDriver::new();
     let mut clock = MotionClock::new();
@@ -1048,6 +1127,11 @@ pub(crate) fn a_repeating_motion_outlives_a_listener_that_fails_as_it_changes_ha
 /// another.
 ///
 /// Red-check: leave `Run::raster_side_can_run` out of `Run::sync`.
+/// ```diff
+/// src/animated/repeating_motion.rs
+/// -        let start = (self.runs.get() && self.raster_side_can_run())
+/// +        let start = self.runs.get()
+/// ```
 pub(crate) fn a_round_of_centuries_is_run_by_the_tree() {
     let driver = VsyncDriver::new();
     let mut clock = MotionClock::new();

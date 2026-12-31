@@ -328,9 +328,20 @@ fn a_path_made_as_a_shape_clips_as_it_at_any_size() {
 /// the next frame draws under a clip that needs a mask.
 ///
 /// Red-check: hand `ClipChain::contours_into` a `usize::MAX` in place of what
-/// `GpuResources::clip_work_left` leaves, and the refusal comes only once all
-/// of them are laid out, millions past the limit; or return the refusal from
-/// `ClipReplayState::work_out` and keep the contours.
+/// `GpuResources::clip_work_left` leaves, and the refusal comes only once all of
+/// them are laid out, millions past the limit.
+/// ```diff
+/// src/replay/clip.rs
+/// -            .contours_into(first, extent, most, &mut self.contours)
+/// +            .contours_into(first, extent, usize::MAX, &mut self.contours)
+/// ```
+/// Return the refusal from `ClipReplayState::work_out` and keep the contours, and
+/// the edges are not given back.
+/// ```diff
+/// src/replay/clip.rs
+///                  // What was asked for on the way to the limit is no measure of a frame.
+/// -                self.contours = ClipContours::default();
+/// ```
 #[test]
 fn a_path_clip_past_the_work_of_a_frame_is_refused_and_the_next_draws() {
     let window = Rect::from_ltrb(0.0, 0.0, 96.0, 96.0);
@@ -380,6 +391,11 @@ fn a_path_clip_past_the_work_of_a_frame_is_refused_and_the_next_draws() {
 /// Red-check: with the clip of an oval fitted to the grid, as the clip of a
 /// rounded rectangle the direct fill draws is, pixel (34, 10) of the oval off
 /// the grid reads 80 where its contour leaves 0.
+/// ```diff
+/// src/painter/transform_clip.rs
+/// -            PathShape::Oval(bounds) => PathShape::oval_link(bounds),
+/// +            PathShape::Oval(bounds) => self.state.fit_rrect_bounds(PathShape::oval_link(bounds)),
+/// ```
 #[test]
 fn a_path_made_as_one_shape_clips_the_pixels_its_contour_covers() {
     #[derive(Clone, Copy)]
@@ -600,6 +616,11 @@ fn shapes_of_paths() -> [ShapeRow; 8] {
 /// Red-check: with a path's fill left on the path route, the rectangle on
 /// the grid opens a four-sample pass (`multisample_passes == 1`) where this
 /// expects none.
+/// ```diff
+/// src/painter/draw.rs
+/// -        if !shares_edges {
+/// +        if !shares_edges && paint.style != flui_painting::paint::PaintStyle::Fill {
+/// ```
 #[test]
 fn a_plain_fill_of_a_path_made_as_one_shape_is_the_draw_of_its_shape() {
     type Transform = fn(&mut FramePainter);
@@ -709,6 +730,11 @@ fn a_plain_fill_of_a_path_made_as_one_shape_is_the_draw_of_its_shape() {
 /// mask. Only a smooth fill that shares its edges is drawn from the contour.
 ///
 /// Red-check: with a stroke left on the path route, the rectangle's stands off the grid.
+/// ```diff
+/// src/painter/draw.rs
+/// -        if !shares_edges {
+/// +        if !shares_edges && paint.style != flui_painting::paint::PaintStyle::Stroke {
+/// ```
 #[test]
 fn every_paint_of_a_path_made_as_one_shape_is_the_draw_of_its_shape() {
     use flui_painting::paint::{Image, ImageShader, StrokeJoin};
@@ -871,6 +897,11 @@ fn a_rectangle_without_a_width_is_drawn_as_its_contour() {
 ///
 /// Red-check: with the fill of a rectangle left on the path route, pixel
 /// (12, 10) off the grid reads a clip of 0 over a fill of 64.
+/// ```diff
+/// src/painter/draw.rs
+/// -                Some(PathShape::Rect(rect)) => return self.draw_rect(rect, paint),
+/// +                Some(PathShape::Rect(_)) => {}
+/// ```
 #[test]
 fn a_path_made_as_one_shape_is_clipped_where_its_fill_ends() {
     type Transform = fn(&mut FramePainter);
@@ -999,9 +1030,19 @@ fn a_path_made_as_one_shape_is_clipped_where_its_fill_ends() {
 ///
 /// Red-check: a clip left at the contour covers six of the eight sample
 /// columns of column 12 and keeps 64 of the fill's red there: row 25 reads
-/// (64, 191, 0) for the content's green. A rectangle's fill left on the path
-/// route runs three tenths into column 72, past its clip, which reads
-/// (128, 0, 0) for black.
+/// (64, 191, 0) for the content's green.
+/// ```diff
+/// src/painter/transform_clip.rs
+/// -        if let Some(shape) = crate::record::path_shape::PathShape::of(path) {
+/// +        if let Some(shape) = crate::record::path_shape::PathShape::of(path).filter(|_| false) {
+/// ```
+/// A rectangle's fill left on the path route runs three tenths into column 72,
+/// past its clip, which reads (128, 0, 0) for black.
+/// ```diff
+/// src/painter/draw.rs
+/// -                Some(PathShape::Rect(rect)) => return self.draw_rect(rect, paint),
+/// +                Some(PathShape::Rect(_)) => {}
+/// ```
 #[test]
 fn a_material_clips_where_its_fill_ends_off_the_grid() {
     let shapes = [
@@ -1055,6 +1096,11 @@ fn a_material_clips_where_its_fill_ends_off_the_grid() {
 /// rounded rectangle they exceed drawn from its curves, the clip of the first
 /// pill covers a part of the row above its fill: pixel (38, 10) reads 96 of
 /// green where this expects 0.
+/// ```diff
+/// /crates/flui-painting/src/paint/path/shape.rs
+/// +            Self::RRect(rrect) if 2.0 * rrect.top_left.y > rrect.translate_offset(offset).height() => Self::None,
+///              Self::RRect(rrect) => Self::RRect(rrect.translate_offset(offset)).fitted(),
+/// ```
 #[test]
 fn a_moved_pill_clips_where_its_fill_ends() {
     let mut stage = Stage::new((SIZE, SIZE));
@@ -1155,6 +1201,11 @@ fn device_edges(card: &Rect<f64>) -> [u32; 4] {
 /// carries in its own slot.
 ///
 /// Red-check: with the clip's path left a contour, a mask a card is drawn.
+/// ```diff
+/// src/painter/transform_clip.rs
+/// -        if let Some(shape) = crate::record::path_shape::PathShape::of(path) {
+/// +        if let Some(shape) = crate::record::path_shape::PathShape::of(path).filter(|_| false) {
+/// ```
 #[test]
 fn a_screen_of_material_cards_reads_no_clip_mask() {
     let mut stage = Stage::new(SCREEN);
@@ -1222,6 +1273,11 @@ fn a_screen_of_material_cards_reads_no_clip_mask() {
 /// Red-check: with a path's fill left on the path route, the surfaces are
 /// tessellated into a four-sample pass (`multisample_passes == 1`) where this
 /// expects none.
+/// ```diff
+/// src/painter/draw.rs
+/// -        if !shares_edges {
+/// +        if !shares_edges && paint.style != flui_painting::paint::PaintStyle::Fill {
+/// ```
 #[test]
 fn a_screen_of_rectangular_materials_is_one_pass() {
     let mut stage = Stage::new(SCREEN);
@@ -1274,6 +1330,16 @@ fn a_screen_of_rectangular_materials_is_one_pass() {
 /// rectangle they exceed drawn from its curves, the twelve surfaces are
 /// tessellated into a four-sample pass (`multisample_passes == 1`) where
 /// this expects none.
+/// ```diff
+/// /crates/flui-painting/src/paint/path/shape.rs
+/// -        Self::of_shape(ShapeHint::RRect(rrect).fitted())
+/// +        let mut path = Self::of_shape(ShapeHint::RRect(rrect).fitted());
+/// +        if 2.0 * rrect.top_left.y > rrect.height() {
+/// +            let _ = path.geometry();
+/// +            path.hint = ShapeHint::None;
+/// +        }
+/// +        path
+/// ```
 #[test]
 fn a_screen_of_pill_materials_is_one_pass() {
     let mut stage = Stage::new(SCREEN);
@@ -1441,6 +1507,11 @@ fn a_screen_of_nested_material_clips_fits_the_clip_work_of_a_frame() {
 ///
 /// Red-check: with a clip to a path left at its contour, both circles and
 /// ovals resolve three masks where this expects none.
+/// ```diff
+/// src/painter/transform_clip.rs
+/// -        if let Some(shape) = crate::record::path_shape::PathShape::of(path) {
+/// +        if let Some(shape) = crate::record::path_shape::PathShape::of(path).filter(|_| false) {
+/// ```
 #[test]
 fn several_circle_and_oval_path_clips_in_a_frame_cut_at_their_contours() {
     const SIZE: (u32, u32) = (400, 300);

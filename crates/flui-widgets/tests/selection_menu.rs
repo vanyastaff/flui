@@ -814,6 +814,8 @@ pub(crate) fn a_field_s_secondary_click_wins_over_an_enclosing_menu() {
     let at = scene.along(width_of("alpha be"));
     scene.secondary_click(at);
     assert_eq!(scene.popup(), strings(&EDITING));
+    // A menu closes when its commands are built again, as `FLUI_TEST_RECOMPUTE` has them be.
+    scene.key("Escape");
     scene.t.finish();
 }
 
@@ -878,6 +880,39 @@ pub(crate) fn a_caret_long_press_shows_the_toolbar_over_the_caret() {
     assert_eq!(quiet.toolbar(), Vec::<String>::new());
     assert_eq!(quiet.followers(), 0, "nothing follows the caret");
     quiet.t.finish();
+}
+
+/// A long press where no word is, in an empty field or past the text, leaves a
+/// caret and offers what applies there, so an empty field can be pasted into.
+///
+/// Red-check: count only a caret press as one that leaves a caret.
+/// ```diff
+/// src/text/editable_text/handles.rs
+/// -.is_some_and(|(selection, _, _)| selection.is_empty());
+/// +.is_none();
+/// ```
+pub(crate) fn a_word_long_press_in_an_empty_field_offers_paste() {
+    for handle in [CaretHandle::NEVER, CaretHandle::on_tap()] {
+        let mut scene = Scene::with(
+            |field| {
+                field
+                    .caret_handle(handle)
+                    .long_press(LongPressSelection::Word)
+                    .menu_policy(SelectionMenuPolicy::ALWAYS)
+            },
+            None,
+        );
+        scene.parts.controller.clear();
+        let at = scene.along(40.0);
+        scene.long_press(at);
+        assert_eq!(scene.parts.controller.selection(), 0..0);
+        assert!(
+            scene.toolbar().contains(&"Paste".to_owned()),
+            "{handle:?}: {:?}",
+            scene.toolbar()
+        );
+        scene.t.finish();
+    }
 }
 
 /// Where the toolbar stands against the line of a selection: its bottom
@@ -1409,9 +1444,9 @@ pub(crate) fn a_long_press_shows_the_toolbar_whose_copy_writes_the_clipboard() {
 /// the selection collapses it, and Cut and Copy are missing).
 /// ```diff
 /// src/text/editable_text/pointer.rs
-/// -                    handles.menu().secondary_down(position, resolve(position));
-/// -                    return;
-/// +                    handles.menu().secondary_down(position, resolve(position));
+/// -            self.handles.menu().secondary_down(position, at);
+/// -            return;
+/// +            self.handles.menu().secondary_down(position, at);
 /// ```
 pub(crate) fn a_secondary_click_opens_the_popup_on_the_selection() {
     let mut scene = HarnessScene::plain();

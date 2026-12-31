@@ -15,6 +15,17 @@ struct Stretch {
     written: Range<usize>,
 }
 
+/// What the writes did beside a place of the working copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Beside {
+    /// Text before it was written.
+    Written,
+    /// The text it stands before was written, or what stood on either side is gone.
+    Changed,
+    /// Nothing: it stands where this place of the value stood before the writes.
+    Kept(usize),
+}
+
 /// The stretches the writes replaced, in the order of the text and no two touching.
 ///
 /// Writes that touch are one stretch, so what an input method deletes and writes again under one
@@ -80,18 +91,36 @@ impl Replaced {
         self.0.clear();
     }
 
+    /// Where the working copy holds what was written, in the order of the text.
+    pub(super) fn written(&self) -> impl DoubleEndedIterator<Item = Range<usize>> {
+        self.0.iter().map(|stretch| stretch.written.clone())
+    }
+
+    /// What the writes did beside `at`, a place of the working copy.
+    pub(super) fn beside(&self, at: usize) -> Beside {
+        let first = self.0.partition_point(|stretch| stretch.written.end < at);
+        match self.0.get(first) {
+            Some(stretch) if stretch.written.start < at => Beside::Written,
+            Some(stretch) if stretch.written.start == at => Beside::Changed,
+            _ => Beside::Kept(match first.checked_sub(1) {
+                Some(before) => self.0[before].original.end + (at - self.0[before].written.end),
+                None => at,
+            }),
+        }
+    }
+
     /// `original`, the value the lock opened with, once each stretch replaced its place in it by
     /// what `written`, the working copy, holds there. Without a stretch it is `original` itself: a write
     /// of nothing for nothing leaves none, and the working copy has no placeholders to tell.
     pub(super) fn apply(
-        self,
+        &self,
         original: &EditingSnapshot,
         written: EditingSnapshot,
     ) -> EditingSnapshot {
         if self.0.is_empty() {
             return original.clone();
         }
-        let writes = self.0.into_iter();
+        let writes = self.0.iter().cloned();
         original.rewritten(
             written,
             writes.map(|stretch| (stretch.original, stretch.written)),

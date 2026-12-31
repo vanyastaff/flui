@@ -67,7 +67,7 @@ OverflowBox::new().alignment(Alignment::TOP_LEFT).max_width(f64::INFINITY).child
 RouteSettings::named("/details").arguments(id)          // read back as `settings.arguments`
 
 Color::rgb(1, 2, 3).with_alpha(128)                      // a finished value's `withX`
-RenderFlex::row().with_vertical_direction(direction)     // the chaining pair of a setter
+RenderFlex::row().with_vertical_direction(direction)     // a configuration built up
 Vec::with_capacity(16)                                   // a std-style constructor
 canvas.with_transform(transform, |canvas| …)            // a closure run inside a scope
 ```

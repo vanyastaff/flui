@@ -19,8 +19,8 @@ use std::time::Duration;
 
 use flui_animation::Vsync;
 use flui_foundation::geometry::Size;
-use flui_layer::Layer;
 use flui_painting::DrawOp;
+use flui_platform::{MotionPreference, SystemPreferences};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::wire::Role as WireRole;
 use flui_rendering::layout::Mounted;
@@ -35,30 +35,25 @@ use flui_widgets::{
     SizedBox, TickerMode,
 };
 
-use crate::common::{LaidOut, lay_out, lay_out_animated, loose, tight};
+use crate::common::{LaidOut, lay_out_animated, loose, tight};
 
 fn ms(value: u64) -> Duration {
     Duration::from_millis(value)
 }
 
-/// Every arc painted in the last frame, as `(start, sweep)` in radians.
+/// Every arc the last frame shows, as `(start, sweep)` in radians.
 fn arcs(laid: &LaidOut) -> Vec<(f64, f64)> {
-    let mut arcs = Vec::new();
-    for (_, node) in laid.layer_tree().expect("a frame painted").iter() {
-        if let Layer::Picture(picture) = node.layer() {
-            for command in picture.picture() {
-                if let DrawOp::Arc {
-                    start_angle,
-                    sweep_angle,
-                    ..
-                } = &command.op
-                {
-                    arcs.push((*start_angle, *sweep_angle));
-                }
-            }
-        }
-    }
-    arcs
+    laid.draw_ops()
+        .into_iter()
+        .filter_map(|command| match command.op {
+            DrawOp::Arc {
+                start_angle,
+                sweep_angle,
+                ..
+            } => Some((start_angle, sweep_angle)),
+            _ => None,
+        })
+        .collect()
 }
 
 fn only_arc(laid: &LaidOut) -> (f64, f64) {
@@ -80,9 +75,9 @@ fn spinning() -> Tester {
 /// Every arc the window presented last, as `(start, sweep)` in radians.
 fn drawn_arcs(t: &mut Tester) -> Vec<(f64, f64)> {
     t.frame()
-        .draw_list()
+        .shown_commands()
         .iter()
-        .filter_map(|command| match command.op {
+        .filter_map(|shown| match shown.command.op {
             DrawOp::Arc {
                 start_angle,
                 sweep_angle,
@@ -118,12 +113,20 @@ fn expected_rotation(t: Duration) -> f64 {
     linear + steps
 }
 
+/// A window shows the tick of its display last due, one every 16.667 ms: the one for a time that
+/// 60 Hz meets comes up to 0.12 ms after it, in radians no more than this. The tick before it
+/// is five times as far.
+const NEAR: f64 = 0.01;
+
+/// Added to the first time asked of a [`LaidOut`], so that the tick for it is there.
+const TICK_DUE: Duration = Duration::from_micros(200);
+
 fn assert_angle(actual: f64, expected_degrees: f64, what: &str) {
     let expected = expected_degrees.to_radians() - FRAC_PI_2;
     let difference = (actual - expected).rem_euclid(TAU);
     let difference = difference.min(TAU - difference);
     assert!(
-        difference < 1e-6,
+        difference < NEAR,
         "{what}: start {actual} rad, expected {expected_degrees}° ({expected} rad)"
     );
 }
@@ -145,6 +148,10 @@ fn arc_at_published_times() {
     let mut now = 0;
     for at in [0, 300, 1500, 1800, 3000, 4800, 6000] {
         t.pump_for(ms(at - now));
+        if at > 0 {
+            let made = t.frame().report().pipeline.frames_produced;
+            assert_eq!(made, 0, "at {at} ms the tree made a frame");
+        }
         now = at;
         let (start, sweep) = the_arc(&mut t);
         // 6 s is the next cycle's first frame.
@@ -157,8 +164,8 @@ fn arc_at_published_times() {
         // The sweep's keyframes: 10 % of the circle at a cycle's start, 87 %
         // half way.
         match at {
-            0 | 6000 => assert!((sweep - 0.1 * TAU).abs() < 1e-9, "{at} ms: {sweep}"),
-            3000 => assert!((sweep - 0.87 * TAU).abs() < 1e-9, "{at} ms: {sweep}"),
+            0 | 6000 => assert!((sweep - 0.1 * TAU).abs() < NEAR, "{at} ms: {sweep}"),
+            3000 => assert!((sweep - 0.87 * TAU).abs() < NEAR, "{at} ms: {sweep}"),
             _ => {}
         }
     }
@@ -179,8 +186,13 @@ fn sweep_grows_then_shrinks() {
 fn registry_migration_preserves_the_painted_phase() {
     let vsync = Vsync::new();
     let mut laid = indicator(&vsync);
-    laid.pump_for(ms(1500));
+    laid.pump_for(ms(1200) + TICK_DUE);
     let before = only_arc(&laid);
+    let kept = |laid: &LaidOut, what| {
+        let arc = only_arc(laid);
+        assert_angle(arc.0, expected_rotation(ms(1200)), what);
+        assert!((arc.1 - before.1).abs() < NEAR, "{what}: {arc:?}");
+    };
     let driver = VsyncDriver::new();
     let next = driver.vsync().clone();
     laid.pump_widget(VsyncScope::new(
@@ -188,14 +200,14 @@ fn registry_migration_preserves_the_painted_phase() {
         Center::new().child(ActivityIndicator::new()),
     ));
     assert!(vsync.is_empty());
-    assert_eq!(only_arc(&laid), before);
+    kept(&laid, "under the new registry");
     driver.tick_all(
         &flui_animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(50.0)),
     );
     laid.pump_for(Duration::ZERO);
-    assert_eq!(only_arc(&laid), before);
+    kept(&laid, "after its first tick");
     driver.tick_all(
-        &flui_animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(50.3)),
+        &flui_animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(50.6)),
     );
     laid.pump_for(Duration::ZERO);
     assert_angle(
@@ -234,6 +246,8 @@ fn indicator_ticks_preserve_surrounding_paint_content() {
         tight(200.0, 200.0),
         vsync,
     );
+    // The tree paints the arc anew at each tick; the raster side would leave the whole scene be.
+    slow_down(&laid);
     laid.pump_for(Duration::ZERO);
     // The red box is the first run the scene records, in paint order; a tick
     // that keeps the boundary's content keeps that run, which a recording
@@ -273,15 +287,22 @@ fn indicator_ticks_preserve_surrounding_paint_content() {
     }
 }
 
-fn ten_hours() {
+fn a_day_later() {
     let vsync = Vsync::new();
     let mut laid = indicator(&vsync);
-    laid.pump_for(ms(1800));
+    laid.pump_for(ms(1800) + TICK_DUE);
     let before = only_arc(&laid);
-    // Ten hours is 6000 whole cycles: the same frame, nothing accumulated.
-    laid.pump_for(Duration::from_hours(10));
+    // More than a day, as whole a number of cycles as of the display's ticks: the same frame,
+    // nothing accumulated.
+    laid.pump_for(Duration::from_secs(100_002));
     let (start, sweep) = only_arc(&laid);
-    assert_angle(start, expected_rotation(ms(1800)), "after ten hours");
+    assert_angle(start, expected_rotation(ms(1800)), "a day later");
+    assert!(
+        (start - before.0)
+            .rem_euclid(TAU)
+            .min((before.0 - start).rem_euclid(TAU))
+            < 1e-6
+    );
     assert!((sweep - before.1).abs() < 1e-6, "{sweep} vs {}", before.1);
 }
 
@@ -443,7 +464,7 @@ fn keyed_indicator_permission_case(isolated: bool) {
     let mut laid = lay_out_animated(tree(false, false), loose(200.0), root.clone());
     laid.set_motion_override(MotionOverride::Full);
     laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(300));
+    laid.pump_for(ms(300) + TICK_DUE);
     let shown = only_arc(&laid);
     let old = registry
         .borrow()
@@ -468,10 +489,10 @@ fn keyed_indicator_permission_case(isolated: bool) {
     assert_eq!(only_arc(&laid), stopped);
     laid.pump_widget(tree(true, true));
     laid.pump_for(Duration::ZERO);
-    assert_eq!(
-        only_arc(&laid),
-        shown,
-        "migration preserves the old run's phase"
+    assert_angle(
+        only_arc(&laid).0,
+        expected_rotation(ms(300)),
+        "migration preserves the old run's phase",
     );
     laid.pump_for(ms(300));
     assert_ne!(
@@ -499,7 +520,7 @@ fn activity_indicator_arc_follows_keyframes() {
                 "localized paint content",
                 indicator_ticks_preserve_surrounding_paint_content,
             ),
-            ("ten_hours", ten_hours),
+            ("a day later", a_day_later),
             ("semantics", announced_as_a_loading_spinner),
             (
                 "reduced motion",
@@ -523,15 +544,26 @@ fn indicator_paused_paints_static_frame() {
         assert_angle(start, 0.0, "first frame");
         assert!((sweep - 0.1 * TAU).abs() < 1e-9);
     };
-    // No VsyncScope: nothing ticks the controller.
-    let mut laid = lay_out(Center::new().child(ActivityIndicator::new()), loose(200.0));
-    laid.pump_for(ms(900));
-    first_frame(only_arc(&laid));
+    // A detached VsyncScope: there is no registry.
+    let vsync = Vsync::new();
+    let detached = VsyncScope::detached(Center::new().child(ActivityIndicator::new()));
+    let mut laid = lay_out_animated(detached, loose(200.0), vsync);
+    for _ in 0..2 {
+        laid.pump_for(ms(450));
+        first_frame(only_arc(&laid));
+    }
     // A disabled TickerMode mutes the registry the indicator joined.
     let mut t =
         shown(TickerMode::new(Center::new().child(ActivityIndicator::new())).enabled(false));
     t.pump_for(ms(900));
     first_frame(the_arc(&mut t));
+}
+
+/// Has the tree move the indicators, at half the speed: the raster side moves none under a host that
+/// scales durations.
+fn slow_down(laid: &LaidOut) {
+    let slowed = MotionPreference::from_duration_scale(2.0).expect("a valid scale");
+    laid.set_system_preferences(SystemPreferences::default().with_motion(slowed));
 }
 
 fn two_indicators(count: usize) -> Row {
@@ -552,7 +584,7 @@ fn two_indicators_share_one_vsync() {
     );
     assert_eq!(vsync.len(), 2, "one registration per indicator");
     laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(300));
+    laid.pump_for(ms(300) + TICK_DUE);
     let both = arcs(&laid);
     assert_eq!(both.len(), 2);
     for &(start, _) in &both {
@@ -602,6 +634,7 @@ fn indicator_callback_requests_removal(source: usize) {
 
     let vsync = Vsync::new();
     let mut laid = lay_out_animated(SizedBox::shrink(), loose(200.0), vsync.clone());
+    slow_down(&laid);
     let reactive = laid.with_build_owner_mut(|owner| owner.signal_graph().clone());
     let count = reactive.signal(2usize);
     laid.pump_widget(VsyncScope::new(vsync.clone(), VisibleIndicators(count)));
@@ -644,7 +677,7 @@ fn indicator_callback_requests_removal(source: usize) {
             }
         }
     }));
-    laid.pump_for(ms(300));
+    laid.pump_for(ms(600));
     assert!(
         requested.get(),
         "removal originates in the indicator callback"
@@ -678,7 +711,7 @@ fn indicator_callback_requests_removal(source: usize) {
         expected_rotation(ms(300)),
         "survivor paints this tick",
     );
-    laid.pump_for(ms(300));
+    laid.pump_for(ms(600));
     assert_eq!(
         deliveries[survivor].get(),
         2,
@@ -701,7 +734,7 @@ fn indicator_callback_requests_removal(source: usize) {
         "retained repaint handles do not retain registrations"
     );
     let after_teardown = deliveries.each_ref().map(Cell::get);
-    laid.pump_for(ms(300));
+    laid.pump_for(ms(600));
     assert_eq!(deliveries.each_ref().map(Cell::get), after_teardown);
     assert!(
         arcs(&laid).is_empty(),
@@ -719,7 +752,7 @@ fn indicator_rebind_after_unmount() {
         vsync.clone(),
     );
     laid.pump_for(Duration::ZERO);
-    laid.pump_for(ms(300));
+    laid.pump_for(ms(300) + TICK_DUE);
     laid.pump_widget(VsyncScope::new(vsync.clone(), two_indicators(1)));
     assert_eq!(vsync.len(), 1, "the unmounted indicator unregistered");
     let replacement = Vsync::new();
@@ -735,7 +768,7 @@ fn indicator_rebind_after_unmount() {
     );
     laid.pump_widget(VsyncScope::new(vsync, two_indicators(1)));
     assert!(replacement.is_empty());
-    laid.pump_for(ms(1500));
+    laid.pump_for(ms(1500) + TICK_DUE);
     let (start, _) = only_arc(&laid);
     assert_angle(
         start,
@@ -833,7 +866,7 @@ fn refresh_indicator_spins_while_refreshing() {
             "the spinner registered its controller"
         );
         let first = only_arc(&laid);
-        laid.pump_for(ms(300));
+        laid.pump_for(ms(300) + TICK_DUE);
         let later = only_arc(&laid);
         if preference == MotionOverride::Full {
             assert_ne!(first, later, "the spinner moves");

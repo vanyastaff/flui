@@ -4,7 +4,8 @@
 - **Date:** 2026-10-30
 - **Revised:** 2026-12-23 (§1: a script is asked about with its letters where its Unicode block begins with something
   else; §3: fontconfig ranks for a script the faces that draw it, not all of the host's); 2026-12-29 (§4: a text's
-  language picks the faces of its Han characters ahead of the answer, ADR-0574)
+  language picks the faces of its Han characters ahead of the answer, ADR-0574); 2026-12-30 (§2: the application's
+  faces end the order)
 - **Supersedes:** [ADR-0092](ADR-0092-per-realm-text-over-parley.md) §7 only for its clause that
   FLUI's tables are the whole fallback order: the platform's answer now comes first, and the
   tables follow it.
@@ -115,16 +116,19 @@ Unicode added late, which many of their faces lack. `SystemFallback::EMOJI_SAMPL
 4. FLUI's common list;
 5. the family that the sans-serif generic names.
 
+The faces the application registered come after all of them (ADR-0505).
+
 The emoji generic is:
 
 1. the host's emoji faces;
 2. `fallback_tables::emoji`;
-3. the merged common list.
+3. the colour faces the application registered;
+4. the merged common list.
 
 Each face appears once, in the first position where it occurs. Only faces the collection holds
 are written. A `FaceRef::File` resolves by file and face index, with both paths canonicalised, so a
 path through a symlink still matches. A `FaceRef::Family` resolves through the collection's family
-names. A face with colour glyph tables (`COLR`, `SVG `, `CBDT`, `sbix`) never enters a script
+names. A face of theirs with colour glyph tables (`COLR`, `SVG `, `CBDT`, `sbix`) never enters a script
 list or the common list, only the emoji generic: one the host named in a text list moves to the
 end of the host's emoji list (Android 6 leaves its emoji family untagged). Without that rule, a
 platform that ranks an emoji face high for Latin digits reintroduces the word-gap defect that
@@ -162,7 +166,8 @@ impl HostFontFeed {
     pub fn run(self) -> FallbackOrder;
 }
 
-/// The one writer of a host-fed collection's fallback order. Not `Clone`.
+/// The one writer of what the host and the tables put in a host-fed collection's fallback order.
+/// Not `Clone`.
 pub struct FallbackOrder { /* the collection */ }
 
 impl FallbackOrder {
@@ -180,7 +185,8 @@ rises.
 
 Two installs never interleave their per-script writes. The type enforces this rather than a lock:
 there is one feed per collection, and so one `FallbackOrder`, and `set_system_fallback` takes
-`&mut self`. The text path takes no FLUI lock (ADR-0416 §3).
+`&mut self`. A registration writes two of the lists too, so those are written under a lock the two share
+(ADR-0505); the text path takes no FLUI lock (ADR-0416 §3).
 
 The feed's thread keeps the `FallbackOrder` and serves locale requests from the owner. The app
 runtime takes the first locale of each preference snapshot it accepts and sends its BCP 47 tag

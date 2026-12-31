@@ -134,9 +134,15 @@ impl ScrolledList {
 /// every chunk draws, the glyphs of a row captured while the clip cut it
 /// and scrolled into view since included.
 ///
-/// Red-check: with the scissor in the key, the rows each frame brings under
-/// an edge record again; with the glyphs a captured chunk's scissor hides
-/// culled from its recording, a row scrolled into view lacks them.
+/// A scissor in the key would record again the rows each frame brings under an edge.
+///
+/// Red-check: cull a captured chunk by the scissor it is entered under, and a row
+/// scrolled into view lacks glyphs.
+/// ```diff
+/// src/painter.rs
+/// -                Some(window) => window.cull(shown),
+/// +                Some(_) => shown,
+/// ```
 #[test]
 fn scroll_one_row_under_fixed_clip() {
     const VISIBLE: usize = 10;

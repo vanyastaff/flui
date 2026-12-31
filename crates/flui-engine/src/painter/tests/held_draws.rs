@@ -1,22 +1,18 @@
 //! A draw that its clip holds whole asks nothing of it, and looks as one that asks.
 
-use super::{
-    clip_frames::Stage,
-    external_texture::{external_descriptor, external_pixels},
-    *,
-};
+use super::{clip_frames::Stage, *};
 use crate::{
     record::{
         clip_chain::ClipForm, clip_slot::ClipSlot, clip_table::MAX_SEGMENT_CLIPS,
         command_ir::DrawItem,
     },
-    resources::external_textures::{ExternalAlpha, ExternalSampling},
-    tests::support::{Numbers, path_around, renderer_or_skip, shaped_paragraph},
+    tests::support::{Numbers, path_around, renderer_or_skip, shaped_and_filled},
 };
 use flui_foundation::geometry::{Offset, Point, RRect, RSuperellipse, Radius};
 use flui_layer::{DamageRegion, FullReason, SceneBuilder};
 use flui_painting::{
-    BlurSigma, BoxShadowSide, Canvas, FontCollection, ShapedParagraph,
+    AreaMesh, BlurSigma, BoxShadowSide, Canvas, FontCollection, LineMesh, LineWidth,
+    ShapedParagraph,
     paint::{
         BlendMode, Clip, FilterQuality, FragmentProgram, Image, ImageShader, Paint, Path, Shader,
         TextureId, TileMode,
@@ -50,27 +46,16 @@ pub(super) struct Contents {
     image: Image,
     program: FragmentProgram,
     line: Arc<ShapedParagraph>,
-    graded: Arc<ShapedParagraph>,
+    graded: (Arc<ShapedParagraph>, flui_painting::GlyphFill),
 }
 
 impl Contents {
     /// What is shown on `stage`, whose painter knows [`TEXTURE`] from here on.
     pub(super) fn new(stage: &mut Stage) -> Self {
-        let (device, queue) = test_device_and_queue();
-        let texels = [200, 90, 10, 255, 10, 60, 220, 255];
-        let texture = external_pixels(&device, &queue, 2, &texels);
-        stage
-            .frame(|painter| {
-                let read = external_descriptor(ExternalAlpha::Straight, ExternalSampling::Linear);
-                let registry = painter.external_texture_registry_mut();
-                registry
-                    .register(TEXTURE, texture, read)
-                    .expect("a texture");
-            })
-            .expect("an empty frame renders");
+        stage.lend(TEXTURE, [200, 90, 10, 255, 10, 60, 220, 255]);
         let line = |style: TextStyle| {
             let span = TextSpan::styled("Held", style.with_font_size(15.0));
-            shaped_paragraph(&FontCollection::new(), span)
+            shaped_and_filled(&FontCollection::new(), span)
         };
         let across = LinearGradient::horizontal([Color::RED, Color::BLUE]);
         let shade = "fn flui_fragment(fc: vec2<f32>, uv: vec2<f32>) -> vec4<f32> { \
@@ -78,18 +63,25 @@ impl Contents {
         Self {
             image: Image::from_rgba8(4, 4, [200, 90, 10, 255, 10, 60, 220, 128].repeat(8)),
             program: FragmentProgram::try_new("held", shade, 0).expect("a valid program"),
-            line: line(TextStyle::new()),
+            line: line(TextStyle::new()).0,
             graded: line(TextStyle::new().with_gradient(across)),
         }
     }
 }
 
 /// How many kinds of draws are drawn at random.
-pub(super) const KINDS: u32 = 21;
+pub(super) const KINDS: u32 = 23;
 /// The kind whose coverage is kept apart from its colour, at four samples a pixel.
 const KEPT_APART: u32 = KINDS;
 /// The kind that is a layer mixed with a copy of what is under it.
 pub(super) const READING_LAYER: u32 = 20;
+/// The kind that is an image under such a mode, which is drawn as such a layer.
+const READING_IMAGE: u32 = 14;
+
+/// Whether a draw of `kind` is a layer mixed with a copy of what is under it.
+pub(super) fn reads_the_page(kind: u32) -> bool {
+    matches!(kind, READING_LAYER | READING_IMAGE)
+}
 
 /// One draw at random of the first `kinds`, within the frame or across its clip.
 fn draw_any(painter: &mut FramePainter, random: &mut Numbers, kinds: u32, contents: &Contents) {
@@ -164,11 +156,14 @@ pub(super) fn draw(
         12 => painter.draw_rect(area, &shaded(Shader::Fragment(contents.program.shader()))),
         13 => painter.draw_image(&contents.image, area, BlendMode::SrcOver),
         // Images, which are fitted to whole pixels: a rectangle of these modes is [`KEPT_APART`].
-        14 => painter.draw_image(&contents.image, area, BlendMode::Overlay),
+        READING_IMAGE => painter.draw_image(&contents.image, area, BlendMode::Overlay),
         15 => painter.draw_image(&contents.image, area, BlendMode::Src),
         16 => painter.draw_texture(TEXTURE, area, None, FilterQuality::Low, 0.8),
         17 => painter.draw_paragraph(&contents.line, area.min, color),
-        18 => painter.draw_paragraph(&contents.graded, area.min, color),
+        18 => {
+            let (text, gradient) = &contents.graded;
+            painter.draw_paragraph(text, area.min, gradient.clone());
+        }
         19 => {
             painter.save_layer(None, &Paint::fill(Color::rgba(255, 255, 255, 200)));
             painter.draw_rect(area, &fill);
@@ -182,6 +177,28 @@ pub(super) fn draw(
             painter.draw_rect(area, &fill);
             painter.restore_layer();
         }
+        21 => {
+            let [left, top, right, bottom] =
+                [area.left(), area.top(), area.right(), area.bottom()].map(|side| side as f32);
+            let mut lines = LineMesh::builder();
+            lines.line([[left, bottom], [right, top], [right, bottom], [left, top]]);
+            let mesh = lines.finish().expect("points within reach");
+            painter.draw_line_mesh(&mesh, &LineWidth::Local(3.0).into(), color);
+        }
+        22 => {
+            let [left, top, right, bottom] =
+                [area.left(), area.top(), area.right(), area.bottom()].map(|side| side as f32);
+            let mut areas = AreaMesh::builder();
+            let middle = f32::midpoint(left, right);
+            let notched = [
+                [left, top],
+                [right, top],
+                [middle, bottom],
+                [middle, top + 1.0],
+            ];
+            areas.area(&[notched]).expect("points within reach");
+            painter.draw_area_mesh(&areas.finish(), color);
+        }
         KEPT_APART => painter.draw_rect(area, &fill.with_blend_mode(BlendMode::Src)),
         _ => unreachable!("a kind past the last"),
     }
@@ -192,6 +209,11 @@ pub(super) fn draw(
 ///
 /// Red-check: have `ClipSlot::holds` answer for the box of the shape alone, without its corners,
 /// and draws keep the corners the clip cuts.
+/// ```diff
+/// src/record/clip_slot.rs
+/// -        if radii[0] <= 0.0 || past[0] <= 0.0 || past[1] <= 0.0 {
+/// +        if true || radii[0] <= 0.0 || past[0] <= 0.0 || past[1] <= 0.0 {
+/// ```
 #[test]
 fn a_draw_its_clip_holds_looks_as_one_that_asks_for_the_clip() {
     let mut stage = Stage::new(SIZE);
@@ -257,6 +279,10 @@ fn a_draw_its_clip_holds_looks_as_one_that_asks_for_the_clip() {
 ///
 /// Red-check: leave `DrawSegment::name_what_cuts` out, and a rectangle takes the pipeline
 /// that reads slots.
+/// ```diff
+/// src/record/run_order.rs
+/// -        segment.name_what_cuts(&mut self.drawn);
+/// ```
 #[test]
 fn a_draw_its_clip_holds_takes_the_work_of_one_under_no_clip() {
     let mut stage = Stage::new(SIZE);
@@ -288,6 +314,11 @@ fn a_draw_its_clip_holds_takes_the_work_of_one_under_no_clip() {
 ///
 /// Red-check: have `SharedScissor::with` take the scissor around two of which one cuts its draw,
 /// and draws show past their clips.
+/// ```diff
+/// src/record/command_ir/shared_scissors.rs
+/// -        } else if !self.cuts && !next.cuts {
+/// +        } else if !self.cuts || !next.cuts {
+/// ```
 #[test]
 fn draws_that_share_a_scissor_look_as_under_their_own() {
     let mut stage = Stage::new(SIZE);
@@ -359,6 +390,10 @@ fn draws_that_share_a_scissor_look_as_under_their_own() {
 ///
 /// Red-check: leave `DrawSegment::share_scissors` out, and the last column is the calls of each
 /// kind: a box, a circle among them, and a letter carry their scissors where early-Z draws them.
+/// ```diff
+/// src/record/run_order.rs
+/// -        segment.share_scissors(&mut self.shares);
+/// ```
 #[test]
 fn draws_that_fill_a_clip_each_take_one_call() {
     let mut stage = Stage::new(SIZE);
@@ -410,7 +445,16 @@ fn draws_that_fill_a_clip_each_take_one_call() {
 /// A box in a small clip within a path keeps the scissor its mask is made to, though a box
 /// before it, of no clip, has none.
 ///
-/// Red-check: have `join_spans` join spans of two runs.
+/// Red-check: have the spans of different runs taken for one run's, so that
+/// `join_spans` joins them.
+/// ```diff
+/// src/record/command_ir/shared_scissors.rs
+/// -        if end <= first + 1 {
+/// +        if end <= first {
+/// @@
+/// -                run: Some(place),
+/// +                run: Some(0),
+/// ```
 #[test]
 fn a_draw_under_a_mask_keeps_its_scissor() {
     let (device, queue) = crate::tests::support::noop_device_and_queue();
@@ -447,8 +491,19 @@ fn a_draw_under_a_mask_keeps_its_scissor() {
 /// Of a run its clip cuts, the draws that the clip holds name no slot, one that passes the
 /// clip's sides between its corners among them: its scissor cuts it there.
 ///
-/// Red-check: leave the draws of a run the clip cuts as they were recorded, or measure them
-/// without their scissor, and the box within or the row still names the clip.
+/// Red-check: leave the draws of a run the clip cuts as they were recorded, and
+/// the box within and the row name the clip.
+/// ```diff
+/// src/record/command_ir/clip_slots.rs
+/// -            let by_draw = if is_told_by_draw && !matches!(cut, Cut::By(None)) {
+/// +            let by_draw = if false && is_told_by_draw && !matches!(cut, Cut::By(None)) {
+/// ```
+/// Measure them without their scissor, and the row still names the clip.
+/// ```diff
+/// src/record/ink.rs
+/// -            each.push(PixelBox::from(drawn).within(scissor).rounded_out());
+/// +            each.push(PixelBox::from(drawn).rounded_out());
+/// ```
 #[test]
 fn a_draw_held_beside_one_its_clip_cuts_names_no_slot() {
     let (device, queue) = crate::tests::support::noop_device_and_queue();
@@ -476,6 +531,11 @@ fn a_draw_held_beside_one_its_clip_cuts_names_no_slot() {
 /// passes of its own, which read a clip through a mask: none where the clip holds the gradient.
 ///
 /// Red-check: have `run_clip` answer for the chain of a run its clip holds, and a mask is cut.
+/// ```diff
+/// src/replay/flush/run_clip.rs
+/// -    let form = run.form;
+/// +    let form = run.clip.form();
+/// ```
 #[test]
 fn a_gradient_its_clip_holds_keeps_its_coverage_apart_without_a_mask() {
     let Some(native) = renderer_or_skip() else {
@@ -535,6 +595,12 @@ fn clip_any(painter: &mut FramePainter, random: &mut Numbers, area: Rect<f64>, t
 ///
 /// Red-check: have `what_cuts` answer the first shape that cuts a draw though another does too, and
 /// draws show past the corner of the other.
+/// ```diff
+/// src/record/clip_chain.rs
+/// -        (cut, None) => Cut::By(cut),
+/// -        (_, Some(_)) => Cut::BySeveral,
+/// +        (cut, _) => Cut::By(cut),
+/// ```
 #[test]
 fn draws_under_nested_rounded_clips_look_as_through_a_mask() {
     let mut stage = Stage::new(SIZE);
@@ -584,8 +650,17 @@ fn draws_under_nested_rounded_clips_look_as_through_a_mask() {
 /// A dialog of rounded cards, each with a picture that fills it, a box and a name, and a faded card
 /// and a blended group among them, is drawn without a mask: the dialog's corners cut none of it.
 ///
-/// Red-check: leave `DrawSegment::name_what_cuts` out, or have `composite_group_texture` ask the
-/// form of the chain alone, and masks are cut.
+/// Red-check: leave `DrawSegment::name_what_cuts` out, or have `ClipChain::cut_over` answer for all
+/// the shapes of a chain and not for those that cut the group, and masks are cut.
+/// ```diff
+/// src/record/run_order.rs
+/// -        segment.name_what_cuts(&mut self.drawn);
+/// ```
+/// ```diff
+/// src/record/clip_chain.rs
+/// -        match (self.form(), self.shapes()) {
+/// +        match (self.form(), self.shapes().filter(|shapes| shapes.len() < 2)) {
+/// ```
 #[test]
 fn rounded_cards_in_a_rounded_dialog_take_no_mask() {
     let mut stage = Stage::new(SIZE);
@@ -612,11 +687,23 @@ fn rounded_cards_in_a_rounded_dialog_take_no_mask() {
                 if at == 5 || at == 6 {
                     let layer = Paint::fill(Color::rgba(0, 0, 0, 120)).with_blend_mode(mode);
                     painter.save_layer(Some(card), &layer);
+                    // Two that meet, so the layer takes a target of its own.
                     draw(painter, 0, card, Color::RED, &contents);
+                    draw(painter, 0, card.inflate(-9.0, -9.0), Color::BLUE, &contents);
                     painter.restore_layer();
                 }
                 painter.restore();
             }
+            // A card past the dialog's corner: neither shape holds the other, and the group meets a
+            // corner of the card alone.
+            let card = Rect::from_ltrb(120.0, 60.0, 176.0, 134.0);
+            painter.clip_rrect(RRect::from_rect_circular(card, 9.0), Clip::AntiAlias);
+            painter.save_layer(Some(card), &Paint::fill(Color::rgba(0, 0, 0, 120)));
+            for side in [20.0, 12.0] {
+                let area = Rect::from_xywh(120.0, 60.0, side, side);
+                draw(painter, 0, area, Color::RED, &contents);
+            }
+            painter.restore_layer();
         })
         .expect("the frame renders");
     assert_eq!(rendered.work.clip_masks, 0);
@@ -626,6 +713,11 @@ fn rounded_cards_in_a_rounded_dialog_take_no_mask() {
 /// hold it. A draw at a corner of both leaves the run to a mask, and so does a full table.
 ///
 /// Red-check: ask the shapes of the whole run alone, and it keeps its mask.
+/// ```diff
+/// src/record/command_ir/clip_slots.rs
+/// -            let by_draw = if is_told_by_draw && !matches!(cut, Cut::By(None)) {
+/// +            let by_draw = if false && is_told_by_draw && !matches!(cut, Cut::By(None)) {
+/// ```
 #[test]
 fn a_draw_names_the_one_of_two_shapes_that_cuts_it() {
     let named_beside = |held: usize, areas: &[Rect<f64>]| {

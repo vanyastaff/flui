@@ -1,10 +1,11 @@
 # ADR-0593: A well owns its ink, and its interactive node paints it
 
-- **Status:** Proposed (2026-12-29)
+- **Status:** Implemented (2026-12-31)
 - **Date:** 2026-12-29
-- **Related:** [ADR-0322](ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) §1 (the node
-  §2 gives a painter, against that section's text),
-  [ADR-0028](ADR-0028-design-system-decoupling-contract.md) (the ink substrate it puts below both
+- **Supersedes:** [ADR-0322](ADR-0322-a-control-mounts-one-element-for-its-behaviours.md) §1, only the
+  clause that the node never takes a colour, a size or a shape: it takes a painter, and reads none of
+  them (§2).
+- **Related:** [ADR-0028](ADR-0028-design-system-decoupling-contract.md) (the ink substrate it puts below both
   design systems), [ADR-0423](ADR-0423-a-controls-state-colours-are-read-at-paint.md) (the colours the
   ink reads), [ADR-0013](ADR-0013-render-object-attach-self-dirty-handle.md) (how a painter's change
   reaches its render object)

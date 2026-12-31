@@ -21,12 +21,13 @@ use flui_view::environment::{MediaQuery, VsyncScope};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, RebuildHandle, RebuildReason, View};
 
+use super::plain_button_look;
 use crate::interaction::node::{ControlTap, InteractiveNode};
 use crate::interaction::{DragSlot, ExcludeFocus, GestureDetector};
 use crate::localization::{BoxedWidgetsLocalizations, Directionality};
 use crate::{
-    AnimatedSize, Center, ExcludeSemantics, FadeTransition, MotionBuilder, Padding, Semantics,
-    Text, WidgetStatesController,
+    AnimatedSize, ExcludeSemantics, FadeTransition, MotionBuilder, Semantics,
+    WidgetStatesController,
 };
 
 /// Which way a page button or a swipe of a [`ToolbarPages`] steps.
@@ -308,7 +309,10 @@ impl ViewState<ToolbarPages> for ToolbarPagesState {
             };
             let look = match &view.button {
                 Some(build) => build(step, states, ctx),
-                None => plain_look(step),
+                None => plain_button_look(match step {
+                    ToolbarPageStep::Back => "\u{2039}",
+                    ToolbarPageStep::Next => "\u{203A}",
+                }),
             };
             page_button(&self.pager, step, states, label, look)
         };
@@ -321,6 +325,7 @@ impl ViewState<ToolbarPages> for ToolbarPagesState {
         let direction = Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr);
         let pager = Rc::clone(&self.pager);
         let row = GestureDetector::new()
+            .gestures_offered_by("the back and next buttons of the row")
             .drag(DragSlot::horizontal().on_end(move |_ctx, details| {
                 let velocity = details.fling_velocity().pixels_per_second.dx;
                 if let Some(step) = swiped(velocity, direction) {
@@ -407,20 +412,6 @@ fn page_button(
                 .states(states.clone()),
         )
         .boxed()
-}
-
-/// The plain look of a page button: "‹" or "›".
-fn plain_look(step: ToolbarPageStep) -> BoxedView {
-    let glyph = match step {
-        ToolbarPageStep::Back => "\u{2039}",
-        ToolbarPageStep::Next => "\u{203A}",
-    };
-    // The toolbar may be taller than the glyph: a line of commands with icons.
-    let glyph = Center::new()
-        .width_factor(1.0)
-        .height_factor(1.0)
-        .child(Text::new(glyph));
-    Padding::symmetric(12.0, 8.0).child(glyph).boxed()
 }
 
 /// The render view of a [`ToolbarPages`]: the back button, its items, then the

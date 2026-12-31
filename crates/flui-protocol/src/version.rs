@@ -80,7 +80,7 @@ impl ProtocolVersion {
 }
 
 /// The schema this build of the crate speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 98);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(0, 109);
 
 /// A published version that is not additive to the one before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -508,6 +508,71 @@ pub const BREAKING: &[Break] = &[
         removed: &[],
         required: &[],
     },
+    Break {
+        version: ProtocolVersion::new(0, 99),
+        adr: "ADR-0596",
+        // A rule no app ever ran leaves the vocabulary of what an audit judges: whether two ways do the same
+        // is a test's to say, which knows the model.
+        renamed: &[],
+        removed: &["/$defs/AuditRule/oneOf/*/const=alternative_differs"],
+        required: &[],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 101),
+        adr: "ADR-0605",
+        // The kinds of hold gain a value a client reads alone (`emulation`): an app speaking 0.101 refuses
+        // older clients, which do not know it. The preferences of `window.environment` say what the window
+        // was told, by its host or, where `emulated` stands, by its driver.
+        renamed: &[],
+        removed: &[],
+        required: &[],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 103),
+        adr: "ADR-0610",
+        // What a person grants gains a value a client reads alone (`references`): an app speaking 0.103
+        // refuses older clients, which do not know it.
+        renamed: &[],
+        removed: &[],
+        required: &[],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 104),
+        adr: "ADR-0421",
+        // The lines an app writes gain one a client reads alone (`queued`): an app speaking 0.104 refuses
+        // older clients, which do not know it.
+        renamed: &[],
+        removed: &[],
+        required: &[],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 105),
+        adr: "ADR-0603",
+        // The kinds of work of a time line gain two values a client reads alone (`semantics`, `scene`): an
+        // app speaking 0.105 refuses older clients, which do not know them. From here on a kind a client
+        // does not know reads as `unknown`, so the next one is no break.
+        renamed: &[],
+        removed: &[],
+        required: &[],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 108),
+        adr: "ADR-0238",
+        // The vocabulary of what an audit judges gains values a client reads alone (`same_name`, `covered`,
+        // `near_miss`): an app speaking 0.108 refuses older clients, which do not know them.
+        renamed: &[],
+        removed: &[],
+        required: &[],
+    },
+    Break {
+        version: ProtocolVersion::new(0, 109),
+        adr: "ADR-0238",
+        // A check (`app.check`) tells its defects as an exploration does (`ScreenDefect`), each with the
+        // element and the steps to it in place of the number of the step after which it first showed.
+        renamed: &[],
+        removed: &["/$defs/CheckedDefect"],
+        required: &[],
+    },
 ];
 
 impl fmt::Display for ProtocolVersion {
@@ -606,6 +671,7 @@ mod tests {
     #[test]
     fn versions_order_by_major_then_minor() {
         assert!(ProtocolVersion::new(0, 9) < ProtocolVersion::new(0, 10));
+        assert!(ProtocolVersion::new(0, 99) < ProtocolVersion::new(0, 100));
         assert!(ProtocolVersion::new(0, 10) < ProtocolVersion::new(1, 0));
     }
 

@@ -495,7 +495,7 @@ fn a_matrix_that_panics_leaves_a_filled_box() {
     .label("trips")
     .child(box_node(RenderColoredBox::blue(20.0, 10.0)).label("child"));
     let mut run = RenderTester::mount(
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(trips)
             .child(box_node(RenderColoredBox::red(20.0, 40.0)).label("sibling")),
     )
@@ -592,9 +592,8 @@ fn a_box_that_owes_a_layout_is_not_asked_for_its_matrix() {
 /// Red-check: carry the matrix beside the track.
 /// ```diff
 /// src/layout/pose.rs
-///             effects.track = Some(Arc::clone(track));
-/// -            effects
-/// +            effects.with_transform(self.transform)
+///             effects.get_or_insert_with(|| PaintEffects::NONE).track = Some(Arc::clone(track));
+/// +            effects.get_or_insert_with(|| PaintEffects::NONE).transform = Some(self.transform);
 /// ```
 /// Red-check: hit the box under the matrix.
 /// ```diff

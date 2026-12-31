@@ -30,6 +30,11 @@ fn the_stop_table_rows_are_every_devices_floor() {
 ///
 /// Red-check: remove the seal before the draw in `dispatch_shader` and the
 /// one segment holds 2056 rows, which `gradient_stop_rows` refuses at 2048.
+/// ```diff
+/// src/record/batches/gradients/dispatch.rs
+///         if held.saturating_add(self.ramp.len()) > GRADIENT_STOPS_PER_SEGMENT {
+/// -            target.seal();
+/// ```
 #[test]
 fn a_segment_seals_before_its_stop_table_outgrows_every_device() {
     const DRAWS: usize = 257;

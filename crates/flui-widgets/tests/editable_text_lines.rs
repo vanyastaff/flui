@@ -149,7 +149,7 @@ impl Scene {
     }
 
     /// What `read` answers of the field.
-    fn read<T>(&mut self, read: fn(&RenderEditable) -> T) -> T {
+    pub(crate) fn read<T>(&mut self, read: fn(&RenderEditable) -> T) -> T {
         let (_, value) = self
             .t
             .frame()
@@ -165,7 +165,7 @@ impl Scene {
     }
 
     /// The middle of the caret before each byte of the text, in the window.
-    fn before(&mut self, offset: usize) -> LogicalPoint {
+    pub(crate) fn before(&mut self, offset: usize) -> LogicalPoint {
         let field = self.field();
         let carets = self.read(|editable| {
             (0..=editable.plain_text().len())

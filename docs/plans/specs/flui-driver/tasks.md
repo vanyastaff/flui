@@ -10,7 +10,7 @@
   [ADR-0241](../../../adr/ADR-0241-driver-trace-format.md),
   [ADR-0242](../../../adr/ADR-0242-typed-inspect-and-tracing-conventions.md),
   [ADR-0400](../../../adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
-  (the Rust front end and the `headless` feature are replaced; the plan is
+  (a test is written through `Tester`; the plan is
   [testing-platform](../testing-platform/tasks.md))
 - **Base:** `main` @ `0afed8f`.
 - **Names:** the methods, tiers and tools here are spelled as
@@ -30,7 +30,7 @@
 | FD6 | Synthetic input, input journal, recording taps | done | #2291, #2294, #2295, #2298, #2301, #2305, #2307, #2311, #2313 |
 | FD7 | Agent server in `flui-app` | done | `crates/flui-app/src/app/agent/served/`, `served/tests.rs` |
 | FD8 | Presented-frame capture | done | `a_conversation_sends_the_pixels_its_answer_announces` (`crates/flui-runtime/tests/contracts/agent_screenshot.rs`), `the_apps_capture_is_the_rows_behind_its_answer` (`crates/flui-driver/tests/pixels.rs`), `a_payload_reaches_the_client_as_the_frame_it_is` (the browser relay) |
-| FD9 | `flui-driver` core | done | #2902; `crates/flui-driver/tests/main.rs`, `failure_matrix.rs`; the `Driver`/`Window`/`expect` surface was replaced by `Device` under `flui_testing::Tester`, moved to testing-platform TP18 |
+| FD9 | `flui-driver` core | done | #2902; `crates/flui-driver/tests/main.rs`, `failure_matrix.rs`; the `Driver`/`Window`/`expect` surface gave way to `flui_testing::Tester` over `Driver`, `expect` and the element handles removed |
 | FD10 | Pixels and trace | done | #2948; `crates/flui-driver/tests/pixels.rs`, `trace.rs` |
 | FD11 | Windows lane | done | `crates/flui-driver/tests/windows_lane.rs`; device runs: `docs/gaps.md` |
 | FD12 | Chrome lane | done | `crates/flui-driver/tests/chrome_lane.rs`; device runs: `docs/gaps.md` |
@@ -41,13 +41,13 @@
 | FD17 | `flui drive` CLI and `flui mcp` adapter | in progress | ADR-0421 §1–§2 (window leases) and §5 (run identity) built, the handles of the front ends as ADR-0502 has them; `flui drive <group> <member>` and `flui drive call` built (`crates/flui-cli/src/commands/drive/`), `flui drive session` (`src/agent/drive_session.rs`) without `launch`, and `flui drive trace codegen` and `replay` (`src/commands/drive/trace.rs`) without `pack`; `flui mcp` serves the adapter (`crates/flui-driver/src/mcp.rs`, `tests/mcp.rs`), whose missing parts `docs/gaps.md` lists under ADR-0421; R16's `boxes` waits for a node's bounds in the window's points, which are surface pixels now |
 | FD18 | Inspector app and `flui inspect` | done | `tools/flui-inspector/tests/inspecting.rs`, `tools/flui-inspector/tests/playing.rs`, `crates/flui-cli/tests/cli_inspect.rs` |
 | FD19 | Gallery suite, deletions, docs | not started | `tools/desktop-mcp` still exists; the old gallery, probes, device checks and `cargo xtask device` went with #1827 |
-| FD20 | Performance: samples, `PerfReport`, budgets, `perf.expect` | partly | protocol types in `crates/flui-protocol/src/perf.rs`; the runtime's part moved to testing-platform TP2; per-target budgets and the driver's `perf.expect` are missing |
-| FD21 | Accessibility audit | partly | `crates/flui-runtime/src/ui_runtime/agent_audit.rs`, `crates/flui-semantics/src/audit.rs`; the runtime's part moved to testing-platform TP2; `Explore::audits` in `crates/flui-driver/src/explore/defects.rs`; `audit.alternatives` in the driver and the rule `no_alternative` are missing |
+| FD20 | Performance: samples, `PerfReport`, budgets, `perf.expect` | partly | protocol types in `crates/flui-protocol/src/perf.rs`; the runtime's part moved to testing-platform TP2; where the time of a span's frames went, for a model, by `perf.explain` (ADR-0603 §7, `crates/flui-driver/src/time_line/explain.rs`); per-target budgets and the driver's `perf.expect` are missing |
+| FD21 | Accessibility audit | done | `crates/flui-runtime/src/ui_runtime/agent_audit.rs`, `crates/flui-semantics/src/audit.rs`; the runtime's part moved to testing-platform TP2; `Explore::audits` in `crates/flui-driver/src/explore/defects.rs`; `no_alternative` (ADR-0596); `same_name` and `covered` in `crates/flui-semantics/src/audit/crowding.rs` |
 | FD22 | Exploration | done | `crates/flui-driver/src/explore.rs`, `tests/explore.rs`: the search, what must hold, shortening, a failure written as a test; `flui drive explore` (`crates/flui-cli/src/commands/drive/explore.rs`); `app.explore` of a run (`crates/flui-cli/src/agent/explorer.rs`), so `app_explore` through MCP |
-| FD23 | Layout facts, assertions and lint | partly | WCAG text contrast, overflowing content and cut text in `crates/flui-rendering/src/audit.rs`, unreachable controls in `crates/flui-semantics/src/audit.rs`, all by `audit.screen`; where an element stands and by whose doing in `layout.explain` (ADR-0582, `crates/flui-rendering/src/standing.rs`); a label off the middle of its control by `audit.screen`; `Tester::expect_centred` and `Tester::expect_even_gaps` in place of `layout.expect`; near-miss edges, waivers and `audit.text_scale` are missing |
+| FD23 | Layout facts, assertions and lint | partly | WCAG text contrast, overflowing content and cut text in `crates/flui-rendering/src/audit.rs`, unreachable controls in `crates/flui-semantics/src/audit.rs`, all by `audit.screen`; where an element stands and by whose doing in `layout.explain` (ADR-0582, `crates/flui-rendering/src/standing.rs`); a label off the middle of its control by `audit.screen`; `Tester::expect_centred` and `Tester::expect_even_gaps` in place of `layout.expect`; what breaks as the text grows by `audit.text_scale` (ADR-0605, `crates/flui-protocol/src/client/text_scale.rs`) and, on each screen an exploration comes by, by `Explore::at_larger_text`; neighbours that nearly line up in `crates/flui-rendering/src/standing/near_miss.rs`; waivers an application states are missing |
 | FD24 | A layout kept and compared | done | ADR-0589: `LayoutPin`, `Settled::expect_layout`, `window.layout_shifts` |
-| FD25 | Parity coverage and `cargo xtask parity` | not started | no `parity` gate or `--parity` report |
-| FD26 | Self-contained: baseline review, reports, devices, `--repeat`, `--offline` | not started | no `report.write` or `baseline.accept` |
+| FD25 | Parity coverage | partly | the matrix is held by `crates/flui-native/src/testing/parity.rs`; the sections without `held_nightly`, and a check that the named tests ran, are missing |
+| FD26 | Self-contained: review of changed references | done | ADR-0610: `crates/flui-driver/src/references.rs`, `tests/references.rs`; `flui test --review`, `flui drive references`, `references_*` of `flui mcp`; captures: `a_capture_that_differs_waits_and_is_what_a_bless_writes` (`crates/flui-driver/tests/pixels.rs`); JUnit: `a_passing_test_says_in_the_report_what_it_did_not_verify` (`crates/flui-cli/tests/cli_test_goldens.rs`) |
 | FD27 | `Inspect` core | done | #1773; `crates/flui-foundation/tests/inspect.rs` |
 | FD28 | Migration onto `Inspect`; `Diagnosticable` deleted | done | #2163, #2168 |
 | FD29 | Tracing conventions and one span stream | done | #2184, #2189 |
@@ -222,26 +222,6 @@ graph LR
     tagged states;
   - an unknown refresh period reports that jank cannot be judged.
 
-### FD21. Accessibility audit (IC)
-
-- **Status:** The runtime's part (its answers to the methods, and the rule this task names for the runtime) moved to docs/plans/specs/testing-platform/tasks.md TP2 by ADR-0400; the rest of this task stays open here.
-- **Changes:**
-  - `flui-semantics::audit` rules (unnamed, focus order with text direction, target size by
-    `GestureSettings::min_target`, no alternative from the arena's recognizer registry);
-  - `audit.screen` in the agent;
-  - built: every screen of an exploration is audited (`Explore::audits`), which is the scenario over a whole
-    application: `flui drive explore` and `app.explore` tell its defects;
-  - `audit.alternatives` composed in the driver (gesture vs alternative, compared by snapshot
-    delta).
-
-  `flui-testing`'s `assert_gesture_alternatives` and its minimum-target checks are rebuilt on the
-  same functions.
-- **Done when:**
-  - one rule table covers an unnamed button, a reversed focus pair in LTR and in RTL, an undersized
-    target, and a gesture-only control with and without its alternative;
-  - the existing `flui-testing` alternatives tests pass unchanged on the new implementation;
-  - an exploration of an application names a defect that is steps away from its start.
-
 ### FD23. Layout facts, assertions and lint
 
 - **Status:** WCAG text contrast (`flui-rendering::audit`, the background read from the scene's
@@ -254,16 +234,15 @@ graph LR
     ellipsis and line overflow, and painted colour as data;
   - the background colour beneath text comes from the scene's paints, and a text whose background
     they do not determine is not checked (ADR-0400 §5);
-  - `flui-rendering::audit` holds the geometry rules: near-miss alignment,
-    content with no room, cut text, outside window or safe area, WCAG contrast;
-  - built: the rule `off_centre` (ADR-0238 §10), `Tester::expect_centred` and `Tester::expect_even_gaps`;
+  - `flui-rendering::audit` holds the geometry rules: content with no room, cut text, outside window or safe area, WCAG contrast;
+  - built: the rules `off_centre`, `near_miss`, `same_name` and `covered` (ADR-0238 §10), `Tester::expect_centred` and `Tester::expect_even_gaps`;
   - per-app thresholds and waivers for `audit.screen`;
   - `audit.screen`, and `checked` and `not_checked` in `Report` with the verdict clause;
   - finding outcomes (`error`, `warning`, `needs_review`, `suppressed`);
   - the per-platform target-size profiles with the ATF exemptions;
   - contrast at the WCAG large-text thresholds (24 px, 18.66 px bold), the ratio compared exactly;
-  - `hit_region`, `duplicate_bounds`, `duplicate_name`, optional `non_text_contrast`;
-  - `audit.text_scale` through the preferences override;
+  - `hit_region`, optional `non_text_contrast`;
+  - built: `audit.text_scale` over `emulation.set_preferences` (ADR-0605), `Tester::audit_text_scale`;
   - `benches/layout_defects/` with `cargo xtask layout-benchmark`.
 - **Done when:**
   - one rule table covers each fixture with a planted violation and its corrected twin, the twin
@@ -287,40 +266,15 @@ graph LR
 
 ### FD25. Parity coverage
 
-- **Changes:**
-  - scenarios declare `proves` rows by the row keys of `docs/platform-parity.md`;
-  - `flui drive report --parity` prints the proven cells;
-  - `cargo xtask parity` (in `checks`, so CI gates it) parses the matrix and refuses a ✅ citing no
-    scenario run, or a scenario that does not exist or does not declare the row. Drivable rows with
-    no scenario are listed as warnings until FD19, and as errors after;
-  - `docs/gaps.md` entries name their closing scenario.
-- **Done when:**
-  - the gate's self-test finds its planted cells;
-  - the current matrix passes with existing ✅ cells mapped to the scenarios that reproduce them,
-    or downgraded to 🟡 with a note when none does.
-
-### FD26. Self-contained
-
-- **Changes:**
-  - `baseline.list|accept|reject` and `flui drive baselines review` (list-only under `CI`); the
-    inspector's Review view (added to the inspector of FD18 on these methods);
-  - `report.write`: a self-contained `report.html` with inline assets under a size cap,
-    `junit.xml` (`cannot_verify` as `skipped` with its reason, `flaky` marked), and
-    `findings.sarif` with rule ids, node refs and creation sites where recorded;
-  - `device.*`: AVD and simulator lifecycle in the Android and iOS lanes, with
-    `flui-cli/src/commands/emulators.rs` reduced to a front end on them, and named device profiles
-    in scenario matrices;
-  - `--repeat N` with per-check pass rates and worst-outcome verdicts;
-  - a check that fails on any network client.
-- **Done when:**
-  - accepting a reviewed `.new` rewrites exactly that baseline, and rejecting deletes only the
-    `.new`;
-  - the HTML report opens from disk with no network access (checked by a headless Chrome run with
-    networking disabled);
-  - JUnit and SARIF validate against their schemas;
-  - an AVD named in a matrix is created and booted from nothing on A's host;
-  - a check that passes 2 of 3 repeats reports `flaky` with its rate and the worst verdict;
-  - adding `reqwest` to the crate fails `cargo deny`.
+- **Built elsewhere:** the matrix is rendered from `crates/flui-native/platform-parity.toml`
+  (`parity_document_matches_its_source`), and in a section that is `held_nightly` each cell names a test
+  of the sources or says why none can hold it (`every_nightly_test_is_one_test_of_the_sources`).
+- **Left:**
+  - the sections that are not `held_nightly` yet, one a change;
+  - a named test that is filtered out, ignored or skipped leaves its cell standing: a test of
+    `flui-native` reads the host and nextest's JUnit file of the night from two variables and fails for a
+    name that is absent or skipped. The nightly job of each host runs it last, which the owner starts.
+- **Done when:** every section is `held_nightly`, and a night without one of its tests is red.
 
 ### FD30. Creation sites and tree context on errors
 

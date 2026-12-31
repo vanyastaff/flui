@@ -10,7 +10,7 @@ use flui_animation::Animation;
 
 use flui_foundation::ValueKey;
 use flui_foundation::ViewKey;
-use flui_foundation::geometry::Axis;
+use flui_foundation::geometry::{Axis, Offset};
 use flui_interaction::gesture::MultiDragAxis;
 use flui_rendering::delegates::SliverGridDelegate;
 
@@ -111,6 +111,16 @@ impl Config {
     /// The index of the item keyed `key`, by the keys now.
     pub(super) fn index_of(&self, key: &dyn ViewKey) -> Option<usize> {
         (0..self.item_count).find(|&index| (self.key_of)(index).key_eq(key))
+    }
+
+    /// What of `offset` tells one row from another: in a list what runs along
+    /// it, whatever stands beside a row's content, and in a grid all of it.
+    pub(super) fn along(&self, offset: Offset) -> Offset {
+        match (&self.layout, self.scroll_direction) {
+            (Layout::Grid { .. }, _) => offset,
+            (Layout::List { .. }, Axis::Vertical) => Offset::new(0.0, offset.dy),
+            (Layout::List { .. }, Axis::Horizontal) => Offset::new(offset.dx, 0.0),
+        }
     }
 
     /// Where a press on an item's handle must move to drag it: along a list,

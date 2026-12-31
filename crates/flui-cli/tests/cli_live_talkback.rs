@@ -400,6 +400,13 @@ fn the_counter_is_used_by_ear_through_talkback() {
         way.iter().any(|said| says(said, "Button")),
         "Increment is a button: {way:?}"
     );
+    // The system draws its frame around the cursor in no window whose surface
+    // the native renderer took, so FLUI shows its own.
+    assert!(
+        adb.shell("dumpsys window windows")
+            .contains("FLUI screen reader frame"),
+        "the window of the frame around TalkBack's node is up"
+    );
     talkback.press(Key::Enter);
     mcp.read_until(&events, "count of 1", |tree| {
         (count(tree) == Some(1)).then_some(())

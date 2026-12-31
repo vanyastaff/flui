@@ -90,7 +90,8 @@ Chosen option: 2, because it is the only one that holds every driver.
 - **`Windows`** is `Clone` and `!Send`, a weak reference to the loop's window table, as
   `WindowHandle` is to one window. `Windows::open(&self, window: NewWindow, root: impl View) ->
   Result<OpenWindow, OpenError>` admits the open at once: `OpenError::LoopGone` after the loop
-  shut down, `OpenError::Quitting` while the application quits, `OpenError::TooMany` past the
+  shut down (a desktop quit shuts it down before the widgets are disposed), `OpenError::Quitting`
+  while the application quits, `OpenError::TooMany` past the
   table's bound of 64 open windows, so a window whose root opens another does not open without
   end. Each window is isolated (ADR-0266): its own UI runtime, state, `GlobalKey` scope and
   scheduler, and its own renderer slot on the shared `GpuContext` (ADR-0091 §3).
@@ -181,7 +182,8 @@ Held now:
   root that panics reaches `Failed(Panicked)` and its window closes; a guard dropped while the
   window opens leaves no window; a held window refuses its owner and `close_now` passes the hold;
   a quit and a user's close read `Closed`; a development restart fails the earlier application's
-  pending open as `Failed(Quitting)`. An admitted open holds a window reservation until it is
+  pending open as `Failed(Quitting)`, and so does a quit of an open waiting, installing or mounting
+  (`an_open_not_finished_fails_as_the_application_ends`). An admitted open holds a window reservation until it is
   cancelled or installed (`window_host_tests`).
 - `crates/flui-view/tests/ui/build_context_has_no_windows.rs` (trybuild): `BuildContext` has no
   `windows`.

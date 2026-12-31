@@ -14,7 +14,7 @@ use flui::testing::scenario::{Find, TestWindow, Tester, WindowSpec, find};
 use flui::testing::{LogicalPoint, LogicalRect, Role};
 use flui_driver::protocol::wait::{Condition, WaitEnd};
 use flui_driver::trace::TraceOptions;
-use flui_driver::{Locator, StateFilter, TextMatch, Window};
+use flui_driver::{GestureOptions, Locator, StateFilter, TapParams, TextMatch, Window, method};
 use flui_inspector::{Player, Recording};
 use rustc_hash::FxHashMap;
 use serde_json::{Value, json};
@@ -101,7 +101,9 @@ impl Kept {
 /// Counts to two, and then looks for what is not there.
 fn count_on(window: &mut Window<'_>) {
     let caption = Locator::named("Counting");
-    window.locate(caption).tap().expect("the caption is there");
+    window
+        .act::<method::ElementTap>(TapParams::new(caption))
+        .expect("the caption is there");
     appears(window, "Count 2");
     look_for_reset(window);
 }
@@ -115,8 +117,9 @@ fn appears(window: &mut Window<'_>, name: &str) {
 
 /// Taps on what is not there.
 fn look_for_reset(window: &mut Window<'_>) {
-    let missing = window.locate(Locator::named("Reset"));
-    let refused = missing.timeout(Duration::from_millis(20)).tap();
+    let soon = GestureOptions::default().timeout_ms(20);
+    let missing = TapParams::new(Locator::named("Reset")).options(soon);
+    let refused = window.act::<method::ElementTap>(missing);
     assert!(refused.is_err(), "{refused:?}");
 }
 
@@ -294,7 +297,9 @@ fn an_element_that_a_step_removed_is_told_to_be_gone() {
         |options| options.keep_text(true),
         |window| {
             let caption = Locator::named("Counting");
-            window.locate(caption).tap().expect("the caption is there");
+            window
+                .act::<method::ElementTap>(TapParams::new(caption))
+                .expect("the caption is there");
         },
     );
     let mut t = kept.played();

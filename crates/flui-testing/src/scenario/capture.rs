@@ -186,6 +186,7 @@ mod files {
 
     use flui_foundation::IdMint;
     use flui_foundation::panic::{FirstPanic, discard_payload, payload_text};
+    use flui_foundation::testing::running;
     use flui_protocol::client::FrameCaptureWrite;
 
     use super::{MissingName, StepCapture};
@@ -425,10 +426,10 @@ mod files {
         test_of(std::thread::current().name()?)
     }
 
-    /// The test a thread named `thread` runs: none on the process's main thread, which the
-    /// harness names no test, or when the name is no plain component of a path.
+    /// The test a thread named `thread` runs, when its name is one plain component of a path.
     fn test_of(thread: &str) -> Option<String> {
-        Some(thread.replace("::", ".")).filter(|name| name != "main" && is_component(name))
+        let name = running::test_on(thread)?.replace("::", ".");
+        Some(name).filter(|name| is_component(name))
     }
 
     /// The running binary's name without the `-<hash>` cargo appends to a test binary.
@@ -440,19 +441,7 @@ mod files {
     /// The binary whose executable's stem is `stem`: the stem without cargo's hash, when that
     /// is one plain component of a path.
     fn binary_of(stem: &str) -> Option<&str> {
-        Some(without_hash(stem)).filter(|binary| is_component(binary))
-    }
-
-    /// `stem` without a trailing `-` and 16 hexadecimal digits.
-    fn without_hash(stem: &str) -> &str {
-        match stem.rsplit_once('-') {
-            Some((name, hash))
-                if hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
-            {
-                name
-            }
-            _ => stem,
-        }
+        Some(running::program_of(stem)).filter(|binary| is_component(binary))
     }
 
     #[cfg(test)]

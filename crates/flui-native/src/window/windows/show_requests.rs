@@ -64,9 +64,14 @@ mod tests {
         assert!(!requests.overtook(later));
     }
 
-    /// Red-check: let the mint wrap or saturate, and the request noted past
+    /// Red-check: compare the last request alone, and the request noted past
     /// the end leaves the last one in place, so the restore hides a window
     /// the app asked to show.
+    /// ```diff
+    /// src/window/windows/show_requests.rs
+    /// -        self.mint.is_exhausted() || self.last.get() != mark.0
+    /// +        self.last.get() != mark.0
+    /// ```
     #[test]
     fn an_exhausted_mint_overtakes_every_mark() {
         let requests = ShowRequests {

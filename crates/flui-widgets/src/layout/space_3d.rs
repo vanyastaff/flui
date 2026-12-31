@@ -58,8 +58,8 @@ impl Plane3d {
 ///
 /// The nearer plane covers the farther, and is the one a pointer hits, wherever they stand in the list.
 /// Which is nearer is asked where two boxes share the screen, and not at their middles, so a wide plane
-/// that passes behind a narrow one is behind it. Two that cross are drawn whole, and a shadow that falls
-/// outside its box is not asked about.
+/// that passes behind a narrow one is behind it. Two that cross each show, and are hit, where they are the nearer,
+/// and so do bars woven round in a circle. A shadow that falls outside its box is not asked about.
 ///
 /// The space is as large as its largest plane, and a pose does not change that. A turn paints the
 /// space again and nothing that stands on its planes. Planes made once and cloned at each step are not

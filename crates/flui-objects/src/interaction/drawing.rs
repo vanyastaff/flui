@@ -5,10 +5,10 @@ use std::rc::Rc;
 use flui_foundation::Arity;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::context::PaintContext;
-use flui_rendering::delegates::CustomPainter;
+use flui_rendering::delegates::{CustomPainter, PainterLanguage};
 use flui_rendering::layout::{RenderConfig, Watches};
 
-use crate::painter_part::PainterPart;
+use crate::painter_part::PainterPlace;
 
 /// Where a control's drawing lies against its child.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -28,26 +28,29 @@ pub enum PaintOrder {
 /// cursor and its semantics are the render object's own answers (ADR-0593 §2).
 #[derive(Debug)]
 pub(super) struct Drawing {
-    painter: PainterPart,
+    painter: PainterPlace<false>,
+    // The painter is given no language: a control writes its text in its child.
+    language: PainterLanguage,
     order: PaintOrder,
 }
 
 impl Drawing {
-    pub(super) const fn new(painter: Rc<dyn CustomPainter>, order: PaintOrder) -> Self {
+    pub(super) fn new(painter: Rc<dyn CustomPainter>, order: PaintOrder) -> Self {
         Self {
-            painter: PainterPart::new(painter).drawing_alone(),
+            painter: PainterPlace::new(Some(painter)),
+            language: PainterLanguage::new(None),
             order,
         }
     }
 
-    pub(super) const fn painter(&self) -> &Rc<dyn CustomPainter> {
+    pub(super) fn painter(&self) -> Option<&Rc<dyn CustomPainter>> {
         self.painter.painter()
     }
 
     /// Paints it where `order` is its place.
     pub(super) fn paint_at<A: Arity>(&self, order: PaintOrder, ctx: &mut PaintContext<'_, A>) {
         if self.order == order {
-            self.painter.paint(ctx);
+            self.painter.paint(ctx, &self.language);
         }
     }
 }
@@ -56,6 +59,7 @@ impl Drawing {
 /// something else.
 impl RenderConfig for Drawing {
     type Recall = ();
+    type Left = ();
 
     fn update(&mut self, next: &mut Self) -> RenderUpdateImpact {
         let impact = self.painter.update(&mut next.painter);

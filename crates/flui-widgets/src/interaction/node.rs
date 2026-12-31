@@ -35,7 +35,8 @@ use flui_interaction::{
     pointer::PointerDispatch,
 };
 use flui_objects::{
-    FocusRingStyle, RenderInteractive, RenderMouseRegion, RenderSemanticsAnnotations, SubtreeAnchor,
+    FocusRingStyle, RenderInteractive, RenderMouseRegion, RenderSemanticsAnnotations,
+    SubtreeAnchor, SurfaceOutline,
 };
 use flui_platform::TargetPlatform;
 use flui_rendering::RenderUpdateImpact;
@@ -83,9 +84,9 @@ pub struct InteractiveNode {
     /// so a control that only taps hands the one it already holds.
     press: Option<Rc<dyn NodePress>>,
     focus: Option<FocusConfig>,
-    focus_ring: bool,
     /// Shared: few nodes draw, and the view of one that does not holds a word for it.
     drawing: Option<Rc<(Rc<dyn CustomPainter>, PaintOrder)>>,
+    focus_ring: Option<RingOutline>,
     /// Shared, so a clone of the view copies no list.
     /// `None` while the node binds nothing, so such a node holds no list.
     actions: Option<Rc<Vec<(TypeId, ErasedAction)>>>,
@@ -95,6 +96,36 @@ pub struct InteractiveNode {
     /// `None` leaves the cursor to what lies beneath, enabled or not.
     cursor: Option<ControlCursor>,
     child: BoxedView,
+}
+
+/// The outline a node's focus ring follows, in the room of a pointer: every
+/// copy of the view in the tree holds it, and four corners are eight numbers.
+#[derive(Clone)]
+enum RingOutline {
+    /// The box itself.
+    Box,
+    /// The box with half circles for ends.
+    Stadium,
+    /// An outline with corners of its own.
+    Other(Rc<SurfaceOutline>),
+}
+
+impl RingOutline {
+    fn of(outline: SurfaceOutline) -> Self {
+        match outline {
+            SurfaceOutline::RECTANGLE => Self::Box,
+            SurfaceOutline::Stadium => Self::Stadium,
+            other => Self::Other(Rc::new(other)),
+        }
+    }
+
+    fn surface(&self) -> SurfaceOutline {
+        match self {
+            Self::Box => SurfaceOutline::RECTANGLE,
+            Self::Stadium => SurfaceOutline::Stadium,
+            Self::Other(outline) => **outline,
+        }
+    }
 }
 
 /// What a control says of itself to assistive technology: a configuration of
@@ -604,8 +635,8 @@ impl InteractiveNode {
             enabled: true,
             press: None,
             focus: None,
-            focus_ring: false,
             drawing: None,
+            focus_ring: None,
             actions: None,
             semantics: None,
             states: None,
@@ -772,11 +803,11 @@ impl InteractiveNode {
     }
 
     /// Draw the focus ring over the child while the hosted focus node has
-    /// visible focus, in the inherited [`DefaultFocusRingStyle`], as a
-    /// [`FocusRing`](crate::FocusRing) under the `Focus` does.
+    /// visible focus, in the inherited [`DefaultFocusRingStyle`], just inside
+    /// `outline`: the shape the control paints.
     #[must_use]
-    pub fn focus_ring(mut self) -> Self {
-        self.focus_ring = true;
+    pub fn focus_ring(mut self, outline: SurfaceOutline) -> Self {
+        self.focus_ring = Some(RingOutline::of(outline));
         self
     }
 
@@ -1069,10 +1100,10 @@ impl InteractiveNodeState {
         let pointer = self
             .listener(view)
             .configure(ctx, shown.map(RenderInteractive::pointer));
-        let ring = view.focus_ring
-            && self
-                .focus_node()
-                .is_some_and(|node| node.has_visible_focus());
+        let ring = view.focus_ring.as_ref().filter(|_| {
+            self.focus_node()
+                .is_some_and(|node| node.has_visible_focus())
+        });
         let style = self.ring_style.as_deref().copied();
         let (painter, order) = view.drawing.as_deref().cloned().unzip();
         RenderInteractive::new(pointer)
@@ -1084,7 +1115,9 @@ impl InteractiveNodeState {
             .with_mouse(self.mouse_part(view, ctx, shown.and_then(RenderInteractive::mouse)))
             .with_anchor(self.focus.is_some().then(|| self.anchor.clone()))
             .with_drawing(painter, order.unwrap_or_default())
-            .with_focus_ring(ring.then(|| style.unwrap_or(FocusRingStyle::BUILT_IN)))
+            .with_focus_ring(
+                ring.map(|outline| (style.unwrap_or(FocusRingStyle::BUILT_IN), outline.surface())),
+            )
     }
 
     fn semantics_part(
@@ -1440,6 +1473,11 @@ mod switch_tests {
     ///
     /// Red-check: gate the bindings on the switch alone, and the enabled
     /// node without a press declares them live.
+    /// ```diff
+    /// src/interaction/node.rs
+    /// -        if self.operable() {
+    /// +        if self.enabled {
+    /// ```
     #[test]
     fn an_enabled_node_without_a_press_binds_nothing_live() {
         let pressless = InteractiveNode::new(SizedBox::new(10.0, 10.0))

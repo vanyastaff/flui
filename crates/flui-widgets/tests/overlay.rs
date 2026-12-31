@@ -119,6 +119,11 @@ fn overlay_with(entries: &[OverlayEntry]) -> (OverlayHandle, Overlay) {
 /// Red-check: delete `OverlayEntryView::key`. Reconciliation then matches by
 /// index and type, so element ids stay put while the *views* swap — A's element
 /// would silently host B's entry, and `did_update_view`'s `debug_assert` fires.
+/// ```diff
+/// src/overlay/mod.rs
+/// -        Some(&self.key)
+/// +        None
+/// ```
 pub(crate) fn overlay_rearrange_reorders_and_preserves_entry_state() {
     let (recording_a, recording_b) = (Recording::new(), Recording::new());
     let (entry_a, entry_b) = (recorded_entry(&recording_a), recorded_entry(&recording_b));

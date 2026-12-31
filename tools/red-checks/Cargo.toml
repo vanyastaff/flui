@@ -19,6 +19,9 @@ wasm = false
 [dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true }
+proc-macro2 = { workspace = true, features = ["span-locations"] }
+serde_json = { workspace = true }
+syn = { workspace = true, features = ["full", "visit"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

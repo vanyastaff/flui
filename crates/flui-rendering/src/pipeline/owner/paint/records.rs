@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::super::{AppliedScene, PipelineOwner};
-use super::{AnchorFrame, effect_layers::EffectSlots, reach::Reach};
+use super::{AnchorFrame, effect_layers::EffectSlots, reach::Reach, stretches::PaintSerial};
 
 /// The followers of a content just painted or already placed.
 #[derive(Clone, Debug, Default)]
@@ -28,6 +28,8 @@ pub(in crate::pipeline::owner) struct RecordedFollowers {
 /// would under its parent.
 #[derive(Debug)]
 pub(in crate::pipeline::owner) struct BoundaryRecord {
+    /// The paint that left the content; `None` where nothing says what lies where in it.
+    pub(super) painted_in: Option<PaintSerial>,
     pub(super) node: SceneNodeId,
     pub(super) content: Arc<BoundaryContent>,
     pub(super) placed: Placed,
@@ -128,7 +130,7 @@ pub(super) struct Placed {
     /// parent's region; an inherited one is derived from the parent's record.
     pub(super) slot_anchor: Option<AnchorFrame>,
     /// Where the layer space `origin` is in begins in the parent's content: not at its origin when
-    /// a sliver placed a node around the slot under a transform.
+    /// a sliver placed a node around the slot under a transform, or a node paints in a moved space.
     pub(super) space: Offset,
     /// The boundary that slots it, `None` for the frame node.
     pub(super) parent: Option<RenderId>,
@@ -156,6 +158,8 @@ impl Placed {
 /// layer, and the root's slot or its inline paint.
 #[derive(Clone, Debug)]
 pub(in crate::pipeline::owner) struct FrameRecord {
+    /// The paint that left the content; `None` where nothing says what lies where in it.
+    pub(super) painted_in: Option<PaintSerial>,
     pub(super) node: SceneNodeId,
     pub(super) root: RenderId,
     pub(super) root_is_boundary: bool,
@@ -267,11 +271,16 @@ impl PipelineOwner {
                     } else {
                         self.follower_boundaries.insert(id);
                     }
+                    let before = self.boundary_records.get(&id);
+                    self.settled_tracks
+                        .came_into_view(before.map(|record| &*record.content), &record.content);
                     let replaced = self.boundary_records.insert(id, record);
                     self.let_go_of_record(replaced);
                 }
                 Some(Refreshed::Patched { content, placed }) => {
                     if let Some(record) = self.boundary_records.get_mut(&id) {
+                        self.settled_tracks
+                            .came_into_view(Some(&record.content), &content);
                         record.content = content;
                         record.placed = placed;
                     }

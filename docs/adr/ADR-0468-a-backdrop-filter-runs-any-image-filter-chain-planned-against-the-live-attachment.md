@@ -5,6 +5,7 @@
   §5 and §8 for the kernels, the stated lengths and the device lengths §1 refused only: each of them is
   drawn
 - **Date:** 2026-12-16
+- **Revised:** 2026-12-30: a colour matrix that ends a chain may be applied by the quad of the pane.
 - **Related:** [ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md)
   (a backdrop's stages come from `backdrop::Geometry::plan`, which the lowering and replay both
   call: this record widens that plan's filter, not its owner),
@@ -102,8 +103,10 @@ positive alpha offset, a LUT that changes transparent black) or a blur whose til
 `Decal` draws over its whole demand, so a chain whose earlier steps carry nothing of the
 attachment still draws it, from a copy that is transparency alone. Each step is one stage in
 ADR-0429's backdrop row, its targets sized by `pass_target_sizes` (`graph/frame.rs`), which the
-layer chain's lowering shares; replay encodes each step through `filters::chain::apply`, the
-encoder of a layer chain's steps, and the composite reads the last. Only the last step's blur
+layer chain's lowering shares; replay encodes the steps through `filters::sheet::StepEncoder`, the
+encoder of a layer chain's steps, those of the runs of one capture together (ADR-0230), and the
+composite reads the last. A colour matrix that ends the
+chain of a pane mixed by `SrcOver` is no stage where the quad can apply it (ADR-0230). Only the last step's blur
 ends at reduced resolution, which the composite samples bilinearly, as a lone blur does.
 
 A layer filter and a backdrop charge the frame by one model, `graph::frame::chain_cost`: the

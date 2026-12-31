@@ -22,6 +22,8 @@ mod coordinates;
 mod deep_trees;
 mod device;
 #[cfg(any(unix, windows))]
+mod emulation;
+#[cfg(any(unix, windows))]
 mod events;
 mod explore;
 // The tests `Found::to_test` writes from failures of the shop, compiled and run here as they were written.
@@ -29,6 +31,9 @@ mod explore;
 mod explore_generated;
 #[rustfmt::skip]
 mod explore_generated_end;
+#[rustfmt::skip]
+mod explore_generated_larger_text;
+mod explore_larger_text;
 mod explore_stand_in;
 mod failure_matrix;
 mod fixtures;
@@ -73,6 +78,7 @@ mod orca;
 #[cfg(any(unix, windows))]
 mod os_answers;
 mod page_launch;
+mod perf_explain;
 mod pixels;
 mod policy;
 mod press_arguments;
@@ -81,6 +87,8 @@ mod press_arguments_generated;
 mod private_desktop;
 #[cfg(unix)]
 mod process_tree;
+#[cfg(any(unix, windows))]
+mod references;
 mod report;
 mod scenarios;
 #[cfg(any(unix, windows))]
@@ -90,6 +98,8 @@ mod socket;
 #[cfg(any(target_os = "linux", windows))]
 mod spoken;
 mod steps;
+mod time_line;
+mod time_line_file;
 mod trace;
 mod trace_bounds;
 mod trace_codegen;

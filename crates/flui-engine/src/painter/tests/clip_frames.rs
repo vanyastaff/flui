@@ -105,11 +105,10 @@ impl Stage {
         self.frame(draw).expect("the frame renders")
     }
 
-    /// Registers two texels, one of them translucent, as the texture `id` of an application.
-    pub(super) fn lend(&mut self, id: flui_painting::paint::TextureId) {
+    /// Registers two `texels`, straight, as the texture `id` of an application.
+    pub(super) fn lend(&mut self, id: flui_painting::paint::TextureId, texels: [u8; 8]) {
         use super::external_texture::{external_descriptor, external_pixels};
         use crate::resources::external_textures::{ExternalAlpha, ExternalSampling};
-        let texels = [255, 0, 0, 255, 0, 0, 255, 120];
         let texture = external_pixels(&self.device, &self.queue, 2, &texels);
         let described = external_descriptor(ExternalAlpha::Straight, ExternalSampling::Linear);
         let registry = self.painter.external_texture_registry_mut();

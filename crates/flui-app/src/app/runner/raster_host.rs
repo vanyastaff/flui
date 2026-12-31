@@ -314,6 +314,8 @@ struct HostSlot {
     /// The stripes the slot was last told its text takes.
     text_stripes: Option<SubpixelOrder>,
     debug_overlays: flui_engine::DebugOverlays,
+    /// Whether the slot was last told to keep the time lines of its frames (ADR-0603 §3).
+    time_line: bool,
     swap_mode: flui_foundation::SwapMode,
     frame_latency: flui_foundation::FrameLatency,
     visibility: SlotVisibility,

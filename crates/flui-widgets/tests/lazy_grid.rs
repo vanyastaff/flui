@@ -35,6 +35,11 @@ fn two_column_delegate() -> SliverGridDelegateWithFixedCrossAxisCount {
 /// by slot index.
 ///
 /// Red-check: the grid delegate placing every tile at column 0.
+/// ```diff
+/// /crates/flui-rendering/src/delegates/sliver_grid_delegate.rs
+/// -        let column = index % self.columns();
+/// +        let column = 0_usize;
+/// ```
 pub(crate) fn lazy_grid_view_builder_places_tiles_at_oracle_positions() {
     let mut t = Tester::mount(
         Constrain::tight(Size::new(200.0, 200.0)).child(GridView::builder(

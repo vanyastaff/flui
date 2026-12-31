@@ -1797,7 +1797,8 @@ impl MacOSWindow {
             state.lock_at = at;
         }
         content_view::set_pointer_locked(&self.view, true);
-        blank.set();
+        // The view keeps it, and shows it when AppKit asks.
+        content_view::show_cursor(&self.view, &blank);
         self.keep_lock_point();
         Ok(())
     }

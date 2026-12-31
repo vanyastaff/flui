@@ -477,6 +477,18 @@ mod tests {
     /// every one, and nothing is promised for a version nobody could read.
     ///
     /// Red-check: move the gate, or take an unread version for an old one.
+    /// ```diff
+    /// src/window/capabilities.rs
+    ///  impl Gate for StreamsReadEveryWindow {
+    ///      type Version = MacOSVersion;
+    /// -    const SINCE: u64 = MacOSVersion::new(15, 0, 0).rank();
+    /// +    const SINCE: u64 = MacOSVersion::new(16, 0, 0).rank();
+    /// ```
+    /// ```diff
+    /// src/window/capabilities.rs
+    /// -        version.ordinal().is_some() && version.since::<StreamsReadEveryWindow>().is_none();
+    /// +        version.since::<StreamsReadEveryWindow>().is_none();
+    /// ```
     #[test]
     fn captures_leave_a_window_out_until_macos_15() {
         let cases = [

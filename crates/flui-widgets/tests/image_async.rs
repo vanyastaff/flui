@@ -382,9 +382,18 @@ fn reuse_decoded_source(fail_first: bool) {
 /// image cache, another runtime keeps its own, and a critical memory-pressure
 /// notice to the runtime empties it.
 ///
-/// Red-check: leave the runtime's caches out of what a memory-pressure notice
-/// trims (the image stays kept), or `ImageCacheCapability` out of what `Image`
-/// acquires (the load answers `ImageCacheUnavailable` and nothing is kept).
+/// Red-check: leave the runtime's caches out of what a memory-pressure notice trims (the image
+/// stays kept), or `ImageCacheCapability` out of what `Image` acquires (the load answers
+/// `ImageCacheUnavailable` and nothing is kept).
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/presentation_lifecycle.rs
+/// -            self.owner_jobs.locals().reclaim(*level, &mut first);
+/// ```
+/// ```diff
+/// src/image/resolve.rs
+/// -        Ok(cache) => services = services.with_image_cache(cache),
+/// +        Ok(_cache) => {}
+/// ```
 #[test]
 fn asset_images_share_their_runtimes_cache_until_memory_pressure() {
     let directory = std::env::temp_dir().join(format!(
@@ -477,8 +486,14 @@ fn pump_until_kept(
 /// and a provider of equal bytes in another allocation, or of the same path
 /// after the file is gone, finds it there. Another path is another key.
 ///
-/// Red-check: decode `MemoryImage` or `FileImage` per widget (a `DecodeJob`
-/// of their own): nothing is kept and the probe never hits.
+/// Red-check: decode `MemoryImage` and `FileImage` through a cache of their own even where the host
+/// keeps one: nothing is kept and the probe never hits.
+/// ```diff
+/// src/image/provider.rs
+/// -        if let Some(cache) = self.image_cache() {
+/// -            return self.load_through(cache, source, request);
+/// -        }
+/// ```
 #[test]
 fn memory_and_file_images_share_their_runtimes_cache() {
     let bytes = include_bytes!("fixtures/tiny.png");
@@ -548,6 +563,11 @@ fn memory_and_file_images_share_their_runtimes_cache() {
 ///
 /// Red-check: answer `ImageCacheUnavailable` without a cache, as an asset or
 /// network image does: both loads fail.
+/// ```diff
+/// src/image/provider.rs
+/// +        return self.load(source, request);
+///          if let Some(cache) = self.image_cache() {
+/// ```
 #[test]
 fn memory_and_file_images_decode_without_a_cache() {
     let bytes = include_bytes!("fixtures/tiny.png");

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flui_driver::explore::{Act, Gesture, Mix, Step};
 use flui_driver::protocol::act::EffectKind;
@@ -12,7 +12,9 @@ use flui_driver::protocol::input::InputPath;
 use flui_driver::protocol::semantics::SemanticsRole;
 use flui_driver::protocol::tree::Node;
 use flui_driver::trace::{self, CodegenOptions, TraceOptions};
-use flui_driver::{Driver, Error, Explore, Launch, Locator, Role};
+use flui_driver::{
+    ActParams, Driver, Error, Explore, InputPolicy, Launch, Locator, Role, TapParams, method,
+};
 use flui_view::prelude::*;
 use flui_view::{EventContext, Signal, StatefulView, ViewState};
 use flui_widgets::{
@@ -105,13 +107,13 @@ fn a_row_is_archived_by_the_command_it_offers() {
 
     let mut window = driver.main_window().expect("a window");
     let refused = window
-        .locate(row_of("Bob"))
-        .command("Archive Alice")
+        .act::<method::ElementPerformAction>(ActParams::command(row_of("Bob"), "Archive Alice"))
         .expect_err("Bob is not Alice");
     assert_eq!(refused.code(), Some(ErrorCode::ActionUnsupported));
     assert!(!refused.may_have_run(), "{refused}");
 
-    let done = window.locate(row_of("Alice")).command("Archive Alice");
+    let done = window
+        .act::<method::ElementPerformAction>(ActParams::command(row_of("Alice"), "Archive Alice"));
     assert_eq!(done.expect("it is archived").via, InputPath::Semantic);
     window
         .settle(Duration::from_secs(1))
@@ -143,8 +145,7 @@ fn a_command_that_did_nothing_is_declined() {
 
     let mut window = driver.main_window().expect("a window");
     let refused = window
-        .locate(row_of("Alice"))
-        .command("Archive Alice")
+        .act::<method::ElementPerformAction>(ActParams::command(row_of("Alice"), "Archive Alice"))
         .expect_err("it did not do it");
     assert!(matches!(refused, Error::Declined { .. }), "{refused:?}");
     assert!(!refused.may_have_run(), "{refused}");
@@ -154,17 +155,41 @@ fn a_command_that_did_nothing_is_declined() {
     );
 }
 
-/// Only the application does a command, so none is asked of a pointer.
+/// Only the application does a command, so a session held to a pointer's input is refused one, however it
+/// is asked, and nothing is done.
 #[test]
-fn a_command_has_no_other_path() {
-    let mut driver = Driver::launch(inbox()).expect("the inbox starts");
+fn a_session_held_to_a_pointer_does_no_command() {
+    let mut driver = Driver::launch(inbox())
+        .expect("the inbox starts")
+        .with_input_policy(InputPolicy::require(InputPath::Synthetic));
+    let archive = || ActParams::command(row_of("Alice"), "Archive Alice");
     let mut window = driver.main_window().expect("a window");
-    let mut row = window.locate(row_of("Alice")).require(InputPath::Synthetic);
-    let refused = row
-        .command("Archive Alice")
-        .expect_err("no pointer does it");
-    assert_eq!(refused.code(), Some(ErrorCode::NotSupported), "{refused}");
+    let by_window = window.act::<method::ElementPerformAction>(archive());
+    let by_call = driver.call::<method::ElementPerformAction>(archive());
+    for refused in [by_window, by_call] {
+        let refused = refused.expect_err("no pointer does it");
+        assert_eq!(refused.code(), Some(ErrorCode::NotSupported), "{refused}");
+    }
     assert_eq!(commands(&mut driver).len(), 2);
+}
+
+/// The session's timeout is how long an act that names none waits, one the app itself holds included.
+#[test]
+fn an_act_the_app_holds_waits_as_long_as_the_session_says() {
+    let mut driver = Driver::launch(inbox()).expect("the inbox starts");
+    driver.set_timeout(Duration::from_millis(50));
+    let began = Instant::now();
+    let mut window = driver.main_window().expect("a window");
+    let nobody = || row_of("Nobody");
+    let command = ActParams::command(nobody(), "Archive Nobody");
+    let command = window.act::<method::ElementPerformAction>(command);
+    let tap = window.act::<method::ElementTap>(TapParams::new(nobody()));
+    for missed in [command, tap] {
+        let missed = missed.expect_err("nobody is there");
+        assert_eq!(missed.code(), Some(ErrorCode::NotFound), "{missed}");
+    }
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(4), "{took:?}");
 }
 
 /// Two commands of one label cannot be told apart, so neither is asked for: an exploration goes on past them,
@@ -198,7 +223,8 @@ fn two_commands_of_one_label_are_passed_over() {
     let mut driver = launch().expect("it starts");
     assert_eq!(commands(&mut driver), ["Mute", "Pin", "Mute"]);
     let mut window = driver.main_window().expect("a window");
-    let refused = window.locate(row_of("Alice")).command("Mute");
+    let refused =
+        window.act::<method::ElementPerformAction>(ActParams::command(row_of("Alice"), "Mute"));
     let refused = refused.expect_err("which one is not said");
     assert_eq!(refused.code(), Some(ErrorCode::Ambiguous), "{refused}");
 
@@ -235,7 +261,7 @@ fn an_exploration_does_commands() {
     assert!(found.steps.iter().all(does), "{explored}");
     let test = found.to_test(&CodegenOptions::new("the_last_one", "inbox()"));
     let test = test.expect("a test");
-    assert!(test.contains(".command(\"Archive Bob\")"), "{test}");
+    assert!(test.contains(", \"Archive Bob\")"), "{test}");
 }
 
 fn is_named(node: &Node, role: Role, name: &str) -> bool {
@@ -311,7 +337,10 @@ fn codegen_writes_a_command() {
     let mut driver = Driver::launch(inbox()).expect("the inbox starts");
     let trace = record(&mut driver, &dir, TraceOptions::new(&dir), |driver| {
         let mut window = driver.main_window()?;
-        window.locate(row_of("Alice")).command("Archive Alice")?;
+        window.act::<method::ElementPerformAction>(ActParams::command(
+            row_of("Alice"),
+            "Archive Alice",
+        ))?;
         Ok(())
     });
     let test = trace::codegen(&trace, &CodegenOptions::new("archives", "inbox()"));

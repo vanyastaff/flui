@@ -16,11 +16,14 @@ use flui::semantics::NumericRange;
 use flui::view::SignalError;
 use flui::widgets::ExcludeSemantics;
 use flui_driver::protocol::events::FrameWork;
+use flui_driver::protocol::timeline::WorkKind;
+use flui_driver::time_line::Lane;
 
 use super::Notice;
 use super::along::{Along, leap, strip};
 use crate::desk::Desk;
 use crate::facts::frame::{ms, rest_us, summary};
+use crate::ledger::Did;
 use crate::look::{Chosen, Way};
 use crate::timeline::{ChosenFrame, Frame, KEPT, Strip, raster_work_us};
 
@@ -35,54 +38,102 @@ const USUAL_PERIOD_US: u64 = 16_667;
 
 /// The colours of the strip.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Inks {
-    build: Color,
-    layout: Color,
-    paint: Color,
-    rest: Color,
+pub(super) struct Inks {
+    pub(super) build: Color,
+    pub(super) layout: Color,
+    pub(super) paint: Color,
+    pub(super) semantics: Color,
+    pub(super) scene: Color,
+    pub(super) rest: Color,
     /// The raster's work, drawn above the frame's own: it may have run beside the next frame's.
-    raster: Color,
-    gpu: Color,
-    late: Color,
+    pub(super) raster: Color,
+    pub(super) gpu: Color,
+    /// An input and the wait for its picture.
+    pub(super) input: Color,
+    pub(super) late: Color,
+    /// The lines behind what is drawn.
+    pub(super) grid: Color,
+    /// What is written on a bar.
+    pub(super) on_bar: Color,
     /// The marks of the inputs and the line of the display.
-    line: Color,
+    pub(super) line: Color,
     /// The ground under the frame that is chosen.
-    chosen: Color,
+    pub(super) chosen: Color,
     /// The ground under the frame that is pointed at.
-    pointed: Color,
+    pub(super) pointed: Color,
 }
 
 impl Inks {
     /// The phases, the raster and the GPU are told apart on the light surface and
     /// on the dark one; the order they are stacked in tells them apart where two hues are alike.
-    fn of(colors: &ColorScheme) -> Self {
-        let (build, layout, paint, raster, gpu) = match colors.brightness {
+    pub(super) fn of(colors: &ColorScheme) -> Self {
+        let (build, layout, paint, semantics, scene, raster, gpu, input) = match colors.brightness {
             Brightness::Light => (
-                0xFF25_7DE0,
-                0xFFF4_7230,
-                0xFF00_B894,
-                0xFF8E_5BD6,
-                0xFFC9_3C86,
+                0xFF7D_B4F8,
+                0xFFF3_AE69,
+                0xFF67_CDA2,
+                0xFFE3_C653,
+                0xFF6F_C9D9,
+                0xFFBF_A6F5,
+                0xFFF0_9BBE,
+                0xFFB9_CF6B,
             ),
             Brightness::Dark => (
-                0xFF33_8CED,
-                0xFFE7_6624,
-                0xFF00_A888,
-                0xFF9B_6BE0,
-                0xFFD4_4A92,
+                0xFF69_ABFA,
+                0xFFF2_A65A,
+                0xFF56_C596,
+                0xFFE2_C04A,
+                0xFF5B_C0D2,
+                0xFFB7_9BF5,
+                0xFFEE_8DB5,
+                0xFFAF_C95E,
             ),
         };
         Self {
             build: Color::from_argb(build),
             layout: Color::from_argb(layout),
             paint: Color::from_argb(paint),
+            semantics: Color::from_argb(semantics),
+            scene: Color::from_argb(scene),
             rest: colors.outline,
             raster: Color::from_argb(raster),
             gpu: Color::from_argb(gpu),
+            input: Color::from_argb(input),
             late: colors.error,
+            grid: colors.outline_variant,
+            on_bar: Color::from_argb(0xFF10_1317),
             line: colors.on_surface_variant,
             chosen: colors.primary.with_opacity(0.3),
             pointed: colors.primary.with_opacity(0.12),
+        }
+    }
+
+    /// The colour of what a row of the heaviest is about.
+    pub(super) const fn of_did(&self, did: Did) -> Color {
+        match did {
+            Did::Work(kind) => self.of_kind(kind),
+            Did::Step(lane) => self.of_lane(lane),
+        }
+    }
+
+    /// The colour of a step of `lane`.
+    pub(super) const fn of_lane(&self, lane: Lane) -> Color {
+        match lane {
+            Lane::Raster => self.raster,
+            Lane::Gpu => self.gpu,
+            _ => self.rest,
+        }
+    }
+
+    /// The colour of a piece of work of `kind`.
+    pub(super) const fn of_kind(&self, kind: WorkKind) -> Color {
+        match kind {
+            WorkKind::Build => self.build,
+            WorkKind::Layout => self.layout,
+            WorkKind::Paint => self.paint,
+            WorkKind::Semantics => self.semantics,
+            WorkKind::Scene => self.scene,
+            _ => self.rest,
         }
     }
 }
@@ -410,11 +461,13 @@ impl CustomPainter for Bars {
         let scale = Scale {
             floor: size.height - MARKS,
             height: size.height - 2.0 * MARKS,
-            full_us: period_us(&self.strip)
+            full_us: self
+                .strip
+                .period_us()
                 .unwrap_or(USUAL_PERIOD_US)
                 .saturating_mul(2),
         };
-        if let Some(period) = period_us(&self.strip) {
+        if let Some(period) = self.strip.period_us() {
             let y = scale.top_of(period);
             let line = Paint::stroke(self.inks.line.with_opacity(0.6), 1.0);
             let mut x = 0.0;
@@ -536,12 +589,6 @@ fn parts(frame: &Frame, inks: &Inks) -> [(u64, Color); 6] {
     ]
 }
 
-/// How long the display shows a frame, as the last frame that knows it says.
-fn period_us(strip: &Strip) -> Option<u64> {
-    let mut last = strip.frames.iter().rev();
-    last.find_map(|frame| frame.work?.period_us)
-}
-
 /// What the colours and the marks mean, the frame that is pointed at or chosen in words, and the
 /// way from one late frame to the next.
 #[derive(Clone, PartialEq, StatelessView)]
@@ -578,7 +625,7 @@ impl StatelessView for Legend {
         for (name, color, mark) in marks {
             parts.push(explained(color, mark, name.to_owned()));
         }
-        if let Some(period) = period_us(&frames.strip) {
+        if let Some(period) = frames.strip.period_us() {
             let line = Size::new(DASH, 1.0);
             parts.push(explained(
                 inks.line,

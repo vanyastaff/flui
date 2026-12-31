@@ -187,7 +187,8 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   - *One rule lays the stuck header out.* In a pass where `h` lies outside the band the
     sliver lays out its pinned children without `h`, whether or not `h` also holds a lease
     (it has focus), and the sticky rule alone lays `h` out, positions it, stores its extent
-    in the index with the anchor correction `set_measured` returns, and adds its part. The
+    in the index with the anchor correction `set_measured` returns, and adds its part, but in a
+    pass whose walk returns a correction, which the viewport lays out again. The
     order is the one commit of [design.md](design.md): band, pinned, sticky, effect. A header
     that is both stuck and focused is shown, which includes published; when another header
     takes over it is a pinned child again for as long as its lease lasts. ADR-0265 §2 speaks
@@ -233,8 +234,8 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
     track's size. It is the one track type: `RenderTable`, `Table` and flui-material's
     `DataColumn::column_width` take it.
   - `resolve(tracks, gap, min_extent, max_extent, query) -> RenderResult<Vec<f64>>` is the
-    table's width algorithm moved, and `intrinsic_extent(tracks, gap, kind, query)` the sum its
-    intrinsic widths take. `query(track, kind)` answers the largest intrinsic extent of a
+    table's width algorithm moved, and `unbounded_extents(tracks, end, query)` the ones its
+    intrinsic widths sum. `query(track, kind)` answers the largest intrinsic extent of a
     track's content, which the table computes over the column's cells. The gaps between tracks
     come out of the room before the tracks share it; the table passes 0, and the grid's rows
     pin it. `RenderTable`'s rows are the proof that nothing changed.

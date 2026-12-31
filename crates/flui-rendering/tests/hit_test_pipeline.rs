@@ -250,7 +250,7 @@ pub(crate) fn a_subtree_walk_from_under_a_hidden_follower_hits_nothing() {
         let (root, registry) = tree::mount(
             &mut owner,
             box_node(Mounted::new(RenderRepaintBoundary)).child(
-                box_node(RenderFlex::row()).child(
+                box_node(Mounted::new(RenderFlex::row())).child(
                     box_node(Mounted::new(
                         RenderFollowerLayer::new(link).with_show_when_unlinked(shown),
                     ))
@@ -307,7 +307,7 @@ pub(crate) fn a_subtree_walk_hits_nothing_only_where_the_window_does_not_show_it
         let (root, registry) = tree::mount(
             &mut owner,
             box_node(Mounted::new(RenderRepaintBoundary)).child(
-                box_node(RenderFlex::row()).child(
+                box_node(Mounted::new(RenderFlex::row())).child(
                     policy.child(
                         box_node(Mounted::new(RenderPadding::all(5.0)))
                             .child(box_node(RenderColoredBox::red(20.0, 20.0)).label("under")),
@@ -532,7 +532,9 @@ fn tilted_plane_transform() -> flui_foundation::geometry::Matrix4 {
 pub(crate) fn perspective_container_hits_its_actual_child_plane() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let parent = owner.insert(Box::new(flui_rendering::layout::Mounted::new(
-        flui_objects::RenderContainer::new().with_transform(tilted_plane_transform()),
+        flui_objects::RenderContainer::new().with_transform(
+            flui_rendering::traits::PaintTransform::at_rest(tilted_plane_transform()),
+        ),
     )) as BoxedRenderObject);
     let child = owner
         .insert_child_render_object(parent, Box::new(RenderColoredBox::red(1.5, 10.0)))
@@ -614,7 +616,7 @@ pub(crate) fn perspective_flow_hits_its_actual_child_plane() {
 /// Flex/Stack were impossible in production layout.
 pub(crate) fn flex_lays_out_and_hits_children_at_layout_offsets() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
-    let flex_id = owner.insert(Box::new(RenderFlex::row()) as BoxedRenderObject);
+    let flex_id = owner.insert(Box::new(Mounted::new(RenderFlex::row())) as BoxedRenderObject);
     let first = owner
         .insert_child_render_object(flex_id, Box::new(RenderColoredBox::red(40.0, 40.0)))
         .expect("child 0");
@@ -666,7 +668,7 @@ fn nodes_visited(owner: &PipelineOwner, x: f64, y: f64) -> u64 {
 fn row_of_ten(last: BoxedRenderObject) -> PipelineOwner {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let created = owner.probes();
-    let row = owner.insert(Box::new(RenderFlex::row()) as BoxedRenderObject);
+    let row = owner.insert(Box::new(Mounted::new(RenderFlex::row())) as BoxedRenderObject);
     for child in 0..9 {
         owner
             .insert_child_render_object(row, Box::new(RenderColoredBox::red(10.0, 10.0)))

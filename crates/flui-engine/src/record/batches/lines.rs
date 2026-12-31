@@ -1,7 +1,7 @@
 //! Lines: an oriented instance of the rect batch, or a path of one segment.
 
 use flui_foundation::geometry::{Point, Rect};
-use flui_painting::paint::{BlendMode, Paint, PaintStyle, Path};
+use flui_painting::paint::{BlendMode, Paint, PaintStyle, Path, StrokeCap};
 
 use super::{
     super::state_stack::{GpuStateStack, NotSnapped},
@@ -41,6 +41,12 @@ impl DrawBatcher {
             return;
         }
 
+        // A line parallel to an axis stands on whole pixels whatever draws it.
+        let fitted = Self::fitted_line(state, p1, p2, paint);
+        let (p1, p2, paint) = fitted
+            .as_ref()
+            .map_or((p1, p2, paint), |(p1, p2, paint)| (*p1, *p2, paint));
+
         // A line is always stroked whatever `paint.style` holds.
         let stroke: std::borrow::Cow<'_, Paint> = if paint.style == PaintStyle::Stroke {
             std::borrow::Cow::Borrowed(paint)
@@ -53,6 +59,56 @@ impl DrawBatcher {
         line.move_to(p1);
         line.line_to(p2);
         self.draw_path(target, state, &line, &stroke);
+    }
+
+    /// The line from `p1` to `p2` as a path has it where a solid one is drawn: its ends and its two edges
+    /// on whole device pixels, and its dashes stretched as the line is. `None` for a line that is
+    /// parallel to no axis, is thinner than a pixel, or has round ends that are not those of dashes.
+    fn fitted_line(
+        state: &GpuStateStack,
+        p1: Point<f64>,
+        p2: Point<f64>,
+        paint: &Paint,
+    ) -> Option<(Point<f64>, Point<f64>, Paint)> {
+        let dashes = paint.dash_pattern.as_ref();
+        if dashes.is_none() && paint.stroke_cap == StrokeCap::Round {
+            return None;
+        }
+        // The dashes have the ends of their own; a whole line has those of its ink.
+        let cap = paint.stroke_cap;
+        let mut paint = paint.clone();
+        if dashes.is_some() {
+            paint.stroke_cap = StrokeCap::Butt;
+        }
+        let ink = Self::axis_parallel_ink(p1, p2, &paint)?;
+        let placed = state.fit_edges(ink).ok()?.local();
+        let centre = placed.center();
+        let past = match paint.stroke_cap {
+            StrokeCap::Square => placed.width().min(placed.height()) / 2.0,
+            _ => 0.0,
+        };
+        let turned = |from: f64, to: f64, low: f64, high: f64| {
+            let (low, high) = (low + past, high - past);
+            if from <= to { (low, high) } else { (high, low) }
+        };
+        let (from, to, length) = if p1.y == p2.y {
+            let (from, to) = turned(p1.x, p2.x, placed.left(), placed.right());
+            let ends = (Point::new(from, centre.y), Point::new(to, centre.y));
+            paint.stroke_width = placed.height();
+            (ends.0, ends.1, (p2.x - p1.x).abs())
+        } else {
+            let (from, to) = turned(p1.y, p2.y, placed.top(), placed.bottom());
+            let ends = (Point::new(centre.x, from), Point::new(centre.x, to));
+            paint.stroke_width = placed.width();
+            (ends.0, ends.1, (p2.y - p1.y).abs())
+        };
+        paint.stroke_cap = cap;
+        if let Some(dashes) = dashes {
+            let stretch = ((to.x - from.x).abs() + (to.y - from.y).abs()) / length;
+            let intervals = dashes.intervals.iter().map(|on| on * stretch).collect();
+            paint = paint.with_dash(intervals, dashes.phase * stretch);
+        }
+        Some((from, to, paint))
     }
 
     fn try_draw_sdf_line(

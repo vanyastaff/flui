@@ -202,3 +202,30 @@ fn a_file_that_would_be_drawn_as_another_is_refused() {
         assert_eq!(read.err(), Some(GlbError::InvalidAccessor), "{bad}");
     }
 }
+
+/// A file that cannot be drawn without an extension this reader does not know is refused by the name of it. One
+/// that only uses such an extension reads, and so does one that requires what is known.
+///
+/// Red-check: what a file requires is not looked at
+/// ```diff
+/// src/scene3d/glb.rs
+/// -        if !is_read(name) {
+/// +        if name.is_empty() {
+/// ```
+#[test]
+fn a_file_is_refused_by_the_extension_it_requires() {
+    const VARIANTS: &str = "KHR_materials_variants";
+    let layout = square(PACKED, 1, 1);
+    let read = |stated: &str| Scene3d::from_glb_bytes(&layout.file(stated)).err();
+    let known = r#""extensionsRequired":["KHR_mesh_quantization","KHR_texture_transform","KHR_texture_basisu",
+        "KHR_lights_punctual","KHR_materials_emissive_strength"],"#;
+    let unread = Some(GlbError::UnreadExtension(VARIANTS.to_owned()));
+    assert_eq!(read(known), None);
+    assert_eq!(read(&format!(r#""extensionsUsed":["{VARIANTS}"],"#)), None);
+    let required = format!(r#""extensionsRequired":["KHR_mesh_quantization","{VARIANTS}"],"#);
+    assert_eq!(read(&required), unread);
+    assert_eq!(
+        read(r#""extensionsRequired":[1],"#),
+        Some(GlbError::MalformedChunk)
+    );
+}

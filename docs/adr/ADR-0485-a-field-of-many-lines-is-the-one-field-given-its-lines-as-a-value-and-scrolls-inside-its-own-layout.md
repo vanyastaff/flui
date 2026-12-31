@@ -79,6 +79,10 @@ The widget puts a `Scrollable` around a field of many lines for the finger, the 
 wheel. That scrollable is part of the control: it takes no focus and publishes no scroll node of its
 own. At its end the field leaves the wheel to the scrollable around it.
 
+A press or a drag of the mouse that selects a paragraph leaves the caret past its break. When only
+that is below the last line the field shows, the field of many lines does not scroll to it, so the
+text stays under the pointer.
+
 Focus that comes from the keyboard or from the program shows the caret. Focus from a press in the
 field moves no text: the finger is on a line, and that line stays under it.
 
@@ -124,8 +128,8 @@ stays on the line it was pressed in.
   ([ADR-0492](ADR-0492-a-long-text-is-laid-out-in-blocks-and-an-edit-lays-out-the-blocks-it-touches.md)).
   What still reads the whole text runs over its bytes (§6 there), and the Android and Web hosts take it
   whole ([gaps](../gaps.md#a-field-of-many-lines-describes-its-whole-text-on-every-edit)).
-- Bad, because a screen reader costs more: with semantics on, the field publishes a run for every line at
-  each key and caret move ([gaps](../gaps.md#a-field-of-many-lines-describes-its-whole-text-on-every-edit)).
+- Bad, because a screen reader costs more: with semantics on, the field lists a run for every line at
+  each key, and publishes again the ones it moves ([gaps](../gaps.md#a-field-of-many-lines-describes-its-whole-text-on-every-edit)).
 - Neutral, because a touch focuses the field as it goes down, as in a field of one line, so a finger
   that scrolls the page from a field focuses it.
 
