@@ -232,7 +232,7 @@ GestureAlternatives::handle(&self, &dyn BuildContext) -> CommandHandle   // the 
 ## Consequences and verification
 
 - `assert_gesture_alternatives` (`flui-testing`) drives, for each declared `Intent`, the gesture
-  through `PointerScript` (again with keyboard focus in the row), the semantics action through an
+  through a scenario `Tester` (again with keyboard focus in the row), the semantics action through an
   AT request, the key through the platform's keys, and the single-pointer path with a mouse, a
   finger and a virtual pointer; a menu also opens by a virtual pointer's secondary click and by
   each pointer pressing the revealed control at its centre, where nothing may cover it. It

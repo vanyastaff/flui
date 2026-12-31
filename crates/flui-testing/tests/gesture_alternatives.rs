@@ -10,15 +10,15 @@ use std::time::Duration;
 use flui_animation::{
     Animation, AnimationBehavior, AnimationController, AnimationStatus, DrivenController,
 };
-use flui_foundation::geometry::Offset;
 use flui_interaction::gesture::GestureSettings;
 use flui_painting::styling::Color;
+use flui_protocol::geometry::LogicalPoint;
 use flui_semantics::SemanticsAnchor;
 use flui_testing::gesture_alternatives::{
     AlternativesSubject, GestureAlternativesCheck, assert_gesture_alternatives,
 };
-use flui_testing::replay::{MouseScript, PointerScript};
-use flui_testing::widgets::tight;
+use flui_testing::scenario::WindowSpec;
+use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_view::environment::{GestureArenaScope, VsyncScope};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
@@ -315,14 +315,21 @@ fn mount(subject: Subject) -> AlternativesSubject<u32> {
 
 fn check(subject: Subject) -> GestureAlternativesCheck<u32> {
     let (height, row_y) = if matches!(subject, Subject::ShortRowRevealedControl) {
-        (60.0, 45.0)
+        (60, 45.0)
     } else {
-        (100.0, 25.0)
+        (100, 25.0)
     };
+    let swipe = (1..=6).fold(
+        Pointer::touch(LogicalPoint::new(250.0, row_y)).down(),
+        |swipe, step| {
+            let x = 250.0 - 40.0 * f64::from(step);
+            swipe.move_to(LogicalPoint::new(x, row_y), Duration::from_millis(8))
+        },
+    );
     GestureAlternativesCheck::new(
         "row",
-        tight(400.0, height),
-        PointerScript::swipe(Offset::new(250.0, row_y), Offset::new(10.0, row_y)),
+        WindowSpec::new(400, height),
+        Gesture::new().pointer(swipe.up()).build(),
         move || mount(subject),
     )
 }
@@ -375,13 +382,12 @@ fn mount_submenus() -> AlternativesSubject<u32> {
 /// submenus on the way, not taken for one of that name in the menus over it.
 #[test]
 fn the_check_opens_the_submenus_a_command_is_in() {
-    let press = MouseScript::new("press")
-        .click(Offset::new(200.0, 150.0))
-        .build();
+    let mouse = Pointer::mouse(LogicalPoint::new(200.0, 150.0));
+    let press = Gesture::new().pointer(mouse.down().up()).build();
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "row",
-        tight(400.0, 300.0),
-        press.expect("a whole click"),
+        WindowSpec::new(400, 300),
+        press,
         mount_submenus,
     ));
 }
