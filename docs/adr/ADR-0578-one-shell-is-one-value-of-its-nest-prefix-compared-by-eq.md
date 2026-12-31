@@ -1,9 +1,11 @@
 # ADR-0578: One shell is one value of its nest prefix, compared by `==`
 
-- **Status:** Proposed (2026-12-29)
+- **Status:** Implemented (2026-12-31)
 - **Date:** 2026-12-29
-- **Related:** [ADR-0443](ADR-0443-a-nested-router-is-a-run-of-one-typed-stack-a-guard-decides-an-edit-before-it-commits-and-a-pops-result-is-typed-by-its-route.md),
-  [ADR-0548](ADR-0548-routable-supports-redirects-catch-all-roots-in-place-queries-and-navigation-blockers.md)
+- **Supersedes:** [ADR-0443](ADR-0443-a-nested-router-is-a-run-of-one-typed-stack-a-guard-decides-an-edit-before-it-commits-and-a-pops-result-is-typed-by-its-route.md)
+  the printed prefix as what tells one run from another (§2), and `Nest::prefix` (§1), which only
+  that comparison read
+- **Related:** [ADR-0548](ADR-0548-routable-supports-redirects-catch-all-roots-in-place-queries-and-navigation-blockers.md)
 
 ## Context and problem statement
 

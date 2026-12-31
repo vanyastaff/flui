@@ -13,6 +13,9 @@
   (`CapturedThemes` replays local overrides across the navigator boundary), and §5 where only
   `Router::guard` refused forward edits and only `PopScope` refused pops (`NavigationBlocker<R>`
   guards forward edits and pops from any active page)
+- **Superseded-by:** [ADR-0578](ADR-0578-one-shell-is-one-value-of-its-nest-prefix-compared-by-eq.md)
+  for what makes two entries one run (§2): their prefix parameters are equal by `==`, where the
+  printed prefix was compared, and `Nest::prefix` (§1) is gone
 - **Related:** [ADR-0330](ADR-0330-navigation-is-a-typed-router-reached-from-the-context.md) (the
   typed Router this extends; the clauses it replaces are named under "Decision"),
   [ADR-0262](ADR-0262-persisted-documents-over-a-byte-storage-capability.md) §6 (the stack an
