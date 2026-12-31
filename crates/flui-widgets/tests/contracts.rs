@@ -2915,6 +2915,10 @@ fn motion_tracks() {
                 crate::motion_tracks::the_settle_report_reaches_the_render_object_that_stated_the_track,
             ),
             (
+                "motion_tracks::a_track_that_settled_out_of_view_leaves_the_scene_once_it_is_shown",
+                crate::motion_tracks::a_track_that_settled_out_of_view_leaves_the_scene_once_it_is_shown,
+            ),
+            (
                 "motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocity",
                 crate::motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocity,
             ),
