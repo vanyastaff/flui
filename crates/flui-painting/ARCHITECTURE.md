@@ -140,7 +140,7 @@ SipHash-seeded `HashMap`. The recordings after `take_recording` share its paints
 canvas has met 64 and begins again; a paint with a shader, which may hold a caller's
 image, always goes with its recording. `Path` is
 copy-on-write over `Arc<kurbo::BezPath>`
-(`src/paint/path.rs:139`): a path the list keeps for a `DrawOp` (`ClipPath`, `Path`,
+(`src/paint/path.rs`): a path the list keeps for a `DrawOp` (`ClipPath`, `Path`,
 `Shadow`) holds that `Arc` plus an inline shape hint (`Rect`, `Oval`, `RRect`, or
 `RSuperellipse`), a pending
 offset, a fill type and a finiteness flag, and recording a caller's path
@@ -163,8 +163,8 @@ taken before that read builds its own curves. Any other rounded superellipse, a 
 with a coordinate beyond 1e9 (so the bounds' 1e-3 widening stays far above any
 rounding), a rectangle and an oval
 are built at once: they are drawn from their curves, so their clones share one build.
-`PathCommand` (`src/paint/path.rs:28`) is the element `Path::commands` yields
-(`src/paint/path.rs:781`), not the storage.
+`PathCommand` is the element `Path::commands` yields,
+not the storage.
 A stored command is its `DrawOp` and one word for its transform id. The
 payloads larger than the rest (a path, a rounded rectangle, a rounded
 superellipse, `DRRect`'s two rounded rectangles, an image region's placement,
