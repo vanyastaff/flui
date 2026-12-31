@@ -210,6 +210,8 @@ impl TapGestureRecognizerBuilder {
         self
     }
     /// Register a callback before building the recognizer.
+    ///
+    /// A move inside the slop is told whether or not the down was yet.
     pub fn on_tap_move(mut self, callback: impl Fn(TapDetails) + 'static) -> Self {
         self.callbacks.on_tap_move = Some(Rc::new(callback));
         self
@@ -292,8 +294,10 @@ const PRESS_TIMEOUT: Duration = Duration::from_millis(100);
 ///
 /// The down callback runs when the arena gives the press to the tap, or
 /// 100 ms after the Down while it is still undecided, whichever
-/// comes first; the up and the tap wait for the win. A contact that stops
-/// being a tap hears a cancellation, whether or not its down showed.
+/// comes first; the up and the tap wait for the win. While a tap on a nearer
+/// target competes, a release would run that one, so this one waits for a win
+/// (ADR-0595). A contact that stops
+/// being a tap hears a cancellation if its down was told.
 pub struct TapGestureRecognizer {
     arena: GestureArena,
     this: Weak<Self>,
@@ -432,22 +436,41 @@ impl TapGestureRecognizer {
         }
     }
     /// The press timeout elapsed with the arena undecided: the press shows
-    /// as pressed now; the release and the tap still wait for the win.
+    /// as pressed now; the release and the tap still wait for the win. A press
+    /// a release would give to a nearer tap is not shown here: it is told at
+    /// the win, if it comes to one.
     fn deliver_pressed(&self, id: ContactId) {
-        let pressed = {
+        let member = {
+            let sequences = self.sequences.borrow();
+            let Some(index) = sequences.index(id) else {
+                return;
+            };
+            let sequence = &sequences.live[index];
+            if sequence.down_sent {
+                return;
+            }
+            Rc::clone(&sequence.member)
+        };
+        member.contact.disarm_deadline();
+        let behind = member
+            .entry
+            .borrow()
+            .as_ref()
+            .is_some_and(GestureArenaEntry::loses_a_release);
+        if behind {
+            return;
+        }
+        let (down, button) = {
             let mut sequences = self.sequences.borrow_mut();
             let Some(index) = sequences.index(id) else {
                 return;
             };
             let sequence = &mut sequences.live[index];
-            if sequence.down_sent {
+            if std::mem::replace(&mut sequence.down_sent, true) {
                 return;
             }
-            sequence.down_sent = true;
-            (sequence.down, sequence.button, Rc::clone(&sequence.member))
+            (sequence.down, sequence.button)
         };
-        let (down, button, member) = pressed;
-        member.contact.disarm_deadline();
         if self.is_live(id) {
             invoke_callback(
                 self.callbacks.down(button),
@@ -596,7 +619,9 @@ impl GestureRecognizer for TapGestureRecognizer {
         let member = Rc::new_cyclic(|this: &Weak<TapArenaMember>| {
             let member: Weak<dyn GestureArenaMember> = this.clone();
             TapArenaMember {
-                contact: PrimaryContact::new(ArenaMembership::new(self.arena.clone(), member)),
+                contact: PrimaryContact::new(
+                    ArenaMembership::new(self.arena.clone(), member).winning_on_release(),
+                ),
                 entry: RefCell::new(None),
                 recognizer: self.this.clone(),
                 sequence: id,

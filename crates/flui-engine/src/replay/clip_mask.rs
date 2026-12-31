@@ -1,14 +1,15 @@
 //! Coverage masks: what a clip chain leaves of each pixel, where neither a
 //! scissor nor a clip slot is the clip.
 //!
-//! [`tiles`] works the coverage out along the contours of the chain, and one
-//! instanced draw puts its tiles into an `R8Unorm` texture that the draws
-//! under the clip read.
+//! [`tiles`] works the coverage out along the contours of the chain. The masks
+//! that a pass reads and no earlier draw left lie side by side in one `R8Unorm`
+//! texture, [`sheet`], which one instanced draw fills with the tiles of all.
 
 pub(crate) mod kept;
+pub(crate) mod sheet;
 pub(crate) mod tiles;
 
-use tiles::{MaskTile, MaskTiles};
+use tiles::MaskTile;
 
 use crate::{
     device::{
@@ -32,13 +33,14 @@ impl ClipMaskPipeline {
         self.0.get_or_init(|| create_pipeline(gpu))
     }
 
-    /// Draws `tiles` into a mask of `extent` pixels, whose others are zero.
+    /// Draws `instances`, each [`placed`](MaskTile::placed), into a texture of `extent` texels, whose
+    /// others are zero.
     pub(crate) fn draw(
         &self,
         gpu: PipelineDevice<'_>,
         resources: &mut GpuResources,
         encoder: &mut FrameEncoder,
-        tiles: &MaskTiles,
+        instances: &[MaskTile],
         extent: (u32, u32),
     ) -> Result<PooledTexture> {
         resources.reserve_prepared(PreparedCost::objects(2))?;
@@ -48,7 +50,6 @@ impl ClipMaskPipeline {
             extent.1,
             wgpu::TextureFormat::R8Unorm,
         );
-        let instances = tiles.tiles();
         encoder.with_debug_group("FLUI Clip Mask", |encoder| {
             let buffer = (!instances.is_empty()).then(|| {
                 resources.buffer_pool_mut().acquire_vertex_buffer_with_belt(

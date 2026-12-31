@@ -121,6 +121,7 @@ mod path_coverage_readback;
 mod path_shadow_readback;
 #[cfg(feature = "testing")]
 mod path_tiles_readback;
+mod plane_parts_readback;
 #[cfg(feature = "testing")]
 mod program_image_readback;
 #[cfg(feature = "testing")]
@@ -185,3 +186,5 @@ mod text_stripes_readback;
 mod text_zoom_readback;
 #[cfg(feature = "testing")]
 mod texture_generations;
+#[cfg(feature = "testing")]
+mod thin_letter_readback;

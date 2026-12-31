@@ -957,7 +957,14 @@ fn the_dialogs_reach_the_file_chooser_and_answer_its_picks() {
     portal.answer(2, Results::new());
     assert_eq!(
         settle(&mut host, dialogs.open(OpenRequest::folders())),
-        Ok(Err(DialogError::Failed(SystemFailure::PortalResponse(2))))
+        Ok(Ok(None)),
+        "a dialog closed by Escape or its title bar, which GTK's chooser answers so"
+    );
+
+    portal.answer(3, Results::new());
+    assert_eq!(
+        settle(&mut host, dialogs.open(OpenRequest::folders())),
+        Ok(Err(DialogError::Failed(SystemFailure::PortalResponse(3))))
     );
 
     // A success is a pick: one without `uris`, or with an empty list, or
@@ -1262,6 +1269,46 @@ fn a_file_that_would_run_is_judged_by_what_was_opened_and_never_handed_on() {
             path: program.canonicalize().expect("the script exists"),
         }]
     );
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// exFAT and NTFS keep no execute bit, and Linux shows every file of such a
+/// drive with it.
+#[test]
+fn a_document_with_an_execute_bit_is_opened_and_a_program_is_not() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let portal = StandIn::serve();
+    let (mut host, launcher) = acquire::<LauncherCapability>(&portal.plugin());
+    let launcher = launcher.expect("the portal provides a launcher on Linux");
+    let folder = std::env::temp_dir().join(format!("flui-system-exfat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("a scratch folder");
+
+    for (name, contents, opens) in [
+        ("report.pdf", &b"%PDF-1.7\n"[..], true),
+        ("empty.txt", b"", true),
+        ("short", b"#", true),
+        ("photo", b"\x7fELF\x02\x01", false),
+        ("notes", b"#!/bin/sh\n", false),
+    ] {
+        let path = folder.join(name);
+        std::fs::write(&path, contents).expect("a file");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("the execute bits");
+        if opens {
+            portal.answer(0, Results::new());
+        }
+        assert_eq!(
+            settle(&mut host, launcher.open_path(&path)),
+            Ok(if opens {
+                Ok(())
+            } else {
+                Err(LaunchError::NotADocument)
+            }),
+            "{name}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&folder);
 }
 

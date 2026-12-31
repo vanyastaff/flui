@@ -1,17 +1,21 @@
-//! A verbatim path (`\\?\…`) in the form the shell reads.
+//! A path in the form the shell reads.
 //!
 //! `std::fs::canonicalize` and `GetFinalPathNameByHandleW` answer verbatim
-//! paths. The file API takes them; the shell's parser
-//! (`SHCreateItemFromParsingName`, `ShellExecuteExW`) does not, and answers
-//! as if the file were not there.
+//! paths (`\\?\…`), and a path an application joins may hold `/`. The file
+//! API takes both; the shell's parser (`SHCreateItemFromParsingName`,
+//! `ShellExecuteExW`) and `StorageFile::GetFileFromPathAsync` take neither,
+//! and answer as if the file were not there.
 
 use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::OsStrExt as _;
 use std::path::{Component, Path, PathBuf, Prefix};
 
-/// `path` without its verbatim prefix, when the plain form names the same
-/// file: `\\?\C:\docs` as `C:\docs`, `\\?\UNC\server\share\docs` as
-/// `\\server\share\docs`. Any other path is returned as it is.
+/// The absolute `path` as the shell reads it, when that names the same file:
+/// `\\?\C:\docs` as `C:\docs`, `\\?\UNC\server\share\docs` as
+/// `\\server\share\docs`, and `C:/docs` as `C:\docs`.
+///
+/// A plain path is written out as the file API reads it (`GetFullPathNameW`:
+/// its separators, and its `.` and `..` names), with no file asked for.
 ///
 /// A verbatim path is taken as written, so it can name what no plain path
 /// does: a name that ends in a dot or a space, a device's name (`NUL`,
@@ -19,10 +23,10 @@ use std::path::{Component, Path, PathBuf, Prefix};
 /// prefix, as does one whose prefix has no plain form (`\\?\Volume{…}`,
 /// `\\?\GLOBALROOT`): what it names is then its caller's to refuse, never
 /// another file's to stand in for.
-pub(super) fn without_verbatim(path: &Path) -> PathBuf {
+pub(super) fn shell_form(path: &Path) -> PathBuf {
     let mut components = path.components();
     let Some(Component::Prefix(prefix)) = components.next() else {
-        return path.to_path_buf();
+        return written_out(path);
     };
     let mut plain = match prefix.kind() {
         Prefix::VerbatimDisk(letter) => PathBuf::from(format!("{}:", char::from(letter))),
@@ -33,9 +37,8 @@ pub(super) fn without_verbatim(path: &Path) -> PathBuf {
             root.push(share);
             PathBuf::from(root)
         }
-        Prefix::Verbatim(_) | Prefix::DeviceNS(_) | Prefix::UNC(_, _) | Prefix::Disk(_) => {
-            return path.to_path_buf();
-        }
+        Prefix::DeviceNS(_) | Prefix::UNC(_, _) | Prefix::Disk(_) => return written_out(path),
+        Prefix::Verbatim(_) => return path.to_path_buf(),
     };
     for component in components {
         match component {
@@ -48,6 +51,12 @@ pub(super) fn without_verbatim(path: &Path) -> PathBuf {
         }
     }
     plain
+}
+
+/// The plain `path` as `GetFullPathNameW` writes it; itself when that has no
+/// answer.
+fn written_out(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// The device names Windows reads in any folder, whatever extension follows.
@@ -97,10 +106,10 @@ fn is_device_name(name: &[u16]) -> bool {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::without_verbatim;
+    use super::shell_form;
 
     #[test]
-    fn a_verbatim_path_loses_its_prefix_only_where_the_plain_form_names_the_same_file() {
+    fn a_path_takes_the_form_the_shell_reads_only_where_it_names_the_same_file() {
         let cases = [
             (r"\\?\C:\docs\a.pdf", r"C:\docs\a.pdf"),
             (r"\\?\c:\", r"c:\"),
@@ -112,6 +121,9 @@ mod tests {
             // Already plain.
             (r"C:\docs\a.pdf", r"C:\docs\a.pdf"),
             (r"\\server\share\a.pdf", r"\\server\share\a.pdf"),
+            ("C:/docs/a.pdf", r"C:\docs\a.pdf"),
+            (r"C:\docs/./b\..\a.pdf", r"C:\docs\a.pdf"),
+            ("//server/share/docs/a.pdf", r"\\server\share\docs\a.pdf"),
             // A prefix with no plain form.
             (
                 r"\\?\Volume{b75e2c83-0000-0000-0000-602f00000000}\docs",
@@ -137,7 +149,7 @@ mod tests {
         ];
         for (verbatim, plain) in cases {
             assert_eq!(
-                without_verbatim(Path::new(verbatim)),
+                shell_form(Path::new(verbatim)),
                 PathBuf::from(plain),
                 "{verbatim}"
             );

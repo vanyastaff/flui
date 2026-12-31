@@ -979,29 +979,21 @@ pub(crate) fn a_lost_device_waits_out_its_rebuild_backoff() {
     join_ok_after_close(started);
 }
 
-/// R22: a rebuild that keeps failing at the backoff's ceiling is given up,
-/// reported once, and tried no more; the application's
-/// `AppHandle::retry_render_device` replaces it with a device probed in
-/// fresh instances (ADR-0305 §8), and the window renders
-/// again.
-pub(crate) fn a_given_up_device_renders_again_when_the_application_asks() {
-    let observed = Observed::default();
-    let started = start(&observed);
+/// Lose the run's device with every rebuild failing, and run the loop as a
+/// desktop does, each turn waiting for the deadline the previous one asked to
+/// wake at, until the rebuild is given up. Answers the rebuilds attempted.
+fn give_the_device_up(started: &Started, observed: &Observed) -> u32 {
     started.renderer.lose_device();
     started.renderer.fail_recoveries(u32::MAX);
     observed.schedule_rebuild();
     started.run.run_owner_turn();
 
-    // The loop as a desktop runs it: each turn waits for the deadline the
-    // previous one asked to wake at.
     let given_up_by = started.clock.now() + Duration::from_secs(30);
     let mut turns = 0_u32;
-    let given_up = |observed: &Observed| {
-        device_reports(observed)
-            .iter()
-            .any(|recovery| recovery.is_abandoned())
-    };
-    while !given_up(&observed) {
+    while !device_reports(observed)
+        .iter()
+        .any(|recovery| recovery.is_abandoned())
+    {
         turns += 1;
         assert!(
             started.clock.now() < given_up_by && turns <= 256,
@@ -1011,14 +1003,41 @@ pub(crate) fn a_given_up_device_renders_again_when_the_application_asks() {
             .run
             .wake_deadline()
             .expect("a rebuild not given up asks the loop to wake for the next");
-        wake_at(&started, deadline);
+        wake_at(started, deadline);
     }
     let attempts = started.renderer.recovery_attempts();
     assert_eq!(
-        device_reports(&observed).last(),
+        device_reports(observed).last(),
         Some(&DeviceRecovery::Abandoned { attempts }),
         "giving up is reported with every failed rebuild counted"
     );
+    attempts
+}
+
+/// Run the loop's turns until the driver, asked on a worker, answered and the
+/// window shows its next frame on the new device.
+fn wait_for_the_new_device(started: &Started, presented: u64) {
+    // wall clock: a worker thread answers for the driver.
+    let answered_by = std::time::Instant::now() + Duration::from_secs(30);
+    while started.renderer.frames_presented() == presented {
+        assert!(
+            std::time::Instant::now() < answered_by,
+            "no device came back"
+        );
+        std::thread::yield_now();
+        started.run.run_owner_turn_at(started.clock.now());
+    }
+    assert_eq!(started.renderer.device_adoptions(), 1);
+}
+
+/// R22: a rebuild that keeps failing at the backoff's ceiling is given up,
+/// reported once, and tried no more in place; the application's
+/// `AppHandle::retry_render_device` replaces it at once with a device probed in
+/// fresh instances (ADR-0305 §8), and the window renders again.
+pub(crate) fn a_given_up_device_renders_again_when_the_application_asks() {
+    let observed = Observed::default();
+    let started = start(&observed);
+    let attempts = give_the_device_up(&started, &observed);
 
     // Past the ceiling's interval, the given-up device is left alone.
     wake_at(&started, started.clock.now() + Duration::from_millis(1_100));
@@ -1041,16 +1060,35 @@ pub(crate) fn a_given_up_device_renders_again_when_the_application_asks() {
         .retry_render_device()
         .expect("the loop accepts the request");
     started.run.run_owner_turn();
+    wait_for_the_new_device(&started, presented);
     assert_eq!(
         started.renderer.recovery_attempts(),
         attempts,
         "the retry adopts a probed device instead of rebuilding in place"
     );
-    assert_eq!(started.renderer.device_adoptions(), 1);
-    assert!(
-        started.renderer.frames_presented() > presented,
-        "the rebuilt device shows the window again"
+    join_ok_after_close(started);
+}
+
+/// A given-up device comes back with nobody asking (ADR-0602): the loop is asked to wake four
+/// seconds after the give-up, and that wake brings the picture back.
+pub(crate) fn a_given_up_device_comes_back_by_itself() {
+    let observed = Observed::default();
+    let started = start(&observed);
+    give_the_device_up(&started, &observed);
+    let given_up = started.clock.now();
+    let presented = started.renderer.frames_presented();
+    let deadline = started
+        .run
+        .wake_deadline()
+        .expect("the loop wakes for the next try");
+    assert_eq!(
+        deadline.saturating_duration_since(given_up),
+        Duration::from_secs(4)
     );
+    started.run.run_owner_turn();
+    assert_eq!(started.renderer.device_adoptions(), 0, "not before it");
+    wake_at(&started, deadline);
+    wait_for_the_new_device(&started, presented);
     join_ok_after_close(started);
 }
 
@@ -1875,6 +1913,17 @@ fn a_given_up_device_renders_again_when_the_application_asks_alone() {
         &[(
             "a_given_up_device_renders_again_when_the_application_asks",
             a_given_up_device_renders_again_when_the_application_asks,
+        )],
+    );
+}
+
+#[test]
+fn a_given_up_device_comes_back_by_itself_alone() {
+    crate::run_table(
+        "a_given_up_device_comes_back_by_itself",
+        &[(
+            "a_given_up_device_comes_back_by_itself",
+            a_given_up_device_comes_back_by_itself,
         )],
     );
 }

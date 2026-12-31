@@ -31,39 +31,61 @@ pub(super) fn square_glyph_font(family: &str, extra: Vec<([u8; 4], Vec<u8>)>) ->
 }
 
 /// The font [`square_glyph_font`] is, with its square mapped from `character` of the first plane.
-#[expect(
-    clippy::expect_used,
-    reason = "a fixture for a character the font cannot map is a mistake of the test"
-)]
 pub(crate) fn font_drawing(
     character: char,
     family: &str,
     extra: Vec<([u8; 4], Vec<u8>)>,
 ) -> Vec<u8> {
+    let square = [(50, 0), (50, 800), (850, 800), (850, 0)];
+    font_of_corners(character, family, square, extra)
+}
+
+/// The font [`font_drawing`] is, with a glyph of the `corners` given clockwise, the leftmost of them at 50.
+#[expect(
+    clippy::expect_used,
+    reason = "a fixture for a character the font cannot map is a mistake of the test"
+)]
+pub(super) fn font_of_corners(
+    character: char,
+    family: &str,
+    corners: [(i16, i16); 4],
+    extra: Vec<([u8; 4], Vec<u8>)>,
+) -> Vec<u8> {
     let character =
         u16::try_from(u32::from(character)).expect("the fixture's character is in the first plane");
-    // glyf: glyph 0 empty, glyph 1 square (50,0)..(850,800), glyph 2 empty.
+    // glyf: glyph 0 empty, glyph 1 of the corners, glyph 2 empty.
     let mut glyf1 = Vec::new();
     be_i16(&mut glyf1, 1); // numberOfContours
-    be_i16(&mut glyf1, 50); // xMin
-    be_i16(&mut glyf1, 0); // yMin
-    be_i16(&mut glyf1, 850); // xMax
-    be_i16(&mut glyf1, 800); // yMax
+    let [first, second, third, fourth] = corners;
+    let past = |one: (i16, i16), other: (i16, i16), pick: fn(i16, i16) -> i16| {
+        (pick(one.0, other.0), pick(one.1, other.1))
+    };
+    let least = past(
+        past(first, second, i16::min),
+        past(third, fourth, i16::min),
+        i16::min,
+    );
+    let most = past(
+        past(first, second, i16::max),
+        past(third, fourth, i16::max),
+        i16::max,
+    );
+    be_i16(&mut glyf1, least.0); // xMin
+    be_i16(&mut glyf1, least.1); // yMin
+    be_i16(&mut glyf1, most.0); // xMax
+    be_i16(&mut glyf1, most.1); // yMax
     be_u16(&mut glyf1, 3); // endPtsOfContours[0] = 3
     be_u16(&mut glyf1, 0); // instructionLength = 0
-    // 4 on-curve points: (50,0), (50,800), (850,800), (850,0)
     // Flags: ON_CURVE_POINT (0x01) for all 4 points.
     glyf1.extend_from_slice(&[0x01, 0x01, 0x01, 0x01]);
-    // X deltas: +50, 0, +800, 0 (16-bit signed since flag 0x02/0x10 are 0)
-    be_i16(&mut glyf1, 50);
-    be_i16(&mut glyf1, 0);
-    be_i16(&mut glyf1, 800);
-    be_i16(&mut glyf1, 0);
-    // Y deltas: 0, +800, 0, -800
-    be_i16(&mut glyf1, 0);
-    be_i16(&mut glyf1, 800);
-    be_i16(&mut glyf1, 0);
-    be_i16(&mut glyf1, -800);
+    // The steps from corner to corner, 16-bit signed since flags 0x02 and 0x10 are 0.
+    for part in [|at: (i16, i16)| at.0, |at: (i16, i16)| at.1] {
+        let mut last = 0;
+        for corner in corners {
+            be_i16(&mut glyf1, part(corner) - last);
+            last = part(corner);
+        }
+    }
     while !glyf1.len().is_multiple_of(4) {
         glyf1.push(0);
     }

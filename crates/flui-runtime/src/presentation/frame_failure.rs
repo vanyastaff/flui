@@ -193,6 +193,11 @@ impl PresentationState {
         self.failure_retry.set(FailureRetry::default());
     }
 
+    /// The picture left on the screen when the device rebuild was given up (ADR-0602 §4).
+    pub(crate) fn frozen_picture(&self) -> &super::FrozenPicture {
+        &self.frozen_picture
+    }
+
     /// Where the rebuild of this presentation's lost device stands; `None`
     /// while the device is healthy.
     pub(crate) fn device_recovery(&self) -> Option<crate::frame_failure::DeviceRecovery> {
@@ -209,7 +214,7 @@ impl PresentationState {
     }
 
     /// Whether this presentation's device rebuild was given up, which holds
-    /// its frames until a new rebuild is asked for.
+    /// its frames until another device came or is asked for.
     pub(crate) fn device_abandoned(&self) -> bool {
         self.device_recovery
             .get()
@@ -250,7 +255,7 @@ impl PresentationState {
     /// rebuild was not given up. Otherwise its work waits for something no frame of another
     /// window does: an unseen presentation's for its window to be seen or for the frame that
     /// window is asked for (ADR-0389, the host's half of ADR-0400 §3), a full sink's for the
-    /// settlement that frees a place (ADR-0305 §5), an abandoned device's for a new rebuild.
+    /// settlement that frees a place (ADR-0305 §5), an abandoned device's for another device.
     pub(crate) fn has_frame_work_for_next_frame(&self) -> bool {
         !self.closing_requested.get()
             && !self.clock().is_hidden()

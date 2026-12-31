@@ -15,12 +15,14 @@ use crate::{
     record::{clip_chain::ClipChain, clip_contour::ClipContours},
     replay::clip_mask::{
         kept::{FoundMask, KeptMasks, MaskKey},
+        sheet::{MaskSheets, SheetMask},
         tiles::MaskTiles,
     },
     replay::pipeline_set::PipelineSet,
     resources::{GpuResources, small_lru::SmallLru, texture_pool::PooledTexture},
 };
 use flui_foundation::geometry::Rect;
+use smallvec::SmallVec;
 
 /// Group 0, binding 0, of every quad pipeline: the `Viewport` block of the
 /// shaders, `[width, height, origin x, origin y, headroom, 0, 0, 0]`. A shader
@@ -54,6 +56,33 @@ struct ClipBindingKey {
     origin: AttachmentOrigin,
 }
 
+/// Where a draw reads its mask: the uniform of `shaders/include/clip_mask_read.wgsl`. Zero for no mask.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct MaskPlace {
+    /// The attachment pixel of the mask's first.
+    origin: [i32; 2],
+    is_enabled: i32,
+    _pad: i32,
+    /// Its first texel in the texture.
+    at: [u32; 2],
+    extent: [u32; 2],
+}
+
+impl MaskPlace {
+    /// A mask of `extent` pixels from the attachment pixel `origin`, both within an attachment, no wider
+    /// than `i32`, that lies in its texture from `at` on.
+    fn of(origin: (u32, u32), at: [u32; 2], extent: (u32, u32)) -> Self {
+        Self {
+            origin: [origin.0 as i32, origin.1 as i32],
+            is_enabled: 1,
+            at,
+            extent: extent.into(),
+            ..Self::default()
+        }
+    }
+}
+
 /// Target clip-binding caches, the scratch masks are worked out with, and pooled
 /// per-frame mask textures owned by [`super::GpuReplay`].
 pub(crate) struct ClipReplayState {
@@ -63,13 +92,17 @@ pub(crate) struct ClipReplayState {
     /// output headroom: every input of [`viewport_uniform`].
     /// A pass takes one for its target and one for each rect it is bounded to.
     unclipped_bindings: SmallLru<((u32, u32), AttachmentOrigin, u32), wgpu::BindGroup, 32>,
-    // Every cached mask is produced earlier in the same submit encoder. One
+    // Every cached mask is drawn earlier in the same submit encoder. One
     // clip can hold masks over different crops, and crops its interior holds
     // whole; a request reuses any whose crop contains its own and answers it
     // (`CropBinding::answers`).
     bindings: rustc_hash::FxHashMap<ClipBindingKey, Vec<(MaskCrop, CropBinding)>>,
     contours: ClipContours,
     tiles: MaskTiles,
+    /// The masks that were asked for and are not drawn yet.
+    sheets: MaskSheets,
+    /// What was asked for of each of them, by its number there.
+    asks: Vec<(ClipBindingKey, MaskCrop, u32)>,
     /// The masks a later draw may find again.
     pub(crate) kept: KeptMasks,
     pub(super) segment_bindings: Vec<wgpu::BindGroup>,
@@ -84,8 +117,28 @@ pub(crate) struct ClipReplayState {
 enum MaskWork {
     /// In the texture of an earlier draw.
     Kept(FoundMask),
+    /// Among the masks that wait to be drawn, by this number.
+    Waits(u32),
     /// In the tiles just cut, to be drawn and kept under this key.
     Cut(MaskKey),
+}
+
+/// The binding a clip is read through.
+#[derive(Clone, Debug)]
+pub(crate) enum ClipBinding {
+    Ready(wgpu::BindGroup),
+    /// Its mask is drawn by [`GpuReplay::draw_clip_masks`], which answers the binding under this number.
+    Waits(usize),
+}
+
+impl ClipBinding {
+    /// The binding, where the masks asked for were `drawn`.
+    pub(crate) fn drawn(self, drawn: &[wgpu::BindGroup]) -> wgpu::BindGroup {
+        match self {
+            Self::Ready(binding) => binding,
+            Self::Waits(ask) => drawn[ask].clone(),
+        }
+    }
 }
 
 impl ClipReplayState {
@@ -123,7 +176,7 @@ impl ClipReplayState {
             .create_view(&wgpu::TextureViewDescriptor::default());
         let disabled_clip_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Disabled clip consumer"),
-            contents: bytemuck::cast_slice(&[0_i32; 4]),
+            contents: bytemuck::bytes_of(&MaskPlace::default()),
             usage: wgpu::BufferUsages::UNIFORM,
         });
         let viewport_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -153,6 +206,8 @@ impl ClipReplayState {
                 bindings: rustc_hash::FxHashMap::default(),
                 contours: ClipContours::default(),
                 tiles: MaskTiles::default(),
+                sheets: MaskSheets::default(),
+                asks: Vec::new(),
                 kept: KeptMasks::default(),
                 segment_bindings: Vec::new(),
                 rect_bindings: Vec::new(),
@@ -165,10 +220,23 @@ impl ClipReplayState {
 
     pub(super) fn begin_submit(&mut self) {
         self.bindings.clear();
+        self.start_masks();
         self.kept.begin_replay();
     }
 
+    /// Forgets what was asked for by a pass that failed before its masks were drawn.
+    pub(super) fn start_masks(&mut self) {
+        self.sheets.clear();
+        self.asks.clear();
+    }
+
+    /// Holds what `key` resolved to over `crop`.
+    fn hold(&mut self, key: ClipBindingKey, crop: MaskCrop, binding: CropBinding) {
+        self.bindings.entry(key).or_default().push((crop, binding));
+    }
+
     pub(super) fn finish_frame(&mut self) {
+        self.start_masks();
         self.bindings.clear();
         self.frame_masks.clear();
         self.kept.end_frame();
@@ -189,6 +257,8 @@ impl ClipReplayState {
         self.unclipped_bindings.clear();
         self.contours = ClipContours::default();
         self.tiles = MaskTiles::default();
+        self.sheets = MaskSheets::default();
+        self.asks = Vec::new();
     }
 
     /// The mask of `extent` pixels that `clip` leaves from the root pixel `first`
@@ -209,6 +279,9 @@ impl ClipReplayState {
                 if let Some(mask) = self.kept.find(key, &self.contours) {
                     return Ok((MaskWork::Kept(mask), self.contours.work()));
                 }
+                if let Some(waits) = self.sheets.find(key, &self.contours) {
+                    return Ok((MaskWork::Waits(waits), self.contours.work()));
+                }
                 self.tiles.resolve(&self.contours, extent, most)?;
                 Ok((MaskWork::Cut(key), self.tiles.work()))
             });
@@ -221,6 +294,8 @@ impl ClipReplayState {
                 // What was asked for on the way to the limit is no measure of a frame.
                 self.contours = ClipContours::default();
                 self.tiles = MaskTiles::default();
+                self.sheets = MaskSheets::default();
+                self.asks = Vec::new();
                 Err(refused)
             }
         }
@@ -239,6 +314,8 @@ impl ClipReplayState {
             + self.segment_uses.capacity()
             + self.contours.capacity()
             + self.tiles.capacity()
+            + self.sheets.capacity()
+            + self.asks.capacity()
     }
 }
 
@@ -304,8 +381,8 @@ impl MaskFootprint {
 /// The attachment pixels a clip mask is resolved over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MaskCrop {
-    /// No pixel a draw writes lies inside the clip's bounds: a 1×1 mask of
-    /// zero coverage, so the draws write nothing (fail closed).
+    /// No pixel a draw writes lies inside the clip's bounds: a mask of
+    /// no pixel, so the draws write nothing (fail closed).
     Empty,
     /// `extent` pixels from attachment pixel `origin`.
     Region {
@@ -462,8 +539,7 @@ impl GpuReplay {
         pipelines: &PipelineSet,
         resources: &mut GpuResources,
         mask: &wgpu::TextureView,
-        origin: (i32, i32),
-        enabled: bool,
+        place: MaskPlace,
     ) -> Result<wgpu::BindGroup> {
         resources.reserve_prepared(PreparedCost::objects(3))?;
         let viewport = viewport_uniform(
@@ -474,10 +550,9 @@ impl GpuReplay {
         let viewport_slice = resources
             .uniform_pool_mut()
             .alloc(bytemuck::cast_slice(&viewport));
-        let consumer = [origin.0, origin.1, i32::from(enabled), 0];
         let consumer_slice = resources
             .uniform_pool_mut()
-            .alloc(bytemuck::cast_slice(&consumer));
+            .alloc(bytemuck::bytes_of(&place));
         resources.count_bind_group_creation();
         Ok(device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Immutable target clip binding"),
@@ -508,16 +583,30 @@ impl GpuReplay {
         footprint: Option<MaskFootprint>,
         ctx: &mut ReplayContext<'_>,
     ) -> Result<wgpu::BindGroup> {
+        self.clips.start_masks();
+        let binding = self.ask_clip_binding(clip, footprint, ctx)?;
+        let drawn = self.draw_clip_masks(ctx)?;
+        Ok(binding.drawn(&drawn))
+    }
+
+    /// The same for one of the clips of a pass. Their masks are drawn together, by
+    /// [`Self::draw_clip_masks`], before that pass begins.
+    pub(super) fn ask_clip_binding(
+        &mut self,
+        clip: &ClipChain,
+        footprint: Option<MaskFootprint>,
+        ctx: &mut ReplayContext<'_>,
+    ) -> Result<ClipBinding> {
         let ReplayContext {
             viewport_size: attachment_size,
             device,
             pipelines,
             resources,
-            encoder,
             ..
         } = ctx.reborrow();
         if clip.is_unclipped() {
-            return self.prepare_unclipped_binding(device, pipelines, resources);
+            let binding = self.prepare_unclipped_binding(device, pipelines, resources)?;
+            return Ok(ClipBinding::Ready(binding));
         }
         // The crop is part of the request: it is known before the cache is
         // consulted, and a cached mask answers only a crop it contains.
@@ -535,82 +624,123 @@ impl GpuReplay {
             .and_then(|crops| held_binding(crops, crop, footprint))
             .cloned();
         match held {
-            Some(CropBinding::Mask(binding)) => return Ok(binding),
+            Some(CropBinding::Mask(binding)) => return Ok(ClipBinding::Ready(binding)),
             Some(CropBinding::Contained) => {
-                return self.prepare_unclipped_binding(device, pipelines, resources);
+                let binding = self.prepare_unclipped_binding(device, pipelines, resources)?;
+                return Ok(ClipBinding::Ready(binding));
             }
             None => {}
         }
-        let (empty, origin, extent) = match crop {
-            MaskCrop::Empty => (true, (0, 0), (1, 1)),
-            // Both lie within the attachment, a texture no wider than `i32`.
-            MaskCrop::Region { origin, extent } => {
-                (false, (origin.0 as i32, origin.1 as i32), extent)
-            }
-        };
         resources.reserve_prepared(PreparedCost::objects(3))?;
-        let mask = if empty {
-            self.clips.tiles.clear();
-            None
-        } else {
-            let AttachmentOrigin { x, y } = self.attachment_origin;
-            let first = glam::dvec2(
-                (x + i64::from(origin.0)) as f64,
-                (y + i64::from(origin.1)) as f64,
-            );
-            Some(self.clips.work_out(clip, first, extent, resources)?)
-        };
-        let whole = match &mask {
-            None => false,
-            Some(MaskWork::Kept(mask)) => mask.whole,
-            Some(MaskWork::Cut(_)) => {
-                let pixels = extent.0 as usize * extent.1 as usize;
-                self.clips.tiles.cover(pixels)
-            }
-        };
         let reserve_failed = |source| crate::error::Error::PreparedResourceAllocation {
             resource: "attachment clip bindings",
             source,
         };
         self.clips.bindings.try_reserve(1).map_err(reserve_failed)?;
-        let crops = self.clips.bindings.entry(binding_key.clone()).or_default();
-        crops.try_reserve(1).map_err(reserve_failed)?;
+        let MaskCrop::Region { origin, extent } = crop else {
+            // Read for each pixel, and zero there: a mask of no pixel needs no texture.
+            let place = MaskPlace {
+                is_enabled: 1,
+                ..MaskPlace::default()
+            };
+            let nothing = self.clips.dummy_mask_view.clone();
+            let binding =
+                self.create_target_binding(device, pipelines, resources, &nothing, place)?;
+            let held = CropBinding::Mask(binding.clone());
+            self.clips.hold(binding_key, crop, held);
+            return Ok(ClipBinding::Ready(binding));
+        };
+        let AttachmentOrigin { x, y } = self.attachment_origin;
+        let first = glam::dvec2(
+            (x + i64::from(origin.0)) as f64,
+            (y + i64::from(origin.1)) as f64,
+        );
+        let mask = self.clips.work_out(clip, first, extent, resources)?;
+        let whole = match &mask {
+            MaskWork::Kept(mask) => mask.whole,
+            MaskWork::Waits(at) => self.clips.sheets.masks()[*at as usize].whole,
+            MaskWork::Cut(_) => {
+                let pixels = extent.0 as usize * extent.1 as usize;
+                self.clips.tiles.cover(pixels)
+            }
+        };
         // The clip already contains every pixel the draws can write: they draw
         // unclipped and no mask is drawn. The verdict is kept under the key,
         // so a later segment under the same clip works out no mask.
         if contains_its_draws(crop, footprint, whole) {
-            crops.push((crop, CropBinding::Contained));
-            return self.prepare_unclipped_binding(device, pipelines, resources);
+            self.clips.hold(binding_key, crop, CropBinding::Contained);
+            let binding = self.prepare_unclipped_binding(device, pipelines, resources)?;
+            return Ok(ClipBinding::Ready(binding));
         }
-        let view = match mask {
-            Some(MaskWork::Kept(mask)) => mask.view,
-            drawn => {
-                let texture = pipelines.clip_mask().draw(
-                    pipelines.frame_device(device),
-                    resources,
-                    encoder,
-                    &self.clips.tiles,
-                    extent,
-                )?;
-                let view = texture.view().clone();
-                let clips = &mut self.clips;
-                clips.frame_masks.extend(match drawn {
-                    Some(MaskWork::Cut(key)) => {
-                        clips.kept.keep(key, &clips.contours, texture, whole)
-                    }
-                    _ => Some(texture),
-                });
-                view
+        let clips = &mut self.clips;
+        let waits = match mask {
+            MaskWork::Kept(mask) => {
+                let place = MaskPlace::of(origin, mask.at, extent);
+                let binding =
+                    self.create_target_binding(device, pipelines, resources, &mask.view, place)?;
+                let held = CropBinding::Mask(binding.clone());
+                self.clips.hold(binding_key, crop, held);
+                return Ok(ClipBinding::Ready(binding));
+            }
+            MaskWork::Waits(at) => at,
+            MaskWork::Cut(key) => {
+                let mask = SheetMask::new(key, clips.contours.clone(), extent, whole);
+                clips.sheets.add(mask, &clips.tiles)
             }
         };
-        let binding =
-            self.create_target_binding(device, pipelines, resources, &view, origin, true)?;
-        self.clips
-            .bindings
-            .get_mut(&binding_key)
-            .expect("BUG: the crop list was reserved before the mask was prepared")
-            .push((crop, CropBinding::Mask(binding.clone())));
-        Ok(binding)
+        clips.asks.push((binding_key, crop, waits));
+        Ok(ClipBinding::Waits(clips.asks.len() - 1))
+    }
+
+    /// Draws the masks that [`Self::ask_clip_binding`] found missing, and answers the binding of each ask
+    /// that waited for one, in their order.
+    pub(super) fn draw_clip_masks(
+        &mut self,
+        ctx: &mut ReplayContext<'_>,
+    ) -> Result<Vec<wgpu::BindGroup>> {
+        if self.clips.asks.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ReplayContext {
+            device,
+            pipelines,
+            resources,
+            encoder,
+            ..
+        } = ctx.reborrow();
+        let limit = device.limits().max_texture_dimension_2d;
+        let mut textures = SmallVec::<[PooledTexture; 1]>::new();
+        for sheet in 0..self.clips.sheets.lay_out(limit) {
+            let (extent, tiles) = self.clips.sheets.sheet(sheet);
+            textures.push(pipelines.clip_mask().draw(
+                pipelines.frame_device(device),
+                resources,
+                encoder,
+                tiles,
+                extent,
+            )?);
+        }
+        let asks = std::mem::take(&mut self.clips.asks);
+        let mut bindings = Vec::with_capacity(asks.len());
+        for (key, crop, mask) in asks {
+            let mask = &self.clips.sheets.masks()[mask as usize];
+            let MaskCrop::Region { origin, extent } = crop else {
+                unreachable!("BUG: a mask of no pixel waits for nothing")
+            };
+            let place = MaskPlace::of(origin, mask.at, extent);
+            let view = textures[mask.sheet as usize].view();
+            let binding = self.create_target_binding(device, pipelines, resources, view, place)?;
+            let held = CropBinding::Mask(binding.clone());
+            self.clips.hold(key, crop, held);
+            bindings.push(binding);
+        }
+        let clips = &mut self.clips;
+        for (sheet, texture) in textures.into_iter().enumerate() {
+            let refused = clips.kept.keep(texture, clips.sheets.take(sheet));
+            clips.frame_masks.extend(refused);
+        }
+        clips.sheets.clear();
+        Ok(bindings)
     }
 }
 

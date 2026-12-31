@@ -1,16 +1,18 @@
-# ADR-0267: A frame dropped on a lost GPU device waits out the dropped-frame backoff, and a rebuild that keeps failing is given up until the application asks again
+# ADR-0267: A frame dropped on a lost GPU device waits out the dropped-frame backoff, and a rebuild that keeps failing is given up
 
 - **Status:** Accepted (2026-10-30)
 - **Date:** 2026-10-30
 - **Supersedes:** [ADR-0101](ADR-0101-transient-render-failure-retains-frame-demand.md), its
   sentence "this decision does not introduce a timeout that silently drops owed content", for a
   lost device only: the owed frame of a device whose rebuild was given up is held, reported, and
-  drawn again only after the application asks for a rebuild.
+  drawn again once another device came.
+- **Superseded-by:** [ADR-0602](ADR-0602-the-host-tries-again-for-a-given-up-gpu-device-while-its-window-is-seen.md) for how a given-up device returns: the host
+  tries by itself, on a delay that ends and at an act of the user, beside the application's request.
 - **Amended:** 2026-11-03 — by
   [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md) §8: the
   rebuild is the `GpuContext`'s, once per context for every window, run where the raster executor
-  runs; it keeps the instance and the surfaces. After `Abandoned` nothing retries on its own; the
-  application's request to try again has the owner run the backend probe again in fresh
+  runs; it keeps the instance and the surfaces. A try for another device has the owner run the
+  backend probe again in fresh
   instances and send the device it answers in the executor's `RetryDevice` command. The
   backoff, the ceiling and the states are unchanged.
 - **Related:** [ADR-0258](ADR-0258-owner-turn-panic-boundary-and-terminal-exit.md) §6 (the
@@ -103,7 +105,8 @@ given up:
 - the presentation's failure retry is disarmed, and while it is given up it asks for no frame and
   arms no retry; a frame that another source asks for (an animation, input) still runs its non-GPU
   half, and is neither reported nor retried;
-- the frame driver runs no more rebuilds and reports no wake deadline for one.
+- the executor runs no more rebuilds. The host's own tries for another device, and the wakes they ask
+  for, are ADR-0602's.
 
 A successful rebuild resets the streak.
 
@@ -123,27 +126,23 @@ impl UiRuntime {
 `AppHandle::retry_render_device` counts a request in the application's `DeviceRetry` and wakes
 every rendering window's frame. The window's next frame takes the presentation out of the given-up
 state (`UiRuntime::retry_render_device`, which marks a full repaint and asks for a frame) before its
-dirty gate, and the frame driver, seeing the runtime no longer given up, runs the backend probe in
-fresh instances and hands the executor the device it answers (ADR-0305 §8). A window whose device is
+dirty gate, and the raster host, seeing the runtime no longer given up, starts a try at once: the
+backend probe in fresh instances, on a worker, whose device it hands the executor (ADR-0602). A window whose device is
 healthy or still being rebuilt ignores the request. The wakes run without the request list's lock
 held.
 
-On Android and iOS, where the platform takes a window's surface away and gives it back, the
-window's return replaces a given-up device the same way (`RasterHost::set_surface` sends
-`RetryDevice` with a probed device): a user who leaves the application and comes back to it is the
-request.
+Every host tries without the application too, and a window given its surface back is one of the acts
+that start a try at once (ADR-0602 §1).
 
 ### Consequences
 
 - A lost device costs at most one frame per dropped-frame retry interval, and the headless host no
   longer spins on it.
 - A machine whose GPU does not come back stops rebuilding after about twelve seconds; the window
-  shows its last frame until the application asks again.
+  shows its last frame, and the host's tries end minutes later (ADR-0602 §1).
 - An application that installs no `FrameFailureHandler` is not told; the runner logs the give-up at
   `error`.
-- `AppHandle` exists on the desktop runner, so only desktop windows can be asked again by the
-  application. An Android or iOS window whose rebuild was given up stays given up until the
-  platform takes its surface away and gives it back; the gap is listed in `docs/gaps.md`.
+- `AppHandle` exists on the desktop runner, so only a desktop application can ask for a try itself.
 
 ### Confirmation
 
@@ -151,7 +150,7 @@ request.
   `a_failed_rebuild_is_reported_with_the_dropped_frame` (`flui-runtime`, `tests/contracts/device_loss.rs`).
 - §3: `a_given_up_rebuild_holds_frames_until_the_application_asks_again` (`flui-runtime`), and
   `a_given_up_rebuild_holds_until_the_owner_sends_a_probed_device` (`flui-engine`).
-- §4 on Android and iOS: `a_window_given_back_adopts_a_probed_device_before_its_surface`
+- §4, a window given back: `a_window_given_back_gets_its_surface_from_the_next_device`
   (`flui-app`'s raster host, over scripted slots).
 - §1, §3, §4 through the runner: the `runner_close` rows
   `a_lost_device_waits_out_its_rebuild_backoff` (one rebuild per turn and a wake deadline in the
@@ -166,8 +165,8 @@ request.
 - Good, because frames and rebuilds are both bounded.
 - Good, because a driver reset recovers by itself, and a GPU that is gone is the application's call.
 - Bad, because it adds a public kind, a public enum and a method on `AppHandle`.
-- Bad, because the count is a policy number; a driver that takes longer than twelve seconds needs
-  the application's retry.
+- Bad, because the count is a policy number; a driver that takes longer than twelve seconds comes back
+  with a later try of the host (ADR-0602).
 
 ### 2. Backoff, never give up
 

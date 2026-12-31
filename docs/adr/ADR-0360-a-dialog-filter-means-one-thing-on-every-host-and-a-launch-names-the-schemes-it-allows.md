@@ -122,9 +122,10 @@ it is not the policy. The policy is the backend's own judgement of the file it o
 `LauncherBackend::open_path` opens the file first, off the owner thread, judges what the descriptor
 or handle holds (so a link swapped between a check and the open changes nothing), and answers
 `NotADocument` without handing it on when its resolved name `runs_when_opened` or its system calls
-it dangerous: on Linux an executable regular file or a desktop entry; on Windows `AssocIsDangerous`
+it dangerous: on Linux a desktop entry, or a file with an execute bit whose contents begin as a
+program's (ELF or `#!`; the bit alone is on every file of an exFAT or NTFS drive); on Windows `AssocIsDangerous`
 on the final path of the opened handle (`GetFinalPathNameByHandle`); on macOS Launch Services'
-application and executable checks. Revealing or trashing such a file runs nothing and is allowed.
+application check, and an execute bit on a file whose type is no document's or whose contents begin as a program's. Revealing or trashing such a file runs nothing and is allowed.
 Every file system call of a launch (opening, resolving, judging) runs off the owner thread, and its
 answer goes to the resolver of the request that asked.
 

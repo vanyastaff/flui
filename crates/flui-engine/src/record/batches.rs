@@ -277,7 +277,7 @@ impl SegmentPool {
                         self.recycle_surface(surface);
                     }
                 }
-                DrawItem::Backdrop(_) => {}
+                DrawItem::Backdrop(_) | DrawItem::PicturePart(_) => {}
             }
         }
     }
@@ -412,7 +412,7 @@ fn for_each_draw(items: &mut [DrawItem], visit: &mut impl FnMut(Drawn<'_>)) {
                     visit(Drawn::Segment(&mut surface.final_segment));
                 }
             }
-            DrawItem::Backdrop(_) => {}
+            DrawItem::Backdrop(_) | DrawItem::PicturePart(_) => {}
         }
     }
 }

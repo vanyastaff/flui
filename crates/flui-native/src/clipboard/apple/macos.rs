@@ -33,6 +33,8 @@ use crate::host::{
 };
 use crate::owner::apple::MacOSLoop;
 
+use super::markup::{HTML, marked, unmarked, unmarked_text};
+use super::one_url;
 use super::uti::{item_type_of, uti_for_format, uti_for_mime};
 use crate::clipboard::lane::thread::QueuedClipboard;
 
@@ -169,13 +171,20 @@ impl ServedClipboard for MacOSPasteboard {
                         )
                     }
                     TransferPayload::Html(html) => {
-                        let html = NSString::from_str(html);
+                        let html = NSData::with_bytes(&marked(html.as_bytes()));
                         let uti = NSPasteboardType::from_str("public.html");
-                        (pasteboard.setString_forType(&html, &uti), uti)
+                        (pasteboard.setData_forType(Some(&html), &uti), uti)
                     }
                     TransferPayload::Custom { mime, bytes } => {
-                        let data = NSData::with_bytes(bytes);
-                        let uti = NSPasteboardType::from_str(uti_for_mime(mime));
+                        let name = uti_for_mime(mime);
+                        let one = one_url(mime, bytes);
+                        let data = match one {
+                            _ if name == HTML => NSData::with_bytes(&marked(bytes)),
+                            Some((_, uri)) => NSData::with_bytes(uri.as_bytes()),
+                            None => NSData::with_bytes(bytes),
+                        };
+                        let name = one.map_or(name, |(name, _)| name);
+                        let uti = NSPasteboardType::from_str(name);
                         (pasteboard.setData_forType(Some(&data), &uti), uti)
                     }
                 };
@@ -252,7 +261,7 @@ fn read_payload(pasteboard: &NSPasteboard, ask: &ClipboardAsk) -> ClipboardPaylo
                     continue;
                 };
                 admit_payload_bytes(ns_string.length() as u64, ask.limits())?;
-                let html = ns_string.to_string();
+                let html = unmarked_text(ns_string.to_string());
                 admit_payload_bytes(html.len() as u64, ask.limits())?;
                 return Ok(Some(TransferPayload::Html(html)));
             }
@@ -261,7 +270,13 @@ fn read_payload(pasteboard: &NSPasteboard, ask: &ClipboardAsk) -> ClipboardPaylo
                     continue;
                 };
                 admit_payload_bytes(data.len() as u64, ask.limits())?;
-                let bytes = Arc::<[u8]>::from(data.to_vec());
+                let data = data.to_vec();
+                let bytes = if uti_str == HTML {
+                    unmarked(&data)
+                } else {
+                    &data
+                };
+                let bytes = Arc::<[u8]>::from(bytes);
                 return Ok(Some(TransferPayload::Custom {
                     mime: mime.clone(),
                     bytes,
