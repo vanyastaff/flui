@@ -19,7 +19,7 @@ use flui_painting::{
 };
 
 use self::{
-    page::{Hand, Ink, Item, Kind, SIDE, Shape, Under, boxes_a_turned_clip, ids, without},
+    page::{Hand, Ink, Item, Kind, SIDE, Shape, Step, Under, boxes_a_turned_clip, ids, without},
     stage::{Contents, Stage},
 };
 use super::support::renderer_or_skip;
@@ -283,7 +283,7 @@ fn a_filter_does_not_reach_for_glass_its_clip_hides() {
         let shown = ink(1, Shape::Rounded, shown, Color::RED);
         let glass = Under::Glass {
             area: Rect::from_ltrb(10.0, 60.0, 34.0, 80.0),
-            sigma: 2.5,
+            filter: [Some(Step::Blur(2.5, TileMode::Decal)), None, None],
             mode: BlendMode::SrcOver,
         };
         let cut = Under::Cut(Rect::from_ltrb(-7.0, -10.0, 40.0, 11.0), Clip::HardEdge);

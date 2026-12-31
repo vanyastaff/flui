@@ -1585,7 +1585,9 @@ pub(crate) fn chain_cost<'a>(
                 let fetches = match &plan.passes {
                     StepPasses::Blur(blur) => blur.fetches(),
                     StepPasses::Morph(morph) => read.checked_mul(morph.plan.samples()),
-                    _ => Some(read),
+                    StepPasses::Resample(_) | StepPasses::Color { .. } | StepPasses::Lut { .. } => {
+                        Some(read)
+                    }
                 };
                 (fetches, plan.len())
             }

@@ -20,14 +20,14 @@ use flui_layer::{
 use flui_painting::{
     AreaMesh, BlurSigma, BoxShadowSide, Canvas, FontCollection, ShapedParagraph,
     paint::{
-        BlendMode, BlurStyle, ColorFilter, FilterLength, FragmentProgram, Image, ImageFilter,
-        MaskFilter, Paint, Path, Shader, TileMode,
+        BlendMode, BlurStyle, ColorFilter, ColorLut, ColorMatrix, FilterAmount, FilterLength,
+        FragmentProgram, Image, ImageFilter, MaskFilter, Paint, Path, Shader, TileMode,
     },
     styling::Color,
     typography::{TextSpan, TextStyle},
 };
 
-use super::page::{Ink, Item, Kind, SIDE, Shape, Under};
+use super::page::{Ink, Item, Kind, SIDE, Shape, Step, Steps, Under};
 use crate::{
     frame::damage::FramePlan,
     headless::HeadlessRenderer,
@@ -46,6 +46,7 @@ pub(super) struct Contents {
     image: Image,
     words: Arc<ShapedParagraph>,
     shade: FragmentProgram,
+    table: ColorLut,
 }
 
 impl Contents {
@@ -55,6 +56,11 @@ impl Contents {
             image: Image::from_rgba8(4, 4, [200, 90, 10, 255, 10, 60, 220, 128].repeat(8)),
             words: shaped_paragraph(&FontCollection::new(), words),
             shade: FragmentProgram::try_new("shade", SHADE, 0).expect("a valid program"),
+            table: ColorLut::try_from_1d_rgba8(std::array::from_fn(|at| {
+                let level = (at / 4) as u8;
+                if at % 4 == 3 { level } else { 255 - level }
+            }))
+            .expect("a table"),
         }
     }
 }
@@ -255,7 +261,7 @@ fn effect(under: Under, contents: &Contents) -> Effect {
             edges,
         ))
         .into(),
-        Under::Grow(radius) => ImageFilterLayer::new(ImageFilter::dilate(length(radius))).into(),
+        Under::Filter(steps) => ImageFilterLayer::new(filter(steps, contents)).into(),
         Under::Shade => ImageFilterLayer::new(
             ImageFilter::try_program(contents.shade.shader(), 0.0, 0.0).expect("no reach"),
         )
@@ -263,12 +269,36 @@ fn effect(under: Under, contents: &Contents) -> Effect {
         Under::Tint(color, blend_mode) => {
             ColorFilterLayer::new(ColorFilter::Mode { color, blend_mode }).into()
         }
-        Under::Glass { area, sigma, mode } => {
-            BackdropFilterLayer::new(ImageFilter::blur(length(sigma)), mode, area).into()
-        }
+        Under::Glass {
+            area,
+            filter: steps,
+            mode,
+        } => BackdropFilterLayer::new(filter(steps, contents), mode, area).into(),
         Under::Mask(area) => {
             ShaderMaskLayer::new(ramp(area, Color::BLACK), BlendMode::DstIn, area).into()
         }
+    }
+}
+
+fn filter(steps: Steps, contents: &Contents) -> ImageFilter {
+    let length = FilterLength::new;
+    let mut steps: Vec<_> = (steps.into_iter().flatten())
+        .map(|step| match step {
+            Step::Blur(sigma, edges) => {
+                ImageFilter::blur_with_tile_mode(length(sigma), length(sigma), edges)
+            }
+            Step::Grow(radius) => ImageFilter::dilate(length(radius)),
+            Step::Shrink(radius) => ImageFilter::erode(length(radius)),
+            Step::Hue(degrees) => {
+                ImageFilter::matrix(ColorMatrix::hue_rotate(FilterAmount::new(degrees as f32)))
+            }
+            Step::Table => ImageFilter::ColorLut(contents.table.clone()),
+        })
+        .collect();
+    if steps.len() == 1 {
+        steps.remove(0)
+    } else {
+        ImageFilter::Compose(steps)
     }
 }
 

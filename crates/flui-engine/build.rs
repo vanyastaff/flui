@@ -78,7 +78,7 @@ struct BindingOverrides {
     sampler_type: SamplerType,
 }
 
-/// The overrides of a shader that reads its source through a nearest sampler.
+/// The overrides of a shader that reads its source texel by texel, through no sampler or a nearest one.
 const NEAREST_SRC: BindingOverrides = BindingOverrides {
     texture_regex: "src_texture",
     texture_filterable: false,

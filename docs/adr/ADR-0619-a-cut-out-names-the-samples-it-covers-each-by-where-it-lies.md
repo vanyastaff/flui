@@ -101,8 +101,8 @@ The light is drawn as before (ADR-0583 §2), where the depth is equal and a samp
   cut-out and a solid mesh.
 - Bad, because two cut-outs of a flat share that meet far away take the same samples of a pixel both cross.
 - Bad, because from afar a cut-out beside a solid mesh may still leave a sample to what is behind them.
-- Bad, because there are two entry points for one depth, and OpenGL and an Intel card through Vulkan have the faults
-  named above.
+- Bad, because there are two entry points for one depth, and OpenGL and an Intel card under Windows through Vulkan have
+  the faults named above.
 - Neutral, because an edge that is neither upright nor level crosses other samples than before: a pixel is covered
   by a step of a quarter all the same.
 

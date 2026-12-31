@@ -237,10 +237,10 @@ impl ImageFilterSpec {
 /// maps a pass's input support forward and
 /// [`ImageFilterPass::required_input`] maps its output demand back.
 ///
-/// Adding a new variant requires a match arm in `replay::filter_chain::apply`,
-/// which encodes it, and in `pass_target_sizes` and `chain_cost`
-/// (`graph/frame.rs`), which declare its targets and charge it; none has a
-/// `_` arm.
+/// Adding a new variant requires a match arm in `StepPlan::of`
+/// (`record/step_plan.rs`), which plans its device passes, and in `chain_cost`
+/// (`graph/frame.rs`), which charges it; neither has a `_` arm. A new kind of
+/// pass is a `StepPasses`, drawn by `StepEncoder::draw` (`filters/sheet.rs`).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ImageFilterPass {
     /// Morphological filter: the extreme of a window of the given radii.
