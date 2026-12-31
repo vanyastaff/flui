@@ -114,38 +114,47 @@ pub(crate) fn the_production_frame_polls_the_ui_runtimes_async_driver_once_befor
 
 // ---- Vsync wiring (production frame continuation) -------------------
 
-/// A raw frame time that is not a duration (NaN, ±∞, negative) or that runs
-/// backwards holds the presentation's animation time: the running
+/// A frame timestamp earlier than the previous pump (or earlier than the UI
+/// runtime's own start) holds the presentation's animation time: the running
 /// controller keeps its value and keeps running, and the next valid frame
 /// continues from where the timeline stood.
-pub(crate) fn an_invalid_or_backwards_frame_time_holds_the_animation() {
+pub(crate) fn a_backwards_frame_time_holds_the_animation() {
+    use crate::pump::SampledClock;
     use flui_animation::{Animation as _, AnimationController};
+    use flui_foundation::{ManualClock, MonotonicClock as _};
     use std::time::Duration;
 
-    let ui_runtime = mount_root();
+    let clock = ManualClock::new();
+    let before_start = clock.now();
+    clock.advance(Duration::from_secs(1));
+    let mut ui_runtime = UiRuntime::for_test_on_manual_clock(&clock);
+    ui_runtime
+        .enter(|ui_runtime| ui_runtime.attach_root_widget(&LeafView))
+        .expect("attach succeeds");
+    let start = ui_runtime.start;
+    let mut sink = ScriptedSink::always_presents();
     let owner =
         AnimationController::builder(Duration::from_secs(1)).build_on(Some(&ui_runtime.vsync()));
     let controller = owner.controller();
     controller.forward().expect("fresh controller forwards");
-    let frame_at = |secs: f64| {
-        ui_runtime.set_now_secs_for_test(secs);
-        let _ = ui_runtime.enter(|ui_runtime| ui_runtime.draw_frame_entered(test_constraints()));
-    };
 
     // The first tick anchors the run; 250 ms later it is a quarter through.
-    frame_at(0.5);
-    frame_at(0.75);
+    let _ = ui_runtime.pump(
+        &mut SampledClock(start + Duration::from_millis(500)),
+        &mut sink,
+    );
+    let _ = ui_runtime.pump(
+        &mut SampledClock(start + Duration::from_millis(750)),
+        &mut sink,
+    );
     let held = controller.value();
     assert!((held - 0.25).abs() < 1e-9, "a quarter through, got {held}");
 
-    for (case, secs) in [
-        ("nan", f64::NAN),
-        ("positive_infinity", f64::INFINITY),
-        ("negative_infinity", f64::NEG_INFINITY),
-        ("negative", -1.0),
-        ("backwards", 0.6),
+    for (case, at) in [
+        ("before_start", before_start),
+        ("backwards", start + Duration::from_millis(600)),
     ] {
-        frame_at(secs);
+        let _ = ui_runtime.pump(&mut SampledClock(at), &mut sink);
         assert_eq!(
             controller.value().to_bits(),
             held.to_bits(),
@@ -158,7 +167,7 @@ pub(crate) fn an_invalid_or_backwards_frame_time_holds_the_animation() {
         );
     }
 
-    frame_at(1.0);
+    let _ = ui_runtime.pump(&mut SampledClock(start + Duration::from_secs(1)), &mut sink);
     let resumed = controller.value();
     assert!(
         (resumed - 0.5).abs() < 1e-9,

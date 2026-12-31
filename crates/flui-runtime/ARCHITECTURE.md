@@ -1011,17 +1011,17 @@ The UI runtime's `Vsync` registry ticks at the timestamp the
 pump's `FrameClockSource` returned (`raw_frame_time` reads it for the
 frame's duration, relative to the UI runtime's start), so a controller advances by
 frame time, not by whenever the tick happened to read the wall clock. A frame
-driven outside a pump (a bare `draw_frame`/`render_frame` in a test) falls
-back to the wall clock, and a test can still override it with
-`set_now_secs_for_test`. The public
+driven outside a pump (a bare `draw_frame`/`render_frame` in a test) reads the
+UI runtime's `ClockSource` (the wall clock for `ClockSource::Platform`, or
+`ManualClock` for `ClockSource::Manual`). The public
 `one_pump_shares_its_selected_time_across_parent_and_child` row distinguishes
 this selected timestamp from a host clock moved by an earlier callback.
 
 Each presentation maps that one raw time through its own
 `flui_animation::MotionClock` before ticking its registry, so the time a
-registry sees is finite and never runs backwards: an override that is not a
-duration, or a raw time earlier than the last, holds the animation
-(`an_invalid_or_backwards_frame_time_holds_the_animation`). Each presentation
+registry sees is finite and never runs backwards: a frame timestamp earlier
+than the previous pump holds the animation
+(`a_backwards_frame_time_holds_the_animation`). Each presentation
 can change its own rate, pause or step through its exact agent window's owner
 inbox ([ADR-0176](../../docs/adr/ADR-0176-presentation-animation-playback.md)).
 There is no process-wide time multiplier or scheduler ticker controller path.

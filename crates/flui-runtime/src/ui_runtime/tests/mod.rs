@@ -36,6 +36,13 @@ fn test_window() -> crate::presentation::PresentationWindow {
 }
 
 pub(super) fn new_runtime(wake: Arc<dyn Fn() + Send + Sync>) -> Result<UiRuntime, UiRuntimeError> {
+    new_runtime_on(wake, flui_scheduler::ClockSource::Platform)
+}
+
+pub(super) fn new_runtime_on(
+    wake: Arc<dyn Fn() + Send + Sync>,
+    clock: flui_scheduler::ClockSource,
+) -> Result<UiRuntime, UiRuntimeError> {
     UiRuntime::try_new(
         test_window(),
         1.0,
@@ -43,7 +50,7 @@ pub(super) fn new_runtime(wake: Arc<dyn Fn() + Send + Sync>) -> Result<UiRuntime
             wake,
             Arc::new(AtomicBool::new(false)),
             &flui_painting::FontCollection::new(),
-            flui_scheduler::ClockSource::Platform,
+            clock,
         ),
     )
 }
@@ -504,7 +511,7 @@ fn frame_pacing_and_pump_matrix() {
             ("frame_pipeline_and_vsync::attach_root_widget_bootstraps_shared_render_tree", frame_pipeline_and_vsync::attach_root_widget_bootstraps_shared_render_tree as fn()),
             ("frame_pipeline_and_vsync::the_pipeline_and_the_vsync_share_the_presentation_ratio", frame_pipeline_and_vsync::the_pipeline_and_the_vsync_share_the_presentation_ratio as fn()),
             ("frame_pipeline_and_vsync::the_production_frame_polls_the_ui_runtimes_async_driver_once_before_the_pipeline", frame_pipeline_and_vsync::the_production_frame_polls_the_ui_runtimes_async_driver_once_before_the_pipeline as fn()),
-            ("frame_pipeline_and_vsync::an_invalid_or_backwards_frame_time_holds_the_animation", frame_pipeline_and_vsync::an_invalid_or_backwards_frame_time_holds_the_animation as fn()),
+            ("frame_pipeline_and_vsync::a_backwards_frame_time_holds_the_animation", frame_pipeline_and_vsync::a_backwards_frame_time_holds_the_animation as fn()),
             ("frame_pipeline_and_vsync::surface_lost_keeps_needs_redraw_armed_for_a_retry", frame_pipeline_and_vsync::surface_lost_keeps_needs_redraw_armed_for_a_retry as fn()),
             ("frame_pipeline_and_vsync::an_unmounted_root_asks_for_the_frame_that_empties_its_semantics", frame_pipeline_and_vsync::an_unmounted_root_asks_for_the_frame_that_empties_its_semantics as fn()),
             ("pump_transaction::pump_post_frame_callback_observes_this_frames_committed_layout", pump_transaction::pump_post_frame_callback_observes_this_frames_committed_layout as fn()),

@@ -2018,17 +2018,7 @@ fn gesture_lifecycle_matrix() {
     let mut failures = Vec::new();
     for &(name, case) in cases {
         if let Err(payload) = flui_foundation::panic::catch(case) {
-            let message = payload
-                .payload()
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| {
-                    payload
-                        .payload()
-                        .downcast_ref::<&str>()
-                        .map(ToString::to_string)
-                })
-                .unwrap_or_default();
+            let message = payload.text().unwrap_or_default();
             failures.push(format!("{name}: {message}"));
         }
     }

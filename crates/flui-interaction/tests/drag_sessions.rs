@@ -7015,7 +7015,7 @@ fn a_lift_leaves_a_drag_that_is_not_its_own_in_the_window() {
 /// ```diff
 /// src/drag/lift.rs
 /// -        failure.invoke(|| observer.lifted());
-/// +        drop(flui_foundation::panic::catch((|| observer.lifted())));
+/// +        drop(flui_foundation::panic::catch(|| observer.lifted()));
 /// ```
 #[test]
 fn a_source_that_panics_at_the_lift_ends_its_drag() {
@@ -7066,7 +7066,7 @@ fn a_source_that_panics_at_the_lift_ends_its_drag() {
 /// ```diff
 /// src/drag/lift.rs
 /// -        let _ = first.contain(|| gestures.lift(press));
-/// +        drop(flui_foundation::panic::catch((|| gestures.lift(press))));
+/// +        drop(flui_foundation::panic::catch(|| gestures.lift(press)));
 /// ```
 #[test]
 fn a_start_that_panics_in_the_arena_ends_its_drag() {

@@ -1610,12 +1610,7 @@ mod tests {
     fn element_id_new_zero_panics() {
         let payload =
             crate::panic::catch(|| ElementId::new(0)).expect_err("ElementId::new(0) must panic");
-        let message = payload
-            .payload()
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| payload.payload().downcast_ref::<&str>().copied())
-            .unwrap_or_default();
+        let message = payload.text().unwrap_or_default();
         assert!(
             message.contains("ElementId::new requires n >= 1"),
             "unexpected panic message: {message}"

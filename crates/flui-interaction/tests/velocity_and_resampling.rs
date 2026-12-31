@@ -37,17 +37,7 @@ fn run_rows(family: &str, rows: &[(&str, fn())]) {
     let mut failures = Vec::new();
     for (name, row) in rows {
         if let Err(payload) = flui_foundation::panic::catch(*row) {
-            let message = payload
-                .payload()
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| {
-                    payload
-                        .payload()
-                        .downcast_ref::<&str>()
-                        .map(|s| (*s).to_owned())
-                })
-                .unwrap_or_default();
+            let message = payload.text().unwrap_or_default();
             failures.push(format!("{name}: {message}"));
         }
     }
