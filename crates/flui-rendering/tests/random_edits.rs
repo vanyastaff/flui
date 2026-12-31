@@ -115,7 +115,7 @@ struct Model {
     careless: bool,
     /// Whether it is a column of [`ROWS`] subtrees.
     long: bool,
-    paints: [Paints; 5],
+    paints: &'static [Paints],
 }
 
 /// How a [`Kind::Column`] paints its rows.
@@ -145,12 +145,13 @@ const PAINTS: [Paints; 5] = [
 ];
 
 /// How the columns of an [`APART`] run paint. A boundary in a row painted twice keeps its last place.
-const PAINTS_APART: [Paints; 5] = [
+const PAINTS_APART: [Paints; 6] = [
     Paints::Once,
     Paints::Apart,
     Paints::SomeApart,
     Paints::InScopes,
     Paints::Twice,
+    Paints::Reversed,
 ];
 
 fn column(pitch: f64, paints: Paints) -> Column {
@@ -241,9 +242,9 @@ impl Model {
             careless: CARELESS.contains(&seed),
             long: seed >= LONG.start,
             paints: if APART.contains(&seed) {
-                PAINTS_APART
+                &PAINTS_APART
             } else {
-                PAINTS
+                &PAINTS
             },
         };
         let root = model.push(Kind::Window { scroll: 0.0 });
@@ -599,7 +600,8 @@ impl Retained {
             .model
             .pick(|item| matches!(item.kind, Kind::Column { .. }))?;
         let pitch = self.model.one_of(PITCHES);
-        let paints = self.model.paints[self.model.rng.next(5)];
+        let of = self.model.paints;
+        let paints = of[self.model.rng.next(of.len())];
         self.model.items[item].kind = Kind::Column { pitch, paints };
         update_render_object::<Column>(&mut self.owner, self.model.live(item), |live| {
             *live = column(pitch, paints);

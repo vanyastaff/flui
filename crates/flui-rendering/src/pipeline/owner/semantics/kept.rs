@@ -283,7 +283,7 @@ pub(super) struct NodeFacts {
     /// See [`ClippedRect::is_shown`](super::clips::ClippedRect::is_shown).
     pub(super) is_shown: bool,
     /// The clips above the subtree decide only what is left of the node's rect, and so whether it is
-    /// shown: it has no children, all merged into it lies inside its unclipped rect, and it is under
+    /// shown: it has no children, all merged into it has an area inside its unclipped rect, and it is under
     /// no clip of the subtree's own.
     pub(super) follows_clips: bool,
     /// See [`BuiltSemanticsNode::holds_popup`](super::BuiltSemanticsNode::holds_popup).

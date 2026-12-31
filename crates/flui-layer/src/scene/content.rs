@@ -1376,7 +1376,8 @@ impl ContentBuilder {
         self.push(|parent| Entry::Slot { node, parent })
     }
 
-    /// Whether an opacity of 0 around the entry `at` lets none of it show.
+    /// Whether a group around the entry `at` shows none of it: one at an opacity of 0, or one in a
+    /// mode that shows no colour of its source ([`GroupComposite::shown_alpha`](crate::GroupComposite::shown_alpha)).
     #[must_use]
     pub fn is_faded_out(&self, at: EntryIndex) -> bool {
         let is_effect = |entry: &&Entry| matches!(entry, Entry::Effect { .. });
@@ -1387,7 +1388,7 @@ impl ContentBuilder {
                 .filter(is_effect)
                 .count();
             if let Layer::Opacity(opacity) = self.layers.layer(layer)
-                && opacity.alpha() == 0.0
+                && opacity.composite().shown_alpha() == 0.0
             {
                 return true;
             }

@@ -596,8 +596,8 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
     /// innermost content stands, and answers whether that is where it is placed.
     ///
     /// A scene node has one place (ADR-0304 §3), so a boundary painted twice in one content
-    /// keeps the last, or the last that shows where a later one stands in a group at an opacity
-    /// of 0: the place the presented nodes and the input regions count it at. The slot of the
+    /// keeps the last, or the last that shows where a group shows nothing of a later one: the place
+    /// the presented nodes and the input regions count it at, but where a clip hides a later one whole. The slot of the
     /// other goes when the content ends, so that until then no index into it moves.
     pub(super) fn slot(&mut self, id: RenderId, node: SceneNodeId) -> Slotted {
         self.seal_picture();

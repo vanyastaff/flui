@@ -1595,8 +1595,9 @@ fn merge_child_fragments<'f>(
                 fold.absorb(&pending.config);
                 absorbed_inside &= pending.absorbed_inside
                     && (!pending.is_shown || is_inside(&pending.rect, host));
-                follows_clips &=
-                    pending.follows_clips && is_inside(&pending.reveal_rect, unclipped);
+                follows_clips &= pending.follows_clips && is_inside(&pending.reveal_rect, unclipped)
+                        // No clip narrows a rect of no area, so it does not stay inside a cut one.
+                        && !is_nothing(&pending.reveal_rect);
                 if children.capacity() == 0 {
                     // Nothing is listed yet, so `children` holds no memory: take this list over
                     // with room for the fragments still to come.

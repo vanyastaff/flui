@@ -1189,8 +1189,8 @@ it in the content writes one stretch and leaves the ones inside it true.
 
 **What keeps none.** The only child of its parent, but in a space of its own: the parent's stretch holds it.
 A child painted twice in one
-content, every child of a content in which a repaint boundary was (its slots but the last go when the content
-ends, ADR-0304 §3), a child left out by a clip, and anything after a pass that unwound, which clears them all. The
+content, every child of a content in which a repaint boundary was painted twice (all its slots but one go when
+the content ends, ADR-0304 §3), a child left out by a clip, and anything after a pass that unwound, which clears them all. The
 stretches inside such a child go at the start of a later pass, when they may be half of what is kept
 (`Stretches::drop_out_of_use`).
 

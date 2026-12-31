@@ -333,8 +333,9 @@ read), an unknown or stale id, a retired node a slot still names, a node named b
 slot that names its own ancestor (found by walking up from the parent, at most as many nodes as
 the version holds) and a depth past `u32`. A render object may paint a child at several places of one
 content, and the repaint boundaries under that child have one node each: the paint walk leaves such a
-node one slot, at the last place, or at the last that shows where a later one is in a group at an
-opacity of 0. The presented nodes and the input regions are told of the same place. A second node for
+node one slot, at the last place, or at the last that shows where a group shows nothing of a later one.
+The presented nodes and the input regions are told of the same place, but where a clip hides the last
+one whole ([gap](../gaps.md#a-repaint-boundary-painted-twice-is-painted-for-its-first-place)). A second node for
 the second place would hold the subtree's recordings twice and make each repaint of the boundary
 publish both, for a case no widget of the workspace paints. A content that lost a slot this way keeps
 no stretches (§2), so its next repaint walks it whole. `apply` runs no code the scene does not own and hashes

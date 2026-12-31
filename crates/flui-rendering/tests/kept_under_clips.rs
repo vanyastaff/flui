@@ -453,13 +453,21 @@ fn a_row_an_edge_cuts_keeps_its_node() {
 
 /// Where more than the clip above decides what is left of a row, one an edge cuts is described
 /// again, and what is left of it is right: a node with a child, one under a clip of its own, one with
-/// a region, and one that took in what is painted past it.
+/// a region, one that took in what is painted past it, and one that took in a label of no area, which no
+/// clip narrows.
 ///
 /// Red-check: cut every row in place.
 /// ```diff
 /// src/pipeline/owner/semantics/kept.rs
 /// -                holds == Holds::Whole || self.nodes.iter().all(|node| node.facts.follows_clips)
 /// +                holds == Holds::Whole || self.nodes.len() < 9
+/// ```
+///
+/// Red-check: take a label of no area for one the clips cut with its row.
+/// ```diff
+/// src/pipeline/owner/semantics.rs
+/// -                        && !is_nothing(&pending.reveal_rect);
+/// +                        && (true || !is_nothing(&pending.reveal_rect));
 /// ```
 #[test]
 fn a_row_with_more_to_cut_than_its_rect_is_described_again() {
@@ -477,6 +485,9 @@ fn a_row_with_more_to_cut_than_its_rect_is_described_again() {
             .with_boundary()
             .with_side(40.0)
     };
+    let around = SemanticsContainer::default()
+        .with_boundary()
+        .with_side(10.0);
     let took_in = SemanticsContainer::default()
         .with_boundary()
         .with_side(10.0)
@@ -486,6 +497,10 @@ fn a_row_with_more_to_cut_than_its_rect_is_described_again() {
         ("a clip of its own", box_node(clipped).child(leaf("row"))),
         ("a region", box_node(with_region)),
         (
+            "a label of no area",
+            box_node(around).child(box_node(SemanticsLeaf::new(0.0).with_label("inside"))),
+        ),
+        (
             "ink past it",
             box_node(took_in).child(box_node(SemanticsLeaf::new(10.0).with_label("inside"))),
         ),
@@ -494,7 +509,7 @@ fn a_row_with_more_to_cut_than_its_rect_is_described_again() {
         let mut run = revealable(row);
         let mut whole = 0;
         for to in [
-            50.0, 71.0, 73.0, 85.0, 92.0, 95.0, 97.0, 103.0, 60.0, -3.0, -8.0,
+            50.0, 71.0, 73.0, 85.0, 92.0, 95.0, 97.0, 103.0, 60.0, -3.0, -8.0, 40.0,
         ] {
             move_to(&mut run, "content", down(to));
             // Compared with a walk of the whole tree.

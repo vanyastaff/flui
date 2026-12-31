@@ -122,8 +122,8 @@ when all of this holds:
 - its nodes are in the arena. A page a modal barrier covered lost them with nothing in it marked.
 
 A subtree that can be scrolled to and that only the paint clip leaves another part of is kept too, when
-all its nodes follow the clips: a node without children, whose merged content lies inside its unclipped
-rect, under no clip of the subtree's own. The clip then decides nothing of it but its rect and whether
+all its nodes follow the clips: a node without children, whose merged content has an area inside its
+unclipped rect, under no clip of the subtree's own. The clip then decides nothing of it but its rect and whether
 it is shown. The pass works both out from the unclipped rect the node carries, gives them to the node
 in the arena and records the subtree as it is cut now. Any other subtree at the edge is walked.
 
