@@ -7,7 +7,7 @@
 //! | Macro | Writes | Re-exported as |
 //! |-------|--------|----------------|
 //! | [`macro@StatelessView`], [`macro@StatefulView`] | `impl View` for a type that implements the authoring trait | `flui_view::StatelessView`, `flui_view::StatefulView` |
-//! | [`macro@InheritedData`] | one field mask per field and `impl InheritedData` | `flui_view::InheritedData` |
+//! | [`macro@Observable`] | one `FieldOf` per field, `impl Observable` and the accessors of a `Model` | `flui_view::Observable` |
 //! | [`macro@Inspect`] | `impl Inspect` for a struct or an enum | `flui_foundation::inspect::Inspect` |
 //! | [`macro@MotionValue`] | `impl MotionValue` from each field's vector | `flui_animation::MotionValue` |
 //! | [`macro@Lerp`] | a fieldwise `impl Lerp` | `flui_foundation::geometry::Lerp` |
@@ -204,34 +204,30 @@ pub fn derive_stateful_view(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Derive `InheritedData` (`flui_view`) for a provider's data struct: one
-/// `pub const FIELD_<NAME>: FieldMask<Self>` per field plus `field_mask_diff`, so an
-/// `InheritedView` can report which fields changed and dependents that used
-/// `depend_on_field` rebuild only for those (issue #1090).
+/// Derive `Observable` (`flui_view`) for a model's struct: one
+/// `const FIELD_<NAME>: &'static FieldOf<Self, T>` per field, `impl Observable`, and a trait
+/// `<Type>Fields` implemented for `Model<Type>` with one accessor per field (ADR-0549 §2).
 ///
-/// The type is a struct with named fields and no generic parameters: a
-/// provider's data type is concrete, and the constants are named after the
-/// fields (`r#type` gives `FIELD_TYPE`). Every field must be `PartialEq`,
-/// which the generated comparison reports at the field. A struct with more
-/// than 64 fields is refused, since a mask carries 64 bits: split the
-/// provider's data.
+/// The type is a struct with named fields and no generic parameters, and the constants are
+/// named after the fields (`r#type` gives `FIELD_TYPE`). Every field must be `PartialEq`,
+/// which the generated comparison reports at the field, unless it carries
+/// `#[observable(uncompared)]`, which counts it as changed in every comparison. A 65th field
+/// is refused, since a field set carries 64 bits. A field less visible than its struct, or
+/// named as a method `Model` already has, has its constant alone.
 ///
 /// ```rust,ignore
-/// #[derive(Clone, PartialEq, InheritedData)]
-/// pub struct MediaQueryData { pub size: Size, pub text_scale_factor: f32, /* … */ }
+/// #[derive(Default, Observable)]
+/// struct Form { name: String, email: String, agree: bool }
 ///
-/// impl InheritedView for MediaQuery {
-///     type Data = MediaQueryData;
-///     fn changed_fields(&self, old: &Self) -> FieldMask<Self::Data> { self.data.field_mask_diff(&old.data) }
-///     /* … */
-/// }
-/// // A reader that depends on the size only:
-/// let size = ctx.depend_on_field::<MediaQuery, _>(MediaQueryData::FIELD_SIZE, |mq| mq.data().size);
+/// // A read of one field depends on that field:
+/// let ready = form.read(ctx, |form| !form.get(Form::FIELD_NAME).is_empty());
+/// // `FormFields` gives the fields of a `Model<Form>` by name:
+/// let name: ReadSignal<String> = form.name().into();
 /// ```
-#[proc_macro_derive(InheritedData)]
-pub fn derive_inherited_data(input: TokenStream) -> TokenStream {
+#[proc_macro_derive(Observable, attributes(observable))]
+pub fn derive_observable(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
-    derive::inherited_data::expand(&input)
+    derive::observable::expand(&input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

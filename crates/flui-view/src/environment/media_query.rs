@@ -10,8 +10,9 @@ use flui_painting::styling::Color;
 use flui_platform::{Brightness, Locale, RegionalFormats, ScrollBarPreferences};
 
 use super::FloatingKeyboard;
+use crate::impl_inherited_view;
 use crate::prelude::*;
-use crate::{FieldMask, impl_inherited_view};
+use crate::view::{FieldMask, Fields, Observable};
 
 /// Ambient logical-screen data provided to descendants by a [`MediaQuery`]
 /// ancestor.
@@ -46,7 +47,7 @@ use crate::{FieldMask, impl_inherited_view};
 /// - [`regional_formats`](Self::regional_formats)
 /// - [`accent_color`](Self::accent_color)
 /// - [`scroll_bars`](Self::scroll_bars)
-#[derive(Debug, Clone, PartialEq, flui_view::prelude::InheritedData)]
+#[derive(Debug, Clone, PartialEq, flui_view::prelude::Observable)]
 pub struct MediaQueryData {
     /// Logical size of the current display surface (window or full screen).
     ///
@@ -247,7 +248,7 @@ pub struct MediaQuery {
 impl MediaQuery {
     /// Depend on the resolved presentation motion policy.
     pub fn motion_of(ctx: &dyn BuildContext) -> Option<MotionPolicy> {
-        Self::depend_on_fields(ctx, MediaQueryData::FIELD_MOTION, |data| data.motion)
+        ctx.depend_on_field::<Self, _, _>(MediaQueryData::FIELD_MOTION, |motion| *motion)
     }
     /// Wrap `child` in a `MediaQuery` that provides `data` to all descendants.
     #[must_use]
@@ -281,64 +282,57 @@ impl MediaQuery {
         ctx.depend_on::<Self, _>(|mq| mq.data.clone())
     }
 
-    /// Depend on **one field group** of the nearest `MediaQuery`:
-    /// `mask` is one or more `MediaQueryData::FIELD_*` constants, and
-    /// this element rebuilds only when a masked field changes. `None` without
-    /// a `MediaQuery` ancestor. The `*_of` accessors below are the common
-    /// single-field forms.
+    /// Depend on the fields of the nearest `MediaQuery` that `f` reads:
+    /// each [`Fields::get`] with a `MediaQueryData::FIELD_*` constant names
+    /// its field, and this element rebuilds only when one of those changes.
+    /// `None` without a `MediaQuery` ancestor. The `*_of` accessors below are
+    /// the common single-field forms.
     pub fn depend_on_fields<R>(
         ctx: &dyn BuildContext,
-        mask: FieldMask<MediaQueryData>,
-        f: impl FnOnce(&MediaQueryData) -> R,
+        f: impl FnOnce(&Fields<'_, MediaQueryData>) -> R,
     ) -> Option<R> {
-        ctx.depend_on_field::<Self, _>(mask, |mq| f(&mq.data))
+        ctx.depend_on_fields::<Self, _>(f)
     }
 
     /// The window size, depending on `size` only.
     #[must_use]
     pub fn size_of(ctx: &dyn BuildContext) -> Option<Size> {
-        Self::depend_on_fields(ctx, MediaQueryData::FIELD_SIZE, |d| d.size)
+        ctx.depend_on_field::<Self, _, _>(MediaQueryData::FIELD_SIZE, |size| *size)
     }
 
     /// The device pixel ratio, depending on `device_pixel_ratio` only.
     #[must_use]
     pub fn device_pixel_ratio_of(ctx: &dyn BuildContext) -> Option<f64> {
-        Self::depend_on_fields(ctx, MediaQueryData::FIELD_DEVICE_PIXEL_RATIO, |d| {
-            d.device_pixel_ratio
-        })
+        ctx.depend_on_field::<Self, _, _>(MediaQueryData::FIELD_DEVICE_PIXEL_RATIO, |v| *v)
     }
 
     /// The nearest numeric sizing policy, depending on `text_sizing` only.
     /// No provider means that the render pipeline's policy is inherited.
     #[must_use]
     pub fn text_sizing_of(ctx: &dyn BuildContext) -> Option<TextSizing> {
-        Self::depend_on_fields(ctx, MediaQueryData::FIELD_TEXT_SIZING, |d| {
-            d.text_sizing.clone()
-        })
+        ctx.depend_on_field::<Self, _, _>(MediaQueryData::FIELD_TEXT_SIZING, Clone::clone)
     }
 
     /// The signed weight adjustment, depending only on that media field.
     #[must_use]
     pub fn font_weight_adjustment_of(ctx: &dyn BuildContext) -> Option<i32> {
-        Self::depend_on_fields(ctx, MediaQueryData::FIELD_FONT_WEIGHT_ADJUSTMENT, |d| {
-            d.font_weight_adjustment
-        })
+        ctx.depend_on_field::<Self, _, _>(MediaQueryData::FIELD_FONT_WEIGHT_ADJUSTMENT, |v| *v)
     }
 
     /// The safe-area padding, depending on `view_padding` and `view_insets` only.
     #[must_use]
     pub fn padding_of(ctx: &dyn BuildContext) -> Option<EdgeInsets> {
-        Self::depend_on_fields(
-            ctx,
-            MediaQueryData::FIELD_VIEW_PADDING | MediaQueryData::FIELD_VIEW_INSETS,
-            MediaQueryData::padding,
-        )
+        Self::depend_on_fields(ctx, |fields| {
+            let padding = *fields.get(MediaQueryData::FIELD_VIEW_PADDING);
+            let insets = *fields.get(MediaQueryData::FIELD_VIEW_INSETS);
+            (padding - insets).clamp_non_negative()
+        })
     }
 
     /// The view insets (keyboard), depending on `view_insets` only.
     #[must_use]
     pub fn view_insets_of(ctx: &dyn BuildContext) -> Option<EdgeInsets> {
-        Self::depend_on_fields(ctx, MediaQueryData::FIELD_VIEW_INSETS, |d| d.view_insets)
+        ctx.depend_on_field::<Self, _, _>(MediaQueryData::FIELD_VIEW_INSETS, |insets| *insets)
     }
 
     /// The frame of the soft keyboard floating over the window (an iPad's
@@ -362,46 +356,38 @@ impl MediaQuery {
     /// The system-gesture edges, depending on `system_gesture_insets` only.
     #[must_use]
     pub fn system_gesture_insets_of(ctx: &dyn BuildContext) -> Option<EdgeInsets> {
-        Self::depend_on_fields(ctx, MediaQueryData::FIELD_SYSTEM_GESTURE_INSETS, |d| {
-            d.system_gesture_insets
-        })
+        ctx.depend_on_field::<Self, _, _>(MediaQueryData::FIELD_SYSTEM_GESTURE_INSETS, |v| *v)
     }
 
     /// The platform brightness, depending on `platform_brightness` only.
     #[must_use]
     pub fn platform_brightness_of(ctx: &dyn BuildContext) -> Option<Brightness> {
-        Self::depend_on_fields(ctx, MediaQueryData::FIELD_PLATFORM_BRIGHTNESS, |d| {
-            d.platform_brightness
-        })
+        ctx.depend_on_field::<Self, _, _>(MediaQueryData::FIELD_PLATFORM_BRIGHTNESS, |v| *v)
     }
 
     /// The contrast preference, depending on `high_contrast` only.
     #[must_use]
     pub fn high_contrast_of(ctx: &dyn BuildContext) -> Option<bool> {
-        Self::depend_on_fields(ctx, MediaQueryData::FIELD_HIGH_CONTRAST, |d| {
-            d.high_contrast
-        })
+        ctx.depend_on_field::<Self, _, _>(MediaQueryData::FIELD_HIGH_CONTRAST, |v| *v)
     }
 
     /// The user's regional formats, depending on `regional_formats` only.
     pub fn regional_formats_of(ctx: &dyn BuildContext) -> Option<RegionalFormats> {
-        Self::depend_on_fields(ctx, MediaQueryData::FIELD_REGIONAL_FORMATS, |d| {
-            d.regional_formats
-        })
+        ctx.depend_on_field::<Self, _, _>(MediaQueryData::FIELD_REGIONAL_FORMATS, Clone::clone)
     }
 
     /// The system's accent colour, depending on `accent_color` only; `None`
     /// without a `MediaQuery` ancestor as when the host observed no accent.
     #[must_use]
     pub fn accent_color_of(ctx: &dyn BuildContext) -> Option<Color> {
-        Self::depend_on_fields(ctx, MediaQueryData::FIELD_ACCENT_COLOR, |d| d.accent_color)
+        ctx.depend_on_field::<Self, _, _>(MediaQueryData::FIELD_ACCENT_COLOR, |color| *color)
             .flatten()
     }
 
     /// The system's scroll-bar preferences, depending on `scroll_bars` only.
     #[must_use]
     pub fn scroll_bars_of(ctx: &dyn BuildContext) -> Option<ScrollBarPreferences> {
-        Self::depend_on_fields(ctx, MediaQueryData::FIELD_SCROLL_BARS, |d| d.scroll_bars)
+        ctx.depend_on_field::<Self, _, _>(MediaQueryData::FIELD_SCROLL_BARS, |bars| *bars)
     }
 }
 
@@ -430,7 +416,7 @@ impl InheritedView for MediaQuery {
     }
 
     fn changed_fields(&self, old: &Self) -> FieldMask<MediaQueryData> {
-        self.data.field_mask_diff(&old.data)
+        self.data.changed_fields(&old.data)
     }
 }
 

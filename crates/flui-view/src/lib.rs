@@ -187,9 +187,10 @@ pub use owner::{
     ElementOwner, KeepAliveHandle, KeepAliveLease, RebuildHandle, RebuildReason, UnmountHook,
 };
 pub use reactive::{
-    EventContext, EventContextError, EventError, EventOutcome, Reactive, ReadScope, Signal,
-    SignalError, SignalSender, SignalSlot, SignalWriteExt, WriteTarget, Writer, WriterSource,
-    callback, callback_ref, callback_with,
+    EventContext, EventContextError, EventError, EventOutcome, Field, FieldWriteExt, Model,
+    ModelSender, ModelWriteExt, Reactive, ReadScope, ReadSignal, Signal, SignalError, SignalSender,
+    SignalSlot, SignalWriteExt, Tracked, WriteTarget, Writer, WriterSource, callback, callback_ref,
+    callback_with,
 };
 // Heterogeneous children
 pub use seq::ViewSeq;
@@ -199,8 +200,8 @@ pub use tree::{RECONCILE_TARGET, ReconcileEvent, ReconcileEventKind};
 pub use view::equal as __equal;
 pub use view::{
     AnimatedView, BoxedView, ChildViews, ConfiguredView, ElementBase, ElementDepth, ErrorView,
-    ErrorViewBuilder, FieldMask, FieldSet, FrameworkError, InheritedData, InheritedView, IntoView,
-    Memo, ParentDataConfig, ParentDataView, ProxyView, RenderObjectContext,
+    ErrorViewBuilder, FieldMask, FieldOf, FieldSet, Fields, FrameworkError, InheritedView,
+    IntoView, Memo, Observable, ParentDataConfig, ParentDataView, ProxyView, RenderObjectContext,
     RenderObjectContextError, RenderUpdate, RenderView, RenderViewState, StatefulRenderView,
     StatefulView, StatelessView, View, ViewExt, ViewState, ViewValue,
 };
@@ -219,7 +220,7 @@ pub use view::{
 /// ```
 pub mod prelude {
     // The view traits with their derives, which share the traits' names.
-    pub use crate::{InheritedData, StatefulView, StatelessView, ViewValue};
+    pub use crate::{Observable, StatefulView, StatelessView, ViewValue};
 
     pub use crate::{BuildContext, BuildContextExt, LifecycleContext, LifecycleContextExt};
     // Signal writes (`set`/`update`/`set_if_changed`). Reads need no import:
@@ -227,7 +228,7 @@ pub mod prelude {
     // `ReadScope` is not in the prelude. `ctx.scope()` still resolves on any
     // `BuildContext` without it (a supertrait's methods do); the scope it
     // returns is opaque, so that reaches nothing but a signal read.
-    pub use crate::SignalWriteExt;
+    pub use crate::{FieldWriteExt, ModelWriteExt, SignalWriteExt};
     // The write capability an event callback receives, the handle it writes,
     // the source a widget opens it from, the outcome a callback reports, and
     // the helpers that fix a `let`-bound callback's signature (ADR-0086).

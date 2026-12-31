@@ -243,9 +243,10 @@ impl StatelessView for Material {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let mut child = self.child.clone();
         if child.is_some()
-            && let Some(body) = Theme::depend_on_fields(ctx, ThemeData::FIELD_TEXT_THEME, |theme| {
-                theme.text_theme.body_medium.clone().unwrap_or_default()
-            })
+            && let Some(body) = ctx
+                .depend_on_field::<Theme, _, _>(ThemeData::FIELD_TEXT_THEME, |text| {
+                    text.body_medium.clone().unwrap_or_default()
+                })
         {
             child = Child::from_option(
                 child

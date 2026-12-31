@@ -145,3 +145,72 @@ fn a_source_let_go_while_it_serves_is_not_kept() {
     assert_eq!(Rc::strong_count(&held), 1, "its captures are gone");
     assert!(matches!(place.take(), Err(TransferError::SourceGone)));
 }
+
+/// A drag of one text, which tells `on_end` how it ended.
+pub(in crate::drag::apple) fn own_drag(on_end: OsDragEndHook) -> OwnDrag {
+    let terms = terms(&[TransferFormat::Text]);
+    let mut provider: OsDragProvider = Box::new(|_| Ok(TransferPayload::Text("moved".into())));
+    let promised = std::mem::take(&mut items_from(&terms, &mut provider)[0].promised);
+    OwnDrag::new(&terms, promised, provider, on_end)
+}
+
+#[test]
+fn a_drags_data_is_served_by_its_type_until_nobody_can_ask() {
+    let text = "public.utf8-plain-text";
+    let drag = own_drag(Box::new(|_| ()));
+    assert_eq!(drag.promised().collect::<Vec<_>>(), [text]);
+    assert_eq!(drag.allowed, MOVE_OR_COPY);
+    assert_eq!(drag.serve_type("public.html"), None);
+    // Another application reads after the session ended.
+    drag.session_ended(Some(TransferActions::COPY));
+    let served = drag.serve_type(text).expect("served");
+    assert_eq!(&*bytes_of(&served), b"moved");
+
+    for over in [
+        |drag: &OwnDrag| drag.session_ended(None),
+        |drag: &OwnDrag| drag.concluded(DropConclusion::Taken),
+        OwnDrag::abandon,
+    ] {
+        let drag = own_drag(Box::new(|_| ()));
+        over(&drag);
+        assert_eq!(drag.serve_type(text), None);
+    }
+}
+
+#[test]
+fn a_list_whose_source_panics_leaves_one_item() {
+    let terms = terms(&[TransferFormat::Text, TransferFormat::UriList]);
+    let mut provider: OsDragProvider = Box::new(|_| panic!("the source"));
+    let items = items_from(&terms, &mut provider);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].promised.len(), 1, "the text is offered still");
+}
+
+#[test]
+fn a_drag_that_offers_its_identity_alone_is_of_the_application() {
+    let drag = |formats: &[TransferFormat]| {
+        let provider: OsDragProvider = Box::new(|_| Err(TransferError::SourceGone));
+        OwnDrag::new(&terms(formats), Vec::new(), provider, Box::new(|_| ()))
+    };
+    assert!(drag(&[]).is_of_the_application());
+    assert!(!drag(&[TransferFormat::Text]).is_of_the_application());
+}
+
+/// Another application reads the markup of a drag as UTF-8, under either name an offer gives it.
+///
+/// Red-check: write it without the mark.
+/// ```diff
+/// src/drag/apple/session.rs
+/// -        TransferPayload::Html(markup) => Cow::Owned(marked(markup.as_bytes())),
+/// +        TransferPayload::Html(markup) => Cow::Borrowed(markup.as_bytes()),
+/// ```
+#[test]
+fn the_markup_of_a_drag_says_that_it_is_utf_8() {
+    let custom = TransferPayload::Custom {
+        mime: Mime::new("text/html"),
+        bytes: b"<b>x</b>".as_slice().into(),
+    };
+    for payload in [TransferPayload::Html("<b>x</b>".to_owned()), custom] {
+        assert_eq!(&*bytes_of(&payload), b"<meta charset='utf-8'><b>x</b>");
+    }
+}

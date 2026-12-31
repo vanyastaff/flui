@@ -9,6 +9,7 @@
 //! - [`SignalSlot`], [`Signal<T>`] and [`SignalSender<T>`]: `Copy` handles;
 //! - [`SignalError`]: why an operation on a handle was refused;
 //! - [`ReadGraph`]: the read-only, object-safe face of a graph;
+//! - [`FieldSet`] and [`FieldMask<D>`]: the fields a read names;
 //! - [`ReaderSink`]: where a read records its subscriber, bound to one reader
 //!   by whoever minted it;
 //! - [`ReadScope`] and [`ScopeRef`]: what a context hands a read.
@@ -33,12 +34,22 @@
 //! the wrong `T` is refused with [`SignalError::TypeMismatch`], never read as
 //! another type and never a `BUG:` panic.
 
-use std::any::{Any, type_name};
+use std::any::Any;
+use std::cell::Cell;
 use std::fmt;
 use std::marker::PhantomData;
 
 use crate::ElementId;
 use crate::panic::{CaughtPanic, FirstPanic, catch};
+
+mod fields;
+pub use fields::{FieldMask, FieldSet};
+
+mod observable;
+pub use observable::{FieldOf, Fields, Observable};
+
+mod model;
+pub use model::{Field, Model, ModelSender, ReadSignal};
 
 // ============================================================================
 // Slot and errors
@@ -214,12 +225,12 @@ pub trait ReadGraph {
 /// Where a read records its subscriber.
 ///
 /// A sink is bound to one reader by whoever minted it, so the read names the
-/// slot and nothing else: it cannot subscribe an arbitrary reader. The sinks
+/// slot and its fields and nothing else: it cannot subscribe an arbitrary reader. The sinks
 /// of a real graph are private to the crate that owns it.
 pub trait ReaderSink {
-    /// Record the sink's reader as a subscriber of `slot`. A stale or foreign
+    /// Record that the sink's reader read `fields` of `slot`. A stale or foreign
     /// slot is ignored.
-    fn subscribe(&self, slot: SignalSlot);
+    fn subscribe(&self, slot: SignalSlot, fields: FieldSet);
 }
 
 /// What a [`ReadScope`] hands a read: the graph to resolve against and the
@@ -314,6 +325,33 @@ impl<T: 'static> fmt::Debug for Signal<T> {
     }
 }
 
+/// How a read reaches what it lends from a slot's erased value, and which fields it records
+/// once its closure returned or unwound.
+struct Lens<'a, T: 'static> {
+    get: fn(&dyn Any) -> Option<&T>,
+    fields: &'a Cell<FieldSet>,
+    /// The type a value `get` finds nothing in was expected to be, which the read names in
+    /// [`SignalError::TypeMismatch`]: `T` for a whole value, the model for a field (ADR-0085 §2,
+    /// ADR-0549 §2).
+    expected: fn() -> &'static str,
+}
+
+impl<'a, T: 'static> Lens<'a, T> {
+    /// The whole value of a slot that holds a `T`, recording `fields`.
+    fn whole(fields: &'a Cell<FieldSet>) -> Self {
+        Self::erased(observable::Whole::<T>::PROJECTION, fields)
+    }
+
+    /// What `projection` reaches, recording `fields`.
+    fn erased(projection: &observable::Projection<T>, fields: &'a Cell<FieldSet>) -> Self {
+        Self {
+            get: projection.get,
+            fields,
+            expected: projection.expected,
+        }
+    }
+}
+
 /// Lend `slot` to a typed closure through an erased graph.
 ///
 /// The downcast is checked: a slot holding another type is
@@ -321,12 +359,14 @@ impl<T: 'static> fmt::Debug for Signal<T> {
 /// the reader breaks [`ReadGraph::read_erased`]'s contract and is refused as
 /// [`SignalError::Released`]; a second call of the reader does nothing.
 fn read_typed<T: 'static, R>(
+    lens: Lens<'_, T>,
     graph: &dyn ReadGraph,
     sink: Option<&dyn ReaderSink>,
     slot: SignalSlot,
     mut f: impl FnMut(&T) -> R,
 ) -> Result<R, SignalError> {
-    let (read, graph_result, mut failure) = invoke_reader(graph, slot, &mut f);
+    let (read, graph_result, mut failure) =
+        invoke_reader(graph, slot, lens.get, lens.expected, &mut f);
     // The reader stays outside its contained invocation: consuming an owned
     // `FnOnce` there would destroy its captures while a reader panic still
     // unwinds. It is destroyed here on every path, its destructor's panic held
@@ -361,7 +401,7 @@ fn read_typed<T: 'static, R>(
             });
         }
     };
-    finish_subscription(outcome, sink, slot)
+    finish_subscription(outcome, sink, slot, lens.fields.get())
 }
 
 /// What the reader made of the lent value: `None` when the graph never called
@@ -374,6 +414,8 @@ type ReaderInvocation<R> = Option<Result<Option<R>, SignalError>>;
 fn invoke_reader<T: 'static, R>(
     graph: &dyn ReadGraph,
     slot: SignalSlot,
+    get: fn(&dyn Any) -> Option<&T>,
+    expected: fn() -> &'static str,
     f: &mut impl FnMut(&T) -> R,
 ) -> (
     ReaderInvocation<R>,
@@ -389,11 +431,11 @@ fn invoke_reader<T: 'static, R>(
             if std::mem::replace(&mut called, true) {
                 return;
             }
-            out = Some(match value.downcast_ref::<T>() {
+            out = Some(match get(value) {
                 Some(typed) => Ok(reader_failure.contain(|| f(typed))),
                 None => Err(SignalError::TypeMismatch {
                     index: slot.index,
-                    expected: type_name::<T>(),
+                    expected: expected(),
                 }),
             });
             if reader_failure.is_held() {
@@ -411,16 +453,19 @@ fn invoke_reader<T: 'static, R>(
     (out, graph_result, reader_failure)
 }
 
-/// Subscribe `sink` to `slot` after a read, then hand back the read's value
+/// Subscribe `sink` to `fields` of `slot` after a read, then hand back the read's value
 /// or raise the first panic: the read's, or else the subscription's, after
-/// the value is destroyed contained.
+/// the value is destroyed contained. A read that named no field subscribes nothing: no write
+/// changes what it returned.
 fn finish_subscription<R>(
     outcome: Result<R, CaughtPanic>,
     sink: Option<&dyn ReaderSink>,
     slot: SignalSlot,
+    fields: FieldSet,
 ) -> Result<R, SignalError> {
+    let sink = sink.filter(|_| !fields.is_empty());
     match outcome {
-        Ok(value) => match sink.map(|sink| catch(|| sink.subscribe(slot))) {
+        Ok(value) => match sink.map(|sink| catch(|| sink.subscribe(slot, fields))) {
             None | Some(Ok(())) => Ok(value),
             Some(Err(subscription)) => {
                 // `R` is arbitrary user-owned state: destroyed before the
@@ -432,7 +477,7 @@ fn finish_subscription<R>(
         Err(read) => {
             // A subscription panic behind the read's is discarded.
             if let Some(sink) = sink {
-                drop(catch(|| sink.subscribe(slot)));
+                drop(catch(|| sink.subscribe(slot, fields)));
             }
             read.raise()
         }
@@ -492,7 +537,8 @@ impl<T: 'static> Signal<T> {
         f: impl FnMut(&T) -> R,
     ) -> Result<R, SignalError> {
         let scope = ctx.scope();
-        read_typed(scope.graph, scope.sink, self.slot, f)
+        let fields = Cell::new(FieldSet::ALL);
+        read_typed(Lens::whole(&fields), scope.graph, scope.sink, self.slot, f)
     }
 
     /// [`Signal::try_with`], cloning the value.
@@ -542,7 +588,8 @@ impl<T: 'static> Signal<T> {
     ///
     /// As [`Signal::try_with`].
     pub fn peek<R>(self, graph: &dyn ReadGraph, f: impl FnMut(&T) -> R) -> Result<R, SignalError> {
-        read_typed(graph, None, self.slot, f)
+        let fields = Cell::new(FieldSet::ALL);
+        read_typed(Lens::whole(&fields), graph, None, self.slot, f)
     }
 }
 
@@ -664,7 +711,7 @@ mod tests {
     struct Recorder(RefCell<Vec<SignalSlot>>);
 
     impl ReaderSink for Recorder {
-        fn subscribe(&self, slot: SignalSlot) {
+        fn subscribe(&self, slot: SignalSlot, _fields: FieldSet) {
             self.0.borrow_mut().push(slot);
         }
     }
@@ -684,7 +731,7 @@ mod tests {
     struct PanickingSink;
 
     impl ReaderSink for PanickingSink {
-        fn subscribe(&self, _slot: SignalSlot) {
+        fn subscribe(&self, _slot: SignalSlot, _fields: FieldSet) {
             panic!("subscription probe");
         }
     }
@@ -863,6 +910,48 @@ mod tests {
         assert!(sink.0.borrow().is_empty(), "no refused read subscribes");
     }
 
+    /// A model of one field, for a read through a field's projection.
+    struct Count {
+        value: u32,
+    }
+
+    impl Observable for Count {
+        fn changed_fields(&self, _old: &Self) -> FieldMask<Self> {
+            FieldMask::NONE
+        }
+    }
+
+    const VALUE: &FieldOf<Count, u32> = &FieldOf::new(
+        0,
+        |count| &count.value,
+        |count| &mut count.value,
+        |any| any.downcast_ref::<Count>().map(|count| &count.value),
+    );
+
+    /// A read signal on a live slot of another type is refused as a mismatch of the type it
+    /// reads through, `T` for a signal and the model for a field, as a signal is (ADR-0085 §2),
+    /// and never as a stale handle.
+    fn a_read_signal_of_another_type_names_the_type_it_expected() {
+        let graph = OneSlot::new(1, 7_i64);
+        let sink = Recorder::default();
+        let ctx = Cx {
+            graph: &graph,
+            sink: Some(&sink),
+        };
+        let signal = ReadSignal::from(Signal::<u32>::from_slot(graph.slot())).try_get(&ctx);
+        assert!(
+            matches!(signal, Err(SignalError::TypeMismatch { index: 0, expected }) if expected == std::any::type_name::<u32>()),
+            "{signal:?}"
+        );
+        let field =
+            ReadSignal::from(Model::<Count>::from_slot(graph.slot()).field(VALUE)).try_get(&ctx);
+        assert!(
+            matches!(field, Err(SignalError::TypeMismatch { index: 0, expected }) if expected == std::any::type_name::<Count>()),
+            "{field:?}"
+        );
+        assert!(sink.0.borrow().is_empty(), "no refused read subscribes");
+    }
+
     fn a_foreign_or_stale_read_subscribes_nobody() {
         let graph = OneSlot::new(1, 7u32);
         let sink = Recorder::default();
@@ -1006,6 +1095,10 @@ mod tests {
             (
                 "a foreign or stale read subscribes nobody",
                 a_foreign_or_stale_read_subscribes_nobody,
+            ),
+            (
+                "a read signal of another type names the type it expected",
+                a_read_signal_of_another_type_names_the_type_it_expected,
             ),
             (
                 "a reader panic unwinds through the graph",

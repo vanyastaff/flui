@@ -80,13 +80,15 @@ impl PlacementArea {
     /// of a safe area or keyboard that actually overlaps it.
     #[must_use]
     pub fn of(ctx: &dyn BuildContext) -> Self {
-        let Some((raw_insets, media_size)) = MediaQuery::depend_on_fields(
-            ctx,
-            MediaQueryData::FIELD_SIZE
-                | MediaQueryData::FIELD_VIEW_PADDING
-                | MediaQueryData::FIELD_VIEW_INSETS,
-            |data| (data.view_insets + data.padding(), data.size),
-        ) else {
+        let Some((raw_insets, media_size)) = MediaQuery::depend_on_fields(ctx, |fields| {
+            let view_padding = *fields.get(MediaQueryData::FIELD_VIEW_PADDING);
+            let view_insets = *fields.get(MediaQueryData::FIELD_VIEW_INSETS);
+            let padding = (view_padding - view_insets).clamp_non_negative();
+            (
+                view_insets + padding,
+                *fields.get(MediaQueryData::FIELD_SIZE),
+            )
+        }) else {
             return Self::default();
         };
         let edge = non_negative;

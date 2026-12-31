@@ -55,7 +55,7 @@ use objc2_ui_kit::{
     UIWindowScene,
 };
 
-use crate::drag::apple::{DropTarget, UIKitDrops};
+use crate::drag::apple::{DragOut, DropTarget, LiftedDragSource, UIKitDrops};
 use crate::host;
 use crate::host::{Host, WindowFacets, WindowPositions};
 use crate::host_window::HostWindow;
@@ -84,7 +84,10 @@ use crate::window::keyboard;
 use crate::window::screen_on::ScreenOn;
 use crate::window::state::{ReportedFacts, Sample, SampledGeometry, WindowStateCell};
 use crate::{BootstrapError, PlatformError, PlatformProxy};
+use flui_foundation::PressId;
 use flui_foundation::geometry::{EdgeInsets, Rect, Size};
+use flui_platform::PlatformInput;
+use flui_platform::input::pointer::PointerEvent;
 use flui_platform::input::regions::InputRegionKind;
 use flui_platform::native_view::{NativeViewLayer, NativeViewPlaces, NativeViewsOfFrame};
 use flui_platform::{
@@ -134,6 +137,8 @@ pub struct FluiViewIvars {
     /// The window's text input, which keeps the text size captured from the
     /// view's traits; set once, as the window is made after its view.
     text: std::cell::OnceCell<Rc<dyn TextInput>>,
+    /// Hears of each press whose finger came up: the drags out of the view.
+    released: std::cell::OnceCell<Box<dyn Fn(PressId)>>,
     /// The window's accessibility bridge, which its UIKit container methods
     /// forward to once the bridge has filled it (ADR-0255 decision 12).
     accessibility: crate::owner::accessibility_slot::AccessibilitySlot,
@@ -689,6 +694,7 @@ impl FluiView {
         let this = this.set_ivars(ContainedIvars::new(FluiViewIvars {
             delivery,
             text: std::cell::OnceCell::new(),
+            released: std::cell::OnceCell::new(),
             accessibility: crate::owner::accessibility_slot::AccessibilitySlot::default(),
             owner_signal,
             input: RefCell::new(touches),
@@ -1324,8 +1330,17 @@ impl FluiView {
             }
             let events = self.ivars().input.borrow_mut().touch(&touch, phase, event);
             for event in events {
-                let result = self.delivery().dispatch_input(event);
-                any |= result.default_prevented;
+                let up = match &event {
+                    PlatformInput::Pointer(PointerEvent::Up(up)) => up.press(),
+                    _ => None,
+                };
+                let mut failure = flui_foundation::panic::FirstPanic::new();
+                let result = failure.contain(|| self.delivery().dispatch_input(event));
+                any |= result.is_some_and(|result| result.default_prevented);
+                if let (Some(press), Some(released)) = (up, self.ivars().released.get()) {
+                    failure.contain(|| released(press));
+                }
+                failure.resume();
             }
         }
         if any {
@@ -1692,6 +1707,8 @@ pub struct IOSWindow {
     pointer_cursor: Option<crate::window::mobile_cursor::ios::uikit::PointerCursor>,
     /// The `UIDropInteraction` installed on the view, whose delegate it keeps.
     _drop_target: DropTarget,
+    /// The `UIDragInteraction` installed on the view, whose delegate it keeps.
+    drag_out: DragOut,
     /// What this device leaves the window without: the pointer's lock and the
     /// screen's orientation.
     facts: SceneFacts,
@@ -1835,6 +1852,14 @@ impl IOSWindow {
             .is_none()
             .then(|| crate::window::mobile_cursor::ios::uikit::PointerCursor::install(&view, mtm));
         let drop_target = DropTarget::install(&view, &delivery, drops, mtm);
+        let shown = objc2::rc::Weak::from_retained(&view);
+        let drag_out = DragOut::install(
+            &view,
+            &delivery,
+            move |at| shown.load()?.ivars().input.borrow().press_near(at),
+            mtm,
+        );
+        let _ = view.ivars().released.set(Box::new(drag_out.release_hook()));
         Self {
             facets,
             native: NativeOwner::new(
@@ -1856,6 +1881,7 @@ impl IOSWindow {
             pointer,
             pointer_cursor,
             _drop_target: drop_target,
+            drag_out,
             facts,
             version,
             locks: Rc::clone(locks),
@@ -2345,6 +2371,7 @@ impl IOSWindow {
             .sampling
             .set(SamplingAdmission::Detached);
         native.view.detach_screen();
+        self.drag_out.retire();
         // A window out of its scene holds no lock: the owner lets it go, and
         // takes the mouse's motion back from it, whatever the system says
         // later of the scene it left.
@@ -2819,10 +2846,10 @@ impl PlatformWindow for IOSWindow {
         None
     }
 
-    /// UIKit starts no OS drag session from this window yet; its input
-    /// capabilities say so.
+    /// UIKit lifts the drags of this window itself (`WindowHandler::lift`): the source says so, and starts
+    /// none.
     fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
-        None
+        Some(Rc::new(LiftedDragSource))
     }
 
     /// Apply a `UIPointerStyle` on an iPad through the view's

@@ -452,8 +452,6 @@ fn context<'a>(core: &CoreState, owner: &crate::ElementOwner<'a>) -> RenderObjec
             Some(owner.reactive),
             handle.tree,
             element_id,
-            usize::try_from(core.depth).expect("BUG: a 32-bit depth fits in usize"),
-            handle.dep_sink,
             owner.collects_semantics,
         ),
         _ => RenderObjectContext::new(

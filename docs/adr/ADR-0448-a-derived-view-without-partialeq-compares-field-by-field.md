@@ -8,6 +8,8 @@
   `build` is a function of the view, the state and what it reads through the framework),
   [ADR-0405](ADR-0405-an-elements-view-independent-code-is-compiled-once.md) (code compiled per
   view type)
+- **Revised:** 2026-12-29: a model, a field of one and a read signal are `ViewValue` beside a
+  signal (ADR-0549 §2)
 - **Sources:** `flutter/flutter@493b58a7` (3.50.3)
   `packages/flutter/lib/src/widgets/framework.dart:384` (`Widget.canUpdate`: same runtime type
   and key), `:3607` (`Widget.operator ==` is `identical`) and `:4032` (`updateChild` skips a
@@ -117,7 +119,8 @@ pub trait ViewValue {
   `ViewValue`, compared element by element;
 - `Rc<T>` and `Arc<T>` of `ViewValue`, compared by pointer, so an `Rc<RefCell<_>>` or an
   `Rc<dyn Fn()>` is not one;
-- `Signal<T>`, by its slot;
+- `Signal<T>` and `Model<M>`, by the slot, and `Field<M, T>` and `ReadSignal<T>`, by the slot and
+  the fields they name (ADR-0549 §2);
 - `ValueKey<T>` of `ViewValue` (and `Clone + Hash + Eq`, as `ValueKey` asks).
 
 `#[derive(ViewValue)]` implements it for a struct or an enum whose every field is `ViewValue`.

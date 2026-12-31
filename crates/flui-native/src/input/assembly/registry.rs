@@ -604,6 +604,35 @@ impl ContactRegistry {
             .map(|open| &open.origin)
     }
 
+    /// The press in progress on `surface` nearest to `(x, y)`, in logical pixels, and no further
+    /// than `within`: what a platform means that names a place and no contact. `None` where two
+    /// are equally near, since either could be meant.
+    #[must_use]
+    pub fn press_near(
+        &self,
+        surface: NativeSurface,
+        (x, y): (f64, f64),
+        within: f64,
+    ) -> Option<PressId> {
+        let mut nearest: Option<(f64, Option<PressId>)> = None;
+        for contact in &self.contacts {
+            let (Some(press), Some((at, _))) = (&contact.press, contact.last_position) else {
+                continue;
+            };
+            let at = at.get();
+            let away = (at.x - x).hypot(at.y - y);
+            if contact.key.surface != surface || away > within || away.is_nan() {
+                continue;
+            }
+            match &mut nearest {
+                Some((least, _)) if away > *least => {}
+                Some((least, named)) if away == *least => *named = None,
+                _ => nearest = Some((away, Some(press.id))),
+            }
+        }
+        nearest?.1
+    }
+
     /// Whether any contact currently holds an active press sequence (`Down`
     /// without a matching `Up` or cancellation).
     #[must_use]

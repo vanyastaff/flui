@@ -614,6 +614,36 @@ fn the_originating_reading_lives_for_its_sequence() {
     assert_eq!(contacts.press_origin(second), Some(&again));
 }
 
+fn a_place_names_the_nearest_press_and_none_of_two_as_near() {
+    let surface = crate::input::assembly::NativeSurface(0);
+    let mut contacts = registry();
+    let mut press = |contact, (x, y): (f64, f64)| {
+        let at = touch(contact, PRESS, contact).at_device(x, y, DevicePixelRatio::ONE);
+        let PointerEvent::Down(down) = single(&decode(&mut contacts, &at).expect("valid")) else {
+            panic!("down")
+        };
+        down.press().expect("named")
+    };
+    let first = press(1, (10.0, 10.0));
+    let second = press(2, (30.0, 10.0));
+    for (at, within, named) in [
+        ((12.0, 10.0), 18.0, Some(first)),
+        ((25.0, 10.0), 18.0, Some(second)),
+        ((20.0, 10.0), 18.0, None),
+        ((10.0, 28.0), 18.0, Some(first)),
+        ((10.0, 28.5), 18.0, None),
+        ((f64::NAN, 10.0), 18.0, None),
+    ] {
+        assert_eq!(contacts.press_near(surface, at, within), named, "{at:?}");
+    }
+    let elsewhere = crate::input::assembly::NativeSurface(1);
+    assert_eq!(contacts.press_near(elsewhere, (10.0, 10.0), 18.0), None);
+    // A finger that came up is no press, wherever it was.
+    let up = touch(2, RELEASE, 5).at_device(30.0, 10.0, DevicePixelRatio::ONE);
+    decode(&mut contacts, &up).expect("valid");
+    assert_eq!(contacts.press_near(surface, (30.0, 10.0), 18.0), None);
+}
+
 fn a_hot_plugged_device_is_announced_and_retired() {
     let mut contacts = registry();
     let pen = PointerKind::Pen {
@@ -1685,6 +1715,10 @@ fn pointer_assembly_contracts() {
             (
                 "the_originating_reading_lives_for_its_sequence",
                 the_originating_reading_lives_for_its_sequence,
+            ),
+            (
+                "a_place_names_the_nearest_press_and_none_of_two_as_near",
+                a_place_names_the_nearest_press_and_none_of_two_as_near,
             ),
             (
                 "a_hot_plugged_device_is_announced_and_retired",

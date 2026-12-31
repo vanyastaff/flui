@@ -595,6 +595,20 @@ pub trait ElementBase: Any + 'static {
     /// run after this call returns.
     fn deactivate(&mut self, owner: &mut crate::ElementOwner<'_>);
 
+    /// Remembers that this element's deactivation ended a lookup of a
+    /// publishing element (ADR-0549 §1). The default forgets it: an element
+    /// without an `ElementCore` has no `did_change_dependencies` to run.
+    #[doc(hidden)]
+    fn note_lookups_ended(&mut self) {}
+
+    /// Whether this element's last deactivation ended a lookup, which the
+    /// answer forgets: its activation then runs `did_change_dependencies`
+    /// before its next build.
+    #[doc(hidden)]
+    fn take_lookups_ended(&mut self) -> bool {
+        false
+    }
+
     // ========================================================================
     // Update & Rebuild
     // ========================================================================

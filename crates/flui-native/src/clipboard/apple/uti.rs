@@ -77,7 +77,7 @@ pub(crate) fn one_uri<'a>(mime: &Mime, bytes: &'a [u8]) -> Option<(&'static str,
 const MEDIA_TYPE_PREFIX: &str = "dev.flui.media-type.";
 
 /// The identifier an item of a drag offers `media_type` under, which [`media_type_of`] reads back.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(apple_host, test))]
 #[must_use]
 pub(crate) fn item_type_of(media_type: &str) -> Cow<'static, str> {
     if let Some((_, uti)) = NAMED.iter().find(|(known, _)| *known == media_type) {

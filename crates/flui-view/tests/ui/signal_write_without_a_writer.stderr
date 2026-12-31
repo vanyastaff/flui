@@ -4,6 +4,14 @@ error[E0061]: this method takes 2 arguments but 1 argument was supplied
 7 |     let _ = count.set(1);
   |                   ^^^ - argument #1 of type `&_` is missing
   |
+note: the `set` call is resolved to the method in `flui_view::SignalWriteExt`, shadowing the methods of the same name on `flui_view::FieldWriteExt`
+ --> tests/ui/signal_write_without_a_writer.rs:7:19
+  |
+4 | use flui_view::prelude::*;
+  |     ------------------ `flui_view::SignalWriteExt` imported here
+...
+7 |     let _ = count.set(1);
+  |                   ^^^ refers to `flui_view::SignalWriteExt::set`
 note: method defined here
  --> src/reactive/mod.rs
   |
@@ -11,6 +19,11 @@ note: method defined here
 ...
   |     fn set<W: WriteTarget + ?Sized>(self, w: &W, value: T) -> Result<(), SignalError>;
   |        ^^^
+help: you might have meant to call the other method; you can use the fully-qualified path to call it explicitly
+  |
+7 -     let _ = count.set(1);
+7 +     let _ = <_ as harfrust::cache::AtomicStorage>::set(&count, 1);
+  |
 help: provide the argument
   |
 7 |     let _ = count.set(/* w */, 1);

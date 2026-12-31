@@ -13,12 +13,12 @@
 
 mod build_owner;
 mod dirty_queue;
+mod dirty_reasons;
 mod element_owner;
 mod external_build_inbox;
 mod global_key_registry;
 mod global_key_reservations;
 mod global_key_scope;
-mod inherited_dependencies;
 mod keep_alive;
 #[cfg(any(flui_dev_reload, feature = "testing"))]
 mod kept_image;
@@ -43,6 +43,7 @@ pub use global_key_scope::GlobalKeyScope;
 // ledger are implementation detail of the two owners: callers read them
 // through `BuildOwner`'s `element_for_global_key` / `take_global_key_diagnostics`,
 // never by naming the containers.
+pub(crate) use dirty_reasons::DirtyReasons;
 pub(crate) use global_key_registry::GlobalKeyRegistry;
 pub(crate) use global_key_reservations::GlobalKeyReservations;
 pub(crate) use global_key_scope::ScopedKeyOwner;
@@ -59,7 +60,7 @@ pub(crate) use unmount_hooks::UnmountHooks;
 pub use flui_foundation::RebuildReason;
 // Internal scheduling handle — `pub(crate)`: captured by `ElementCore` at mount,
 // no public consumer. See `ExternalBuildScheduler`.
-pub(crate) use build_owner::ExternalBuildScheduler;
+pub(crate) use build_owner::{BuildAdmission, ExternalBuildScheduler};
 pub use element_owner::ElementOwner;
 #[cfg(test)]
 pub(crate) use external_build_inbox::ExternalBuildInbox;

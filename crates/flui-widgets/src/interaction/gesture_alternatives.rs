@@ -24,7 +24,7 @@ use std::rc::{Rc, Weak};
 
 use flui_foundation::geometry::Offset;
 use flui_foundation::{ChangeNotifier, CreationSite};
-use flui_interaction::gesture::SequencedBranch;
+
 use flui_interaction::{
     events::{PointerEvent, PointerEventExt},
     focus::{FocusManager, FocusNode},
@@ -49,6 +49,7 @@ use super::actions::{
 use super::companion::{CompanionGap, CompanionLink, LinkedCompanions};
 use super::focus::Focus;
 use super::focus_ring::FocusRing;
+use super::held_menu::HeldMenu;
 use super::listener::Listener;
 use super::menu_entry::{Menu, MenuEntry, full_names, menu_items};
 use super::operation::{Availability, Operation};
@@ -466,7 +467,8 @@ impl fmt::Debug for MenuPresenter {
 /// The long press is the hold the long-press drags beneath the row succeed:
 /// a finger that opened the menu and then moves past the pan slop hands its
 /// contact to the drag under it, and the menu closes through
-/// [`dismiss`](Self::dismiss). A finger that moves with no such drag beneath
+/// [`dismiss`](Self::dismiss). Where the platform lifts the item for such a drag (iOS), the menu stays until
+/// the platform carries the item away. A finger that moves with no such drag beneath
 /// leaves the menu open.
 #[derive(Clone)]
 pub struct MenuSpec {
@@ -1093,7 +1095,7 @@ pub struct GestureAlternatives {
     child: Option<BoxedView>,
     /// The hold a menu's long press joins instead of composing its own: the
     /// widget's own long-press drag succeeds it.
-    hold: Option<Rc<SequencedBranch>>,
+    hold: Option<Rc<HeldMenu>>,
     #[view(site)]
     site: CreationSite,
 }
@@ -1171,7 +1173,7 @@ impl GestureAlternatives {
     /// Open the menu's long press as `hold`, whose successor the mounting
     /// widget's own long-press drag is, instead of composing a hold of its
     /// own. Ignored by visible controls.
-    pub(crate) fn hold(mut self, hold: Option<Rc<SequencedBranch>>) -> Self {
+    pub(crate) fn hold(mut self, hold: Option<Rc<HeldMenu>>) -> Self {
         self.hold = hold;
         self
     }
@@ -1317,7 +1319,7 @@ pub struct GestureAlternativesState {
     /// Whether the alternative is a menu, and the hold the view hands its
     /// long press.
     menu: bool,
-    given_hold: Option<Rc<SequencedBranch>>,
+    given_hold: Option<Rc<HeldMenu>>,
     /// The arena, settings and writer the long press is built against.
     policy: Option<(GesturePolicy, WriterSource)>,
     hold: Option<MenuHold>,
@@ -1342,11 +1344,11 @@ pub struct GestureAlternativesState {
 /// A menu's long press: a hold whose successors are the long-press drags
 /// beneath the row, and the recognizer built as that hold.
 struct MenuHold {
-    branch: Option<Rc<SequencedBranch>>,
+    held: Option<Rc<HeldMenu>>,
     recognizer: Rc<LongPressGestureRecognizer>,
     /// What the hold was built for: the arena handle and settings, and the
     /// hold the view handed it.
-    built_for: (GesturePolicy, Option<Rc<SequencedBranch>>),
+    built_for: (GesturePolicy, Option<Rc<HeldMenu>>),
 }
 
 impl fmt::Debug for GestureAlternativesState {
@@ -1387,10 +1389,10 @@ impl GestureAlternativesState {
             return;
         }
         let (arena, settings) = (policy.arena(), policy.settings());
-        let branch = match &self.given_hold {
-            Some(branch) => Some(Rc::clone(branch)),
-            None => match arena.sequenced() {
-                Ok(branch) => Some(Rc::new(branch)),
+        let held = match &self.given_hold {
+            Some(held) => Some(Rc::clone(held)),
+            None => match HeldMenu::try_new(arena) {
+                Ok(held) => Some(held),
                 Err(error) => {
                     tracing::warn!(
                         target: "flui.a11y",
@@ -1402,7 +1404,7 @@ impl GestureAlternativesState {
             },
         };
         let recognizer = menu_long_press(
-            branch.as_ref(),
+            held.as_ref(),
             arena,
             settings,
             &writer,
@@ -1411,7 +1413,7 @@ impl GestureAlternativesState {
         );
         self.hold_attachment.attach(&recognizer);
         let outgoing = self.hold.replace(MenuHold {
-            branch,
+            held,
             recognizer,
             built_for: (policy, self.given_hold.clone()),
         });
@@ -1421,7 +1423,7 @@ impl GestureAlternativesState {
     }
 }
 
-fn same_hold(a: Option<&Rc<SequencedBranch>>, b: Option<&Rc<SequencedBranch>>) -> bool {
+fn same_hold(a: Option<&Rc<HeldMenu>>, b: Option<&Rc<HeldMenu>>) -> bool {
     match (a, b) {
         (None, None) => true,
         (Some(a), Some(b)) => Rc::ptr_eq(a, b),
@@ -1429,32 +1431,39 @@ fn same_hold(a: Option<&Rc<SequencedBranch>>, b: Option<&Rc<SequencedBranch>>) -
     }
 }
 
-/// The menu's long press, built as the hold of `branch` (or, when the
+/// The menu's long press, built as the hold of `held` (or, when the
 /// composition was refused, as a plain member of `arena`): it opens the menu,
 /// and once the contact moves past the pan slop it hands the contact to the
 /// drag beneath and closes the menu.
 fn menu_long_press(
-    branch: Option<&Rc<SequencedBranch>>,
+    held: Option<&Rc<HeldMenu>>,
     arena: &GestureArena,
     settings: &GestureSettingsProvider,
     writer: &WriterSource,
     menu: &OpenerSlot,
     pressed: &Rc<RefCell<SmallVec<[PointerId; 2]>>>,
 ) -> Rc<LongPressGestureRecognizer> {
-    let hold_arena = branch.map_or_else(|| arena.clone(), |branch| branch.hold());
-    let (opener, open_writer) = (menu.clone(), writer.clone());
+    let hold_arena = held.map_or_else(|| arena.clone(), |held| held.hold());
+    let (menu, writer, opening) = (menu.clone(), writer.clone(), held.cloned());
     let mut builder = LongPressGestureRecognizer::builder(hold_arena)
         .settings(settings.clone())
         .allowed_devices(LONG_PRESS_DEVICES)
         .on_long_press_start(move |details: LongPressStartDetails| {
-            let open = opener.get();
-            open_writer.write_for_press(details.press, |ctx| {
+            let open = menu.get();
+            writer.write_for_press(details.press, |ctx| {
                 open(ctx, MenuCause::LongPress, Some(details.global_position));
             });
+            if let Some(held) = &opening {
+                let (menu, writer) = (menu.clone(), writer.clone());
+                held.opened(details.press, move || {
+                    if let Some(dismiss) = menu.dismiss() {
+                        writer.write(|ctx| dismiss(ctx));
+                    }
+                });
+            }
         });
-    if let Some(branch) = branch {
-        let (branch, settings, writer) = (Rc::clone(branch), settings.clone(), writer.clone());
-        let (menu, pressed) = (menu.clone(), Rc::clone(pressed));
+    if let Some(held) = held {
+        let (held, settings, pressed) = (Rc::clone(held), settings.clone(), Rc::clone(pressed));
         builder = builder.on_long_press_move_update(move |details: LongPressMoveUpdateDetails| {
             let moved = settings
                 .snapshot_for(details.kind)
@@ -1463,10 +1472,8 @@ fn menu_long_press(
                 return;
             }
             let contacts: SmallVec<[PointerId; 2]> = pressed.borrow().iter().copied().collect();
-            if contacts.into_iter().any(|pointer| branch.hand_off(pointer))
-                && let Some(dismiss) = menu.dismiss()
-            {
-                writer.write(|ctx| dismiss(ctx));
+            if contacts.into_iter().any(|pointer| held.hand_off(pointer)) {
+                held.close();
             }
         });
     }
@@ -1668,7 +1675,7 @@ impl GestureAlternatives {
                 let triggers = RawGestureDetector::new()
                     .recognizer(SecondaryClickTrigger(opener_slot.clone()))
                     .child(MenuHoldScope {
-                        hold: state.hold.as_ref().and_then(|hold| hold.branch.clone()),
+                        hold: state.hold.as_ref().and_then(|hold| hold.held.clone()),
                         child: decorated.boxed(),
                     });
                 (state.long_press(triggers), Some(OpenMenu(opener)))
@@ -2017,21 +2024,21 @@ fn forget_contact(pressed: &Weak<RefCell<SmallVec<[PointerId; 2]>>>, event: &Poi
 /// to the drag.
 #[derive(Clone)]
 pub(crate) struct MenuHoldScope {
-    hold: Option<Rc<SequencedBranch>>,
+    hold: Option<Rc<HeldMenu>>,
     child: BoxedView,
 }
 
 impl MenuHoldScope {
     /// The hold a long-press drag at `ctx` succeeds, if a context menu
     /// encloses it.
-    pub(crate) fn of(ctx: &dyn BuildContext) -> Option<Rc<SequencedBranch>> {
+    pub(crate) fn of(ctx: &dyn BuildContext) -> Option<Rc<HeldMenu>> {
         ctx.depend_on::<Self, _>(|scope| scope.hold.clone())
             .flatten()
     }
 }
 
 impl InheritedView for MenuHoldScope {
-    type Data = Option<Rc<SequencedBranch>>;
+    type Data = Option<Rc<HeldMenu>>;
     fn data(&self) -> &Self::Data {
         &self.hold
     }

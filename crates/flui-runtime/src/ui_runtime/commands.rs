@@ -385,6 +385,29 @@ impl UiCommandSender {
         })
     }
 
+    /// Enqueue a write of a model for the owner thread, as
+    /// [`send_signal_write`](Self::send_signal_write) does a signal's
+    /// (ADR-0549 §2): the same command, addressed by the sender's slot, and
+    /// `apply` receives the model attached on the owner thread and names the
+    /// field there, so a write of one field marks that field alone.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "cross-thread model write sender is wired before public runtime vending"
+        )
+    )]
+    pub(crate) fn send_model_write<M: flui_view::Observable>(
+        &self,
+        target: flui_view::ModelSender<M>,
+        mut apply: impl FnMut(flui_view::Model<M>, &mut flui_view::EventContext<'_>) + Send + 'static,
+    ) -> Result<(), CommandSendError> {
+        self.send(UiCommand::SignalWrite {
+            target: target.slot(),
+            apply: Box::new(move |ctx| apply(target.attach(), ctx)),
+        })
+    }
+
     /// Request a redraw of the UI runtime's presentation, coalesced: any number of pending
     /// requests collapse into one flag read by the owner at the next drain
     /// (the `needs_redraw` precedent — idempotent dirty marks).

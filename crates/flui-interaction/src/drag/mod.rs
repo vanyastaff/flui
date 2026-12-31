@@ -23,7 +23,9 @@
 
 mod context;
 mod cursor;
+mod escalation;
 mod item;
+mod lift;
 mod owner;
 mod receiver;
 mod requests;
@@ -36,6 +38,7 @@ pub use flui_platform::transfer::drag::{
     AllowedActions, DragError, DragReach, DragSessionKey, OsSessionPlan, ProcessNonce,
 };
 pub use item::{DragItem, DragRepresentation, LazyPayload};
+pub use lift::PreparedDrag;
 pub use owner::{
     DragHandle, DragObserver, DragOutcome, DragOwner, DragSession, DragStage, DragStart,
     MoveOutcome,

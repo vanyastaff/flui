@@ -48,6 +48,12 @@ impl WindowHandler for Counting {
     fn is_menu_entry_enabled(&self, _: flui_platform::menu::MenuEntryId) -> bool {
         false
     }
+    fn lift(
+        &self,
+        _: flui_foundation::PressId,
+    ) -> Option<flui_platform::transfer::drag::OsDragRequest> {
+        None
+    }
 
 fn popup_input(&self, _: flui_foundation::PopupId, _: flui_platform::PlatformInput) -> flui_platform::DispatchEventResult { flui_platform::DispatchEventResult::default() }
     fn popup(&self, _: flui_foundation::PopupId, _: flui_platform::popup::PopupEvent) {}

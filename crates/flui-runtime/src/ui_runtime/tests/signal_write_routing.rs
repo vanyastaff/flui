@@ -518,3 +518,91 @@ pub(crate) fn a_signal_of_one_window_is_not_writable_while_another_window_builds
         "the refusal ends with the build"
     );
 }
+
+/// A model of two fields, written from a worker thread.
+#[derive(Clone, PartialEq, flui_view::Observable)]
+struct Pair {
+    first: u32,
+    second: u32,
+}
+
+/// Reads one field of a [`Pair`] model in `build` and counts its builds.
+#[derive(Clone)]
+struct FieldReader {
+    field: flui_view::Field<Pair, u32>,
+    builds: Builds,
+}
+
+impl flui_view::View for FieldReader {
+    fn create_element(self: std::rc::Rc<Self>) -> flui_view::element::ElementKind {
+        flui_view::element::ElementKind::stateless(self)
+    }
+
+    /// The same field and counter is the same view: a parent's rebuild does not build it.
+    fn should_skip_rebuild(&self, prev: &Self) -> bool {
+        self.field == prev.field && Arc::ptr_eq(&self.builds, &prev.builds)
+    }
+}
+
+impl StatelessView for FieldReader {
+    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+        self.builds.fetch_add(1, Ordering::Relaxed);
+        SizedBox::square(f64::from(self.field.get(ctx)))
+    }
+}
+
+/// A write a worker sends to one field of a model runs on the owner thread and builds the
+/// reader of that field, and not the reader of the other field of the same model (ADR-0549 §2).
+pub(crate) fn a_field_written_from_a_worker_marks_that_field_alone() {
+    let ui_runtime = UiRuntime::for_test();
+    let id = ui_runtime.presentation_id();
+    let graph = graph_of(&ui_runtime, id);
+    let model = graph.model(Pair {
+        first: 1,
+        second: 1,
+    });
+    let (of_first, of_second) = (builds(), builds());
+    let readers = flui_widgets::Row::new((
+        FieldReader {
+            field: model.field(Pair::FIELD_FIRST),
+            builds: Arc::clone(&of_first),
+        },
+        FieldReader {
+            field: model.field(Pair::FIELD_SECOND),
+            builds: Arc::clone(&of_second),
+        },
+    ));
+    ui_runtime
+        .attach_root_widget_to_for_test(id, &readers)
+        .expect("the root attaches");
+    let mut backend = ScriptedSink::always_presents();
+    ui_runtime.render_frame(&mut backend);
+    assert_eq!((count(&of_first), count(&of_second)), (1, 1));
+
+    let sender = ui_runtime.command_sender();
+    let target = model.detach();
+    let (tx, rx) = mpsc::channel::<Result<(), SignalError>>();
+    std::thread::spawn(move || {
+        sender
+            .send_model_write(target, move |model, ctx| {
+                tx.send(model.field(Pair::FIELD_FIRST).set(ctx, 7))
+                    .expect("test receiver alive");
+            })
+            .expect("send");
+    })
+    .join()
+    .expect("the worker sent its write");
+    assert_eq!(ui_runtime.drain_commands().invoked, 1);
+    assert_eq!(rx.try_recv().expect("the write ran"), Ok(()));
+    assert_eq!(
+        model.peek(&graph, |pair| (pair.first, pair.second)),
+        Ok((7, 1))
+    );
+
+    ui_runtime.render_frame(&mut backend);
+    assert_eq!(
+        (count(&of_first), count(&of_second)),
+        (2, 1),
+        "the reader of the written field builds; the reader of the other does not"
+    );
+}

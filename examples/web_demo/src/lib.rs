@@ -123,6 +123,12 @@ impl WindowHandler for ConsoleLog {
     fn is_menu_entry_enabled(&self, _: flui_platform::menu::MenuEntryId) -> bool {
         false
     }
+    fn lift(
+        &self,
+        _: flui_foundation::PressId,
+    ) -> Option<flui_platform::transfer::drag::OsDragRequest> {
+        None
+    }
 
     fn popup_input(
         &self,

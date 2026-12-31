@@ -1,10 +1,51 @@
-//! The owned handle that lets an out-of-frame listener enqueue a rebuild on the owner.
+//! The owned handles that admit build input on a build owner: [`BuildAdmission`], which a signal
+//! write and a published value's change pass through, and [`ExternalBuildScheduler`], which lets
+//! an out-of-frame listener enqueue a rebuild.
 
 use super::super::external_build_inbox::ExternalBuildInbox;
 use super::BuildOwner;
 use crate::owner::RebuildReason;
 use flui_foundation::{ElementId, RebuildReasons};
 use std::sync::Arc;
+
+/// The inbox and the frame hook of one build owner, as a reactive graph holds them: it admits
+/// build input accepted on the owner thread, and has no way to queue an element (ADR-0549 §1).
+#[derive(Clone)]
+pub(crate) struct BuildAdmission {
+    inbox: Arc<ExternalBuildInbox>,
+    /// Frame-request hook (the binding's `on_build_scheduled`). `None` in headless tests, which
+    /// drive `build_scope` directly.
+    request_frame: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl BuildAdmission {
+    pub(crate) fn new(
+        inbox: Arc<ExternalBuildInbox>,
+        request_frame: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Self {
+        Self {
+            inbox,
+            request_frame,
+        }
+    }
+
+    /// Build input was accepted on the owner thread: the premise moves, and a frame is asked
+    /// for when `fresh` or when a wake is still owed. A failing wake is contained: the input
+    /// stays pending and the wake owed.
+    pub(crate) fn admitted(&self, fresh: bool) {
+        self.inbox.note_local_admission();
+        self.inbox
+            .request_frame_contained(fresh, self.request_frame.as_deref());
+    }
+}
+
+impl std::fmt::Debug for BuildAdmission {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BuildAdmission")
+            .field("has_request_frame", &self.request_frame.is_some())
+            .finish_non_exhaustive()
+    }
+}
 
 /// A cloneable, owned handle that lets a listener callback — an animation tick
 /// fired *outside* any frame, with no `&mut BuildOwner` in scope — enqueue an
@@ -28,19 +69,11 @@ use std::sync::Arc;
 /// schedule and the absorb can change it.
 #[derive(Clone)]
 pub(crate) struct ExternalBuildScheduler(
-    /// One allocation for all of an owner's: every element keeps this handle.
-    Arc<Channel>,
+    /// One allocation for all of an owner's: every element keeps this handle. The shared inbox
+    /// drained by `build_scope`, one accumulated cause set per element, and the frame-request
+    /// hook, so a tick between frames asks the platform for a new frame.
+    Arc<BuildAdmission>,
 );
-
-struct Channel {
-    /// Shared inbox drained by `build_scope`; one accumulated cause set per
-    /// element.
-    inbox: Arc<ExternalBuildInbox>,
-    /// Frame-request hook (`BuildOwner::set_on_build_scheduled`), so a tick
-    /// between frames asks the platform for a new frame. `None` in headless
-    /// tests, which drive `build_scope` directly.
-    request_frame: Option<Arc<dyn Fn() + Send + Sync>>,
-}
 
 impl ExternalBuildScheduler {
     pub(crate) fn is_active(&self) -> bool {
@@ -88,10 +121,7 @@ impl ExternalBuildScheduler {
         inbox: Arc<ExternalBuildInbox>,
         request_frame: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Self {
-        Self(Arc::new(Channel {
-            inbox,
-            request_frame,
-        }))
+        Self(Arc::new(BuildAdmission::new(inbox, request_frame)))
     }
 }
 
@@ -108,11 +138,12 @@ impl std::fmt::Debug for ExternalBuildScheduler {
 }
 
 impl BuildOwner {
-    /// The owner's [`ExternalBuildScheduler`], over its shared inbox and frame-request hook.
-    ///
-    /// [`ElementOwner::external_scheduler`](super::super::ElementOwner::external_scheduler) lends the
-    /// same one, so there is exactly one inbox and one frame-request path.
-    pub(crate) fn external_scheduler(&self) -> ExternalBuildScheduler {
-        self.scheduler.clone()
+    /// The [`BuildAdmission`] the owner's reactive graph holds: the inbox and frame hook of the
+    /// owner's [`ExternalBuildScheduler`], which
+    /// [`ElementOwner::external_scheduler`](super::super::ElementOwner::external_scheduler) lends, so
+    /// there is exactly one inbox and one frame-request
+    /// path.
+    pub(crate) fn build_admission(&self) -> BuildAdmission {
+        BuildAdmission::clone(&self.scheduler.0)
     }
 }

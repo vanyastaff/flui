@@ -555,7 +555,7 @@ mod tests {
     use flui_foundation::{ElementId, RebuildReason};
 
     use super::*;
-    use crate::owner::{ExternalBuildInbox, ExternalBuildScheduler};
+    use crate::owner::{BuildAdmission, ExternalBuildInbox};
     use crate::reactive::SignalWriteExt;
 
     static_assertions::assert_impl_all!(WriterSource: Clone);
@@ -566,14 +566,8 @@ mod tests {
     fn graph_with_inbox() -> (Reactive, Arc<ExternalBuildInbox>) {
         let inbox = Arc::new(ExternalBuildInbox::default());
         let reactive = Reactive::new();
-        reactive.set_scheduler(ExternalBuildScheduler::from_parts(Arc::clone(&inbox), None));
+        reactive.set_admission(BuildAdmission::new(Arc::clone(&inbox), None));
         (reactive, inbox)
-    }
-
-    fn scheduled(inbox: &ExternalBuildInbox) -> Vec<ElementId> {
-        let mut ids: Vec<_> = inbox.ids_for_test();
-        ids.sort();
-        ids
     }
 
     #[test]
@@ -583,19 +577,19 @@ mod tests {
         let b = r.signal(2u32);
         let e1 = ElementId::new(1);
         let e2 = ElementId::new(2);
-        r.register_element_reader(a.slot(), e1);
-        r.register_element_reader(b.slot(), e2);
+        r.read_in_build(e1, &[a.slot()]);
+        r.read_in_build(e2, &[b.slot()]);
         let source = WriterSource::new(r.clone());
 
         assert_eq!(source.write(|ctx| a.set(ctx, 10)), Ok(()));
 
-        assert_eq!(scheduled(&inbox), vec![e1]);
-        assert!(
-            inbox
-                .get(e1)
-                .expect("e1 is queued")
-                .contains(RebuildReason::SignalChange)
+        assert!(inbox.ids_for_test().is_empty(), "a write queues no id");
+        let woken = r.woken();
+        assert_eq!(
+            woken.iter().map(|(reader, _)| *reader).collect::<Vec<_>>(),
+            vec![e1]
         );
+        assert!(woken[0].1.contains(RebuildReason::SignalChange));
         assert_eq!(a.peek(&r, |v| *v), Ok(10));
     }
 
@@ -611,7 +605,7 @@ mod tests {
         let building = ElementId::new(42);
         second.begin_element_build(building);
         let outcome = source.write(|ctx| source.check_context(ctx));
-        second.end_element_build(building, true);
+        second.end_element_build(building);
 
         assert_eq!(
             outcome,

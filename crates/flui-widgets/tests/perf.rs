@@ -85,6 +85,8 @@ use flui_widgets::{
 mod gradient_text;
 #[path = "perf/long_field.rs"]
 mod long_field;
+#[path = "perf/setting_readers.rs"]
+mod setting_readers;
 
 #[path = "perf/wheel_scroll.rs"]
 mod wheel_scroll;

@@ -182,7 +182,8 @@ pub enum Ran {
     },
     /// A signal took a value.
     Write {
-        /// How many elements read the signal.
+        /// How many elements hold an edge to the written source, whatever field each reads
+        /// (ADR-0549 §4).
         readers: usize,
     },
     /// A view was built again for a cause of its own.

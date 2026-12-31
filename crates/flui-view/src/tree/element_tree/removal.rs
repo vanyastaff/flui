@@ -95,7 +95,6 @@ impl ElementTree {
     }
     /// Forget what the element read and held, now that it leaves for good.
     fn release_reads(dependent: ElementId, owner: &mut crate::ElementOwner<'_>) {
-        owner.inherited_dependencies.unmount(dependent);
         owner.clear_pending_dependency_change(dependent);
         // A keep-alive lease normally releases through its own `Drop` when the
         // holder's state drops. An element can be torn down without that
@@ -107,7 +106,8 @@ impl ElementTree {
         // held child any more. A hold is resolved from its holder when eviction
         // asks, so an unmounted child simply stops being resolved to.
         owner.keep_alive.forget_holder(dependent);
-        // Last: a signal value of the element is dropped here, and may panic.
+        // Last: its edges leave the ledger, the sources it owns (its signals, and the source it
+        // publishes through) are released, and a signal value dropped here may panic.
         owner.release_reactive(dependent);
     }
 

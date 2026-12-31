@@ -4,7 +4,7 @@
 //! come from different `macro_rules!` contexts.
 
 use flui_foundation::ValueKey;
-use flui_view::{InheritedData, View};
+use flui_view::{Observable, View};
 
 mod shadowed {
     use flui_view::prelude::*;
@@ -35,6 +35,12 @@ mod shadowed {
             flui_view::ErrorView::new("a keyed view beside its own `core`")
         }
     }
+
+    // The generated constants, `changed_fields` and accessor trait name `core`.
+    #[derive(Clone, PartialEq, Observable)]
+    pub(super) struct Shade {
+        pub(super) tone: u32,
+    }
 }
 
 #[test]
@@ -52,7 +58,7 @@ fn a_view_derives_in_a_module_with_its_own_std_and_core() {
 // as plain tokens, come from its caller.
 macro_rules! provider {
     ($name:ident { $($field:ident : $ty:ty),* }) => {
-        #[derive(Clone, InheritedData)]
+        #[derive(Clone, PartialEq, Observable)]
         struct $name {
             $($field: $ty),*
         }
@@ -94,12 +100,22 @@ fn a_derive_reads_fields_a_macro_rules_caller_wrote() {
         accent: 1,
         surface: 3,
     };
-    let changed = after.field_mask_diff(&before);
-    assert!(changed.intersects(Palette::FIELD_SURFACE));
-    assert!(!changed.intersects(Palette::FIELD_ACCENT));
+    let changed = after.changed_fields(&before);
+    assert!(changed.intersects(Palette::FIELD_SURFACE.mask()));
+    assert!(!changed.intersects(Palette::FIELD_ACCENT.mask()));
 
     let row: std::rc::Rc<dyn View> = std::rc::Rc::new(MacroRow {
         row_key: ValueKey::new(3),
     });
     assert!(row.key().is_some());
+}
+
+#[test]
+fn a_model_derives_in_a_module_with_its_own_std_and_core() {
+    let before = shadowed::Shade { tone: 1 };
+    let after = shadowed::Shade { tone: 2 };
+    assert_eq!(
+        after.changed_fields(&before),
+        shadowed::Shade::FIELD_TONE.mask()
+    );
 }

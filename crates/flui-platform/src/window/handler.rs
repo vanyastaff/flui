@@ -8,11 +8,12 @@
 //! [`WindowState`](crate::WindowState) snapshot when
 //! [`state_changed`](WindowHandler::state_changed) says it moved.
 
-use flui_foundation::{NativeViewId, PopupId};
+use flui_foundation::{NativeViewId, PopupId, PressId};
 
 use crate::menu::{MenuBarEvent, MenuEntryId};
 use crate::native_view::NativeViewEvent;
 use crate::popup::{PopupEvent, PopupSurfaceChange};
+use crate::transfer::drag::OsDragRequest;
 use crate::{DispatchEventResult, FrameRequest, PlatformInput};
 
 /// What a [`WindowHandler`] answers when its window is asked to close.
@@ -195,6 +196,15 @@ pub trait WindowHandler {
     /// opens, so the answer is not queued: it is no while the application runs
     /// a handler, and for an entry the window does not have.
     fn is_menu_entry_enabled(&self, id: MenuEntryId) -> bool;
+
+    /// The platform's own gesture for dragging completed on `press`. The request of
+    /// the drag that leaves with it, or `None`, which leaves the press as it was.
+    ///
+    /// Asked by a host whose sessions start
+    /// [`AtLift`](crate::transfer::drag::OsDragStart::AtLift), inside the platform's
+    /// call and so never queued: the answer is `None` while the application runs a
+    /// handler, and while the window's pointer input waits for a frame.
+    fn lift(&self, press: PressId) -> Option<OsDragRequest>;
 
     /// Native view `id` of this window was made, is seen or not, or says something
     /// ([`WindowCommand::NativeView`](crate::WindowCommand::NativeView), ADR-0577 §5).

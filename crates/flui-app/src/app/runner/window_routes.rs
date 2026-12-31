@@ -31,7 +31,7 @@
 //! another route, close the window or open one.
 
 use flui_foundation::panic::catch;
-use flui_foundation::{NativeViewId, PopupId};
+use flui_foundation::{NativeViewId, PopupId, PressId};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
@@ -39,6 +39,7 @@ use std::rc::{Rc, Weak};
 use flui_platform::menu::{MenuBarEvent, MenuEntryId};
 use flui_platform::native_view::NativeViewEvent;
 use flui_platform::popup::{PopupEvent, PopupSurfaceChange};
+use flui_platform::transfer::drag::OsDragRequest;
 use flui_platform::{
     CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, PlatformWindow,
     SurfaceChange, WindowHandler, WindowId,
@@ -194,6 +195,7 @@ pub(crate) struct WindowRoutes {
     native_view: Slot<(NativeViewId, NativeViewEvent), ()>,
     menu_bar: Slot<MenuBarEvent, ()>,
     menu_entry: Slot<MenuEntryId, bool>,
+    lift: Slot<PressId, Option<OsDragRequest>>,
     held: RefCell<Held>,
 }
 
@@ -478,6 +480,11 @@ impl WindowRoutes {
         self.deliver_held_menu_bar();
     }
 
+    /// Route the question for the drag of a press the platform lifts.
+    pub(crate) fn route_lift(&self, route: impl FnMut(PressId) -> Option<OsDragRequest> + 'static) {
+        self.lift.set(Box::new(route));
+    }
+
     fn deliver_held_menu_bar(&self) {
         while self.menu_bar.is_set() {
             let next = self.held.borrow_mut().menu_bar.pop_front();
@@ -599,6 +606,10 @@ impl WindowHandler for WindowRoutes {
         })
     }
 
+    fn lift(&self, press: PressId) -> Option<OsDragRequest> {
+        contained(None, "window lift", || self.lift.call(press).flatten())
+    }
+
     fn back_requested(&self) {
         contained((), "window back request", || {
             self.held
@@ -713,6 +724,7 @@ pub(crate) struct Jammed<'a> {
     _native_view: std::cell::RefMut<'a, Option<Route<(NativeViewId, NativeViewEvent), ()>>>,
     _menu_bar: std::cell::RefMut<'a, Option<Route<MenuBarEvent, ()>>>,
     _menu_entry: std::cell::RefMut<'a, Option<Route<MenuEntryId, bool>>>,
+    _lift: std::cell::RefMut<'a, Option<Route<PressId, Option<OsDragRequest>>>>,
     _held: std::cell::RefMut<'a, Held>,
 }
 
@@ -734,6 +746,7 @@ impl WindowRoutes {
             _native_view: self.native_view.0.borrow_mut(),
             _menu_bar: self.menu_bar.0.borrow_mut(),
             _menu_entry: self.menu_entry.0.borrow_mut(),
+            _lift: self.lift.0.borrow_mut(),
             _held: self.held.borrow_mut(),
         }
     }

@@ -56,6 +56,8 @@ pub(super) struct CachedPointerRoute {
     /// Last accepted measured contact timestamp, retained for lifecycle
     /// cancellation that has no new platform timestamp of its own.
     pub(super) time: EventTime,
+    /// The press the host named this contact by, for a platform that asks about it.
+    pub(super) press: Option<flui_foundation::PressId>,
     /// The contact's tap record, `None` when no live region heard its down (ADR-0424 §3).
     pub(super) tap: Option<Rc<TapContact>>,
 }
@@ -278,6 +280,17 @@ impl PointerSequences {
             .get(&pointer)
             .filter(|cached| cached.sequence == sequence)
             .map(|cached| Rc::clone(&cached.capture))
+    }
+
+    /// The live contact of the press a host named `press`.
+    pub(super) fn contact_of_press(&self, press: flui_foundation::PressId) -> Option<PointerId> {
+        let retiring = self.retiring.borrow();
+        self.routes
+            .borrow()
+            .values()
+            .find(|cached| cached.press == Some(press))
+            .map(|cached| cached.pointer.id)
+            .filter(|pointer| !retiring.contains(pointer))
     }
 
     pub(super) fn release_requested(&self, pointer: PointerId) -> bool {

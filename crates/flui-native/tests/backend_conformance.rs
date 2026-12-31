@@ -495,7 +495,7 @@ fn uikit() -> Profile {
         names_devices: false,
         capabilities: input_availability::ios(),
         haptics: Some(HapticsTable::UiKit),
-        drag: None,
+        drag: Some(input_availability::IOS_DRAG_START),
         keys: None,
         ime: Ime::UiKit,
         journal: Backend::UiKit,
@@ -588,27 +588,6 @@ fn wayland() -> Profile {
         keys: Some(KeyDecoder::Xkb),
         ime: Ime::TextInputV3,
         journal: Backend::Wayland,
-    }
-}
-
-/// `profile` once its backend starts OS drag sessions at `start`.
-fn with_os_drag(profile: Profile, start: OsDragStart) -> Profile {
-    let c = profile.capabilities;
-    Profile {
-        drag: Some(start),
-        capabilities: InputCapabilities::builder()
-            .pen(c.pen())
-            .precise_scroll(c.precise_scroll())
-            .trackpad_gestures(c.trackpad_gestures())
-            .touchpad_hold(c.touchpad_hold())
-            .touchpad_swipe(c.touchpad_swipe())
-            .system_gesture_exclusion(c.input_region(InputRegionKind::SystemGestureExclusion))
-            .window_move(c.input_region(InputRegionKind::WindowMove))
-            .window_resize(c.input_region(InputRegionKind::WindowResize(ResizeEdge::Top)))
-            .caption_buttons(c.input_region(InputRegionKind::CaptionButton(CaptionButton::Close)))
-            .outgoing_drag(Availability::Native)
-            .build(),
-        ..profile
     }
 }
 
@@ -1271,8 +1250,8 @@ impl BackendUnderTest for SharedAssembly {
         let declared = self.profile.drag?;
         let timing = if self.faulty(Fault::WrongDragTiming) {
             match declared {
-                OsDragStart::OnLeavingWindow => OsDragStart::AtStart { eager_data: false },
-                OsDragStart::AtStart { .. } => OsDragStart::OnLeavingWindow,
+                OsDragStart::OnLeavingWindow => OsDragStart::AtStart,
+                OsDragStart::AtLift | OsDragStart::AtStart => OsDragStart::OnLeavingWindow,
             }
         } else {
             declared
@@ -1991,16 +1970,6 @@ pub(crate) fn wayland_window_conforms() {
     flui_testing::window_commands::AdmitAndApply::close_for_cleanup(&*window);
 }
 
-fn uikit_os_drag_conforms() {
-    assert_backend_conforms(&mut SharedAssembly::new(uikit_os_drag()));
-}
-
-/// UIKit once its native drag session lands, at lift. The web starts its HTML
-/// drag at `dragstart`; Win32 its OLE session when the pointer leaves the window.
-fn uikit_os_drag() -> Profile {
-    with_os_drag(uikit(), input_availability::IOS_DRAG_START)
-}
-
 #[test]
 fn every_backend_passes_the_conformance_table() {
     super::run_table(
@@ -2019,7 +1988,6 @@ fn every_backend_passes_the_conformance_table() {
             ("web", web_decoders_conform),
             ("wayland", wayland_decoders_conform),
             ("native x11", x11_decoder_conforms),
-            ("uikit with OS drag", uikit_os_drag_conforms),
         ],
     );
 }
@@ -2221,7 +2189,7 @@ const BROKEN: &[BrokenRow] = &[
     (
         "outgoing_drag_is_delivered_as_claimed",
         Fault::OverclaimedDrag,
-        uikit,
+        android_without_view,
     ),
     (
         "a_drag_source_starts_when_the_backend_declares",
@@ -2231,7 +2199,12 @@ const BROKEN: &[BrokenRow] = &[
     (
         "an_at_start_backend_never_escalates_mid_drag",
         Fault::WrongDragTiming,
-        uikit_os_drag,
+        web,
+    ),
+    (
+        "a_lifting_backend_starts_its_session_at_the_lift_alone",
+        Fault::WrongDragTiming,
+        uikit,
     ),
     (
         "start_decision_includes_sibling_presentation_with_identity_only_offer",

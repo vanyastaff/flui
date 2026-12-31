@@ -30,7 +30,9 @@ use crate::owner::window_delivery::WindowDelivery;
 
 mod source;
 
-use source::{DragSession, OwnDrag, WindowDragSource};
+use source::{DragSession, WindowDragSource};
+
+use super::session::OwnDrag;
 
 /// The type every drag of FLUI carries and every view takes, so that a view hears a drag that offers
 /// nothing but media types of an application's own.

@@ -201,6 +201,10 @@ pub(crate) trait ViewTouches {
     /// pointer, at the place it rests.
     fn locked_motion(&mut self, delta: (f64, f64)) -> Vec<PlatformInput>;
 
+    /// The press in progress nearest to the view point `at`, near enough to be the one UIKit means
+    /// there; `None` where two are equally near.
+    fn press_near(&self, at: (f64, f64)) -> Option<flui_foundation::PressId>;
+
     /// What a hardware keyboard `press` in `phase` says, with the HID usage of
     /// its key; `None` for a press no keyboard sent (remote, volume), which
     /// has no `UIKey`.

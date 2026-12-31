@@ -676,12 +676,16 @@ struct DeactivateCounter {
     armed: Rc<Cell<bool>>,
     deactivated: Rc<Cell<u32>>,
     disposed: Rc<Cell<u32>>,
+    built: Rc<Cell<u32>>,
+    told: Rc<Cell<u32>>,
 }
 
 struct DeactivateCounterState {
     armed: Rc<Cell<bool>>,
     deactivated: Rc<Cell<u32>>,
     disposed: Rc<Cell<u32>>,
+    built: Rc<Cell<u32>>,
+    told: Rc<Cell<u32>>,
 }
 
 impl StatefulView for DeactivateCounter {
@@ -692,17 +696,24 @@ impl StatefulView for DeactivateCounter {
             armed: self.armed.clone(),
             deactivated: self.deactivated.clone(),
             disposed: self.disposed.clone(),
+            built: self.built.clone(),
+            told: self.told.clone(),
         }
     }
 }
 
 impl ViewState<DeactivateCounter> for DeactivateCounterState {
     fn build(&self, _view: &DeactivateCounter, ctx: &dyn BuildContext) -> impl IntoView {
+        self.built.set(self.built.get() + 1);
         // Register as a dependent of `CountProvider` — the panic below must
         // not leave a stale entry among the provider's dependents once this
         // element is parked.
         let _ = ctx.depend_on::<CountProvider, ()>(|_| ());
         PlainLeaf.boxed()
+    }
+
+    fn did_change_dependencies(&mut self, _ctx: &dyn LifecycleContext) {
+        self.told.set(self.told.get() + 1);
     }
 
     fn deactivate(&mut self) {
@@ -744,11 +755,15 @@ pub(crate) fn a_deactivate_panic_is_contained_and_the_element_is_still_parked_in
     let armed = Rc::new(Cell::new(true));
     let deactivated = Rc::new(Cell::new(0u32));
     let disposed = Rc::new(Cell::new(0u32));
+    let built = Rc::new(Cell::new(0u32));
+    let told = Rc::new(Cell::new(0u32));
     let counter = DeactivateCounter {
         key: key.clone(),
         armed,
         deactivated: deactivated.clone(),
         disposed: disposed.clone(),
+        built: built.clone(),
+        told: told.clone(),
     };
 
     let sibling_build_calls = Rc::new(Cell::new(0u32));
@@ -839,9 +854,15 @@ pub(crate) fn a_deactivate_panic_is_contained_and_the_element_is_still_parked_in
     );
 
     // The provider no longer lists the parked element as a dependent:
-    // `deactivate_subtree` releases inherited edges before calling
-    // `ElementBase::deactivate`, so a provider update after the panic must
-    // not reschedule it.
+    // `deactivate_subtree` ends its lookups before calling
+    // `ElementBase::deactivate`, so a provider update after the panic does
+    // not wake it.
+    assert!(
+        !owner
+            .inherited_dependents(provider_id)
+            .contains(&deactivate_id),
+        "the provider no longer lists the parked element as a dependent"
+    );
     let provider_v2 = CountProvider {
         value: 2,
         child: Row {
@@ -849,17 +870,19 @@ pub(crate) fn a_deactivate_panic_is_contained_and_the_element_is_still_parked_in
         }
         .boxed(),
     };
+    let (built_before, told_before) = (built.get(), told.get());
     tree.update(provider_id, &provider_v2, &mut owner.element_owner_mut());
-    assert_eq!(
-        owner.dirty_count(),
-        0,
-        "a provider update after the panic must not reschedule the parked element"
-    );
+    owner.build_scope(&mut tree);
     assert!(
         !owner
-            .element_owner_mut()
-            .has_pending_dependency_change(deactivate_id),
-        "the provider no longer lists the parked element as a dependent"
+            .inherited_dependents(provider_id)
+            .contains(&deactivate_id),
+        "the update lists no parked dependent"
+    );
+    assert_eq!(
+        (built.get(), told.get()),
+        (built_before, told_before),
+        "the drain after the update runs neither the build nor the hook of the parked element"
     );
 
     // Reintroduce the same key before finalization: this is the same-frame
