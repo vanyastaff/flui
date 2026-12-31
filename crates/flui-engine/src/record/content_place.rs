@@ -93,6 +93,58 @@ pub(crate) fn place_contents(
     end
 }
 
+/// [`place_contents`] with nothing joined: each content is drawn where it stands, in passes of its own, and shown by
+/// a segment that holds its quads alone. The filters of a layer stay passes.
+#[cfg(all(test, feature = "testing"))]
+pub(crate) fn place_apart(
+    items: &mut Vec<DrawItem>,
+    held: Range<usize>,
+    on: Onto,
+    pool: &mut SegmentPool,
+    next: &mut u32,
+) -> usize {
+    let after = items.split_off(held.end);
+    for mut item in items.split_off(held.start) {
+        let quads = match &item {
+            DrawItem::OpacityLayer(layer) => layer.placed_quads(on),
+            DrawItem::Filter(filter) => filter.placed_quads(on),
+            DrawItem::PathShadow(shadow) => shadow.placed_quads(on),
+            DrawItem::Spatial(op) => op.placed_quads(on),
+            DrawItem::Segment(_) | DrawItem::Backdrop(_) => None,
+        };
+        let Some(quads) = quads else {
+            items.push(item);
+            continue;
+        };
+        let content = ShownContent(*next);
+        *next += 1;
+        match &mut item {
+            DrawItem::OpacityLayer(layer) => layer.shown_as.push(content),
+            DrawItem::Filter(filter) => filter.shown_as = Some(content),
+            DrawItem::PathShadow(shadow) => {
+                shadow.shown_as = Some(ShownShadow {
+                    content,
+                    sheet: content,
+                    output: quads.first().map(|quad| quad.output),
+                });
+            }
+            DrawItem::Spatial(op) => op.shown_as = Some(content),
+            DrawItem::Segment(_) | DrawItem::Backdrop(_) => {}
+        }
+        items.push(item);
+        if quads.is_empty() {
+            continue;
+        }
+        let mut segment = pool.successor(crate::record::budget::RecordingBudget::default_frame());
+        let is_shown = segment.show_contents(&[ShownQuads { content, quads }], false);
+        assert!(is_shown, "an empty segment has room for one content");
+        items.push(DrawItem::Segment(segment.seal_boxed()));
+    }
+    let end = items.len();
+    items.extend(after);
+    end
+}
+
 /// How many samples the draws of a segment ask of its pass. All of a pass has as many, and none of one
 /// at four samples is told apart by depth (ADR-0454 §3), so what asks for one stays out of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

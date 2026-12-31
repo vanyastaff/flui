@@ -1097,7 +1097,7 @@ fn a_material_clips_where_its_fill_ends_off_the_grid() {
 /// pill covers a part of the row above its fill: pixel (38, 10) reads 96 of
 /// green where this expects 0.
 /// ```diff
-/// /crates/flui-painting/src/paint/path.rs
+/// /crates/flui-painting/src/paint/path/shape.rs
 /// +            Self::RRect(rrect) if 2.0 * rrect.top_left.y > rrect.translate_offset(offset).height() => Self::None,
 ///              Self::RRect(rrect) => Self::RRect(rrect.translate_offset(offset)).fitted(),
 /// ```
@@ -1331,7 +1331,7 @@ fn a_screen_of_rectangular_materials_is_one_pass() {
 /// tessellated into a four-sample pass (`multisample_passes == 1`) where
 /// this expects none.
 /// ```diff
-/// /crates/flui-painting/src/paint/path.rs
+/// /crates/flui-painting/src/paint/path/shape.rs
 /// -        Self::of_shape(ShapeHint::RRect(rrect).fitted())
 /// +        let mut path = Self::of_shape(ShapeHint::RRect(rrect).fitted());
 /// +        if 2.0 * rrect.top_left.y > rrect.height() {

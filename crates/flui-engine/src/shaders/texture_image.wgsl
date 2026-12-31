@@ -97,7 +97,8 @@ fn ranged(in: VertexOutput, points: Points, color: vec4<f32>) -> vec4<f32> {
     return select(shown, alpha, (in.read & READ_ALPHA_ONLY) != 0u);
 }
 
-fn sampledImage(in: VertexOutput) -> vec4<f32> {
+// `sampledImage` before its tint.
+fn sampledTexel(in: VertexOutput) -> vec4<f32> {
     // wgsl-uniformity: the derivatives are taken here, before the first branch
     // on the per-instance read, which is not uniform; Tint refuses a derivative
     // under it even where naga accepts one.
@@ -123,7 +124,11 @@ fn sampledImage(in: VertexOutput) -> vec4<f32> {
     if ((in.read & READ_RANGED) != 0u) {
         color = ranged(in, points, color);
     }
-    return filterSampledImage(color) * in.tint;
+    return filterSampledImage(color);
+}
+
+fn sampledImage(in: VertexOutput) -> vec4<f32> {
+    return sampledTexel(in) * in.tint;
 }
 
 fn folded_image(in: VertexOutput) -> vec4<f32> {

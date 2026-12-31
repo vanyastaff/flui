@@ -12,7 +12,7 @@
 - **Revised:** 2026-12-30: §4, the noise of a gradient does not depend on the target, and layers under a camera and pictures
   under a map share the passes of the blurs, and so do the layers, filters and shadows inside layers that share a target,
   the picture of a 3D scene is drawn in the pass of the page, and so is what a mask cuts, and a draw under a mode that
-  reads what is under it is a layer of that draw
+  reads what is under it is a layer of that draw, and so is a program that masks a layer under such a mode
 - **Superseded-by:**
   - [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for the SSAA tile it counts among the pool paths and the targets the graph needs: the tile is deleted, and the multisample attachments are held by a cache of their own, outside the graph (ADR-0454 §3)
   - [ADR-0458](ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md) for §1's owner of `FrameGraph` only: `replay::ReplayResources`, owned by `FramePainter` beside `GpuResources`, replaces `GpuResources` (ADR-0458 §3 M12)
@@ -160,16 +160,14 @@ of the quads join like others
 ([ADR-0488](ADR-0488-a-sealed-segment-draws-each-run-with-the-last-of-its-kind-when-it-meets-no-draw-between-them.md)). Where no segment stands beside a content, one of its own draws it. A content after a pane of glass is
 drawn by the segment that draws the pane, past the panes that read nothing drawn and cover none of it. A
 content that shows no pixel is prepared, so that its failure is reported, and shown by no segment. A filter
-whose program is refused is withheld at replay: its quad draws nothing.
+or a mask whose program is refused is withheld at replay: the quad that shows the pixels it covers draws nothing.
 
 The textures of the contents one segment draws are held until it does, which are as many texels as the
 attachment has pixels at most, or those of one content (of shadows the tiles are counted, whose sheet may
 leave as many empty, or 131 072), beside the shared targets an earlier segment has shown; the content past that begins another segment. So
 does one whose shape has no room in the segment's table of clips. One that a mask cuts, as a path or several shapes ask, is a quad of the segment too: its run binds the mask of its
-chain, as a run of boxes or text under that clip does. Clips of one shape at one place in a pixel share the texture of their mask, which is kept (ADR-0499 §6). A shadow under a
-mode whose coverage the blender cannot take (`BlendMode::coverage_must_not_fold`) keeps a composite pass
-of its own, and no segment is joined past it, nor
-past the end of a rect of a partial frame. The segment that ends a layer or a filter's input takes the
+chain, as a run of boxes or text under that clip does. Clips of one shape at one place in a pixel share the texture of their mask, which is kept (ADR-0499 §6).
+No segment is joined past the end of a rect of a partial frame. The segment that ends a layer or a filter's input takes the
 quads that end its items. Segments with nothing between them, as a group that fades without a target
 leaves behind, are joined alike.
 
@@ -185,8 +183,9 @@ pixels under the quads of the run are copied, and the pass goes on with the quad
 A box, a path, a gradient or an image drawn under such a mode is a layer of that draw alone
 (`FramePainter::mix_apart`), so it shares a target, a pass and a copy with the layers around it, and counts toward no limit of nested
 layers. So is a fill by an image, a
-program or a mesh gradient, and one of vertices with a shader, under `Multiply`, which has one blend source on every device. A program that masks a layer is not:
-where it cannot be drawn it empties its target, so under such a mode it takes passes and a copy of its own.
+program or a mesh gradient, and one of vertices with a shader, under `Multiply`, which has one blend source on every device, and a program that masks a layer under such a mode.
+A path shadow under a mode that must not take coverage as alpha (`shaders::keys::coverage_must_not_fold`) is such a quad as well,
+whose texels say how much of each pixel the mixture takes.
 
 `run_order::copy_levels` puts the draws of the segment in the order that takes the fewest copies. In the recorded
 one each card of a page is a ground, such a quad and a label on it, and needs a copy of its own. Draws that share no
@@ -228,8 +227,7 @@ keep them apart. A layer joins one of the latest eight targets that is near enou
 no more pixels than the two and 131 072 more, the price of a pass, and no more than 256 layers. A target lives until its
 last quad, whatever passes stand between, so those that wait for a layer hold no more pixels together than the
 attachment, or are one: the oldest waits no longer. No layer joins past the end of a rect of a partial frame. A layer is left alone that holds items besides one
-segment and the layers, filters and path shadows it shows, has a filter its quad does not apply, holds a program that masks it (one
-that is refused clears its whole target, ADR-0467 §3). What a layer draws past its bounds inside the
+segment and the layers, filters and path shadows it shows, or has a filter its quad does not apply. What a layer draws past its bounds inside the
 attachment or the rect, where a target of its own would cut it, is cut by a scissor before another layer joins it
 (`DrawSegment::cut_to`): a picture that covers more than the rounded card it fades in under. A layer inside a card holds no
 more than the card, and is cut again when the lists of several cards are joined, for the target they share holds what lies past one of them.

@@ -23,7 +23,7 @@ use smallvec::SmallVec;
 
 use super::child_blocks::BlockCache;
 use super::own_reach::OwnReach;
-use super::stretches::Stretches;
+use super::stretches::{Stretches, stands_at};
 use crate::context::FragmentScope;
 use crate::storage::RenderTree;
 use crate::traits::PaintClip;
@@ -174,6 +174,19 @@ impl Cull {
                 .filter(|_| open.overlaps(&seen))
                 .map_or(Self::Shut, Self::To),
             Self::Shut => Self::Shut,
+        }
+    }
+
+    /// Whether `there` shows what `self` does, within the rounding of a place in a moved space
+    /// ([`stands_at`]).
+    pub(super) fn stands_at(self, there: Self) -> bool {
+        let corner = |point: Point<f64>| Offset::new(point.x, point.y);
+        match (self, there) {
+            (Self::To(here), Self::To(there)) => {
+                stands_at(corner(here.min), corner(there.min))
+                    && stands_at(corner(here.max), corner(there.max))
+            }
+            _ => self == there,
         }
     }
 

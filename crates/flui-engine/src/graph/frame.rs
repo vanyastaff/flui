@@ -7,7 +7,7 @@
 //! `DrawItem::PathShadow` and `DrawItem::OpacityLayer` (its content and its
 //! layer filter chain) on one
 //! graph: each stage's transients, the passes that write and read them, and
-//! the composite that writes the attachment the item draws into. One compile
+//! what shows it in the attachment the item draws into. One compile
 //! then gives every transient its interval in the frame's pass order and packs
 //! them onto [`TexturePool`] slots, so the textures of one item reuse those of
 //! an earlier item, and one materialize acquires the slots.
@@ -15,7 +15,7 @@
 //! Outside this graph: the attachments one pass alone touches live in
 //! [`PassAttachments`](crate::resources::pass_attachments::PassAttachments)
 //! (ADR-0454 §3); clip masks ([`clip_mask`](crate::replay::clip_mask)),
-//! isolated coverage scratch, an advanced blend's backdrop copy and the live 2D
+//! isolated coverage scratch, the copies of what is under quads that read it and the live 2D
 //! surfaces of a 3D scene take [`TexturePool`] textures directly; and a 3D
 //! scene plans its own passes ([`scene3d`](crate::replay::scene3d), ADR-0542).
 //!
@@ -48,6 +48,7 @@ use crate::{
         filter_sheet::{
             FilterTile, PassPlace, SharedPasses, SharesPasses, SheetInput, TilePlan, filters_of,
         },
+        ink::PixelBox,
         morph_plan::MorphPlan,
         shadow_sheet::{self, SheetTile},
         sheet_layout,
@@ -295,6 +296,8 @@ pub(crate) struct FrameGraph {
     pub(crate) keeps_composites_apart: bool,
     /// The textures of the contents that segments draw, by their number.
     shown_contents: Vec<Option<ContentTexture>>,
+    /// Pixels of contents that nothing shows ([`Self::withhold_part`]).
+    withheld: Vec<(ShownContent, PixelBox)>,
     /// The textures the segment being lowered shows. Empty between segments.
     held: Vec<TextureHandle>,
     /// The tiles of the path shadows of the frame, and the textures they lie in.
@@ -371,6 +374,7 @@ impl FrameGraph {
         self.pass_slots.clear();
         self.backdrops.clear();
         self.shown_contents.clear();
+        self.withheld.clear();
         self.shadow_tiles.clear();
         self.shadow_sheets.clear();
         self.filter_tiles.clear();
@@ -398,6 +402,7 @@ impl FrameGraph {
     pub(crate) fn release(&mut self) {
         self.backdrops.clear();
         self.shown_contents.clear();
+        self.withheld.clear();
         self.shadow_tiles.clear();
         self.shadow_sheets.clear();
         self.filter_tiles.clear();
@@ -531,8 +536,8 @@ impl FrameGraph {
     }
 
     /// The step that writes the texture `source` shows and the root pixels it holds; `None` for an
-    /// application's texture, and where the frame made none: a content outside the attachment, or a
-    /// chain that failed closed.
+    /// application's texture, and where the frame made none: a content outside the attachment, a chain that
+    /// failed closed, or the pixels of a refused mask.
     pub(crate) fn shown(&self, source: &ExternalSource) -> Option<(Step, TexelMap)> {
         match source {
             ExternalSource::Application(..) => None,
@@ -540,8 +545,14 @@ impl FrameGraph {
                 let run = &self.backdrops[shown.run as usize];
                 Some((self.filtered(run), run.holds?))
             }
-            ExternalSource::Content(content, _) => {
+            ExternalSource::Content(content, output) => {
                 let shown = (*self.shown_contents.get(content.0 as usize)?)?;
+                let is_withheld = |(of, pixels): &(ShownContent, PixelBox)| {
+                    of == content && pixels.meets(PixelBox::of(*output))
+                };
+                if self.withheld.iter().any(is_withheld) {
+                    return None;
+                }
                 Some((shown.step, shown.holds))
             }
         }
@@ -552,6 +563,12 @@ impl FrameGraph {
         if let Some(shown) = self.shown_contents.get_mut(content.0 as usize) {
             *shown = None;
         }
+    }
+
+    /// Has each quad that shows some of `pixels` of `content` draw nothing. The layers that share a target share
+    /// no pixel of it, so the others are shown.
+    pub(crate) fn withhold_part(&mut self, content: ShownContent, pixels: PixelBox) {
+        self.withheld.push((content, pixels));
     }
 
     /// The runs the backdrop read lowered as `stage` captures the backdrop

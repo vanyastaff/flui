@@ -12,6 +12,7 @@ use tokio::sync::Notify;
 use crate::facts::Facts;
 use crate::look::Look;
 use crate::reader::{Connect, Reader};
+use crate::saving::Saving;
 use crate::subject::Code;
 use crate::timeline::{ChosenFrame, Strip};
 use crate::tree::{Stage, TreeKind};
@@ -77,6 +78,8 @@ pub(crate) struct Desk {
     pub(crate) sheet: Signal<Option<Sheet>>,
     /// Why the app records none, where it was asked and does not.
     pub(crate) no_sheet: Signal<Option<Arc<str>>>,
+    /// Writes the time line to a file.
+    pub(crate) saving: Rc<Saving>,
     /// Rung when the strip may move on.
     pub(crate) released: Rc<Notify>,
 }
@@ -100,7 +103,23 @@ impl Desk {
             Some(_) => Status::Connecting,
             None => Status::Away("this window has no background work to read the app with".into()),
         };
-        let desk = Self {
+        let desk = Self::with(ctx, status, None);
+        let reading = hands.map(|((background, timer), tasks)| {
+            let reader = Reader::new(desk.clone(), background, timer, ctx.writer_source());
+            tasks.spawn_local(Box::pin(reader.run(connect)))
+        });
+        (desk, reading)
+    }
+
+    /// A desk with `sheet` on it and no app.
+    pub(crate) fn of(ctx: &dyn LifecycleContext, sheet: Sheet) -> Self {
+        let status = Status::Away("a file is shown".into());
+        Self::with(ctx, status, Some(sheet))
+    }
+
+    /// A desk with `sheet` on it, and nothing else.
+    fn with(ctx: &dyn LifecycleContext, status: Status, sheet: Option<Sheet>) -> Self {
+        Self {
             look: Look::at(
                 ctx,
                 TreeKind::Widgets,
@@ -117,15 +136,11 @@ impl Desk {
             window: ctx.signal(None),
             tab: ctx.signal(Tab::Inspect),
             records: ctx.signal(false),
-            sheet: ctx.signal(None),
+            sheet: ctx.signal(sheet),
             no_sheet: ctx.signal(None),
+            saving: Saving::new(ctx),
             released: Rc::new(Notify::new()),
-        };
-        let reading = hands.map(|((background, timer), tasks)| {
-            let reader = Reader::new(desk.clone(), background, timer, ctx.writer_source());
-            tasks.spawn_local(Box::pin(reader.run(connect)))
-        });
-        (desk, reading)
+        }
     }
 
     /// Looks into `window`.

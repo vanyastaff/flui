@@ -66,7 +66,7 @@ pub(crate) enum DeferredPipeline {
     BackgroundClear,
     /// The clip mask.
     ClipMasks,
-    /// A layer's filter, or the advanced blend composite.
+    /// A filter's.
     Filter(FilterKind),
     /// The mask, blur and tile pipelines of a path shadow.
     PathShadow,
@@ -887,8 +887,8 @@ mod tests {
     /// pipeline of `Clear` and `Src`, which a device with one source isolates.
     /// `SrcOver` of an image, of a gradient, of a line mesh and of an area mesh is there twice, under a clip and under
     /// none.
-    const UNLIKELY_ENTRIES: usize = 694;
-    const UNLIKELY_PIPELINES: u32 = 725;
+    const UNLIKELY_ENTRIES: usize = 693;
+    const UNLIKELY_PIPELINES: u32 = 724;
 
     /// Every entry names a pipeline no other entry names, and the likeliest to be drawn come
     /// first: a frame that draws a path opens a four-sample pass (ADR-0454 §1), every partial

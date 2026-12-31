@@ -1029,8 +1029,7 @@ fn glass_scenes() -> [Scene; 4] {
     })
 }
 
-/// Pictures a program masks: under `SrcOver`, and under a mode that reads what is under it. The second is what the
-/// composite of a layer apart still draws (`GpuReplay::blend_advanced_fill`).
+/// Pictures a program masks: under `SrcOver`, and under a mode that reads what is under it.
 fn masked_scene(program: &FragmentProgram) -> Scene {
     let at = Rect::from_xywh(4.0, 4.0, 24.0, 24.0);
     let mut builder = SceneBuilder::new();

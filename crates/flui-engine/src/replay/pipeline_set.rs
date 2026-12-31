@@ -156,7 +156,7 @@ impl PipelineSet {
                     image_filter: image_filter.clone(),
                 },
             ),
-            filters: PassSet::new(device, surface_format, viewport),
+            filters: PassSet::new(device, surface_format),
             texture_bind_group_layout: texture,
             glyph_atlas_bind_group_layout: glyph_atlas,
             gradient_bind_group_layout: gradient_stops,
@@ -256,7 +256,7 @@ impl PipelineSet {
         })
     }
 
-    /// The pipelines of the layer filters and of the advanced blend, each
+    /// The pipelines of the filters, each
     /// found as it is asked for.
     pub(crate) fn filters<'a>(&'a self, device: &'a wgpu::Device) -> Filters<'a> {
         self.filters.on(self.frame_device(device))

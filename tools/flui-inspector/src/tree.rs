@@ -64,7 +64,7 @@ pub(crate) enum Listed {
 /// own from the start, and so does the app once it is started again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct Stage {
-    /// None for a trace, which is of one run.
+    /// None for a trace and a saved time line, which are of one run.
     pub(crate) run: Option<Epoch>,
     pub(crate) window: WindowId,
 }

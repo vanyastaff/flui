@@ -52,6 +52,7 @@ mod mesh_gradient;
 mod oversized_levels;
 mod packed_levels;
 mod path_shape;
+mod program_masks;
 mod projective;
 mod reading_quads;
 mod recording_limits;

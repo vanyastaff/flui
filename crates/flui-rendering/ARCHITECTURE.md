@@ -1165,7 +1165,8 @@ and its pixels on lavapipe.
 
 ### A repaint takes over what its clean children left, and calls none of them
 
-**Rule (ADR-0304 §2):** a child painted beside siblings leaves one run of each list of its boundary's
+**Rule (ADR-0304 §2):** a child painted beside siblings, or in a space of its own, leaves one run of each list
+of its boundary's
 content: a `Stretch` (`pipeline/owner/paint/stretches.rs`). A repaint of the content copies it
 (`ContentBuilder::splice` and the composer's `take_over`) and calls no render object of the subtree when
 
@@ -1173,7 +1174,8 @@ content: a `Stretch` (`pipeline/owner/paint/stretches.rs`). A repaint of the con
   boundary sets on the way up;
 - it stands at the same `Spot`: every field of its `PaintSite` a recording can depend on. `Spot` takes a site
   apart by name, so a field added to the site does not compile until someone decides whether it counts.
-  Its origin and space count within a rounding, its clips by whether both show all the child reached, and the
+  Its origin and space count within a rounding, its clips within one too or by whether both show all the
+  child reached, and the
   space and the anchor only where something in the stretch is told of them (`Spot::records_alike`);
 - the stretch is settled. What changes below a child with no mark that reaches it, a queued boundary or a
   composited-layer update, forgets the reach kept over it and unsettles its stretch in the same call
@@ -1185,7 +1187,8 @@ content: a `Stretch` (`pipeline/owner/paint/stretches.rs`). A repaint of the con
 **Places are relative.** A stretch says where it begins in the one around it, so taking a group over or moving
 it in the content writes one stretch and leaves the ones inside it true.
 
-**What keeps none.** The only child of its parent: the parent's stretch holds it. A child painted twice in one
+**What keeps none.** The only child of its parent, but in a space of its own: the parent's stretch holds it.
+A child painted twice in one
 content, a child left out by a clip, and anything after a pass that unwound, which clears them all. The
 stretches inside such a child go at the start of a later pass, when they may be half of what is kept
 (`Stretches::drop_out_of_use`).
@@ -1206,6 +1209,10 @@ is kept. A walk that keeps a place, a reach or a cull of its own carries it over
 `Standing::in_moved_space` (origin, layer space, anchor), `ScopeReach::Moved` and `Cull::moved_by`. Whatever is
 read in the window's coordinates, a hit test, a box, a semantics rect, is answered from layout and knows nothing
 of the space.
+
+`paint_child_in_own_space` is the same for one child: the space is moved by the place of the child, which stands at
+its origin. So the place is in no recording, and the walk keeps a stretch of the child though it has no siblings.
+What two spaces add up to comes back within a rounding, so a layer space and a cull are compared by `stands_at`.
 
 **What breaks it:** a value a paint reads that is not carried over the edge. It shows as a picture that differs
 between a space and none.

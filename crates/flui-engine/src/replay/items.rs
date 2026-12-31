@@ -197,8 +197,8 @@ impl GpuReplay {
                 self.flush_segment(segment, ctx, target, load)
             }
             DrawItem::Backdrop(op) => self.replay_backdrop(op, ctx, target),
-            DrawItem::OpacityLayer(layer) => self.flush_opacity_layer(layer, ctx, target),
-            DrawItem::PathShadow(op) => self.replay_path_shadows(op, &items[index..], ctx, target),
+            DrawItem::OpacityLayer(layer) => self.flush_opacity_layer(layer, ctx),
+            DrawItem::PathShadow(op) => self.replay_path_shadows(op, &items[index..], ctx),
             DrawItem::Spatial(op) => {
                 let prepared = run
                     .ahead
@@ -206,7 +206,7 @@ impl GpuReplay {
                     .and_then(|ahead| ahead.take_prepared(index));
                 self.replay_spatial(op, prepared, ctx, target)
             }
-            DrawItem::Filter(op) => self.replay_filter(op, &items[index..], ctx, target),
+            DrawItem::Filter(op) => self.replay_filter(op, &items[index..], ctx),
         }
     }
 }

@@ -320,7 +320,7 @@ impl PrintedIr {
                     format_args!("paint {} uv_box={uv_box:?}", ProgramText(shader)),
                 );
             }
-            ShaderFillPaint::Mask(shader) => {
+            ShaderFillPaint::Mask { shader, .. } => {
                 self.line(depth, format_args!("mask {}", ProgramText(shader)));
             }
             ShaderFillPaint::Gradient(gradient) => {

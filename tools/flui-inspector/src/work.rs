@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use flui_driver::protocol::perf::short_type_name;
-use flui_driver::protocol::timeline::{WorkKind, WorkSubject};
-use flui_driver::time_line::{Bar, Lane, Segment, TimeLine, subject_of};
+use flui_driver::protocol::timeline::WorkKind;
+use flui_driver::time_line::{Bar, Lane, Segment, TimeLine};
 
 use crate::facts::frame::bytes;
 use crate::tracks::{Answer, Answered, Memory, Track, Tracks};
@@ -45,22 +45,19 @@ pub(crate) struct Sheet {
     /// end does not: the engine's steps of a frame whose tracks redraw at every tick go on for as
     /// long as they do, past the segments that follow.
     reach: Arc<[(f64, f64)]>,
-    subjects: Arc<Vec<Arc<WorkSubject>>>,
+    /// What it was made of: the names, what was lost, and what is saved.
+    pub(crate) read: Arc<TimeLine>,
     /// What the rows over the owners' work are drawn from.
     pub(crate) tracks: Tracks,
-    /// Entries the app dropped before they were read.
-    pub(crate) dropped: u64,
-    /// Events the app told that did not come; any may have been an input or a frame.
-    pub(crate) untold: u64,
 }
 
 /// Two sheets are equal when they hold the same segments with nothing more learned of any.
 impl PartialEq for Sheet {
     fn eq(&self, other: &Self) -> bool {
         self.take == other.take
-            && self.dropped == other.dropped
-            && self.untold == other.untold
-            && Arc::ptr_eq(&self.subjects, &other.subjects)
+            && self.read.dropped() == other.read.dropped()
+            && self.read.untold() == other.read.untold()
+            && self.has_same_subjects(other)
             && self.tracks == other.tracks
             && self.segments.len() == other.segments.len()
             && self
@@ -93,10 +90,8 @@ impl Sheet {
             take,
             reach,
             segments,
-            subjects: Arc::clone(read.subjects()),
+            read: Arc::new(read.clone()),
             tracks,
-            dropped: read.dropped(),
-            untold: read.untold(),
         }
     }
 
@@ -107,10 +102,8 @@ impl Sheet {
             take,
             reach: reach_of(&segments),
             segments: segments.into(),
-            subjects: Arc::default(),
+            read: Arc::new(TimeLine::of(take.stage.window)),
             tracks: Tracks::default(),
-            dropped: 0,
-            untold: 0,
         }
     }
 
@@ -125,19 +118,26 @@ impl Sheet {
         all.reduce(|(began, ended), (from, to)| (began.min(from), ended.max(to)))
     }
 
+    /// Whether it was opened from a file, with no app that could go on with it.
+    pub(crate) fn is_saved(&self) -> bool {
+        self.take.stage.run.is_none()
+    }
+
     /// Whether what `other` names its subjects is what this one does.
     pub(crate) fn has_same_subjects(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.subjects, &other.subjects)
+        Arc::ptr_eq(self.read.subjects(), other.read.subjects())
     }
 
     /// The name of subject `number`.
     pub(crate) fn name_of(&self, number: u64) -> &str {
-        subject_of(&self.subjects, number).map_or("unknown", |subject| subject.name.as_str())
+        self.read
+            .subject(number)
+            .map_or("unknown", |subject| subject.name.as_str())
     }
 
     /// Where the view that subject `number` names was created, where its build keeps that.
     pub(crate) fn created_at(&self, number: u64) -> Option<&str> {
-        subject_of(&self.subjects, number)?.created_at.as_deref()
+        self.read.subject(number)?.created_at.as_deref()
     }
 }
 
