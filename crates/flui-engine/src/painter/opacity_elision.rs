@@ -27,7 +27,7 @@ fn items_recording_ok(items: &[DrawItem]) -> bool {
         DrawItem::Filter(op) => {
             op.input.recording_result().is_ok() && items_recording_ok(&op.items)
         }
-        DrawItem::Backdrop(_) | DrawItem::Spatial(_) => true,
+        DrawItem::Backdrop(_) | DrawItem::Spatial(_) | DrawItem::PicturePart(_) => true,
     })
 }
 

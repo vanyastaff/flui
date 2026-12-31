@@ -139,6 +139,8 @@ pub struct FramePainter {
     /// within the frame: a backdrop group captures once per pass, from the
     /// pixels that pass drew (`begin_region_pass`).
     region_pass: u32,
+    /// How many pictures the frame has shown in parts ([`held_picture`]).
+    pictures: u32,
 
     /// The tick this frame samples the scene's tracks at (ADR-0439 §4): each tracked
     /// transform and opacity layer is opened at its value then. `TrackTime::REST`, every
@@ -487,6 +489,7 @@ impl FramePainter {
         self.replay.update_viewport(self.size.0, self.size.1);
         self.frame_scope = None;
         self.region_pass = 0;
+        self.pictures = 0;
         self.report_unsampled_images();
     }
 
@@ -649,6 +652,7 @@ impl FramePainter {
             compositor: LayerCompositor::new(),
             suppressed_layer_depth: 0,
             region_pass: 0,
+            pictures: 0,
             track_time: flui_layer::TrackTime::REST,
             native_views: native_views::NativeViews::default(),
             stripes: None,
@@ -1761,6 +1765,7 @@ impl FramePainter {
                     DrawItem::Segment(_)
                     | DrawItem::Backdrop(_)
                     | DrawItem::PathShadow(_)
+                    | DrawItem::PicturePart(_)
                     | DrawItem::Spatial(_) => {}
                 }
             }
@@ -1926,6 +1931,7 @@ mod bounds;
 mod chunk_scope;
 pub(crate) use beneath::Above;
 pub(crate) use chunk_scope::{ChunkScope, ChunkStart};
+pub(crate) use held_picture::HeldPicture;
 pub(crate) mod scene3d;
 mod walk_scope;
 pub(crate) mod walk_scratch;
@@ -1933,6 +1939,7 @@ pub(crate) use walk_scope::{ClipFrame, WalkScope};
 mod draw;
 mod filter_demand;
 mod filter_plan;
+mod held_picture;
 mod image_filter;
 mod layer;
 mod mask_blur;

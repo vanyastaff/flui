@@ -98,6 +98,8 @@ pub(crate) struct SavedLayer {
     pub(crate) composite_clip: Option<GroupClip>,
     /// Which half of a layer with a native view in it this is, if one.
     pub(crate) half: Option<GroupHalf>,
+    /// Whether it only gathers a picture shown in parts, which no caller nested.
+    pub(crate) gathers_a_picture: bool,
     /// The pixels of its content that can come to the target, whatever the clips and the damage
     /// leave of them: the target's, taken through the image filters around it and its own. `None`
     /// where a filter goes by all the content there is ([`ImageFilterSpec::reads`]).
@@ -244,6 +246,19 @@ impl LayerCompositor {
         self.layer_stack.len()
     }
 
+    /// How many of the open layers a caller nested.
+    pub(crate) fn nested(&self) -> usize {
+        let nested = |layer: &&SavedLayer| !layer.gathers_a_picture;
+        self.layer_stack.iter().filter(nested).count()
+    }
+
+    /// Says of the innermost layer that it only gathers a picture.
+    pub(crate) fn gather_a_picture(&mut self) {
+        if let Some(layer) = self.layer_stack.last_mut() {
+            layer.gathers_a_picture = true;
+        }
+    }
+
     /// The pixels of what is drawn now that can come to the target, whatever the clips and the
     /// damage leave of them: all of the target's outside of layers, [`SavedLayer::reads`] inside.
     pub(crate) fn reads(&self, size: (u32, u32)) -> ScissorRect {
@@ -322,6 +337,7 @@ impl LayerCompositor {
             image_filter,
             composite_clip,
             half,
+            gathers_a_picture: _,
             reads: _,
         } = self.layer_stack.pop()?;
         // An empty layer composites nothing only when its mode leaves the
