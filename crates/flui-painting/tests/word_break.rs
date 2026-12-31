@@ -56,8 +56,8 @@ fn past_spaces(text: &str) -> Vec<usize> {
 /// Red-check: tell Parley of no place.
 /// ```diff
 /// src/parley_text/breaks.rs
-/// -                    places.push((pairs, place.kind == Kind::Hyphen));
-/// +                    let _ = (pairs, place.kind == Kind::Hyphen);
+/// -                    places.push((pairs, place.kind != Kind::Kept));
+/// +                    let _ = (pairs, place.kind != Kind::Kept);
 /// ```
 #[test]
 fn a_line_of_korean_ends_between_words() {
@@ -79,8 +79,8 @@ fn a_line_of_korean_ends_between_words() {
 /// Red-check: keep the words of every script.
 /// ```diff
 /// src/parley_text/breaks.rs
-/// -                && (word_break == WordBreak::KeepAll || beside_hangul());
-/// +                && (word_break == WordBreak::KeepAll || true);
+/// -                    || before.into_iter().chain(after).any(is_hangul))
+/// +                    || before.into_iter().chain(after).any(|_| true))
 /// ```
 #[test]
 fn chinese_and_japanese_break_between_ideographs_where_hangul_is_kept() {
