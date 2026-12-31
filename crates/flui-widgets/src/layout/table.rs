@@ -1,12 +1,12 @@
 //! [`Table`], [`TableRow`], and [`TableCell`] — grid layout over `RenderTable`.
 
-use flui_foundation::ViewKey;
+use flui_foundation::{TextDirection, ViewKey};
 use flui_objects::RenderTable;
 
 use crate::{Directionality, SizedBox};
 use flui_foundation::CreationSite;
 use flui_objects::TrackSize;
-use flui_painting::styling::{BoxDecoration, TableBorder};
+use flui_painting::styling::{BoxDecoration, DecorationGeometry, TableBorder};
 use flui_painting::typography::TextBaseline;
 use flui_rendering::parent_data::TableCellParentData;
 use flui_rendering::parent_data::TableCellVerticalAlignment;
@@ -24,7 +24,7 @@ use flui_view::{
 /// debug-asserts every other row matches it.
 #[derive(Clone)]
 pub struct TableRow {
-    decoration: Option<BoxDecoration>,
+    decoration: Option<DecorationGeometry>,
     cells: Vec<BoxedView>,
     key: Option<Box<dyn ViewKey>>,
 }
@@ -72,15 +72,15 @@ impl TableRow {
 
     /// Builder: paint `decoration` behind this row's cells.
     #[must_use]
-    pub fn decoration(mut self, decoration: BoxDecoration) -> Self {
-        self.decoration = Some(decoration);
+    pub fn decoration(mut self, decoration: impl Into<DecorationGeometry>) -> Self {
+        self.decoration = Some(decoration.into());
         self
     }
 
     /// What the row carries besides its cells.
     pub(crate) fn into_key_and_decoration(
         self,
-    ) -> (Option<Box<dyn ViewKey>>, Option<BoxDecoration>) {
+    ) -> (Option<Box<dyn ViewKey>>, Option<DecorationGeometry>) {
         (self.key, self.decoration)
     }
 }
@@ -310,9 +310,10 @@ impl Table {
         columns
     }
 
-    /// The decoration of each row, in row order.
-    fn row_decorations(&self) -> Vec<Option<BoxDecoration>> {
-        self.rows.iter().map(|row| row.decoration.clone()).collect()
+    /// The decoration of each row, in row order, in text that runs in `direction`.
+    fn row_decorations(&self, direction: TextDirection) -> Vec<Option<BoxDecoration>> {
+        let resolved = |row: &TableRow| Some(row.decoration.as_ref()?.resolve_with(|| direction));
+        self.rows.iter().map(resolved).collect()
     }
 }
 
@@ -415,12 +416,13 @@ impl ConfiguredView for Table {
         ctx: &flui_view::RenderObjectContext<'_>,
         _shown: Option<&RenderTable>,
     ) -> RenderTable {
+        let direction = Directionality::of_render_object(ctx);
         RenderTable::new(self.columns())
             .with_vertical_alignment(self.default_vertical_alignment)
             .with_text_baseline(self.text_baseline)
             .with_border(self.border)
-            .with_row_decorations(self.row_decorations())
-            .with_text_direction(Directionality::of_render_object(ctx))
+            .with_row_decorations(self.row_decorations(direction))
+            .with_text_direction(direction)
     }
 
     fn has_children(&self) -> bool {

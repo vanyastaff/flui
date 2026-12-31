@@ -8,13 +8,41 @@ use flui_foundation::CreationSite;
 use flui_foundation::geometry::{EdgeInsets, Matrix4};
 use flui_layer::{ColorTrack, DecorationTrack};
 use flui_objects::RenderContainer;
-use flui_painting::Alignment;
-use flui_painting::styling::BoxDecoration;
-use flui_painting::styling::Color;
+use flui_painting::styling::{BoxDecoration, Color, DecorationGeometry, Logical};
+use flui_painting::{Alignment, AlignmentGeometry};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::traits::{Motion, PaintTransform};
 use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
+
+use crate::Directionality;
+
+/// A decoration of a container, by the frame it is in.
+#[derive(Clone, Debug)]
+enum SharedDecoration {
+    Physical(Arc<BoxDecoration>),
+    Logical(Arc<BoxDecoration<f64, Logical>>),
+}
+
+impl SharedDecoration {
+    fn new(decoration: DecorationGeometry) -> Self {
+        match decoration {
+            DecorationGeometry::Physical(decoration) => Self::Physical(Arc::new(decoration)),
+            DecorationGeometry::Logical(decoration) => Self::Logical(Arc::new(decoration)),
+        }
+    }
+
+    /// The decoration in the direction around the container, which only one that follows it reads.
+    fn resolved(&self, ctx: &RenderObjectContext<'_>) -> Arc<BoxDecoration> {
+        match self {
+            Self::Physical(decoration) => Arc::clone(decoration),
+            Self::Logical(decoration) => {
+                let direction = Directionality::of_render_object(ctx);
+                Arc::new(decoration.resolve(direction))
+            }
+        }
+    }
+}
 
 /// A convenience widget that composes common painting, positioning, and sizing
 /// behaviour around a single child.
@@ -79,12 +107,12 @@ use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_rende
 /// ```
 #[derive(Clone, Debug)]
 pub struct Container {
-    alignment: Option<Alignment>,
+    alignment: Option<AlignmentGeometry>,
     padding: Option<EdgeInsets>,
     color: Option<Color>,
-    /// Shared with the [`RenderContainer`] it configures, so a mounted container holds its
+    /// A physical one is shared with the [`RenderContainer`] it configures, so a mounted container holds its
     /// decoration once.
-    decoration: Option<Arc<BoxDecoration>>,
+    decoration: Option<SharedDecoration>,
     tracks: Option<Rc<GroundTracks>>,
     width: Option<f64>,
     height: Option<f64>,
@@ -136,11 +164,13 @@ impl Container {
         }
     }
 
-    /// Align the child within the container (also makes a childless container
+    /// Align the child within the container, by an [`Alignment`] or by an
+    /// [`AlignmentDirectional`](flui_painting::AlignmentDirectional), which follows the direction of
+    /// the [`Directionality`] around it (also makes a childless container
     /// expand to fill).
     #[must_use]
-    pub fn alignment(mut self, alignment: Alignment) -> Self {
-        self.alignment = Some(alignment);
+    pub fn alignment(mut self, alignment: impl Into<AlignmentGeometry>) -> Self {
+        self.alignment = Some(alignment.into());
         self
     }
 
@@ -162,10 +192,11 @@ impl Container {
         self
     }
 
-    /// Paint a [`BoxDecoration`] behind the child.
+    /// Paint a [`BoxDecoration`] behind the child. One made by [`BoxDecoration::directional`] has its
+    /// sides where the text around the container starts and ends.
     #[must_use]
-    pub fn decoration(mut self, decoration: BoxDecoration) -> Self {
-        self.decoration = Some(Arc::new(decoration));
+    pub fn decoration(mut self, decoration: impl Into<DecorationGeometry>) -> Self {
+        self.decoration = Some(SharedDecoration::new(decoration.into()));
         self
     }
 
@@ -240,6 +271,12 @@ impl Container {
         self
     }
 
+    /// The alignment in the direction around the container, which only one that follows it reads.
+    fn resolved_alignment(&self, ctx: &RenderObjectContext<'_>) -> Option<Alignment> {
+        self.alignment
+            .map(|alignment| Directionality::resolve_alignment(ctx, alignment))
+    }
+
     /// `width`/`height` fold into the additional constraints as
     /// follows: tighten the explicit constraints when present, else
     /// tight-for the given size.
@@ -263,12 +300,12 @@ impl ConfiguredView for Container {
 
     fn configure(
         &self,
-        _ctx: &RenderObjectContext<'_>,
+        ctx: &RenderObjectContext<'_>,
         _shown: Option<&RenderContainer>,
     ) -> RenderContainer {
         let tracks = self.tracks.as_deref();
         let mut configured = RenderContainer::new()
-            .with_alignment(self.alignment)
+            .with_alignment(self.resolved_alignment(ctx))
             .with_padding(self.padding)
             .with_margin(self.margin.unwrap_or_default())
             .with_color(self.color)
@@ -279,7 +316,7 @@ impl ConfiguredView for Container {
         }
         if let Some(decoration) = &self.decoration {
             configured = configured
-                .with_decoration(Arc::clone(decoration))
+                .with_decoration(decoration.resolved(ctx))
                 .with_decoration_track(tracks.and_then(|tracks| tracks.decoration.clone()));
         }
         configured

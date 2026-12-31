@@ -6,18 +6,22 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_map::{
-    Attribution, ByZoom, Map, MapCamera, MapLayer, MapStyle, MapView, TileSource, VectorSource,
+    Attribution, ByZoom, Map, MapCamera, MapGeometry, MapLayer, MapShape, MapStyle, MapView,
+    TileSource, VectorSource,
 };
 use flui_painting::{DrawOp, GlyphFill, ShapedParagraph};
+use flui_platform::SystemPreferences;
 use flui_platform::testing::{ScriptedHttp, ScriptedResponse};
+use flui_protocol::geometry::LogicalPoint;
 use flui_sdk::animation::MotionOverride;
-use flui_sdk::geometry::{Offset, Rect};
+use flui_sdk::geometry::{Offset, Point, Rect};
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::typography::TextStyle;
-use flui_testing::scenario::WindowSpec;
+use flui_sdk::widgets::IconData;
+use flui_testing::scenario::{HeldPointer, WindowSpec, find};
 
 use crate::common::tile_writer::{Feature, Is, Says, tile};
-use crate::common::{VIEW, World, camera};
+use crate::common::{VIEW, World, camera, point};
 
 const GROUND: Color = Color::rgb(0xF0, 0xF0, 0xF0);
 const INK: Color = Color::rgb(0x20, 0x20, 0x20);
@@ -110,7 +114,10 @@ impl Word {
 
 fn letters(word: &ShapedParagraph) -> Option<Rect> {
     if let Some(letters) = word.letters() {
-        return letters.rect();
+        // An icon has no letters.
+        return letters
+            .rect()
+            .or(Some(Rect::from_origin_size(Point::ZERO, word.size())));
     }
     let mut pens = word.runs().flat_map(|run| {
         let baseline = run.baseline();
@@ -201,8 +208,8 @@ fn until(world: &mut World, says: &[&str]) {
 /// Red-check: an upright word is moved to its place twice.
 /// ```diff
 /// src/words.rs
-/// -        let at = -Offset::from(self.letters.center());
-/// +        let at = middle - Offset::from(self.letters.center());
+/// -        let at = Offset::new(0.0, down) - Offset::from(self.letters.center());
+/// +        let at = place - Offset::from(self.letters.center());
 /// ```
 #[test]
 fn a_name_stands_over_its_place_and_along_its_street() {
@@ -233,6 +240,63 @@ fn a_name_stands_over_its_place_and_along_its_street() {
         assert_eq!(pair[0].color, HALO);
         assert!((pair[0].middle() - pair[1].middle()).distance() < 0.5);
     }
+}
+
+/// A cup in the font of icons.
+const CUP: &str = "\u{E541}";
+
+/// The places of a tile under an icon each.
+fn cafes() -> MapStyle {
+    let cup = IconData::new(0xE541).with_font_family("Material Icons");
+    MapStyle::new(GROUND).layer(
+        MapLayer::words("places", 12.0, INK)
+            .icon(cup, 24.0)
+            .halo(HALO, 1.5)
+            .greatest_first("people"),
+    )
+}
+
+/// An icon stands over its place and the name under the icon; what has no name has its icon alone, and so
+/// has a place whose name has no room.
+///
+/// Red-check: a name that has no room takes its icon along.
+/// ```diff
+/// src/words.rs
+/// -            stand.extend(name.and_then(|(takes, stands)| room.take(&[takes]).then_some(stands)));
+/// +            stand.extend(name.and_then(|(takes, stands)| room.take(&[takes]).then_some(stands)));
+/// +            if stand.len() < 2 {
+/// +                return SmallVec::new();
+/// +            }
+/// ```
+#[test]
+fn an_icon_stands_over_its_place_and_its_name_under_it() {
+    let nameless: Feature = (Is::Point, vec![], vec![vec![[3072, 1024]]]);
+    let places = vec![
+        place("Tasca", 9.0, [1024, 1024]),
+        nameless,
+        // Right under the first: its icon has room, and its name lies over the next icon.
+        place("Adega", 8.0, [1024, 3072]),
+        place("Bica", 9.0, [1024, 3372]),
+    ];
+    let mut world = world(&[(0, 0, 0)], (places, vec![]), camera(0.0, 0.0, 1.0), cafes);
+    until(&mut world, &["Bica", "Tasca", CUP, CUP, CUP, CUP]);
+    let shown = words(&mut world);
+    let (names, cups) = shown.split_at(2);
+    for at in [
+        [128.0, 128.0],
+        [384.0, 128.0],
+        [128.0, 384.0],
+        [128.0, 421.5],
+    ] {
+        let is_there = |cup: &Word| (cup.middle() - Offset::new(at[0], at[1])).distance() < 14.0;
+        assert!(cups.iter().any(is_there), "{at:?}");
+    }
+    let tasca = &names[1];
+    assert!((tasca.middle().dx - 128.0).abs() < 2.0, "{tasca:?}");
+    // The icon ends 12 under its place.
+    assert!((140.0..150.0).contains(&tasca.place.top()), "{tasca:?}");
+    let halos = painted(&mut world).iter().filter(|it| it.is_halo).count();
+    assert_eq!(halos, 6);
 }
 
 /// Where there is no room for all, the greatest are there, and no word lies over another.
@@ -378,8 +442,8 @@ fn a_turned_map_is_read_from_left_to_right() {
 /// Red-check: a word that was there is not known again.
 /// ```diff
 /// src/words.rs
-/// -            let comes = was.map_or(begins, |(was, _)| old.swap_remove(was).comes);
-/// +            let comes = begins;
+/// -            let (id, comes) = was.map_or_else(|| (next_id(), begins), |was| (was.id, was.comes));
+/// +            let (id, comes) = was.map_or_else(|| (next_id(), begins), |was| (was.id, begins));
 /// ```
 #[test]
 fn a_name_stays_over_the_levels_and_goes_with_a_pan() {
@@ -645,6 +709,35 @@ fn another_colour_leaves_the_words_there() {
     }
 }
 
+/// The first shape of the application comes under the words, and leaves them there.
+#[test]
+fn the_first_shape_leaves_the_words_there() {
+    let has_route = Rc::new(Cell::new(false));
+    let of_page = Rc::clone(&has_route);
+    let places = vec![place("Sintra", 1.0, [2048, 2048])];
+    let route = MapGeometry::line([point(0.0, 0.0), point(0.0, 9.0)]).expect("a route");
+    let dress = move |map: &Map, source: TileSource| {
+        let style = MapStyle::new(GROUND).layer(MapLayer::words("places", 14.0, INK));
+        let route = (of_page.get()).then(|| MapShape::stroke(&route, 4.0, INK));
+        shows(move || style.clone())(map, source).shapes(route)
+    };
+    let window = WindowSpec::new(VIEW, VIEW);
+    let server = server(&[(0, 0, 0)], places, vec![]);
+    let mut world = World::in_window(server, camera(0.0, 0.0, 1.0), window, dress);
+    until(&mut world, &["Sintra"]);
+    world.until_quiet();
+    let before = words(&mut world);
+    has_route.set(true);
+    world.map().jump_to(camera(0.0, 0.001, 1.0));
+    // Words that were let go of are shaped again some frames on.
+    world.until_quiet();
+    let after = words(&mut world);
+    assert!(Arc::ptr_eq(&before[0].text, &after[0].text));
+    let commands = world.t.frame().shown_commands();
+    let is_line = |command: &DrawOp| matches!(command, DrawOp::LineMesh { .. });
+    assert!(commands.iter().any(|shown| is_line(&shown.command.op)));
+}
+
 /// Two of one name are two, and a square has its name beside a street that is named for it.
 #[test]
 fn things_of_one_name_are_each_named() {
@@ -720,4 +813,152 @@ fn a_font_that_comes_late_is_the_font_of_the_words() {
         assert_eq!(shown.len(), 1);
         (shown[0].place.width() - before).abs() > 1.0
     });
+}
+
+/// Who has the map read hears each name once, over its place, and a pan moves them along.
+///
+/// Red-check: a picture that says nothing.
+/// ```diff
+/// src/sheet.rs
+/// -        self.sheet.words.regions()
+/// +        Vec::new()
+/// ```
+#[test]
+fn the_names_are_said_where_they_stand() {
+    let places = vec![place("Sintra", 1.0, [1024, 1024])];
+    let streets = vec![street("Down the hill", &[[3000, 200], [3000, 3800]])];
+    let mut world = world(
+        &[(0, 0, 0)],
+        (places, streets),
+        camera(0.0, 0.0, 1.0),
+        style,
+    );
+    until(&mut world, &["Down the hill", "Sintra"]);
+    world.until_quiet();
+    let is_over = |world: &mut World, name: &str| {
+        let drawn = words(world).into_iter().find(|word| word.says == name);
+        let place = drawn.expect("a word").place;
+        let said = world.t.rect(&find::text(name));
+        let said = Rect::from_ltwh(said.x, said.y, said.width, said.height);
+        let away = Offset::from(said.center()) - Offset::from(place.center());
+        assert!(away.distance() < 8.0, "{name}: {said:?} {place:?}");
+        said
+    };
+    let sintra = is_over(&mut world, "Sintra");
+    assert!(sintra.width() > sintra.height());
+    let hill = is_over(&mut world, "Down the hill");
+    assert!(hill.height() > hill.width() * 3.0, "{hill:?}");
+
+    let finger = HeldPointer::touch();
+    let at = |x: f64| LogicalPoint::new(x, 300.0);
+    finger.press(&mut world.t, at(300.0));
+    finger.sweep(&mut world.t, &[at(290.0), at(270.0)]);
+    let moved = is_over(&mut world, "Sintra");
+    assert!(moved.left() < sintra.left() - 5.0, "{moved:?} {sintra:?}");
+    finger.release(&mut world.t);
+}
+
+/// A place with an icon is one thing to hear, also where its name has no room.
+///
+/// Red-check: the icon and the name each for itself.
+/// ```diff
+/// src/words.rs
+/// -                && let Some(name) = shown.next_if(|next| next.is_name_of(first))
+/// +                && let Some(name) = shown.next_if(|_| false)
+/// ```
+#[test]
+fn a_place_with_an_icon_is_said_once() {
+    let places = vec![place("Café Central", 1.0, [2048, 2048])];
+    let mut world = world(&[(0, 0, 0)], (places, vec![]), camera(0.0, 0.0, 1.0), cafes);
+    world.until("the café is here", |world| words(world).len() == 2);
+    world.until_quiet();
+    // `rect` refuses two of one name.
+    let said = world.t.rect(&find::text("Café Central"));
+    let both = words(&mut world);
+    let both = both[0].place.union(&both[1].place);
+    assert!(said.height > 24.0, "{said:?} for {both:?}");
+}
+
+/// The words grow with the text of the person, up to twice, and no more of them come.
+///
+/// Red-check: a limit that is none.
+/// ```diff
+/// src/words.rs
+/// -    grown.min(GROWS)
+/// +    grown
+/// ```
+#[test]
+fn the_words_are_as_large_as_the_text_of_the_person() {
+    let places = vec![
+        place("Sintra", 2.0, [1024, 2048]),
+        place("Tiny", 1.0, [3072, 2048]),
+    ];
+    let style = || {
+        let tiny = MapLayer::words("places", 5.0, INK).only("name", ["Tiny"]);
+        let large = MapLayer::words("places", 14.0, INK).only("name", ["Sintra"]);
+        MapStyle::new(GROUND).layer(large).layer(tiny)
+    };
+    let mut world = world(&[(0, 0, 0)], (places, vec![]), camera(0.0, 0.0, 1.0), style);
+    until(&mut world, &["Sintra"]);
+    let before = words(&mut world)[0].text.size().height;
+    for (scale, times) in [(1.5, 1.5), (3.0, 2.0), (0.8, 0.8), (1.0, 1.0)] {
+        let preferences = SystemPreferences::default().with_text_scale(scale);
+        let preferences = preferences.expect("a scale a system offers");
+        world.t.platform().set_system_preferences(preferences);
+        world.until("the word is as large", |world| {
+            let words = words(world);
+            words.len() == 1 && (words[0].text.size().height / before - times).abs() < 0.05
+        });
+    }
+}
+
+/// On a system that answers each size of text by itself the words are there, though nobody asked it for theirs.
+///
+/// Red-check: the size as any other text has it.
+/// ```diff
+/// src/words.rs
+/// -            .with_text_sizing(Some(TextSizing::fixed()));
+/// +            .with_text_sizing(None);
+/// ```
+#[test]
+fn the_words_are_there_where_the_system_answers_for_each_size() {
+    let places = vec![place("Sintra", 1.0, [1024, 1024])];
+    let streets = vec![street("Down the hill", &[[3000, 200], [3000, 3800]])];
+    let mut world = world(
+        &[(0, 0, 0)],
+        (places, streets),
+        camera(0.0, 0.0, 1.0),
+        style,
+    );
+    world.t.platform().answer_each_text_size();
+    // Sizes between those a page writes in.
+    for zoom in [1.0, 1.3, 1.7] {
+        world.map().jump_to(camera(0.0, 0.0, zoom));
+        until(&mut world, &["Down the hill", "Sintra"]);
+    }
+}
+
+/// What is in the view is said before what a pan would show, and a street once however often it is written.
+///
+/// Red-check: said as they were placed.
+/// ```diff
+/// src/words.rs
+/// -        things.sort_by_key(|(is_out, ..)| *is_out);
+/// ```
+#[test]
+fn what_is_seen_is_said_first() {
+    let mut places = vec![place("Here", 1.0, [2048, 2048])];
+    let names: Vec<&'static str> = (0..80).map(|at| &*format!("Far {at}").leak()).collect();
+    // To the left of the view, by a hundred points at most.
+    for (at, name) in names.iter().enumerate() {
+        let at = i32::try_from(at).expect("a few");
+        places.push(place(name, 2.0, [890 - at % 4 * 110, 1100 + at / 4 * 90]));
+    }
+    let small = || MapStyle::new(GROUND).layer(MapLayer::words("places", 6.0, INK));
+    let window = WindowSpec::new(VIEW, VIEW);
+    let server = server(&[(0, 0, 0)], places, vec![]);
+    let mut world = World::in_window(server, camera(0.0, 0.0, 1.9), window, shows(small));
+    world.until("all are there", |world| words(world).len() > 70);
+    world.until_quiet();
+    let _ = world.t.rect(&find::text("Here"));
 }

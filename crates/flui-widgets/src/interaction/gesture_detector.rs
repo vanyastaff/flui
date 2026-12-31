@@ -805,7 +805,8 @@ impl GestureDetector {
 
     /// Called when a primary contact that could still become a tap is shown
     /// as pressed: at once when no rival holds the contact, otherwise after
-    /// the press timeout or at the win, whichever comes first. The
+    /// the press timeout or at the win, whichever comes first. A detector around
+    /// another that would run this tap is told only at a win (ADR-0595). The
     /// [`TapDownDetails`] name the contact (`pointer`), which a later
     /// [`on_tap_up`](Self::on_tap_up) or [`on_tap_cancel`](Self::on_tap_cancel)
     /// of the same press names too.

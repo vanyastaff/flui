@@ -18,7 +18,7 @@ use flui_painting::{
 
 const SIZE: (u32, u32) = (256, 192);
 
-type Draw = Box<dyn Fn(&mut FramePainter)>;
+pub(super) type Draw = Box<dyn Fn(&mut FramePainter)>;
 
 fn round(left: f64, top: f64, right: f64, bottom: f64, radius: f64) -> RRect {
     RRect::from_rect_circular(Rect::from_ltrb(left, top, right, bottom), radius)
@@ -29,9 +29,9 @@ fn fill(red: u8, green: u8, blue: u8) -> Paint {
 }
 
 /// The texture of an application, which [`Stage::lend`] fills.
-const TEXTURE: TextureId = TextureId::new(10);
+pub(super) const TEXTURE: TextureId = TextureId::new(10);
 /// Its two texels, the second translucent.
-const HALF_SEEN: [u8; 8] = [255, 0, 0, 255, 0, 0, 255, 120];
+pub(super) const HALF_SEEN: [u8; 8] = [255, 0, 0, 255, 0, 0, 255, 120];
 
 fn styled(text: &str, style: TextStyle) -> (Arc<ShapedParagraph>, flui_painting::GlyphFill) {
     let text = TextSpan::styled(text.to_owned(), style.with_font_size(20.0));
@@ -53,7 +53,7 @@ fn card(painter: &mut FramePainter) {
 }
 
 /// Every kind of draw the pass takes beside its own, each at `(0, 0)` in a box of about 60 by 40.
-fn kinds() -> Vec<(&'static str, Draw)> {
+pub(super) fn kinds() -> Vec<(&'static str, Draw)> {
     let area = Rect::from_ltrb(0.0, 0.0, 60.0, 40.0);
     let ramp = || ColorRamp::from([Color::rgba(200, 0, 40, 255), Color::rgba(0, 40, 200, 90)]);
     let radial = Shader::RadialGradient {

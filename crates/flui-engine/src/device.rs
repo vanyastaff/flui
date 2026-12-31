@@ -42,6 +42,10 @@ pub(crate) use render_target::RenderTarget;
 pub use crate::error::LimitReduction;
 pub use crate::gpu_context::GpuInit;
 pub use crate::gpu_context::probe::DeviceProbe;
+#[cfg(not(target_arch = "wasm32"))]
+pub use crate::gpu_context::probe::{
+    DriverAnswer, DriverStep, ProbeWorker, ProbedDevice, SurfaceStep, WorkerRun,
+};
 pub use backend::{BackendFailure, BackendRefusal, GpuBackend};
 pub use host_device::HostDevice;
 pub use recipe::GpuDevice;

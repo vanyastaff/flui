@@ -1094,9 +1094,8 @@ platform route (ADR-0203; `every_action_round_trips_through_accesskit` in
 `flui-semantics`). `SetTextSelection` has `on_set_text_selection` (and the
 document form `on_set_document_selection`), `ReplaceSelectedText` has
 `on_replace_selected_text`, and a custom action has `custom_action` and
-`custom_action_when`. `ShowTooltip` and `HideTooltip` have no typed builder yet
-and are reachable through `on_action`; they get one with the first widget that
-handles them.
+`custom_action_when`. `ShowTooltip` and `HideTooltip` have no typed builder: `RawTooltip`, which
+handles them, uses `on_action`.
 
 **A payload that did not cross the seam never reaches a handler.** A handler
 receives an `ActionCall`, which carries exactly its action's payload; a
@@ -1470,6 +1469,31 @@ that lays a focused row out beyond the band is not needed for it.
 **Test:** `a_dragged_row_scrolled_out_of_a_lazy_list_keeps_its_drag`.
 
 ## Context menus
+
+### A tooltip shows for a reason, and one place weighs them
+
+**Choice:** everything that happens to a `RawTooltip` changes one of its reasons to show (the pointer on
+the view or on the tip, a focus that shows, a finger that holds the view, assistive technology that
+asked) and calls `Tip::reconsider`, which alone opens, waits and closes. A press and Escape dismiss the
+tip until a new reason comes, so one that stays does not bring it back.
+
+The tip is an entry of the nearest `Overlay`, pinned to a leader around the view: it moves with a page
+that scrolls. The overlay keeps the one tip that is open and when the last one closed, so the next along
+a toolbar shows without a wait. A tooltip gives itself to those below it (`provide`), and the
+inner one covers the outer for the pointer and the focus separately.
+
+Escape is heard by a key handler of the focus manager that lives as long as the tip shows, before
+the focused view: the key takes the tip away and is used up, so the dialog around stays open.
+
+Against Flutter's `RawTooltip` (flutter/flutter@3.50.4
+`packages/flutter/lib/src/widgets/raw_tooltip.dart`), the tip also shows for the keyboard and for assistive
+technology, and the pointer rests before the first.
+
+**Semantics:** the words are an annotation the child's node takes; the tip itself is left out of the
+tree. A leaf that nothing else names is published with them as its name, and words that are
+already the name are not published twice.
+
+**Tests:** `tests/tooltip.rs`.
 
 ### `ContextMenuArea` shows its menu as a popup route
 
@@ -2939,7 +2963,9 @@ keeps it; an owner writes `is_scrolling` and the user direction only there, a pr
 animation's raise included (`ScrollOwner::serve_controller_command`). Four writes end the
 activity where no owner acts: the state's own when the fling controller settles, when it retires
 an owner for a swapped controller and at dispose (`scrollable.rs`), and an `AnchoredDrag` that
-rests its child on an anchor after the drag moving it is gone (`anchored_drag.rs`). The activity records the direction the user's input last moved the view in (a drag, a wheel packet, a key, an assistive action or a
+rests its child on an anchor after the drag moving it is gone (`anchored_drag.rs`). A finger that
+stops a scrollable holds it (`ScrollPosition::is_held`), until it lifts, goes on as a drag or loses it to another: a
+position that neither scrolls nor is held is at rest (`a_finger_that_catches_a_pager_is_told_to_hold_it`). The activity records the direction the user's input last moved the view in (a drag, a wheel packet, a key, an assistive action or a
 reveal, a remainder, a release's own velocity), and every run that carries a scroll on reports
 that one: a spring started at zero velocity after a lift at rest, after a press that caught a run
 or after a key, and a run rebuilt for new extents, whose velocity is its spring's
@@ -4117,9 +4143,9 @@ blocker's cases of `tests/router_nextgen.rs`.
 **Choice:** the outermost Router owns the only stack (ADR-0443 §2). Each
 entry carries an `EntryKey` and the `RunKey`s of the runs that hold it
 (`src/router/run.rs`), minted by the Router's `IdMint`s: a run is a maximal
-sequence of consecutive entries of one `#[nest]` variant with one printed
-prefix, so two equal values are two entries and two equal runs are two runs.
-A prefix without parameters is compared by its variant alone, with nothing
+sequence of consecutive entries of one `#[nest]` variant with equal prefix
+parameters, so two equal values are two entries and two equal runs are two runs.
+The parameters are compared by their `==` (ADR-0578), as `go` compares pages, and nothing is
 printed. An entry added next to a run of its variant and prefix takes that
 run's key; one that starts a run mints a key and a `RunRecord` (its depth,
 the `Outlet` that shows it and the `Outlet`s waiting for it), recorded when the edit commits.

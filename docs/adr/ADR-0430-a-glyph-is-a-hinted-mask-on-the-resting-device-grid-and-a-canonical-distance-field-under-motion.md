@@ -2,9 +2,12 @@
 
 - **Status:** Implemented (2026-12-26)
 - **Date:** 2026-12-10
+- **Revised:** 2026-12-30 (§1: the size of a field)
 - **Superseded-by:** [ADR-0471](ADR-0471-glyph-coverage-follows-skias-correcting-table-and-a-resting-colour-glyph-draws-at-its-device-size.md)
   for §1 only (its sentence "A colour glyph keeps its colour image on either route": a colour
-  glyph at rest on the device grid draws at its device size, ADR-0471 §2)
+  glyph at rest on the device grid draws at its device size, ADR-0471 §2);
+  [ADR-0620](ADR-0620-a-letter-of-thin-strokes-has-a-distance-field-as-fine-as-its-outline-takes.md)
+  for §1 only (the size of a field: a letter of thin strokes has more than 48 texels an em)
 - **Related:** [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
   (the motion each transform states and the `Ctm` grid the router reads),
   [ADR-0413](ADR-0413-glyph-rasterization-over-skrifa-and-zeno.md) (§3, the MSDF fields and the
@@ -89,7 +92,8 @@ size rounded to `GlyphKey::SIZE_STEP`, placed by
 `placed_glyphs` from the frame's whole pixels and the rest frame's fraction, the bits the
 recording key uses (ADR-0425 §3). Every other run takes `Field`: a moving scale, rotation or
 skew, a rotation, skew, reflection or non-uniform scale at rest, a projection, or a device size
-above 64. Its glyphs are the canonical MSDF slots, one key per face, glyph, variation and
+above 64. Its glyphs are MSDF slots, one each, of 48 texels per em or, for a letter of thin strokes, two or four
+times as fine (ADR-0620 §1), one key per face, glyph, variation and
 synthesis whatever the transform, placed by the linear part about the paragraph's device origin.
 A colour glyph keeps its colour image on either route. A paragraph decides per run, so a heading
 and its caption under one transform can take different routes.
@@ -172,8 +176,7 @@ outside and without a scissor.
 - Bad, because both need a new pipeline: Slug a per-glyph band structure and a curve-evaluation
   fragment shader, Vello a compute rasterizer FLUI does not have; hinting at small sizes is lost
   either way. Slug is the candidate to replace the field route if fields prove too soft:
-  a field of 48 texels per em follows a glyph's outline to 0.04 of a texel in Roboto (0.4 of a
-  pixel at 480 px), and to 0.25 in a face as thin as Inter Thin, whose strokes are a texel wide.
+  a field follows a glyph's outline to 0.05 of a canonical texel (ADR-0620), half a pixel at 480 px.
 
 ## More information
 

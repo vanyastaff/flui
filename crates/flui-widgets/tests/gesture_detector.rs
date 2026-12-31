@@ -1176,7 +1176,9 @@ pub(crate) fn scoped_settings_control_gesture_deadlines() {
                 usize::from(expected),
                 "{family}, configured={configured}"
             );
-            t.expect_finding(AuditRule::NoAlternative, BARE);
+            if family == "double tap" {
+                t.expect_finding(AuditRule::NoAlternative, BARE);
+            }
             t.finish();
         }
     }
@@ -1681,7 +1683,8 @@ fn authored_contact_owner_replacement(family: &'static str) {
         1,
         "fresh owner delivers its callback: {family}"
     );
-    if family != "tap" {
+    // A long press is a menu too, which a reader opens.
+    if family == "double tap" {
         t.expect_finding(AuditRule::NoAlternative, BARE);
     }
     t.finish();
@@ -2695,7 +2698,7 @@ pub(crate) fn scoped_position_smoothing_reaches_drag_slot_updates() {
 /// the cancel still mounts its tap, as Flutter's `GestureDetector` does for
 /// `onTapCancel` alone, and reports the cancel.
 pub(crate) fn a_tap_cancel_only_follows_a_tap_down() {
-    use flui_widgets::SizedBox;
+    use flui_widgets::{ExcludeSemantics, SizedBox};
     use std::{cell::RefCell, rc::Rc, time::Duration};
 
     #[derive(Clone, Copy)]
@@ -2727,10 +2730,13 @@ pub(crate) fn a_tap_cancel_only_follows_a_tap_down() {
                 .on_tap(move |_| tap());
         }
         let mut t = mount(
-            GestureDetector::new()
-                .behavior(flui_interaction::pointer::HitTestBehavior::Opaque)
-                .on_long_press(|_| {})
-                .child(inner.child(SizedBox::new(100.0, 100.0))),
+            // A reader meets a box with a menu, and asks a name of it.
+            ExcludeSemantics::new().child(
+                GestureDetector::new()
+                    .behavior(flui_interaction::pointer::HitTestBehavior::Opaque)
+                    .on_long_press(|_| {})
+                    .child(inner.child(SizedBox::new(100.0, 100.0))),
+            ),
             Size::new(100.0, 100.0),
         );
         finger().press(&mut t, LogicalPoint::new(50.0, 50.0));
@@ -2769,7 +2775,7 @@ pub(crate) fn a_tap_cancel_only_follows_a_tap_down() {
 /// admissions: the inner long press makes the group take a primary press, and
 /// its tap, wired for every button, then joins and wins it.
 pub(crate) fn a_detector_joins_the_arena_only_for_buttons_its_slots_act_on() {
-    use flui_widgets::SizedBox;
+    use flui_widgets::{ExcludeSemantics, SizedBox};
     use std::{cell::Cell, rc::Rc, time::Duration};
 
     #[derive(Debug, Clone, Copy)]
@@ -2806,7 +2812,8 @@ pub(crate) fn a_detector_joins_the_arena_only_for_buttons_its_slots_act_on() {
             ),
         };
         let mut t = mount(
-            outer.child(inner.child(SizedBox::new(100.0, 100.0))),
+            // A reader meets a box with a menu, and asks a name of it.
+            ExcludeSemantics::new().child(outer.child(inner.child(SizedBox::new(100.0, 100.0)))),
             Size::new(100.0, 100.0),
         );
         if secondary {

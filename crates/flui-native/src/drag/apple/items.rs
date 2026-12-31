@@ -10,6 +10,7 @@ use flui_platform::transfer::data::{
     TransferError, TransferFormat, TransferLimits, TransferPayload,
 };
 
+use crate::clipboard::apple::markup::{unmarked, unmarked_text};
 use crate::clipboard::apple::media_type_of;
 use crate::drag::offers::{MAX_OFFERED_TYPES, format_of, offered_types};
 
@@ -315,11 +316,15 @@ pub(super) fn payload(
     };
     Ok(match format {
         TransferFormat::Text => TransferPayload::Text(text(&whole())?),
-        TransferFormat::Html => TransferPayload::Html(text(&whole())?),
+        TransferFormat::Html => TransferPayload::Html(unmarked_text(text(&whole())?)),
         TransferFormat::Image { mime } | TransferFormat::Custom { mime } => {
             TransferPayload::Custom {
                 mime: mime.clone(),
-                bytes: whole(),
+                bytes: if mime.essence() == "text/html" {
+                    Arc::from(unmarked(&whole()))
+                } else {
+                    whole()
+                },
             }
         }
         TransferFormat::UriList => {

@@ -1481,7 +1481,7 @@ fn a_full_hd_frame_under_nested_hard_clips_is_covered() {
 fn a_mask_refused_for_room_draws_once_there_is_some() {
     use crate::device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits};
     use crate::device::{encoder::FrameEncoder, pipeline_device::PipelineSource};
-    use crate::replay::clip_mask::{ClipMaskPipeline, tiles::MaskTiles};
+    use crate::replay::clip_mask::ClipMaskPipeline;
     use crate::{Error, resources::GpuResources};
     use std::sync::Arc;
 
@@ -1504,7 +1504,7 @@ fn a_mask_refused_for_room_draws_once_there_is_some() {
             PipelineSource::default().ahead(&device),
             resources,
             encoder,
-            &MaskTiles::default(),
+            &[],
             (4, 4),
         )
     };

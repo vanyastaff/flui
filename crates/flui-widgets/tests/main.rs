@@ -120,6 +120,8 @@ mod controller_labels;
 mod custom_multi_child_layout;
 #[path = "decorated_sliver.rs"]
 mod decorated_sliver;
+#[path = "decoration_direction.rs"]
+mod decoration_direction;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -460,6 +462,8 @@ mod text_store_kit;
 mod toolbar_items;
 #[path = "toolbar_pages.rs"]
 mod toolbar_pages;
+#[path = "tooltip.rs"]
+mod tooltip;
 #[path = "transform_3d.rs"]
 mod transform_3d;
 #[path = "transition_route.rs"]

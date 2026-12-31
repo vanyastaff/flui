@@ -18,9 +18,9 @@ use flui_sdk::animation::{MotionOverride, MotionPolicy, MotionSpec, SharedCurve}
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{Column, Expanded, SizedBox};
+use flui_sdk::widgets::{Column, Expanded, Focus, SizedBox};
 use flui_testing::scenario::gesture::{Gesture, Wheel};
-use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec};
+use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec, find};
 
 static_assertions::assert_not_impl_any!(TabController: Send, Sync);
 
@@ -515,5 +515,108 @@ pub fn a_view_mounted_again_commits_a_released_drag() {
         1,
         "the second view's settled page commits"
     );
+    t.finish();
+}
+
+/// Sweeps the held finger left over 0.45 of the pages as it moves, and lifts it.
+fn fling_to_the_next_page(t: &mut Tester) {
+    let at = |x| LogicalPoint::new(x, 200.0);
+    finger().press(t, at(350.0));
+    finger().sweep(t, &[at(310.0), at(250.0), at(170.0)]);
+    finger().release(t);
+}
+
+/// A finger that catches the pages on their way holds them where they are, and no tab is selected
+/// before it lifts.
+///
+/// Red-check: take pages a finger holds for pages at rest.
+/// ```diff
+/// src/tab_controller.rs
+/// -        !position.is_scrolling() && !position.is_held()
+/// +        !position.is_scrolling()
+/// ```
+pub fn a_finger_that_catches_the_pages_holds_them() {
+    let controller = TabController::new(4, 0);
+    let mut t = mount_tabs_over_pages(&controller);
+    fling_to_the_next_page(&mut t);
+    t.pump_for(Duration::from_millis(48));
+
+    finger().press(&mut t, LogicalPoint::new(200.0, 200.0));
+    t.pump();
+    let caught = controller.position().value();
+    assert!(caught > 0.5 && caught < 0.99, "caught at {caught}");
+    t.pump_for(Duration::from_millis(300));
+    assert_eq!(
+        controller.position().value(),
+        caught,
+        "the finger holds them"
+    );
+    assert_eq!(controller.index(), 0, "and nothing is selected yet");
+
+    release(&mut t);
+    t.settle();
+    assert_eq!(controller.position().value(), 1.0);
+    assert_eq!(controller.index(), 1);
+    t.finish();
+}
+
+/// The selected tab brings its pages back from where a finger sent them.
+///
+/// Red-check: change nothing where the tab is selected already.
+/// ```diff
+/// src/tabs.rs
+/// -                let _ = tap_controller.go_to(index);
+/// +                let _ = tap_controller.animate_to(index);
+/// ```
+pub fn a_tap_on_the_selected_tab_brings_its_pages_back() {
+    let controller = TabController::new(4, 0);
+    let mut t = mount_tabs_over_pages(&controller);
+    fling_to_the_next_page(&mut t);
+    t.tap(&find::text("One"));
+    t.settle();
+    assert_eq!(controller.position().value(), 0.0);
+    assert_eq!(controller.index(), 0);
+    t.finish();
+}
+
+/// A key that turns a page selects its tab once the page rests, as a finger does.
+///
+/// Red-check: select nothing where the pages rest.
+/// ```diff
+/// src/tab_controller.rs
+/// -        let committed = self.commit(settled);
+/// +        let committed = false;
+/// ```
+pub fn a_key_that_turns_a_page_selects_its_tab() {
+    let controller = TabController::new(4, 0);
+    let mut t = Tester::mount_in(
+        Theme::new(
+            ThemeData::light(),
+            TabBarView::new(
+                (0..4)
+                    .map(|page| {
+                        Focus::new(SizedBox::expand())
+                            .autofocus(page == 0)
+                            .include_semantics(false)
+                            .boxed()
+                    })
+                    .collect(),
+            )
+            .controller(controller.clone()),
+        ),
+        window(),
+    );
+    let told = Rc::new(Cell::new(0));
+    let _listening = controller.listen({
+        let told = Rc::clone(&told);
+        move || told.set(told.get() + 1)
+    });
+    for (key, index) in [("PageDown", 1), ("ArrowRight", 2), ("PageUp", 1)] {
+        t.press_keys(&[key]);
+        t.settle();
+        assert_eq!(controller.index(), index, "after {key}");
+        assert_eq!(controller.position().value(), index as f64, "after {key}");
+    }
+    assert_eq!(told.get(), 3, "each selection is told once");
     t.finish();
 }

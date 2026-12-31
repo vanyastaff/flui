@@ -91,9 +91,9 @@ mod measured {
     };
     use flui_sdk::geometry::{EdgeInsets as _, RRect as _, Radius as _};
     use flui_sdk::hooks::{
-        DestructorPanic as _, LayerTree as _, PAINT_PANIC_REPORT_BOUND as _, PaintPanic as _,
-        PaintPanicSite as _, PluginFrameError as _, PluginPipeline as _, Scene as _,
-        SceneError as _, TakenPaintPanics as _, TextContextHandle as _,
+        DestructorPanic as _, DisplayList as _, LayerTree as _, PAINT_PANIC_REPORT_BOUND as _,
+        PaintPanic as _, PaintPanicSite as _, PluginFrameError as _, PluginPipeline as _,
+        Scene as _, SceneError as _, TakenPaintPanics as _, TextContextHandle as _,
     };
     use flui_sdk::interaction::{
         ArenaMembership as _, BeginContactError as _, CancelOutcome as _, CompositionBranch as _,
@@ -143,6 +143,7 @@ mod measured {
     // A text style's decoration (ADR-0310).
     use flui_sdk::foundation::TextDirection as _;
     use flui_sdk::painting::TextSizing as _;
+    use flui_sdk::painting::TextSizingKind as _;
     use flui_sdk::painting::paint::{
         Clip as _, ClipOp as _, Paint as _, Path as _, StrokeCap as _,
     };
@@ -196,7 +197,7 @@ mod measured {
         Activity as _, ActivityResult as _, DataRefused as _, IntentFrame as _,
         InvalidResultKey as _, JniFrame as _, ResultCode as _, ResultIntent as _, ResultKey as _,
         ResultOutcome as _, ResultRefused as _, ResultRequest as _, ResultTicket as _,
-        ResultToken as _,
+        ResultToken as _, RuntimeCaches as _, RuntimeCachesCapability as _,
     };
     use flui_sdk::platform::{
         AdmissionError as _, Brightness as _, ClipboardError as _, DurationScale as _,
@@ -770,6 +771,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_painting::BlurSigma;",
         "pub use flui_painting::BoxShadowSide;",
         "pub use flui_painting::Canvas;",
+        "pub use flui_painting::DisplayList;",
         "pub use flui_painting::DrawOp;",
         "pub use flui_painting::EdgePlacement;",
         "pub use flui_painting::LineMark;",
@@ -790,6 +792,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_painting::TextConstraints;",
         "pub use flui_painting::TextPainter;",
         "pub use flui_painting::TextSizing;",
+        "pub use flui_painting::TextSizingKind;",
         "pub use flui_painting::WidthStops;",
         "pub use flui_painting::WidthStopsError;",
         "pub use flui_painting::paint::DecodedImage;",
@@ -867,6 +870,8 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_platform::capability::ResultRequest;",
         "pub use flui_platform::capability::ResultTicket;",
         "pub use flui_platform::capability::ResultToken;",
+        "pub use flui_platform::capability::RuntimeCaches;",
+        "pub use flui_platform::capability::RuntimeCachesCapability;",
         "pub use flui_platform::capability::WindowRef;",
         "pub use flui_platform::haptics::ControlPoint;",
         "pub use flui_platform::haptics::HapticCapabilities;",
@@ -940,6 +945,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_semantics::NumericRange;",
         "pub use flui_semantics::NumericRangeError;",
         "pub use flui_semantics::SemanticsAnchor;",
+        "pub use flui_semantics::SemanticsConfiguration;",
         "pub use flui_semantics::SemanticsRegion;",
         "pub use flui_semantics::SemanticsRegionKey;",
         "pub use flui_semantics::SemanticsRole;",

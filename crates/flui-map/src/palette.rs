@@ -54,6 +54,8 @@ pub struct MapPalette {
     pub border: Color,
     /// The names of places and streets.
     pub words: Color,
+    /// The icons of stops, shops and cafes, and their names.
+    pub places: Color,
     /// The names of waters.
     pub water_words: Color,
     /// Around all names, so that they are read over anything.
@@ -96,6 +98,7 @@ impl MapPalette {
             rail: over(ink, 0.38),
             border: over(ink, 0.55),
             words: over(ink, 0.88),
+            places: Color::lerp(over(ink, 0.8), AMBER, 0.3),
             water_words: Color::lerp(over(BLUE, 0.8), ink, 0.35),
             halo: if surface.is_dark() { ground } else { surface },
         }

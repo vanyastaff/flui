@@ -1735,7 +1735,9 @@ impl SemanticsConfiguration {
     fn disables_actions_of(&self, other: &SemanticsConfiguration) -> bool {
         const STAY_AVAILABLE: u64 = SemanticsAction::Focus.value()
             | SemanticsAction::Blur.value()
-            | SemanticsAction::ScrollIntoView.value();
+            | SemanticsAction::ScrollIntoView.value()
+            | SemanticsAction::ShowTooltip.value()
+            | SemanticsAction::HideTooltip.value();
         self.is_enabled() == Some(false) && other.actions_as_bits() & !STAY_AVAILABLE != 0
     }
 

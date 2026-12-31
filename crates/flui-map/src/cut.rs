@@ -292,7 +292,10 @@ async fn words(
                 Some(Value::Text(text)) if !text.trim().is_empty() => Some(text.trim()),
                 _ => None,
             });
-        let Some(says) = says else { continue };
+        let is_named = says.is_some();
+        let Some(says) = says.or(naming.nameless.then_some("")) else {
+            continue;
+        };
         let rank = match greatest.and_then(|key| layer.value(feature, key)) {
             Some(Value::Number(number)) if number.is_finite() => number,
             _ => 0.0,
@@ -307,7 +310,7 @@ async fn words(
             let points = part.iter().map(|&point| placed(point, layer.extent));
             if feature.kind == Kind::Points {
                 points.for_each(|point| names.at(says, rank, point));
-            } else {
+            } else if is_named {
                 room.ring.clear();
                 room.ring.extend(points);
                 pieces_within(&room.ring, |piece| names.along(says, rank, piece));

@@ -55,6 +55,7 @@ mod presented;
 mod ranked;
 mod regions;
 mod revealed;
+mod runs;
 mod text_runs;
 
 #[cfg(any(test, feature = "testing"))]
@@ -73,6 +74,7 @@ use placing::{Placement, place, replace_tree};
 use ranked::RankedFragments;
 pub(super) use regions::RegionIdentities;
 use regions::{AssemblyCallbacks, AssemblyRegions, RegionPlacement, RegionSource, SemanticsSource};
+use runs::{RunsWalk, TakenRun, take_apart};
 
 // ============================================================================
 // Semantics phase: run_semantics
@@ -379,49 +381,52 @@ enum SemanticsChild<'f> {
     Built(FrameBox<'f, BuiltSemanticsNode<'f>>),
     /// Left in the arena by it, with all below.
     Kept(KeptNode),
+    /// Several nodes of neighbouring render nodes, left there together.
+    Run(TakenRun),
 }
 
 impl SemanticsChild<'_> {
-    fn rect(&self) -> &Rect<f64> {
-        match self {
-            Self::Built(built) => &built.rect,
-            Self::Kept(kept) => &kept.rect,
-        }
-    }
-
     fn reveal_rect(&self) -> &Rect<f64> {
         match self {
             Self::Built(built) => &built.reveal_rect,
             Self::Kept(kept) => &kept.reveal_rect,
+            Self::Run(_) => unreachable!("BUG: a run is taken apart before its nodes are ordered"),
         }
     }
 
-    fn contained(&self) -> bool {
-        match self {
-            Self::Built(built) => built.contained,
-            Self::Kept(kept) => kept.facts.contained,
-        }
-    }
-
+    /// Whether the clips leave something of it, or of one of a run.
     fn is_shown(&self) -> bool {
         match self {
             Self::Built(built) => built.is_shown,
             Self::Kept(kept) => kept.facts.is_shown,
+            Self::Run(run) => run.is_shown(),
+        }
+    }
+
+    /// Whether the clips leave something of it, and of each of a run.
+    fn is_all_shown(&self) -> bool {
+        match self {
+            Self::Run(run) => run.is_all_shown(),
+            one => one.is_shown(),
         }
     }
 
     /// Whether AccessKit's filter, leaving the node out with all below it where it lies outside
     /// `rect`, leaves out nothing painted in `rect`.
     fn may_be_left_out_of(&self, rect: &Rect<f64>) -> bool {
-        !is_nothing(self.rect())
-            && (!self.is_shown() || is_inside(self.rect(), rect))
-            && self.contained()
+        let (own, is_shown, contained) = match self {
+            Self::Built(built) => (&built.rect, built.is_shown, built.contained),
+            Self::Kept(kept) => (&kept.rect, kept.facts.is_shown, kept.facts.contained),
+            Self::Run(run) => return run.may_be_left_out_of(rect),
+        };
+        !is_nothing(own) && (!is_shown || is_inside(own, rect)) && contained
     }
 
     fn holds_popup(&self) -> bool {
         match self {
             Self::Built(built) => built.holds_popup,
             Self::Kept(kept) => kept.facts.holds_popup,
+            Self::Run(_) => false,
         }
     }
 
@@ -429,6 +434,7 @@ impl SemanticsChild<'_> {
         match self {
             Self::Built(built) => built.declares_position(),
             Self::Kept(kept) => kept.facts.declares_position,
+            Self::Run(_) => false,
         }
     }
 }
@@ -446,7 +452,7 @@ fn retire_rejected_tree(assembled: Assembled<'_>) {
     while let Some(node) = nodes.pop() {
         nodes.extend(node.children.into_iter().filter_map(|child| match child {
             SemanticsChild::Built(built) => Some(*built),
-            SemanticsChild::Kept(_) => None,
+            SemanticsChild::Kept(_) | SemanticsChild::Run(_) => None,
         }));
         node.config.retire(&mut recovery.scope());
     }
@@ -535,7 +541,7 @@ impl<'f> PendingSemanticsNode<'f> {
         let contained = self.absorbed_inside && !holds_popup && holds_all_shown;
         let clips_children = holds_all_shown
             && self.children.iter().any(SemanticsChild::is_shown)
-            && (self.clip_inside || self.children.iter().any(|child| !child.is_shown()));
+            && (self.clip_inside || self.children.iter().any(|child| !child.is_all_shown()));
         let arena = *self.children.allocator();
         let node = BuiltSemanticsNode {
             source: self.source,
@@ -569,6 +575,7 @@ impl SemanticsFragment<'_> {
             Self::Pending(pending) => pending.follows_clips = false,
             Self::Formed(SemanticsChild::Built(built)) => built.follows_clips = false,
             Self::Formed(SemanticsChild::Kept(kept)) => kept.facts.follows_clips = false,
+            Self::Formed(SemanticsChild::Run(run)) => run.lies_under_a_clip_of_its_own(),
         }
     }
 }
@@ -591,6 +598,15 @@ struct SemanticsFragments<'f> {
 }
 
 impl<'f> SemanticsFragments<'f> {
+    /// Whether these are few enough nodes for an only child to be recorded with them.
+    fn are_few(&self) -> bool {
+        let nodes = self.nodes.iter().map(|fragment| match fragment {
+            SemanticsFragment::Formed(SemanticsChild::Run(run)) => run.len(),
+            _ => 1,
+        });
+        nodes.sum::<usize>() <= FEW_NODES
+    }
+
     /// No fragment and no barrier; allocates nothing.
     fn none(arena: &'f FrameArena) -> Self {
         Self {
@@ -774,7 +790,8 @@ fn extract_formed_root<'f>(
         Some(SemanticsFragment::Formed(SemanticsChild::Built(root_node))) => Ok(root_node),
         // The root is a child of no node, so nothing of the last pass stands for it.
         Some(
-            SemanticsFragment::Formed(SemanticsChild::Kept(_)) | SemanticsFragment::Pending(_),
+            SemanticsFragment::Formed(SemanticsChild::Kept(_) | SemanticsChild::Run(_))
+            | SemanticsFragment::Pending(_),
         ) => Err(SemanticsError::PendingRoot { root }),
         None => Err(SemanticsError::InvalidRootFragmentCount { actual: 0 }),
     }
@@ -1115,7 +1132,33 @@ fn build_semantics_fragments_impl<'f>(
         let keeps_each =
             branches || is_laid_out || walk.last.is_some_and(|last| last.marks.is_marked(id));
         let mut shared: Option<Shared> = None;
+        let mut runs = (may_keep && among.peek().is_none())
+            .then(|| RunsWalk::over(walk, id, node))
+            .flatten();
+        let mut taken_up_to = 0;
         for (child_slot, &child_id) in node.children().iter().enumerate() {
+            if child_slot < taken_up_to {
+                continue;
+            }
+            if let Some(runs) = runs.as_mut().filter(|_| RunsWalk::starts_at(child_slot)) {
+                runs.close(listed.as_slice(), &handed_down);
+                let taken = walk
+                    .last
+                    .and_then(|last| runs.take(walk, last, (id, node), child_slot, &handed_down));
+                if let Some((run, reached, children)) = taken {
+                    regions.kept_subtrees += children;
+                    regions.kept_in_runs += children;
+                    clip_inside &= inside_rect(clips.paint);
+                    reach.add_child(&reached, None, None);
+                    listed.start(0);
+                    if run.len() > 0 {
+                        listed.push(SemanticsFragment::Formed(SemanticsChild::Run(run)));
+                    }
+                    taken_up_to = RunsWalk::end_of(child_slot);
+                    continue;
+                }
+                runs.open(child_slot, listed.as_slice().len());
+            }
             if among
                 .peek()
                 .is_some_and(|entry| entry.before_child <= child_slot)
@@ -1165,6 +1208,8 @@ fn build_semantics_fragments_impl<'f>(
             });
             let last = place.zip(walk.last);
             let kept = last.and_then(|(place, last)| place.take(last, arena));
+            // A run of rows an edge cuts would be made for nothing: the next step cuts them elsewhere.
+            let is_whole = kept.as_ref().is_some_and(|kept| kept.cut.is_none());
             let mut fragments = if let Some(kept) = kept {
                 regions.kept_subtrees += 1;
                 if let Some(cut) = kept.cut {
@@ -1194,7 +1239,7 @@ fn build_semantics_fragments_impl<'f>(
                     }
                     Some(Contribution::Fragments(fragments)) => {
                         let record = place
-                            .filter(|_| branches || fragments.nodes.len() <= FEW_NODES)
+                            .filter(|_| branches || fragments.are_few())
                             .and_then(|place| SubtreeRecord::of(place, &fragments));
                         if shared.is_none() {
                             shared = record.as_ref().map(|record| {
@@ -1226,11 +1271,22 @@ fn build_semantics_fragments_impl<'f>(
                 listed.clear();
                 children_block_previous = true;
             }
-            listed.start(child.node.reading_rank());
+            let rank = child.node.reading_rank();
+            if let Some(runs) = &mut runs {
+                let is_whole = is_whole && rank == 0 && !fragments.blocks_previous_siblings;
+                runs.note(child_slot, &child, &fragments.reach, is_whole);
+            }
+            listed.start(rank);
             // Room for one fragment per child still to come, as a list sized for every child up
             // front would have; a child with several fragments grows it by doubling.
             let still_to_come = node.children().len() - child_slot - 1;
             listed.append(fragments.nodes, still_to_come);
+        }
+        if let Some(mut runs) = runs {
+            runs.close(listed.as_slice(), &handed_down);
+            regions
+                .runs
+                .extend(runs.finish(node).map(|runs| (id, runs)));
         }
     }
     // Those after the last child, and all of them where the node presents none: read among the
@@ -1337,7 +1393,7 @@ fn build_semantics_fragments_impl<'f>(
         }));
     }
     let Merged {
-        children,
+        mut children,
         absorbed_inside,
         follows_clips,
     } = merge_child_fragments(
@@ -1349,6 +1405,16 @@ fn build_semantics_fragments_impl<'f>(
         decisions.children_merge_into_ancestor,
         decisions.child_context.names_a_control,
     );
+    if config.makes_document_selections() {
+        if let Some(last) = walk.last {
+            take_apart(&mut children, last.arena);
+        }
+        in_reading_order(
+            &mut children,
+            config.text_direction().unwrap_or_default(),
+            arena,
+        );
+    }
     // AFTER the fold, so this is a genuine fallback. An `IndexedSemantics` on
     // the item is a NON-boundary configuration absorbed by its nearest ancestor
     // boundary — the row — which happens in the merge above. Applying the
@@ -1431,7 +1497,8 @@ fn sole_control_it_names<'f>(
         SemanticsChild::Built(control) if is_named(&control.config) => {
             control.config.absorb_enclosing(config);
         }
-        SemanticsChild::Built(_) => return None,
+        // A run holds several nodes.
+        SemanticsChild::Built(_) | SemanticsChild::Run(_) => return None,
         SemanticsChild::Kept(kept) => {
             regions.kept_too_much |= walk
                 .last
@@ -1588,7 +1655,6 @@ fn merge_child_fragments<'f>(
     } else {
         Fold::Ordinary(config)
     };
-    let scratch = *fragments.allocator();
     let total = fragments.len();
     // Allocated on the first child that needs a list of its own: an absorbed pending node's
     // list is taken over instead, so a chain of absorbed nodes over many descendants moves one
@@ -1639,17 +1705,9 @@ fn merge_child_fragments<'f>(
             }
         }
     }
-    let config = fold.finish();
+    fold.finish();
     drop(conflicts);
     drop(drained);
-
-    if config.makes_document_selections() {
-        in_reading_order(
-            &mut children,
-            config.text_direction().unwrap_or_default(),
-            scratch,
-        );
-    }
     Merged {
         children,
         absorbed_inside,
@@ -1888,10 +1946,12 @@ fn fragment_config<'a>(fragment: &'a mut SemanticsFragment<'_>) -> &'a mut Seman
                 _ => &mut formed.config,
             }
         }
-        SemanticsFragment::Formed(SemanticsChild::Kept(_)) => unreachable!(
-            "BUG: a subtree below a transparent lazy item is walked, never kept \
-             (SemanticsAssemblyContext::may_be_completed_above)"
-        ),
+        SemanticsFragment::Formed(SemanticsChild::Kept(_) | SemanticsChild::Run(_)) => {
+            unreachable!(
+                "BUG: a subtree below a transparent lazy item is walked, never kept \
+                 (SemanticsAssemblyContext::may_be_completed_above)"
+            )
+        }
     }
 }
 

@@ -18,7 +18,7 @@ use crate::record::instancing::{
     RadialGradientInstance, RectInstance, ShadowInstance, SweepGradientInstance,
 };
 use crate::record::line_cache::LinePlace;
-use crate::record::pixel_shift::{GridExtent, PixelOrigin, PixelShift, farthest};
+use crate::record::pixel_shift::{GridExtent, NEAR, PixelOrigin, PixelShift, farthest};
 use crate::record::vertex::Vertex;
 use crate::resources::generation::Generation;
 use crate::resources::glyph_atlas::GlyphPlacements;
@@ -172,7 +172,6 @@ impl ChunkRecording {
         shift: Option<PixelShift>,
         scissor: ScissorRect,
     ) -> Option<PixelBox> {
-        const NEAR: f32 = (1_u32 << 20) as f32;
         let moved = match shift {
             None => ink,
             Some(by) if self.farthest + by.longest() < NEAR => ink.shifted(by),

@@ -394,8 +394,6 @@ Probes, which drive the real desktop on purpose, stay on the user's desktop and 
 | Probe | What it does |
 |-------|--------------|
 | `text::windows::tsf::probe::text_services_probe` (flui-native, `#[ignore]`) | types into a real window through `SendInput` and a Japanese input method |
-| `tools/desktop-mcp`, the server | moves the pointer and types (enigo, `SendInput`), captures the screen (xcap) and reads UI Automation, on any application |
-| `tools/desktop-mcp/tests/native_windows.rs` and the `#[ignore]` tests of its `desktop` and `input::device` modules | drive the real pointer and keyboard against fixture windows |
 
 What a form of them that runs unattended would be is in
 [gaps](gaps.md#desktop-probes-drive-the-desktop-the-user-works-on).
@@ -1241,7 +1239,9 @@ warns past 2% under it so the line follows a fall; the job's summary lists
 each size beside its line, and a line is moved by hand from it, with the
 reason in the PR. The summary also lists the counter's machine code by crate beside what it was when
 the line was set (`[size.counter_code]`), so that a rise names the crate it came from; the two move
-together, and no crate has a limit of its own. A change that can move a size runs the `full` lane on its
+together, and no crate has a limit of its own. The job also fails when the counter, which draws no 3D
+scene, mesh gradient, vertex mesh or sprite atlas, holds a function that draws one (ADR-0594).
+A change that can move a size runs the `full` lane on its
 branch (`gh workflow run CI --ref <branch>`) before it merges: a manifest,
 `Cargo.lock`, the toolchain or the `flui create` templates. The checkout's `.cargo/` is not among them: the projects are
 generated outside the checkout, so it does not apply to their builds. Other
@@ -1701,9 +1701,14 @@ controller and its user follow one another before the last is over, while the ap
 all, another controller and, while it has room, another number of pages. At rest the frame shows the model's page at its place, and the
 controller, the label and the listener name it.
 
+`crates/flui-material/tests/tabs_model.rs` holds a `TabBar`, its `TabBarView` and their controller to one selected tab.
+Taps, the controller, keys, drags, flings and a finger that catches the pages follow one another before the pages rest,
+while the tabs change in number and the pages leave, come back or lose their room. At rest the controller, the position, the
+indicator, the page in sight and the listener name the model's tab.
+
 ### A deep run of the models
 
-A pull request draws a model's usual cases: 256 for the gestures, the drags, the reorderable list and the pager, 512 for the lazy list, the field and the selection, 1 024 for the Router and the tabs, 4 096 for the text
+A pull request draws a model's usual cases: 256 for the gestures, the drags, the reorderable list, the pager and the tabs of Material, 512 for the lazy list, the field and the selection, 1 024 for the Router and the tabs, 4 096 for the text
 controller and the focus tree, 3 000 for the composition ledger (`crates/flui-interaction/tests/composition_ledger.rs`). The
 `models` job of `fuzz.yml` draws 64 times as many every night against main, and a red run keeps the "Fuzzing
 failed on main" issue open. `FLUI_CASES_TIMES` is that factor, read by
@@ -2080,10 +2085,6 @@ requires each recording pulled into `FLUI_DEVICE_RECORDING_DIR` to replay to
 the delivered events exactly and holds it against its golden by event grammar,
 since the device resamples moves by its frame timing.
 
-For driving a real app by hand, [`tools/desktop-mcp`](../tools/desktop-mcp/README.md) is an MCP
-server an agent uses to list and capture windows, read the Windows UI Automation tree, invoke
-element actions and send real input, on any application.
-
 ## Engine goldens
 
 `flui-engine`'s `golden` target draws one frame per render domain through the public API
@@ -2357,7 +2358,7 @@ needs. One row per job:
 
 | CI job | Local command | Difference, or why CI-only |
 |---|---|---|
-| `checks` | `cargo fmt --all --check`, `typos`, `taplo fmt --check`, the lychee line, the steps "Changelog fragments", "The MSRV everywhere is the toolchain's", "Every tests/*.rs of an autotests = false crate compiles" and "No two ADRs share a number", `actionlint`, `tools/main-runs.test.sh`, `tools/pull-request-runs.test.sh`, `tools/pull-request-runs.sh --check` (what a pull request starts against its closed list, [tooling](agents/tooling.md#before-the-change)), `zizmor .` | each step runs even when one before it failed; CI installs every tool, so none is skipped |
+| `checks` | `cargo fmt --all --check`, `typos`, `taplo fmt --check`, the lychee line, the steps "Changelog fragments", "The MSRV everywhere is the toolchain's", "Every tests/*.rs of an autotests = false crate compiles" and "No two ADRs share a number", `actionlint`, `tools/main-runs.test.sh`, `tools/pull-request-runs.test.sh`, `tools/nightly-tests.test.sh`, `tools/pull-request-runs.sh --check` (what a pull request starts against its closed list, [tooling](agents/tooling.md#before-the-change)), `zizmor .` | each step runs even when one before it failed; CI installs every tool, so none is skipped |
 | `plan` | — | CI only: a shell step over the pull request's changed files decides the lane |
 | `clippy` | `cargo clippy --workspace --all-targets --locked --features flui-engine/testing,flui-engine/tracy -- -D warnings`, then, in the full lane only, `cargo clippy --workspace --lib --bins --locked -- -D warnings` (what an application builds) and `cargo clippy -p flui-native --locked --no-default-features [--features x11\|wayland\|testing] [--all-targets] -- -D warnings` | the last lints flui-native with default features off, once each for none, `x11`, `wayland` and `testing`, with and without `--all-targets`; from a Windows or macOS checkout add `--target x86_64-unknown-linux-gnu` |
 | `test` | the workspace nextest run above (the job is three parts: `workspace-1` and `workspace-2` split it by `--partition count:N/2`, then run the GPU steps of the readbacks, split the same way, and `native` runs flui-native; the wide lane also leaves out the driver's `x11_desktop::`, `orca::` and `input_methods::` cases); `WAYLAND_DISPLAY='' FLUI_HEADLESS=1 xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' cargo nextest run -p flui-native --locked --all-features --no-fail-fast -E 'not (group(trybuild) \| test(/^wayland_window::/))'`; the same without `xvfb-run` and with `-E 'test(/^wayland_window::/)'` against a Weston; `-E 'test(/^wayland_window::optional::/)'` with `--test-threads 1` under a headless sway (`FLUI_REQUIRE_COMPOSITOR`); with `FLUI_REQUIRE_GPU=1` and `WGPU_BACKEND=vulkan`, then `gl` (full lane only), `cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation --locked --no-fail-fast`, `cargo nextest run -p flui-engine --features testing --test engine_it -E 'test(/^window_present::/)' --locked --no-fail-fast`, the same with `-E 'test(/^thin_shape_coverage::/)'` (Vulkan only) and `cargo nextest run -p flui --no-default-features --run-ignored all --test facade_it -E 'test(/^(composited_layer_update_readback::\|focus_ring_readback::\|image_paint_readback::\|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast`; then the goldens with `LP_NUM_THREADS=1`, `LP_NATIVE_VECTOR_WIDTH=256`, `WGPU_BACKEND=vulkan` and `FLUI_REQUIRE_GOLDENS=1` on `workspace-1`, `cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1` and `cargo nextest run -p flui --features golden --test golden --locked --no-fail-fast --test-threads 1` ([Engine goldens](#engine-goldens)); then `cargo build --workspace --exclude flui-native --all-targets --locked --features flui/material,flui/cupertino,flui/native,flui/serde,flui/golden` (full lane only) | the GPU steps render on Mesa's lavapipe and llvmpipe, which the job installs, and select their tests from the workspace run's packages and features, so they build nothing (a line of one package here resolves its dependencies with other features); the all-targets build uses the test scope's packages and features, so it links the examples and benches without rebuilding the rest (a target whose `required-features` it leaves off is compiled by `feature-matrix`, not linked) (the facade's default feature set is linted by `feature-matrix`, not built here); the flui-native legs need `xvfb-run`, Weston and sway (Linux) |

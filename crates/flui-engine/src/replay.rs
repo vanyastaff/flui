@@ -149,13 +149,15 @@ fn count_gradient_stop_rows(items: &[DrawItem], max_rows: u32) -> u32 {
             DrawItem::Segment(segment) => segment_gradient_stop_rows(segment, max_rows),
             DrawItem::OpacityLayer(layer) => count_gradient_stop_rows(&layer.items, max_rows)
                 .saturating_add(segment_gradient_stop_rows(&layer.final_segment, max_rows)),
+            // Its draws are counted with those of the filter that holds its picture.
+            DrawItem::Filter(op) if op.is_held_by_another() => 0,
             DrawItem::Filter(op) => count_gradient_stop_rows(&op.items, max_rows)
                 .saturating_add(segment_gradient_stop_rows(&op.input, max_rows)),
             DrawItem::Spatial(op) => op.payload.surfaces().iter().fold(0_u32, |acc, surface| {
                 acc.saturating_add(count_gradient_stop_rows(&surface.items, max_rows))
                     .saturating_add(segment_gradient_stop_rows(&surface.final_segment, max_rows))
             }),
-            DrawItem::Backdrop(_) | DrawItem::PathShadow(_) => 0,
+            DrawItem::Backdrop(_) | DrawItem::PathShadow(_) | DrawItem::PicturePart(_) => 0,
         };
         total = total.saturating_add(added).min(max_rows);
     }
