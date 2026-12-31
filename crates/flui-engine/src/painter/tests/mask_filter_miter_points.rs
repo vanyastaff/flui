@@ -660,13 +660,12 @@ fn a_hairline_point_draws_one_device_pixel() {
 ///
 /// ```diff
 /// src/record/batches/shapes.rs
-///                  &flui_painting::paint::Path::rectangle(rect),
-/// -                paint,
-/// +                &{
-/// +                    let mut sharp = paint.clone();
-/// +                    sharp.mask_filter = None;
-/// +                    sharp
-/// +                },
+/// -            self.draw_path(target, state, &Path::rectangle(rect), paint);
+/// +            self.draw_path(target, state, &Path::rectangle(rect), &{
+/// +                let mut sharp = paint.clone();
+/// +                sharp.mask_filter = None;
+/// +                sharp
+/// +            });
 /// ```
 ///
 /// ```diff
