@@ -13,7 +13,7 @@ use flui_rendering::testing::{FrameRun, Probe, TreeNode, box_node, edit_render_o
 use flui_semantics::{SemanticsAction, SemanticsActionHandler, SemanticsConfiguration, SetSize};
 
 use crate::kept_semantics::{down, edit_container, labels, mark, move_to, published, relabel};
-use crate::kept_under_clips::{HUNDRED, revealable, under};
+use crate::kept_under_clips::{HUNDRED, moved, revealable, under};
 use crate::semantics_assembly::{SemanticsContainer, SemanticsLeaf};
 
 /// Three runs, the last of them half as long.
@@ -144,6 +144,43 @@ fn rows_barred_by_a_later_one_come_back() {
     assert_eq!(labels(&run)[..40], ROWS[..]);
 }
 
+/// The space of the node above goes with most of what it holds, so where that stands the rows that move
+/// are laid in it anew.
+///
+/// Red-check: leave the rows where they were in a node that moved another way.
+/// ```diff
+/// src/pipeline/owner/semantics/runs.rs
+/// -        self.above = (!stands).then_some(window);
+/// +        self.above = None;
+/// ```
+#[test]
+fn rows_that_move_beside_more_that_stand_are_laid_anew() {
+    let still = (0..64).map(|_| {
+        let row = SemanticsLeaf::new(SPACING).with_boundary();
+        box_node(row.with_label("still"))
+    });
+    let column_of_still = still.fold(
+        box_node(SemanticsContainer::default().with_side(0.0)),
+        TreeNode::child,
+    );
+    let between = SemanticsContainer::default().with_side(0.0);
+    let mut run = revealable(
+        box_node(between)
+            .child(moved("rows move").child(column(ROWS.iter().copied().map(row))))
+            .child(column_of_still),
+    );
+    for to in [1.0, 2.0, 3.0] {
+        move_to(&mut run, "rows move", down(to));
+        run.pump();
+        assert_eq!(published(&run, ROWS[0]).1.top(), to);
+    }
+    assert_eq!(
+        kept_in_runs(&run),
+        24,
+        "the others are kept with their column"
+    );
+}
+
 /// Red-check: put a row that has a place in a set in a run.
 /// ```diff
 /// src/pipeline/owner/semantics/runs.rs
@@ -232,20 +269,6 @@ fn a_document_puts_the_rows_of_a_run_in_reading_order() {
 /// src/pipeline/owner/semantics/runs.rs
 /// -        let holds = run.surroundings.stand_as(handed_down, &run.reach, moved);
 /// +        let holds = Some(Holds::Whole);
-/// ```
-///
-/// Red-check: leave the rows where they were in a node that moved another way.
-/// ```diff
-/// src/pipeline/owner/semantics/runs.rs
-/// -        self.above = (!stands).then_some(window);
-/// +        self.above = None;
-/// ```
-///
-/// Red-check: make a run of rows a clip has just cut.
-/// ```diff
-/// src/pipeline/owner/semantics.rs
-/// -            let is_whole = kept.as_ref().is_some_and(|kept| kept.cut.is_none());
-/// +            let is_whole = true;
 /// ```
 #[test]
 fn long_pages_at_random_are_what_a_whole_walk_publishes() {

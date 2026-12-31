@@ -1208,6 +1208,7 @@ fn build_semantics_fragments_impl<'f>(
             });
             let last = place.zip(walk.last);
             let kept = last.and_then(|(place, last)| place.take(last, arena));
+            // A run of rows an edge cuts would be made for nothing: the next step cuts them elsewhere.
             let is_whole = kept.as_ref().is_some_and(|kept| kept.cut.is_none());
             let mut fragments = if let Some(kept) = kept {
                 regions.kept_subtrees += 1;
