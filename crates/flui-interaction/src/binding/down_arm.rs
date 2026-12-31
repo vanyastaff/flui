@@ -38,7 +38,7 @@ impl GestureBinding {
         let mut first_panic = FirstPanic::new();
         // Cancel any open touchpad swipe sharing this pointer ID so its later
         // End/Cancelled cannot detach or sweep this new contact's arena.
-        for earlier in self.touchpad_swipes.take_displaced(pointer_id) {
+        for earlier in self.touchpad_swipes.take_pointer(pointer_id) {
             if self.close.withholds_delivery() {
                 earlier.path.retire_metadata(&mut first_panic);
                 continue;

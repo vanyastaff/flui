@@ -48,6 +48,22 @@ pub(super) struct TouchpadSwipes {
 }
 
 impl TouchpadSwipes {
+    /// Remove only open swipes on `pointer` (on any surface), without evicting
+    /// unrelated swipes at the simultaneous-pointer cap.
+    pub(super) fn take_pointer(&self, pointer: PointerId) -> SmallVec<[OpenSwipe; 1]> {
+        let mut open = self.open.borrow_mut();
+        let mut taken = SmallVec::new();
+        let mut index = 0;
+        while index < open.len() {
+            if open[index].pointer() == pointer {
+                taken.push(open.remove(index));
+            } else {
+                index += 1;
+            }
+        }
+        taken
+    }
+
     /// Remove the swipes a new swipe on `pointer` displaces before it opens:
     /// any open swipe on `pointer` (on any surface, since the gesture arena is
     /// keyed by `PointerId`) and the oldest swipe once the bound is reached.
@@ -254,6 +270,8 @@ impl GestureBinding {
                 }
                 if self.close.is_closed()
                     || self.touchpad_swipes.contains_pointer(pointer)
+                    || self.contacts.contains(pointer)
+                    || arena.has_active(pointer)
                     || self.touchpad_swipes.len() >= MAX_SIMULTANEOUS_POINTERS
                 {
                     path.retire_metadata(&mut first_panic);

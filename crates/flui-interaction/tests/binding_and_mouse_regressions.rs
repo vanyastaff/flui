@@ -389,8 +389,15 @@ fn gesture_binding_suppresses_mouse_region_on_hover_while_hover_is_frozen() {
         binding.flush_pending_moves();
         assert!(binding.is_hover_frozen(), "precondition: hover is frozen");
 
-        // Move mouse over the MouseRegion and flush pending moves while still frozen.
+        // Move mouse over the MouseRegion, then send a second hover move with
+        // different modifiers (triggering the coalescing-mismatch flush in
+        // `queue_pending_move`), then flush remaining pending moves while still frozen.
         binding.handle_pointer_event(&mouse_hover(1, 10.0, 10.0, 10, None), |_| region_route());
+        let mut shifted_hover = mouse_hover(1, 12.0, 10.0, 15, None);
+        if let PointerEvent::Move(ref mut m) = shifted_hover {
+            m.modifiers = flui_platform::input::keyboard::Modifiers::SHIFT;
+        }
+        binding.handle_pointer_event(&shifted_hover, |_| region_route());
         binding.flush_pending_moves();
     });
 
@@ -421,26 +428,32 @@ fn scroll_fed_contact_ended_flushes_resampler_before_verdict_preventing_double_h
     };
 
     let route = lane.enter(|| {
+        let handle = lane.dispatch_handle();
         let mut set = RecognizerSet::default();
         set.attach(&drag);
-        let drag_target = lane
-            .dispatch_handle()
+        let drag_target = handle
             .register_pointer(move |dispatch| set.dispatch(dispatch))
             .expect("drag target");
+        handle
+            .declare_scroll_contact_feed(drag_target.clone())
+            .expect("declare scroll contact feed");
         let scroll_cb = Rc::clone(&scroll_events);
-        let scroll_target = lane
-            .dispatch_handle()
+        let scroll_target = handle
             .register_scroll(move |_| {
                 scroll_cb.set(scroll_cb.get() + 1);
                 EventPropagation::Stop
             })
             .expect("scroll target");
+        handle
+            .declare_scroll_target_axis(
+                scroll_target.clone(),
+                flui_foundation::geometry::Axis::Vertical,
+                || true,
+            )
+            .expect("declare scroll target axis");
         let mut route = HitTestResult::new();
-        route.add(
-            HitTestEntry::new(RenderId::new(1))
-                .pointer_target(drag_target)
-                .scroll_target(scroll_target),
-        );
+        route.add(HitTestEntry::new(RenderId::new(1)).pointer_target(drag_target));
+        route.add(HitTestEntry::new(RenderId::new(2)).scroll_target(scroll_target));
         route
     });
 
@@ -475,11 +488,10 @@ fn scroll_fed_contact_ended_flushes_resampler_before_verdict_preventing_double_h
         });
     });
 
-    assert!(
-        !(drag_starts.get() > 0 && scroll_events.get() > 0),
-        "scroll-fed contact must not be double-handled by both DragGestureRecognizer ({}) and ScrollTarget ({})",
-        drag_starts.get(),
-        scroll_events.get()
+    assert_eq!(
+        (drag_starts.get(), scroll_events.get()),
+        (1, 0),
+        "scroll-fed contact must flush resampled slop-crossing move so DragGestureRecognizer wins cleanly without replaying to ScrollTarget"
     );
 }
 
@@ -505,15 +517,39 @@ fn pointer_event_resampler_raise_time_preserves_monotonicity_for_all_variants() 
         EventTime::from_nanos(40_000_000),
         CancelReason::Platform,
     ));
+    let enter = PointerEvent::Enter(PointerSignal::new(
+        source,
+        EventTime::from_nanos(35_000_000),
+    ));
     let leave = PointerEvent::Leave(PointerSignal::new(
         source,
         EventTime::from_nanos(30_000_000),
     ));
+    let pressed = PointerEvent::ButtonChange(flui_platform::input::pointer::ButtonChange::Pressed(
+        flui_platform::input::pointer::PointerPress::new(
+            source,
+            PointerButton::SECONDARY,
+            PointerButtons::NONE,
+            PointerSample::new(EventTime::from_nanos(25_000_000), pos(10.0, 0.0)),
+        ),
+    ));
+    let released =
+        PointerEvent::ButtonChange(flui_platform::input::pointer::ButtonChange::Released(
+            flui_platform::input::pointer::PointerRelease::new(
+                source,
+                PointerButton::SECONDARY,
+                PointerButtons::NONE,
+                PointerSample::new(EventTime::from_nanos(20_000_000), pos(10.0, 0.0)),
+            ),
+        ));
 
     resampler.add_event(down);
     resampler.add_event(m1);
     resampler.add_event(cancel);
+    resampler.add_event(enter);
     resampler.add_event(leave);
+    resampler.add_event(pressed);
+    resampler.add_event(released);
 
     let mut emitted = Vec::new();
     let sample_at = Instant::now() + Duration::from_millis(60);
@@ -530,8 +566,8 @@ fn pointer_event_resampler_raise_time_preserves_monotonicity_for_all_variants() 
     });
 
     assert!(
-        emitted.len() >= 3,
-        "expected multiple emitted events, got {emitted:?}"
+        emitted.len() >= 6,
+        "expected all timed events emitted, got {emitted:?}"
     );
     for window in emitted.windows(2) {
         assert!(

@@ -1753,7 +1753,7 @@ impl GestureBinding {
             self.cancel_orphaned_scroll_contacts(orphans, cancel.time, first);
             let native = self.pan_zooms.withdraw_source(source);
             self.retire_pan_zoom_sequences(native, first);
-            for swipe in self.touchpad_swipes.take_displaced(cancel.pointer.id) {
+            for swipe in self.touchpad_swipes.take_pointer(cancel.pointer.id) {
                 if self.close.withholds_delivery() {
                     swipe.path.retire_metadata(first);
                     continue;
