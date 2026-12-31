@@ -8,7 +8,10 @@ use super::{
 use crate::record::clip_chain::ClipOp;
 use flui_foundation::geometry::{Point, RRect};
 use flui_painting::{
-    paint::{BlendMode, Clip, ColorMatrix, FilterAmount, FilterLength, ImageFilter, Paint, Path},
+    paint::{
+        BlendMode, Clip, ColorLut, ColorMatrix, FilterAmount, FilterLength, ImageFilter, Paint,
+        Path,
+    },
     styling::Color,
 };
 
@@ -232,12 +235,24 @@ fn panes_of_24_matrices_read_one_copy() {
 }
 
 /// Panes apart from each other, whose filters are of different kinds, share the passes of the longest and look
-/// as each does alone in its frame.
+/// as each does alone in its frame. One of a matrix alone takes none of them.
+///
+/// Red-check: the colour steps read their texture from its first texel
+/// ```diff
+/// src/filters/color_chain.rs
+/// -shift: between.map_or([0; 2], Between::shift),
+/// +shift: [0; 2],
+/// ```
 #[test]
 fn panes_of_unlike_filters_share_their_passes() {
     let window = (640, 480);
     let mut stage = Stage::new(window);
     let radius = FilterLength::new(3.0);
+    let inverting = ColorLut::try_from_1d_rgba8(std::array::from_fn(|at| {
+        let level = (at / 4) as u8;
+        if at % 4 == 3 { level } else { 255 - level }
+    }))
+    .expect("a table");
     let filters = [
         ImageFilter::blur(FilterLength::new(2.0)),
         ImageFilter::dilate(radius),
@@ -246,8 +261,10 @@ fn panes_of_unlike_filters_share_their_passes() {
             ImageFilter::matrix(vivid()),
             ImageFilter::erode(radius),
         ]),
+        ImageFilter::ColorLut(inverting),
+        ImageFilter::matrix(vivid()),
     ];
-    let place = |at: usize| Rect::from_xywh(at as f64 * 150.0 + 20.0, 30.0, 90.0, 100.0);
+    let place = |at: usize| Rect::from_xywh(at as f64 * 105.0 + 6.0, 30.0, 90.0, 100.0);
     let mut shown = |panes: &[usize]| {
         let frame = stage.frame(|painter| {
             ground(painter, window);
@@ -257,9 +274,9 @@ fn panes_of_unlike_filters_share_their_passes() {
         });
         frame.expect("the frame renders")
     };
-    let together = shown(&[0, 1, 2, 3]);
+    let together = shown(&[0, 1, 2, 3, 4, 5]);
     assert_eq!(together.work.render_passes, 5);
-    for at in 0..4 {
+    for at in 0..filters.len() {
         let alone = shown(&[at]);
         let area = place(at);
         for y in area.top() as usize..area.bottom() as usize {

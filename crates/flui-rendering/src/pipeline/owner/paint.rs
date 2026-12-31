@@ -48,6 +48,7 @@ use reach::{Cull, FragmentReach, Reach, Walked};
 pub(super) use records::{BoundaryRecord, FrameRecord, Orphan, RecordedFollowers, StagedScene};
 use records::{Placed, Refreshed};
 pub(super) use scratch::PaintScratch;
+pub(in crate::pipeline::owner) use settled_tracks::SettledTracks;
 pub(in crate::pipeline::owner) use stretches::PaintSerials;
 use stretches::{Around, Place, Spot, stands_at};
 

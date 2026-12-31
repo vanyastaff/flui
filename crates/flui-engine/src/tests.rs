@@ -30,6 +30,8 @@ mod layer_effect;
 mod layer_walk_readback;
 mod lens_readback;
 #[cfg(feature = "testing")]
+mod letters_along_readback;
+#[cfg(feature = "testing")]
 mod line_mesh_readback;
 mod mesh_gradient_readback;
 mod mesh_surface_readback;

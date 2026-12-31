@@ -619,13 +619,16 @@ without what they held. With no bar pointed at or chosen the last two are of the
 chart. What was recorded stays on the screen once "Record" is off, and the next recording begins an
 empty chart; an app that records nothing times nothing.
 
-Three tables beside it add up the frames that are on the chart, one or all that is kept. "Heaviest" tells
-what their time went to and lists each kind of work on each widget or render object, and each step of the
-raster and pass of the GPU by its name: how often it was
-done, how long it took by itself and with what it held. "Call tree" lists the same under what held it; a
+The tables beside it are of the frames that are on the chart, one or all that is kept. "Slowest" lists them, the
+slowest first, by the longest of a frame's three stages: the work of the widgets, the raster and the GPU run beside
+one another, so each has the time the display gives a frame to itself. A click on "Work", "Raster" or "GPU" goes by
+that one. A row names what the stage spent the most time on, with the line that created a view, and tells how late
+the frame was; the line above counts the late ones. "Heaviest" tells what the time of all of them went to and lists
+each kind of work on each widget or render object, and each step of the raster and pass of the GPU by its name: how
+often it was done, how long it took by itself and with what it held. "Call tree" lists the same under what held it; a
 call that is the only one its holder made stands beside it, and the way that took the most time is open
-when it is first listed. "Events" lists every piece of work in the order they began. In the first and the
-last a click on a column's name sorts by it. A click on a row chooses the longest piece of work it stands
+when it is first listed. "Events" lists every piece of work in the order they began. In all but the "Call tree"
+a click on a column's name sorts by it. A click on a row chooses the longest piece of work it stands
 for on the chart, and "Go to its frame" then shows its frame.
 
 "Save" writes what was recorded so far to a file. `flui inspect --profile FILE` opens it, here or on another

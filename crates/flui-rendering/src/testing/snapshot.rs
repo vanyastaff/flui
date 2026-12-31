@@ -457,9 +457,18 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             // resizes a span moves no other field in this summary, so
             // omitting them makes such a change invisible to every snapshot.
             let runs = paragraph.describe_spans();
+            let of_run =
+                |run: flui_painting::ShapedRun<'_>| run.synthesis().halo_width(run.font_size());
+            let halo = paragraph.runs().map(of_run).fold(0.0, f32::max);
             DrawCommandSummary {
                 line: format!(
-                    "Paragraph offset=({},{}) {:?} {} lines={} runs=[{}]",
+                    "Paragraph{}{} offset=({},{}) {:?} {} lines={} runs=[{}]",
+                    if paragraph.is_along() { " along" } else { "" },
+                    if halo > 0.0 {
+                        format!(" halo={}", f(halo.into()))
+                    } else {
+                        String::new()
+                    },
                     f(offset.dx),
                     f(offset.dy),
                     paragraph.text(),

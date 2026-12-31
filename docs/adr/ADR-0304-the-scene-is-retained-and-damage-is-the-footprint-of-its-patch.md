@@ -391,8 +391,8 @@ siblings; inside a boundary a
 filter moves what it takes and leaves its spread to the kernel, and a clip over a scope with a kernel
 bounds it by the clip, its kernel spent. Both follow from the version alone, whatever patches led to
 it: a boundary that drew far away once, or held a motion track its producer has taken out, weighs on
-no later footprint. A track weighs for as long as the content holds it, settled or not
-([gap](../gaps.md#a-settled-motion-track-can-stay-in-the-scene)). A patch refits the nodes whose
+no later footprint. A track weighs for as long as the content holds it, settled or not;
+its node hears that it settled, at the latest once it is in view again (ADR-0439 §6). A patch refits the nodes whose
 content, transform or children's bounds it changed, deepest first. Content that changed is folded
 over its effects and slots, O(entries). Where the content stands, the change of a child is taken on
 its own, O(depth), as long as another part of the parent reaches as far as the child did on each side
