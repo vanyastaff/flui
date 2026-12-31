@@ -7,33 +7,10 @@
 //! 5. `ScrollController::animate_to` (ADR-0037) — curve-driven animation,
 //!    grab-to-cancel, and jump_to-cancels-in-flight.
 //!
-//! The tests run on the scenario `Tester` (`show`, `stroke`, `HeldPointer`) except the ones whose
-//! read or verb it lacks, which keep the widget harness (`LaidOut`; the `lay_out` entry of
-//! `docs/gaps.md` lists the reads):
-//!
-//! - the node a platform reads, with its scroll range, its hidden flag and the actions it
-//!   offers: `scrollable_accessibility_ranges_follow_the_actual_axis`,
-//!   `scroll_offsets_reach_platforms_from_the_top_or_left_edge`, the five `show_on_screen_*`,
-//!   `a_reader_reaches_the_row_past_a_lists_edge_and_scrolls_it_in` and
-//!   `content_painted_in_view_from_a_row_past_the_edge_stays_in_reach`;
-//! - a `Vsync` the test replaces or reads, and a frame at the time of the one before it:
-//!   `an_active_fling_migrates_between_registries`,
-//!   `replacing_vsync_releases_old_seats_and_drives_fresh_contacts`,
-//!   `a_notched_wheel_run_migrates_with_its_accepted_destination` and
-//!   `a_repeated_frame_does_not_cancel_viewer_inertia`;
-//! - a second input device, and the removal of one (every source the tester plays is one
-//!   device): `scroll_latches_are_source_local_and_device_removal_releases`;
-//! - a wheel that counts detents or pages (the tester's wheel scrolls in pixels or lines): the two
-//!   `wheel_*`;
-//! - fingers that rest on a trackpad and lift without moving, which the tester cannot play:
-//!   `resting_fingers_catch_a_fling_and_leave_wheel_easing`;
-//! - the build owner's signal graph: `a_command_queued_before_mount_is_serviced_outside_build`.
-//!
 //! The tester reports a pointer once a frame, so a stroke whose release speed a test reads is
 //! played in one step ([`HeldPointer::sweep`], [`HeldPointer::flick`]) through points a constant
 //! distance apart: moves played a step each are not evenly spaced in time.
 
-use flui_animation::__runtime::VsyncDriver;
 use flui_view::LifecycleContext;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -43,23 +20,23 @@ use std::time::Duration;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Axis, DevicePixelRatio, Size, Vec2};
 
-use crate::common::{LaidOut, lay_out, tight};
+use crate::common::{Registry, in_window};
 use crate::nested_scroll::{Device, at, line, seq, show};
-use flui_animation::{Interval, SharedCurve, Vsync, curves};
+use flui_animation::{Interval, SharedCurve, curves};
 use flui_objects::{
     RenderSliverConstrainedCrossAxis, RenderSliverCrossAxisGroup, RenderSliverToBoxAdapter,
 };
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{ActionSequence, PointerDevice, ScrollPhase, ScrollPrecision};
-use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::layout::Mounted;
 use flui_rendering::view::{ScrollDirection, ViewportOffset};
 use flui_semantics::SemanticsRole;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::{Gesture, Keys, Wheel, tap_at};
 use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec, find};
+use flui_testing::widgets::SharedSignal;
 use flui_view::environment::VsyncScope;
-use flui_view::{IntoView, SignalWriteExt, ViewExt};
+use flui_view::{IntoView, ViewExt};
 use flui_widgets::{
     BouncingScrollPhysics, ClampingScrollPhysics, Directionality, DragSlot, GestureDetector,
     NestedScroll, ScrollController, ScrollView, SharedScrollPhysics, SingleChildScrollView,
@@ -324,21 +301,19 @@ pub(crate) fn scrollable_accessibility_ranges_follow_the_actual_axis() {
 
     for axis in [Axis::Vertical, Axis::Horizontal] {
         let controller = ScrollController::new();
-        let mut laid = lay_out(
+        let mut t = in_window(
             SingleChildScrollView::new()
                 .scroll_direction(axis)
                 .controller(controller.clone())
                 .child(SizedBox::new(1000.0, 1000.0)),
-            tight(200.0, 200.0),
+            200,
+            200,
         );
-        laid.enable_semantics();
-        laid.tick();
+        t.pump();
         assert_eq!(controller.max_scroll_extent(), 800.0, "measured viewport");
         controller.jump_to(120.0).expect("no build is running");
-        laid.tick();
-        let tree = laid
-            .a11y_tree()
-            .expect("mounted scrollable publishes actual AccessKit tree");
+        t.pump();
+        let tree = t.platform().accessibility_tree();
         let sources: Vec<_> = tree
             .raw()
             .nodes
@@ -382,8 +357,8 @@ pub(crate) fn scrollable_accessibility_ranges_follow_the_actual_axis() {
             );
         }
         controller.jump_to(240.0).expect("no build is running");
-        laid.tick();
-        let tree = laid.a11y_tree().expect("changed native offset republished");
+        t.pump();
+        let tree = t.platform().accessibility_tree();
         assert!(
             tree.raw().nodes.iter().any(|(_, node)| match axis {
                 Axis::Vertical => node.scroll_y() == Some(240.0),
@@ -391,6 +366,7 @@ pub(crate) fn scrollable_accessibility_ranges_follow_the_actual_axis() {
             }),
             "{axis:?}: later scrolling remains observable on the same native axis"
         );
+        t.finish();
     }
 }
 
@@ -414,12 +390,11 @@ pub(crate) fn scroll_offsets_reach_platforms_from_the_top_or_left_edge() {
             .reverse(reverse)
             .controller(controller.clone())
             .child(SizedBox::new(1000.0, 1000.0));
-        let mut laid = lay_out(scrollable, tight(200.0, 200.0));
-        laid.enable_semantics();
-        laid.tick();
+        let mut t = in_window(scrollable, 200, 200);
+        t.pump();
         controller.jump_to(120.0).expect("no build is running");
-        laid.tick();
-        let tree = laid.a11y_tree().expect("mounted scrollable publishes");
+        t.pump();
+        let tree = t.platform().accessibility_tree();
         let (id, view) = tree
             .raw()
             .nodes
@@ -440,16 +415,18 @@ pub(crate) fn scroll_offsets_reach_platforms_from_the_top_or_left_edge() {
             Axis::Vertical => Point::new(0.0, 300.0),
             Axis::Horizontal => Point::new(300.0, 0.0),
         };
-        laid.invoke_semantics_action(ActionRequest {
-            action: Action::SetScrollOffset,
-            target_tree: TreeId::ROOT,
-            target_node: *id,
-            data: Some(ActionData::SetScrollOffset(target)),
-        })
-        .expect("the scroll view takes an offset");
-        laid.tick();
+        t.platform()
+            .accessibility_action(ActionRequest {
+                action: Action::SetScrollOffset,
+                target_tree: TreeId::ROOT,
+                target_node: *id,
+                data: Some(ActionData::SetScrollOffset(target)),
+            })
+            .expect("the scroll view takes an offset");
+        t.pump();
         let pixels = if reverse { 500.0 } else { 300.0 };
         assert_eq!(controller.pixels(), pixels, "{case}: mirrored back");
+        t.finish();
     }
 }
 
@@ -485,7 +462,6 @@ pub(crate) fn terminal_scroll_motion_uses_the_admitted_fling_profile() {
         }
         let lifted = controller.pixels();
         finger.release(&mut t);
-        t.pump();
         t.pump();
         let coast = controller.pixels() - lifted;
         if attempt == 1 {
@@ -878,21 +854,6 @@ pub(crate) fn a_remaining_touch_continues_scroll_without_an_intermediate_fling()
 // Scrollable — fling ballistic simulation integration
 // ============================================================================
 
-/// Wrap `widget` in a [`VsyncScope`] so its `ScrollableState::init_state` can
-/// register the fling controller, then lay it out under `constraints` with a
-/// gesture arena. Adopts the same vsync in the tree binding so
-/// [`LaidOut::pump_for`] ticks the fling animation deterministically.
-fn fling_scoped(
-    widget: impl flui_view::View,
-    vsync: Vsync,
-    constraints: BoxConstraints,
-) -> LaidOut {
-    let wrapped = VsyncScope::new(vsync.clone(), widget);
-    let mut scoped = lay_out(wrapped, constraints);
-    scoped.adopt_vsync(vsync).expect("clock admission");
-    scoped
-}
-
 /// A 300 px viewport over 5000 px of content that `controller` scrolls.
 fn long_list(controller: &ScrollController) -> SingleChildScrollView {
     SingleChildScrollView::new()
@@ -932,71 +893,162 @@ pub(crate) fn scrollable_fling_advances_offset_past_release() {
     t.finish();
 }
 
+/// A page the finger throws goes on in the first frame after the finger lifts: no frame of the
+/// fling shows the page where the one before it did.
+///
+/// Red-check:
+/// ```diff
+/// src/scroll/scroll_owner.rs
+/// -                self.fling.animate_with_at_once(simulation)
+/// +                self.fling.animate_with(simulation)
+/// ```
+pub(crate) fn a_fling_goes_on_in_the_first_frame_after_the_finger_lifts() {
+    let controller = ScrollController::new();
+    let mut t = show(300.0, 300.0, long_list(&controller));
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, pt(150.0, 250.0));
+    let mut shown = vec![controller.pixels()];
+    for to in even(150.0, 250.0, 150.0, 4) {
+        finger.sweep(&mut t, &[to]);
+        shown.push(controller.pixels());
+    }
+    let lifted = shown.len();
+    finger.release(&mut t);
+    shown.push(controller.pixels());
+    for _ in 0..4 {
+        t.pump();
+        shown.push(controller.pixels());
+    }
+    let steps: Vec<f64> = shown.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    let flung = &steps[lifted - 1..];
+    assert!(flung.iter().all(|step| *step > 0.0), "{steps:?}");
+    // It slows down from the start and never catches up a frame that was lost.
+    assert!(flung.is_sorted_by(|one, next| one >= next), "{steps:?}");
+    t.finish();
+}
+
+/// A finger that moves and lifts between two frames, as a fast touch panel tells it: the next frame
+/// shows the move alone, and the fling goes on from there without a leap.
+///
+/// Red-check:
+/// ```diff
+/// src/scroll/scroll_owner.rs
+/// -            if is_moved {
+/// +            if false && is_moved {
+///                  self.fling.animate_with(simulation)
+/// ```
+pub(crate) fn a_finger_that_moves_and_lifts_in_one_frame_adds_no_step() {
+    use flui_testing::host::{HeadlessHost, HeadlessWindow};
+    use flui_testing::replay::TouchScript;
+
+    let controller = ScrollController::new();
+    let mut host = HeadlessHost::new(HeadlessWindow::new(300, 300));
+    host.attach(&long_list(&controller)).expect("a fresh host");
+    let _ = host.pump(FRAME);
+    let height = |step: u32| at(150.0, 250.0 - 20.0 * f64::from(step));
+    let mut drag = TouchScript::new("a drag").down(1, height(0));
+    for step in 1..=5 {
+        drag = drag.wait(FRAME).move_to(1, height(step)).frame();
+    }
+    let lift = drag.wait(FRAME).move_to(1, height(6)).up(1);
+    host.run_script(&lift.build().expect("a script"));
+    let dragged = controller.pixels();
+    let mut shown = Vec::new();
+    for passed in [Duration::ZERO, FRAME, FRAME, FRAME] {
+        let _ = host.pump(passed);
+        shown.push(controller.pixels());
+    }
+    assert_eq!(shown[0], dragged, "the finger's own step alone");
+    let steps: Vec<f64> = shown.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    // The finger went 20 a frame.
+    assert!(
+        steps.iter().all(|step| *step > 10.0 && *step < 21.0),
+        "{steps:?}"
+    );
+}
+
+/// A fling whose list measures itself anew under it goes on at its speed: a run rebuilt for other
+/// extents neither stands for a frame nor runs ahead.
+///
+/// Red-check:
+/// ```diff
+/// src/scroll/scroll_owner.rs
+/// -                self.fling.animate_with_at_once(simulation)
+/// +                self.fling.animate_with(simulation)
+/// ```
+pub(crate) fn a_fling_rebuilt_every_frame_keeps_its_speed() {
+    use crate::nested_scroll::framed;
+    let flung = |growth: f64| {
+        let controller = ScrollController::new();
+        let list = |extent: f64| {
+            SingleChildScrollView::new()
+                .controller(controller.clone())
+                .child(SizedBox::new(300.0, extent))
+        };
+        let mut t = show(300.0, 300.0, list(5000.0));
+        let finger = HeldPointer::touch();
+        finger.press(&mut t, pt(150.0, 250.0));
+        finger.sweep(&mut t, &even(150.0, 250.0, 150.0, 5));
+        finger.release(&mut t);
+        let mut shown = vec![controller.pixels()];
+        for frame in 1..=6 {
+            let extent = 5000.0 + growth * f64::from(frame);
+            t.replace_root(framed(300.0, 300.0, list(extent)));
+            t.pump();
+            shown.push(controller.pixels());
+        }
+        t.finish();
+        shown
+    };
+    let (kept, rebuilt) = (flung(0.0), flung(10.0));
+    for (kept, rebuilt) in kept.iter().zip(&rebuilt) {
+        assert!((kept - rebuilt).abs() < 1.0, "{kept} and {rebuilt}");
+    }
+}
+
 /// A fling whose scrollable moves to another frame registry goes on under it, and stops
 /// publishing once the scrollable is removed.
 pub(crate) fn an_active_fling_migrates_between_registries() {
     let controller = ScrollController::new();
-    // Large extent prevents the fling from hitting the boundary on the first
-    // frame — we want to observe forward motion, not clamping.
-    controller
-        .update_dimensions(300.0, 0.0, 4700.0)
-        .expect("ordered extents");
-
-    let vsync = Vsync::new();
-    let widget = long_list(&controller);
-
-    let mut scoped = fling_scoped(widget.clone(), vsync.clone(), tight(300.0, 300.0));
-
-    // Upward drag well past the 18 px slop to establish a recognizable fling
-    // velocity. The first move crosses slop (drag on_start). The second fires
-    // drag on_update, advancing the offset. The pointer_up triggers drag on_end
-    // which calls animate_with on the fling controller.
-    scoped.dispatch_pointer_down(150.0, 250.0);
-    scoped.dispatch_pointer_move(150.0, 180.0); // 70 px upward: slop-crossing
-    scoped.dispatch_pointer_move(150.0, 150.0); // 30 px more: drag on_update
-    scoped.dispatch_pointer_up(150.0, 150.0);
+    let (mut old, mut next) = (Registry::new(), Registry::new());
+    let content = |vsync| VsyncScope::new(vsync, long_list(&controller));
+    let mut t = in_window(content(old.vsync()), 300, 300);
+    stroke(&mut t, &[(150.0, 250.0), (150.0, 180.0), (150.0, 150.0)]);
 
     let pixels_at_release = controller.pixels();
-    // First pump: vsync detects the new run generation from `animate_with` and
-    // anchors the run start at t=0. The controller ticks at elapsed=0, which
-    // gives x(0) = start (the release position). No net advance yet.
-    scoped.pump_for(Duration::from_millis(16));
-    // Second pump: advances to t=16 ms. The ballistic simulation gives
-    // x(0.016) > start (friction deceleration carries the position forward).
-    scoped.pump_for(Duration::from_millis(16));
+    // The first tick of the registry anchors the run at the release position, the second moves it.
+    old.frame(&mut t, FRAME);
+    old.frame(&mut t, FRAME);
     assert!(
         controller.pixels() > pixels_at_release,
         "the fling runs before its registry is replaced"
     );
 
     let before = controller.pixels();
-    assert!(vsync.has_running());
-    let next = Vsync::new();
-    scoped.pump_widget(VsyncScope::new(next.clone(), widget));
+    assert!(old.vsync().has_running());
+    t.replace_root(content(next.vsync()));
     assert!(
-        vsync.is_empty(),
+        old.vsync().is_empty(),
         "fling owner withdraws its old registry seat"
     );
-    scoped
-        .adopt_vsync(next.clone())
-        .expect("replacement clock admission");
-    scoped.pump_for(Duration::ZERO);
+    next.frame(&mut t, Duration::ZERO);
     assert!((controller.pixels() - before).abs() < 1e-8);
-    scoped.pump_for(Duration::from_millis(16));
+    next.frame(&mut t, FRAME);
     assert!(
         controller.pixels() > before,
         "the transferred fling continues scrolling"
     );
-    assert!(next.has_running());
-    scoped.pump_widget(SizedBox::shrink());
-    assert!(next.is_empty());
+    assert!(next.vsync().has_running());
+    t.replace_root(SizedBox::shrink());
+    assert!(next.vsync().is_empty());
     let retired = controller.pixels();
-    scoped.pump_for(Duration::from_secs(1));
+    next.frame(&mut t, Duration::from_secs(1));
     assert_eq!(
         controller.pixels(),
         retired,
         "removed fling stops publishing scroll offsets"
     );
+    t.finish();
 }
 
 /// Bouncing physics allows the drag to carry the scroll position past
@@ -1541,20 +1593,6 @@ fn nested_scroll_views(
         ]))
 }
 
-/// [`nested_scroll_views`] on the widget harness, for the wheel events the tester cannot send.
-fn nested_scrollables(outer: &ScrollController, inner: &ScrollController, vsync: Vsync) -> LaidOut {
-    outer
-        .update_dimensions(300.0, 0.0, 4700.0)
-        .expect("ordered extents");
-    inner
-        .update_dimensions(200.0, 0.0, 800.0)
-        .expect("ordered extents");
-    let wrapped = VsyncScope::new(vsync.clone(), nested_scroll_views(outer, inner));
-    let mut scoped = lay_out(wrapped, tight(300.0, 300.0));
-    scoped.adopt_vsync(vsync).expect("clock admission");
-    scoped
-}
-
 /// One wheel tick over nested scrollables moves ONLY the innermost one that
 /// can move — the pointer-signal arbitration contract: every scrollable
 /// on the hit path registers interest, the first (leaf-most) registrant wins,
@@ -1715,28 +1753,34 @@ pub(crate) fn scroll_latches_are_source_local_and_device_removal_releases() {
     use flui_interaction::events::pointer::*;
     let outer = ScrollController::new();
     let inner = ScrollController::new();
-    let scoped = nested_scrollables(&outer, &inner, Vsync::new());
-    scoped.dispatch_pointer_event(&phased_scroll(100.0, 53.0, Some(ScrollPhase::Began), 1));
-    scoped.dispatch_pointer_event(&phased_scroll(250.0, 30.0, Some(ScrollPhase::Began), 2));
+    let mut t = show(300.0, 300.0, nested_scroll_views(&outer, &inner));
+    t.platform()
+        .pointer(phased_scroll(100.0, 53.0, Some(ScrollPhase::Began), 1));
+    t.platform()
+        .pointer(phased_scroll(250.0, 30.0, Some(ScrollPhase::Began), 2));
     assert_eq!(
         outer.pixels(),
         30.0,
         "another source owns its independent claim"
     );
-    scoped.dispatch_pointer_event(&phased_scroll(250.0, 30.0, Some(ScrollPhase::Changed), 1));
+    t.platform()
+        .pointer(phased_scroll(250.0, 30.0, Some(ScrollPhase::Changed), 1));
     assert_eq!(inner.pixels(), 83.0);
     assert_eq!(outer.pixels(), 30.0);
-    scoped.dispatch_pointer_event(&PointerEvent::DeviceRemoved(PointerDeviceChange::new(
-        DeviceId::try_from(1_u64).expect("device"),
-        PointerKind::Mouse,
-        flui_platform::EventTime::from_nanos(0),
-    )));
-    scoped.dispatch_pointer_event(&phased_scroll(250.0, 30.0, Some(ScrollPhase::Changed), 1));
+    t.platform()
+        .pointer(PointerEvent::DeviceRemoved(PointerDeviceChange::new(
+            DeviceId::try_from(1_u64).expect("device"),
+            PointerKind::Mouse,
+            flui_platform::EventTime::from_nanos(0),
+        )));
+    t.platform()
+        .pointer(phased_scroll(250.0, 30.0, Some(ScrollPhase::Changed), 1));
     assert_eq!(
         outer.pixels(),
         60.0,
         "a removed source cannot retain its stale claim"
     );
+    t.finish();
 }
 
 /// Shift turns a plain vertical wheel tick into horizontal scrolling: a
@@ -1857,19 +1901,18 @@ pub(crate) fn bouncing_inward_motion_and_crossing_respect_the_new_edge() {
     assert_bounce(152.0, -20.0, -10.051_546_391_752_58);
 }
 
-fn animated_scroll_content(scroll: &ScrollController, vsync: &Vsync) -> impl flui_view::View {
-    VsyncScope::new(
-        vsync.clone(),
-        SingleChildScrollView::new()
-            .controller(scroll.clone())
-            .child(SizedBox::new(300.0, 5000.0)),
-    )
+/// Three frames of `registry`: the first starts the run, the other two move it.
+fn advance_scroll_run(registry: &mut Registry, t: &mut Tester) {
+    for _ in 0..3 {
+        registry.frame(t, FRAME);
+    }
 }
 
-fn advance_scroll_run(laid: &mut LaidOut) {
-    for _ in 0..3 {
-        laid.pump_for(Duration::from_millis(16));
-    }
+/// A finger up the content from 250 to 150 at one speed, lifted while it moves.
+fn even_fling(t: &mut Tester) {
+    let finger = HeldPointer::touch();
+    finger.press(t, pt(150.0, 250.0));
+    finger.flick(t, &even(150.0, 250.0, 150.0, 5));
 }
 
 pub(crate) fn replacing_vsync_releases_old_seats_and_drives_fresh_contacts() {
@@ -1905,37 +1948,24 @@ pub(crate) fn replacing_vsync_releases_old_seats_and_drives_fresh_contacts() {
                 scroll.pixels()
             }
         };
-        let first = Vsync::new();
-        let driver = VsyncDriver::new();
-        let second = driver.vsync().clone();
-        let mut laid = crate::common::lay_out_animated(
-            VsyncScope::new(first.clone(), child.clone()),
-            tight(300.0, 300.0),
-            first.clone(),
-        );
-        let fling = |laid: &LaidOut| {
-            laid.dispatch_pointer_down(150.0, 250.0);
-            for y in [230.0, 210.0, 190.0, 170.0, 150.0] {
-                laid.dispatch_pointer_move_after(150.0, y, Duration::from_millis(10));
-            }
-            laid.dispatch_pointer_up(150.0, 150.0);
-        };
-        fling(&laid);
+        let (mut first, mut second) = (Registry::new(), Registry::new());
+        let mut t = in_window(VsyncScope::new(first.vsync(), child.clone()), 300, 300);
+        even_fling(&mut t);
         let released = pixels();
-        advance_scroll_run(&mut laid);
+        advance_scroll_run(&mut first, &mut t);
         assert!(
             pixels() > released,
             "{family}: initial owner drives real inertia"
         );
         let before_same = pixels();
-        laid.pump_widget(VsyncScope::new(first, child.clone()));
-        laid.pump_for(Duration::from_millis(16));
+        t.replace_root(VsyncScope::new(first.vsync(), child.clone()));
+        first.frame(&mut t, FRAME);
         if pixels() <= before_same {
             failures.push(format!("{family}: same owner rebuild stopped real inertia"));
         }
         // A fresh, not-yet-ticked release independently exercises clock
         // replacement even if the preceding same-owner control fails.
-        fling(&laid);
+        even_fling(&mut t);
 
         let armed = Rc::new(Cell::new(fail_stop));
         let attempted = Rc::new(Cell::new(0_usize));
@@ -1948,7 +1978,7 @@ pub(crate) fn replacing_vsync_releases_old_seats_and_drives_fresh_contacts() {
             }
         }));
         let replacement = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            laid.pump_widget(VsyncScope::new(second.clone(), child.clone()));
+            t.replace_root(VsyncScope::new(second.vsync(), child.clone()));
             if family == "scrollable" && fail_stop {
                 // Clock transfer preserves scrolling. Explicit cancellation
                 // still exercises the one-shot activity failure and recovery.
@@ -1971,27 +2001,28 @@ pub(crate) fn replacing_vsync_releases_old_seats_and_drives_fresh_contacts() {
         let replaced = pixels();
         // Repeating the accepted new registry cannot hide a seat left on the
         // old clock after cancellation notified a failing activity observer.
-        laid.pump_widget(VsyncScope::new(second.clone(), child));
+        t.replace_root(VsyncScope::new(second.vsync(), child));
         assert_eq!(
             pixels(),
             replaced,
             "{family}: retry on the same new clock preserves sampled pixels"
         );
-        laid.pump_for(Duration::from_millis(16));
+        first.frame(&mut t, FRAME);
         if pixels() != replaced {
             failures.push(format!("{family}: retired Vsync still advances content"));
         }
-        fling(&laid);
+        even_fling(&mut t);
         let fresh_release = pixels();
-        let mut clock = flui_animation::MotionClock::new();
-        driver.tick_all(&clock.frame(Duration::from_secs(1)));
-        driver.tick_all(&clock.frame(Duration::from_millis(1032)));
+        second.frame(&mut t, FRAME);
+        second.frame(&mut t, FRAME * 2);
         if pixels() <= fresh_release {
             failures.push(format!(
                 "{family}: replacement Vsync cannot drive fresh inertia"
             ));
         }
         activity_listener.detach();
+        second.frame(&mut t, Duration::from_secs(10));
+        t.finish();
     }
     assert!(failures.is_empty(), "{}", failures.join("; "));
 }
@@ -2001,9 +2032,10 @@ pub(crate) fn a_repeated_frame_does_not_cancel_viewer_inertia() {
     use flui_widgets::{InteractiveViewer, TransformationController};
 
     let controller = TransformationController::new();
-    let vsync = Vsync::new();
+    // A registry of the test's own, whose clock can answer the same time twice.
+    let mut registry = Registry::new();
     let content = VsyncScope::new(
-        vsync.clone(),
+        registry.vsync(),
         InteractiveViewer::new(
             crate::common::viewer_alternatives(),
             SizedBox::new(300.0, 300.0),
@@ -2012,39 +2044,33 @@ pub(crate) fn a_repeated_frame_does_not_cancel_viewer_inertia() {
         .boundary_margin(EdgeInsets::all(1000.0))
         .scale_enabled(false),
     );
-    let mut laid = crate::common::lay_out_animated(content, tight(300.0, 300.0), vsync);
-    let fling = |laid: &LaidOut| {
-        laid.dispatch_pointer_down(150.0, 250.0);
-        for y in [230.0, 210.0, 190.0, 170.0, 150.0] {
-            laid.dispatch_pointer_move_after(150.0, y, Duration::from_millis(10));
-        }
-        laid.dispatch_pointer_up(150.0, 150.0);
-    };
+    let mut t = in_window(content, 300, 300);
     let pixels = || -controller.value().to_col_major_array()[13];
-    fling(&laid);
+    even_fling(&mut t);
     let released = pixels();
-    advance_scroll_run(&mut laid);
+    advance_scroll_run(&mut registry, &mut t);
     assert!(pixels() > released, "real viewer inertia was admitted");
     let before_repeat = pixels();
-    laid.pump_for(Duration::ZERO);
+    registry.frame(&mut t, Duration::ZERO);
     assert_eq!(
         pixels(),
         before_repeat,
         "an equal-time frame publishes no extra motion"
     );
-    laid.pump_for(Duration::from_millis(16));
-    let continued = pixels() > before_repeat;
-    fling(&laid);
+    registry.frame(&mut t, FRAME);
+    assert!(
+        pixels() > before_repeat,
+        "an equal-time frame cancelled the accepted viewer trajectory"
+    );
+    even_fling(&mut t);
     let fresh_release = pixels();
-    advance_scroll_run(&mut laid);
+    advance_scroll_run(&mut registry, &mut t);
     assert!(
         pixels() > fresh_release,
         "fresh contact recovers real inertia"
     );
-    assert!(
-        continued,
-        "an equal-time frame cancelled the accepted viewer trajectory"
-    );
+    registry.frame(&mut t, Duration::from_secs(10));
+    t.finish();
 }
 
 pub(crate) fn replacing_a_scroll_position_cancels_its_contact_and_recovers() {
@@ -2134,30 +2160,6 @@ fn typed_wheel(precision: ScrollPrecision, dy: f64) -> ActionSequence {
     Gesture::new().wheel(wheel.scroll(0.0, dy)).build()
 }
 
-fn dispatch_typed_wheel(
-    laid: &LaidOut,
-    precision: flui_platform::input::pointer::ScrollPrecision,
-    dy: f64,
-) {
-    use flui_foundation::geometry::Point;
-    use flui_platform::EventTime;
-    use flui_platform::input::pointer::{
-        PointerEvent, PointerId, PointerKind, PointerPosition, PointerSource, ScrollDelta,
-        ScrollEvent, ScrollUnit,
-    };
-    let event = ScrollEvent::new(
-        PointerSource::new(
-            PointerId::try_from(1_u64).expect("nonzero mouse"),
-            PointerKind::Mouse,
-        ),
-        EventTime::from_nanos(0),
-        PointerPosition::try_new(Point::new(150.0, 100.0)).expect("finite wheel position"),
-        ScrollDelta::try_new(ScrollUnit::Pixels, 0.0, dy).expect("finite wheel distance"),
-    )
-    .with_precision(precision);
-    laid.dispatch_pointer_event(&PointerEvent::Scroll(event));
-}
-
 #[derive(Clone, flui_view::prelude::StatelessView)]
 struct AuthoredWheelContent {
     axis: flui_foundation::geometry::Axis,
@@ -2183,17 +2185,17 @@ impl flui_view::StatelessView for AuthoredWheelContent {
 }
 
 fn dispatch_wheel_distance(
-    laid: &LaidOut,
+    t: &mut Tester,
     unit: flui_platform::input::pointer::ScrollUnit,
     x: f64,
     y: f64,
     modifiers: flui_platform::input::keyboard::Modifiers,
 ) {
-    dispatch_scroll_step(laid, unit, x, y, modifiers, None);
+    dispatch_scroll_step(t, unit, x, y, modifiers, None);
 }
 
-fn dispatch_scroll_step(
-    laid: &LaidOut,
+pub(crate) fn dispatch_scroll_step(
+    t: &mut Tester,
     unit: flui_platform::input::pointer::ScrollUnit,
     x: f64,
     y: f64,
@@ -2216,7 +2218,7 @@ fn dispatch_scroll_step(
     )
     .with_modifiers(modifiers);
     event.phase = phase;
-    laid.dispatch_pointer_event(&PointerEvent::Scroll(event));
+    t.platform().pointer(PointerEvent::Scroll(event));
 }
 
 pub(crate) fn wheel_policy_resolves_authored_axes_and_provider_replacement() {
@@ -2243,7 +2245,7 @@ pub(crate) fn wheel_policy_resolves_authored_axes_and_provider_replacement() {
             distances: WheelScrollDistances::try_new(20.0, 7.0).expect("authored distances"),
             extent: 5000.0,
         };
-        let mut laid = lay_out(content.clone(), tight(300.0, 300.0));
+        let mut t = in_window(content.clone(), 300, 300);
         for (label, unit, x, y, modifiers, vertical, horizontal) in [
             (
                 "raw axis counts",
@@ -2301,7 +2303,7 @@ pub(crate) fn wheel_policy_resolves_authored_axes_and_provider_replacement() {
             ),
         ] {
             scroll.jump_to(0.0).expect("no build is running");
-            dispatch_wheel_distance(&laid, unit, x, y, modifiers);
+            dispatch_wheel_distance(&mut t, unit, x, y, modifiers);
             assert_eq!(
                 scroll.pixels(),
                 if axis == Axis::Vertical {
@@ -2318,9 +2320,9 @@ pub(crate) fn wheel_policy_resolves_authored_axes_and_provider_replacement() {
                 .with_horizontal_characters(0),
         );
         scroll.jump_to(0.0).expect("no build is running");
-        dispatch_wheel_distance(&laid, ScrollUnit::Detents, 1.0, 1.0, Modifiers::NONE);
+        dispatch_wheel_distance(&mut t, ScrollUnit::Detents, 1.0, 1.0, Modifiers::NONE);
         assert_eq!(scroll.pixels(), 0.0, "zero disables only raw detents");
-        dispatch_wheel_distance(&laid, ScrollUnit::Pixels, 19.0, 17.0, Modifiers::NONE);
+        dispatch_wheel_distance(&mut t, ScrollUnit::Pixels, 19.0, 17.0, Modifiers::NONE);
         assert_eq!(
             scroll.pixels(),
             if axis == Axis::Vertical { 17.0 } else { 19.0 },
@@ -2332,7 +2334,7 @@ pub(crate) fn wheel_policy_resolves_authored_axes_and_provider_replacement() {
         {
             scroll.jump_to(0.0).expect("no build is running");
             dispatch_scroll_step(
-                &laid,
+                &mut t,
                 ScrollUnit::Pixels,
                 0.0,
                 17.0,
@@ -2358,7 +2360,7 @@ pub(crate) fn wheel_policy_resolves_authored_axes_and_provider_replacement() {
                 .with_horizontal_characters(2),
         );
         scroll.jump_to(0.0).expect("no build is running");
-        dispatch_wheel_distance(&laid, ScrollUnit::Detents, 1.0, 1.0, Modifiers::NONE);
+        dispatch_wheel_distance(&mut t, ScrollUnit::Detents, 1.0, 1.0, Modifiers::NONE);
         assert_eq!(
             scroll.pixels(),
             if axis == Axis::Vertical { 40.0 } else { 14.0 }
@@ -2370,7 +2372,7 @@ pub(crate) fn wheel_policy_resolves_authored_axes_and_provider_replacement() {
         );
         let mut replaced = content;
         replaced.provider = replacement.provider();
-        laid.pump_widget(replaced);
+        t.replace_root(replaced);
         source.replace(
             WheelPreferences::default()
                 .with_vertical(WheelStep::Lines(0))
@@ -2381,19 +2383,20 @@ pub(crate) fn wheel_policy_resolves_authored_axes_and_provider_replacement() {
                 .with_vertical(WheelStep::Lines(5))
                 .with_horizontal_characters(5),
         );
-        dispatch_wheel_distance(&laid, ScrollUnit::Detents, 1.0, 1.0, Modifiers::NONE);
+        dispatch_wheel_distance(&mut t, ScrollUnit::Detents, 1.0, 1.0, Modifiers::NONE);
         assert_eq!(
             scroll.pixels(),
             if axis == Axis::Vertical { 140.0 } else { 49.0 },
             "replacement authority stays live in a retained scrollable"
         );
+        t.finish();
     }
 
     let source = WheelPreferencesSource::new(
         WheelPreferences::default().with_horizontal_characters(u32::MAX),
     );
     let scroll = ScrollController::new();
-    let laid = lay_out(
+    let mut t = in_window(
         AuthoredWheelContent {
             axis: Axis::Horizontal,
             controller: scroll.clone(),
@@ -2401,13 +2404,15 @@ pub(crate) fn wheel_policy_resolves_authored_axes_and_provider_replacement() {
             distances: WheelScrollDistances::try_new(20.0, 1e-8).expect("positive distances"),
             extent: 5000.0,
         },
-        tight(300.0, 300.0),
+        300,
+        300,
     );
-    dispatch_wheel_distance(&laid, ScrollUnit::Detents, 1.0, 0.0, Modifiers::NONE);
+    dispatch_wheel_distance(&mut t, ScrollUnit::Detents, 1.0, 0.0, Modifiers::NONE);
     assert!(
         (scroll.pixels() - 42.949_672_95).abs() < 1e-10,
         "horizontal UINT_MAX remains a character count, not a page sentinel"
     );
+    t.finish();
 }
 
 pub(crate) fn wheel_distances_refuse_overflow_and_the_next_packet_recovers() {
@@ -2435,7 +2440,7 @@ pub(crate) fn wheel_distances_refuse_overflow_and_the_next_packet_recovers() {
                 .with_horizontal_characters(2),
         );
         let scroll = ScrollController::new();
-        let laid = lay_out(
+        let mut t = in_window(
             AuthoredWheelContent {
                 axis,
                 controller: scroll.clone(),
@@ -2444,32 +2449,34 @@ pub(crate) fn wheel_distances_refuse_overflow_and_the_next_packet_recovers() {
                     .expect("finite authored distances"),
                 extent: 5000.0,
             },
-            tight(300.0, 300.0),
+            300,
+            300,
         );
-        dispatch_wheel_distance(&laid, ScrollUnit::Detents, 1.0, 1.0, Modifiers::NONE);
+        dispatch_wheel_distance(&mut t, ScrollUnit::Detents, 1.0, 1.0, Modifiers::NONE);
         assert_eq!(
             scroll.pixels(),
             0.0,
             "overflowing native count product is refused before page-like cap"
         );
-        dispatch_wheel_distance(&laid, ScrollUnit::Lines, 2.0, 2.0, Modifiers::NONE);
+        dispatch_wheel_distance(&mut t, ScrollUnit::Lines, 2.0, 2.0, Modifiers::NONE);
         assert_eq!(
             scroll.pixels(),
             0.0,
             "overflowing translated line product is refused"
         );
-        dispatch_wheel_distance(&laid, ScrollUnit::Pixels, 9.0, 7.0, Modifiers::NONE);
+        dispatch_wheel_distance(&mut t, ScrollUnit::Pixels, 9.0, 7.0, Modifiers::NONE);
         assert_eq!(
             scroll.pixels(),
             if axis == Axis::Vertical { 7.0 } else { 9.0 },
             "pixel recovery bypasses authored distance multipliers"
         );
+        t.finish();
     }
 
     // A real large content extent admits the first finite packet. A second
     // finite packet whose destination overflows must not turn into an end jump.
     let scroll = ScrollController::new();
-    let laid = lay_out(
+    let mut t = in_window(
         AuthoredWheelContent {
             axis: Axis::Vertical,
             controller: scroll.clone(),
@@ -2477,27 +2484,29 @@ pub(crate) fn wheel_distances_refuse_overflow_and_the_next_packet_recovers() {
             distances: WheelScrollDistances::default(),
             extent: f64::MAX,
         },
-        tight(300.0, 300.0),
+        300,
+        300,
     );
     let distance = f64::MAX * 0.75;
-    dispatch_wheel_distance(&laid, ScrollUnit::Pixels, 0.0, distance, Modifiers::NONE);
+    dispatch_wheel_distance(&mut t, ScrollUnit::Pixels, 0.0, distance, Modifiers::NONE);
     assert_eq!(
         scroll.pixels(),
         distance,
         "finite large content admits meaningful movement"
     );
-    dispatch_wheel_distance(&laid, ScrollUnit::Pixels, 0.0, distance, Modifiers::NONE);
+    dispatch_wheel_distance(&mut t, ScrollUnit::Pixels, 0.0, distance, Modifiers::NONE);
     assert_eq!(
         scroll.pixels(),
         distance,
         "overflowing destination is refused rather than clamped"
     );
-    dispatch_wheel_distance(&laid, ScrollUnit::Pixels, 0.0, -distance, Modifiers::NONE);
+    dispatch_wheel_distance(&mut t, ScrollUnit::Pixels, 0.0, -distance, Modifiers::NONE);
     assert_eq!(
         scroll.pixels(),
         0.0,
         "healthy input recovers after destination refusal"
     );
+    t.finish();
 }
 
 pub(crate) fn notched_wheel_accumulates_distance_and_eases_out_in_150ms() {
@@ -2505,10 +2514,10 @@ pub(crate) fn notched_wheel_accumulates_distance_and_eases_out_in_150ms() {
     let mut t = show(300.0, 300.0, long_list(&scroll));
     t.perform(&typed_wheel(ScrollPrecision::Notched, 50.0));
     t.perform(&typed_wheel(ScrollPrecision::Notched, 50.0));
-    assert_eq!(
-        scroll.pixels(),
-        0.0,
-        "notches start a trajectory without jumping"
+    let begun = scroll.pixels();
+    assert!(
+        begun > 0.0 && begun < 50.0,
+        "notches start a trajectory and do not jump: {begun}"
     );
     t.pump_for(Duration::from_millis(75));
     assert!(
@@ -2536,6 +2545,96 @@ pub(crate) fn notched_wheel_accumulates_distance_and_eases_out_in_150ms() {
         "a healthy next wheel trajectory completes"
     );
     t.finish();
+}
+
+/// Each notch of a wheel is answered by the first frame after it, whether the page stood or was
+/// still on its way.
+///
+/// Red-check:
+/// ```diff
+/// src/scroll/scroll_owner.rs
+/// -        let started = self.fling.animate_to_at_once(
+/// +        let started = self.fling.animate_to_curved(
+/// ```
+pub(crate) fn a_notch_of_a_wheel_moves_the_page_in_the_next_frame() {
+    let notches = |count: u32| {
+        let scroll = ScrollController::new();
+        let mut t = show(300.0, 300.0, long_list(&scroll));
+        // A frame goes by after each notch before the next one comes.
+        let mut wheel = Wheel::at(pt(150.0, 100.0)).notched();
+        for _ in 0..count {
+            wheel = wheel.scroll(0.0, 50.0).hold(FRAME);
+        }
+        t.perform(&Gesture::new().wheel(wheel).build());
+        let moved = scroll.pixels();
+        t.pump_for(Duration::from_millis(150));
+        assert_eq!(scroll.pixels(), 50.0 * f64::from(count));
+        t.finish();
+        moved
+    };
+    // A run of 150 ms that eases out is more than a ninth of its way after one frame.
+    let (one, four) = (notches(1), notches(4));
+    assert!(one > 50.0 / 9.0, "{one}");
+    assert!(four > 4.0 * one, "{four} after four, {one} after one");
+}
+
+/// The first step after a notch is one frame of the display the window is on, so the page goes at
+/// one speed from the first frame on: two frames at 120 Hz bring it where one at 60 Hz does.
+///
+/// Red-check:
+/// ```diff
+/// /crates/flui-runtime/src/presentation/motion.rs
+/// -        clock.set_frame_interval(self.pace.interval().unwrap_or(DEFAULT_REFRESH_PERIOD));
+/// +        clock.set_frame_interval(DEFAULT_REFRESH_PERIOD);
+/// ```
+pub(crate) fn a_wheels_first_step_is_one_frame_of_the_windows_display() {
+    use flui_platform::input::pointer::{
+        PointerEvent, PointerId, PointerKind, PointerPosition, PointerSource, ScrollDelta,
+        ScrollEvent, ScrollUnit,
+    };
+    use flui_platform::{DisplayKey, DisplayRegistry, RefreshPeriod, WindowDisplay};
+    use flui_testing::host::{HeadlessHost, HeadlessWindow};
+
+    let shown = |period: Duration| {
+        let scroll = ScrollController::new();
+        let mut host = HeadlessHost::new(HeadlessWindow::new(300, 300));
+        host.attach(&long_list(&scroll)).expect("a fresh host");
+        let id = (DisplayRegistry::new().mint(&DisplayKey::Injected(1))).expect("a fresh registry");
+        let period_known = RefreshPeriod::try_from(period).expect("a refresh period");
+        host.set_window_display(
+            host.primary_window(),
+            Some(WindowDisplay::new(id, Some(period_known))),
+        );
+        let _ = host.pump(period);
+        // Nothing moves for a second, and so no frame is drawn.
+        host.advance(Duration::from_secs(1));
+        let mouse = PointerSource::new(
+            PointerId::try_from(1_u64).expect("nonzero mouse"),
+            PointerKind::Mouse,
+        );
+        let notch = ScrollEvent::new(
+            mouse,
+            flui_platform::EventTime::from_nanos(0),
+            PointerPosition::try_new(flui_foundation::geometry::Point::new(150.0, 100.0))
+                .expect("finite"),
+            ScrollDelta::try_new(ScrollUnit::Pixels, 0.0, 50.0).expect("finite"),
+        );
+        let notch = PointerEvent::Scroll(
+            notch.with_precision(flui_platform::input::pointer::ScrollPrecision::Notched),
+        );
+        host.dispatch(flui_platform::PlatformInput::Pointer(notch));
+        [(); 2].map(|()| {
+            let _ = host.pump(period);
+            scroll.pixels()
+        })
+    };
+    let [slow, _] = shown(Duration::from_nanos(16_666_666));
+    let [half, fast] = shown(Duration::from_nanos(8_333_333));
+    assert!(half > 0.0 && half < slow, "{half} after one frame, {slow}");
+    assert!(
+        (fast - slow).abs() < 1e-3,
+        "{fast} after two, {slow} after one"
+    );
 }
 
 /// A click while a notched wheel's easing runs reaches the content as a tap
@@ -2591,91 +2690,87 @@ pub(crate) fn a_click_during_wheel_easing_taps_and_a_press_on_a_fling_catches_it
 /// Fingers that come to rest on a trackpad catch a released fling as a
 /// press does, and leave a notched wheel's easing to reach its destination.
 pub(crate) fn resting_fingers_catch_a_fling_and_leave_wheel_easing() {
-    use flui_foundation::geometry::Offset;
-    use flui_platform::input::pointer::ScrollPrecision::Notched;
-    use flui_testing::replay::TrackpadScript;
-    let scroll = ScrollController::new();
-    let vsync = Vsync::new();
-    let mut laid = crate::common::lay_out_animated(
-        animated_scroll_content(&scroll, &vsync),
-        tight(300.0, 300.0),
-        vsync,
-    );
+    use flui_platform::EventTime;
+    use flui_platform::input::pointer::{
+        PointerEvent, PointerId, PointerKind, PointerPosition, PointerSource, TouchpadHoldEvent,
+        TouchpadHoldPhase,
+    };
     // A hold's begin catches the fling; its end, when the fingers lift
     // without moving, changes nothing more.
-    let rest = TrackpadScript::new("fingers rest", Offset::new(150.0, 150.0))
-        .rest()
-        .lift()
-        .build()
-        .expect("a hold that begins and ends");
+    let rest = |t: &mut Tester| {
+        for phase in [TouchpadHoldPhase::Begin, TouchpadHoldPhase::End] {
+            t.platform()
+                .pointer(PointerEvent::TouchpadHold(TouchpadHoldEvent::new(
+                    PointerSource::new(
+                        PointerId::try_from(7_u64).expect("nonzero gesture"),
+                        PointerKind::Trackpad,
+                    ),
+                    EventTime::from_nanos(0),
+                    PointerPosition::try_new(flui_foundation::geometry::Point::new(150.0, 150.0))
+                        .expect("finite point"),
+                    phase,
+                )));
+        }
+    };
+    let scroll = ScrollController::new();
+    let mut t = show(300.0, 300.0, long_list(&scroll));
 
-    dispatch_typed_wheel(&laid, Notched, 100.0);
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(50));
+    t.perform(&typed_wheel(ScrollPrecision::Notched, 100.0));
+    t.pump_for(Duration::from_millis(50));
     let easing = scroll.pixels();
     assert!(easing > 0.0 && easing < 100.0, "the easing runs: {easing}");
-    laid.replay(&rest);
-    laid.pump_for(Duration::from_millis(250));
+    rest(&mut t);
+    t.pump_for(Duration::from_millis(250));
     assert_eq!(
         scroll.pixels(),
         100.0,
         "the easing goes on to its destination"
     );
 
-    laid.dispatch_pointer_down(150.0, 250.0);
-    laid.dispatch_pointer_move(150.0, 180.0);
-    laid.dispatch_pointer_move(150.0, 150.0);
-    laid.dispatch_pointer_up(150.0, 150.0);
-    laid.pump_for(Duration::from_millis(16));
-    laid.pump_for(Duration::from_millis(16));
+    stroke(&mut t, &[(150.0, 250.0), (150.0, 180.0), (150.0, 150.0)]);
+    t.pump();
+    t.pump();
     let coasting = scroll.pixels();
-    laid.pump_for(Duration::from_millis(16));
+    t.pump();
     assert!(scroll.pixels() > coasting, "the fling coasts");
-    laid.replay(&rest);
+    rest(&mut t);
     let caught = scroll.pixels();
-    for _ in 0..10 {
-        laid.pump_for(Duration::from_millis(16));
-    }
+    t.pump_for(FRAME * 10);
     assert_eq!(scroll.pixels(), caught, "resting fingers stop the fling");
     assert!(
         !scroll.position().is_scrolling(),
         "the caught fling's activity ends"
     );
+    t.finish();
 }
 
 pub(crate) fn a_notched_wheel_run_migrates_with_its_accepted_destination() {
-    use flui_platform::input::pointer::ScrollPrecision::Notched;
     let scroll = ScrollController::new();
-    let old = Vsync::new();
-    let next = Vsync::new();
-    let mut laid = crate::common::lay_out_animated(
-        animated_scroll_content(&scroll, &old),
-        tight(300.0, 300.0),
-        old.clone(),
-    );
-    dispatch_typed_wheel(&laid, Notched, 100.0);
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(30));
+    let (mut old, mut next) = (Registry::new(), Registry::new());
+    let content = |vsync| VsyncScope::new(vsync, long_list(&scroll));
+    let mut t = in_window(content(old.vsync()), 300, 300);
+    t.perform(&typed_wheel(ScrollPrecision::Notched, 100.0));
+    old.frame(&mut t, Duration::ZERO);
+    old.frame(&mut t, Duration::from_millis(30));
     let before = scroll.pixels();
     assert!(before > 0.0 && before < 100.0);
-    assert!(old.has_running());
-    laid.pump_widget(animated_scroll_content(&scroll, &next));
-    assert!(old.is_empty());
-    laid.adopt_vsync(next.clone())
-        .expect("replacement clock admission");
-    laid.pump_for(Duration::ZERO);
+    assert!(old.vsync().has_running());
+    t.replace_root(content(next.vsync()));
+    assert!(old.vsync().is_empty());
+    next.frame(&mut t, Duration::ZERO);
     assert!((scroll.pixels() - before).abs() < 1e-8);
-    laid.pump_for(Duration::from_millis(16));
+    next.frame(&mut t, Duration::from_millis(16));
     assert!(scroll.pixels() > before);
     // A subsequent notch accumulates against the retained destination, not
     // the intermediate painted position at registry replacement.
-    dispatch_typed_wheel(&laid, Notched, 50.0);
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(150));
+    t.perform(&typed_wheel(ScrollPrecision::Notched, 50.0));
+    next.frame(&mut t, Duration::ZERO);
+    next.frame(&mut t, Duration::from_millis(150));
     assert_eq!(scroll.pixels(), 150.0);
     assert!(!scroll.position().is_scrolling());
-    laid.pump_widget(SizedBox::shrink());
-    assert!(next.is_empty());
+    t.replace_root(SizedBox::shrink());
+    assert!(next.vsync().is_empty());
+    t.finish();
 }
 
 pub(crate) fn precise_and_unknown_wheels_interrupt_synthetic_motion_once() {
@@ -2761,10 +2856,11 @@ pub(crate) fn dragging_interrupts_notched_motion_and_windows_progress_independen
     let mut independent = show(300.0, 300.0, long_list(&other));
     t.perform(&typed_wheel(ScrollPrecision::Notched, 100.0));
     independent.perform(&typed_wheel(ScrollPrecision::Notched, 200.0));
+    let begun = other.pixels();
     t.pump_for(Duration::from_millis(60));
     assert_eq!(
         other.pixels(),
-        0.0,
+        begun,
         "another owner's clock has not advanced"
     );
     let grabbed = scroll.pixels();
@@ -4633,9 +4729,19 @@ fn reveal_target_content_at(
     }
 }
 
-fn request_reveal_target(laid: &LaidOut) {
-    use flui_testing::a11y::{Action, ActionRequest, TreeId};
-    let tree = laid.a11y_tree().expect("actual published semantics");
+/// The request of assistive technology to scroll `node` into view.
+fn scroll_into_view(node: flui_testing::a11y::NodeId) -> flui_testing::a11y::ActionRequest {
+    flui_testing::a11y::ActionRequest {
+        action: flui_testing::a11y::Action::ScrollIntoView,
+        target_tree: flui_testing::a11y::TreeId::ROOT,
+        target_node: node,
+        data: None,
+    }
+}
+
+fn request_reveal_target(t: &mut Tester) {
+    use flui_testing::a11y::Action;
+    let tree = t.platform().accessibility_tree();
     let target = tree
         .find_by_label("reveal target")
         .expect("offscreen target remains addressable");
@@ -4644,13 +4750,9 @@ fn request_reveal_target(laid: &LaidOut) {
         !target.raw().is_hidden(),
         "an offered offscreen target must survive native hidden-subtree filtering"
     );
-    laid.invoke_semantics_action(ActionRequest {
-        action: Action::ScrollIntoView,
-        target_tree: TreeId::ROOT,
-        target_node: target.id(),
-        data: None,
-    })
-    .expect("actual ScrollIntoView request resolves through ancestor scrollables");
+    t.platform()
+        .accessibility_action(scroll_into_view(target.id()))
+        .expect("actual ScrollIntoView request resolves through ancestor scrollables");
     assert!(
         advertised,
         "automatic reveal must also be offered to the native adapter"
@@ -4658,19 +4760,20 @@ fn request_reveal_target(laid: &LaidOut) {
 }
 
 fn assert_reveal_label_fixture_is_visible(axis: flui_foundation::geometry::Axis) {
-    let mut visible = lay_out(
+    let mut t = in_window(
         SingleChildScrollView::new()
             .scroll_direction(axis)
             .child(reveal_target_content_at(axis, 0.0)),
-        tight(200.0, 200.0),
+        200,
+        200,
     );
-    visible.enable_semantics();
-    visible.tick();
-    assert_reveal_target_visible(&visible);
+    t.pump();
+    assert_reveal_target_visible(&mut t);
+    t.finish();
 }
 
-fn assert_reveal_target_visible(laid: &LaidOut) {
-    let tree = laid.a11y_tree().expect("republished semantics");
+fn assert_reveal_target_visible(t: &mut Tester) {
+    let tree = t.platform().accessibility_tree();
     let target = tree.find_by_label("reveal target").expect("same target");
     let rect = tree.window_bounds(&target).expect("actual target geometry");
     assert!(
@@ -4690,10 +4793,9 @@ pub(crate) fn show_on_screen_reveals_offscreen_targets_on_both_axes_and_reverse(
                 .scroll_direction(axis)
                 .reverse(reversed)
                 .child(reveal_target_content(axis));
-            let mut laid = lay_out(view, tight(200.0, 200.0));
-            laid.enable_semantics();
-            laid.tick();
-            let before = laid.a11y_tree().expect("tree");
+            let mut t = in_window(view, 200, 200);
+            t.pump();
+            let before = t.platform().accessibility_tree();
             let target = before
                 .find_by_label("reveal target")
                 .expect("offscreen node");
@@ -4702,26 +4804,27 @@ pub(crate) fn show_on_screen_reveals_offscreen_targets_on_both_axes_and_reverse(
                 rect.x0 < 0.0 || rect.y0 < 0.0 || rect.x1 > 200.0 || rect.y1 > 200.0,
                 "premise: target is offscreen {axis:?}/{reversed}: {rect:?}"
             );
-            request_reveal_target(&laid);
-            laid.tick();
+            request_reveal_target(&mut t);
+            t.pump();
             assert!(
                 scroll.pixels() > 0.0,
                 "real viewport moved toward its offscreen target"
             );
-            assert_reveal_target_visible(&laid);
+            assert_reveal_target_visible(&mut t);
             let revealed = scroll.pixels();
-            request_reveal_target(&laid);
-            laid.tick();
+            request_reveal_target(&mut t);
+            t.pump();
             assert_eq!(
                 scroll.pixels(),
                 revealed,
                 "already-visible reveal is idempotent"
             );
             scroll.jump_to(0.0).expect("no build is running");
-            laid.tick();
-            request_reveal_target(&laid);
-            laid.tick();
-            assert_reveal_target_visible(&laid);
+            t.pump();
+            request_reveal_target(&mut t);
+            t.pump();
+            assert_reveal_target_visible(&mut t);
+            t.finish();
         }
     }
 }
@@ -4751,11 +4854,10 @@ pub(crate) fn show_on_screen_walks_nested_axes_and_replacement_uses_current_geom
                     SizedBox::new(200.0, 800.0).boxed(),
                 ]))
         };
-        let mut laid = lay_out(content(&inner), tight(200.0, 200.0));
-        laid.enable_semantics();
-        laid.tick();
-        request_reveal_target(&laid);
-        laid.tick();
+        let mut t = in_window(content(&inner), 200, 200);
+        t.pump();
+        request_reveal_target(&mut t);
+        t.pump();
         assert_eq!(
             inner.pixels(),
             440.0,
@@ -4766,11 +4868,11 @@ pub(crate) fn show_on_screen_walks_nested_axes_and_replacement_uses_current_geom
             600.0,
             "outer reveals the resulting inner viewport"
         );
-        assert_reveal_target_visible(&laid);
+        assert_reveal_target_visible(&mut t);
         outer.jump_to(0.0).expect("no build is running");
-        laid.pump_widget(content(&replacement));
-        request_reveal_target(&laid);
-        laid.tick();
+        t.replace_root(content(&replacement));
+        request_reveal_target(&mut t);
+        t.pump();
         assert_eq!(
             inner.pixels(),
             440.0,
@@ -4782,7 +4884,8 @@ pub(crate) fn show_on_screen_walks_nested_axes_and_replacement_uses_current_geom
             "replacement gets its real target geometry"
         );
         assert_eq!(outer.pixels(), 600.0);
-        assert_reveal_target_visible(&laid);
+        assert_reveal_target_visible(&mut t);
+        t.finish();
     }
 }
 
@@ -4811,9 +4914,8 @@ pub(crate) fn show_on_screen_failure_continues_live_ancestors_and_fresh_requests
     use std::sync::atomic::{AtomicBool, Ordering};
     for competing in [false, true] {
         let (outer, inner) = (ScrollController::new(), ScrollController::new());
-        let mut laid = lay_out(nested_reveal_content(&outer, &inner), tight(200.0, 200.0));
-        laid.enable_semantics();
-        laid.tick();
+        let mut t = in_window(nested_reveal_content(&outer, &inner), 200, 200);
+        t.pump();
         let layout_notifications = Rc::new(Cell::new(0));
         let observed = layout_notifications.clone();
         flui_rendering::view::ViewportOffset::add_listener(
@@ -4842,7 +4944,7 @@ pub(crate) fn show_on_screen_failure_continues_live_ancestors_and_fresh_requests
         }));
         let (failure, log) = flui_testing::log_capture::capture(|| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                request_reveal_target(&laid);
+                request_reveal_target(&mut t);
             }))
             .expect_err("reveal reports its first failure after delivering live ancestors")
         });
@@ -4876,19 +4978,18 @@ pub(crate) fn show_on_screen_failure_continues_live_ancestors_and_fresh_requests
         second_id.detach();
         inner.jump_to(0.0).expect("no build is running");
         outer.jump_to(0.0).expect("no build is running");
-        laid.tick();
-        request_reveal_target(&laid);
-        laid.tick();
+        t.pump();
+        request_reveal_target(&mut t);
+        t.pump();
         assert_eq!(inner.pixels(), 440.0);
         assert_eq!(outer.pixels(), 600.0);
-        assert_reveal_target_visible(&laid);
+        assert_reveal_target_visible(&mut t);
+        t.finish_unchecked("the contained panic poisoned the tester");
     }
 }
 
 pub(crate) fn show_on_screen_same_pipeline_reentry_keeps_one_reveal_and_recovers() {
-    use flui_semantics::{
-        AccessibilityNodeId, ActionCall, SemanticsActionInvocation, SemanticsActionRequest,
-    };
+    use flui_semantics::SemanticsActionInvocation;
     use std::cell::RefCell;
     thread_local! {
         #[cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local, reason = "Const initializer; Android std macro false positive: https://github.com/rust-lang/rust-clippy/issues/13422"))]
@@ -4902,23 +5003,16 @@ pub(crate) fn show_on_screen_same_pipeline_reentry_keeps_one_reveal_and_recovers
         }
     }
     let (outer, inner) = (ScrollController::new(), ScrollController::new());
-    let mut laid = lay_out(nested_reveal_content(&outer, &inner), tight(200.0, 200.0));
-    laid.enable_semantics();
-    laid.tick();
-    let tree = laid.a11y_tree().expect("actual tree");
+    let mut t = in_window(nested_reveal_content(&outer, &inner), 200, 200);
+    t.pump();
+    let tree = t.platform().accessibility_tree();
     let target = tree
         .find_by_label("reveal target")
         .expect("addressable target")
         .id();
-    let invocation = laid
-        .pipeline_owner()
-        .with(|owner| {
-            owner.resolve_semantics_action(SemanticsActionRequest {
-                node_id: AccessibilityNodeId::from_u64(target.0)
-                    .expect("published nonzero identity"),
-                call: ActionCall::ScrollIntoView(None),
-            })
-        })
+    let invocation = t
+        .platform()
+        .resolve_accessibility_action(&scroll_into_view(target))
         .expect("actual automatic ancestor reveal");
     let _scope = RestoreScope(PENDING_REVEAL.with(|slot| slot.replace(Some(invocation))));
     let listenable = inner.listenable();
@@ -4930,8 +5024,8 @@ pub(crate) fn show_on_screen_same_pipeline_reentry_keeps_one_reveal_and_recovers
             let _ = invocation.invoke();
         }
     }));
-    request_reveal_target(&laid);
-    laid.tick();
+    request_reveal_target(&mut t);
+    t.pump();
     assert!(
         PENDING_REVEAL.with(|slot| slot.borrow().is_none()),
         "same-pipeline request actually reentered"
@@ -4942,22 +5036,21 @@ pub(crate) fn show_on_screen_same_pipeline_reentry_keeps_one_reveal_and_recovers
         "reentry cannot apply old reveal geometry twice"
     );
     assert_eq!(outer.pixels(), 600.0);
-    assert_reveal_target_visible(&laid);
+    assert_reveal_target_visible(&mut t);
     listener.detach();
     inner.jump_to(0.0).expect("no build is running");
     outer.jump_to(0.0).expect("no build is running");
-    laid.tick();
-    request_reveal_target(&laid);
-    laid.tick();
+    t.pump();
+    request_reveal_target(&mut t);
+    t.pump();
     assert_eq!(inner.pixels(), 440.0);
     assert_eq!(outer.pixels(), 600.0);
-    assert_reveal_target_visible(&laid);
+    assert_reveal_target_visible(&mut t);
+    t.finish();
 }
 
 pub(crate) fn show_on_screen_sibling_reentry_delivers_last_target_without_stale_motion() {
-    use flui_semantics::{
-        AccessibilityNodeId, ActionCall, SemanticsActionInvocation, SemanticsActionRequest,
-    };
+    use flui_semantics::SemanticsActionInvocation;
     use std::cell::RefCell;
     use std::sync::atomic::{AtomicUsize, Ordering};
     thread_local! {
@@ -4992,14 +5085,10 @@ pub(crate) fn show_on_screen_sibling_reentry_delivers_last_target_without_stale_
     };
     // Both labelled nodes from the same constructor are visible and native
     // addressable when their actual layout positions fit the viewport.
-    let mut visible = lay_out(
-        content(&ScrollController::new(), 0.0, 40.0),
-        tight(200.0, 200.0),
-    );
-    visible.enable_semantics();
-    visible.tick();
+    let mut t = in_window(content(&ScrollController::new(), 0.0, 40.0), 200, 200);
+    t.pump();
     for label in ["first sibling", "second sibling"] {
-        let tree = visible.a11y_tree().expect("visible control tree");
+        let tree = t.platform().accessibility_tree();
         let target = tree.find_by_label(label).expect("visible labelled sibling");
         assert!(!target.raw().is_hidden());
         assert!(target.supports_action(flui_testing::a11y::Action::ScrollIntoView));
@@ -5010,15 +5099,14 @@ pub(crate) fn show_on_screen_sibling_reentry_delivers_last_target_without_stale_
     }
     for first_is_nearer in [true, false] {
         let controller = ScrollController::new();
-        let mut laid = lay_out(content(&controller, 600.0, 360.0), tight(200.0, 200.0));
-        laid.enable_semantics();
-        laid.tick();
+        let mut t = in_window(content(&controller, 600.0, 360.0), 200, 200);
+        t.pump();
         let (first_label, last_label, expected) = if first_is_nearer {
             ("first sibling", "second sibling", 840.0)
         } else {
             ("second sibling", "first sibling", 600.0)
         };
-        let tree = laid.a11y_tree().expect("actual offscreen tree");
+        let tree = t.platform().accessibility_tree();
         let first = tree
             .find_by_label(first_label)
             .expect("first addressable sibling")
@@ -5027,14 +5115,9 @@ pub(crate) fn show_on_screen_sibling_reentry_delivers_last_target_without_stale_
             .find_by_label(last_label)
             .expect("last addressable sibling")
             .id();
-        let invocation = laid
-            .pipeline_owner()
-            .with(|owner| {
-                owner.resolve_semantics_action(SemanticsActionRequest::new(
-                    AccessibilityNodeId::from_u64(last.0).expect("published identity"),
-                    ActionCall::ScrollIntoView(None),
-                ))
-            })
+        let invocation = t
+            .platform()
+            .resolve_accessibility_action(&scroll_into_view(last))
             .expect("actual pending sibling reveal");
         let _scope = RestoreScope(PENDING_SIBLING.with(|slot| slot.replace(Some(invocation))));
         let notifications = Arc::new(AtomicUsize::new(0));
@@ -5047,14 +5130,10 @@ pub(crate) fn show_on_screen_sibling_reentry_delivers_last_target_without_stale_
                 let _ = invocation.invoke();
             }
         }));
-        laid.invoke_semantics_action(flui_testing::a11y::ActionRequest {
-            action: flui_testing::a11y::Action::ScrollIntoView,
-            target_tree: flui_testing::a11y::TreeId::ROOT,
-            target_node: first,
-            data: None,
-        })
-        .expect("first accepted native reveal");
-        laid.tick();
+        t.platform()
+            .accessibility_action(scroll_into_view(first))
+            .expect("first accepted native reveal");
+        t.pump();
         assert!(
             PENDING_SIBLING.with(|slot| slot.borrow().is_none()),
             "sibling request actually reentered"
@@ -5068,7 +5147,7 @@ pub(crate) fn show_on_screen_sibling_reentry_delivers_last_target_without_stale_
             expected,
             "last sibling wins without reapplying cached geometry: {first_label} then {last_label}"
         );
-        let current = laid.a11y_tree().expect("republished geometry");
+        let current = t.platform().accessibility_tree();
         let target = current
             .find_by_label(last_label)
             .expect("last target remains present");
@@ -5081,25 +5160,23 @@ pub(crate) fn show_on_screen_sibling_reentry_delivers_last_target_without_stale_
         );
         listener.detach();
         controller.jump_to(0.0).expect("no build is running");
-        laid.tick();
-        let current = laid.a11y_tree().expect("fresh geometry");
+        t.pump();
+        let current = t.platform().accessibility_tree();
         let target = current
             .find_by_label(last_label)
             .expect("fresh target")
             .id();
-        laid.invoke_semantics_action(flui_testing::a11y::ActionRequest {
-            action: flui_testing::a11y::Action::ScrollIntoView,
-            target_tree: flui_testing::a11y::TreeId::ROOT,
-            target_node: target,
-            data: None,
-        })
-        .expect("fresh request remains deliverable");
-        laid.tick();
+        t.platform()
+            .accessibility_action(scroll_into_view(target))
+            .expect("fresh request remains deliverable");
+        t.pump();
         assert_eq!(
             controller.pixels(),
             if first_is_nearer { 840.0 } else { 440.0 }
         );
+        t.finish();
     }
+    t.finish();
 }
 
 pub(crate) fn nested_fling_custom_physics_failure_and_retirement_preserve_first_and_recover() {
@@ -5244,29 +5321,54 @@ pub(crate) fn nested_fling_custom_physics_failure_and_retirement_preserve_first_
     }
 }
 
+/// A page that keeps a signal of its own beside `child`: one that lives while the child is replaced.
+#[derive(Clone, flui_view::prelude::StatefulView)]
+struct BesideASignal {
+    signal: SharedSignal<u32>,
+    child: flui_view::BoxedView,
+}
+
+struct BesideASignalState {
+    _signal: flui_view::prelude::Signal<u32>,
+}
+
+impl flui_view::StatefulView for BesideASignal {
+    type State = BesideASignalState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        BesideASignalState {
+            _signal: self.signal.bind(ctx),
+        }
+    }
+}
+
+impl flui_view::ViewState<BesideASignal> for BesideASignalState {
+    fn build(&self, view: &BesideASignal, _: &dyn flui_view::BuildContext) -> impl IntoView {
+        view.child.clone()
+    }
+}
+
 /// A command queued before the scrollable mounted starts its run when the
 /// scrollable applies its view, and the activity listeners that run notifies
 /// may write signals: that is outside `build`, where the runtime refuses a
 /// write.
 pub(crate) fn a_command_queued_before_mount_is_serviced_outside_build() {
-    let mut laid = lay_out(SizedBox::square(1.0), tight(300.0, 300.0));
-    let vsync = Vsync::new();
-    laid.adopt_vsync(vsync.clone()).expect("clock admission");
-    let reactive = laid.with_build_owner_mut(|owner| owner.signal_graph().clone());
-    let signal = reactive.signal(0u32);
+    let signal = SharedSignal::new(0_u32);
+    let page = |child: flui_view::BoxedView| BesideASignal {
+        signal: signal.clone(),
+        child,
+    };
+    let mut t = in_window(page(SizedBox::square(1.0).boxed()), 300, 300);
     let controller = ScrollController::new();
     // Room to scroll, so the command moves something.
     controller
         .update_dimensions(300.0, 0.0, 500.0)
         .expect("ordered extents");
-    let outcome = Rc::new(Cell::new(None));
-    let seen = Rc::clone(&outcome);
-    let writer = laid.with_build_owner_mut(|owner| owner.writer_source());
+    let written = signal.clone();
+    // The write panics where the runtime refuses it.
     let _listener = controller
         .position()
-        .add_activity_listener(Rc::new(move || {
-            seen.set(Some(writer.write(|ctx| signal.set(ctx, 1))));
-        }));
+        .add_activity_listener(Rc::new(move || written.set(1)));
     controller
         .animate_to(
             100.0,
@@ -5274,20 +5376,21 @@ pub(crate) fn a_command_queued_before_mount_is_serviced_outside_build() {
             SharedCurve::new(curves::LINEAR),
         )
         .expect("no build is running");
-    assert_eq!(outcome.get(), None, "nothing serves the command yet");
+    assert_eq!(signal.value(), 0, "nothing serves the command yet");
 
-    laid.pump_widget(VsyncScope::new(
-        vsync,
+    t.replace_root(page(
         SingleChildScrollView::new()
             .controller(controller)
-            .child(SizedBox::new(300.0, 800.0)),
+            .child(SizedBox::new(300.0, 800.0))
+            .boxed(),
     ));
 
     assert_eq!(
-        outcome.get(),
-        Some(Ok(())),
+        signal.value(),
+        1,
         "the run started and its listener wrote a signal"
     );
+    t.finish();
 }
 
 /// A widget whose `build` drives a scroll controller, recording what the
@@ -5635,7 +5738,6 @@ pub(crate) fn scroll_physics_refuse_coefficients_outside_the_unit_range() {
 /// tree through AccessKit's filter, reaches the first row past the edge and
 /// none beyond it, and moving there scrolls that row into the viewport.
 pub(crate) fn a_reader_reaches_the_row_past_a_lists_edge_and_scrolls_it_in() {
-    use flui_testing::a11y::{Action, ActionRequest, TreeId};
     use flui_widgets::{Center, ListView, Text};
 
     fn row(index: usize) -> flui_view::BoxedView {
@@ -5647,32 +5749,27 @@ pub(crate) fn a_reader_reaches_the_row_past_a_lists_edge_and_scrolls_it_in() {
     let list = Center::new().child(SizedBox::new(100.0, 100.0).child(
         ListView::builder(40, 50.0, |i| (i < 40).then(|| row(i))).controller(controller.clone()),
     ));
-    let mut laid = lay_out(list, tight(400.0, 400.0));
-    laid.enable_semantics();
-    laid.tick();
+    let mut t = in_window(list, 400, 400);
+    t.pump();
 
     assert_eq!(
-        rows_a_reader_reaches(&laid),
+        rows_a_reader_reaches(&mut t),
         ["row 0", "row 1", "row 2"],
         "the two rows in view and the first past the edge; the cache's \
          rows beyond it are left out"
     );
 
-    let target = laid
-        .a11y_tree()
-        .expect("semantics enabled")
+    let target = t
+        .platform()
+        .accessibility_tree()
         .find_by_label("row 2")
         .expect("the row past the edge is published")
         .id();
-    laid.invoke_semantics_action(ActionRequest {
-        action: Action::ScrollIntoView,
-        target_tree: TreeId::ROOT,
-        target_node: target,
-        data: None,
-    })
-    .expect("the row past the edge takes ScrollIntoView");
+    t.platform()
+        .accessibility_action(scroll_into_view(target))
+        .expect("the row past the edge takes ScrollIntoView");
     for _ in 0..60 {
-        laid.pump_for(Duration::from_millis(16));
+        t.pump_for(Duration::from_millis(16));
     }
     assert_eq!(
         controller.pixels(),
@@ -5680,10 +5777,11 @@ pub(crate) fn a_reader_reaches_the_row_past_a_lists_edge_and_scrolls_it_in() {
         "the row is scrolled just into view"
     );
     assert_eq!(
-        rows_a_reader_reaches(&laid),
+        rows_a_reader_reaches(&mut t),
         ["row 0", "row 1", "row 2", "row 3"],
         "row 0 is now the row past the top edge, row 3 the one past the bottom"
     );
+    t.finish();
 }
 
 /// Content painted where the window shows it stays within a screen reader's
@@ -5765,11 +5863,10 @@ pub(crate) fn content_painted_in_view_from_a_row_past_the_edge_stays_in_reach() 
             case.extent,
             move |index| (index < count).then(|| row(index)),
         )));
-        let mut laid = lay_out(list, tight(400.0, 400.0));
-        laid.enable_semantics();
-        laid.tick();
+        let mut t = in_window(list, 400, 400);
+        t.pump();
 
-        let reached = rows_a_reader_reaches(&laid);
+        let reached = rows_a_reader_reaches(&mut t);
         for label in case.reached {
             assert!(
                 reached.iter().any(|reached| reached == label),
@@ -5777,18 +5874,16 @@ pub(crate) fn content_painted_in_view_from_a_row_past_the_edge_stays_in_reach() 
                 case.name
             );
         }
+        t.finish();
     }
 }
 
 /// The rows of a list a screen reader reaches: what AccessKit's filter keeps
 /// of the published tree, by label.
-fn rows_a_reader_reaches(laid: &LaidOut) -> Vec<String> {
+fn rows_a_reader_reaches(t: &mut Tester) -> Vec<String> {
     use accesskit_consumer::{FilterResult, common_filter};
 
-    let tree = accesskit_consumer::Tree::new(
-        laid.a11y_tree().expect("semantics enabled").raw().clone(),
-        true,
-    );
+    let tree = accesskit_consumer::Tree::new(t.platform().accessibility_tree().raw().clone(), true);
     let mut names = Vec::new();
     let mut pending = vec![tree.state().root()];
     while let Some(node) = pending.pop() {

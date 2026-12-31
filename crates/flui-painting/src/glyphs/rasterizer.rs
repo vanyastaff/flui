@@ -409,6 +409,10 @@ impl FontRasterizer {
     }
 
     fn find_color_image(&mut self, key: GlyphKey) -> Option<ColorImage> {
+        if key.synthesis().halo != 0 {
+            // A picture is seen on any ground.
+            return None;
+        }
         let Admitted {
             size,
             skew,
@@ -616,6 +620,14 @@ impl GlyphRasterizer for FontRasterizer {
 impl FontRasterizer {
     /// The bitmap for `key`; a distance field is no finer than `finest`.
     fn draw(&mut self, key: GlyphKey, finest: FieldFineness) -> Option<GlyphImage> {
+        let synthesis = key.synthesis();
+        let plain = Synthesis {
+            halo: 0,
+            ..synthesis
+        };
+        if synthesis.halo != 0 && self.color_image(key.with_synthesis(plain)).is_some() {
+            return GlyphImage::try_new(0, 0, 0, 0, GlyphContent::Mask, Vec::new()).ok();
+        }
         let Admitted {
             size,
             skew,
@@ -624,7 +636,6 @@ impl FontRasterizer {
             has_svg,
             has_bitmaps,
         } = self.admit(key)?;
-        let synthesis = key.synthesis();
         let glyph_id = GlyphId::from(key.glyph_id());
         let skrifa_size = Size::new(size);
         let embolden = synthesis.embolden_width(size) / 2.0;
@@ -745,11 +756,17 @@ impl FontRasterizer {
         }
 
         // 6. Multi-channel signed distance field (`MSDF`) for transformed / 3D text.
+        let halo = synthesis.halo_width(size);
         if key.msdf() {
-            return super::msdf::generate_msdf(&self.outline, finest);
+            return super::msdf::generate_msdf(&self.outline, finest, halo);
         }
 
-        // 7. Analytic scanline coverage, of the pixel or of its three stripes.
+        // 7. The coverage of a halo, of the pixel alone: its edge is no edge of a letter.
+        if halo > 0.0 {
+            return super::msdf::halo_mask(&mut self.outline, halo, offset);
+        }
+
+        // 8. Analytic scanline coverage, of the pixel or of its three stripes.
         if key.subpixels() {
             return self.subpixel_mask(offset);
         }

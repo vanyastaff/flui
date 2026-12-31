@@ -1,7 +1,7 @@
 //! The glyphs of one paragraph on their way into the segments it is recorded in.
 
 use flui_painting::glyphs::{GlyphContent, GlyphKey, RunKey, SubpixelBin};
-use flui_painting::{GlyphFill, GridPlacement, ShapedGlyph, ShapedRun};
+use flui_painting::{GlyphFill, GlyphTurn, GridPlacement, ShapedGlyph, ShapedRun};
 use smallvec::SmallVec;
 
 use super::{
@@ -41,6 +41,28 @@ struct FieldSpace {
     /// Texels of a field per logical pixel.
     texels: f32,
     edge_bias: f32,
+}
+
+impl FieldSpace {
+    /// The space of a glyph whose pen is at `pen`, in logical pixels, and that is turned about it:
+    /// its quad is then about its own pen.
+    fn turned(&self, pen: [f32; 2], turn: GlyphTurn) -> Self {
+        let [across_x, across_y, down_x, down_y] = self.linear;
+        let mapped = |x: f32, y: f32| {
+            [
+                across_x.mul_add(x, down_x * y),
+                across_y.mul_add(x, down_y * y),
+            ]
+        };
+        let (cos, sin) = turn.cos_sin();
+        let ([ax, ay], [bx, by]) = (mapped(cos, sin), mapped(-sin, cos));
+        let [x, y] = mapped(pen[0] * self.texels, pen[1] * self.texels);
+        Self {
+            linear: [ax, ay, bx, by],
+            origin: [self.origin[0] + x, self.origin[1] + y],
+            ..*self
+        }
+    }
 }
 
 impl<'r, 't, 'p> ParagraphRecorder<'r, 't, 'p> {
@@ -147,7 +169,7 @@ impl<'r, 't, 'p> ParagraphRecorder<'r, 't, 'p> {
             edge_bias: field_edge_bias(run.synthesis(), font_size, linear),
         };
         let resting = grid.map(|grid| run.grid_placement(key, grid.whole, grid.offset, grid.scale));
-        for glyph in run.glyphs() {
+        for (at, glyph) in run.glyphs().iter().enumerate() {
             if !glyph.x.is_finite() || !glyph.dy.is_finite() {
                 continue;
             }
@@ -163,9 +185,15 @@ impl<'r, 't, 'p> ParagraphRecorder<'r, 't, 'p> {
                     Resting::NotColor => {}
                 }
             }
+            let pen = [glyph.x, run.baseline() + glyph.dy];
+            let turned = (run.turns()).map(|turns| space.turned(pen, turns[at]));
+            let recorded = match &turned {
+                Some(space) => self.field_glyph(run, key, (glyph.id, [0.0; 2]), space, fill),
+                None => self.field_glyph(run, key, (glyph.id, pen), &space, fill),
+            };
             // Counted once its field image is recorded: a glyph neither image of which the atlas
             // placed is not drawn, and is not counted as drawn.
-            if self.field_glyph(run, key, glyph, &space, fill) && unplaced {
+            if recorded && unplaced {
                 self.atlas.count_color_glyphs_unplaced(1);
             }
         }
@@ -188,18 +216,18 @@ impl<'r, 't, 'p> ParagraphRecorder<'r, 't, 'p> {
         Resting::Settled
     }
 
-    /// Records a glyph from its field, or its colour image at the field's size, and answers whether
-    /// it did.
+    /// Records the glyph of this index, its pen there in the logical pixels of `space`, from its field,
+    /// or its colour image at the field's size, and answers whether it did.
     fn field_glyph(
         &mut self,
         run: &ShapedRun<'_>,
         key: RunKey,
-        glyph: &ShapedGlyph,
+        (glyph, [pen_x, pen_y]): (u16, [f32; 2]),
         space: &FieldSpace,
         fill: RunFill,
     ) -> bool {
         let size = GlyphContent::MSDF_CANONICAL_SIZE;
-        let field_key = GlyphKey::new(key.face(), glyph.id, size, SubpixelBin::Zero)
+        let field_key = GlyphKey::new(key.face(), glyph, size, SubpixelBin::Zero)
             .with_variation(key.variation())
             .with_synthesis(run.synthesis())
             .with_msdf(true);
@@ -218,8 +246,8 @@ impl<'r, 't, 'p> ParagraphRecorder<'r, 't, 'p> {
         };
         let texels = space.texels * finer;
         let linear = space.linear.map(|part| part / finer);
-        let local_x = glyph.x.mul_add(texels, slot.left as f32);
-        let local_y = (run.baseline() + glyph.dy).mul_add(texels, -(slot.top as f32));
+        let local_x = pen_x.mul_add(texels, slot.left as f32);
+        let local_y = pen_y.mul_add(texels, -(slot.top as f32));
         let dst_rect = [local_x, local_y, slot.size[0] as f32, slot.size[1] as f32];
         let instance = match slot.kind {
             GlyphSlotKind::Msdf(fineness) => PlacedGlyphInstance::with_msdf(

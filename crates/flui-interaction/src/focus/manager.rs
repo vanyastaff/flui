@@ -717,7 +717,7 @@ impl FocusManager {
 
         if let Some(node) = &node {
             Self::refresh_focus_history(node);
-            if cause != FocusCause::Programmatic {
+            if !matches!(cause, FocusCause::Programmatic | FocusCause::Press) {
                 for scope in node.ancestors().filter_map(|ancestor| ancestor.as_scope()) {
                     scope.take_provisional_first_focus();
                 }

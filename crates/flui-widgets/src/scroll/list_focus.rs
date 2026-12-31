@@ -361,7 +361,7 @@ impl ListFocusController {
             return false;
         };
         self.inner.pending.set(Some(index));
-        reveal.reveal(rect, None);
+        reveal.reveal(rect, 0.0, None);
         true
     }
 

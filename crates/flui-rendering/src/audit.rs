@@ -229,7 +229,11 @@ impl PipelineOwner {
     }
 
     /// The painter, or the nearest render object above it, that contributes a semantics node.
-    fn element_of(&self, painter: RenderId, with_nodes: &SlotSet<RenderId>) -> Option<RenderId> {
+    pub(crate) fn element_of(
+        &self,
+        painter: RenderId,
+        with_nodes: &SlotSet<RenderId>,
+    ) -> Option<RenderId> {
         let tree = self.render_tree();
         // The tree's parent links end at its root, and each step goes up one level.
         std::iter::successors(Some(painter), |&id| tree.parent(id))

@@ -43,6 +43,16 @@ fn waves() -> Shader {
     )
 }
 
+/// A gradient across a slant, from black to white.
+fn slanted() -> Shader {
+    Shader::linear_gradient(
+        Offset::new(20.0, 10.0),
+        Offset::new(110.0, 100.0),
+        [Color::BLACK, Color::WHITE],
+        TileMode::Clamp,
+    )
+}
+
 /// A program that shows its `uv`.
 fn uv_program() -> Shader {
     let source = "fn flui_fragment(_at: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {
@@ -76,8 +86,9 @@ fn flat(color: Color) -> [(&'static str, Shader); 2] {
 }
 
 /// An image over a path is the image over a rectangle under the coverage of the path's solid
-/// tiles, for a fill and a stroke, at rest and under a turn with an uneven scale, and no pass
-/// draws at four samples for it.
+/// tiles, for a fill and a stroke, at rest, under a turn with an uneven scale and under one so
+/// uneven that the tiles lean with the path, and no pass draws at four samples for it. A gradient
+/// is too, which another shader takes back to the path's space.
 #[test]
 fn a_path_in_an_image_is_its_solid_self_in_the_image() {
     let Some(mut bench) = Bench::new("image tiles") else {
@@ -86,10 +97,11 @@ fn a_path_in_an_image_is_its_solid_self_in_the_image() {
     let star = star(64.0, 64.0);
     let mut rectangle = Path::new();
     rectangle.add_rect(Rect::from_ltrb(-400.0, -400.0, 500.0, 500.0));
-    let placed = |painter: &mut FramePainter, turned: bool, path: &Path, paint: &Paint| {
+    let placed = |painter: &mut FramePainter, uneven: f32, path: &Path, paint: &Paint| {
         painter.save();
-        if turned {
+        if uneven > 0.0 {
             painter.translate(Offset::new(70.8, 59.1));
+            painter.scale(1.0, uneven);
             painter.rotate(0.7);
             painter.scale(1.2, 0.8);
             painter.translate(Offset::new(-64.0, -64.0));
@@ -97,17 +109,20 @@ fn a_path_in_an_image_is_its_solid_self_in_the_image() {
         painter.draw_path(path, paint);
         painter.restore();
     };
-    for turned in [false, true] {
-        let ink = Paint::fill(Color::WHITE).with_shader(waves());
-        let (_, ink) = bench.frame(|painter| placed(painter, turned, &rectangle, &ink));
+    for (uneven, shader) in [0.0, 1.0, 0.3, 2.6]
+        .into_iter()
+        .flat_map(|uneven| [(uneven, waves()), (uneven, slanted())])
+    {
+        let ink = Paint::fill(Color::WHITE).with_shader(shader.clone());
+        let (_, ink) = bench.frame(|painter| placed(painter, uneven, &rectangle, &ink));
         for paint in [Paint::fill(Color::WHITE), stroke(7.0)] {
-            let what = format!("{:?}, turned: {turned}", paint.style);
-            let (_, share) = bench.frame(|painter| placed(painter, turned, &star, &paint));
-            let shaded = paint.clone().with_shader(waves());
-            let (work, drawn) = bench.frame(|painter| placed(painter, turned, &star, &shaded));
+            let what = format!("{:?} under {uneven} in {shader:?}", paint.style);
+            let (_, share) = bench.frame(|painter| placed(painter, uneven, &star, &paint));
+            let shaded = paint.clone().with_shader(shader.clone());
+            let (work, drawn) = bench.frame(|painter| placed(painter, uneven, &star, &shaded));
             assert_eq!(work.multisample_passes, 0, "{what}: {work:?}");
             let (worst, covered) = worst(&drawn, &ink, &share);
-            assert!(covered > 1500, "{what}: {covered} pixels");
+            assert!(covered > 500, "{what}: {covered} pixels");
             assert!(worst <= NEAR, "{what}: {worst} away");
         }
     }
@@ -133,16 +148,25 @@ fn a_program_reads_the_box_of_the_contour_at_every_scale() {
         path.close();
         path
     };
-    for scale in [0.9, 1.0, 1.9, 2.1] {
+    // `x` takes this much of `y`: past 0.58 the tiles lean with the path.
+    for (scale, lean) in [
+        (0.9, 0.0),
+        (1.0, 0.0),
+        (1.9, 0.0),
+        (2.1, 0.0),
+        (0.9, 1.3),
+        (1.0, -0.9),
+    ] {
         for (paint, past) in [
             (Paint::fill(Color::WHITE), 0.0),
             (Paint::stroke(Color::WHITE, 6.0), 3.0),
         ] {
-            let what = format!("{:?} at {scale}", paint.style);
+            let what = format!("{:?} at {scale} leaned by {lean}", paint.style);
             let mut draw = |paint: &Paint| {
                 bench.frame(|painter| {
                     painter.save();
                     painter.scale(scale, scale);
+                    painter.transform(&Matrix4::skew_2d(f64::from(lean).atan(), 0.0));
                     painter.draw_path(&framed, paint);
                     painter.restore();
                 })
@@ -150,18 +174,18 @@ fn a_program_reads_the_box_of_the_contour_at_every_scale() {
             let (_, share) = draw(&paint);
             let (work, drawn) = draw(&paint.clone().with_shader(uv_program()));
             assert_eq!(work.multisample_passes, 0, "{what}: {work:?}");
-            let span = |at: usize, low: f32, high: f32| {
-                let place = (at as f32 + 0.5) / scale;
-                ((place - low) / (high - low)).clamp(0.0, 1.0)
-            };
+            let place = |at: usize| (at as f32 + 0.5) / scale;
+            let span =
+                |place: f32, low: f32, high: f32| ((place - low) / (high - low)).clamp(0.0, 1.0);
             let side = SIZE as usize;
             let mut covered = 0;
             for (at, (drawn, share)) in drawn.iter().zip(&share).enumerate() {
                 let share = f32::from(share[3]);
                 covered += usize::from(share > 0.0);
+                let (x, y) = (place(at % side), place(at / side));
                 let uv = [
-                    span(at % side, 5.0 - past, 45.0 + past),
-                    span(at / side, 6.0 - past, 46.0 + past),
+                    span(x - lean * y, 5.0 - past, 45.0 + past),
+                    span(y, 6.0 - past, 46.0 + past),
                     0.25,
                     1.0,
                 ];
@@ -265,9 +289,9 @@ fn kept_frame(bench: &mut Bench, scene: &Scene, route: FillRoute) -> (usize, Vec
     (hits as usize, pixels)
 }
 
-/// A frame that draws its solid fills from triangles still draws a shaded path by its tiles, and
-/// cuts the mask of a blurred one from them, in
-/// the first frame that sees it too, whose tiles are on no page yet.
+/// A frame that draws its solid fills from triangles still draws a shaded path by its tiles, and cuts
+/// the mask of a blurred one from them, in the first frame that sees it too, whose tiles are on no
+/// page yet.
 ///
 /// Red-check: prepare the tile pages under `FillRoute::Tiles` alone (`FramePainter`).
 /// ```diff
@@ -361,7 +385,7 @@ fn a_frame_of_triangles_uploads_the_tiles_of_its_shaded_paths_alone() {
 /// `DrawSegment::visit_shader_fill_box`.
 /// ```diff
 /// src/record/ink.rs
-/// -                let grown = MAX_HALF_BOX * placed.unit;
+/// -                let grown = MAX_HALF_BOX * placed.unit * placed.lean.reach();
 /// +                let grown = 0.0 * placed.unit;
 /// ```
 #[test]
@@ -388,6 +412,64 @@ fn the_ink_of_a_shaded_path_is_that_of_its_solid_self() {
         assert_eq!((solid.len(), shaded.len()), (1, 1), "{:?}", paint.style);
         for (solid, shaded) in solid[0].into_iter().zip(shaded[0]) {
             assert!((solid - shaded).abs() < 0.01, "{solid} and {shaded}");
+        }
+    }
+}
+
+/// Tiles that lean with a shaded path reach further past its contour along the path's own axes, and
+/// the box of its ink holds every pixel they colour.
+///
+/// Red-check: leave out how far a leaned pixel reaches.
+/// ```diff
+/// src/record/ink.rs
+/// -                let grown = MAX_HALF_BOX * placed.unit * placed.lean.reach();
+/// +                let grown = MAX_HALF_BOX * placed.unit;
+/// ```
+#[test]
+fn the_ink_of_a_leaned_path_holds_its_pixels() {
+    let Some(mut bench) = Bench::new("ink of leaned shader tiles") else {
+        return;
+    };
+    let paint = Paint::fill(Color::WHITE).with_shader(uv_program());
+    // Axes of nearly one length, 50 degrees apart, at a scale whose pixels are three quarters of a
+    // tile unit: at two corners of the square both axes of a pixel's box count.
+    let (sin, cos) = 50.0_f64.to_radians().sin_cos();
+    let axes = [
+        [1.32, 0.0, 1.333 * cos, 1.333 * sin],
+        [1.32, 0.0, -1.333 * cos, 1.333 * sin],
+        [1.333 * sin, 1.333 * cos, 0.0, 1.32],
+    ];
+    for ([xx, xy, yx, yy], place) in axes
+        .into_iter()
+        .flat_map(|axes| (0..16).map(move |place| (axes, f64::from(place) / 16.0)))
+    {
+        let mut boxes = Vec::new();
+        let (_, pixels) = bench.frame(|painter| {
+            painter.save();
+            painter.translate(Offset::new(64.0 + place, 64.0 - place));
+            painter.transform(&Matrix4::new(
+                xx, xy, 0.0, 0.0, yx, yy, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ));
+            let side = 20.0 + place;
+            let square = [(-side, -side), (side, -side), (side, side), (-side, side)];
+            let mut square = polygon(&square, PathFillType::EvenOdd);
+            square.move_to(Point::new(0.0, 0.0));
+            square.line_to(Point::new(2.0, 0.0));
+            square.line_to(Point::new(1.0, 2.0));
+            square.close();
+            painter.draw_path(&square, &paint);
+            painter.restore();
+            boxes = painter.drawn_ink();
+        });
+        let [left, top, right, bottom] = boxes[0];
+        let side = SIZE as usize;
+        for (at, _) in pixels.iter().enumerate().filter(|(_, pixel)| pixel[3] > 0) {
+            let (x, y) = ((at % side) as f32 + 0.5, (at / side) as f32 + 0.5);
+            assert!(
+                (left..=right).contains(&x) && (top..=bottom).contains(&y),
+                "({x}, {y}) is past {:?} under {xx}, {xy}, {yx}, {yy} at {place}",
+                boxes[0]
+            );
         }
     }
 }

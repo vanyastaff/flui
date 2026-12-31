@@ -15,7 +15,7 @@ use std::sync::{
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect, Size};
 use flui_foundation::{Leaf, RenderId, Variable};
 use flui_layer::LayerLink;
-use flui_layer::{Entry, LayerTree};
+use flui_layer::{Entry, LayerTree, Placement, SceneNode};
 use flui_objects::{
     RectClip, RenderAnnotatedRegion, RenderBackdropFilter, RenderClipRect, RenderFollowerLayer,
     RenderLeaderLayer, RenderOpacity, RenderRepaintBoundary, RenderShaderMask, RenderTransform,
@@ -432,6 +432,20 @@ impl Stage {
                 Entry::Effect { owner, ordinal, .. } => Some((*owner, *ordinal, true)),
                 Entry::Slot { .. } => None,
             })
+            .collect()
+    }
+
+    /// Where the frame's own content places each boundary it slots, in paint order.
+    pub(crate) fn placements(&self) -> Vec<Placement> {
+        let version = self.scene.version();
+        let frame = self.owner.scene_frame_node().expect("a frame was painted");
+        let content = version.node(frame).expect("the scene holds it").content();
+        (content.entries().iter())
+            .filter_map(|entry| match entry {
+                Entry::Slot { node, .. } => version.node(*node),
+                _ => None,
+            })
+            .map(SceneNode::placement)
             .collect()
     }
 

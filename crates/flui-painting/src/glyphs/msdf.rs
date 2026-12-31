@@ -14,7 +14,7 @@ mod held;
 mod texels;
 mod union;
 
-use zeno::{Point, Transform, Verb};
+use zeno::{Point, Transform, Vector, Verb};
 
 use super::rasterizer::OutlineBuf;
 use super::{FieldFineness, GlyphContent, GlyphImage};
@@ -222,14 +222,22 @@ impl FlatSegment {
 
 /// The field of an outline set at [`GlyphContent::MSDF_CANONICAL_SIZE`], as fine as it takes to draw the
 /// outline (ADR-0620): two or four times finer where a stroke of it is too thin for the canonical size.
-/// None is finer than `finest`. `None` where the outline fits no field.
-pub(super) fn generate_msdf(outline: &OutlineBuf, finest: FieldFineness) -> Option<GlyphImage> {
-    let mut field = field_of(outline, FieldFineness::Once)?;
+/// None is finer than `finest`. With a `halo` it is the field of the shape that reaches so many texels past
+/// the outline with round corners: a distance to the same outline, so it needs no path of its own and no
+/// channels that tell its corners, and no finer field, for no stroke of it is thin. `None` where the
+/// outline fits no field.
+pub(super) fn generate_msdf(
+    outline: &OutlineBuf,
+    finest: FieldFineness,
+    halo: f32,
+) -> Option<GlyphImage> {
+    let px_range = GlyphContent::MSDF_PX_RANGE;
+    let mut field = field_of(outline, FieldFineness::Once, px_range, halo)?;
     for fineness in [FieldFineness::Twice, FieldFineness::FourTimes] {
         if field.is_held || fineness.texels() > finest.texels() {
             break;
         }
-        let Some(finer) = field_of(outline, fineness) else {
+        let Some(finer) = field_of(outline, fineness, px_range, halo) else {
             break;
         };
         field = finer;
@@ -255,9 +263,15 @@ impl Field {
     }
 }
 
-fn field_of(outline: &OutlineBuf, fineness: FieldFineness) -> Option<Field> {
+/// The field of `outline`, or of its `halo`, whose range is `px_range` texels of the canonical size.
+fn field_of(
+    outline: &OutlineBuf,
+    fineness: FieldFineness,
+    px_range: f32,
+    halo: f32,
+) -> Option<Field> {
     let finer = fineness.texels() as f32;
-    let px_range = GlyphContent::MSDF_PX_RANGE * finer;
+    let (px_range, halo) = (px_range * finer, halo * finer);
     let scaled;
     let outline = if fineness == FieldFineness::Once {
         outline
@@ -314,9 +328,9 @@ fn field_of(outline: &OutlineBuf, fineness: FieldFineness) -> Option<Field> {
 
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "px_range is a small positive constant around 4.0"
+        reason = "px_range is about 4 and a halo at most a third of an em"
     )]
-    let pad = (px_range.ceil() as i32).max(2);
+    let pad = ((px_range.ceil() + halo.ceil()) as i32).max(2);
     let min_x_f = f64::from(min_x).floor();
     let min_y_f = f64::from(min_y).floor();
     let max_x_f = f64::from(max_x).ceil();
@@ -364,14 +378,41 @@ fn field_of(outline: &OutlineBuf, fineness: FieldFineness) -> Option<Field> {
         top,
         width: width as usize,
         height: height as usize,
-        inv_range: 1.0 / px_range,
+        inv_range: 1.0 / px_range.max(1.0),
+        halo,
     };
     let edge = union::outline_of(&segments);
     let data = texels::field_texels(&segments, &edge, &field);
-    let is_held = held::is_held(&edge, data.as_chunks::<4>().0, &field, finer);
+    let is_held = halo > 0.0 || held::is_held(&edge, data.as_chunks::<4>().0, &field, finer);
     let content = GlyphContent::Msdf(fineness);
     let image = GlyphImage::try_new(left, top, width, height, content, data).ok()?;
     Some(Field { image, is_held })
+}
+
+/// The coverage of the shape that reaches `halo` pixels past `outline`, which is moved by `offset`
+/// first, with round corners. A pixel is as full as its middle is far within: the shape has no
+/// corner for that to be wrong at. As a stroke of the outline it would have holes, in a counter
+/// smaller than the halo. `None` where it is larger than a field may be.
+pub(super) fn halo_mask(outline: &mut OutlineBuf, halo: f32, offset: Vector) -> Option<GlyphImage> {
+    for point in &mut outline.points {
+        *point = Point::new(point.x + offset.x, point.y + offset.y);
+    }
+    let field = field_of(outline, FieldFineness::Once, 1.0, halo)?.image;
+    let coverage = field
+        .data()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|[.., plain]| *plain);
+    GlyphImage::try_new(
+        field.left(),
+        field.top(),
+        field.width(),
+        field.height(),
+        GlyphContent::Mask,
+        coverage.collect(),
+    )
+    .ok()
 }
 
 fn parse_contours(outline: &OutlineBuf) -> Vec<Vec<RawSegment>> {
@@ -816,7 +857,7 @@ mod tests {
             ],
         };
 
-        let img = generate_msdf(&outline, FieldFineness::FourTimes)
+        let img = generate_msdf(&outline, FieldFineness::FourTimes, 0.0)
             .expect("MSDF generates for square outline");
         assert_eq!(img.content(), GlyphContent::Msdf(FieldFineness::Once));
 
@@ -874,7 +915,7 @@ mod tests {
             ],
         };
         assert!(
-            generate_msdf(&outline, FieldFineness::FourTimes).is_none(),
+            generate_msdf(&outline, FieldFineness::FourTimes, 0.0).is_none(),
             "coordinates outside i32 range must return None rather than saturating to i32::MAX"
         );
         // 2^31 (`2_147_483_648.0_f32`) rounds to `i32::MAX` in `f32`, so checking in
@@ -897,7 +938,7 @@ mod tests {
             ],
         };
         assert!(
-            generate_msdf(&boundary_outline, FieldFineness::FourTimes).is_none(),
+            generate_msdf(&boundary_outline, FieldFineness::FourTimes, 0.0).is_none(),
             "2^31 boundary must return None instead of saturating to i32::MAX"
         );
     }

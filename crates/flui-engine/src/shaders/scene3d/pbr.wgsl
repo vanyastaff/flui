@@ -144,6 +144,9 @@ struct VertexOut {
     // Linear shares of the base colour.
     @location(8) color: vec4<f32>,
     @location(9) second_uv: vec2<f32>,
+    // The texels of the base colour along each side. Asked for in the fragment stage, the compiler of
+    // an Adreno (Galaxy S21) answers a shader as long as `fs_cutout` with next to nothing.
+    @location(10) @interpolate(flat) base_size: vec2<f32>,
 }
 
 fn srgbToLinear(rgb: vec3<f32>) -> vec3<f32> {
@@ -339,6 +342,7 @@ fn vs_main(in: VertexIn, instance: InstanceIn) -> VertexOut {
     out.world_tangent = vec4<f32>(wt, select(in.tangent.w, -in.tangent.w, is_mirrored));
     out.uv = in.uvs.xy;
     out.second_uv = in.uvs.zw;
+    out.base_size = vec2<f32>(textureDimensions(base_color_tex));
     out.base_color = instance.base_color;
     out.color = in.color;
     out.pbr_params = instance.pbr_params;
@@ -530,7 +534,7 @@ struct CutoutTexel {
 // two places along a pixel that is longer than wide on the texture, each of the level of half its
 // length or of its width. The first level is of the image, and those after it are premultiplied.
 fn cutoutTexel(in: VertexOut) -> CutoutTexel {
-    let size = vec2<f32>(textureDimensions(base_color_tex));
+    let size = in.base_size;
     let across = dpdx(in.uv);
     let down = dpdy(in.uv);
     let steps = vec2<f32>(length(across * size), length(down * size));
@@ -569,11 +573,14 @@ fn cutoutShare(in: VertexOut, texel: CutoutTexel) -> CutoutShare {
     // That of a full texel.
     let whole = in.base_color.a * in.color.a;
     let alpha = whole * texel.base.a;
-    let toward = vec2<f32>(dpdx(alpha), dpdy(alpha));
+    // Of this very pixel. A plain derivative may be that of one row and one column of the four pixels a
+    // device shades together (Adreno), and says nothing where the edge crosses only the other row: then
+    // neither of two surfaces that part a pixel knows its side.
+    let toward = vec2<f32>(dpdxFine(alpha), dpdyFine(alpha));
     let change = length(toward);
     let cutoff = mix(in.factors.z, 0.5 * whole, texel.past);
     // The vertices may take a full texel past the cutoff within a pixel, and the ramp is as wide as that.
-    let vertex_change = length(vec2<f32>(dpdx(whole), dpdy(whole)));
+    let vertex_change = length(vec2<f32>(dpdxFine(whole), dpdyFine(whole)));
     let narrow = 2.0 * min(cutoff, max(whole - cutoff, 0.0)) + vertex_change;
     let ramp = mix(min(change, narrow), whole, texel.past);
     let there = select(0.0, 1.0, alpha >= cutoff);
@@ -586,6 +593,16 @@ fn cutoutShare(in: VertexOut, texel: CutoutTexel) -> CutoutShare {
     let shown = select(share * mix(1.0, let_through, texel.past), 1.0, in.factors.z <= 0.0);
     return CutoutShare(shown, select(vec2<f32>(0.0), toward / change, change > 1e-6 * whole));
 }
+
+// How far past its edge a cut-out near by takes a sample, in pixels. Its place on the screen and that of a
+// solid mesh along the same line are rounded in ways of their own, each to about 1/256 of a pixel or a
+// texel, and a sample both miss shows what is behind them. One both take shows the nearer.
+const CUTOUT_REACH: f32 = 0.03125;
+
+// So past the first level, in shares of a pixel. What a sampler reads of two alphas that add up to one is rounded
+// for each, and where the two come to less a threshold in between is reached by neither. The lowest threshold is
+// 1/128, so an empty texel still covers nothing.
+const CUTOUT_FAR_REACH: f32 = 0.00390625;
 
 // Which of a pixel's four samples a cut-out covers, one for each: those whose threshold its share
 // reaches. The thresholds of an edge and of the same edge from its other side add up to one, at every
@@ -603,7 +620,8 @@ fn cutoutSamples(in: VertexOut, texel: CutoutTexel) -> vec4<f32> {
     // part of the pixels.
     let spread = (vec4<f32>(1.0, 2.0, 3.0, 4.0) - orderedShare(in.clip_pos.xy)) * 0.25;
     let threshold = mix(edge, spread, texel.past);
-    let reached = vec4<f32>(there.share) >= select(threshold, 1.0 - threshold, is_other);
+    let share = there.share + max(CUTOUT_REACH * (1.0 - texel.past), CUTOUT_FAR_REACH);
+    let reached = vec4<f32>(share) >= select(threshold, 1.0 - threshold, is_other);
     return select(vec4<f32>(0.0), vec4<f32>(1.0), reached);
 }
 
@@ -615,7 +633,8 @@ fn fs_cutout_depth(in: VertexOut) -> @builtin(sample_mask) u32 {
     return u32(dot(samples, vec4<f32>(1.0, 2.0, 4.0, 8.0)));
 }
 
-// So where a shader names no samples (WebGL2): the alpha says how many they are.
+// So where a shader names no samples (WebGL2, an Intel card under Windows through Vulkan): the alpha
+// says how many they are.
 @fragment
 fn fs_cutout_depth_by_alpha(in: VertexOut) -> @location(0) vec4<f32> {
     let samples = cutoutSamples(in, cutoutTexel(in));

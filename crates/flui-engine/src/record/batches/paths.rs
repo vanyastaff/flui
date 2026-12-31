@@ -13,7 +13,7 @@ use super::{
     super::{
         command_ir::{DrawSegment, PathFill, PathGeometry, ResidentMeshBatch, ResidentMeshDraw},
         path_cache::{SolidPathHit, TileHit},
-        path_tiles::TileScale,
+        path_tiles::{MAX_HALF_BOX, TileScale},
         state_stack::GpuStateStack,
         vertex::Vertex,
     },
@@ -62,8 +62,7 @@ struct ResidentShape {
 
 impl ResidentShape {
     /// Records the instance `draw` of the entry, under the scissor and the clip in force.
-    fn push(self, target: &mut RecordTarget<'_>, state: &GpuStateStack, draw: ResidentMeshDraw) {
-        let segment = &mut *target.segment;
+    fn push(self, segment: &mut DrawSegment, state: &GpuStateStack, draw: ResidentMeshDraw) {
         let Ok(instance_start) = u32::try_from(segment.resident_mesh_instances.len()) else {
             return;
         };
@@ -115,7 +114,10 @@ fn place_in_gradient(
     }
     // The gradient is laid over the box the tiles colour a pixel in: ink on the half pixel
     // around the path takes the gradient's own colour there.
-    let [left, top, right, bottom] = tiles.bounds.map(|edge| f64::from(edge) / scale.units());
+    let grown = f64::from(MAX_HALF_BOX * scale.drawn_lean().reach());
+    let [left, top, right, bottom] = tiles.contour;
+    let [left, top, right, bottom] =
+        [left - grown, top - grown, right + grown, bottom + grown].map(|edge| edge / scale.units());
     let [across, down] = tiles.anchor;
     let bounds = Rect::from_ltrb(across + left, down + top, across + right, down + bottom);
     if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
@@ -222,7 +224,8 @@ impl DrawBatcher {
             return false;
         }
         // A colour or a gradient is an instance of the tiles, under a blend mode its coverage
-        // folds into (ADR-0512).
+        // folds into (ADR-0512 §4). A mode the device does not draw in place never reaches here
+        // (`FramePainter::mix_apart`).
         if let Some(ink) = TileInk::of(paint)
             && let Some(key) = PipelineKey::for_tiles(paint.blend_mode, target.blends)
             && self.draw_as_tiles(target, state, path, paint, ink, key)
@@ -252,15 +255,7 @@ impl DrawBatcher {
         let pipeline_key = PipelineKey::from_paint(paint);
         let single_coverage = Self::classify_tessellated_coverage(paint, state, target.blends);
 
-        // A mode the device does not draw in place diverts to `DrawItem::AdvancedShape` and
-        // stays baked (ADR-0466).
-        let hit = if target.blends.draws_in_place(pipeline_key.blend_mode()) {
-            self.path_cache.get_for_solid(&key)
-        } else {
-            (self.path_cache.get(&key))
-                .map(|(positions, indices)| SolidPathHit::Baked(positions, indices))
-        };
-        match hit {
+        match self.path_cache.get_for_solid(&key) {
             Some(SolidPathHit::Resident {
                 slot,
                 generation,
@@ -288,7 +283,7 @@ impl DrawBatcher {
                     pipeline_key,
                     single_coverage,
                 };
-                shape.push(target, state, ResidentMeshDraw { affine, color });
+                shape.push(target.segment, state, ResidentMeshDraw { affine, color });
             }
             Some(SolidPathHit::Baked(positions, indices)) => {
                 // `shape.wgsl` has no model matrix: the submit bakes the current transform
@@ -329,8 +324,7 @@ impl DrawBatcher {
 
     /// Records `path`, a fill or a stroke, as tiles (ADR-0512): one instance of the tiles
     /// the path cache keeps for the scale of the current transform, in `ink`, drawn
-    /// with `pipeline_key`, which blends whatever the paint's alpha, since
-    /// the coverage is in the colour. `false` where the path is not drawn as
+    /// under `pipeline_key` in the open segment. `false` where the path is not drawn as
     /// tiles, and nothing was recorded.
     fn draw_as_tiles(
         &mut self,
@@ -357,7 +351,8 @@ impl DrawBatcher {
         // The instance takes tile space to device pixels: the path's
         // transform over the tile units to a unit of the path, from where
         // the transform puts the path's anchor.
-        let [m00, m01, m10, m11] = linear.map(|m| (f64::from(m) / scale.units()) as f32);
+        let scale = tiles.scale;
+        let [m00, m01, m10, m11] = scale.to_device(linear.map(f64::from)).map(|m| m as f32);
         let [across, down] = tiles.anchor;
         let placed = |x: f32, y: f32, w: f32| {
             (f64::from(x) * across + f64::from(y) * down + f64::from(w)) as f32
@@ -383,7 +378,12 @@ impl DrawBatcher {
                 else {
                     return false;
                 };
-                let draw = ResidentMeshDraw::in_gradient(affine, place.header, place.origin);
+                let draw = ResidentMeshDraw::in_gradient(
+                    affine,
+                    place.header,
+                    place.origin,
+                    scale.drawn_lean(),
+                );
                 (draw, PathFill::Gradient)
             }
         };
@@ -400,7 +400,7 @@ impl DrawBatcher {
             pipeline_key,
             single_coverage: SingleCoverage::NotNeeded,
         };
-        shape.push(target, state, draw);
+        shape.push(target.segment, state, draw);
         true
     }
 
@@ -667,8 +667,7 @@ mod tests {
         );
     }
 
-    /// Records `path` under a uniform `scale` and tells whether a mesh reached the segment
-    /// or a shape mixed with a copy of what is under it.
+    /// Records `path` under a uniform `scale` and tells whether a mesh reached the segment.
     fn records_a_mesh(path: &Path, paint: &Paint, scale: f32) -> bool {
         let mut batcher = DrawBatcher::new();
         let mut segment = Box::new(DrawSegment::new());
@@ -686,15 +685,10 @@ mod tests {
         state.scale(scale, scale);
         batcher.draw_path(&mut target, &state, path, paint);
         !target.segment.vertices.is_empty()
-            || target
-                .order
-                .iter()
-                .any(|item| matches!(item, crate::record::command_ir::DrawItem::AdvancedShape(_)))
     }
 
     /// The tessellator keeps a mesh finite in local space, and a transform can still carry a
-    /// vertex past the `f32` range: such a mesh draws nothing rather than reach the GPU, on the
-    /// route that draws in place and on the one that mixes with a copy.
+    /// vertex past the `f32` range: such a mesh draws nothing rather than reach the GPU.
     #[test]
     fn a_mesh_the_transform_carries_past_f32_draws_nothing() {
         let mut path = Path::new();
@@ -702,7 +696,7 @@ mod tests {
         path.line_to(Point::new(3.0e38, 0.0));
         path.line_to(Point::new(20.0, 20.0));
         path.close();
-        for blend_mode in [BlendMode::SrcOver, BlendMode::Darken] {
+        for blend_mode in [BlendMode::SrcOver, BlendMode::Multiply] {
             let mut paint = Paint::fill(Color::RED);
             paint.blend_mode = blend_mode;
             assert!(
@@ -905,11 +899,11 @@ mod tests {
         assert!(error.is_none(), "{error:?}");
         assert_eq!(lyon_calls, 1);
 
-        // `draw_shadow` enforces the same pre-lyon element budget on a path that leans too far
+        // `draw_shadow` enforces the same pre-lyon element budget on a path stretched too far
         // for tiles.
         let mut state = state;
-        let lean = flui_foundation::geometry::Matrix4::skew_2d(1.0, 0.0);
-        state.concat(&lean, flui_layer::Motion::AtRest);
+        let stretch = flui_foundation::geometry::Matrix4::scaling(1.0 / 1024.0, 1024.0, 1.0);
+        state.concat(&stretch, flui_layer::Motion::AtRest);
         let mut batcher = DrawBatcher::new();
         let mut segment = Box::new(DrawSegment::new());
         segment.budget = crate::record::budget::RecordingBudget::new(usize::MAX, commands - 1);
@@ -923,7 +917,7 @@ mod tests {
             ramps: &mut ramps,
             blends: crate::shaders::keys::BlendSources::Two,
         };
-        batcher.draw_shadow(&mut target, &state, &path, Color::BLACK, 4.0);
+        batcher.draw_shadow(&mut target, &state, &path, Color::BLACK, 0.25);
         assert!(matches!(
             target.segment.budget.error(),
             Some(crate::record::command_ir::RecordError::Limit {

@@ -59,7 +59,7 @@ use crate::drag::apple::{DropTarget, UIKitDrops};
 use crate::host;
 use crate::host::{Host, WindowFacets, WindowPositions};
 use crate::host_window::HostWindow;
-
+use crate::input::apple::ios_keys::{HardwareKeys, PressPhase};
 use crate::owner::OpenWindowError;
 use crate::owner::accessibility_slot::{ViewAccessibility, ViewPoint};
 use crate::owner::apple::IOSLoop;
@@ -100,6 +100,7 @@ use pointer_lock::PointerLocks;
 use status_bar::FluiViewController;
 pub(crate) use status_bar::IOSSystemChrome;
 
+mod hardware_keys;
 mod native_views;
 mod pointer_lock;
 mod screen;
@@ -197,6 +198,9 @@ pub struct FluiViewIvars {
     native_views: std::cell::OnceCell<std::rc::Weak<WindowViews>>,
     /// A frame of a new size is drawn, which the transaction of the turn shows.
     is_turning: Cell<bool>,
+    /// The hardware keyboard: which keys the system's was given, and the one
+    /// the window repeats.
+    hardware_keys: RefCell<HardwareKeys>,
 }
 
 /// The process's lock owner and the window a content view tells it about:
@@ -419,61 +423,32 @@ define_class!(
         #[unsafe(method(pressesBegan:withEvent:))]
         fn presses_began(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
             os_entry("pressesBegan:withEvent:", (), AfterPanic::Answer(|()| ()), || {
-                self.pin_for_native_callback();
-                let handled = self.with_input_frame(|| {
-                    self.dispatch_presses(presses, crate::input::apple::ios_keys::PressPhase::Began)
+                self.take_presses(presses, PressPhase::Began, |left| {
+                    // SAFETY: UIResponder declares this selector; what the
+                    // window leaves goes on to the system's keyboard.
+                    unsafe { msg_send![super(self), pressesBegan: left, withEvent: event] }
                 });
-                if !handled {
-                    // SAFETY: forwarding unhandled presses to `super` lets UIKit
-                    // handle system shortcuts and non-keyboard presses.
-                    unsafe {
-                        let _: () = msg_send![super(self), pressesBegan: presses, withEvent: event];
-                    }
-                }
             });
         }
 
         #[unsafe(method(pressesEnded:withEvent:))]
         fn presses_ended(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
             os_entry("pressesEnded:withEvent:", (), AfterPanic::Answer(|()| ()), || {
-                self.pin_for_native_callback();
-                let handled = self.with_input_frame(|| {
-                    self.dispatch_presses(presses, crate::input::apple::ios_keys::PressPhase::Ended)
+                self.take_presses(presses, PressPhase::Ended, |left| {
+                    // SAFETY: as for `pressesBegan:withEvent:`.
+                    unsafe { msg_send![super(self), pressesEnded: left, withEvent: event] }
                 });
-                if !handled {
-                    // SAFETY: forwarding unhandled presses to `super` matches UIKit's
-                    // responder contract.
-                    unsafe {
-                        let _: () = msg_send![super(self), pressesEnded: presses, withEvent: event];
-                    }
-                }
             });
         }
 
         #[unsafe(method(pressesCancelled:withEvent:))]
         fn presses_cancelled(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
-            os_entry(
-                "pressesCancelled:withEvent:",
-                (),
-                AfterPanic::Answer(|()| ()),
-                || {
-                    self.pin_for_native_callback();
-                    let handled = self.with_input_frame(|| {
-                        self.dispatch_presses(
-                            presses,
-                            crate::input::apple::ios_keys::PressPhase::Cancelled,
-                        )
-                    });
-                    if !handled {
-                        // SAFETY: forwarding unhandled presses to `super` matches UIKit's
-                        // responder contract.
-                        unsafe {
-                            let _: () =
-                                msg_send![super(self), pressesCancelled: presses, withEvent: event];
-                        }
-                    }
-                },
-            );
+            os_entry("pressesCancelled:withEvent:", (), AfterPanic::Answer(|()| ()), || {
+                self.take_presses(presses, PressPhase::Cancelled, |left| {
+                    // SAFETY: as for `pressesBegan:withEvent:`.
+                    unsafe { msg_send![super(self), pressesCancelled: left, withEvent: event] }
+                });
+            });
         }
 
         #[unsafe(method(touchesBegan:withEvent:))]
@@ -738,6 +713,7 @@ impl FluiView {
             native_parts: RefCell::default(),
             native_views: std::cell::OnceCell::new(),
             is_turning: Cell::new(false),
+            hardware_keys: RefCell::default(),
         }));
         // SAFETY: `initWithFrame:` is `UIView`'s designated initializer; the
         // `super(this)` receiver is the partially-initialized allocation with
@@ -947,31 +923,6 @@ impl FluiView {
                 self.delivery().dispatch_input(event);
             }
         });
-    }
-
-    /// Translate each hardware keyboard `UIPress` in `presses` and deliver it
-    /// to the window handler; returns `true` if any press produced a keyboard
-    /// event so the caller knows whether to forward to `super`.
-    fn dispatch_presses(
-        &self,
-        presses: &NSSet<UIPress>,
-        phase: crate::input::apple::ios_keys::PressPhase,
-    ) -> bool {
-        let mtm = self.mtm();
-        let mut events = Vec::new();
-        {
-            let mut input = self.ivars().input.borrow_mut();
-            for press in presses.to_vec() {
-                events.extend(input.press(&press, phase, mtm));
-            }
-        }
-        if events.is_empty() {
-            return false;
-        }
-        for event in events {
-            self.delivery().dispatch_input(event);
-        }
-        true
     }
 
     /// The view's traits changed, or it moved to another window: what the
@@ -1754,10 +1705,7 @@ pub struct IOSWindow {
     /// The device's screen it keeps lit.
     screen_on: ScreenOn<screen::LitScreen>,
     /// The input regions last projected, and the screen edges they reach.
-    input_regions: RefCell<(
-        crate::input::regions::ProjectedInputRegions,
-        crate::window::apple::geometry::screen_edges::DeferredEdges,
-    )>,
+    input_regions: RefCell<crate::window::apple::geometry::screen_edges::EdgeDeferral>,
     /// What the table's positions made for this window: its actuator, shared
     /// so its Core Haptics engine lives as long as the window, its system
     /// chrome, its text input and its bridge.
@@ -1955,7 +1903,7 @@ impl SceneWindow for IOSWindow {
             .sampling
             .set(SamplingAdmission::Constructing);
         // Copied out first: no borrow is held across the controller's `init`.
-        let edges = self.input_regions.borrow().1;
+        let edges = self.input_regions.borrow().edges();
         let controller = self.status_bar.attach_controller(marker, rect_edge(edges));
         controller.setView(Some(&native.root));
         let window = UIWindow::initWithWindowScene(marker.alloc(), scene);
@@ -2382,6 +2330,7 @@ impl IOSWindow {
             .set(SamplingAdmission::Retiring);
         native.view.invalidate_text_sizing();
         native.view.invalidate_display_link();
+        native.view.stop_key_repeat();
         native.root.removeFromSuperview();
         let retired = native.attachment.borrow_mut().take();
         if let Some(retired) = retired {
@@ -2450,6 +2399,7 @@ impl IOSWindow {
         if matches!(observation, Inactive | Background | Detached)
             && let Some(marker) = MainThreadMarker::new()
         {
+            self.native.get(marker).view.stop_key_repeat();
             failure.contain(|| self.locks.withdraw(self.id, marker));
         }
         // Execution, visibility and focus are published in one revision.
@@ -2798,8 +2748,8 @@ impl PlatformWindow for IOSWindow {
     }
 
     /// UIKit defers system gestures per screen edge, not per rectangle: the window
-    /// projects the regions, and when the projection changed defers each edge an
-    /// exclusion region reaches (`preferredScreenEdgesDeferringSystemGestures`). A region
+    /// defers each edge an exclusion region reaches in its size
+    /// (`preferredScreenEdgesDeferringSystemGestures`). A region
     /// clear of every edge has no UIKit equivalent and defers nothing.
     ///
     /// Taken on the owner thread, as the window is neither `Send` nor `Sync`:
@@ -2823,31 +2773,15 @@ impl PlatformWindow for IOSWindow {
             .native_parts
             .replace(parts);
         let (size, scale) = {
-            let metrics = *self.metrics.borrow();
-            let size = Size::new(
-                metrics.scale.to_device(metrics.size.width).round() as i32,
-                metrics.scale.to_device(metrics.size.height).round() as i32,
-            );
-            (size, metrics.scale)
+            let metrics = self.metrics.borrow();
+            (metrics.size, metrics.scale)
         };
-        // Projected with the cell not borrowed while `tracing` reports a
-        // dropped region (`update_in`).
-        let changed = crate::input::regions::ProjectedInputRegions::update_in(
+        let changed = crate::window::apple::geometry::screen_edges::EdgeDeferral::update_in(
             &self.input_regions,
-            |state| &mut state.0,
             regions,
             scale,
-            None,
-        )
-        .then(|| {
-            let mut state = self.input_regions.borrow_mut();
-            let (projection, edges) = &mut *state;
-            *edges = crate::window::apple::geometry::screen_edges::DeferredEdges::of(
-                projection.sent(),
-                size,
-            );
-            *edges
-        });
+            size,
+        );
         if let Some(edges) = changed {
             self.status_bar.defer_edges(self.main, rect_edge(edges));
         }

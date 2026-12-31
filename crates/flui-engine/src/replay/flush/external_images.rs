@@ -3,7 +3,6 @@
 
 use std::{ops::Range, sync::Arc};
 
-use flui_foundation::geometry::Offset;
 use flui_painting::paint::BlendMode;
 use rustc_hash::FxHashMap;
 
@@ -18,12 +17,13 @@ use crate::{
     pipelines::{
         external_yuv::{YuvConversionKey, conversion_buffer},
         samplers,
-        textures::{TextureCompositeKey, texture_bind_group},
+        textures::{ChainedQuadKey, TextureCompositeKey, texture_bind_group},
         variants::BlendKey,
     },
     record::{
         clip_chain::ClipForm,
         command_ir::{DrawSegment, ExternalImage, ExternalSource, ShownBackdrop, ShownContent},
+        image_source::QuadFilter,
         instancing::TextureInstance,
         texel_map::TexelMap,
     },
@@ -50,7 +50,8 @@ enum MadeTexture {
 struct ScenePicture {
     content: ShownContent,
     image: ResolvedImage,
-    holds: TexelMap,
+    /// The root pixels it holds; `None` where it lies between them, and its quad says what each shows.
+    holds: Option<TexelMap>,
     /// Whether the segment being flushed shows it.
     is_bound: bool,
 }
@@ -59,8 +60,8 @@ struct ScenePicture {
 #[derive(Clone, Copy, Debug)]
 struct ShownImage {
     texture: MadeTexture,
-    /// The root pixels it holds.
-    holds: TexelMap,
+    /// [`ScenePicture::holds`].
+    holds: Option<TexelMap>,
     /// Whether a pane of glass bends what it shows, which reads between the texels.
     is_bent: bool,
     /// Whether the quad is mixed with a copy of what is under it.
@@ -84,7 +85,7 @@ impl ShownImage {
         // shadow is coarser than the pixels.
         MadeKey {
             texture: self.texture,
-            between_texels: self.is_bent || self.holds.is_reduced(),
+            between_texels: self.is_bent || self.holds.is_none_or(|holds| holds.is_reduced()),
             reads_beneath: self.reads_beneath,
         }
     }
@@ -94,6 +95,8 @@ impl ShownImage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum QuadShader {
     Texels(TexelRoute),
+    /// The texels of a texture made in the frame, through several colour filters.
+    Chained,
     /// The two planes of a Y'CbCr image.
     Yuv,
     /// A pane of glass over its backdrop.
@@ -219,23 +222,18 @@ impl ExternalImages {
             + self.scenes.capacity()
     }
 
-    /// Has the segment that shows `content` draw `image`, whose first texel is the root pixel at `corner`.
+    /// Has the segment that shows `content` draw `image`, which holds the root pixels of `holds`, or lies between
+    /// them.
     pub(in crate::replay) fn bring(
         &mut self,
         content: ShownContent,
         image: ResolvedImage,
-        corner: Offset<f64>,
-        size: (u32, u32),
+        holds: Option<TexelMap>,
     ) {
         self.scenes.push(ScenePicture {
             content,
             image,
-            holds: TexelMap {
-                corner: [corner.dx, corner.dy],
-                texel: [1.0; 2],
-                first: [0; 2],
-                size,
-            },
+            holds,
             is_bound: false,
         });
     }
@@ -284,7 +282,11 @@ impl ExternalImages {
             Some((texture, scene.image.view(), scene.holds))
         } else if let Some((step, holds)) = graph.shown(&image.texture) {
             target = graph.target(step);
-            Some((MadeTexture::Graph(step.texture()), &target.view, holds))
+            Some((
+                MadeTexture::Graph(step.texture()),
+                &target.view,
+                Some(holds),
+            ))
         } else {
             None
         };
@@ -429,6 +431,8 @@ impl ExternalImages {
             QuadShader::Lens
         } else if shown.reads_beneath {
             QuadShader::Reading
+        } else if matches!(image.filter, Some(QuadFilter::Chain(_))) {
+            QuadShader::Chained
         } else {
             QuadShader::Texels(TexelRoute::Sampled)
         };
@@ -439,16 +443,16 @@ impl ExternalImages {
 /// The quad of `image`, which reads the part of the texture `shown` that holds what it shows.
 fn placed_instance(image: &ExternalImage, shown: Option<ShownImage>) -> TextureInstance {
     let mut instance = image.instance;
-    let Some(shown) = shown else {
+    let Some(holds) = shown.and_then(|shown| shown.holds) else {
         return instance;
     };
     match &image.texture {
         ExternalSource::Application(..) => {}
-        ExternalSource::Content(_, output) => instance.src_uv = shown.holds.uv(*output),
+        ExternalSource::Content(_, output) => instance.src_uv = holds.uv(*output),
         ExternalSource::Backdrop(ShownBackdrop { output, reads, .. }) => {
-            instance.src_uv = shown.holds.uv(*output);
+            instance.src_uv = holds.uv(*output);
             if let Some(reads) = reads {
-                instance.near = shown.holds.middles_of(*reads);
+                instance.near = holds.middles_of(*reads);
             }
         }
     }
@@ -468,14 +472,23 @@ impl GpuReplay {
             return Ok(None);
         }
         // What can be refused comes first, so that a refusal leaves no quad in the shared batch.
+        // The work of colour filters counts against the frame's, as that of an image filter's passes does.
+        let work = images.iter().filter_map(|image| {
+            let stages = image.filter.as_ref()?.stages();
+            Some(stages.saturating_mul(image.instance.area() as usize))
+        });
+        (ctx.resources).admit_effect_work(work.fold(0, usize::saturating_add))?;
         let beneath = self.make_room_beneath(segment, ctx)?;
         self.external_images.bind(images, beneath.as_ref(), ctx)?;
-        let filters = ImageFilters::upload(
-            images.iter().map(|image| image.filter),
-            ctx.device,
-            &ctx.pipelines.image_filter_layout,
-            ctx.resources,
-        )?;
+        let filters =
+            ImageFilters::upload(images.iter().map(|image| image.filter.as_ref()), |filter| {
+                let pipelines = &ctx.pipelines;
+                let layouts = [
+                    &pipelines.image_filter_layout,
+                    &pipelines.quad_filters_layout,
+                ];
+                filter.upload(ctx.device, layouts.map(|layout| &**layout), ctx.resources)
+            })?;
 
         self.texture_batch.clear();
         for (image, shown) in images.iter().zip(&self.external_images.shown) {
@@ -527,7 +540,7 @@ impl GpuReplay {
             (
                 self.external_images.read_through(at, image),
                 blend,
-                image.filter,
+                image.filter.as_ref(),
                 image.scissor,
             )
         };
@@ -555,6 +568,14 @@ impl GpuReplay {
                                 blend,
                                 route,
                                 filtered: filter.is_some(),
+                                samples,
+                                depth_use,
+                            },
+                        ),
+                        QuadShader::Chained => pipelines.chained_quad(
+                            device,
+                            ChainedQuadKey {
+                                blend,
                                 samples,
                                 depth_use,
                             },

@@ -90,10 +90,10 @@ clones it. Inside the FLUI checkout, generate against the local source instead:
 |---------|--------------|
 | `flui create [NAME]` | Scaffold a project from a template. Prompts when `NAME` is omitted and a terminal is attached. |
 | `flui run` | Build and run with hot reload; hot-keys while running. |
-| `flui check` | Explore the app of the project for a short time and print one report: a score, the failures with the steps that reach them, the slow steps with the view that took the time, the screen defects, the ways there and back that leave memory behind. See [Checking an app in one run](#checking-an-app-in-one-run). |
+| `flui check` | Explore the app of the project for a short time and print one report: a score, the failures with the steps that reach them, the slow steps with what took the time, the screen defects, the ways there and back that leave memory behind. See [Checking an app in one run](#checking-an-app-in-one-run). |
 | `flui mcp` | MCP server over stdio that lets an AI agent read and drive an app started with `flui run --agent`. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
 | `flui drive <group> <member>` | Make one call of an app started with `flui run --agent`: read its tree, tap, type, wait, audit, reload. `flui drive references` needs no app: it lists, shows, takes and refuses what the tests would change. See [From the command line](#from-the-command-line). |
-| `flui inspect` | Open a window beside an app started with `flui run --agent` that shows its trees, its picture and the properties of what you click; with `--trace DIR`, the window of a trace that a session left, step by step. See [Looking into a running app](#looking-into-a-running-app). |
+| `flui inspect` | Open a window beside an app started with `flui run --agent` that shows its trees, its picture and the properties of what you click; with `--trace DIR`, the window of a trace that a session left, step by step; with `--profile FILE`, a time line that was saved. See [Looking into a running app](#looking-into-a-running-app). |
 | `flui record <file>` | Write the input of an app started with `flui run --agent` to a recording file until Ctrl-C; `--native <dir>` writes its backend streams too. See [Driving an app from an agent](#driving-an-app-from-an-agent). |
 | `flui perf record <file>` | Measure the frame times of an app started with `flui run --agent` until Enter or the end of input, and append them to a records file. See [Frame times across runs](#frame-times-across-runs). |
 | `flui perf trend <file>` | Judge a records file against the records of earlier runs and warn for a scenario slower than its history. See [Frame times across runs](#frame-times-across-runs). |
@@ -317,7 +317,7 @@ lists the core ones, and `--caps` adds groups:
 | `inspect` | the widget, render and layer trees |
 | `pixels` | `window_rendered_screenshot`; `references_list` and `references_show`: what the last runs of the tests would change in the project's references (goldens, layouts, baselines of captures), each before, after and marked, with no app running; `references_accept` and `references_refuse`, where you allow them |
 | `record` | `window_announcements` |
-| `perf` | `perf_start` and `perf_stop`; `perf_read`, the time line of a span that asked for one: what each build, layout and paint of a frame took, in order |
+| `perf` | `perf_start` and `perf_stop`; `perf_explain`: where the time of the frames went since a `perf_start` with `timeline: true`, how many ran past their budget, the views and render objects that took the most with their lines, the heaviest steps of the raster and the GPU, the slowest frames, and what makes the numbers untrustworthy; `perf_read`, the same time line whole: what each build, layout and paint of a frame took, in order |
 | `audit` | `audit_text_scale` (what of a window's layout breaks as its text grows, each defect once with the smallest scale that shows it, or with none where a smaller one was not judged whole) |
 | `layout` | `layout_explain`: how far a label is off the centre of its button, or one element from another, the gaps to its neighbours, and which padding, alignment or spacing did it, with its line; `window_layout_shifts`: what an edit moved, against the screen from before the last reload |
 
@@ -619,14 +619,22 @@ without what they held. With no bar pointed at or chosen the last two are of the
 chart. What was recorded stays on the screen once "Record" is off, and the next recording begins an
 empty chart; an app that records nothing times nothing.
 
-Three tables beside it add up the frames that are on the chart, one or all that is kept. "Heaviest" tells
-what their time went to and lists each kind of work on each widget or render object, and each step of the
-raster and pass of the GPU by its name: how often it was
-done, how long it took by itself and with what it held. "Call tree" lists the same under what held it; a
+The tables beside it are of the frames that are on the chart, one or all that is kept. "Slowest" lists them, the
+slowest first, by the longest of a frame's three stages: the work of the widgets, the raster and the GPU run beside
+one another, so each has the time the display gives a frame to itself. A click on "Work", "Raster" or "GPU" goes by
+that one. A row names what the stage spent the most time on, with the line that created a view, and tells how late
+the frame was; the line above counts the late ones. "Heaviest" tells what the time of all of them went to and lists
+each kind of work on each widget or render object, and each step of the raster and pass of the GPU by its name: how
+often it was done, how long it took by itself and with what it held. "Call tree" lists the same under what held it; a
 call that is the only one its holder made stands beside it, and the way that took the most time is open
-when it is first listed. "Events" lists every piece of work in the order they began. In the first and the
-last a click on a column's name sorts by it. A click on a row chooses the longest piece of work it stands
+when it is first listed. "Events" lists every piece of work in the order they began. In all but the "Call tree"
+a click on a column's name sorts by it. A click on a row chooses the longest piece of work it stands
 for on the chart, and "Go to its frame" then shows its frame.
+
+"Save" writes what was recorded so far to a file. `flui inspect --profile FILE` opens it, here or on another
+machine, with no app: the same chart, tables and memory, all of the recording shown at first.
+`ui.perfetto.dev` and `chrome://tracing` open the same file. It holds the names of the app's types and the
+paths of its sources.
 
 It only reads, beside a person, a test or a `flui mcp` that uses the app, and it follows the app's
 frames, and what the app tells a screen reader while the semantics are listed, until "Live" is off. A
@@ -736,7 +744,9 @@ its score.
 Under the score each finding has the step that shows it and the place it points at:
 
 - **Slow steps** name the step by its number among those of the check, what it did, how late its
-  frames ran, and the view whose builds took the longest in it with the line that creates it.
+  frames ran, and what the longest of them spent the most time on: a build with the line that creates the
+  view, a layout, a paint or the semantics. An application that tells no time line has the view whose
+  builds took the longest in the step.
 - **Most build time** lists the views by the time their builds took over the whole run. A view of
   the application that built three times or more because its parent did, and was never skipped,
   is named with what lets it be skipped: `#[derive(ViewValue)]` on a field's type, `PartialEq` on

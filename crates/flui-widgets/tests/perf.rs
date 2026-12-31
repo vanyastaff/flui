@@ -74,10 +74,11 @@ use flui_testing::widgets::SharedSignal;
 use flui_testing::widgets::{LaidOut, lay_out, tight};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    AnchoredText, ColoredBox, Column, Expanded, GeometryObserver, MotionBuilder, MouseRegion,
-    Positioned, RawButton, RepaintBoundary, ScrollController, ScrollListener, ScrollView,
-    SingleChildScrollView, SizedBox, SliverList, Stack, Text, TextAnchor, TextFollower, Texture,
-    Viewport, WidgetState, WidgetStates, WidgetStatesController,
+    AnchoredText, ColoredBox, Column, DragSlot, Expanded, GeometryObserver, MotionBuilder,
+    MouseRegion, Padding, PinnedHeaderSliver, Positioned, RawButton, RepaintBoundary, Row,
+    ScrollController, ScrollListener, ScrollView, SingleChildScrollView, SizedBox, SliverList,
+    Stack, Text, TextAnchor, TextFollower, Texture, Viewport, WidgetState, WidgetStates,
+    WidgetStatesController,
 };
 
 #[path = "perf/gradient_text.rs"]
@@ -311,15 +312,16 @@ fn perf_scrolling_a_10k_list_one_screen_lays_out_only_the_band() {
     assert!(report.pipeline.frames_produced >= 1, "{report:#?}");
 }
 
-/// Frames that scroll a page by less than a row describe the way to the rows and the rows that an
-/// edge of the window or of the cache cuts, and deliver the scrollable and those rows: a row that
-/// only moved is kept, neither walked nor sent, and a pane beside the list costs nothing (ADR-0483).
+/// Frames that scroll a page by less than a row describe the way to the rows, and deliver the
+/// scrollable and the rows that an edge of the window cuts: a row that only moved is neither walked
+/// nor sent, one that is cut keeps its nodes, and a pane beside the list costs nothing (ADR-0483).
 #[test]
 fn perf_a_scrolled_page_describes_and_delivers_only_what_changed() {
-    // Four rows are cut: of ten render nodes each where a row is three texts, of fifty where it is a
-    // shelf of cards, five of them in the window. A shelf that comes into the window tells of its six
-    // cards past the side besides: a reader stops at its edge (ADR-0483 §7).
-    const MOST: [(usize, u64); 4] = [(60, 12), (60, 12), (60, 12), (220, 26)];
+    // The scrollable and what is around it are described. Two rows are cut by the window: a row of three
+    // texts keeps its nodes, and a shelf of cards, which clips them itself, is described. A shelf that
+    // comes into the window tells of its six cards past the side besides: a reader stops at its edge
+    // (ADR-0483 §7).
+    const MOST: [(usize, u64); 4] = [(16, 12), (16, 12), (17, 12), (80, 26)];
     const COUNTS: [[&str; 2]; 4] = [
         ["column_described", "column_delivered"],
         ["list_described", "list_delivered"],
@@ -393,6 +395,152 @@ fn perf_a_scrolled_page_describes_and_delivers_only_what_changed() {
             "the row that holds the list and the pane is all a pane of 200 rows adds"
         );
     }
+}
+
+/// Four frames that scroll a page of rows of text by a part of a row each, while something reads the
+/// tree. The rows that only moved are told by one look at each, which asks nothing of the heap, so a
+/// column of 200 rows asks for less than one allocation, in all the frames together, for each row it has
+/// more than a list that mounts those in view (ADR-0483 §2).
+#[test]
+fn perf_a_row_that_only_moved_costs_the_semantics_walk_no_allocation() {
+    const FRAMES: usize = 4;
+    /// The column has 200, the list mounts fewer than 40.
+    const MORE_ROWS: u64 = 160;
+    const SCENARIOS: [&str; 2] = ["column_of_texts_scroll", "list_of_texts_scroll"];
+    let pages = std::iter::zip(SCENARIOS, scrolled_pages::PAGES).map(|(scenario, (_, build))| {
+        let controller = ScrollController::new();
+        let mut host = HeadlessHost::new(HeadlessWindow::new(
+            scrolled_pages::WIDTH,
+            scrolled_pages::HEIGHT,
+        ));
+        host.attach(&build(controller.clone()))
+            .expect("a fresh host takes a root");
+        host.enable_semantics();
+        host.set_semantics_full_walk_check(false);
+        let mut at = 644.0;
+        let mut tick = || {
+            at += 3.0;
+            controller.jump_to(at).expect("no build is running");
+            let _ = host.pump(FRAME);
+        };
+        // The first jump brings its rows in; the next frames let the tables take their room.
+        for _ in 0..FRAMES {
+            tick();
+        }
+        let ((), cost) = measure(|| (0..FRAMES).for_each(|_| tick()));
+        let held = baseline::baselines().hold_measured(scenario, &[], &cost);
+        (cost.heap(), held)
+    });
+    let [(column, _column_held), (list, _list_held)] = pages
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap_or_else(|_| unreachable!("a page for each scenario"));
+    assert!(
+        column.allocations < list.allocations + MORE_ROWS,
+        "a row that only moved asks for memory: {column:?} for a column, {list:?} for a list"
+    );
+}
+
+/// A list scrolled within a row, by whole pixels a frame: its rows stand still in the space the
+/// list holds its scroll in, so none is placed in the scene again (ADR-0622).
+///
+/// Red-check: paint the rows where the scroll puts them.
+/// ```diff
+/// /crates/flui-objects/src/sliver/viewport/core.rs
+/// -            |ctx: &mut PaintContext<'_, Variable>| ctx.in_moved_space(by, in_order);
+/// +            |ctx: &mut PaintContext<'_, Variable>| ctx.in_moved_space(by * 0.0, in_order);
+/// ```
+#[test]
+fn perf_scrolling_a_list_within_a_row_places_none_of_its_rows_again() {
+    const FRAMES: usize = 4;
+    let mut app = mount();
+    let mut at = 10.0 * ROW_HEIGHT;
+    let mut tick = |app: &mut Mounted| {
+        at += 3.0;
+        app.writer.set_pixels(at, OffsetWriteCause::Programmatic);
+        app.pump_many(1)
+    };
+    app.laid.pump_for(FRAME);
+    app.writer
+        .set_pixels(10.0 * ROW_HEIGHT, OffsetWriteCause::Programmatic);
+    app.pump_many(2);
+    tick(&mut app);
+    let (report, cost) = measure(|| {
+        let mut total = FrameReport::default();
+        for _ in 0..FRAMES {
+            total += &tick(&mut app);
+        }
+        total
+    });
+    let _baseline = hold_report("list_10k_scroll_within_a_row", &report, &cost);
+    // Each row stands in a repaint boundary, so what a scroll costs it is its place in the scene.
+    // The scene is told of the list's content, and of the rows that come in.
+    let visible_rows = ((HEIGHT - LABEL_HEIGHT) / ROW_HEIGHT) as u64;
+    let ops = counter(&report, "scene_ops");
+    assert!(
+        ops < visible_rows,
+        "{FRAMES} frames of a scroll tell the scene of less than one frame's rows \
+         ({visible_rows}), got {ops}: {report:#?}"
+    );
+}
+
+/// A list scrolled within a row under a pinned header of [`HEADER_PARTS`] texts: the header stands still
+/// in the window, so its parts keep their recordings and none is painted (ADR-0622 §5).
+///
+/// Red-check: paint the header in the space of the rows.
+/// ```diff
+/// /crates/flui-objects/src/sliver/child_sized_header.rs
+/// -        // It stands still while the space around it scrolls (ADR-0622 §5).
+/// -        ctx.paint_child_in_own_space();
+/// +        ctx.paint_child();
+/// ```
+#[test]
+fn perf_scrolling_a_list_under_a_pinned_header_paints_none_of_the_header() {
+    const FRAMES: usize = 4;
+    const HEADER_PARTS: usize = 24;
+    let (position, writer) = ScrollPosition::with_writer(0.0);
+    let parts = (0..HEADER_PARTS).map(|part| {
+        let label = Text::new(format!("part {part}"));
+        let label = Padding::all(2.0).child(label);
+        ColoredBox::new(Color::rgb(200, 210, 220))
+            .child(label)
+            .boxed()
+    });
+    let header = SizedBox::height(3.0 * ROW_HEIGHT).child(Row::new(parts.collect::<Vec<_>>()));
+    let rows = SliverList::new(
+        ROWS,
+        ROW_HEIGHT,
+        Rc::new(|index| {
+            let row = ColoredBox::new(Color::rgb(40, 80, 120));
+            let row = SizedBox::new(WIDTH, ROW_HEIGHT).child(row);
+            (index < ROWS).then(|| RepaintBoundary::new().child(row).boxed())
+        }),
+    );
+    let page = Viewport::new(position, (PinnedHeaderSliver::new(header), rows));
+    let mut laid = lay_out(page, tight(WIDTH, HEIGHT));
+    let mut at = 10.0 * ROW_HEIGHT;
+    let mut tick = |laid: &mut LaidOut| {
+        at += 3.0;
+        writer.set_pixels(at, OffsetWriteCause::Programmatic);
+        laid.pump_report(FRAME)
+    };
+    for _ in 0..3 {
+        tick(&mut laid);
+    }
+    let (report, cost) = measure(|| {
+        let mut total = FrameReport::default();
+        for _ in 0..FRAMES {
+            total += &tick(&mut laid);
+        }
+        total
+    });
+    let _baseline = hold_report("list_scroll_under_a_pinned_header", &report, &cost);
+    let painted = counter(&report, "nodes_painted");
+    assert!(
+        painted < HEADER_PARTS as u64,
+        "{FRAMES} frames of a scroll paint fewer nodes than one paint of the header \
+         ({HEADER_PARTS} parts), got {painted}: {report:#?}"
+    );
 }
 
 /// One-screen scrolls a scenario pumps before it measures a steady one: enough
@@ -785,6 +933,74 @@ fn perf_rebuilt_buttons_keep_their_hover_callbacks() {
             ("reallocations", heap.reallocations),
             ("allocated_bytes", heap.allocated_bytes),
         ],
+    );
+}
+
+/// A column of [`REBUILT_BUTTONS`] rows that are tapped and dragged, which a signal rebuilds whole.
+#[derive(Clone, StatefulView)]
+struct RebuiltDetectors {
+    generation: SharedSignal<u32>,
+}
+
+struct RebuiltDetectorsState {
+    generation: Signal<u32>,
+}
+
+impl StatefulView for RebuiltDetectors {
+    type State = RebuiltDetectorsState;
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        RebuiltDetectorsState {
+            generation: self.generation.bind(ctx),
+        }
+    }
+}
+
+impl ViewState<RebuiltDetectors> for RebuiltDetectorsState {
+    fn build(&self, _view: &RebuiltDetectors, ctx: &dyn BuildContext) -> impl IntoView {
+        let _generation = self.generation.get(ctx);
+        let rows: Vec<_> = (0..REBUILT_BUTTONS)
+            .map(|_| {
+                GestureDetector::new()
+                    .on_tap(|_ctx| {})
+                    .drag(DragSlot::horizontal().on_update(|_ctx, _details| {}))
+                    .child(SizedBox::new(WIDTH, 2.0))
+                    .boxed()
+            })
+            .collect();
+        Column::new(rows)
+    }
+}
+
+/// What rebuilding [`REBUILT_BUTTONS`] gesture detectors costs, over [`SCALING_FRAMES`] frames. A
+/// detector that keeps its gestures keeps the factories of its recognizers: making them again
+/// raises the allocations here by four for each detector and frame, a key and a factory for each of
+/// the two recognizers.
+#[test]
+fn perf_rebuilt_gesture_detectors_keep_their_factories() {
+    let generation = SharedSignal::new(0_u32);
+    let mut host = HeadlessHost::new(HeadlessWindow::new(WIDTH as u32, HEIGHT as u32));
+    host.attach(&RebuiltDetectors {
+        generation: generation.clone(),
+    })
+    .expect("a fresh host takes a root");
+    for _ in 0..3 {
+        let _ = host.pump(FRAME);
+    }
+    let frames = u32::try_from(SCALING_FRAMES).expect("a handful of frames");
+    let ((), cost) = measure(|| {
+        for frame in 1..=frames {
+            generation.set(frame);
+            let _ = host.pump(FRAME);
+        }
+    });
+    let _baseline = baseline::baselines().hold_measured("gesture_detectors_rebuilt", &[], &cost);
+    let rebuilds = u64::from(frames) * REBUILT_BUTTONS as u64;
+    // Five views; the handler of the listener; the semantics and its tap; the two recognizers listed
+    // by the detector, by the set and by the handler; the two callbacks of the row.
+    let per_rebuild = cost.heap().allocations / rebuilds;
+    assert!(
+        per_rebuild <= 13,
+        "a rebuild asked the heap {per_rebuild} times"
     );
 }
 

@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     record::{
-        command_ir::{DrawItem, ImageFilterPass, ImageFilterSpec},
+        command_ir::{DrawItem, ImageFilterPass, ImageFilterSpec, MorphOp},
         filter_sheet::SheetInput,
         resample::ResampleFilter,
     },
@@ -18,9 +18,10 @@ use crate::{
 use flui_foundation::geometry::{Matrix4, RRect};
 use flui_layer::TransformLayer;
 use flui_painting::{
-    paint::{Clip, CubicResampler, Paint, TileMode},
+    paint::{Clip, ColorLut, ColorMatrix, CubicResampler, FilterAmount, Paint, TileMode},
     styling::Color,
 };
+use smallvec::{SmallVec, smallvec};
 
 const WINDOW: (u32, u32) = (640, 480);
 
@@ -497,7 +498,182 @@ fn turned_cards_share_their_textures_and_passes() {
             frame(&mut stage, false, page(states_boxes)),
         );
         assert!(farthest(&own.pixels, &shared.pixels).0 <= 1);
-        assert_eq!(own.work.render_passes, 73);
+        assert_eq!(own.work.render_passes, 72);
         assert_eq!(shared.work.render_passes, passes, "boxes: {states_boxes}");
     }
+}
+
+/// A chain of up to three steps of every kind that may share its passes.
+fn any_chain(random: &mut Numbers) -> SmallVec<[ImageFilterPass; 4]> {
+    // Half of what it filters, and a quarter of a red of its own wherever that is.
+    let mut veil = [0.0; 20];
+    for channel in [0, 6, 12, 18] {
+        veil[channel] = 0.5;
+    }
+    (veil[4], veil[19]) = (0.25, 0.25);
+    let mut steps = SmallVec::new();
+    for at in 0..=random.below(3) {
+        let radius = [0.0, 1.0, 2.6, 7.0, 13.0];
+        let mut length = || radius[random.below(5) as usize];
+        let (across, down) = (length(), length());
+        let kinds = if at == 0 { 8 } else { 7 };
+        steps.push(match random.below(kinds) {
+            0 | 1 => ImageFilterPass::Morph {
+                radius: [across, down],
+                op: [MorphOp::Dilate, MorphOp::Erode][random.below(2) as usize],
+            },
+            2 => ImageFilterPass::Blur {
+                sigma_x: across,
+                sigma_y: down,
+                correlation: 0.0,
+                tile_mode: [TileMode::Decal, TileMode::Clamp][random.below(2) as usize],
+            },
+            3 => ImageFilterPass::ColorMatrix(ColorMatrix::hue_rotate(FilterAmount::new(70.0))),
+            4 => ImageFilterPass::ColorMatrix(ColorMatrix::new(veil)),
+            5 => {
+                let turned = std::array::from_fn(|at| {
+                    let level = (at / 4) as u8;
+                    if at % 4 == 3 { level } else { 255 - level }
+                });
+                ImageFilterPass::Lut(ColorLut::try_from_1d_rgba8(turned).expect("a table"))
+            }
+            6 => {
+                let corners = (0..8_u8).flat_map(|at| {
+                    let level = |bit: u8| if at >> bit & 1 == 1 { 230 } else { 20 };
+                    [level(1), level(2), level(0), 255]
+                });
+                let cube = ColorLut::try_from_3d_rgba8(2, corners.collect());
+                ImageFilterPass::Lut(cube.expect("a cube"))
+            }
+            _ => ImageFilterPass::Resample {
+                map: glam::DAffine2::from_scale_angle_translation(
+                    glam::DVec2::new(1.2, 0.9),
+                    0.3,
+                    glam::DVec2::new(3.0, -4.0),
+                ),
+                filter: ResampleFilter::Linear,
+            },
+        });
+    }
+    steps
+}
+
+/// Chains of dilations, erosions, blurs, matrices and tables of colours, up to three steps long and one of
+/// them a map where it comes first, are drawn alike by both routes and in fewer passes.
+///
+/// Red-check: read past the tile of a morphology, past its content, or leave out where a tile begins.
+///
+/// ```diff
+/// src/filters/morphology.rs
+/// -at[0] + width.cast_signed() - 1,
+/// -at[1] + height.cast_signed() - 1,
+/// +i32::MAX,
+/// +i32::MAX,
+/// ```
+///
+/// ```diff
+/// src/filters/morphology.rs
+/// -.map(|place| [0, 1].map(|axis: usize| place[axis].saturating_add(at[axis])));
+/// +.map(|place| place);
+/// ```
+///
+/// ```diff
+/// src/filters/morphology.rs
+/// -between.map_or([0; 2], Between::shift),
+/// +[0; 2],
+/// ```
+///
+/// ```diff
+/// src/filters/color_matrix.rs
+/// -shift: between.map_or([0; 2], Between::shift),
+/// +shift: [0; 2],
+/// ```
+///
+/// ```diff
+/// src/filters/lut.rs
+/// -let shift = between.map_or([0; 2], Between::shift);
+/// +let shift = [0; 2];
+/// ```
+///
+/// A map before a blur that carries the edge of its input on stands by itself: the layer ends with its texture
+/// there, so that the blur carries on a whole colour, and in a tile it would fade.
+///
+/// ```diff
+/// src/record/filter_sheet.rs
+/// -if carries_an_edge_on || rest.iter().any(ImageFilterPass::moves_its_input) {
+/// +if rest.iter().any(ImageFilterPass::moves_its_input) {
+/// ```
+#[test]
+fn chains_in_one_sheet_look_as_in_their_own() {
+    const SIZE: (u32, u32) = (200, 150);
+    let mut stage = Stage::new(SIZE);
+    let (mut own_passes, mut shared_passes) = (0, 0);
+    for seed in 1..=60 {
+        let draw = |painter: &mut FramePainter| {
+            let mut random = Numbers::new(seed);
+            painter.draw_rect(
+                Rect::from_xywh(0.0, 0.0, 150.0, 90.0),
+                &Paint::fill(Color::rgb(40, 120, 220)),
+            );
+            for _ in 0..8 {
+                let mut place = |bound: u32| f64::from(random.below(bound * 4)) / 4.0;
+                let (left, top) = (place(200) - 12.0, place(150) - 12.0);
+                let area = Rect::from_xywh(left, top, 10.0 + place(24), 10.0 + place(24));
+                painter.save();
+                // One that colours transparency covers all it is not cut to.
+                painter.clip_rect(area.inflate(12.0, 12.0), Clip::HardEdge);
+                painter
+                    .save_layer_with_image_filter(ImageFilterSpec::Chain(any_chain(&mut random)));
+                let byte = random.below(256) as u8;
+                let alpha = [255, 140][random.below(2) as usize];
+                fill(painter, area, Color::rgba(byte, 230, 60, alpha));
+                fill(painter, area.inflate(-4.0, -4.0), Color::rgb(20, byte, 200));
+                painter.restore_layer();
+                painter.restore();
+            }
+        };
+        let (own, shared) = (
+            frame(&mut stage, true, draw),
+            frame(&mut stage, false, draw),
+        );
+        let worst = farthest(&own.pixels, &shared.pixels);
+        assert!(worst.0 <= 2, "seed {seed}: {worst:?} levels off, x, y");
+        own_passes += own.work.render_passes;
+        shared_passes += shared.work.render_passes;
+    }
+    assert!(
+        shared_passes * 3 < own_passes * 2,
+        "{shared_passes} passes in place of {own_passes}"
+    );
+}
+
+/// A page of cards, a third of them blurred, a third dilated and a third eroded and then coloured by a table,
+/// costs a pass for what they hold, those of the longest chain and the one of the page.
+#[test]
+fn unlike_filters_cost_the_passes_of_the_longest() {
+    let mut stage = Stage::new(WINDOW);
+    let morph = |op| ImageFilterPass::Morph {
+        radius: [3.0; 2],
+        op,
+    };
+    let table = std::array::from_fn(|at| (at / 4) as u8);
+    let table = ColorLut::try_from_1d_rgba8(table).expect("a table");
+    let page = frame(&mut stage, false, |painter| {
+        for at in 0..24 {
+            let chain: SmallVec<[ImageFilterPass; 4]> = match at % 3 {
+                0 => smallvec![ImageFilterPass::Blur {
+                    sigma_x: 2.0,
+                    sigma_y: 2.0,
+                    correlation: 0.0,
+                    tile_mode: TileMode::Decal,
+                }],
+                1 => smallvec![morph(MorphOp::Dilate)],
+                _ => smallvec![morph(MorphOp::Erode), ImageFilterPass::Lut(table.clone())],
+            };
+            painter.save_layer_with_image_filter(ImageFilterSpec::Chain(chain));
+            fill(painter, card(at), Color::rgb(200, 90, 40));
+            painter.restore_layer();
+        }
+    });
+    assert_eq!(page.work.render_passes, 5);
 }

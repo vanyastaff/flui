@@ -1003,6 +1003,26 @@ fn a_pixel_that_shows_ink_through_a_clip_is_never_lost() {
     clipped_ink::a_pixel_that_shows_ink_through_a_clip_is_never_lost();
 }
 
+/// Nor one while a motion track turns or scales the two (ADR-0517).
+///
+/// Red-check: a clip in a motion cuts where the motion is told from alone
+/// ```diff
+/// src/scene/geometry/chain.rs
+/// -                    let past = self.carried + self.spans;
+/// +                    let past = self.carried;
+/// ```
+///
+/// Red-check: so does one above an effect that goes
+/// ```diff
+/// src/scene/geometry/chain.rs
+/// -            Link::Clip(..) => ctms.push((ctm, carried + spans)),
+/// +            Link::Clip(..) => ctms.push((ctm, carried)),
+/// ```
+#[test]
+fn a_pixel_that_shows_ink_through_a_clip_in_a_motion_is_never_lost() {
+    clipped_ink::a_pixel_that_shows_ink_through_a_clip_in_a_motion_is_never_lost();
+}
+
 /// A blur a clip cuts is spent there, beside ink that has no bound too (ADR-0517).
 #[test]
 fn a_blur_beside_ink_without_a_bound_ends_at_the_clip() {
@@ -1173,6 +1193,14 @@ fn camera_damage() {
             (
                 "the_clips_around_a_card_page_cut_its_damage",
                 d::the_clips_around_a_card_page_cut_its_damage,
+            ),
+            (
+                "a_filter_on_a_card_takes_the_damage_it_reads",
+                d::a_filter_on_a_card_takes_the_damage_it_reads,
+            ),
+            (
+                "glass_on_a_plane_drawn_in_parts_takes_them_all",
+                d::glass_on_a_plane_drawn_in_parts_takes_them_all,
             ),
             (
                 "what_stands_beside_a_card_counts_with_the_page_alone",

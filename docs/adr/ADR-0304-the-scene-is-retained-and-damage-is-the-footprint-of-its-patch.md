@@ -52,6 +52,8 @@
   [ADR-0517](ADR-0517-a-stored-bound-holds-under-any-upright-scale-above-its-node-and-a-blurs-reach-is-kept-beside-it.md)
   (what §4's stored bound keeps for the chain above its node);
   [ADR-0097](ADR-0097-no-process-global-state-gate.md) (the lineage mint is a granted `counter`)
+- **Revised:** 2026-12-30: §6 reads a filter under a camera in the picture it is drawn in and takes both rects to the
+  surface, where it damaged the whole window.
 - **Revised:** 2026-12-07: §2 keeps the chunk of a paint that is not clean when its run draws as
   the previous chunk (`DisplayList::draws_as`), since by flags alone every ancestor a mark walked
   through recorded its background again. 2026-12-23: §4 has a node's stored bounds and kernel follow
@@ -69,8 +71,9 @@
   which a node took at a scale of 1 for a turn inside it. 2026-12-30: §4 folds a long parent over runs of its slots; it
   read each effect and slot whenever a child drew back from a side it alone held.
   2026-12-30: §2 takes the stretch of a clean child over without a walk of it; a repaint ran the paint of every
-  node of the boundary in view. §4 reads a footprint with no bound in its space by its parts; it took
-  all the clips around it showed.
+  node of the boundary in view. It asks a place within a rounding, and clips by what they show (ADR-0622).
+  §4 reads a footprint with no bound in its space by its parts; it took all the clips around it showed.
+  2026-12-31: §3 has a boundary painted twice in one content keep its last place; the patch was refused.
 
 ## Context and problem statement
 
@@ -253,7 +256,7 @@ begins in the one around it, how long it is, what the walk learned of the child'
 walk took from outside the child: its origin, the place of its layer space, the paint anchor in
 force and the clips open around it. The next paint of the content copies the stretch whole, its
 chunks shared, its effects, its slots and its followers with it, and calls no render object of the
-subtree, when the child owes no paint work, stands at the same values, and nothing below it may have
+subtree, when the child owes no paint work, stands where it stood, and nothing below it may have
 changed without a mark that reaches it. A boundary queued below the child and a composited-layer
 update are such changes: they set a stretch aside at the points that forget its reach
 ([ADR-0490](ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md)
@@ -261,12 +264,19 @@ update are such changes: they set a stretch aside at the points that forget its 
 the content published before is that paint's, so a content that was never published or a child its
 parent did not paint for a while is walked. The values decide and not the flags of the parent: by
 those a list that lays out again to replace one row would paint each of the others, which stand
-where they stood. A parent with one child keeps nothing, since its own stretch holds the child's.
-The record is 168 bytes for each child in the content that has siblings there, less than a boundary for
+where they stood. A parent with one child keeps nothing, since its own stretch holds the child's, but where it
+paints the child in a space of its own (ADR-0622 §5) and the child stands still while the parent moves.
+The record is 168 bytes for each child in the content that has siblings there or such a space, less than a boundary for
 each of them would take in a node and a content, and what surrounds the children of one parent is kept
 once for all of them. The records no lookup answers with, as those inside a child that left the content,
 go at the start of a pass once there may be as many of them as of the rest, so a page scrolled through
 keeps those of about what shows.
+
+A place is the same within 2⁻²⁰ of a pixel of the one the stretch was recorded at. Clips are the same within that
+distance, or when they show all the child reached both when it was painted and now: a viewport's clip
+moves over the rows it scrolls ([ADR-0622](ADR-0622-a-viewport-paints-what-it-scrolls-in-a-space-that-moves-so-a-scroll-changes-one-layer.md) §4).
+The place of the layer space and the paint anchor count where the stretch slots a boundary or an anchor is
+in force, since nothing else in it is told of them.
 
 §3. **Paint writes a patch of typed operations, applied all or nothing.**
 
@@ -321,7 +331,14 @@ operations the writer buffered. It validates each of them against the version an
 the patch before it builds anything, and refuses an id of another lineage (before its slot key is
 read), an unknown or stale id, a retired node a slot still names, a node named by two slots, a
 slot that names its own ancestor (found by walking up from the parent, at most as many nodes as
-the version holds) and a depth past `u32`. `apply` runs no code the scene does not own and hashes
+the version holds) and a depth past `u32`. A render object may paint a child at several places of one
+content, and the repaint boundaries under that child have one node each: the paint walk leaves such a
+node one slot, at the last place, or at the last that shows where a group shows nothing of a later one.
+The presented nodes and the input regions are told of the same place, but where a clip hides the last
+one whole ([gap](../gaps.md#a-repaint-boundary-painted-twice-is-painted-for-its-first-place)). A second node for
+the second place would hold the subtree's recordings twice and make each repaint of the boundary
+publish both, for a case no widget of the workspace paints. A content that lost a slot this way keeps
+no stretches (§2), so its next repaint walks it whole. `apply` runs no code the scene does not own and hashes
 nothing: its working sets are slot-indexed, kept by the owner and cleared per patch. A republished
 content reads its old and its new slots and writes only the children it gains or loses, since a child
 named before and after keeps its parent; one that keeps its predecessor's stream reads none. On `Ok`
@@ -382,8 +399,8 @@ siblings; inside a boundary a
 filter moves what it takes and leaves its spread to the kernel, and a clip over a scope with a kernel
 bounds it by the clip, its kernel spent. Both follow from the version alone, whatever patches led to
 it: a boundary that drew far away once, or held a motion track its producer has taken out, weighs on
-no later footprint. A track weighs for as long as the content holds it, settled or not
-([gap](../gaps.md#a-settled-motion-track-can-stay-in-the-scene)). A patch refits the nodes whose
+no later footprint. A track weighs for as long as the content holds it, settled or not;
+its node hears that it settled, at the latest once it is in view again (ADR-0439 §6). A patch refits the nodes whose
 content, transform or children's bounds it changed, deepest first. Content that changed is folded
 over its effects and slots, O(entries). Where the content stands, the change of a child is taken on
 its own, O(depth), as long as another part of the parent reaches as far as the child did on each side
@@ -495,6 +512,12 @@ frame captures (ADR-0230).
 The entries of a frame are a `Closures` set, which `close_over` takes. The joins and the region's merges repeat to a
 fixed point, at most 64 rounds (the cap of `frame/protocol.rs`), past which the frame is
 `Full(Unbounded)`; damage that meets a `Closure::Unbounded` is `Full(Unbounded)`. A
+filter under a camera, or in a motion a track draws, reads and writes in the pixels it is drawn in, and both rects
+are taken from there to the surface as §4 takes ink (`EffectSpace::shows`). The picture under a camera is drawn as
+far as the box over what is asked of the pixels around it, so a filter near the edge of what shows reads ink seen
+nowhere: a rect that reaches past a clip around the camera, or past the surface, takes all that one leaves, one on
+a plane drawn in parts (ADR-0591) takes all the parts, and a
+partial frame then draws as much of the picture as a full one. A
 foreground image filter is read only once the region meets its node's subtree footprint, which holds
 all it writes, and then with the node's other filters in one fold of its content; a backdrop or colour
 filter and a reading chunk cost their chain. The filtered-node index and each content's list of its

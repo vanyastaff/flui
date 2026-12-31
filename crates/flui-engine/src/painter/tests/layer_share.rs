@@ -4,7 +4,7 @@ use super::{
     clip_frames::Stage,
     filter_sheets::turned,
     frame_graph::lowered_onto,
-    held_draws::{Contents, KINDS, READING_LAYER, SIZE, draw, farthest},
+    held_draws::{Contents, KINDS, READING_LAYER, SIZE, draw, farthest, reads_the_page},
     shown_contents::blurred,
     *,
 };
@@ -146,7 +146,7 @@ fn layers_in_one_target_look_as_in_their_own() {
                             let alpha = [255, 140][random.below(2) as usize];
                             let color = Color::rgba(byte, 90, 20, alpha);
                             let kind = random.below(KINDS);
-                            reads |= kind == READING_LAYER;
+                            reads |= reads_the_page(kind);
                             draw(painter, kind, within, color, &contents);
                         }
                         if layered {
@@ -160,8 +160,8 @@ fn layers_in_one_target_look_as_in_their_own() {
         let (own, shared) = (frame(true), frame(false));
         let worst = farthest(&own.pixels, &shared.pixels);
         // A layer that reads what is under it is cut by a mask where it is composited apart, which
-        // tells its coverage in steps of 1/64.
-        let most = if reads { 4 } else { 1 };
+        // tells its coverage in steps of 1/64, some 4 levels, and the colour under it rounds by one more.
+        let most = if reads { 5 } else { 1 };
         assert!(worst.0 <= most, "seed {seed}: {worst:?} levels off, x, y");
         assert!(
             shared.work.render_passes <= own.work.render_passes,
@@ -1069,7 +1069,7 @@ fn a_page_of_masked_cards_takes_two_passes() {
             let (own, shared) = (page(true), page(false));
             assert!(farthest(&own.pixels, &shared.pixels).0 <= 1, "{inset}");
             let passes = (own.work.render_passes, shared.work.render_passes);
-            assert_eq!(passes, (49, 2), "inset by {inset}");
+            assert_eq!(passes, (48, 2), "inset by {inset}");
         }
     }
 }
@@ -1201,8 +1201,9 @@ fn layers_in_layers_look_as_in_targets_of_their_own() {
     }
 
     // With one blend source a rounded clip is told in steps of 1/64 where a layer is composited apart, and
-    // two clips lie on each other here. The reading layers take such a mask on both.
-    let stages = [(true, 4), (false, 8)];
+    // two clips lie on each other here. The reading layers take such a mask on both, and the colour under
+    // one rounds by a level more.
+    let stages = [(true, 5), (false, 8)];
     let stages = stages.map(|(two, most)| Some((Stage::with_two_blend_sources(two, SIZE)?, most)));
     for (mut stage, most) in stages.into_iter().flatten() {
         let contents = Contents::new(&mut stage);
@@ -1554,12 +1555,12 @@ fn cards_with_shadows_and_blurs_in_them_share_their_passes() {
             1.0,
         );
     };
-    assert_eq!(passes_of_cards_with(shadow), (145, 5));
-    assert_eq!(passes_of_cards_with(blur), (145, 5));
-    assert_eq!(passes_of_cards_with(two_blurs), (265, 12));
-    assert_eq!(passes_of_cards_with(turn), (121, 10));
-    assert_eq!(passes_of_cards_with(apart), (241, 5));
-    assert_eq!(passes_of_cards_with(halves), (529, 6));
+    assert_eq!(passes_of_cards_with(shadow), (144, 5));
+    assert_eq!(passes_of_cards_with(blur), (144, 5));
+    assert_eq!(passes_of_cards_with(two_blurs), (264, 12));
+    assert_eq!(passes_of_cards_with(turn), (120, 10));
+    assert_eq!(passes_of_cards_with(apart), (240, 5));
+    assert_eq!(passes_of_cards_with(halves), (528, 6));
     let groups = |painter: &mut FramePainter, area: Rect<f64>| {
         for left in [area.left() - 9.0, area.left() + 31.0] {
             let half = Rect::from_xywh(left, area.top(), 32.0, area.height());
@@ -1568,7 +1569,7 @@ fn cards_with_shadows_and_blurs_in_them_share_their_passes() {
             });
         }
     };
-    assert_eq!(passes_of_cards_with(groups), (241, 4));
+    assert_eq!(passes_of_cards_with(groups), (240, 4));
 }
 
 /// Cards whose shadows, with the layers in the cards beside them, make more texels together than the page has pixels take

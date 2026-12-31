@@ -25,6 +25,7 @@
 //! - `stable_widths`: breaking shaped text into lines again, with the range of
 //!   widths that breaks the same ones.
 
+mod breaks;
 mod caret;
 mod cut;
 mod glyph_fills;

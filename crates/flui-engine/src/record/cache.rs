@@ -49,6 +49,7 @@ pub(crate) use self::key::{
     AmbientKey, CachePolicy, ChunkOrigin, ChunkSlot, RasterKey, RecordingKey, ResourceEpoch,
 };
 pub(crate) use self::splice::SpliceAmbient;
+pub(crate) use self::splice::outside_scissor;
 pub(crate) use self::window::CaptureWindow;
 
 use std::num::NonZeroU64;

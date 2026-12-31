@@ -226,7 +226,7 @@ impl Submenus {
         };
         let is_shown = line.top() >= menu.top() && line.bottom() <= menu.bottom();
         if !is_shown {
-            scrolls.reveal(line, opener.place.get());
+            scrolls.reveal(line, 0.0, opener.place.get());
             self.schedule();
         }
         !is_shown

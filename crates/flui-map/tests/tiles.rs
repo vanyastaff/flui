@@ -7,7 +7,7 @@ use flui_map::{Attribution, MapView, TileSource};
 use flui_platform::http::StatusCode;
 use flui_platform::testing::ScriptedResponse;
 use flui_protocol::geometry::LogicalPoint;
-use flui_sdk::geometry::Rect;
+use flui_sdk::geometry::{Point, Rect};
 use flui_sdk::widgets::{Center, Row, SizedBox};
 use flui_testing::scenario::{DevicePixelRatio, HeldPointer, WindowSpec, find};
 
@@ -150,6 +150,44 @@ fn a_map_that_moved_drops_what_it_no_longer_wants() {
         asked.iter().all(|tile| tile.1 > 8 || tile.0 < 4),
         "{asked:?}"
     );
+}
+
+/// A map that goes out, or flies away, over levels nobody has asked for shows its place from further above
+/// until their tiles come, and none of the view is empty in between.
+///
+/// Red-check: only what is seen and its neighbours are held.
+/// ```diff
+/// src/sheet.rs
+/// -            add_spans(rest, view, coarser, above);
+/// +            let _ = (coarser, &above);
+/// ```
+#[test]
+fn a_map_that_goes_out_is_never_empty() {
+    let is_covered = |world: &mut World| {
+        let seen = world.seen();
+        let steps = || (1..16).map(|step| f64::from(step) * f64::from(VIEW) / 16.0);
+        steps().all(|x| {
+            let at = |y| Point::new(x, y);
+            steps().all(|y| seen.iter().any(|it| it.place.contains(at(y))))
+        })
+    };
+    let from = camera(38.7, -9.1, 5.0);
+    for to in [camera(38.7, -9.1, 1.4), camera(41.7, 44.8, 5.0)] {
+        let server = server();
+        let mut world = World::with(server.clone(), from, |view| view);
+        world.until_quiet();
+        hold_all(&server);
+        let before = world.tiles();
+        world.map().go_to(to);
+        // Six seconds: longer than it goes.
+        for frame in 0..360 {
+            world.t.pump();
+            assert!(is_covered(&mut world), "frame {frame}: {:?}", world.tiles());
+        }
+        assert_eq!(world.rests_at(), to);
+        let after = world.tiles();
+        assert!(before.iter().all(|tile| !after.contains(tile)), "{after:?}");
+    }
 }
 
 /// A tile the source has none of is asked for once, and what is above it shows its place.

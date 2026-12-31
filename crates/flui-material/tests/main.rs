@@ -913,8 +913,8 @@ fn text_input_contracts() {
             text_field::a_field_highlights_its_selection_in_the_theme_colours,
         ),
         (
-            "text_field::the input purpose reaches the text store",
-            text_field::the_text_input_reaches_the_text_store,
+            "text_field::the input purpose reaches the platform",
+            text_field::the_text_input_reaches_the_platform,
         ),
         (
             "text_field::the field carries its label hint and error for assistive technology",
@@ -1158,6 +1158,14 @@ fn navigation_and_layout_contracts() {
             app_bar::a_right_to_left_app_bar_starts_its_toolbar_at_the_right,
         ),
         (
+            "app_bar::a bar implies a button for each drawer of its scaffold",
+            app_bar::a_bar_implies_a_button_for_each_drawer_of_its_scaffold,
+        ),
+        (
+            "app_bar::a drawer's button takes the place of the way back",
+            app_bar::a_drawers_button_takes_the_place_of_the_way_back,
+        ),
+        (
             "sliver_app_bar::a pinned bar holds its collapsed height at deep scroll",
             sliver_app_bar::a_pinned_bar_holds_its_collapsed_height_at_deep_scroll,
         ),
@@ -1377,6 +1385,14 @@ fn surface_contracts() {
             card::card_theme_slot_reaches_the_mounted_materials_color_and_elevation,
         ),
         (
+            "card::a card takes the look of its variant",
+            card::a_card_takes_the_look_of_its_variant,
+        ),
+        (
+            "card::the card theme overrides each variant",
+            card::the_card_theme_overrides_each_variant,
+        ),
+        (
             "child_form::optional child is a builder and may be absent",
             child_form::optional_child_is_a_builder_and_may_be_absent,
         ),
@@ -1462,6 +1478,10 @@ fn linear_progress_indeterminate_keyframes() {
         (
             "progress_indicator::indeterminate bars follow the published timing",
             progress_indicator::indeterminate_bars_follow_the_published_timing,
+        ),
+        (
+            "progress_indicator::a retained indicator moves to another registry in its phase",
+            progress_indicator::a_retained_indicator_moves_to_another_registry_in_its_phase,
         ),
         (
             "the bars are as thick as the track in a higher box",

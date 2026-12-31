@@ -30,8 +30,16 @@ use crate::presentation::PresentationState;
 /// The events a window's track of work holds: 4 MiB.
 const TRACK_EVENTS: usize = 262_144;
 
-/// The facts about frames a time line keeps; the oldest gives way.
-const FACTS_KEPT: usize = 4096;
+/// The most facts about frames a time line keeps, and the most redraws beside them, whatever segments
+/// the track holds.
+const FACTS_KEPT: usize = TRACK_EVENTS;
+
+/// The most raster steps and GPU passes those facts keep.
+const SPANS_KEPT: usize = 262_144;
+
+/// How many facts of segments that are gone leave as one is added: more than a segment has, so that
+/// they leave faster than they come.
+const LEAVING: usize = 8;
 
 /// How many entries a read answers when `max_entries` is absent.
 const DEFAULT_ENTRIES: usize = 64;
@@ -95,29 +103,154 @@ impl Kept {
             ),
         }
     }
+
+    fn epoch(&self) -> FrameEpoch {
+        match self {
+            Self::Submitted { epoch, .. } | Self::Settled { epoch, .. } => *epoch,
+            Self::Steps(steps) => steps.epoch,
+            Self::Passes(passes) => passes.epoch,
+        }
+    }
+
+    /// Lets the steps or the passes go, and answers how many there were.
+    fn empty(&mut self) -> usize {
+        match self {
+            Self::Submitted { .. } | Self::Settled { .. } => 0,
+            Self::Steps(steps) => std::mem::take(&mut steps.spans).len(),
+            Self::Passes(passes) => {
+                passes.is_complete = false;
+                std::mem::take(&mut passes.passes).len()
+            }
+        }
+    }
 }
 
-/// The journal of facts about frames: the last [`FACTS_KEPT`], numbered from 1.
+/// The journal of facts about frames, numbered from 1: those of the segments the track holds, so that
+/// each segment of a long span still has what became of it. A fact stays under its number, and a
+/// reader sees by the numbers that some are gone.
+///
+/// A frame whose tracks redraw at every tick has a set of each lane at each, with no segment between
+/// them, so redraws are kept apart and bounded by themselves: past [`FACTS_KEPT`] of them, or
+/// [`SPANS_KEPT`] steps and passes in all, the oldest redraw goes. What a frame was and its first
+/// drawing are never given up for a redraw. Where no redraw is left, the oldest first drawings are
+/// emptied and stay as facts that tell no time.
+///
+/// Adding a fact does work bounded by what it holds: facts of segments that are gone leave a few at a
+/// time.
 #[derive(Debug, Default)]
 struct Facts {
     last_seq: u64,
-    kept: VecDeque<Kept>,
+    /// What became of the frames, and the first set of each lane. A submit comes before what else is
+    /// known of its frame.
+    frames: VecDeque<(u64, Kept)>,
+    /// The later sets, none of them empty.
+    redraws: VecDeque<(u64, Kept)>,
+    /// The steps and passes of both.
+    spans: usize,
+    /// How many of the oldest of `frames` have none left to give.
+    emptied: usize,
+    /// The newest frame with a set of the raster, and of the GPU.
+    drawn: [Option<FrameEpoch>; 2],
 }
 
 impl Facts {
-    fn push(&mut self, fact: Kept) -> Option<Kept> {
+    /// Adds `fact`, and lets some of those go that are of segments before `oldest_segment`.
+    fn push(&mut self, fact: Kept, oldest_segment: u64) {
+        self.leave(oldest_segment);
+        let added = fact.spans().0;
+        let is_redraw = self.is_redraw(&fact);
+        if is_redraw && added == 0 {
+            return;
+        }
         self.last_seq = self.last_seq.saturating_add(1);
-        let gone = (self.kept.len() == FACTS_KEPT)
-            .then(|| self.kept.pop_front())
-            .flatten();
-        self.kept.push_back(fact);
-        gone
+        self.spans += added;
+        let to = if is_redraw {
+            &mut self.redraws
+        } else {
+            &mut self.frames
+        };
+        to.push_back((self.last_seq, fact));
+        if self.frames.len() > FACTS_KEPT {
+            self.pop_frame();
+        }
+        // Each redraw holds a step at least, so no more of them go than steps came.
+        while self.redraws.len() > FACTS_KEPT || self.spans > SPANS_KEPT {
+            if !self.pop_redraw() {
+                break;
+            }
+        }
+        for _ in 0..added + LEAVING {
+            if self.spans <= SPANS_KEPT || self.emptied + 1 >= self.frames.len() {
+                break;
+            }
+            self.spans -= self.frames[self.emptied].1.empty();
+            self.emptied += 1;
+        }
     }
 
-    /// The number of the oldest fact kept, or of the next one where none is.
-    fn first_seq(&self) -> u64 {
-        let kept = u64::try_from(self.kept.len()).unwrap_or(u64::MAX);
-        self.last_seq.saturating_sub(kept).saturating_add(1)
+    /// Lets the first facts of segments before `oldest_segment` go, [`LEAVING`] of each list at most.
+    fn leave(&mut self, oldest_segment: u64) {
+        for _ in 0..LEAVING {
+            match self.frames.front() {
+                Some((_, Kept::Submitted { segment, .. })) if *segment >= oldest_segment => break,
+                None => break,
+                // The first fact is of a segment that is gone, as is a frame whose submit is not
+                // before it.
+                Some(_) => self.pop_frame(),
+            }
+        }
+        let Some((_, Kept::Submitted { epoch, .. })) = self.frames.front() else {
+            return;
+        };
+        let oldest = *epoch;
+        for _ in 0..LEAVING {
+            let first = self.redraws.front();
+            if first.is_none_or(|(_, redraw)| redraw.epoch() >= oldest) {
+                break;
+            }
+            self.pop_redraw();
+        }
+    }
+
+    /// Whether `fact` is a set of a frame that has one of its lane.
+    fn is_redraw(&mut self, fact: &Kept) -> bool {
+        let drawn = match fact {
+            Kept::Submitted { .. } | Kept::Settled { .. } => return false,
+            Kept::Steps(_) => &mut self.drawn[0],
+            Kept::Passes(_) => &mut self.drawn[1],
+        };
+        let epoch = Some(fact.epoch());
+        let is_redraw = *drawn >= epoch;
+        *drawn = epoch.max(*drawn);
+        is_redraw
+    }
+
+    fn pop_frame(&mut self) {
+        if let Some((_, gone)) = self.frames.pop_front() {
+            self.spans -= gone.spans().0;
+            self.emptied = self.emptied.saturating_sub(1);
+        }
+    }
+
+    /// Lets the oldest redraw go, and says whether there was one.
+    fn pop_redraw(&mut self) -> bool {
+        let gone = self.redraws.pop_front();
+        if let Some((_, gone)) = &gone {
+            self.spans -= gone.spans().0;
+        }
+        gone.is_some()
+    }
+
+    /// The facts after `since`, in the order of their numbers.
+    fn after(&self, since: u64) -> impl Iterator<Item = &(u64, Kept)> {
+        let after = |list: &VecDeque<(u64, Kept)>| list.partition_point(|(seq, _)| *seq <= since);
+        let mut frames = self.frames.range(after(&self.frames)..).peekable();
+        let mut redraws = self.redraws.range(after(&self.redraws)..).peekable();
+        std::iter::from_fn(move || match (frames.peek(), redraws.peek()) {
+            (Some((frame, _)), Some((redraw, _))) if redraw < frame => redraws.next(),
+            (Some(_), _) => frames.next(),
+            (None, _) => redraws.next(),
+        })
     }
 }
 
@@ -175,7 +308,7 @@ impl WindowTimeLine {
         slot.as_ref()?.time_line.borrow().upgrade()
     }
 
-    /// Writes `fact`. What a fact that gave way held is dropped after the journal is let go.
+    /// Writes `fact`.
     pub(in crate::ui_runtime) fn learn(&self, fact: FrameFact) {
         let kept = match fact {
             FrameFact::SegmentBegan => {
@@ -228,6 +361,9 @@ impl WindowTimeLine {
                 }
                 Kept::Submitted { segment, epoch }
             }
+            // A frame handed over before this time line was made has no segment here, and is counted
+            // or timed while it is kept: that is no fact of this one.
+            FrameFact::Settled(epoch, _) if !self.holds(epoch) => return,
             FrameFact::Settled(epoch, frame) => Kept::Settled { epoch, frame },
             // A sink keeps what nobody took, so the first sets it hands over can be of frames
             // from before this time line, an earlier one's among them: those have no place on
@@ -237,8 +373,8 @@ impl WindowTimeLine {
             FrameFact::Timed(FrameTiming::Passes(passes)) => Kept::Passes(passes),
             FrameFact::Timed(_) => return,
         };
-        let gone = self.facts.borrow_mut().push(kept);
-        drop(gone);
+        let oldest = self.track.oldest_segment();
+        self.facts.borrow_mut().push(kept, oldest);
     }
 
     /// Whether the frame of `epoch` was handed over while this time line was kept.
@@ -257,6 +393,7 @@ impl WindowTimeLine {
             usize::try_from(max).map_or(MAX_ENTRIES, |max| max.clamp(1, MAX_ENTRIES))
         });
         let mut told = Timeline::new(clock_us(self.track.origin(), presentation));
+        told.period_us = presentation.pace.interval().map(us);
         match params.journal {
             TimelineJournal::Work => self.read_work(since, max, &mut told),
             TimelineJournal::Frames => self.read_frames(since, max, &mut told),
@@ -269,24 +406,27 @@ impl WindowTimeLine {
     fn read_work(&self, since: u64, max: usize, told: &mut Timeline) {
         let read = self.track.read_work(since, max, ANSWER_BYTES / EVENT_BYTES);
         told.dropped = read.dropped;
+        told.has_more = read.has_more;
         told.work = read.entries.iter().map(work_entry).collect();
     }
 
     fn read_frames(&self, since: u64, max: usize, told: &mut Timeline) {
         let facts = self.facts.borrow();
-        let first = facts.first_seq();
-        told.dropped = first.saturating_sub(since.saturating_add(1));
-        let skipped =
-            usize::try_from(since.saturating_add(1).saturating_sub(first)).unwrap_or(usize::MAX);
         let origin = self.track.origin();
         let mut bytes = 0_usize;
-        for (seq, fact) in (first..).zip(&facts.kept).skip(skipped).take(max) {
+        let mut last = since;
+        for (seq, fact) in facts.after(since) {
             let (spans, names) = fact.spans();
             bytes += ENTRY_BYTES + spans * SPAN_BYTES + names;
-            if bytes > ANSWER_BYTES && !told.frames.is_empty() {
+            let fits = bytes <= ANSWER_BYTES || told.frames.is_empty();
+            if told.frames.len() == max || !fits {
+                told.has_more = true;
                 break;
             }
-            told.frames.push(frame_fact(seq, fact, origin));
+            // The numbers that are passed over are of facts that are gone.
+            told.dropped += seq - last - 1;
+            last = *seq;
+            told.frames.push(frame_fact(*seq, fact, origin));
         }
     }
 
@@ -295,11 +435,15 @@ impl WindowTimeLine {
         let mut bytes = 0_usize;
         // Numbered from the subjects, not from a range begun at `since`: a range's next step
         // overflows at the largest `since` a caller can send.
-        for (at, subject) in (1_u64..).zip(self.track.read_subjects(from, max)) {
+        // One more than is told, to know whether there is one.
+        let read = self.track.read_subjects(from, max.saturating_add(1));
+        for (at, subject) in (1_u64..).zip(read) {
             let seq = since.saturating_add(at);
             let created_at = subject.created_at.map(ToString::to_string);
             bytes += ENTRY_BYTES + subject.name.len() + created_at.as_ref().map_or(0, String::len);
-            if bytes > ANSWER_BYTES && !told.subjects.is_empty() {
+            let fits = bytes <= ANSWER_BYTES || told.subjects.is_empty();
+            if told.subjects.len() == max || !fits {
+                told.has_more = true;
                 break;
             }
             told.subjects
@@ -443,6 +587,7 @@ mod tests {
                 read += entry.kind.len();
             }
             since = last.seq;
+            assert_eq!(told.has_more, !last.last, "the segment is all there is");
             if last.last {
                 assert_eq!(*last.kind.last().expect("an event"), WorkKind::Phase);
             }
@@ -482,6 +627,38 @@ mod tests {
             entry.began_us[2] <= entry.began_us[0],
             "the segment began before its first event: {entry:?}"
         );
+    }
+
+    /// An answer says whether it left entries out, of each journal, so that a client asks once where one
+    /// answer held them all.
+    #[test]
+    fn an_answer_says_whether_it_left_entries_out() {
+        let time_line = time_line();
+        for epoch in 0..3 {
+            time_line.learn(FrameFact::SegmentBegan);
+            time_line.learn(FrameFact::SegmentEnded);
+            time_line.learn(FrameFact::Submitted(FrameEpoch::from_raw(epoch)));
+        }
+        for name in ["one", "two"] {
+            let key = work_track::SubjectKey::Phase(name);
+            time_line.track.subject(key, name, None);
+        }
+        let subjects = time_line.track.read_subjects(0, usize::MAX).len();
+        type Read = fn(&WindowTimeLine, u64, usize, &mut Timeline);
+        let journals: [(Read, usize); 3] = [
+            (WindowTimeLine::read_work, 3),
+            (WindowTimeLine::read_frames, 3),
+            (WindowTimeLine::read_subjects, subjects),
+        ];
+        for (nth, (read, held)) in journals.into_iter().enumerate() {
+            for (max, has_more) in [(held - 1, true), (held, false), (MAX_ENTRIES, false)] {
+                let mut told = Timeline::new(0);
+                read(&time_line, 0, max, &mut told);
+                let entries = told.work.len() + told.frames.len() + told.subjects.len();
+                assert_eq!(entries, max.min(held), "journal {nth}");
+                assert_eq!(told.has_more, has_more, "journal {nth}, at most {max}");
+            }
+        }
     }
 
     /// `since` is a number a caller sends: the largest one answers nothing, of each journal.
@@ -538,29 +715,183 @@ mod tests {
         );
     }
 
-    /// The journal of frames keeps its last facts under the numbers they were written with, and a
-    /// read from before them says how many gave way.
-    #[test]
-    fn the_journal_of_frames_keeps_its_last_facts() {
-        let time_line = time_line();
-        let written = FACTS_KEPT as u64 + 3;
-        for frame in 1..=written {
-            time_line.learn(FrameFact::Settled(FrameEpoch::ZERO, frame));
+    /// Every fact the journal of frames holds.
+    fn every_fact(time_line: &WindowTimeLine) -> Timeline {
+        let mut every = Timeline::new(0);
+        let mut since = 0;
+        loop {
+            let mut told = Timeline::new(0);
+            time_line.read_frames(since, MAX_ENTRIES, &mut told);
+            every.dropped += told.dropped;
+            let Some(last) = told.frames.last() else {
+                return every;
+            };
+            since = last.seq;
+            every.frames.append(&mut told.frames);
         }
-        let mut told = Timeline::new(0);
-        time_line.read_frames(0, MAX_ENTRIES, &mut told);
-        assert_eq!(told.dropped, 3);
-        assert_eq!(told.frames.len(), MAX_ENTRIES);
-        assert_eq!((told.frames[0].seq, told.frames[0].frame), (4, Some(4)));
+    }
 
-        let mut told = Timeline::new(0);
-        time_line.read_frames(written - 2, MAX_ENTRIES, &mut told);
+    /// A long span of small frames, and one whose track took the oldest back: each segment the track
+    /// holds has its submit still, and the facts of the others went with them.
+    #[test]
+    fn a_segment_the_track_holds_has_the_facts_of_its_frame() {
+        for (segments, events) in [(6000, 1), (6000, 100)] {
+            let time_line = time_line();
+            for nth in 1..=segments {
+                let epoch = FrameEpoch::from_raw(nth);
+                for _ in 1..events {
+                    drop(
+                        time_line
+                            .track
+                            .open(work_track::WorkKind::Build, time_line.frame),
+                    );
+                }
+                time_line.learn(FrameFact::SegmentBegan);
+                time_line.learn(FrameFact::SegmentEnded);
+                time_line.learn(FrameFact::Submitted(epoch));
+                time_line.learn(FrameFact::Settled(epoch, nth));
+                time_line.learn(FrameFact::Timed(FrameTiming::Steps(RasterSteps::new(
+                    epoch,
+                    Vec::new(),
+                ))));
+            }
+            let oldest = time_line.track.oldest_segment();
+            assert_eq!(oldest > 1, events > 1, "{oldest}");
+            let told = every_fact(&time_line);
+            let submitted: Vec<u64> = told.frames.iter().filter_map(|fact| fact.segment).collect();
+            assert_eq!(submitted, (oldest..=segments).collect::<Vec<_>>());
+            assert_eq!(told.dropped, 3 * (oldest - 1));
+        }
+    }
+
+    fn steps(epoch: FrameEpoch, count: usize) -> FrameFact {
+        let span = flui_foundation::StepSpan::new(
+            flui_foundation::RasterStep::Record,
+            Instant::now(),
+            Duration::from_micros(1),
+        );
+        FrameFact::Timed(FrameTiming::Steps(RasterSteps::new(
+            epoch,
+            vec![span; count],
+        )))
+    }
+
+    /// One segment whose frame is handed over under `epoch`.
+    fn hand_over(time_line: &WindowTimeLine, epoch: FrameEpoch) {
+        time_line.learn(FrameFact::SegmentBegan);
+        time_line.learn(FrameFact::SegmentEnded);
+        time_line.learn(FrameFact::Submitted(epoch));
+    }
+
+    /// The facts that are kept, and the steps they hold.
+    fn kept(time_line: &WindowTimeLine) -> (usize, usize) {
+        let facts = time_line.facts.borrow();
+        let every = || facts.frames.iter().chain(&facts.redraws);
+        let spans = every().map(|(_, fact)| fact.spans().0).sum();
+        assert_eq!(facts.spans, spans);
+        (every().count(), spans)
+    }
+
+    /// A frame whose tracks redraw at every tick has set upon set: the oldest redraws go, under their
+    /// numbers, and what became of the frame stays with its first drawing.
+    #[test]
+    fn the_sets_of_a_frame_redrawn_for_long_are_bounded() {
+        let first = FrameEpoch::from_raw(1);
+        for (spans, dropped) in [(1, 4), (1000, 5)] {
+            let time_line = time_line();
+            hand_over(&time_line, first);
+            let sets = SPANS_KEPT / spans + dropped as usize;
+            for _ in 0..sets {
+                time_line.learn(steps(first, spans));
+            }
+            assert_eq!(kept(&time_line).1, SPANS_KEPT / spans * spans);
+            let mut told = Timeline::new(0);
+            time_line.read_frames(0, 4, &mut told);
+            assert_eq!((told.dropped, told.frames[0].segment), (dropped, Some(1)));
+            assert_eq!(told.frames[1].spans.len(), spans, "its first drawing");
+            let numbers: Vec<u64> = told.frames.iter().map(|fact| fact.seq).collect();
+            assert_eq!(numbers, [1, 2, dropped + 3, dropped + 4]);
+
+            // The next frame costs what one does.
+            let before = kept(&time_line).0;
+            hand_over(&time_line, first.next());
+            assert_eq!(kept(&time_line).0, before + 1);
+
+            let mut told = Timeline::new(0);
+            let last = sets as u64 + 2;
+            time_line.read_frames(last - 1, 4, &mut told);
+            assert_eq!((told.dropped, told.frames[0].seq), (0, last));
+            time_line.read_frames(last + 5, 4, &mut told);
+            assert_eq!((told.dropped, told.frames.len()), (0, 1));
+        }
+    }
+
+    /// Where no frame was redrawn, the oldest first drawings lose their steps, and stay as facts.
+    #[test]
+    fn the_oldest_drawings_are_emptied_past_the_bound() {
+        let time_line = time_line();
+        for nth in 1..=SPANS_KEPT as u64 / 1000 + 5 {
+            hand_over(&time_line, FrameEpoch::from_raw(nth));
+            time_line.learn(steps(FrameEpoch::from_raw(nth), 1000));
+        }
+        assert_eq!(kept(&time_line).1, SPANS_KEPT / 1000 * 1000);
+        let told = every_fact(&time_line);
         assert_eq!(told.dropped, 0);
-        let read: Vec<u64> = told.frames.iter().map(|fact| fact.seq).collect();
-        assert_eq!(read, [written - 1, written]);
+        let drawn = told.frames.iter().filter(|fact| fact.segment.is_none());
+        let emptied = drawn.take_while(|fact| fact.spans.is_empty());
+        assert_eq!(emptied.count(), 5);
+    }
 
-        let mut told = Timeline::new(0);
-        time_line.read_frames(written + 5, MAX_ENTRIES, &mut told);
-        assert_eq!((told.dropped, told.frames.len()), (0, 0));
+    /// The facts of segments that are gone leave a few at a time, one long redrawn or many at once: no
+    /// frame pays for all of them.
+    #[test]
+    fn the_facts_of_gone_segments_leave_a_few_at_a_time() {
+        for (segments, sets) in [(1, 1000), (500, 1)] {
+            let time_line = time_line();
+            for nth in 1..=segments {
+                hand_over(&time_line, FrameEpoch::from_raw(nth));
+                for _ in 0..sets {
+                    time_line.learn(steps(FrameEpoch::from_raw(nth), 1));
+                }
+            }
+            for _ in 0..TRACK_EVENTS {
+                drop(
+                    time_line
+                        .track
+                        .open(work_track::WorkKind::Build, time_line.frame),
+                );
+            }
+            let mut before = kept(&time_line).0;
+            for nth in segments + 1..segments + 200 {
+                hand_over(&time_line, FrameEpoch::from_raw(nth));
+                let now = kept(&time_line).0;
+                assert!(before <= now + 2 * LEAVING, "{before} facts, then {now}");
+                before = now;
+            }
+            let told = every_fact(&time_line);
+            assert!(
+                told.frames.iter().all(|fact| fact.epoch > segments),
+                "the facts of the segments that are gone are gone"
+            );
+        }
+    }
+
+    /// A frame in flight as the time line is made is counted while it is kept: it is no fact of it, and
+    /// holds back none of those that leave with their segments.
+    #[test]
+    fn a_frame_handed_over_before_the_time_line_is_not_counted_on_it() {
+        let time_line = time_line();
+        let before = FrameEpoch::from_raw(7);
+        time_line.learn(FrameFact::Settled(before, 1));
+        hand_over(&time_line, before.next());
+        time_line.learn(FrameFact::Settled(before, 1));
+        time_line.learn(FrameFact::Settled(before.next(), 2));
+        let told = every_fact(&time_line);
+        let frames: Vec<_> = told
+            .frames
+            .iter()
+            .map(|fact| (fact.seq, fact.frame))
+            .collect();
+        assert_eq!((told.dropped, frames), (0, vec![(1, None), (2, Some(2))]));
     }
 }

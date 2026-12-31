@@ -19,12 +19,12 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Concern | Files | What lives there |
 |---|---|---|
 | Recorder | `canvas.rs`, `canvas/{state,transform,clipping,drawing,scoped,bounded,recording,measuring}.rs` | `Canvas`: the `dart:ui` surface, save/restore, transforms, clips, `draw_*`, and the `with_*` helpers that pair a save with its restore; `RecordingCanvas`: a canvas lent to a painter, which answers what it drew and whether that moves with where it was started; `MeasuringCanvas`: one that answers how far it draws |
-| Wire vocabulary | `display_list/{mod,command,command_ops,line_mesh,paragraph}.rs` | `DisplayList` (interned transforms, ops, payloads and cached bounds), `DrawCommand` (the transform and op the reader yields, which resolves the op's payload ids), `DrawCommandBuf` (an owned command with its payloads), `DrawOp` (the closed enum `flui-engine` matches exhaustively), `DrawCommand::bounds`, `ShapedParagraph` (the shaped text `DrawOp::Paragraph` and `DrawOp::ParagraphShadow` carry, decision 18), `LineMesh` (polylines made once, on any thread, drawn in a `LineWidth` and a colour each draw gives, decision 28), `BlurSigma` (a text or box shadow's bounded blur), `BoxShadowSide` (outside a box or inside it) |
+| Wire vocabulary | `display_list/{mod,area_mesh,command,command_ops,line_mesh,paragraph}.rs` | `DisplayList` (interned transforms, ops, payloads and cached bounds), `DrawCommand` (the transform and op the reader yields, which resolves the op's payload ids), `DrawCommandBuf` (an owned command with its payloads), `DrawOp` (the closed enum `flui-engine` matches exhaustively), `DrawCommand::bounds`, `ShapedParagraph` (the shaped text `DrawOp::Paragraph` and `DrawOp::ParagraphShadow` carry, decision 18), `LineMesh` (polylines made once, on any thread, drawn in a `LineWidth` and a colour each draw gives, decision 28), `AreaMesh` (areas cut into triangles as they are added to it, decision 29), `BlurSigma` (a text or box shadow's bounded blur), `BoxShadowSide` (outside a box or inside it) |
 | Text | `text_layout/{host,fallback_chain,fallback_tables,registered_faces,font_resolve}.rs`, `text_painter/{mod,measure,paint,baseline}.rs`, `text_painter/long_text.rs` | `TextPainter`; `LongTextPainter`, a long text of one style in blocks; the boxes of either's placeholders (`text_painter/placeholders.rs`); `HostFonts` (the one host font scan a collection is fed from), the per-platform fallback lists and the order a fed collection falls back in, family resolution |
 | App font collection | `text_layout/collection.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread; which of them join is `collection/host_faces.rs`), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `FallbackOrder` (what the host and the tables put in its fallback lists); constructed by the composition root |
 | Per-UI runtime text context | `text_layout/context.rs` | `TextContext`, one UI runtime's Parley font and layout contexts over the `FontCollection`, used through `&mut`; constructed by the runtime, one context per UI runtime; every `TextPainter` measurement shapes on it |
-| Parley shaping | `parley_text/{shape,inline_box,shape_cache,shape_cache/{charge,kept_paragraph,kept_text,sightings},line_ends,stable_widths,cut,caret}.rs`, `parley_text/shape/{balance,box_rects,cutting,display,kept_line,label,line_boxes,shown,widths}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, the boxes among them, width, line height, direction, `max_lines`, overflow, height) to a `ParagraphLayout` which takes other widths by adding its lines up (ADR-0491) and hides what an ellipsis stands for (ADR-0503), whose `metrics()` read the lines it has, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
-| Text boundaries | `text_boundaries.rs` | Grapheme and word boundaries over ICU4X, the segmenters Parley clusters with: what hit-testing snaps to and word selection picks from, and what `flui-widgets`' editor steps through (ADR-0416 §6); each query segments from the start of its line. One tailoring: a U+FFFC, the character of a placeholder, is a grapheme and a word of its own (ADR-0452 §9). Parley has a box as one, and a shaping split on each side makes a U+FFFC with no box one too. `line_break_between` says whether a line may break beside one, by UAX #14, which a paragraph with boxes answers Parley's breaker with |
+| Parley shaping | `parley_text/{shape,inline_box,breaks,breaks/hyphenation,shape_cache,shape_cache/{charge,kept_paragraph,kept_text,sightings},line_ends,stable_widths,cut,caret}.rs`, `parley_text/shape/{balance,box_rects,cutting,display,kept_line,label,line_boxes,shown,widths}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, the boxes among them, width, line height, direction, `max_lines`, overflow, height) to a `ParagraphLayout` which takes other widths by adding its lines up (ADR-0491) and hides what an ellipsis stands for (ADR-0503), whose `metrics()` read the lines it has, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
+| Text boundaries | `text_boundaries.rs`, `text_boundaries/{dictionaries,words}.rs` | Grapheme and word boundaries over ICU4X, the segmenters Parley clusters with: what hit-testing snaps to and word selection picks from, and what `flui-widgets`' editor steps through (ADR-0416 §6); each query segments from the start of its line. The words of a script without spaces come from the dictionaries of two features, and Parley is given those that say where a line may end (ADR-0627). One tailoring: a U+FFFC, the character of a placeholder, is a grapheme and a word of its own (ADR-0452 §9). Parley has a box as one, and a shaping split on each side makes a U+FFFC with no box one too. `line_break_between` says whether a line may break beside one, by UAX #14, which a paragraph with boxes answers Parley's breaker with |
 | Raster side | `glyphs/{mod,key,registry,rasterizer,outline_span,color_glyph,colr,svg,bitmap,msdf}.rs`, `glyphs/svg/{document,convert,raster}.rs`, `glyphs/msdf/{union,texels,cells,held}.rs` | `GlyphKey` (a face named by font blob, plus MSDF mode), `FontRegistry` (faces and interned variation instances, and which glyphs draw in colour), `FontRasterizer` (unified `skrifa` scaler for outlines, `COLRv0`/`COLRv1`, `SVG ` glyphs through a bounded subset interpreter (ADR-0476), bitmap strikes, and 3-channel MSDF; `color_image`, where a key's colour image lies without drawing it), `ColorImage`, `GlyphRasterizer`, `PlacedGlyph`, `GlyphImage` |
 | Paint values | `paint/{style,path,shader,effects,effect_parameter,device_kernel,blur,blur_kernel,local_reach,image,ktx2,clipping,blend_mode,canvas}.rs`, `paint/path/` | `Paint`, `Path` (with shape hint, `PathOp` boolean ops, `DashPattern`, `PathMeasure`, `hit_test`, and SVG path data read and written), shaders (gradients of a `ColorRamp`, plus Naga AST-validated WGSL `FragmentProgram`s), filters (`Blur` with `TileMode`, `Dilate`, `Erode`, `Matrix`, `ColorLut` 1D and 3D LUTs; their numbers are `FilterLength`, `FilterAmount` and `UnitAmount`, which hold no NaN and no infinity, and `ImageFilter::device_sigma` and `device_radius` map their lengths to the device for the engine and the scene alike, ADR-0447), images (pixels in `ImagePixels::Rgba8`, or `Rgba16Float` for one wider than sRGB, or a `Ktx2Image` of `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` blocks with mipmaps, read through `Image::content`, parsed by `Image::decode` and decoded on the CPU only by the reader that needs pixels, `BC7`, `ETC2` and `ASTC` only with `ktx2-software-decode`, ADR-0431, ADR-0474), clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
 | Scene 3D | `scene3d.rs`, `scene3d/{bent,bent_rays,camera,mesh,morph,bvh,glb,glb/{files,reference,json,buffers,coordinates,draco,materials,meshes,meshopt,meshopt/{attributes,filters,indices},nodes,skins,targets,lights,animations,writer},model,model/{animation,light,part,pose},light,placement,radiance,environment_map,scene,second_uvs,shown,skin,mesh_joints,texture_wrap,vertex_color}.rs` | `Camera3d` (`Perspective` and `Orthographic` projections, `screen_to_ray`), `Mesh3d` (`Vertex3d`, `quad`/`cube`/`uv_sphere`, Khronos glTF 2.0 loader, with the lights of `KHR_lights_punctual`, and `.glb` encoder), `ModelFile3d` (a `.gltf` or `.glb` that says which files beside it it needs and is given them, ADR-0614), `Model3d` (the nodes and animations of a file, and the `Scene3d` of each moment of an `Animation3d`, ADR-0588), `ModelPose3d` (how a model stands at a moment, which mixes with another of the same model, ADR-0601), `SkinPose3d` and `MeshJoints` (a mesh that bends at its joints, up to sixteen of them for a vertex, and where a pose puts its vertices and its box, ADR-0592), `MorphTarget3d` and `MorphWeights3d` (the other shapes of a mesh, and how much of each an instance shows, ADR-0600), `MeshBvh` (binned SAH BVH and watertight `f64` Möller-Trumbore raycasting), `TextureWrap` (what a texture shows past its sides, ADR-0609), `SurfaceContent` (`Image` and depth-bounded `SurfacePicture`, ADR-0414), `Scene3d` (where it shows an instance and the surface on it, and how large, `placement.rs` and `shown.rs`; `PbrMaterial`, directional lights, at most `MAX_PUNCTUAL_LIGHTS` point and spot lights as `PunctualLight3d`, and an `EnvironmentLight3d` of `RadianceSh9` spherical-harmonic radiance, projected from an equirectangular image on the CPU, ADR-0435, and the `EnvironmentMap` its surfaces reflect, filtered from one, ADR-0569), and `CardScene3d` (`Card3d` with `4x4` `Matrix4`, shared depth testing, and `WBOIT`), recorded via `Canvas::draw_scene3d` and `Canvas::draw_card_scene3d` (`DrawOp::Spatial`) |
@@ -32,7 +32,7 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Style values | `styling/*.rs`, `lerp_impls.rs` | `Color` (straight-alpha, extended-range sRGB encoding, `display_p3` for a wide colour; `lerp` in premultiplied Oklab), `LinearRgba` (unclamped linear RGBA / Display P3), borders, radii, decorations, `ColorRamp` (decision 13) and the gradients that hold one, shadows |
 | Text values | `typography/*.rs` | `TextStyle`, spans, alignment, decoration (`TextDecoration`, `DecorationThickness`), metrics |
 | Layout-facing values | `alignment.rs`, `box_fit.rs`, `typography/text_baseline.rs` | `Alignment` and its directional form, `BoxFit`/`BoxShape`/`FittedSizes` at the root; `TextBaseline` in `typography` |
-| Decorations | `styling/box_decoration_paint.rs`, `styling/{box_shadow_paint,table_border_paint}.rs` | `BoxDecoration::paint` / `BoxDecoration::hit_test`, `TableBorder::paint`: a decoration value records itself |
+| Decorations | `styling/box_decoration_paint.rs`, `styling/{broken_border,box_shadow_paint,table_border_paint}.rs` | `BoxDecoration::paint` / `BoxDecoration::hit_test`, `TableBorder::paint`: a decoration value records itself |
 | Test support | `testing.rs`, `testing/colr_font.rs`, `testing/bitmap_font.rs`, `testing/svg_font.rs`, `testing/stroke_font.rs`, `testing/font_file.rs` | `record`, the collection and host-scan queries tests read, `EVERY_BLEND_MODE`, a list a compile-time match keeps complete, and generated fonts that draw a colour glyph on any host: `colrv1_gradient_font` (a `COLRv1` gradient), `colrv1_foreground_font` (a `COLRv1` glyph painting the foreground), `colrv1_large_font` (a `COLRv1` glyph wider than the compositor draws at 256 px), `colrv1_variable_font` (a `COLRv1` glyph whose paint varies with `wght`), `sbix_strike_font` (an `sbix` bitmap strike), `sbix_strikes_font` (several, each with its origin offset), `svg_glyph_font` (an `SVG ` table of `SvgDocument`s, plain, gzip, stored as given or a prefix of the document before, with an optional `CPAL` palette), `svg_glyph_font_over_strike` (an `SVG ` glyph over an `sbix` strike), `svg_glyph_font_over_colr` (an `SVG ` glyph under `colrv1_large_font`'s paint), `svg_paths_font` (a glyph of many paths, for timing) and `gzip_member`, written by the `font_file.rs` table writer (`testing` feature) |
 | Pixel comparison | `pixels.rs`, `pixels/{diff,likeness,golden,run}.rs` | `compare_rgba8`, the metric of two RGBA8 frames of one adapter, `Likeness`, that of two adapters' (ADR-0598), and `GoldenStore`, a directory of reference PNGs beside the `goldens.toml` that names the adapter they were drawn on and its tolerance, which compares, blesses and writes the actual, expected and diff images (`pixels` feature, ADR-0400 §6) |
 
@@ -140,7 +140,7 @@ SipHash-seeded `HashMap`. The recordings after `take_recording` share its paints
 canvas has met 64 and begins again; a paint with a shader, which may hold a caller's
 image, always goes with its recording. `Path` is
 copy-on-write over `Arc<kurbo::BezPath>`
-(`src/paint/path.rs:139`): a path the list keeps for a `DrawOp` (`ClipPath`, `Path`,
+(`src/paint/path.rs`): a path the list keeps for a `DrawOp` (`ClipPath`, `Path`,
 `Shadow`) holds that `Arc` plus an inline shape hint (`Rect`, `Oval`, `RRect`, or
 `RSuperellipse`), a pending
 offset, a fill type and a finiteness flag, and recording a caller's path
@@ -163,8 +163,8 @@ taken before that read builds its own curves. Any other rounded superellipse, a 
 with a coordinate beyond 1e9 (so the bounds' 1e-3 widening stays far above any
 rounding), a rectangle and an oval
 are built at once: they are drawn from their curves, so their clones share one build.
-`PathCommand` (`src/paint/path.rs:28`) is the element `Path::commands` yields
-(`src/paint/path.rs:781`), not the storage.
+`PathCommand` is the element `Path::commands` yields,
+not the storage.
 A stored command is its `DrawOp` and one word for its transform id. The
 payloads larger than the rest (a path, a rounded rectangle, a rounded
 superellipse, `DRRect`'s two rounded rectangles, an image region's placement,
@@ -302,11 +302,18 @@ is corrected and the lines are broken again. A text with such a line is broken a
 widths is known to keep its lines. Under `Hyphens::Hidden` the line ends there with nothing drawn or counted,
 and the shape cache keeps the text apart from the same one with its hyphens.
 
+Where a line may end beside the places of UAX #14 is a list found once at the shaping (`parley_text/breaks.rs`,
+[ADR-0631](../../docs/adr/ADR-0631-a-word-is-parted-by-the-patterns-of-its-language-and-korean-breaks-between-words-where-a-text-asks.md)):
+inside a word, with a hyphen, under `Hyphens::Auto`, and not inside a word of Korean under `WordBreak::KeepHangul`.
+The text is not changed. Parley is told by `set_line_break_override`, whose function gets two characters and no
+place, so `Told` counts the pairs it is called for; `LineEnds` and `ClusterEnds` read the same list. The hyphen of a
+parted word has no glyph of the text to stand for, so it is drawn past the last one.
+
 A text on one line, left to right, of one style and a glyph a cluster, is kept as a `Label`
 (`parley_text/shape/label.rs`, ADR-0533): the run's face and metrics, and a glyph and an advance a letter. A
 painter's layout makes it of the layout Parley built, a measurement never does, and `KeptLine` is what
 painting and the queries read of either. It answers for each box the line fits; the first narrower one has
-the text shaped again into a layout, which it keeps from then on. "Delivered" takes 448 bytes beside its
+the text shaped again into a layout, which it keeps from then on. "Delivered" takes 432 bytes beside its
 painter. `a_label_answers_as_its_lines_do` holds the two forms equal to the bit.
 
 Any other shaping holds the heap it fills. Parley builds a layout in buffers that grow by doubling, and
@@ -338,7 +345,7 @@ size is the same to the bit whichever way it was found: a line is added up as Pa
 
 Sums do not tell the lines of a text where a word is cut, a line ends inside one and the clusters at that edge
 change (a hyphen the face kerns; ideographs seldom do, and Parley is asked once which edges are so), a
-letter is spaced back by more than its own width, the runs differ in height, a box stands in the text, a script needs a dictionary
+letter is spaced back by more than its own width, the runs differ in height, a box stands in the text
 or the face gives a word another width at the edge of a line.
 Parley breaks it then, and the breaking that moves the lines also finds how far the
 width can go on the same way before they move again (`parley_text/stable_widths.rs`):
@@ -650,7 +657,7 @@ even where nothing in the workspace calls them today (`drawPoints`,
 `drawColor`, `restoreToCount`, `skew`, `drawPicture`, `drawRSuperellipse`, ...),
 alongside FLUI's `draw_box_shadow` (`DrawOp::BoxShadow`, what `BoxDecoration`
 records for its outer and its inset shadows, decision 27) and `draw_scene3d` /
-`draw_card_scene3d` entry points (`DrawOp::Spatial`), and `draw_line_mesh` (decision 28). What is NOT `dart:ui`
+`draw_card_scene3d` entry points (`DrawOp::Spatial`), `draw_line_mesh` (decision 28), and `draw_area_mesh` (decision 29). What is NOT `dart:ui`
 and had no consumer is gone: the closure helpers beyond `with_transform` /
 `with_clip_*` / `with_blend_mode` / `with_opacity`, multi-canvas composition,
 clip-bounds queries (whose implementation answered for the last clip only
@@ -1118,13 +1125,16 @@ against a clone):
   offset; FLUI's `line_metrics` does not, where its carets and boxes do.
   (These two checked against `dart:ui`'s `text.dart` and the framework's
   `text_painter.dart` on flutter/flutter `master`.)
-- **Word boundaries** come from ICU4X's word segmenter for non-complex
-  scripts over the kept text, with FLUI's tie-break (a word beats whitespace
-  on either side; between two words the following one wins). The layout's
-  cluster flags come from the same segmenter but hold a space where the text
-  has the CR of a CR LF (decision 18), so they are not read. Parley's
-  `complex-scripts` feature stays off: without dictionary or LSTM data, CJK
-  and Thai word selection is per character, where Flutter uses dictionaries.
+- **Word boundaries** come from ICU4X's word segmenter over the kept text, with
+  FLUI's tie-break (a word beats whitespace on either side; between two words the
+  following one wins). The layout's cluster flags come from the same segmenter but
+  hold a space where the text has the CR of a CR LF (decision 18), so they are not
+  read. The words of a script written without spaces are told by the dictionaries
+  of the features `southeast-asian-words` and `chinese-japanese-words`, the first of which Parley
+  is given too (`text_boundaries/dictionaries.rs`,
+  [ADR-0627](../../docs/adr/ADR-0627-the-words-of-a-script-without-spaces-are-told-by-dictionaries-a-feature-brings.md)).
+  Without the feature a character is a word (WB999) and a line of Thai ends where its
+  width does. Parley's own `complex-scripts` stays off.
 - **A CR before an LF** is shaped as a space (decision 18), so the rect of
   that one scalar is a space wide; only an exact input-method selection can
   land between CR and LF.
@@ -1877,6 +1887,12 @@ resolved width, which the engine fits like a rectangle; a stroked path is never 
 (`crates/flui-engine/src/tests/stroke_width_readback.rs`) read each band back at ratios 1.25, 1.5,
 1.75 and 2.0 and four device origins.
 
+A border with a side of dashes or dots is laid by `styling/broken_border.rs` as strokes along the middle of its band,
+its pattern fitted so that corners are whole and a ring has no seam
+([ADR-0629](../../docs/adr/ADR-0629-the-dashes-of-a-border-are-fitted-to-its-sides-and-a-gradient-is-of-the-whole-border.md)).
+`BoxDecoration::border_gradient` is laid over the box and drawn in the same band. Insets and `ink_bounds` read widths
+alone.
+
 ### 27. A box shadow is one op with the authored offset, blur and colour
 
 `BoxDecoration::paint` records each `BoxShadow` whose silhouette has an area as one op, a
@@ -1938,9 +1954,39 @@ by `a_box_shadow_is_the_convolution_of_its_silhouette`,
 colour ([ADR-0621](../../docs/adr/ADR-0621-lines-made-ahead-lie-on-the-gpu-as-points-and-their-width-is-a-number-of-the-draw.md)).
 The mesh is an `Arc`, equal to its clones alone, so a recording that holds it is compared by address and the
 engine keeps its points on the GPU by the same address. What a stroked `Path` can do and a mesh can not
-(dashes, miters, square ends, shaders, blend modes) stays with the path; the mesh is for many segments that
-hold still while their width, colour or transform changes.
+(dashes of any list and phase, miters, square ends, shaders, blend modes) stays with the path; the mesh is for many
+segments that hold still while their width, colour or transform changes.
+
+A `LineStroke` is the width with a `LinePattern` along the line, dashes or arrows
+([ADR-0630](../../docs/adr/ADR-0630-a-dash-and-an-arrow-are-a-pattern-that-the-gpu-lays-along-a-line-by-its-length.md)). It is of the draw too,
+in widths of the line, and a line holds a whole number of patterns. `LineMesh::lengths` measures the points at the first
+draw that has a pattern.
 
 A width of the screen reaches a number of device pixels past the points, which no box of the canvas says:
 `DisplayList::damage_extent` answers without it and `DisplayList::physical_reach` says how many pixels to add
 once that extent is mapped. A reader that maps nothing takes `DisplayList::extent_at_any_scale`.
+
+### 29. An area is cut where it is made
+
+`Canvas::draw_area_mesh` fills the areas of an `AreaMesh` with one colour
+([ADR-0623](../../docs/adr/ADR-0623-an-area-is-cut-into-triangles-where-it-is-made-and-its-outline-smooths-its-edge.md)).
+Its builder cuts each area into triangles as it is added, on whatever thread that is, in a number of steps that is
+bounded: one that takes more is refused by a typed error and the others stay. The mesh is its outline, a `LineMesh`,
+with the triangles between the points of it. A colour one sees through is recorded as a `save_layer` around the
+opaque draw, so areas that meet are blended once.
+
+What a filled `Path` can do and a mesh can not (curves, the two fill rules, shaders, blend modes, an edge that is
+smooth to both sides) stays with the path; the mesh is for thousands of areas that hold still while their colour or
+transform changes.
+
+### 30. A word goes along a line, and over a halo, as a paragraph
+
+`ShapedParagraph::along` and `ShapedParagraph::halo` answer paragraphs
+([ADR-0626](../../docs/adr/ADR-0626-a-word-goes-along-a-line-and-under-a-halo-as-the-paragraph-it-is.md)):
+the first turns each glyph with the line under its letter (`ShapedRun::turns`), the second writes its width into
+the `Synthesis` of every run, so a halo is a glyph image of its own. Neither is a draw operation, so what reads a
+paragraph from a display list reads these. The boxes of lines, letters and columns are not kept along a line: it
+is asked for its ink alone. `TextPainter::shaped` is the paragraph to begin with.
+
+A halo is made from the distance to the outline on both routes, the mask and the field. A stroke of the outline is
+not used: where a counter is smaller than the halo its two sides wind against each other and leave a hole.

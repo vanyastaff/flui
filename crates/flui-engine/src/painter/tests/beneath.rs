@@ -18,7 +18,7 @@ use flui_layer::{
     SceneBuilder, SceneOp, SceneOwner, SurfaceKey, TransformLayer,
 };
 use flui_painting::{
-    BlurSigma, BoxShadowSide, Canvas, DisplayList, FontCollection, LineMesh, LineWidth,
+    AreaMesh, BlurSigma, BoxShadowSide, Canvas, DisplayList, FontCollection, LineMesh, LineWidth,
     ShapedParagraph,
     paint::{
         BlendMode, Clip, FilterLength, FilterQuality, Image, ImageFilter, Paint, Path, TextureId,
@@ -59,7 +59,7 @@ fn ink(
     let alpha = [255, 140][random.below(2) as usize];
     let color = Color::rgba(random.below(256) as u8, 90, random.below(256) as u8, alpha);
     let fill = Paint::fill(color);
-    match random.below(10) {
+    match random.below(11) {
         0 => canvas.draw_rect(area, &fill),
         1 => canvas.draw_image(image.clone(), area, None),
         2 => canvas.draw_rrect(RRect::from_rect_circular(area, 6.0), &fill),
@@ -93,6 +93,17 @@ fn ink(
             let mesh = LineMesh::builder().line(ends).finish();
             let mesh = mesh.expect("points within reach");
             canvas.draw_line_mesh(&mesh, LineWidth::Physical(18.0), color);
+        }
+        9 => {
+            let ring = [
+                [area.left(), area.bottom()],
+                [area.center().x, area.top()],
+                [area.right(), area.bottom()],
+            ]
+            .map(|at| at.map(|along| along as f32));
+            let mut land = AreaMesh::builder();
+            land.area(&[ring]).expect("a ring of finite points");
+            canvas.draw_area_mesh(&land.finish(), color);
         }
         // Every pixel the clips around it show.
         _ => canvas.draw_color(Color::rgba(40, 200, 90, 40), BlendMode::SrcOver),

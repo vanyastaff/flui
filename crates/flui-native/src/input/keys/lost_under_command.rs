@@ -4,6 +4,8 @@ use flui_platform::input::keyboard::{
     Code, Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey,
 };
 
+use super::is_modifier;
+
 /// The keys held down in a page of a browser on macOS, where a key let go
 /// while Command is held tells the page nothing: `NSApplication` keeps that
 /// `keyUp:` for its menus, and no browser hands it on. Without them Command-K
@@ -89,22 +91,6 @@ fn take(keys: &mut Vec<KeyEvent>, event: &KeyEvent) -> bool {
         .iter()
         .position(|held| held.code == event.code && (named || held.key == event.key));
     at.map(|at| keys.remove(at)).is_some()
-}
-
-/// A modifier's own release comes whatever else is held.
-fn is_modifier(key: &Key) -> bool {
-    matches!(
-        key,
-        Key::Named(
-            NamedKey::Alt
-                | NamedKey::AltGraph
-                | NamedKey::CapsLock
-                | NamedKey::Control
-                | NamedKey::Fn
-                | NamedKey::Meta
-                | NamedKey::Shift
-        )
-    )
 }
 
 #[cfg(test)]

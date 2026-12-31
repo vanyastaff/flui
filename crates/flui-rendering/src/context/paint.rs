@@ -126,6 +126,10 @@ pub enum FragmentOp {
         offset: Offset,
     },
 
+    /// Splice point for child `index`'s subtree at its laid-out offset, under a transform layer that
+    /// holds the place ([`PaintContext::paint_child_in_own_space`]).
+    ChildInOwnSpace(usize),
+
     /// Opens an effect-layer scope (clip, shader mask, backdrop filter);
     /// balanced by a matching [`Self::Pop`]. Inline: no scope is larger than
     /// the [`DisplayList`] a run carries (asserted below), so it
@@ -135,6 +139,11 @@ pub enum FragmentOp {
     /// Opens a transform-layer scope; balanced by a matching [`Self::Pop`].
     /// Inline for the same reason as [`Self::Push`].
     PushTransform(PaintTransform),
+
+    /// Opens the scope of a transform layer that moves what is inside it by the offset; everything
+    /// inside is recorded that much back, so it shows where it stands. Balanced by a matching
+    /// [`Self::Pop`].
+    PushMove(Offset),
 
     /// Closes the innermost open scope.
     Pop,
@@ -673,6 +682,22 @@ impl FragmentRecorder {
         self.open_scopes += 1;
     }
 
+    /// Opens a space moved by `by`, and answers where the node stood in the one around it.
+    fn push_move(&mut self, by: Offset) -> Offset {
+        self.seal();
+        self.ops.push(FragmentOp::PushMove(by));
+        self.open_scopes += 1;
+        let stood = self.origin;
+        self.origin = stood - by;
+        stood
+    }
+
+    /// Closes the space [`Self::push_move`] opened, where it answered `stood`.
+    fn pop_move(&mut self, stood: Offset) {
+        self.pop_scope();
+        self.origin = stood;
+    }
+
     /// Closes the innermost scope. A clip that nothing was recorded in leaves no operation: it would
     /// cut nothing, and still be a layer.
     fn pop_scope(&mut self) {
@@ -706,6 +731,11 @@ impl FragmentRecorder {
         } else {
             self.ops.push(FragmentOp::Children(index..index + 1));
         }
+    }
+
+    fn child_in_own_space(&mut self, index: usize) {
+        self.seal();
+        self.ops.push(FragmentOp::ChildInOwnSpace(index));
     }
 
     /// Finishes recording, sealing any open run.
@@ -1168,6 +1198,29 @@ impl<'a, A: Arity> PaintContext<'a, A> {
         self.rec.pop_scope();
     }
 
+    /// Paints everything recorded inside `f` where it would stand without this, in a space that
+    /// has moved by `by`: under one layer that holds `by`, and with none of it in the recordings.
+    ///
+    /// For content that scrolls. A child that stands still in the space keeps its recording from
+    /// one paint to the next, however far the space moved between them, and only the layer
+    /// changes (ADR-0622). A child that stands still in this node's own space, as a pinned header
+    /// does, moves in that one, and is painted again but for what is painted in a space of its own
+    /// ([`Self::paint_child_in_own_space`]).
+    ///
+    /// A painter that sets or reads the whole matrix of its canvas finds the place its node has in
+    /// the space there, not the one in the window.
+    pub fn in_moved_space(&mut self, by: Offset, f: impl FnOnce(&mut Self)) {
+        // Nothing stands elsewhere in a space that has not moved, so the first move of it keeps
+        // the recordings too.
+        if by == Offset::ZERO || !by.is_finite() {
+            f(self);
+            return;
+        }
+        let stood = self.rec.push_move(by);
+        f(self);
+        self.rec.pop_move(stood);
+    }
+
     /// Composites the recorded content, child markers and repaint boundaries
     /// included, as one group. One whose composite is the identity needs no layer.
     pub fn with_opacity(&mut self, opacity: PaintOpacity, f: impl FnOnce(&mut Self)) {
@@ -1201,6 +1254,23 @@ impl PaintContext<'_, Single> {
             self.rec.child(0, Some(offset));
         }
     }
+
+    /// Splices the single child at its laid-out offset, in a space of its own: one transform layer
+    /// holds its place, and none of it is in the recordings.
+    ///
+    /// For a child that moves in the space it is painted in while it stays as it is: what a sliver
+    /// keeps at the edge of a viewport moves against the content the viewport scrolls. The child
+    /// keeps its recording wherever it moves, and only the layer changes (ADR-0622 §5). It costs a
+    /// layer, so a child that moves with its siblings is better in a space with them.
+    ///
+    /// A repaint boundary and a child under a transform its parent gives have a layer of their own that
+    /// holds the place, and a child at the origin has none to hold: those are painted as by
+    /// [`Self::paint_child`].
+    pub fn paint_child_in_own_space(&mut self) {
+        if self.child_count > 0 {
+            self.rec.child_in_own_space(0);
+        }
+    }
 }
 
 impl PaintContext<'_, Optional> {
@@ -1224,6 +1294,14 @@ impl PaintContext<'_, Variable> {
     pub fn paint_child_at(&mut self, index: usize, offset: Offset) {
         if index < self.child_count {
             self.rec.child(index, Some(offset));
+        }
+    }
+
+    /// Splices child `index` at its laid-out offset, in a space of its own: see
+    /// [`PaintContext::<Single>::paint_child_in_own_space`](PaintContext::paint_child_in_own_space).
+    pub fn paint_child_in_own_space(&mut self, index: usize) {
+        if index < self.child_count {
+            self.rec.child_in_own_space(index);
         }
     }
 
@@ -1311,9 +1389,12 @@ mod tests {
                 FragmentOp::Unplaced => "unplaced",
                 FragmentOp::Measured(_) => "measured",
                 FragmentOp::Unmeasured => "unmeasured",
-                FragmentOp::Children(_) | FragmentOp::ChildAt { .. } => "child",
+                FragmentOp::Children(_)
+                | FragmentOp::ChildAt { .. }
+                | FragmentOp::ChildInOwnSpace(_) => "child",
                 FragmentOp::Push(_) => "push",
                 FragmentOp::PushTransform(_) => "push_transform",
+                FragmentOp::PushMove(_) => "push_move",
                 FragmentOp::Pop => "pop",
             })
             .collect();

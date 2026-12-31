@@ -342,6 +342,48 @@ fn an_optimized_agent_build_turns_on_the_driver_feature_and_a_debug_one_needs_no
     }
 }
 
+/// A `flui run --agent` of a test, which ends as a supervisor ends it, a failed test's too: a run that is
+/// killed cannot stop the app it started.
+#[cfg(unix)]
+struct Run(Child);
+
+#[cfg(unix)]
+impl Run {
+    /// Asks the run to end, and waits until it did.
+    fn end(mut self) {
+        let is_ended = self.stop();
+        assert!(is_ended, "`SIGTERM` ends the run");
+    }
+
+    /// Whether the run ended within the time it has to stop its app.
+    fn stop(&mut self) -> bool {
+        use rustix::process::{Pid, Signal, kill_process};
+        use std::time::{Duration, Instant};
+
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = kill_process(Pid::from_child(&self.0), Signal::TERM);
+        }
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while matches!(self.0.try_wait(), Ok(None)) {
+            if Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Run {
+    fn drop(&mut self) {
+        if !self.stop() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
 /// `app_reload` reaches the `flui run --agent` that started the app, at the run endpoint its
 /// session file names (ADR-0401): a reload of the build the app runs leaves it running, a save
 /// restarts it once on the executable its build wrote, and a reload of a broken build
@@ -356,7 +398,7 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
     let tmp = TempDir::new().unwrap();
     let app = fixture(tmp.path(), "flui");
     let target = tmp.path().join("target");
-    let mut run = flui()
+    let mut run = Run(flui()
         .current_dir(&app)
         .env("CARGO_TARGET_DIR", &target)
         .env("CARGO_NET_OFFLINE", "true")
@@ -366,8 +408,8 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .unwrap();
-    let stdout = run.stdout.take().unwrap();
+        .unwrap());
+    let stdout = run.0.stdout.take().unwrap();
     let (sender, events) = mpsc::channel::<Value>();
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
@@ -540,10 +582,11 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
     let report = reloaded(&mut mcp);
     assert_eq!(report["outcome"], restarted, "{report}");
     let (_, seen) = until_reload();
-    assert!(
-        seen.iter().any(|event| event["event"] == "run.app.start"),
-        "the reload started the app again"
-    );
+    let started = seen
+        .iter()
+        .find(|event| event["event"] == "run.app.start")
+        .expect("the reload started the app again");
+    let started = started["pid"].as_i64().expect("its process");
 
     // A call that acts, which is never sent twice, reaches the restarted app, not the dead
     // connection to the one the reload stopped: the fixture answers `clock.set` with its own
@@ -582,8 +625,13 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
     );
 
     mcp.finish();
-    run.kill().unwrap();
-    run.wait().unwrap();
+    run.end();
+    let pid = rustix::process::Pid::from_raw(i32::try_from(started).unwrap()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rustix::process::test_kill_process(pid).is_ok() {
+        assert!(Instant::now() < deadline, "the app outlived its run");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// An app that aborts leaves its exit and its standard error with the `flui run --agent` that
@@ -613,15 +661,15 @@ fn an_aborted_apps_exit_and_panic_are_read_through_the_run() {
         if json {
             run.arg("--json");
         }
-        let mut run = run
+        let mut run = Run(run
             .args(["run", "--agent", "--no-build-overlay"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .unwrap();
-        let mut stdout = run.stdout.take().unwrap();
-        let mut stderr = run.stderr.take().unwrap();
+            .unwrap());
+        let mut stdout = run.0.stdout.take().unwrap();
+        let mut stderr = run.0.stderr.take().unwrap();
         let printed = std::thread::spawn(move || {
             let mut text = String::new();
             let _ = stdout.read_to_string(&mut text);
@@ -679,8 +727,7 @@ fn an_aborted_apps_exit_and_panic_are_read_through_the_run() {
         }
 
         mcp.finish();
-        run.kill().unwrap();
-        run.wait().unwrap();
+        run.end();
         let (printed, written) = (printed.join().unwrap(), written.join().unwrap());
         if json {
             let forwarded = printed.lines().any(|line| {

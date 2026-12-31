@@ -156,17 +156,17 @@ fn miscovered(what: &str, map: Map, picture: Rect<f64>, pixels: &[[u8; 4]]) -> O
 /// Red-check: `ImageQuad::drawn` returning `exact` leaves whole pixels at every side; `part` and
 /// `on_outline` answering `ALL` open seams between the parts.
 /// ```diff
-/// src/record/batches/images/quad.rs
+/// src/record/image_quad.rs
 /// -        if smooth == SmoothSides::NONE {
 /// +        if true {
 /// ```
 /// ```diff
-/// src/record/batches/images/quad.rs
+/// src/record/image_quad.rs
 /// -            smooth: self.smooth.and(outline),
 /// +            smooth: SmoothSides::ALL,
 /// ```
 /// ```diff
-/// src/record/batches/images/quad.rs
+/// src/record/image_quad.rs
 /// -            left: part.left() <= whole.left(),
 /// -            top: part.top() <= whole.top(),
 /// -            right: part.right() >= whole.right(),

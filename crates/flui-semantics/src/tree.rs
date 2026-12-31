@@ -929,6 +929,16 @@ impl SemanticsTree {
         }
     }
 
+    /// Says that `rect` is what the clips above `id` leave of it, in its own space
+    /// ([`SemanticsNode::set_shown_rect`]); the rect it already has changes nothing.
+    pub fn set_shown_rect(&mut self, id: SemanticsId, rect: Rect<f64>) {
+        if self.get(id).is_some_and(|node| node.rect() != rect)
+            && let Some(node) = self.node_mut_internal(id)
+        {
+            node.set_shown_rect(rect);
+        }
+    }
+
     // ========== Replacing a tree around the subtrees it keeps ==========
 
     /// Takes out every node the root reaches but `kept` and what lies below them,

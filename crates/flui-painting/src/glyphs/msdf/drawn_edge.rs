@@ -42,7 +42,8 @@ fn way_to(chords: &[(Point, Point)], at: Point) -> f32 {
 /// How far from the outline, in texels of the canonical size, the field draws a point on the wrong
 /// side of it: 0 for a field that is right everywhere.
 fn stray(outline: &OutlineBuf) -> f32 {
-    let image = generate_msdf(outline, FieldFineness::FourTimes).expect("the outline fits a field");
+    let image =
+        generate_msdf(outline, FieldFineness::FourTimes, 0.0).expect("the outline fits a field");
     let texels = image.data().as_chunks::<4>().0;
     let (width, height) = (image.width() as usize, image.height() as usize);
     let finer = fineness_of(&image).texels() as f32;
@@ -170,7 +171,7 @@ fn contours_that_cross_are_one_shape() {
     let strays = stray(&plus);
     assert!(strays < 0.4, "the plus strays {strays} texels");
 
-    let image = generate_msdf(&plus, FieldFineness::FourTimes).expect("the plus fits a field");
+    let image = generate_msdf(&plus, FieldFineness::FourTimes, 0.0).expect("the plus fits a field");
     let texels = image.data().as_chunks::<4>().0;
     for (x, y) in [(14, 20), (20, 14), (25, 20), (20, 25)] {
         let row = usize::try_from(image.top() - 1 - y).expect("a row of the field");
@@ -292,7 +293,8 @@ fn an_outline_of_many_curves_is_still_drawn() {
     }
     assert!(flattened(&outline, CHORD_ERROR).is_none());
     assert!(
-        generate_msdf(&outline, FieldFineness::FourTimes).is_some_and(|field| field.width() > 0)
+        generate_msdf(&outline, FieldFineness::FourTimes, 0.0)
+            .is_some_and(|field| field.width() > 0)
     );
 }
 
@@ -378,8 +380,8 @@ fn a_thin_letter_is_drawn_along_its_outline() {
         (0.4, FieldFineness::FourTimes),
     ] {
         for (name, letter) in thin_letters(thick) {
-            let image =
-                generate_msdf(&letter, FieldFineness::FourTimes).expect("the letter fits a field");
+            let image = generate_msdf(&letter, FieldFineness::FourTimes, 0.0)
+                .expect("the letter fits a field");
             assert_eq!(
                 fineness_of(&image),
                 fineness,
@@ -411,7 +413,8 @@ fn a_hairline_in_a_heavy_letter_is_held_to_its_outline() {
     ] {
         bar(&mut heavy, part);
     }
-    let field = generate_msdf(&heavy, FieldFineness::FourTimes).expect("the letter fits a field");
+    let field =
+        generate_msdf(&heavy, FieldFineness::FourTimes, 0.0).expect("the letter fits a field");
     assert_ne!(fineness_of(&field), FieldFineness::Once);
     assert!(stray(&heavy) < 0.1, "the hairline strays {}", stray(&heavy));
 
@@ -420,7 +423,8 @@ fn a_hairline_in_a_heavy_letter_is_held_to_its_outline() {
         let (left, bottom) = (f32::from(col) * 10.0, f32::from(row) * 10.0);
         bar(&mut squares, [left, bottom, left + 10.0, bottom + 10.0]);
     }
-    let field = generate_msdf(&squares, FieldFineness::FourTimes).expect("the squares fit a field");
+    let field =
+        generate_msdf(&squares, FieldFineness::FourTimes, 0.0).expect("the squares fit a field");
     assert_eq!(fineness_of(&field), FieldFineness::Once);
 }
 
@@ -441,7 +445,7 @@ fn a_letter_far_from_the_origin_is_read_inside_its_field() {
             let top = 67_108_864.0 + past;
             bar(&mut far, [0.0, top - side, side, top]);
             assert!(
-                generate_msdf(&far, FieldFineness::FourTimes).is_some(),
+                generate_msdf(&far, FieldFineness::FourTimes, 0.0).is_some(),
                 "{side} texels at {top}"
             );
         }

@@ -84,11 +84,62 @@ pub(crate) fn place_contents(
             DrawItem::PathShadow(shadow) => order.shadow(shadow),
             DrawItem::Backdrop(pane) => order.pane(pane),
             DrawItem::Spatial(op) => order.spatial(op),
-            other @ DrawItem::AdvancedShape(_) => order.apart(other),
         }
     }
     order.end(tail);
     pool.moved = part;
+    let end = items.len();
+    items.extend(after);
+    end
+}
+
+/// [`place_contents`] with nothing joined: each content is drawn where it stands, in passes of its own, and shown by
+/// a segment that holds its quads alone.
+#[cfg(all(test, feature = "testing"))]
+pub(crate) fn place_apart(
+    items: &mut Vec<DrawItem>,
+    held: Range<usize>,
+    on: Onto,
+    pool: &mut SegmentPool,
+    next: &mut u32,
+) -> usize {
+    let after = items.split_off(held.end);
+    for mut item in items.split_off(held.start) {
+        let quads = match &item {
+            DrawItem::OpacityLayer(layer) => layer.placed_quads(on),
+            DrawItem::Filter(filter) => filter.placed_quads(on),
+            DrawItem::PathShadow(shadow) => shadow.placed_quads(on),
+            DrawItem::Spatial(op) => op.placed_quads(on),
+            DrawItem::Segment(_) | DrawItem::Backdrop(_) => None,
+        };
+        let Some(quads) = quads else {
+            items.push(item);
+            continue;
+        };
+        let content = ShownContent(*next);
+        *next += 1;
+        match &mut item {
+            DrawItem::OpacityLayer(layer) => layer.shown_as.push(content),
+            DrawItem::Filter(filter) => filter.shown_as = Some(content),
+            DrawItem::PathShadow(shadow) => {
+                shadow.shown_as = Some(ShownShadow {
+                    content,
+                    sheet: content,
+                    output: quads.first().map(|quad| quad.output),
+                });
+            }
+            DrawItem::Spatial(op) => op.shown_as = Some(content),
+            DrawItem::Segment(_) | DrawItem::Backdrop(_) => {}
+        }
+        items.push(item);
+        if quads.is_empty() {
+            continue;
+        }
+        let mut segment = pool.successor(crate::record::budget::RecordingBudget::default_frame());
+        let is_shown = segment.show_contents(&[ShownQuads { content, quads }], false);
+        assert!(is_shown, "an empty segment has room for one content");
+        items.push(DrawItem::Segment(segment.seal_boxed()));
+    }
     let end = items.len();
     items.extend(after);
     end
@@ -243,7 +294,7 @@ impl Order<'_> {
             self.apart(DrawItem::Filter(filter));
             return;
         };
-        filter.color_in_its_quad(&mut quads);
+        filter.color_in_its_quad(&mut quads, self.on.past_one);
         let content = self.number();
         filter.shown_as = Some(content);
         let area = |(width, height): (u32, u32)| f64::from(width) * f64::from(height);
@@ -313,7 +364,7 @@ impl Order<'_> {
     }
 
     /// A 3D scene, or a group of cards, is drawn in passes of its own, and its picture is shown like a layer.
-    /// One on whole pixels that shows none of them is not drawn, and what its surfaces failed to record goes unreported.
+    /// One that shows no pixel is not drawn, and what its surfaces failed to record goes unreported.
     fn spatial(&mut self, mut op: SpatialOp) {
         let Some(quads) = op.placed_quads(self.on) else {
             self.apart(DrawItem::Spatial(op));

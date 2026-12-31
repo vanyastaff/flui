@@ -1,18 +1,12 @@
 //! `Carousel` on the keyline model: checked layouts, items masked between keylines, taps that
 //! land only where an item shows, the controller's index and moves, `KeylineSnap`, and
 //! autoplay with its pause rules.
-//!
-//! Three tests keep the widget harness for a read or verb the Tester lacks (the `lay_out` entry of
-//! `docs/gaps.md`): `items_are_numbered_and_scroll_actions_stop_at_the_ends` reads each item's
-//! position in its set, `the_pause_control_is_a_labelled_button_that_toggles` reads the order of
-//! the tree's nodes and sends a node an action, and
-//! `the_screen_reader_entering_the_carousel_pauses_autoplay` moves the assistive focus.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::{MotionOverride, Vsync};
+use flui_animation::MotionOverride;
 use flui_foundation::geometry::Size;
 use flui_objects::CarouselGeometry;
 use flui_objects::{CarouselLayout, CarouselLayoutError};
@@ -25,15 +19,11 @@ use flui_testing::a11y::{Action, ActionRequest, NodeId, TreeId};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
 use flui_testing::scenario::{Tester, find};
-use flui_view::ViewExt;
-use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
 use flui_widgets::{
     Carousel, CarouselAutoplay, CarouselAutoplayError, CarouselController, CarouselItemScope,
     ColoredBox, GestureDetector, KeylineSnap, Semantics,
 };
-
-use crate::common::{LaidOut, lay_out_animated, tight};
 
 const WIDTH: f64 = 360.0;
 const HEIGHT: f64 = 200.0;
@@ -78,26 +68,18 @@ fn mount(view: impl IntoView) -> Tester {
     Tester::mount(Constrain::tight(Size::new(WIDTH, HEIGHT)).child(view))
 }
 
-fn mount_laid(view: impl IntoView) -> LaidOut {
-    let vsync = Vsync::new();
-    let tree = VsyncScope::new(vsync.clone(), view).boxed();
-    let mut laid = lay_out_animated(tree, tight(WIDTH, HEIGHT), vsync);
-    laid.tick();
-    laid
-}
-
-fn settle_laid(laid: &mut LaidOut) {
+fn settle(t: &mut Tester) {
     for _ in 0..120 {
-        laid.pump_for(Duration::from_millis(16));
+        t.pump_for(Duration::from_millis(16));
     }
 }
 
 /// Runs `span` of frames a quarter second apart.
-fn run_for_laid(laid: &mut LaidOut, span: Duration) {
+fn run_for(t: &mut Tester, span: Duration) {
     let frame = Duration::from_millis(250);
     let mut run = Duration::ZERO;
     while run < span {
-        laid.pump_for(frame);
+        t.pump_for(frame);
         run += frame;
     }
 }
@@ -508,24 +490,24 @@ fn labelled(count: usize) -> Carousel {
     .semantic_label("Photos")
 }
 
-fn act(laid: &mut LaidOut, node: NodeId, action: Action) {
-    laid.invoke_semantics_action(ActionRequest {
-        action,
-        target_tree: TreeId::ROOT,
-        target_node: node,
-        data: None,
-    })
-    .expect("the request resolves");
-    settle_laid(laid);
+fn act(t: &mut Tester, node: NodeId, action: Action) {
+    t.platform()
+        .accessibility_action(ActionRequest {
+            action,
+            target_tree: TreeId::ROOT,
+            target_node: node,
+            data: None,
+        })
+        .expect("the request resolves");
+    settle(t);
 }
 
 #[test]
 fn items_are_numbered_and_scroll_actions_stop_at_the_ends() {
     let controller = CarouselController::new();
-    let mut laid = mount_laid(labelled(5).controller(controller.clone()));
-    laid.enable_semantics();
-    laid.tick();
-    let tree = laid.a11y_tree().expect("published semantics");
+    let mut t = mount(labelled(5).controller(controller.clone()));
+    t.pump();
+    let tree = t.platform().accessibility_tree();
     for index in 0..3 {
         let item = tree
             .find_by_label(&format!("item {index}"))
@@ -541,27 +523,27 @@ fn items_are_numbered_and_scroll_actions_stop_at_the_ends() {
     assert!(view.supports_action(Action::ScrollRight));
 
     controller.jump_to_item(4).expect("no build is running");
-    laid.tick();
-    let tree = laid.a11y_tree().expect("republished semantics");
+    t.pump();
+    let tree = t.platform().accessibility_tree();
     let view = tree.find_by_label("Photos").expect("the scroll view");
     assert!(view.supports_action(Action::ScrollLeft));
     assert!(
         !view.supports_action(Action::ScrollRight),
         "nothing after the last item"
     );
+    t.finish();
 }
 
 #[test]
 fn the_pause_control_is_a_labelled_button_that_toggles() {
     let controller = CarouselController::new();
-    let mut laid = mount_laid(
+    let mut t = mount(
         labelled(5)
             .controller(controller.clone())
             .autoplay(CarouselAutoplay::every(Duration::from_secs(5)).expect("long enough")),
     );
-    laid.enable_semantics();
-    laid.tick();
-    let tree = laid.a11y_tree().expect("published semantics");
+    t.pump();
+    let tree = t.platform().accessibility_tree();
     let button = tree
         .find_by_role_and_label(Role::Button, "Pause autoplay")
         .expect("the pause control is a button");
@@ -574,15 +556,18 @@ fn the_pause_control_is_a_labelled_button_that_toggles() {
     );
     let button = button.id();
 
-    act(&mut laid, button, Action::Click);
+    act(&mut t, button, Action::Click);
     assert!(controller.is_paused());
-    let tree = laid.a11y_tree().expect("republished semantics");
+    let tree = t.platform().accessibility_tree();
     let button = tree
         .find_by_role_and_label(Role::Button, "Resume autoplay")
         .expect("the control now resumes")
         .id();
-    act(&mut laid, button, Action::Click);
+    act(&mut t, button, Action::Click);
     assert!(!controller.is_paused());
+    act(&mut t, button, Action::Click);
+    assert!(controller.is_paused(), "and pauses once more");
+    t.finish();
 }
 
 fn autoplaying(controller: &CarouselController, count: usize) -> Carousel {
@@ -620,22 +605,22 @@ fn input_on_the_carousel_pauses_autoplay_for_good() {
 #[test]
 fn the_screen_reader_entering_the_carousel_pauses_autoplay() {
     let controller = CarouselController::new();
-    let mut laid = mount_laid(autoplaying(&controller, 3));
-    laid.enable_semantics();
-    laid.tick();
-    let item = laid
-        .a11y_tree()
-        .expect("published semantics")
+    let mut t = mount(autoplaying(&controller, 3));
+    t.pump();
+    let item = t
+        .platform()
+        .accessibility_tree()
         .find_by_label("item 0")
         .expect("item 0")
         .id();
 
-    laid.move_assistive_focus(Some(item));
-    laid.tick();
+    t.platform().move_assistive_focus(Some(item));
+    t.pump();
     assert!(controller.is_paused(), "the cursor on an item pauses it");
-    laid.move_assistive_focus(None);
-    run_for_laid(&mut laid, Duration::from_secs(12));
+    t.platform().move_assistive_focus(None);
+    run_for(&mut t, Duration::from_secs(12));
     assert_eq!(controller.index(), Some(0), "leaving does not resume it");
+    t.finish();
 }
 
 #[test]

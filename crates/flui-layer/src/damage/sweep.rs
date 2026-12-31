@@ -76,6 +76,17 @@ impl Sweep {
         }
     }
 
+    /// How many device pixels apart two points of one pixel can lie where the motion is told from: a
+    /// turn has them a diagonal apart, and as many times that as it stretches. A scale is told from its
+    /// largest factor, and one down to a third of that is held. A slide is told from its end.
+    pub(crate) const fn spans(self) -> f64 {
+        match self {
+            Self::Offsets(_) => 0.0,
+            Self::Toward(_) => 3.0,
+            Self::Around { stretch, .. } => std::f64::consts::SQRT_2 * stretch,
+        }
+    }
+
     /// The same motion as the space `matrix` leads to sees it; `None` where it has no bound
     /// there: under a perspective, where an offset is no one distance, and where a number of
     /// it leaves the range of an `f64`.

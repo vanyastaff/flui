@@ -614,8 +614,8 @@ enum Commands {
     ///
     /// Builds the app, starts it and explores it by itself: taps, typing,
     /// scrolling. Prints a score from 0 to 100 and under it the failures with
-    /// the steps that reach them, the steps whose frames ran late with the view
-    /// that took the time, the defects of each screen, and the ways there and
+    /// the steps that reach them, the steps whose frames ran late with what
+    /// took the time, the defects of each screen, and the ways there and
     /// back that leave memory behind each time. Exits 1 when it found a
     /// failure.
     Check {

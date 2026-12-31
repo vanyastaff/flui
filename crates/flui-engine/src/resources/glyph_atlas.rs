@@ -12,7 +12,7 @@
 //! through.
 //!
 //! A rasterizer is trusted to be deterministic, but not to the point of a
-//! GPU validation panic: [`GlyphImage`](flui_painting::glyphs::GlyphImage)
+//! GPU validation panic: [`GlyphImage`]
 //! guarantees valid CPU bitmap storage, and device-sized admission belongs
 //! here.
 //!

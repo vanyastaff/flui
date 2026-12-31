@@ -407,11 +407,26 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
 
         DrawOp::LineMesh { lines, color } => {
             let lines = cmd.payload(*lines);
+            let pattern = (lines.stroke.pattern).map_or_else(String::new, |pattern| {
+                format!(" pattern={:?} every={}", pattern.mark(), pattern.every())
+            });
             DrawCommandSummary {
                 line: format!(
-                    "DrawLineMesh points={} width={:?} color={}",
+                    "DrawLineMesh points={} width={:?}{pattern} color={}",
                     lines.mesh.points().len(),
-                    lines.width,
+                    lines.stroke.width,
+                    hex_color(*color),
+                ),
+            }
+        }
+
+        DrawOp::AreaMesh { areas, color } => {
+            let areas = cmd.payload(*areas);
+            DrawCommandSummary {
+                line: format!(
+                    "DrawAreaMesh triangles={} bounds={} color={}",
+                    areas.outline().triangles().len() / 3,
+                    fmt_rect(areas.bounds()),
                     hex_color(*color),
                 ),
             }
@@ -445,9 +460,18 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             // resizes a span moves no other field in this summary, so
             // omitting them makes such a change invisible to every snapshot.
             let runs = paragraph.describe_spans();
+            let of_run =
+                |run: flui_painting::ShapedRun<'_>| run.synthesis().halo_width(run.font_size());
+            let halo = paragraph.runs().map(of_run).fold(0.0, f32::max);
             DrawCommandSummary {
                 line: format!(
-                    "Paragraph offset=({},{}) {:?} {} lines={} runs=[{}]",
+                    "Paragraph{}{} offset=({},{}) {:?} {} lines={} runs=[{}]",
+                    if paragraph.is_along() { " along" } else { "" },
+                    if halo > 0.0 {
+                        format!(" halo={}", f(halo.into()))
+                    } else {
+                        String::new()
+                    },
                     f(offset.dx),
                     f(offset.dy),
                     paragraph.text(),

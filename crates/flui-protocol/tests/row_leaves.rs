@@ -62,6 +62,7 @@ fn every_row_states_what_it_leaves() {
             "overlay.show_build_status",
             (Leaves::Touches(Hold::Overlay), None),
         ),
+        ("perf.explain", (Leaves::Touches(Hold::Span), None)),
         ("perf.read", (Leaves::Touches(Hold::Span), None)),
         ("perf.start", (Leaves::Makes(Hold::Span), None)),
         ("perf.stop", (Leaves::Touches(Hold::Span), None)),

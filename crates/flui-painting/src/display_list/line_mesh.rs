@@ -1,6 +1,6 @@
-//! Polylines that lie on the GPU, and the width they are drawn in.
+//! Polylines that lie on the GPU, and the width and the pattern they are drawn in.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use flui_foundation::geometry::Rect;
 
@@ -35,7 +35,12 @@ pub struct LineMesh(Arc<Lines>);
 
 struct Lines {
     points: Box<[[f32; 2]]>,
+    /// The triangles of the area the lines go around, of an [`AreaMesh`](super::AreaMesh) alone.
+    triangles: Box<[u32]>,
     bounds: Rect<f64>,
+    /// How far along its line each of the points is, and how long that line is; there once a pattern
+    /// was asked for.
+    lengths: OnceLock<Box<[[f32; 2]]>>,
 }
 
 impl LineMesh {
@@ -56,6 +61,25 @@ impl LineMesh {
     /// The most points a mesh may hold, breaks included.
     pub const MAX_POINTS: usize = 1 << 20;
 
+    /// The mesh of `points` with their marks, whose box is `around`, and of `triangles` between them.
+    fn new(points: Vec<[f32; 2]>, around: Option<[f32; 4]>, triangles: Vec<u32>) -> Self {
+        let bounds = around.map_or(Rect::ZERO, |around| {
+            let [left, top, right, bottom] = around.map(f64::from);
+            Rect::from_ltrb(
+                left,
+                top,
+                right.max(left + Self::THINNEST),
+                bottom.max(top + Self::THINNEST),
+            )
+        });
+        Self(Arc::new(Lines {
+            points: points.into_boxed_slice(),
+            triangles: triangles.into_boxed_slice(),
+            bounds,
+            lengths: OnceLock::new(),
+        }))
+    }
+
     /// Collects the lines of a mesh.
     #[must_use]
     pub fn builder() -> LineMeshBuilder {
@@ -68,6 +92,14 @@ impl LineMesh {
     #[must_use]
     pub fn points(&self) -> &[[f32; 2]] {
         &self.0.points
+    }
+
+    /// Which of [`Self::points`] are the corners of the triangles that fill what the lines go around,
+    /// three each: there are some where the mesh is the [outline](super::AreaMesh::outline) of an
+    /// [`AreaMesh`](super::AreaMesh), and none for any other.
+    #[must_use]
+    pub fn triangles(&self) -> &[u32] {
+        &self.0.triangles
     }
 
     /// The box of the points, without the width; empty for a mesh of no line, and for no other: the
@@ -84,10 +116,33 @@ impl LineMesh {
         self.0.points.is_empty()
     }
 
-    /// The bytes its points take in memory, and once more on the GPU while it is drawn.
+    /// For each of [`Self::points`] how far along its line it stands, and how long that line is; zeros
+    /// for a mark. A [`LinePattern`] is laid by them. They are measured at the first call, which may be on
+    /// the thread that made the mesh, ahead of the first draw.
+    #[must_use]
+    pub fn lengths(&self) -> &[[f32; 2]] {
+        self.0.lengths.get_or_init(|| {
+            let is_mark = |point: &[f32; 2]| point[0] == f32::MAX;
+            let mut lengths = Vec::with_capacity(self.0.points.len());
+            for run in self.0.points.chunk_by(|a, b| !is_mark(a) && !is_mark(b)) {
+                if is_mark(&run[0]) {
+                    lengths.push([0.0; 2]);
+                    continue;
+                }
+                let is_ring = (lengths.len().checked_sub(1))
+                    .is_some_and(|before| self.0.points[before] == Self::RING_BREAK);
+                measure(run, is_ring, &mut lengths);
+            }
+            lengths.into_boxed_slice()
+        })
+    }
+
+    /// The bytes it takes in memory, and once more on the GPU while it is drawn: more once a pattern was
+    /// drawn along it.
     #[must_use]
     pub fn size_bytes(&self) -> usize {
-        size_of_val(&*self.0.points)
+        let lengths = (self.0.lengths.get()).map_or(0, |lengths| size_of_val(&**lengths));
+        size_of_val(&*self.0.points) + size_of_val(&*self.0.triangles) + lengths
     }
 
     /// Which mesh this is, among those that are held.
@@ -100,6 +155,26 @@ impl LineMesh {
     #[must_use]
     pub fn downgrade(&self) -> WeakLineMesh {
         WeakLineMesh(Arc::downgrade(&self.0))
+    }
+}
+
+/// Adds how far along their line the points of `run` stand, and how long the line is. A ring is measured
+/// from its second entry, since the first is its last point, to the one before the last, which is where it
+/// began.
+fn measure(run: &[[f32; 2]], is_ring: bool, lengths: &mut Vec<[f32; 2]>) {
+    let step = |pair: &[[f32; 2]]| {
+        let [dx, dy] = [0, 1].map(|axis| f64::from(pair[1][axis]) - f64::from(pair[0][axis]));
+        dx.hypot(dy)
+    };
+    let outside = usize::from(is_ring);
+    let line = &run[outside..run.len() - outside];
+    let long = line.windows(2).map(step).sum::<f64>();
+    // Counted down before the first point of a ring, and past the length after its last.
+    let mut at = if is_ring { -step(&run[..2]) } else { 0.0 };
+    lengths.push([at as f32, long as f32]);
+    for pair in run.windows(2) {
+        at += step(pair);
+        lengths.push([at as f32, long as f32]);
     }
 }
 
@@ -210,6 +285,40 @@ impl LineMeshBuilder {
         self
     }
 
+    /// Adds `point` to a line that is put together piece by piece, which ends with it where
+    /// `is_last`, and answers where it is among the points. A line of one point is not drawn. The
+    /// caller ends the last line, and asks for nothing else before.
+    pub(super) fn piece(&mut self, point: [f32; 2], is_last: bool) -> u32 {
+        if self.points.is_empty() || self.points.last() == Some(&LineMesh::RING_BREAK) {
+            self.points.push(LineMesh::BREAK);
+        }
+        let at = self.points.len() as u32;
+        self.points.push(point);
+        self.reach(point);
+        if is_last {
+            self.points.push(LineMesh::BREAK);
+        }
+        at
+    }
+
+    /// Puts `point` into the box of the points.
+    fn reach(&mut self, [x, y]: [f32; 2]) {
+        let [left, top, right, bottom] = self.around.unwrap_or([x, y, x, y]);
+        self.around = Some([left.min(x), top.min(y), right.max(x), bottom.max(y)]);
+    }
+
+    /// How many points there are, with the marks and copies between them.
+    pub(super) const fn len(&self) -> usize {
+        self.points.len()
+    }
+
+    /// The mesh of the lines added, none of them refused, and of `triangles` between their points,
+    /// which leaves the builder with none.
+    pub(super) fn finish_with(&mut self, triangles: Vec<u32>) -> LineMesh {
+        let Self { points, around, .. } = std::mem::take(self);
+        LineMesh::new(points, around, triangles)
+    }
+
     /// The mesh of the lines added, which leaves the builder with none.
     ///
     /// # Errors
@@ -228,19 +337,7 @@ impl LineMeshBuilder {
         if points.len() > LineMesh::MAX_POINTS {
             return Err(LineMeshError::TooManyPoints);
         }
-        let bounds = around.map_or(Rect::ZERO, |around| {
-            let [left, top, right, bottom] = around.map(f64::from);
-            Rect::from_ltrb(
-                left,
-                top,
-                right.max(left + LineMesh::THINNEST),
-                bottom.max(top + LineMesh::THINNEST),
-            )
-        });
-        Ok(LineMesh(Arc::new(Lines {
-            points: points.into_boxed_slice(),
-            bounds,
-        })))
+        Ok(LineMesh::new(points, around, Vec::new()))
     }
 
     /// Puts `points` after `mark`, each that stands where the one before it does left out, and
@@ -279,9 +376,7 @@ impl LineMeshBuilder {
                 continue;
             }
             lines.points.push(point);
-            let [x, y] = point;
-            let [left, top, right, bottom] = lines.around.unwrap_or([x, y, x, y]);
-            lines.around = Some([left.min(x), top.min(y), right.max(x), bottom.max(y)]);
+            lines.reach(point);
         }
         let count = lines.points.len() - first;
         added.is_kept = count > 0 && added.lines.refused.is_none();
@@ -324,6 +419,15 @@ pub enum LineWidth {
 }
 
 impl LineWidth {
+    /// Lines this wide, drawn by `pattern`.
+    #[must_use]
+    pub const fn patterned(self, pattern: LinePattern) -> LineStroke {
+        LineStroke {
+            width: self,
+            pattern: Some(pattern),
+        }
+    }
+
     /// The width in physical pixels where the drawing is shown at `scale`: of a transform that
     /// stretches one axis more than the other, the lesser of the two scales, so that no line is
     /// drawn past what [`Self::local_reach`] says of it.
@@ -447,20 +551,151 @@ pub enum WidthStopsError {
     NotAWidth(usize),
 }
 
-/// Lines and the width [`DrawOp::LineMesh`](super::DrawOp::LineMesh) draws them in.
+/// How [`Canvas::draw_line_mesh`](crate::Canvas::draw_line_mesh) draws its lines: how wide, and whole or
+/// by a pattern. A [`LineWidth`] alone is a whole line.
+///
+/// ```
+/// use flui_painting::{Canvas, LineMesh, LinePattern, LineWidth, styling::Color};
+///
+/// let path = LineMesh::builder().line([[0.0, 0.0], [90.0, 0.0]]).finish()?;
+/// let mut canvas = Canvas::new();
+/// canvas.draw_line_mesh(
+///     &path,
+///     LineWidth::Physical(2.0).patterned(LinePattern::dashes(4.0, 2.0)?),
+///     Color::BLACK,
+/// );
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct LineStroke {
+    /// How wide the lines are.
+    pub width: LineWidth,
+    /// What is drawn along them, or none for whole lines.
+    pub pattern: Option<LinePattern>,
+}
+
+impl From<LineWidth> for LineStroke {
+    fn from(width: LineWidth) -> Self {
+        Self {
+            width,
+            pattern: None,
+        }
+    }
+}
+
+/// What is drawn again and again along a line in place of the whole of it.
+///
+/// Its lengths are in widths of the line, and one narrower than a physical pixel counts as a pixel wide.
+/// They are lengths on the screen, so the drawing scaled up shows more of the pattern and not a longer
+/// one; under a transform that stretches one axis more than the other they are those of the lesser scale.
+///
+/// A line holds a whole number of patterns, each longer or shorter than asked by as much as that takes. It
+/// begins and ends in the middle of a dash, so the pieces of one cut in two, as at the edge of a tile, meet in a
+/// whole dash, and a ring closes. A line shorter than half a pattern is a whole line of
+/// dashes, or has no arrow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinePattern {
+    every: f64,
+    mark: LineMark,
+}
+
+/// What a [`LinePattern`] repeats.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum LineMark {
+    /// A piece of the line this many widths long, cut square.
+    Dash(f64),
+    /// An arrow the way the line goes, as high as the line is wide and twice as long.
+    Arrow,
+    /// An arrow the other way.
+    ArrowBack,
+}
+
+impl LinePattern {
+    /// The least [`Self::every`] of arrows: they are 2 widths long, and a line that holds one is half of this at
+    /// the least.
+    pub const CLOSEST_ARROWS: f64 = 4.0;
+
+    /// Pieces of the line `on` widths long, with `off` widths of nothing between them.
+    ///
+    /// # Errors
+    ///
+    /// Either is not a finite number above zero.
+    pub fn dashes(on: f64, off: f64) -> Result<Self, LinePatternError> {
+        let is_length = |length: f64| length > 0.0 && length.is_finite();
+        if !is_length(on) || !is_length(off) || !(on + off).is_finite() {
+            return Err(LinePatternError);
+        }
+        Ok(Self {
+            every: on + off,
+            mark: LineMark::Dash(on),
+        })
+    }
+
+    /// Arrows the way the line goes, `every` so many widths, the first and the last half as far from the
+    /// ends.
+    ///
+    /// # Errors
+    ///
+    /// They would stand closer than [`Self::CLOSEST_ARROWS`], or `every` is not finite.
+    pub fn arrows(every: f64) -> Result<Self, LinePatternError> {
+        if !(every >= Self::CLOSEST_ARROWS && every.is_finite()) {
+            return Err(LinePatternError);
+        }
+        Ok(Self {
+            every,
+            mark: LineMark::Arrow,
+        })
+    }
+
+    /// The pattern of a line that goes the other way: its arrows point back, and dashes are the same.
+    #[must_use]
+    pub const fn backwards(mut self) -> Self {
+        self.mark = match self.mark {
+            LineMark::Arrow => LineMark::ArrowBack,
+            LineMark::ArrowBack => LineMark::Arrow,
+            LineMark::Dash(on) => LineMark::Dash(on),
+        };
+        self
+    }
+
+    /// How many widths of the line there are from one mark to the next.
+    #[must_use]
+    pub const fn every(&self) -> f64 {
+        self.every
+    }
+
+    /// What is repeated.
+    #[must_use]
+    pub const fn mark(&self) -> LineMark {
+        self.mark
+    }
+}
+
+/// Why a [`LinePattern`] was not made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("a length of a line's pattern is not finite, not above zero, or too short for its arrows")]
+#[non_exhaustive]
+pub struct LinePatternError;
+
+/// Lines and how [`DrawOp::LineMesh`](super::DrawOp::LineMesh) draws them.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct DrawnLines {
     /// The lines.
     pub mesh: LineMesh,
-    /// How wide they are.
-    pub width: LineWidth,
+    /// How they are drawn.
+    pub stroke: LineStroke,
 }
 
 impl DrawnLines {
-    /// `mesh` drawn as wide as `width`.
+    /// `mesh` drawn by `stroke`.
     #[must_use]
-    pub const fn new(mesh: LineMesh, width: LineWidth) -> Self {
-        Self { mesh, width }
+    pub fn new(mesh: LineMesh, stroke: impl Into<LineStroke>) -> Self {
+        Self {
+            mesh,
+            stroke: stroke.into(),
+        }
     }
 }
