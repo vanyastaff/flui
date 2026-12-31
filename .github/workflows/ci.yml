@@ -713,7 +713,24 @@ jobs:
         | (binary_id(flui::facade_it)
         & test(/^(composited_layer_update_readback::|focus_ring_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/))
       GPU_VULKAN_ONLY: binary_id(flui-engine::engine_it) & test(/^thin_shape_coverage::/)
+      # What the wide lane runs of `GPU_SUITES | GPU_VULKAN_ONLY` to keep `workspace-1` under its
+      # 20-minute median (docs/testing.md): every unit test of flui-engine outside the readback and
+      # pipeline-key-space suites, with `random_scenes`, `painter_warm_path_allocation`, one window
+      # presentation and one facade readback; the full lane runs the whole set every four hours.
+      GPU_WIDE: >-
+        (binary_id(flui-engine)
+        & (not test(/^(tests|painter::tests|gpu_context::warm_up_tests|replay::pipeline_deferred::tests)::/)
+        | test(/^tests::random_scenes::/)))
+        | binary_id(flui-engine::painter_warm_path_allocation)
+        | (binary_id(flui-engine::engine_it)
+        & test(=window_present::a_window_shows_each_frame_it_presents_after_it_is_told_of_it))
+        | (binary_id(flui::facade_it) & test(/^composited_layer_update_readback::/))
       GOLDENS: binary_id(flui-engine::golden) | binary_id(flui::golden) | binary_id(flui-showcase::showcase_it)
+      # The domain goldens and the facade's root cases on a pull request; the primitive matrices,
+      # the catalog sheets and the showcase pictures run in the full lane.
+      GOLDENS_WIDE: >-
+        (binary_id(flui-engine::golden) & not test(/^(matrix|breaks)::/))
+        | (binary_id(flui::golden) & not test(/^(crossing_planes_readback|cupertino_sheets|material_sheets)::/))
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -966,13 +983,18 @@ jobs:
       - name: GPU readbacks on Vulkan
         if: ${{ !cancelled() && matrix.part == 'workspace-1' }}
         env:
+          LANE: ${{ needs.plan.outputs.lane }}
           WGPU_BACKEND: vulkan
           FLUI_READBACK_DUMP_DIR: ${{ runner.temp }}/readback-frames/vulkan
         run: |
+          suites=$GPU_WIDE
+          if [ "$LANE" = full ]; then
+            suites="$GPU_SUITES | $GPU_VULKAN_ONLY"
+          fi
           # shellcheck disable=SC2086 # a list of flags
           cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast \
             $TEST_TARGETS --features "$TEST_FEATURES" --run-ignored all \
-            -E "$GPU_SUITES | $GPU_VULKAN_ONLY"
+            -E "$suites"
 
       # The goldens on the canonical adapter of ADR-0400 §6: lavapipe
       # on Vulkan with one rasteriser thread and a 256-bit vector width, held
@@ -989,15 +1011,20 @@ jobs:
       - name: Goldens on lavapipe
         if: ${{ !cancelled() && matrix.part == 'workspace-1' }}
         env:
+          LANE: ${{ needs.plan.outputs.lane }}
           FLUI_REQUIRE_GOLDENS: "1"
           WGPU_BACKEND: vulkan
           LP_NUM_THREADS: "1"
           LP_NATIVE_VECTOR_WIDTH: "256"
           FLUI_READBACK_DUMP_DIR: ${{ runner.temp }}/readback-frames/goldens
         run: |
+          goldens=$GOLDENS_WIDE
+          if [ "$LANE" = full ]; then
+            goldens=$GOLDENS
+          fi
           # shellcheck disable=SC2086 # a list of flags
           cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast \
-            $TEST_TARGETS --features "$TEST_FEATURES" -E "$GOLDENS" --test-threads 1
+            $TEST_TARGETS --features "$TEST_FEATURES" -E "$goldens" --test-threads 1
 
       - name: GPU readbacks on GL
         if: ${{ !cancelled() && needs.plan.outputs.lane == 'full' && matrix.part == 'workspace-1' }}
