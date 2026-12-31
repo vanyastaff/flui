@@ -55,7 +55,7 @@ pub(crate) fn tab(t: &mut Tester) -> bool {
 /// answering, and by the tests still on the widget harness.
 pub(crate) mod to_manager {
     use flui_interaction::focus::FocusManager;
-    use flui_platform::input::keyboard::{Key, KeyPress, KeyState, NamedKey};
+    use flui_platform::input::keyboard::{Key, KeyPress, KeyState};
 
     use super::key;
 
@@ -65,10 +65,5 @@ pub(crate) mod to_manager {
         let taken = manager.dispatch_key_event(&down).is_handled();
         let _ = manager.dispatch_key_event(&key(KeyState::Up, pressed.clone()));
         taken
-    }
-
-    /// Tab, as a key-down and its release.
-    pub(crate) fn tab(manager: &FocusManager) -> bool {
-        press(manager, &Key::Named(NamedKey::Tab))
     }
 }
