@@ -681,6 +681,7 @@ impl PipelineOwner {
         let layout_successes = arena.take_layout_successes();
         let dry_cache_invalidations = arena.take_dry_cache_invalidations();
         let mut laid_out = arena.take_laid_out();
+        let few_laid_out = arena.take_few_laid_out();
         let laid_out_count = arena.take_laid_out_count();
         let acquired_count = arena.take_acquired_count();
         let walk_degraded = arena.degraded();
@@ -781,16 +782,19 @@ impl PipelineOwner {
         // else: the accessibility tree would go on describing where the content
         // used to be.
         //
-        // ONE entry, on the dirty root, not one per laid-out node: each of the
-        // others advanced its layout generation, which the semantics pass compares
-        // before it keeps a subtree. A session with no accessibility client
-        // attached pays one predictable branch.
+        // ONE entry, on the dirty root, not one per laid-out node. The nodes the layout went through are
+        // told beside it where they are few and none failed: each may stand (ADR-0483 §2). Of the others
+        // each advanced its layout generation, which the semantics pass compares before it keeps a
+        // subtree. A session with no accessibility client attached pays one predictable branch.
         if self.semantics_enabled()
             && let Some(node) = self.render_tree.get(id)
         {
-            *queued |= self
-                .scheduler
-                .commit_node_needing_semantics(id, usize::from(node.depth()));
+            let all_stood =
+                layout_failures.is_empty() && !walk_degraded && matches!(walked, Ok(Ok(_)));
+            *queued |= self.scheduler.commit_layout_for_semantics(
+                DirtyNode::new(id, usize::from(node.depth())),
+                few_laid_out.as_deref().filter(|_| all_stood),
+            );
         }
 
         // A parent that read a line of this root, or of a box above it whose

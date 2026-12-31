@@ -17,6 +17,7 @@ autotests = false
 # The package-author surface (ADR-0088 §4), with the loader of pictures the tiles come through.
 flui-sdk = { workspace = true, features = ["images"] }
 rustc-hash = { workspace = true }
+smallvec = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 

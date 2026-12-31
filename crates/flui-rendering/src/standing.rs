@@ -26,6 +26,10 @@
 //! side it turns to the other, the boxes between them that draw nothing, and what is left, which
 //! their common parent put there.
 
+mod near_miss;
+
+pub use near_miss::{NearMiss, SharedLine};
+
 use flui_foundation::geometry::{EdgeInsets, Offset, Point, Rect};
 use flui_foundation::{RenderId, SlotSet};
 use flui_layer::{SceneVersion, TrackTime};
@@ -362,6 +366,8 @@ struct Neighbours {
 
 /// A frame as it is shown, with what each render object draws.
 struct Shown<'d> {
+    /// Every object of the frame, each before those below it.
+    order: Vec<RenderId>,
     nodes: FxHashMap<RenderId, ShownNode>,
     drawn: &'d FxHashMap<RenderId, Drawn>,
 }
@@ -449,7 +455,11 @@ impl<'d> Shown<'d> {
                 node.drawing = drawing;
             }
         }
-        Self { nodes, drawn }
+        Self {
+            order: presented.iter().map(|node| node.id).collect(),
+            nodes,
+            drawn,
+        }
     }
 
     fn node(&self, id: RenderId) -> &ShownNode {

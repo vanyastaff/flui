@@ -38,6 +38,13 @@ impl EntryIndex {
         // u32 to usize widens on every target FLUI builds for.
         self.0 as usize
     }
+
+    /// Where the entry stands once the entries `gone`, in ascending order and it not among them,
+    /// are taken out ([`ContentBuilder::remove_slots`]).
+    #[must_use]
+    pub fn moved_up_past(self, gone: &[Self]) -> Self {
+        Self::at(self.get() - gone.partition_point(|&gone| gone < self))
+    }
 }
 
 impl TryFrom<usize> for EntryIndex {
@@ -70,6 +77,9 @@ pub struct Chunk {
     version: ContentVersion,
     commands: DisplayList,
     bounds: Bounds,
+    /// The physical pixels its commands reach past `bounds` once they are mapped to the surface
+    /// ([`DisplayList::physical_reach`]).
+    physical_reach: f64,
     textures: SmallVec<[TextureId; 1]>,
     native_views: Vec<DrawnNativeView>,
     reads_destination: bool,
@@ -102,6 +112,7 @@ impl Chunk {
             version,
             commands,
             bounds: Bounds::Finite(Rect::ZERO),
+            physical_reach: 0.0,
             textures: SmallVec::new(),
             native_views: Vec::new(),
             reads_destination: false,
@@ -133,6 +144,7 @@ impl Chunk {
     /// so a caller runs this with no borrow held.
     pub(crate) fn empty(&mut self) {
         self.bounds = Bounds::Finite(Rect::ZERO);
+        self.physical_reach = 0.0;
         self.reads_destination = false;
         self.textures.clear();
         self.native_views.clear();
@@ -156,6 +168,7 @@ impl Chunk {
                 _ => Bounds::Unbounded,
             },
         };
+        self.physical_reach = commands.physical_reach();
         self.textures.clear();
         self.native_views.clear();
         let mut visited_lists = rustc_hash::FxHashSet::default();
@@ -205,7 +218,8 @@ impl Chunk {
         &self.commands
     }
 
-    /// Every pixel replaying it can change, in the boundary's space.
+    /// Every pixel replaying it can change, in the boundary's space, but those that a width of the
+    /// screen takes past it ([`DisplayList::physical_reach`]).
     #[must_use]
     pub fn bounds(&self) -> Bounds {
         self.bounds
@@ -213,7 +227,10 @@ impl Chunk {
 
     /// What replaying it draws, in the boundary's space.
     pub(crate) fn scope(&self) -> Scope {
-        Scope::drawn(Reach::of(self.bounds))
+        Scope {
+            kernel: self.physical_reach,
+            ..Scope::drawn(Reach::of(self.bounds))
+        }
     }
 
     /// The native views it draws, in paint order. One inside a picture on a mesh is not among
@@ -1359,6 +1376,59 @@ impl ContentBuilder {
         self.push(|parent| Entry::Slot { node, parent })
     }
 
+    /// Whether a group around the entry `at` shows none of it: one at an opacity of 0, or one in a
+    /// mode that shows no colour of its source ([`GroupComposite::shown_alpha`](crate::GroupComposite::shown_alpha)).
+    #[must_use]
+    pub fn is_faded_out(&self, at: EntryIndex) -> bool {
+        let is_effect = |entry: &&Entry| matches!(entry, Entry::Effect { .. });
+        let mut around = self.entries.get(at.get()).and_then(Entry::parent);
+        while let Some(effect) = around {
+            let layer = self.entries[..effect.get()]
+                .iter()
+                .filter(is_effect)
+                .count();
+            if let Layer::Opacity(opacity) = self.layers.layer(layer)
+                && opacity.composite().shown_alpha() == 0.0
+            {
+                return true;
+            }
+            around = self.entries[effect.get()].parent();
+        }
+        false
+    }
+
+    /// Takes the slots `gone`, in ascending order, out of the content: every entry after one
+    /// moves up by as many as go before it.
+    ///
+    /// # Panics
+    ///
+    /// When one of them is not a slot of this content.
+    pub fn remove_slots(&mut self, gone: &[EntryIndex]) {
+        debug_assert!(gone.is_sorted(), "BUG: the slots to remove ascend");
+        let moved = |at: EntryIndex| at.moved_up_past(gone);
+        let mut kept = 0;
+        for at in 0..self.entries.len() {
+            if gone.binary_search(&EntryIndex::at(at)).is_ok() {
+                assert!(
+                    matches!(self.entries[at], Entry::Slot { .. }),
+                    "BUG: only a slot is taken out of a content"
+                );
+                continue;
+            }
+            match &mut self.entries[at] {
+                Entry::Effect { parent, .. }
+                | Entry::Chunk { parent, .. }
+                | Entry::Slot { parent, .. } => *parent = parent.map(moved),
+            }
+            self.entries.swap(kept, at);
+            kept += 1;
+        }
+        self.entries.truncate(kept);
+        for open in &mut self.open {
+            *open = moved(*open);
+        }
+    }
+
     /// Adds the entries `range` of `from` under the open effect, as they stand there: what a
     /// painter records again where nothing changed since it recorded them. The chunks are
     /// shared, and each effect takes a copy of the layer `from` holds for it.
@@ -1585,6 +1655,8 @@ fn reads_destination(command: flui_painting::DrawCommand<'_>) -> bool {
         | DrawOp::Shadow { .. }
         | DrawOp::BoxShadow { .. }
         | DrawOp::Border { .. }
+        | DrawOp::LineMesh { .. }
+        | DrawOp::AreaMesh { .. }
         | DrawOp::RestoreLayer
         | DrawOp::Save
         | DrawOp::Restore => false,

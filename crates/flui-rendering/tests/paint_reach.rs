@@ -15,14 +15,14 @@ use std::sync::{
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect, Size};
 use flui_foundation::{Leaf, RenderId, Variable};
 use flui_layer::LayerLink;
-use flui_layer::{Entry, LayerTree};
+use flui_layer::{Entry, LayerTree, Placement, SceneNode};
 use flui_objects::{
     RectClip, RenderAnnotatedRegion, RenderBackdropFilter, RenderClipRect, RenderFollowerLayer,
     RenderLeaderLayer, RenderOpacity, RenderRepaintBoundary, RenderShaderMask, RenderTransform,
 };
 use flui_painting::paint::{BlendMode, Clip, FilterLength, ImageFilter, Paint, Shader};
 use flui_painting::styling::Color;
-use flui_painting::{Canvas, DrawOp};
+use flui_painting::{Canvas, DrawOp, LineMesh, LineWidth};
 use flui_rendering::layout::Mounted;
 use flui_rendering::{
     RenderUpdateImpact,
@@ -207,6 +207,8 @@ pub(crate) struct Strip {
     pub(crate) anchored: bool,
     /// Whether the paint fills the whole canvas instead of its rect.
     pub(crate) flood: bool,
+    /// Whether it draws a line along its top instead of its rect, 40 pixels wide on any screen.
+    pub(crate) ruled: bool,
     /// Whether it clips what it draws to its own box.
     pub(crate) clipped: bool,
     /// Whether the paint panics.
@@ -259,6 +261,12 @@ impl RenderBox for Strip {
             }
             if self.flood {
                 canvas.draw_paint(paint);
+            } else if self.ruled {
+                let line = LineMesh::builder()
+                    .line([[0.0, 0.0], [100.0, 0.0]])
+                    .finish();
+                let line = line.expect("points within reach");
+                canvas.draw_line_mesh(&line, LineWidth::Physical(40.0), paint.color);
             } else {
                 canvas.draw_rect(risen(rise), paint);
             }
@@ -296,6 +304,7 @@ impl Strips {
             unplaced: false,
             anchored: false,
             flood: false,
+            ruled: false,
             clipped: false,
             fails: false,
             by_ratio: false,
@@ -423,6 +432,20 @@ impl Stage {
                 Entry::Effect { owner, ordinal, .. } => Some((*owner, *ordinal, true)),
                 Entry::Slot { .. } => None,
             })
+            .collect()
+    }
+
+    /// Where the frame's own content places each boundary it slots, in paint order.
+    pub(crate) fn placements(&self) -> Vec<Placement> {
+        let version = self.scene.version();
+        let frame = self.owner.scene_frame_node().expect("a frame was painted");
+        let content = version.node(frame).expect("the scene holds it").content();
+        (content.entries().iter())
+            .filter_map(|entry| match entry {
+                Entry::Slot { node, .. } => version.node(*node),
+                _ => None,
+            })
+            .map(SceneNode::placement)
             .collect()
     }
 
@@ -1087,6 +1110,7 @@ fn nested_with(outer: Window, inner: Window, strip: impl Fn(usize, TreeNode) -> 
         unplaced: false,
         anchored: false,
         flood: false,
+        ruled: false,
         clipped: false,
         fails: false,
         by_ratio: false,
@@ -1423,6 +1447,43 @@ pub(crate) fn a_strip_that_fills_a_clip_of_its_own_is_left_out() {
         [strip_at(2, 45.0), FLOOD, strip_at(4, 45.0)],
         "scrolled, one strip that fills its clip leaves and the other comes"
     );
+}
+
+/// A strip that rules a line as wide on any screen is not left out by where the line's points are: the
+/// line reaches into the window from below it. One that clips the line to its box is, first measured
+/// and then painted.
+///
+/// Red-check: take the box of the points for the reach of a painted run.
+/// ```diff
+/// src/pipeline/owner/paint.rs
+///          FragmentOp::Run(list) => {
+/// -            reach.add(Reach::of_run(list.extent_at_any_scale()));
+/// +            reach.add(Reach::of_run(list.damage_extent()));
+/// ```
+pub(crate) fn a_strip_that_rules_a_line_as_wide_on_any_screen_is_not_left_out() {
+    let mut stage = Stage::plain(Window::new());
+    let lines = |stage: &mut Stage, scroll: f64| {
+        stage.update_window(|window| window.scroll = scroll);
+        let _ = stage.tree();
+        let drawn = stage.draw_list();
+        (drawn.iter())
+            .filter(|command| matches!(command.op, DrawOp::LineMesh { .. }))
+            .count()
+    };
+    let rules = |stage: &mut Stage, clipped: bool| {
+        update_render_object::<Strip>(&mut stage.owner, stage.strips[3], |strip| {
+            strip.ruled = true;
+            strip.clipped = clipped;
+            RenderUpdateImpact::PAINT
+        });
+    };
+    rules(&mut stage, false);
+    assert_eq!(lines(&mut stage, 0.0), 1, "measured below the window");
+    assert_eq!(lines(&mut stage, 1.0), 1, "painted below the window");
+    rules(&mut stage, true);
+    assert_eq!(lines(&mut stage, 0.0), 0, "measured under a clip");
+    assert_eq!(lines(&mut stage, 45.0), 1, "in the window");
+    assert_eq!(lines(&mut stage, 0.0), 0, "painted under a clip");
 }
 
 /// A child painted twice in one content, left out where it is hidden and shown where it is
@@ -1921,6 +1982,7 @@ fn loose_strip() -> TreeNode {
         unplaced: false,
         anchored: false,
         flood: false,
+        ruled: false,
         clipped: false,
         fails: false,
         by_ratio: false,

@@ -15,7 +15,7 @@ use smallvec::SmallVec;
 use crate::storage::{RenderNode, RenderTree};
 
 use super::collections::Membership;
-use super::kept::{ChildPlace, SubtreeRecord, Surroundings};
+use super::kept::{ChildPlace, Shared, SubtreeRecord, translation_of};
 use super::regions::AssemblyRegions;
 use super::{
     BuiltSemanticsNode, Contribution, Inherited, LastPass, SemanticsChild, SemanticsFragment, Walk,
@@ -30,28 +30,49 @@ const KEPT_PATHS_ROOM: usize = 256;
 #[derive(Debug, Default)]
 pub(super) struct MarkedPaths {
     marked: SlotSet<RenderId>,
-    /// The children of a node that are marked or above a marked one.
+    /// Those a layout went through, and nothing else marked.
+    laid_out: SlotSet<RenderId>,
+    /// The children of a node that are noted or above a noted one.
     towards: FxHashMap<RenderId, SmallVec<[RenderId; 1]>>,
 }
 
 impl MarkedPaths {
-    /// Holds the paths to `marked` in `tree`, and no others.
-    pub(super) fn find(&mut self, tree: &RenderTree, marked: impl IntoIterator<Item = RenderId>) {
+    /// Holds the paths to `marked` and `laid_out` in `tree`, and no others.
+    pub(super) fn find(
+        &mut self,
+        tree: &RenderTree,
+        marked: impl IntoIterator<Item = RenderId>,
+        laid_out: impl IntoIterator<Item = RenderId>,
+    ) {
         self.marked.clear();
+        self.laid_out.clear();
         if self.towards.capacity() > KEPT_PATHS_ROOM {
             self.towards = FxHashMap::default();
         } else {
             self.towards.clear();
         }
         for id in marked {
-            let mut unseen = self.marked.insert(id) && !self.towards.contains_key(&id);
-            let mut child = id;
-            while unseen && let Some(parent) = tree.parent(child) {
-                let towards = self.towards.entry(parent).or_default();
-                unseen = towards.is_empty() && !self.marked.contains(parent);
-                towards.push(child);
-                child = parent;
+            if self.marked.insert(id) {
+                self.find_way_to(tree, id);
             }
+        }
+        for id in laid_out {
+            if !self.is_marked(id) && self.laid_out.insert(id) {
+                self.find_way_to(tree, id);
+            }
+        }
+    }
+
+    /// Leads from the root to `id`, which is noted for the first time.
+    fn find_way_to(&mut self, tree: &RenderTree, id: RenderId) {
+        let mut unseen = !self.towards.contains_key(&id);
+        let mut child = id;
+        while unseen && let Some(parent) = tree.parent(child) {
+            let is_noted = self.is_marked(parent) || self.is_laid_out(parent);
+            let towards = self.towards.entry(parent).or_default();
+            unseen = towards.is_empty() && !is_noted;
+            towards.push(child);
+            child = parent;
         }
     }
 
@@ -59,16 +80,22 @@ impl MarkedPaths {
         self.marked.contains(id)
     }
 
-    /// Whether `id` is marked or above a marked node.
-    pub(super) fn contains(&self, id: RenderId) -> bool {
-        self.is_marked(id) || self.towards.contains_key(&id)
+    /// Whether a layout went through `id`, which nothing else marked.
+    pub(super) fn is_laid_out(&self, id: RenderId) -> bool {
+        self.laid_out.contains(id)
     }
 
-    /// Every marked node and every node above one.
+    /// Whether `id` is noted or above one that is.
+    pub(super) fn contains(&self, id: RenderId) -> bool {
+        self.is_marked(id) || self.is_laid_out(id) || self.towards.contains_key(&id)
+    }
+
+    /// Every noted node and every node above one.
     pub(super) fn nodes(&self) -> impl Iterator<Item = RenderId> {
         self.marked
             .as_slice()
             .iter()
+            .chain(self.laid_out.as_slice())
             .chain(self.towards.keys())
             .copied()
     }
@@ -86,13 +113,23 @@ pub(super) struct InPlace<'f> {
     pub(super) membership: Option<Membership>,
 }
 
+/// A node that contributes what it did though something below it was walked.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Stood {
+    pub(super) id: RenderId,
+    /// Where it stands in the window.
+    pub(super) at: Offset,
+    /// The node's, now.
+    pub(super) layout_generation: u32,
+}
+
 /// What the pass has settled below the nodes that stand.
 pub(super) struct Standing<'f> {
     /// The nodes to put in place, those below another before it.
     pub(super) in_place: FrameVec<'f, InPlace<'f>>,
     /// The nodes that contribute what they did though something below them was walked, with where
     /// each stands: their records go on.
-    pub(super) nodes: FrameVec<'f, (RenderId, Offset)>,
+    pub(super) nodes: FrameVec<'f, Stood>,
 }
 
 impl<'f> Standing<'f> {
@@ -164,7 +201,8 @@ pub(super) fn walk_marked_children<'f>(
         };
         // A child without a record cannot be taken from the arena, which it has to be when another
         // of these changed.
-        let recorded = last.subtrees.knows(child_id);
+        let record = last.subtrees.record(child_id);
+        let recorded = record.is_some();
         let above = handed_down.for_child(&child);
         let contribution = build_semantics_fragments(
             walk,
@@ -176,17 +214,17 @@ pub(super) fn walk_marked_children<'f>(
         stand &= match &contribution {
             Some(Contribution::AsBefore) => true,
             Some(Contribution::Fragments(fragments)) if recorded => {
-                let (surroundings, at) = Surroundings::split(&above);
+                let shared = Shared::with(None, &above, child.is_only_offset, record);
                 let place = ChildPlace {
                     id: child_id,
                     node: child.node,
                     parent: id,
-                    surroundings: &surroundings,
-                    at,
+                    above: &above,
+                    shared: shared.as_ref(),
+                    record,
                 };
-                let recorded = last.subtrees.recorded(child_id, &surroundings);
-                match SubtreeRecord::of(place, fragments, recorded.as_ref())
-                    .filter(|record| last.subtrees.stands(place, record, fragments, last.arena))
+                match SubtreeRecord::of(place, fragments)
+                    .filter(|record| place.stands(record, fragments, last.arena))
                 {
                     Some(record) => {
                         records.push((child_id, record));
@@ -223,10 +261,11 @@ pub(super) fn walk_marked_children<'f>(
         }
     }
     regions.staged.extend(records);
-    regions
-        .standing
-        .nodes
-        .push((id, Surroundings::translation_of(handed_down.transform)));
+    regions.standing.nodes.push(Stood {
+        id,
+        at: translation_of(handed_down.transform),
+        layout_generation: node.layout_generation(),
+    });
     MarkedChildren::Stand
 }
 
@@ -261,7 +300,7 @@ mod tests {
         let (tree, nodes) = chain(4);
         for marked in [[nodes[1], nodes[3]], [nodes[3], nodes[1]]] {
             let mut marks = MarkedPaths::default();
-            marks.find(&tree, marked);
+            marks.find(&tree, marked, []);
             for (above, below) in nodes.iter().zip(&nodes[1..]) {
                 assert_eq!(marks.below(*above), [*below]);
             }
@@ -282,10 +321,10 @@ mod tests {
     fn the_table_of_paths_lets_go_of_the_room_a_whole_tree_took() {
         let (tree, nodes) = chain(KEPT_PATHS_ROOM + 2);
         let mut marks = MarkedPaths::default();
-        marks.find(&tree, nodes.iter().copied());
+        marks.find(&tree, nodes.iter().copied(), []);
         assert_eq!(marks.towards.len(), nodes.len() - 1);
         assert!(marks.towards.capacity() > KEPT_PATHS_ROOM);
-        marks.find(&tree, [nodes[1]]);
+        marks.find(&tree, [nodes[1]], []);
         assert_eq!(marks.towards.len(), 1);
         assert!(marks.towards.capacity() <= KEPT_PATHS_ROOM);
     }

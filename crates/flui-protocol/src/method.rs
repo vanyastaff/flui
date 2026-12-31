@@ -686,7 +686,7 @@ macro_rules! __method_table {
             AppTrail = "app.trail", Agent, ReadOnly, leaves nothing, Control,
                 $crate::trail::TrailParams => $crate::trail::Trail;
             /// What is wrong with the screen a window shows: content with no room, cut text, controls
-            /// nobody can reach, name or read. Says what was checked and what was not.
+            /// nobody can reach, name or read. Says what was not checked.
             AuditScreen = "audit.screen", Agent(window), ReadOnly, leaves nothing, Core,
                 $crate::audit::AuditParams => $crate::audit::AuditReport;
             /// What of a window's layout breaks as its text grows: the window is laid out at each scale, and
@@ -805,10 +805,17 @@ macro_rules! __method_table {
             /// Judge runs against a target's budget.
             PerfExpect = "perf.expect", Driver, ReadOnly, leaves nothing, Perf,
                 $crate::perf::PerfExpectParams => $crate::perf::PerfVerdict;
+            /// Where the time of a window's frames went since `perf.start` with `timeline: true`: how many ran
+            /// past their budget, the views and render objects that took the most time over all of them, and
+            /// the slowest frames with what each was spent on. Asked again it answers for all of them again;
+            /// `frame` tells more of one.
+            PerfExplain = "perf.explain", Driver, ReadOnly, touches span, Perf,
+                $crate::perf::PerfExplainParams => $crate::perf::PerfExplanation;
             /// Read a journal of the time line the lease's span asked for.
             PerfRead = "perf.read", Agent(window), ReadOnly, touches span, Perf,
                 $crate::timeline::TimelineParams => $crate::timeline::Timeline;
-            /// Begin keeping frame samples.
+            /// Begin keeping frame samples, and with `timeline: true` the work inside each frame, which
+            /// `perf.explain` tells.
             PerfStart = "perf.start", Agent(window), ReadOnly, makes span, Perf,
                 $crate::perf::PerfStartParams => $crate::session::Empty;
             /// End the span and report it.

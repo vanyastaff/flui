@@ -3,6 +3,7 @@
 
 mod anchor;
 mod animated_default_text_style;
+mod default_text_breaks;
 mod default_text_limits;
 mod default_text_style;
 mod edit_history;
@@ -30,6 +31,8 @@ pub use anchor::{
 };
 pub use animated_default_text_style::AnimatedDefaultTextStyle;
 pub use controller::TextEditingController;
+pub use default_text_breaks::DefaultTextBreaks;
+pub(crate) use default_text_breaks::TextBreaks;
 pub use default_text_limits::DefaultTextLimits;
 pub(crate) use default_text_style::AmbientText;
 pub use default_text_style::DefaultTextStyle;

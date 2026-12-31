@@ -161,8 +161,8 @@ mod tests {
     }
 
     /// The shader side and the Rust side number every mode alike. The shared
-    /// module and the shaders that dispatch every mode (the advanced-blend
-    /// composite, the mode filter and the filtered image that runs it)
+    /// module and the shaders that dispatch every mode (that of a quad mixed with a
+    /// copy of what is under it, the mode filter and the filtered image that runs it)
     /// declare all of them; the portable coverage composite declares the
     /// Porter-Duff ones; any other pipeline text that declares one has the
     /// number `blend_mode_number` puts in its uniform.
@@ -171,10 +171,15 @@ mod tests {
         use crate::shaders;
         for (shader, text, complete) in [
             ("blend_math.wgsl", shaders::BLEND_MATH, true),
-            ("ADVANCED_BLEND", shaders::ADVANCED_BLEND, true),
+            ("TEXTURE_READING", shaders::TEXTURE_READING, true),
             (
                 "TEXTURE_SAMPLED_FILTERED.folded",
                 shaders::TEXTURE_SAMPLED_FILTERED.folded,
+                true,
+            ),
+            (
+                "TEXTURE_SAMPLED_CHAINED.folded",
+                shaders::TEXTURE_SAMPLED_CHAINED.folded,
                 true,
             ),
             (

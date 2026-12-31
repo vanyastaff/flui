@@ -162,6 +162,7 @@ pub(crate) fn record_pass(
         counters: RasterCounters::default(),
         reads,
         left_out,
+        cull,
     };
     if let Some((_, placed, _)) = &page {
         recorder.backend.enter_layer(placed);
@@ -192,6 +193,8 @@ struct Recorder<'a, 'b> {
     counters: RasterCounters,
     reads: CachePolicy,
     left_out: &'a mut LeftOutTally,
+    /// What the pass is culled by, in the pixels of the window; `None` for the page of a popup.
+    cull: Option<Rect<f64>>,
 }
 impl Recorder<'_, '_> {
     /// Records what is drawn over the popups on the page of `view`'s, which is laid out over
@@ -441,10 +444,9 @@ impl Recorder<'_, '_> {
         for half in [GroupHalf::Covered, GroupHalf::Drawn] {
             self.backend.painter_mut().begin_half(half);
             if self.enter(site, item) == Step::Descend {
-                // Not culled: the layer cuts what it holds to the pixels it may change. The room of
-                // the walk around this one is in use.
+                // Culled as the walk around it, whose room is in use.
                 let mut scratch = WalkScratch::default();
-                walk_scene_with_scratch(version, Some(at), None, &mut scratch, self);
+                walk_scene_with_scratch(version, Some(at), self.cull, &mut scratch, self);
                 self.exit(site, item);
             }
             self.backend.painter_mut().end_half();
@@ -486,8 +488,9 @@ impl Recorder<'_, '_> {
             for clip in &clips {
                 self.backend.enter_layer(clip);
             }
-            // Not culled: the clips cut what it holds to the pixels it may change.
-            walk_scene_with_scratch(version, Some(plane), None, &mut scratch, self);
+            // Culled as the walk around it: glass on the plane would read ink that shows nowhere, and
+            // a change of that ink damages nothing.
+            walk_scene_with_scratch(version, Some(plane), self.cull, &mut scratch, self);
             self.backend.flush_active_transform();
             for clip in clips.iter().rev() {
                 self.backend.exit_layer(clip);

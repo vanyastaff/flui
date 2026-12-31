@@ -110,54 +110,78 @@ impl fmt::Debug for Press {
 #[derive(Clone)]
 pub struct BoundPress {
     tap: EventCallback,
-    /// The operation `tap` performs. `None` for a callback, which takes no arguments and always does what it is
-    /// asked for.
-    operation: Option<Rc<BoundOperation>>,
+    /// What `tap` runs when that answers whether it did something. `None` for a callback, which takes no arguments
+    /// and always does what it is asked for.
+    answering: Option<Rc<Answering>>,
 }
 
-struct BoundOperation {
-    operation: Operation,
-    chain: Option<ActionChain>,
+/// A press that says what it did.
+enum Answering {
+    /// An operation, performed through the actions above the control.
+    Performs(Operation, Option<ActionChain>),
+    /// The control's own act, which takes no arguments.
+    Acts(Box<dyn Fn() -> ActionOutcome>),
 }
 
-impl BoundOperation {
-    fn perform(&self, ctx: &mut EventContext<'_>) -> ActionOutcome {
-        self.operation.perform(ctx, self.chain.as_ref())
+impl Answering {
+    fn run(&self, ctx: &mut EventContext<'_>) -> ActionOutcome {
+        match self {
+            Self::Performs(operation, chain) => operation.perform(ctx, chain.as_ref()),
+            Self::Acts(act) => act(),
+        }
     }
 }
 
 impl BoundPress {
     fn performing(operation: Operation, chain: Option<ActionChain>) -> Self {
-        let operation = Rc::new(BoundOperation { operation, chain });
-        let performed = Rc::clone(&operation);
+        Self::answering(Answering::Performs(operation, chain))
+    }
+
+    /// A press that runs `act`, whose answer assistive technology and an agent are given: an act that may find
+    /// nothing to do, such as opening what is open already.
+    #[must_use]
+    pub fn acting(act: impl Fn() -> ActionOutcome + 'static) -> Self {
+        Self::answering(Answering::Acts(Box::new(act)))
+    }
+
+    fn answering(answering: Answering) -> Self {
+        let answering = Rc::new(answering);
+        let run = Rc::clone(&answering);
         Self {
             tap: Rc::new(move |ctx| {
-                let _ = performed.perform(ctx);
+                let _ = run.run(ctx);
             }),
-            operation: Some(operation),
+            answering: Some(answering),
+        }
+    }
+
+    /// The operation the press performs, and the actions it performs it through.
+    fn operation(&self) -> Option<(&Operation, Option<&ActionChain>)> {
+        match self.answering.as_deref()? {
+            Answering::Performs(operation, chain) => Some((operation, chain.as_ref())),
+            Answering::Acts(_) => None,
         }
     }
 
     /// Do what the press does.
     pub fn press(&self, ctx: &mut EventContext<'_>) -> ActionOutcome {
-        if let Some(operation) = &self.operation {
-            return operation.perform(ctx);
+        if let Some(answering) = &self.answering {
+            return answering.run(ctx);
         }
         (self.tap)(ctx);
         ActionOutcome::Performed
     }
 
-    /// This press with the fields `given` of its intent set otherwise. A callback takes none.
+    /// This press with the fields `given` of its intent set otherwise. A callback and an act take none.
     ///
     /// # Errors
     ///
     /// [`WrongArguments`] where the press does not take a value: nothing was done.
     pub fn with(&self, given: &ArgumentValues) -> Result<Self, WrongArguments> {
-        match &self.operation {
+        match self.operation() {
             None => given.none_is_known().map(|_: Option<()>| self.clone()),
-            Some(bound) => {
-                let operation = bound.operation.with(given)?;
-                Ok(Self::performing(operation, bound.chain.clone()))
+            Some((operation, chain)) => {
+                Ok(Self::performing(operation.with(given)?, chain.cloned()))
             }
         }
     }
@@ -165,8 +189,8 @@ impl BoundPress {
     /// What an agent reads that [`with`](Self::with) takes.
     #[must_use]
     pub fn arguments(&self) -> ArgumentForms {
-        let operation = self.operation.as_ref();
-        operation.map_or_default(|bound| bound.operation.arguments())
+        self.operation()
+            .map_or_default(|(operation, _)| operation.arguments())
     }
 
     /// The press as a contact calls it.
@@ -216,14 +240,14 @@ impl From<EventCallback> for BoundPress {
     fn from(tap: EventCallback) -> Self {
         Self {
             tap,
-            operation: None,
+            answering: None,
         }
     }
 }
 
 impl fmt::Debug for BoundPress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let operation = self.operation.as_ref().map(|bound| &bound.operation);
+        let operation = self.operation().map(|(operation, _)| operation);
         f.debug_struct("BoundPress")
             .field("operation", &operation)
             .finish_non_exhaustive()

@@ -729,8 +729,7 @@ pub trait RenderObject<P: Protocol>: Inspect + Any {
         ) {
             *transform *= matrix;
         }
-        *transform *=
-            flui_foundation::geometry::Matrix4::translation(child_offset.dx, child_offset.dy, 0.0);
+        transform.translate_within(child_offset.dx, child_offset.dy);
     }
 
     /// Returns the transform matrix for hit testing.

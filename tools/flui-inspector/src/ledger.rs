@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use flui::widgets::TreeNodeSource;
 use flui_driver::protocol::timeline::WorkKind;
-use flui_driver::time_line::{Bar, CallNode, CallTree, Longest, Segment, Share};
+use flui_driver::time_line::{Bar, Breakdown, CallNode, CallTree, Lane, Longest, Segment, Stages};
 use rustc_hash::FxHashMap;
 
 use crate::outline::Chain;
-use crate::work::{Mark, Sheet, Shown, Take, did_work, told_time};
+use crate::work::{Mark, Marked, Sheet, Shown, Take, did_work, told_time};
 
 /// What a column of a table tells, which is what its rows can be sorted by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +19,11 @@ pub(crate) enum Column {
     Times,
     Own,
     Total,
+    /// The stage of a frame that took the longest.
+    Longest,
+    Work,
+    Raster,
+    Gpu,
 }
 
 impl Column {
@@ -28,6 +33,10 @@ impl Column {
             Self::Times => "Times",
             Self::Own => "Own",
             Self::Total => "Total",
+            Self::Longest => "Longest",
+            Self::Work => "Work",
+            Self::Raster => "Raster",
+            Self::Gpu => "GPU",
         }
     }
 }
@@ -106,9 +115,10 @@ impl Extent {
     pub(crate) fn mark_of(&self, longest: Longest) -> Mark {
         Mark {
             take: self.take,
-            segment: longest.segment,
-            lane: None,
-            index: longest.bar,
+            what: Marked::Bar {
+                segment: longest.segment,
+                bar: longest.bar,
+            },
         }
     }
 
@@ -116,9 +126,10 @@ impl Extent {
     pub(crate) fn mark_of_event(&self, event: Event) -> Option<Mark> {
         Some(Mark {
             take: self.take,
-            segment: self.segments.get(event.segment as usize)?.number,
-            lane: None,
-            index: event.bar as usize,
+            what: Marked::Bar {
+                segment: self.segments.get(event.segment as usize)?.number,
+                bar: event.bar as usize,
+            },
         })
     }
 
@@ -163,25 +174,145 @@ pub(crate) struct Event {
     pub(crate) own_us: f32,
 }
 
-/// Puts `shares` in the order of `column`, the most first.
-pub(crate) fn sort_shares(shares: &mut [Share], column: Column) {
-    let of = |share: &Share| match column {
-        Column::Times | Column::Began => f64::from(share.times),
-        Column::Own => share.own_us,
-        Column::Total => share.spent_us,
+/// What a row of the heaviest is about: a kind of the owners' work, or a step of the engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Did {
+    Work(WorkKind),
+    Step(Lane),
+}
+
+impl Did {
+    /// What of the engine did it; `None` for the owners.
+    pub(crate) const fn lane(self) -> Option<Lane> {
+        match self {
+            Self::Work(_) => None,
+            Self::Step(lane) => Some(lane),
+        }
+    }
+
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Work(kind) => kind.name(),
+            Self::Step(Lane::Gpu) => "GPU",
+            Self::Step(_) => "raster",
+        }
+    }
+}
+
+/// One row of the heaviest.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Heavy {
+    pub(crate) did: Did,
+    pub(crate) about: About,
+    pub(crate) times: u32,
+    pub(crate) own_us: f64,
+    pub(crate) spent_us: f64,
+    /// The one that took the longest.
+    pub(crate) longest: Mark,
+}
+
+/// What a row of the heaviest names.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum About {
+    /// A view or a render object, by the number the recording knows it by.
+    Subject(u64),
+    /// A step of the raster or a pass of the GPU, by its label.
+    Step(Arc<str>),
+}
+
+/// The owners' work and the engine's that `spent` adds up over `extent`, in the order of `column`,
+/// the most first.
+pub(crate) fn heaviest(spent: &Breakdown, extent: &Extent, column: Column) -> Vec<Heavy> {
+    let work = spent.shares.iter().map(|share| Heavy {
+        did: Did::Work(share.kind),
+        about: About::Subject(share.subject),
+        times: share.times,
+        own_us: share.own_us,
+        spent_us: share.spent_us,
+        longest: extent.mark_of(share.longest),
+    });
+    let steps = spent.steps.iter().map(|step| Heavy {
+        did: Did::Step(step.lane),
+        about: About::Step(Arc::clone(&step.name)),
+        times: step.times,
+        own_us: step.spent_us,
+        spent_us: step.spent_us,
+        longest: Mark {
+            take: extent.take,
+            what: Marked::Step {
+                segment: step.longest.segment,
+                lane: step.lane,
+                step: step.longest.step,
+            },
+        },
+    });
+    let of = |heavy: &Heavy| match column {
+        Column::Own => heavy.own_us,
+        Column::Total => heavy.spent_us,
+        _ => f64::from(heavy.times),
     };
-    shares.sort_by(|one, other| of(other).total_cmp(&of(one)));
+    let mut heaviest: Vec<Heavy> = work.chain(steps).collect();
+    heaviest.sort_by(|one, other| of(other).total_cmp(&of(one)));
+    heaviest
 }
 
 /// Puts `events` of `extent` in the order of `column`: the first first, or the longest first.
 pub(crate) fn sort_events(events: &mut [Event], extent: &Extent, column: Column) {
     match column {
-        Column::Began | Column::Times => {}
         Column::Own => events.sort_by(|one, other| other.own_us.total_cmp(&one.own_us)),
         Column::Total => {
             let spent = |event: &Event| extent.bar_of(*event).map_or(0.0, |(_, bar)| bar.spent_us);
             events.sort_by(|one, other| spent(other).total_cmp(&spent(one)));
         }
+        _ => {}
+    }
+}
+
+/// A frame of an [`Extent`], and how long the stage of it that is looked at took.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Slow {
+    /// Its segment's place in the extent.
+    segment: u32,
+    pub(crate) stages: Stages,
+    /// A lane of the engine; `None` for the work of the owners.
+    lane: Option<Lane>,
+    pub(crate) took_us: f64,
+}
+
+/// The frames of `extent` that are known to their end, the one whose stage of `column` took the
+/// longest first; one nothing was told of that stage of is left out. What presented nothing is no
+/// frame.
+pub(crate) fn slowest(extent: &Extent, column: Column) -> Vec<Slow> {
+    let segments = extent.segments.iter().enumerate();
+    let frames = segments.filter(|(_, segment)| segment.is_whole && segment.epoch.is_some());
+    let mut frames: Vec<Slow> = frames
+        .filter_map(|(at, segment)| {
+            let stages = segment.stages();
+            let (lane, took_us) = match column {
+                Column::Work => (None, stages.work_us),
+                Column::Raster => (Some(Lane::Raster), stages.raster_us?),
+                Column::Gpu => (Some(Lane::Gpu), stages.gpu_us?),
+                _ => stages.longest(),
+            };
+            Some(Slow {
+                segment: at as u32,
+                stages,
+                lane,
+                took_us,
+            })
+        })
+        .collect();
+    // Of frames alike the earliest stays first.
+    frames.sort_by(|one, other| other.took_us.total_cmp(&one.took_us));
+    frames
+}
+
+impl Extent {
+    /// The segment of `frame`, and what the stage that is looked at spent the most time on.
+    pub(crate) fn why(&self, frame: Slow) -> Option<(&Arc<Segment>, Heavy)> {
+        let segment = self.segments.get(frame.segment as usize)?;
+        let mut spent = heaviest(&segment.breakdown(), self, Column::Own).into_iter();
+        Some((segment, spent.find(|heavy| heavy.did.lane() == frame.lane)?))
     }
 }
 
@@ -354,6 +485,7 @@ impl TreeNodeSource for Calls {
 mod tests {
     use super::*;
     use crate::work::tests::take;
+    use flui_driver::time_line::Step;
 
     fn bar(kind: WorkKind, depth: u8, began_us: u64, spent_us: f64, subject: u64) -> Bar {
         Bar {
@@ -509,5 +641,73 @@ mod tests {
         sort_events(&mut events, &extent, Column::Own);
         assert_eq!(subjects(&events[..2]), [4, 4]);
         assert_eq!(events[0].own_us, 300.0);
+    }
+
+    /// The steps of the raster and the passes of the GPU stand among the owners' work by how long
+    /// they took, and each names the longest one there was.
+    ///
+    /// Red-check:
+    /// ```diff
+    /// src/ledger.rs
+    /// -    let mut heaviest: Vec<Heavy> = work.chain(steps).collect();
+    /// +    let mut heaviest: Vec<Heavy> = work.chain(steps.take(0)).collect();
+    /// ```
+    #[test]
+    fn the_engines_steps_stand_among_the_heaviest() {
+        let step = |lane, name: &str, spent_us| Step {
+            lane,
+            set: 0,
+            name: name.into(),
+            began_us: 0,
+            spent_us,
+        };
+        let with_steps = |number, spent: [u64; 2]| {
+            let mut segment = Segment::clone(&segment(number, 1000 * number));
+            segment.steps = vec![
+                step(Lane::Raster, "draw", spent[0]),
+                step(Lane::Gpu, "Shadows", spent[1]),
+            ];
+            Arc::new(segment)
+        };
+        let extent = extent(vec![with_steps(1, [40, 500]), with_steps(2, [60, 700])]);
+        let segments = extent.segments.iter().map(|segment| &**segment);
+        let spent = Breakdown::of(segments);
+        let listed = heaviest(&spent, &extent, Column::Own);
+        let of_the_engine = |heavy: &&Heavy| heavy.did.lane().is_some();
+        let steps: Vec<_> = (listed.iter().filter(of_the_engine))
+            .map(|heavy| {
+                (
+                    heavy.about.clone(),
+                    heavy.times,
+                    heavy.own_us,
+                    heavy.longest.what,
+                )
+            })
+            .collect();
+        let longest = |lane, step| Marked::Step {
+            segment: 2,
+            lane,
+            step,
+        };
+        assert_eq!(
+            steps,
+            [
+                (
+                    About::Step("Shadows".into()),
+                    2,
+                    1200.0,
+                    longest(Lane::Gpu, 1)
+                ),
+                (
+                    About::Step("draw".into()),
+                    2,
+                    100.0,
+                    longest(Lane::Raster, 0)
+                ),
+            ]
+        );
+        assert_eq!(listed[0].about, steps[0].0, "more than any work");
+        let own: Vec<_> = listed.iter().map(|heavy| heavy.own_us).collect();
+        assert!(own.is_sorted_by(|one, next| one >= next), "{own:?}");
     }
 }

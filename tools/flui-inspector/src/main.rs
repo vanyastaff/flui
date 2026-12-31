@@ -6,6 +6,8 @@
 //! looked into as it comes.
 //!
 //! `flui-inspector --trace DIR` plays the trace in the directory DIR.
+//!
+//! `flui-inspector --profile FILE` shows the time line that was saved to FILE.
 
 use std::ffi::OsString;
 use std::io;
@@ -14,10 +16,11 @@ use std::process::ExitCode;
 
 use flui::app::{AppConfig, decode_window_icon};
 use flui::prelude::{Application, View};
+use flui::services::system::SystemPlugin;
 use flui_driver::session::Credentials;
-use flui_inspector::{Inspector, Player, Recording, Subject};
+use flui_inspector::{Inspector, Player, Recording, SavedTimeLine, Subject};
 
-const USAGE: &str = "usage: flui-inspector [--session FILE | --trace DIR]";
+const USAGE: &str = "usage: flui-inspector [--session FILE | --trace DIR | --profile FILE]";
 
 /// What to look into.
 #[derive(Debug, Clone)]
@@ -28,6 +31,8 @@ enum Shown {
     Told(Credentials),
     /// The trace in this directory.
     Trace(PathBuf),
+    /// The time line in this file.
+    Profile(PathBuf),
 }
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -57,6 +62,11 @@ fn show(shown: Shown) -> Result<(), Error> {
             let title = format!("{} - FLUI Inspector", recording.name());
             return run(&title, Player::new(recording));
         }
+        Shown::Profile(file) => {
+            let name = file.file_name().unwrap_or(file.as_os_str());
+            let title = format!("{} - FLUI Inspector", name.display());
+            return run(&title, SavedTimeLine::open(&file)?);
+        }
         Shown::File(file) => Box::new(move || Ok(Credentials::find(file.as_deref())?)),
         Shown::Told(app) => Box::new(move || Ok(app.clone())),
     };
@@ -71,7 +81,10 @@ fn show(shown: Shown) -> Result<(), Error> {
 fn run(title: &str, view: impl View + Clone + 'static) -> Result<(), Error> {
     let icon = decode_window_icon(include_bytes!("../../../assets/brand/flui.ico"))?;
     let config = AppConfig::new().title(title).size(1280, 800).icon(icon);
-    Application::new().config(config).run(view)?;
+    Application::new()
+        .config(config)
+        .plugin(SystemPlugin::new())
+        .run(view)?;
     Ok(())
 }
 
@@ -89,6 +102,7 @@ fn shown(mut args: impl Iterator<Item = OsString>) -> Result<Shown, Error> {
         }
         Some("--session") => Ok(Shown::File(Some(named.into()))),
         Some("--trace") => Ok(Shown::Trace(named.into())),
+        Some("--profile") => Ok(Shown::Profile(named.into())),
         _ => Err(USAGE.into()),
     }
 }

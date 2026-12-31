@@ -153,6 +153,8 @@ mod editable_text_handles;
 mod editable_text_history;
 #[path = "editable_text_lines.rs"]
 mod editable_text_lines;
+#[path = "editable_text_page.rs"]
+mod editable_text_page;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"
@@ -300,8 +302,12 @@ mod page_route;
 mod page_transitions;
 #[path = "page_view.rs"]
 mod page_view;
+#[path = "page_view_changes.rs"]
+mod page_view_changes;
 #[path = "page_view_events.rs"]
 mod page_view_events;
+#[path = "pages_model.rs"]
+mod pages_model;
 #[path = "parent_data_ancestry.rs"]
 mod parent_data_ancestry;
 #[path = "particles.rs"]

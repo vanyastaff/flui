@@ -16,7 +16,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::typography::{
     Hyphens, IndentedLines, InlineSpan, TextAlign, TextBaseline, TextIndent, TextLanguage,
-    TextOverflow, TextStyle, TextWrap,
+    TextOverflow, TextStyle, TextWrap, WordBreak,
 };
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
@@ -121,8 +121,11 @@ pub struct TextPainter {
     /// What is left out where the box is too small, and what stands for it.
     pub(super) overflow: TextOverflow,
 
-    /// Whether a line that ends at a soft hyphen shows one.
+    /// Which words a line may end inside of, and whether it shows a hyphen there.
     pub(super) hyphens: Hyphens,
+
+    /// Inside which words of East Asian scripts a line may end.
+    pub(super) word_break: WordBreak,
 
     /// Which lines stand in from the side they start at; how far is the field after it.
     indented: IndentedLines,
@@ -259,6 +262,7 @@ impl TextPainter {
             wrap: TextWrap::Wrap,
             overflow: TextOverflow::Visible,
             hyphens: Hyphens::Manual,
+            word_break: crate::typography::WordBreak::Normal,
             indented: IndentedLines::None,
             indent_em: 0.0,
             layout_cache: None,
@@ -332,10 +336,18 @@ impl TextPainter {
         self
     }
 
-    /// Sets whether a line that ends at a soft hyphen (U+00AD) shows one, as it does unset.
+    /// Sets which words a line may end inside of, and whether it shows a hyphen there. Unset, it ends
+    /// at a soft hyphen (U+00AD), with a hyphen.
     #[must_use]
     pub fn with_hyphens(mut self, hyphens: Hyphens) -> Self {
         self.set_hyphens(hyphens);
+        self
+    }
+
+    /// Sets inside which words of East Asian scripts a line may end. Unset, inside each.
+    #[must_use]
+    pub fn with_word_break(mut self, word_break: WordBreak) -> Self {
+        self.set_word_break(word_break);
         self
     }
 
@@ -422,11 +434,18 @@ impl TextPainter {
         self.overflow
     }
 
-    /// Whether a line that ends at a soft hyphen (U+00AD) shows one.
+    /// Which words a line may end inside of, and whether it shows a hyphen there.
     #[inline]
     #[must_use]
     pub fn hyphens(&self) -> Hyphens {
         self.hyphens
+    }
+
+    /// Inside which words of East Asian scripts a line may end.
+    #[inline]
+    #[must_use]
+    pub fn word_break(&self) -> WordBreak {
+        self.word_break
     }
 
     /// Which lines stand in from the side they start at, and how far.
@@ -589,13 +608,23 @@ impl TextPainter {
         Invalidation::Layout
     }
 
-    /// Sets whether a line that ends at a soft hyphen (U+00AD) shows one. It ends there either way,
-    /// but where the hyphen has no room in the box.
+    /// Sets which words a line may end inside of, and whether it shows a hyphen there. It ends at none
+    /// whose hyphen has no room in the box.
     pub fn set_hyphens(&mut self, hyphens: Hyphens) -> Invalidation {
         if self.hyphens == hyphens {
             return Invalidation::None;
         }
         self.hyphens = hyphens;
+        self.mark_needs_layout();
+        Invalidation::Layout
+    }
+
+    /// Sets inside which words of East Asian scripts a line may end.
+    pub fn set_word_break(&mut self, word_break: WordBreak) -> Invalidation {
+        if self.word_break == word_break {
+            return Invalidation::None;
+        }
+        self.word_break = word_break;
         self.mark_needs_layout();
         Invalidation::Layout
     }

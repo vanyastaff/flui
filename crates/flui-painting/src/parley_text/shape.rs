@@ -24,6 +24,7 @@ use crate::display_list::{OwnFill, ShapedFamily, ShapedParagraph, SpanDescriptio
 use crate::text_layout::TextLayoutResult;
 use crate::typography::{TextLanguage, TextWrap};
 
+mod along;
 mod balance;
 mod bold_advance;
 mod box_rects;

@@ -45,6 +45,9 @@ pub(super) struct FieldBox {
     pub(super) height: usize,
     /// One over the distance, in texels, between the encoded 0 and 1.
     pub(super) inv_range: f32,
+    /// How far past the outline the shape reaches, in texels, corners round: every channel then
+    /// holds the distance to that shape. The outline itself at 0.
+    pub(super) halo: f32,
 }
 
 impl FieldBox {
@@ -91,9 +94,12 @@ pub(super) fn field_texels(segments: &[FlatSegment], field: &FieldBox) -> Vec<u8
             {
                 inside[..cols].copy_from_slice(&signs[first_col..][..cols]);
             }
-            let channels = outline
-                .distances(&xs, &ys, &inside)
-                .map(|distances| encode(&distances, field.inv_range));
+            let mut distances = outline.distances(&xs, &ys, &inside);
+            if field.halo > 0.0 {
+                let [.., plain] = distances;
+                distances = [plain.map(|distance| distance + field.halo); 4];
+            }
+            let channels = distances.map(|distances| encode(&distances, field.inv_range));
             for (row, texels) in rows.chunks_exact_mut(stride).enumerate() {
                 let texels = texels[first_col * 4..][..cols * 4].as_chunks_mut::<4>().0;
                 for (col, texel) in texels.iter_mut().enumerate() {
@@ -102,7 +108,9 @@ pub(super) fn field_texels(segments: &[FlatSegment], field: &FieldBox) -> Vec<u8
             }
         }
     }
-    take_specks_out(data.as_chunks_mut::<4>().0, field.width, field.inv_range);
+    if field.halo == 0.0 {
+        take_specks_out(data.as_chunks_mut::<4>().0, field.width, field.inv_range);
+    }
     data
 }
 
@@ -521,13 +529,14 @@ mod tests {
         /// Leaving the far segments out of a square changes no texel.
         #[test]
         fn a_square_answers_as_all_the_segments_do(outline in outlines()) {
-            let image = generate_msdf(&outline, 4.0).expect("the outline fits a field");
+            let image = generate_msdf(&outline, 4.0, 0.0).expect("the outline fits a field");
             let field = FieldBox {
                 left: image.left(),
                 top: image.top(),
                 width: image.width() as usize,
                 height: image.height() as usize,
                 inv_range: 0.25,
+                halo: 0.0,
             };
             let expected = by_every_segment(&segments_of(&outline), &field);
             prop_assert_eq!(image.data().len(), expected.len());

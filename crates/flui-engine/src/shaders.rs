@@ -272,7 +272,7 @@ macro_rules! texture_shader {
         assembly![WEIGHTED_MODES, FRAGMENT_WEIGHTED]
     };
     // The filter blends by every mode, and declares their numbers.
-    (@weigh filtered) => {
+    (@weigh $filters:ident) => {
         FRAGMENT_WEIGHTED
     };
     (@source unfiltered) => {
@@ -280,6 +280,9 @@ macro_rules! texture_shader {
     };
     (@source filtered) => {
         composed_wgsl!("image_source_filter")
+    };
+    (@source chained) => {
+        composed_wgsl!("image_source_filters")
     };
     (@read sampled) => {
         wgsl_source!("texture_sampled.wgsl")
@@ -314,8 +317,17 @@ const PATH_PIECES: ShaderText = wgsl_source!("include/path_coverage.wgsl");
 /// [`PATH_PIECES`] with the sheet at group 3.
 const PATH_COVERAGE: ShaderText = assembly![wgsl_source!("include/path_sheet.wgsl"), PATH_PIECES];
 
+/// How the tile space of a path leans against the path's own.
+const PATH_LEAN: ShaderText = wgsl_source!("include/path_lean.wgsl");
+
 /// How a mesh's vertex colour combines with what its paint is.
 const VERTEX_BLEND: ShaderText = wgsl_source!("include/vertex_blend.wgsl");
+
+/// What a line mesh and an area mesh are drawn with (`line_mesh.wgsl`, `area_mesh.wgsl`).
+const MESH_PEN: ShaderText = wgsl_source!("include/mesh_pen.wgsl");
+
+/// Where a segment of a line mesh lies (`line_mesh.wgsl`, `line_pattern.wgsl`).
+const LINE_SEGMENT: ShaderText = wgsl_source!("include/line_segment.wgsl");
 
 /// What fills a path with one colour.
 const PATH_FILL_COLOR: ShaderText = wgsl_source!("path_fill_color.wgsl");
@@ -325,6 +337,7 @@ const PATH_FILL_COLOR: ShaderText = wgsl_source!("path_fill_color.wgsl");
 const PATH_FILL_GRADIENT: ShaderText = assembly![
     gradient_lookup!(2, 0),
     GRADIENT_HEADER,
+    PATH_LEAN,
     wgsl_source!("path_fill_gradient.wgsl"),
 ];
 
@@ -462,6 +475,9 @@ coverage_shaders! {
 
     /// [`TEXTURE_SAMPLED`] with a colour filter.
     TEXTURE_SAMPLED_FILTERED = texture_shader!(sampled, filtered);
+
+    /// [`TEXTURE_SAMPLED`] with several colour filters, one after another.
+    TEXTURE_SAMPLED_CHAINED = texture_shader!(sampled, chained);
 
     /// Images whose texels the shader weighs one by one.
     TEXTURE_WALKED = texture_shader!(walked, unfiltered);
@@ -736,6 +752,7 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
     IMAGE_SHADER_TILES = assembly![
         IMAGE_FILL,
         PATH_COVERAGE,
+        PATH_LEAN,
         wgsl_source!("image_shader_tiles.wgsl"),
     ];
     /// A gradient over a vertex mesh (`pipelines::fragment_program`).
@@ -758,15 +775,40 @@ MIPMAP_DOWNSAMPLE = wgsl_source!("effects/mipmap_downsample.wgsl");
         FRAGMENT_FOLDED,
         FRAGMENT_ISOLATED,
     ];
+    /// The segments of a line mesh (`pipelines::fragment_program`).
+    LINE_MESH = assembly![
+        CLIP_CARRIED,
+        COVERAGE_PREMULTIPLIED,
+        MESH_PEN,
+        LINE_SEGMENT,
+        wgsl_source!("line_mesh.wgsl"),
+        FRAGMENT_FOLDED,
+        FRAGMENT_ISOLATED,
+    ];
+    /// The segments of a line mesh by a pattern (`pipelines::fragment_program`, ADR-0630).
+    LINE_PATTERN = assembly![
+        CLIP_CARRIED,
+        COVERAGE_PREMULTIPLIED,
+        MESH_PEN,
+        LINE_SEGMENT,
+        wgsl_source!("line_pattern.wgsl"),
+        FRAGMENT_FOLDED,
+        FRAGMENT_ISOLATED,
+    ];
+    /// The triangles of an area mesh (`pipelines::fragment_program`).
+    AREA_MESH = assembly![
+        CLIP_CARRIED,
+        COVERAGE_PREMULTIPLIED,
+        MESH_PEN,
+        wgsl_source!("area_mesh.wgsl"),
+        FRAGMENT_FOLDED,
+        FRAGMENT_ISOLATED,
+    ];
     /// Separable dilate or erode (`filters::morphology`).
     MORPHOLOGY = wgsl_source!("effects/morphology.wgsl");
     /// A source resampled through an affine or projective map (`filters::resample`).
     RESAMPLE = composed_wgsl!("effects/resample");
-    /// Advanced blend-mode composite (`filters::advanced_blend`).
-    ADVANCED_BLEND = composed_wgsl!("advanced_blend");
-    /// Fused multi-stage colour-filter chain (`filters::color_chain`).
-    COLOR_CHAIN = composed_wgsl!("effects/color_chain");
-    /// Per-pixel 5×4 colour-matrix filter (`filters::color_matrix`).
+    /// A matrix of colours over each texel (`filters::color_matrix`).
     COLOR_MATRIX = composed_wgsl!("effects/color_matrix");
     /// The `Depth32Float` pass of the shadows of every light (`scene3d`).
     SCENE3D_SHADOW_DEPTH = wgsl_source!("scene3d/shadow_depth.wgsl");
@@ -827,6 +869,7 @@ pub(crate) const FRAGMENT_PROGRAM_VERTICES_PREFIX: ShaderText = assembly![
 pub(crate) const FRAGMENT_PROGRAM_TILES_PREFIX: ShaderText = assembly![
     PROGRAM_HOST_BELOW,
     PATH_COVERAGE,
+    PATH_LEAN,
     wgsl_source!("fragment_program_tiles.wgsl"),
     PROGRAM_HOST,
 ];
@@ -847,7 +890,7 @@ const PROGRAM_HOST: ShaderText = wgsl_source!("fragment_program_host.wgsl");
 pub(crate) const FRAGMENT_PROGRAM_SUFFIX: ShaderText =
     assembly![FRAGMENT_FOLDED, FRAGMENT_ISOLATED];
 
-/// The `clamp_plus` override of `ADVANCED_BLEND`, `TEXTURE_READING` and the portable coverage
+/// The `clamp_plus` override of `TEXTURE_READING` and the portable coverage
 /// composite for a pipeline that writes `format`: `Plus` clamps its sum to
 /// `1.0` on a unit-range target and keeps a sum above it on a float target
 /// (`Rgba16Float` extended-range output), where alpha alone stays clamped.
@@ -1167,12 +1210,12 @@ mod tests {
     /// the warm-up reaches the pipeline; one that goes on to a function comes out with wrong numbers. Read each
     /// member where it is used, by a reference where there are several.
     ///
-    /// Red-check: write `let stage = u.stages[i];` in `effects/color_chain.wgsl` and read its members.
+    /// Red-check: write `let stage = source_filters.stages[i];` in `image_source_filters.wgsl` and read its members.
     /// ```diff
-    /// src/shaders/effects/color_chain.wgsl
-    /// -        if u.stages[i].kind == 1u {
-    /// +        let stage = u.stages[i];
-    /// +        if stage.kind == 1u {
+    /// src/shaders/image_source_filters.wgsl
+    /// -        if source_filters.stages[i].kind == STAGE_MATRIX {
+    /// +        let stage = source_filters.stages[i];
+    /// +        if stage.kind == STAGE_MATRIX {
     /// ```
     ///
     /// ```diff

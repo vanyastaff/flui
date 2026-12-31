@@ -39,9 +39,10 @@ use flui_painting::paint::BlendMode;
 use crate::{
     record::budget::RecordingBudget,
     record::command_ir::{
-        AdvancedShapeOp, BackdropOp, DrawItem, DrawRun, DrawSegment, PathShadowOp, SealedSegment,
-        Silhouette, TessEdges, TessellatedBatch,
+        BackdropOp, DrawItem, DrawSegment, PathShadowOp, SealedSegment, Silhouette, TessEdges,
+        TessellatedBatch,
     },
+    record::line_cache::LineCache,
     record::path_cache::PathCache,
     record::ramps::Ramps,
     record::run_order::RunOrder,
@@ -70,6 +71,7 @@ pub(crate) use text::{GlyphDraw, GlyphInk, ParagraphDrawn, field_quad_bounds, ou
 mod images;
 mod mesh_gradients;
 pub(crate) use images::ExternalTexturePlacement;
+mod line_meshes;
 mod lines;
 mod paths;
 #[cfg(test)]
@@ -109,6 +111,9 @@ pub(crate) struct SegmentPool {
     pub(crate) moved: Vec<DrawItem>,
     /// The tiles of the path shadows [`super::content_place`] is putting in one sheet.
     pub(crate) shadow_tiles: Vec<SheetTile>,
+    /// Gives each content passes and a segment of its own ([`super::content_place::place_apart`]), to compare with.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) places_contents_apart: bool,
 }
 
 impl SegmentPool {
@@ -119,6 +124,8 @@ impl SegmentPool {
             run_order: RunOrder::default(),
             moved: Vec::new(),
             shadow_tiles: Vec::new(),
+            #[cfg(all(test, feature = "testing"))]
+            places_contents_apart: false,
         }
     }
 
@@ -247,7 +254,6 @@ impl SegmentPool {
                     self.recycle_draw_items(layer.items);
                     self.park_segment(layer.final_segment.into_boxed());
                 }
-                DrawItem::AdvancedShape(op) => self.park_segment(op.segment.into_boxed()),
                 DrawItem::PathShadow(op) => {
                     self.park_silhouette(op.silhouette);
                 }
@@ -392,8 +398,7 @@ fn for_each_draw(items: &mut [DrawItem], visit: &mut impl FnMut(Drawn<'_>)) {
                     visit(Drawn::Segment(&mut surface.final_segment));
                 }
             }
-            // A shape on its own is one draw.
-            DrawItem::AdvancedShape(_) | DrawItem::Backdrop(_) => {}
+            DrawItem::Backdrop(_) => {}
         }
     }
 }
@@ -450,6 +455,9 @@ pub(crate) struct DrawBatcher {
     /// a frame.
     pub(crate) path_cache: PathCache,
 
+    /// The points of the line meshes drawn of late.
+    pub(crate) line_cache: LineCache,
+
     /// Reusable scratch buffer for gradient-shaded mesh vertex positions.
     pub(super) scratch_positions: Vec<[f32; 2]>,
 
@@ -480,6 +488,7 @@ impl DrawBatcher {
             // on dense icon/chart/SVG frames while `PathCache::with_hasher`
             // keeps initial allocation capped at 512 slots.
             path_cache: PathCache::new(4096),
+            line_cache: LineCache::new(),
             scratch_positions: Vec::new(),
             scratch_indices: Vec::new(),
             fill_copies: Vec::new(),
@@ -546,7 +555,7 @@ impl DrawBatcher {
         }
         let is_same_twice = match effective_paint.blend_mode {
             BlendMode::Dst | BlendMode::Clear | BlendMode::Src => true,
-            // A mode drawn apart is drawn `SrcOver` there.
+            // A mode the device does not draw in place is drawn `SrcOver` in a layer.
             mode if mode == BlendMode::SrcOver || !blends.draws_in_place(mode) => {
                 stroke_source_is_opaque(effective_paint)
             }
@@ -595,11 +604,9 @@ impl DrawBatcher {
 
     /// Appends triangles in device space to the open segment under `key`.
     ///
-    /// A shape under a mode the device draws in place ([`BlendSources::draws_in_place`]) is a
-    /// draw of the segment's pass in the order it was recorded in, whatever the mode: no run
-    /// joins an earlier one past it (`RunOrder::join`). One under another mode is recorded
-    /// `SrcOver` in a segment of its own, which replay draws apart and mixes with a copy of what
-    /// is under it (`DrawItem::AdvancedShape`); its segment is sealed before.
+    /// Whatever the mode, it is a draw of the segment's pass in the order it was recorded in: no run joins an
+    /// earlier one past it (`RunOrder::join`). A mode the device does not draw in place
+    /// ([`BlendSources::draws_in_place`]) comes to none: `FramePainter::mix_apart` records such a draw.
     ///
     /// A mesh with a vertex that is not finite, as a transform past the `f32` range leaves
     /// it, draws nothing: the check reads the device-space positions the GPU would.
@@ -617,56 +624,6 @@ impl DrawBatcher {
         }
 
         if indices.is_empty() {
-            return;
-        }
-
-        if !target.blends.draws_in_place(key.blend_mode()) {
-            // What precedes the shape is drawn before the pixels under it are copied.
-            target.seal();
-            let clip_for_isolated = state.active_clip();
-            let Some((shape_segment, device_bounds)) =
-                target.segment.try_record_sibling(|shape_segment| {
-                    // Indices reference vertices[0..], so base_index = 0.
-                    shape_segment
-                        .vertices
-                        .extend(&mut shape_segment.budget, vertices);
-                    if !shape_segment
-                        .vertices
-                        .iter()
-                        .all(Vertex::has_finite_position)
-                    {
-                        return None;
-                    }
-                    let device_bounds = vertices_aabb(&shape_segment.vertices);
-                    shape_segment
-                        .indices
-                        .extend_from_slice(&mut shape_segment.budget, indices);
-                    shape_segment.tess_batches.push(
-                        &mut shape_segment.budget,
-                        TessellatedBatch {
-                            pipeline_key: PipelineKey::alpha_blend(),
-                            scissor: state.current_scissor(),
-                            index_start: 0,
-                            index_count: indices.len() as u32,
-                            clip: clip_for_isolated,
-                            single_coverage,
-                            edges,
-                        },
-                    );
-                    shape_segment.record_run(DrawRun::Tess(0..1), state.clip_chain_ref());
-                    Some(device_bounds)
-                })
-            else {
-                return;
-            };
-
-            target.push_apart(DrawItem::AdvancedShape(AdvancedShapeOp {
-                segment: shape_segment.seal(),
-                mode: key.blend_mode(),
-                device_bounds,
-                stage: None,
-            }));
-
             return;
         }
 
@@ -767,8 +724,7 @@ impl DrawBatcher {
 /// practice: `add_tessellated_with_key` returns early on empty indices before
 /// this is called).
 ///
-/// The AABB is used by `flush_advanced_layer` to determine `device_bounds` for
-/// the backdrop-copy region and the `src_uv` remap.
+/// It bounds the mask of a shadow cut from triangles.
 fn vertices_aabb(vertices: &[Vertex]) -> Rect<f64> {
     if vertices.is_empty() {
         return Rect::from_xywh(0.0, 0.0, 0.0, 0.0);

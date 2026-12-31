@@ -1165,14 +1165,18 @@ and its pixels on lavapipe.
 
 ### A repaint takes over what its clean children left, and calls none of them
 
-**Rule (ADR-0304 §2):** a child painted beside siblings leaves one run of each list of its boundary's
+**Rule (ADR-0304 §2):** a child painted beside siblings, or in a space of its own, leaves one run of each list
+of its boundary's
 content: a `Stretch` (`pipeline/owner/paint/stretches.rs`). A repaint of the content copies it
 (`ContentBuilder::splice` and the composer's `take_over`) and calls no render object of the subtree when
 
 - the child owes no paint work (`owes_paint_work`), which a mark or a layout anywhere below it in the
   boundary sets on the way up;
 - it stands at the same `Spot`: every field of its `PaintSite` a recording can depend on. `Spot` takes a site
-  apart by name, so a field added to the site does not compile until someone decides whether it counts;
+  apart by name, so a field added to the site does not compile until someone decides whether it counts.
+  Its origin and space count within a rounding, its clips within one too or by whether both show all the
+  child reached, and the
+  space and the anchor only where something in the stretch is told of them (`Spot::records_alike`);
 - the stretch is settled. What changes below a child with no mark that reaches it, a queued boundary or a
   composited-layer update, forgets the reach kept over it and unsettles its stretch in the same call
   (`ReachCache`);
@@ -1183,8 +1187,12 @@ content: a `Stretch` (`pipeline/owner/paint/stretches.rs`). A repaint of the con
 **Places are relative.** A stretch says where it begins in the one around it, so taking a group over or moving
 it in the content writes one stretch and leaves the ones inside it true.
 
-**What keeps none.** The only child of its parent: the parent's stretch holds it. A child painted twice in one
-content, a child left out by a clip, and anything after a pass that unwound, which clears them all.
+**What keeps none.** The only child of its parent, but in a space of its own: the parent's stretch holds it.
+A child painted twice in one
+content, every child of a content in which a repaint boundary was painted twice (all its slots but one go when
+the content ends, ADR-0304 §3), a child left out by a clip, and anything after a pass that unwound, which clears them all. The
+stretches inside such a child go at the start of a later pass, when they may be half of what is kept
+(`Stretches::drop_out_of_use`).
 
 **A missing mark is visible** here too, for the whole subtree.
 
@@ -1192,6 +1200,25 @@ content, a child left out by a clip, and anything after a pass that unwound, whi
 `random_edits::a_retained_scene_is_a_fresh_one_after_random_edits` compares every frame with a fresh owner's;
 `hidden_blocks::a_row_that_changed_while_it_was_not_painted_is_looked_at_when_it_is` moves an anchor.
 `flui-layer`'s `tests/splice.rs` holds the copy to a recording of the same entries.
+
+### What a node scrolls is painted in a space that moves
+
+**Rule ([ADR-0622](../../docs/adr/ADR-0622-a-viewport-paints-what-it-scrolls-in-a-space-that-moves-so-a-scroll-changes-one-layer.md)):**
+`PaintContext::in_moved_space(by, f)` puts one `TransformLayer` around what `f` paints and records everything
+in it less `by`. So a child moved by what the space moved by stands where it stood, and its stretch or its slot
+is kept. A walk that keeps a place, a reach or a cull of its own carries it over the edge of the space:
+`Standing::in_moved_space` (origin, layer space, anchor), `ScopeReach::Moved` and `Cull::moved_by`. Whatever is
+read in the window's coordinates, a hit test, a box, a semantics rect, is answered from layout and knows nothing
+of the space.
+
+`paint_child_in_own_space` is the same for one child: the space is moved by the place of the child, which stands at
+its origin. So the place is in no recording, and the walk keeps a stretch of the child though it has no siblings.
+What two spaces add up to comes back within a rounding, so a layer space and a cull are compared by `stands_at`.
+
+**What breaks it:** a value a paint reads that is not carried over the edge. It shows as a picture that differs
+between a space and none.
+
+**Tests:** `tests/moved_space.rs`.
 
 ### A transform patch may reuse a recorded origin only because layout forces a repaint
 
@@ -1365,7 +1392,7 @@ layout and nothing else.
 
 **Alternatives considered:** recording every laid-out node in the arena and marking each, which
 is the literal reading. It is rejected on two counts. It is redundant: the semantics walk
-describes the marked root again and keeps of its subtree only what was not laid out since,
+describes the marked root again and keeps of its subtree only what was not laid out since, or was and stands,
 which each node's layout generation says ([ADR-0483](../../docs/adr/ADR-0483-an-unchanged-subtree-keeps-its-semantics-nodes-and-a-move-is-its-containers-transform.md) §2).
 And it is expensive in a way that is easy to miss: each `mark_needs_semantics` delivers
 the visual-update wake, whose production callback asks the platform to redraw, so an N-node
@@ -1745,9 +1772,13 @@ render object an application writes needs no code for it.
 `PipelineOwner::labels_off_centre`, the rule `off_centre` (ADR-0238 §10), judges by the same reading, and
 only against a box the control draws or fills: a laid-out box nobody sees, such as
 the room for a finger around a tab, has no middle to be off.
+`PipelineOwner::near_misses`, the rule `near_miss`, compares the drawings of neighbours, and tells one only
+where neither its drawing nor the box around it lines up with theirs: letters and strokes keep some room in
+their boxes, and boxes that line up are what the author placed.
 
 **Test.** `scenario_layout` in `flui-testing`: `the_terms_add_up_however_the_wrappers_nest`,
-`an_odd_gap_names_what_keeps_it`; `screen_audit`: `a_label_off_the_middle_of_its_control_is_found`.
+`an_odd_gap_names_what_keeps_it`; `screen_audit`: `a_label_off_the_middle_of_its_control_is_found`,
+`a_neighbour_a_little_off_the_line_is_found`.
 
 ### Multi-source design references in this crate
 

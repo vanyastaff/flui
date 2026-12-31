@@ -129,8 +129,8 @@ mod gpu_tests {
     /// a solid backdrop must match `Color::blend(src, dst, Multiply)` within ±2.
     ///
     /// **Proves:**
-    /// - `flush_opacity_layer` routes Multiply through `flush_advanced_layer`.
-    /// - The backdrop copy captures the correct background pixels.
+    /// - `flush_opacity_layer` shows a layer under Multiply by the quad of a segment.
+    /// - What is under the layer reaches the blend, by the blender or by a copy.
     /// - The WGSL Multiply formula matches `Color::blend`.
     ///
     /// **Fails if:**

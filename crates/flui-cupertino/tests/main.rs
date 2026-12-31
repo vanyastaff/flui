@@ -210,6 +210,14 @@ fn component_contracts() {
             button::disabled_button_announces_disabled,
         ),
         (
+            "button::the focus ring follows the corners of the fill",
+            button::the_focus_ring_follows_the_corners_of_the_fill,
+        ),
+        (
+            "button::the title of a disabled button is grey in every style",
+            button::the_title_of_a_disabled_button_is_grey_in_every_style,
+        ),
+        (
             "button::the activation key presses a focused button and a disabled one takes no focus",
             button::the_activation_key_presses_a_focused_button_and_a_disabled_one_takes_no_focus,
         ),

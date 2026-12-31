@@ -74,7 +74,7 @@
 use std::rc::Rc;
 
 use flui_sdk::foundation::{CreationSite, Listenable, Subscription};
-use flui_sdk::interaction::FocusNode;
+use flui_sdk::interaction::{FocusCause, FocusNode};
 use flui_sdk::platform::text_store::TextInputOptions;
 use flui_sdk::view::RebuildHandle;
 use flui_sdk::view::prelude::*;
@@ -102,9 +102,9 @@ use flui_sdk::view::handler::ref_callback;
 /// override). No `cursorColor`/`cursorErrorColor` override slot yet — named
 /// deferral.
 ///
-/// Text style: `theme.text_theme.body_large`, unconditionally — the M3 input
-/// style. The per-state resolution table and the `TextField.style` override
-/// are both named deferrals — this crate always renders `bodyLarge` verbatim.
+/// Text style: `theme.text_theme.body_large`, the M3 input style, in
+/// `onSurface` at 38 % while the field is disabled. There is no
+/// `TextField.style` override yet.
 ///
 /// # Press-to-focus over the whole decorated area
 ///
@@ -552,7 +552,10 @@ impl ViewState<TextField> for MaterialTextFieldState {
         {
             editable = editable.semantic_hint(line.clone());
         }
-        if let Some(text_style) = theme.text_theme.body_large.clone() {
+        if let Some(mut text_style) = theme.text_theme.body_large.clone() {
+            if !effective_enabled {
+                text_style = text_style.with_color(colors.on_surface.with_opacity(0.38));
+            }
             editable = editable.text_style(text_style);
         }
         if let Some(on_submitted) = view.on_submitted.clone() {
@@ -570,7 +573,7 @@ impl ViewState<TextField> for MaterialTextFieldState {
         // wherever the keyboard moved it meanwhile.
         Listener::new()
             .on_pointer_down(move |_ctx, _dispatch| {
-                let _ = focus_node.request_focus();
+                let _ = focus_node.request_focus_with(FocusCause::Press);
             })
             .child(
                 InputDecorator::new(decoration)

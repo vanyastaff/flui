@@ -111,6 +111,7 @@ impl Page {
             sunk: 0.0,
             anchored: false,
             flood: false,
+            ruled: false,
             clipped: false,
             fails: false,
             by_ratio: false,

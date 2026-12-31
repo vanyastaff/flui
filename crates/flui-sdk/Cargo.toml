@@ -57,6 +57,8 @@ flui = { path = "../..", default-features = false }
 # The headless widget harness that mounts the custom recognizer in
 # `tests/surface/custom_recognizer.rs`; a dev edge only, like the packages'.
 flui-testing = { workspace = true }
+# The names of the points and pointers the scenario tester plays.
+flui-protocol = { workspace = true }
 # `hooks::PluginPipeline`'s unit tests mount render nodes by hand.
 flui-rendering = { workspace = true, features = ["testing"] }
 
@@ -76,6 +78,14 @@ cupertino-icons = ["flui-painting/cupertino-icons"]
 ktx2-software-decode = ["flui-painting/ktx2-software-decode"]
 # Read the meshes of a `.glb` or a `.gltf` that Draco packed (ADR-0618).
 draco = ["flui-painting/draco"]
+# The dictionaries that tell the words of Thai, Lao, Khmer and Burmese, by which their lines break, and of
+# Chinese and Japanese (ADR-0627).
+southeast-asian-words = ["flui-painting/southeast-asian-words"]
+chinese-japanese-words = ["flui-painting/chinese-japanese-words"]
+# The rules that part words with a hyphen under `Hyphens::Auto`: of English, or of every language there are
+# some of (ADR-0631).
+english-hyphenation = ["flui-painting/english-hyphenation"]
+hyphenation = ["flui-painting/hyphenation"]
 # Additive. Re-exports the handle-less input capabilities
 # (`platform::input_capabilities`) and the second haptic tier with its requests
 # and outcomes (`platform::haptics`) until every backend passes its conformance

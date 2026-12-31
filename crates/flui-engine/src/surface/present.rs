@@ -310,10 +310,8 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         //     `render_texture` = `output.texture` which has COPY_SRC.
         //   - Retained path (intermediate_active=true): `render_texture` = the
         //     retained target, which has COPY_SRC|COPY_DST.
-        // Both cases satisfy the dst-read contract required by advanced blend
-        // and backdrop-filter.  The `view_only` fallback in `flush_opacity_layer`
-        // is only reached from benches/tests that construct a bare TextureView
-        // without a backing texture — see the reshaped fallback comments there.
+        // Both cases satisfy what a blend that reads what is under it asks, and a backdrop filter:
+        // a copy of the target. A bare `TextureView`, which only benches and tests draw to, has none.
         let frame_target = crate::device::RenderTarget::sampleable(render_view, render_texture);
         let initial_load = if partial.is_none() {
             wgpu::LoadOp::Clear(self.clear.wgpu())

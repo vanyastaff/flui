@@ -1,38 +1,66 @@
-//! The hyphen a line ends with where it is broken at a soft hyphen (U+00AD).
+//! The hyphen a line ends with where it is broken at a soft hyphen (U+00AD), or inside a word by the
+//! rules of its language ([`Breaks`]).
 //!
-//! Parley takes the break and draws nothing there: the character is a glyph with no advance. The
-//! line shows the hyphen of the face that glyph is in in its place, and is as wide as with it, so
+//! Parley takes the break and draws nothing there. A soft hyphen is a glyph with no advance, and the
+//! line shows the hyphen of the face that glyph is in in its place; inside a word it shows the one of
+//! the last letter's face past that letter. The line is as wide as with it, so
 //! a break whose hyphen leaves the box is not taken.
 
 use std::ops::Range;
 
 use parley::layout::{BreakReason, LineBreakData, YieldData};
-use parley::{Alignment, AlignmentOptions, Cluster, Layout, Line, Run};
+use parley::{Alignment, AlignmentOptions, Layout, Line, Run};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::breaking::longest_line;
 use super::display::{FaceTraits, synthesis_of};
 use super::{ParagraphLayout, Unpainted};
+use crate::parley_text::breaks::Breaks;
 use crate::parley_text::indent::{After, Indent, box_for};
 use crate::parley_text::stable_widths::is_wrapped;
-use crate::text_boundaries::line_segmenter;
-use crate::typography::Hyphens;
 
 pub(in crate::parley_text) const SOFT_HYPHEN: char = '\u{ad}';
 
-/// A text, and whether its soft hyphens show where a line ends with one.
+/// A text, and where its lines may end.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::parley_text) struct Hyphenated<'a> {
     pub(in crate::parley_text) text: &'a str,
-    pub(in crate::parley_text) hyphens: Hyphens,
+    pub(in crate::parley_text) breaks: &'a Breaks,
 }
 
-/// The hyphen that stands for a soft one.
+impl Hyphenated<'_> {
+    /// Whether a line may end with a hyphen its text does not show elsewhere.
+    fn may_show_one(self) -> bool {
+        self.breaks.may_part_a_word()
+            || (self.breaks.shows_soft_hyphens() && self.text.contains(SOFT_HYPHEN))
+    }
+
+    /// Whether a line that ends with the cluster of `range` ends with a hyphen, and whether that
+    /// follows the cluster or takes its place; `None` for no hyphen.
+    pub(in crate::parley_text) fn hyphen_past(self, range: Range<usize>) -> Option<Stands> {
+        if self.breaks.shows_soft_hyphens() && is_soft_hyphen(range.clone(), self.text) {
+            return Some(Stands::InPlace);
+        }
+        (self.breaks.parts_a_word_at(range.end)).then_some(Stands::Past)
+    }
+}
+
+/// Where a hyphen stands beside the last cluster of its line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::parley_text) enum Stands {
+    /// Where that is: it is the soft hyphen.
+    InPlace,
+    /// Past its end: it is a letter.
+    Past,
+}
+
+/// The hyphen a line ends with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::parley_text) struct Hyphen {
-    /// The byte of the soft hyphen in the text.
+    /// The byte the last cluster of the line starts at.
     pub(in crate::parley_text) at: usize,
+    pub(in crate::parley_text) stands: Stands,
     pub(in crate::parley_text) glyph: u16,
     pub(in crate::parley_text) advance: f32,
 }
@@ -44,32 +72,32 @@ impl Hyphen {
         line: &Line<'_, Unpainted>,
         of: Hyphenated<'_>,
     ) -> Option<Self> {
-        if of.hyphens == Hyphens::Hidden || line.break_reason() != BreakReason::Regular {
+        if line.break_reason() != BreakReason::Regular {
             return None;
         }
-        let text = of.text;
-        let shown = text.get(line.text_range())?;
-        if !shown.ends_with(SOFT_HYPHEN) {
+        let end = line.text_range().end;
+        let shows_one = of.breaks.parts_a_word_at(end)
+            || (of.breaks.shows_soft_hyphens() && of.text.get(..end)?.ends_with(SOFT_HYPHEN));
+        if !shows_one {
             return None;
         }
-        let at = line.text_range().end - SOFT_HYPHEN.len_utf8();
-        line.runs()
-            .find(|run| run.text_range().contains(&at))?
+        let run = line.runs().find(|run| run.text_range().end == end)?;
+        let last = run
             .clusters()
-            .find(|cluster| cluster.text_range().start == at)
-            .and_then(|cluster| Self::of(&cluster, text))
-    }
-
-    /// The hyphen `cluster` of `text` shows where a line ends with it; `None` for one that is no
-    /// soft hyphen.
-    fn of(cluster: &Cluster<'_, Unpainted>, text: &str) -> Option<Self> {
+            .find(|cluster| cluster.text_range().end == end)?;
+        let stands = of.hyphen_past(last.text_range())?;
         // It has a glyph for the hyphen to stand in for.
-        if !is_soft_hyphen(cluster.text_range(), text) || cluster.glyphs().count() != 1 {
+        if stands == Stands::InPlace && last.glyphs().count() != 1 {
             return None;
         }
-        let (glyph, advance) = hyphen_of(&cluster.run())?;
-        let at = cluster.text_range().start;
-        Some(Self { at, glyph, advance })
+        let (glyph, advance) = hyphen_of(&run)?;
+        let at = last.text_range().start;
+        Some(Self {
+            at,
+            stands,
+            glyph,
+            advance,
+        })
     }
 }
 
@@ -130,7 +158,7 @@ pub(super) fn fit_hyphens(
         }
     }
     if leaves || (hyphenated && aligned.is_some()) {
-        let mut ends = ClusterEnds::of(layout, of.text);
+        let mut ends = ClusterEnds::of(layout, of);
         while !ends.place(layout, width, above, aligned) {}
     }
     hyphenated
@@ -168,13 +196,13 @@ struct Broken {
 }
 
 impl ClusterEnds {
-    /// Those of `text`, whose `layout` is left with no line wrapped or stretched, so that its
+    /// Those of the text `of`, whose `layout` is left with no line wrapped or stretched, so that its
     /// clusters are as wide as they are among the others.
-    fn of(layout: &mut Layout<Unpainted>, text: &str) -> Self {
+    fn of(layout: &mut Layout<Unpainted>, of: Hyphenated<'_>) -> Self {
         layout.set_alignment(Alignment::Start, AlignmentOptions::default());
         layout.break_all_lines(None);
-        let mut places = line_segmenter().segment_str(text).peekable();
-        let mut ends = Vec::with_capacity(text.len());
+        let mut places = of.breaks.places(of.text).peekable();
+        let mut ends = Vec::with_capacity(of.text.len());
         let mut sum = 0.0;
         for line in layout.lines() {
             let mut runs: SmallVec<[Run<'_, Unpainted>; 4]> = line.runs().collect();
@@ -190,7 +218,9 @@ impl ClusterEnds {
                     let is_place = places.peek() == Some(&byte);
                     // No hyphen is shown where the text ends. A soft hyphen inside a ligature has no
                     // glyph until a line ends there.
-                    let hyphen = (is_place && byte < text.len() && is_soft_hyphen(range, text))
+                    let shows_one =
+                        is_place && byte < of.text.len() && of.hyphen_past(range).is_some();
+                    let hyphen = shows_one
                         .then(|| *of_run.get_or_insert_with(|| hyphen_of(&run)))
                         .flatten();
                     ends.push(ClusterEnd {
@@ -346,12 +376,12 @@ pub(in crate::parley_text) fn narrowest_with_hyphens(
     indent: Indent,
     (narrowest, widest): (f32, f32),
 ) -> f32 {
-    if of.hyphens == Hyphens::Hidden || !of.text.contains(SOFT_HYPHEN) {
+    if !of.may_show_one() {
         return narrowest;
     }
     let (mut word, mut with_hyphens) = (0.0, narrowest);
     let mut before = After::Nothing;
-    for end in ClusterEnds::of(layout, of.text).ends {
+    for end in ClusterEnds::of(layout, of).ends {
         word += end.advance;
         if end.is_place {
             // Added up as the breaker does, so that a box as wide has room for the line.

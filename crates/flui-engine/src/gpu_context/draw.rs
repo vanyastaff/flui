@@ -40,8 +40,8 @@ pub(super) enum SlotDraw {
         at: TrackTime,
     },
     /// A headless capture into an offscreen slot: drawn whole, untimed,
-    /// every track at rest.
-    Capture,
+    /// its tracks sampled at `at`.
+    Capture { at: TrackTime },
     /// A scene lent to a window outside its frames
     /// (`RasterExecutor::render_immediate`), with the fonts it carries.
     Lent { font_reset: FontReset },
@@ -282,18 +282,19 @@ impl GpuContext {
                 formats = window.formats();
                 window.target_format()
             }
-            (Some(ContextSlot::Offscreen(entry)), SlotDraw::Frame { .. } | SlotDraw::Capture) => {
-                Some(entry.target_format()?)
-            }
+            (
+                Some(ContextSlot::Offscreen(entry)),
+                SlotDraw::Frame { .. } | SlotDraw::Capture { .. },
+            ) => Some(entry.target_format()?),
             (Some(ContextSlot::Standing(entry)), SlotDraw::Frame { .. }) => {
                 Some(entry.target_format())
             }
-            (Some(ContextSlot::Standing(_)), SlotDraw::Capture | SlotDraw::Lent { .. }) => {
+            (Some(ContextSlot::Standing(_)), SlotDraw::Capture { .. } | SlotDraw::Lent { .. }) => {
                 return Err(Error::InvalidRenderTarget {
                     reason: "a standing image is drawn by its frames alone",
                 });
             }
-            (Some(ContextSlot::Window(_)), SlotDraw::Capture) => {
+            (Some(ContextSlot::Window(_)), SlotDraw::Capture { .. }) => {
                 return Err(Error::InvalidRenderTarget {
                     reason: "the slot is a window slot, which is not read back",
                 });
@@ -380,8 +381,8 @@ impl GpuContext {
             "injected panic between the painter's checkout and its frame"
         );
         painter.sample_tracks_at(match draw {
-            SlotDraw::Frame { at, .. } => at,
-            SlotDraw::Capture | SlotDraw::Lent { .. } => TrackTime::REST,
+            SlotDraw::Frame { at, .. } | SlotDraw::Capture { at } => at,
+            SlotDraw::Lent { .. } => TrackTime::REST,
         });
         painter.show_no_native_views();
         #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
@@ -491,7 +492,7 @@ impl GpuContext {
                     font_reset,
                 ),
             ),
-            (ContextSlot::Offscreen(entry), SlotDraw::Frame { .. } | SlotDraw::Capture) => {
+            (ContextSlot::Offscreen(entry), SlotDraw::Frame { .. } | SlotDraw::Capture { .. }) => {
                 let (damage, frame) = match draw {
                     SlotDraw::Frame { damage, frame, .. } => (damage, Some(frame)),
                     // A capture owes its whole target and may replay what the
@@ -538,8 +539,8 @@ impl GpuContext {
                 }
                 (SlotFrame::Managed, rendered)
             }
-            (ContextSlot::Window(_), SlotDraw::Capture)
-            | (ContextSlot::Standing(_), SlotDraw::Capture | SlotDraw::Lent { .. })
+            (ContextSlot::Window(_), SlotDraw::Capture { .. })
+            | (ContextSlot::Standing(_), SlotDraw::Capture { .. } | SlotDraw::Lent { .. })
             | (ContextSlot::Offscreen(_), SlotDraw::Lent { .. }) => {
                 unreachable!("BUG: a draw the slot does not take was refused above")
             }
@@ -602,7 +603,7 @@ fn frame_span(slot: SlotId, draw: SlotDraw) -> tracing::Span {
             %slot,
             epoch = frame.epoch.get()
         ),
-        SlotDraw::Lent { .. } | SlotDraw::Capture => {
+        SlotDraw::Lent { .. } | SlotDraw::Capture { .. } => {
             tracing::info_span!(target: "flui.raster", "frame", %slot)
         }
     }

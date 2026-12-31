@@ -8,7 +8,10 @@ pub(crate) mod retained_capture;
 pub(crate) mod superellipse;
 pub(crate) mod support;
 
+#[cfg(feature = "testing")]
+mod area_mesh_readback;
 mod background_readback;
+mod broken_border_readback;
 mod camera_damage_readback;
 mod card_batching;
 mod clip_layer_readback;
@@ -27,6 +30,12 @@ mod layer_blend;
 mod layer_effect;
 mod layer_walk_readback;
 mod lens_readback;
+#[cfg(feature = "testing")]
+mod letters_along_readback;
+#[cfg(feature = "testing")]
+mod line_mesh_readback;
+#[cfg(feature = "testing")]
+mod line_pattern_readback;
 mod mesh_gradient_readback;
 mod mesh_surface_readback;
 pub(crate) mod native_view_readback;

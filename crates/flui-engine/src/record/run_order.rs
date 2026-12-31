@@ -343,7 +343,7 @@ fn joins(segment: &DrawSegment, run: &DrawRun) -> bool {
             .all(|draw| draw.mode == BlendMode::SrcOver),
         DrawRun::ShaderFill(range) => segment.shader_fills[range.clone()]
             .iter()
-            .all(|fill| fill.blend == BlendMode::SrcOver && !fill.is_mask()),
+            .all(|fill| fill.blend == BlendMode::SrcOver),
         DrawRun::Rect(_)
         | DrawRun::EllipticalRect(_)
         | DrawRun::Arc(_)

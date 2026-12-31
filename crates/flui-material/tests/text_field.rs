@@ -22,19 +22,11 @@
 //! which `EditableTextState`'s own plumbing would produce on its own, since
 //! `InputDecorator`'s `focused`/`is_empty` are `TextField`-level build
 //! inputs, not something `EditableText` itself exposes upward.
-//!
-//! Three tests stay on the widget harness, each naming the read the scenario tester lacks:
-//! the build owner's pending external builds and the root focus scope a retained node is
-//! attached to again, a node's placeholder, invalid and required states and live region, and
-//! the text store an input method reads.
 
 // a panic IS the failure report in test code (docs/PANIC-POLICY.md)
 
-use crate::common;
-
 use std::rc::Rc;
 
-use common::{lay_out, tight};
 use flui_material::{InputDecoration, TextField, Theme, ThemeData};
 use flui_objects::{RenderDecoratedBox, RenderEditable, RenderParagraph};
 use flui_protocol::geometry::LogicalPoint;
@@ -157,114 +149,74 @@ pub fn tapping_the_decorated_area_focuses_the_field_and_reaches_the_decorator() 
 // Unmount — the exact node listener must not leak
 // ============================================================================
 
-/// Stays on the widget harness: it reads the build owner's pending external builds
-/// (`with_build_owner_mut(BuildOwner::pending_external_builds)`), the painted frame count
-/// and attaches a retained node to the root focus scope (`focus_manager().root_scope()`),
-/// none of which the scenario tester reads.
-#[expect(
-    deprecated,
-    reason = "ADR-0400: reads pending external builds and attaches a node to the root focus scope"
-)]
+/// A node the field let go, the application's own, moves no work into the field: neither the node
+/// a replacement took over from nor the one an unmounted field had. A detached node tells its
+/// listeners nothing, so each is attached elsewhere in the window before it changes.
 pub fn replacing_and_unmounting_the_field_withdraws_its_node_subscription() {
     let theme = ThemeData::light();
     let colors = theme.color_scheme;
     let controller = TextEditingController::new();
     let previous = FocusNode::with_debug_label("previous field node");
     let replacement = FocusNode::with_debug_label("replacement field node");
-    let mut laid = lay_out(
+    let field = |node: &Rc<FocusNode>| {
         Theme::new(
             theme.clone(),
-            TextField::new(controller.clone()).focus_node(Rc::clone(&previous)),
-        ),
-        tight(300.0, 100.0),
-    );
+            TextField::new(controller.clone())
+                .decoration(labelled())
+                .focus_node(Rc::clone(node)),
+        )
+    };
+    // The builds and frames `change` asks of the window.
+    let work_of = |t: &mut Tester, change: &dyn Fn()| {
+        change();
+        t.pump();
+        let report = t.frame().report().clone();
+        (report.build.builds_run, report.pipeline.frames_produced)
+    };
 
-    laid.pump_widget(Theme::new(
-        theme.clone(),
-        TextField::new(controller).focus_node(Rc::clone(&replacement)),
-    ));
+    let mut t = Tester::mount_in(field(&previous), window(300, 100));
+    let scope = previous.enclosing_scope().expect("the field is mounted");
+    t.replace_root(field(&replacement));
     let _ = replacement.request_focus();
-    laid.tick();
-    let decorated_box = laid
-        .try_find_by_render_type("RenderDecoratedBox")
-        .expect("replacement field's decorated box");
-    let focused = laid
-        .render_debug_field(decorated_box, "decoration")
-        .expect("resolved decoration");
+    t.settle();
+    let focused = decoration(&mut t);
     assert!(
         focused.contains(&format!("{:?}", colors.primary)),
         "the effective replacement node must focus the mounted decorator: {focused}"
     );
-
     replacement.unfocus();
-    laid.tick();
-    let unfocused = laid
-        .render_debug_field(decorated_box, "decoration")
-        .expect("resolved unfocused decoration");
+    t.settle();
+    let unfocused = decoration(&mut t);
     assert!(unfocused.contains(&format!("{:?}", colors.on_surface_variant)));
-    // A retained external node may be reused elsewhere in the presentation.
-    // Detached nodes suppress policy notifications, so reattach it before
-    // checking that its former field subscription has been withdrawn.
-    let reused_previous = laid
-        .focus_manager()
-        .root_scope()
+
+    let reused_previous = scope
         .attach_node(&previous)
         .expect("reuse the outgoing field node");
+    t.settle();
     assert_eq!(
-        laid.with_build_owner_mut(|owner| owner.pending_external_builds()),
-        0
-    );
-    let painted = laid.painted_frame_count();
-    // This notifies the retained old node without requesting a root rebuild
-    // or moving focus through another mounted widget.
-    previous.set_skip_traversal(true);
-    // Inspect accepted rebuild work before the frame drains it: a no-op
-    // rebuild need not produce a new layer tree or change decoration.
-    assert_eq!(
-        laid.with_build_owner_mut(|owner| owner.pending_external_builds()),
-        0,
-        "the outgoing node must not enqueue work for the replacement field"
-    );
-    laid.tick();
-    assert_eq!(
-        laid.painted_frame_count(),
-        painted,
+        work_of(&mut t, &|| previous.set_skip_traversal(true)),
+        (0, 0),
         "the outgoing node must not schedule the replacement field"
     );
-    assert_eq!(
-        laid.render_debug_field(decorated_box, "decoration")
-            .expect("decoration after old-node notification"),
-        unfocused
-    );
+    assert_eq!(decoration(&mut t), unfocused);
 
-    laid.pump_widget(Theme::new(theme, SizedBox::new(300.0, 100.0)));
-    assert!(laid.try_find_by_render_type("RenderEditable").is_none());
-    let reused_replacement = laid
-        .focus_manager()
-        .root_scope()
+    t.replace_root(Theme::new(theme.clone(), SizedBox::new(300.0, 100.0)));
+    assert!(t.frame().only::<RenderEditable>().is_err());
+    let reused_replacement = scope
         .attach_node(&replacement)
         .expect("reuse the unmounted field node");
-    let painted = laid.painted_frame_count();
+    t.settle();
     assert_eq!(
-        laid.with_build_owner_mut(|owner| owner.pending_external_builds()),
-        0
-    );
-    previous.set_skip_traversal(false);
-    replacement.set_skip_traversal(true);
-    assert_eq!(
-        laid.with_build_owner_mut(|owner| owner.pending_external_builds()),
-        0,
-        "retained nodes must not enqueue work for a disposed field"
-    );
-    laid.tick();
-    assert_eq!(
-        laid.painted_frame_count(),
-        painted,
+        work_of(&mut t, &|| {
+            previous.set_skip_traversal(false);
+            replacement.set_skip_traversal(true);
+        }),
+        (0, 0),
         "retained nodes must not schedule a disposed field"
     );
-    assert!(laid.try_find_by_render_type("RenderEditable").is_none());
     drop(reused_replacement);
     drop(reused_previous);
+    t.finish();
 }
 
 // ============================================================================
@@ -379,12 +331,8 @@ pub fn error_line_sits_below_the_indicator_outside_the_tap_target() {
 
 /// A screen reader reaching the field hears its label as the field's name,
 /// its hint as the placeholder, its error as an invalid state and that it is
-/// required; the label
-/// and hint are not announced a second time as loose text, and the error line
-///
-/// Stays on the widget harness: the scenario tester's node carries no placeholder, invalid
-/// or required state and no live region.
-/// is a polite live region, read when it appears.
+/// required; the label and hint are not announced a second time as loose text,
+/// and the error line is a polite live region, read when it appears.
 pub fn the_field_carries_its_label_hint_and_error_for_assistive_technology() {
     use flui_testing::a11y::{Live, Role};
 
@@ -394,18 +342,16 @@ pub fn the_field_carries_its_label_hint_and_error_for_assistive_technology() {
         error_text: Some("Enter an email".to_owned()),
         ..InputDecoration::default()
     };
-    let mut laid = lay_out(
+    let mut t = Tester::mount_in(
         Theme::new(
             ThemeData::light(),
             TextField::new(TextEditingController::new())
                 .decoration(decoration)
                 .required(true),
         ),
-        tight(300.0, 150.0),
+        window(300, 150),
     );
-    laid.enable_semantics();
-    laid.pump();
-    let tree = laid.a11y_tree().expect("semantics enabled");
+    let tree = t.platform().accessibility_tree();
 
     let field = tree
         .find(Role::TextInput)
@@ -441,62 +387,60 @@ pub fn the_field_carries_its_label_hint_and_error_for_assistive_technology() {
         "the error line is a polite live region\n{}",
         tree.describe()
     );
+    t.finish();
 }
 
 // ============================================================================
 // Text input — the field's text store reports what it asks of the input method
 // ============================================================================
 
-/// `TextField::text_input` and `TextFormField::text_input` reach the
-/// text store the input method reads, and a rebuild that changes it reaches
-/// the store too.
+/// `TextField::text_input` and `TextFormField::text_input` reach the platform's
+/// text input once the field takes the focus: what kind of text the keyboard is for and what its
+/// enter key does.
 ///
 /// Mutation red-check: drop `.text_input(view.text_input)` where
-/// `TextField` builds its `EditableText` — the store keeps reporting free text.
-///
-/// Stays on the widget harness: it mounts with an input method (`mount_with_ime`) and reads the
-/// active text store, which the scenario tester has no read of.
-pub fn the_text_input_reaches_the_text_store() {
+/// `TextField` builds its `EditableText`, and the platform keeps hearing of free text.
+pub fn the_text_input_reaches_the_platform() {
     use flui_material::TextFormField;
     use flui_sdk::platform::text_store::{EnterAction, TextInputOptions, TextInputPurpose};
 
-    let controller = TextEditingController::new();
-    let focus_node = FocusNode::with_debug_label("purpose");
-    let mut harness = flui_testing::widgets::harness::mount_with_ime(Theme::new(
-        ThemeData::light(),
-        SizedBox::new(300.0, 100.0).child(
-            TextField::new(controller)
-                .focus_node(Rc::clone(&focus_node))
-                .text_input(
-                    TextInputOptions::new(TextInputPurpose::Email).enter_action(EnterAction::Next),
-                ),
+    let email = TextInputOptions::new(TextInputPurpose::Email).enter_action(EnterAction::Next);
+    let phone = TextInputOptions::new(TextInputPurpose::Phone);
+    let node = FocusNode::with_debug_label("purpose");
+    let fields = [
+        (
+            email,
+            TextField::new(TextEditingController::new())
+                .decoration(labelled())
+                .focus_node(Rc::clone(&node))
+                .text_input(email)
+                .boxed(),
         ),
-    ));
-    let _ = focus_node.request_focus();
-    harness.tick();
-    let store = harness.active_text_store().expect("focused store");
-    assert_eq!(
-        store.status().text_input,
-        TextInputOptions::new(TextInputPurpose::Email).enter_action(EnterAction::Next)
-    );
-
-    let form_controller = TextEditingController::new();
-    let form_focus = FocusNode::with_debug_label("form purpose");
-    let mut form = flui_testing::widgets::harness::mount_with_ime(Theme::new(
-        ThemeData::light(),
-        SizedBox::new(300.0, 100.0).child(
-            TextFormField::new(form_controller)
-                .focus_node(Rc::clone(&form_focus))
-                .text_input(TextInputOptions::new(TextInputPurpose::Phone)),
+        (
+            phone,
+            TextFormField::new(TextEditingController::new())
+                .decoration(labelled())
+                .focus_node(Rc::clone(&node))
+                .text_input(phone)
+                .boxed(),
         ),
-    ));
-    let _ = form_focus.request_focus();
-    form.tick();
-    let store = form.active_text_store().expect("focused form store");
-    assert_eq!(
-        store.status().text_input,
-        TextInputOptions::new(TextInputPurpose::Phone)
-    );
+    ];
+    for (asked, field) in fields {
+        let mut t = Tester::mount_in(Theme::new(ThemeData::light(), field), window(300, 100));
+        assert_eq!(
+            t.platform().text_field_status(),
+            None,
+            "no field has the focus"
+        );
+        let _ = node.request_focus();
+        t.pump();
+        let told = t
+            .platform()
+            .text_field_status()
+            .expect("the field has the focus");
+        assert_eq!(told.text_input, asked);
+        t.finish();
+    }
 }
 
 /// `autofocus(true)` on a `TextField` and on a `TextFormField` reaches the

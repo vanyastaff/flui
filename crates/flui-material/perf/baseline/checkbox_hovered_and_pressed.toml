@@ -2,8 +2,8 @@
 # counts, not timings.
 
 [checkbox_hovered_and_pressed]
-allocated_bytes = 47500
-allocations = 192
+allocated_bytes = 42564
+allocations = 164
 builds_run = 6
 damage_full = 0
 damage_rects = 1
@@ -20,7 +20,7 @@ nodes_laid_out = 0
 nodes_measured = 0
 nodes_painted = 49
 paragraphs_shaped = 0
-reallocations = 6
+reallocations = 5
 render_objects_created = 0
 scene_depth_updates = 0
 scene_nodes_visited = 9

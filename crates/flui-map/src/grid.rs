@@ -89,12 +89,10 @@ pub(crate) struct Span {
     columns: (i64, i64),
 }
 
-/// Puts the parts of the rows of `level` that `camera` shows in a view of `view` into `spans`.
-/// What was there is gone; its room is used again.
+/// Adds the parts of the rows of `level` that `camera` shows in a view of `view` to `spans`.
 ///
 /// The view is a rectangle, turned over the level: row by row, only what lies in it is taken.
-pub(crate) fn spans_of(camera: MapCamera, view: Size<f64>, level: u8, spans: &mut Vec<Span>) {
-    spans.clear();
+pub(crate) fn add_spans(camera: MapCamera, view: Size<f64>, level: u8, spans: &mut Vec<Span>) {
     if !(view.width > 0.0 && view.height > 0.0) {
         return;
     }
@@ -151,8 +149,13 @@ fn on_level(camera: MapCamera, view: Size<f64>, level: u8, point: Offset<f64>) -
     Offset::new(x * tiles, y * tiles)
 }
 
-/// Puts the cells of `spans`, which `camera` shows in a view of `view`, into `cells`, the nearest
-/// to the middle of the view first. What was there is gone; its room is used again.
+/// The spans of each level in `spans`.
+pub(crate) fn by_level(spans: &[Span]) -> impl Iterator<Item = &[Span]> {
+    spans.chunk_by(|a, b| a.level == b.level)
+}
+
+/// Puts the cells of `spans`, all of one level, which `camera` shows in a view of `view`, into `cells`, the
+/// nearest to the middle of the view first. What was there is gone; its room is used again.
 pub(crate) fn cells_of(spans: &[Span], camera: MapCamera, view: Size<f64>, cells: &mut Vec<Cell>) {
     cells.clear();
     let Some(&Span { level, .. }) = spans.first() else {
@@ -215,7 +218,7 @@ mod tests {
     fn covered(camera: MapCamera, view: Size<f64>, level: u8) -> Vec<Cell> {
         let mut cells = Vec::new();
         let mut spans = Vec::new();
-        spans_of(camera, view, level, &mut spans);
+        add_spans(camera, view, level, &mut spans);
         cells_of(&spans, camera, view, &mut cells);
         cells
     }

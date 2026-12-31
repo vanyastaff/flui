@@ -476,7 +476,10 @@ fn resolve_content_style(theme: &ThemeData) -> TextStyle {
         .dialog_theme
         .as_ref()
         .and_then(|t| t.content_text_style.clone())
-        .unwrap_or_else(|| theme.text_theme.body_medium.clone().unwrap_or_default())
+        .unwrap_or_else(|| {
+            let body = theme.text_theme.body_medium.clone().unwrap_or_default();
+            body.with_color(theme.color_scheme.on_surface_variant)
+        })
 }
 
 impl StatelessView for AlertDialog {

@@ -4,7 +4,7 @@
 //! itself, strokes thinner than a pixel, dashes, and the triangles of the
 //! same outline.
 
-use flui_foundation::geometry::{Offset, Point, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
 use flui_painting::{
     paint::{BlendMode, Paint, Path, PathFillType, StrokeCap, StrokeJoin},
     styling::Color,
@@ -440,6 +440,50 @@ fn the_triangles_of_a_stroke_are_those_of_its_outline() {
         error.edge_pixels > 100 && error.past <= 4 && error.mean <= 0.125,
         "{error:?}"
     );
+    // Under a wide lean the outline leans as the tiles do.
+    let leaned = |painter: &mut FramePainter| {
+        painter.save();
+        painter.transform(&Matrix4::skew_2d(1.2_f64.atan(), 0.0));
+        painter.draw_path(
+            &open(&[(10.0, 20.0), (40.0, 60.0), (2.0, 90.0)]),
+            &round(9.0),
+        );
+        painter.restore();
+    };
+    let mut by = |route| {
+        bench.painter.follow_fills(Some(route));
+        let (work, pixels) = bench.frame(leaned);
+        let from_triangles = work.multisample_passes > 0;
+        assert_eq!(from_triangles, route == FillRoute::Triangles, "{route:?}");
+        pixels
+    };
+    let (tiles, triangles) = (by(FillRoute::Tiles), by(FillRoute::Triangles));
+    let away = tiles.iter().zip(&triangles);
+    let away = away.map(|(one, other)| one[0].abs_diff(other[0])).max();
+    assert!(away <= Some(110), "{away:?} levels from the tiles");
+    assert!(tiles.iter().filter(|pixel| pixel[0] == 255).count() > 200);
+}
+
+/// A stroke of a pixel and a half has triangles however large it is: tiles doubled for its grid
+/// to fit are not taken for a line four samples would lose, which would keep its whole
+/// frame on tiles.
+///
+/// Red-check: measure the stroke in the units of the doubled tiles.
+/// ```diff
+/// src/record/path_cache.rs
+/// -        let units = scale.units() * f64::from(*doublings).exp2();
+/// +        let units = scale.units();
+/// ```
+#[test]
+fn a_thin_stroke_of_twelve_thousand_pixels_leaves_the_frame_its_triangles() {
+    let Some(mut bench) = Bench::new("a wide thin stroke") else {
+        return;
+    };
+    let line = open(&[(10.0, 10.0), (12_000.0, 11_000.0), (60.0, 100.0)]);
+    bench.painter.follow_fills(Some(FillRoute::Triangles));
+    let (work, pixels) = bench.frame(|painter| painter.draw_path(&line, &round(1.5)));
+    assert!(work.multisample_passes > 0, "from triangles");
+    assert!(pixels.iter().any(|pixel| pixel[0] > 200), "the line draws");
 }
 
 /// A stroke whose dash pattern draws nothing is a solid one and is reported

@@ -70,7 +70,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     out.position = vec4<f32>(clip_x, clip_y, instance.depth_z, 1.0);
     out.color = instance.color;
-    out.middle = (instance.bounds.xy - viewport.root_origin) + 0.5 * instance.bounds.zw;
+    out.middle = roundedToFloat(instance.bounds.xy - viewport.root_origin) + 0.5 * instance.bounds.zw;
     out.rect_size = instance.bounds.zw;
     out.corner_radii = instance.corner_radii;
     out.world_pos = device_pos;

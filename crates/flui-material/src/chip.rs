@@ -3,22 +3,10 @@
 //! trailing delete affordance.
 //! The leading and trailing edges are those of the ambient `Directionality`.
 //!
-//! # Container: `CustomPaint` foreground border, `Material` fill
+//! # Container
 //!
-//! [`Material`] fills, clips, and elevates but paints no border side (see
-//! [`MaterialShape`]'s docs) — the same gap [`crate::OutlinedButton`] left
-//! unpainted. [`Chip`]'s outline is load-bearing (the base chip has no fill
-//! at all — its default color is transparent, so the
-//! stroke is the only visible container boundary), so this crate draws it
-//! directly: a [`flui_sdk::widgets::CustomPaint`] wraps the [`Material`] subtree
-//! with a `foreground_painter` that strokes the resolved [`MaterialShape`]
-//! as a decorated box paints its border
-//! (`shape::paint_outlined`), the approach this crate's
-//! `checkbox::CheckboxPainter` (private) already established for a stroked
-//! rounded shape, extended from a fixed-size leaf painter to a
-//! child-sized container border. `CustomPaint` sizes to its child when one
-//! is present, so the border painter always strokes at the exact size the
-//! `Material`/`InkWell`/content subtree settles on.
+//! The outline is the [`Material`]'s side ([`Material::side`]): the base chip has no fill, so the
+//! line is the only edge it shows.
 
 use std::any::Any;
 use std::rc::Rc;
@@ -50,7 +38,7 @@ use crate::ambient_strings::localized;
 use crate::color_scheme::ColorScheme;
 use crate::ink_well::InkWell;
 use crate::material::Material;
-use crate::shape::{MaterialShape, paint_outlined};
+use crate::shape::MaterialShape;
 use crate::theme::Theme;
 use crate::tooltip::Tooltip;
 
@@ -609,14 +597,11 @@ impl Chip {
             .description(Description::container(role).identifier(self.identifier.clone()))
             .press(press);
 
-        CustomPaint::new()
-            .foreground_painter(ChipBorderPainter { side, shape })
-            .child(
-                Material::new()
-                    .color(background_color)
-                    .shape(shape)
-                    .child(ink_well),
-            )
+        Material::new()
+            .color(background_color)
+            .shape(shape)
+            .side(side)
+            .child(ink_well)
             .boxed()
     }
 }
@@ -909,14 +894,11 @@ impl StatelessView for FilterChip {
             });
         }
 
-        CustomPaint::new()
-            .foreground_painter(ChipBorderPainter { side, shape })
-            .child(
-                Material::new()
-                    .color(background_color)
-                    .shape(shape)
-                    .child(ink_well),
-            )
+        Material::new()
+            .color(background_color)
+            .shape(shape)
+            .side(side)
+            .child(ink_well)
     }
 }
 
@@ -999,27 +981,6 @@ fn chip_content_constraints(padding: EdgeInsets, label_padding: EdgeInsets) -> B
         chip_content_min_height(padding, label_padding),
         f64::INFINITY,
     )
-}
-
-/// Paints the ring around a chip's resolved [`MaterialShape`] ([`paint_outlined`]), see the
-/// module docs' "Container" section for why this substitutes for
-/// [`Material`]'s own missing border-side paint path.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct ChipBorderPainter {
-    side: BorderSide,
-    shape: MaterialShape,
-}
-
-impl CustomPainter for ChipBorderPainter {
-    fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
-        paint_outlined(ctx, self.shape.to_rrect(ctx.size()), None, self.side);
-    }
-
-    fn should_repaint(&self, old_delegate: &dyn CustomPainter) -> bool {
-        (old_delegate as &dyn Any)
-            .downcast_ref::<Self>()
-            .is_none_or(|old| old != self)
-    }
 }
 
 /// Paints the settled (non-animated) checkmark [`FilterChip`] shows in its

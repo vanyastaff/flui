@@ -219,7 +219,7 @@ impl RawButton {
             .behavior(HitTestBehavior::Opaque)
             .enabled(enabled)
             .focus(FocusConfig::labelled("RawButton"))
-            .focus_ring()
+            .focus_ring(flui_objects::SurfaceOutline::RECTANGLE)
             .bindings(&ActionBindings::new([
                 ActionBinding::shared::<ActivateIntent, Activation>(&press),
                 ActionBinding::shared::<ButtonActivateIntent, Activation>(&press),

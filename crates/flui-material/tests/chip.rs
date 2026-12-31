@@ -14,11 +14,7 @@
 //! `MaterialLocalizations.deleteButtonTooltip`), found by that name, and audited at the end of
 //! each test, which refuses an unnamed control.
 //!
-//! **Not covered here** (see `chip.rs`'s own unit tests instead, since
-//! neither needs a render tree): the M3 default token-table branch
-//! order/combined-state pins, `chip_states`'s pure-query shape, and
-//! `ChipBorderPainter`/`ChipCheckmarkPainter`'s own paint-invocation/
-//! geometry proofs (real `Canvas`/`DisplayList` recordings).
+//! **Not covered here**: the M3 default token table and `chip_states`, which need no render tree.
 
 use crate::common;
 
@@ -583,5 +579,66 @@ pub fn a_chip_names_its_delete_button_from_the_localizations() {
             assert_eq!(deletions.get(), 1, "{case}: the click deletes the chip");
             t.finish();
         }
+    }
+}
+
+/// The check of a selected `FilterChip` is one line of three points in the middle three quarters
+/// of its leading cell, as Flutter's `_paintCheck` places it (`flutter/flutter@3.50.4
+/// packages/flutter/lib/src/material/chip.dart`), two twenty-fourths of the cell wide: in the
+/// cell of 18 every chip asks for, and in the smaller one a low chip is left.
+pub fn the_check_of_a_filter_chip_fills_three_quarters_of_its_cell() {
+    use flui_material::FilterChip;
+    use flui_painting::paint::PathCommand;
+    use flui_sdk::painting::DrawOp;
+    use flui_sdk::painting::typography::TextStyle;
+
+    // A label that has the room of the low chip.
+    let small = TextStyle::new().with_font_size(8.0);
+    for (room, cell) in [(300.0, 18.0), (28.0, 12.0)] {
+        let mut t = Tester::mount_in(
+            Constrain::loose(Size::new(300.0, room)).child(Theme::new(
+                ThemeData::light(),
+                FilterChip::new(Text::new("Vegetarian").style(small.clone()))
+                    .selected(true)
+                    .on_selected(|_ctx, _next| {}),
+            )),
+            TestWindow::default(),
+        );
+        let checks: Vec<(f64, Vec<(f64, f64)>)> = t
+            .frame()
+            .draw_list()
+            .iter()
+            .filter_map(|command| match &command.op {
+                DrawOp::Path { path, paint } => Some((
+                    paint.stroke_width,
+                    command
+                        .payload(*path)
+                        .commands()
+                        .map(|command| match command {
+                            PathCommand::MoveTo(p) | PathCommand::LineTo(p) => (p.x, p.y),
+                            other => panic!("a check is of straight lines, not {other:?}"),
+                        })
+                        .collect(),
+                )),
+                _ => None,
+            })
+            .collect();
+        let at = |x: f64, y: f64| {
+            let inner = |share: f64| cell * (0.125 + 0.75 * share);
+            (inner(x), inner(y))
+        };
+        let expected = (cell / 12.0, [at(0.15, 0.45), at(0.4, 0.7), at(0.85, 0.25)]);
+        let [(width, points)] = checks.as_slice() else {
+            panic!("one check in a cell of {cell}, not {checks:?}");
+        };
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(
+            near(*width, expected.0)
+                && points.len() == expected.1.len()
+                && (points.iter().zip(&expected.1))
+                    .all(|(got, want)| near(got.0, want.0) && near(got.1, want.1)),
+            "in a cell of {cell}: {checks:?}, not {expected:?}"
+        );
+        t.finish();
     }
 }
