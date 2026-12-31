@@ -497,7 +497,7 @@ fn turned_cards_share_their_textures_and_passes() {
             frame(&mut stage, false, page(states_boxes)),
         );
         assert!(farthest(&own.pixels, &shared.pixels).0 <= 1);
-        assert_eq!(own.work.render_passes, 73);
+        assert_eq!(own.work.render_passes, 72);
         assert_eq!(shared.work.render_passes, passes, "boxes: {states_boxes}");
     }
 }

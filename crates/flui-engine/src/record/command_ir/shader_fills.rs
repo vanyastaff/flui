@@ -43,7 +43,21 @@ pub(crate) enum ShaderFillPaint {
     Pen(LinePen),
     /// A program that masks what its target holds (`ProgramUse::Mask`,
     /// ADR-0467 §2).
-    Mask(FragmentShader),
+    Mask {
+        shader: FragmentShader,
+        hides: Hides,
+    },
+}
+
+/// Whose pixels under a mask are not shown where the device refuses its program: they must not be shown
+/// unmasked (ADR-0467 §3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hides {
+    /// Those of the layer it is drawn in.
+    ItsLayer,
+    /// Those of the layer around that one as well: the mask is mixed with it by a mode that reads what is
+    /// there, and is drawn in a layer of its own for that.
+    TheLayerAroundToo,
 }
 
 /// A gradient read at the points a mesh names, as `mesh_gradient.wgsl` takes it. A colour is one
@@ -157,7 +171,9 @@ impl ShaderFillPaint {
                 first_stop: by(patches.first_stop)?,
                 ..*patches
             }),
-            Self::Image(_) | Self::Program { .. } | Self::Mask(_) | Self::Pen(_) => self.clone(),
+            Self::Image(_) | Self::Program { .. } | Self::Mask { .. } | Self::Pen(_) => {
+                self.clone()
+            }
         })
     }
 }
@@ -294,8 +310,7 @@ pub(crate) enum FillPass {
     /// A pass with a depth attachment, whose every draw takes a step of its own
     /// (ADR-0481 §4), beside fills alone.
     Stepped,
-    /// Passes of its own: its blend keeps its coverage apart or reads the target, or it is a
-    /// mask, which empties its target where it cannot be drawn.
+    /// Passes of its own: its blend keeps its coverage apart.
     Own,
 }
 
@@ -385,7 +400,7 @@ impl ShaderFill {
             | ShaderFillPaint::Gradient(_)
             | ShaderFillPaint::Patches(_)
             | ShaderFillPaint::Pen(_) => 0,
-            ShaderFillPaint::Program { shader, .. } | ShaderFillPaint::Mask(shader) => {
+            ShaderFillPaint::Program { shader, .. } | ShaderFillPaint::Mask { shader, .. } => {
                 shader.uniform_bytes().len()
             }
         }
@@ -393,7 +408,7 @@ impl ShaderFill {
 
     /// Whether the fill masks its target.
     pub(crate) const fn is_mask(&self) -> bool {
-        matches!(self.paint, ShaderFillPaint::Mask(_))
+        matches!(self.paint, ShaderFillPaint::Mask { .. })
     }
 
     /// How the fill is drawn.
@@ -405,7 +420,7 @@ impl ShaderFill {
             }
             CoverageClass::Advanced => false,
         };
-        if self.is_mask() || !blends_in_place {
+        if !blends_in_place {
             FillPass::Own
         } else if self.single_coverage == SingleCoverage::Required {
             FillPass::Stepped
@@ -431,12 +446,6 @@ pub(crate) struct TexturedMeshVertex {
 }
 
 impl DrawSegment {
-    /// Whether a program masks what the target holds. One that is refused clears the target whole
-    /// (ADR-0467 §3), so no draw of another layer may be in it, nor go past the mask.
-    pub(crate) fn holds_a_mask(&self) -> bool {
-        self.shader_fills.iter().any(ShaderFill::is_mask)
-    }
-
     /// Appends a mesh in unit-square coordinates and returns the range of
     /// [`Self::gradient_mesh_indices`] that draws it, or `None` when the
     /// recording budget refused it (the refusal is recorded on the budget).

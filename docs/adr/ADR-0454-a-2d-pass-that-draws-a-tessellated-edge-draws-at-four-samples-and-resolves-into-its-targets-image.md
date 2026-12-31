@@ -214,8 +214,8 @@ The families split into two closed sets:
   (§4).
 - Built at `Four` only, the seeding draw and the empty draw of §3. At `One` only, every other family: the early-Z
   families (early-Z admits no four-sample pass, §3), the composites a pass of their own draws
-  (the advanced-blend composite, the portable isolation's composite, the backdrop composite, the
-  path shadow's composite), the fills of images and programs, which draw in a pass of one sample beside
+  (the portable isolation's composite, the backdrop composite, the picture of a 3D scene that is turned or lies
+  between pixels), the fills of images and programs, which draw in a pass of one sample beside
   other runs ([ADR-0524](ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md)),
   the filter passes, the clip mask, the mipmap
   and blit pipelines, and the path shadow's silhouette and blur.
@@ -234,7 +234,7 @@ of a retained plan, the surface texture of a direct one), an `OpacityLayer` or `
 offscreen, a `Filter`'s content offscreen, the pair of the portable
 isolation (§4), a damage rect of a partial frame (§3) and the live 2D surface of a
 3D scene. It is a single-sample image, its texture when it has one (a target given as a view only
-has none), and an attachment origin. Readers (a backdrop copy, an advanced blend, the portable isolation, a
+has none), and an attachment origin. Readers (a backdrop copy, a copy a blend reads, the portable isolation, a
 filter, the presentation blit) read that image. A multisample attachment exists only inside a
 pass (§3) and has no usage other than `RENDER_ATTACHMENT` and `TRANSIENT_ATTACHMENT`, so wgpu
 refuses a bind group or a copy that names it and a pass that loads or stores it

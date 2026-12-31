@@ -10,6 +10,7 @@
 //! on first 3D draw and cached for the lifetime of [`PipelineSet`](crate::replay::pipeline_set::PipelineSet).
 
 mod ahead;
+mod apart;
 mod batches;
 mod bent;
 mod bindings;
@@ -42,14 +43,13 @@ pub(crate) use pipelines::Scene3dPipelines;
 pub(crate) use recording::Scene3dRecording;
 pub(crate) use resources::Scene3dResources;
 
-use flui_foundation::geometry::{Offset, Rect};
-use flui_painting::paint::{BlendMode, Image};
+use flui_foundation::geometry::Offset;
+use flui_painting::paint::Image;
 
 use crate::{
     device::{RenderTarget, encode_worker::SideRecording, encoder::FrameEncoder},
     error::Result,
-    record::instancing::TextureInstance,
-    replay::{GpuReplay, GroupCompositeSpec, ReplayContext},
+    replay::{GpuReplay, ReplayContext},
     resources::{
         GpuResources,
         image_range::ImageRangeBinding,
@@ -192,79 +192,7 @@ impl GpuReplay {
             (self.external_images).bring(content, resolved_1x, corner, op.viewport_px);
             return Ok(());
         }
-        if let Some(bounds) = upright {
-            return self.composite_group_texture(
-                resolved_1x.view(),
-                GroupCompositeSpec {
-                    bounds,
-                    uv: [0.0, 0.0, 1.0, 1.0],
-                    // On whole pixels at the image's size, each pixel takes its
-                    // texel; between pixels, the image is resampled.
-                    foreground_sampling: if op.pixel_exact {
-                        wgpu::FilterMode::Nearest
-                    } else {
-                        wgpu::FilterMode::Linear
-                    },
-                    opacity: 1.0,
-                    tint: [1.0, 1.0, 1.0],
-                    mode: BlendMode::SrcOver,
-                    clip: op.clip.as_ref(),
-                    scissor: op.scissor,
-                    foreground_is_coverage: false,
-                    never_clamps: false,
-                },
-                ctx,
-                target,
-            );
-        }
-
-        let unclipped = crate::record::clip_chain::ClipChain::default();
-        let chain = op.clip.as_ref().map_or(&unclipped, |c| &c.chain);
-        let prev_size = std::mem::replace(&mut self.uniform_size, ctx.viewport_size);
-        let binding = self.prepare_clip_binding(
-            chain,
-            crate::replay::clip::MaskFootprint::from_scissor(
-                op.scissor,
-                ctx.viewport_size,
-                self.attachment_origin,
-            ),
-            ctx,
-        );
-        self.uniform_size = prev_size;
-        self.viewport_bind_group = binding?;
-
-        self.texture_batch.clear();
-        let quad_inst = TextureInstance::new(
-            Rect::from_xywh(0.0, 0.0, 1.0, 1.0),
-            [0.0, 0.0, 1.0, 1.0],
-            [1.0; 4],
-        )
-        .with_quad(
-            [op.origin_and_x[0], op.origin_and_x[1]],
-            [op.origin_and_x[2], op.origin_and_x[3]],
-            op.axis_y,
-        );
-        let _ = self.texture_batch.add(quad_inst);
-        let drawn = self.flush_texture_batch_premultiplied_with_mode_and_clip(
-            crate::replay::TextureBatchDraw {
-                mode: BlendMode::SrcOver,
-                target,
-                texture_view: resolved_1x.view(),
-                range: None,
-                route: crate::resources::texture_cache::TexelRoute::Sampled,
-                sampling: wgpu::FilterMode::Linear,
-                scissor: op.scissor,
-            },
-            None,
-            ctx,
-        );
-        if !chain.is_unclipped()
-            && let Ok(unclipped_bg) =
-                self.prepare_unclipped_binding(ctx.device, ctx.pipelines, ctx.resources)
-        {
-            self.viewport_bind_group = unclipped_bg;
-        }
-        drawn
+        self.draw_picture_apart(op, resolved_1x.view(), ctx, target)
     }
 
     /// Draws each of `surfaces` that `levels_of` answers levels for, by its index and size, into level

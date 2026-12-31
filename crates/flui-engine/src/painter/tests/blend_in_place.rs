@@ -248,8 +248,8 @@ fn a_shape_under_a_mode_drawn_in_place_shares_the_pass_of_its_neighbours() {
 /// it.
 /// ```diff
 /// src/record/command_ir/external.rs
-/// +let reads_beneath = blend.is_advanced();
-///  if reads_beneath && coloring.filter.is_some() {
+/// -|| !on.sources.draws_in_place(blend)
+/// +|| blend.is_advanced()
 /// ```
 #[test]
 fn a_layer_under_a_mode_drawn_in_place_copies_nothing() {

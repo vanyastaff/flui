@@ -98,8 +98,8 @@ pub struct FramePainter {
     // ===== Segment-flush replay / GPU plumbing =====
     /// Owns the five static GPU plumbing fields (`viewport_buffer`,
     /// `viewport_bind_group`, `quads`,
-    /// `linear_sampler`), the per-frame texture-instance scratch batch, all
-    /// six segment-flush methods, the frame's `submit` and its item loop, and
+    /// `linear_sampler`), the per-frame texture-instance scratch batch, the
+    /// segment-flush methods, the frame's `submit` and its item loop, and
     /// opacity-layer recursion (`flush_opacity_layer`).  Separated so the
     /// flush path can borrow `&mut replay` independently of the remaining
     /// painter fields.
@@ -955,17 +955,20 @@ impl FramePainter {
                 StripedText::settle(order, items, parts);
             }
         }
-        if self.replay_resources.frame_graph().joins_composites() {
-            if partial_rects.is_empty() {
-                let on = Onto {
-                    pixels: PixelBox::of_size(self.size),
-                    sources: self.blends,
-                };
-                share_all(items, on, &mut self.segment_pool);
-            } else {
-                let rects = partial_rects.iter_mut().map(PartialRectRun::shared_part);
-                share_targets(items, rects, self.blends, &mut self.segment_pool);
-            }
+        #[cfg(all(test, feature = "testing"))]
+        {
+            self.segment_pool.places_contents_apart =
+                !self.replay_resources.frame_graph().joins_composites();
+        }
+        if partial_rects.is_empty() {
+            let on = Onto {
+                pixels: PixelBox::of_size(self.size),
+                sources: self.blends,
+            };
+            share_all(items, on, &mut self.segment_pool);
+        } else {
+            let rects = partial_rects.iter_mut().map(PartialRectRun::shared_part);
+            share_targets(items, rects, self.blends, &mut self.segment_pool);
         }
         self.segment_pool.join_runs(items);
 

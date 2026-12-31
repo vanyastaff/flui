@@ -111,6 +111,9 @@ pub(crate) struct SegmentPool {
     pub(crate) moved: Vec<DrawItem>,
     /// The tiles of the path shadows [`super::content_place`] is putting in one sheet.
     pub(crate) shadow_tiles: Vec<SheetTile>,
+    /// Gives each content passes and a segment of its own ([`super::content_place::place_apart`]), to compare with.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) places_contents_apart: bool,
 }
 
 impl SegmentPool {
@@ -121,6 +124,8 @@ impl SegmentPool {
             run_order: RunOrder::default(),
             moved: Vec::new(),
             shadow_tiles: Vec::new(),
+            #[cfg(all(test, feature = "testing"))]
+            places_contents_apart: false,
         }
     }
 

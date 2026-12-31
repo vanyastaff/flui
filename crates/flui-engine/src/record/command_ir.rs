@@ -49,8 +49,8 @@ pub(crate) use filter::{
 };
 
 pub(crate) use shader_fills::{
-    FillPass, GradientPatches, LinePen, MeshGradient, PlacedPath, ShaderFill, ShaderFillGeometry,
-    ShaderFillPaint, TexturedMeshVertex,
+    FillPass, GradientPatches, Hides, LinePen, MeshGradient, PlacedPath, ShaderFill,
+    ShaderFillGeometry, ShaderFillPaint, TexturedMeshVertex,
 };
 pub(crate) use shared_target::SharedTarget;
 pub(crate) use silhouette::{Silhouette, TilePlacement};
@@ -736,6 +736,14 @@ impl std::ops::Deref for SealedSegment {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GroupClip {
     pub(crate) chain: crate::record::clip_chain::ClipChain,
+}
+
+impl GroupClip {
+    /// The error of the clip of a content no segment shows: its bounds are refused, and with them the frame.
+    pub(crate) fn refusal(clip: Option<&Self>) -> crate::error::Error {
+        clip.and_then(|clip| clip.chain.root_pixels().err())
+            .expect("BUG: a segment shows every content whose clip has bounds")
+    }
 }
 
 /// A compatible ordered run owns the exact clip snapshot active at recording.
@@ -1712,8 +1720,7 @@ pub(crate) enum DrawItem {
     ///
     /// The content segment is rendered to a full-viewport pooled offscreen at
     /// replay time, the pass chain is applied (ping-pong, ≤2 live textures),
-    /// and the filtered result is composited at `output_support` via the existing
-    /// premultiplied offscreen composite seam (`flush_texture_batch_premultiplied_with_mode_and_clip`).
+    /// and a segment shows the filtered result over `output_support`.
     ///
     /// Z-order is the insertion position in `draw_order`: every earlier item
     /// is on the target before the filter result is composited over it.
