@@ -1167,6 +1167,9 @@ impl ViewState<ListItemFocus> for ListItemFocusState {
 
     fn dispose(&mut self) {
         self.subscription = None;
+        self.unregister();
+        let lease = self.pin.borrow_mut().take();
+        drop(lease);
         if let Some(controller) = &self.controller {
             let ours = controller
                 .inner
@@ -1175,12 +1178,24 @@ impl ViewState<ListItemFocus> for ListItemFocusState {
                 .as_ref()
                 .is_some_and(|node| Weak::ptr_eq(node, &Rc::downgrade(&self.node)));
             if ours {
-                let previous = controller.inner.remembered_node.replace(None);
+                let rebind = controller.remembered_index().and_then(|idx| {
+                    controller
+                        .inner
+                        .rows
+                        .borrow()
+                        .get(&idx)
+                        .filter(|row| row.node.strong_count() > 0)
+                        .map(|row| (idx, row.node.clone()))
+                });
+                let previous = controller
+                    .inner
+                    .remembered_node
+                    .replace(rebind.as_ref().map(|(_, node)| node.clone()));
                 drop(previous);
+                if let Some((idx, _)) = rebind {
+                    controller.refresh_pins(Some(idx));
+                }
             }
         }
-        self.unregister();
-        let lease = self.pin.borrow_mut().take();
-        drop(lease);
     }
 }

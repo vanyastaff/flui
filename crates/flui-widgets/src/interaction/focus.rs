@@ -953,30 +953,31 @@ impl ViewState<FocusScope> for FocusScopeState {
             .external_scope
             .clone()
             .unwrap_or_else(widget_owned_scope);
-        let attachment = self
-            .attachment
-            .take()
-            .expect("BUG: a mounted FocusScope must retain its FocusAttachment");
         let flags = flui_interaction::__runtime::FocusNodeFlags {
             traversal_edge_behavior: new_view.edge_behavior,
             ..Default::default()
         };
-        let (replacement_attachment, settlement) =
-            match flui_interaction::__runtime::replace_focus_node_unsettled(
-                &attachment,
+        let replaced = {
+            let attachment = self
+                .attachment
+                .as_ref()
+                .expect("BUG: a mounted FocusScope must retain its FocusAttachment");
+            flui_interaction::__runtime::replace_focus_node_unsettled(
+                attachment,
                 replacement.as_focus_node(),
                 flags,
-            ) {
-                Ok(committed) => committed,
-                Err(error) => {
-                    // Refused before anything changed: a focus listener is
-                    // running, or another widget hosts the replacement. Keep the
-                    // current scope; the next update tries the replacement again.
-                    tracing::warn!(%error, "FocusScope kept its scope: the replacement was refused");
-                    self.attachment = Some(attachment);
-                    return;
-                }
-            };
+            )
+        };
+        let (replacement_attachment, settlement) = match replaced {
+            Ok(committed) => committed,
+            Err(error) => {
+                // Refused before anything changed: a focus listener is
+                // running, or another widget hosts the replacement. Keep the
+                // current scope; the next update tries the replacement again.
+                tracing::warn!(%error, "FocusScope kept its scope: the replacement was refused");
+                return;
+            }
+        };
         // Commit all zero-user-code ownership state and settle focus listeners
         // before dropping the old context registration or writing the new one
         // (whose `Drop` is user code that could panic or re-enter

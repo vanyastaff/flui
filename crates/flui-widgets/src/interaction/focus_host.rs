@@ -844,8 +844,8 @@ impl FocusHost {
                     // running, or another widget hosts the replacement. Keep
                     // hosting the current node; the next update compares
                     // against it and tries the replacement again.
-                    tracing::warn!(%error, "Focus kept its node: the replacement was refused");
                     self.autofocus = config.autofocus;
+                    tracing::warn!(%error, "Focus kept its node: the replacement was refused");
                     self.try_autofocus();
                     return;
                 }
