@@ -89,9 +89,13 @@ impl FramePainter {
                 return None;
             }
         };
-        let (around, all) = (self.current_segment.budget.charges(), last.budget.charges());
-        self.current_segment.budget.set_charges(all);
+        let around = self.current_segment.budget.charges();
+        self.current_segment
+            .budget
+            .set_charges(last.budget.charges());
         self.park_unused(last);
+        // Without the room of the segment that was just given back.
+        let charged = self.current_segment.budget.charges().since(around);
         self.pictures += 1;
         let (width, height) = op.makes().size();
         Some(HeldPicture {
@@ -99,7 +103,7 @@ impl FramePainter {
             output: op.output_support,
             content: op.content_bounds,
             texels: f64::from(width) * f64::from(height),
-            charged: all.since(around),
+            charged,
             op: Some(op),
         })
     }
