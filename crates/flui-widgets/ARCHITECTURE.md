@@ -2394,6 +2394,18 @@ mode set on the form validating every field after any edit,
 `OnUserInteractionIfError`, and `Always` at mount and on every change:
 **Unasserted:** no test pins this.
 
+### A form submitted with errors takes the focus to the first
+
+**Choice:** `FormHandle::submit` validates, saves when every field passes, and otherwise focuses
+the first node Tab visits in a field that has an error. The order is the traversal scope's, not the
+one the fields joined the form in, so a field added later above the others comes first, and a field
+nothing can focus is passed over. The focus brings the field into view, and a screen reader reads the
+field it comes to with its error, which is the hint of the input;
+the error line, a live region, says nothing when the same error
+stands. Flutter's `FormState.validate` announces the first error and leaves the focus on the button.
+**Tests:** `a_form_submitted_with_errors_takes_the_focus_to_the_first`,
+`the_first_error_is_the_one_tab_visits_first`.
+
 ### A form is driven through `FormHandle` and `FormFieldHandle`, not a key
 
 The event methods `FormHandle::save`/`reset` and
@@ -4105,9 +4117,9 @@ blocker's cases of `tests/router_nextgen.rs`.
 **Choice:** the outermost Router owns the only stack (ADR-0443 §2). Each
 entry carries an `EntryKey` and the `RunKey`s of the runs that hold it
 (`src/router/run.rs`), minted by the Router's `IdMint`s: a run is a maximal
-sequence of consecutive entries of one `#[nest]` variant with one printed
-prefix, so two equal values are two entries and two equal runs are two runs.
-A prefix without parameters is compared by its variant alone, with nothing
+sequence of consecutive entries of one `#[nest]` variant with equal prefix
+parameters, so two equal values are two entries and two equal runs are two runs.
+The parameters are compared by their `==` (ADR-0578), as `go` compares pages, and nothing is
 printed. An entry added next to a run of its variant and prefix takes that
 run's key; one that starts a run mints a key and a `RunRecord` (its depth,
 the `Outlet` that shows it and the `Outlet`s waiting for it), recorded when the edit commits.

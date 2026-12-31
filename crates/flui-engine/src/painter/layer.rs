@@ -16,7 +16,9 @@ use crate::{
     record::{
         clip_chain::{ClipChain, ClipOp},
         clip_geometry::{ValidatedAffine, ValidatedClip},
-        command_ir::{GroupClip, ImageFilterSpec, LayerFilter, LayerFilterChain, RecordError},
+        command_ir::{
+            GroupClip, ImageFilterSpec, LayerFilter, LayerFilterChain, RecordError, ScissorRect,
+        },
         compositor::{GroupHalf, ParentRecording, SavedLayer},
     },
     shaders::keys::BlendSources,
@@ -26,7 +28,7 @@ mod restore;
 
 /// What a saved layer runs over its children before it composites.
 #[derive(Debug)]
-enum LayerFilters {
+pub(super) enum LayerFilters {
     /// A per-pixel color-filter chain; empty for a layer that filters nothing.
     Color(LayerFilterChain),
     /// A bounds-growing image filter, which reads its children past any scissor.
@@ -62,7 +64,7 @@ impl FramePainter {
     /// `local_bounds` mapped through the current transform, cut by the clip
     /// bounds (the viewport, every ancestor scissor and a partial frame's
     /// damage scissor).
-    fn composite_region(&mut self, local_bounds: Option<Rect<f64>>) -> Rect<f64> {
+    pub(super) fn composite_region(&mut self, local_bounds: Option<Rect<f64>>) -> Rect<f64> {
         let clip = self.clip_bounds();
         let ctm = self.state.current_transform_matrix();
         match local_bounds {
@@ -77,7 +79,7 @@ impl FramePainter {
     /// Capture inherited clip coverage, optionally intersecting local group bounds.
     /// Children record only their local suffix; inherited coverage is applied
     /// once to the finished group, after its effects.
-    fn composite_clip(&mut self, local_bounds: Option<Rect<f64>>) -> Option<GroupClip> {
+    pub(super) fn composite_clip(&mut self, local_bounds: Option<Rect<f64>>) -> Option<GroupClip> {
         let mut chain = self.state.clip_chain();
         if let Some(bounds) = local_bounds {
             let result = ValidatedClip::rect(self.state.fit_rect_bounds(bounds))
@@ -278,7 +280,7 @@ impl FramePainter {
         );
     }
 
-    fn save_layer_impl(
+    pub(super) fn save_layer_impl(
         &mut self,
         bounds: Option<Rect<f64>>,
         composite: GroupComposite,
@@ -289,7 +291,7 @@ impl FramePainter {
         let composite = half.map_or(composite, |half| {
             GroupComposite::new(composite.alpha(), half.blend())
         });
-        if self.suppressed_layer_depth != 0 || self.compositor.depth() >= 64 {
+        if self.suppressed_layer_depth != 0 || self.compositor.nested() >= 64 {
             self.suppressed_layer_depth = self.suppressed_layer_depth.saturating_add(1);
             self.current_segment
                 .budget
@@ -297,7 +299,7 @@ impl FramePainter {
                     resource: "effect nesting",
                     requested: self
                         .compositor
-                        .depth()
+                        .nested()
                         .saturating_add(self.suppressed_layer_depth),
                     limit: 64,
                 });
@@ -307,7 +309,7 @@ impl FramePainter {
     }
 
     /// Opens a layer whatever the depth it opens at.
-    fn open_layer(
+    pub(super) fn open_layer(
         &mut self,
         bounds: Option<Rect<f64>>,
         composite: GroupComposite,
@@ -331,31 +333,10 @@ impl FramePainter {
         if changes_nothing {
             self.state.keep_group_scissor();
         }
-        let mut composite_clip = composite_clip
+        let composite_clip = composite_clip
             .or_else(|| (!inherited.is_unclipped()).then_some(GroupClip { chain: inherited }));
-
-        if let Some(scissor) = inherited_scissor.filter(|_| !changes_nothing) {
-            let clip = composite_clip.get_or_insert_with(|| GroupClip {
-                chain: ClipChain::default(),
-            });
-            let rect = scissor.bounds();
-            let result = ValidatedClip::rect(rect)
-                .map_err(RecordError::Geometry)
-                .and_then(|shape| {
-                    clip.chain.append(
-                        shape,
-                        ValidatedAffine::try_new(glam::DMat4::IDENTITY)
-                            .expect("BUG: identity is an admitted clip transform"),
-                        ClipOp::Intersect,
-                        true,
-                        &mut self.current_segment.budget,
-                    )
-                });
-            match result {
-                Ok(chain) => clip.chain = chain,
-                Err(error) => self.current_segment.budget.record_error(error),
-            }
-        }
+        let scissor = inherited_scissor.filter(|_| !changes_nothing);
+        let composite_clip = self.cut_by_the_scissor(composite_clip, scissor);
 
         let bounds_array = bounds.map(|r| [r.left(), r.top(), r.width(), r.height()]);
         let parent = ParentRecording {
@@ -380,8 +361,40 @@ impl FramePainter {
             image_filter,
             composite_clip,
             half,
+            gathers_a_picture: false,
             reads,
         });
+    }
+
+    /// `clip`, and `scissor` with it: the composite of a layer is cut by both.
+    pub(super) fn cut_by_the_scissor(
+        &mut self,
+        clip: Option<GroupClip>,
+        scissor: ScissorRect,
+    ) -> Option<GroupClip> {
+        let Some(scissor) = scissor else {
+            return clip;
+        };
+        let mut clip = clip.unwrap_or_else(|| GroupClip {
+            chain: ClipChain::default(),
+        });
+        let result = ValidatedClip::rect(scissor.bounds())
+            .map_err(RecordError::Geometry)
+            .and_then(|shape| {
+                clip.chain.append(
+                    shape,
+                    ValidatedAffine::try_new(glam::DMat4::IDENTITY)
+                        .expect("BUG: identity is an admitted clip transform"),
+                    ClipOp::Intersect,
+                    true,
+                    &mut self.current_segment.budget,
+                )
+            });
+        match result {
+            Ok(chain) => clip.chain = chain,
+            Err(error) => self.current_segment.budget.record_error(error),
+        }
+        Some(clip)
     }
 
     /// The regions of the groups queued in targets of their own, in draw order.

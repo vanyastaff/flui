@@ -932,8 +932,8 @@ pub(crate) fn the_left_stripe_covers_what_lies_left() {
 /// Red-check: a pixel is as full as the glyph's own is.
 /// ```diff
 /// src/glyphs/msdf.rs
-/// -    let field = generate_msdf(outline, 1.0, halo)?;
-/// +    let field = generate_msdf(outline, 1.0, halo * 0.0)?;
+/// -    let field = field_of(outline, FieldFineness::Once, 1.0, halo)?.image;
+/// +    let field = field_of(outline, FieldFineness::Once, 1.0, halo * 0.0)?.image;
 /// ```
 #[test]
 fn a_halo_holds_its_glyph_and_no_hole() {

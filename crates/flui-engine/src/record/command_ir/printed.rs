@@ -57,6 +57,7 @@ impl PrintedIr {
                 DrawItem::OpacityLayer(layer) => self.layer(depth, layer),
                 DrawItem::PathShadow(op) => self.path_shadow(depth, op),
                 DrawItem::Filter(op) => self.filter(depth, op),
+                DrawItem::PicturePart(part) => self.line(depth, format_args!("{part:?}")),
                 DrawItem::Spatial(op) => self.spatial(depth, op),
             }
         }
@@ -443,7 +444,7 @@ impl PrintedIr {
             depth,
             format_args!(
                 "Filter needs={:?} source={:?} content={:?} input={:?} output={:?} origin={:?} \
-                 size={:?} shown_as={:?} shared={:?} clip={:?}",
+                 size={:?} shown_as={:?} shared={:?} clip={:?} picture={:?}",
                 op.required_input_bounds,
                 op.source_support,
                 op.content_bounds,
@@ -453,7 +454,8 @@ impl PrintedIr {
                 op.fb_dim,
                 op.shown_as,
                 op.shared,
-                op.composite_clip
+                op.composite_clip,
+                op.picture
             ),
         );
         self.passes(depth + 1, &op.passes);

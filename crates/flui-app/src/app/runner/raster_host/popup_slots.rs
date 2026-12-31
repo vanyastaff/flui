@@ -396,6 +396,10 @@ impl RasterHost {
         now: Instant,
         attached: impl FnOnce((SlotId, PopupId), Arc<dyn SurfaceTarget>),
     ) -> Result<bool, EngineError> {
+        // The next device makes its surfaces with its own factory.
+        if placed.is_given_up() {
+            return Ok(false);
+        }
         let Placed {
             sender,
             surfaces,
@@ -571,7 +575,10 @@ impl RasterHost {
 
     /// When a popup of `address`'s window is drawn again.
     pub(super) fn popup_retry_at(&self, address: PresentationAddress) -> Option<Instant> {
-        let placed = self.placed.as_ref()?;
+        let placed = self
+            .placed
+            .as_ref()
+            .filter(|placed| !placed.is_given_up())?;
         let window = placed.slots.get(&address)?;
         let popups = placed.popups.iter();
         popups

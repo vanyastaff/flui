@@ -1,9 +1,10 @@
 //! `flui check`: one run that says what is wrong with an application and where it is slow.
 //!
 //! The application is built once and started. An exploration (`flui_driver::Explore`) taps, types and
-//! scrolls through it, and after each step the app was waited for this command asks it what the step
-//! cost (`perf.stop`: the frames, the views that built) and what is wrong with the screen it led to
-//! (`audit.screen`). A step the exploration hurries past is measured together with the one after it.
+//! scrolls through it, audits each screen it comes by (`audit.screen`), each different one with text of
+//! twice its size too, and after each step the app was waited for this command asks it what the step
+//! cost (`perf.stop`: the frames, the views that built).
+//! A step the exploration hurries past is measured together with the one after it.
 //! Then the ways that led back are gone again and again, and the heap is read after each (`app.memory`).
 //! What comes back is one [`Report`]: a score, the failures with the steps that reach them, the steps
 //! whose frames ran late, the views that build because their parent did and are never skipped, the
@@ -16,23 +17,24 @@ mod served;
 pub(super) use served::checker;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use flui_driver::explore::{Exploration, Progress, Tried};
 use flui_driver::{Driver, Explore, Interrupt, Launch};
-use flui_protocol::audit::{AuditParams, AuditReport, without_measures};
+
 use flui_protocol::check::CheckedWork;
+use flui_protocol::emulation::TextScale;
 use flui_protocol::locator::Locator;
-use flui_protocol::method::{AuditScreen, PerfExplain, PerfStart, PerfStop};
+use flui_protocol::method::{PerfExplain, PerfStart, PerfStop};
 use flui_protocol::perf::{FrameCost, PerfExplainParams, PerfReport, PerfStartParams, ViewCost};
 use flui_protocol::session::WindowParams;
-use flui_protocol::tree::{ElementRef, WindowId};
+use flui_protocol::tree::WindowId;
 
 use self::against::{Earlier, Keep};
-use self::report::{Audits, Defect, DefectKind, Frames, Report, Shown, SlowStep, ViewAt};
+use self::report::{Frames, Report, Shown, SlowStep, ViewAt};
 use crate::build::platform::BuildUnit;
 use crate::commands::drive::trace::printable;
 use crate::commands::run::BuildOf;
@@ -122,8 +124,6 @@ trait Asked {
     fn start(&mut self, window: WindowId) -> bool;
     /// Closes the span, for what it measured; `None` where the app has none or does not answer.
     fn stop(&mut self, window: WindowId) -> Option<Measured>;
-    /// What is wrong with the screen; `None` where the app does not answer.
-    fn audit(&mut self, window: WindowId) -> Option<AuditReport>;
 }
 
 impl Asked for Driver {
@@ -149,10 +149,6 @@ impl Asked for Driver {
             Some(CheckedWork::new(most.kind, name, place, most.own_ms))
         });
         Some(Measured { report, longest })
-    }
-
-    fn audit(&mut self, window: WindowId) -> Option<AuditReport> {
-        self.call::<AuditScreen>(AuditParams::new(window)).ok()
     }
 }
 
@@ -198,27 +194,21 @@ struct Seen {
     frames: Frames,
     slow: Vec<SlowStep>,
     views: BTreeMap<(String, Option<String>), ViewCost>,
-    defects: BTreeMap<(String, String), Defect>,
-    /// The kinds of defect, by their rule and their wording without its numbers.
-    defect_kinds: BTreeMap<(String, String), DefectKind>,
-    audits: Audits,
 }
 
 impl Seen {
-    /// Takes in what `app` says of `window`: as a run opens, and `after` a step.
+    /// Takes in what `app` says of `window` `after` a step. With none, it is measured afresh: as a run opens,
+    /// and once the exploration has audited the screen, which costs the app time and frames of its own.
     fn look(&mut self, window: WindowId, after: Option<After>, app: &mut impl Asked) {
-        let at = match after {
-            // The app the last span was opened in is gone.
-            None => {
-                self.span = None;
-                0
-            }
+        match after {
+            // The app the last span was opened in is gone, or did what no step of the search asked for.
+            None => self.span = None,
             Some(tried) => {
                 if let Some(span) = &mut self.span {
                     span.actions.push(tried.action);
                 }
                 // The app may still be drawing what the step led to: its frames are the next step's
-                // too, and so is the screen.
+                // too.
                 if !tried.is_awaited {
                     return;
                 }
@@ -230,12 +220,7 @@ impl Seen {
                     Some((cost, span)) => self.cost(tried.number, span, cost),
                     None => self.frames.unmeasured += 1,
                 }
-                tried.number
             }
-        };
-        match app.audit(window) {
-            Some(audit) => self.audited(at, audit),
-            None => self.audits.unanswered += 1,
         }
         // A span the app still holds, one whose end it never heard asked for, refuses the next:
         // it is ended unread.
@@ -245,57 +230,6 @@ impl Seen {
             opened: Instant::now(),
             actions: Vec::new(),
         });
-    }
-
-    /// Takes in what an audit of the screen after step `at` found; 0 for the screen the app opens with.
-    fn audited(&mut self, at: u32, audit: AuditReport) {
-        self.audits.answered += 1;
-        self.audits.truncated = self.audits.truncated.max(audit.truncated);
-        for skipped in audit.not_checked {
-            let rule = skipped.rule.name().to_owned();
-            let unchecked = self.audits.not_checked.entry(rule).or_default();
-            unchecked.audits += 1;
-            unchecked.reason = skipped.reason;
-        }
-        let mut elements: BTreeMap<(String, String), BTreeSet<ElementRef>> = BTreeMap::new();
-        for finding in audit.findings {
-            elements
-                .entry((finding.rule.name().to_owned(), finding.detail))
-                .or_default()
-                .insert(finding.node);
-        }
-        let mut kinds: BTreeMap<(String, String), (String, BTreeSet<ElementRef>)> = BTreeMap::new();
-        for ((rule, detail), elements) in &elements {
-            let kind = kinds
-                .entry((rule.clone(), without_measures(detail)))
-                .or_insert_with(|| (detail.clone(), BTreeSet::new()));
-            kind.1.extend(elements.iter().copied());
-        }
-        for (key, (detail, elements)) in kinds {
-            let elements = u32::try_from(elements.len()).unwrap_or(u32::MAX);
-            let rule = key.0.clone();
-            let kind = self.defect_kinds.entry(key).or_insert(DefectKind {
-                rule,
-                detail,
-                elements: 0,
-            });
-            kind.elements = kind.elements.max(elements);
-        }
-        for ((rule, detail), elements) in elements {
-            let elements = u32::try_from(elements.len()).unwrap_or(u32::MAX);
-            let defect = self
-                .defects
-                .entry((rule.clone(), detail.clone()))
-                .or_insert(Defect {
-                    rule,
-                    detail,
-                    first_step: at,
-                    steps: 0,
-                    elements: 0,
-                });
-            defect.steps += 1;
-            defect.elements = defect.elements.max(elements);
-        }
     }
 
     /// Takes in the frames and builds of `span`, closed after step `number`.
@@ -390,6 +324,8 @@ impl Search<'_> {
             .shortening_for(self.shortening)
             .repeating_for(self.lasting)
             .failures(self.failures)
+            .audits([])
+            .at_larger_text(TextScale::DOUBLE)
             .interruptible(stop)
             .watch(watch)
             .see_each_step(|sight, driver| {
@@ -408,9 +344,6 @@ impl Search<'_> {
                 frames: seen.frames,
                 slow: seen.slow,
                 views: seen.views.into_values().collect(),
-                defects: seen.defects.into_values().collect(),
-                defect_kinds: seen.defect_kinds.into_values().collect(),
-                audits: seen.audits,
             },
             lasted: started.elapsed(),
         })
@@ -535,9 +468,7 @@ fn verdict(failures: usize, score: u8, least: Option<u8>) -> CliResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use flui_protocol::audit::{AuditFinding, AuditRule};
     use flui_protocol::perf::{BuildCause, CauseCount};
-    use flui_protocol::tree::ElementId;
 
     use super::report::tests::{span, view};
     use super::*;
@@ -649,80 +580,12 @@ mod tests {
         );
     }
 
-    /// A defect is one wording of one rule: the audits that showed it are counted, and the most
-    /// elements one of them showed it on, not the findings.
-    #[test]
-    fn a_defect_is_counted_by_the_audits_that_show_it() {
-        let finding = |element: u32, detail: &str| {
-            let node = ElementRef::new(
-                WindowId::nth(1).expect("a window"),
-                ElementId::nth(element).expect("an element"),
-            );
-            AuditFinding::new(AuditRule::Unnamed, node, detail)
-        };
-        let rules = || vec![AuditRule::Unnamed, AuditRule::TextContrast];
-        let mut seen = Seen::default();
-        seen.audited(0, AuditReport::new(rules(), Vec::new()));
-        let unnamed = "this button has no accessible name";
-        let three = vec![
-            finding(1, unnamed),
-            finding(2, unnamed),
-            finding(3, unnamed),
-        ];
-        seen.audited(
-            2,
-            AuditReport::new(rules(), three).not_checked(AuditRule::TextContrast, "no frame"),
-        );
-        seen.audited(5, AuditReport::new(rules(), vec![finding(9, unnamed)]));
-        let [defect] = seen.defects.values().collect::<Vec<_>>()[..] else {
-            panic!("one defect: {:?}", seen.defects);
-        };
-        assert_eq!(
-            (defect.first_step, defect.steps, defect.elements),
-            (2, 2, 3),
-            "{defect:?}"
-        );
-        assert_eq!(seen.audits.answered, 3);
-        let unchecked = seen
-            .audits
-            .not_checked
-            .get("text_contrast")
-            .expect("a rule not run");
-        assert_eq!(
-            (unchecked.audits, unchecked.reason.as_str()),
-            (1, "no frame")
-        );
-        let sized = [
-            finding(1, "9 px wide"),
-            finding(1, "7 px wide"),
-            finding(2, "8.5 px wide"),
-        ];
-        seen.audited(5, AuditReport::new(rules(), sized.to_vec()));
-        let kinds: Vec<_> = (seen.defect_kinds.values())
-            .map(|kind| (kind.detail.as_str(), kind.elements))
-            .collect();
-        assert_eq!(
-            kinds,
-            [("7 px wide", 2), (unnamed, 3)],
-            "three wordings of one kind, on two elements"
-        );
-        // The findings an audit left unread are those of one screen, however often it is audited.
-        for left_unread in [12, 5, 12] {
-            let mut audit = AuditReport::new(rules(), Vec::new());
-            audit.truncated = left_unread;
-            seen.audited(6, audit);
-        }
-        assert_eq!(seen.audits.truncated, 12);
-    }
-
     /// An app that answers from a script, and keeps what it was asked.
     #[derive(Default)]
     struct Scripted {
         asked: Vec<String>,
         /// The windows with a span open.
-        open: BTreeSet<WindowId>,
-        /// Whether it answers no audit.
-        is_deaf: bool,
+        open: std::collections::BTreeSet<WindowId>,
     }
 
     impl Asked for Scripted {
@@ -734,11 +597,6 @@ mod tests {
         fn stop(&mut self, window: WindowId) -> Option<Measured> {
             self.asked.push(format!("stop {window}"));
             self.open.remove(&window).then(|| measured(span(&[30.0])))
-        }
-
-        fn audit(&mut self, window: WindowId) -> Option<AuditReport> {
-            self.asked.push(format!("audit {window}"));
-            (!self.is_deaf).then(|| AuditReport::new(Vec::new(), Vec::new()))
         }
     }
 
@@ -759,26 +617,30 @@ mod tests {
         let mut seen = Seen::default();
         seen.look(one, None, &mut app);
         seen.look(one, Some(after(1, "tap a", false)), &mut app);
-        assert_eq!(app.asked, [format!("audit {one}"), format!("start {one}")]);
+        assert_eq!(app.asked, [format!("start {one}")]);
         // The step opened a second window.
         seen.look(two, Some(after(2, "tap b", true)), &mut app);
         assert_eq!(
-            app.asked[2..],
-            [
-                format!("stop {one}"),
-                format!("audit {two}"),
-                format!("start {two}")
-            ]
+            app.asked[1..],
+            [format!("stop {one}"), format!("start {two}")]
         );
         let [slow] = seen.slow.as_slice() else {
             panic!("one slow step: {:?}", seen.slow);
         };
         assert_eq!((slow.step, slow.action.as_str()), (2, "tap a, then tap b"));
         assert_eq!(seen.frames.unmeasured, 0);
-        assert_eq!(seen.audits.answered, 2);
+        // The exploration audits the screen the step led to: what the app did for that is no step's.
+        seen.look(two, None, &mut app);
+        let again = [
+            format!("start {two}"),
+            format!("stop {two}"),
+            format!("start {two}"),
+        ];
+        assert_eq!(app.asked[3..], again);
+        assert_eq!((seen.slow.len(), seen.frames.unmeasured), (1, 0));
     }
 
-    /// What the app does not answer is counted and not guessed: a span it lost, an audit, and a span
+    /// What the app does not answer is counted and not guessed: a span it lost, and a span
     /// it still holds from a start it was never heard to answer, which is ended unread.
     #[test]
     fn what_the_app_does_not_answer_is_counted() {
@@ -788,10 +650,8 @@ mod tests {
         seen.look(one, None, &mut app);
         // The app lost the span.
         app.open.clear();
-        app.is_deaf = true;
         seen.look(one, Some(after(1, "tap a", true)), &mut app);
         assert_eq!(seen.frames.unmeasured, 1);
-        assert_eq!((seen.audits.answered, seen.audits.unanswered), (1, 1));
         assert!(seen.slow.is_empty(), "{:?}", seen.slow);
 
         // A fresh run of the app: the span of the one before is not asked for.
@@ -802,7 +662,6 @@ mod tests {
         assert_eq!(
             fresh.asked,
             [
-                format!("audit {one}"),
                 format!("start {one}"),
                 format!("stop {one}"),
                 format!("start {one}")

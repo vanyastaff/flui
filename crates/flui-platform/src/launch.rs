@@ -494,7 +494,7 @@ pub trait LauncherBackend: 'static {
     /// path, so a link swapped between a check and the open changes nothing:
     /// a file whose resolved name [`runs_when_opened`], or which its system
     /// calls dangerous to open (Windows `AssocIsDangerous`, a macOS
-    /// application or Unix executable, a Linux executable or desktop entry),
+    /// application, script or untyped Unix executable, a Linux program or desktop entry),
     /// answers [`LaunchError::NotADocument`] and is not handed on.
     fn open_path(&self, path: PathBuf, answer: Resolver<LaunchResult>);
 

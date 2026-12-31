@@ -157,8 +157,8 @@ fn every_interactive_role_reads_as_the_role_uia_reports() {
 
 /// Every AccessKit role FLUI publishes, with the UI Automation control type
 /// `accesskit_windows` 0.35 gives it (`node.rs` `control_type`) and the role
-/// the desktop server reads from that control type (`uia.rs` `role_of`,
-/// `refine_role`; `role.rs` `role_from_aria`). Transcribed from those
+/// that control type is in the vocabulary of ADR-0080, with the ARIA roles and the password and
+/// dialog marks published beside it. Transcribed from those
 /// sources, not derived from `wire_role`.
 /// The table below and `wire_role` were transcribed from one release of
 /// `accesskit_windows`, which this crate cannot depend on. Bumping the adapter

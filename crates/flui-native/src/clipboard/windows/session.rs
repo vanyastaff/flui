@@ -34,12 +34,13 @@ use windows::Win32::{
             RegisterClipboardFormatW, SetClipboardData,
         },
         Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
-        Ole::CF_UNICODETEXT,
+        Ole::{CF_HDROP, CF_UNICODETEXT},
     },
 };
 
 use crate::clipboard::cf_html;
 use crate::clipboard::lane::{PayloadRead, ServedClipboard};
+use crate::drag::file_drop;
 use crate::host::{
     ClearDecision, ExpiredClear, ExpiredEntry, ExpiringRecord, admit_payload_bytes, admit_text,
     host_text,
@@ -47,6 +48,9 @@ use crate::host::{
 
 /// `CF_UNICODETEXT`: UTF-16 with a NUL after it.
 const TEXT: u32 = CF_UNICODETEXT.0 as u32;
+
+/// `CF_HDROP`: the paths of files behind a header.
+const FILES: u32 = CF_HDROP.0 as u32;
 
 /// The clipboard, open on the clipboard thread with the owner window. The
 /// only way this module opens it, and only the clipboard thread does, so no
@@ -289,7 +293,11 @@ impl ClipboardSession {
     /// format carries it behind.
     fn media(&self, mime: &Mime, limits: TransferLimits) -> ClipboardPayloadRead {
         let Some(data) = self.named(format_name(mime), limits)? else {
-            return Ok(None);
+            return if is_uri_list(mime) {
+                self.files(limits)
+            } else {
+                Ok(None)
+            };
         };
         let bytes = if is_html(mime) {
             let markup = cf_html::decode(data.bytes()).ok_or(ClipboardError::Malformed)?;
@@ -301,6 +309,19 @@ impl ClipboardSession {
             mime: mime.clone(),
             bytes: Arc::from(bytes),
         }))
+    }
+
+    /// The files another application copied, as a URI list.
+    fn files(&self, limits: TransferLimits) -> ClipboardPayloadRead {
+        let Some(data) = self.data(FILES)? else {
+            return Ok(None);
+        };
+        admit_bytes(data.bytes().len(), limits)?;
+        let list = file_drop::decode(data.bytes()).ok_or(ClipboardError::Malformed)?;
+        if let TransferPayload::Custom { bytes, .. } = &list {
+            admit_bytes(bytes.len(), limits)?;
+        }
+        Ok(Some(list))
     }
 
     /// The clipboard's data in the format registered as `name`, admitted under
@@ -351,16 +372,23 @@ impl ClipboardSession {
         formats.push(Prepared::utf16(TEXT, &text)?);
         drop(text);
         for payload in extra {
-            formats.push(match payload {
+            let prepared = match payload {
                 TransferPayload::Text(text) => Prepared::utf16(TEXT, &text)?,
                 TransferPayload::Html(markup) => Prepared::html(&markup)?,
                 TransferPayload::Custom { mime, bytes } if is_html(&mime) => {
                     Prepared::html(&String::from_utf8_lossy(&bytes))?
                 }
                 TransferPayload::Custom { mime, bytes } => {
-                    Prepared::try_new(registered(format_name(&mime))?, &bytes)?
+                    let list = Prepared::try_new(registered(format_name(&mime))?, &bytes)?;
+                    let is_files = is_uri_list(&mime);
+                    let payload = TransferPayload::Custom { mime, bytes };
+                    if is_files && let Some(files) = file_drop::encode(&payload) {
+                        formats.push(Prepared::try_new(FILES, &files)?);
+                    }
+                    list
                 }
-            });
+            };
+            formats.push(prepared);
         }
 
         // SAFETY: `self` holds the clipboard open on this thread.
@@ -464,6 +492,12 @@ fn read_failure(error: &windows::core::Error) -> ClipboardError {
     } else {
         ClipboardError::Unavailable
     }
+}
+
+/// Whether `mime` is a list of files or links, whose local files go as
+/// [`FILES`] too, the form Explorer reads and writes.
+fn is_uri_list(mime: &Mime) -> bool {
+    mime.essence() == "text/uri-list"
 }
 
 /// Whether `mime` is HTML, which has a form of its own on Windows

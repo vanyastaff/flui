@@ -1,12 +1,20 @@
 //! ADR-0244 decision 1's backend probe: each backend attempt in an instance
-//! of its own, over the first window when there is one, until one answers
-//! with a device (ADR-0305 §2, §8).
+//! of its own, over a window when there is one, until one answers with a
+//! device (ADR-0305 §2, §8).
 //!
-//! The bootstrap runs it once for the context it makes; the owner runs it
-//! again when the application asks to retry a device whose rebuilds were
-//! given up, since the backend whose rebuilds exhausted the backoff may be
-//! the cause, and the context adopts the device it answers
+//! On a native host the probe goes in steps, since a surface is made on the
+//! owner thread and the driver may take seconds over the rest (ADR-0602 §3):
+//! a [`DriverStep`] runs on any thread and lists a backend's adapters or makes
+//! the device, a [`SurfaceStep`] runs on the owner between the two and keeps
+//! the adapters that present to its window. The bootstrap runs the steps in
+//! one place ([`GpuContext::probe`]); the owner of a given-up device runs the
+//! driver's on a worker, since the backend whose rebuilds exhausted the
+//! backoff may be the cause, and the context adopts the device they answer
 //! ([`RasterCommand::RetryDevice`](crate::executor::RasterCommand::RetryDevice)).
+//!
+//! The web has one thread and an order of its own: a canvas keeps the first
+//! context kind it hands out, so WebGPU gets its device before it claims the
+//! canvas.
 
 use std::sync::Arc;
 
@@ -14,13 +22,24 @@ use flui_platform::{DisplayConnection, SurfaceTarget};
 
 use crate::{
     device::{
-        backend::{Attempt, BackendRefusal, GpuBackend, Refused},
+        backend::{Attempt, BackendRefusal, Refused},
         recipe::{DeviceRecipe, GpuDevice, dx12_options, instance_descriptor},
     },
-    error::{Error, Result},
+    error::Result,
     gpu_context::GpuContext,
-    surface::factory::{PendingSurface, SurfaceFactory, checked_target},
+    surface::{
+        factory::{PendingSurface, SurfaceFactory, checked_target},
+        target::WindowTarget,
+    },
 };
+
+#[cfg(not(target_arch = "wasm32"))]
+mod steps;
+#[cfg(target_arch = "wasm32")]
+mod web;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use steps::{DriverAnswer, DriverStep, ProbeWorker, ProbedDevice, SurfaceStep, WorkerRun};
 
 /// What the probe made: the device, the owner's factory over the device's
 /// instance, and the first window's surface on that instance when there was
@@ -46,17 +65,9 @@ impl std::fmt::Debug for DeviceProbe {
     }
 }
 
-/// One backend attempt's instance, adapter, device and the first window's
-/// surface.
-struct Answered {
-    instance: wgpu::Instance,
-    adapter: wgpu::Adapter,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    first: Option<wgpu::Surface<'static>>,
-    /// The backend attempt that answered, for a rebuild to ask the same.
-    attempt: Attempt,
-}
+/// A window the factory's checks passed: the target the surface holds and
+/// the one the slot tells before each present.
+type CheckedWindow = (Arc<dyn WindowTarget>, Arc<dyn SurfaceTarget>);
 
 impl GpuContext {
     /// Run ADR-0244 decision 1's probe on the host's `display`: the
@@ -68,222 +79,144 @@ impl GpuContext {
     /// logs how long that was (`gpu_probe` on the `flui.gpu` target).
     ///
     /// # Errors
-    /// - [`Error::SurfaceTargetUnavailable`] or
-    ///   [`Error::SurfaceOnForeignDisplay`]: `first` fails the factory's
+    /// - [`Error::SurfaceTargetUnavailable`](crate::Error::SurfaceTargetUnavailable) or
+    ///   [`Error::SurfaceOnForeignDisplay`](crate::Error::SurfaceOnForeignDisplay): `first` fails the factory's
     ///   checks, before any GPU work.
-    /// - [`Error::NoSupportedGpu`]: no backend gave a device, with why
+    /// - [`Error::NoSupportedGpu`](crate::Error::NoSupportedGpu): no backend gave a device, with why
     ///   each one failed.
     pub async fn probe(
         display: Arc<dyn DisplayConnection>,
         first: Option<Arc<dyn SurfaceTarget>>,
     ) -> Result<DeviceProbe> {
-        let started = web_time::Instant::now();
         let first = first
             .map(|target| checked_target(&*display, &target).map(|leased| (leased, target)))
             .transpose()?;
-        let attempts = crate::device::backend::attempts(
-            crate::device::backend::Family::CURRENT.order(),
-            wgpu::Backends::from_env(),
-        );
-        let leased = first.as_ref().map(|(leased, _)| leased);
-        let display_ref = &display;
-        let answered = crate::device::backend::first_answering(&attempts, |attempt| {
-            answer(attempt, display_ref, leased)
-        })
-        .await;
-        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let (_, answered) = answered.map_err(|tried| {
-            tracing::warn!(
-                target: "flui.gpu",
-                {
-                    event.public = "gpu_probe",
-                    elapsed_ms,
-                },
-                "no GPU backend gave a device"
-            );
-            Error::NoSupportedGpu { tried }
-        })?;
-        let Answered {
-            instance,
-            adapter,
-            device,
-            queue,
-            first: surface,
-            attempt,
-        } = answered;
-        let first_surface = match (first, surface) {
-            (Some((leased, target)), Some(surface)) => Some(PendingSurface::new(
-                leased,
-                target,
-                (surface, &instance),
-                display.waits_for_room(),
-            )),
-            _ => None,
-        };
-        let factory = SurfaceFactory::new(instance.clone(), display);
-        let device = GpuDevice {
-            instance,
-            adapter,
-            device,
-            queue,
-            recipe: DeviceRecipe::Probed(attempt),
-        };
-        // The report of the device handed on, so the log and the host read
-        // one answer.
-        if let Some(report) = device.report() {
-            tracing::info!(
-                target: "flui.gpu",
-                {
-                    event.public = "gpu_probe",
-                    backend.public = %report.backend,
-                    adapter.public = %report.adapter,
-                    kind.public = %report.kind,
-                    reduced_limits.public = ?report.reduced_limits,
-                    elapsed_ms,
-                },
-                "GPU backend selected"
-            );
-        }
-        Ok(DeviceProbe {
-            device,
-            factory,
-            first_surface,
-        })
+        #[cfg(not(target_arch = "wasm32"))]
+        let probe = steps::in_one_place(display, first).await;
+        #[cfg(target_arch = "wasm32")]
+        let probe = web::probe(display, first).await;
+        probe
+    }
+
+    /// The same probe one step at a time, for an owner that asks the driver
+    /// on a worker ([`DriverStep::run`]) and makes surfaces itself.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn probe_in_steps(display: Arc<dyn DisplayConnection>) -> DriverStep {
+        DriverStep::new(display)
     }
 }
 
-/// One backend attempt: an instance over `display` for `attempt` alone, the
-/// first window's surface on it, an adapter that presents to it, and its
-/// device; or the step that refused it.
-async fn answer(
-    attempt: Attempt,
-    display: &Arc<dyn DisplayConnection>,
-    first: Option<&Arc<dyn crate::surface::target::WindowTarget>>,
-) -> std::result::Result<Answered, Refused> {
+/// The attempts of this target's order that `WGPU_BACKEND` allows.
+fn attempts() -> Vec<Attempt> {
+    crate::device::backend::attempts(
+        crate::device::backend::Family::CURRENT.order(),
+        wgpu::Backends::from_env(),
+    )
+}
+
+/// An instance over `display` for `attempt` alone.
+fn instance_for(attempt: Attempt, display: &Arc<dyn DisplayConnection>) -> wgpu::Instance {
     #[cfg(test)]
     crate::gpu_context::INSTANCES_CREATED.with(|created| created.set(created.get() + 1));
-    let instance = wgpu::Instance::new(instance_descriptor(
+    wgpu::Instance::new(instance_descriptor(
         display,
         attempt.backends,
         wgpu::BackendOptions {
             dx12: dx12_options(display.waits_for_room()),
             ..Default::default()
         },
-    ));
-    let surface = |instance: &wgpu::Instance| {
-        first
-            .map(|target| {
-                instance
-                    .create_surface(Arc::clone(target))
-                    .map_err(|error| Refused::new(BackendRefusal::SurfaceUnsupported, error))
-            })
-            .transpose()
-    };
-    // A canvas keeps the first context kind it hands out, so WebGPU gets its
-    // device before it claims the canvas: a browser that exposes WebGPU but
-    // refuses the adapter or device leaves the canvas free for WebGL2.
-    if attempt.backend == GpuBackend::WebGpu {
-        let (adapter, device, queue) = adapter_and_device(&instance, attempt, None).await?;
-        let first = surface(&instance)?;
-        return Ok(Answered {
-            instance,
-            adapter,
-            device,
-            queue,
-            first,
-            attempt,
-        });
-    }
-    let first = surface(&instance)?;
-    let (adapter, device, queue) = adapter_and_device(&instance, attempt, first.as_ref()).await?;
-    Ok(Answered {
-        instance,
-        adapter,
-        device,
-        queue,
-        first,
-        attempt,
-    })
+    ))
 }
 
-/// The adapter `attempt` asks `instance` for, one that presents to `surface`
-/// when one is given, and its device; or the step that refused it.
-async fn adapter_and_device(
+/// A surface of `instance` over `target`, or the refusal of a backend that
+/// makes none.
+fn surface_on(
     instance: &wgpu::Instance,
+    target: &Arc<dyn WindowTarget>,
+) -> std::result::Result<wgpu::Surface<'static>, Refused> {
+    instance
+        .create_surface(Arc::clone(target))
+        .map_err(|error| Refused::new(BackendRefusal::SurfaceUnsupported, error))
+}
+
+/// The device `attempt` answered on `adapter`, or its refusal.
+async fn device_of(
+    instance: &wgpu::Instance,
+    adapter: wgpu::Adapter,
     attempt: Attempt,
-    surface: Option<&wgpu::Surface<'static>>,
-) -> std::result::Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), Refused> {
-    let adapter = crate::device::adapter::adapter_for(instance, attempt, surface)
-        .await
-        .map_err(|error| Refused::new(BackendRefusal::NoAdapter, error))?;
+) -> std::result::Result<GpuDevice, Refused> {
     let (_, device, queue) = crate::device::adapter::device_on(&adapter)
         .await
         .map_err(|error| Refused::new(BackendRefusal::DeviceRefused, error))?;
-    Ok((adapter, device, queue))
+    Ok(GpuDevice {
+        instance: instance.clone(),
+        adapter,
+        device,
+        queue,
+        recipe: DeviceRecipe::Probed(attempt),
+    })
+}
+
+/// Log what the probe that began at `started` came to: the report of the
+/// device handed on, so the log and the host read one answer.
+fn log_answer(started: web_time::Instant, answered: Option<&GpuDevice>) {
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let Some(device) = answered else {
+        tracing::warn!(
+            target: "flui.gpu",
+            {
+                event.public = "gpu_probe",
+                elapsed_ms,
+            },
+            "no GPU backend gave a device"
+        );
+        return;
+    };
+    if let Some(report) = device.report() {
+        tracing::info!(
+            target: "flui.gpu",
+            {
+                event.public = "gpu_probe",
+                backend.public = %report.backend,
+                adapter.public = %report.adapter,
+                kind.public = %report.kind,
+                reduced_limits.public = ?report.reduced_limits,
+                elapsed_ms,
+            },
+            "GPU backend selected"
+        );
+    }
+}
+
+/// The probe's answer for the owner thread: `device`, the factory over its
+/// instance and the first window's surface on it.
+fn answered(
+    device: GpuDevice,
+    display: Arc<dyn DisplayConnection>,
+    first: Option<(CheckedWindow, wgpu::Surface<'static>)>,
+) -> DeviceProbe {
+    let first_surface = first.map(|((leased, target), surface)| {
+        PendingSurface::new(
+            leased,
+            target,
+            (surface, &device.instance),
+            display.waits_for_room(),
+        )
+    });
+    DeviceProbe {
+        factory: SurfaceFactory::new(device.instance.clone(), display),
+        device,
+        first_surface,
+    }
 }
 
 #[cfg(all(test, feature = "testing"))]
 mod tests {
     use std::sync::Arc;
 
-    use flui_platform::{DisplayConnection, SurfaceTarget};
+    use flui_platform::DisplayConnection;
 
-    use super::answer;
-    use crate::{
-        device::backend::{Attempt, BackendRefusal, GpuBackend},
-        surface::factory::checked_target,
-        testing::{FakeDisplay, FakeWindow},
-    };
-
-    /// A backend is refused at the step that failed, with wgpu's words: one
-    /// that offers no adapter as `NoAdapter`, and one that cannot make the
-    /// first window's surface as `SurfaceUnsupported`, before any adapter
-    /// is asked for.
-    #[test]
-    fn a_backend_is_refused_at_the_step_that_failed() {
-        let display: Arc<dyn DisplayConnection> = Arc::new(FakeDisplay);
-        // An instance over no backend: it has no adapter and makes no surface.
-        let nothing = Attempt {
-            backend: GpuBackend::Vulkan,
-            backends: wgpu::Backends::empty(),
-            software: false,
-        };
-        let window: Arc<dyn SurfaceTarget> = Arc::new(FakeWindow::new(7));
-        let leased = checked_target(&*display, &window).expect("the fake window is on its display");
-        for (first, refusal) in [
-            (None, BackendRefusal::NoAdapter),
-            (Some(&leased), BackendRefusal::SurfaceUnsupported),
-        ] {
-            match pollster::block_on(answer(nothing, &display, first)) {
-                Ok(_) => panic!("{refusal:?}: an instance over no backend gave a device"),
-                Err(refused) => {
-                    assert_eq!(refused.reason, refusal, "{}", refused.detail);
-                    assert!(!refused.detail.is_empty(), "{refusal:?}");
-                }
-            }
-        }
-    }
-
-    /// WARP, which Windows asks for after hardware Direct3D 12, reports a
-    /// software adapter.
-    #[cfg(windows)]
-    #[test]
-    fn warp_reports_a_software_adapter() {
-        let warp = crate::device::backend::Family::Windows.order()[1];
-        assert_eq!(warp.backend, GpuBackend::Dx12Warp);
-        let display: Arc<dyn DisplayConnection> = Arc::new(crate::testing::NoDisplay);
-        let answered = match pollster::block_on(answer(warp, &display, None)) {
-            Ok(answered) => answered,
-            Err(refused) => panic!("WARP ships with Windows: {refused:?}"),
-        };
-        let report = crate::device::report::DeviceReport::from_adapter(warp, &answered.adapter);
-        assert_eq!(report.backend, GpuBackend::Dx12Warp);
-        assert_eq!(
-            report.kind,
-            crate::device::AdapterKind::Software,
-            "{report}"
-        );
-    }
+    use crate::device::GpuBackend;
 
     /// What drivers name a rasterizer that runs on the CPU: Mesa's lavapipe
     /// (Vulkan, named after its llvmpipe core) and llvmpipe (GL), Google's

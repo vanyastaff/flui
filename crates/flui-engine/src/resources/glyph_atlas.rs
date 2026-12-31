@@ -12,7 +12,7 @@
 //! through.
 //!
 //! A rasterizer is trusted to be deterministic, but not to the point of a
-//! GPU validation panic: [`GlyphImage`](flui_painting::glyphs::GlyphImage)
+//! GPU validation panic: [`GlyphImage`]
 //! guarantees valid CPU bitmap storage, and device-sized admission belongs
 //! here.
 //!
@@ -55,7 +55,9 @@
 use std::sync::Arc;
 
 use flui_foundation::MemoryHolderKind;
-use flui_painting::glyphs::{FontRasterizer, GlyphContent, GlyphRasterizer};
+use flui_painting::glyphs::{
+    FieldFineness, FontRasterizer, GlyphContent, GlyphImage, GlyphRasterizer,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
@@ -121,8 +123,9 @@ pub(crate) enum GlyphSlotKind {
     Mask,
     /// 4-byte straight-alpha RGBA bitmap on the colour page (`Rgba8Unorm`).
     Color,
-    /// 4-byte 3-channel MSDF distance field on the colour page (`Rgba8Unorm`).
-    Msdf,
+    /// 4-byte 3-channel MSDF distance field on the colour page (`Rgba8Unorm`), as fine as its
+    /// glyph takes (ADR-0620).
+    Msdf(FieldFineness),
     /// 4-byte coverage of a pixel's three stripes on the colour page (`Rgba8Unorm`), the
     /// mask's in green (ADR-0528 §1).
     Stripes,
@@ -134,16 +137,25 @@ impl GlyphSlotKind {
         match content {
             GlyphContent::Mask => Self::Mask,
             GlyphContent::Color => Self::Color,
-            GlyphContent::Msdf => Self::Msdf,
+            GlyphContent::Msdf(fineness) => Self::Msdf(fineness),
             GlyphContent::Subpixel => Self::Stripes,
         }
+    }
+
+    /// Whether this is a distance field of more texels than the canonical size has.
+    #[inline]
+    const fn is_finer(self) -> bool {
+        matches!(
+            self,
+            Self::Msdf(FieldFineness::Twice | FieldFineness::FourTimes)
+        )
     }
 
     #[inline]
     const fn page(self) -> PageKind {
         match self {
             Self::Mask => PageKind::Mask,
-            Self::Color | Self::Msdf | Self::Stripes => PageKind::Color,
+            Self::Color | Self::Msdf(_) | Self::Stripes => PageKind::Color,
         }
     }
 }
@@ -167,6 +179,29 @@ impl GlyphSlot {
     /// Whether the glyph has any texels to draw.
     pub(crate) fn is_empty(&self) -> bool {
         self.size[0] == 0 || self.size[1] == 0
+    }
+}
+
+/// How fine the distance fields of an atlas are: finer ones take the room of
+/// other letters, and go once one finds none (ADR-0620 §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fields {
+    /// Each is as fine as its letter takes, and none is finer than the
+    /// canonical size yet.
+    Free,
+    /// As [`Self::Free`], with finer ones among them.
+    Finer,
+    /// One found no room: later ones are canonical, beside finer ones.
+    Crowded,
+    /// A letter was left out beside finer ones, which go as the frame ends.
+    Starved,
+    /// All are canonical until [`GlyphAtlas::reset`].
+    Canonical,
+}
+
+impl Fields {
+    const fn are_canonical(self) -> bool {
+        matches!(self, Self::Crowded | Self::Starved | Self::Canonical)
     }
 }
 
@@ -260,6 +295,8 @@ pub(crate) struct GlyphAtlas<R: GlyphRasterizer> {
     /// The glyphs the open frame found no room for, which it does not
     /// rasterize again however often it draws them.
     left_out: FxHashSet<(FontSource, R::Key)>,
+    /// How fine a distance field may be (ADR-0620 §3).
+    fields: Fields,
     /// The glyphs without ink in the sources' tables.
     blanks: usize,
     /// Whether placements answer as a full page does ([`Self::hold_full`]).
@@ -355,6 +392,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             reads: Reads::new(),
             gone: Vec::new(),
             left_out: FxHashSet::default(),
+            fields: Fields::Free,
             blanks: 0,
             #[cfg(test)]
             held_full: false,
@@ -466,7 +504,16 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         {
             self.churn.misses += 1;
         }
-        let image = self.rasterizer_mut().rasterize(key)?;
+        let mut image = self.drawn(key)?;
+        let mut room = self.room_for(&image, key);
+        if room.is_none() && GlyphSlotKind::from_content(image.content()).is_finer() {
+            // The letter is worth more than its outline to half a pixel.
+            if self.fields == Fields::Finer {
+                self.fields = Fields::Crowded;
+            }
+            image = self.rasterizer_mut().rasterize_compact(key)?;
+            room = self.room_for(&image, key);
+        }
         let slot = GlyphSlot {
             texel: [0, 0],
             size: [image.width(), image.height()],
@@ -478,8 +525,14 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             self.count_blank();
             None
         } else {
-            let place = self.place(slot.kind.page(), key, slot.size)?;
+            let Some(place) = room else {
+                self.leave_out(slot.kind.page(), key, slot.size);
+                return None;
+            };
             self.pages[slot.kind.page() as usize].write(place, slot.size, image.data());
+            if slot.kind.is_finer() && self.fields == Fields::Free {
+                self.fields = Fields::Finer;
+            }
             Some(place)
         };
         let glyph = self.sources[self.source]
@@ -507,12 +560,44 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         self.blanks += 1;
     }
 
-    /// Finds room for a bitmap of `size` texels on a page.
-    fn place(&mut self, kind: PageKind, key: R::Key, size: [u32; 2]) -> Option<Place> {
+    /// The bitmap of `key`, the smallest there is where fields are canonical.
+    fn drawn(&mut self, key: R::Key) -> Option<GlyphImage> {
+        let are_canonical = self.fields.are_canonical();
+        let rasterizer = self.rasterizer_mut();
+        if are_canonical {
+            rasterizer.rasterize_compact(key)
+        } else {
+            rasterizer.rasterize(key)
+        }
+    }
+
+    /// Finds room for `image` on its page; one without ink needs none.
+    fn room_for(&mut self, image: &GlyphImage, key: R::Key) -> Option<Place> {
+        let size = [image.width(), image.height()];
+        let kind = GlyphSlotKind::from_content(image.content()).page();
         let page = &mut self.pages[kind as usize];
         let largest = page.largest_glyph();
+        if size.contains(&0) || size.iter().any(|&side| side > largest) {
+            return None;
+        }
+        #[cfg(test)]
+        if self.held_full {
+            return None;
+        }
+        let glyph = (self.sources[self.source].name, key);
+        let now = self.reads.now();
+        let place = page.place(glyph, size, now, &self.generations, &mut self.gone);
+        self.forget_gone(kind);
+        place
+    }
+
+    /// Draws the frame without the glyph of `key`, whose bitmap of `size`
+    /// texels found no room.
+    fn leave_out(&mut self, kind: PageKind, key: R::Key, size: [u32; 2]) {
+        let is_reported = std::mem::replace(&mut self.reported_drop, true);
+        let largest = self.pages[kind as usize].largest_glyph();
         if size.iter().any(|&side| side > largest) {
-            if !std::mem::replace(&mut self.reported_drop, true) {
+            if !is_reported {
                 tracing::warn!(
                     width = size[0],
                     height = size[1],
@@ -520,34 +605,23 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
                     "glyph bitmap exceeds the device's texture limit; it is not placed"
                 );
             }
-            return None;
+            return;
         }
-        let now = self.reads.now();
-        #[cfg(test)]
-        let held_full = self.held_full;
-        #[cfg(not(test))]
-        let held_full = false;
-        let glyph = (self.sources[self.source].name, key);
-        let place = if held_full {
-            None
-        } else {
-            page.place(glyph, size, now, &self.generations, &mut self.gone)
-        };
-        self.forget_gone(kind);
-        if place.is_none() {
-            if !std::mem::replace(&mut self.reported_drop, true) {
-                tracing::warn!(
-                    page = ?kind,
-                    "glyph atlas page is full at the device's texture limit; glyphs are being dropped this frame"
-                );
-            }
-            // Room could free up once tiles go unread: what was drawn without
-            // this glyph is not to be kept.
-            self.reads.spoil_log();
-            self.left_out.insert(glyph);
+        if !is_reported {
+            tracing::warn!(
+                page = ?kind,
+                "glyph atlas page is full at the device's texture limit; glyphs are being dropped this frame"
+            );
         }
-        place
+        if kind == PageKind::Color && matches!(self.fields, Fields::Finer | Fields::Crowded) {
+            self.fields = Fields::Starved;
+        }
+        // Room could free up once tiles go unread: what was drawn without
+        // this glyph is not to be kept.
+        self.reads.spoil_log();
+        self.left_out.insert((self.sources[self.source].name, key));
     }
+
     /// Takes the glyphs of the tiles that went from the page of `kind` out of
     /// the tables. A key placed again since its source was reset names
     /// another tile, or one of the other page, and stays.
@@ -671,6 +745,13 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         self.left_out.clear();
         self.reads.end_frame();
         self.reported_drop = false;
+        if self.fields == Fields::Starved {
+            // The letters left out have room where every field is canonical,
+            // and a recording that names a finer one is made again.
+            self.reset();
+            self.fields = Fields::Canonical;
+            self.owes_repaint = true;
+        }
     }
 
     /// Whether the frame closed last dropped a glyph there is room for now:
@@ -702,6 +783,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             source.glyphs.clear();
         }
         self.blanks = 0;
+        self.fields = Fields::Free;
         // What was drawn since the log opened names texels of the pages that
         // went.
         self.reads.spoil_log();

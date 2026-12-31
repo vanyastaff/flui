@@ -527,6 +527,7 @@ fn reach(
 ) -> Result<Reach> {
     let mut lands = |on: &Locator| lands(window, tree, on, left_alone);
     match &step.act {
+        Act::TextScale(_) => Ok(Reach::Clear),
         Act::Press(chord) if left_alone.lets_press(chord) => Ok(Reach::Clear),
         Act::Press(_) | Act::On(_, Gesture::DoubleTap) => Ok(Reach::LeftAlone),
         Act::On(from, Gesture::DragTo(to)) => Ok(lands(from)?.max(lands(to)?)),

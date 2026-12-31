@@ -818,7 +818,7 @@ impl InteractiveNode {
 
     /// Write the interaction states the node owns to `controller`
     /// (ADR-0322 §3): `Hovered` while a pointer is inside it, `Pressed`
-    /// while a contact its tap tracks is down,
+    /// from its tap's down (ADR-0595) to its up or cancellation,
     /// `Focused` while its focus node or a descendant of it holds the focus,
     /// `FocusVisible` while that focus is shown, and `Disabled` while the
     /// switch is off. No other part of the tree writes them for the control.
