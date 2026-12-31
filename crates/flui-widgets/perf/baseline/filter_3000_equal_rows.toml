@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [filter_3000_equal_rows]
-allocated_bytes = 1079496
-allocations = 1729
+allocated_bytes = 1080880
+allocations = 1726
 builds_run = 20
 damage_full = 0
 damage_rects = 1
@@ -13,7 +13,7 @@ elements_rebuilt = 20
 elements_unmounted = 4500
 frames_produced = 1
 hit_test_nodes_visited = 0
-instructions = 29064051
+instructions = 22651887
 layers_produced = 31
 layers_reused = 1
 layout_passes = 1

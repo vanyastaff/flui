@@ -18,7 +18,7 @@ use flui_painting::{
 use super::text_rewrap::{everything, extent, fonts, keeping_nothing, painted, painter};
 
 /// The glyphs `painter` paints that ink, line after line: each baseline, id and place.
-fn inked(painter: &TextPainter) -> Vec<(f32, u16, f32)> {
+pub(crate) fn inked(painter: &TextPainter) -> Vec<(f32, u16, f32)> {
     let blank = {
         let mut ctx = TextContext::new(&fonts());
         let mut space = super::text_rewrap::painter(TextSpan::new(" "));
@@ -44,7 +44,7 @@ fn inked(painter: &TextPainter) -> Vec<(f32, u16, f32)> {
         .collect()
 }
 
-fn width_of(text: &str, ctx: &mut TextContext) -> f64 {
+pub(crate) fn width_of(text: &str, ctx: &mut TextContext) -> f64 {
     let mut painter = painter(TextSpan::new(text));
     painter.layout(ctx, 0.0, f64::INFINITY).expect("lays out");
     painter.width()
@@ -442,9 +442,9 @@ fn the_narrowest_width_has_room_for_a_box_beside_the_hyphen() {
 ///
 /// Red-check: show the hyphen all the same.
 /// ```diff
-/// src/parley_text/shape/hyphen.rs
-/// -        if of.hyphens == Hyphens::Hidden || line.break_reason() != BreakReason::Regular {
-/// +        if line.break_reason() != BreakReason::Regular {
+/// src/parley_text/breaks.rs
+/// -        !(self.0.as_ref()).is_some_and(|tailoring| tailoring.hides_soft_hyphens)
+/// +        !(self.0.as_ref()).is_some_and(|_| false)
 /// ```
 #[test]
 fn a_hidden_hyphen_shows_nothing_and_takes_no_room() {
@@ -548,10 +548,8 @@ fn a_hidden_hyphen_takes_no_room_above_a_cut_line() {
 /// Red-check: count the hyphen once the box beside it has changed.
 /// ```diff
 /// src/parley_text/shape_cache.rs
-/// -            text: &text,
-/// -            hyphens: self.hyphens,
-/// +            text: &text,
-/// +            hyphens: Hyphens::Manual,
+/// -            breaks: &breaks,
+/// +            breaks: &Breaks::default(),
 /// ```
 #[test]
 fn a_box_of_another_size_leaves_the_hyphen_hidden() {

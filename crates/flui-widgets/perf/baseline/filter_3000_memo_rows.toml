@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [filter_3000_memo_rows]
-allocated_bytes = 1286664
-allocations = 3235
+allocated_bytes = 1288048
+allocations = 3232
 builds_run = 20
 damage_full = 0
 damage_rects = 1
@@ -13,7 +13,7 @@ elements_rebuilt = 20
 elements_unmounted = 6000
 frames_produced = 1
 hit_test_nodes_visited = 0
-instructions = 31352550
+instructions = 25056594
 layers_produced = 31
 layers_reused = 1
 layout_passes = 1

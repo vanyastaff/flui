@@ -624,6 +624,9 @@ icu_segmenter = { version = "~2.4.0", default-features = false, features = ["com
 # Which dictionaries those segmenters and Parley are given (ADR-0627); `sync`, since the segmenters are
 # shared by every thread.
 icu_provider = { version = "2.4", default-features = false, features = ["sync"] }
+# Where words are parted with a hyphen (ADR-0631 §3): the patterns of TeX as automata. `alloc`, for a
+# word of over 45 bytes.
+hypher = { version = "0.1.8", default-features = false, features = ["alloc", "english"] }
 # Which characters a dictionary is asked for: the table Parley reads.
 parley_data = { version = "0.14.0", default-features = false }
 static_assertions = "1.1"
@@ -1025,6 +1028,10 @@ draco = ["flui-painting/draco"]
 # Chinese and Japanese (ADR-0627).
 southeast-asian-words = ["flui-painting/southeast-asian-words"]
 chinese-japanese-words = ["flui-painting/chinese-japanese-words"]
+# The rules that part words with a hyphen under `Hyphens::Auto`: of English, or of every language there are
+# some of (ADR-0631).
+english-hyphenation = ["flui-painting/english-hyphenation"]
+hyphenation = ["flui-painting/hyphenation"]
 
 # === Capability crates (ADR-0154 §8) ===
 # Off by default like every capability (ADR-0088 §6): `system` gives
