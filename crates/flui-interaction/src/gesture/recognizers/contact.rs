@@ -37,6 +37,7 @@ pub struct ArenaMembership {
     arena: GestureArena,
     this: Weak<dyn GestureArenaMember>,
     role: ContactRole,
+    wins_on_release: bool,
 }
 
 impl std::fmt::Debug for ArenaMembership {
@@ -54,6 +55,7 @@ impl ArenaMembership {
             arena,
             this,
             role: ContactRole::Discrete,
+            wins_on_release: false,
         }
     }
 
@@ -75,6 +77,16 @@ impl ArenaMembership {
     #[must_use]
     pub fn holding_contact(mut self) -> Self {
         self.role = ContactRole::Hold;
+        self
+    }
+
+    /// Join every contact as a member that a release makes the winner, as a tap
+    /// is. While such a member competes, a tap on a target farther from the
+    /// contact shows no press ([`TapGestureRecognizer`](super::TapGestureRecognizer)).
+    /// A member that leaves on a release, as a long press does, does not say this.
+    #[must_use]
+    pub fn winning_on_release(mut self) -> Self {
+        self.wins_on_release = true;
         self
     }
 
@@ -115,6 +127,7 @@ impl ArenaMembership {
             &member,
             AdmissionContext {
                 role: self.role,
+                wins_on_release: self.wins_on_release,
                 feeder,
                 frame,
             },

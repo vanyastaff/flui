@@ -172,7 +172,7 @@ impl PressSet {
 ///
 /// # Press-state timing
 ///
-/// [`WidgetState::Pressed`] is the node's from a contact's down to its up or
+/// [`WidgetState::Pressed`] is the node's from the tap's down (ADR-0595) to its up or
 /// cancel, as Flutter's `handleTapDown`/`handleTap` set and clear it. An
 /// activation (a tap, a key, an assistive request) then holds it for
 /// `_activationDuration` (100 ms, `flutter/flutter@3.50.1 packages/flutter/lib/src/material/ink_well.dart:863`, `flutter/flutter@3.50.1 packages/flutter/lib/src/material/ink_well.dart:896`): Flutter
@@ -930,7 +930,8 @@ impl ViewState<InkWell> for InkWellState {
 
 /// The tap and the wave it drives. The wave follows the press the tap
 /// recognizer shows: it starts at the down (at once when no rival holds the
-/// contact, else after the press timeout or at the win) and ends with that
+/// contact, else after the press timeout or at the win; at the win alone while a
+/// tap nearer the contact would take a release, ADR-0595) and ends with that
 /// contact's up or cancel. A contact that was never shown as pressed started
 /// no wave and ends none.
 ///
