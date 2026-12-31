@@ -497,7 +497,7 @@ pub(crate) mod native_actions {
                 panic!("leave the accepted grant queued before its commit anchor");
             })
             .expect("post-frame lane");
-        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| harness.tick()));
+        let failed = flui_foundation::panic::catch(|| harness.tick());
         assert!(failed.is_err());
         assert_eq!(controller.text(), "");
         harness
@@ -642,7 +642,7 @@ pub(crate) mod native_actions {
                 panic!("leave an accepted grant queued before its commit anchor");
             })
             .expect("post-frame lane");
-        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| harness.tick()));
+        let failed = flui_foundation::panic::catch(|| harness.tick());
         assert!(failed.is_err());
         assert_eq!(controller.text(), "");
         harness
@@ -2194,7 +2194,7 @@ pub(crate) mod text_store {
             .schedule_frame()
             .expect("post-frame handle installed");
 
-        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| harness.tick()));
+        let failed = flui_foundation::panic::catch(|| harness.tick());
         assert!(failed.is_err(), "the failing frame is raised");
         assert_eq!(
             text_in_frame.borrow().as_deref(),
@@ -2417,9 +2417,9 @@ pub(crate) mod text_store {
             panic!("the grant");
         });
         let field = store(&harness);
-        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let failed = flui_foundation::panic::catch(|| {
             let _ = field.request_lock(leaves, LockTiming::Sync);
-        }));
+        });
         assert!(failed.is_err(), "the grant fails");
         assert!(controller.is_composing(), "the commit waits");
         drop(harness);
@@ -2855,12 +2855,8 @@ pub(crate) mod text_store {
 
     /// The text of the panic `run` raised, if it raised one.
     fn raised(run: impl FnOnce()) -> Option<String> {
-        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).err()?;
-        let text = flui_foundation::panic::payload_text(&*payload)
-            .unwrap_or("an opaque payload")
-            .to_owned();
-        flui_foundation::panic::discard_payload(payload);
-        Some(text)
+        let caught = flui_foundation::panic::catch(run).err()?;
+        Some(caught.text().unwrap_or("an opaque payload").to_owned())
     }
 
     /// An `on_changed` that records each committed text it receives and

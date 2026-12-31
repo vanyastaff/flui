@@ -3,7 +3,6 @@
 //! trigger and whatever menu shares the press.
 
 use std::cell::RefCell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -434,7 +433,7 @@ fn a_lift_that_starts_nothing_leaves_the_tap() {
     for offers in [Offers::AValue, Offers::InTheApp, Offers::APanic] {
         let mut page = Scene::of(DragTrigger::LongPress).offering(offers).open();
         page.down();
-        let lifted = catch_unwind(AssertUnwindSafe(|| page.lift()));
+        let lifted = flui_foundation::panic::catch(|| page.lift());
         match offers {
             Offers::APanic => assert!(lifted.is_err(), "the panic reaches the host"),
             _ => assert!(!lifted.expect("no panic")),

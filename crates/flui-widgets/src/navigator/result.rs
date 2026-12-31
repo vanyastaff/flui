@@ -284,7 +284,6 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use std::mem::ManuallyDrop;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Weak;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -459,9 +458,9 @@ mod tests {
         let probe = probe();
         let waker = probe.waker();
         probe.fail_clone.store(true, Ordering::Relaxed);
-        let failure = catch_unwind(AssertUnwindSafe(|| poll(&mut result, &waker)))
+        let failure = flui_foundation::panic::catch(|| poll(&mut result, &waker))
             .expect_err("clone must fail");
-        assert_eq!(failure.downcast_ref::<&str>(), Some(&"clone failure"));
+        assert_eq!(failure.text(), Some("clone failure"));
         assert_eq!(poll(&mut result, &waker), Poll::Pending);
         assert!(completer.complete(Some(9)));
         assert_eq!(probe.wakes.load(Ordering::Relaxed), 1);
@@ -477,11 +476,11 @@ mod tests {
         let counter = flui_foundation::testing::CountingWaker::new().shared();
         let replacement = counter.waker();
         probe.fail_drop.store(true, Ordering::Relaxed);
-        let outcome = catch_unwind(AssertUnwindSafe(|| poll(&mut result, &replacement)));
+        let outcome = flui_foundation::panic::catch(|| poll(&mut result, &replacement));
         // Disarm cleanup before asserting which failure won.
         probe.fail_drop.store(false, Ordering::Relaxed);
         let failure = outcome.expect_err("old waiter retirement must fail");
-        assert_eq!(failure.downcast_ref::<&str>(), Some(&"retirement failure"));
+        assert_eq!(failure.text(), Some("retirement failure"));
         assert!(completer.complete(Some(11)));
         assert_eq!(counter.count(), 1);
         assert_eq!(poll(&mut result, Waker::noop()), Poll::Ready(Some(11)));
@@ -493,10 +492,10 @@ mod tests {
         let probe = probe();
         let waker = probe.waker();
         probe.fail_drop.store(true, Ordering::Relaxed);
-        let outcome = catch_unwind(AssertUnwindSafe(|| poll(&mut result, &waker)));
+        let outcome = flui_foundation::panic::catch(|| poll(&mut result, &waker));
         probe.fail_drop.store(false, Ordering::Relaxed);
         let failure = outcome.expect_err("unused waiter retirement must fail");
-        assert_eq!(failure.downcast_ref::<&str>(), Some(&"retirement failure"));
+        assert_eq!(failure.text(), Some("retirement failure"));
         assert!(result.is_completed());
         assert_eq!(poll(&mut result, Waker::noop()), Poll::Ready(Some(7)));
         assert!(!completer.complete(Some(8)));
@@ -515,9 +514,9 @@ mod tests {
         let waker = probe.waker();
         assert_eq!(poll(&mut result, &waker), Poll::Pending);
         probe.fail_wake.store(true, Ordering::Relaxed);
-        let failure = catch_unwind(AssertUnwindSafe(|| completer.complete(Some(13))))
+        let failure = flui_foundation::panic::catch(|| completer.complete(Some(13)))
             .expect_err("wake must fail after completion commits");
-        assert_eq!(failure.downcast_ref::<&str>(), Some(&"wake failure"));
+        assert_eq!(failure.text(), Some("wake failure"));
         assert_eq!(poll(&mut result, Waker::noop()), Poll::Ready(Some(13)));
         assert!(!completer.complete(Some(14)));
         let (next, mut next_result) = Completer::new();
@@ -547,12 +546,9 @@ mod tests {
             drops: Arc::clone(&drops),
         };
         assert!(completer.complete(Some(value(false))));
-        let failure = catch_unwind(AssertUnwindSafe(|| completer.complete(Some(value(true)))))
+        let failure = flui_foundation::panic::catch(|| completer.complete(Some(value(true))))
             .expect_err("rejected user value must fail retirement");
-        assert_eq!(
-            failure.downcast_ref::<&str>(),
-            Some(&"rejected result failure")
-        );
+        assert_eq!(failure.text(), Some("rejected result failure"));
         assert!(result.is_completed());
         let accepted = result
             .try_take()

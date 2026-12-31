@@ -1,9 +1,5 @@
 //! `NetworkImage` end-to-end tests (`images` feature), fetched with a
 //! scripted HTTP client: no test reaches the network.
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
 #![cfg(feature = "images")]
 
 #[path = "common/cases.rs"]
@@ -12,9 +8,10 @@ mod cases;
 mod image_cache;
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use flui_assets::ImageCache;
+use flui_foundation::testing::eventually;
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::host::{ScriptedHttp, ScriptedResponse};
 use flui_widgets::{
@@ -22,7 +19,6 @@ use flui_widgets::{
 };
 
 const DECODE_BUDGET: Duration = Duration::from_secs(5);
-const POLL_INTERVAL: Duration = Duration::from_millis(2);
 const URL: &str = "https://example.test/fixture.png";
 
 /// The committed 5x3 RGBA fixture PNG (shared with the synchronous
@@ -57,22 +53,14 @@ fn network_image_loads_with_the_hosts_http_client() {
     let cache = image_cache::runtime_image_cache(&mut host);
     host.attach(&Image::network(URL)).expect("root attaches");
     let source = flui_assets::ImageSource::network(URL, &host.http().handle());
-    let deadline = Instant::now() + DECODE_BUDGET;
-    while cache
-        .get(&source, &flui_painting::paint::ImageRequest::full())
-        .is_none()
-    {
-        assert!(
-            Instant::now() < deadline,
-            "the network image did not decode within the {DECODE_BUDGET:?} budget"
-        );
-        let _ = host.pump(Duration::ZERO);
-        std::thread::sleep(POLL_INTERVAL);
-    }
-    let image = cache
-        .get(&source, &flui_painting::paint::ImageRequest::full())
-        .expect("the image is kept")
-        .pixels;
+    let image = eventually("the network image in the cache", DECODE_BUDGET, || {
+        let found = cache.get(&source, &flui_painting::paint::ImageRequest::full());
+        if found.is_none() {
+            let _ = host.pump(Duration::ZERO);
+        }
+        found
+    })
+    .pixels;
     assert_eq!((image.width(), image.height()), (5, 3));
     assert_eq!(host.http().requests_to(URL), 1);
 }
@@ -101,12 +89,13 @@ fn a_network_image_asks_the_host_to_keep_what_it_says() {
             .respond(URL, ScriptedResponse::ok(fixture_bytes()));
         let _cache = image_cache::runtime_image_cache(&mut host);
         host.attach(&image).expect("root attaches");
-        let deadline = Instant::now() + DECODE_BUDGET;
-        while host.http().requests_to(URL) == 0 {
-            assert!(Instant::now() < deadline, "nothing was asked for");
-            let _ = host.pump(Duration::ZERO);
-            std::thread::sleep(POLL_INTERVAL);
-        }
+        eventually("the network image request", DECODE_BUDGET, || {
+            let asked = host.http().requests_to(URL) > 0;
+            if !asked {
+                let _ = host.pump(Duration::ZERO);
+            }
+            asked.then_some(())
+        });
         assert_eq!(host.http().requests()[0].keep, keep);
     }
 }

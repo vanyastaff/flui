@@ -163,13 +163,13 @@ pub(crate) fn replacing_a_hero_navigator_retires_routes_after_attachment() {
             }));
             let alias = retains_alias.then(|| old.clone());
             controller.did_attach(old);
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let result = flui_foundation::panic::catch(|| {
                 controller.did_attach(replacement.clone());
-            }));
+            });
             if fails {
                 let failure = result.expect_err("authored retirement failure propagates");
                 assert_eq!(
-                    failure.downcast_ref::<&str>().copied(),
+                    failure.text(),
                     Some("outgoing Hero navigator capture failed")
                 );
             } else {

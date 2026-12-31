@@ -595,10 +595,10 @@ pub(crate) mod local_history {
         writer
             .write(|ctx| count.set(ctx, 1))
             .expect("a write from the test");
-        let frame = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| harness.tick()));
-        if let Err(payload) = frame {
+        let frame = flui_foundation::panic::catch(|| harness.tick());
+        if let Err(caught) = frame {
             assert_eq!(
-                flui_foundation::panic::payload_text(payload.as_ref()),
+                caught.text(),
                 Some("first on_remove failure"),
                 "the first panic is the one reported"
             );
@@ -817,9 +817,9 @@ pub(crate) fn a_panicking_route_hook_leaves_the_navigator_usable() {
 
     // The panic crosses the flush. Caught here so the test can go on to prove the
     // navigator survived it — which is the whole point.
-    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let panicked = flui_foundation::panic::catch(|| {
         handle.pop();
-    }));
+    });
     assert!(panicked.is_err(), "precondition: the hook really did panic");
 
     // The claim: the navigator still works. Under the defect this push panics on

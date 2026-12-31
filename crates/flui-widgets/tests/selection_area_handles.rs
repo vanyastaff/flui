@@ -1506,8 +1506,7 @@ pub(crate) fn a_panicking_listener_still_shows_the_handles() {
     let at = scene.along(width_of("alpha be"));
     // Wherever the gesture layer contains the panic, the area has done its
     // own work first.
-    let _contained =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scene.long_press(at)));
+    let _contained = flui_foundation::panic::catch(|| scene.long_press(at));
     scene.settle();
     assert_eq!(scene.selected().as_deref(), Some("beta"));
     assert_eq!(scene.handles(), 2);
@@ -1563,17 +1562,16 @@ pub(crate) fn a_failing_wake_while_the_handles_follow_still_commits() {
         scene.handle_at(end) + Offset::new(past - end, 0.0),
     );
     armed.store(true, Ordering::SeqCst);
-    let _contained =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scene.touch_drag(from, to)));
+    let _contained = flui_foundation::panic::catch(|| scene.touch_drag(from, to));
     armed.store(false, Ordering::SeqCst);
     scene.settle();
     let dragged = scene.selected().expect("still selected");
     assert!(dragged.starts_with("beta g"), "the drag: {dragged:?}");
 
     armed.store(true, Ordering::SeqCst);
-    let _contained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let _contained = flui_foundation::panic::catch(|| {
         scene.laid.replay(&PointerScript::tap(beta));
-    }));
+    });
     armed.store(false, Ordering::SeqCst);
     scene.settle();
     assert_eq!((scene.selected(), scene.handles()), (None, 0), "the tap");
@@ -1603,9 +1601,9 @@ pub(crate) fn a_failing_primary_release_still_takes_the_handles_away() {
     assert!(primary.is_claimed());
 
     primary.fail_releases();
-    let _failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let _failed = flui_foundation::panic::catch(|| {
         scene.laid.pump_widget(WidgetsApp::new(Text::new(WORDS)));
-    }));
+    });
     scene.settle();
     assert_eq!(scene.handles(), 0);
     assert_eq!(
@@ -1729,9 +1727,9 @@ pub(crate) fn a_failing_wake_as_the_handles_appear_still_shows_them() {
 
     let (mut scene, armed) = with_failing_wake();
     armed.store(true, Ordering::SeqCst);
-    let _contained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let _contained = flui_foundation::panic::catch(|| {
         scene.long_press(scene.along(width_of("alpha be")));
-    }));
+    });
     armed.store(false, Ordering::SeqCst);
     scene.settle();
     assert_eq!(scene.selected().as_deref(), Some("beta"));

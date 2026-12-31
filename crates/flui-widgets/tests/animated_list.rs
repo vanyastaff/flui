@@ -14,7 +14,6 @@
 
 use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -315,11 +314,11 @@ pub(crate) fn swapped_items_slide_between_their_places() {
 
 /// Two items with one key are a caller bug, named with the key.
 pub(crate) fn a_duplicate_key_panics_naming_it() {
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         AnimatedList::new([7_u32, 3, 7], |id| *id, |_| SizedBox::new(1.0, 1.0))
-    }))
+    })
     .expect_err("a duplicate key must be refused");
-    let message = flui_foundation::panic::payload_text(failure.as_ref()).unwrap_or_default();
+    let message = failure.text().unwrap_or_default();
     assert!(
         message.starts_with("BUG:") && message.contains("key 7"),
         "the panic names the duplicate key: {message}"
@@ -545,7 +544,7 @@ pub(crate) fn a_panicking_item_drop_leaves_the_list_working() {
     laid.pump_widget(list(&[1, 3]));
     armed.set(true);
     laid.pump_for(Duration::ZERO);
-    let outcome = catch_unwind(AssertUnwindSafe(|| laid.pump_for(ms(200))));
+    let outcome = flui_foundation::panic::catch(|| laid.pump_for(ms(200)));
     assert!(!armed.get(), "the dropped item's destructor ran");
     drop(outcome);
     laid.pump_for(ms(20));

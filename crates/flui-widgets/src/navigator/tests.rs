@@ -227,13 +227,9 @@ fn double_pop_or_double_remove_does_not_double_complete() {
 fn reentrant_flush_panics_with_bug() {
     let mut history = RouteHistory::new();
     history.force_flushing_for_test();
-    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| history.flush(true)))
+    let refused = flui_foundation::panic::catch(|| history.flush(true))
         .expect_err("a re-entered flush must panic");
-    let message = refused
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| refused.downcast_ref::<&str>().copied())
-        .unwrap_or_default();
+    let message = refused.text().unwrap_or_default();
     assert!(
         message.contains("BUG: flush_history_updates re-entered"),
         "reentrant_flush_panics_with_bug: unexpected diagnostic {message:?}"
@@ -406,8 +402,10 @@ fn a_flush_a_hook_cut_still_owes_the_popped_value() {
         top.panics_in = Some(cut);
         let (_, result) = history.push(top);
         drop(history.take_outcome());
-        let popped = std::panic::AssertUnwindSafe(|| history.pop(Some(boxed(5))));
-        assert!(std::panic::catch_unwind(popped).is_err(), "the hook panics");
+        assert!(
+            flui_foundation::panic::catch(|| history.pop(Some(boxed(5)))).is_err(),
+            "the hook panics"
+        );
         assert_eq!(result.try_take(), None, "nothing completes in the unwind");
         history.flush(false);
         assert_eq!(result.try_take(), None, "nor under the history's borrow");
@@ -426,8 +424,10 @@ fn a_flush_a_hook_cut_still_owes_the_popped_value() {
     let mut top = Probe::new(&log);
     top.panics_in = Some(|event| matches!(event, Event::DidPop));
     let (_, result) = history.push(top);
-    let popped = std::panic::AssertUnwindSafe(|| history.pop(Some(boxed(5))));
-    assert!(std::panic::catch_unwind(popped).is_err(), "the hook panics");
+    assert!(
+        flui_foundation::panic::catch(|| history.pop(Some(boxed(5)))).is_err(),
+        "the hook panics"
+    );
     drop(history);
     assert_eq!(result.try_take(), Some(None), "it ends with its route");
 }
@@ -487,7 +487,7 @@ fn history_reentrancy_and_completion_contracts() {
     ];
     let mut failures = Vec::new();
     for (name, row) in rows {
-        if std::panic::catch_unwind(row).is_err() {
+        if flui_foundation::panic::catch(row).is_err() {
             failures.push(name);
         }
     }

@@ -916,9 +916,9 @@ pub(crate) fn a_panicking_drop_callback_ends_the_drag_cancelled_and_the_next_dro
     shared.panic_next_drop.set(true);
     let mut t = mount(&shared);
     lift_alice_to(&mut t, inside(DONE));
-    let released = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let released = flui_foundation::panic::catch(|| {
         finger().release(&mut t);
-    }));
+    });
     assert!(
         released.is_err(),
         "the drop callback's panic reaches the dispatch"

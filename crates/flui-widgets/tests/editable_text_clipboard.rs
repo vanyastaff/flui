@@ -555,7 +555,7 @@ pub(crate) fn a_panicking_listener_keeps_the_middle_press_paste() {
             assert!(!armed.replace(false), "listener failed");
         }
     }));
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| harness.tick()));
+    let _ = flui_foundation::panic::catch(|| harness.tick());
     assert!(!armed.get(), "the paste notified the listener");
     assert_eq!(controller.text(), "XYabc", "the paste landed whole");
 }

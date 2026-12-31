@@ -510,7 +510,6 @@ pub(crate) fn mounted_back_swipe_settle_uses_the_admitted_fling_bound() {
 
 pub(crate) fn finish_recovers_from_mid_gesture_veto_local_history_blocker_and_callback_panic() {
     use std::cell::{Cell, RefCell};
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
 
     use crate::common::{lay_out_animated, tight};
@@ -875,9 +874,9 @@ pub(crate) fn finish_recovers_from_mid_gesture_veto_local_history_blocker_and_ca
     mid_veto_toggle.notify_listeners();
     p_laid.pump();
 
-    let unwound = catch_unwind(AssertUnwindSafe(|| {
+    let unwound = flui_foundation::panic::catch(|| {
         p_laid.dispatch_pointer_up(220.0, 150.0);
-    }));
+    });
     assert!(
         unwound.is_err(),
         "panic from on_pop_invoked propagates after containment"

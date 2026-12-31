@@ -349,7 +349,7 @@ fn a_panicking_page_change_does_not_discard_the_later_pages() {
 
     controller.jump_to_page(1).expect("no build runs");
     controller.jump_to_page(2).expect("no build runs");
-    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.pump()));
+    let panicked = flui_foundation::panic::catch(|| app.pump());
     assert!(panicked.is_err(), "the callback's panic propagates");
     app.pump();
 

@@ -863,11 +863,8 @@ pub(crate) fn a_scroll_view_is_an_item_of_each_scrolling_host() {
 /// panic names the caller's line, not a later frame.
 pub(crate) fn a_list_view_refuses_an_unusable_extent_where_it_is_created() {
     fn refusal(make: impl FnOnce()) -> Option<String> {
-        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)).err()?;
-        payload
-            .downcast_ref::<String>()
-            .cloned()
-            .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+        let caught = flui_foundation::panic::catch(make).err()?;
+        caught.text().map(str::to_owned)
     }
     for extent in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         let fixed = refusal(|| drop(ListView::new(extent, Vec::<BoxedView>::new())));

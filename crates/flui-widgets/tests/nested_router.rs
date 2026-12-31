@@ -635,12 +635,7 @@ fn a_pop_whose_catch_up_covers_the_run_moves_nothing_more() {
             })),
         );
         settle(&mut t);
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: the test observes the panic a popup's callback raises in an edit"
-        )]
-        let gone =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| router.replace(detour())));
+        let gone = flui_foundation::panic::catch(|| router.replace(detour()));
         assert!(gone.is_err(), "the replacement's sync is cut short");
         // The pop ends that sync, which builds the page whose route opens
         // another above the run.

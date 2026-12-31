@@ -668,8 +668,6 @@ impl Drop for FailingRectMapping {
 }
 
 fn rect_mapping_failure(phase: &'static str) {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
     let navigator = seeded_navigator();
     let controller = install(&navigator);
     let mut harness = mount_navigator(&navigator);
@@ -702,7 +700,7 @@ fn rect_mapping_failure(phase: &'static str) {
     let flight = controller.flights().get(&tag("shared")).expect("airborne");
     let before = drops.get();
     armed.set(true);
-    let result = catch_unwind(AssertUnwindSafe(|| flight.shuttle_rect()));
+    let result = flui_foundation::panic::catch(|| flight.shuttle_rect());
     armed.set(false);
 
     if phase == "healthy" {
@@ -716,7 +714,7 @@ fn rect_mapping_failure(phase: &'static str) {
             _ => panic!("unknown failure phase"),
         };
         let failure = result.expect_err("the authored failure propagates");
-        assert_eq!(failure.downcast_ref::<&str>().copied(), Some(expected));
+        assert_eq!(failure.text(), Some(expected));
         // A mapping that was built is destroyed once, by the evaluation
         // failure's unwind or by its own failing destructor (ADR-0281).
         let built = usize::from(phase != "factory");

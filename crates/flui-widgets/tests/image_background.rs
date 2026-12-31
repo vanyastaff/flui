@@ -249,17 +249,14 @@ fn an_untrusted_image_is_bounded_before_it_is_held() {
         let mut load =
             provider.resolve_async(&services, &flui_painting::paint::ImageRequest::full());
         let mut ctx = std::task::Context::from_waker(std::task::Waker::noop());
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            if let std::task::Poll::Ready(answer) = load.as_mut().poll(&mut ctx) {
-                break answer;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the load did not answer"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        flui_foundation::testing::eventually(
+            "the oversized image decode",
+            Duration::from_secs(10),
+            || match load.as_mut().poll(&mut ctx) {
+                std::task::Poll::Ready(answer) => Some(answer),
+                std::task::Poll::Pending => None,
+            },
+        )
     };
 
     let header = png_declaring(60_000, 60_000);

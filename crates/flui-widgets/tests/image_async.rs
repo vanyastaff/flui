@@ -1,10 +1,6 @@
 //! Async dispatch tests for the `Image` widget's image loads (`images`
 //! feature): a retired provider's late completion cannot replace the current
 //! image, and unmounting the widget cancels its in-flight load.
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
 #![cfg(feature = "images")]
 
 mod common;
@@ -14,9 +10,10 @@ mod image_cache;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::{lay_out, loose, size};
+use flui_foundation::testing::eventually;
 use flui_painting::paint::{DecodedImage, Image as PixelImage};
 use flui_widgets::SizedBox;
 use flui_widgets::{Image, ImageProvider, ImageProviderError};
@@ -24,26 +21,16 @@ use flui_widgets::{Image, ImageProvider, ImageProviderError};
 /// Bounded budget for a real background file-read + decode to land as an
 /// observed frame — generous for a 75-byte local fixture, never open-ended.
 const DECODE_BUDGET: Duration = Duration::from_secs(5);
-const POLL_INTERVAL: Duration = Duration::from_millis(2);
 
 /// Pumps frames (driving the local scheduler's async step each time) until
 /// `check` returns `true` or [`DECODE_BUDGET`] elapses — then panics loudly,
 /// never silently passing on a stuck load. `check` runs against `laid` inside
 /// the loop.
 fn pump_until(laid: &mut common::LaidOut, mut check: impl FnMut(&mut common::LaidOut) -> bool) {
-    let deadline = Instant::now() + DECODE_BUDGET;
-    loop {
+    eventually("the async image load", DECODE_BUDGET, || {
         laid.tick();
-        if check(laid) {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the async load did not complete within the {DECODE_BUDGET:?} budget -- \
-             the background bridge task is stuck or was never scheduled",
-        );
-        std::thread::sleep(POLL_INTERVAL);
-    }
+        check(laid).then_some(())
+    });
 }
 
 // ============================================================================
@@ -420,18 +407,7 @@ fn asset_images_share_their_runtimes_cache_until_memory_pressure() {
         flui_platform::assets::AssetKey::try_new("image.png").expect("the asset key is valid"),
         &bundle,
     );
-    let deadline = Instant::now() + DECODE_BUDGET;
-    while cache
-        .get(&source, &flui_painting::paint::ImageRequest::full())
-        .is_none()
-    {
-        assert!(
-            Instant::now() < deadline,
-            "the asset image did not decode within the {DECODE_BUDGET:?} budget"
-        );
-        let _ = host.pump(Duration::ZERO);
-        std::thread::sleep(POLL_INTERVAL);
-    }
+    pump_until_kept(&mut host, &cache, &source);
     std::fs::remove_file(&path).expect("remove source after decode");
     std::fs::remove_dir(&directory).expect("remove test directory");
 
@@ -467,18 +443,13 @@ fn pump_until_kept(
     cache: &flui_assets::ImageCache,
     source: &flui_assets::ImageSource,
 ) {
-    let deadline = Instant::now() + DECODE_BUDGET;
-    while cache
-        .get(source, &flui_painting::paint::ImageRequest::full())
-        .is_none()
-    {
-        assert!(
-            Instant::now() < deadline,
-            "`{source}` did not decode within the {DECODE_BUDGET:?} budget"
-        );
-        let _ = host.pump(Duration::ZERO);
-        std::thread::sleep(POLL_INTERVAL);
-    }
+    eventually("the decoded image in the cache", DECODE_BUDGET, || {
+        let found = cache.get(source, &flui_painting::paint::ImageRequest::full());
+        if found.is_none() {
+            let _ = host.pump(Duration::ZERO);
+        }
+        found
+    });
 }
 
 /// `Image::memory` and `Image::file` load through their UI runtime's image
@@ -616,16 +587,11 @@ fn memory_and_file_images_decode_without_a_cache() {
 fn poll_to_end(
     mut load: Pin<Box<dyn Future<Output = Result<DecodedImage, ImageProviderError>> + Send>>,
 ) -> Result<DecodedImage, ImageProviderError> {
-    let deadline = Instant::now() + DECODE_BUDGET;
     let mut ctx = std::task::Context::from_waker(std::task::Waker::noop());
-    loop {
-        if let std::task::Poll::Ready(answer) = load.as_mut().poll(&mut ctx) {
-            return answer;
+    eventually("the image load future", DECODE_BUDGET, || {
+        match load.as_mut().poll(&mut ctx) {
+            std::task::Poll::Ready(answer) => Some(answer),
+            std::task::Poll::Pending => None,
         }
-        assert!(
-            Instant::now() < deadline,
-            "the load did not answer within the {DECODE_BUDGET:?} budget"
-        );
-        std::thread::sleep(POLL_INTERVAL);
-    }
+    })
 }

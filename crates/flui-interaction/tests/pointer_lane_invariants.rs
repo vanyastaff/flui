@@ -11,7 +11,6 @@ use std::{
 use flui_foundation::{
     ManualClock,
     geometry::{Axis, Matrix4, Offset, Point, Size},
-    panic::payload_text,
 };
 use flui_interaction::{
     __runtime::{
@@ -353,11 +352,9 @@ fn lane_callback_retirement_contains_two_panicking_destructors() {
             })
         });
         assert_eq!(
-            payload_text(
-                failed_owner
-                    .expect_err("foreign owner replace drop panic")
-                    .payload()
-            ),
+            failed_owner
+                .expect_err("foreign owner replace drop panic")
+                .text(),
             Some("err-mouse-enter-first")
         );
         let failed_gone = lane.enter(|| {
@@ -1694,11 +1691,9 @@ fn binding_scroll_leave_pan_zoom_hit_test_and_borrow_invariants() {
             })
         });
         assert_eq!(
-            payload_text(
-                failed_active
-                    .expect_err("active button change panic")
-                    .payload()
-            ),
+            failed_active
+                .expect_err("active button change panic")
+                .text(),
             Some("button-change-unused-hittest")
         );
     }

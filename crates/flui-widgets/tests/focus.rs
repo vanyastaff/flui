@@ -1652,7 +1652,6 @@ pub(crate) fn refused_focus_node_replacement_preserves_live_owners_flags_and_han
 /// must cleanly detach the node.
 pub(crate) fn focus_listener_panic_during_attach_or_replace_preserves_attachment() {
     use std::cell::Cell;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     // 1. Panic during initial Focus attach (pre-mount `request_focus()` fulfilled on attach).
     let node = FocusNode::new();
@@ -1665,13 +1664,13 @@ pub(crate) fn focus_listener_panic_during_attach_or_replace_preserves_attachment
 
     let mut harness = crate::common::harness::mount(SizedBox::new(10.0, 10.0));
     harness.tick();
-    let _ = catch_unwind(AssertUnwindSafe(|| {
+    let _ = flui_foundation::panic::catch(|| {
         harness.swap_root(Focus::with_external_node(
             Rc::clone(&node),
             SizedBox::new(20.0, 20.0),
         ));
         harness.tick();
-    }));
+    });
     assert!(!armed.get(), "setup: attach listener ran and panicked");
 
     // Whether BuildOwner already substituted the failed element with ErrorView or we unmount it
@@ -1703,13 +1702,13 @@ pub(crate) fn focus_listener_panic_during_attach_or_replace_preserves_attachment
             "replace focus listener boom"
         );
     });
-    let _ = catch_unwind(AssertUnwindSafe(|| {
+    let _ = flui_foundation::panic::catch(|| {
         replace_harness.swap_root(Focus::with_external_node(
             Rc::clone(&node_2),
             SizedBox::new(20.0, 20.0),
         ));
         replace_harness.tick();
-    }));
+    });
     assert!(
         !replace_armed.get(),
         "setup: replace listener ran and panicked"

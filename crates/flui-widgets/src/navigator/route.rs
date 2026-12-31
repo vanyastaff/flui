@@ -622,10 +622,10 @@ pub(super) fn route_identity_exhaustion_preserves_history_authority() {
         SimpleRoute::<()>::new(|_| crate::Text::new("last").boxed()),
     );
     for _ in 0..3 {
-        let failure = std::panic::catch_unwind(|| RouteId::next_from(&counter))
+        let failure = flui_foundation::panic::catch(|| RouteId::next_from(&counter))
             .expect_err("exhausted route identity remains refused");
         assert_eq!(
-            flui_foundation::panic::payload_text(failure.as_ref()),
+            failure.text(),
             Some("BUG: route identity capacity exhausted")
         );
         assert_eq!(history.ids(), vec![older, last]);

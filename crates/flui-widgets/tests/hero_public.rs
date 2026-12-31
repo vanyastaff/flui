@@ -214,8 +214,6 @@ pub(crate) fn replacing_the_hero_observer_cancels_queued_measurement() {
 }
 
 pub(crate) fn a_failed_hero_builder_restores_its_child_and_allows_a_fresh_flight() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
     for divert in [false, true] {
         let vsync = Vsync::new();
         let navigator = seeded();
@@ -257,12 +255,9 @@ pub(crate) fn a_failed_hero_builder_restores_its_child_and_allows_a_fresh_flight
         })
         .transition_duration(TRANSITION);
         let _push = laid.enter_owner_scope(|| navigator.push(page));
-        let failure = catch_unwind(AssertUnwindSafe(|| laid.pump_for(FRAME)))
+        let failure = flui_foundation::panic::catch(|| laid.pump_for(FRAME))
             .expect_err("the authored builder failure propagates");
-        assert_eq!(
-            failure.downcast_ref::<&str>().copied(),
-            Some("authored Hero builder failure"),
-        );
+        assert_eq!(failure.text(), Some("authored Hero builder failure"));
         laid.pump_for(FRAME);
         assert_eq!(shuttles(&owner), 0, "failed construction leaves no shuttle");
         laid.dispatch_pointer_down(200.0, 200.0);
@@ -284,8 +279,6 @@ pub(crate) fn a_failed_hero_builder_restores_its_child_and_allows_a_fresh_flight
 }
 
 pub(crate) fn hero_builder_cancellation_and_failure_account_for_the_matched_tail() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
     for behavior in ["cancel", "one_failure", "competing"] {
         let replace = behavior == "cancel";
         let source = || {
@@ -333,15 +326,12 @@ pub(crate) fn hero_builder_cancellation_and_failure_account_for_the_matched_tail
         })
         .transition_duration(TRANSITION);
         let _push = laid.enter_owner_scope(|| navigator.push(page));
-        let result = catch_unwind(AssertUnwindSafe(|| laid.pump_for(FRAME)));
+        let result = flui_foundation::panic::catch(|| laid.pump_for(FRAME));
         if replace {
             result.expect("observer replacement is a healthy cancellation");
         } else {
             let failure = result.expect_err("the first builder failure propagates after the tail");
-            assert_eq!(
-                failure.downcast_ref::<&str>().copied(),
-                Some("first matched Hero builder failure")
-            );
+            assert_eq!(failure.text(), Some("first matched Hero builder failure"));
         }
         laid.pump_for(FRAME);
         assert_eq!(

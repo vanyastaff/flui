@@ -1464,7 +1464,6 @@ mod terminal_tests {
     use super::super::navigator::NavigatorHandle;
     use super::*;
     use flui_foundation::testing::child;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
     use std::sync::atomic::AtomicUsize;
 
@@ -1576,7 +1575,7 @@ mod terminal_tests {
         let manager = Rc::new(FlightManager::default());
         let exhausted =
             flui_foundation::AtomicIdMint::<std::num::NonZeroU64>::starting_after(u64::MAX);
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             let mut recovery = flui_foundation::panic::PanicRecovery::new();
             recovery.run_with(|recovery| {
                 manager.start_reserving(&manifest, plan(), &manager.epoch(), recovery, || {
@@ -1584,7 +1583,7 @@ mod terminal_tests {
                 });
             });
             recovery.finish();
-        }))
+        })
         .expect_err("the shuttle's overlay identity is refused");
         assert_failure(
             failure,
@@ -1787,7 +1786,7 @@ mod terminal_tests {
                     .set(Some(proxy_wake_subscription));
                 competing_drops = Some(drops);
             }
-            let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let outcome = flui_foundation::panic::catch(|| {
                 if case == "placeholder_reentry_finish" {
                     old_manager.finish(&old, AnimationStatus::ForwardSettled);
                 } else if case == "placeholder_reentry_dismissed" {
@@ -1795,7 +1794,7 @@ mod terminal_tests {
                 } else {
                     old_manager.finish_all();
                 }
-            }));
+            });
             if fail {
                 assert_failure(
                     outcome.expect_err("the first failure is resumed"),
@@ -1910,7 +1909,7 @@ mod terminal_tests {
                 .inner
                 .proxy_wake_subscription
                 .set(Some(proxy_wake_subscription));
-            let failure = catch_unwind(AssertUnwindSafe(|| manager.finish_all()))
+            let failure = flui_foundation::panic::catch(|| manager.finish_all())
                 .expect_err("cancellation reports its first failure after restoration");
             assert_failure(failure, "first Hero cancellation failure");
             for hero in [&from, &to, &peer_from, &peer_to] {
@@ -2015,11 +2014,11 @@ mod terminal_tests {
             manager.retired.borrow_mut().push(retired);
             *owned_manager = Some(manager);
         }
-        let result = catch_unwind(AssertUnwindSafe(move || {
+        let result = flui_foundation::panic::catch(move || {
             let _flight = owned_flight;
             assert!(!incoming, "incoming failure");
             drop(owned_manager.take_value());
-        }));
+        });
         if incoming {
             assert_failure(result.expect_err("incoming panic"), "incoming failure");
             // The incoming unwind destroys every capture, each under the

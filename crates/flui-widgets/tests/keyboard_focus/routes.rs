@@ -3,7 +3,6 @@
 //! route.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -440,12 +439,9 @@ pub(crate) fn a_panicking_restored_focus_listener_still_closes_the_route() {
 
     let dialog = *navigator.route_ids().last().expect("the dialog is on top");
     armed.set(true);
-    let payload = catch_unwind(AssertUnwindSafe(|| navigator.remove_route(dialog)))
+    let caught = flui_foundation::panic::catch(|| navigator.remove_route(dialog))
         .expect_err("the listener's panic reaches the caller");
-    assert_eq!(
-        payload.downcast_ref::<&str>(),
-        Some(&"restored focus listener")
-    );
+    assert_eq!(caught.text(), Some("restored focus listener"));
     assert_eq!(
         *removals.0.borrow_mut(),
         [dialog],
@@ -531,9 +527,9 @@ pub(crate) fn a_panicking_observer_keeps_the_removal_failure_first() {
     t.replace_root(SizedBox::new(1.0, 1.0));
     settle(&mut t);
 
-    let payload = catch_unwind(AssertUnwindSafe(|| navigator.remove_route(route)))
+    let caught = flui_foundation::panic::catch(|| navigator.remove_route(route))
         .expect_err("the observer's panic reaches the caller");
-    assert_eq!(payload.downcast_ref::<&str>(), Some(&"remove observer"));
+    assert_eq!(caught.text(), Some("remove observer"));
     assert_eq!(navigator.route_ids().len(), 1, "the route is gone");
     assert_eq!(disposals.get(), 1, "and disposed");
     t.finish();

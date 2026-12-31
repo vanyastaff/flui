@@ -425,7 +425,7 @@ impl Scoped {
     fn recheck_fails(&mut self) {
         self.signed_out.set(true);
         let router = self.seen.router();
-        let failed = catch_unwind(AssertUnwindSafe(|| router.recheck()));
+        let failed = flui_foundation::panic::catch(|| router.recheck());
         assert!(failed.is_err(), "the panic reaches the caller");
     }
 }
@@ -505,7 +505,7 @@ fn a_guard_that_fails_after_a_recheck_cut_leaves_the_cut_stack() {
     let router = seen.router();
     let front = seen.shop_pages.borrow()[0].1.clone();
     assert!(front.is_current());
-    assert!(catch_unwind(AssertUnwindSafe(|| router.recheck())).is_err());
+    assert!(flui_foundation::panic::catch(|| router.recheck()).is_err());
     app.settle();
     assert_eq!(router.stack(), []);
     assert!(!front.is_current(), "the blank page is shown");
@@ -585,7 +585,7 @@ fn a_recheck_cut_in_a_run_takes_every_popup_of_the_page() {
         let above = above.expect("current");
         app.settle();
         signed_out.set(true);
-        let answered = catch_unwind(AssertUnwindSafe(|| router.recheck()));
+        let answered = flui_foundation::panic::catch(|| router.recheck());
         app.settle();
         assert_eq!(resolved(above), Poll::Ready(None));
         assert_eq!(resolved(below), Poll::Ready(None), "it goes too");

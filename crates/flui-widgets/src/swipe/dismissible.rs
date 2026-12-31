@@ -1170,15 +1170,10 @@ mod tests {
                     assert!(!fails, "collapse migration delivery failure");
                 }
             })));
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                rebind_collapse(&slot, Some(&next))
-            }));
+            let outcome = flui_foundation::panic::catch(|| rebind_collapse(&slot, Some(&next)));
             if fails {
-                let payload = outcome.expect_err("failing wake propagates");
-                assert_eq!(
-                    flui_foundation::panic::payload_text(payload.as_ref()),
-                    Some("collapse migration delivery failure")
-                );
+                let caught = outcome.expect_err("failing wake propagates");
+                assert_eq!(caught.text(), Some("collapse migration delivery failure"));
             } else {
                 outcome
                     .expect("healthy delivery")

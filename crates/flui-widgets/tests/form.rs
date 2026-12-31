@@ -550,11 +550,11 @@ pub(crate) fn a_panicking_reset_callback_does_not_disable_later_form_validation(
         "precondition: the edited field shows its error"
     );
 
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let result = flui_foundation::panic::catch(|| {
         probe
             .write(|ctx| form.reset(ctx))
             .expect("same presentation");
-    }));
+    });
     assert!(result.is_err(), "callback panic propagates");
     assert_eq!(controller.text(), "valid", "the controller was reset");
     assert_eq!(field.error_text(), None, "the error state was reset");

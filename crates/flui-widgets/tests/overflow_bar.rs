@@ -2,11 +2,8 @@
 //! and its row follows the ambient direction, a change of it included. Its layout is pinned by
 //! the `harness_overflow_bar_*` rows of `flui-objects`.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Size};
-use flui_foundation::panic::{discard_payload, payload_text};
 use flui_objects::{
     MainAxisAlignment, OverflowBarAlignment, RenderConstrainedBox, VerticalDirection,
 };
@@ -21,15 +18,13 @@ use flui_widgets::{
 
 /// The message a mount of `view` fails with.
 fn refusal(view: impl IntoView) -> String {
-    let payload = catch_unwind(AssertUnwindSafe(|| {
+    flui_foundation::panic::catch(|| {
         let _tester = Tester::mount(Constrain::loose(Size::new(200.0, 100.0)).child(view));
-    }))
-    .expect_err("a flex child under an overflow bar was mounted");
-    // The payload is discarded before anything here can panic, so a payload that is not text
-    // is still dropped under containment.
-    let message = payload_text(payload.as_ref()).map(str::to_owned);
-    discard_payload(payload);
-    message.expect("the refusal is a text panic")
+    })
+    .expect_err("a flex child under an overflow bar was mounted")
+    .text()
+    .expect("the refusal is a text panic")
+    .to_owned()
 }
 
 /// A child that brings flex parent data meets the composition diagnostic when it is mounted,

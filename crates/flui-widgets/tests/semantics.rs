@@ -1842,6 +1842,10 @@ pub(crate) fn an_action_invoked_outside_its_ui_runtime_is_dropped_with_a_warning
         .platform()
         .resolve_accessibility_action(&request(Action::Click, node_id, None))
         .expect("the node advertises a tap");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0424: tests that an invocation run outside its UI runtime is dropped with a warning"
+    )]
     let (did, log) = flui_testing::log_capture::capture(|| invocation.invoke());
 
     assert_eq!(did, Ok(flui_widgets::ActionOutcome::NotPerformed));
@@ -3064,7 +3068,6 @@ pub(crate) fn a_gated_custom_action_follows_its_gate_without_a_rebuild() {
 /// fail the frame, whose layout stays published; it leaves the diagnostic
 /// pending, past the owner it disposed, and the next frame reports it again.
 pub(crate) fn a_diagnostic_is_reported_outside_the_pipeline_checkout() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     thread_local! {
@@ -3131,7 +3134,7 @@ pub(crate) fn a_diagnostic_is_reported_outside_the_pipeline_checkout() {
             .child(SizedBox::new(40.0, 20.0))
     };
     let outcome = tracing::subscriber::with_default(std::sync::Arc::clone(&subscriber), || {
-        catch_unwind(AssertUnwindSafe(|| laid.pump_widget(selected_button())))
+        flui_foundation::panic::catch(|| laid.pump_widget(selected_button()))
     });
     assert!(outcome.is_err(), "the harness fails the frame");
     assert_eq!(
@@ -3150,7 +3153,7 @@ pub(crate) fn a_diagnostic_is_reported_outside_the_pipeline_checkout() {
     // does on purpose; what it pins is the subscriber's reads.
     laid.enable_semantics();
     let _harness = tracing::subscriber::with_default(std::sync::Arc::clone(&subscriber), || {
-        catch_unwind(AssertUnwindSafe(|| laid.pump()))
+        flui_foundation::panic::catch(|| laid.pump())
     });
     assert_eq!(
         subscriber.reads.load(Ordering::SeqCst),

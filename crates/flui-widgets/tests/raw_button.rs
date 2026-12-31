@@ -1244,17 +1244,14 @@ pub(crate) fn a_panicking_focus_edge_still_reports_the_shown_focus() {
         400.0,
     );
 
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         let _moved: bool = tab(&mut app);
         app.pump();
-    }));
+    });
 
     assert_eq!(*shown.borrow(), [true], "the shown focus is reported");
-    let payload = failure.expect_err("the handler's panic surfaces");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*payload),
-        Some("focus edge handler")
-    );
+    let caught = failure.expect_err("the handler's panic surfaces");
+    assert_eq!(caught.text(), Some("focus edge handler"));
     app.finish_unchecked("the contained panic poisoned the tester");
 }
 

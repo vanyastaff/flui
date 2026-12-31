@@ -946,16 +946,13 @@ mod tests {
             generation: 1,
         };
 
-        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(attachment)));
+        let caught = flui_foundation::panic::catch(|| drop(attachment));
         assert!(
             caught.is_err(),
             "validator capture drop panic must propagate"
         );
-        let msg = caught
-            .unwrap_err()
-            .downcast_ref::<&str>()
-            .copied()
-            .unwrap_or("");
+        let err = caught.unwrap_err();
+        let msg = err.text().unwrap_or("");
         assert!(
             msg.contains("intentional validator capture drop panic"),
             "must not fail earlier with RefCell BorrowError, got: {msg}"

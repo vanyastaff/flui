@@ -161,7 +161,7 @@ pub(crate) fn dismissal_updates_follow_owner_lifetime() {
                 app.pump_widget(root());
             }
             UpdateDelivery::Panicking => {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.tick()));
+                let result = flui_foundation::panic::catch(|| app.tick());
                 assert!(result.is_err(), "the first callback's panic propagates");
                 app.tick();
             }
@@ -174,9 +174,9 @@ pub(crate) fn dismissal_updates_follow_owner_lifetime() {
                     show.set(false);
                 }
                 let (result, log) = flui_testing::log_capture::capture(|| {
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    flui_foundation::panic::catch(|| {
                         app.pump_widget(root());
-                    }))
+                    })
                 });
                 let reports: Vec<_> = log
                     .records()
@@ -218,11 +218,8 @@ pub(crate) fn dismissal_updates_follow_owner_lifetime() {
                     // callback drops it. The updates are accepted when the frame publishes the
                     // moves, after the competing sibling: the sibling fails first and the
                     // updates are its accepted tail.
-                    let payload = result.expect_err("the sibling's panic propagates");
-                    assert_eq!(
-                        payload.downcast_ref::<&str>().copied(),
-                        Some("competing post-frame callback panic")
-                    );
+                    let caught = result.expect_err("the sibling's panic propagates");
+                    assert_eq!(caught.text(), Some("competing post-frame callback panic"));
                     assert!(
                         reports.is_empty(),
                         "unmount did not substitute an actor: {log}"
@@ -237,11 +234,10 @@ pub(crate) fn dismissal_updates_follow_owner_lifetime() {
                     assert_eq!(sibling_retired.get(), 1);
                     assert_eq!(retired.get(), 0, "first failure precedes its accepted tail");
                     assert!(!healthy_tail.get());
-                    let result =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.tick()));
-                    let payload = result.expect_err("the accepted updates run on the next frame");
+                    let result = flui_foundation::panic::catch(|| app.tick());
+                    let caught = result.expect_err("the accepted updates run on the next frame");
                     assert_eq!(
-                        payload.downcast_ref::<&str>().copied(),
+                        caught.text(),
                         Some("intentional dismissal capture retirement panic")
                     );
                     assert!(
@@ -868,15 +864,12 @@ fn exercise_collapse_registry(fail_wake: bool) {
             }
         })));
     }
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let outcome = flui_foundation::panic::catch(|| {
         t.replace_root(wide(VsyncScope::new(next.vsync(), card)));
-    }));
-    if let Err(payload) = outcome {
+    });
+    if let Err(caught) = outcome {
         assert!(fail_wake);
-        assert_eq!(
-            flui_foundation::panic::payload_text(payload.as_ref()),
-            Some("collapse migration wake failed")
-        );
+        assert_eq!(caught.text(), Some("collapse migration wake failed"));
     }
     next.driver.set_frame_requester(None);
     if fail_wake {
@@ -993,7 +986,7 @@ pub(crate) fn resize_delivery_keeps_accepted_ticks_before_completion() {
             delivered.borrow().is_empty(),
             "effects wait for the owner frame"
         );
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match delivery {
+        let result = flui_foundation::panic::catch(|| match delivery {
             UpdateDelivery::Replaced => {
                 generation.set(2);
                 t.replace_root(root());
@@ -1003,14 +996,11 @@ pub(crate) fn resize_delivery_keeps_accepted_ticks_before_completion() {
                 t.replace_root(root());
             }
             _ => t.pump(),
-        }));
+        });
         assert_eq!(result.is_err(), panicking);
         if panicking {
-            let payload = result.expect_err("the resize failure propagates");
-            assert_eq!(
-                payload.downcast_ref::<&str>().copied(),
-                Some("intentional resize callback panic")
-            );
+            let caught = result.expect_err("the resize failure propagates");
+            assert_eq!(caught.text(), Some("intentional resize callback panic"));
             assert_eq!(*delivered.borrow(), [(1, "resize")]);
             // The owner lane preserves the accepted tail for the next frame
             // when a callback fails; it does not run more effects in that frame.

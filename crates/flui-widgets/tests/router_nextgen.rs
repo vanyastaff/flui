@@ -7,7 +7,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroU32;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -336,9 +335,9 @@ pub(crate) fn query_only_go_updates_page_in_place_without_remounting() {
     // 1. Mixed `go` where `Home`'s `#[query]` changes (`Some("init") -> None`) AND `prepare`
     // panics while formatting `Item { id: HookId(999) }`'s route name: `Home` must remain `Some("init")`!
     PANIC_ON_EXPLODE_FMT.with(|arm| arm.set(true));
-    let prep_unwind = catch_unwind(AssertUnwindSafe(|| {
+    let prep_unwind = flui_foundation::panic::catch(|| {
         let _ = ar.go("/item/999");
-    }));
+    });
     PANIC_ON_EXPLODE_FMT.with(|arm| arm.set(false));
     assert!(prep_unwind.is_err());
     assert_eq!(
@@ -1598,9 +1597,9 @@ pub(crate) fn memoized_adaptive_router_scene_recovers_after_push_and_pop() {
     let arm_obs_panic = Rc::new(Cell::new(true));
     let nav = nav_slot.borrow().clone().expect("outlet navigator");
     nav.add_observer(Rc::new(PanicOnPushObserver(Rc::clone(&arm_obs_panic))));
-    let obs_unwind = catch_unwind(AssertUnwindSafe(|| {
+    let obs_unwind = flui_foundation::panic::catch(|| {
         let _ = hr.push(WatchChild::Detail { id: 4 });
-    }));
+    });
     arm_obs_panic.set(false);
     assert!(obs_unwind.is_err());
     let _ = host.pump(FRAME);
@@ -1650,9 +1649,9 @@ pub(crate) fn navigation_blocker_cleans_up_when_mount_or_dependency_drop_panics(
     let _ = host.pump(FRAME);
     let ur = panic_handle.borrow().clone().expect("unwind router");
     assert_eq!(ur.push(AppRoute::Article { id: 1 }), Ok(()));
-    let _ = catch_unwind(AssertUnwindSafe(|| {
+    let _ = flui_foundation::panic::catch(|| {
         let _ = host.pump(FRAME);
-    }));
+    });
     trigger_panic_child.set(false);
     assert_eq!(
         ur.push(AppRoute::Article { id: 2 }),
@@ -1789,9 +1788,9 @@ pub(crate) fn navigation_blocker_cleans_up_when_mount_or_dependency_drop_panics(
     hide_and_replace.set(true);
     arm_drop_panic.set(true);
     rebuild.notify_listeners();
-    let _ = catch_unwind(AssertUnwindSafe(|| {
+    let _ = flui_foundation::panic::catch(|| {
         let _ = dep_host.pump(FRAME);
-    }));
+    });
     assert!(
         drop_panic_fired.get(),
         "dropping the replaced PageHandle's theme payload must panic inside sync_scope"
@@ -2255,9 +2254,9 @@ pub(crate) fn nested_shell_dismiss_outlet_popups_branch_noop_and_redirect_blocke
     let outlet_nav2 = outlet_nav_slot.borrow().clone().expect("outlet nav 2");
     outlet_nav2.add_observer(Rc::new(PanicOnRemoveObserver(Rc::clone(&panic_on_remove))));
     panic_on_remove.set(true);
-    let remove_unwind = catch_unwind(AssertUnwindSafe(|| {
+    let remove_unwind = flui_foundation::panic::catch(|| {
         let _ = shell_page.dismiss_with(Picked::Teal);
-    }));
+    });
     assert!(remove_unwind.is_err());
     t.wait_settled();
     assert_eq!(shell_pick_res.try_take(), Some(Some(Picked::Teal)));

@@ -707,7 +707,6 @@ impl ViewState<AnimatedSwitcher> for AnimatedSwitcherState {
 mod retirement_tests {
     use super::*;
     use flui_foundation::testing::child;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     #[derive(Clone, StatelessView)]
     struct Capture {
@@ -779,10 +778,10 @@ mod retirement_tests {
             entries.push(entry);
         }
         armed.set(true);
-        let outcome = catch_unwind(AssertUnwindSafe(move || {
+        let outcome = flui_foundation::panic::catch(move || {
             let _entries = entries;
             assert!(!incoming, "switcher incoming failure");
-        }));
+        });
         let expected_failure = if incoming {
             Some("switcher incoming failure")
         } else if child_failure {
@@ -795,10 +794,7 @@ mod retirement_tests {
         match expected_failure {
             Some(expected) => {
                 let failure = outcome.expect_err("authored retirement must fail");
-                assert_eq!(
-                    flui_foundation::panic::payload_text(failure.as_ref()),
-                    Some(expected)
-                );
+                assert_eq!(failure.text(), Some(expected));
             }
             None => assert!(outcome.is_ok()),
         }

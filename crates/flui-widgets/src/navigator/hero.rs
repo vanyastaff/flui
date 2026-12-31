@@ -344,7 +344,6 @@ mod registry_tests {
     use super::*;
     use flui_foundation::testing::child;
     use std::any::Any;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     type Hook = Rc<dyn Fn(&str)>;
 
@@ -474,11 +473,11 @@ mod registry_tests {
             }
             let incoming = case == "terminal_incoming";
             let fails = incoming || case == "terminal_failure";
-            let failure = catch_unwind(AssertUnwindSafe(move || {
+            let failure = flui_foundation::panic::catch(move || {
                 let registry = registry;
                 assert!(!incoming, "incoming Hero registry failure");
                 drop(registry);
-            }));
+            });
             // Every key is destroyed once, after the first key's failure and
             // on an incoming unwind too (ADR-0281).
             assert_eq!(counts[0].load(Ordering::SeqCst), 1);
@@ -575,7 +574,7 @@ mod registry_tests {
                 );
             }
             _ => {
-                let failure = catch_unwind(AssertUnwindSafe(|| registry.get(&key(1))))
+                let failure = flui_foundation::panic::catch(|| registry.get(&key(1)))
                     .expect_err("the authored failure or bounded refusal propagates");
                 let expected = match case {
                     "repeated_mutation" => "Hero tag comparison changed registry repeatedly",
