@@ -173,6 +173,10 @@ impl X11Guard {
                     ),
                 });
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: the count of echoes is read across threads, for a moment, as a guard is armed"
+            )]
             thread::sleep(Duration::from_millis(1));
         }
     }
@@ -258,7 +262,13 @@ fn watch(display: Option<&str>, stop: &AtomicBool, post: &Post) {
                     return;
                 }
             }
-            Ok(None) => thread::sleep(IDLE),
+            Ok(None) => {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "ADR-0634: the connection has no wait that the stop of this thread would end"
+                )]
+                thread::sleep(IDLE);
+            }
             Err(error) => {
                 post.send(Seen::Stopped(error.to_string()));
                 return;

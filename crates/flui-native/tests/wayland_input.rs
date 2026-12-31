@@ -723,6 +723,10 @@ mod cases {
         fake(BUTTON_RELEASE_EVENT, 1, None);
         // Weston reads the release from the X server while the window does
         // not turn, so it has the release before the start.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: Weston reads the X server's release and tells only the window, which must not turn"
+        )]
         std::thread::sleep(Duration::from_millis(300));
         let ended = Rc::new(Cell::new(None));
         let drag = window

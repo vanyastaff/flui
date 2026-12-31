@@ -1,5 +1,10 @@
 //! `flui-driver`'s integration tests, through its public API.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
+)]
+
 mod aim;
 #[cfg(any(unix, windows))]
 mod android_device;

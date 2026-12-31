@@ -86,6 +86,10 @@ impl TestOwner {
             }
             assert!(Instant::now() < deadline, "the owner waited ten seconds");
             if self.turn() == 0 {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "ADR-0634: the owner under test runs turns, and has no wait for the next job"
+                )]
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
@@ -98,6 +102,10 @@ impl TestOwner {
         while !done() {
             assert!(Instant::now() < deadline, "the owner waited ten seconds");
             if self.turn() == 0 {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "ADR-0634: the owner under test runs turns, and has no wait for the next job"
+                )]
                 std::thread::sleep(Duration::from_millis(1));
             }
         }

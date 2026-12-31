@@ -630,6 +630,10 @@ impl Doorbell {
                                 if left.is_zero() {
                                     break;
                                 }
+                                #[expect(
+                                    clippy::disallowed_methods,
+                                    reason = "ADR-0634: a condvar's timeout is a coarse tick on Windows, too long for a display's cadence"
+                                )]
                                 std::thread::sleep(left.min(SLICE));
                             }
                             rung = self.rung.lock();

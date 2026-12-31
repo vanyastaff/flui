@@ -426,6 +426,10 @@ fn stop(thread: JoinHandle<()>) {
         if Instant::now() >= until {
             return;
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: std joins a thread without a limit or not at all"
+        )]
         thread::sleep(Duration::from_millis(1));
     }
     let _ = thread.join();
@@ -546,7 +550,13 @@ impl Session {
                 None if Instant::now() >= ready_by => {
                     return Err(malformed("opened no tab to drive"));
                 }
-                None => thread::sleep(RETRY),
+                None => {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "ADR-0634: a new browser is asked for its first tab, and this link reads answers alone"
+                    )]
+                    thread::sleep(RETRY);
+                }
             }
         };
         let attached = ask(
@@ -603,9 +613,17 @@ impl Session {
                 Err(Failure::NoDocument(why))
                     if !left.is_zero() && [REPLACED, NOT_LOADED].contains(&&*why) =>
                 {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "ADR-0634: a page that replaces itself takes along the call that would tell of its load"
+                    )]
                     thread::sleep(RETRY);
                 }
                 Err(Failure::Refused(_)) if !left.is_zero() => {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "ADR-0634: a page that replaces itself takes along the call that would tell of its load"
+                    )]
                     thread::sleep(RETRY);
                 }
                 loaded => {

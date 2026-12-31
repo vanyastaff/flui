@@ -1,6 +1,11 @@
 //! Integration tests of the system services, through the public API on a
 //! headless host.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
+)]
+
 // Reads the checkout's files, which a browser test cannot.
 #[cfg(not(target_arch = "wasm32"))]
 mod android_dex;

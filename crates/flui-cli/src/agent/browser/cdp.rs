@@ -131,6 +131,10 @@ impl Cdp {
                     "the browser opened no tab".into(),
                 )));
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: a new browser is asked for its first tab, and this link reads answers alone"
+            )]
             std::thread::sleep(Duration::from_millis(100));
         };
         let attached = command(

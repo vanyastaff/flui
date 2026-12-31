@@ -272,6 +272,10 @@ mod grid {
         let mut ui_runtime = mount(&grid, fonts);
         let split = frame(&mut ui_runtime, sink);
         drop(ui_runtime);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: the sink does not tell when the GPU has done with a frame"
+        )]
         std::thread::sleep(SETTLE);
         split
     }
@@ -279,6 +283,10 @@ mod grid {
     fn update_frames(sink: &mut GpuFrameSink, fonts: &FontCollection, grid: Grid) -> Vec<Split> {
         let mut ui_runtime = mount(&grid, fonts);
         frame(&mut ui_runtime, sink);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: the sink does not tell when the GPU has done with a frame"
+        )]
         std::thread::sleep(SETTLE);
         (0..WARM_UPDATES + UPDATES)
             .map(|index| {
@@ -286,6 +294,10 @@ mod grid {
                     changed.set(CHANGED[index % CHANGED.len()]);
                 }
                 let split = frame(&mut ui_runtime, sink);
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "ADR-0634: the sink does not tell when the GPU has done with a frame"
+                )]
                 std::thread::sleep(SETTLE);
                 split
             })

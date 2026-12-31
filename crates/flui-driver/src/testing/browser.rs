@@ -332,6 +332,10 @@ impl Page {
             BrowserReply::Deaf => {
                 self.play(id, &method, &params)?;
                 while !self.is_ended.load(Ordering::Acquire) {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "ADR-0634: the end is a flag of the pipe, which this scripted browser only looks at"
+                    )]
                     thread::sleep(Duration::from_millis(5));
                 }
                 return Err(io::ErrorKind::BrokenPipe.into());

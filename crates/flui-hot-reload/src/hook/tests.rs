@@ -288,3 +288,31 @@ fn a_watcher_that_panicked_is_joined_with_its_payload_contained() {
     let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(watcher)));
     assert!(dropped.is_ok(), "dropping the watcher does not panic");
 }
+
+/// The end of a run is told to the watcher, which does not wait out its interval.
+///
+/// Red-check: join without waking the thread.
+/// ```diff
+/// src/hook.rs
+/// -            handle.thread().unpark();
+/// ```
+#[test]
+fn a_watcher_ends_within_its_interval() {
+    let path = scratch_artifact("ends-within-its-interval");
+    let (wake, _wakes) = channel_wake();
+    let watcher = ArtifactWatcher::spawn(
+        &path,
+        Duration::from_secs(40),
+        Arc::new(AtomicBool::new(false)),
+        wake,
+        FILE,
+    )
+    .expect("the watcher starts");
+    let asked = Instant::now();
+    drop(watcher);
+    assert!(
+        asked.elapsed() < Duration::from_secs(20),
+        "it waited out its interval"
+    );
+    let _ = std::fs::remove_dir_all(path.parent().expect("scratch dir"));
+}

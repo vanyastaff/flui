@@ -61,7 +61,8 @@ impl ArtifactWatcher {
             .name("flui-reload-watch".to_string())
             .spawn(move || {
                 while !stop_thread.load(Ordering::Acquire) {
-                    std::thread::sleep(interval);
+                    // Its end wakes it; a wake of anything else only looks early.
+                    std::thread::park_timeout(interval);
                     if stop_thread.load(Ordering::Acquire) {
                         break;
                     }
@@ -102,10 +103,14 @@ impl ArtifactWatcher {
 
 impl Drop for ArtifactWatcher {
     fn drop(&mut self) {
-        // Signal first, then join: the thread sleeps one interval at a time,
-        // so the join is bounded by it.
+        // Signal first, then wake the thread out of its interval, then join: the end
+        // of a run does not wait out the interval.
         self.stop.store(true, Ordering::Release);
-        if let Some(handle) = self.handle.take()
+        let handle = self.handle.take();
+        if let Some(handle) = &handle {
+            handle.thread().unpark();
+        }
+        if let Some(handle) = handle
             && let Err(payload) = handle.join()
         {
             // The thread's `tracing` events are user code. A panic in one

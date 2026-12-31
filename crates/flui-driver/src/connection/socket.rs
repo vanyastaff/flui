@@ -209,6 +209,10 @@ impl SocketConnection {
             if deadline.is_some_and(|deadline| Instant::now() >= deadline) || !alive() {
                 return Err(error);
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: nothing tells when another process listens or lets go of a seat"
+            )]
             thread::sleep(pause);
         }
     }
@@ -590,6 +594,10 @@ fn write_whole(
             TakenIn::Nothing => {}
         }
         if !pace.again() {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: std has no wait for room to write and for bytes to read at once"
+            )]
             thread::sleep(Duration::from_millis(1));
         }
     }
@@ -1071,6 +1079,10 @@ mod tests {
         let line = b"{\"id\":1}\n";
         let pipe = ScriptedPipe::new([], [PipeAnswer::WouldBlock, PipeAnswer::Bytes(line.len())]);
         let outcome = write_whole(&pipe, line, STALL, || {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: the test is about a caller that takes this long"
+            )]
             std::thread::sleep(STALL * 2);
             Ok(TakenIn::Other)
         });
@@ -1092,6 +1104,10 @@ mod tests {
         let pipe = ScriptedPipe::new([], answers);
         let started = Instant::now();
         let outcome = write_whole(&pipe, &line, STALL, || {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: the test is about a write that takes this long"
+            )]
             std::thread::sleep(Duration::from_millis(1));
             Ok(TakenIn::Nothing)
         });
@@ -1114,6 +1130,10 @@ mod tests {
         let without_room = || ScriptedPipe::new([], vec![PipeAnswer::WouldBlock; 4000]);
         let started = Instant::now();
         let paced = |taken: TakenIn| {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: the test is about time that passes with nothing written"
+            )]
             std::thread::sleep(Duration::from_millis(1));
             Ok(taken)
         };
@@ -1289,6 +1309,10 @@ mod tests {
             let sending = std::thread::spawn(move || {
                 let mut events = events;
                 while events.write_all(b"{\"event\":{}}\n").is_ok() {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "ADR-0634: the pace of the app that this thread stands in for"
+                    )]
                     std::thread::sleep(Duration::from_millis(1));
                 }
             });

@@ -103,6 +103,10 @@ impl PageConnection {
                     ))
                 }));
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: the page defines its export as it loads, and tells nobody"
+            )]
             std::thread::sleep(CONNECT_RETRY);
         };
         let mut connection = Self {

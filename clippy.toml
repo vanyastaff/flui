@@ -24,7 +24,7 @@ disallowed-methods = [
     { path = "android_activity::AndroidApp::sdk_version", reason = "ADR-0244: ask the platform's `AndroidApi` for a `Gate` in flui-native's version::gate" },
     # ADR-0303 §6: a site that still catches by hand carries
     # `#[expect(clippy::disallowed_methods, reason = "ADR-0287: <why>")]` on its statement or
-    # function, never on a file or module; test code is exempt at the crate root (ADR-0303 §5).
+    # function, never on a file or module, in tests as elsewhere (ADR-0634).
     { path = "std::panic::catch_unwind", reason = "ADR-0287: run user code through flui_foundation::panic (commit, FirstPanic, catch), an OS entry through flui_foundation::panic::os_entry (ADR-0151 §16)" },
     # ADR-0549 §1: an untyped set recorded as a dependency names no data, so a lowering of a typed
     # mask and a set made of raw bits are the graph's crate's own. Each of its sites carries
@@ -48,9 +48,13 @@ disallowed-methods = [
     { path = "std::sync::RwLock::try_read", reason = "ADR-0418: lock with flui_foundation::sync::CrossThreadMutex, which does not poison" },
     { path = "std::sync::RwLock::try_write", reason = "ADR-0418: lock with flui_foundation::sync::CrossThreadMutex, which does not poison" },
     { path = "std::sync::Condvar::wait", reason = "ADR-0418: wait with flui_foundation::sync::CrossThreadCondvar on a CrossThreadMutexGuard" },
+    # A sleep guesses when something will have happened: too short on a loaded machine, too long on
+    # every other (ADR-0634). A site where nothing tells of the event carries
+    # `#[expect(clippy::disallowed_methods, reason = "ADR-0634: <why>")]`.
+    { path = "std::thread::sleep", reason = "ADR-0634: wait for the event, on a channel or a CrossThreadCondvar with a deadline; a test asks flui_foundation::testing::eventually, or moves a virtual clock" },
     # A resolved accessibility action runs through one door, `PresentationState::dispatch_semantics_action`
     # in flui-runtime, which tells the tap regions of an activation before the handler (ADR-0424 §6).
-    # That call carries the one `#[expect]`; test code is exempt at its crate root (ADR-0303 §5).
+    # That call carries the one `#[expect]`.
     { path = "flui_semantics::owner::SemanticsActionInvocation::invoke", reason = "ADR-0424: dispatch the request through the presentation's door, PresentationState::dispatch_semantics_action (a test: flui_testing::scenario::Tester::semantics_action)" },
     # flui-engine tallies the GPU work of each frame (`frame::encoder::GpuWork`): a render pass
     # begins and a texture copy is encoded through `FrameEncoder`, so neither escapes the count.

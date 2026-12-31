@@ -156,6 +156,10 @@ mod lane {
                     ),
                 });
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: the count of echoes is read across threads, for a moment, as a guard is armed"
+            )]
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         Ok(())

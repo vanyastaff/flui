@@ -353,6 +353,10 @@ impl AppProcess {
             match self.state() {
                 ProcessState::Ended(code) => return code,
                 ProcessState::Running if Instant::now() < deadline => {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "ADR-0634: std waits for a process without a limit or not at all"
+                    )]
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 ProcessState::Running => return None,

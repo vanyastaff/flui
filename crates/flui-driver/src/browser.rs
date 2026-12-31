@@ -153,7 +153,13 @@ mod start {
                     Ok(()) => break,
                     Err(error) if error.kind() == io::ErrorKind::NotFound => break,
                     Err(_) if Instant::now() >= deadline => break,
-                    Err(_) => std::thread::sleep(Duration::from_millis(50)),
+                    Err(_) => {
+                        #[expect(
+                            clippy::disallowed_methods,
+                            reason = "ADR-0634: nothing tells when another process lets go of the profile"
+                        )]
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
                 }
             }
         }

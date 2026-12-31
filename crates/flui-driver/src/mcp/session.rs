@@ -475,6 +475,10 @@ impl<H: Host> Session<H> {
             if ended.is_some() || Instant::now() >= deadline {
                 return ended;
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: the host that hears of the app's end is only asked"
+            )]
             thread::sleep(PAUSE);
         }
         None
@@ -497,6 +501,10 @@ impl<H: Host> Session<H> {
             if Instant::now() >= deadline {
                 return Err(error);
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: another process begins to listen and tells nobody"
+            )]
             thread::sleep(PAUSE);
         }
     }
@@ -868,6 +876,10 @@ impl<H: Host> Session<H> {
             if !error.may_pass() || Instant::now() >= deadline {
                 return Err(error.into_answer());
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: another process begins to listen and tells nobody"
+            )]
             thread::sleep(PAUSE);
         }
     }

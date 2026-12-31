@@ -448,6 +448,10 @@ impl Bench {
             }
             assert!(std::time::Instant::now() < deadline, "the dialog answered");
             if self.owner.turn() == 0 {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "ADR-0634: the owner under test runs turns, and has no wait for the next job"
+                )]
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
         }
@@ -643,6 +647,10 @@ fn a_dialog_let_go_before_its_answer_is_read_reads_nothing() {
             break;
         }
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0634: a step that must not come has no event after which it would have come"
+    )]
     std::thread::sleep(std::time::Duration::from_millis(20));
     assert_eq!(
         bench.picker.steps.taken(),

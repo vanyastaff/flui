@@ -1083,6 +1083,10 @@ impl RasterBackend for ScriptedSlots {
         let hold = self.script.lock().render_hold.take();
         wait_out(hold);
         let takes = self.script.lock().next_render_takes();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: the scripted render takes as long as the test says"
+        )]
         std::thread::sleep(takes);
         {
             let mut script = self.script.lock();

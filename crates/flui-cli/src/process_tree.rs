@@ -166,6 +166,10 @@ impl ProcessTree {
             if let Some(end) = self.end()? {
                 return Ok(end);
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: std waits for a process without a limit or not at all"
+            )]
             std::thread::sleep(pause.min(self.until_next_look()));
             pause = (pause * 2).min(EXIT_POLL);
         }
@@ -207,6 +211,10 @@ fn is_of_ctrl_c(status: ExitStatus) -> bool {
     let is_its_end = status.code() == Some(CONTROL_C_EXIT);
     let since = Instant::now();
     while is_its_end && !interrupt::is_set() && since.elapsed() < HEARD_WITHIN {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: a signal that ended the command may come here later, and nothing says that none will"
+        )]
         std::thread::sleep(Duration::from_millis(5));
     }
     is_its_end && interrupt::is_set()

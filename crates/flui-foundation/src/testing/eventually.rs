@@ -76,6 +76,10 @@ pub fn try_eventually<T>(
             return Err(NotInTime { waited, asks });
         }
         // Nothing tells this thread of the event, which is why the caller is here.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: nothing tells of what the caller waits for, which is why it asks here"
+        )]
         std::thread::sleep(pause.min(limit.saturating_sub(start.elapsed())));
         pause = (pause * 2).min(LONGEST);
     }

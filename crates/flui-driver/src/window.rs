@@ -196,6 +196,10 @@ impl<'d> Window<'d> {
         loop {
             match self.once_on_lane(no_lane, |lane, placement| lane.locate_window(placement)) {
                 Err(crate::Error::NotFound { .. }) if asked.elapsed() < self.driver.timeout => {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "ADR-0634: the system shows a window some time after the app asked and tells the app alone"
+                    )]
                     std::thread::sleep(WINDOW_RETRY);
                 }
                 answered => return answered,

@@ -298,6 +298,10 @@ mod lane {
                 return Ok(());
             };
             for slice in pacing::slices(due.saturating_duration_since(Instant::now())) {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "ADR-0634: the server repeats a held key by its own clock"
+                )]
                 std::thread::sleep(slice);
                 crate::lane::undisturbed(safety::LANE, Some(&mut self.guard))?;
                 let (window, _) = self.target()?;
@@ -414,6 +418,10 @@ mod lane {
             Keystroke::Map { key, keysym } => server.map_key(key, keysym, per_keycode),
             Keystroke::Unmap(key) => server.map_key(key, NO_SYMBOL, per_keycode),
             Keystroke::Settle => {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "ADR-0634: nothing tells when the other clients have read the new keymap"
+                )]
                 std::thread::sleep(held::MAP_SETTLE);
                 Ok(())
             }

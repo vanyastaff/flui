@@ -57,6 +57,10 @@ pub fn start(configure: impl Fn(&mut Command)) -> std::io::Result<(Child, String
                 break;
             }
             if answers(number) {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "ADR-0634: a server whose number was taken goes a moment later, and nothing says that it stays"
+                )]
                 std::thread::sleep(Duration::from_millis(200));
                 if server.try_wait().ok().flatten().is_none() {
                     return Ok((server, display));
@@ -68,6 +72,10 @@ pub fn start(configure: impl Fn(&mut Command)) -> std::io::Result<(Child, String
                 let _ = server.wait();
                 panic!("timed out waiting for Xvfb on {display}");
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: the X server's socket appears, and nobody is told"
+            )]
             std::thread::sleep(Duration::from_millis(10));
         }
     }

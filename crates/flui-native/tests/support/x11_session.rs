@@ -9,7 +9,7 @@
 
 use std::path::PathBuf;
 use std::process::Child;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use flui_foundation::testing::capability::Capability;
 use x11rb::connection::Connection as _;
@@ -188,10 +188,7 @@ fn x_server() -> (Child, String) {
 }
 
 /// Wait, bounded at 10 s, until `done` holds.
+#[track_caller]
 pub(crate) fn until(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    flui_foundation::testing::eventually(what, Duration::from_secs(10), || done().then_some(()));
 }

@@ -182,6 +182,10 @@ pub(crate) fn find(session: Option<&Path>) -> Result<Option<Live>, ErrorObject> 
         if Instant::now() >= until {
             return Err(busy("the drive session is starting or ending"));
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: another process writes the file and tells nobody"
+        )]
         thread::sleep(LOOK);
     }
     Ok(None)
@@ -454,6 +458,10 @@ fn locked(place: &Place) -> CliResult<File> {
                 place.file.display()
             )));
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: a file lock is waited for without a limit or not at all"
+        )]
         thread::sleep(LOOK);
     }
 }

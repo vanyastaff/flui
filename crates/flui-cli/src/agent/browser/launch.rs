@@ -356,6 +356,10 @@ impl LaunchedBrowser {
             if Instant::now() >= deadline {
                 return None;
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: std waits for a process without a limit or not at all"
+            )]
             thread::sleep(Duration::from_millis(10));
         };
         // What it wrote before it went is still being read: its reader ends when the pipe closes,
@@ -415,7 +419,13 @@ impl Drop for LaunchedBrowser {
                 Ok(()) => break,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
                 Err(_) if Instant::now() >= deadline => break,
-                Err(_) => thread::sleep(Duration::from_millis(50)),
+                Err(_) => {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "ADR-0634: nothing tells when another process lets go of the profile"
+                    )]
+                    thread::sleep(Duration::from_millis(50));
+                }
             }
         }
     }

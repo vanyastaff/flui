@@ -223,6 +223,10 @@ impl Credentials {
                     if refused.get_or_insert_with(Instant::now).elapsed() < SEAT_WAIT
                         && !interrupt.is_raised() =>
                 {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "ADR-0634: the app tells nobody that a driver has left its seat"
+                    )]
                     std::thread::sleep(SEAT_WAIT / 10);
                 }
                 attached => return attached,

@@ -490,6 +490,10 @@ mod tests {
         });
         // Time for the writer to reach its open; judging before it does
         // would pass whatever the judging opens.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: nothing tells when a thread has reached a blocking open"
+        )]
         std::thread::sleep(Duration::from_millis(200));
 
         let (sent, judged) = std::sync::mpsc::channel();

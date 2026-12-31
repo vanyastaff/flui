@@ -603,7 +603,13 @@ fn spawn<S: ReadSource>(source: &S, job: Spawn<JobOf<S>>) -> std::io::Result<()>
             watch(
                 source.held(),
                 Instant::now,
-                |next| std::thread::sleep(next.saturating_duration_since(Instant::now())),
+                |next| {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "ADR-0634: the deadline of a read is itself what the watch waits for"
+                    )]
+                    std::thread::sleep(next.saturating_duration_since(Instant::now()));
+                },
                 |after| run(&source, after),
             );
         }),

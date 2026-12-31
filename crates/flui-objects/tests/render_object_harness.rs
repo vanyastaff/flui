@@ -157,7 +157,7 @@
 
 #![allow(
     clippy::disallowed_methods,
-    reason = "test code catches a panic to assert on it (ADR-0303 §5)"
+    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
 )]
 // Row functions are plain `fn`s run by the family tables below, so clippy no
 // longer treats them as `#[test]` bodies where `unwrap` is allowed.

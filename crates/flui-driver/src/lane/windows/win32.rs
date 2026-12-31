@@ -584,6 +584,10 @@ impl PointerDevice {
             if Instant::now() >= deadline {
                 return Err(unknown());
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: Windows lists an injected pointer some time after the call and tells nobody"
+            )]
             std::thread::sleep(Duration::from_millis(1));
         }
     }

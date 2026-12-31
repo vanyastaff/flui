@@ -821,6 +821,10 @@ impl UnstoredWrites {
             if now + pause >= deadline {
                 break;
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: the pause gives a full disk or a held lock time to pass, and neither tells of it"
+            )]
             std::thread::sleep(pause);
             pause = pause.saturating_mul(2);
         }
