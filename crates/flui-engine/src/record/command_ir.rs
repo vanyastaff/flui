@@ -1828,9 +1828,9 @@ impl BackdropOp {
 ///
 /// Created by [`crate::painter::FramePainter::restore_layer`] when opacity < 1.0.
 /// During [`crate::painter::FramePainter::render`], the contained segments are
-/// flushed into the content transient the frame graph bound to its stage, its
-/// filter chain runs, and the last texture is composited onto
-/// its attachment with the layer opacity applied as tint alpha (ADR-0429).
+/// flushed into the content transient the frame graph bound to its stage, and the
+/// quad that composites it onto its attachment applies the layer's filters and then
+/// its opacity as tint alpha (ADR-0429).
 // Nested draw payloads are not debug-derived.
 pub(crate) struct PendingOpacityLayer {
     /// Draw items accumulated between save_layer and restore_layer

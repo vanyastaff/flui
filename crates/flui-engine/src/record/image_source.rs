@@ -285,7 +285,7 @@ fn scales_alpha(matrix: &ColorMatrix) -> bool {
 /// The columns of `matrix` as a shader multiplies by them, and what it adds.
 ///
 /// Each row is scaled so that no sum over a colour overflows `f32`, which WGSL gives no meaning. The shader holds
-/// what the row makes to the unit range, and past [`MOST`] weights any that does not cancel is out of it.
+/// what the row makes to the unit range, and past 2^64 any sum that does not cancel is out of it.
 pub(crate) fn columns_of(matrix: &ColorMatrix) -> ([[f32; 4]; 4], [f32; 4]) {
     const MOST: f32 = (1_u128 << 64) as f32;
     let mut rows = *matrix.values();
@@ -693,7 +693,7 @@ mod tests {
     #[test]
     fn joined_filters_show_what_they_do_apart() {
         let mut numbers = Numbers(7);
-        let mut one = |numbers: &mut Numbers| {
+        let one = |numbers: &mut Numbers| {
             let amount = numbers.next() * 1.6;
             let filter = match (numbers.next() * 8.0) as u32 {
                 0 => ColorMatrix::saturation(FilterAmount::new(amount)),

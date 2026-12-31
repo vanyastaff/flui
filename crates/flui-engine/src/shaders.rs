@@ -1199,9 +1199,9 @@ mod tests {
     /// Red-check: write `let stage = source_filters.stages[i];` in `image_source_filters.wgsl` and read its members.
     /// ```diff
     /// src/shaders/image_source_filters.wgsl
-    /// -        let kind = source_filters.stages[i].kind;
+    /// -        if source_filters.stages[i].kind == STAGE_MATRIX {
     /// +        let stage = source_filters.stages[i];
-    /// +        let kind = stage.kind;
+    /// +        if stage.kind == STAGE_MATRIX {
     /// ```
     ///
     /// ```diff
