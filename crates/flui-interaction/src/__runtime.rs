@@ -92,12 +92,13 @@ pub fn close_gestures(owner: &crate::binding::GestureBinding, mode: CloseMode) {
     owner.close_with_mode(mode);
 }
 
-/// Install the owning presentation's weak redraw capability for logical capture release.
+/// Install the owning presentation's weak frame-request hook for logical capture
+/// release, hover-unfreeze refresh, and arena deadline/observer wakes.
 pub fn set_pointer_capture_wake(
     owner: &crate::binding::GestureBinding,
-    window: std::rc::Weak<dyn flui_platform::PlatformWindow>,
+    wake: std::rc::Weak<dyn Fn()>,
 ) {
-    owner.set_pointer_capture_wake(window);
+    owner.set_pointer_capture_wake(wake);
 }
 
 /// Sample gesture deadlines under the presentation's failure custody.

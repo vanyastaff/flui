@@ -431,6 +431,67 @@ impl DragOwner {
         failure.finish();
     }
 
+    /// Retire every remaining session, pending OS drag, incoming hover, offer, and surface under
+    /// containment so dropping the owning runtime never runs application destructors inside
+    /// uncontrolled drop glue (ADR-0281 §3).
+    pub fn retire(&self) {
+        let mut failure = ClosePanic::new();
+        let (presentations, pending, incoming, offers, entries) = {
+            let mut state = self.shared.borrow_mut();
+            state.stopped = true;
+            state.held = None;
+            (
+                std::mem::take(&mut state.presentations),
+                std::mem::take(&mut state.pending),
+                std::mem::take(&mut state.incoming),
+                std::mem::take(&mut state.offers),
+                std::mem::take(&mut state.entries),
+            )
+        };
+        for surface in presentations {
+            failure.retire(surface);
+        }
+        for (_, pending_drag) in pending {
+            failure.retire(pending_drag);
+        }
+        for hover in incoming {
+            let Incoming {
+                offer,
+                scope,
+                data,
+                tracker,
+                ..
+            } = hover;
+            failure.retire(tracker);
+            failure.retire(data);
+            failure.retire(offer);
+            failure.retire(scope);
+        }
+        for offer in offers {
+            failure.retire(offer);
+        }
+        for (_, entry) in entries {
+            let Entry {
+                data,
+                window,
+                hit_test,
+                capture,
+                observer,
+                cursor,
+                tracker,
+                ..
+            } = entry;
+            failure.retire(tracker);
+            failure.retire(observer);
+            failure.retire(data);
+            failure.retire(capture);
+            failure.retire(cursor);
+            failure.retire(hit_test);
+            failure.retire(window);
+        }
+        failure.finish();
+    }
+
     /// The OS sessions decided on since the last call, each to enter with
     /// [`PendingOsDrag::start`]: each moves to the system phase before the
     /// host starts it, because a backend may run a modal loop inside `start`

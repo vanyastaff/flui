@@ -1790,7 +1790,9 @@ pub(super) fn install_wake_deadline_hook() {
     let identity = APP_RUNTIME.with(|slot| Arc::clone(&slot.borrow().loop_identity));
     route_wake_deadline(move || {
         APP_RUNTIME.with(|slot| {
-            let state = slot.borrow();
+            let Ok(state) = slot.try_borrow() else {
+                return None;
+            };
             if Arc::ptr_eq(&state.loop_identity, &identity) {
                 state.next_wake()
             } else {
@@ -1810,7 +1812,9 @@ fn install_turn_deadline_route() {
     let installed = APP_RUNTIME.with(|slot| slot.borrow().owner_install_generation);
     route_turn_deadline(move || {
         APP_RUNTIME.with(|slot| {
-            let state = slot.borrow();
+            let Ok(state) = slot.try_borrow() else {
+                return None;
+            };
             (state.owner_install_generation == installed)
                 .then(|| state.turn_deadline())
                 .flatten()

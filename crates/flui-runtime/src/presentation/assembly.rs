@@ -54,7 +54,6 @@ impl PresentationState {
         // The arena's deadlines read the ui_runtime's clock: a recognizer's
         // timeout and the frame that polls it share one timeline.
         let gestures = GestureBinding::with_settings_and_clock(preset, Rc::new(clock.clone()));
-        flui_interaction::__runtime::set_pointer_capture_wake(&gestures, Rc::downgrade(window));
         let cursor_window = Rc::downgrade(window);
         gestures
             .mouse_tracker()
@@ -254,6 +253,18 @@ impl PresentationState {
             let request_frame = Arc::clone(&request_frame);
             Rc::new(move || request_frame())
         };
+        let gesture_wake: Rc<dyn Fn()> = {
+            let scheduler = capabilities.scheduler.frame_waker();
+            let redraw_window = window.redraw_requester();
+            Rc::new(move || {
+                let _ = scheduler.ensure_visual_update();
+                redraw_window.request_redraw();
+            })
+        };
+        flui_interaction::__runtime::set_pointer_capture_wake(
+            &gestures,
+            Rc::downgrade(&gesture_wake),
+        );
         let request_animation_frame = Arc::clone(&request_frame);
         let animation_owner = Rc::downgrade(&alive);
         vsync_driver.set_frame_requester(Some(Rc::new(move || {
@@ -425,6 +436,7 @@ impl PresentationState {
             clock: frame_clock,
             redraw_poked,
             request_frame: presentation_request_frame,
+            _gesture_wake: gesture_wake,
             opening_background,
             last_segment_span: Cell::new(None),
             segment_phases: Cell::new(FramePhaseDurations::default()),
@@ -475,6 +487,18 @@ impl PresentationState {
             &window,
             &ClockSource::Platform,
             flui_interaction::gesture::GestureSettings::default().into(),
+        );
+        let test_request_frame: Rc<dyn Fn()> = {
+            let redraw_window = Rc::downgrade(&window);
+            Rc::new(move || {
+                if let Some(window) = redraw_window.upgrade() {
+                    window.request_redraw();
+                }
+            })
+        };
+        flui_interaction::__runtime::set_pointer_capture_wake(
+            &gestures,
+            Rc::downgrade(&test_request_frame),
         );
         let pace = Rc::<WindowPace>::default();
         let haptics = Self::build_haptics(&window, &pace, &gestures, || {});
@@ -610,7 +634,8 @@ impl PresentationState {
             motion_clock: RefCell::new(MotionClock::new()),
             clock: FrameClock::new(),
             redraw_poked: Arc::new(AtomicBool::new(false)),
-            request_frame: Rc::new(|| {}),
+            request_frame: Rc::clone(&test_request_frame),
+            _gesture_wake: test_request_frame,
             opening_background: flui_painting::styling::OpaqueColor::WHITE,
             last_segment_span: Cell::new(None),
             segment_phases: Cell::new(FramePhaseDurations::default()),

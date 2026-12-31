@@ -3136,3 +3136,157 @@ fn invalid_authored_text_waits_for_changed_input_and_then_presents() {
         ],
     );
 }
+
+#[test]
+fn stalled_text_sizing_deferred_grant_panic_does_not_deadlock_owner_host() {
+    use std::cell::{Cell, RefCell};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use flui_foundation::{PresentationAddress, UiRuntimeId};
+    use flui_platform::text::store::{LockGrant, LockOutcome, LockTiming};
+    use flui_runtime::owner::{OwnerEffects, OwnerHost, RecoveryState, TextSizingFrontier};
+    use flui_runtime::ui_runtime::UiRuntime;
+
+    struct StallHost {
+        clock: RefCell<flui_foundation::ManualClock>,
+        sink: RefCell<PreparedTextSink>,
+        kept: RefCell<Option<TextSizingFrontier>>,
+        frames: Cell<usize>,
+    }
+
+    impl OwnerEffects for StallHost {
+        fn frame(&self, _: PresentationAddress, runtime: &mut UiRuntime) {
+            self.frames.set(self.frames.get() + 1);
+            let mut clock = self.clock.borrow_mut();
+            let mut sink = self.sink.borrow_mut();
+            let _ = runtime.pump(&mut *clock, &mut *sink);
+        }
+        fn text_sizing(
+            &self,
+            frontier: TextSizingFrontier,
+            _: RecoveryState,
+        ) -> Option<TextSizingFrontier> {
+            *self.kept.borrow_mut() = Some(frontier);
+            None
+        }
+        fn request_continuation(&self) -> bool {
+            true
+        }
+        fn runtime_lifecycle(&self, _: UiRuntimeId, _: flui_scheduler::AppLifecycleState) {}
+        fn runtimes_stopped(&self, _: RecoveryState) {}
+        fn retire_host(&self, _: &[PresentationAddress], _: RecoveryState) {}
+        fn commit_install(
+            &self,
+            _: flui_runtime::owner::InstallToken,
+            _: RecoveryState,
+        ) -> Option<flui_runtime::owner::InstallInitialization> {
+            unreachable!("fixture publishes its runtime itself")
+        }
+        fn finish_install(
+            &self,
+            _: PresentationAddress,
+            _: flui_runtime::owner::InitializationOutcome,
+            _: RecoveryState,
+        ) {
+        }
+        fn cancel_install(&self, _: flui_runtime::owner::InstallToken, _: RecoveryState) {}
+        fn resize_surface(
+            &self,
+            _: PresentationAddress,
+            _: flui_foundation::geometry::WindowMetrics,
+        ) {
+        }
+        fn retire_presentation(&self, _: PresentationAddress, _: Option<PresentationAddress>) {}
+        fn after_turn(&self, _: RecoveryState) {}
+    }
+
+    let mut clock = flui_foundation::ManualClock::new();
+    let (mut runtime, host_store) = prepared_runtime(&clock);
+    let focus = flui_interaction::focus::FocusNode::new();
+    runtime
+        .attach_root_widget(&PreparedTextProbe {
+            child: flui_widgets::EditableText::new(
+                flui_widgets::TextEditingController::with_text("receipt"),
+                Rc::clone(&focus),
+            )
+            .text_style(flui_painting::typography::TextStyle::default().with_font_size(16.0))
+            .boxed(),
+            rebuild: Rc::new(RefCell::new(None)),
+            post_frame: Rc::new(RefCell::new(None)),
+        })
+        .expect("mount editable");
+    let mut sink = PreparedTextSink::default();
+    assert!(runtime.pump(&mut clock, &mut sink).presented());
+    let _ = focus.request_focus();
+    let _ = runtime.pump(&mut clock, &mut sink);
+    let store = host_store.focused_store().expect("focused text store");
+
+    let (_policy, writer) = flui_painting::TextSizing::captured();
+    assert!(runtime.install_captured_text_sizing_for(runtime.presentation_id(), writer.source()));
+
+    let owner = OwnerHost::new();
+    let address = owner
+        .publication(owner.prepare_runtime(runtime))
+        .expect("publish runtime")
+        .commit();
+
+    let effects = StallHost {
+        clock: RefCell::new(clock),
+        sink: RefCell::new(sink),
+        kept: RefCell::new(None),
+        frames: Cell::new(0),
+    };
+    let dispatcher = owner
+        .frame_dispatcher(address)
+        .expect("installed presentation");
+    // First delivery exports the text-sizing frontier and holds its receipt in `effects.kept`.
+    dispatcher
+        .deliver(crate::VSYNC, &effects)
+        .expect("first delivery exports frontier");
+    assert!(effects.kept.borrow().is_some(), "setup: frontier is held");
+
+    // Queue a deferred IME lock grant whose callback panics when the transaction reopens.
+    let grant_ran = Rc::new(Cell::new(false));
+    let observed = Rc::clone(&grant_ran);
+    assert_eq!(
+        store.request_lock(
+            LockGrant::read(move |_| {
+                observed.set(true);
+                std::panic::panic_any("deferred grant exploded");
+            }),
+            LockTiming::Async,
+        ),
+        Ok(LockOutcome::Deferred)
+    );
+
+    // Advance past RECEIPT_RETRY (100ms) so the next delivery transitions Wait::InFlight to
+    // Wait::Stalled and reopens the text transaction.
+    effects
+        .clock
+        .borrow_mut()
+        .advance(Duration::from_millis(100));
+    let failed = catch_unwind(AssertUnwindSafe(|| {
+        dispatcher.deliver(crate::VSYNC, &effects)
+    }));
+    assert!(grant_ran.get(), "setup: deferred grant ran on stall");
+    assert!(failed.is_err(), "deferred grant panic propagates");
+
+    // OwnerHost must NOT be deadlocked in DeliveryClaim::Executing after the unwind:
+    // the next delivery must actually drive (not queue forever behind a stuck claim).
+    let frames_before = effects.frames.get();
+    let next = dispatcher
+        .deliver(crate::VSYNC, &effects)
+        .expect("subsequent OwnerHost delivery must succeed");
+    assert_eq!(
+        next,
+        flui_runtime::owner::Delivery::Driven,
+        "subsequent delivery must drive instead of queueing behind a stuck DeliveryClaim::Executing"
+    );
+    assert_eq!(
+        effects.frames.get(),
+        frames_before + 1,
+        "subsequent delivery must actually run the frame"
+    );
+}

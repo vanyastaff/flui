@@ -511,7 +511,7 @@ impl UiRuntime {
     /// presentation's anchor completed with its commits open: after a
     /// failure, or with a presentation's commits still closed (its native
     /// text preparation waits), the next owner turn runs it again.
-    fn run_commit_anchor(&self) {
+    pub(super) fn run_commit_anchor(&self) {
         let mut first = FirstPanic::new();
         let mut paid = true;
         for presentation in self.presentations.iter() {
@@ -1361,12 +1361,10 @@ impl UiRuntime {
         if replay_committed_input {
             hover_panic.contain(|| self.replay_committed_held_input(producer));
         }
-        if hover_panic.is_held() {
-            // A failure telling the OS about a drag came before these.
-            withdrawal.absorb(hover_panic);
-            withdrawal.resume();
-            unreachable!("BUG: a held panic resumes");
-        }
+        // A failure telling the OS about a drag came before these; keep it held
+        // so the post-`mark_rendered` wakes and overlay-style delivery still run.
+        withdrawal.absorb(hover_panic);
+        let mut delivery_panic = FirstPanic::new();
 
         // Animation continuation wake — deliberately placed AFTER
         // `mark_rendered()`/the retry check above, not inside
@@ -1406,7 +1404,7 @@ impl UiRuntime {
             {
                 presentation.clock().mark_demand(DemandKind::Animation);
                 if presentation.clock().try_arm_redraw_request() {
-                    self.wake_frame();
+                    delivery_panic.contain(|| self.wake_frame());
                 }
             }
         }
@@ -1414,7 +1412,6 @@ impl UiRuntime {
         // Last, so a panicking chrome callback skips none of the frame's own
         // obligations; this frame's mark_rendered must not erase accepted
         // sampling debt either, so the wakes still run before it resumes.
-        let mut delivery_panic = FirstPanic::new();
         if let Some(styles) = overlay_styles {
             // A chrome callback's panic is held so the frame's obligations run.
             delivery_panic.contain(|| {
@@ -1422,7 +1419,7 @@ impl UiRuntime {
             });
         }
         let wake_panic = self.wake_pending_pointer_samples();
-        self.wake_for_late_demand(retry_needed);
+        delivery_panic.contain(|| self.wake_for_late_demand(retry_needed));
         delivery_panic.absorb(wake_panic);
         // A failure telling the OS about a drag came before the frame's delivery.
         withdrawal.absorb(delivery_panic);
@@ -1516,7 +1513,11 @@ impl UiRuntime {
     fn wake_pending_pointer_samples(&self) -> FirstPanic {
         let mut first = FirstPanic::new();
         for presentation in self.presentations.iter() {
-            if presentation.gestures().has_pending_pointer_samples() {
+            if presentation.gestures().has_pending_pointer_samples()
+                || presentation.gestures().has_pending_motion()
+                || (presentation.frame_commit_state() == FrameCommitState::Committed
+                    && presentation.gestures().has_pending_hover_refresh())
+            {
                 // A redraw request runs contained so the other presentations run.
                 first.contain(|| self.request_redraw_for(presentation));
             }

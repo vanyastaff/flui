@@ -542,6 +542,9 @@ impl Drop for UiRuntime {
             // A withdrawn key's drop runs contained at close.
             first.contain(|| drop(key));
         }
+        // End every live drag session and conclude any pending OS drop with
+        // `DropConclusion::Failed` before presentations close (ADR-0211).
+        first.contain(|| self.drag.stop());
         for presentation in &presentations {
             // An incoming unwind is a held failure: optional callbacks are
             // skipped, values are still destroyed (ADR-0281 §3).
@@ -560,6 +563,10 @@ impl Drop for UiRuntime {
         for presentation in presentations {
             first.contain(|| drop(presentation));
         }
+        // Retire remaining drag entries, items, observers, offers, and pending
+        // OS drags individually under containment so none run in drop glue
+        // after `first.resume()` (ADR-0281 §3).
+        first.contain(|| self.drag.retire());
         // The ui_runtime is the only strong owner of its owner-local post-frame
         // callbacks and async tasks: retire them here, on the owner thread,
         // after the presentations (whose widgets may still cancel tasks) and

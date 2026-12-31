@@ -7,7 +7,6 @@ use std::{
 
 use core::time::Duration;
 use flui_foundation::panic::{FailureClass, PanicRecovery, RecoveryScope};
-use flui_platform::PlatformWindow;
 use smallvec::SmallVec;
 
 use flui_platform::EventTime;
@@ -211,7 +210,7 @@ pub(super) struct DeadlineRegistry {
     next_id: Cell<u64>,
     closed: Cell<bool>,
     sources: RefCell<Vec<Rc<DeadlineSource>>>,
-    wake: RefCell<Option<Weak<dyn PlatformWindow>>>,
+    wake: RefCell<Option<Weak<dyn Fn()>>>,
     recovery: Rc<ArenaRecovery>,
 }
 
@@ -340,23 +339,19 @@ impl DeadlineRegistry {
             .collect()
     }
 
-    pub(super) fn set_wake(&self, window: Weak<dyn PlatformWindow>) {
-        *self.wake.borrow_mut() = Some(window);
+    pub(super) fn set_wake(&self, wake: Weak<dyn Fn()>) {
+        *self.wake.borrow_mut() = Some(wake);
     }
 
     fn wake(&self) {
-        let window = self
-            .wake
-            .borrow()
-            .clone()
-            .and_then(|window| window.upgrade());
-        if let Some(window) = window {
+        let wake = self.wake.borrow().clone().and_then(|wake| wake.upgrade());
+        if let Some(wake) = wake {
             self.recovery.standalone(|scope| {
                 self.recovery.invoke(FailureClass::Delivery, scope, |_| {
-                    window.request_redraw();
+                    wake();
                 });
                 self.recovery
-                    .invoke(FailureClass::Unknown, scope, |_| drop(window));
+                    .invoke(FailureClass::Unknown, scope, |_| drop(wake));
             });
         }
     }

@@ -1260,15 +1260,10 @@ impl AppRuntime {
     /// driver is leased. The wake hook of every window loop asks it.
     #[must_use]
     pub(super) fn next_wake(&self) -> Option<web_time::Instant> {
-        // A floor whose window the raster thread has settled and asked for
-        // its frame is that window's to serve: each runtime reads the rule its
-        // builder installed (`build_lending_ui_runtime`), as its half of what
-        // keeps the application from being idle does.
-        let runtime = self
-            .installed_host
-            .logical()
-            .next_wake()
-            .expect("BUG: wake deadline read before owner checkout returned");
+        // No deadline while an owner turn holds a runtime checked out (for
+        // example when a nested OS modal loop queries the wake deadline): the
+        // loop asks again once the turn finishes.
+        let runtime = self.installed_host.logical().next_wake().ok().flatten();
         #[cfg(all(
             not(target_os = "android"),
             not(target_os = "ios"),

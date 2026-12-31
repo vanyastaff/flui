@@ -741,6 +741,11 @@ pub struct PresentationState {
     /// update and the window's redraw, one poke per frame. What a change of
     /// what the window's frames clear to runs (`UiRuntime::install_window`).
     pub(crate) request_frame: Rc<dyn Fn()>,
+    /// Strong owner for the weak wake callback installed in `GestureBinding`:
+    /// ensures the scheduler records a visual update and pokes the window's
+    /// redraw requester even when a frame is already scheduled (e.g. an earlier
+    /// gesture deadline publication).
+    _gesture_wake: Rc<dyn Fn()>,
     /// The colour the window clears to from its open, which its handle
     /// takes when the window is installed (`UiRuntime::install_window`).
     pub(crate) opening_background: flui_painting::styling::OpaqueColor,

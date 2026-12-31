@@ -354,6 +354,9 @@ struct MouseTrackerInner {
     /// appears, an annotation is registered or dropped, or a refresh's hit test fails. See
     /// [`MouseTracker::refresh_devices`].
     refreshed_at: Option<HitRevision>,
+    /// Whether hover unfroze since the last ambient refresh and still owes a
+    /// frame pass even if no pointer moved further.
+    refresh_pending: bool,
     /// Numbers the admissions of every device, a returning one included.
     observations: Observation,
 }
@@ -667,6 +670,7 @@ impl MouseTracker {
                 cursor_override: None,
                 override_tokens: IdMint::new(),
                 refreshed_at: None,
+                refresh_pending: false,
                 observations: Observation(0),
             })),
         }
@@ -1166,6 +1170,7 @@ impl MouseTracker {
             // A publication a callback failed or deferred is paid, for a cursor a device owns,
             // by observing that device's cursor again, which only a probe does. A removed
             // owner's debt is paid without a probe, and an unobserved one's waits for a move.
+            inner.refresh_pending = false;
             let cursor_owed = inner.cursor_publication.pending
                 && inner.cursor_change_callback.is_some()
                 && inner.cursor_owner.physical_source().is_some();
@@ -1262,6 +1267,21 @@ impl MouseTracker {
         self.inner.borrow_mut().refreshed_at = None;
     }
 
+    /// Record that hover unfroze and owes a refresh on the next frame.
+    pub(crate) fn note_hover_unfrozen(&self) {
+        let mut inner = self.inner.borrow_mut();
+        if !inner.closed {
+            inner.refresh_pending = true;
+        }
+    }
+
+    /// Whether hover unfroze since the last [`refresh_devices`](Self::refresh_devices) pass.
+    #[must_use]
+    pub fn has_pending_refresh(&self) -> bool {
+        let inner = self.inner.borrow();
+        !inner.closed && inner.refresh_pending
+    }
+
     /// Gets the last known window position for reported hardware, excluding fallback contacts.
     #[must_use]
     pub fn device_position(&self, device_id: DeviceId) -> Option<Offset<f64>> {
@@ -1354,6 +1374,7 @@ impl MouseTracker {
                 terminal.preserve();
             }
             inner.closed = true;
+            inner.refresh_pending = false;
             inner.devices.clear();
             inner.mouse_connected = false;
             (

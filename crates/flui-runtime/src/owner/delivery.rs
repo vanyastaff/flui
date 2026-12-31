@@ -697,6 +697,13 @@ impl OwnerCore {
     }
 
     pub(super) fn drive(self: &Rc<Self>, effects: &dyn OwnerEffects) {
+        struct ClaimGuard<'a>(&'a OwnerCore);
+        impl Drop for ClaimGuard<'_> {
+            fn drop(&mut self) {
+                self.0.state.borrow_mut().claim = DeliveryClaim::Idle;
+            }
+        }
+        let claim_guard = ClaimGuard(self);
         let mut first_failure = FirstPanic::new();
         let mut completing_stop = false;
         loop {
@@ -811,11 +818,17 @@ impl OwnerCore {
                                             );
                                     }
                                     let failed = first.is_held();
-                                    owed = lease
-                                        .runtime
-                                        .as_deref()
-                                        .expect("BUG: initialization retains its runtime lease")
-                                        .owed_frame_requests();
+                                    owed = first
+                                        .contain(|| {
+                                            lease
+                                                .runtime
+                                                .as_deref()
+                                                .expect(
+                                                    "BUG: initialization retains its runtime lease",
+                                                )
+                                                .owed_frame_requests()
+                                        })
+                                        .unwrap_or_default();
                                     lease.return_to_owner(
                                         &mut first,
                                         RecoveryState::current(&first_failure),
@@ -892,7 +905,9 @@ impl OwnerCore {
                     let contained = failure.is_held() && !terminal && !self.state.borrow().closed;
                     let healthy = !failure.is_held() && !first_failure.is_held();
                     let frontiers = if healthy {
-                        runtime.take_text_sizing_frontiers()
+                        failure
+                            .contain(|| runtime.take_text_sizing_frontiers())
+                            .unwrap_or_default()
                     } else {
                         Vec::new()
                     };
@@ -900,15 +915,21 @@ impl OwnerCore {
                     // observe it must not forget: the delivered records stay
                     // until a healthy item replaces them or the presentation
                     // retires.
-                    let demands = (healthy && effects.tracks_frame_rate_demand())
-                        .then(|| runtime.frame_rate_demands());
+                    let demands =
+                        if healthy && !failure.is_held() && effects.tracks_frame_rate_demand() {
+                            failure.contain(|| runtime.frame_rate_demands())
+                        } else {
+                            None
+                        };
                     // A contained failure leaves the owed frames to ask for as they
                     // are: a covered window still gets its frame. A terminal one
                     // asks nothing more.
                     let owed = if terminal || self.state.borrow().closed {
                         Vec::new()
                     } else {
-                        runtime.owed_frame_requests()
+                        failure
+                            .contain(|| runtime.owed_frame_requests())
+                            .unwrap_or_default()
                     };
                     lease.return_to_owner(&mut failure, RecoveryState::current(&first_failure));
                     self.state.borrow_mut().claim = DeliveryClaim::Completing;
@@ -963,7 +984,7 @@ impl OwnerCore {
                 break;
             }
         }
-        self.state.borrow_mut().claim = DeliveryClaim::Idle;
+        drop(claim_guard);
         // What is left is terminal or a host hook's: it leaves the turn.
         first_failure.resume();
     }

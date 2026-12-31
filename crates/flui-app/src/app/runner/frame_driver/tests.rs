@@ -3198,3 +3198,33 @@ fn window_metrics(width: f64, height: f64, scale: f64) -> flui_foundation::geome
     )
     .expect("valid window metrics")
 }
+
+#[test]
+fn next_wake_returns_none_while_owner_checkout_is_active() {
+    let _clear = OwnerHostClearGuard::arm();
+    let dispatcher = installed_runtime();
+    let observed = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&observed);
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        dispatch_platform_ui_runtime(
+            dispatcher,
+            RuntimeTask::TestCallback(Box::new(move |_| {
+                let wake = super::super::host::APP_RUNTIME.with(|slot| slot.borrow().next_wake());
+                assert!(
+                    wake.is_none(),
+                    "next_wake must return None while owner checkout is busy"
+                );
+                seen.set(true);
+            })),
+        )
+    }));
+    assert!(
+        outcome.is_ok(),
+        "next_wake during an active owner checkout must not panic"
+    );
+    assert!(
+        observed.get(),
+        "callback ran and observed None from next_wake"
+    );
+    teardown_platform_ui_runtime();
+}

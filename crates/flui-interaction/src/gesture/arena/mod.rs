@@ -1911,12 +1911,9 @@ impl GestureArena {
             .register(None, member, SmallVec::new())
     }
 
-    pub(crate) fn set_deadline_wake(
-        &self,
-        window: std::rc::Weak<dyn flui_platform::PlatformWindow>,
-    ) {
-        self.shared.observers.set_wake(window.clone());
-        self.shared.deadlines.set_wake(window);
+    pub(crate) fn set_deadline_wake(&self, wake: std::rc::Weak<dyn Fn()>) {
+        self.shared.observers.set_wake(wake.clone());
+        self.shared.deadlines.set_wake(wake);
     }
 
     /// Add a member to the arena for a specific pointer.

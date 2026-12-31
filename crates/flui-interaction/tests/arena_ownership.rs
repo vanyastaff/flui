@@ -725,7 +725,9 @@ pub(crate) fn hover_freezes_while_a_scroll_is_latched() {
                 .with_size(100.0, 100.0)
                 .focused(true),
         );
-        let wake: Rc<dyn flui_platform::PlatformWindow> = window.clone();
+        let wake_window = Rc::clone(&window);
+        let wake: Rc<dyn Fn()> =
+            Rc::new(move || flui_platform::PlatformWindow::request_redraw(&*wake_window));
         flui_interaction::__runtime::set_pointer_capture_wake(&binding, Rc::downgrade(&wake));
         let arena = binding.arena().clone();
         let scroll = DragGestureRecognizer::builder(arena, DragAxis::Horizontal).build();

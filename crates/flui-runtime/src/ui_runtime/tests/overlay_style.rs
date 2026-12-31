@@ -334,3 +334,116 @@ pub(crate) fn a_queued_frame_announces_the_style_it_was_painted_with() {
         "the light frame was never shown"
     );
 }
+
+/// A hover refresh panic after `mark_rendered()` must still deliver staged system-bar overlay
+/// styles and arm the animation continuation wake before resuming the hover panic.
+pub(crate) fn a_hover_panic_still_delivers_overlay_style_and_animation_wake() {
+    use std::cell::Cell;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    use flui_foundation::geometry::Offset;
+    use flui_interaction::events::{PointerEvent, PointerKind, make_move_event_for_id};
+    use flui_interaction::ids::InputSurface;
+    use flui_platform::PlatformInput;
+    use flui_widgets::MouseRegion;
+
+    #[derive(Clone)]
+    struct StyledWithPanickingHover {
+        scene: Signal<u32>,
+        panic_on_enter: Rc<Cell<bool>>,
+    }
+
+    impl flui_view::View for StyledWithPanickingHover {
+        fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+            flui_view::element::ElementKind::stateless(self)
+        }
+    }
+
+    impl StatelessView for StyledWithPanickingHover {
+        fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
+            let scene = self.scene.get(ctx);
+            let style = if scene == 1 {
+                SystemUiOverlayStyle::Light
+            } else {
+                SystemUiOverlayStyle::Dark
+            };
+            let panic_on_enter = Rc::clone(&self.panic_on_enter);
+            let content = if scene == 1 {
+                MouseRegion::new()
+                    .on_enter(move |_, _, _| {
+                        assert!(!panic_on_enter.get(), "hover enter failed");
+                    })
+                    .child(SizedBox::new(f64::INFINITY, 41.0))
+                    .boxed()
+            } else {
+                SizedBox::new(f64::INFINITY, 40.0).boxed()
+            };
+            Column::new(vec![AnnotatedRegion::new(style, content).boxed()])
+        }
+    }
+
+    let panic_on_enter = Rc::new(Cell::new(false));
+    let flag = Rc::clone(&panic_on_enter);
+    let Fixture {
+        ui_runtime,
+        chrome,
+        scene,
+        writer,
+        window: _window,
+    } = fixture(move |scene| StyledWithPanickingHover {
+        scene,
+        panic_on_enter: flag,
+    });
+    let mut sink = ScriptedSink::always_presents();
+    let id = ui_runtime.presentation_id();
+    ui_runtime.enter(|ui_runtime| {
+        assert!(ui_runtime.render_frame(&mut sink));
+    });
+    assert_eq!(delivered(&chrome), [Some(SystemUiOverlayStyle::Dark)]);
+
+    // Park a stationary mouse pointer inside the top strip.
+    let mut moved = make_move_event_for_id(
+        flui_interaction::ids::PointerId::try_from(4_u64).expect("nonzero"),
+        Offset::new(10.0, 10.0),
+        PointerKind::Mouse,
+    )
+    .expect("finite position");
+    let PointerEvent::Move(update) = &mut moved else {
+        unreachable!("move helper builds a move")
+    };
+    update.buttons = flui_interaction::events::pointer::PointerButtons::NONE;
+    ui_runtime.enter(|ui_runtime| {
+        ui_runtime.handle_input_on(id, InputSurface::Window, PlatformInput::Pointer(moved));
+    });
+
+    // Keep an animation controller running across the next frame.
+    let owner = flui_animation::AnimationController::builder(std::time::Duration::from_secs(1))
+        .build_on(Some(&ui_runtime.vsync()));
+    let controller = owner.controller();
+    controller.forward().expect("fresh controller forwards");
+
+    // Switch to the Light scene, which mounts the panicking MouseRegion under the stationary mouse.
+    panic_on_enter.set(true);
+    writer.write(|ctx| scene.set(ctx, 1)).expect("write");
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        ui_runtime.enter(|ui_runtime| ui_runtime.render_frame(&mut sink))
+    }));
+    let payload = outcome.expect_err("hover enter panic still propagates");
+    assert_eq!(
+        flui_foundation::panic::payload_text(&*payload),
+        Some("hover enter failed")
+    );
+    assert_eq!(
+        delivered(&chrome),
+        [
+            Some(SystemUiOverlayStyle::Dark),
+            Some(SystemUiOverlayStyle::Light),
+        ],
+        "staged overlay style must still be delivered after mark_rendered despite a hover panic"
+    );
+    assert!(
+        ui_runtime.needs_redraw(),
+        "running controller must still schedule its continuation frame despite a hover panic"
+    );
+    let _ = controller.stop();
+}

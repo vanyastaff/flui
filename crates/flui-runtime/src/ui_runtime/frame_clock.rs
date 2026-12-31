@@ -750,6 +750,9 @@ impl UiRuntime {
             .filter(|presentation| !presentation.closing_requested.get())
             .any(|presentation| {
                 presentation.gestures().has_pending_motion()
+                    || (presentation.frame_commit_state()
+                        == crate::epoch::FrameCommitState::Committed
+                        && presentation.gestures().has_pending_hover_refresh())
                     || (flui_interaction::__runtime::has_pending_deadlines_snapshot(
                         presentation.gestures(),
                     ) && !Self::gesture_deadline_due(presentation))
@@ -1283,6 +1286,231 @@ mod tests {
         assert!(
             after.is_empty(),
             "closing presentations must not list motion in unsettled: {after:?}"
+        );
+    }
+
+    #[test]
+    fn pointer_capture_release_schedules_frame_and_reports_pending_input_work() {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
+        use flui_foundation::geometry::Point;
+        use flui_interaction::events::{
+            PointerButton, PointerButtons, PointerEvent, PointerKind, PointerPosition,
+            PointerPress, PointerSample, PointerSource,
+        };
+        use flui_interaction::ids::InputSurface;
+        use flui_interaction::pointer::{HitTestEntry, HitTestResult, PointerCapture};
+
+        let mut ui_runtime = UiRuntime::for_test();
+        ui_runtime
+            .attach_root_widget(&flui_widgets::SizedBox::square(100.0))
+            .expect("attach root");
+        let mut sink = crate::testing::ScriptedSink::always_presents();
+        let now = flui_foundation::MonotonicClock::now(&ui_runtime.clock);
+        let _ = ui_runtime.pump(&mut crate::pump::SampledClock(now), &mut sink);
+        assert!(!ui_runtime.needs_redraw(), "setup: quiesced frame");
+        assert!(!ui_runtime.has_pending_work(), "setup: no pending work");
+
+        let capture: Rc<RefCell<Option<PointerCapture>>> = Rc::new(RefCell::new(None));
+        let cancelled = Rc::new(Cell::new(0_usize));
+        let capture_cb = Rc::clone(&capture);
+        let cancelled_cb = Rc::clone(&cancelled);
+        let target = ui_runtime.enter(|ui_runtime| {
+            ui_runtime
+                .interaction_lane
+                .dispatch_handle()
+                .register_pointer(move |dispatch| match dispatch.global {
+                    PointerEvent::Down(_) => {
+                        *capture_cb.borrow_mut() =
+                            Some(dispatch.capture().expect("down captures pointer"));
+                    }
+                    PointerEvent::Cancel(_) => {
+                        cancelled_cb.set(cancelled_cb.get() + 1);
+                    }
+                    _ => {}
+                })
+                .expect("register handler")
+        });
+
+        let info = PointerSource::new(
+            flui_interaction::ids::PointerId::try_from(1).expect("pointer"),
+            PointerKind::Mouse,
+        );
+        let buttons = PointerButtons::NONE.with(PointerButton::PRIMARY);
+        let down = PointerEvent::Down(PointerPress::new(
+            info,
+            PointerButton::PRIMARY,
+            buttons,
+            PointerSample::new(
+                flui_platform::EventTime::from_nanos(1_000_000),
+                PointerPosition::try_new(Point::new(10.0, 10.0)).expect("position"),
+            ),
+        ));
+        ui_runtime.enter(|ui_runtime| {
+            let _ = ui_runtime
+                .presentations
+                .primary()
+                .gestures()
+                .dispatch_pointer_on(InputSurface::Window, &down, |_| {
+                    let mut result = HitTestResult::new();
+                    result.add(
+                        HitTestEntry::new(flui_foundation::RenderId::new(1))
+                            .pointer_target(target.clone()),
+                    );
+                    result
+                });
+        });
+        assert!(capture.borrow().is_some(), "setup: capture claimed");
+        assert!(!ui_runtime.needs_redraw(), "setup: still window");
+        assert!(
+            !ui_runtime.has_pending_input_work(),
+            "setup: no pending input before release"
+        );
+
+        // Releasing PointerCapture must arm the scheduler and report pending input work so
+        // runners do not return WakeAction::Skip on a still window.
+        drop(capture.borrow_mut().take());
+        assert!(
+            ui_runtime.needs_redraw(),
+            "PointerCapture release must schedule a frame on the runtime scheduler"
+        );
+        assert!(
+            ui_runtime.has_pending_input_work(),
+            "PointerCapture release must report pending input work"
+        );
+        assert!(
+            ui_runtime.has_pending_work(),
+            "PointerCapture release must report pending work"
+        );
+
+        let now = flui_foundation::MonotonicClock::now(&ui_runtime.clock);
+        let _ = ui_runtime.pump(&mut crate::pump::SampledClock(now), &mut sink);
+        assert_eq!(
+            cancelled.get(),
+            1,
+            "next frame must deliver Cancel(CaptureLost)"
+        );
+        assert!(
+            !ui_runtime.has_pending_input_work(),
+            "pending input work clears after capture loss is delivered"
+        );
+    }
+
+    #[test]
+    fn hover_unfreeze_schedules_frame_and_reports_pending_input_work() {
+        use std::rc::Rc;
+
+        use flui_foundation::geometry::Point;
+        use flui_interaction::events::{
+            PointerButton, PointerButtons, PointerEvent, PointerKind, PointerMove, PointerPosition,
+            PointerPress, PointerRelease, PointerSample, PointerSource,
+        };
+        use flui_interaction::gesture::{DragAxis, DragGestureRecognizer, GestureRecognizer as _};
+        use flui_interaction::ids::InputSurface;
+        use flui_interaction::pointer::{HitTestEntry, HitTestResult};
+
+        let mut ui_runtime = UiRuntime::for_test();
+        ui_runtime
+            .attach_root_widget(&flui_widgets::SizedBox::square(100.0))
+            .expect("attach root");
+        let mut sink = crate::testing::ScriptedSink::always_presents();
+        ui_runtime.enter(|ui_runtime| {
+            assert!(ui_runtime.render_frame(&mut sink));
+        });
+
+        let drag = DragGestureRecognizer::builder(
+            ui_runtime
+                .presentations
+                .primary()
+                .gestures()
+                .arena()
+                .clone(),
+            DragAxis::Horizontal,
+        )
+        .build();
+        let drag_cb = Rc::clone(&drag);
+        let target = ui_runtime.enter(|ui_runtime| {
+            ui_runtime
+                .interaction_lane
+                .dispatch_handle()
+                .register_pointer(move |dispatch| match dispatch.global {
+                    PointerEvent::Down(_) => drag_cb.add_pointer(dispatch),
+                    _ => drag_cb.handle_event(dispatch),
+                })
+                .expect("register drag handler")
+        });
+        let mut path = HitTestResult::new();
+        path.add(HitTestEntry::new(flui_foundation::RenderId::new(1)).pointer_target(target));
+
+        let pointer_id = flui_interaction::ids::PointerId::try_from(2).expect("pointer");
+        let info = PointerSource::new(pointer_id, PointerKind::Mouse);
+        let buttons = PointerButtons::NONE.with(PointerButton::PRIMARY);
+        let down = PointerEvent::Down(PointerPress::new(
+            info,
+            PointerButton::PRIMARY,
+            buttons,
+            PointerSample::new(
+                flui_platform::EventTime::from_nanos(1_000_000),
+                PointerPosition::try_new(Point::new(10.0, 10.0)).expect("position"),
+            ),
+        ));
+        let moved = PointerEvent::Move(PointerMove::new(
+            info,
+            buttons,
+            PointerSample::new(
+                flui_platform::EventTime::from_nanos(2_000_000),
+                PointerPosition::try_new(Point::new(60.0, 10.0)).expect("position"),
+            ),
+        ));
+        ui_runtime.enter(|ui_runtime| {
+            let gestures = ui_runtime.presentations.primary().gestures();
+            let _ = gestures.dispatch_pointer_on(InputSurface::Window, &down, |_| path.clone());
+            let _ = gestures.dispatch_pointer_on(InputSurface::Window, &moved, |_| path.clone());
+            gestures.flush_pending_moves();
+            assert!(
+                gestures.is_hover_frozen(),
+                "setup: hover is frozen by pan drag"
+            );
+        });
+        let now = flui_foundation::MonotonicClock::now(&ui_runtime.clock);
+        let _ = ui_runtime.pump(&mut crate::pump::SampledClock(now), &mut sink);
+        assert!(!ui_runtime.needs_redraw(), "setup: still window");
+        assert!(
+            !ui_runtime.has_pending_input_work(),
+            "setup: no pending input while frozen"
+        );
+
+        let up = PointerEvent::Up(PointerRelease::new(
+            info,
+            PointerButton::PRIMARY,
+            PointerButtons::NONE,
+            PointerSample::new(
+                flui_platform::EventTime::from_nanos(3_000_000),
+                PointerPosition::try_new(Point::new(60.0, 10.0)).expect("position"),
+            ),
+        ));
+        ui_runtime.enter(|ui_runtime| {
+            let gestures = ui_runtime.presentations.primary().gestures();
+            let _ = gestures.dispatch_pointer_on(InputSurface::Window, &up, |_| path.clone());
+            assert!(!gestures.is_hover_frozen(), "setup: hover unfroze on Up");
+        });
+        assert!(
+            ui_runtime.needs_redraw(),
+            "hover unfreeze must schedule a frame on the runtime scheduler"
+        );
+        assert!(
+            ui_runtime.has_pending_input_work(),
+            "hover unfreeze must report pending input work until refreshed"
+        );
+
+        let _ = ui_runtime.pump(
+            &mut crate::pump::SampledClock(now + std::time::Duration::from_millis(16)),
+            &mut sink,
+        );
+        assert!(
+            !ui_runtime.has_pending_input_work(),
+            "pending hover refresh clears once the frame refreshes hover"
         );
     }
 }

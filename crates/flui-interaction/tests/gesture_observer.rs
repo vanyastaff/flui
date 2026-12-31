@@ -1014,12 +1014,12 @@ fn wake_window() -> flui_platform::testing::MockWindow {
 /// `spawned`, from its first call: that contest's observations are queued
 /// behind the pass delivering it.
 fn reentrant_wake_fixture(
-    window: &Rc<dyn flui_platform::PlatformWindow>,
+    wake: &Rc<dyn Fn()>,
     first: &Rc<Member>,
     log: &Log,
 ) -> (GestureBinding, ObserverHandle) {
     let binding = GestureBinding::new();
-    flui_interaction::__runtime::set_pointer_capture_wake(&binding, Rc::downgrade(window));
+    flui_interaction::__runtime::set_pointer_capture_wake(&binding, Rc::downgrade(wake));
     let spawned = Member::new("spawned", log);
     let entry: RefCell<Option<GestureArenaEntry>> = RefCell::default();
     let (arena, log, first) = (binding.arena().clone(), Rc::clone(log), Rc::clone(first));
@@ -1043,9 +1043,11 @@ fn reentrant_wake_fixture(
 fn a_pass_that_leaves_observations_queued_asks_its_window_for_a_frame() {
     let log = Log::default();
     let window = Rc::new(wake_window());
-    let erased: Rc<dyn flui_platform::PlatformWindow> = window.clone();
+    let wake_window = Rc::clone(&window);
+    let wake: Rc<dyn Fn()> =
+        Rc::new(move || flui_platform::PlatformWindow::request_redraw(&*wake_window));
     let a = Member::new("a", &log);
-    let (binding, _observer) = reentrant_wake_fixture(&erased, &a, &log);
+    let (binding, _observer) = reentrant_wake_fixture(&wake, &a, &log);
     let _entry = binding.arena().add(pointer(1), &a);
     binding.arena().close(pointer(1));
     assert_eq!(logged(&log), ["observed joined a", "observed closed"]);
@@ -1093,10 +1095,11 @@ fn a_window_failing_its_wake_and_its_drop_keeps_the_first_failure_and_delivers_n
     let discarded = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
     let window: Rc<dyn flui_platform::PlatformWindow> =
         Rc::new(wake_window().keeping(FailingWindowDrop(Arc::clone(&discarded))));
+    let wake: Rc<dyn Fn()> = Rc::new(move || window.request_redraw());
     let a = Member::new("a", &log);
-    let (binding, _observer) = reentrant_wake_fixture(&window, &a, &log);
+    let (binding, _observer) = reentrant_wake_fixture(&wake, &a, &log);
     // The wake's own reference becomes the last one: the window drops in it.
-    let owner = Rc::new(RefCell::new(Some(window)));
+    let owner = Rc::new(RefCell::new(Some(wake)));
     let (released, failure) = (Rc::clone(&owner), Arc::clone(&discarded));
     ON_REDRAW.with(|action| {
         *action.borrow_mut() = Some(Box::new(move || {
@@ -1132,11 +1135,12 @@ fn a_window_dropped_by_its_successful_wake_contains_its_drop_failure() {
     let discarded = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
     let window: Rc<dyn flui_platform::PlatformWindow> =
         Rc::new(wake_window().keeping(FailingWindowDrop(Arc::clone(&discarded))));
+    let wake: Rc<dyn Fn()> = Rc::new(move || window.request_redraw());
     let a = Member::new("a", &log);
-    let (binding, _observer) = reentrant_wake_fixture(&window, &a, &log);
+    let (binding, _observer) = reentrant_wake_fixture(&wake, &a, &log);
     // The wake returns, having released the only other owner: the window
     // drops with the observer's reference, after the wake.
-    let owner = Rc::new(RefCell::new(Some(window)));
+    let owner = Rc::new(RefCell::new(Some(wake)));
     let released = Rc::clone(&owner);
     ON_REDRAW.with(|action| {
         *action.borrow_mut() = Some(Box::new(move || drop(released.borrow_mut().take())));

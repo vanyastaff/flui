@@ -767,7 +767,8 @@ fn long_press_up_disarm_deadline_and_clock_epoch_containment() {
                 .focused(true)
                 .with_redraw_hook(run_wake),
         );
-        flui_interaction::__runtime::set_pointer_capture_wake(&binding, Rc::downgrade(&window));
+        let wake: Rc<dyn Fn()> = Rc::new(move || window.request_redraw());
+        flui_interaction::__runtime::set_pointer_capture_wake(&binding, Rc::downgrade(&wake));
         let arena = binding.arena();
         let ended = Rc::new(Cell::new(0_u32));
         let ended_cb = Rc::clone(&ended);
