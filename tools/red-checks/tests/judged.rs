@@ -1,9 +1,9 @@
 //! A small package of its own is broken as its tests say, and each test is judged.
 
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, ExitCode};
 
-use red_checks::{Break, Sources, Tree, Verdict};
+use red_checks::{Break, Sources, Tally, Tree, Verdict};
 
 /// `sum` with a test of each kind: one that notices its break, one that does not, one whose break
 /// does not compile, and two cases of a table, of which the first fails for both.
@@ -38,9 +38,9 @@ fn each_test_is_judged_by_its_break_and_the_checkout_stays_whole() {
     std::fs::write(root.join("Cargo.toml"), manifest).expect("written");
     let lock = "version = 4\n\n[[package]]\nname = \"sum\"\nversion = \"0.1.0\"\n";
     std::fs::write(root.join("Cargo.lock"), lock).expect("written");
-    std::fs::write(root.join(".gitattributes"), "* text=auto eol=lf\n").expect("written");
     std::fs::write(root.join(".gitignore"), "target\n").expect("written");
     git(root, &["init", "--quiet"]);
+    git(root, &["config", "core.autocrlf", "false"]);
     git(root, &["add", "."]);
     git(
         root,
@@ -87,14 +87,10 @@ fn each_test_is_judged_by_its_break_and_the_checkout_stays_whole() {
             together.push((place, verdict.clone()));
         })
         .expect("a build and its runs");
-    assert_eq!(
-        left,
-        [1, 2, 5],
-        "what passes, what does not build, and what skips"
-    );
+    assert_eq!(left, [1, 2], "what passes and what does not build");
     assert_eq!(
         together,
-        [0, 3, 4].map(|place| (place, judged[place].1.clone())),
+        [0, 3, 4, 5].map(|place| (place, judged[place].1.clone())),
         "one build says of each what a build of its own says"
     );
     let mended = std::fs::read_to_string(root.join("target/red-checks/src/lib.rs"));
@@ -130,6 +126,23 @@ fn each_test_is_judged_by_its_break_and_the_checkout_stays_whole() {
         .collect();
     assert_eq!(proofs, [true, false, false, true, true, false]);
     assert!(skipped.1.is_skipped() && !too_little.1.is_skipped());
+
+    let mut clean = Tally::default();
+    for verdict in [&notices.1, &first.1] {
+        assert!(!clean.record(verdict));
+    }
+    assert_eq!(clean.to_string(), "2 noticed, 0 not");
+    assert_eq!(clean.exit_code(), ExitCode::SUCCESS);
+
+    assert!(!clean.record(&second.1));
+    assert!(!clean.record(&skipped.1));
+    assert_eq!(clean.to_string(), "3 noticed, 1 skipped, 0 not");
+    assert_eq!(clean.exit_code(), ExitCode::SUCCESS);
+
+    assert!(clean.record(&too_little.1));
+    assert!(clean.record(&no_build.1));
+    assert_eq!(clean.to_string(), "3 noticed, 1 skipped, 2 not");
+    assert_eq!(clean.exit_code(), ExitCode::FAILURE);
 
     let whole = std::fs::read_to_string(root.join("src/lib.rs")).expect("read");
     assert_eq!(whole, LIB, "the checkout is never broken");

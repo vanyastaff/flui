@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use anyhow::{Context as _, Result};
 use clap::Parser;
-use red_checks::{Earlier, Part, Sources, Tree};
+use red_checks::{Earlier, Part, Sources, Tally, Tree};
 
 /// Breaks the code as each test's `Red-check:` diff says, and tells which tests do not notice.
 #[derive(Debug, Parser)]
@@ -83,7 +83,7 @@ fn main() -> Result<ExitCode> {
 
     let mut tree = None;
     let mut before = 0;
-    let (mut proofs, mut skipped, mut faults) = (0, 0, 0);
+    let mut tally = Tally::default();
     for (sources, chosen) in packages {
         let within = |place: usize| place.clamp(before, before + chosen.len()) - before;
         let share = within(part.start)..within(part.end);
@@ -108,7 +108,7 @@ fn main() -> Result<ExitCode> {
             .collect();
         let alone = tree.judge_together(&sources.package, &breaks, |place, verdict| {
             println!("{}: {verdict}", chosen[place].0);
-            proofs += 1;
+            let _ = tally.record(verdict);
         })?;
         if alone.is_empty() {
             continue;
@@ -126,26 +126,13 @@ fn main() -> Result<ExitCode> {
                 "{:5.1} s  {label}: {verdict}",
                 started.elapsed().as_secs_f32()
             );
-            if verdict.is_proof() {
-                proofs += 1;
-            } else if verdict.is_skipped() {
-                skipped += 1;
-            } else {
-                faults += 1;
+            if tally.record(&verdict) {
                 println!("{named}");
             }
         }
     }
     if !options.list {
-        if skipped == 0 {
-            println!("{proofs} noticed, {faults} not");
-        } else {
-            println!("{proofs} noticed, {skipped} skipped, {faults} not");
-        }
+        println!("{tally}");
     }
-    Ok(if faults == 0 {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    Ok(tally.exit_code())
 }

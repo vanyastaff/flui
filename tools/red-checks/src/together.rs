@@ -23,9 +23,9 @@ struct Changed {
 
 impl Tree {
     /// Judges on one build those of `package`'s `breaks` that have a switch, each with the test
-    /// that runs it, and `says` the verdict of each a test noticed, by its place in `breaks`.
-    /// Answers the places of the others, to be [judged](Self::judge) alone: what cannot be
-    /// switched, does not build so, or went unnoticed.
+    /// that runs it, and `says` the verdict of each a test noticed or skipped for want of a
+    /// capability, by its place in `breaks`. Answers the places of the others, to be
+    /// [judged](Self::judge) alone: what cannot be switched, does not build so, or went unnoticed.
     ///
     /// # Errors
     ///
@@ -176,7 +176,7 @@ impl Tree {
             if !is_disturbed {
                 let run = built.run(&built.filter_of(test), Some(number))?;
                 let verdict = Verdict::of(&run, package, &named.site, test);
-                if verdict.is_proof() {
+                if verdict.is_proof() || verdict.is_skipped() {
                     says(number, &verdict);
                     continue;
                 }
@@ -236,7 +236,8 @@ impl<'a> Built<'a> {
     fn run(&self, filter: &str, on: Option<usize>) -> Result<Output> {
         let mut run = self.nextest("run");
         if let Some(number) = on {
-            run.env(VARIABLE, number.to_string());
+            run.env(VARIABLE, number.to_string())
+                .args(["--success-output", "immediate"]);
         }
         output(run.args(RUN).args(["-E", filter]))
     }

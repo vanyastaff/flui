@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::path::Path;
-use std::process::Output;
+use std::process::{ExitCode, Output};
 
 use crate::scan::Site;
 use crate::tree::tail;
@@ -74,6 +74,11 @@ impl Verdict {
     }
 }
 
+/// What `testing::capability` printed when a standalone test ended early.
+///
+/// Any passing standalone test that wrote a `skipped: no ` line is taken as skipped, including one
+/// that ran a fallback after `Capability::missing` or `tried`: a `Red-check:` belongs on a path
+/// that runs without fallback, or fails when the capability is missing.
 fn skipped_in(run: &Output) -> Option<String> {
     for bytes in [&run.stderr, &run.stdout] {
         let text = String::from_utf8_lossy(bytes);
@@ -101,5 +106,55 @@ impl fmt::Display for Verdict {
         };
         f.write_str(word)?;
         output.map_or(Ok(()), |output| write!(f, "\n{output}"))
+    }
+}
+
+/// Counts what a run found across its breaks.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Tally {
+    /// Breaks that a test failed on.
+    pub proofs: usize,
+    /// Breaks whose standalone test ended early for want of a capability.
+    pub skipped: usize,
+    /// Breaks that went unnoticed, did not compile, or ran no test.
+    pub faults: usize,
+}
+
+impl Tally {
+    /// Counts `verdict`, and answers whether it is a fault whose break is printed.
+    pub fn record(&mut self, verdict: &Verdict) -> bool {
+        if verdict.is_proof() {
+            self.proofs += 1;
+            false
+        } else if verdict.is_skipped() {
+            self.skipped += 1;
+            false
+        } else {
+            self.faults += 1;
+            true
+        }
+    }
+
+    /// The process exit code for this tally.
+    pub const fn exit_code(self) -> ExitCode {
+        if self.faults == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        }
+    }
+}
+
+impl fmt::Display for Tally {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.skipped == 0 {
+            write!(f, "{} noticed, {} not", self.proofs, self.faults)
+        } else {
+            write!(
+                f,
+                "{} noticed, {} skipped, {} not",
+                self.proofs, self.skipped, self.faults
+            )
+        }
     }
 }
