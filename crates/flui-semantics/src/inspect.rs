@@ -53,7 +53,7 @@ impl Inspect for SemanticsConfiguration {
                 name: "Authored",
             },
             SemanticsIndexOrigin::Collection(host) => {
-                Value::Shared(Shared::minted("SemanticsCollection", host.as_u64()))
+                Value::Shared(Shared::minted("SemanticsCollection", host.name().as_u64()))
             }
         });
         out.field("index_origin", &index_origin)
