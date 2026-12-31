@@ -23,6 +23,7 @@ use super::laid_out::Arrangement;
 use super::marks::{MarkedPaths, Stood};
 use super::placing::meets;
 use super::regions::{AssemblyRegions, SemanticsSource};
+use super::runs::{FEWEST, Runs};
 use super::{
     Inherited, LastPass, SemanticsAssemblyContext, SemanticsChild, SemanticsFragment,
     SemanticsFragments, stamped_slot,
@@ -62,7 +63,12 @@ impl Surroundings {
 
     /// What a subtree that reached `reach` under these takes from `above` as it did, having moved by
     /// `moved` since.
-    fn stand_as(&self, above: &Inherited, reach: &Reach, moved: Offset) -> Option<Holds> {
+    pub(super) fn stand_as(
+        &self,
+        above: &Inherited,
+        reach: &Reach,
+        moved: Offset,
+    ) -> Option<Holds> {
         if !self.are_of_but_for_clips(above)
             || moved != Offset::ZERO && !moves_whole(above.transform)
         {
@@ -83,7 +89,7 @@ impl Surroundings {
 
 /// What of a record holds for the child it is of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Holds {
+pub(super) enum Holds {
     /// All of it: its nodes stay as they are.
     Whole,
     /// All but what the paint clip leaves of each node.
@@ -276,6 +282,7 @@ impl ChildPlace<'_> {
         let Some(was) = self.record else {
             return false;
         };
+        let at = now.at;
         let may_be_named = self.above.context.may_be_named_above
             && matches!(
                 fragments.nodes.as_slice(),
@@ -286,6 +293,8 @@ impl ChildPlace<'_> {
             && was.blocks_previous_siblings == now.blocks_previous_siblings
             && was.reading_rank == now.reading_rank
             && was.nodes.len() == now.nodes.len()
+            // Of the nodes in a run nothing is said one by one.
+            && now.nodes.len() == fragments.nodes.len()
             && self.above.clips.ask_the_same_of(
                 &was.reach.moved(now.at - was.at),
                 &now.reach,
@@ -301,11 +310,14 @@ impl ChildPlace<'_> {
                     was.identity == now.identity
                         && was.facts.contained == now.facts.contained
                         && was.facts.is_shown == now.facts.is_shown
+                        // The records above go on, and say of the node that a clip decides its rect
+                        // alone.
+                        && (now.facts.follows_clips || !was.facts.follows_clips)
                         && was.facts.holds_popup == now.facts.holds_popup
                         && was.facts.declares_position == now.facts.declares_position
                         && arena
                             .window_rect(id)
-                            .is_some_and(|rect| edges_meet(&rect, node.rect()))
+                            .is_some_and(|rect| edges_meet(&rect, &now.rect.translate_offset(at)))
                         && arena
                             .window_reveal_rect(id)
                             .is_some_and(|rect| edges_meet(&rect, node.reveal_rect()))
@@ -354,21 +366,70 @@ pub(super) struct KeptNode {
 
 /// One of the nodes a recorded subtree formed under no other.
 #[derive(Debug)]
-struct RecordedNode {
+pub(super) struct RecordedNode {
     identity: AccessibilityNodeId,
     /// Where the arena has it, once the pass that recorded it is over.
-    id: Option<SemanticsId>,
+    pub(super) id: Option<SemanticsId>,
     /// What the clips left of the node, from the subtree's translation.
     ///
     /// The arena may have it cut otherwise since: a pass that keeps a larger subtree cuts the nodes
     /// listed in that one's record, and the records inside it stay as they were.
-    rect: Rect<f64>,
+    pub(super) rect: Rect<f64>,
     /// Where the node's space lies from the subtree's translation.
-    space: Offset,
-    facts: NodeFacts,
+    pub(super) space: Offset,
+    pub(super) facts: NodeFacts,
 }
 
 impl RecordedNode {
+    /// `kept` in a subtree that stands at `at`.
+    pub(super) fn of(kept: &KeptNode, at: Offset) -> Self {
+        Self {
+            identity: kept.identity,
+            id: Some(kept.id),
+            rect: kept.rect.translate_offset(-at),
+            space: kept.window - at,
+            facts: kept.facts.clone(),
+        }
+    }
+
+    /// The node in a subtree whose translation is `by` before the one it was recorded from.
+    pub(super) fn moved(&self, by: Offset) -> Self {
+        Self {
+            identity: self.identity,
+            id: self.id,
+            rect: self.rect.translate_offset(by),
+            space: self.space + by,
+            facts: self.facts.clone(),
+        }
+    }
+
+    /// Whether `arena` has the node under its id, cut as it was recorded.
+    pub(super) fn is_in(&self, arena: &SemanticsTree) -> bool {
+        self.id.and_then(|id| arena.get(id)).is_some_and(|node| {
+            node.accessibility_id() == Some(self.identity)
+                && edges_meet(&node.rect().translate_offset(self.space), &self.rect)
+        })
+    }
+
+    /// The node as `arena` has it, in a subtree that stands at `at`; `None` when it is not there.
+    pub(super) fn kept_at(&self, at: Offset, arena: &SemanticsTree) -> Option<KeptNode> {
+        let (id, kept) = self.find(arena)?;
+        let window = at + self.space;
+        let in_arena = kept.rect().translate_offset(window);
+        let recorded = self.rect.translate_offset(at);
+        let is_cut_anew = self.facts.follows_clips && !edges_meet(&in_arena, &recorded);
+        Some(KeptNode {
+            id,
+            identity: self.identity,
+            window,
+            origin: kept.origin(),
+            rect: if is_cut_anew { recorded } else { in_arena },
+            reveal_rect: kept.reveal_rect().translate_offset(window),
+            is_cut_anew,
+            facts: self.facts.clone(),
+        })
+    }
+
     fn find<'a>(&self, arena: &'a SemanticsTree) -> Option<(SemanticsId, &'a SemanticsNode)> {
         // A slot of the arena may have gone to another node since.
         let at_id = self.id.and_then(|id| Some((id, arena.get(id)?)));
@@ -404,19 +465,17 @@ impl SubtreeRecord {
     /// into them: a fragment without a node of its own, which the parent may absorb; a region,
     /// whose identity is reserved after the walk.
     pub(super) fn of(child: ChildPlace<'_>, fragments: &SemanticsFragments<'_>) -> Option<Self> {
-        let nodes = fragments
-            .nodes
-            .iter()
-            .map(|fragment| match fragment {
-                SemanticsFragment::Formed(SemanticsChild::Kept(kept)) => Some(RecordedNode {
-                    identity: kept.identity,
-                    id: Some(kept.id),
-                    rect: kept.rect.translate_offset(-child.at()),
-                    space: Offset::ZERO,
-                    facts: kept.facts.clone(),
-                }),
+        let mut nodes = SmallVec::new();
+        for fragment in &fragments.nodes {
+            match fragment {
+                SemanticsFragment::Formed(SemanticsChild::Kept(kept)) => {
+                    nodes.push(RecordedNode::of(kept, child.at()));
+                }
+                SemanticsFragment::Formed(SemanticsChild::Run(run)) => {
+                    nodes.extend(run.recorded_from(child.at()));
+                }
                 SemanticsFragment::Formed(SemanticsChild::Built(built)) => match built.source {
-                    SemanticsSource::Render(id) => Some(RecordedNode {
+                    SemanticsSource::Render(id) => nodes.push(RecordedNode {
                         identity: AccessibilityNodeId::from(id),
                         id: None,
                         rect: built.rect.translate_offset(-child.at()),
@@ -430,11 +489,11 @@ impl SubtreeRecord {
                             membership: None,
                         },
                     }),
-                    SemanticsSource::Region(_) => None,
+                    SemanticsSource::Region(_) => return None,
                 },
-                SemanticsFragment::Pending(_) => None,
-            })
-            .collect::<Option<SmallVec<[RecordedNode; 1]>>>()?;
+                SemanticsFragment::Pending(_) => return None,
+            }
+        }
         Some(Self {
             surroundings: child.shared.map_or_else(
                 || Rc::new(Surroundings::of(child.above)),
@@ -475,7 +534,11 @@ impl SubtreeRecord {
         self.surroundings
             .stand_as(child.above, &self.reach, moved)
             .filter(|&holds| {
-                holds == Holds::Whole || self.nodes.iter().all(|node| node.facts.follows_clips)
+                // Each node is cut by itself, so with many of them it is less to walk down to where
+                // they part, and to take in runs those no edge cuts.
+                holds == Holds::Whole
+                    || self.nodes.len() < FEWEST
+                        && self.nodes.iter().all(|node| node.facts.follows_clips)
             })
     }
 
@@ -501,21 +564,9 @@ impl SubtreeRecord {
     ) -> Option<SemanticsFragments<'f>> {
         let mut nodes = Vec::with_capacity_in(self.nodes.len(), scratch);
         for node in &self.nodes {
-            let (id, kept) = node.find(arena)?;
-            let window = at + node.space;
-            let in_arena = kept.rect().translate_offset(window);
-            let recorded = node.rect.translate_offset(at);
-            let is_cut_anew = node.facts.follows_clips && !edges_meet(&in_arena, &recorded);
-            nodes.push(SemanticsFragment::Formed(SemanticsChild::Kept(KeptNode {
-                id,
-                identity: node.identity,
-                window,
-                origin: kept.origin(),
-                rect: if is_cut_anew { recorded } else { in_arena },
-                reveal_rect: kept.reveal_rect().translate_offset(window),
-                is_cut_anew,
-                facts: node.facts.clone(),
-            })));
+            nodes.push(SemanticsFragment::Formed(SemanticsChild::Kept(
+                node.kept_at(at, arena)?,
+            )));
         }
         Some(SemanticsFragments {
             nodes,
@@ -584,6 +635,8 @@ pub(in crate::pipeline::owner) struct KeptSubtrees {
     records: FxHashMap<RenderId, SubtreeRecord>,
     /// Of the nodes a layout went through that say nothing of themselves.
     arrangements: FxHashMap<RenderId, Arrangement>,
+    /// The children of a node with many, by the node, as its last walk took them together.
+    runs: FxHashMap<RenderId, Runs>,
     /// The arena holds what the last pass assembled, and every change since is marked.
     describe_the_tree: bool,
 }
@@ -593,6 +646,7 @@ impl KeptSubtrees {
     pub(in crate::pipeline::owner) fn clear(&mut self) {
         self.records.clear();
         self.arrangements.clear();
+        self.runs.clear();
         self.describe_the_tree = false;
     }
 
@@ -605,6 +659,7 @@ impl KeptSubtrees {
     pub(in crate::pipeline::owner) fn evict(&mut self, removed: &SlotSet<RenderId>) {
         evict_records(&mut self.records, removed, |_, _| {});
         evict_records(&mut self.arrangements, removed, |_, _| {});
+        evict_records(&mut self.runs, removed, |_, _| {});
     }
 
     /// The record of `child`, whatever became of it since.
@@ -615,6 +670,12 @@ impl KeptSubtrees {
     /// How `id` held its children when a pass last came to it, where that is known.
     pub(super) fn arrangement(&self, id: RenderId) -> Option<&Arrangement> {
         self.arrangements.get(&id)
+    }
+
+    /// The runs of `id`'s children, where a pass that walked it made any and nothing in it was marked
+    /// since but for this pass.
+    pub(super) fn runs(&self, id: RenderId) -> Option<&Runs> {
+        self.runs.get(&id)
     }
 
     /// Which node of `arena` the one `source` forms in `child` was, and what the record has on its
@@ -666,7 +727,7 @@ impl KeptSubtrees {
                 standing.push((id, record));
             }
         }
-        if !self.records.is_empty() || !self.arrangements.is_empty() {
+        if !self.records.is_empty() || !self.arrangements.is_empty() || !self.runs.is_empty() {
             for id in regions
                 .visited
                 .as_slice()
@@ -676,12 +737,15 @@ impl KeptSubtrees {
             {
                 self.records.remove(&id);
                 self.arrangements.remove(&id);
+                self.runs.remove(&id);
             }
         }
         self.records.extend(standing);
         self.arrangements.extend(arranged);
         let noted = std::mem::replace(&mut regions.arranged, Vec::new_in(regions.built));
         self.arrangements.extend(noted);
+        let runs = std::mem::replace(&mut regions.runs, Vec::new_in(regions.built));
+        self.runs.extend(runs);
         let staged = std::mem::replace(&mut regions.staged, Vec::new_in(regions.built));
         self.records
             .extend(staged.into_iter().filter_map(|(id, mut record)| {

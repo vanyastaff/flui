@@ -6,7 +6,8 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use flui_painting::glyphs::{
-    FaceKey, FontRasterizer, GlyphContent, GlyphImage, GlyphKey, GlyphRasterizer, SubpixelBin,
+    FaceKey, FieldFineness, FontRasterizer, GlyphContent, GlyphImage, GlyphKey, GlyphRasterizer,
+    SubpixelBin,
 };
 use rustc_hash::FxHashMap;
 
@@ -206,6 +207,61 @@ fn a_device_oversized_glyph_is_asked_for_again() {
         );
         assert_eq!(atlas.slot(0).map(|slot| slot.size), Some([1, 1]));
     }
+}
+
+/// Letters as fields twice as fine, or canonical where asked for a compact one.
+struct ThinLetters(u32);
+
+impl GlyphRasterizer for ThinLetters {
+    type Key = u32;
+
+    fn rasterize(&mut self, key: u32) -> Option<GlyphImage> {
+        let content = GlyphContent::Msdf(FieldFineness::Twice);
+        Scripted::new(content, |_| Some([2 * self.0; 2])).rasterize(key)
+    }
+
+    fn rasterize_compact(&mut self, key: u32) -> Option<GlyphImage> {
+        let content = GlyphContent::Msdf(FieldFineness::Once);
+        Scripted::new(content, |_| Some([self.0; 2])).rasterize(key)
+    }
+}
+
+/// No letter stays missing for the finer fields of others: once one finds no room, the window owes a frame, and
+/// in it every field is canonical, for which the page has room (ADR-0620 §3).
+///
+/// Red-check: a page without room keeps the finer fields it has
+/// ```diff
+/// src/resources/glyph_atlas.rs
+/// -            self.fields = Fields::Starved;
+/// +            self.fields = Fields::Crowded;
+/// ```
+#[test]
+fn a_page_without_room_for_finer_fields_holds_every_letter_as_a_canonical_one() {
+    let mut atlas = atlas(1024, ThinLetters(56));
+    // Room for 64 finer ones of 114 texels with their borders, and for 256 canonical ones of 58.
+    let letters = 0..200;
+    let mut frames = 0;
+    let finer = loop {
+        let finer: Vec<_> = (letters.clone())
+            .filter_map(|key| atlas.slot(key))
+            .map(|slot| slot.kind.is_finer())
+            .collect();
+        atlas.next_draw();
+        frames += 1;
+        assert!(frames > 1 || (finer[0] && finer.len() < letters.len()));
+        if !atlas.owes_repaint() {
+            break finer;
+        }
+        assert!(frames < 3, "one more frame shows them all");
+    };
+    assert_eq!(
+        finer.len(),
+        letters.len(),
+        "every letter is shown after {frames} frames"
+    );
+    assert!(!finer.contains(&true), "as a canonical field");
+    atlas.reset();
+    assert!(atlas.slot(0).is_some_and(|slot| slot.kind.is_finer()));
 }
 
 /// A page that grows to its largest keeps each glyph where it is, asks the

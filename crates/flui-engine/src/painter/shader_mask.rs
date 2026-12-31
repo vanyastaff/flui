@@ -49,7 +49,7 @@ impl FramePainter {
         if !supported_mask_shader(shader) {
             return Err(crate::Error::UnsupportedMaskShader);
         }
-        if self.compositor.depth() >= 64 {
+        if self.compositor.nested() >= 64 {
             self.current_segment
                 .budget
                 .record_error(RecordError::Limit {

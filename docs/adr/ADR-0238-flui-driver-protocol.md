@@ -59,7 +59,7 @@
 
 Three stacks drive FLUI apps and none of them composes with the others:
 
-- `tools/desktop-mcp` observes any Windows app from outside, through MCP;
+- `tools/desktop-mcp`, since deleted, observes any Windows app from outside, through MCP;
 - the devtools agent serves one app's semantics from inside it (`windows`, `read`, `act`,
   `motion`);
 - the [xtask device drivers](https://github.com/vanyastaff/flui/blob/e8a42673ad23a2e88614940a266cd01224dcb25f/tools/xtask/src/device.rs) each hand-roll their input, their result channel and their verdict
@@ -216,8 +216,11 @@ API, a CLI and MCP.
       a type over the methods and no method of a running app; the steps reproduce what it found, not the
       seed. `flui drive explore` runs it over a project's application, and `flui run --agent` serves it as
       `app.explore`, a method of the run as `app.reload` is (ADR-0401), over processes of its own.
-      Both audit every screen the search comes by (`Explore::audits`) and tell each kind of defect once, with
+      Both audit every screen the search comes by (`Explore::audits`), each different one with text of twice its
+      size too (`Explore::at_larger_text`), and tell each kind of defect once, with
       its element and the shortest way there. A defect is no failure: it ends no search and changes no verdict.
+      To set the size of text is a step like any other, so the way to what it breaks is replayed and shortened, and
+      a test written of it, without a rule of its own.
       `app.check` is an exploration that measures too: it answers one report with a score, and what is new
       since an earlier check of the run, and `flui check` prints that report for a person.
     - `layout.*`: exact facts of what a frame draws and by whose doing it stands there (ADR-0582); a
@@ -239,8 +242,8 @@ API, a CLI and MCP.
     - Baseline review, HTML, JUnit and SARIF reports, device lifecycle and flake triage are
       driver methods.
     - A dependency test refuses network clients other than the ChromeDriver fetch.
-13. **`tools/desktop-mcp` is retired.** It is not generalized: its OS input safety rules,
-    worker model, UIA backend and error mapping move into `flui-driver`'s Windows lane, and FLUI
+13. **`tools/desktop-mcp` is deleted.** It was not generalized: its OS input safety rules,
+    worker model, UIA backend and error mapping moved into `flui-driver`'s Windows lane, and FLUI
     drives FLUI apps only.
 
 ## Consequences

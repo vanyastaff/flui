@@ -22,7 +22,8 @@ use windows::Win32::Networking::WinHttp::{
     WINHTTP_CALLBACK_STATUS_SENDING_REQUEST, WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE,
     WINHTTP_DISABLE_COOKIES, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_ASYNC,
     WINHTTP_FLAG_ESCAPE_DISABLE, WINHTTP_FLAG_ESCAPE_DISABLE_QUERY, WINHTTP_FLAG_SECURE,
-    WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_OPTION_CONTEXT_VALUE, WINHTTP_OPTION_DISABLE_FEATURE,
+    WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_OPTION_CLIENT_CERT_CONTEXT,
+    WINHTTP_OPTION_CONTEXT_VALUE, WINHTTP_OPTION_DISABLE_FEATURE,
     WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL, WINHTTP_OPTION_HTTP_PROTOCOL_USED,
     WINHTTP_OPTION_MAX_CONNS_PER_SERVER, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
     WINHTTP_PROTOCOL_FLAG_HTTP2, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_RAW_HEADERS_CRLF,
@@ -224,7 +225,13 @@ impl Stack for Sessions {
             buffer: ReadBuffer::new(),
         });
         let context = Arc::as_ptr(&exchange) as usize;
-        if let Err(failed) = sends_as_asked(raw).and_then(|()| register(raw, context)) {
+        let set_up = sends_as_asked(raw).and_then(|()| {
+            if request.url.is_secure() {
+                has_no_client_certificate(raw)?;
+            }
+            register(raw, context)
+        });
+        if let Err(failed) = set_up {
             // No callback is registered, so none hears the close.
             close(raw as usize);
             return Err(wire::refused(failed));
@@ -253,6 +260,26 @@ fn sends_as_asked(request: *mut core::ffi::c_void) -> Result<(), u32> {
     let level = |level| set(request, WINHTTP_OPTION_AUTOLOGON_POLICY, level);
     level(WINHTTP_AUTOLOGON_SECURITY_LEVEL_PROXY_ONLY)
         .or_else(|_| level(WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH))
+}
+
+/// Tells `request` that the client has no certificate of its own.
+///
+/// A server may ask for one and answer without it. WinHTTP that was not told
+/// ends such a request with `ERROR_WINHTTP_CLIENT_AUTH_CERT_NEEDED` instead
+/// of sending it; told, it goes on, and the server decides, as on every other
+/// host.
+fn has_no_client_certificate(request: *mut core::ffi::c_void) -> Result<(), u32> {
+    // `WINHTTP_NO_CLIENT_CERT_CONTEXT` is a null of no length.
+    // SAFETY: `request` is the open request handle; the option takes a null
+    // context for a client without a certificate.
+    unsafe {
+        WinHttpSetOption(
+            Some(request.cast_const()),
+            WINHTTP_OPTION_CLIENT_CERT_CONTEXT,
+            None,
+        )
+    }
+    .map_err(|error| code(&error))
 }
 
 /// Points `request`'s notifications at the callback with `context`; the

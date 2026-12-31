@@ -7,6 +7,13 @@ use web_time::Instant;
 
 use crate::error::log_contained;
 
+/// How long a device request may go unanswered before its attempt fails: a
+/// driver that hangs inside the request would otherwise hold the device lost
+/// with no attempt counted. Its worker is left to end on its own; the next
+/// attempt starts another. Past what a driver takes after a reset (hundreds
+/// of milliseconds), short of what a user waits for a frozen window.
+pub(crate) const DEVICE_REQUEST_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// The identity of one device request an executor started.
 ///
 /// Minted by the executor, once per request, and never reissued: a backend

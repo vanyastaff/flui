@@ -121,9 +121,52 @@ impl Refused {
     }
 }
 
+/// The attempts still to ask and why each asked one failed: one probe's walk over the backends,
+/// whichever threads its steps run on.
+#[derive(Debug)]
+pub(crate) struct Walk {
+    left: std::collections::VecDeque<Attempt>,
+    failures: Vec<BackendFailure>,
+}
+
+impl Walk {
+    pub(crate) fn over(attempts: &[Attempt]) -> Self {
+        Self {
+            left: attempts.iter().copied().collect(),
+            failures: Vec::with_capacity(attempts.len()),
+        }
+    }
+
+    /// The next backend to ask; `None` once every one refused.
+    pub(crate) fn next_attempt(&mut self) -> Option<Attempt> {
+        self.left.pop_front()
+    }
+
+    /// Record and log why `attempt` gave no device.
+    pub(crate) fn refused(&mut self, attempt: Attempt, Refused { reason, detail }: Refused) {
+        tracing::warn!(
+            backend.public = %attempt.backend,
+            reason.public = %reason,
+            detail.public = %detail,
+            "GPU backend unavailable"
+        );
+        self.failures.push(BackendFailure {
+            backend: attempt.backend,
+            reason,
+            detail,
+        });
+    }
+
+    /// Why each backend asked so far gave no device.
+    pub(crate) fn into_failures(self) -> Vec<BackendFailure> {
+        self.failures
+    }
+}
+
 /// The first of `attempts` that `try_one` gets a device from, with the
 /// backend it ran on, or why each failed: `try_one` answers an attempt with
 /// its device, or with the step that refused it.
+#[cfg(any(target_arch = "wasm32", test))]
 pub(crate) async fn first_answering<T, F, Fut>(
     attempts: &[Attempt],
     mut try_one: F,
@@ -132,26 +175,14 @@ where
     F: FnMut(Attempt) -> Fut,
     Fut: std::future::Future<Output = Result<T, Refused>>,
 {
-    let mut failures = Vec::with_capacity(attempts.len());
-    for attempt in attempts {
-        match try_one(*attempt).await {
+    let mut walk = Walk::over(attempts);
+    while let Some(attempt) = walk.next_attempt() {
+        match try_one(attempt).await {
             Ok(device) => return Ok((attempt.backend, device)),
-            Err(Refused { reason, detail }) => {
-                tracing::warn!(
-                    backend.public = %attempt.backend,
-                    reason.public = %reason,
-                    detail.public = %detail,
-                    "GPU backend unavailable"
-                );
-                failures.push(BackendFailure {
-                    backend: attempt.backend,
-                    reason,
-                    detail,
-                });
-            }
+            Err(refused) => walk.refused(attempt, refused),
         }
     }
-    Err(failures)
+    Err(walk.into_failures())
 }
 
 /// The attempts of `order` that `forced` allows: all of them when nothing is
