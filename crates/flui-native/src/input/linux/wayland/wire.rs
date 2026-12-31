@@ -942,6 +942,7 @@ impl SeatAssembly {
         for tool in &mut self.tools {
             if tool.surface == Some(surface) {
                 tool.surface = None;
+                tool.sensors = RawSensors::default();
             }
         }
         self.pinches.retain(|pinch| pinch.surface != surface);
@@ -1422,7 +1423,9 @@ impl SeatAssembly {
             return;
         };
         if frame.left {
-            self.tool_state(device).surface = None;
+            let state = self.tool_state(device);
+            state.surface = None;
+            state.sensors = RawSensors::default();
         }
         let reading = |action| {
             NativeReading::new(TOOL, kind, action, time.reading_time())

@@ -448,6 +448,18 @@ impl MacInputState {
         self.contacts.press_origin(press).is_some()
     }
 
+    /// The window resigned key: cancel every contact and gesture on `surface`
+    /// with [`NativeCancel::FocusLost`] and reset stale native input state.
+    pub(super) fn focus_lost(&mut self, surface: NativeSurface) -> Vec<PlatformInput> {
+        let time = EventTime::from_nanos(crate::input::event_timestamp_ns());
+        self.scrolling.cancel_surface(surface);
+        self.control_click.forget(surface);
+        self.resting = crate::input::apple::resting::RestingFingers::default();
+        self.force.reset();
+        self.pressed_as = crate::input::keys::PressedAs::default();
+        (self.contacts).cancel_surface(surface, time, NativeCancel::FocusLost)
+    }
+
     /// `surface` goes away: what is held or touched on it ends as cancelled, at the event being
     /// handled.
     pub(super) fn cancel_surface(&mut self, surface: NativeSurface) -> Vec<PlatformInput> {

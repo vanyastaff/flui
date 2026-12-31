@@ -209,6 +209,15 @@ impl ViewInput for ViewInputs {
         }
     }
 
+    fn focus_lost(&self, view: &ContentView<'_>) {
+        let surface = NativeSurface::default();
+        self.held.borrow_mut().closed(surface);
+        let ended = self.state.borrow_mut().focus_lost(surface);
+        for input in ended {
+            view.dispatch_input(input);
+        }
+    }
+
     fn popup_closed(&self, view: &ContentView<'_>, id: PopupId) {
         self.held.borrow_mut().closed(surface_of(id));
         let ended = self.state.borrow_mut().cancel_surface(surface_of(id));

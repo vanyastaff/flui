@@ -433,6 +433,9 @@ impl MacOSWindow {
         self.text_key_window_changed();
         // The user went to another window, or another application.
         super::popups::pressed_outside_popups(&self.registry);
+        // Cancel open contacts, trackpad gestures, and held stylus/key state on
+        // the window surface before the grab and snapshot update.
+        self.view.content().focus_lost();
         // A grab ends with the focus, before the snapshot says so.
         self.let_pointer_go();
         self.publish_state();

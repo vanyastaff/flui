@@ -319,8 +319,15 @@ fn register_hover_events(
         registration.listen(
             canvas.as_ref(),
             kind,
-            Rc::new(move |_: web_sys::Event| {
-                delivery.report_hover(hovered);
+            Rc::new(move |event: web_sys::Event| {
+                // Only mouse hover transitions update window hover; touch
+                // pointerenter/pointerleave must not wipe active mouse hover.
+                let Some(pe) = event.dyn_ref::<web_sys::PointerEvent>() else {
+                    return;
+                };
+                if pe.pointer_type() == "mouse" {
+                    delivery.report_hover(hovered);
+                }
             }),
         )?;
     }

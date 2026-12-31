@@ -1384,3 +1384,59 @@ fn overlapping_or_cross_surface_touchpad_gestures_cancel_prior_surface() {
         );
     }
 }
+
+#[test]
+fn tool_sensors_reset_on_proximity_out_and_surface_gone() {
+    let mut assembly = seated();
+    let mut send = |ms: u32, event| {
+        assembly.assemble(SeatWire {
+            time: at(ms),
+            event,
+        })
+    };
+
+    // Enter proximity, apply pressure, then leave proximity without Pressure(0).
+    let _ = send(1, eraser(ToolWire::ProximityIn { surface: WINDOW }));
+    let _ = send(1, eraser(ToolWire::Motion { x: 10.0, y: 10.0 }));
+    let _ = send(1, eraser(ToolWire::Pressure(49_152)));
+    let _ = send(1, eraser(ToolWire::Frame));
+    let _ = send(2, eraser(ToolWire::ProximityOut));
+    let _ = send(2, eraser(ToolWire::Frame));
+
+    // Re-enter proximity hovering without any new pressure event: sensors must be cleared.
+    let _ = send(3, eraser(ToolWire::ProximityIn { surface: WINDOW }));
+    let _ = send(3, eraser(ToolWire::Motion { x: 20.0, y: 20.0 }));
+    let reenter = send(3, eraser(ToolWire::Frame));
+    let has_stale_pressure = reenter.iter().any(|r| {
+        matches!(
+            r,
+            Routed::To(_, PlatformInput::Pointer(PointerEvent::Move(m)))
+                if m.current().pressure.is_some()
+        )
+    });
+    assert!(
+        !has_stale_pressure,
+        "re-entering proximity after ProximityOut must not carry stale pressure"
+    );
+
+    // Apply pressure again, then close the surface without ProximityOut.
+    let _ = send(4, eraser(ToolWire::Pressure(49_152)));
+    let _ = send(4, eraser(ToolWire::Frame));
+    let _ = send(5, SeatEvent::SurfaceGone(WINDOW));
+
+    // Re-enter proximity on OTHER without a new pressure event: sensors must be cleared.
+    let _ = send(6, eraser(ToolWire::ProximityIn { surface: OTHER }));
+    let _ = send(6, eraser(ToolWire::Motion { x: 30.0, y: 30.0 }));
+    let after_gone = send(6, eraser(ToolWire::Frame));
+    let has_stale_after_gone = after_gone.iter().any(|r| {
+        matches!(
+            r,
+            Routed::To(_, PlatformInput::Pointer(PointerEvent::Move(m)))
+                if m.current().pressure.is_some()
+        )
+    });
+    assert!(
+        !has_stale_after_gone,
+        "re-entering proximity after SurfaceGone must not carry stale pressure"
+    );
+}

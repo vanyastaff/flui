@@ -1330,6 +1330,21 @@ impl FluiView {
             }
             let events = self.ivars().input.borrow_mut().touch(&touch, phase, event);
             for event in events {
+                match &event {
+                    PlatformInput::Pointer(PointerEvent::Enter(signal))
+                        if signal.pointer.kind
+                            == flui_platform::input::pointer::PointerKind::Mouse =>
+                    {
+                        self.delivery().report_hover(true);
+                    }
+                    PlatformInput::Pointer(PointerEvent::Leave(signal))
+                        if signal.pointer.kind
+                            == flui_platform::input::pointer::PointerKind::Mouse =>
+                    {
+                        self.delivery().report_hover(false);
+                    }
+                    _ => {}
+                }
                 let up = match &event {
                     PlatformInput::Pointer(PointerEvent::Up(up)) => up.press(),
                     _ => None,
@@ -1374,6 +1389,21 @@ impl FluiView {
             for event in events {
                 if self.window().is_none() {
                     break;
+                }
+                match &event {
+                    PlatformInput::Pointer(PointerEvent::Enter(signal))
+                        if signal.pointer.kind
+                            == flui_platform::input::pointer::PointerKind::Mouse =>
+                    {
+                        self.delivery().report_hover(true);
+                    }
+                    PlatformInput::Pointer(PointerEvent::Leave(signal))
+                        if signal.pointer.kind
+                            == flui_platform::input::pointer::PointerKind::Mouse =>
+                    {
+                        self.delivery().report_hover(false);
+                    }
+                    _ => {}
                 }
                 any |= self.delivery().dispatch_input(event).default_prevented;
             }
