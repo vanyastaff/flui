@@ -8,6 +8,7 @@ use flui_driver::Error;
 use flui_driver::protocol::act::JournalSpan;
 use flui_driver::protocol::events::{Event, FrameEvent, FrameRaster, GapEvent, InputEvent};
 use flui_driver::protocol::input::{DeviceClass, InputKind, JournalEntry};
+use flui_driver::protocol::perf::BudgetSource;
 use flui_driver::protocol::timeline::{
     FrameFact, FrameFactKind, TimedSpan, Timeline, TimelineJournal, WorkEntry, WorkKind,
     WorkSubject,
@@ -146,6 +147,7 @@ fn a_saved_time_line_reads_back_as_it_was_written() {
     assert_eq!(opened.window(), read.window());
     assert_eq!(opened.origin_us(), read.origin_us());
     assert_eq!((opened.dropped(), opened.untold()), (6, 3));
+    assert_eq!(opened.budget_us(), (16_667.0, BudgetSource::Display));
 
     // The fixture holds what the sheet shows of a frame.
     let first = &segments(&read)[0];
