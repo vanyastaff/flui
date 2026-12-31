@@ -39,7 +39,7 @@ struct Desktop {
     seen: Rc<RefCell<Vec<DragDropEvent>>>,
     /// How the last drag [`Desktop::start`]ed ended, as its source was told.
     ended: Rc<Cell<Option<OsDragEnd>>>,
-    _owner: flui_native::OwnerPlatform,
+    owner: flui_native::OwnerPlatform,
 }
 
 fn desktop(accept: Option<TransferActions>) -> Desktop {
@@ -83,7 +83,7 @@ fn desktop(accept: Option<TransferActions>) -> Desktop {
         window,
         seen,
         ended: Rc::default(),
-        _owner: owner,
+        owner,
     }
 }
 
@@ -380,6 +380,79 @@ fn a_concluded_drop_retires_its_provider_outside_the_double() {
     );
 }
 
+fn concluding_a_hovering_offer_clears_hover_and_prevents_stale_drop() {
+    let desktop = desktop(Some(COPY));
+    desktop.start(Box::new(|_| {
+        Ok(TransferPayload::Text("payload".to_owned()))
+    }));
+    desktop.hover();
+    let offer = desktop.offer();
+    desktop.seen.borrow_mut().clear();
+
+    desktop
+        .transfer
+        .conclude_drop(offer, DropConclusion::Failed);
+    // Late feedback on the retired offer must be ignored.
+    desktop
+        .transfer
+        .update_drop_feedback(offer, DropFeedback { accept: Some(COPY) });
+
+    desktop
+        .dnd
+        .hover(desktop.window.id(), Point::new(20.0, 20.0))
+        .expect("session stays active until drop/cancel");
+    assert!(
+        desktop.seen.borrow().is_empty(),
+        "hovering after conclude_drop must emit no events for the retired offer: {:?}",
+        desktop.seen.borrow()
+    );
+    assert_eq!(
+        desktop.dnd.drop_here(),
+        Ok(None),
+        "dropping after concluding a hovering offer must cancel instead of dropping the retired offer"
+    );
+    assert!(
+        desktop.seen.borrow().is_empty(),
+        "cancelling after conclude_drop must emit neither Dropped nor Exited for the retired offer: {:?}",
+        desktop.seen.borrow()
+    );
+    assert!(
+        !desktop.dnd.is_active(),
+        "cancelled drag session must end cleanly without wedging"
+    );
+
+    // Also verify moving to a second window after concluding a hovering offer emits no Exited
+    // for the retired offer on the first window.
+    let second = desktop
+        .owner
+        .open_window(
+            WindowOptions::default(),
+            flui_testing::window_handler::RecordingWindowHandler::new(),
+        )
+        .expect("second window")
+        .try_ready()
+        .expect("ready");
+    desktop.start(Box::new(|_| {
+        Ok(TransferPayload::Text("payload".to_owned()))
+    }));
+    desktop.hover();
+    let second_offer = desktop.offer();
+    desktop.seen.borrow_mut().clear();
+    desktop
+        .transfer
+        .conclude_drop(second_offer, DropConclusion::Failed);
+    desktop
+        .dnd
+        .hover(second.id(), Point::new(5.0, 5.0))
+        .expect("hover second window");
+    assert!(
+        desktop.seen.borrow().is_empty(),
+        "leaving a concluded offer for another window must emit no Exited on the first window: {:?}",
+        desktop.seen.borrow()
+    );
+    desktop.dnd.cancel();
+}
+
 #[test]
 fn headless_drag_contracts() {
     crate::run_table(
@@ -408,6 +481,10 @@ fn headless_drag_contracts() {
             (
                 "a_request_from_a_press_the_window_does_not_hold_is_refused",
                 a_request_from_a_press_the_window_does_not_hold_is_refused,
+            ),
+            (
+                "concluding_a_hovering_offer_clears_hover_and_prevents_stale_drop",
+                concluding_a_hovering_offer_clears_hover_and_prevents_stale_drop,
             ),
         ],
     );

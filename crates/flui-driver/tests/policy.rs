@@ -2029,3 +2029,112 @@ fn a_method_whose_authority_was_not_granted_never_reaches_the_app() {
         );
     }
 }
+
+#[test]
+fn composed_type_text_and_press_keys_refuse_unsupported_policy_before_focusing() {
+    let asked: Arc<CrossThreadMutex<Vec<String>>> = Arc::new(CrossThreadMutex::new(Vec::new()));
+    let log = Arc::clone(&asked);
+    let agent = ScriptedAgent::start(
+        &[
+            "element.locate",
+            "element.actionability",
+            "element.perform_action",
+            "input.inject",
+        ],
+        Box::new(move |method, _| {
+            log.lock().push(method.to_owned());
+            match method {
+                "element.locate" => Reply::Result(json!({
+                    "matches": [{
+                        "element": "w1/e1",
+                        "revision": 1,
+                        "node": {
+                            "id": "e1",
+                            "role": "text_field",
+                            "native_role": "TextField",
+                            "name": "name"
+                        }
+                    }],
+                    "omitted": 0
+                })),
+                "element.actionability" => Reply::Result(json!({
+                    "attached": true,
+                    "rect": { "x": 10.0, "y": 10.0, "width": 100.0, "height": 30.0 },
+                    "visible": true,
+                    "stable": true,
+                    "enabled": true,
+                    "receives": true,
+                    "focus": "elsewhere",
+                    "editable": true,
+                    "point": { "x": 60.0, "y": 25.0 },
+                    "revision": 1
+                })),
+                "element.perform_action" => Reply::Result(json!({
+                    "via": "semantic",
+                    "effect": { "kind": "ran" }
+                })),
+                _ => Reply::Result(json!({})),
+            }
+        }),
+    )
+    .expect("scripted agent");
+
+    let mut driver = Driver::attach(&agent.endpoint(), agent.token(), Duration::from_secs(10))
+        .expect("attach driver");
+
+    let mut type_params = TypeTextParams::new(Locator::identifier("name"), "hello");
+    type_params.options.via = Some(InputPolicy::require(InputPath::Semantic));
+    let refused_type = driver
+        .call::<method::ElementTypeText>(type_params)
+        .expect_err("type_text cannot run semantically");
+    assert!(
+        matches!(
+            &refused_type,
+            Error::NotSupported {
+                capability: Some(cap),
+                ..
+            } if cap == "semantic_input"
+        ),
+        "expected NotSupported(semantic_input), got {refused_type:?}"
+    );
+
+    let mut keys_sem = PressKeysParams::on(Locator::identifier("name"), ["Enter"]);
+    keys_sem.options.via = Some(InputPolicy::require(InputPath::Semantic));
+    let refused_keys_sem = driver
+        .call::<method::ElementPressKeys>(keys_sem)
+        .expect_err("press_keys cannot run semantically");
+    assert!(
+        matches!(
+            &refused_keys_sem,
+            Error::NotSupported {
+                capability: Some(cap),
+                ..
+            } if cap == "semantic_input"
+        ),
+        "expected NotSupported(semantic_input), got {refused_keys_sem:?}"
+    );
+
+    let mut keys_os = PressKeysParams::on(Locator::identifier("name"), ["Enter"]);
+    keys_os.options.via = Some(InputPolicy::require(InputPath::Os));
+    let refused_keys_os = driver
+        .call::<method::ElementPressKeys>(keys_os)
+        .expect_err("press_keys requires an OS lane");
+    assert!(
+        matches!(
+            &refused_keys_os,
+            Error::NotSupported {
+                capability: Some(cap),
+                ..
+            } if cap == "os_input"
+        ),
+        "expected NotSupported(os_input), got {refused_keys_os:?}"
+    );
+
+    let calls = asked.lock().clone();
+    assert!(
+        !calls.iter().any(|m| m == "element.perform_action"
+            || m == "element.locate"
+            || m == "element.actionability"),
+        "unsupported InputPolicy must fail before locating or focusing elements, but agent heard: {calls:?}"
+    );
+}

@@ -275,33 +275,59 @@ pub(crate) fn text(
     end: i32,
     room: u32,
 ) -> Result<Vec<u16>, Hresult> {
-    let end = if end == -1 {
-        acp(session.document_len())
-    } else {
-        end
-    };
+    let doc_len = acp(session.document_len());
+    let end = if end == -1 { doc_len } else { end };
+    let _ = range(start, end)?;
+    if end > doc_len {
+        return Err(Hresult::TS_E_INVALIDPOS);
+    }
     let room = i32::try_from(room).unwrap_or(i32::MAX);
     let capped = end.min(start.saturating_add(room));
-    let text = match session.text(range(start, capped)?) {
-        Ok(text) => text,
+    match session.text(range(start, capped)?) {
+        Ok(text) => Ok(text.encode_utf16().collect()),
         Err(TextStoreError::Offset(OffsetError::SplitsSurrogatePair(split)))
-            if capped < end && offset(capped).is_ok_and(|cap| cap.get() == split) =>
+            if start < capped && offset(start).is_ok_and(|s| s.get() == split) =>
+        {
+            // A caller continuing from a 1-unit read at a surrogate pair starts on
+            // the low surrogate (`start == split > 0`). Read from `start - 1` and
+            // drop the leading high surrogate, also handling a cap that splits a
+            // later pair.
+            let read_start = start - 1;
+            match session.text(range(read_start, capped)?) {
+                Ok(slice) => Ok(slice.encode_utf16().skip(1).collect()),
+                Err(TextStoreError::Offset(OffsetError::SplitsSurrogatePair(end_split)))
+                    if capped < end && offset(capped).is_ok_and(|cap| cap.get() == end_split) =>
+                {
+                    // `start` is the low surrogate of pair 1, so `start + 1` is a valid scalar
+                    // boundary and any later split offset `end_split` satisfies `capped - 1 > start`.
+                    let slice = session
+                        .text(range(read_start, capped - 1)?)
+                        .map_err(store_error)?;
+                    Ok(slice.encode_utf16().skip(1).collect())
+                }
+                Err(error) => Err(store_error(error)),
+            }
+        }
+        Err(TextStoreError::Offset(OffsetError::SplitsSurrogatePair(split)))
+            if start < capped
+                && capped < end
+                && offset(capped).is_ok_and(|cap| cap.get() == split) =>
         {
             if capped - 1 > start {
-                session
+                let text = session
                     .text(range(start, capped - 1)?)
-                    .map_err(store_error)?
+                    .map_err(store_error)?;
+                Ok(text.encode_utf16().collect())
             } else {
                 // Room for one unit, and the pair starts at `start`.
                 let pair = session
                     .text(range(start, capped.saturating_add(1))?)
                     .map_err(store_error)?;
-                return Ok(pair.encode_utf16().take(1).collect());
+                Ok(pair.encode_utf16().take(1).collect())
             }
         }
-        Err(error) => return Err(store_error(error)),
-    };
-    Ok(text.encode_utf16().collect())
+        Err(error) => Err(store_error(error)),
+    }
 }
 
 /// What `ITextStoreACP::GetText` returns for one query.

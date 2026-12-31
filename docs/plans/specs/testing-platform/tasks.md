@@ -79,10 +79,11 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
 
 ### TP3. `Tester` на `Connection`
 
-- **Осталось:** `tests/fixtures/acceptance_app/testing.rs` (ему нужны закрытие окна,
-  перезапуск приложения, чтение дерева виджетов и ввод через метод ввода, которых у `scenario`
-  нет) и собственный набор старого `Tester` `crates/flui-testing/tests/tester.rs`, который
-  уходит вместе с ним.
+- **Осталось:** `tests/fixtures/acceptance_app/testing.rs`: ему нужны убийство и перезапуск приложения
+  с тем же хранилищем и конец сессии, которых у `scenario` нет (закрытие окна, чтение дерева
+  виджетов и ввод через метод ввода есть), и собственный набор старого `Tester`
+  `crates/flui-testing/tests/tester.rs`, который уходит вместе с ним. Порядок:
+  [test-suite](../test-suite/tasks.md), TS16 и TS17.
 - **Проверка:** `rg '\.to_(exist|be_|have_)' crates packages src tests book`
   = 0; остальные строки проверки TP3 держат тесты в
   `crates/flui-testing/tests/tester_scenario.rs` и trybuild `scenario_ui`.
