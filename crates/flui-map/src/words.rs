@@ -269,7 +269,8 @@ impl Words {
             }
             shown.goes.is_none() || !is_done
         });
-        state.is_unfinished
+        state.placed.is_none()
+            || state.is_unfinished
             || (state.shown.iter()).any(|it| it.comes.is_some() || it.goes.is_some())
     }
 }
@@ -559,6 +560,11 @@ impl State {
         moment: &Moment,
         candidates: &mut Vec<Candidate<'t>>,
     ) {
+        // A letter is a third of its height wide at least: a street much shorter has no room.
+        let letters = name.says.chars().count() as f64;
+        if f64::from(name.length) * to_view.across.distance() < letters * size / 3.0 {
+            return;
+        }
         let begins = self.points.len();
         let corners = name.corners().map(|at| to_view.map(at));
         let [first, ..] = corners;
@@ -583,13 +589,7 @@ impl State {
             last = at;
         }
         let points = begins..self.points.len();
-        // A letter is a third of its height wide at least: a street much shorter has no room.
-        let letters = name.says.chars().count() as f64;
         let line = &self.points[points.clone()];
-        if far < letters * size / 3.0 {
-            self.points.truncate(begins);
-            return;
-        }
         let mut add = |far: f64, is_shown: bool, halved: u32| {
             candidates.push(Candidate {
                 layer,

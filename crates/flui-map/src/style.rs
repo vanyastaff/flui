@@ -217,7 +217,8 @@ impl MapLayer {
     /// Sets the words in `style`, but for its size and its colours, which are the layer's. Of words alone.
     #[must_use]
     pub fn set_in(mut self, style: TextStyle) -> Self {
-        self.lettering.style = style;
+        // Left in, a colour that is never drawn would make this another style.
+        self.lettering.style = style.with_fill(None);
         self
     }
 

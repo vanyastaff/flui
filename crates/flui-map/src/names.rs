@@ -24,6 +24,8 @@ pub(crate) struct Name {
     pub(crate) points: Box<[[f32; 2]]>,
     /// The least and the greatest of them.
     within: [[f32; 2]; 2],
+    /// How long its line is.
+    pub(crate) length: f32,
 }
 
 impl Name {
@@ -69,6 +71,7 @@ impl<'t> Names<'t> {
                 rank,
                 points: [point].into(),
                 within: [point, point],
+                length: 0.0,
             });
         }
     }
@@ -95,16 +98,21 @@ impl<'t> Names<'t> {
         for (says, street) in self.streets {
             after(street.pieces.iter().map(Vec::len).sum()).await;
             let says: Arc<str> = says.into();
-            names.extend(joined(street.pieces).into_iter().map(|line| Name {
-                says: Arc::clone(&says),
-                rank: street.rank,
-                within: line.iter().fold([line[0], line[0]], |[least, most], at| {
-                    [
-                        [least[0].min(at[0]), least[1].min(at[1])],
-                        [most[0].max(at[0]), most[1].max(at[1])],
-                    ]
-                }),
-                points: line.into(),
+            names.extend(joined(street.pieces).into_iter().map(|line| {
+                Name {
+                    says: Arc::clone(&says),
+                    rank: street.rank,
+                    within: line.iter().fold([line[0], line[0]], |[least, most], at| {
+                        [
+                            [least[0].min(at[0]), least[1].min(at[1])],
+                            [most[0].max(at[0]), most[1].max(at[1])],
+                        ]
+                    }),
+                    length: (line.windows(2))
+                        .map(|pair| (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]))
+                        .sum(),
+                    points: line.into(),
+                }
             }));
         }
         names.into()

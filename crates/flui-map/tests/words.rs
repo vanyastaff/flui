@@ -13,6 +13,7 @@ use flui_platform::testing::{ScriptedHttp, ScriptedResponse};
 use flui_sdk::animation::MotionOverride;
 use flui_sdk::geometry::{Offset, Rect};
 use flui_sdk::painting::styling::Color;
+use flui_sdk::painting::typography::TextStyle;
 use flui_testing::scenario::WindowSpec;
 
 use crate::common::tile_writer::{Feature, Is, Says, tile};
@@ -535,7 +536,7 @@ fn a_pan_shapes_none_of_many_words_again() {
 /// Red-check: the matrix of the words hears of the camera alone.
 /// ```diff
 /// src/sheet.rs
-/// -        let painted = (self.0.words.changed).listen_with_recovery(Rc::clone(&relay));
+/// -        let painted = self.0.words.changed.listen(Rc::clone(&listener));
 /// +        let painted = Subscription::inert();
 /// ```
 #[test]
@@ -646,4 +647,33 @@ fn words_go_round_the_world() {
         );
         assert_eq!(shown[0].color, INK);
     }
+}
+
+/// A face that comes while the map is at rest has the words shaped in it.
+///
+/// Red-check: nobody is asked to look again.
+/// ```diff
+/// src/words.rs
+/// -        state.placed.is_none()
+/// +        false
+/// ```
+#[test]
+fn a_font_that_comes_late_is_the_font_of_the_words() {
+    let style = || {
+        let probe = TextStyle::new().with_font_family("FLUI Probe Sans");
+        MapStyle::new(GROUND).layer(MapLayer::words("places", 14.0, INK).set_in(probe))
+    };
+    let places = vec![place("Almada", 1.0, [2048, 2048])];
+    let mut world = world(&[(0, 0, 0)], (places, vec![]), camera(0.0, 0.0, 1.0), style);
+    until(&mut world, &["Almada"]);
+    world.until_quiet();
+    let before = words(&mut world)[0].place.width();
+    world.t.platform().register_font(include_bytes!(
+        "../../flui-painting/assets/fonts/probe-sans-400.ttf"
+    ));
+    world.until("the word is in the other face", |world| {
+        let shown = words(world);
+        assert_eq!(shown.len(), 1);
+        (shown[0].place.width() - before).abs() > 1.0
+    });
 }
