@@ -32,13 +32,6 @@
 //! `ARCHITECTURE.md`; the cross-crate ones in ADR-0203, ADR-0205 and ADR-0206.
 
 #![forbid(unsafe_code)]
-#![cfg_attr(
-    test,
-    allow(
-        clippy::disallowed_methods,
-        reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-    )
-)]
 // Lint levels come from `[workspace.lints]` (Cargo.toml `[lints] workspace = true`).
 #![deny(missing_docs)]
 
@@ -72,6 +65,9 @@ mod regions;
 mod relation;
 mod role;
 mod route_change;
+#[cfg(test)]
+#[path = "../tests/run_alone.rs"]
+mod run_alone;
 mod stamped;
 mod states;
 mod text_content;

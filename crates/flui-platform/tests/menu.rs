@@ -306,9 +306,7 @@ fn a_comparison_that_panics_changes_nothing() {
     let before = ids(table.draw(&of(&[1, 2])).expect("ids left").entries());
     let changed = of(&[1, 3, 2]);
     fails.set(true);
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        table.draw(&changed).expect("ids left")
-    }));
+    let failed = flui_foundation::panic::catch(|| table.draw(&changed).expect("ids left"));
     fails.set(false);
     assert!(failed.is_err(), "the comparison failed");
     let again = ids(table.draw(&of(&[1, 2])).expect("ids left").entries());

@@ -170,9 +170,7 @@ pub fn out_of_range_controller_selection_reports_error_and_recovers() {
 }
 
 pub fn standalone_bar_rejects_an_out_of_range_selection() {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        two_tab_bar().current_index(2)
-    }));
+    let result = flui_sdk::foundation::panic::catch(|| two_tab_bar().current_index(2));
     assert!(
         result.is_err(),
         "a bar cannot publish a selection outside its items"
@@ -192,9 +190,9 @@ pub fn tab_controller_relays_keep_failure_custody() {
             seen.set(Some(recovery.has_failure()));
         }))
     };
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let unwound = flui_sdk::foundation::panic::catch(|| {
         controller.set_index(1).expect("no build is running");
-    }))
+    })
     .is_err();
     first.detach();
     relay.detach();

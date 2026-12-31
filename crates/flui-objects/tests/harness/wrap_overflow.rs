@@ -854,7 +854,7 @@ pub(super) fn harness_wrap_reports_the_number_of_hidden_children() {
     // A wake that panics leaves the change owed, and the layout it was told of stands.
     panics.set(1);
     change_wrap(&mut run, |wrap| wrap.with_max_runs(max_runs(1)));
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.try_pump()));
+    let failed = flui_foundation::panic::catch(|| run.try_pump());
     assert!(failed.is_err(), "the wake's panic reaches the caller");
     assert_eq!(wakes().len(), 5, "the panicking wake ran");
     assert!(
@@ -1683,7 +1683,7 @@ pub(super) fn harness_wrap_keeps_what_it_showed_after_a_layout_that_fails() {
         }
     })));
     change_wrap(&mut run, |wrap| wrap.with_max_runs(max_runs(1)));
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.try_pump()));
+    let failed = flui_foundation::panic::catch(|| run.try_pump());
     assert!(failed.is_err(), "the wake's panic reaches the caller");
     assert!(!armed.get(), "premise: the wake ran");
     assert_eq!((split.shown(), split.hidden()), (Some(3), Some(5)));

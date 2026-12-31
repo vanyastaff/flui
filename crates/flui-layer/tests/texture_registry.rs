@@ -105,18 +105,18 @@ pub(crate) fn a_panicking_wake_keeps_the_frame_pending() {
     let registry = TextureRegistry::new(Arc::new(|| std::panic::panic_any("wake")));
     let texture = registry.register().expect("id");
     for shade in [1_u8, 2] {
-        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let payload = flui_foundation::panic::catch(|| {
             texture.submit_frame(frame(shade));
-        }))
+        })
         .expect_err("the wake's panic propagates");
-        assert_eq!(payload.downcast_ref::<&str>(), Some(&"wake"));
+        assert_eq!(payload.payload().downcast_ref::<&str>(), Some(&"wake"));
         assert!(owed(&registry), "the frame is pending");
         let updates = registry.take_updates();
         assert_eq!(updates.frames.len(), 1);
         assert_eq!(pixels(&updates.frames[0].1), [shade, shade, shade, 255]);
     }
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(texture)))
-        .expect_err("the retirement's wake panics too");
+    let retired = flui_foundation::panic::catch(|| drop(texture));
+    assert!(retired.is_err(), "the retirement's wake panics too");
     assert!(owed(&registry), "the retirement is pending");
     assert_eq!(registry.take_updates().retired.len(), 1);
 }

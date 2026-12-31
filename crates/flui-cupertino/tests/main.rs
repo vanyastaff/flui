@@ -6,10 +6,6 @@
 //! `use crate::common;` -- a per-suite `mod common;` would load
 //! `tests/common/mod.rs` once per suite (`clippy::duplicate_mod`).
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
 mod common;
 
 #[path = "activity_indicator.rs"]

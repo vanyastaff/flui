@@ -595,15 +595,16 @@ pub fn harness_flex_hit_search_out_of_sequence_is_a_debug_assertion() {
         .with_size(Size::new(100.0, 10.0))
         .run_layout();
 
-    let outcome =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.hit_first(25.0, 5.0)));
+    let outcome = flui_foundation::panic::catch(|| run.hit_first(25.0, 5.0));
     if cfg!(debug_assertions) {
         let payload = outcome.expect_err("a debug build asserts against the order");
         let message = payload
+            .payload()
             .downcast_ref::<String>()
             .cloned()
             .or_else(|| {
                 payload
+                    .payload()
                     .downcast_ref::<&str>()
                     .map(|text| (*text).to_owned())
             })

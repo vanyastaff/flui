@@ -110,7 +110,7 @@ pub fn tapping_a_disabled_destination_does_not_fire_the_callback() {
 }
 
 fn assert_invalid_configuration_rejected(make_bar: impl FnOnce() -> NavigationBar) {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make_bar));
+    let result = flui_sdk::foundation::panic::catch(make_bar);
     assert!(
         result.is_err(),
         "invalid navigation configuration must fail in every profile"

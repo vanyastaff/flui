@@ -14,10 +14,6 @@
 //! decoration gives once in a process are in `decoration_warnings`. The crate
 //! keeps no process-global font state.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
 #[path = "along_a_line.rs"]
 mod along_a_line;
 #[path = "area_mesh.rs"]

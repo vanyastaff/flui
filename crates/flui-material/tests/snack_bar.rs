@@ -337,11 +337,14 @@ pub fn action_callback_panic_disables_the_button_and_fresh_action_progresses() {
     );
     let undo = find::button("UNDO");
     t.expect(&undo, enabled());
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_sdk::foundation::panic::catch(|| {
         t.tap(&undo);
-    }))
+    })
     .expect_err("the action panic must propagate");
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"action failed"));
+    assert_eq!(
+        failure.payload().downcast_ref::<&str>(),
+        Some(&"action failed")
+    );
     assert_eq!(calls.get(), 1);
 
     let mut forced = GestureOptions::default();
@@ -399,12 +402,12 @@ pub fn a_completion_panic_still_advances_the_accepted_snack_bar_queue() {
         .on_closed(move |_ctx, reason| recorded.set(Some(reason)));
     pump_ms(&mut t, 300);
     assert_eq!(snack_bar_material_count(&mut t), 1);
-    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let payload = flui_sdk::foundation::panic::catch(|| {
         handle.remove_current_snack_bar();
-    }))
+    })
     .expect_err("the completion failure must reach the caller");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&"first completion failed")
     );
     assert_eq!(first_calls.get(), 1);

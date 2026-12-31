@@ -11,6 +11,7 @@ use crate::accesskit_translation::resolve_role;
 use crate::configuration::SemanticsConfiguration;
 use crate::node::SemanticsNode;
 use crate::role::SemanticsRole;
+use crate::run_alone::RunAlone as _;
 
 fn render_id(index: u32) -> RenderId {
     RenderId::fixture(
@@ -653,7 +654,7 @@ fn disclosure_case(shape: Disclosure, expanded: bool) {
     f.owner
         .resolve_action(wire)
         .expect("the owner routes the wire request")
-        .invoke()
+        .run_alone()
         .expect("the call gives no arguments");
 
     let platform = |action| accesskit::ActionRequest {
@@ -667,7 +668,7 @@ fn disclosure_case(shape: Disclosure, expanded: bool) {
     f.owner
         .resolve_action(translated)
         .expect("the owner routes the platform request")
-        .invoke()
+        .run_alone()
         .expect("the call gives no arguments");
     assert_eq!(*received.borrow(), [reaches, reaches]);
 
@@ -712,7 +713,7 @@ fn disclosure_requests_follow_the_expanded_state() {
     ];
     let failed: Vec<&str> = rows
         .iter()
-        .filter(|(_, row)| std::panic::catch_unwind(row).is_err())
+        .filter(|(_, row)| flui_foundation::panic::catch(row).is_err())
         .map(|(name, _)| *name)
         .collect();
     assert!(failed.is_empty(), "disclosure rows failed: {failed:?}");
@@ -742,7 +743,7 @@ fn set_value_reaches_the_handler_with_its_payload() {
     f.owner
         .resolve_action(request)
         .expect("the resolved request reaches the node's handler")
-        .invoke()
+        .run_alone()
         .expect("the call gives no arguments");
     assert_eq!(*received.borrow(), [ActionCall::SetValue("hello".into())]);
 
@@ -841,7 +842,7 @@ fn a_command_is_read_and_done_by_its_label() {
         f.owner
             .resolve_action(resolved)
             .expect("the owner routes what the wire resolved")
-            .invoke()
+            .run_alone()
             .expect("the call gives no arguments");
         Ok(())
     };
@@ -995,7 +996,7 @@ fn value_case(shape: &ValueShape, value: Option<&str>, expected: Option<Semantic
     f.owner
         .resolve_action(request)
         .expect("the owner resolves an advertised set_value to a handler")
-        .invoke()
+        .run_alone()
         .expect("the call gives no arguments");
     let call = match expected {
         SemanticsAction::SetNumericValue => ActionCall::SetNumericValue(7.0),
@@ -1075,7 +1076,7 @@ fn set_value_follows_the_value_pattern_precedence() {
     ];
     let failed: Vec<&str> = rows
         .iter()
-        .filter(|(_, row)| std::panic::catch_unwind(row).is_err())
+        .filter(|(_, row)| flui_foundation::panic::catch(row).is_err())
         .map(|(name, _)| *name)
         .collect();
     assert!(failed.is_empty(), "set_value rows failed: {failed:?}");
@@ -1308,7 +1309,7 @@ fn a_read_carries_the_heading_level_the_selection_and_the_context_menu() {
     f.owner
         .resolve_action(request)
         .expect("the resolved request reaches the node's handler")
-        .invoke()
+        .run_alone()
         .expect("the call gives no arguments");
     assert_eq!(*received.borrow(), [ActionCall::ShowContextMenu]);
     assert_eq!(

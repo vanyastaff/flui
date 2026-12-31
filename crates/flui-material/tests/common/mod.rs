@@ -19,12 +19,14 @@ const GERMAN: Pack<WidgetsMessages> = pack!(WidgetsMessages, "de", "l10n/de.toml
 pub fn run_cases(cases: &[(&str, fn())]) {
     let mut failures = Vec::new();
     for (name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(case) {
+        if let Err(payload) = flui_sdk::foundation::panic::catch(case) {
             let message = payload
+                .payload()
                 .downcast_ref::<String>()
                 .cloned()
                 .or_else(|| {
                     payload
+                        .payload()
                         .downcast_ref::<&str>()
                         .map(|text| (*text).to_owned())
                 })

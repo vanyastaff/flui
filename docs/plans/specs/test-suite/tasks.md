@@ -206,7 +206,7 @@
 
 | Партия | Крейты |
 |---|---|
-| а | `flui-semantics`, `flui-layer`, `flui-painting`, `flui-platform` (1), `flui-log`, `flui-assets`, `flui-map`, `flui-material`, `flui-cupertino`, `flui-objects` |
+| а (сделана) | `flui-semantics`, `flui-layer`, `flui-painting`, `flui-platform` (1), `flui-log`, `flui-assets`, `flui-map`, `flui-material`, `flui-cupertino`, `flui-objects` |
 | б | `flui-interaction`: первый большой крейт, по нему правится таблица «запрет, замена, сколько мест» |
 | в | `flui-foundation` (2), `flui-scheduler` (1), `flui-rendering` (2), `flui-animation` (1) |
 | г | `flui-view` (6) |

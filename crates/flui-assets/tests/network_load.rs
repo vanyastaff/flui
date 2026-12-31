@@ -454,12 +454,12 @@ fn a_release_wakes_every_held_request_past_a_panicking_waker() {
         })
         .collect();
 
-    let released = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| http.release(URL)));
+    let released = flui_foundation::panic::catch(|| http.release(URL));
     let first = released.expect_err("the first panic is resumed");
-    assert!(first.is::<PanicsOnDrop>());
+    assert!(first.payload().is::<PanicsOnDrop>());
     // Its destructor panics: destroyed under containment, as `release` does
     // with the later ones.
-    flui_foundation::panic::discard_payload(first);
+    drop(first);
     assert_eq!(waker.count(), 3, "every held request is woken");
     drop(requests);
 }
@@ -809,7 +809,7 @@ fn a_panicking_waker_leaves_the_rest_told() {
     lanes.refuse_lane(Lane::Io, SpawnError::Saturated);
     http.release(&nth_url(0));
     http.release(&nth_url(LOAD_SLOTS));
-    let parked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lanes.run_until_idle()));
+    let parked = flui_foundation::panic::catch(|| lanes.run_until_idle());
     assert!(parked.is_err(), "the waker's panic is raised");
 
     let std::task::Poll::Ready(answered) = poll_once(&mut last) else {
@@ -849,7 +849,7 @@ fn a_panicking_waker_keeps_its_outcome() {
             .poll(&mut std::task::Context::from_waker(&waker))
             .is_pending()
     );
-    let settled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lanes.run_until_idle()));
+    let settled = flui_foundation::panic::catch(|| lanes.run_until_idle());
     assert!(settled.is_err(), "the waker's panic is raised");
 
     let std::task::Poll::Ready(answered) = poll_once(&mut panicking) else {
@@ -1069,9 +1069,9 @@ fn refuse_lead_waker_panic_is_contained_without_aborting() {
     retiring.shut_down();
 
     http.release(&nth_url(0));
-    let release_outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let release_outcome = flui_foundation::panic::catch(|| {
         busy.run_until_idle();
-    }));
+    });
     // The panic from the lead's waker is contained and resumed cleanly
     // without aborting or dropping the joined subscriber's takeover.
     assert!(release_outcome.is_err());

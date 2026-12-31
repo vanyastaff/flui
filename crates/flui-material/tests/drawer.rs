@@ -1628,8 +1628,7 @@ pub fn a_closed_drawer_takes_no_focus_after_a_listener_that_panics() {
             .is_some_and(|node| node.has_primary_focus());
         assert!(!has_it, "the application's defect");
     });
-    let closed =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.press_keys(&["Escape"])));
+    let closed = flui_sdk::foundation::panic::catch(|| t.press_keys(&["Escape"]));
     assert!(closed.is_err(), "the panic goes on");
     assert!(!handle.is_drawer_open());
     assert!(opener.has_primary_focus());

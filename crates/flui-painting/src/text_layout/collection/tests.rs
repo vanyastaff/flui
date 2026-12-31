@@ -119,7 +119,7 @@ mod unbound_generics {
         ];
         let failed: Vec<&str> = cases
             .iter()
-            .filter(|(_, case)| std::panic::catch_unwind(*case).is_err())
+            .filter(|(_, case)| flui_foundation::panic::catch(*case).is_err())
             .map(|(name, _)| *name)
             .collect();
         assert!(
@@ -329,7 +329,7 @@ fn a_source_that_panics_is_skipped_and_the_collection_stays_usable() {
     let (fonts, _unused) = FontCollection::with_host_feed();
     let before = fonts.generation();
 
-    let fed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fonts.feed_shared(&host)));
+    let fed = flui_foundation::panic::catch(|| fonts.feed_shared(&host));
 
     assert!(fed.is_ok(), "the feed contains the source's panic");
     assert!(fonts.holds(PROBE), "the source after it is fed");
@@ -369,7 +369,7 @@ fn a_source_that_panics_is_skipped_and_the_collection_stays_usable() {
         locale: "en-US".to_owned(),
         answer: None,
     });
-    let rebuilt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cache.collection()));
+    let rebuilt = flui_foundation::panic::catch(|| cache.collection());
     let (fresh, _order) = rebuilt.expect("the rebuild skips the source that panics");
     assert!(fresh.holds(PROBE), "the source after it is held");
 }
@@ -935,7 +935,7 @@ mod registration_contract {
         ];
         let failed: Vec<&str> = cases
             .iter()
-            .filter(|(_, case)| std::panic::catch_unwind(*case).is_err())
+            .filter(|(_, case)| flui_foundation::panic::catch(*case).is_err())
             .map(|(name, _)| *name)
             .collect();
         assert!(
@@ -1130,7 +1130,7 @@ mod family_resolution {
         ];
         let failed: Vec<&str> = cases
             .iter()
-            .filter(|(_, case)| std::panic::catch_unwind(*case).is_err())
+            .filter(|(_, case)| flui_foundation::panic::catch(*case).is_err())
             .map(|(name, _)| *name)
             .collect();
         assert!(

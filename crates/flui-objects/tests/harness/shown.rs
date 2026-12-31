@@ -2017,7 +2017,7 @@ pub(super) fn harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails() {
             run.update::<RenderSliverGrid>(id, |grid| {
                 let _impact = grid.set_grid_delegate(Rc::new(PanickingDelegate));
             });
-            let _frame = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.try_pump()));
+            let _frame = flui_foundation::panic::catch(|| run.try_pump());
             shows_nothing(&run, "after a layout that panics");
             // The panic poisons the grid: the walk hands the viewport a zero stand-in, clears
             // the grid's need for layout and paints it, and the empty record draws no child.
@@ -2882,7 +2882,7 @@ pub(super) fn harness_an_overflow_box_clips_after_a_layout_that_fails() {
             let leaf = run.id("leaf");
             run.owner_mut().mark_needs_layout(leaf);
             run.owner_mut().mark_needs_layout(id);
-            let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.try_pump()));
+            let failed = flui_foundation::panic::catch(|| run.try_pump());
             match failure {
                 Failure::Refuses => assert!(
                     matches!(failed, Ok(Err(_))),
@@ -2972,14 +2972,12 @@ pub(super) fn harness_an_indexed_stack_answers_through_a_hidden_child_that_fails
             armed.set(Some(Failure::PanicsInLayout));
             run.owner_mut().mark_needs_layout(failing);
             run.owner_mut().mark_needs_layout(id);
-            let _contained =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.try_pump()));
+            let _contained = flui_foundation::panic::catch(|| run.try_pump());
             assert_eq!(armed.get(), None, "{case}: the failing child's layout ran");
             let failed_pass = (INDEXED_STACK.overflows)(run.owner(), id);
 
             run.owner_mut().mark_needs_layout(id);
-            let _contained =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.try_pump()));
+            let _contained = flui_foundation::panic::catch(|| run.try_pump());
             let poisoned_pass = (INDEXED_STACK.overflows)(run.owner(), id);
 
             let displayed_fails = shown == 0;

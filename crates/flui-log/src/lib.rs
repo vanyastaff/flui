@@ -139,13 +139,6 @@
 //! native sink, nothing narrows the result afterwards:
 //! `RUST_LOG=flui_view=trace` really does deliver `TRACE`.
 
-#![cfg_attr(
-    test,
-    allow(
-        clippy::disallowed_methods,
-        reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-    )
-)]
 #![warn(unreachable_pub)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 

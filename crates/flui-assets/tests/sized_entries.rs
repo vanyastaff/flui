@@ -707,15 +707,15 @@ fn a_request_whose_drop_panics_costs_the_rest_no_outcome() {
             .poll(&mut std::task::Context::from_waker(&waker))
             .is_pending()
     );
-    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let run = flui_foundation::panic::catch(|| {
         fixture.lanes.run_until_idle();
-    }));
+    });
     let payload = run.expect_err("the drop's panic is raised after the answers");
     assert_eq!(
-        payload.downcast_ref::<&str>().copied(),
+        payload.payload().downcast_ref::<&str>().copied(),
         Some("the request's drop panics")
     );
-    flui_foundation::panic::discard_payload(payload);
+    drop(payload);
     assert_eq!(pixels(&answered(&mut third)), (100, 75));
     assert_eq!(pixels(&answered(&mut first)), (100, 75));
     assert_eq!(fixture.reads(), 1, "no subscriber loaded again");
@@ -758,13 +758,13 @@ fn a_subscriber_whose_waker_panics_as_it_leaves_costs_the_rest_nothing() {
             .is_pending(),
         "the waker waits on the settle and claim channels"
     );
-    let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(leaving)));
+    let left = flui_foundation::panic::catch(move || drop(leaving));
     let payload = left.expect_err("the waker's panic reaches the caller");
     assert_eq!(
-        payload.downcast_ref::<&str>().copied(),
+        payload.payload().downcast_ref::<&str>().copied(),
         Some("the waker panics")
     );
-    flui_foundation::panic::discard_payload(payload);
+    drop(payload);
     fixture.lanes.run_until_idle();
     assert_eq!(pixels(&answered(&mut staying)), (100, 75));
     assert_eq!(
@@ -804,13 +804,13 @@ fn a_leaving_subscriber_drops_its_request_after_its_wakers_panic() {
             .is_pending(),
         "the waker waits on the settle and claim channels"
     );
-    let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(leaving)));
+    let left = flui_foundation::panic::catch(move || drop(leaving));
     let payload = left.expect_err("the waker's panic reaches the caller");
     assert_eq!(
-        payload.downcast_ref::<&str>().copied(),
+        payload.payload().downcast_ref::<&str>().copied(),
         Some("the waker panics")
     );
-    flui_foundation::panic::discard_payload(payload);
+    drop(payload);
     fixture.lanes.run_until_idle();
     assert_eq!(pixels(&answered(&mut staying)), (100, 75));
 }

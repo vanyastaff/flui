@@ -169,14 +169,17 @@ fn exercise(completion_fails: bool, forward_fails: bool, fanout_failures: usize)
         .cloned()
         .expect("first queued");
     front.set_reason(SnackBarClosedReason::Remove);
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let outcome = flui_sdk::foundation::panic::catch(|| {
         handle.shared.pop_and_advance(ReconcileOrigin::Direct);
-    }));
+    });
     // A failing wake is reported where it happens and stays owed; only the
     // completion's own failure reaches the advance's caller.
     if completion_fails {
         let payload = outcome.expect_err("the completion failure propagates");
-        assert_eq!(payload.downcast_ref::<&str>(), Some(&"completion failed"));
+        assert_eq!(
+            payload.payload().downcast_ref::<&str>(),
+            Some(&"completion failed")
+        );
     } else {
         assert!(
             outcome.is_ok(),
@@ -385,9 +388,9 @@ pub(super) fn run() {
         ("forward wake then fanout wake", forward_then_fanout),
         ("fanout wake then fanout wake", fanout_then_fanout),
     ] {
-        if let Err(payload) = std::panic::catch_unwind(row) {
+        if let Err(payload) = flui_sdk::foundation::panic::catch(row) {
             failures.push(name);
-            flui_sdk::foundation::panic::discard_payload(payload);
+            drop(payload);
         }
     }
     assert!(failures.is_empty(), "failed Messenger cases: {failures:?}");

@@ -1,10 +1,8 @@
 //! The flui-semantics integration tests, one `semantics_it` binary: each file
 //! is a module of it.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
+use flui_semantics::{ActionOutcome, SemanticsActionInvocation};
+
 #[path = "absorb.rs"]
 mod absorb;
 #[path = "actionability.rs"]
@@ -47,6 +45,8 @@ mod moved_content;
 mod reading_order;
 #[path = "route_change.rs"]
 mod route_change;
+#[path = "run_alone.rs"]
+mod run_alone;
 #[path = "text_runs.rs"]
 mod text_runs;
 #[path = "tree_defects.rs"]

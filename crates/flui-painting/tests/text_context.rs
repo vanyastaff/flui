@@ -30,8 +30,7 @@ fn invalid_direct_shape_size_does_not_unwind(font_size: f32) {
     let spans = plain("AAA");
     let mut paragraph = spec(&spans, Some(400.0));
     paragraph.font_size = font_size;
-    let result =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| context.shape(&paragraph)));
+    let result = flui_foundation::panic::catch(|| context.shape(&paragraph));
     let result = result.expect("an invalid public shape request must not panic");
     assert!(matches!(
         result,
@@ -60,8 +59,7 @@ pub(crate) fn direct_shape_finite_size_cannot_publish_nonfinite_metrics() {
     let spans = plain("");
     let mut paragraph = spec(&spans, Some(400.0));
     paragraph.font_size = f32::MAX;
-    let result =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| context.shape(&paragraph)));
+    let result = flui_foundation::panic::catch(|| context.shape(&paragraph));
     let result = result.expect("derived metric overflow must be an ordinary error, not panic");
     assert!(matches!(
         result,
@@ -71,9 +69,8 @@ pub(crate) fn direct_shape_finite_size_cannot_publish_nonfinite_metrics() {
     let spans = plain("\n\n");
     let mut paragraph = spec(&spans, Some(400.0));
     paragraph.line_height = Some(f32::MAX);
-    let result =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| context.shape(&paragraph)))
-            .expect("derived metric overflow must not panic");
+    let result = flui_foundation::panic::catch(|| context.shape(&paragraph))
+        .expect("derived metric overflow must not panic");
     assert!(matches!(
         result,
         Err(flui_painting::TextLayoutError::NonFiniteGeometry)

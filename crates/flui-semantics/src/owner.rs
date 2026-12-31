@@ -2943,6 +2943,7 @@ mod tests {
     use flui_foundation::RenderId;
 
     use super::*;
+    use crate::run_alone::RunAlone as _;
     use crate::{AccessibilityNodeId, ActionCall, SemanticsActionRequest};
 
     #[test]
@@ -3283,7 +3284,7 @@ mod tests {
         owner
             .resolve_action(expand.clone())
             .expect("a collapsed button expands through its click")
-            .invoke()
+            .run_alone()
             .expect("the call gives no arguments");
 
         owner
@@ -3370,7 +3371,7 @@ mod tests {
             owner
                 .resolve_action(request(id))
                 .expect("a published custom action resolves")
-                .invoke()
+                .run_alone()
                 .expect("the call gives no arguments");
         }
         assert_eq!(
@@ -3406,7 +3407,7 @@ mod tests {
         owner
             .resolve_action(request(archive))
             .expect("after publication the id names what the platform shows")
-            .invoke()
+            .run_alone()
             .expect("the call gives no arguments");
         assert_eq!(ran.borrow().last(), Some(&"pin"));
 
@@ -3503,9 +3504,9 @@ mod tests {
         owner.tree_mut().replace_node(sibling_sid, updated_sibling);
 
         should_panic.set(true);
-        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let caught = flui_foundation::panic::catch(|| {
             owner.flush();
-        }));
+        });
         assert!(caught.is_err(), "panicking callback must unwind flush");
 
         // Disarm the panic and retry `flush()`. The mirror (`published`) must prune the removed

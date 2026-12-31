@@ -412,9 +412,7 @@ mod tests {
         let leader = Layer::from(LeaderLayer::new(link, Size::new(10.0, 10.0)));
         let mut tree = LayerTree::new(leader.clone());
         let root = tree.root();
-        let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            tree.push_child(root, leader)
-        }));
+        let rejected = flui_foundation::panic::catch(|| tree.push_child(root, leader));
 
         assert!(rejected.is_err());
         assert_eq!(tree.leader(link), Some(root));
@@ -469,7 +467,7 @@ mod tests {
         ];
         let mut failed = Vec::new();
         for &(name, case) in cases {
-            if std::panic::catch_unwind(case).is_err() {
+            if flui_foundation::panic::catch(case).is_err() {
                 failed.push(name);
             }
         }
