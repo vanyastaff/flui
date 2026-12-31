@@ -18,6 +18,8 @@
 - **Revised:** 2026-12-31: §2 keeps the node of a row that an edge of the window cuts and tells its
   rect anew, asks nothing of the cache's clip about a row that can be scrolled to, and compares what
   siblings share once; such a row was described again, and each child was compared alone.
+  It also keeps a node that a layout went through and left as it was; a laid-out node was described
+  again with all it holds beside the change.
 - **Sources:** `flutter/flutter@3.50.4`, `packages/flutter/lib/src/rendering/object.dart:6119-6153`,
   `:6222-6237` and `:6471-6479`, `semantics/semantics.dart:2907-2937`, and its issues
   [#189124](https://github.com/flutter/flutter/issues/189124),
@@ -168,6 +170,18 @@ excluded panel hides a mark from the walk, and the pass that shows the panel aga
 before the change.
 The table is taken out for the time the arena changes, so a panic there leaves none and the next
 pass walks everything, and it is emptied when semantics is turned off or the owner is replaced.
+
+A layout goes through every node between what changed and the nearest box whose size does not depend on it,
+and leaves most of them as they were. While the layouts since the last pass went through at most 64 nodes
+(`MOST_LAID_OUT`) and none failed, the pass is told which ones, and a laid-out node is not a marked one: it
+may stand like a node above a mark. It has to form nothing itself, to author no region and to present as many
+children as when a pass last came to it. Each child has to stand where its record was made, under the
+surroundings recorded, and either to have kept its layout or to lead to a change itself. A child that has no
+record, an only one of more than eight nodes, is compared with what its parent noted of it (`Arrangement`).
+A pass notes that of the laid-out nodes it describes, so the first change of a label describes the column
+around it and the next ones do not. A laid-out node that forms something is described again, and what it holds
+is asked in turn. A label that changes in a page of 2 000 rows thus costs the walk 3.8 million instructions
+in place of 11.5.
 
 One tolerance, 2⁻²⁰ of a logical pixel, decides whether two edges meet, whether a clip leaves
 anything of a rect, and whether a node moved. The walk and the table compare with the same one, so

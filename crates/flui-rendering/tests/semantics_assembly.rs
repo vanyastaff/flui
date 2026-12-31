@@ -782,6 +782,8 @@ pub(crate) struct SemanticsContainer {
     pub(crate) scroll_cache: Option<Rect<f64>>,
     /// How far below the last each child stands.
     pub(crate) spacing: f64,
+    /// How many of its children it leaves out of its layout, the last ones.
+    pub(crate) left_out: usize,
     pub(crate) regions: Vec<flui_semantics::SemanticsRegion>,
 }
 
@@ -855,7 +857,7 @@ impl RenderBox for SemanticsContainer {
     ) -> flui_rendering::RenderResult<Size> {
         Ok({
             let constraints = *ctx.constraints();
-            for i in 0..ctx.child_count() {
+            for i in 0..ctx.child_count() - self.left_out {
                 ctx.layout_child(i, constraints.loosen())?;
                 let first = self.child_offset.unwrap_or(Offset::ZERO);
                 #[expect(clippy::cast_precision_loss, reason = "a test has few children")]

@@ -48,6 +48,7 @@ mod collections;
 #[cfg(any(test, feature = "testing"))]
 mod full_walk_check;
 mod kept;
+mod laid_out;
 mod marks;
 mod placing;
 mod presented;
@@ -66,6 +67,7 @@ use collections::reconcile_collections;
 #[cfg(any(test, feature = "testing"))]
 use full_walk_check::walk_the_whole_tree;
 use kept::{ChildPlace, KeptNode, KeptSubtrees, Shared, SubtreeRecord};
+use laid_out::Arrangement;
 use marks::{InPlace, MarkedChildren, MarkedPaths, walk_marked_children};
 use placing::{Placement, place, replace_tree};
 use ranked::RankedFragments;
@@ -177,7 +179,15 @@ impl PipelineOwner {
                 if assemble_afresh {
                     self.semantics_regions.kept.clear();
                 } else {
-                    marks.find(render_tree, marked());
+                    let laid_out = self.scheduler.laid_out_for_semantics();
+                    marks.find(
+                        render_tree,
+                        marked().filter(|&id| !self.scheduler.is_marked_by_layout_alone(id)),
+                        laid_out
+                            .iter()
+                            .copied()
+                            .filter(|&id| render_tree.contains(id)),
+                    );
                 }
                 let kept = &self.semantics_regions.kept;
                 let last = kept.describe_the_tree().then(|| LastPass {
@@ -1031,12 +1041,30 @@ fn build_semantics_fragments_impl<'f>(
         blocks_user_actions,
     };
 
+    // A node a layout went through that says nothing of itself: how it holds its children is all
+    // there is to it.
+    let is_laid_out = walk.last.is_some_and(|last| last.marks.is_laid_out(id));
+    let says_nothing = is_laid_out
+        && !decisions.contributes
+        && !clipped.dropped
+        && !decisions.child_context.may_be_completed_above
+        && !config.blocks_previous_siblings()
+        && stamped_semantic_index(node).is_none()
+        && regions_of(node).iter().next().is_none();
+    let stands_laid_out = |last: LastPass<'_>, regions: &AssemblyRegions<'_>| {
+        says_nothing
+            && last.subtrees.arrangement(id).is_some_and(|arrangement| {
+                let presents = presents_children(id, node, regions.paint_poison);
+                arrangement.stands(walk, last, (id, node), &handed_down, presents)
+            })
+    };
     // Where nothing changed about the node but below it, only that is walked.
     let mut walked_ahead = Vec::new_in(regions.arena);
-    if let Some(last) = walk
-        .last
-        .filter(|last| is_where_it_was && !last.marks.is_marked(id))
-    {
+    if let Some(last) = walk.last.filter(|&last| {
+        is_where_it_was
+            && !last.marks.is_marked(id)
+            && (!is_laid_out || stands_laid_out(last, regions))
+    }) {
         match walk_marked_children(walk, last, id, node, &handed_down, regions) {
             MarkedChildren::Stand => return Some(Contribution::AsBefore),
             MarkedChildren::Changed(children) => walked_ahead = children,
@@ -1044,14 +1072,7 @@ fn build_semantics_fragments_impl<'f>(
     }
 
     regions.visited.insert(id);
-    let authored = match node {
-        RenderNode::Box(entry) => entry
-            .render_object()
-            .semantics_regions(entry.state().geometry().unwrap_or(Size::ZERO)),
-        RenderNode::Sliver(entry) => entry
-            .render_object()
-            .semantics_regions(entry.state().absolute_paint_size()),
-    };
+    let authored = regions_of(node);
     for region in authored.iter() {
         regions.callbacks.retain(&region.config);
     }
@@ -1066,6 +1087,7 @@ fn build_semantics_fragments_impl<'f>(
     // down, so the clip of the slot a descendant sits under holds it. A
     // region lies under the node's own clip.
     let inside_rect = |clip: Option<Rect<f64>>| clip.is_some_and(|clip| lies_in(&clip, &rect));
+    let mut arrangement = says_nothing.then(Arrangement::default);
     let mut clip_inside = authored.iter().next().is_none() || inside_rect(clips.paint);
     let mut children_block_previous = append_region_fragments(
         &mut listed,
@@ -1090,7 +1112,8 @@ fn build_semantics_fragments_impl<'f>(
         // many nodes would cost as much to keep as each of its subtrees does.
         let may_keep = !decisions.child_context.may_be_completed_above;
         let branches = node.children().len() > 1;
-        let keeps_each = branches || walk.last.is_some_and(|last| last.marks.is_marked(id));
+        let keeps_each =
+            branches || is_laid_out || walk.last.is_some_and(|last| last.marks.is_marked(id));
         let mut shared: Option<Shared> = None;
         for (child_slot, &child_id) in node.children().iter().enumerate() {
             if among
@@ -1118,6 +1141,9 @@ fn build_semantics_fragments_impl<'f>(
             };
             clip_inside &= inside_rect(child.clips.paint);
             let above = handed_down.for_child(&child);
+            if let Some(arrangement) = &mut arrangement {
+                arrangement.note(&above, !branches);
+            }
             let record = walk
                 .last
                 .filter(|_| may_keep)
@@ -1153,7 +1179,7 @@ fn build_semantics_fragments_impl<'f>(
                         walk,
                         child_id,
                         &above,
-                        last.is_some_and(|(place, last)| place.is_where_it_was(last.arena)),
+                        last.is_some_and(|(place, last)| place.is_where_it_was(last)),
                         regions,
                     ),
                 };
@@ -1240,6 +1266,9 @@ fn build_semantics_fragments_impl<'f>(
     let blocks_previous_siblings =
         config.blocks_previous_siblings() || (!decisions.forms_node && children_block_previous);
 
+    if let Some(arrangement) = arrangement {
+        regions.arranged.push((id, arrangement));
+    }
     // A node the semantics clip leaves nothing of publishes no node, but its
     // children have already been walked under their own clips above.
     if !decisions.contributes || clipped.dropped {
@@ -1833,6 +1862,18 @@ fn describe_semantics_configuration(
     }
     regions.callbacks.retain(&config);
     config
+}
+
+/// The regions `node` authors.
+fn regions_of(node: &RenderNode) -> SemanticsRegions {
+    match node {
+        RenderNode::Box(entry) => entry
+            .render_object()
+            .semantics_regions(entry.state().geometry().unwrap_or(Size::ZERO)),
+        RenderNode::Sliver(entry) => entry
+            .render_object()
+            .semantics_regions(entry.state().absolute_paint_size()),
+    }
 }
 
 /// The configuration a fragment carries as a member of a set, formed or not: that of the first part

@@ -94,6 +94,8 @@ mod boundary_contents;
 
 #[path = "described_scroll_position.rs"]
 mod described_scroll_position;
+#[path = "kept_laid_out.rs"]
+mod kept_laid_out;
 #[path = "kept_semantics.rs"]
 mod kept_semantics;
 #[path = "kept_under_clips.rs"]

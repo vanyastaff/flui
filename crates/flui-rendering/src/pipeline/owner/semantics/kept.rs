@@ -19,7 +19,8 @@ use crate::storage::RenderNode;
 use super::super::eviction::evict_records;
 use super::clips::{Clearance, Reach, SemanticsClips, edges_meet};
 use super::collections::Membership;
-use super::marks::MarkedPaths;
+use super::laid_out::Arrangement;
+use super::marks::{MarkedPaths, Stood};
 use super::regions::{AssemblyRegions, SemanticsSource};
 use super::{
     Inherited, LastPass, SemanticsAssemblyContext, SemanticsChild, SemanticsFragment,
@@ -38,7 +39,7 @@ pub(super) struct Surroundings {
 
 impl Surroundings {
     /// Those of a node that inherits `above`.
-    fn of(above: &Inherited) -> Self {
+    pub(super) fn of(above: &Inherited) -> Self {
         Self {
             linear: linear_part(above.transform),
             clips: above.clips,
@@ -48,7 +49,7 @@ impl Surroundings {
     }
 
     /// Whether these are the surroundings of a node that inherits `above`.
-    fn are_of(&self, above: &Inherited) -> bool {
+    pub(super) fn are_of(&self, above: &Inherited) -> bool {
         self.clips == above.clips && self.are_of_but_for_clips(above)
     }
 
@@ -182,7 +183,7 @@ impl ChildPlace<'_> {
     /// What the child contributes, when nothing in it is marked and its record holds.
     pub(super) fn take<'f>(self, last: LastPass<'_>, scratch: &'f FrameArena) -> Option<Kept<'f>> {
         let record = self.record?;
-        if last.marks.contains(self.id) {
+        if last.marks.contains(self.id) || !record.layout_stands(self.node) {
             return None;
         }
         let (holds, fragments) = self.as_cut_here(record, last.arena, scratch)?;
@@ -215,13 +216,29 @@ impl ChildPlace<'_> {
         Some((holds, fragments))
     }
 
-    /// Whether the child stands exactly where its record was made, was not laid out since and has its
-    /// nodes in `arena`, so that only what is marked in it can have changed.
-    pub(super) fn is_where_it_was(self, arena: &SemanticsTree) -> bool {
+    /// Whether the child stands exactly where its record was made and has its nodes in the last tree, so
+    /// that only what is marked in it, or was laid out, can have changed.
+    pub(super) fn is_where_it_was(self, last: LastPass<'_>) -> bool {
         self.record.is_some_and(|record| {
             record.at == self.at()
                 && record.holds_for(self) == Some(Holds::Whole)
-                && record.is_in(arena)
+                && (last.marks.is_laid_out(self.id) || record.layout_stands(self.node))
+                && record.is_in(last.arena)
+        })
+    }
+
+    /// Whether the child, under the surroundings its record was made in, stands where `last` has its
+    /// nodes, and nothing in it changed that no mark leads to.
+    ///
+    /// The record alone does not say so: one inside a larger subtree that moved has the place from
+    /// before.
+    pub(super) fn is_in_its_place(self, last: LastPass<'_>) -> bool {
+        self.record.is_some_and(|record| {
+            let changed = last.marks.contains(self.id);
+            record.at == self.at()
+                && record.is_of_the_place(self)
+                && (changed || record.layout_stands(self.node))
+                && record.is_in(last.arena)
         })
     }
 
@@ -435,12 +452,7 @@ impl SubtreeRecord {
 
     /// What of the record holds for `child`, but for the marks; `None` where the child is to be walked.
     fn holds_for(&self, child: ChildPlace<'_>) -> Option<Holds> {
-        let is_the_same = self.layout_generation == child.node.layout_generation()
-            && !child.node.layout_unsettled()
-            && self.parent == child.parent
-            && self.lazy_slot == stamped_slot(child.node)
-            && self.reading_rank == child.node.reading_rank();
-        if !is_the_same {
+        if !self.is_of_the_place(child) {
             return None;
         }
         let moved = child.at() - self.at;
@@ -502,6 +514,18 @@ impl SubtreeRecord {
         })
     }
 
+    /// Whether `child` is the one recorded, in the place it had among its parent's children.
+    fn is_of_the_place(&self, child: ChildPlace<'_>) -> bool {
+        self.parent == child.parent
+            && self.lazy_slot == stamped_slot(child.node)
+            && self.reading_rank == child.node.reading_rank()
+    }
+
+    /// Whether `node` was not laid out since.
+    fn layout_stands(&self, node: &RenderNode) -> bool {
+        self.layout_generation == node.layout_generation() && !node.layout_unsettled()
+    }
+
     /// Whether every node the record names is in `arena`: those a later sibling barred are not.
     fn is_in(&self, arena: &SemanticsTree) -> bool {
         self.nodes.iter().all(|node| node.find(arena).is_some())
@@ -538,6 +562,8 @@ impl SubtreeRecord {
 #[derive(Debug, Default)]
 pub(in crate::pipeline::owner) struct KeptSubtrees {
     records: FxHashMap<RenderId, SubtreeRecord>,
+    /// Of the nodes a layout went through that say nothing of themselves.
+    arrangements: FxHashMap<RenderId, Arrangement>,
     /// The arena holds what the last pass assembled, and every change since is marked.
     describe_the_tree: bool,
 }
@@ -546,6 +572,7 @@ impl KeptSubtrees {
     /// Forgets every subtree, so the next pass walks the whole tree.
     pub(in crate::pipeline::owner) fn clear(&mut self) {
         self.records.clear();
+        self.arrangements.clear();
         self.describe_the_tree = false;
     }
 
@@ -557,11 +584,17 @@ impl KeptSubtrees {
     /// Forgets the subtrees of `removed` nodes.
     pub(in crate::pipeline::owner) fn evict(&mut self, removed: &SlotSet<RenderId>) {
         evict_records(&mut self.records, removed, |_, _| {});
+        evict_records(&mut self.arrangements, removed, |_, _| {});
     }
 
     /// The record of `child`, whatever became of it since.
     pub(super) fn record(&self, child: RenderId) -> Option<&SubtreeRecord> {
         self.records.get(&child)
+    }
+
+    /// How `id` held its children when a pass last came to it, where that is known.
+    pub(super) fn arrangement(&self, id: RenderId) -> Option<&Arrangement> {
+        self.arrangements.get(&id)
     }
 
     /// Which node of `arena` the one `source` forms in `child` was, and what the record has on its
@@ -598,14 +631,22 @@ impl KeptSubtrees {
         arena: &SemanticsTree,
     ) {
         let mut standing = Vec::with_capacity_in(regions.standing.nodes.len(), regions.built);
-        for &(id, at) in &regions.standing.nodes {
+        let mut arranged = Vec::new_in(regions.built);
+        for &Stood {
+            id,
+            at,
+            layout_generation,
+        } in &regions.standing.nodes
+        {
+            arranged.extend(self.arrangements.remove(&id).map(|kept| (id, kept)));
             if let Some(mut record) = self.records.remove(&id)
                 && record.complete(at, arena, memberships)
             {
+                record.layout_generation = layout_generation;
                 standing.push((id, record));
             }
         }
-        if !self.records.is_empty() {
+        if !self.records.is_empty() || !self.arrangements.is_empty() {
             for id in regions
                 .visited
                 .as_slice()
@@ -614,9 +655,13 @@ impl KeptSubtrees {
                 .chain(marks.nodes())
             {
                 self.records.remove(&id);
+                self.arrangements.remove(&id);
             }
         }
         self.records.extend(standing);
+        self.arrangements.extend(arranged);
+        let noted = std::mem::replace(&mut regions.arranged, Vec::new_in(regions.built));
+        self.arrangements.extend(noted);
         let staged = std::mem::replace(&mut regions.staged, Vec::new_in(regions.built));
         self.records
             .extend(staged.into_iter().filter_map(|(id, mut record)| {

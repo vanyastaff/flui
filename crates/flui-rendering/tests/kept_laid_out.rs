@@ -1,0 +1,197 @@
+//! What a layout went through and left as it was (ADR-0483 §2): a node that says nothing of itself and
+//! holds its children where they were stands with them, so a label that changes in a long page costs
+//! the pass what is above it alone.
+//!
+//! As in `kept_semantics`, each pass that keeps a subtree is also compared with a walk of the
+//! whole tree.
+
+use flui_foundation::geometry::{Offset, Rect, Size};
+use flui_objects::{RenderConstrainedBox, RenderFlex, RenderPadding, RenderTransform};
+use flui_rendering::constraints::BoxConstraints;
+use flui_rendering::layout::Mounted;
+use flui_rendering::testing::{FrameRun, Probe as _, TreeNode, box_node, edit_render_object};
+
+use crate::kept_semantics::{
+    down, edit_container, labels, leaf, mark, move_to, page, relabel, walked,
+};
+use crate::semantics_assembly::{SemanticsContainer, SemanticsLeaf};
+
+const ROWS: [[&str; 2]; 12] = [
+    ["a1", "a2"],
+    ["b1", "b2"],
+    ["c1", "c2"],
+    ["d1", "d2"],
+    ["e1", "e2"],
+    ["f1", "f2"],
+    ["g1", "g2"],
+    ["h1", "h2"],
+    ["i1", "i2"],
+    ["j1", "j2"],
+    ["k1", "k2"],
+    ["l1", "l2"],
+];
+
+/// A column of a fixed size, which a layout inside it does not leave, over rows of two leaves: a
+/// layout of a leaf goes through its padding, its row and the column.
+fn column() -> TreeNode {
+    let rows = ROWS.map(|leaves| {
+        let leaves =
+            leaves.map(|name| box_node(Mounted::new(RenderPadding::all(1.0))).child(leaf(name)));
+        let row = box_node(Mounted::new(RenderFlex::row()));
+        leaves.into_iter().fold(row, TreeNode::child)
+    });
+    let column = box_node(Mounted::new(RenderFlex::column())).label("column");
+    let column = rows.into_iter().fold(column, TreeNode::child);
+    box_node(Mounted::new(RenderConstrainedBox::new(
+        BoxConstraints::tight(Size::new(100.0, 200.0)),
+    )))
+    .child(column)
+}
+
+/// "holder", which clips, over "moved", which moves what it holds: "pane" alone, and in it "shifted",
+/// over the column and a leaf, a leaf beside it and one that says nothing. A layout moves and cuts what
+/// the two hold.
+fn moving_page() -> FrameRun {
+    let shifted = box_node(SemanticsContainer::default()).label("shifted");
+    let shifted = shifted.child(column()).child(leaf("deep"));
+    let pane = box_node(SemanticsContainer::default()).label("pane");
+    let blank = box_node(SemanticsLeaf::new(10.0)).label("blank");
+    let pane = pane.child(shifted).child(leaf("aside")).child(blank);
+    let frame = box_node(SemanticsContainer::default()).label("frame");
+    let moved = box_node(Mounted::new(RenderTransform::new(down(0.0)))).label("moved");
+    let holder = box_node(SemanticsContainer::default()).label("holder");
+    page([holder.child(moved.child(frame.child(pane))), leaf("beside")])
+}
+
+/// Changes what `name` hands to its children by a layout alone.
+fn arrange(run: &mut FrameRun, name: &'static str, edit: impl FnOnce(&mut SemanticsContainer)) {
+    let id = run.id(name);
+    edit_render_object::<SemanticsContainer, _>(run.owner_mut(), id, edit);
+    run.owner_mut().mark_needs_layout(id);
+}
+
+fn shown_down_to(bottom: f64) -> Option<Rect<f64>> {
+    Some(Rect::from_ltrb(0.0, -100.0, 200.0, bottom))
+}
+
+fn lay_out(run: &mut FrameRun, name: &'static str, side: f64) {
+    let id = run.id(name);
+    edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), id, |leaf| leaf.side = side);
+    run.owner_mut().mark_needs_layout(id);
+}
+
+/// A leaf that is laid out at the size it had is described with what is above it in its row, from the
+/// second time on; the rows beside it are not described, and the page keeps its node.
+///
+/// Red-check: take no column for one that stands.
+/// ```diff
+/// src/pipeline/owner/semantics/laid_out.rs
+/// -        presented == self.presented
+/// +        false
+/// ```
+#[test]
+fn a_label_laid_out_where_it_was_costs_nothing_beside_it() {
+    let mut run = page([column()]);
+    for label in ["one", "two", "three"] {
+        relabel(&mut run, "c1", label);
+        lay_out(&mut run, "c1", 10.0);
+        run.pump();
+    }
+    // The root, the box, the column, the row, the padding and the leaf.
+    assert_eq!(walked(&run), (6, 0));
+    assert_eq!(labels(&run)[3..6], ["b2", "three", "c2"]);
+}
+
+/// Layouts at random, of leaves at the size they had and at others and of the nodes that hold them,
+/// which then move, cut and leave out what they hold, in a page that moves and is marked in between:
+/// each pass publishes what a walk of the whole tree does.
+///
+/// Red-check: let a node stand that holds a child elsewhere.
+/// ```diff
+/// src/pipeline/owner/semantics/laid_out.rs
+/// -            if shared.is_none() || !place.is_in_its_place(last) {
+/// +            if shared.is_none() {
+/// ```
+///
+/// Red-check: let a node stand that cuts its children elsewhere.
+/// ```diff
+/// src/pipeline/owner/semantics/laid_out.rs
+/// -            if shared.is_none() || !place.is_in_its_place(last) {
+/// +            if !place.is_in_its_place(last) {
+/// ```
+///
+/// Red-check: let a node stand that holds its only child elsewhere.
+/// ```diff
+/// src/pipeline/owner/semantics/laid_out.rs
+/// -                        *at == translation_of(above.transform) && surroundings.are_of(&above)
+/// +                        surroundings.are_of(&above)
+/// ```
+///
+/// Red-check: let a node stand that cuts its only child elsewhere.
+/// ```diff
+/// src/pipeline/owner/semantics/laid_out.rs
+/// -                        *at == translation_of(above.transform) && surroundings.are_of(&above)
+/// +                        *at == translation_of(above.transform)
+/// ```
+///
+/// Red-check: let a node stand that left a child out.
+/// ```diff
+/// src/pipeline/owner/semantics/laid_out.rs
+/// -        presented == self.presented
+/// +        true
+/// ```
+#[test]
+fn layouts_at_random_are_what_a_whole_walk_publishes() {
+    for seed in 0..60_u64 {
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut next = |below: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % below
+        };
+        let mut run = moving_page();
+        for _ in 0..60 {
+            for _ in 0..=next(2) {
+                let leaf = ROWS[next(3) as usize][next(2) as usize];
+                let holds = ["shifted", "frame", "holder", "pane"][next(4) as usize];
+                match next(14) {
+                    0 => {
+                        let bottom = [35.0, 40.0, 60.0, 500.0][next(4) as usize];
+                        edit_container(&mut run, "holder", |holder| {
+                            holder.paint_clip = shown_down_to(bottom);
+                        });
+                    }
+                    1 => mark(
+                        &mut run,
+                        ["column", "blank", "blank", "moved"][next(4) as usize],
+                    ),
+                    2 => move_to(
+                        &mut run,
+                        "moved",
+                        down([0.0, -13.0, 12.0][next(3) as usize]),
+                    ),
+                    3 => {
+                        let to = Offset::new(0.0, [0.0, 13.0, -12.0][next(3) as usize]);
+                        arrange(&mut run, holds, |it| it.child_offset = Some(to));
+                    }
+                    4 => {
+                        let bottom = [35.0, 60.0, 500.0][next(3) as usize];
+                        arrange(&mut run, holds, |it| it.paint_clip = shown_down_to(bottom));
+                    }
+                    5 => {
+                        let left_out = next(2) as usize;
+                        arrange(&mut run, "shifted", |shifted| shifted.left_out = left_out);
+                    }
+                    6 => lay_out(&mut run, leaf, [10.0, 12.0, 22.0][next(3) as usize]),
+                    7 | 8 => relabel(&mut run, leaf, ["one", "two"][next(2) as usize]),
+                    at => {
+                        let id = run.id(if at < 11 { leaf } else { holds });
+                        run.owner_mut().mark_needs_layout(id);
+                    }
+                }
+            }
+            run.pump();
+        }
+    }
+}
