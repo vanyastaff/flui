@@ -211,6 +211,13 @@ fn a_broken_border_stays_in_its_band() {
 
 /// Where the round corner is as high as the box, the vertical side begins in the horizontal one's
 /// corner, and the gap beside that corner's dash shows as whole as the others.
+///
+/// Red-check: the hidden end is counted in the pattern.
+/// ```diff
+/// /crates/flui-painting/src/styling/broken_border.rs
+/// -            let hidden = cut.map_or(0.0, |(_, past)| past);
+/// +            let hidden = cut.map_or(0.0, |(_, past)| past * 0.0);
+/// ```
 #[test]
 fn the_gap_beside_a_corner_a_curve_goes_past_is_whole() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -288,6 +295,13 @@ fn round_dashes_stand_where_the_solid_ring_does() {
 
 /// A gradient on a circle whose sides differ stands about its fill, which is on no grid, and a
 /// solid side in a gradient on the grid beside its dashed neighbours.
+///
+/// Red-check: the hole is an oval in the box of the inner edge.
+/// ```diff
+/// /crates/flui-painting/src/styling/box_decoration_paint.rs
+/// -                outer.op(&Path::from_rrect(hole), PathOp::Difference)
+/// +                outer.op(&Path::oval(hole.rect), PathOp::Difference)
+/// ```
 #[test]
 fn a_gradient_stands_where_the_colours_do() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
