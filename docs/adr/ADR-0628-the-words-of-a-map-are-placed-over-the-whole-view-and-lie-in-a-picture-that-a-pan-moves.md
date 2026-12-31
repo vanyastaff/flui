@@ -5,7 +5,7 @@
 - **Related:** [ADR-0624](ADR-0624-a-map-of-shapes-is-cut-into-meshes-off-the-frame-and-painted-layer-by-layer-over-all-its-tiles.md) (the map of shapes, its style and its tiles),
   [ADR-0626](ADR-0626-a-word-goes-along-a-line-and-under-a-halo-as-the-paragraph-it-is.md) (a word along a line, and its halo),
   [ADR-0613](ADR-0613-a-map-is-drawn-by-flui-over-the-gestures-of-the-viewer-and-its-tiles-are-painted-near-the-camera.md) (the map and its camera)
-- **Sources:** [MapLibre's note on how it places its symbols](https://github.com/maplibre/maplibre-gl-js/blob/main/developer-guides/life-of-a-tile.md),
+- **Sources:** MapLibre GL JS, `src/symbol/placement.ts` (a state of opacity a symbol) and `src/symbol/cross_tile_symbol_index.ts` (one symbol over levels, by its text and anchor), at [its main branch](https://github.com/maplibre/maplibre-gl-js) on 2026-12-31;
   the [Shortbread schema](https://shortbread-tiles.org/schema/1.0/)
 
 ## Context and problem statement
@@ -103,5 +103,5 @@ view is inside it. `MapLayer::as_large_as` names only what is large on the scree
 ### 4. All words on the GPU
 
 - Good, because a placing changes one number a word.
-- Bad, because words that are never seen are shaped and kept, a fourth kind of draw is needed, and MapLibre needs a second pass to know a
+- Bad, because words that are never seen are shaped and kept, a fourth kind of draw is needed, and MapLibre keeps an index to know a
   word of one level in the next.
