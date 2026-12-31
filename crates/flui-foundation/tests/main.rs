@@ -116,6 +116,7 @@ mod window_metrics;
 mod testing_kit;
 
 mod child;
+mod eventually;
 mod goals;
 mod pending_references;
 mod schedules;
