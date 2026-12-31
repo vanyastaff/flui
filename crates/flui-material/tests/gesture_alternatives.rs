@@ -3,17 +3,16 @@
 //! `TabBar` on the same controller, which registers on the controller's
 //! companion link while it is mounted.
 //!
-//! The kit's check ([`assert_gesture_alternatives`]) mounts its subject on a window of its own and
-//! plays the swipe as a `PointerScript`; the rest runs over the scenario tester.
+//! The kit's check ([`assert_gesture_alternatives`]) mounts its subject on testers of its own.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
 use flui_material::{Tab, TabBar, TabBarView, TabController, Theme, ThemeData};
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::ActionSequence;
 use flui_protocol::wire::Role;
-use flui_sdk::geometry::{Offset, Size};
 use flui_sdk::platform::TargetPlatform;
-use flui_sdk::rendering::BoxConstraints;
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
@@ -24,12 +23,10 @@ use flui_testing::gesture_alternatives::{
     AlternativesSubject, GestureAlternativesCheck, assert_gesture_alternatives,
 };
 use flui_testing::log_capture::capture;
-use flui_testing::replay::TouchScript;
+use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
-const SIZE: f64 = 400.0;
-
-/// `view` in a `SIZE` square window.
+/// `view` in a 400 px square window.
 fn mount(view: impl View) -> Tester {
     Tester::mount_in(view, TestWindow::new(WindowSpec::new(400, 400)))
 }
@@ -71,18 +68,17 @@ fn selection(controller: &TabController) -> (usize, i64) {
 
 /// A swipe toward the reading start, slow enough to rest on the page it
 /// reaches: it performs "Previous tab".
-fn swipe_back() -> flui_testing::replay::PointerScript {
-    let mut swipe = TouchScript::new("swipe back").down(0, Offset::new(60.0, 250.0));
-    for step in 1..=10 {
-        swipe = swipe
-            .wait(Duration::from_millis(16))
-            .move_to(0, Offset::new(60.0 + 30.0 * f64::from(step), 250.0));
-    }
-    swipe
-        .wait(Duration::from_millis(300))
-        .up(0)
-        .build()
-        .expect("one whole contact")
+fn swipe_back() -> ActionSequence {
+    let sample = Duration::from_millis(16);
+    let swipe = (1..=10).fold(
+        Pointer::touch(LogicalPoint::new(60.0, 250.0)).down(),
+        |swipe, step| {
+            let x = 60.0 + 30.0 * f64::from(step);
+            swipe.move_to(LogicalPoint::new(x, 250.0), sample)
+        },
+    );
+    let swipe = swipe.hold(Duration::from_millis(300)).up();
+    Gesture::new().pointer(swipe).build()
 }
 
 fn check(with_bar: bool) -> GestureAlternativesCheck<(usize, i64)> {
@@ -92,7 +88,7 @@ fn check(with_bar: bool) -> GestureAlternativesCheck<(usize, i64)> {
         } else {
             "TabBarView / without a TabBar"
         },
-        BoxConstraints::tight(Size::new(SIZE, SIZE)),
+        WindowSpec::new(400, 400),
         swipe_back(),
         move || {
             // On the middle tab, so both commands step.

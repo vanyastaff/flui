@@ -5,13 +5,15 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::Vsync;
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::Axis;
-use flui_interaction::events::{Code, Key, NamedKey};
+use flui_foundation::geometry::{Axis, Point};
+use flui_interaction::events::{Key, NamedKey};
 use flui_painting::styling::Color;
-use flui_platform::HapticFeedback;
-use flui_view::environment::VsyncScope;
+use flui_platform::input::pointer::{
+    PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerMove,
+    PointerPosition, PointerPress, PointerRelease, PointerSample, PointerSource,
+};
+use flui_platform::{EventTime, HapticFeedback};
 use flui_view::{BoxedView, IntoView, ViewExt};
 use flui_widgets::{
     ActionOutcome, Alternative, AnchorIntent, AnchoredDrag, AnchoredDragController, AnchorsError,
@@ -20,12 +22,11 @@ use flui_widgets::{
     ScrollView, SingleChildScrollView, SizedBox,
 };
 
-use crate::common::{LaidOut, lay_out_animated, tight};
-use crate::nested_scroll::{
-    ALL_DEVICES, DEVICES, Device, Keys, Probe, at, fling, framed, seq, settle, show, slow,
-};
+use crate::keyboard_focus::{press, tab};
+use crate::nested_scroll::{ALL_DEVICES, DEVICES, Device, Probe, at, framed, seq, show};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::ActionSequence;
+use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{HeldPointer, Tester};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,18 +128,6 @@ fn painted(t: &mut Tester) -> (f64, f64) {
     (square.left(), square.top())
 }
 
-/// `view` laid out with room for the drag's square and, on its right, its
-/// alternatives' controls.
-fn mount(view: impl IntoView, vsync: &Vsync) -> LaidOut {
-    let mut laid = lay_out_animated(
-        VsyncScope::new(vsync.clone(), view).boxed(),
-        tight(SIDE + controls_width(), SIDE),
-        vsync.clone(),
-    );
-    laid.tick();
-    laid
-}
-
 fn near(value: f64, target: f64) -> bool {
     (value - target).abs() < 0.5
 }
@@ -188,6 +177,7 @@ pub(crate) fn anchored_drag_settles_on_anchors_by_release_and_fling() {
             near(left, 120.0),
             "{device:?}: the child is painted at its offset, at {left}"
         );
+        t.finish();
     }
 }
 
@@ -232,6 +222,7 @@ pub(crate) fn anchored_drag_reads_offsets_toward_the_reading_end() {
                 0.0,
                 "{device:?} {direction:?}: the lowest anchor bounds the drag"
             );
+            t.finish();
         }
     }
 }
@@ -402,6 +393,7 @@ pub(crate) fn anchored_drag_follows_anchors_replaced_mid_drag() {
             Some(rest),
             "{device:?}: and that anchor is current"
         );
+        t.finish();
     }
 }
 
@@ -452,6 +444,7 @@ pub(crate) fn anchored_drag_unmount_mid_drag_rests_on_the_nearest_anchor() {
     ));
     t.settle();
     assert_eq!(anchors.current(), Stop::Far, "a remounted drag moves on");
+    t.finish();
 }
 
 /// Assistive technology steps to the next and the previous anchor through
@@ -459,58 +452,53 @@ pub(crate) fn anchored_drag_unmount_mid_drag_rests_on_the_nearest_anchor() {
 /// either reading direction (A1's direct path).
 pub(crate) fn anchored_drag_assistive_and_key_steps_move_between_anchors() {
     use flui_testing::a11y::{Action, ActionRequest, TreeId};
-    let (vsync, probe) = (Vsync::new(), Probe::new());
+    let probe = Probe::new();
     let anchors = controller(three());
     let view = NestedScroll::new(probe.connection(), drag_view(&anchors, Axis::Horizontal));
-    let mut laid = mount(view, &vsync);
-    laid.enable_semantics();
-    laid.tick();
-    let act = |laid: &mut LaidOut, action: Action| {
-        let node = laid
-            .a11y_tree()
-            .expect("published semantics")
-            .nodes()
+    let mut t = show_drag(view);
+    t.pump();
+    let request = |action: Action, target_node| ActionRequest {
+        action,
+        target_tree: TreeId::ROOT,
+        target_node,
+        data: None,
+    };
+    let offering = |t: &mut Tester, action: Action| {
+        let tree = t.platform().accessibility_tree();
+        let mut nodes = tree.nodes();
+        nodes
             .find(|node| node.supports_action(action))
-            .map(|node| node.id());
+            .map(|node| node.id())
+    };
+    let act = |t: &mut Tester, action: Action| {
+        let node = offering(t, action);
         if let Some(node) = node {
-            laid.invoke_semantics_action(ActionRequest {
-                action,
-                target_tree: TreeId::ROOT,
-                target_node: node,
-                data: None,
-            })
-            .expect("the request resolves");
+            t.platform()
+                .accessibility_action(request(action, node))
+                .expect("the request resolves");
         }
-        settle(laid);
+        t.settle();
         node.is_some()
     };
-    assert!(!act(&mut laid, Action::Decrement), "nothing below Closed");
-    assert!(act(&mut laid, Action::Increment));
+    assert!(!act(&mut t, Action::Decrement), "nothing below Closed");
+    assert!(act(&mut t, Action::Increment));
     assert_eq!(
         anchors.current(),
         Stop::Open,
         "increment takes the next anchor"
     );
     // Two steps asked for before a frame shows the first: the second starts from where it left the drag.
-    let increment = {
-        let tree = laid.a11y_tree().expect("published semantics");
-        let mut nodes = tree.nodes();
-        let offering = nodes.find(|node| node.supports_action(Action::Increment));
-        offering.expect("Far is above Open").id()
-    };
+    let increment = offering(&mut t, Action::Increment).expect("Far is above Open");
     for expected in [ActionOutcome::Performed, ActionOutcome::NotPerformed] {
-        let did = laid.invoke_semantics_action(ActionRequest {
-            action: Action::Increment,
-            target_tree: TreeId::ROOT,
-            target_node: increment,
-            data: None,
-        });
+        let did = t
+            .platform()
+            .accessibility_action(request(Action::Increment, increment));
         assert_eq!(did.expect("it was published"), expected);
     }
-    settle(&mut laid);
+    t.settle();
     assert_eq!(anchors.offset(), 240.0);
-    assert!(!act(&mut laid, Action::Increment), "nothing above Far");
-    assert!(act(&mut laid, Action::Decrement));
+    assert!(!act(&mut t, Action::Increment), "nothing above Far");
+    assert!(act(&mut t, Action::Decrement));
     assert_eq!(
         anchors.current(),
         Stop::Open,
@@ -524,70 +512,76 @@ pub(crate) fn anchored_drag_assistive_and_key_steps_move_between_anchors() {
         "assistive steps go through the channel: {steps:?}"
     );
 
+    t.finish();
+
     for direction in [TextDirection::Ltr, TextDirection::Rtl] {
-        let vsync = Vsync::new();
         let anchors = controller(three());
         let view = Directionality::new(
             direction,
             drag_view_in(&anchors, Axis::Horizontal, direction),
         );
-        let mut laid = mount(view, &vsync);
+        let mut t = show_drag(view);
         let right = Key::Named(NamedKey::ArrowRight);
         let left = Key::Named(NamedKey::ArrowLeft);
         // With nothing focused the arrow can only bring the focus in; it
         // steps no drag.
-        let _ = Keys::of(&laid).down(Code::ArrowRight, right.clone());
-        Keys::of(&laid).up(Code::ArrowRight, right.clone());
-        settle(&mut laid);
+        press(&mut t, &right);
+        t.settle();
         assert_eq!(
             anchors.current(),
             Stop::Closed,
             "{direction:?}: nothing had the focus"
         );
-        laid.focus_manager().unfocus();
+        t.platform().focus_manager().unfocus();
         // A drag that returns home focuses the drag.
-        laid.replay(&slow(Device::Mouse, at(150.0, 150.0), at(160.0, 150.0)));
-        settle(&mut laid);
+        t.perform(&seq::slow(
+            Device::Mouse,
+            at(150.0, 150.0),
+            at(160.0, 150.0),
+        ));
+        t.settle();
         let (open, close) = match direction {
-            TextDirection::Rtl => ((Code::ArrowLeft, left), (Code::ArrowRight, right)),
-            TextDirection::Ltr => ((Code::ArrowRight, right), (Code::ArrowLeft, left)),
+            TextDirection::Rtl => (left, right),
+            TextDirection::Ltr => (right, left),
         };
-        let keys = Keys::of(&laid);
-        assert!(keys.down(open.0, open.1.clone()), "{direction:?}: handled");
-        keys.up(open.0, open.1);
-        settle(&mut laid);
+        assert!(press(&mut t, &open), "{direction:?}: handled");
+        t.settle();
         assert_eq!(
             anchors.current(),
             Stop::Open,
             "{direction:?}: toward the reading end"
         );
-        assert!(keys.down(close.0, close.1.clone()));
-        keys.up(close.0, close.1.clone());
-        settle(&mut laid);
+        assert!(press(&mut t, &close));
+        t.settle();
         assert_eq!(anchors.current(), Stop::Closed, "{direction:?}: and back");
         // A key the drag cannot act on bubbles past it: nothing handles it,
         // or the focus traversal around the drag takes the focus elsewhere
         // (to its alternatives' controls); the drag stays where it is.
-        let bubbles = |laid: &mut LaidOut, code: Code, key: Key| {
-            let focused = || laid.focus_manager().primary_focus().map(|node| node.id());
+        let bubbles = |t: &mut Tester, key: &Key| {
+            let manager = t.platform().focus_manager();
+            let focused = || manager.primary_focus().map(|node| node.id());
             let before = focused();
-            let handled = keys.down(code, key.clone());
-            keys.up(code, key);
+            let handled = press(t, key);
             let moved_focus = focused() != before;
-            settle(laid);
+            t.settle();
             (!handled || moved_focus) && anchors.current() == Stop::Closed
         };
         assert!(
-            bubbles(&mut laid, Code::ArrowDown, Key::Named(NamedKey::ArrowDown)),
+            bubbles(&mut t, &Key::Named(NamedKey::ArrowDown)),
             "{direction:?}: keys across the axis bubble"
         );
         // The drag takes the focus again from a drag that returns home.
-        laid.replay(&slow(Device::Mouse, at(150.0, 150.0), at(160.0, 150.0)));
-        settle(&mut laid);
+        t.perform(&seq::slow(
+            Device::Mouse,
+            at(150.0, 150.0),
+            at(160.0, 150.0),
+        ));
+        t.settle();
         assert!(
-            bubbles(&mut laid, close.0, close.1),
+            bubbles(&mut t, &close),
             "{direction:?}: at the lowest anchor the key bubbles"
         );
+        t.finish();
     }
 }
 
@@ -596,40 +590,40 @@ pub(crate) fn anchored_drag_assistive_and_key_steps_move_between_anchors() {
 /// drag already arrived and programmatic moves play none (ADR-0210).
 pub(crate) fn anchored_drag_plays_a_haptic_on_each_new_anchor() {
     for device in ALL_DEVICES {
-        let vsync = Vsync::new();
         let anchors = controller(three());
-        let mut laid = mount(drag_view(&anchors, Axis::Horizontal), &vsync);
-        let played = |laid: &LaidOut| {
-            laid.window()
-                .haptic_actuator()
+        let mut t = show_drag(drag_view(&anchors, Axis::Horizontal));
+        let played = |t: &mut Tester| {
+            t.platform()
+                .haptics()
                 .feedback()
                 .iter()
                 .filter(|kind| **kind == HapticFeedback::SelectionClick)
                 .count()
         };
-        laid.replay(&slow(device, at(100.0, 150.0), at(150.0, 150.0)));
-        settle(&mut laid);
-        assert_eq!(played(&laid), 0, "{device:?}: back home, no new anchor");
-        laid.replay(&slow(device, at(100.0, 150.0), at(260.0, 150.0)));
-        settle(&mut laid);
+        t.perform(&seq::slow(device, at(100.0, 150.0), at(150.0, 150.0)));
+        t.settle();
+        assert_eq!(played(&mut t), 0, "{device:?}: back home, no new anchor");
+        t.perform(&seq::slow(device, at(100.0, 150.0), at(260.0, 150.0)));
+        t.settle();
         assert_eq!(anchors.current(), Stop::Open);
         assert_eq!(
-            played(&laid),
+            played(&mut t),
             1,
             "{device:?}: crossing Open plays once, settling back onto it no more"
         );
-        laid.replay(&fling(device, at(200.0, 150.0), at(230.0, 150.0)));
-        settle(&mut laid);
+        t.perform(&seq::fling(device, at(200.0, 150.0), at(230.0, 150.0)));
+        t.settle();
         assert_eq!(anchors.current(), Stop::Far);
-        assert_eq!(played(&laid), 2, "{device:?}: the settle onto Far plays");
+        assert_eq!(played(&mut t), 2, "{device:?}: the settle onto Far plays");
         anchors.jump_to(Stop::Closed).expect("an anchor");
-        settle(&mut laid);
+        t.settle();
         assert_eq!(anchors.current(), Stop::Closed);
         assert_eq!(
-            played(&laid),
+            played(&mut t),
             2,
             "{device:?}: a programmatic move plays none"
         );
+        t.finish();
     }
 }
 
@@ -639,10 +633,10 @@ pub(crate) fn anchored_drag_plays_a_haptic_on_each_new_anchor() {
 /// anchored rows).
 pub(crate) fn anchored_drag_is_a_bounded_leaf_and_a_participant() {
     for device in DEVICES {
-        let (vsync, probe) = (Vsync::new(), Probe::new());
+        let probe = Probe::new();
         let anchors = controller(stops(&[(Stop::Closed, 0.0), (Stop::Open, 120.0)]));
         let view = NestedScroll::new(probe.connection(), drag_view(&anchors, Axis::Horizontal));
-        let mut laid = mount(view, &vsync);
+        let mut t = show_drag(view);
         let remainder = |probe: &Probe| -> f64 {
             probe
                 .take()
@@ -653,8 +647,8 @@ pub(crate) fn anchored_drag_is_a_bounded_leaf_and_a_participant() {
                 })
                 .sum()
         };
-        laid.replay(&slow(device, at(10.0, 150.0), at(210.0, 150.0)));
-        settle(&mut laid);
+        t.perform(&seq::slow(device, at(10.0, 150.0), at(210.0, 150.0)));
+        t.settle();
         assert_eq!(anchors.offset(), 120.0, "{device:?}");
         let offered: f64 = probe
             .steps()
@@ -671,17 +665,18 @@ pub(crate) fn anchored_drag_is_a_bounded_leaf_and_a_participant() {
             0.0,
             "{device:?}: the drag that moved the leaf keeps its latch past the extent"
         );
-        laid.replay(&slow(device, at(130.0, 150.0), at(230.0, 150.0)));
-        settle(&mut laid);
+        t.perform(&seq::slow(device, at(130.0, 150.0), at(230.0, 150.0)));
+        t.settle();
         let past = remainder(&probe);
         assert!(
             past < -50.0 && anchors.offset() == 120.0,
             "{device:?}: from the extent the next drag goes up the chain: {past}"
         );
 
+        t.finish();
+
         // A swipe row in a vertical list: each drag goes to the member of
         // its axis.
-        let vsync = Vsync::new();
         let row = controller(stops(&[(Stop::Closed, 0.0), (Stop::Open, 120.0)]));
         let list = ScrollController::new();
         let rows = flui_widgets::Column::new(vec![
@@ -693,25 +688,26 @@ pub(crate) fn anchored_drag_is_a_bounded_leaf_and_a_participant() {
         let view = SingleChildScrollView::new()
             .controller(list.clone())
             .child(rows);
-        let mut laid = mount(view, &vsync);
-        laid.replay(&slow(device, at(100.0, 50.0), at(200.0, 50.0)));
-        settle(&mut laid);
+        let mut t = show_drag(view);
+        t.perform(&seq::slow(device, at(100.0, 50.0), at(200.0, 50.0)));
+        t.settle();
         assert_eq!(
             (row.current(), list.pixels()),
             (Stop::Open, 0.0),
             "{device:?}: a horizontal drag swipes the row"
         );
-        laid.replay(&slow(device, at(100.0, 80.0), at(100.0, 10.0)));
-        settle(&mut laid);
+        t.perform(&seq::slow(device, at(100.0, 80.0), at(100.0, 10.0)));
+        t.settle();
         assert!(
             row.offset() == 120.0 && list.pixels() > 20.0,
             "{device:?}: a vertical drag on the row scrolls the list, at {}",
             list.pixels()
         );
 
+        t.finish();
+
         // A sheet with a list: the list at its top hands the drag down to
         // the sheet, and the list's release settles the sheet.
-        let vsync = Vsync::new();
         let sheet = controller(stops(&[(Stop::Closed, 0.0), (Stop::Open, 200.0)]));
         let list = ScrollController::new();
         let content = SingleChildScrollView::new()
@@ -723,9 +719,9 @@ pub(crate) fn anchored_drag_is_a_bounded_leaf_and_a_participant() {
             content,
             alternatives_in(TextDirection::Ltr),
         );
-        let mut laid = mount(view, &vsync);
-        laid.replay(&slow(device, at(150.0, 20.0), at(150.0, 150.0)));
-        settle(&mut laid);
+        let mut t = show_drag(view);
+        t.perform(&seq::slow(device, at(150.0, 20.0), at(150.0, 150.0)));
+        t.settle();
         assert_eq!(list.pixels(), 0.0, "{device:?}: the list stays at its top");
         assert_eq!(
             (sheet.offset(), sheet.current(), sheet.is_moving()),
@@ -733,8 +729,8 @@ pub(crate) fn anchored_drag_is_a_bounded_leaf_and_a_participant() {
             "{device:?}: the sheet took the drag and settled past halfway"
         );
         sheet.jump_to(Stop::Closed).expect("an anchor");
-        laid.replay(&fling(device, at(150.0, 20.0), at(150.0, 70.0)));
-        settle(&mut laid);
+        t.perform(&seq::fling(device, at(150.0, 20.0), at(150.0, 70.0)));
+        t.settle();
         assert_eq!(
             (list.pixels(), sheet.current()),
             (0.0, Stop::Open),
@@ -742,14 +738,13 @@ pub(crate) fn anchored_drag_is_a_bounded_leaf_and_a_participant() {
         );
         if device == Device::Touch {
             sheet.jump_to(Stop::Closed).expect("an anchor");
-            let mut script =
-                flui_testing::replay::TouchScript::new("cancelled").down(1, at(150.0, 20.0));
-            for point in crate::nested_scroll::line(at(150.0, 20.0), at(150.0, 110.0), 6) {
-                script = script.wait(Duration::from_millis(16)).move_to(1, point);
-            }
-            let script = script.cancel(1).build().expect("one whole contact");
-            laid.replay(&script);
-            settle(&mut laid);
+            let path = crate::nested_scroll::line(at(150.0, 20.0), at(150.0, 110.0), 6);
+            let finger = path.into_iter().fold(
+                Pointer::touch(seq::point(at(150.0, 20.0))).down(),
+                |finger, next| finger.move_to(seq::point(next), Duration::from_millis(16)),
+            );
+            t.perform(&Gesture::new().pointer(finger.cancel()).build());
+            t.settle();
             let rest = sheet.offset();
             assert!(
                 (rest == 0.0 || rest == 200.0) && !sheet.is_moving(),
@@ -758,18 +753,18 @@ pub(crate) fn anchored_drag_is_a_bounded_leaf_and_a_participant() {
         }
         sheet.jump_to(Stop::Closed).expect("an anchor");
         list.jump_to(300.0).expect("no build is running");
-        laid.replay(&slow(device, at(150.0, 20.0), at(150.0, 150.0)));
-        settle(&mut laid);
+        t.perform(&seq::slow(device, at(150.0, 20.0), at(150.0, 150.0)));
+        t.settle();
         let scrolled = list.pixels();
         assert!(
             sheet.offset() == 0.0 && scrolled < 300.0 && scrolled > 100.0,
             "{device:?}: a list away from its top keeps the drag: the sheet at {}, the list at {scrolled}",
             sheet.offset()
         );
+        t.finish();
     }
 
     // A wheel does not drag to an anchor: it scrolls what encloses the drag.
-    let vsync = Vsync::new();
     let sheet = controller(stops(&[(Stop::Closed, 0.0), (Stop::Open, 200.0)]));
     let outer = ScrollController::new();
     let content = flui_widgets::Column::new(vec![
@@ -778,31 +773,24 @@ pub(crate) fn anchored_drag_is_a_bounded_leaf_and_a_participant() {
             .boxed(),
         SizedBox::new(300.0, 1000.0).boxed(),
     ]);
-    let mut laid = mount(
+    let mut t = show_drag(
         SingleChildScrollView::new()
             .controller(outer.clone())
             .child(content),
-        &vsync,
     );
     outer.jump_to(100.0).expect("no build is running");
-    laid.tick();
+    t.pump();
     // A notch up over the sheet: room for the list to go back, and for the
     // sheet to move down, were it a scroll view.
-    let wheel = flui_testing::replay::MouseScript::new("wheel")
-        .move_to(at(150.0, 100.0))
-        .wheel(-1.0)
-        .wait(Duration::from_millis(300))
-        .frame()
-        .build()
-        .expect("a wheel notch");
-    laid.replay(&wheel);
-    settle(&mut laid);
+    t.perform(&seq::notch(at(150.0, 100.0), -1.0));
+    t.settle();
     assert!(
         sheet.offset() == 0.0 && outer.pixels() < 100.0,
         "the wheel scrolled the list, not the sheet: sheet {}, list {}",
         sheet.offset(),
         outer.pixels()
     );
+    t.finish();
 }
 
 /// A drag and drop session hovering near the drag's edges scrolls nothing:
@@ -811,24 +799,13 @@ pub(crate) fn anchored_drag_is_no_drop_autoscroll_target() {
     use std::sync::Arc;
 
     use flui_foundation::geometry::Point;
-    use flui_foundation::{PresentationId, UiRuntimeId};
-    use flui_interaction::drag::{DragOwner, ProcessNonce};
     use flui_platform::DragDropEvent;
-    use flui_platform::EventTime;
-    use flui_platform::input::pointer::PointerKind;
     use flui_platform::transfer::data::{
         DataTransferOffer, RepresentationDescriptor, TransferActions, TransferFormat,
     };
 
-    let vsync = Vsync::new();
     let sheet = controller(stops(&[(Stop::Closed, 0.0), (Stop::Open, 200.0)]));
-    let laid = mount(drag_view(&sheet, Axis::Vertical), &vsync);
-    let owner = DragOwner::new(
-        ProcessNonce::from_raw(std::num::NonZeroU64::new(7).expect("nonzero")),
-        UiRuntimeId::new(7),
-        Rc::new(flui_platform::transfer::data::NullDragTransport),
-        Arc::new(|| {}),
-    );
+    let mut t = show_drag(drag_view(&sheet, Axis::Vertical));
     let representations: Arc<[RepresentationDescriptor]> =
         Arc::from(vec![RepresentationDescriptor {
             format: TransferFormat::Text,
@@ -837,54 +814,35 @@ pub(crate) fn anchored_drag_is_no_drop_autoscroll_target() {
     // The id a source minted for the offer.
     let id =
         flui_foundation::DataTransferId::new_gen(0, flui_foundation::generation::Generation::FIRST);
-    let offer = DataTransferOffer::new(id, representations);
-    let window = PresentationId::new(1);
-    let time = |ms: u64| EventTime::from_nanos(1_000_000_000 + ms * 1_000_000);
-    let path_at = |y: f64| {
-        laid.hit_test_pointer(at(150.0, y), PointerKind::Mouse)
-            .path()
-            .to_vec()
-    };
-    let (top, bottom) = (path_at(10.0), path_at(290.0));
-    laid.enter_owner_scope(|| {
-        owner.deliver(
-            window,
-            DragDropEvent::Entered {
-                offer,
-                allowed: TransferActions::COPY,
-                position: Some(Point::new(150.0, 10.0)),
-            },
-            &mut |_, _| Some(top.clone()),
-        );
-        owner.tick(time(0));
-        owner.tick(time(100));
+    t.platform().dispatch_drag_drop(DragDropEvent::Entered {
+        offer: DataTransferOffer::new(id, representations),
+        allowed: TransferActions::COPY,
+        position: Some(Point::new(150.0, 10.0)),
     });
+    for _ in 0..2 {
+        t.pump_for(Duration::from_millis(100));
+    }
     assert_eq!(
         sheet.offset(),
         0.0,
         "hovering at the top edge moved nothing"
     );
-    laid.enter_owner_scope(|| {
-        owner.deliver(
-            window,
-            DragDropEvent::Moved {
-                id,
-                allowed: TransferActions::COPY,
-                position: Point::new(150.0, 290.0),
-            },
-            &mut |_, _| Some(bottom.clone()),
-        );
-        owner.tick(time(200));
-        owner.tick(time(300));
+    t.platform().dispatch_drag_drop(DragDropEvent::Moved {
+        id,
+        allowed: TransferActions::COPY,
+        position: Point::new(150.0, 290.0),
     });
+    for _ in 0..2 {
+        t.pump_for(Duration::from_millis(100));
+    }
     assert_eq!(
         (sheet.offset(), sheet.current()),
         (0.0, Stop::Closed),
         "hovering at either edge left the drag where it rests"
     );
-    laid.enter_owner_scope(|| {
-        owner.deliver(window, DragDropEvent::Exited { id }, &mut |_, _| None);
-    });
+    t.platform()
+        .dispatch_drag_drop(DragDropEvent::Exited { id });
+    t.finish();
 }
 
 /// The drag is a stop of focus traversal, named or not: Tab reaches the row
@@ -893,10 +851,8 @@ pub(crate) fn anchored_drag_is_no_drop_autoscroll_target() {
 /// slider has neither.
 pub(crate) fn anchored_drag_is_a_tab_stop_and_a_named_slider() {
     use flui_testing::a11y::Role;
-    let tab = || Key::Named(NamedKey::Tab);
     let right = Key::Named(NamedKey::ArrowRight);
     for named in [true, false] {
-        let vsync = Vsync::new();
         let anchors = controller(three());
         let view = drag_view(&anchors, Axis::Horizontal);
         let view = if named {
@@ -904,11 +860,10 @@ pub(crate) fn anchored_drag_is_a_tab_stop_and_a_named_slider() {
         } else {
             view
         };
-        let mut laid = mount(view, &vsync);
-        laid.enable_semantics();
-        laid.tick();
-        let slider = |laid: &LaidOut| {
-            let tree = laid.a11y_tree().expect("published semantics");
+        let mut t = show_drag(view);
+        t.pump();
+        let slider = |t: &mut Tester| {
+            let tree = t.platform().accessibility_tree();
             tree.nodes()
                 .find(|node| node.role() == Role::Slider)
                 .map(|node| {
@@ -918,13 +873,10 @@ pub(crate) fn anchored_drag_is_a_tab_stop_and_a_named_slider() {
                     )
                 })
         };
-        let keys = Keys::of(&laid);
-        keys.down(Code::Tab, tab());
-        keys.up(Code::Tab, tab());
-        laid.tick();
-        let moved = keys.down(Code::ArrowRight, right.clone());
-        keys.up(Code::ArrowRight, right.clone());
-        settle(&mut laid);
+        tab(&mut t);
+        t.pump();
+        let moved = press(&mut t, &right);
+        t.settle();
         assert!(moved, "named {named}: Tab focused the drag's row");
         assert_eq!(
             anchors.current(),
@@ -937,20 +889,17 @@ pub(crate) fn anchored_drag_is_a_tab_stop_and_a_named_slider() {
             Some((None, None))
         };
         assert_eq!(
-            slider(&laid),
+            slider(&mut t),
             expected,
             "named {named}: the slider reads its label and its anchor"
         );
+        t.finish();
     }
 }
 
 /// The offset's listenable hears every move as it happens: each step of a
 /// drag before any frame, and a programmatic move of a drag no longer shown.
-///
-/// Stays on the host: a step of the scenario tester runs a frame, so it cannot show that a move
-/// is heard before one.
 pub(crate) fn anchored_drag_offset_listenable_follows_every_move() {
-    let vsync = Vsync::new();
     let anchors = controller(three());
     let heard = Rc::new(Cell::new(0_u32));
     let _listening = {
@@ -959,25 +908,50 @@ pub(crate) fn anchored_drag_offset_listenable_follows_every_move() {
             .offset_listenable()
             .listen(Rc::new(move || heard.set(heard.get() + 1)))
     };
-    let mut laid = mount(drag_view(&anchors, Axis::Horizontal), &vsync);
-    laid.dispatch_pointer_down(100.0, 150.0);
-    laid.dispatch_pointer_move_after(130.0, 150.0, Duration::from_millis(16));
+    let mut t = show_drag(drag_view(&anchors, Axis::Horizontal));
+    let contact = PointerSource::new(
+        PointerId::try_from(1_u64).expect("nonzero"),
+        PointerKind::Touch,
+    );
+    let held = PointerButtons::NONE.with(PointerButton::PRIMARY);
+    let sample = |step: u32, x: f64| {
+        PointerSample::new(
+            EventTime::from_nanos(u64::from(step) * 16_000_000),
+            PointerPosition::try_new(Point::new(x, 150.0)).expect("a finite position"),
+        )
+    };
+    t.platform().pointer(PointerEvent::Down(PointerPress::new(
+        contact,
+        PointerButton::PRIMARY,
+        PointerButtons::NONE,
+        sample(0, 100.0),
+    )));
+    t.platform().pointer(PointerEvent::Move(PointerMove::new(
+        contact,
+        held,
+        sample(1, 130.0),
+    )));
     let claimed = heard.get();
     for step in 1..=5 {
-        laid.dispatch_pointer_move_after(
-            130.0 + f64::from(step) * 10.0,
-            150.0,
-            Duration::from_millis(16),
-        );
+        t.platform().pointer(PointerEvent::Move(PointerMove::new(
+            contact,
+            held,
+            sample(step + 1, 130.0 + f64::from(step) * 10.0),
+        )));
         assert_eq!(
             heard.get(),
             claimed + step,
             "each step of the drag is heard as it moves, before a frame"
         );
     }
-    laid.dispatch_pointer_up(180.0, 150.0);
-    settle(&mut laid);
-    laid.pump_widget(VsyncScope::new(vsync, SizedBox::new(300.0, 300.0)));
+    t.platform().pointer(PointerEvent::Up(PointerRelease::new(
+        contact,
+        PointerButton::PRIMARY,
+        held,
+        sample(6, 180.0),
+    )));
+    t.settle();
+    t.replace_root(SizedBox::new(300.0, 300.0));
     let before = heard.get();
     anchors.jump_to(Stop::Far).expect("an anchor");
     assert_eq!(
@@ -987,6 +961,7 @@ pub(crate) fn anchored_drag_offset_listenable_follows_every_move() {
     );
     anchors.jump_to(Stop::Far).expect("an anchor");
     assert_eq!(heard.get(), before + 1, "a jump that moves nothing is not");
+    t.finish();
 }
 
 /// A drag past the outermost anchor stays on it under every platform
@@ -1022,6 +997,7 @@ pub(crate) fn anchored_drag_stays_bounded_under_every_platform_convention() {
         finger.release(&mut t);
         t.settle();
         assert_eq!(anchors.offset(), 120.0, "{platform:?}");
+        t.finish();
     }
 }
 
