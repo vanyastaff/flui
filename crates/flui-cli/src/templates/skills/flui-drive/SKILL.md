@@ -98,7 +98,8 @@ application does and survives the application restarting.
    arguments at the ends of what they take:
    name in `avoid` what must not be done, a command as a button of its label.
    Its `defects` are what is wrong with the screens on the way: no name, low contrast, cut text, content that does
-   not fit, each kind once, with its element and the steps to it.
+   not fit, each kind once, with its element and the steps to it. A step "set the text to 2 times its size" among them
+   says that only a person who reads with larger text meets it.
 14. To find what makes the application slow, or whether an edit made it worse, call `app_check` before the edit and
    after it. It explores as `app_explore` does and answers with one report: a score, the failures, the steps whose
    frames ran late with what kept each, the views that could be skipped and how, the defects of the screens,

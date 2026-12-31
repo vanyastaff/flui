@@ -2,9 +2,8 @@
 //! scopes a read, and the one-line outline an agent reads in place of JSON
 //! (ADR-0080 "Handles", "Vocabulary", "Replies" and "Reads and waits").
 //!
-//! [`Node`] carries exactly the fields the desktop server serializes, with the
-//! same defaults left out, so one type describes an element whichever backend
-//! read it.
+//! [`Node`] leaves out a field that holds its default, and one type describes an element whichever
+//! backend read it.
 
 use std::fmt;
 use std::num::NonZeroU64;
@@ -155,7 +154,7 @@ place_handle! {
     /// the app's tree, counted from 1. The app gives a place that was left to a later element, whose
     /// handle then says which one it is: `e12.3` is the third in its place, and `e12` the first. A
     /// region a render object marks inside itself, such as a link in a text, has places of its own,
-    /// `e12r`. The desktop server counts the elements of a session and reuses no number.
+    /// `e12r`.
     ElementId, "e", regions: true, "^e[1-9][0-9]*r?(\\.[1-9][0-9]*)?$"
 }
 

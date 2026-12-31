@@ -747,7 +747,8 @@ pure functions in `flui-semantics::audit`, the ones of layout and contrast in `f
 `flui-testing`'s minimum-target check admits a size by the same `MinimumTarget`; its
 `assert_gesture_alternatives` compares a typed model for each input path and is no part of the audit.
 Whether two ways do the same no method compares: an application has no reset (ADR-0596 §4). An
-exploration (`Explore::audits`) runs `audit.screen` over every screen it comes by.
+exploration (`Explore::audits`) runs `audit.screen` over every screen it comes by, and over each different one with
+larger text (`Explore::at_larger_text`).
 
 ### Layout and design checks
 

@@ -851,15 +851,15 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The build runs in the terminal's foreground group, where cargo may ask for a password, so nothing holds it: a `flui` that is killed leaves cargo and its compilers to finish. `SIGTERM` stops cargo alone, and the compilers it started end by themselves. Under `--watch` the build is in a group of its own and ends with `flui`, as a test does.
 - A terminal closed on a running test ends `flui` on macOS and the BSDs as a kill does (`crates/flui-cli/src/interrupt.rs`). That the test ends then is held by a test that kills `flui`; a terminal closed on macOS was not run.
 
-### What breaks at larger text is found only where the audit is asked for
+### A test's end does not judge its screen at larger text, and no audit names the text that did not grow
 
-> **Environments:** all · **Who it hurts:** Application authors who expect `flui check`, an exploration or a test's end to judge a screen at larger text · **Parity:** none (a development tool)
+> **Environments:** all · **Who it hurts:** Application authors who expect a test's end to judge a screen at larger text · **Parity:** none (a development tool)
 
-- `audit.text_scale` (ADR-0605 §3) runs where a test, a script or a model asks for it. The end checks of a test (`EndChecks`), an exploration (`Explore::audits`) and `flui check` judge a screen at the scale it is shown at.
+- `audit.text_scale` (ADR-0605 §3) runs where a test, a script or a model asks for it, and an exploration (`Explore::at_larger_text`: `flui check`, `flui drive explore`, `app.explore`) lays each different screen out with text of twice its size once, in the state it was come by first. The end checks of a test (`EndChecks`) judge a screen at the scale it is shown at.
 - A pass says that nothing mounted now, at the offsets the lists stand at, breaks a rule at those scales. It does not say that the text grew: a subtree under a `MediaQuery` of its own and a `RichText` keep the sizes their author gave them, and no rule tells one that should have grown.
-- An exploration that audits each screen at larger text has two traps. A defect is confirmed by playing its steps again, which has to audit at the scale that showed it, since at any other it does not appear. And a layout at another scale may move what the walk acts on off the screen or unmount it, so the screen has to be given back, settled, and its elements found again before the next step.
+- An exploration sets one size. What breaks at one and a half times and not at twice is not found by it.
 - A tap the application installs itself (`InputTaps::install`) while a window is emulated is not refused, and its recording does not name the emulation. A client's recording is refused (ADR-0605 §2).
-- The entry closes when `EndChecks`, `Explore` and `flui check` take text scales, each with a test of the two traps, and an audit names the texts that kept their size.
+- The entry closes when `EndChecks` takes text scales and an audit names the texts that kept their size.
 
 ### A lazy data table's rows do not grow with the text
 

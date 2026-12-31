@@ -12,12 +12,13 @@ use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use flui_driver::explore::{Exploration, Growth, Repeated};
+use flui_driver::explore::{Audits, Defect, Exploration, Growth, Repeated};
+use flui_protocol::audit::{AuditRule, without_measures};
 use flui_protocol::check::SinceCheck;
 use serde::{Deserialize, Serialize};
 
 use super::FAILURES;
-use super::report::{Audits, DefectKind, Frames, Report, SHOWN, counted};
+use super::report::{Frames, Report, SHOWN, counted};
 use crate::build::staging::staged_file;
 use crate::commands::drive::trace::printable;
 use crate::commands::run::brief;
@@ -34,9 +35,7 @@ pub(super) struct Earlier {
     repeat: String,
     score: EarlierScore,
     frames: Frames,
-    audits: Audits,
     exploration: Exploration,
-    defect_kinds: Vec<DefectKind>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -95,7 +94,7 @@ impl Earlier {
         });
         let empty = serde_json::json!({
             "package": "shop", "app": "shop", "repeat": "", "score": { "total": total },
-            "frames": Frames::default(), "audits": Audits::default(), "defect_kinds": [],
+            "frames": Frames::default(),
             "exploration": {
                 "seed": 0, "steps": 0, "launches": 1, "screens": 1, "places": [], "silent": [],
                 "refused": [], "found": vec![found; failures], "cut_short": null,
@@ -202,7 +201,7 @@ impl Keep {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(super) struct Spread {
     /// The kind, as this check found it.
-    pub(super) kind: DefectKind,
+    pub(super) kind: Defect,
     /// The most elements that showed it at once in the earlier check.
     pub(super) then: u32,
 }
@@ -230,14 +229,16 @@ pub(super) struct Against {
     /// What ended this check before its time.
     pub(super) ended_early: Option<String>,
     /// The kinds of defect the earlier check had not.
-    pub(super) new_defects: Vec<DefectKind>,
+    pub(super) new_defects: Vec<Defect>,
     /// Those it had and this one did not come upon.
-    pub(super) unseen_defects: Vec<DefectKind>,
+    pub(super) unseen_defects: Vec<Defect>,
     /// The kinds both had that more elements show at once now.
     pub(super) spread_defects: Vec<Spread>,
     /// Why no defect of a screen is compared: a check audited none.
     pub(super) unaudited: Option<&'static str>,
-    /// The rules a check never ran, whose defects are not compared.
+    /// Why none that only larger text shows is, though one of the checks looked for them.
+    pub(super) unaudited_at_larger_text: Option<&'static str>,
+    /// The rules a check never ran, or not with larger text, whose defects are not compared.
     pub(super) uncompared_rules: BTreeSet<String>,
     /// The time frames ran late for each second measured, in the earlier check and in this one, where
     /// both measured a frame.
@@ -245,7 +246,7 @@ pub(super) struct Against {
 }
 
 /// Why the check of `exploration` may have missed something of the application.
-fn may_have_missed(exploration: &Exploration, audits: &Audits) -> Vec<String> {
+fn may_have_missed(exploration: &Exploration) -> Vec<String> {
     let mut why = Vec::new();
     let failures = exploration.found.len();
     if failures >= FAILURES {
@@ -253,13 +254,80 @@ fn may_have_missed(exploration: &Exploration, audits: &Audits) -> Vec<String> {
             "the earlier check may have stopped at its {failures} failures"
         ));
     }
-    if audits.truncated > 0 {
+    let audits = [&exploration.audits, &exploration.audits_at_larger_text];
+    let truncated = audits.map(|audits| audits.truncated).into_iter().max();
+    if let Some(truncated @ 1..) = truncated {
         why.push(format!(
             "the earlier check left {} unread on one screen",
-            counted(audits.truncated.into(), "finding", "findings")
+            counted(truncated.into(), "finding", "findings")
         ));
     }
     why
+}
+
+/// The rule of `defect`, and that only larger text shows it.
+fn told_rule(defect: &Defect) -> String {
+    rule_at(defect.rule, defect.text_scale.is_some())
+}
+
+/// `rule`, as it is told of an audit with larger text or of one of the app as it is.
+fn rule_at(rule: AuditRule, with_larger_text: bool) -> String {
+    let at = if with_larger_text {
+        " with larger text"
+    } else {
+        ""
+    };
+    format!("{}{at}", rule.name())
+}
+
+/// Whether both are shown by the app as it is, or both by larger text alone.
+fn at_one_size(one: &Defect, other: &Defect) -> bool {
+    one.text_scale.is_some() == other.text_scale.is_some()
+}
+
+/// Whether a check that told `known` told of what `defect` is: the same rule in the same words, whatever their
+/// measures, so that a control that moved, or a counter whose text changed, is the defect it was. What the app
+/// shows as it is, it shows with larger text too, and not the other way round.
+fn is_known_by(defect: &Defect, known: &Defect) -> bool {
+    defect.rule == known.rule
+        && without_measures(&defect.detail) == without_measures(&known.detail)
+        && (defect.text_scale.is_some() || known.text_scale.is_none())
+}
+
+/// The rules one of the two never ran, of those an audit of either left out. An audit that judged some texts and
+/// not others says that the rule did not run, and may have found a defect all the same.
+fn uncompared_rules(then: &Exploration, now: &Exploration) -> BTreeSet<String> {
+    let mut uncompared = BTreeSet::new();
+    for with_larger_text in [false, true] {
+        let audits = |explored: &Exploration| {
+            if with_larger_text {
+                explored.audits_at_larger_text.clone()
+            } else {
+                explored.audits.clone()
+            }
+        };
+        let both = [then, now].map(|explored| (audits(explored), &explored.defects));
+        if both.iter().any(|(audits, _)| audits.answered == 0) {
+            // Nothing of these audits is compared, and that is said once.
+            continue;
+        }
+        let judged = |(audits, defects): &(Audits, &Vec<Defect>), rule: AuditRule| {
+            let mut skipped = audits.not_checked.iter();
+            let skipped = skipped.find(|skipped| skipped.rule == rule);
+            skipped.is_none_or(|skipped| skipped.audits < audits.answered)
+                || defects
+                    .iter()
+                    .any(|had| had.rule == rule && had.text_scale.is_some() == with_larger_text)
+        };
+        for (audits, _) in &both {
+            for skipped in &audits.not_checked {
+                if !both.iter().all(|check| judged(check, skipped.rule)) {
+                    uncompared.insert(rule_at(skipped.rule, with_larger_text));
+                }
+            }
+        }
+    }
+    uncompared
 }
 
 /// What a check found that is held against an earlier one.
@@ -267,9 +335,7 @@ fn may_have_missed(exploration: &Exploration, audits: &Audits) -> Vec<String> {
 pub(super) struct Now<'a> {
     pub(super) repeat: &'a str,
     pub(super) frames: &'a Frames,
-    pub(super) audits: &'a Audits,
     pub(super) exploration: &'a Exploration,
-    pub(super) defect_kinds: &'a [DefectKind],
 }
 
 impl Against {
@@ -284,46 +350,50 @@ impl Against {
                 .map(|found| found.violation.to_string())
                 .collect()
         };
-        let unaudited = match (then.audits.answered, now.audits.answered) {
+        let answered = |audits: fn(&Exploration) -> &Audits| {
+            let answered = |explored| audits(explored).answered;
+            (answered(&then.exploration), answered(now.exploration))
+        };
+        let unaudited = match answered(|explored| &explored.audits) {
             (0, 0) => Some("neither check audited a screen"),
             (0, _) => Some("the earlier check audited no screen"),
             (_, 0) => Some("this check audited no screen"),
             _ => None,
         };
-        // An audit that judged some texts and not others says that the rule did not run, and may have
-        // found a defect all the same.
-        let judged = |audits: &Audits, kinds: &[DefectKind], rule: &str| {
-            audits.ran(rule) || kinds.iter().any(|had| had.rule == rule)
+        let unaudited_at_larger_text = match answered(|explored| &explored.audits_at_larger_text) {
+            (0, 1..) => Some("the earlier check audited no screen with it"),
+            (1.., 0) => Some("this check audited no screen with it"),
+            _ => None,
         };
-        let uncompared_rules: BTreeSet<_> = (then.audits.not_checked.keys())
-            .chain(now.audits.not_checked.keys())
-            .filter(|rule| {
-                unaudited.is_none()
-                    && !(judged(&then.audits, &then.defect_kinds, rule)
-                        && judged(now.audits, now.defect_kinds, rule))
-            })
-            .cloned()
-            .collect();
-        let is_compared =
-            |kind: &DefectKind| unaudited.is_none() && !uncompared_rules.contains(&kind.rule);
+        let uncompared_rules = uncompared_rules(&then.exploration, now.exploration);
+        let is_compared = |defect: &Defect| {
+            let unaudited = match defect.text_scale {
+                Some(_) => unaudited_at_larger_text,
+                None => unaudited,
+            };
+            unaudited.is_none() && !uncompared_rules.contains(&told_rule(defect))
+        };
+        let (then_defects, now_defects) = (&then.exploration.defects, &now.exploration.defects);
         let mut new_defects = Vec::new();
         let mut spread_defects = Vec::new();
-        for kind in now.defect_kinds {
+        for kind in now_defects {
             if !is_compared(kind) {
                 continue;
             }
-            match then.defect_kinds.iter().find(|had| had.is_like(kind)) {
+            match then_defects.iter().find(|had| is_known_by(kind, had)) {
                 None => new_defects.push(kind.clone()),
-                Some(had) if had.elements < kind.elements => spread_defects.push(Spread {
-                    kind: kind.clone(),
-                    then: had.elements,
-                }),
+                Some(had) if at_one_size(had, kind) && had.elements < kind.elements => {
+                    spread_defects.push(Spread {
+                        kind: kind.clone(),
+                        then: had.elements,
+                    });
+                }
                 Some(_) => {}
             }
         }
         let mut unseen_defects = Vec::new();
-        for had in &then.defect_kinds {
-            if is_compared(had) && !now.defect_kinds.iter().any(|kind| kind.is_like(had)) {
+        for had in then_defects {
+            if is_compared(had) && !now_defects.iter().any(|kind| is_known_by(had, kind)) {
                 unseen_defects.push(had.clone());
             }
         }
@@ -354,12 +424,13 @@ impl Against {
             new_leaks,
             uncompared_leaks,
             is_memory_unjudged: tells(&then.exploration) && !tells(now.exploration),
-            may_have_missed: may_have_missed(&then.exploration, &then.audits),
+            may_have_missed: may_have_missed(&then.exploration),
             ended_early: now.exploration.cut_short.clone(),
             new_defects,
             unseen_defects,
             spread_defects,
             unaudited,
+            unaudited_at_larger_text,
             uncompared_rules,
             late_a_second_ms: then
                 .frames
@@ -433,10 +504,10 @@ impl Against {
             let missed = self.may_have_missed.iter();
             said.extend(missed.map(|why| format!("what is new may be old: {why}")));
         }
-        let defects = |kinds: &[DefectKind]| -> Vec<String> {
+        let defects = |kinds: &[Defect]| -> Vec<String> {
             kinds
                 .iter()
-                .map(|kind| format!("{}: {}", kind.rule, kind.detail))
+                .map(|kind| format!("{}: {}", told_rule(kind), kind.detail))
                 .collect()
         };
         let new_defects = defects(&self.new_defects);
@@ -449,7 +520,8 @@ impl Against {
                 let now = counted(kind.elements.into(), "element", "elements");
                 format!(
                     "{}: {} ({now} at once, {then} then)",
-                    kind.rule, kind.detail
+                    told_rule(kind),
+                    kind.detail
                 )
             })
             .collect();
@@ -474,6 +546,9 @@ impl Against {
         if let Some(why) = self.unaudited {
             said.push(format!("screen defects not compared: {why}"));
         }
+        if let Some(why) = self.unaudited_at_larger_text {
+            said.push(format!("what larger text breaks is not compared: {why}"));
+        }
         if self.is_memory_unjudged {
             said.push("memory not compared: this check could not judge it".to_owned());
         }
@@ -489,10 +564,12 @@ impl Against {
             && spread.is_empty()
             && self.ended_early.is_none()
         {
-            let defects = match (self.unaudited, self.uncompared_rules.is_empty()) {
+            let is_whole =
+                self.uncompared_rules.is_empty() && self.unaudited_at_larger_text.is_none();
+            let defects = match (self.unaudited, is_whole) {
                 (Some(_), _) => "",
                 (None, true) => " and no new kind of defect",
-                (None, false) => " and no new kind of defect of the rules compared",
+                (None, false) => " and no new kind of defect among those compared",
             };
             said.push(format!("no new failure{defects}"));
         }
@@ -540,36 +617,43 @@ mod tests {
         })
     }
 
-    fn defect(rule: &str, detail: &str, elements: u32) -> DefectKind {
-        DefectKind {
-            rule: rule.to_owned(),
-            detail: detail.to_owned(),
-            elements,
-        }
+    fn defect(rule: &str, detail: &str, elements: u32) -> Defect {
+        serde_json::from_value(json!({
+            "rule": rule, "detail": detail, "elements": elements, "steps": [],
+            "is_seen_again": true,
+        }))
+        .expect("a defect")
+    }
+
+    /// `defect`, seen with larger text alone.
+    fn larger(mut defect: Defect) -> Defect {
+        let steps = json!([{ "act": { "text_scale": 2.0 } }]);
+        defect.steps = serde_json::from_value(steps).expect("a step");
+        defect.text_scale = Some(flui_driver::TextScale::DOUBLE);
+        defect
+    }
+
+    fn audits(told: Value) -> Audits {
+        serde_json::from_value(told).expect("what became of the audits")
     }
 
     /// The parts of a check of `shop` that measured no frame and audited 4 screens.
     struct Checked {
         frames: Frames,
-        audits: Audits,
         exploration: Exploration,
-        kinds: Vec<DefectKind>,
     }
 
-    fn checked(failures: &[&str], kinds: Vec<DefectKind>) -> Checked {
+    fn checked(failures: &[&str], defects: Vec<Defect>) -> Checked {
         let found: Vec<_> = failures.iter().map(|message| failure(message)).collect();
         Checked {
             frames: Frames::default(),
-            audits: Audits {
-                answered: 4,
-                ..Audits::default()
-            },
             exploration: serde_json::from_value(json!({
                 "seed": 0, "steps": 9, "launches": 1, "screens": 1, "places": [], "silent": [],
-                "refused": [], "found": found, "cut_short": null,
+                "refused": [], "found": found, "cut_short": null, "defects": defects,
+                "audits": { "answered": 4, "unanswered": 0 },
+                "audits_at_larger_text": { "answered": 2, "unanswered": 0 },
             }))
             .expect("an exploration"),
-            kinds,
         }
     }
 
@@ -577,8 +661,7 @@ mod tests {
     fn kept(then: &Checked) -> Earlier {
         serde_json::from_value(json!({
             "package": "shop", "app": "shop", "repeat": "flui check --seed 0", "score": { "total": 60 },
-            "frames": then.frames, "audits": then.audits, "exploration": then.exploration,
-            "defect_kinds": then.kinds,
+            "frames": then.frames, "exploration": then.exploration,
         }))
         .expect("a report")
     }
@@ -587,9 +670,7 @@ mod tests {
         let now = Now {
             repeat: "flui check --seed 0",
             frames: &now.frames,
-            audits: &now.audits,
             exploration: &now.exploration,
-            defect_kinds: &now.kinds,
         };
         Against::of(&kept(then), &now)
     }
@@ -614,7 +695,7 @@ mod tests {
             panic!("one kind on more elements: {same:?}");
         };
         assert_eq!((spread.then, spread.kind.elements), (1, 3));
-        assert_eq!(same.unseen_defects, [then.kinds[1].clone()]);
+        assert_eq!(same.unseen_defects, [then.exploration.defects[1].clone()]);
 
         let now = checked(
             &["saves", "opens"],
@@ -623,7 +704,7 @@ mod tests {
         let worse = against(&then, &now);
         assert_eq!(worse.new_failures, ["opens: it does not hold"]);
         assert!(worse.unseen_failures.is_empty(), "{worse:?}");
-        assert_eq!(worse.new_defects, now.kinds);
+        assert_eq!(worse.new_defects, now.exploration.defects);
         let said = worse.verdict().expect_err("two new things").to_string();
         assert!(
             said.contains("1 new failure and 1 new kind of defect"),
@@ -692,12 +773,10 @@ mod tests {
     fn a_rule_one_check_never_ran_is_not_compared() {
         let contrast = || vec![defect("text_contrast", "this text is too pale", 1)];
         let never_ran = |mut checked: Checked, audits: u32| {
-            let unchecked = super::super::report::Unchecked {
-                audits,
-                reason: "no frame".to_owned(),
-            };
-            let rule = "text_contrast".to_owned();
-            checked.audits.not_checked.insert(rule, unchecked);
+            let skipped =
+                json!({ "rule": "text_contrast", "audits": audits, "reason": "no frame" });
+            let skipped = json!({ "answered": 4, "unanswered": 0, "not_checked": [skipped] });
+            checked.exploration.audits = self::audits(skipped);
             checked
         };
         let blind = never_ran(checked(&[], Vec::new()), 4);
@@ -712,7 +791,7 @@ mod tests {
         }
         let told = against(&checked(&[], Vec::new()), &blind).to_string();
         assert!(told.contains("never ran it: text_contrast"), "{told}");
-        assert!(told.ends_with("of the rules compared\n"), "{told}");
+        assert!(told.ends_with("among those compared\n"), "{told}");
         // In one audit of the four it did run, and found nothing.
         let once = never_ran(checked(&[], Vec::new()), 3);
         let told = against(&once, &checked(&[], contrast()));
@@ -723,13 +802,49 @@ mod tests {
         assert_eq!(told.unseen_defects.len(), 1, "{told:?}");
     }
 
+    /// What broke with larger text alone and now breaks as it is, is new; the reverse is not. Where a check
+    /// looked at no screen with it, or never ran a rule there, that alone is not compared.
+    #[test]
+    fn a_defect_of_larger_text_is_another_than_one_without() {
+        let cut = || defect("text_cut", "the text needs 9 px more", 1);
+        let as_it_is = checked(&[], vec![cut()]);
+        let with_larger = checked(&[], vec![larger(cut())]);
+        let worse = against(&with_larger, &as_it_is);
+        assert_eq!(worse.new_defects, [cut()]);
+        assert!(worse.unseen_defects.is_empty(), "{worse:?}");
+        let better = against(&as_it_is, &with_larger);
+        assert!(better.new_defects.is_empty(), "{better:?}");
+        assert_eq!(better.unseen_defects, [cut()]);
+
+        let mut small_only = checked(&[], Vec::new());
+        small_only.exploration.audits_at_larger_text.answered = 0;
+        let told = against(&small_only, &with_larger);
+        assert!(told.verdict().is_ok(), "{told:?}");
+        let told = told.to_string();
+        let why =
+            "what larger text breaks is not compared: the earlier check audited no screen with it";
+        assert!(told.contains(why), "{told}");
+        assert!(told.ends_with("among those compared\n"), "{told}");
+
+        let mut unread = checked(&[], Vec::new());
+        unread.exploration.audits_at_larger_text = audits(json!({
+            "answered": 2, "unanswered": 0,
+            "not_checked": [{ "rule": "text_cut", "audits": 2, "reason": "no text" }],
+        }));
+        assert_eq!(against(&unread, &with_larger).new_defects, []);
+        let told = against(&unread, &as_it_is);
+        assert_eq!(told.new_defects.len(), 1, "{told:?}");
+        let rules: Vec<_> = told.uncompared_rules.iter().map(String::as_str).collect();
+        assert_eq!(rules, ["text_cut with larger text"]);
+    }
+
     /// Where a check audited no screen nothing is told of the defects, and where the earlier one may
     /// have missed something that is new, or this one ended early, a reader is told so.
     #[test]
     fn what_a_check_may_have_missed_is_said() {
         let clean = checked(&[], Vec::new());
         let mut blind = checked(&[], Vec::new());
-        blind.audits.answered = 0;
+        blind.exploration.audits.answered = 0;
         let pale = checked(
             &[],
             vec![defect("text_contrast", "this text is too pale", 1)],
@@ -747,7 +862,7 @@ mod tests {
         }
 
         let mut many = checked(&["one", "two", "three"], Vec::new());
-        many.audits.truncated = 9;
+        many.exploration.audits_at_larger_text.truncated = 9;
         let told = against(&many, &checked(&["four"], Vec::new())).to_string();
         assert!(
             told.contains("may have stopped at its 3 failures"),
@@ -812,8 +927,7 @@ SINCE THE EARLIER CHECK, WHICH SCORED 60
         let then = checked(&["saves"], Vec::new());
         let report = json!({
             "package": "shop", "app": "shop", "repeat": "flui check", "score": { "total": 60 },
-            "frames": then.frames, "audits": then.audits, "exploration": then.exploration,
-            "defect_kinds": then.kinds,
+            "frames": then.frames, "exploration": then.exploration,
         });
         let keep = Keep::into(&file, None).expect("a file to keep it in");
         keep.write(&report, &then.exploration).expect("it is kept");

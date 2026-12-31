@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flui_protocol::act::{ActOutcome, EffectKind};
+use flui_protocol::emulation::{EmulationParams, TextScale};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{
     ActionSequence, InputParams, InputPolicy, Journal, JournalParams, PressKeysParams, Released,
@@ -94,6 +95,20 @@ impl<'d> Window<'d> {
     ) -> Result<ActOutcome> {
         let outcome = self.driver.call_value(method, params)?;
         ran(crate::driver::decode(method, outcome)?)
+    }
+
+    /// Shows the window as it is for a user who set the size of text in the settings of the system: every text
+    /// `scale` times its size, or as the system has it for `None`. What else of the user's preferences is
+    /// emulated stays. The answer is what the window reads now; [settle](Driver::settle) before looking at it.
+    ///
+    /// # Errors
+    ///
+    /// When the app cannot answer, or takes no preferences.
+    pub fn set_text_scale(&mut self, scale: Option<TextScale>) -> Result<Environment> {
+        let mut set = self.environment()?.emulated.unwrap_or_default();
+        set.text_scale = scale;
+        let set = EmulationParams::new(self.id, set);
+        self.driver.call::<method::EmulationSetPreferences>(set)
     }
 
     /// Every element `locator` matches in this window now.

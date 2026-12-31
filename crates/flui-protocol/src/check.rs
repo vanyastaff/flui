@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use crate::explore::{DEFAULT_SECONDS, FoundFailure};
+use crate::explore::{DEFAULT_SECONDS, FoundFailure, ScreenDefect};
 use crate::locator::Locator;
 use crate::timeline::WorkKind;
 
@@ -221,22 +221,6 @@ pub struct SkippableView {
     pub how: String,
 }
 
-/// A defect of the screens: what one rule of `audit.screen` says, in one wording.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[non_exhaustive]
-pub struct CheckedDefect {
-    /// The rule broken.
-    pub rule: String,
-    /// What is wrong, and what mends it.
-    pub detail: String,
-    /// The step after which it first showed; 0 for the screen the application opens with.
-    pub first_step: u32,
-    /// The most elements that showed it at once.
-    pub elements: u32,
-}
-
 /// What is new since an earlier check of this run that was asked for alike: the last that was no worse than the
 /// one it was held against itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -311,7 +295,7 @@ pub struct CheckReport {
         feature = "serde",
         serde(default, skip_serializing_if = "Vec::is_empty")
     )]
-    pub defects: Vec<CheckedDefect>,
+    pub defects: Vec<ScreenDefect>,
     /// Steps nothing came of: a control that says it can be pressed, and does nothing.
     #[cfg_attr(
         feature = "serde",

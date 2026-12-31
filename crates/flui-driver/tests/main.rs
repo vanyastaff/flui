@@ -31,6 +31,9 @@ mod explore;
 mod explore_generated;
 #[rustfmt::skip]
 mod explore_generated_end;
+#[rustfmt::skip]
+mod explore_generated_larger_text;
+mod explore_larger_text;
 mod explore_stand_in;
 mod failure_matrix;
 mod fixtures;
