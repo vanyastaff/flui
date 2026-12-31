@@ -1,5 +1,5 @@
 //! A map inside a FLUI interface: tiles of any server, pictures or shapes, the gestures of a map,
-//! its words, and those its source asks for (ADR-0613, ADR-0624, ADR-0627).
+//! its words, and those its source asks for (ADR-0613, ADR-0624, ADR-0628).
 //!
 //! FLUI draws the map itself, so it is the same on every system, and what lies on it never lags.
 //! The application holds a [`Map`], which says where it is looked at from; a [`MapView`] shows it

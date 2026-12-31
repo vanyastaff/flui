@@ -4,7 +4,7 @@
 //! two has room is told by all that is seen. So they are placed over the whole view, the greatest first,
 //! and lie in a picture of their own over the ground, in points of the view, upright. A pan moves that
 //! picture. A zoom and a turn draw it anew with the same words, and now and then the words are placed
-//! anew.
+//! anew (ADR-0628).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
