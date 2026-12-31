@@ -7,13 +7,14 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_foundation::geometry::Offset;
 use flui_interaction::focus::FocusNode;
 use flui_painting::Alignment;
 use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::{Key, Modifiers, NamedKey};
-use flui_platform::input::pointer::PointerButton;
-use flui_testing::replay::MouseScript;
+
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::PointerButton;
+use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, BuildContext};
 use flui_widgets::__test_access::{Navigator, NavigatorHandle, NavigatorObserver, NavigatorRoute};
@@ -24,7 +25,6 @@ use flui_widgets::{
 };
 
 use super::{chord, down, press, tab, up};
-use crate::common::{lay_out, tight};
 use flui_testing::scenario::Tester;
 
 const FRAME: Duration = Duration::from_millis(50);
@@ -176,6 +176,7 @@ pub(crate) fn first_tab_enters_the_current_route() {
             "{entry} with nothing focused enters the top route at its {expected} control"
         );
     }
+    t.finish();
 }
 
 /// A push moves the focus out of the page below into the new route: the first
@@ -241,6 +242,7 @@ pub(crate) fn push_moves_focus_into_the_new_route() {
         Some("next"),
         "once the user moved the focus, an autofocus no longer replaces it"
     );
+    t.finish();
 }
 
 /// A page whose `autofocus` control appears only when [`show`](Self::show) is
@@ -364,6 +366,8 @@ pub(crate) fn pop_restores_the_opening_element() {
             .into_view()
             .boxed()
     }));
+    t.finish();
+
     let mut t = Tester::mount(Navigator::new(navigator.clone()));
     t.pump();
     assert!(tab(&mut t));
@@ -532,6 +536,7 @@ pub(crate) fn a_panicking_observer_keeps_the_removal_failure_first() {
     assert_eq!(payload.downcast_ref::<&str>(), Some(&"remove observer"));
     assert_eq!(navigator.route_ids().len(), 1, "the route is gone");
     assert_eq!(disposals.get(), 1, "and disposed");
+    t.finish();
 }
 
 /// A nested navigator whose top changed while a dialog covered its page does
@@ -645,6 +650,7 @@ pub(crate) fn keys_during_transition_reach_only_the_top_route() {
         (2, 1),
         "a release whose press the covered page took activates nothing"
     );
+    t.finish();
 }
 
 /// Back pops the current page and nothing at the bottom of the stack;
@@ -710,31 +716,32 @@ pub(crate) fn back_keys_pop_only_the_current_page() {
     navigator.seed_initial(PageRoute::<i32>::new(move |_, _, _| {
         control("home", &counted)
     }));
-    let mut laid = lay_out(Navigator::new(navigator.clone()), tight(800.0, 600.0));
-    let back_button = || {
-        MouseScript::new("back button")
-            .press_button(Offset::new(10.0, 10.0), PointerButton::BACK)
-            .release()
-            .build()
-            .expect("the back button is released")
-    };
+    t.finish();
+
+    let mut t = Tester::mount(Navigator::new(navigator.clone()));
+    let mouse = Pointer::mouse(LogicalPoint::new(10.0, 10.0));
+    let click = mouse
+        .press(PointerButton::Back)
+        .release(PointerButton::Back);
+    let back_button = Gesture::new().pointer(click).build();
     drop(navigator.push(page("detail", &counts)));
-    laid.pump_for(Duration::from_millis(500));
+    t.pump_for(Duration::from_millis(500));
     assert_eq!(navigator.route_ids().len(), 2);
-    laid.replay(&back_button());
-    laid.pump_for(Duration::from_millis(500));
+    t.perform(&back_button);
+    t.pump_for(Duration::from_millis(500));
     assert_eq!(
         navigator.route_ids().len(),
         1,
         "the back button popped the page"
     );
-    laid.replay(&back_button());
-    laid.pump_for(Duration::from_millis(500));
+    t.perform(&back_button);
+    t.pump_for(Duration::from_millis(500));
     assert_eq!(
         navigator.route_ids().len(),
         1,
         "and does nothing at the bottom of the stack"
     );
+    t.finish();
 }
 
 /// Back from inside a nested navigator pops the nested navigator while it has
@@ -783,6 +790,7 @@ pub(crate) fn back_keys_pop_the_enclosing_navigator_at_a_nested_root() {
         !chord(&mut t, &back, modifiers),
         "nothing to go back to: the key reaches the host"
     );
+    t.finish();
 }
 
 /// A page whose build fails while `fails` is set, so the page is an error
@@ -854,6 +862,7 @@ pub(crate) fn back_keys_leave_a_page_with_nothing_focusable() {
         1,
         "Escape dismissed the failed popup"
     );
+    t.finish();
 }
 
 /// `GoBack` pops a second page, invokes a root route's `PopScope(can_pop: false)`
@@ -1046,4 +1055,5 @@ pub(crate) fn a_back_during_a_refusal_goes_no_further() {
     assert_eq!(*heard.borrow(), [PopOutcome::Refused], "heard once");
     assert_eq!(taken.get(), Some(true), "the key is consumed");
     assert_eq!(outer.route_ids().len(), 2, "the page around it stays");
+    t.finish();
 }

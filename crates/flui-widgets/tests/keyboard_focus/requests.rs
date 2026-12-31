@@ -64,6 +64,8 @@ pub(crate) fn stale_focus_request_is_inert() {
     let slot: Slot = Rc::default();
     let other = FocusNode::with_debug_label("other");
     let adopted = FocusNode::with_debug_label("adopted");
+    t.finish();
+
     let mut t = Tester::mount(captured_beside(&slot, &other));
     let replaced = captured(&slot);
     assert_eq!(other.request_focus(), FocusRequestOutcome::Focused);

@@ -596,6 +596,8 @@ pub(crate) fn the_successor_rebuilds_in_the_frame_that_moved_focus() {
         fields.push(Field::new("c").into_view().boxed());
         flui_widgets::Column::new(fields)
     });
+    t.finish();
+
     let mut t = Tester::mount(probe.view());
     let manager = t.platform().focus_manager();
     assert!(manager.focus_next());
@@ -762,6 +764,8 @@ pub(crate) fn platform_focus_requests_the_mounted_node_and_rejects_disabled_focu
     );
 
     let refused = FocusNode::with_debug_label("disabled-assistive-target");
+    t.finish();
+
     let mut t = Tester::mount(
         Focus::new(
             Semantics::new()

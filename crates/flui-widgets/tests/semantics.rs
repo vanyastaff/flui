@@ -1,8 +1,13 @@
-//! Widget-level coverage for the accessibility semantics wrappers.
+//! Widget-level coverage for the accessibility semantics wrappers, on the scenario tester. On
+//! `lay_out` stay the tests that read each update as the window hands it to the platform, the alpha of
+//! an opacity layer, and a build owner or a pipeline set up by hand: the tester has no word for these.
 
 use crate::common::{lay_out, loose};
 use flui_foundation::geometry::Size;
-use flui_objects::{RenderOpacity, RenderSemanticsAnnotations, RenderVisibility};
+use flui_objects::{
+    RenderOpacity, RenderParagraph, RenderSemanticsAnnotations, RenderSliverSemanticsAnnotations,
+    RenderVisibility,
+};
 use flui_rendering::layout::Mounted;
 use flui_semantics::SemanticsRole;
 use flui_semantics::{ActionDecodeError, SemanticsAction};
@@ -367,28 +372,29 @@ pub(crate) fn rich_text_accessible_labels_follow_span_overrides_and_replacement(
                 .with_child(TextSpan::new(" A.").with_semantics_label(" Alice")),
         )
     };
-    let mut laid = lay_out(content("Doctor"), loose(300.0));
-    laid.enable_semantics();
-    laid.tick();
-    let paragraph = laid.find_by_render_type("RenderParagraph");
-    let original_size = laid.size(paragraph);
+    let mut t = mounted(content("Doctor"), up_to(300.0));
+    let paragraph = |t: &mut Tester| {
+        let paragraph = t.frame().only::<RenderParagraph>().expect("one");
+        (paragraph.render, paragraph.size)
+    };
+    let original = paragraph(&mut t);
     for label in ["Doctor", "Professor", "", "Doctor"] {
-        laid.pump_widget(content(label));
+        replace(&mut t, up_to(300.0), content(label));
         let expected = format!("{label} Alice");
-        let tree = laid.a11y_tree().expect("semantics enabled");
+        let tree = t.platform().accessibility_tree();
         assert!(
             tree.find_by_label(&expected).is_ok(),
             "authored span labels must reach the published tree: {}",
             tree.describe()
         );
         assert!(tree.find_by_label("Dr. A.").is_err());
-        assert_eq!(laid.find_by_render_type("RenderParagraph"), paragraph);
         assert_eq!(
-            laid.size(paragraph),
-            original_size,
+            paragraph(&mut t),
+            original,
             "labels do not change glyph geometry"
         );
     }
+    t.finish();
 }
 
 pub(crate) fn a_semantics_barrier_crosses_proxies_but_stops_at_its_boundary() {
@@ -595,28 +601,28 @@ pub(crate) fn sliver_annotations_update_and_exclude_without_adapting_geometry() 
                 ),),
         )
     };
-    let mut laid = lay_out(
-        content("section A", false),
-        crate::common::tight(100.0, 100.0),
-    );
-    laid.enable_semantics();
-    laid.tick();
-    let annotation = laid.find_by_render_type("RenderSliverSemanticsAnnotations");
+    let mut t = mounted(content("section A", false), exactly(100.0, 100.0));
+    let annotation = |t: &mut Tester| {
+        let mut frame = t.frame();
+        let annotation = frame.only::<Mounted<RenderSliverSemanticsAnnotations>>();
+        annotation.expect("one")
+    };
+    let first = annotation(&mut t).render;
     for (label, excluding) in [
         ("section A", false),
         ("section B", true),
         ("section C", false),
     ] {
-        laid.pump_widget(content(label, excluding));
-        let tree = laid.a11y_tree().expect("semantics enabled");
+        replace(&mut t, exactly(100.0, 100.0), content(label, excluding));
+        let tree = t.platform().accessibility_tree();
         assert!(tree.find_by_label(label).is_ok(), "{}", tree.describe());
         assert_eq!(tree.find_by_label("section member").is_ok(), !excluding);
-        assert_eq!(
-            laid.find_by_render_type("RenderSliverSemanticsAnnotations"),
-            annotation
-        );
-        assert_eq!(laid.sliver_geometry(annotation).scroll_extent, 30.0);
+        let annotation = annotation(&mut t);
+        assert_eq!(annotation.render, first);
+        let sliver = annotation.sliver.expect("it is laid out");
+        assert_eq!(sliver.scroll_extent, 30.0);
     }
+    t.finish();
 }
 
 pub(crate) fn flow_repaint_and_delegate_replacement_update_accessible_children() {
@@ -1094,6 +1100,8 @@ pub(crate) fn transparent_opacity_hides_semantics_unless_always_included() {
                 .child(SliverToBoxAdapter::new().child(labelled("faded sliver"))),),
         )
     };
+    t.finish();
+
     let mut t = mounted(sliver(first_alpha, first_always), exactly(100.0, 100.0));
     t.pump();
     for (index, (alpha, always, announced)) in SEQUENCE.into_iter().enumerate() {
@@ -1312,6 +1320,7 @@ pub(crate) fn content_past_the_paint_clip_is_hidden_only_on_the_node_it_forms() 
         let mut t = mounted(view, up_to(200.0));
         t.pump();
         let tree = t.platform().accessibility_tree();
+        t.finish();
         tree.raw()
             .nodes
             .iter()
@@ -1391,6 +1400,7 @@ pub(crate) fn content_past_the_paint_clip_is_hidden_only_on_the_node_it_forms() 
         let mut t = mounted(clipped(wrapper().boxed()), up_to(200.0));
         t.pump();
         let tree = t.platform().accessibility_tree();
+        t.finish();
         tree.raw()
             .nodes
             .iter()
@@ -1884,14 +1894,13 @@ pub(crate) fn rebuilding_with_fresh_handlers_keeps_the_configuration_and_runs_th
 
 /// Unmounting a node releases its action table from the owner lane, so the
 /// state a handler captures is dropped with the node rather than kept until
-/// the UI runtime closes. The action is delivered through `Harness`, whose UI runtime
-/// entry is what lets the handler run at all.
+/// the UI runtime closes.
 pub(crate) fn unmounting_a_node_releases_its_action_table() {
     let captured = Rc::new(());
     let witness = Rc::downgrade(&captured);
     let activations = Rc::new(Cell::new(0_u32));
     let counted = Rc::clone(&activations);
-    let mut harness = crate::common::harness::mount(
+    let mut t = Tester::mount(
         host()
             .on_click(move |_ctx| {
                 std::hint::black_box(&captured);
@@ -1899,13 +1908,9 @@ pub(crate) fn unmounting_a_node_releases_its_action_table() {
             })
             .child(SizedBox::new(40.0, 20.0)),
     );
-    harness.enable_semantics();
-    harness.tick();
-    let tree = harness
-        .a11y_tree()
-        .expect("semantics enabled before the frame");
-    harness
-        .invoke_semantics_action(request(Action::Click, labelled_node(&tree), None))
+    let tree = t.platform().accessibility_tree();
+    t.platform()
+        .accessibility_action(request(Action::Click, labelled_node(&tree), None))
         .expect("a click on a node advertising one must resolve");
     assert_eq!(
         activations.get(),
@@ -1913,12 +1918,13 @@ pub(crate) fn unmounting_a_node_releases_its_action_table() {
         "the handler ran inside the ui_runtime"
     );
 
-    harness.swap_root(SizedBox::shrink());
+    t.replace_root(SizedBox::shrink());
     assert!(
         witness.upgrade().is_none(),
         "the unmounted node's handler, and what it captured, must leave the \
          owner lane with the node"
     );
+    t.finish();
 }
 
 /// A node mounted with no owner advertises none of its actions: nothing
@@ -2946,7 +2952,7 @@ pub(crate) fn a_merged_action_runs_the_control_whose_state_it_announces() {
             [expected],
             "a value part that takes text: {takes_text}"
         );
-        t.finish();
+        finish_bare(t);
     }
 }
 

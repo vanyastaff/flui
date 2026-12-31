@@ -226,10 +226,10 @@ pub(crate) fn keys_typed_in_a_field_stay_in_the_field() {
     let (activated, dismissed) = (Rc::clone(&commands), Rc::clone(&commands));
     let field = FocusNode::with_debug_label("field");
     let mut t = Tester::mount(
-        Actions::new(EditableText::new(
-            TextEditingController::new(),
-            Rc::clone(&field),
-        ))
+        Actions::new(
+            EditableText::new(TextEditingController::new(), Rc::clone(&field))
+                .semantic_label("Field"),
+        )
         .action(CallbackAction::new(move |_ctx, _: &ActivateIntent| {
             activated.set(activated.get() + 1);
         }))
@@ -243,6 +243,7 @@ pub(crate) fn keys_typed_in_a_field_stay_in_the_field() {
     let _ = press(&mut t, &Key::Named(NamedKey::Escape));
     assert_eq!(commands.get(), 0, "the enclosing control saw neither key");
     assert!(field.has_primary_focus(), "and the field keeps the focus");
+    t.finish();
 }
 
 /// Space pressed on one button and released after Tab moved the focus to the
