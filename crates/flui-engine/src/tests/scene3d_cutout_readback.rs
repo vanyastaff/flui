@@ -158,6 +158,13 @@ const LEANS: [[f64; 2]; 4] = [[8.0, 3.0], [5.0, 7.0], [2.0, 9.0], [8.0, -3.0]];
 /// +    let of_column = select(alpha, alpha - dpdxFine(alpha), is_second.x);
 /// +    let toward = vec2<f32>(dpdxFine(of_row), dpdyFine(of_column));
 /// ```
+///
+/// Red-check: a share read far away is rounded down, as a GeForce does to some, and nothing makes up for it
+/// ```diff
+/// src/shaders/scene3d/pbr.wgsl
+/// -    let share = there.share + max(CUTOUT_REACH * (1.0 - texel.past), CUTOUT_FAR_REACH);
+/// +    let share = there.share + CUTOUT_REACH * (1.0 - texel.past) - 0.001 * texel.past;
+/// ```
 #[test]
 fn cut_outs_that_meet_at_an_edge_leave_no_gap() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -226,7 +233,7 @@ fn an_edge_of_a_low_alpha_lies_where_that_of_a_whole_one_does() {
 /// Red-check: a cut-out ends right at its edge
 /// ```diff
 /// src/shaders/scene3d/pbr.wgsl
-/// -    let share = there.share + CUTOUT_REACH * (1.0 - texel.past);
+/// -    let share = there.share + max(CUTOUT_REACH * (1.0 - texel.past), CUTOUT_FAR_REACH);
 /// +    let share = there.share;
 /// ```
 ///

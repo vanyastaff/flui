@@ -74,6 +74,9 @@ is drawn last.
 Past the first level the alpha is a share and has no edge (ADR-0585), so the threshold is `spread`: as many samples as
 the share is, the rest given to that part of the pixels. Between the two levels the thresholds go from the one to the
 other; a flat share is drawn with more contrast there, a low one with less of it and a high one with more.
+There a cut-out takes `CUTOUT_FAR_REACH`, 1/256 of a pixel, more than its share: a sampler rounds the shares of two
+surfaces each for itself, and a threshold between them was reached by neither (10 pixels on a GeForce RTX 3070 Ti).
+The lowest threshold is 1/128, so an empty texel covers nothing.
 
 An edge seen from its other side has the way the alpha grows turned round, and a share of one less this one.
 `is_other` picks one side of each line, and there the thresholds are one less those of the other. So of two surfaces
@@ -107,6 +110,7 @@ The light is drawn as before (ADR-0583 §2), where the depth is equal and a samp
   `a_cut_out_keeps_its_area_as_it_goes_away`. All but the first two run on OpenGL too.
 - All of `scene3d_cutout_readback` passes on a Galaxy S21 (Adreno, Vulkan, 2026-12-30). Without the derivatives of each
   pixel and the reach of §1 two of its tests found gaps there in 79 pixels.
+- All of it passes on a GeForce RTX 3070 Ti through Vulkan and Direct3D 12 (2026-12-31).
 
 ## Pros and cons of the options
 
