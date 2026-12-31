@@ -1,5 +1,5 @@
 error: uncovered_plural_category/ru.toml: locale `ru`, message `rows`: the plural category `many` has no key (`*` stands for `other` alone, and an exact key covers no category), by the rules of `ru` (selector `$count`)
- --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/uncovered_plural_category.rs
+ --> tests/message_catalog_ui/fail/uncovered_plural_category.rs:3:38
   |
-  | flui_widgets::catalog!(pub Messages, "uncovered_plural_category", source = "en");
+3 | flui_widgets::catalog!(pub Messages, "uncovered_plural_category", source = "en");
   |                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^

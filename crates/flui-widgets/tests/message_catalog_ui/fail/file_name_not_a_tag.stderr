@@ -1,5 +1,5 @@
 error: file_name_not_a_tag/de_AT.toml: locale `de_AT`: `de_AT` is not a tag as `flui` writes a language: a language of two or three lower-case letters, then a script in title case, then a region of two upper-case letters or three digits, with `-` between them and nothing after
- --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/file_name_not_a_tag.rs
+ --> tests/message_catalog_ui/fail/file_name_not_a_tag.rs:3:38
   |
-  | flui_widgets::catalog!(pub Messages, "file_name_not_a_tag", source = "en");
+3 | flui_widgets::catalog!(pub Messages, "file_name_not_a_tag", source = "en");
   |                                      ^^^^^^^^^^^^^^^^^^^^^

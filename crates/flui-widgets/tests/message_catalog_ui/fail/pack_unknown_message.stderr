@@ -1,5 +1,5 @@
 error: pack_unknown_message/pack.toml: locale `de`, message `front`: the catalog `Messages` has no such message
- --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/pack_unknown_message.rs
+ --> tests/message_catalog_ui/fail/pack_unknown_message.rs:5:80
   |
-  | const PACK: flui_widgets::Pack<Messages> = flui_widgets::pack!(Messages, "de", "pack_unknown_message/pack.toml");
+5 | const PACK: flui_widgets::Pack<Messages> = flui_widgets::pack!(Messages, "de", "pack_unknown_message/pack.toml");
   |                                                                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

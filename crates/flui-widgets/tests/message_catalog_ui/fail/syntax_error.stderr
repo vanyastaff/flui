@@ -1,5 +1,5 @@
 error: syntax_error/en.toml: locale `en`, message `m`: syntax error at byte 2: expected text or a placeholder, found `}`
- --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/syntax_error.rs
+ --> tests/message_catalog_ui/fail/syntax_error.rs:3:38
   |
-  | flui_widgets::catalog!(pub Messages, "syntax_error", source = "en");
+3 | flui_widgets::catalog!(pub Messages, "syntax_error", source = "en");
   |                                      ^^^^^^^^^^^^^^

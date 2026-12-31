@@ -1,5 +1,5 @@
 error: too_many_selectors/en.toml: locale `en`, message `m`: a `.match` has 5 selectors, and the bound is 4
- --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/too_many_selectors.rs
+ --> tests/message_catalog_ui/fail/too_many_selectors.rs:3:38
   |
-  | flui_widgets::catalog!(pub Messages, "too_many_selectors", source = "en");
+3 | flui_widgets::catalog!(pub Messages, "too_many_selectors", source = "en");
   |                                      ^^^^^^^^^^^^^^^^^^^^

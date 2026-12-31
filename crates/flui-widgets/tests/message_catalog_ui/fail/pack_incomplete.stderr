@@ -1,5 +1,5 @@
 error: pack_incomplete/pack.toml: locale `de`, message `rows`: missing: `pack!(…, complete)` holds every message of its catalog
- --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/pack_incomplete.rs
+ --> tests/message_catalog_ui/fail/pack_incomplete.rs:5:80
   |
-  | const PACK: flui_widgets::Pack<Messages> = flui_widgets::pack!(Messages, "de", "pack_incomplete/pack.toml", complete);
+5 | const PACK: flui_widgets::Pack<Messages> = flui_widgets::pack!(Messages, "de", "pack_incomplete/pack.toml", complete);
   |                                                                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^

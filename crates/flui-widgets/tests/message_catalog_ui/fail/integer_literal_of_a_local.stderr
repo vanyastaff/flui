@@ -1,5 +1,5 @@
 error: integer_literal_of_a_local/en.toml: locale `en`, message `m`: `:integer` of the literal `1` in a `.local`: the operand of `:integer` is an argument
- --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/integer_literal_of_a_local.rs
+ --> tests/message_catalog_ui/fail/integer_literal_of_a_local.rs:3:38
   |
-  | flui_widgets::catalog!(pub Messages, "integer_literal_of_a_local", source = "en");
+3 | flui_widgets::catalog!(pub Messages, "integer_literal_of_a_local", source = "en");
   |                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^

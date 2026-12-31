@@ -1,5 +1,5 @@
 error: unselected_plural_category/en.toml: locale `en`, message `rows`: the key `few` names a plural category this language never selects, by the rules of `en` (selector `$count`)
- --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/unselected_plural_category.rs
+ --> tests/message_catalog_ui/fail/unselected_plural_category.rs:3:38
   |
-  | flui_widgets::catalog!(pub Messages, "unselected_plural_category", source = "en");
+3 | flui_widgets::catalog!(pub Messages, "unselected_plural_category", source = "en");
   |                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^

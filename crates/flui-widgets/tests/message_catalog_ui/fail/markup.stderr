@@ -1,5 +1,5 @@
 error: markup/en.toml: locale `en`, message `m`: the markup `b` is outside the profile
- --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/markup.rs
+ --> tests/message_catalog_ui/fail/markup.rs:3:38
   |
-  | flui_widgets::catalog!(pub Messages, "markup", source = "en");
+3 | flui_widgets::catalog!(pub Messages, "markup", source = "en");
   |                                      ^^^^^^^^

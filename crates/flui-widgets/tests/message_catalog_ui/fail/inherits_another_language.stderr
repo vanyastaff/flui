@@ -1,5 +1,5 @@
 error: inherits_another_language/de.toml: locale `de`: `inherits = "fr"` names a file of another language: a file inherits within its language
- --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/inherits_another_language.rs
+ --> tests/message_catalog_ui/fail/inherits_another_language.rs:3:38
   |
-  | flui_widgets::catalog!(pub Messages, "inherits_another_language", source = "en");
+3 | flui_widgets::catalog!(pub Messages, "inherits_another_language", source = "en");
   |                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^

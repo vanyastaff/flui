@@ -1,5 +1,5 @@
 error: too_many_arguments/en.toml: locale `en`, message `m`: the message has 9 arguments, and the bound is 8
- --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/too_many_arguments.rs
+ --> tests/message_catalog_ui/fail/too_many_arguments.rs:3:38
   |
-  | flui_widgets::catalog!(pub Messages, "too_many_arguments", source = "en");
+3 | flui_widgets::catalog!(pub Messages, "too_many_arguments", source = "en");
   |                                      ^^^^^^^^^^^^^^^^^^^^

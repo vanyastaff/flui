@@ -1,5 +1,5 @@
 error: missing_message/de-AT.toml: locale `de-AT`, message `rows`: missing from this file and the files it inherits from; translate it or list it under `pending`
- --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/missing_message.rs
+ --> tests/message_catalog_ui/fail/missing_message.rs:3:38
   |
-  | flui_widgets::catalog!(pub Messages, "missing_message", source = "en");
+3 | flui_widgets::catalog!(pub Messages, "missing_message", source = "en");
   |                                      ^^^^^^^^^^^^^^^^^

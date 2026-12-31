@@ -1,5 +1,5 @@
 error: undeclared_argument/de.toml: locale `de`, message `rows`: `$n` is no variable the source message declares
- --> $FLUI_WIDGETS/tests/message_catalog_ui/fail/undeclared_argument.rs
+ --> tests/message_catalog_ui/fail/undeclared_argument.rs:3:38
   |
-  | flui_widgets::catalog!(pub Messages, "undeclared_argument", source = "en");
+3 | flui_widgets::catalog!(pub Messages, "undeclared_argument", source = "en");
   |                                      ^^^^^^^^^^^^^^^^^^^^^
