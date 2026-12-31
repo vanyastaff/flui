@@ -18,11 +18,11 @@ nextest-version = { required = "0.9.133", recommended = "0.9.145" }
 experimental = ["setup-scripts", "wrapper-scripts"]
 
 [profile.default]
-# Report a test as SLOW after 60 s and kill it after ten periods (10 min): a
-# bound for a genuinely hung test, well under the CI job's `timeout-minutes`,
-# with headroom over the slowest legitimate tests on a 4-core runner. A test
-# that needs more gets its own override below — never a higher global.
-slow-timeout = { period = "60s", terminate-after = 10 }
+# Report a test as SLOW after 60 s and kill it after five periods (5 min): a
+# bound for a genuinely hung test, over twice the longest test without a line
+# of its own, on the nightly macOS and Windows runners too (2 min 17 s). A test
+# that needs more gets its own override below, never a higher global.
+slow-timeout = { period = "60s", terminate-after = 5 }
 # A test that has exited but left a child process holding stdout/stderr open
 # is reported as a leak after this grace period instead of hanging the run.
 leak-timeout = "1s"

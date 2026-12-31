@@ -1,0 +1,44 @@
+# What the `workspace-2` part of CI's `test` job changes in its build, read only when a command names
+# this file:
+#
+#   CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --config .cargo/ci-tests.toml …
+#
+# CI appends it to the runner's own Cargo configuration instead, so that no command of the part, nor a
+# build that a test starts, can leave it out and compile the workspace again.
+#
+# The job builds the workspace's crates unoptimized, since it compiles them on every run. The crates
+# below are where the long tests of the upper layers, the random models, spend their time. A package's
+# table optimizes its own tests with its library, which costs more than it saves, so the part that
+# reads this file builds none of them but `painting_it`, whose longest test pays for it. The table also
+# beats `CARGO_PROFILE_DEV_OPT_LEVEL`: in `Cargo.toml` it would reach every build that asks for 0 on
+# purpose, `tools/red-checks` and the heap counts of `perf/baseline`.
+#
+# A crate enters with the time of the tests it shortens and of the build it lengthens
+# (`cargo test --no-run --timings`).
+
+[profile.dev.package.flui-foundation]
+opt-level = 1
+
+[profile.dev.package.flui-interaction]
+opt-level = 1
+
+[profile.dev.package.flui-layer]
+opt-level = 1
+
+[profile.dev.package.flui-painting]
+opt-level = 1
+
+[profile.dev.package.flui-rendering]
+opt-level = 1
+
+[profile.dev.package.flui-runtime]
+opt-level = 1
+
+[profile.dev.package.flui-scheduler]
+opt-level = 1
+
+[profile.dev.package.flui-semantics]
+opt-level = 1
+
+[profile.dev.package.flui-view]
+opt-level = 1
