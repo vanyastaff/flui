@@ -171,6 +171,8 @@ mod tab_bar_view;
 
 #[path = "tabs.rs"]
 mod tabs;
+#[path = "tabs_model.rs"]
+mod tabs_model;
 
 #[path = "selection_states_at_paint.rs"]
 mod selection_states_at_paint;
@@ -818,6 +820,10 @@ fn selection_control_contracts() {
             sliver_data_table::a_row_keeps_its_state_through_a_sort_and_the_keyboard_reaches_every_row,
         ),
         (
+            "sliver_data_table::a table's decoration follows the text",
+            sliver_data_table::a_tables_decoration_follows_the_text,
+        ),
+        (
             "sliver_data_table::a row is disabled in a table with a selection alone",
             sliver_data_table::a_row_is_disabled_in_a_table_with_a_selection_alone,
         ),
@@ -1324,6 +1330,18 @@ fn navigation_and_layout_contracts() {
         (
             "tab_bar_view::a refused curve still moves an attached pager",
             tab_bar_view::a_refused_curve_still_moves_an_attached_pager,
+        ),
+        (
+            "tab_bar_view::a finger that catches the pages holds them",
+            tab_bar_view::a_finger_that_catches_the_pages_holds_them,
+        ),
+        (
+            "tab_bar_view::a tap on the selected tab brings its pages back",
+            tab_bar_view::a_tap_on_the_selected_tab_brings_its_pages_back,
+        ),
+        (
+            "tab_bar_view::a key that turns a page selects its tab",
+            tab_bar_view::a_key_that_turns_a_page_selects_its_tab,
         ),
         (
             "tabs::a controller left by its last bar settles without a clock",

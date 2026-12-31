@@ -17,7 +17,7 @@
 
 use std::{marker::PhantomData, ops::Deref, path::Path, ptr::NonNull};
 
-use flui_sdk::hooks::Scene;
+use flui_sdk::hooks::{DisplayList, Scene};
 
 use crate::{
     LoadError,
@@ -115,6 +115,8 @@ impl ScenePlugin {
                 },
             }
         };
+        // The scenes the plugin builds are recorded by its own copy of the framework.
+        DisplayList::accept_from_other_images();
         tracing::info!("{kind:?} plugin loaded from {}", lib_path.display());
         Ok(ScenePlugin {
             mtime: dynlib::file_revision(lib_path),

@@ -3,9 +3,11 @@
 
 use flui_foundation::CreationSite;
 use flui_objects::{DecorationPosition, RenderDecoratedSliver};
-use flui_painting::styling::BoxDecoration;
+use flui_painting::styling::{BoxDecoration, DecorationGeometry};
 use flui_rendering::protocol::SliverProtocol;
 use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext};
+
+use crate::Directionality;
 
 /// Paints a [`BoxDecoration`] (colour, gradient, border, shadow, image) behind a **sliver**
 /// child, over everything the sliver can paint, scrolled off or not.
@@ -19,7 +21,7 @@ use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext};
 /// and paints nothing.
 #[derive(Clone, Debug)]
 pub struct DecoratedSliver {
-    decoration: BoxDecoration,
+    decoration: DecorationGeometry,
     position: DecorationPosition,
     child: Child,
     site: CreationSite,
@@ -28,9 +30,9 @@ pub struct DecoratedSliver {
 impl DecoratedSliver {
     /// Paints `decoration` behind the sliver [`child`](Self::child).
     #[track_caller]
-    pub fn new(decoration: BoxDecoration) -> Self {
+    pub fn new(decoration: impl Into<DecorationGeometry>) -> Self {
         Self {
-            decoration,
+            decoration: decoration.into(),
             position: DecorationPosition::Background,
             child: Child::empty(),
             site: CreationSite::here(),
@@ -52,16 +54,24 @@ impl DecoratedSliver {
     }
 }
 
+impl DecoratedSliver {
+    /// The decoration in the direction around the sliver.
+    fn resolved(&self, ctx: &RenderObjectContext<'_>) -> BoxDecoration {
+        self.decoration
+            .resolve_with(|| Directionality::of_render_object(ctx))
+    }
+}
+
 impl ConfiguredView for DecoratedSliver {
     type Protocol = SliverProtocol;
     type Render = RenderDecoratedSliver;
 
     fn configure(
         &self,
-        _ctx: &RenderObjectContext<'_>,
+        ctx: &RenderObjectContext<'_>,
         _shown: Option<&RenderDecoratedSliver>,
     ) -> RenderDecoratedSliver {
-        RenderDecoratedSliver::new(self.decoration.clone()).with_position(self.position)
+        RenderDecoratedSliver::new(self.resolved(ctx)).with_position(self.position)
     }
 
     flui_view::single_child_view_children!();

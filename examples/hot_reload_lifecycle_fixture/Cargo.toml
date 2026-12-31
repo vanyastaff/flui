@@ -12,11 +12,15 @@ crate-type = ["rlib", "cdylib"]
 name = "flui_hot_reload_lifecycle_fixture"
 
 [dependencies]
+flui-foundation = { workspace = true }
 flui-hot-reload = { workspace = true, features = ["app-plugin"] }
+flui-painting = { workspace = true }
 flui-view = { workspace = true }
+flui-widgets = { workspace = true }
 
 [dev-dependencies]
 flui-foundation = { workspace = true, features = ["testing"] }
+flui-layer = { workspace = true }
 
 [lints]
 workspace = true

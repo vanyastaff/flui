@@ -41,6 +41,8 @@ impl DrawBatcher {
     /// colour or texture-coordinate count that differs from the vertex count, or a
     /// coordinate that is not finite, draws nothing; so does a mesh of fewer than
     /// three indices.
+    // Kept a function: CI's `size` job looks for its name in the counter (ADR-0594).
+    #[inline(never)]
     pub(crate) fn draw_vertices(
         &mut self,
         target: &mut RecordTarget<'_>,

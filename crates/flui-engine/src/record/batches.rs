@@ -42,6 +42,7 @@ use crate::{
         BackdropOp, DrawItem, DrawSegment, PathShadowOp, SealedSegment, Silhouette, TessEdges,
         TessellatedBatch,
     },
+    record::filter_sheet::{InputLayout, SIDE_OF_ANY, pack_inputs},
     record::line_cache::LineCache,
     record::path_cache::PathCache,
     record::ramps::Ramps,
@@ -107,6 +108,8 @@ pub(crate) struct SegmentPool {
     )>,
     /// The scratch of [`Self::join_runs`].
     run_order: RunOrder,
+    /// Room to lay the pictures that filters read out in.
+    input_layout: InputLayout,
     /// The items that [`super::layer_share`] and [`super::content_place`] put in another order, while they do.
     pub(crate) moved: Vec<DrawItem>,
     /// The tiles of the path shadows [`super::content_place`] is putting in one sheet.
@@ -122,6 +125,7 @@ impl SegmentPool {
             segments: Vec::with_capacity(4),
             path_shadow_buffers: Vec::with_capacity(4),
             run_order: RunOrder::default(),
+            input_layout: InputLayout::default(),
             moved: Vec::new(),
             shadow_tiles: Vec::new(),
             #[cfg(all(test, feature = "testing"))]
@@ -135,6 +139,7 @@ impl SegmentPool {
         self.path_shadow_buffers.clear();
         self.path_shadow_buffers.shrink_to_fit();
         self.run_order.release();
+        self.input_layout = InputLayout::default();
         self.shadow_tiles = Vec::new();
         self.moved = Vec::new();
     }
@@ -152,12 +157,18 @@ impl SegmentPool {
     }
 
     /// Joins the runs of every segment in `items` ([`RunOrder::join`]), those
-    /// of nested groups and surfaces included, once the frame is recorded.
+    /// of nested groups and surfaces included, once the frame is recorded, and before that the pictures of the
+    /// filters that share passes ([`pack_inputs`]), on an attachment of `size`.
     ///
     /// Not where a segment is sealed: a list that faults takes the segment it
     /// began in back out of the order and cuts it to the runs it held there
     /// (`FramePainter::rewind_to`), which a join would have merged.
-    pub(crate) fn join_runs(&mut self, items: &mut [DrawItem]) {
+    pub(crate) fn join_runs(&mut self, items: &mut [DrawItem], size: (u32, u32)) {
+        for_each_segment(items, &mut |segment| {
+            segment.name_what_cuts(&mut self.run_order);
+        });
+        let longest = SIDE_OF_ANY.max(size.0.max(size.1));
+        pack_inputs(items, longest, &mut self.input_layout);
         for_each_segment(items, &mut |segment| segment.join_runs(&mut self.run_order));
     }
 
@@ -390,7 +401,10 @@ fn for_each_draw(items: &mut [DrawItem], visit: &mut impl FnMut(Drawn<'_>)) {
             }
             DrawItem::Filter(op) => {
                 for_each_draw(&mut op.items, visit);
-                visit(Drawn::Segment(&mut op.input));
+                // Its draws are among those of the filter that holds its picture.
+                if !op.is_held_by_another() {
+                    visit(Drawn::Segment(&mut op.input));
+                }
             }
             DrawItem::Spatial(op) => {
                 for surface in op.payload.surfaces_mut() {

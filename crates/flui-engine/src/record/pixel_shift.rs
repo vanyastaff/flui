@@ -106,6 +106,10 @@ pub(crate) fn split_translation(t: f64) -> (f64, f64) {
     (whole, (t - whole).min(1.0_f64.next_down()))
 }
 
+/// How far from the origin of the device a position rounds by a 32nd of a pixel at most as it moves, in pixels.
+/// Farther ones round by whole pixels, and a shape that starts there may still end inside a target.
+pub(crate) const NEAR: f32 = (1_u32 << 20) as f32;
+
 /// A move by whole device pixels, right and down; never zero.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PixelShift {
@@ -114,6 +118,25 @@ pub(crate) struct PixelShift {
 }
 
 impl PixelShift {
+    /// The move by whole pixels `right` and `down`, each less than 2^24; `None` where there is none.
+    pub(crate) fn by([right, down]: [i64; 2]) -> Option<Self> {
+        PixelOrigin { x: 0, y: 0 }.shift_to(PixelOrigin { x: right, y: down })
+    }
+
+    /// `rect` moved; one past what an `i64` holds stops there.
+    pub(crate) fn of_rect(self, rect: RootRect) -> RootRect {
+        RootRect {
+            x: rect.x.saturating_add(self.dx as i64),
+            y: rect.y.saturating_add(self.dy as i64),
+            ..rect
+        }
+    }
+
+    /// The numbers it adds to a place across and down.
+    pub(crate) const fn parts(self) -> [f32; 2] {
+        [self.dx, self.dy]
+    }
+
     fn apply(self, position: &mut [f32]) {
         position[0] += self.dx;
         position[1] += self.dy;
@@ -136,6 +159,14 @@ pub(crate) trait Shift: Copy {
     fn shifted(mut self, by: PixelShift) -> Self {
         self.positions(|position| by.apply(position));
         self
+    }
+}
+
+/// `item` moved by `shift`, or as it is when there is none.
+pub(crate) fn moved<T: Shift>(item: T, shift: Option<PixelShift>) -> T {
+    match shift {
+        Some(by) => item.shifted(by),
+        None => item,
     }
 }
 

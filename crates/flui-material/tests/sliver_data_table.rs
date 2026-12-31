@@ -16,8 +16,8 @@ use flui_rendering::layout::Mounted;
 use flui_sdk::foundation::{TextDirection, ValueKey};
 use flui_sdk::geometry::{Offset, Radius, Rect, Size};
 use flui_sdk::painting::styling::{
-    Border, BorderRadius, BorderSide, BorderStyle, BoxDecoration, BoxShadow, Color, Gradient,
-    LinearGradient,
+    Border, BorderDirectional, BorderRadius, BorderSide, BorderStyle, BoxDecoration, BoxShadow,
+    Color, DecorationGeometry, Gradient, LinearGradient,
 };
 use flui_sdk::painting::typography::TextStyle;
 use flui_sdk::painting::{Alignment, DrawOp};
@@ -381,7 +381,7 @@ pub fn the_heading_hides_the_rows_under_it() {
     ] {
         let style = DataTableThemeData {
             heading_row_color: color.map(|color| WidgetStateProperty::all(Some(color))),
-            decoration,
+            decoration: decoration.map(Into::into),
             ..DataTableThemeData::default()
         };
         let mut t = mount(SliverDataTable::new(columns(), 3, row).style(style));
@@ -559,9 +559,15 @@ pub fn the_decoration_shows_at_the_heading() {
     let edge = Color::rgb(0, 128, 0);
     let style = DataTableThemeData {
         heading_row_color: Some(WidgetStateProperty::all(Some(tint))),
-        decoration: Some(BoxDecoration::with_color(fill).set_border(Some(Border::all(
-            BorderSide::new(edge, 1.0, BorderStyle::Solid),
-        )))),
+        decoration: Some(
+            BoxDecoration::with_color(fill)
+                .set_border(Some(Border::all(BorderSide::new(
+                    edge,
+                    1.0,
+                    BorderStyle::Solid,
+                ))))
+                .into(),
+        ),
         ..DataTableThemeData::default()
     };
     let mut t = mount(SliverDataTable::new(columns(), 3, row).style(style));
@@ -624,7 +630,7 @@ pub fn a_decoration_is_drawn_as_around_a_box() {
         t.finish();
 
         let table = SliverDataTable::new(columns(), 3, row).style(DataTableThemeData {
-            decoration: Some(decoration.clone()),
+            decoration: Some(decoration.clone().into()),
             ..DataTableThemeData::default()
         });
         let mut t = mount(table);
@@ -652,7 +658,7 @@ pub fn a_decoration_that_comes_keeps_the_rows() {
             DataRow::new(vec![DataCell::new(Name { name, made })])
         })
         .style(DataTableThemeData {
-            decoration,
+            decoration: decoration.map(Into::into),
             ..DataTableThemeData::default()
         })
     };
@@ -715,5 +721,57 @@ pub fn a_row_is_disabled_in_a_table_with_a_selection_alone() {
         assert_eq!(filled.count(), expected, "{selection:?}");
         assert_eq!(checkboxes(&mut t).len(), expected);
         t.finish();
+    }
+}
+
+/// The decoration of a table, its own or its theme's, follows the text: in right-to-left text the
+/// rule at its start is the one a physical decoration draws on the right.
+pub fn a_tables_decoration_follows_the_text() {
+    type Decorated = fn(DecorationGeometry) -> BoxedView;
+    let rule = Some(BorderSide::new(
+        Color::rgb(0, 128, 0),
+        4.0,
+        BorderStyle::Solid,
+    ));
+    let start = BoxDecoration::directional().border(BorderDirectional::new(rule, None, None, None));
+    let left = BoxDecoration::new().set_border(Some(Border::new(None, None, None, rule)));
+    let right = BoxDecoration::new().set_border(Some(Border::new(None, rule, None, None)));
+    let tables: [(&str, Decorated); 3] = [
+        ("DataTable", |decoration| {
+            let table = DataTable::new(columns(), vec![row(0)]);
+            table.decoration(decoration).boxed()
+        }),
+        ("the theme of a DataTable", |decoration| {
+            let mut theme = ThemeData::light();
+            theme.data_table_theme = Some(DataTableThemeData {
+                decoration: Some(decoration),
+                ..DataTableThemeData::default()
+            });
+            Theme::new(theme, DataTable::new(columns(), vec![row(0)])).boxed()
+        }),
+        ("SliverDataTable", |decoration| {
+            let table = SliverDataTable::new(columns(), 1, row).style(DataTableThemeData {
+                decoration: Some(decoration),
+                ..DataTableThemeData::default()
+            });
+            CustomScrollView::new((table,)).boxed()
+        }),
+    ];
+    let drawn = |table: Decorated, direction, decoration| -> Vec<String> {
+        let view = Directionality::new(direction, table(decoration));
+        let mut t = window(boxed_page(ThemeData::light(), view));
+        let list = t.frame().draw_list();
+        list.iter().map(|command| format!("{command:?}")).collect()
+    };
+    for (name, table) in tables {
+        let mut sides = Vec::new();
+        for (direction, physical) in [(TextDirection::Ltr, &left), (TextDirection::Rtl, &right)] {
+            let expected = drawn(table, direction, physical.clone().into());
+            let logical = drawn(table, direction, start.clone().into());
+            assert_eq!(logical, expected, "{name}, {direction:?}");
+            let other = if direction.is_ltr() { &right } else { &left };
+            sides.push(drawn(table, direction, other.clone().into()) != expected);
+        }
+        assert_eq!(sides, [true, true], "{name}: the two sides differ");
     }
 }

@@ -1465,6 +1465,23 @@ jobs:
           bytes[counter_element_bytes]=$(awk 'index($0, "flui_view::element::") { sum += $1 }
             END { print sum + 0 }' "$functions")
           failed=0
+          # The functions that draw what few programs draw: 3D scenes, mesh
+          # gradients, vertices and sprite atlases. The counter draws none of
+          # them, and the optimiser leaves them out of it (ADR-0594), which no
+          # compiler promises: an update that brings one back fails here. None is
+          # inlined, so its name says whether the counter holds its code. Each
+          # name has to be a function of the engine still, or its absence from
+          # the counter would say nothing.
+          for name in prepare_scene3d_passes render_card_scene3d draw_mesh_gradient \
+              draw_vertices draw_atlas_painted; do
+            if ! grep -rqE "fn $name\b" crates/flui-engine/src; then
+              echo "::error::flui-engine has no function $name: name here the one that draws its kind"
+              failed=1
+            elif grep -qE "::$name\b" "$functions"; then
+              echo "::error::the counter holds $name, which nothing it draws needs (ADR-0594)"
+              failed=1
+            fi
+          done
           {
             echo "### Release sizes"
             echo

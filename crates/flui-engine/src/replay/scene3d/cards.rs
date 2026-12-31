@@ -30,6 +30,8 @@ const OPAQUE_FROM: f32 = 0.999;
 impl GpuReplay {
     /// Draws the cards of `group` into an image of `viewport`: the pictures they show, then the
     /// cards.
+    // Kept a function: CI's `size` job looks for its name in the counter (ADR-0594).
+    #[inline(never)]
     pub(super) fn render_card_scene3d(
         &mut self,
         group: &CardScene3d,

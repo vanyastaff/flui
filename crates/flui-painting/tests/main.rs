@@ -3114,6 +3114,19 @@ fn logical_anchors_contract() {
                 "a_decoration_image_resolves_its_alignment",
                 logical_anchors::a_decoration_image_resolves_its_alignment,
             ),
+            (
+                "a_logical_decoration_resolves_every_part",
+                logical_anchors::a_logical_decoration_resolves_every_part,
+            ),
+            (
+                "a_physical_decoration_keeps_its_size",
+                logical_anchors::a_physical_decoration_keeps_its_size,
+            ),
+            #[cfg(feature = "serde")]
+            (
+                "a_decoration_is_stored_in_either_frame",
+                logical_anchors::a_decoration_is_stored_in_either_frame,
+            ),
         ],
     );
 }

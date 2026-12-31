@@ -16,7 +16,6 @@ use flui_foundation::geometry::{Axis, Size};
 use flui_foundation::testing::goals::{Goal, Goals, cases};
 use flui_objects::RenderDecoratedBox;
 use flui_painting::styling::Color;
-use flui_protocol::audit::AuditRule;
 use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::layout::Mounted;
 use flui_testing::fixture::Constrain;
@@ -573,10 +572,6 @@ fn a_pager_is_on_the_page_the_model_says() {
         run.tester.settle();
         run.is_moving = false;
         run.at_rest(&Step::Pages(run.pages));
-        if run.pages == 1 {
-            let reason = "the menu of a pager's only page has no page to turn to";
-            run.tester.expect_finding(AuditRule::NoAlternative, reason);
-        }
         run.tester.finish();
     });
 }
