@@ -1475,8 +1475,8 @@ fn passes_of_cards_with(inner: impl Fn(&mut FramePainter, Rect<f64>)) -> (u64, u
 }
 
 /// A page of cards that each hold a path shadow, a blur or two apart costs the passes of one card: their tiles lie in
-/// the sheets of one list. Where each holds two blurs on each other, or a picture turned under a camera, their inputs hold
-/// more texels than the page has pixels, and what the first sheet has no room for begins another.
+/// the sheets of one list. So do cards that each hold two blurs on each other, by the passes of the longer, or a picture
+/// turned under a camera.
 ///
 /// Red-check: leave each card's shadow, its blur, what the blur reads or its groups to itself.
 /// ```diff
@@ -1491,10 +1491,8 @@ fn passes_of_cards_with(inner: impl Fn(&mut FramePainter, Rect<f64>)) -> (u64, u
 /// ```
 /// ```diff
 /// src/record/filter_sheet.rs
-/// -parts.extend(others);
-/// -Some(grown)
-/// +let _ = others;
-/// +None
+/// -if width.max(height) <= longest {
+/// +if width > longest && height > longest {
 /// ```
 /// ```diff
 /// src/record/filter_sheet.rs
@@ -1557,8 +1555,8 @@ fn cards_with_shadows_and_blurs_in_them_share_their_passes() {
     };
     assert_eq!(passes_of_cards_with(shadow), (144, 5));
     assert_eq!(passes_of_cards_with(blur), (144, 5));
-    assert_eq!(passes_of_cards_with(two_blurs), (264, 12));
-    assert_eq!(passes_of_cards_with(turn), (120, 10));
+    assert_eq!(passes_of_cards_with(two_blurs), (264, 6));
+    assert_eq!(passes_of_cards_with(turn), (120, 4));
     assert_eq!(passes_of_cards_with(apart), (240, 5));
     assert_eq!(passes_of_cards_with(halves), (528, 6));
     let groups = |painter: &mut FramePainter, area: Rect<f64>| {

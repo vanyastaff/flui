@@ -99,6 +99,7 @@ pub(super) fn lowered_onto(
         let of = (painter.blends, false);
         share_targets(&mut items, rects, of, &mut painter.segment_pool);
     }
+    painter.segment_pool.join_runs(&mut items, size);
     lower_onto(size, &mut painter, &mut items);
     (painter, items)
 }

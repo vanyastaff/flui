@@ -1120,10 +1120,12 @@ impl FrameGraphBuilder<'_> {
                 .shown_as
                 .expect("BUG: a segment shows a filter of a sheet");
             let shared = op.shared.as_ref();
-            let (holder, frame) = match shared.map(|shared| &shared.input) {
-                Some(SheetInput::Of(holder)) => (*holder, None),
-                Some(SheetInput::Holds { frame, .. }) => (content, Some(*frame)),
-                None => panic!("BUG: a filter of a sheet has an input"),
+            let (holder, moved, frame) = match shared.map(|shared| &shared.input) {
+                Some(SheetInput::Of { holder, moved }) => (*holder, *moved, None),
+                Some(SheetInput::Holds { frame, .. }) => (content, [0; 2], Some(*frame)),
+                Some(SheetInput::Waits(_)) | None => {
+                    panic!("BUG: a filter of a sheet has an input once the lists are joined")
+                }
             };
             if let Some(frame) = frame {
                 let input = self.filter_input(frame.dim);
@@ -1154,8 +1156,8 @@ impl FrameGraphBuilder<'_> {
             layout.tiles.push(FilterTile {
                 input: input as u32,
                 input_at: [
-                    from(op.fb_origin.x, origin.x),
-                    from(op.fb_origin.y, origin.y),
+                    from(op.fb_origin.x + moved[0], origin.x),
+                    from(op.fb_origin.y + moved[1], origin.y),
                 ],
                 places: plans.places(),
                 plans,

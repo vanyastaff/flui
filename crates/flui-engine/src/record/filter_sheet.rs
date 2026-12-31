@@ -2,17 +2,22 @@
 //!
 //! A blurred picture takes a pass for what it holds and several for its blur, and a layer under a camera
 //! one for what it holds and one that turns it. The pictures a segment shows go through theirs side by
-//! side: pass by pass, each has a tile of the texture that pass writes. What they hold lies as it does on
-//! the screen, in one texture where the pictures lie apart. Each keeps a filter and a clip of its own.
+//! side: pass by pass, each has a tile of the texture that pass writes. What they hold lies side by side in one
+//! texture too: once the lists of the frame are joined, the draws of each picture are moved by whole pixels to a
+//! tile of it ([`pack_inputs`]). A picture that has to stay where it is drawn shares a texture with others
+//! like it that lie apart. Each keeps a filter and a clip of its own.
 
 use smallvec::SmallVec;
 
 use super::{
     blur_plan::{MAX_PASSES, Texels},
-    command_ir::{ChainStep, DrawItem, FilterFrame, FilterOp, ImageFilterPass, ShownContent},
+    command_ir::{
+        ChainStep, DrawItem, FilterFrame, FilterOp, ImageFilterPass, SealedSegment, ShownContent,
+    },
     ink::PixelBox,
     layer_share::{are_cheaper_together, pixels_of},
-    sheet_layout::Tile,
+    pixel_shift::PixelShift,
+    sheet_layout::{Tile, lay_out},
     step_plan::StepPlan,
 };
 use crate::pixel_space::AttachmentOrigin;
@@ -24,7 +29,7 @@ const MOST_INPUTS: usize = 4;
 const MOST_PARTS: usize = 256;
 
 /// The longest side any device gives a texture (that of WebGL 2).
-const SIDE_OF_ANY: u32 = 2048;
+pub(crate) const SIDE_OF_ANY: u32 = 2048;
 
 /// The longest side of an input several pictures share, on an attachment as long as `side`: a page of
 /// cards turned under a camera is spread by as much as they come nearer, and takes some more than it. Its
@@ -53,7 +58,13 @@ pub(crate) enum SheetInput {
         parts: SmallVec<[InputPart; 1]>,
     },
     /// That of an earlier filter.
-    Of(ShownContent),
+    Of {
+        holder: ShownContent,
+        /// How far right and down its picture lies there from where it is drawn.
+        moved: [i64; 2],
+    },
+    /// One that [`pack_inputs`] gives the picture a tile of, over the pixels its filter reads.
+    Waits(PixelBox),
 }
 
 /// The filters whose passes the segment being placed shows. One of fewer passes than another is done in the
@@ -96,27 +107,32 @@ impl OpenSheet {
         limit: (u32, u32),
     ) -> bool {
         let room = texels_of(limit) - self.texels;
+        let input = op.take_held_input();
         let taken = self.inputs.iter().rev().find_map(|&at| {
             let DrawItem::Filter(holder) = &mut items[at] else {
                 panic!("BUG: an input is of a filter");
             };
             let content = holder.shown_as?;
-            Some((holder.take_input_of(op, limit, room)?, content))
+            let grown = holder.take_input_of(&input, &op.input, limit, room)?;
+            Some((grown, content))
         });
-        let texels = taken.map_or_else(|| op.held_texels(), |(grown, _)| grown);
-        if texels > room {
-            // It keeps what it holds for the sheet it begins.
-            return false;
-        }
+        let texels = taken.map_or_else(|| input.texels(), |(grown, _)| grown);
         let input = match taken {
-            Some((_, holder)) => SheetInput::Of(holder),
-            None => op.take_held_input(),
+            Some((_, holder)) => SheetInput::Of {
+                holder,
+                moved: [0; 2],
+            },
+            None => input,
         };
+        // Where there is no room, it keeps what it holds for the sheet it begins.
         op.shared = Some(SharedPasses {
             sheet: self.sheet,
             members: 0,
             input,
         });
+        if texels > room {
+            return false;
+        }
         let first = self.first.map(|first| &mut items[first]);
         let Some(DrawItem::Filter(first)) = first else {
             panic!("BUG: a sheet begins at a filter");
@@ -145,7 +161,7 @@ impl OpenSheet {
 }
 
 /// Has the filters of `items`, whose passes the sheets of several lists drew until the lists were joined, share
-/// them anew, all in one sheet as long as its inputs hold no more texels than `attachment`.
+/// them anew, all in one sheet as long as what its pictures hold is no more texels than `attachment`.
 pub(crate) fn share_passes(items: &mut [DrawItem], attachment: (u32, u32)) {
     let mut open: Option<OpenSheet> = None;
     for at in 0..items.len() {
@@ -156,7 +172,7 @@ pub(crate) fn share_passes(items: &mut [DrawItem], attachment: (u32, u32)) {
         let (Some(content), Some(shared)) = (op.shown_as, &op.shared) else {
             continue;
         };
-        if let SheetInput::Of(holder) = shared.input {
+        if let SheetInput::Of { holder, .. } = shared.input {
             follow(op, holder, before);
             continue;
         }
@@ -177,13 +193,19 @@ fn follow(op: &mut FilterOp, holder: ShownContent, before: &mut [DrawItem]) {
     let sheet = shared.sheet;
     let input = match shared.input {
         SheetInput::Holds { .. } => holder,
-        SheetInput::Of(taken_by) => taken_by,
+        SheetInput::Of {
+            holder: taken_by, ..
+        } => taken_by,
+        SheetInput::Waits(_) => panic!("BUG: a picture that waits for its tile holds no other"),
     };
     shared_of(before.iter_mut(), sheet).members += 1;
     op.shared = Some(SharedPasses {
         sheet,
         members: 0,
-        input: SheetInput::Of(input),
+        input: SheetInput::Of {
+            holder: input,
+            moved: [0; 2],
+        },
     });
 }
 
@@ -205,7 +227,8 @@ impl SheetInput {
     fn texels(&self) -> f64 {
         match self {
             Self::Holds { frame, .. } => texels_of(frame.dim),
-            Self::Of(_) => 0.0,
+            Self::Of { .. } => 0.0,
+            Self::Waits(own) => own.area(),
         }
     }
 }
@@ -232,43 +255,25 @@ impl FilterOp {
         }
     }
 
-    /// The frame of the input it draws into and the pictures there: those of a sheet it is of already, or its
-    /// own. `None` where others may not be drawn beside them.
-    fn held_input(&self) -> Option<(FilterFrame, SmallVec<[InputPart; 1]>)> {
-        let (frame, parts) = match &self.shared {
-            Some(SharedPasses {
-                input: SheetInput::Holds { frame, parts },
-                ..
-            }) => (*frame, parts.clone()),
-            _ => (self.input_frame(), self.part().into_iter().collect()),
-        };
-        (!parts.is_empty()).then_some((frame, parts))
-    }
-
     /// The input it draws into, with the pictures of others that are there already.
     fn take_held_input(&mut self) -> SheetInput {
         match self.shared.take() {
             Some(SharedPasses {
-                input: input @ SheetInput::Holds { .. },
+                input: input @ (SheetInput::Holds { .. } | SheetInput::Waits(_)),
                 ..
             }) => input,
             _ => self.own_input(),
         }
     }
 
-    fn held_texels(&self) -> f64 {
-        match &self.shared {
-            Some(shared) => shared.input.texels(),
-            None => texels_of(self.fb_dim),
-        }
-    }
-
     /// The input it draws into, as others may join it.
     fn own_input(&self) -> SheetInput {
-        let frame = self.input_frame();
-        SheetInput::Holds {
-            frame,
-            parts: self.part().into_iter().collect(),
+        match self.part() {
+            Some(part) if self.input.can_move() => SheetInput::Waits(part.own),
+            part => SheetInput::Holds {
+                frame: self.input_frame(),
+                parts: part.into_iter().collect(),
+            },
         }
     }
 
@@ -286,11 +291,24 @@ impl FilterOp {
         Some(InputPart { own, ink })
     }
 
-    /// Draws what `other` reads into this input too, and answers how many texels that adds to it. It does
-    /// where neither draws on a pixel the other reads, they are cheaper together, one texture little longer than
+    /// Draws the pictures of `other`, the draws of `drawn`, into this input too, and answers how many texels that adds
+    /// to it. It does where both keep their places and neither draws on a pixel the other reads, they are
+    /// cheaper together, one texture little longer than
     /// `limit` or itself holds them, it adds no more than `room`, and one segment has room for both.
-    fn take_input_of(&mut self, other: &Self, limit: (u32, u32), room: f64) -> Option<f64> {
-        let (more, others) = other.held_input()?;
+    fn take_input_of(
+        &mut self,
+        other: &SheetInput,
+        drawn: &SealedSegment,
+        limit: (u32, u32),
+        room: f64,
+    ) -> Option<f64> {
+        let SheetInput::Holds {
+            frame: more,
+            parts: others,
+        } = other
+        else {
+            return None;
+        };
         let Some(SharedPasses {
             input: SheetInput::Holds { frame, parts },
             ..
@@ -298,9 +316,10 @@ impl FilterOp {
         else {
             panic!("BUG: an input that others may join is held");
         };
-        let both = frame.around(more);
+        let both = frame.around(*more);
         let grown = texels_of(both.dim) - texels_of(frame.dim);
         if parts.is_empty()
+            || others.is_empty()
             || parts.len() + others.len() > MOST_PARTS
             || grown > room
             || !are_cheaper_together(frame.bounds(), more.bounds())
@@ -309,14 +328,210 @@ impl FilterOp {
             || others
                 .iter()
                 .any(|other| parts.iter().any(|one| one.is_drawn_on_by(*other)))
-            || !self.input.append(&other.input)
+            || !self.input.append(drawn)
         {
             return None;
         }
         *frame = both;
-        parts.extend(others);
+        parts.extend_from_slice(others);
         Some(grown)
     }
+}
+
+/// The tile of a picture in an input ([`pack_inputs`]).
+#[derive(Clone, Copy, Debug)]
+struct InputTile {
+    /// The place of its filter among the items.
+    item: usize,
+    /// The pixels it reads where it is drawn.
+    own: PixelBox,
+    sheet: u32,
+    at: [u32; 2],
+}
+
+impl Tile for InputTile {
+    fn extent(&self) -> (u32, u32) {
+        self.own.size()
+    }
+
+    fn put(&mut self, sheet: u32, at: [u32; 2]) {
+        (self.sheet, self.at) = (sheet, at);
+    }
+}
+
+/// An input being filled with pictures.
+#[derive(Clone, Copy, Debug)]
+struct PackedInput {
+    /// The first of its pictures, which stays where it is drawn, by its place among the items.
+    item: usize,
+    content: ShownContent,
+    /// The pixels that one reads.
+    own: PixelBox,
+    /// The root pixel of its first texel.
+    first: [i64; 2],
+    /// Its size so far, over the tiles it holds.
+    size: (u32, u32),
+    /// Whether another picture lies beside it.
+    is_shared: bool,
+    /// Whether its segment had no room for a picture.
+    is_full: bool,
+}
+
+/// Room to lay the pictures of a sheet out in. Empty between sheets, but for `order`.
+#[derive(Default, Debug)]
+pub(crate) struct InputLayout {
+    tiles: Vec<InputTile>,
+    /// Those whose input was full, which are laid out again.
+    refused: Vec<InputTile>,
+    order: Vec<u32>,
+    sizes: Vec<(u32, u32)>,
+    packed: Vec<Option<PackedInput>>,
+}
+
+/// Lays the pictures that the filters of each sheet read side by side in as few textures as hold them, of at most
+/// `longest` texels a side: the draws of all but the first of each move there, by whole pixels, into its
+/// segment. `items` are those of a frame whose lists are joined, with what each draw is cut by named.
+///
+/// Where they lie on the screen, pictures on each other would take a texture each, and small ones far apart one with
+/// little in it.
+pub(crate) fn pack_inputs(items: &mut [DrawItem], longest: u32, layout: &mut InputLayout) {
+    for item in &mut *items {
+        match item {
+            DrawItem::OpacityLayer(layer) => pack_inputs(&mut layer.items, longest, layout),
+            DrawItem::Filter(op) => pack_inputs(&mut op.items, longest, layout),
+            DrawItem::Spatial(op) => {
+                for surface in op.payload.surfaces_mut() {
+                    pack_inputs(&mut surface.items, longest, layout);
+                }
+            }
+            DrawItem::Segment(_)
+            | DrawItem::Backdrop(_)
+            | DrawItem::PathShadow(_)
+            | DrawItem::PicturePart(_) => {}
+        }
+    }
+    for first in 0..items.len() {
+        if let DrawItem::Filter(op) = &items[first]
+            && op.shares_passes() == SharesPasses::First
+            && let Some(SharedPasses { sheet, members, .. }) = op.shared
+        {
+            pack_sheet(&mut items[first..], (sheet, members), longest, layout);
+        }
+    }
+}
+
+/// [`pack_inputs`] of the one sheet that begins at the first of `items`.
+fn pack_sheet(
+    items: &mut [DrawItem],
+    (sheet, members): (ShownContent, u32),
+    longest: u32,
+    layout: &mut InputLayout,
+) {
+    let of_sheet = (items.iter_mut().enumerate())
+        .filter_map(|(at, item)| match item {
+            DrawItem::Filter(op) if op.shared.as_ref()?.sheet == sheet => Some((at, op)),
+            _ => None,
+        })
+        .take(members as usize);
+    for (item, op) in of_sheet {
+        let frame = op.input_frame();
+        let shared = op.shared.as_mut().expect("BUG: a filter of a sheet shares");
+        let SheetInput::Waits(own) = shared.input else {
+            continue;
+        };
+        // A texture of its own until another picture joins it.
+        shared.input = SheetInput::Holds {
+            frame,
+            parts: SmallVec::new(),
+        };
+        let (width, height) = own.size();
+        if width.max(height) <= longest {
+            layout.tiles.push(InputTile {
+                item,
+                own,
+                sheet: 0,
+                at: [0; 2],
+            });
+        }
+    }
+    // The first tile of each input goes in, so each round leaves fewer.
+    while !layout.tiles.is_empty() {
+        lay_out(
+            &mut layout.tiles,
+            longest,
+            &mut layout.order,
+            &mut layout.sizes,
+        );
+        layout.packed.resize(layout.sizes.len(), None);
+        for tile in layout.tiles.drain(..) {
+            let packed = &mut layout.packed[tile.sheet as usize];
+            if !put_beside(items, tile, packed) {
+                layout.refused.push(tile);
+            }
+        }
+        layout.sizes.clear();
+        layout.packed.clear();
+        std::mem::swap(&mut layout.tiles, &mut layout.refused);
+    }
+}
+
+/// Has the picture of `tile` begin the input that `packed` tells of, or moves its draws there. Answers whether it
+/// did: not where the segment they go to has no room for them.
+fn put_beside(items: &mut [DrawItem], tile: InputTile, packed: &mut Option<PackedInput>) -> bool {
+    let (before, rest) = items.split_at_mut(tile.item);
+    let Some(DrawItem::Filter(op)) = rest.first_mut() else {
+        panic!("BUG: a tile is of a filter");
+    };
+    let own = [tile.own.left as i64, tile.own.top as i64];
+    let (width, height) = tile.own.size();
+    let end = (tile.at[0] + width, tile.at[1] + height);
+    let Some(packed) = packed else {
+        *packed = Some(PackedInput {
+            item: tile.item,
+            content: (op.shown_as).expect("BUG: a segment shows a filter of a sheet"),
+            own: tile.own,
+            first: [0, 1].map(|axis: usize| own[axis] - i64::from(tile.at[axis])),
+            size: end,
+            is_shared: false,
+            is_full: false,
+        });
+        return true;
+    };
+    if packed.is_full {
+        return false;
+    }
+    let DrawItem::Filter(holder) = &mut before[packed.item] else {
+        panic!("BUG: an input is of a filter");
+    };
+    let moved = [0, 1].map(|axis: usize| packed.first[axis] + i64::from(tile.at[axis]) - own[axis]);
+    // What a picture draws past the pixels it reads would show in the tile beside it.
+    op.input.cut_to(tile.own, PixelBox::EVERYWHERE);
+    if !packed.is_shared {
+        holder.input.cut_to(packed.own, PixelBox::EVERYWHERE);
+    }
+    if !holder.input.append_moved(&op.input, PixelShift::by(moved)) {
+        packed.is_full = true;
+        return false;
+    }
+    packed.is_shared = true;
+    packed.size = (packed.size.0.max(end.0), packed.size.1.max(end.1));
+    let shared = op.shared.as_mut().expect("BUG: a filter of a sheet shares");
+    shared.input = SheetInput::Of {
+        holder: packed.content,
+        moved,
+    };
+    let held = holder.shared.as_mut();
+    held.expect("BUG: a filter of a sheet shares").input = SheetInput::Holds {
+        frame: FilterFrame {
+            origin: AttachmentOrigin {
+                x: packed.first[0],
+                y: packed.first[1],
+            },
+            dim: packed.size,
+        },
+        parts: SmallVec::new(),
+    };
+    true
 }
 
 /// A picture of an input.
@@ -459,6 +674,11 @@ pub(crate) enum SharesPasses {
 }
 
 impl FilterOp {
+    /// Whether an earlier filter draws what it reads, into its own input.
+    pub(crate) fn is_held_by_another(&self) -> bool {
+        (self.shared.as_ref()).is_some_and(|shared| matches!(shared.input, SheetInput::Of { .. }))
+    }
+
     pub(crate) fn shares_passes(&self) -> SharesPasses {
         match &self.shared {
             None | Some(SharedPasses { members: 1, .. }) => SharesPasses::No,

@@ -977,7 +977,7 @@ impl FramePainter {
             let of = (self.blends, past_one);
             share_targets(items, rects, of, &mut self.segment_pool);
         }
-        self.segment_pool.join_runs(items);
+        self.segment_pool.join_runs(items, self.size);
 
         let resident_uploaded = self
             .batcher
