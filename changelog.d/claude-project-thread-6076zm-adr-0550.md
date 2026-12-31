@@ -32,6 +32,8 @@
   locale. `RegionalFormats` and `NumberingSystem` are `Copy` (`flui-platform`).
 - **`flui-runtime`**: a `FLUI_APP_LANGUAGES` in another spelling (`DE`, `de_AT`, a space after a
   comma) declares no language; before, it was split as it came.
+- **`flui-widgets`**: `SceneRules::words` takes the `Messages` of the scene's scope, and a viewer's
+  percentage is the message `percent` (`BREAKING`).
 
 ### Removed
 

@@ -3096,7 +3096,7 @@ cannot see `PageController`. Its source is a type, not a flag. `controlled` read
 increase and decrease actions only toward a page that exists. `observed` reads an
 `Animation<f64>` and offers neither. The state keeps the last finite position, so a non-finite
 sample never moves the dots, and it rebuilds only when the nearest page changes, which is when
-the announced "page n of N" (`page_label` again) and the offered actions change. The painter
+the announced "page n of N" (`WidgetsMessages::page_position` again) and the offered actions change. The painter
 reads the position at paint time from the source's listenable and draws no motion of its own.
 Under reduced motion a tap or a step jumps the pager rather than animating it. Tests:
 `tests/page_indicator.rs`.
