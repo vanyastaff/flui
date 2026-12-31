@@ -217,8 +217,8 @@ runs all of the layer's on what it samples, first to last, before the opacity an
 (`ImageColoring::of_layer`). One filter, a blend with the matrix after it being one, is drawn by the pipelines of a
 filtered image (ADR-0501 §4), and a product that ends the chain joins the tint. Neighbours become one matrix first,
 where that shows the same (`joined`): `Modulate`, `DstIn`, `DstOut`, `SrcIn` and `SrcAtop` of a colour are matrices, and
-one that makes no channel leave the unit range is multiplied with the next, if that leaves transparency clear. The first
-filter stays as it is where the target may hold colours past 1.0, which it holds to the range and a product would not. What is left
+one that makes no channel leave the unit range is multiplied with the next, if that leaves transparency clear. Where the
+target may hold colours past 1.0 the filters stay as they are through the first matrix or gamma, which holds them to the range. What is left
 of several is a uniform of up to 16 that `shaders/image_source_filters.wgsl` walks, in pipelines of their own, so an
 image through one filter pays for no loop. The matrices such a chain starts with, up to eight, are read at fixed places
 ahead of the loop, since a read at a place known at run time alone costs a GPU more. The quads' filters count against the

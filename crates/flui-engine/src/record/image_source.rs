@@ -216,17 +216,25 @@ impl ImageSourceFilter {
 ///
 /// A stage holds its result to the unit range, so only a matrix that never leaves it joins the next, and the next
 /// must leave transparency clear, since a transparent colour is black to it. Where the first may read colours
-/// `past_one`, as on a display with headroom, it stays as it is: a matrix that never leaves the unit range from
-/// inside it does from outside. What it makes is in the range, so the others join.
+/// `past_one`, as on a display with headroom, the filters stay as they are through the first matrix or gamma: a
+/// matrix that never leaves the unit range from inside it does from outside, and a blend holds the premultiplied
+/// colour, not the straight one. What that matrix or gamma makes is in the range, so those after it join.
 fn joined(
     filters: impl IntoIterator<Item = LayerFilter>,
     past_one: bool,
 ) -> SmallVec<[LayerFilter; 4]> {
     let mut joined = SmallVec::<[LayerFilter; 4]>::new();
-    let kept = usize::from(past_one);
+    // How many at the start stay, while one that reads colours past 1.0 may follow.
+    let (mut kept, mut past_one) = (0, past_one);
     for filter in filters {
+        if past_one {
+            past_one = matches!(filter, LayerFilter::Mode { .. });
+            joined.push(filter);
+            kept = joined.len();
+            continue;
+        }
         let filter = match filter {
-            LayerFilter::Mode { color, blend_mode } if joined.len() >= kept => {
+            LayerFilter::Mode { color, blend_mode } => {
                 matrix_of_mode(color, blend_mode).map_or(filter, LayerFilter::ColorMatrix)
             }
             _ => filter,
@@ -293,9 +301,10 @@ fn scales_alpha(matrix: &ColorMatrix) -> bool {
 /// The columns of `matrix` as a shader multiplies by them, and what it adds.
 ///
 /// No sum of a row over a colour overflows `f32`, which WGSL gives no meaning: a row with a number past 2^100, room
-/// for the colours of half floats, has its huge numbers scaled down to that together. The shader holds what the row
-/// makes to the unit range, and theirs is out of it either way. The others stay: they alone show where the huge
-/// ones cancel or meet a channel of zero.
+/// for the colours of half floats, has its huge numbers, those past 2^64, scaled down to that together. The shader
+/// holds what the row makes to the unit range, and one of them alone is out of it either way. The others stay: they
+/// show where the huge ones cancel or meet a channel of zero. In such a row one just past 2^64 against another just
+/// short of it is not kept in proportion.
 pub(crate) fn columns_of(matrix: &ColorMatrix) -> ([[f32; 4]; 4], [f32; 4]) {
     const MOST: f32 = (1_u128 << 100) as f32;
     const HUGE: f32 = (1_u128 << 64) as f32;

@@ -15,14 +15,16 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::Rect;
 use flui_painting::{
-    paint::{BlendMode, ColorMatrix, FilterAmount, Paint},
+    paint::{BlendMode, ColorMatrix, FilterAmount, ImageFilter, Paint},
     styling::Color,
 };
 
 use crate::{
     device::encoder::{FrameEncoder, GpuWork},
     painter::FramePainter,
-    record::command_ir::{GammaDirection, LayerFilter, LayerFilterChain},
+    record::command_ir::{
+        GammaDirection, ImageFilterPass, ImageFilterSpec, LayerFilter, LayerFilterChain,
+    },
 };
 
 const SIDE: u32 = 32;
@@ -388,8 +390,16 @@ fn fused_chain_matches_unfused_for_all_29_blend_modes() {
 ///
 /// ```diff
 /// src/record/image_source.rs
-/// -    let kept = usize::from(past_one);
-/// +    let kept = usize::from(past_one && false);
+/// -    let (mut kept, mut past_one) = (0, past_one);
+/// +    let (mut kept, mut past_one) = (0, past_one && false);
+/// ```
+///
+/// Or join what follows a blend that reads such colours.
+///
+/// ```diff
+/// src/record/image_source.rs
+/// -            past_one = matches!(filter, LayerFilter::Mode { .. });
+/// +            past_one = matches!(filter, LayerFilter::Gamma(_)) && past_one;
 /// ```
 #[test]
 fn fused_chain_matches_unfused_on_hdr_rgba16f_out_of_gamut_inputs() {
@@ -424,17 +434,8 @@ fn fused_chain_matches_unfused_on_hdr_rgba16f_out_of_gamut_inputs() {
         );
     };
 
-    let render_hdr =
-        |p: &mut FramePainter, filters: &[LayerFilter], fused: bool| -> (Vec<[f32; 4]>, GpuWork) {
-            let (target, view) = crate::tests::support::create_sampleable_target(
-                &device,
-                "ColorChain Readback Rgba16F",
-                SIDE,
-                SIDE,
-                hdr_format,
-            );
-            let mut encoder = FrameEncoder::new(&device, Some("ColorChain HDR Encoder"));
-            p.begin_frame().expect("begin_frame");
+    let render_hdr = |painter: &mut FramePainter, filters: &[LayerFilter], fused: bool| {
+        shown_in_floats(painter, &device, &queue, &|p| {
             if fused {
                 let chain: LayerFilterChain = filters.iter().copied().collect();
                 p.save_layer_with_filter_chain(Some(full_bounds()), chain);
@@ -456,33 +457,8 @@ fn fused_chain_matches_unfused_on_hdr_rgba16f_out_of_gamut_inputs() {
                     }
                 }
             }
-            p.render_to_view_with_load(
-                &view,
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                &mut encoder,
-            )
-            .expect("render_to_view_with_load");
-            let work = encoder.work();
-            p.submit_encoder(encoder).expect("submit_encoder");
-            p.finish_frame();
-
-            let raw =
-                crate::tests::support::readback_texels(&device, &queue, &target, SIDE, SIDE, 8);
-            let pixels = raw
-                .as_chunks::<8>()
-                .0
-                .iter()
-                .map(|px| {
-                    [
-                        flui_foundation::half_float::decode(u16::from_le_bytes([px[0], px[1]])),
-                        flui_foundation::half_float::decode(u16::from_le_bytes([px[2], px[3]])),
-                        flui_foundation::half_float::decode(u16::from_le_bytes([px[4], px[5]])),
-                        flui_foundation::half_float::decode(u16::from_le_bytes([px[6], px[7]])),
-                    ]
-                })
-                .collect();
-            (pixels, work)
-        };
+        })
+    };
 
     let full = ten_stage_mixed_chain();
     // Blends that come to matrices hold what they read past 1.0 to it, which the product of both would not.
@@ -497,7 +473,8 @@ fn fused_chain_matches_unfused_on_hdr_rgba16f_out_of_gamut_inputs() {
         to_linear,
     ];
     let faded = [half(BlendMode::DstIn), to_linear];
-    for filters in [&full[..4], &full[..], &dimmed, &faded] {
+    let then_matrices = [half(BlendMode::DstIn), scaled(0.99), scaled(0.5), to_linear];
+    for filters in [&full[..4], &full[..], &dimmed, &faded, &then_matrices] {
         let len = filters.len();
         let (fused_px, fused_work) = render_hdr(&mut painter, filters, true);
         let (unfused_px, unfused_work) = render_hdr(&mut painter, filters, false);
@@ -519,6 +496,148 @@ fn fused_chain_matches_unfused_on_hdr_rgba16f_out_of_gamut_inputs() {
             fused_work.render_passes < unfused_work.render_passes,
             "HDR {len}-stage fused chain must use fewer render passes than unfused"
         );
+    }
+}
+
+/// The pixels of a half-float target that `record` draws into, and the work it took.
+fn shown_in_floats(
+    painter: &mut FramePainter,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    record: &dyn Fn(&mut FramePainter),
+) -> (Vec<[f32; 4]>, GpuWork) {
+    let format = wgpu::TextureFormat::Rgba16Float;
+    let (target, _) = crate::tests::support::create_sampleable_target(
+        device,
+        "ColorChain Floats",
+        SIDE,
+        SIDE,
+        format,
+    );
+    let mut encoder = FrameEncoder::new(device, Some("ColorChain Floats Encoder"));
+    painter.begin_frame().expect("begin_frame");
+    record(painter);
+    painter
+        .render_to_texture_with_load(
+            &target,
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            &mut encoder,
+        )
+        .expect("render_to_view_with_load");
+    let work = encoder.work();
+    painter.submit_encoder(encoder).expect("submit_encoder");
+    painter.finish_frame();
+    let raw = crate::tests::support::readback_texels(device, queue, &target, SIDE, SIDE, 8);
+    let pixels = raw.as_chunks::<8>().0.iter().map(|texel| {
+        let channel = |at: usize| u16::from_le_bytes([texel[at * 2], texel[at * 2 + 1]]);
+        std::array::from_fn(|at| flui_foundation::half_float::decode(channel(at)))
+    });
+    (pixels.collect(), work)
+}
+
+fn scaled(by: f32) -> LayerFilter {
+    LayerFilter::ColorMatrix(scale(by))
+}
+
+/// The matrix that multiplies every colour by `by`.
+fn scale(by: f32) -> ColorMatrix {
+    let mut values = *ColorMatrix::identity().values();
+    for channel in 0..3 {
+        values[channel * 6] = by;
+    }
+    ColorMatrix::new(values)
+}
+
+/// A pane, the end of an image filter and a layer of a partial frame hold colours past 1.0 between their matrices, as
+/// two in one another do.
+///
+/// Red-check: join the matrices of any of the three as over a target of the unit range.
+///
+/// ```diff
+/// src/painter/backdrop.rs
+/// -                ImageColoring::take_matrices_of_a_pane(&mut steps, past_one)
+/// +                ImageColoring::take_matrices_of_a_pane(&mut steps, past_one && false)
+/// ```
+///
+/// ```diff
+/// src/record/content_place.rs
+/// -        filter.color_in_its_quad(&mut quads, self.on.past_one);
+/// +        filter.color_in_its_quad(&mut quads, false);
+/// ```
+///
+/// ```diff
+/// src/painter.rs
+/// -            let of = (self.blends, past_one);
+/// +            let of = (self.blends, false);
+/// ```
+#[test]
+fn matrices_over_colours_past_one_hold_them_between_each_other() {
+    let (device, queue) = crate::tests::support::test_device_and_queue("Colours past 1.0");
+    let format = wgpu::TextureFormat::Rgba16Float;
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        format,
+        (SIDE, SIDE),
+    );
+    // Its red is 1.093 in sRGB, past 1.0 still after the first matrix.
+    let bright = |painter: &mut FramePainter| {
+        let red = Paint::fill(Color::display_p3(1.0, 0.0, 0.0, 1.0));
+        painter.draw_rect(full_bounds(), &red);
+    };
+    let (first, second) = (scale(0.99), scale(0.5));
+    let pane = |painter: &mut FramePainter, matrices: &[ColorMatrix]| {
+        let matrices = matrices.iter().copied().map(ImageFilter::matrix).collect();
+        let filter = ImageFilter::Compose(matrices);
+        painter
+            .record_backdrop_filter(full_bounds(), &filter, BlendMode::SrcOver, None, None)
+            .expect("the backdrop records");
+    };
+    let blurred = |painter: &mut FramePainter, matrices: &[ColorMatrix]| {
+        let blur = ImageFilterPass::Blur {
+            sigma_x: 1.0,
+            sigma_y: 1.0,
+            correlation: 0.0,
+            tile_mode: flui_painting::paint::TileMode::Decal,
+        };
+        let matrices = matrices.iter().copied().map(ImageFilterPass::ColorMatrix);
+        let chain = std::iter::once(blur).chain(matrices).collect();
+        painter.save_layer_with_image_filter(ImageFilterSpec::Chain(chain));
+        bright(painter);
+        painter.restore_layer();
+    };
+    let layer = |painter: &mut FramePainter| {
+        let chain = [first, second].map(LayerFilter::ColorMatrix);
+        painter.save_layer_with_filter_chain(Some(full_bounds()), chain.into_iter().collect());
+        bright(painter);
+        painter.restore_layer();
+    };
+    type Page<'a> = &'a dyn Fn(&mut FramePainter);
+    let pages: [(&str, Page<'_>); 3] = [
+        ("a pane", &|painter| {
+            bright(painter);
+            pane(painter, &[first, second]);
+        }),
+        ("an image filter", &|painter| {
+            blurred(painter, &[first, second]);
+        }),
+        ("a partial frame", &|painter| {
+            let whole = flui_layer::DamageRect::try_enclosing(full_bounds(), (SIDE, SIDE));
+            let whole = whole.expect("finite").expect("on the surface");
+            let clear = crate::device::clear::ClearColor::NOTHING;
+            let redrawn = crate::frame::damage::begin_partial(painter, whole, clear);
+            assert_eq!(redrawn, full_bounds());
+            layer(painter);
+            painter.end_region_pass();
+        }),
+    ];
+    // What the first matrix makes is held to 1.0, and the second halves it.
+    for (name, page) in pages {
+        let pixels = shown_in_floats(&mut painter, &device, &queue, page).0;
+        let middle = pixels[((SIDE / 2) * SIDE + SIDE / 2) as usize];
+        for (shown, expected) in middle.into_iter().zip([0.5, 0.0, 0.0, 1.0]) {
+            assert!((shown - expected).abs() < 0.01, "{name}: {middle:?}");
+        }
     }
 }
 
