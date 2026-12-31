@@ -1055,7 +1055,7 @@ fn build_semantics_fragments_impl<'f>(
         says_nothing
             && last.subtrees.arrangement(id).is_some_and(|arrangement| {
                 let presents = presents_children(id, node, regions.paint_poison);
-                arrangement.stands(walk, last, (id, node), &handed_down, presents)
+                arrangement.stands(walk, last, (id, node), reveal_rect, &handed_down, presents)
             })
     };
     // Where nothing changed about the node but below it, only that is walked.
@@ -1087,7 +1087,7 @@ fn build_semantics_fragments_impl<'f>(
     // down, so the clip of the slot a descendant sits under holds it. A
     // region lies under the node's own clip.
     let inside_rect = |clip: Option<Rect<f64>>| clip.is_some_and(|clip| lies_in(&clip, &rect));
-    let mut arrangement = says_nothing.then(Arrangement::default);
+    let mut arrangement = says_nothing.then(|| Arrangement::at(reveal_rect));
     let mut clip_inside = authored.iter().next().is_none() || inside_rect(clips.paint);
     let mut children_block_previous = append_region_fragments(
         &mut listed,
@@ -1142,7 +1142,7 @@ fn build_semantics_fragments_impl<'f>(
             clip_inside &= inside_rect(child.clips.paint);
             let above = handed_down.for_child(&child);
             if let Some(arrangement) = &mut arrangement {
-                arrangement.note(&above, !branches);
+                arrangement.note(child_id, &child, &above, !branches);
             }
             let record = walk
                 .last

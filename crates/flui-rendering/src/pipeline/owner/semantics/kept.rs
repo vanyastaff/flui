@@ -227,18 +227,27 @@ impl ChildPlace<'_> {
         })
     }
 
-    /// Whether the child, under the surroundings its record was made in, stands where `last` has its
-    /// nodes, and nothing in it changed that no mark leads to.
+    /// Whether the child is under the surroundings its record was made in, has its nodes in the last tree,
+    /// and nothing in it changed that no mark leads to.
     ///
-    /// The record alone does not say so: one inside a larger subtree that moved has the place from
+    /// Where it stood is not asked: the record of one that was kept while it moved has the place from
     /// before.
-    pub(super) fn is_in_its_place(self, last: LastPass<'_>) -> bool {
+    pub(super) fn is_as_recorded(self, last: LastPass<'_>) -> bool {
         self.record.is_some_and(|record| {
             let changed = last.marks.contains(self.id);
-            record.at == self.at()
+            self.is_under_what_was_recorded(record)
                 && record.is_of_the_place(self)
                 && (changed || record.layout_stands(self.node))
                 && record.is_in(last.arena)
+        })
+    }
+
+    /// Whether the surroundings of the child are those of `record`: siblings share them, and each may
+    /// have its record from another pass.
+    fn is_under_what_was_recorded(self, record: &SubtreeRecord) -> bool {
+        self.shared.is_some_and(|shared| {
+            Rc::ptr_eq(&record.surroundings, &shared.surroundings)
+                || record.surroundings.are_of(self.above)
         })
     }
 

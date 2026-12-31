@@ -12,7 +12,7 @@ use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{FrameRun, Probe as _, TreeNode, box_node, edit_render_object};
 
 use crate::kept_semantics::{
-    down, edit_container, labels, leaf, mark, move_to, page, relabel, walked,
+    down, edit_container, labels, leaf, mark, move_to, page, published, relabel, walked,
 };
 use crate::semantics_assembly::{SemanticsContainer, SemanticsLeaf};
 
@@ -86,7 +86,7 @@ fn lay_out(run: &mut FrameRun, name: &'static str, side: f64) {
 /// Red-check: take no column for one that stands.
 /// ```diff
 /// src/pipeline/owner/semantics/laid_out.rs
-/// -        presented == self.presented
+/// -        presented == self.presented.len()
 /// +        false
 /// ```
 #[test]
@@ -102,47 +102,160 @@ fn a_label_laid_out_where_it_was_costs_nothing_beside_it() {
     assert_eq!(labels(&run)[3..6], ["b2", "three", "c2"]);
 }
 
+/// A page over "pane", which was laid out as it is twice, so that how it holds what is in it
+/// is noted; beside it stands "beside".
+fn noted_pane(children: [TreeNode; 2]) -> FrameRun {
+    let pane = box_node(SemanticsContainer::default()).label("pane");
+    let mut run = page([
+        children.into_iter().fold(pane, TreeNode::child),
+        leaf("beside"),
+    ]);
+    for _ in 0..2 {
+        arrange(&mut run, "pane", |_| {});
+        run.pump();
+    }
+    run
+}
+
+/// Children that a layout moves and the next one moves back are published where they now are: the
+/// record of each has the first place alone, since a child that only moved is kept with its record.
+///
+/// Red-check: do not ask where a child stood.
+/// ```diff
+/// src/pipeline/owner/semantics/laid_out.rs
+/// -            if self.presented.get(presented) != Some(&(child_id, at)) {
+/// +            if self.presented.get(presented).map(|&(id, _)| id) != Some(child_id) {
+/// ```
+#[test]
+fn children_moved_and_moved_back_are_published_where_they_are() {
+    let mut run = noted_pane([leaf("first"), leaf("second")]);
+    for to in [1.0, 0.0, 1.0, 0.0] {
+        arrange(&mut run, "pane", |pane| {
+            pane.child_offset = Some(Offset::new(0.0, to))
+        });
+        run.pump();
+        assert_eq!(published(&run, "second").1.top(), to);
+    }
+}
+
+/// Two children that stand in one place change their order by a layout alone, which leaves each as
+/// it was.
+///
+/// Red-check: ask of a node only how many children it presents.
+/// ```diff
+/// src/pipeline/owner/semantics/laid_out.rs
+/// -            if self.presented.get(presented) != Some(&(child_id, at)) {
+/// +            if self.presented.len() <= presented {
+/// ```
+#[test]
+fn children_that_changed_places_are_read_in_their_new_order() {
+    let mut run = noted_pane([leaf("first"), leaf("second")]);
+    let order = [run.id("second"), run.id("first")];
+    let pane = run.id("pane");
+    run.owner_mut()
+        .edit_render_children(|edit| edit.set_children(pane, &order));
+    run.pump();
+    assert_eq!(labels(&run), ["second", "first", "beside"]);
+}
+
+/// A node shows another of its children than it did, one that says nothing.
+#[test]
+fn a_child_shown_in_place_of_another_takes_its_node_away() {
+    let blank = box_node(SemanticsLeaf::new(10.0)).label("blank");
+    let mut run = noted_pane([leaf("button"), blank]);
+    for (shown, expected) in [
+        (1..2, &["beside"][..]),
+        (0..1, &["button", "beside"]),
+        (1..2, &["beside"]),
+    ] {
+        arrange(&mut run, "pane", |pane| pane.lays_out = Some(shown));
+        run.pump();
+        assert_eq!(labels(&run), expected);
+    }
+}
+
+/// A clip that goes and comes back by layouts alone cuts each child as it did, also one whose record
+/// is from another clip than its neighbour's.
+///
+/// Red-check: compare the clips of the first child for all of them.
+/// ```diff
+/// src/pipeline/owner/semantics/kept.rs
+/// -                && self.is_under_what_was_recorded(record)
+/// +                && self.shared.is_some()
+/// ```
+#[test]
+fn a_clip_that_came_back_cuts_every_child_again() {
+    let mut run = noted_pane([leaf("first"), leaf("second")]);
+    for bottom in [15.0, 500.0, 15.0] {
+        arrange(&mut run, "pane", |pane| {
+            pane.spacing = 10.0;
+            pane.paint_clip = Some(shown_down_to(bottom));
+        });
+        run.pump();
+        assert_eq!(published(&run, "second").1.bottom(), bottom.min(20.0));
+    }
+}
+
+/// A leaf without a label that a layout gives a size has a node once a clip hides it, as it has where
+/// it had the size from the start.
+///
+/// Red-check: let a node stand at any size.
+/// ```diff
+/// src/pipeline/owner/semantics/laid_out.rs
+/// -        if self.rect != rect {
+/// +        if false {
+/// ```
+#[test]
+fn a_leaf_that_grew_from_nothing_is_hidden_with_its_page() {
+    let blank = box_node(SemanticsLeaf::new(0.0)).label("blank");
+    let pane = SemanticsContainer {
+        spacing: 30.0,
+        ..SemanticsContainer::default()
+    };
+    let pane = box_node(pane).label("pane");
+    let moved = box_node(Mounted::new(RenderTransform::new(down(0.0)))).label("moved");
+    let moved = moved.child(pane.child(leaf("first")).child(blank));
+    let holder = box_node(SemanticsContainer::default()).label("holder");
+    let mut run = page([holder.child(moved), leaf("beside")]);
+    edit_container(&mut run, "holder", |holder| {
+        holder.paint_clip = Some(shown_down_to(60.0));
+        holder.semantics_clip = Some(shown_down_to(500.0));
+    });
+    for side in [0.0, 0.0, 10.0] {
+        lay_out(&mut run, "blank", side);
+        run.pump();
+    }
+    move_to(&mut run, "moved", down(40.0));
+    run.pump();
+}
+
 /// Layouts at random, of leaves at the size they had and at others and of the nodes that hold them,
 /// which then move, cut and leave out what they hold, in a page that moves and is marked in between:
 /// each pass publishes what a walk of the whole tree does.
 ///
-/// Red-check: let a node stand that holds a child elsewhere.
+/// Red-check: let a node stand whose child is under another clip.
 /// ```diff
 /// src/pipeline/owner/semantics/laid_out.rs
-/// -            if shared.is_none() || !place.is_in_its_place(last) {
-/// +            if shared.is_none() {
-/// ```
-///
-/// Red-check: let a node stand that cuts its children elsewhere.
-/// ```diff
-/// src/pipeline/owner/semantics/laid_out.rs
-/// -            if shared.is_none() || !place.is_in_its_place(last) {
-/// +            if !place.is_in_its_place(last) {
-/// ```
-///
-/// Red-check: let a node stand that holds its only child elsewhere.
-/// ```diff
-/// src/pipeline/owner/semantics/laid_out.rs
-/// -                        *at == translation_of(above.transform) && surroundings.are_of(&above)
-/// +                        surroundings.are_of(&above)
+/// -            if !place.is_as_recorded(last) {
+/// +            if false {
 /// ```
 ///
 /// Red-check: let a node stand that cuts its only child elsewhere.
 /// ```diff
 /// src/pipeline/owner/semantics/laid_out.rs
-/// -                        *at == translation_of(above.transform) && surroundings.are_of(&above)
-/// +                        *at == translation_of(above.transform)
+/// -        self.surroundings.are_of(above)
+/// +        true
 /// ```
 ///
 /// Red-check: let a node stand that left a child out.
 /// ```diff
 /// src/pipeline/owner/semantics/laid_out.rs
-/// -        presented == self.presented
+/// -        presented == self.presented.len()
 /// +        true
 /// ```
 #[test]
 fn layouts_at_random_are_what_a_whole_walk_publishes() {
-    for seed in 0..60_u64 {
+    for seed in 0..200_u64 {
         let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
         let mut next = |below: u64| {
             state ^= state << 13;
@@ -150,12 +263,14 @@ fn layouts_at_random_are_what_a_whole_walk_publishes() {
             state ^= state << 17;
             state % below
         };
+        // A few kinds of edit for each seed, so that one follows another of its kind.
+        let kinds: [u64; 4] = std::array::from_fn(|_| next(17));
         let mut run = moving_page();
-        for _ in 0..60 {
+        for _ in 0..30 {
             for _ in 0..=next(2) {
                 let leaf = ROWS[next(3) as usize][next(2) as usize];
                 let holds = ["shifted", "frame", "holder", "pane"][next(4) as usize];
-                match next(14) {
+                match kinds[next(4) as usize] {
                     0 => {
                         let bottom = [35.0, 40.0, 60.0, 500.0][next(4) as usize];
                         edit_container(&mut run, "holder", |holder| {
@@ -182,13 +297,30 @@ fn layouts_at_random_are_what_a_whole_walk_publishes() {
                         });
                     }
                     5 => {
-                        let left_out = next(2) as usize;
-                        arrange(&mut run, "shifted", |shifted| shifted.left_out = left_out);
+                        let of =
+                            [Some(0..1), Some(1..2), Some(0..2), None][next(4) as usize].clone();
+                        arrange(&mut run, ["shifted", "pane"][next(2) as usize], |it| {
+                            it.lays_out = of;
+                        });
                     }
                     6 => lay_out(&mut run, leaf, [10.0, 12.0, 22.0][next(3) as usize]),
-                    7 | 8 => relabel(&mut run, leaf, ["one", "two"][next(2) as usize]),
+                    7 => lay_out(&mut run, "blank", [0.0, 0.0, 10.0][next(3) as usize]),
+                    8 => {
+                        let spacing = [0.0, 15.0][next(2) as usize];
+                        arrange(&mut run, holds, |it| it.spacing = spacing);
+                    }
+                    9 => {
+                        let id = run.id(["pane", "shifted"][next(2) as usize]);
+                        let tree = run.owner().render_tree();
+                        let mut order =
+                            tree.get(id).expect("it is in the tree").children().to_vec();
+                        order.rotate_left(1);
+                        run.owner_mut()
+                            .edit_render_children(|edit| edit.set_children(id, &order));
+                    }
+                    10 | 11 => relabel(&mut run, leaf, ["one", "two"][next(2) as usize]),
                     at => {
-                        let id = run.id(if at < 11 { leaf } else { holds });
+                        let id = run.id(if at < 14 { leaf } else { holds });
                         run.owner_mut().mark_needs_layout(id);
                     }
                 }
