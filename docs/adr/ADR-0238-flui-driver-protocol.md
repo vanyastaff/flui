@@ -216,8 +216,11 @@ API, a CLI and MCP.
       a type over the methods and no method of a running app; the steps reproduce what it found, not the
       seed. `flui drive explore` runs it over a project's application, and `flui run --agent` serves it as
       `app.explore`, a method of the run as `app.reload` is (ADR-0401), over processes of its own.
-      Both audit every screen the search comes by (`Explore::audits`) and tell each kind of defect once, with
+      Both audit every screen the search comes by (`Explore::audits`), each different one with text of twice its
+      size too (`Explore::at_larger_text`), and tell each kind of defect once, with
       its element and the shortest way there. A defect is no failure: it ends no search and changes no verdict.
+      To set the size of text is a step like any other, so the way to what it breaks is replayed and shortened, and
+      a test written of it, without a rule of its own.
       `app.check` is an exploration that measures too: it answers one report with a score, and what is new
       since an earlier check of the run, and `flui check` prints that report for a person.
     - `layout.*`: exact facts of what a frame draws and by whose doing it stands there (ADR-0582); a

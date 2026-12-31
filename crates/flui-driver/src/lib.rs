@@ -80,6 +80,7 @@ pub use error::{Awaited, Error, Result};
 pub use explore::Explore;
 pub use flui_protocol::act::ActParams;
 pub use flui_protocol::arguments::{ArgumentValue, ArgumentValues, CommandCall};
+pub use flui_protocol::emulation::TextScale;
 pub use flui_protocol::input::{
     Direction, DragParams, GestureOptions, InputPath, InputPolicy, LongPressParams, PinchParams,
     PressKeysParams, ScrollIntoViewParams, SwipeParams, TapParams, TypeMode, TypeTextParams,
