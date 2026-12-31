@@ -238,6 +238,17 @@ pub struct NotChecked {
     pub reason: String,
 }
 
+impl NotChecked {
+    /// `rule` did not run, for `reason`.
+    #[must_use]
+    pub fn new(rule: AuditRule, reason: impl Into<String>) -> Self {
+        Self {
+            rule,
+            reason: reason.into(),
+        }
+    }
+}
+
 /// What one scale of `audit.text_scale` came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

@@ -9,7 +9,8 @@ use super::{
     *,
 };
 use crate::{
-    painter::scene3d::record_spatial_draw, record::clip_chain::ClipOp, tests::support::Numbers,
+    record::clip_chain::ClipOp,
+    tests::support::{Numbers, draw_placement},
 };
 use flui_foundation::geometry::{Matrix4, Offset, RRect};
 use flui_painting::{
@@ -67,7 +68,7 @@ fn corner_off(area: Rect<f64>) -> Path {
 }
 
 fn draw_board(painter: &mut FramePainter, area: Rect<f64>, board: &SpatialPlacement) {
-    record_spatial_draw(painter, area, board, |_, _| {});
+    draw_placement(painter, area, board, |_, _| {});
 }
 
 /// Pages of scenes between other draws, on each other, under clips and past the edges, are drawn alike by both routes

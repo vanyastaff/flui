@@ -708,6 +708,8 @@ impl FrameGraphBuilder<'_> {
                 },
                 DrawItem::PathShadow(_) => self.path_shadow(items, at, context),
                 DrawItem::OpacityLayer(layer) => self.layer(layer, context),
+                // One replay is to report.
+                DrawItem::PicturePart(_) => {}
                 DrawItem::Spatial(op) => {
                     for surface in op.payload.surfaces_mut() {
                         self.surface(surface);

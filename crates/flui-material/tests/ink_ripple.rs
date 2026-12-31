@@ -563,6 +563,39 @@ pub fn a_long_press_winning_the_arena_cancels_the_wave() {
     t.finish();
 }
 
+/// A press held on a well inside another well shows on the inner one, whose
+/// tap a release runs: one wave, and the outer well's states hold no press.
+/// Beside the inner well the outer one shows its own.
+pub fn a_press_shows_on_the_inner_of_two_wells() {
+    let (inner, outer) = (
+        WidgetStatesController::default(),
+        WidgetStatesController::default(),
+    );
+    let small = InkWell::new()
+        .states_controller(inner.clone())
+        .on_tap(|_| {})
+        .child(SizedBox::new(40.0, 20.0).child(Text::new("In")));
+    let mut t = mount(tinted(
+        InkWell::new()
+            .states_controller(outer.clone())
+            .on_tap(|_| {})
+            .child(SizedBox::new(WIDTH, HEIGHT).child(Align::new(Alignment::CENTER).child(small))),
+    ));
+    let pressed =
+        |states: &WidgetStatesController| states.value().contains_state(WidgetState::Pressed);
+    for (x, on_inner) in [(50.0, true), (10.0, false)] {
+        down(&mut t, x, 20.0);
+        t.pump_for(ms(150));
+        assert_eq!(pressed(&inner), on_inner, "the inner well at {x}");
+        assert_eq!(pressed(&outer), !on_inner, "the outer well at {x}");
+        let grown = waves(&mut t);
+        assert_eq!(grown.len(), 1, "one wave at {x}: {grown:?}");
+        lift(&mut t);
+        t.pump_for(ms(600));
+    }
+    t.finish();
+}
+
 /// The well shows the one contact its tap recognizer tracks: a second
 /// contact that lands while it is pending grows no wave, and the tracked one
 /// fades once it moves past the slop.

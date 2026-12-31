@@ -13,9 +13,7 @@
 
 use zeno::Point;
 
-use super::{
-    CHANNEL_B, CHANNEL_G, CHANNEL_R, FlatSegment, cells::take_specks_out, union::outline_of,
-};
+use super::{CHANNEL_B, CHANNEL_G, CHANNEL_R, FlatSegment, cells::take_specks_out};
 
 /// The side of the square worked out at a time, in texels.
 const TILE: usize = 4;
@@ -62,12 +60,16 @@ impl FieldBox {
     }
 }
 
-/// The `Rgba8` texels of the field of `segments`: the distances of the red,
+/// The `Rgba8` texels of the field of `segments`, whose union ends at `edge`: the distances of the red,
 /// green and blue channels, then the distance to the outline.
-pub(super) fn field_texels(segments: &[FlatSegment], field: &FieldBox) -> Vec<u8> {
+pub(super) fn field_texels(
+    segments: &[FlatSegment],
+    edge: &[FlatSegment],
+    field: &FieldBox,
+) -> Vec<u8> {
     let stride = field.width * 4;
     let mut data = vec![0u8; stride * field.height];
-    let mut outline = Outline::new(&outline_of(segments));
+    let mut outline = Outline::new(edge);
     let mut signs = Vec::new();
     for (band, rows) in data.chunks_mut(stride * TILE).enumerate() {
         let first_row = band * TILE;
@@ -395,8 +397,9 @@ mod tests {
     use proptest::prelude::*;
     use skrifa::outline::OutlinePen as _;
 
+    use super::super::union::outline_of;
     use super::super::{
-        CHORD_ERROR, OutlineBuf, color_contour, flatten_colored_contour, generate_msdf,
+        CHORD_ERROR, FieldFineness, OutlineBuf, color_contour, field_of, flatten_colored_contour,
         parse_contours,
     };
     use super::*;
@@ -529,7 +532,8 @@ mod tests {
         /// Leaving the far segments out of a square changes no texel.
         #[test]
         fn a_square_answers_as_all_the_segments_do(outline in outlines()) {
-            let image = generate_msdf(&outline, 4.0, 0.0).expect("the outline fits a field");
+            let field = field_of(&outline, FieldFineness::Once, 4.0, 0.0);
+            let image = field.expect("the outline fits a field").image;
             let field = FieldBox {
                 left: image.left(),
                 top: image.top(),

@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-12-23)
 - **Date:** 2026-12-23
+- **Revised:** 2026-12-31: the masks of one pass lie side by side in one texture, which one pass draws, where
+  each took a texture and a pass (§3, §6)
 - **Supersedes:** [ADR-0102](ADR-0102-immutable-geometric-clip-composition.md) for how its §3
   lattice is evaluated and for the limits that evaluation set, not for the lattice itself
 - **Supersedes:** [ADR-0489](ADR-0489-a-draw-under-one-rounded-clip-is-cut-by-the-slot-it-carries-in-every-pass.md)
@@ -75,6 +77,13 @@ heights it starts and ends at.
 pipeline has no bind group: its vertex stage places a corner, and its fragment stage reads the
 byte of its pixel. A pixel under no tile is zero from the clear.
 
+The masks that the runs of one pass ask for and no earlier draw left are cut first and drawn together
+(`replay::clip_mask::sheet::MaskSheets`): one pass and one draw fill one texture, in which they lie side by
+side from multiples of 4 texels on. They take a second texture where they are more than one holds, or of
+shapes so unlike that more than half of it would lie empty (`record::sheet_layout`). A draw reads its mask by
+its place and its size, which its uniform tells, and reads zero outside of it. A clip that leaves no pixel of
+its draws takes no texture.
+
 §4. **The masks of a frame share an allowance of work.** `GpuResources::clip_work_left` starts a
 frame at 2^26 units. An edge looked at beside a cell is one, an edge laid out 16, and an edge in a
 tile on a contour 32, near enough the time each takes: the whole allowance is 0.15 to 0.35 s of the
@@ -92,15 +101,16 @@ whole reads no mask. `GpuStateStack::active_clip` gives no slot under a chain of
 `ClipForm::Mask`, so no shape a slot holds only nearly cuts it.
 
 §6. **A mask is kept, and found by its contours.** `replay::clip_mask::kept::KeptMasks` keeps the
-textures the last draws cut, each beside the contours it was cut along. A chain's contours are laid
+textures the last draws cut, and for each mask in them the contours it was cut along. A chain's contours are laid
 out as before, and where a kept mask of the same size was cut along the same edges, it is read as it
 is: no tile, no upload, no pass. The contours are in the pixels of the mask, and the points they are
 made of lie on a grid of 2^-20 of a pixel, which takes what an `f64` rounds off at one place of the
 screen and not at another. So this finds the mask of a clip that stands still, of one that moved by
 whole pixels and of its copy elsewhere in the frame. A mask is read by later frames once its own was
 submitted, and within its frame only by the replay that drew it. One that more than eight draws in a
-row did not use gives its texture back to the layer pool at the end of the ninth, after all its
-windows (ADR-0461 §2). The memory ledger counts the textures as a cache and, over its budget or under
+row did not use is forgotten at the end of the ninth, after all its windows (ADR-0461 §2). A texture of
+which less than half is kept then goes back to the layer pool, and a mask still in use there is drawn once
+more, in a smaller one. The memory ledger counts the textures as a cache and, over its budget or under
 pressure, drops them in its order (ADR-0461 §3), and their contours hold 2^19 edges, 16 MiB, at most:
 a mask past them is drawn and not kept.
 
@@ -136,6 +146,8 @@ a mask past them is drawn and not kept.
   `an_edge_from_far_away_crosses_a_mask_where_it_should` its coordinates.
 - `a_path_clip_of_any_size_cuts_its_frame` and
   `a_path_made_as_a_shape_clips_as_it_at_any_size` draw what was refused.
+- `masks_of_one_pass_share_a_texture`, `a_clip_that_stands_twice_in_a_pass_is_one_mask` and
+  `a_texture_is_not_held_for_one_small_mask_in_it` hold the shared texture of §3 and §6.
 - `a_chain_is_cut_by_what_its_draws_carry` holds §5.
 - `a_clip_that_moves_by_whole_pixels_keeps_its_mask` holds what §6 finds,
   `a_mask_is_found_by_its_contours_and_not_by_their_hash` that nothing else is found,

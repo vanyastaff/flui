@@ -85,7 +85,6 @@ pub(crate) use crossing::foreign_bytes_decode_within_their_size_or_fail_typed;
 )]
 #[forbid(unsafe_code)]
 mod crossing {
-    use std::path::PathBuf;
     use std::sync::Arc;
 
     use flui_platform::UnsupportedReason;
@@ -97,7 +96,7 @@ mod crossing {
     use flui_platform::transfer::drag::IDENTITY_ESSENCE;
 
     use crate::clipboard::cf_html;
-    use crate::drag::offers::{PathStyle, TransferUri};
+    use crate::drag::file_drop;
 
     /// `DROPEFFECT_COPY`.
     pub(super) const EFFECT_COPY: u32 = 1;
@@ -272,17 +271,7 @@ mod crossing {
         match (native, payload) {
             (NativeFormat::UnicodeText, TransferPayload::Text(text)) => Some(encode_text(text)),
             (NativeFormat::Html, TransferPayload::Html(markup)) => Some(cf_html::encode(markup)),
-            (NativeFormat::FileDrop, payload) => {
-                let uris = TransferUri::list_of(payload, PathStyle::Windows)?;
-                let paths: Vec<&std::path::Path> = uris
-                    .iter()
-                    .filter_map(|uri| match uri {
-                        TransferUri::Path(path) => Some(path.as_path()),
-                        TransferUri::Uri(_) => None,
-                    })
-                    .collect();
-                (!paths.is_empty()).then(|| encode_file_drop(&paths))
-            }
+            (NativeFormat::FileDrop, payload) => file_drop::encode(payload),
             (NativeFormat::Named(_), TransferPayload::Custom { bytes, .. }) => Some(bytes.to_vec()),
             _ => None,
         }
@@ -307,12 +296,7 @@ mod crossing {
             (NativeFormat::Html, _) => cf_html::decode(bytes)
                 .map(|markup| TransferPayload::Html(markup.to_owned()))
                 .ok_or(()),
-            (NativeFormat::FileDrop, _) => decode_file_drop(bytes).map(|paths| {
-                TransferUri::list_payload(
-                    paths.into_iter().map(TransferUri::Path),
-                    PathStyle::Windows,
-                )
-            }),
+            (NativeFormat::FileDrop, _) => file_drop::decode(bytes).ok_or(()),
             // The identity is read from the descriptor; its payload is empty, as
             // the source runtime serves it.
             (NativeFormat::Named(name), _) if is_identity(name) => Ok(TransferPayload::Custom {
@@ -358,62 +342,6 @@ mod crossing {
     fn decode_text(bytes: &[u8]) -> Result<String, ()> {
         let units: Vec<u16> = utf16_units(bytes).take_while(|unit| *unit != 0).collect();
         String::from_utf16(&units).map_err(|_| ())
-    }
-
-    /// The size of a `DROPFILES` header.
-    const DROPFILES_LEN: usize = 20;
-
-    /// `CF_HDROP`: a `DROPFILES` header naming wide paths, then each path with a
-    /// NUL and a final NUL.
-    #[must_use]
-    pub(super) fn encode_file_drop(paths: &[&std::path::Path]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(DROPFILES_LEN);
-        out.extend_from_slice(&u32::try_from(DROPFILES_LEN).unwrap_or(20).to_le_bytes());
-        out.extend_from_slice(&0_i32.to_le_bytes()); // pt.x
-        out.extend_from_slice(&0_i32.to_le_bytes()); // pt.y
-        out.extend_from_slice(&0_i32.to_le_bytes()); // fNC
-        out.extend_from_slice(&1_i32.to_le_bytes()); // fWide
-        for path in paths {
-            for unit in path
-                .to_string_lossy()
-                .encode_utf16()
-                .chain(std::iter::once(0))
-            {
-                out.extend_from_slice(&unit.to_le_bytes());
-            }
-        }
-        out.extend_from_slice(&0_u16.to_le_bytes());
-        out
-    }
-
-    /// The paths of a `CF_HDROP` allocation, wide or ANSI, bounded by it.
-    fn decode_file_drop(bytes: &[u8]) -> Result<Vec<PathBuf>, ()> {
-        let field = |at: usize| -> Option<u32> {
-            bytes
-                .get(at..at + 4)
-                .map(|raw| u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]))
-        };
-        let start = usize::try_from(field(0).ok_or(())?).map_err(|_| ())?;
-        let wide = field(16).ok_or(())? != 0;
-        let list = bytes.get(start..).ok_or(())?;
-        let mut paths = Vec::new();
-        if wide {
-            let units: Vec<u16> = utf16_units(list).collect();
-            for name in units.split(|unit| *unit == 0) {
-                if name.is_empty() {
-                    break;
-                }
-                paths.push(PathBuf::from(String::from_utf16(name).map_err(|_| ())?));
-            }
-        } else {
-            for name in list.split(|byte| *byte == 0) {
-                if name.is_empty() {
-                    break;
-                }
-                paths.push(PathBuf::from(String::from_utf8_lossy(name).into_owned()));
-            }
-        }
-        Ok(paths)
     }
 
     /// `MK_LBUTTON`, `MK_RBUTTON`, `MK_MBUTTON`, `MK_XBUTTON1` and `MK_XBUTTON2`.

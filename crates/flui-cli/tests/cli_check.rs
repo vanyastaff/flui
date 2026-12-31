@@ -122,10 +122,12 @@ fn a_check_names_the_failure_the_slow_step_and_the_defect() {
     assert!(late > 50.0, "{slow}");
 
     assert_eq!(score["screen"]["of"], 30, "{score}");
-    let audits = report["audits"]["answered"].as_u64().expect("the audits");
+    let audits = report["exploration"]["audits"]["answered"]
+        .as_u64()
+        .expect("the audits");
     assert!(audits > 0, "{report}");
 
-    let mut rules = report["defects"]
+    let mut rules = report["exploration"]["defects"]
         .as_array()
         .expect("the defects")
         .iter()

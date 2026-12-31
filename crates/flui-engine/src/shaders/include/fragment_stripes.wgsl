@@ -20,7 +20,7 @@ fn fs_main(in: VertexOutput) -> StripedInk {
     let glyph = glyphFragment(in);
     var color = glyph.color.rgb;
     var alpha: vec4<f32>;
-    if ((glyph.page & (GLYPH_RGB | GLYPH_BGR)) != 0u) {
+    if ((glyph.page & GLYPH_STRIPES) != 0u && (glyph.page & (GLYPH_RGB | GLYPH_BGR)) != 0u) {
         // Left to right, and the middle again: the mask, for the target's alpha.
         let texel = textureSampleLevel(color_page, atlas_sampler, glyph.uv, 0.0);
         let stripes = select(texel.rgb, texel.bgr, (glyph.page & GLYPH_BGR) != 0u);

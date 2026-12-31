@@ -250,7 +250,8 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - Session end is delivered on Windows (checked with sent messages), macOS, iOS, Android, the Web and Linux (there as a notification).
 - The Web reports page freeze, context loss and page hide only against a fake page, not yet from Chrome.
 - Sleep, wake and lock reach Windows, macOS and Linux (Linux checked only against a stand-in for logind), and memory pressure Windows, macOS, iOS, Android and Linux.
-- A GPU device whose rebuild keeps failing is given up after about twelve seconds, or about ninety when its driver hangs every request (ADR-0267, ADR-0305 §8). On the desktop the application gets it back with `AppHandle::retry_render_device`; Android and iOS have no such entry, so a given-up window there stays blank until the platform takes its surface away and gives it back (the user leaves the application and returns), which has the owner probe for a device to replace the given-up one (ADR-0305 §8). No device loss has run on real hardware: the rows use the stand-in renderer. The web never gives the rebuild up: it builds a new context at each animation frame until one attaches, and with no `retry_render_device` on the page its application is not told of builds that keep failing.
+- A GPU device whose rebuild keeps failing is given up after about twelve seconds, or about ninety when its driver hangs every request (ADR-0267, ADR-0305 §8). The host then tries for another device by itself: seven times on a delay from four seconds to about four minutes, and at once on a press, a key, a resize or a window shown again (ADR-0602); a desktop application can ask with `AppHandle::retry_render_device`. No device loss has run on real hardware: the rows use the stand-in renderer. The web never gives the rebuild up: it builds a new context at each animation frame until one attaches, and with no `retry_render_device` on the page its application is not told of builds that keep failing.
+- Pointer input dropped over a window whose GPU device was given up (ADR-0602 §4) is recorded as handled, and the recording does not say that the device was lost, so a replay on a healthy device acts on it; an agent that injects a pointer act there is answered `ran`.
 
 ### Links and files open everywhere, but no packaged Windows application or Apple universal link has
 
@@ -618,7 +619,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 > **Environments:** desktop, iOS, Android, Web · **Who it hurts:** Screen-reader users: a control announced without its value, hint or state, or a change nobody hears · **Parity:** [Accessibility](platform-parity.md#accessibility)
 
 - [No accessibility on mobile and the Web](#no-accessibility-on-mobile-and-the-web) is about missing adapters; a bridge that exists can still drop properties or announcements, and the two fail independently of the tree and actions.
-- No native reader hears where a cell stands in a table. `SliverTable` publishes the row, the column and the counts (`TableShape`, `CellPosition`), and the AccessKit adapters `Cargo.lock` holds read none of them (the Windows one passes on the text forms, `row_index_text` and `column_index_text`, which FLUI does not write). The web mirror writes no `aria-rowindex`, `aria-colindex`, `aria-rowcount` or `aria-colcount`, though ARIA has them. `Table` publishes no place of a cell at all.
+- No reader outside the browser hears where a cell stands in a table. `SliverTable` publishes the row, the column and the counts (`TableShape`, `CellPosition`), and the AccessKit adapters `Cargo.lock` holds read none of them (the Windows one passes on the text forms, `row_index_text` and `column_index_text`, which FLUI does not write). The web mirror writes them (`aria-rowindex`, `aria-colindex`, `aria-rowcount`, `aria-colcount`). `Table` publishes no place of a cell at all.
 - `accesskit_ios` 0.3.0 gives a UIKit trait only to buttons and the roles it treats as buttons, links, images, static text, headings, sliders and search fields (`NodeWrapper::traits`). A list, a landmark, a group and a data table carry a container type instead (`NodeWrapper::container_type`), which tells VoiceOver where the container begins and ends; a progress indicator, a menu item and every other role carry neither, so VoiceOver on iOS announces them by label and value alone. An editable text input is an `AccessKitTextInputNode` that answers `UITextInput` from the tree's text runs and selection and adds the traits UIKit gives such a view, which no source states; DeviceHub serves it to the Mac as a text field, a password's of the secure subrole, and the container types as a group, a data table's as a grid (Xcode 27.1, recorded). The iOS Simulator lane's role table follows the adapter's traits, container types and text fields as DeviceHub served them (`lane::ios_simulator::roles`). The adapter serves a read-only text input by its trait or container type instead, a plain element for most, and the wire's node carries no read-only flag, so the lane matches a text input node to either form, two elements of the two forms refused as ambiguous (`ios_simulator_tree::a_text_input_matches_as_the_element_it_is_served_as_editable_or_read_only`); the read-only form is read from the adapter's source, not recorded. Which traits VoiceOver on a device reads for a text field is not recorded.
 - No run has checked VoiceOver on a field while it is edited on iOS. The bridge names the window's `FluiTextInputView` to `accesskit_ios` for the tree's focus while the view is first responder, when that focus is an editable field other than a password, and again whenever an update moves the focus to another such field (`accessibility::apple::text_input_link`); the view makes the adapter's `TextPosition` and `TextRange` and hands VoiceOver on to the field from `accessibilityElementDidBecomeFocused`. The node is the focus, not a link the text input session carries, so a field edited while the semantics focus is on another field is named for that one. A password field is left to the adapter's stand-in, since its published mask has one character per grapheme where the view counts UTF-16 units, so VoiceOver landing on the text input view while a password is edited stays there; a focus that moves from a named field to a password, a button or the root clears the name. The view keeps UIKit's string tokenizer: the adapter's (`Adapter::text_tokenizer`) answers no line while VoiceOver has not activated the window, so line steps over a wrapped field are UIKit's guess.
 - Another framework's Linux bridge drops a field's `value` and `hint` ([flutter/flutter#194638](https://github.com/flutter/flutter/issues/194638)) and gives no AT-SPI announcement for live regions, snack bars, alert dialogs or route changes, only for an explicit announcement call ([flutter/flutter#194045](https://github.com/flutter/flutter/issues/194045)).
@@ -851,15 +852,15 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The build runs in the terminal's foreground group, where cargo may ask for a password, so nothing holds it: a `flui` that is killed leaves cargo and its compilers to finish. `SIGTERM` stops cargo alone, and the compilers it started end by themselves. Under `--watch` the build is in a group of its own and ends with `flui`, as a test does.
 - A terminal closed on a running test ends `flui` on macOS and the BSDs as a kill does (`crates/flui-cli/src/interrupt.rs`). That the test ends then is held by a test that kills `flui`; a terminal closed on macOS was not run.
 
-### What breaks at larger text is found only where the audit is asked for
+### A test's end does not judge its screen at larger text, and no audit names the text that did not grow
 
-> **Environments:** all · **Who it hurts:** Application authors who expect `flui check`, an exploration or a test's end to judge a screen at larger text · **Parity:** none (a development tool)
+> **Environments:** all · **Who it hurts:** Application authors who expect a test's end to judge a screen at larger text · **Parity:** none (a development tool)
 
-- `audit.text_scale` (ADR-0605 §3) runs where a test, a script or a model asks for it. The end checks of a test (`EndChecks`), an exploration (`Explore::audits`) and `flui check` judge a screen at the scale it is shown at.
+- `audit.text_scale` (ADR-0605 §3) runs where a test, a script or a model asks for it, and an exploration (`Explore::at_larger_text`: `flui check`, `flui drive explore`, `app.explore`) lays each different screen out with text of twice its size once, in the state it was come by first. The end checks of a test (`EndChecks`) judge a screen at the scale it is shown at.
 - A pass says that nothing mounted now, at the offsets the lists stand at, breaks a rule at those scales. It does not say that the text grew: a subtree under a `MediaQuery` of its own and a `RichText` keep the sizes their author gave them, and no rule tells one that should have grown.
-- An exploration that audits each screen at larger text has two traps. A defect is confirmed by playing its steps again, which has to audit at the scale that showed it, since at any other it does not appear. And a layout at another scale may move what the walk acts on off the screen or unmount it, so the screen has to be given back, settled, and its elements found again before the next step.
+- An exploration sets one size. What breaks at one and a half times and not at twice is not found by it.
 - A tap the application installs itself (`InputTaps::install`) while a window is emulated is not refused, and its recording does not name the emulation. A client's recording is refused (ADR-0605 §2).
-- The entry closes when `EndChecks`, `Explore` and `flui check` take text scales, each with a test of the two traps, and an audit names the texts that kept their size.
+- The entry closes when `EndChecks` takes text scales and an audit names the texts that kept their size.
 
 ### A lazy data table's rows do not grow with the text
 
@@ -1119,13 +1120,6 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - Android reads the whole text for a key and for a caret move, and sends it at each edit (`Ledger::publish`, `crates/flui-native/src/text/android.rs`). The Web host reads all of it for both too (`push_text`, `push_selection`, `crates/flui-native/src/text/web.rs`), to send an `EditContext` the part that changed and a `textarea` the whole value.
 - The entry closes when a key in a text of 10 000 lines, a new line and a scroll among them, costs what it costs in one of 100 with semantics on, as `perf_scaling_a_key_in_a_long_field_costs_what_it_does_in_a_short_one` holds a letter without, and when neither host reads a whole text to pass on an edit of it or a caret move.
 
-### Very thin letters drawn very large
-
-> **Environments:** all · **Who it hurts:** Apps that show a hairline face in a headline of several hundred pixels, or zoom into one · **Parity:** none (text layout has no row)
-
-- A glyph drawn above 64 px, turned or zoomed comes from a distance field of 48 texels per em ([ADR-0430](adr/ADR-0430-a-glyph-is-a-hinted-mask-on-the-resting-device-grid-and-a-canonical-distance-field-under-motion.md)). A stroke of Inter Thin is a texel wide there, and the edge drawn strays 0.25 of a texel from its outline, 2.5 px at 480 px, where Roboto strays 0.04.
-- The entry closes when a hairline face is held to the bound of `a_glyph_is_drawn_along_its_outline`: by a finer field for a face with thin strokes, or by its outline as a path from some size on.
-
 ### Text Parley still breaks or places at each width
 
 > **Environments:** all · **Who it hurts:** Apps that show long pages of paragraphs that mix sizes, in a window being resized · **Parity:** none (text layout has no row)
@@ -1175,16 +1169,17 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - Scrolling does not use it: an ancestor hears the scroll views below it through `ScrollListener`, which subscribes to their positions (`crates/flui-widgets/ARCHITECTURE.md`, "A scroll listener subscribes to the positions below it").
 - The entry closes when a production widget listens and another sends through the transport, or when the transport and its six types are deleted.
 
-### A plane of a 3D space that shows in parts is drawn again for each
+### Each reader of a plane that crosses another meets it whole
 
 > **Environments:** all · **Who it hurts:** Applications with heavy live planes of a `Space3d` that cut through each other · **Parity:** none yet
 
 - Several live widgets in one 3D space are the planes of a `Space3d`, which draws them from the farthest ([ADR-0591](adr/ADR-0591-planes-that-share-a-space-are-children-of-one-box-which-orders-them-by-depth.md)). A `Transform3d` inside another draws onto the plane of the outer one, by decision, as CSS's flat `transform-style` does.
-- Of planes that cross, or go round in a circle, some show in parts, before and after another (`CrossingLayer`), and the engine records and draws the whole plane for each part (`record_crossing` in `crates/flui-engine/src/layers/recorder.rs`): two that cross take three drawings, six up to about 60. What it takes: the picture of a plane kept until the last of its parts, and a composite for each.
+- Of planes that cross, or go round in a circle, some show in parts, before and after another (`CrossingLayer`).
+- A plane under a camera is one picture for all of its parts. One under no camera, or one composited in two halves around a native view, is recorded again for each (`picture_of` in `crates/flui-engine/src/layers/recorder.rs`), so its text is drawn as often as it shows.
 - A circle of more than six planes is not cut: its farthest are drawn whole first, until six are left.
 - Three readers meet a plane that is cut once and whole, in the order of the first parts. The contrast audit may judge a text without a ground of its own over the wrong plane. Of two native views on two planes that cross, one system view is over the other on both sides of the cut. A `BackdropFilter` with a group key on a cut plane under no camera reads for its second part what it captured for the first, without the plane between.
 - Content magnified past `MAX_SUPERSAMPLE` (2.0) by the projection softens ([ADR-0437](adr/ADR-0437-a-transform-layer-with-a-perspective-row-draws-its-subtree-offscreen-and-composites-it-through-a-per-fragment-projective-resample.md) §2).
-- The entry closes when a plane is drawn once however many parts it shows in, and the three readers follow the parts.
+- The entry closes when the three readers follow the parts.
 
 ### Panic holders that hand a payload on without its location
 

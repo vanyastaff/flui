@@ -14,6 +14,9 @@
   goes through included, from the state it is lent, `create_render_object(&self, state, ctx)`; that
   build runs no `update_render_object`; and an element whose state never initialized has no render
   object, so nothing for `did_unmount_render_object` to release.
+- **Superseded-by:** [ADR-0595](ADR-0595-a-held-press-is-told-to-the-tap-a-release-would-run.md)
+  for when the node's own contact is a source of `Pressed` (§3): from the tap's down to its up or
+  cancellation, and not while a release would run a control inside it.
 - **Related:** [ADR-0023](ADR-0023-actions-shortcuts-seam.md) (the action chain a focused node
   records, which the node keeps writing);
   [ADR-0079](ADR-0079-keyboard-activation-and-focus-for-assistive-technology.md) (keyboard

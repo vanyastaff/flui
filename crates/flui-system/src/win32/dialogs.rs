@@ -15,7 +15,7 @@
 //! The dialog is owned by a window, which is what makes it modal to it: a
 //! window whose handle names no Win32 window answers `NoWindow`, and nothing
 //! is shown. The folder a request opens in is named to the dialog as a shell
-//! item, in the form the shell reads ([`super::verbatim`]); one that is not
+//! item, in the form the shell reads ([`super::shell_form`]); one that is not
 //! there (gone, on a drive unplugged or a share that does not answer) is
 //! left out, and the dialog opens where the system would, as the portal's
 //! and the Apple panels do; one the shell cannot name for another reason
@@ -44,7 +44,7 @@ use windows::Win32::UI::Shell::{
 use windows::core::{HSTRING, Interface as _, PCWSTR};
 
 use super::modal::{Dismisser, ModalWindows, show_answering};
-use super::verbatim::without_verbatim;
+use super::shell_form::shell_form;
 use super::{Owner, os_code, wide};
 use crate::dialog::{
     DialogError, DialogHold, FileDialogBackend, FileDialogCapability, FileFilter, OpenRequest,
@@ -229,7 +229,7 @@ fn common_spec(
     Ok(CommonSpec {
         title: title.map(str::to_owned),
         accept_label: accept_label.map(str::to_owned),
-        directory: directory.map(without_verbatim),
+        directory: directory.map(shell_form),
         filters: filter_specs(filters)?,
         show_hidden,
     })

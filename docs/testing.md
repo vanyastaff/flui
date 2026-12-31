@@ -1575,11 +1575,17 @@ reproduces it: the same seed takes the same steps only while the application sta
 `Explore::audits` holds every screen the search comes by to the rules of `audit.screen` and tells each kind of
 defect once in `Exploration::defects`, with its element and the shortest way there. A defect is no failure of the
 application: it ends no search and `assert_clean` does not see it.
+`Explore::at_larger_text` has each different screen audited once more with its text at another size, as a person
+has it who set that in the system, by the rules a layout breaks as its text grows (`AuditRule::LAYOUT`). The step
+that sets the size stands in the way to such a defect, and in that to a panic it causes, so the way is replayed
+and shortened, and a test written of it, as of any other step. The search goes on with the text as it was.
+`flui check`, `flui drive explore` and `app_explore` ask for twice the size.
 
 `Explore::see_each_step` shows a caller the app as each run opens it and after every step the run goes
 on from, with the step's number, its window and whether the app was waited for, for what it measures
-or audits there: `flui check` asks the app after each such step what it cost and what is wrong with
-the screen ([Checking an app in one run](../crates/flui-cli/README.md#checking-an-app-in-one-run)).
+there: `flui check` asks the app after each such step what it cost. It shows the app once more where the search
+audited it, so that what the audit cost is no step's
+([Checking an app in one run](../crates/flui-cli/README.md#checking-an-app-in-one-run)).
 
 `Explore::repeating_for` looks for memory that stays: after the search it goes each way that led back
 to the same screen again and again and reads the app's heap after each round (`app.memory`).
