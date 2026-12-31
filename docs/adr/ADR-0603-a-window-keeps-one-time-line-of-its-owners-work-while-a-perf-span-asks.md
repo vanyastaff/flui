@@ -185,7 +185,8 @@ their longest spelling 8192 events take 440 KiB, under that half, so every read 
 It is answered on the owner thread like every call of a lease, between frames, from the ring
 itself: there is no second store and no lock. `perf.read` through a lease whose span asked for no
 time line is refused `invalid_argument`. `perf.stop` ends the span's reading. A client that wants
-the events up to a moment reads until an answer comes back empty, then stops.
+the events up to a moment reads on while an answer says `has_more`: the entries it left out were held
+when it was made.
 
 ### §5. The file
 

@@ -678,7 +678,7 @@ impl Tools {
             (
                 "app.check",
                 " To hear what is wrong with the app and where it is slow, call `app_check`: one report with \
-                 a score, the failures, the late frames and the views behind them, the defects of the \
+                 a score, the failures, the late frames and what kept them, the defects of the \
                  screens and the memory that stays. Call it before an edit and after it: the second says \
                  what is new. It does what the app's buttons do, so it takes `avoid` too.",
             ),

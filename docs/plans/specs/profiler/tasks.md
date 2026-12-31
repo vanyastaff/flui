@@ -1,7 +1,7 @@
 # profiler: tasks
 
 - **Status:** the owner chose "the full profiler" on 2026-12-30 and did not ask to approve the plan.
-  P1 to P6 are done. P7 is next.
+  P1 to P7 are done. P8 waits for a case that the tables of P4 leave unexplained.
 - **Design:** [design.md](design.md); requirements: [requirements.md](requirements.md)
 
 | Task | State | Depends on |
@@ -12,7 +12,7 @@
 | P4. Tables for a range: subjects by own time, call tree, event list, a summary by kind | done | P3 |
 | P5. Tracks of memory, GPU passes by label and input | done | P3 |
 | P6. Saving and opening a file, `flui inspect --profile` | done | P3 |
-| P7. Findings, also as JSON for `flui mcp` and `flui check` | open for `flui check`; the screen has the table "Slowest", `flui mcp` has `perf_explain` (ADR-0603 §7) | P4 |
+| P7. Findings, also as JSON for `flui mcp` and `flui check`: the table "Slowest", `perf_explain`, `longest` of a late step | done | P4 |
 | P8. Function stacks from a sampler | open, only if P4 proves too coarse | P4 |
 
 ## P2: traps the design reads found
