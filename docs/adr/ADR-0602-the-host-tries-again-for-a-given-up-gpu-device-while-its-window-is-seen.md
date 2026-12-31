@@ -1,6 +1,6 @@
 # ADR-0602: The host tries again for a given-up GPU device by itself, while its window is seen
 
-- **Status:** Proposed (2026-12-30)
+- **Status:** Implemented (2026-12-31)
 - **Date:** 2026-12-30
 - **Supersedes:** of [ADR-0267](ADR-0267-a-lost-gpu-device-is-rebuilt-on-a-backoff-and-given-up.md)
   the rule that a given-up device waits for the application or for the platform to take the window's
