@@ -106,12 +106,14 @@ impl PresentationState {
     /// wired to its fresh [`WidgetsBinding`] and [`RenderingBinding`]
     /// — all before the caller ever attaches/mounts a root widget.
     ///
-    /// Builds the presentation's pipeline here, from the UI runtime's text
-    /// context, so no presentation pipeline measures on any other. Its pipeline
+    /// Takes the presentation's pipeline owner, which its caller built from the UI runtime's
+    /// text context and render owners (ADR-0565 §3), so no presentation pipeline measures on
+    /// another runtime's context, and this leases nothing that could be refused. Its pipeline
     /// and animation registry take `device_pixel_ratio`, or
     /// `DevicePixelRatio::ONE` for `None`, once both exist (ADR-0415 §3).
     pub(crate) fn new(
         id: PresentationId,
+        pipeline_owner: PipelineOwner,
         device_pixel_ratio: Option<flui_foundation::geometry::DevicePixelRatio>,
         window: PresentationWindow,
         capabilities: RuntimeCapabilities<'_>,
@@ -126,7 +128,7 @@ impl PresentationState {
             occluded_surface,
             background: opening_background,
         } = window;
-        let pipeline = PipelineCell::new(PipelineOwner::new(capabilities.text));
+        let pipeline = PipelineCell::new(pipeline_owner);
         pipeline.withdraw_layout();
         let device_pixel_ratio =
             device_pixel_ratio.unwrap_or(flui_foundation::geometry::DevicePixelRatio::ONE);

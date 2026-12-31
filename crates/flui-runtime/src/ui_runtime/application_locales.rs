@@ -88,7 +88,9 @@ mod tests {
         )
         .expect("a runtime");
         let first = ui_runtime.presentation_id();
-        let assembled = ui_runtime.assemble_presentation(Rc::clone(&windows[1]));
+        let assembled = ui_runtime
+            .assemble_presentation(Rc::clone(&windows[1]))
+            .expect("the presentation is assembled");
         let second = ui_runtime.install_presentation(assembled);
         for id in [first, second] {
             ui_runtime
@@ -113,7 +115,9 @@ mod tests {
         fails.store(true, Ordering::SeqCst);
         ui_runtime.set_application_locales(languages.clone());
         assert!(!fails.load(Ordering::SeqCst), "the wake ran and failed");
-        let assembled = ui_runtime.assemble_presentation(Rc::clone(&windows[2]));
+        let assembled = ui_runtime
+            .assemble_presentation(Rc::clone(&windows[2]))
+            .expect("the presentation is assembled");
         let third = ui_runtime.install_presentation(assembled);
         for id in [first, second, third] {
             assert_eq!(told(&ui_runtime, id), languages);

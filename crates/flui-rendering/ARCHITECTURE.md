@@ -1523,11 +1523,11 @@ when that state changes (`RenderBox::hit_test`).
 idle frame walk the tree once per resting pointer; and a count kept by each render object,
 which every reader of the path would have had to sum and every new kind of hit state to join.
 
-### Render-tree storage uses a `NodeSlab` with generational `RenderId` keys
+### Render-tree storage uses a `NodeSlab` with sealed `RenderId` keys
 
 **Rule:** state only the owner thread touches is not shared through `Arc<Mutex<_>>` trees (`AGENTS.md`, "Current forms"); a tree is an arena addressed by generational ids ([ADR-0252](../../docs/adr/ADR-0252-layout-walk-leases-nodes-on-demand.md); ID offset and generation rules in [`docs/architecture.md`](../../docs/architecture.md)).
 
-**Choice:** `RenderTree` stores its nodes in a `NodeSlab` (`storage/node_slab.rs`), a `PagedVec` of slots with a free list: it grows by a page of 256 slots, so the tree holds less than a page of empty room and copies no node to grow, where a doubled `Vec` holds up to as much room again. Each slot carries the generation of its occupant, an in-flight bit and the parent link, its only copy, outside the `UnsafeCell` that holds the node, and the `GenSlots` ledger beside the slots mints the generations (ADR-0313); a layout walk takes one `TreeLease` and acquires nodes on demand. The slab mints every `RenderId`: emptying a slot commits the ledger's step, and a slot at its last generation retires instead of issuing one again, so a stale id misses instead of naming a later occupant: an id resolves only while its slot holds an occupant of its generation. Removal takes the nodes out before any destructor runs, so a destructor that panics finds the tree and the owner already committed. The slab is reached from one strong root (`PipelineOwner::root_id`) and every other node is reached by walking child IDs in `NodeLinks`.
+**Choice:** `RenderTree` stores its nodes in a `NodeSlab` (`storage/node_slab.rs`), a `PagedVec` of slots with a free list: it grows by a page of 256 slots, so the tree holds less than a page of empty room and copies no node to grow, where a doubled `Vec` holds up to as much room again. Each slot carries the count of its occupant, 0 while it has none, an in-flight bit and the parent link, its only copy, outside the `UnsafeCell` that holds the node, and the `SealedGenSlots` ledger beside the slots mints the counts under the seal the tree leased when it was built (ADR-0313, ADR-0565); a layout walk takes one `TreeLease` and acquires nodes on demand. The slab mints every `RenderId`: emptying a slot commits the ledger's step, and a slot at its last count retires instead of issuing one again, so a stale id misses instead of naming a later occupant: an id resolves only while its slot's header equals the count the id carries under the ledger's seal, one compare, so an id of another owner, or a fixture id, misses too, at an empty slot as well. The owner keeps what it holds of an argument (the root slot, a removal batch's parent, a teardown's members) as a `Held`, which only the tree's resolve makes. Removal takes the nodes out before any destructor runs, so a destructor that panics finds the tree and the owner already committed. The slab is reached from one strong root (`PipelineOwner::root_id`) and every other node is reached by walking child IDs in `NodeLinks`.
 
 **Alternatives:** a graph of references with direct child pointers on every render object would need `Arc<RwLock<RenderObject>>` or `Rc<RefCell<RenderObject>>` for parent/child cycles. `typed-arena::Arena` cannot delete individual entries, which the element reconciler needs.
 
@@ -2105,8 +2105,9 @@ has no numeric getter or equality relation and uses no new identity registry.
 ### Layout and paint contexts lend the UI runtime's text context, one measurement at a time
 
 **Rule.** A `PipelineOwner` holds the UI runtime's `TextContextHandle`
-(`Rc<RefCell<flui_painting::TextContext>>`), a constructor argument: `PipelineOwner::new` and
-`new_with_capacity` take it, and there is no `Default` (ADR-0416 §3). A pipeline with no
+(`Rc<RefCell<flui_painting::TextContext>>`), a constructor argument: `PipelineOwner::try_new` and
+`try_new_with_capacity` take it, `new` and `new_with_capacity` exist in a testing build, and there
+is no `Default` (ADR-0416 §3, ADR-0565 §3). A pipeline with no
 UI runtime behind it (a hot-reload plugin image, a test) passes `TextContextHandle::standalone`, a
 context over a collection of its own. The layout walk passes the
 cell to every box node it lays out or measures — leaves through `layout_leaf_only`, parents
@@ -2156,7 +2157,7 @@ walk's `catch_unwind` turns it into `Poisoned`. Locked by
 `a_layout_that_panics_while_holding_the_text_context_releases_it`,
 `intrinsic_and_dry_queries_measure_through_the_pipelines_context`
 (`tests/text_context.rs`), `a_frame_that_unwinds_leaves_the_pipeline_its_owner`
-(`tests/frame_unwind.rs`, which checks the owner left in the cell keeps the context), and `tests/compile_fail/context_free_pipeline.rs` and `default_pipeline.rs` on `PipelineOwner::new`.
+(`tests/frame_unwind.rs`, which checks the owner left in the cell keeps the context), and `tests/compile_fail/context_free_pipeline.rs` and `default_pipeline.rs` on `PipelineOwner::new`, and `default_render_tree.rs` on `RenderTree`.
 
 ### A change of ratio re-lays out what read the ratio in layout, found by its reads
 

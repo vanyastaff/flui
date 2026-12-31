@@ -179,8 +179,8 @@ pub struct PipelineOwner {
     /// between batches.
     child_edit_marks: tree_edit::ChildEditMarks,
 
-    /// The root render object ID of this pipeline.
-    root_id: Option<RenderId>,
+    /// The root render object of this pipeline, resolved when it was set (ADR-0565 §2).
+    root_id: Option<crate::storage::Held>,
 
     /// The visual-update callback
     /// ([`VisualUpdateNotifier`](crate::pipeline::notifier::VisualUpdateNotifier)), shared through
@@ -340,8 +340,8 @@ pub struct PipelineOwner {
     ///
     /// Entries are replaced on repaint, dropped when their node is retired,
     /// and evicted when their node leaves the tree. A stale entry cannot be
-    /// served to a different node: `RenderId` is generational, so a recycled
-    /// slab slot carries a new generation and misses the map.
+    /// served to a different node: `RenderId` is sealed and counted, so a recycled
+    /// slab slot carries a new count and misses the map.
     boundary_records: FxHashMap<RenderId, paint::BoundaryRecord>,
 
     /// The boundaries whose records hold followers, placed for hit-testing
@@ -1488,7 +1488,7 @@ mod tests {
             "an error that names no node has no path"
         );
         let gone = owner.in_tree(crate::error::RenderError::NodeNotFound(
-            flui_foundation::RenderId::new_gen(999, flui_foundation::generation::Generation::FIRST),
+            flui_foundation::RenderId::fixture(999, flui_foundation::generation::Count::FIRST),
         ));
         assert!(
             gone.context().is_empty(),

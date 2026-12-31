@@ -1308,10 +1308,10 @@ mod tests {
             );
         }
 
-        // A stale generation of a queued slot names another node.
-        let stale = RenderId::new_gen(
+        // A stale count of a queued slot names another node.
+        let stale = RenderId::fixture(
             kept[0].index(),
-            kept[0].generation().next().expect("a later generation"),
+            kept[0].name().count().next().expect("a later count"),
         );
         tracker.evict(&std::iter::once(stale).collect());
         assert_eq!(queued(&tracker), (kept.clone(), kept.clone()));

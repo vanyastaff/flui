@@ -1,0 +1,5 @@
+error[E0277]: the trait bound `RenderTree: Default` is not satisfied
+ --> tests/compile_fail/default_render_tree.rs:6:29
+  |
+6 |     let _tree: RenderTree = Default::default();
+  |                             ^^^^^^^^^^^^^^^^^^ the trait `Default` is not implemented for `RenderTree`

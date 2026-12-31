@@ -10,7 +10,8 @@ fn frame(realm: &mut UiRuntime, sink: &mut dyn FrameSink) -> bool {
 }
 
 fn main() {
-    let binding = RenderingBinding::new(flui_rendering::TextContextHandle::standalone());
+    let binding = RenderingBinding::new(flui_rendering::TextContextHandle::standalone())
+        .expect("a seal is free");
     let pipeline = binding.root_pipeline_owner().clone();
     let read = move || {
         pipeline.with(|owner| owner.root_id());

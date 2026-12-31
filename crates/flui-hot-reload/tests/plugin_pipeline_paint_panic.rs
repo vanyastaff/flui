@@ -43,7 +43,8 @@ impl View for Root {
 #[test]
 fn a_plugin_frame_whose_paint_panics_presents_and_hands_the_panic_over_once() {
     let mut pipeline =
-        flui_hot_reload::PluginPipeline::mount(Root, TextContextHandle::standalone());
+        flui_hot_reload::PluginPipeline::mount(Root, TextContextHandle::standalone())
+            .expect("a test mounts one plugin pipeline");
 
     pipeline
         .draw_frame(Size::new(40.0, 30.0))
@@ -79,7 +80,8 @@ fn a_plugin_frame_whose_paint_panics_presents_and_hands_the_panic_over_once() {
 #[test]
 fn the_plugin_entry_frame_takes_its_paint_panics() {
     let mut pipeline =
-        flui_hot_reload::PluginPipeline::mount(Root, TextContextHandle::standalone());
+        flui_hot_reload::PluginPipeline::mount(Root, TextContextHandle::standalone())
+            .expect("a test mounts one plugin pipeline");
     let _scene = flui_hot_reload::__private_draw_frame(&mut pipeline, 40.0, 30.0);
     let left = pipeline.take_paint_panics();
     assert!(

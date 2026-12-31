@@ -58,7 +58,11 @@ use core::{
     num::NonZeroUsize,
 };
 
-use crate::generation::{DOMAIN_BIT, Generation};
+use crate::generation::sealed::{LAST_SEALED_SLOT, SEAL_SHIFT, SEALED_SLOT_MASK};
+use crate::generation::{
+    ArenaSeal, COUNT_BITS, Count, DOMAIN_BIT, Generation, SEALED_SLOT_BITS, SealPool, SealedCount,
+    SlotName,
+};
 
 // =========================================================================
 // Compile-time size assertions
@@ -558,7 +562,7 @@ macro_rules! ids {
         generational: {
             $(
                 $(#[$gmeta:meta])*
-                pub type $gname:ident $gmarker:ident;
+                pub type $gname:ident $gmarker:ident: $gform:ident;
             )*
         }
     ) => {
@@ -580,6 +584,9 @@ macro_rules! ids {
 #[expect(clippy::exhaustive_enums, reason = "an uninhabited id marker has no variants")]
                 pub enum $gmarker {}
                 impl super::Marker for $gmarker {}
+                impl super::GenDomain for $gmarker {
+                    type Key = super::$gform;
+                }
             )*
         }
 
@@ -618,17 +625,18 @@ ids! {
         pub type SemanticsId Semantics;
     }
     generational: {
-        /// Render ID - **generational** key into the `RenderObject` tree.
+        /// Render ID - a **sealed** key into the `RenderObject` tree of one owner.
         ///
         /// `RenderObject`s handle layout and painting. They form a separate tree
         /// optimized for performance-critical operations.
         ///
-        /// Generational ([`GenId`]): the render slab
+        /// Sealed ([`GenId`] of [`SealedKey`], ADR-0565): the render slab
         /// reuses slots, and any id-keyed retained cache or async repaint wake
         /// would otherwise alias a freed-and-reused slot (ABA — stale pixels
-        /// under a different node). `RenderTree` accessors perform the
-        /// generation check; there is no bare-index `get()`.
-        pub type RenderId Render;
+        /// under a different node). `RenderTree` accessors compare the
+        /// seal and count the id carries with the slot's, so a stale id and an id of
+        /// another owner both miss; there is no bare-index `get()`.
+        pub type RenderId Render: SealedKey;
 
         /// Runtime ID - **generational** key identifying one `UiRuntime`
         /// incarnation.
@@ -644,7 +652,7 @@ ids! {
         /// platform host issues each window it opens from its own mint —
         /// the two are not interchangeable and neither converts to the
         /// other.
-        pub type UiRuntimeId Runtime;
+        pub type UiRuntimeId Runtime: PlainKey;
 
         /// Data-transfer ID - **generational** key identifying one live
         /// transfer offer: a clipboard snapshot or an in-progress system
@@ -657,7 +665,7 @@ ids! {
         /// the one offer table inside a platform's single
         /// `DragTransport` instance, so every observable id is
         /// redeemable at the place it was minted.
-        pub type DataTransferId DataTransfer;
+        pub type DataTransferId DataTransfer: PlainKey;
     }
 }
 
@@ -665,28 +673,154 @@ ids! {
 // GenId<T> — generic generational arena key
 // =========================================================================
 
+/// The form a generational domain's packed key takes: the slot bits it gives
+/// a key and what sits above them. Two forms exist, [`PlainKey`] and
+/// [`SealedKey`]; the private supertrait keeps a third out of every crate.
+pub trait KeyForm: form::Closed {
+    /// The low bits of a key that hold its slot.
+    const SLOT_BITS: u32;
+}
+
+/// What the two key forms do differently in the code they share.
+mod form {
+    use core::fmt;
+    use core::num::NonZeroU64;
+
+    pub trait Closed: 'static {
+        /// The word of the 0-based `slot`'s first key that no arena minted:
+        /// `GenId::new`'s.
+        #[track_caller]
+        fn first_word(slot: u32) -> NonZeroU64;
+        fn fmt_debug(word: u64, marker: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result;
+        fn fmt_display(word: u64, marker: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result;
+        /// What `TreeId::debug_value` answers for a key of this form.
+        fn debug_value(word: u64) -> u64;
+    }
+}
+
+/// A plain key: a 32-bit slot with a [`Generation`] above it,
+/// `(generation << 32) | slot` (ADR-0320 §1).
+#[derive(Debug)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "an uninhabited key form has no variants"
+)]
+pub enum PlainKey {}
+
+/// A sealed key: a 26-bit slot, a [`Count`] above it and the arena's
+/// [`ArenaSeal`] above that, `seal << 51 | count << 26 | slot` (ADR-0565 §1).
+#[derive(Debug)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "an uninhabited key form has no variants"
+)]
+pub enum SealedKey {}
+
+impl KeyForm for PlainKey {
+    const SLOT_BITS: u32 = 32;
+}
+
+impl KeyForm for SealedKey {
+    const SLOT_BITS: u32 = SEALED_SLOT_BITS;
+}
+
+impl form::Closed for PlainKey {
+    #[track_caller]
+    fn first_word(slot: u32) -> core::num::NonZeroU64 {
+        pack_generational(slot, Generation::FIRST)
+    }
+
+    fn fmt_debug(word: u64, marker: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "GenId<{marker}>(index={}, generation={})",
+            word as u32,
+            word >> 32
+        )
+    }
+
+    fn fmt_display(word: u64, marker: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{marker}({}:{})", word as u32, word >> 32)
+    }
+
+    fn debug_value(word: u64) -> u64 {
+        word
+    }
+}
+
+impl form::Closed for SealedKey {
+    #[track_caller]
+    fn first_word(slot: u32) -> core::num::NonZeroU64 {
+        pack_sealed(0, Count::FIRST, slot)
+    }
+
+    fn fmt_debug(word: u64, marker: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (seal, count, slot) = unpack_sealed(word);
+        write!(
+            f,
+            "GenId<{marker}>(index={slot}, seal={seal}, count={count})"
+        )
+    }
+
+    fn fmt_display(word: u64, marker: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (seal, count, slot) = unpack_sealed(word);
+        write!(f, "{marker}({slot}:{count}@{seal})")
+    }
+
+    fn debug_value(word: u64) -> u64 {
+        let (_, count, slot) = unpack_sealed(word);
+        (count << 32) | slot
+    }
+}
+
+/// The marker of a generational domain, and the one form its keys take.
+pub trait GenDomain: Marker {
+    /// The form of this domain's packed key.
+    type Key: KeyForm;
+}
+
+/// A generational domain whose arenas each lease a seal from the domain's one
+/// table, so an id of one arena resolves in no other (ADR-0565).
+pub trait SealedDomain: GenDomain<Key = SealedKey> + Sized {
+    /// The domain's table in this image.
+    fn seals() -> &'static SealPool<Self>;
+}
+
+/// The seal table of the render id domain: one per image, 16 KiB of zeroed
+/// data. Permanent process state that ADR-0097 §2 lists (ADR-0565 §3).
+static RENDER_SEALS: SealPool<markers::Render> = SealPool::new();
+
+impl SealedDomain for markers::Render {
+    fn seals() -> &'static SealPool<Self> {
+        &RENDER_SEALS
+    }
+}
+
 /// A type-safe **generational** identifier for slab/arena-backed trees.
 ///
-/// Packs a 32-bit slot index and a non-zero [`Generation`] into a
-/// `NonZeroU64` with the layout `(generation << 32) | index` — the same
-/// scheme as [`ElementId`], generalized over a [`Marker`] so other tree
-/// domains ([`RenderId`] today; `LayerId`/`SemanticsId` candidates) get ABA
-/// safety without bespoke types.
+/// A domain's marker names the form of its key ([`GenDomain::Key`]):
+///
+/// - a [`PlainKey`] packs a 32-bit slot index and a non-zero [`Generation`]
+///   as `(generation << 32) | index`, the scheme of [`ElementId`];
+/// - a [`SealedKey`], the form of [`RenderId`], packs a 26-bit slot, its
+///   [`Count`] and the [`ArenaSeal`] its arena leased, so an id of one arena
+///   resolves in no other (ADR-0565). A sealed key gives no integer that holds
+///   its seal: outside its owner it is named by its [`SlotName`].
 ///
 /// # Why generational
 ///
 /// A bare slab index is reused after removal: a stale id minted against the
 /// old occupant silently addresses the new one (ABA). Any id-keyed cache,
 /// async wake, or cross-frame reference then targets the wrong node. The
-/// generation makes staleness detectable: the owning tree bumps the slot's
-/// generation on free, and its accessors compare before exposing the slot.
+/// generation or count makes staleness detectable: the owning tree steps the
+/// slot's value on free, and its accessors compare before exposing the slot.
 ///
 /// # No `Identifier` impl
 ///
 /// Like [`ElementId`], `GenId<T>` deliberately does **not** implement
 /// [`Identifier`]: `Identifier::get()` would strip the generation and make
-/// every `id.get() - 1` call site ABA-unsafe again. Use [`Self::index`] /
-/// [`Self::generation`] inside the owning tree's accessors only.
+/// every `id.get() - 1` call site ABA-unsafe again. Use [`Self::index`]
+/// inside the owning tree's accessors only.
 ///
 /// `tests/ui/render_id_has_no_bare_index.rs` pins the diagnostic (`tests/compiler_guards.rs`).
 ///
@@ -700,18 +834,17 @@ ids! {
 ///
 /// # Niche optimisation
 ///
-/// `generation >= 1` keeps the high 32 bits non-zero, so the all-zero
-/// pattern is free for `Option<GenId<T>>` (same size as `GenId<T>`).
+/// A generation or a count is at least 1, so the all-zero pattern is free
+/// for `Option<GenId<T>>` (same size as `GenId<T>`).
 ///
 /// # Reserved domain bit
 ///
-/// A [`Generation`] is at most [`Generation::LAST`], so the packed value's
-/// top bit ([`DOMAIN_BIT`]) is clear in every id this type builds or decodes.
-/// A domain that publishes its ids next to another's sets the bit on its own
-/// published form (a synthetic semantics identity does), and the raw decoder
-/// [`Self::from_u64`] refuses such a value.
+/// Neither form reaches the top bit ([`DOMAIN_BIT`]). A domain that publishes
+/// its ids next to another's sets the bit on its own published form (a
+/// synthetic semantics identity does), and the raw decoders refuse such a
+/// value.
 #[repr(transparent)]
-pub struct GenId<T: Marker>(core::num::NonZeroU64, PhantomData<fn() -> T>);
+pub struct GenId<T: GenDomain>(core::num::NonZeroU64, PhantomData<fn() -> T>);
 
 /// `(generation << 32) | index`: non-zero because a generation is, with the
 /// [`DOMAIN_BIT`] clear because a generation is at most [`Generation::LAST`].
@@ -720,6 +853,34 @@ fn pack_generational(index: u32, generation: Generation) -> core::num::NonZeroU6
     debug_assert_eq!(packed & DOMAIN_BIT, 0, "BUG: a Generation is at most LAST");
     core::num::NonZeroU64::new(packed)
         .expect("BUG: a Generation is non-zero, so the packed value's high bits are non-zero")
+}
+
+/// `seal << 51 | count << 26 | slot`, below the [`DOMAIN_BIT`].
+///
+/// # Panics
+///
+/// When `slot` is past the sealed key's slot width.
+#[track_caller]
+const fn pack_sealed(seal: u16, count: Count, slot: u32) -> core::num::NonZeroU64 {
+    assert!(
+        slot <= LAST_SEALED_SLOT,
+        "a sealed key's slot is at most 2^26 - 1"
+    );
+    let packed =
+        ((seal as u64) << SEAL_SHIFT) | ((count.get() as u64) << SEALED_SLOT_BITS) | slot as u64;
+    match core::num::NonZeroU64::new(packed) {
+        Some(packed) => packed,
+        None => panic!("BUG: a count is non-zero"),
+    }
+}
+
+/// The seal, count and slot of a sealed key's word.
+const fn unpack_sealed(word: u64) -> (u64, u64, u64) {
+    (
+        word >> SEAL_SHIFT,
+        (word >> SEALED_SLOT_BITS) & ((1 << COUNT_BITS) - 1),
+        word & SEALED_SLOT_MASK,
+    )
 }
 
 /// The generation a packed value read back from a wire or a trace carries,
@@ -739,7 +900,45 @@ fn packed_generation(packed: core::num::NonZeroU64) -> Generation {
         .expect("BUG: every packed generational key is admitted by pack_generational or decode_generational")
 }
 
-impl<T: Marker> GenId<T> {
+impl<T: GenDomain> GenId<T> {
+    /// Convenience constructor preserving the 1-based `n` convention:
+    /// `GenId::new(1).index() == 0`, at the first generation of a plain key
+    /// and at seal 0 and the first count of a sealed one. For tests and
+    /// fixtures: a sealed `new` names no node of any arena, since no arena
+    /// leases seal 0.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `n == 0` (1-based invariant) or `n - 1` is past the form's
+    /// slot width.
+    #[inline]
+    #[track_caller]
+    #[must_use]
+    pub fn new(n: usize) -> Self {
+        assert!(n >= 1, "GenId::new requires n >= 1 (1-based index); got 0");
+        let index = u32::try_from(n - 1)
+            .expect("GenId::new index overflows u32; tree exceeds u32::MAX slots");
+        Self(<T::Key as form::Closed>::first_word(index), PhantomData)
+    }
+
+    /// The 0-based slab slot index packed into this id.
+    ///
+    /// For the owning tree's internal slot resolution only — every external
+    /// access must go through the tree's checked accessors.
+    #[inline]
+    #[must_use]
+    pub fn index(self) -> u32 {
+        (self.0.get() & ((1u64 << T::Key::SLOT_BITS) - 1)) as u32
+    }
+
+    /// The whole word, for the crate's ledgers.
+    #[inline]
+    pub(crate) const fn word(self) -> u64 {
+        self.0.get()
+    }
+}
+
+impl<T: GenDomain<Key = PlainKey>> GenId<T> {
     /// Construct from explicit slab slot index and generation.
     ///
     /// A [`Generation`] is at most [`Generation::LAST`], so the id never
@@ -749,35 +948,6 @@ impl<T: Marker> GenId<T> {
     #[must_use]
     pub fn new_gen(index: u32, generation: Generation) -> Self {
         Self(pack_generational(index, generation), PhantomData)
-    }
-
-    /// Convenience constructor preserving the 1-based `n` convention:
-    /// `new(n)` ≡ `new_gen((n - 1) as u32, generation = 1)`, so
-    /// `GenId::new(1).index() == 0`. Intended for tests/fixtures and the
-    /// owning tree's first-generation mint; production ids should come from
-    /// the owning tree so the generation matches the slot.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `n == 0` (1-based invariant) or `n - 1` overflows `u32`.
-    #[inline]
-    #[track_caller]
-    #[must_use]
-    pub fn new(n: usize) -> Self {
-        assert!(n >= 1, "GenId::new requires n >= 1 (1-based index); got 0");
-        let index = u32::try_from(n - 1)
-            .expect("GenId::new index overflows u32; tree exceeds u32::MAX slots");
-        Self::new_gen(index, Generation::FIRST)
-    }
-
-    /// The 0-based slab slot index packed into this id.
-    ///
-    /// For the owning tree's internal slot resolution only — every external
-    /// access must go through the tree's generation-checked accessors.
-    #[inline]
-    #[must_use]
-    pub fn index(self) -> u32 {
-        (self.0.get() & 0xFFFF_FFFF) as u32
     }
 
     /// The generation packed into this id.
@@ -808,74 +978,132 @@ impl<T: Marker> GenId<T> {
     }
 }
 
-// Manual impls so `T` needs no bounds beyond `Marker` (same rationale as `Id<T>`).
-impl<T: Marker> Copy for GenId<T> {}
-impl<T: Marker> Clone for GenId<T> {
+impl<T: GenDomain<Key = SealedKey>> GenId<T> {
+    /// The seal of the arena that minted this id, or `None` for a fixture id,
+    /// whose seal 0 no arena leases.
+    #[inline]
+    #[must_use]
+    pub fn seal(self) -> Option<ArenaSeal> {
+        let (seal, _, _) = unpack_sealed(self.0.get());
+        u16::try_from(seal).ok().and_then(ArenaSeal::new)
+    }
+
+    /// The seal and the count: what a table indexed by slot stores to tell
+    /// this occupant from every other.
+    #[inline]
+    #[must_use]
+    pub fn sealed_count(self) -> SealedCount {
+        let (seal, _, _) = unpack_sealed(self.0.get());
+        SealedCount::new(
+            u16::try_from(seal).expect("BUG: a seal is 12 bits"),
+            self.count(),
+        )
+    }
+
+    /// The name of this occupant outside its owner: its slot and count, with
+    /// no seal (ADR-0565 §4).
+    #[inline]
+    #[must_use]
+    pub fn name(self) -> SlotName {
+        SlotName::new(self.index(), self.count())
+            .expect("BUG: a sealed key's slot is within the sealed slot width")
+    }
+
+    /// A fixture id at seal 0: it names no node of any arena.
+    ///
+    /// # Panics
+    ///
+    /// When `slot` is past the sealed key's slot width.
+    #[inline]
+    #[track_caller]
+    #[must_use]
+    pub fn fixture(slot: u32, count: Count) -> Self {
+        Self(pack_sealed(0, count, slot), PhantomData)
+    }
+
+    /// The id of `slot` at `count` in the arena of `seal`.
+    #[inline]
+    pub(crate) const fn sealed(seal: u16, count: Count, slot: u32) -> Self {
+        Self(pack_sealed(seal, count, slot), PhantomData)
+    }
+
+    fn count(self) -> Count {
+        let (_, count, _) = unpack_sealed(self.0.get());
+        core::num::NonZeroU32::new(count as u32)
+            .and_then(|count| Count::try_from(count).ok())
+            .expect("BUG: every sealed key carries a count of 1..=Count::LAST")
+    }
+}
+
+// Manual impls so `T` needs no bounds beyond `GenDomain` (same rationale as `Id<T>`).
+impl<T: GenDomain> Copy for GenId<T> {}
+impl<T: GenDomain> Clone for GenId<T> {
     #[inline]
     fn clone(&self) -> Self {
         *self
     }
 }
-impl<T: Marker> PartialEq for GenId<T> {
+impl<T: GenDomain> PartialEq for GenId<T> {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
         self.0 == other.0
     }
 }
-impl<T: Marker> Eq for GenId<T> {}
-impl<T: Marker> PartialOrd for GenId<T> {
+impl<T: GenDomain> Eq for GenId<T> {}
+impl<T: GenDomain> PartialOrd for GenId<T> {
     #[inline]
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
-impl<T: Marker> Ord for GenId<T> {
+impl<T: GenDomain> Ord for GenId<T> {
     #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
         self.0.cmp(&other.0)
     }
 }
-impl<T: Marker> Hash for GenId<T> {
+impl<T: GenDomain> Hash for GenId<T> {
     #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.0.hash(state);
     }
 }
 
-impl<T: Marker> Debug for GenId<T> {
+/// The marker's own name, without its module path.
+fn marker_name<T>() -> &'static str {
+    let type_name = core::any::type_name::<T>();
+    type_name.rsplit("::").next().unwrap_or(type_name)
+}
+
+impl<T: GenDomain> Debug for GenId<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let type_name = core::any::type_name::<T>();
-        let marker_name = type_name.rsplit("::").next().unwrap_or(type_name);
-        write!(
-            f,
-            "GenId<{}>(index={}, generation={})",
-            marker_name,
-            self.index(),
-            self.generation()
-        )
+        <T::Key as form::Closed>::fmt_debug(self.0.get(), marker_name::<T>(), f)
     }
 }
 
-impl<T: Marker> Display for GenId<T> {
+impl<T: GenDomain> Display for GenId<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let type_name = core::any::type_name::<T>();
-        let marker_name = type_name.rsplit("::").next().unwrap_or(type_name);
-        write!(f, "{}({}:{})", marker_name, self.index(), self.generation())
+        <T::Key as form::Closed>::fmt_display(self.0.get(), marker_name::<T>(), f)
     }
 }
 
 // TreeId directly (NOT via the Identifier blanket — GenId must not expose get()).
-impl<T: Marker> TreeId for GenId<T> {
+impl<T: GenDomain> TreeId for GenId<T> {
     #[inline]
     fn debug_value(self) -> u64 {
-        self.as_u64()
+        <T::Key as form::Closed>::debug_value(self.0.get())
     }
 }
 
 const _: () = assert!(
     core::mem::size_of::<GenId<markers::Render>>()
         == core::mem::size_of::<Option<GenId<markers::Render>>>(),
-    "GenId niche invariant broken: generation must be NonZeroU32"
+    "GenId niche invariant broken: a count must be non-zero"
+);
+
+const _: () = assert!(
+    core::mem::size_of::<RenderId>() == 8,
+    "a render id is 64 bits (ADR-0565)"
 );
 
 // =========================================================================
@@ -886,6 +1114,9 @@ const _: () = assert!(
 enum PresentationMarker {}
 
 impl Marker for PresentationMarker {}
+impl GenDomain for PresentationMarker {
+    type Key = PlainKey;
+}
 
 /// Generational identity of one presentation-runtime incarnation.
 ///
@@ -1340,12 +1571,12 @@ mod tests {
     // GenId (generational, RenderId) tests
     // -----------------------------------------------------------------------
 
-    /// ABA safety: same slot, different generation → distinct ids.
+    /// ABA safety: same slot, different count → distinct ids.
     fn gen_id_stale_generation_is_distinct() {
-        let gen1 = Generation::FIRST;
-        let gen2 = Generation::FIRST.next().unwrap();
-        let live = RenderId::new_gen(5, gen2);
-        let stale = RenderId::new_gen(5, gen1);
+        let first = crate::generation::Count::FIRST;
+        let second = first.next().expect("a count after the first");
+        let live = RenderId::fixture(5, second);
+        let stale = RenderId::fixture(5, first);
         assert_ne!(
             stale, live,
             "a stale RenderId must never compare equal to the slot's live id"

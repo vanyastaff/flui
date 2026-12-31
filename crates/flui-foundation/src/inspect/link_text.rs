@@ -3,8 +3,8 @@
 use core::num::{NonZeroU32, NonZeroU64};
 use core::str::FromStr;
 
-use crate::generation::Generation;
-use crate::id::{ElementId, RenderId, SemanticsId};
+use crate::generation::{Count, Generation, SlotName};
+use crate::id::{ElementId, SemanticsId};
 
 use super::tree::{Link, SceneLayer};
 
@@ -23,25 +23,21 @@ impl ParseLinkError {
     }
 }
 
-/// A slot and the generation after the dot, when there is one: `12.4`, `12`.
+/// A slot and the generation after the dot, when there is one: `12.4`, `12`. Each is a
+/// [`number`], so a node has one text.
 fn slot_and_generation(text: &str) -> Option<(u64, Option<NonZeroU64>)> {
     let (slot, generation) = match text.split_once('.') {
         Some((slot, generation)) => (slot, Some(generation)),
         None => (text, None),
     };
-    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
-    if !digits(slot) || generation.is_some_and(|generation| !digits(generation)) {
-        return None;
-    }
+    let slot = number(slot)?;
     let generation = match generation {
         // A first generation prints no suffix, so a written one is another spelling of the same
         // node: refused, so every node has one text.
-        Some(generation) => {
-            Some(NonZeroU64::new(generation.parse::<u64>().ok()?).filter(|g| g.get() > 1)?)
-        }
+        Some(generation) => Some(NonZeroU64::new(number(generation)?).filter(|g| g.get() > 1)?),
         None => None,
     };
-    Some((slot.parse::<u64>().ok()?, generation))
+    Some((slot, generation))
 }
 
 impl FromStr for Link {
@@ -61,10 +57,13 @@ impl FromStr for Link {
                 u32::try_from(slot).map_err(|_| error())?,
                 generation32()?,
             )),
-            'r' => Self::Render(RenderId::new_gen(
-                u32::try_from(slot).map_err(|_| error())?,
-                generation32()?,
-            )),
+            'r' => Self::Render(
+                SlotName::new(
+                    u32::try_from(slot).map_err(|_| error())?,
+                    render_count(generation).ok_or_else(error)?,
+                )
+                .ok_or_else(error)?,
+            ),
             's' if generation.is_none() => Self::Semantics(
                 SemanticsId::new_checked(usize::try_from(slot).map_err(|_| error())?)
                     .ok_or_else(error)?,
@@ -72,6 +71,13 @@ impl FromStr for Link {
             _ => return Err(error()),
         })
     }
+}
+
+/// The count a render link's suffix names, the first when there is none: a count past a
+/// sealed key's width names no render object.
+fn render_count(count: Option<NonZeroU64>) -> Option<Count> {
+    let count = u32::try_from(count.map_or(1, NonZeroU64::get)).ok()?;
+    Count::try_from(NonZeroU32::new(count)?).ok()
 }
 
 /// The generation a parsed suffix names, the first when there is none.

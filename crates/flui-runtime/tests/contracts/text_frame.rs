@@ -2120,7 +2120,9 @@ fn a_sibling_animation_admission_replaces_ready_text_before_geometry_publication
         .expect("mount target text with its lifecycle rebuild handle");
     let mut sink = PreparedTextSink::default();
     assert!(runtime.pump(&mut clock, &mut sink).presented());
-    let sibling = runtime.assemble_presentation(crate::owner_publication::window());
+    let sibling = runtime
+        .assemble_presentation(crate::owner_publication::window())
+        .expect("the presentation is assembled");
     let id = runtime.install_presentation(sibling);
     let animation_slot = Rc::new(RefCell::new(None));
     runtime
@@ -2401,7 +2403,9 @@ fn authority_report_case(late: bool, replace: bool, retained: bool) {
             focus: flui_interaction::focus::FocusNode::new(),
         })
         .expect("mount actual reporting presentation");
-    let target = runtime.assemble_presentation(crate::owner_publication::window());
+    let target = runtime
+        .assemble_presentation(crate::owner_publication::window())
+        .expect("the presentation is assembled");
     let target_id = runtime.install_presentation(target);
     let mounted = Rc::new(RefCell::new(None));
     let samples = Rc::new(RefCell::new(Vec::new()));
@@ -2674,7 +2678,9 @@ fn sampling_report_replacement_case(late_preparation: bool) {
         .expect("mount target text with its ordinary cross-thread rebuild handle");
     let mut sink = PreparedTextSink::default();
     assert!(runtime.pump(&mut clock, &mut sink).presented());
-    let sibling = runtime.assemble_presentation(crate::owner_publication::window());
+    let sibling = runtime
+        .assemble_presentation(crate::owner_publication::window())
+        .expect("the presentation is assembled");
     let sibling_id = runtime.install_presentation(sibling);
     let animation_slot = Rc::new(RefCell::new(None));
     runtime
@@ -2885,9 +2891,11 @@ fn a_waiting_presentation_does_not_suspend_sibling_animation_completion_or_ime()
     } = pending_editable();
     assert!(runtime.settle_text_sizing(work, TextSizingSettlement::Waiting));
     let sibling_host = flui_testing::text_store_host::RecordingTextStoreHost::new();
-    let sibling = runtime.assemble_presentation(
-        crate::owner_publication::window().with_text_store_host(Some(sibling_host.clone())),
-    );
+    let sibling = runtime
+        .assemble_presentation(
+            crate::owner_publication::window().with_text_store_host(Some(sibling_host.clone())),
+        )
+        .expect("the presentation is assembled");
     let id = runtime.install_presentation(sibling);
     let animation_slot = Rc::new(RefCell::new(None));
     let post_frame = Rc::new(RefCell::new(None));

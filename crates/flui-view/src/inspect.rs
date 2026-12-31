@@ -78,7 +78,7 @@ impl InspectTree for ElementInspect<'_> {
             rect: None,
             links: Links {
                 element: Some(id),
-                render: element.render_id(),
+                render: element.render_id().map(flui_foundation::RenderId::name),
                 ..Links::default()
             },
         })

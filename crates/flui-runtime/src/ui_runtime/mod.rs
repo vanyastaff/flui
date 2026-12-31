@@ -29,7 +29,7 @@ pub(crate) mod preferences;
 pub(crate) mod text_preparation;
 pub use text_preparation::{TextSizingSettlement, TextSizingWork};
 mod presentation_factory;
-pub use presentation_factory::PresentationFactory;
+pub use presentation_factory::{AssemblyRefusal, PresentationFactory, RefusedAssembly};
 mod presentation_lifecycle;
 pub use freeing::{FreeBudget, Freed};
 use presentation_lifecycle::HostLifecycle;
@@ -198,6 +198,10 @@ pub enum UiRuntimeError {
         /// `Eq`.
         bits: u64,
     },
+    /// The render id domain's table leased the primary presentation's owner no seal
+    /// (ADR-0565 §3).
+    #[error("the UI runtime's render owner was refused: {0}")]
+    RenderOwners(flui_foundation::generation::SealRefused),
 }
 
 // ---------------------------------------------------------------------------
@@ -370,6 +374,9 @@ pub struct UiRuntime {
     /// intrinsic and dry queries (ADR-0416 §3). It drops with the
     /// UI runtime and its presentations.
     text: flui_rendering::TextContextHandle,
+    /// Where this runtime's render owners lease; every presentation factory copies it
+    /// (ADR-0565 §3).
+    render_owners: crate::render_owners::RenderOwners,
     /// Test-only injectable clock, stored as the f64 bits in a u64 atomic
     /// (rather than an `Option<f64>`/`Cell<f64>`) so [`Self::raw_frame_time`] can
     /// read it with a single relaxed load; `0u64` is the "not set" sentinel

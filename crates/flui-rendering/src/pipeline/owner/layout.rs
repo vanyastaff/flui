@@ -194,7 +194,7 @@ impl PipelineOwner {
                     node.clear_needs_layout();
                 }
                 tracing::trace!(
-                    id = dirty_node.id.as_u64(),
+                    id = %dirty_node.id,
                     "run_layout: skipping layout-poisoned dirty entry",
                 );
                 continue;
@@ -212,7 +212,7 @@ impl PipelineOwner {
                 .is_some_and(|n| !n.needs_layout());
             if already_clean {
                 tracing::trace!(
-                    id = dirty_node.id.as_u64(),
+                    id = %dirty_node.id,
                     "run_layout: skipping dirty-queue entry whose NEEDS_LAYOUT \
                      was already cleared this iteration",
                 );
@@ -244,16 +244,16 @@ impl PipelineOwner {
                 // Case 1 stays at warn: the root having no
                 // constraints is a binding bug, and a launch that
                 // draws nothing is what it looks like.
-                if self.root_id == Some(dirty_node.id) {
+                if self.root_id() == Some(dirty_node.id) {
                     tracing::warn!(
-                        id = dirty_node.id.as_u64(),
+                        id = %dirty_node.id,
                         "run_layout: the root has no root_constraints; skipping its \
                          dirty entry. The binding must call set_root_constraints \
                          before run_frame (it auto-marks the root dirty)."
                     );
                 } else {
                     tracing::debug!(
-                        id = dirty_node.id.as_u64(),
+                        id = %dirty_node.id,
                         "run_layout: non-root dirty entry has no cached constraints \
                          because no parent has laid it out yet; it keeps \
                          NEEDS_LAYOUT until a parent's perform_layout calls \
@@ -266,7 +266,7 @@ impl PipelineOwner {
             let root_span = tracing::trace_span!(
                 target: "flui.frame",
                 "layout_root",
-                node = dirty_node.id.as_u64(),
+                node = %dirty_node.id,
             )
             .entered();
             let (laid_out, reports) =
@@ -314,7 +314,7 @@ impl PipelineOwner {
                                 .scheduler
                                 .commit_needs_paint(&self.render_tree, dirty_node.id);
                             tracing::error!(
-                                id = dirty_node.id.as_u64(),
+                                id = %dirty_node.id,
                                 error = ?e,
                                 "layout poison re-engaged after a fresh \
                                  invalidation; the node still fails layout \
@@ -348,7 +348,7 @@ impl PipelineOwner {
                                     .scheduler
                                     .commit_needs_paint(&self.render_tree, dirty_node.id);
                                 tracing::error!(
-                                    id = dirty_node.id.as_u64(),
+                                    id = %dirty_node.id,
                                     ?kind,
                                     error = ?e,
                                     "layout poison engaged: dirty-root layout \
@@ -418,7 +418,7 @@ impl PipelineOwner {
         // the root dirty — if the stale cached constraints won here,
         // the resize relayout would run at the OLD window size and the
         // newly exposed area would stay unpainted.
-        if self.root_id == Some(id)
+        if self.root_id() == Some(id)
             && let Some(root) = self.root_constraints
         {
             return Some(root);
@@ -429,7 +429,7 @@ impl PipelineOwner {
         {
             return Some(*cached);
         }
-        if self.root_id == Some(id) {
+        if self.root_id() == Some(id) {
             return self.root_constraints;
         }
         None
@@ -449,7 +449,7 @@ impl PipelineOwner {
     ///    collected or borrowed up front, so the cost of preparing a walk is
     ///    constant.
     /// 2. **Wrap**: the lease goes into a private `SubtreeArena`. The lease
-    ///    resolves an id with the tree's generation check and lends a node
+    ///    resolves an id by the seal and count it carries and lends a node
     ///    only through an entry (`EnteredNode`, `storage/node_slab.rs`) that
     ///    holds the node's in-flight bit while it lives. The in-flight bit
     ///    and the parent link live in the slot headers, outside the node.

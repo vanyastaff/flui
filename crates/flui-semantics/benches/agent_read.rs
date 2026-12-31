@@ -32,9 +32,9 @@ fn window() -> (SemanticsOwner, SemanticsId) {
     let mut insert = |owner: &mut SemanticsOwner,
                       parent: Option<SemanticsId>,
                       describe: &dyn Fn(&mut SemanticsNode, u32)| {
-        let mut node = SemanticsNode::new().with_source_render_id(RenderId::new_gen(
+        let mut node = SemanticsNode::new().with_source_render_id(RenderId::fixture(
             index,
-            flui_foundation::generation::Generation::FIRST,
+            flui_foundation::generation::Count::FIRST,
         ));
         node.set_rect(Rect::from_xywh(0.0, 0.0, 400.0, 300.0));
         describe(&mut node, index);

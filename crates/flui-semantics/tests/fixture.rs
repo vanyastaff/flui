@@ -15,14 +15,15 @@ use flui_semantics::{
     SemanticsOwner, SemanticsRegionId, TreeUpdate,
 };
 
-/// The render object that owns fixture node `index`, at generation `generation`.
-pub fn render_id(index: u32, generation: u32) -> RenderId {
-    RenderId::new_gen(
+/// The render object that owns fixture node `index`, at count `count`: a fixture id, whose seal
+/// 0 no owner leases.
+pub fn render_id(index: u32, count: u32) -> RenderId {
+    RenderId::fixture(
         index,
-        flui_foundation::generation::Generation::try_from(
-            NonZeroU32::new(generation).expect("a fixture generation is non-zero"),
+        flui_foundation::generation::Count::try_from(
+            NonZeroU32::new(count).expect("a fixture count is non-zero"),
         )
-        .expect("a fixture generation leaves the reserved bit clear"),
+        .expect("a fixture count is within its width"),
     )
 }
 
@@ -93,6 +94,27 @@ impl Fixture {
         configure: impl FnOnce(&mut SemanticsConfiguration),
     ) -> &mut Self {
         let mut node = SemanticsNode::new().with_source_render_id(render_id(index, generation));
+        node.set_rect(Rect::from_ltwh(left, top, width, height));
+        configure(node.config_mut());
+        let id = self.owner.insert(node);
+        match parent {
+            Some(parent) => self.owner.add_child(self.id_of(parent), id),
+            None => self.owner.set_root(Some(id)),
+        }
+        self.ids.push((index, id));
+        self
+    }
+
+    /// As [`Self::add`], owned by `render`, an id its owner minted.
+    pub fn add_render(
+        &mut self,
+        parent: Option<u32>,
+        index: u32,
+        render: RenderId,
+        (left, top, width, height): (f64, f64, f64, f64),
+        configure: impl FnOnce(&mut SemanticsConfiguration),
+    ) -> &mut Self {
+        let mut node = SemanticsNode::new().with_source_render_id(render);
         node.set_rect(Rect::from_ltwh(left, top, width, height));
         configure(node.config_mut());
         let id = self.owner.insert(node);

@@ -1,0 +1,5 @@
+error[E0599]: no method named `clone` found for struct `SealedGenSlots<T>` in the current scope
+ --> tests/ui/a_sealed_ledger_cannot_be_cloned.rs:8:24
+  |
+8 |     let _copy = ledger.clone();
+  |                        ^^^^^ method not found in `SealedGenSlots<flui_foundation::markers::Render>`

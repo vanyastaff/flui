@@ -16,12 +16,13 @@ beside this one.
 | A list of listeners | `Notifier<Arg>` or `ChangeNotifier`, whose `listen` and `subscribe` return a `Subscription`; `flui_foundation::Hosted` for a value shared through one `Rc` that tells its readers; `flui_painting::PaintSource` for a record read at paint (ADR-0423 §1) | a `Vec` of callbacks behind a `notifying: bool` |
 | A hash table keyed by ids or fingerprints the process mints | `rustc_hash::FxHashMap` or `FxHashSet`; a per-frame set over tree ids is `flui_foundation::SlotSet` or `SlotIndex` | `FxHash*` for keys an application or its content supplies (view keys, authored sizes, font names, paths): those keep std with `#[expect(clippy::disallowed_types, reason = "…")]` |
 | Sort a list that is short, as most are, or sorted seldom | `flui_foundation::ShortSort`: `sort_short`, `sort_short_by`, `sort_short_by_key`, compiled once for all types | the sorts of `std`, 6 to 20 KB of a release build for each type and comparison; they stay for a list that may be long and in no order (a scene, a path, a tree), and in tests |
-| A new identity | `flui_foundation::sequence::IdMint`, `AtomicIdMint` where two threads mint from one domain, or a generational key over `GenSlots` (ADR-0313) | `wrapping_add`, a `pub` integer field, an ID taken from an OS handle or a pointer |
+| A new identity | `flui_foundation::sequence::IdMint`, `AtomicIdMint` where two threads mint from one domain, a generational key over `GenSlots` (ADR-0313), or, for a domain whose ids must resolve in one arena alone, a sealed key over `SealedGenSlots` (ADR-0565) | `wrapping_add`, a `pub` integer field, an ID taken from an OS handle or a pointer, `GenSlots` with an owner check beside the id |
 | Read or write a local pipe or socket without blocking | `flui_protocol::endpoint::PolledStream` | a write probe, chunking or `Ok(0)` mapping of your own; `set_recv_timeout` on a Windows pipe, which has none |
 
-**ID offset.** `ViewId`, `LayerId` and `SemanticsId` hold `slab_index + 1`. `ElementId`, `RenderId`
-and `UiRuntimeId` are generational: minted with `new_gen(slab_index, generation)`, read with
-`.index()`.
+**ID offset.** `ViewId`, `LayerId` and `SemanticsId` hold `slab_index + 1`. `ElementId` and
+`UiRuntimeId` are generational: minted with `new_gen(slab_index, generation)`, read with
+`.index()`. `RenderId` is sealed (ADR-0565): its owner's `SealedGenSlots` mints it, a test builds
+`RenderId::fixture(slot, count)`, and outside its owner it is named by `name()`, a `SlotName`.
 
 ## Rules a reader holds
 
@@ -33,8 +34,9 @@ and `UiRuntimeId` are generational: minted with `new_gen(slab_index, generation)
   its release notes, not recalled.
 - **No process-global state.** A `static` or `thread_local!` outside tests is immutable data, a
   private ID counter, or granted by ADR-0097, for `OWNER_VALUES` by ADR-0419 §3, for the count of the
-  global allocator (`flui_foundation::heap`) by ADR-0403 §6, or for the mark of a kind of payload
-  (`flui_foundation::reached`) by ADR-0594 §1. State belongs to a UI runtime.
+  global allocator (`flui_foundation::heap`) by ADR-0403 §6, for the seal table of a sealed id domain by
+  ADR-0565 §3, or for the mark of a kind of payload (`flui_foundation::reached`) by ADR-0594 §1. State
+  belongs to a UI runtime.
 - **Threads.** No new `unsafe impl Send` or `Sync` (ADR-0323 §3). A `Send` or `Sync` in the facade's
   API sits at one of the seven kinds of value ADR-0323 §2 lets cross.
 - **Public API.** A Stable crate names an upstream type only as ADR-0089 §2 allows. No snapshot

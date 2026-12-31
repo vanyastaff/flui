@@ -37,6 +37,7 @@ mod recompute;
 use std::any::{Any, type_name};
 use std::panic::Location;
 
+use flui_foundation::generation::SlotName;
 use flui_foundation::geometry::{Matrix4, RRect};
 use flui_foundation::{PopupId, RenderId};
 use flui_layer::{SceneBackground, TrackTime};
@@ -465,11 +466,10 @@ impl Frame<'_, Observed> {
         at: &Find,
         found: &Match,
     ) -> Result<RenderId, TestError> {
-        // A render-formed node's id is its render object's packed id; an authored region's
-        // carries a domain bit no render id has.
-        let render = RenderId::from_u64(found.element.element.as_u64()).filter(|render| {
-            self.with_pipeline(|owner| owner.render_tree().get(*render).is_some())
-        });
+        // A render-formed node's id is its render object's packed name, which the window's owner
+        // resolves; an authored region's carries a domain bit no name has.
+        let render = SlotName::from_u64(found.element.element.as_u64())
+            .and_then(|name| self.with_pipeline(|owner| owner.render_id_named(name)));
         render.ok_or_else(|| TestError::NoRenderObject {
             find: Box::new(at.locator().clone()),
             diagnosis: Box::new(self.tester.diagnosis(step, Vec::new(), Vec::new())),

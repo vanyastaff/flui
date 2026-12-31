@@ -12,7 +12,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use flui_foundation::{PagedVec, RenderId, SlotSet, generation::Generation};
+use flui_foundation::{PagedVec, RenderId, SlotSet, generation::TaggedSealedCount};
 
 use crate::RenderUpdateImpact;
 
@@ -24,18 +24,21 @@ use super::{
 /// The marks one attachment of a render-tree slot has retained.
 #[derive(Clone, Copy)]
 struct Attachment {
-    /// The generation of the node that holds the slot; the slot is the
-    /// entry's index.
-    generation: Generation,
+    /// The seal and count of the node that holds the slot (the slot is the entry's index), tagged
+    /// with the entry's two flags and its six mark bits: what tells the occupant, so an id of
+    /// another owner or an earlier occupant names no entry (ADR-0565 §2).
+    occupant: TaggedSealedCount,
     epoch: AttachmentEpoch,
-    /// Cleared when the attachment is withdrawn. A withdrawn attachment
-    /// refuses marks for good: the slot's next bind writes another
-    /// attachment, which only its own handles address.
-    active: bool,
-    /// Whether marks of the slot wait in the inbox for a drain.
-    queued: bool,
-    marks: u8,
 }
+
+/// Set while the attachment admits marks. A withdrawn attachment refuses marks for good: the
+/// slot's next bind writes another attachment, which only its own handles address.
+const ACTIVE: u16 = 1;
+/// Set while the slot's id is in the inbox's pending list.
+const QUEUED: u16 = 1 << 1;
+/// Where the mark bits sit in the tag: the four of [`bit`], [`SAMPLE`] and [`RERUN`].
+const MARKS_SHIFT: u16 = 2;
+const MARKS: u16 = 0x3F << MARKS_SHIFT;
 
 // Sixteen bytes per render-tree slot ever bound: the table grows with the
 // tree's slab, by doubling, and keeps no heap block per attachment.
@@ -43,8 +46,63 @@ struct Attachment {
 const _: () = assert!(size_of::<Option<Attachment>>() == 16);
 
 impl Attachment {
+    fn new(id: RenderId, epoch: AttachmentEpoch) -> Self {
+        Self {
+            occupant: id.sealed_count().tagged(ACTIVE),
+            epoch,
+        }
+    }
+
+    /// Whether the entry is `id`'s node's.
+    fn names(&self, id: RenderId) -> bool {
+        self.occupant.sealed_count() == id.sealed_count()
+    }
+
     fn holds(&self, id: RenderId, epoch: AttachmentEpoch) -> bool {
-        self.generation == id.generation() && self.epoch == epoch
+        self.names(id) && self.epoch == epoch
+    }
+
+    fn is_active(&self) -> bool {
+        self.occupant.tag() & ACTIVE != 0
+    }
+
+    fn is_queued(&self) -> bool {
+        self.occupant.tag() & QUEUED != 0
+    }
+
+    fn marks(&self) -> u8 {
+        ((self.occupant.tag() & MARKS) >> MARKS_SHIFT) as u8
+    }
+
+    fn set_flag(&mut self, flag: u16, on: bool) {
+        let tag = self.occupant.tag();
+        self.occupant = self
+            .occupant
+            .with_tag(if on { tag | flag } else { tag & !flag });
+    }
+
+    /// Sets the queued flag and answers whether it was set before.
+    fn queue(&mut self) -> bool {
+        let was = self.is_queued();
+        self.set_flag(QUEUED, true);
+        was
+    }
+
+    /// Clears the queued flag and answers whether it was set before.
+    fn unqueue(&mut self) -> bool {
+        let was = self.is_queued();
+        self.set_flag(QUEUED, false);
+        was
+    }
+
+    fn set_marks(&mut self, marks: u8) {
+        debug_assert_eq!(
+            u16::from(marks) & !(MARKS >> MARKS_SHIFT),
+            0,
+            "BUG: a mark is one of the four bits of `bit`, `SAMPLE` or `RERUN`"
+        );
+        let tag = (self.occupant.tag() & !MARKS) | ((u16::from(marks) << MARKS_SHIFT) & MARKS);
+        self.occupant = self.occupant.with_tag(tag);
     }
 }
 
@@ -172,7 +230,7 @@ impl LocalDirtyInbox {
     /// Whatever the entry held before is replaced, so its handles refuse
     /// marks from here on. A replaced attachment still queued (its node left
     /// the tree without detaching) leaves its id in the pending list, where
-    /// the drain skips it: the entry no longer holds that id's generation.
+    /// the drain skips it: the entry no longer holds that id's seal and count.
     pub(crate) fn bind(
         self: &Rc<Self>,
         id: RenderId,
@@ -183,13 +241,7 @@ impl LocalDirtyInbox {
         while attachments.len() <= index {
             attachments.push(None);
         }
-        attachments[index] = Some(Attachment {
-            generation: id.generation(),
-            epoch,
-            active: true,
-            queued: false,
-            marks: 0,
-        });
+        attachments[index] = Some(Attachment::new(id, epoch));
         drop(attachments);
         LocalRenderInvalidationHandle {
             inbox: Rc::downgrade(self),
@@ -234,8 +286,8 @@ impl LocalDirtyInbox {
             let marks = attachments
                 .get(slot_index(id))
                 .and_then(Option::as_ref)
-                .filter(|attachment| attachment.generation == id.generation())
-                .map_or(0, |attachment| attachment.marks);
+                .filter(|attachment| attachment.names(id))
+                .map_or(0, Attachment::marks);
             any_new |= noted.note(id, marks);
         }
         any_new
@@ -255,20 +307,20 @@ impl LocalDirtyInbox {
             else {
                 return false;
             };
-            if attachment.generation != id.generation() || !attachment.queued {
+            if !attachment.names(id) || !attachment.is_queued() {
                 return false;
             }
-            let matched = attachment.marks & mask;
+            let matched = attachment.marks() & mask;
             if matched != 0 {
-                attachment.marks &= !mask;
+                attachment.set_marks(attachment.marks() & !mask);
                 drained.push(DrainedMarks {
                     id,
                     epoch: attachment.epoch,
                     marks: matched,
                 });
             }
-            if attachment.marks == 0 {
-                attachment.queued = false;
+            if attachment.marks() == 0 {
+                attachment.unqueue();
                 false
             } else {
                 true
@@ -287,14 +339,18 @@ impl LocalDirtyInbox {
             // An id whose slot was bound again since it was queued names an
             // attachment that is gone; the slot's present one may be queued
             // under its own id.
-            if attachment.generation != id.generation() || !attachment.queued {
+            if !attachment.names(id) || !attachment.is_queued() {
                 return None;
             }
-            attachment.queued = false;
+            attachment.unqueue();
             Some(DrainedMarks {
                 id,
                 epoch: attachment.epoch,
-                marks: std::mem::replace(&mut attachment.marks, 0),
+                marks: {
+                    let marks = attachment.marks();
+                    attachment.set_marks(0);
+                    marks
+                },
             })
         }));
     }
@@ -307,12 +363,12 @@ impl LocalDirtyInbox {
         let Some(attachment) = attachments
             .get_mut(slot_index(id))
             .and_then(Option::as_mut)
-            .filter(|attachment| attachment.holds(id, epoch) && attachment.active)
+            .filter(|attachment| attachment.holds(id, epoch) && attachment.is_active())
         else {
             return false;
         };
-        attachment.marks |= marks;
-        let newly_queued = !std::mem::replace(&mut attachment.queued, true);
+        attachment.set_marks(attachment.marks() | marks);
+        let newly_queued = !attachment.queue();
         drop(attachments);
         if newly_queued {
             self.pending.borrow_mut().push(id);
@@ -325,14 +381,14 @@ impl LocalDirtyInbox {
             .borrow()
             .get(slot_index(id))
             .and_then(Option::as_ref)
-            .is_some_and(|attachment| attachment.holds(id, epoch) && attachment.active)
+            .is_some_and(|attachment| attachment.holds(id, epoch) && attachment.is_active())
     }
 
     /// The epoch `id` is attached under, while it is.
     fn attached(&self, id: RenderId) -> Option<AttachmentEpoch> {
         let attachments = self.attachments.borrow();
         let attachment = attachments.get(slot_index(id))?.as_ref()?;
-        (attachment.active && attachment.generation == id.generation()).then_some(attachment.epoch)
+        (attachment.names(id) && attachment.is_active()).then_some(attachment.epoch)
     }
 
     /// Withdraws `epoch` of `id`: its marks are dropped and its handles
@@ -346,10 +402,9 @@ impl LocalDirtyInbox {
         else {
             return;
         };
-        attachment.active = false;
-        attachment.marks = 0;
-        let was_queued = std::mem::replace(&mut attachment.queued, false);
-        if !was_queued {
+        attachment.set_flag(ACTIVE, false);
+        attachment.set_marks(0);
+        if !attachment.unqueue() {
             return;
         }
         // The id stays in the list until half of the list is such ids.
@@ -364,9 +419,7 @@ impl LocalDirtyInbox {
             attachments
                 .get(slot_index(id))
                 .and_then(Option::as_ref)
-                .is_some_and(|attachment| {
-                    attachment.generation == id.generation() && attachment.queued
-                })
+                .is_some_and(|attachment| attachment.names(id) && attachment.is_queued())
         });
     }
 }
@@ -478,7 +531,7 @@ impl LocalRenderInvalidationHandle {
         {
             inbox.layout_during_paint.set(Some(self.id));
             tracing::error!(
-                id = self.id.as_u64(),
+                id = %self.id,
                 "a render object requested layout during paint; the mark applies next frame"
             );
         }
@@ -569,7 +622,32 @@ impl LocalRenderInvalidationHandle {
 
 #[cfg(test)]
 mod tests {
+    use flui_foundation::generation::Count;
+
     use super::*;
+
+    /// Every mark an entry retains, the sample and rerun marks among them, reads back as it was
+    /// set, and setting them leaves the flags and the occupant as they were.
+    #[test]
+    fn an_entry_keeps_each_of_its_six_marks_beside_its_flags() {
+        let id = RenderId::fixture(3, Count::FIRST);
+        let mut entry = Attachment::new(id, AttachmentEpoch::FIRST);
+        assert!(!entry.queue());
+        for marks in [
+            bit(DirtyKind::Layout),
+            bit(DirtyKind::CompositedLayerUpdate),
+            SAMPLE,
+            RERUN,
+            0x3F,
+        ] {
+            entry.set_marks(marks);
+            assert_eq!(entry.marks(), marks);
+            assert!(entry.is_active() && entry.is_queued() && entry.names(id));
+        }
+        entry.set_marks(0);
+        assert_eq!(entry.marks(), 0);
+        assert!(entry.unqueue() && !entry.is_queued() && entry.is_active());
+    }
 
     /// The nodes a full drain finds marked.
     fn drained(inbox: &LocalDirtyInbox) -> Vec<RenderId> {

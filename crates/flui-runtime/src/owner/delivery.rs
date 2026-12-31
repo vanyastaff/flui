@@ -142,7 +142,10 @@ impl From<PublicationError> for DispatchError {
         match error {
             PublicationError::PresentationClosing => Self::PresentationClosing,
             PublicationError::Closed => Self::Closed,
-            PublicationError::UnknownRuntime => Self::UnknownRuntime,
+            // Only the preparation of a presentation leases a seal, and no dispatch prepares one.
+            PublicationError::UnknownRuntime | PublicationError::RenderOwners(_) => {
+                Self::UnknownRuntime
+            }
             PublicationError::UnknownPresentation => Self::UnknownPresentation,
             PublicationError::Busy => Self::Busy,
             PublicationError::ForeignOwner => Self::OwnerGone,

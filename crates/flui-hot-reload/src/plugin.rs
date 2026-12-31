@@ -333,14 +333,35 @@ macro_rules! app_plugin {
                         // here and answered with null. A pipeline the panic left
                         // unmounted mounts again on the next call.
                         let mut slot = state.pipeline.borrow_mut();
-                        let pipeline = slot.get_or_insert_with(|| {
-                            ::std::mem::ManuallyDrop::new($crate::PluginPipeline::mount(
+                        if slot.is_none() {
+                            match $crate::PluginPipeline::mount(
                                 $root_view,
                                 // The plugin image is a ui_runtime of its own for text: the
                                 // host's context cannot cross the dlopen boundary.
                                 $crate::__private_text::TextContextHandle::standalone(),
-                            ))
-                        });
+                            ) {
+                                ::std::result::Result::Ok(pipeline) => {
+                                    *slot = ::std::option::Option::Some(
+                                        ::std::mem::ManuallyDrop::new(pipeline),
+                                    );
+                                }
+                                // No seal for the plugin's render owner: the frame is
+                                // skipped, and the next build mounts again (ADR-0565 §3). The
+                                // slot is let go first: a subscriber of the event is user code.
+                                ::std::result::Result::Err(refusal) => {
+                                    ::std::mem::drop(slot);
+                                    $crate::__private_tracing::error!(
+                                        %refusal,
+                                        "app_plugin! mounted no pipeline; this frame is \
+                                         skipped and the next build mounts again"
+                                    );
+                                    return ::std::option::Option::None;
+                                }
+                            }
+                        }
+                        let pipeline = slot
+                            .as_mut()
+                            .expect("BUG: the plugin's pipeline slot was filled above");
                         // A frame that produced no scene, a size the host sent
                         // that is not finite or is negative included, still hands
                         // the host a valid pointer: an empty scene, with the

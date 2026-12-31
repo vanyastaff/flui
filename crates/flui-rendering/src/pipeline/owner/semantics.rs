@@ -203,7 +203,7 @@ impl PipelineOwner {
                         tree: render_tree,
                         last,
                     },
-                    self.root_id,
+                    self.root_id.map(crate::storage::Held::id),
                     &mut regions,
                     &mut memberships,
                 );
@@ -264,7 +264,7 @@ impl PipelineOwner {
                 if assembly.passed_over && self.semantics_regions.checks_full_walk() {
                     let walk = walk_the_whole_tree(
                         render_tree,
-                        self.root_id,
+                        self.root_id.map(crate::storage::Held::id),
                         owner,
                         &mut self.semantics_regions,
                         &self.paint_poison,

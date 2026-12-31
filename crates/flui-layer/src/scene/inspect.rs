@@ -151,7 +151,7 @@ impl InspectTree for SceneVersion {
                     rect: layer_of_effect.bounds(),
                     links: Links {
                         layer,
-                        render: Some(*owner),
+                        render: Some(owner.name()),
                         ..Links::default()
                     },
                 }
@@ -161,7 +161,7 @@ impl InspectTree for SceneVersion {
                 rect: rect_of(chunk.bounds()),
                 links: Links {
                     layer,
-                    render: Some(chunk.owner()),
+                    render: Some(chunk.owner().name()),
                     ..Links::default()
                 },
             },

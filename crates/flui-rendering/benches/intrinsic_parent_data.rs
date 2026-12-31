@@ -118,6 +118,10 @@ impl RenderBox for IntrinsicQueryingDriver {
 // ============================================================================
 
 /// Tight 500 × 100 constraints used by this bench (wide row, shallow height).
+/// Inputs a batch keeps alive at once: each holds a render owner, and a process holds at most
+/// 4 095 (ADR-0565 §3), where `BatchSize::SmallInput` keeps a tenth of a round.
+const OWNER_BATCH: u64 = 1024;
+
 fn bench_constraints() -> BoxConstraints {
     BoxConstraints::tight(Size::new(500.0, 100.0))
 }
@@ -169,7 +173,7 @@ fn bench_borrowed_intrinsic_parent_data(c: &mut Criterion) {
                     // Prevent the optimizer from discarding the owner.
                     black_box(owner)
                 },
-                criterion::BatchSize::SmallInput,
+                criterion::BatchSize::NumIterations(OWNER_BATCH),
             );
         });
     }

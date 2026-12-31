@@ -140,7 +140,9 @@ fn stopping_the_realm_mid_animation_cancels_every_run() {
     ] {
         let mut runtime = runtime();
         let primary = runtime.presentation_id();
-        let second = runtime.assemble_presentation(window());
+        let second = runtime
+            .assemble_presentation(window())
+            .expect("the presentation is assembled");
         let sibling = runtime.install_presentation(second);
         let first = Rc::new(RefCell::new(None));
         let next = Rc::new(RefCell::new(None));

@@ -1317,7 +1317,8 @@ fn bold_text_changes_the_painted_glyphs() {
             let accepted_coords = late_run.coords().to_vec();
             let primary = late.presentation_id();
             let secondary = late.install_presentation(
-                late.assemble_presentation(crate::owner_publication::window()),
+                late.assemble_presentation(crate::owner_publication::window())
+                    .expect("the presentation is assembled"),
             );
             late.attach_root_widget_to(secondary, &text_root("AAA"))
                 .expect("mount a late presentation's real text consumer");
@@ -3991,8 +3992,10 @@ fn text_scale_reaches_a_late_runtime_and_its_later_presentation() {
     late.attach_root_widget(&PreferenceReader(Rc::clone(&observed)))
         .expect("late root");
     pump_once(&mut late);
-    let second =
-        late.install_presentation(late.assemble_presentation(crate::owner_publication::window()));
+    let second = late.install_presentation(
+        late.assemble_presentation(crate::owner_publication::window())
+            .expect("the presentation is assembled"),
+    );
     late.attach_root_widget_to(second, &PreferenceReader(Rc::clone(&observed)))
         .expect("later presentation root");
     pump_once(&mut late);
@@ -4498,8 +4501,11 @@ fn a_presentation_installed_after_a_reassemble_keeps_its_image() {
     pump_once(&mut runtime);
     let _ = runtime.enter(UiRuntime::take_adoptions_entered);
 
-    let second = runtime
-        .install_presentation(runtime.assemble_presentation(crate::owner_publication::window()));
+    let second = runtime.install_presentation(
+        runtime
+            .assemble_presentation(crate::owner_publication::window())
+            .expect("the presentation is assembled"),
+    );
     runtime
         .attach_root_widget_to(second, &LateRoot)
         .expect("later presentation root");
@@ -4590,8 +4596,11 @@ fn a_panicking_presentation_leaves_the_others_reassembled() {
     runtime
         .attach_root_widget(&flui_widgets::SizedBox::square(10.0))
         .expect("first root");
-    let second = runtime
-        .install_presentation(runtime.assemble_presentation(crate::owner_publication::window()));
+    let second = runtime.install_presentation(
+        runtime
+            .assemble_presentation(crate::owner_publication::window())
+            .expect("the presentation is assembled"),
+    );
     runtime
         .attach_root_widget_to(second, &LateRoot)
         .expect("second root");

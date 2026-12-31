@@ -520,7 +520,9 @@ fn world_on<V: flui_view::View + Clone + 'static>(
     let (window_b, presentation_b) = open(&platform);
     let mut runtime = runtime_over(&platform, presentation_a, nonce());
     let primary = runtime.presentation_id();
-    let assembled = runtime.assemble_presentation(presentation_b);
+    let assembled = runtime
+        .assemble_presentation(presentation_b)
+        .expect("the presentation is assembled");
     let secondary = runtime.install_presentation(assembled);
     // A pump submits the scene of one presentation, so each window's tree is shown by a frame
     // of its own: a drag answers from the tree its window shows (ADR-0211 §16).

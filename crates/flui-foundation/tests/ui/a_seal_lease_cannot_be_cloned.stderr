@@ -1,0 +1,5 @@
+error[E0599]: no method named `clone` found for struct `SealLease<T>` in the current scope
+  --> tests/ui/a_seal_lease_cannot_be_cloned.rs:10:23
+   |
+10 |     let _copy = lease.clone();
+   |                       ^^^^^ method not found in `SealLease<flui_foundation::markers::Render>`
