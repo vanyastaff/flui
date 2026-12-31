@@ -465,7 +465,7 @@ row that a swipe archives is archived for an agent by the same binding, with no 
 says no takes the label out of the list, and a label that is not in it is refused as `action_unsupported`
 before any handler runs. Two commands of one label are listed twice and refused as `ambiguous`, since whoever
 reads them cannot tell which is which. No id is on the wire: it says something to one run alone. A node that
-is nothing else, with no role and no label, is a `Group` while it offers one (`resolve_role`): the filter
+is nothing else, with no role and no label, is a `Group` while it offers one or a menu of its own (`resolve_role`): the filter
 leaves a `GenericContainer` out, and nobody would be offered what it has. A group is not named by what is in
 it, so whoever makes one of content it did not write gives it a `fallback_label`, published when neither the
 content merged into the node nor a relation names it; a `GestureAlternatives` gives its `target`

@@ -1695,9 +1695,14 @@ controller and its user follow one another before the last is over, while the ap
 all, another controller and, while it has room, another number of pages. At rest the frame shows the model's page at its place, and the
 controller, the label and the listener name it.
 
+`crates/flui-material/tests/tabs_model.rs` holds a `TabBar`, its `TabBarView` and their controller to one selected tab.
+Taps, the controller, keys, drags, flings and a finger that catches the pages follow one another before the pages rest,
+while the tabs change in number and the pages leave, come back or lose their room. At rest the controller, the position, the
+indicator, the page in sight and the listener name the model's tab.
+
 ### A deep run of the models
 
-A pull request draws a model's usual cases: 256 for the gestures, the drags, the reorderable list and the pager, 512 for the lazy list, the field and the selection, 1 024 for the Router and the tabs, 4 096 for the text
+A pull request draws a model's usual cases: 256 for the gestures, the drags, the reorderable list, the pager and the tabs of Material, 512 for the lazy list, the field and the selection, 1 024 for the Router and the tabs, 4 096 for the text
 controller and the focus tree, 3 000 for the composition ledger (`crates/flui-interaction/tests/composition_ledger.rs`). The
 `models` job of `fuzz.yml` draws 64 times as many every night against main, and a red run keeps the "Fuzzing
 failed on main" issue open. `FLUI_CASES_TIMES` is that factor, read by

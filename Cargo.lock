@@ -2139,6 +2139,7 @@ name = "flui-material"
 version = "0.1.0-dev"
 dependencies = [
  "flui-animation",
+ "flui-foundation",
  "flui-interaction",
  "flui-layer",
  "flui-objects",
@@ -2150,6 +2151,7 @@ dependencies = [
  "flui-testing",
  "flui-view",
  "kurbo",
+ "proptest",
  "regex",
  "roxmltree",
  "static_assertions",
