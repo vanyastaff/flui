@@ -26,6 +26,8 @@ impl SettledTracks {
     /// The scene shows `content` where it showed `before`, or nothing: a node that states a track
     /// in the new one alone, whose report has been made, is to hear of it. One that states it in
     /// both was told and keeps it, and telling it again at each of its repaints would never end.
+    /// One that states another track still on its way hears when that one ends: a node that paints
+    /// such a pair is in motion, as a wave that has grown and now fades, and needs no frame for it.
     pub(super) fn came_into_view(
         &mut self,
         before: Option<&BoundaryContent>,
@@ -40,7 +42,15 @@ impl SettledTracks {
                 .is_some_and(|settles| settles <= reported);
             let was_shown =
                 || before.is_some_and(|before| before.tracked_layers().any(|(id, _)| id == owner));
-            if rests && !was_shown() {
+            let hears_later = || {
+                content.tracked_layers().any(|(id, layer)| {
+                    id == owner
+                        && layer
+                            .track_settles_at()
+                            .is_some_and(|settles| settles > reported && settles != TrackTime::REST)
+                })
+            };
+            if rests && !was_shown() && !hears_later() {
                 self.unheard.push(owner);
             }
         }

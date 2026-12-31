@@ -352,7 +352,8 @@ It travels the path a settlement does and adds no lock.
 The report is made once and told to the nodes in view. The pipeline keeps its tick
 (`SettledTracks`), and a node that a later scene brings back with a track settled by then is told
 once that scene is applied: its settled track would else stay, and bound its layer by the whole
-way of the motion.
+way of the motion. One that states another track still on its way waits for the report of that
+one, so a press wave that has grown and now fades asks no frame of the tree.
 
 `try_retarget(at, to)` starts the new track from the old one's value and velocity at `at`. A
 spring is released with that velocity. A curve adds a carry term, `c · d · u(1 − u)²` for

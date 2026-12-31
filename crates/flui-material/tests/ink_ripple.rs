@@ -726,6 +726,13 @@ pub fn a_hover_fades_with_no_frame_of_the_tree() {
 
 /// A press grows its wave, holds it at its last radius and fades it at the release, each with no
 /// frame from the tree on the way; the painter comes off once the fade ends.
+///
+/// Red-check: a wave that has grown is told so while it fades
+/// ```diff
+/// crates/flui-rendering/src/pipeline/owner/paint/settled_tracks.rs
+/// -            if rests && !was_shown() && !hears_later() {
+/// +            if rests && !was_shown() {
+/// ```
 pub fn a_wave_grows_and_fades_with_no_frame_of_the_tree() {
     let mut t = mount(tinted(well()));
     let still = |t: &mut Tester| {

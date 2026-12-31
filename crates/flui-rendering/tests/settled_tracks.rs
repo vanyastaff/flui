@@ -65,8 +65,8 @@ impl RenderBox for Keeps {
 /// Red-check: a node in view all along is told again
 /// ```diff
 /// src/pipeline/owner/paint/settled_tracks.rs
-/// -            if rests && !was_shown() {
-/// +            if rests {
+/// -            if rests && !was_shown() && !hears_later() {
+/// +            if rests && !hears_later() {
 /// ```
 #[test]
 fn a_node_that_keeps_its_settled_track_is_told_once() {
