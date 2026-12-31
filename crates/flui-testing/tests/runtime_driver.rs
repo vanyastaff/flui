@@ -8,7 +8,6 @@
 //! of pumping the UI runtime.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -192,9 +191,9 @@ fn a_grant_queued_before_an_unwind_runs_at_the_next_pumps_anchor() {
         .schedule_frame()
         .expect("the ui_runtime's presentation is alive");
 
-    let raised = catch_unwind(AssertUnwindSafe(|| laid.tick()))
+    let raised = flui_foundation::panic::catch(|| laid.tick())
         .expect_err("the post-frame panic unwinds out of the pump");
-    assert_eq!(panic_text(&*raised), "post-frame callback panicked");
+    assert_eq!(panic_text(raised.payload()), "post-frame callback panicked");
     assert_eq!(
         *outcome.borrow(),
         Some(Ok(LockOutcome::Deferred)),
@@ -353,10 +352,10 @@ fn armed_tripwire() -> (flui_testing::widgets::LaidOut, Rc<Cell<bool>>) {
 fn a_frame_failure_under_the_harness_is_contained_reported_and_raised() {
     let (mut laid, _armed) = armed_tripwire();
 
-    let raised = catch_unwind(AssertUnwindSafe(|| laid.tick()))
+    let raised = flui_foundation::panic::catch(|| laid.tick())
         .expect_err("the contained frame failure is raised");
 
-    let text = panic_text(&*raised);
+    let text = panic_text(raised.payload());
     assert!(
         text.contains("frame segment panicked in Scene"),
         "the raised panic carries the ui_runtime's report, got {text:?}"
@@ -371,7 +370,7 @@ fn a_frame_failure_under_the_harness_is_contained_reported_and_raised() {
 #[test]
 fn the_harness_makes_progress_after_a_contained_failure() {
     let (mut laid, armed) = armed_tripwire();
-    let _ = catch_unwind(AssertUnwindSafe(|| laid.tick())).expect_err("the armed frame fails");
+    let _ = flui_foundation::panic::catch(|| laid.tick()).expect_err("the armed frame fails");
     let painted = laid.painted_frame_count();
 
     armed.set(false);
@@ -398,10 +397,10 @@ fn a_contained_frame_failure_stays_authoritative_over_a_later_post_frame_panic()
             panic!("post-frame callback panicked");
         }));
 
-    let raised = catch_unwind(AssertUnwindSafe(|| laid.tick()))
+    let raised = flui_foundation::panic::catch(|| laid.tick())
         .expect_err("the frame fails twice and raises once");
 
-    let text = panic_text(&*raised);
+    let text = panic_text(raised.payload());
     assert!(
         text.contains("frame segment panicked in Scene"),
         "got {text:?}"
@@ -438,9 +437,9 @@ fn the_harness_paints_after_a_post_frame_unwind() {
     laid.post_frame_handle()
         .schedule(|_timing| panic!("post-frame callback panicked"))
         .expect("the ui_runtime's post-frame lane is alive");
-    let raised = catch_unwind(AssertUnwindSafe(|| laid.tick()))
+    let raised = flui_foundation::panic::catch(|| laid.tick())
         .expect_err("the post-frame panic unwinds out of the pump");
-    assert_eq!(panic_text(&*raised), "post-frame callback panicked");
+    assert_eq!(panic_text(raised.payload()), "post-frame callback panicked");
     let painted = laid.painted_frame_count();
 
     laid.reassemble_render_tree();
@@ -753,12 +752,12 @@ fn a_bare_host_frame_fails_on_an_ambiguous_focus() {
         .expect("a fresh host has no root");
     host.enable_semantics();
     let frame = std::time::Duration::from_millis(16);
-    let payload = catch_unwind(AssertUnwindSafe(|| host.pump(frame)))
+    let payload = flui_foundation::panic::catch(|| host.pump(frame))
         .expect_err("two nodes that claim focus fail the frame");
     assert!(
-        panic_text(&*payload).contains("AmbiguousFocus"),
+        panic_text(payload.payload()).contains("AmbiguousFocus"),
         "the pump raised something else: {}",
-        panic_text(&*payload)
+        panic_text(payload.payload())
     );
 }
 
@@ -777,14 +776,13 @@ fn a_bare_host_frame_fails_on_an_attribute_its_role_does_not_support() {
         .attach(&checked_link())
         .expect("a fresh host has no root");
     primary.enable_semantics();
-    let payload = catch_unwind(AssertUnwindSafe(|| {
-        primary.pump(std::time::Duration::from_millis(16))
-    }))
-    .expect_err("the primary window's author error fails its frame");
+    let payload =
+        flui_foundation::panic::catch(|| primary.pump(std::time::Duration::from_millis(16)))
+            .expect_err("the primary window's author error fails its frame");
     assert!(
-        panic_text(&*payload).contains("semantics publication found errors"),
+        panic_text(payload.payload()).contains("semantics publication found errors"),
         "the pump raised something else: {}",
-        panic_text(&*payload)
+        panic_text(payload.payload())
     );
 
     let mut host = HeadlessHost::new(HeadlessWindow::new(40, 24));
@@ -794,14 +792,12 @@ fn a_bare_host_frame_fails_on_an_attribute_its_role_does_not_support() {
     host.attach_to(second, &checked_link())
         .expect("a freshly opened window has no root yet");
     host.enable_semantics_on(second);
-    let payload = catch_unwind(AssertUnwindSafe(|| {
-        host.pump(std::time::Duration::from_millis(16))
-    }))
-    .expect_err("a secondary window's author error fails the frame");
+    let payload = flui_foundation::panic::catch(|| host.pump(std::time::Duration::from_millis(16)))
+        .expect_err("a secondary window's author error fails the frame");
     assert!(
-        panic_text(&*payload).contains("InapplicableAttribute"),
+        panic_text(payload.payload()).contains("InapplicableAttribute"),
         "the pump raised something else: {}",
-        panic_text(&*payload)
+        panic_text(payload.payload())
     );
 
     // Both windows at once: one failure names both, and neither window's
@@ -814,11 +810,9 @@ fn a_bare_host_frame_fails_on_an_attribute_its_role_does_not_support() {
     both.attach_to(second, &checked_link())
         .expect("a freshly opened window has no root yet");
     both.enable_semantics_on(second);
-    let payload = catch_unwind(AssertUnwindSafe(|| {
-        both.pump(std::time::Duration::from_millis(16))
-    }))
-    .expect_err("both windows' author errors fail the frame");
-    let text = panic_text(&*payload);
+    let payload = flui_foundation::panic::catch(|| both.pump(std::time::Duration::from_millis(16)))
+        .expect_err("both windows' author errors fail the frame");
+    let text = panic_text(payload.payload());
     assert_eq!(
         text.matches("attribute: Toggled").count(),
         2,

@@ -23,7 +23,11 @@ use flui_engine::{
 };
 use flui_foundation::{
     FrameEpoch, FrameStamp, ManualClock, PresentationAddress, PresentationId, RasterCounters,
-    SurfaceGeneration, UiRuntimeId, geometry::DeviceSize, memory::MemoryPressureLevel,
+    SurfaceGeneration, UiRuntimeId,
+    geometry::DeviceSize,
+    memory::MemoryPressureLevel,
+    sync::{CrossThreadCondvar, CrossThreadMutex},
+    testing,
 };
 use flui_layer::{DamageRegion, Layer, LayerTree, Scene, SceneSnapshot};
 
@@ -62,15 +66,56 @@ fn spawn() -> Thread {
     }
 }
 
-/// Poll `ready` until it holds, failing the test after [`PATIENCE`].
-fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
-    let started = Instant::now();
-    while !ready() {
-        assert!(
-            started.elapsed() < PATIENCE,
-            "the raster thread never {what}"
-        );
-        std::thread::sleep(Duration::from_millis(1));
+/// Asks `ready` until it holds, failing the test after [`PATIENCE`].
+#[track_caller]
+pub(super) fn eventually(what: &str, mut ready: impl FnMut() -> bool) {
+    let what = format!("the raster thread {what}");
+    testing::eventually(&what, PATIENCE, || ready().then_some(()));
+}
+
+/// Time for the raster thread to end its turn and wait, or for the owner to come to its wait on it:
+/// what follows then finds it waiting.
+pub(super) fn let_wait_begin(time: Duration) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0634: a thread that began to wait tells nobody"
+    )]
+    std::thread::sleep(time);
+}
+
+/// Time in which nothing is to happen, before a test reads that nothing did.
+pub(super) fn stay_quiet_for(time: Duration) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0634: what does not happen tells nobody"
+    )]
+    std::thread::sleep(time);
+}
+
+/// What holds a thread of the executor inside the test's code: open until the test shuts it.
+#[derive(Debug, Default)]
+struct Gate {
+    is_shut: CrossThreadMutex<bool>,
+    opened: CrossThreadCondvar,
+}
+
+impl Gate {
+    fn shut(&self) {
+        *self.is_shut.lock() = true;
+    }
+
+    fn open(&self) {
+        *self.is_shut.lock() = false;
+        self.opened.notify_all();
+    }
+
+    /// Waits while the gate is shut, for [`PATIENCE`] at most.
+    fn pass(&self) {
+        let deadline = Instant::now() + PATIENCE;
+        let mut is_shut = self.is_shut.lock();
+        let _ = self
+            .opened
+            .wait_while_until(&mut is_shut, |is_shut| *is_shut, deadline);
     }
 }
 
@@ -247,7 +292,7 @@ fn a_raster_thread_slot_renders_two_frames_before_the_owner_drains() {
             .iter()
             .any(|call| matches!(call, SlotCall::Reclaim(_)))
     });
-    std::thread::sleep(Duration::from_millis(100));
+    let_wait_begin(Duration::from_millis(100));
     assert_eq!(
         thread.backend.renders().len(),
         2,
@@ -749,20 +794,18 @@ fn an_executor_that_died_on_a_memory_budget_reclaims_nothing() {
     );
 }
 
-/// The owner's clock, whose reads wait while the test holds it.
+/// The owner's clock, whose reads wait while its gate is shut.
 #[derive(Debug, Default)]
 struct HeldClock {
     time: ManualClock,
-    held: AtomicBool,
+    gate: Gate,
     reads: std::sync::atomic::AtomicUsize,
 }
 
 impl flui_foundation::MonotonicClock for HeldClock {
     fn now(&self) -> web_time::Instant {
         self.reads.fetch_add(1, Ordering::SeqCst);
-        while self.held.load(Ordering::SeqCst) {
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        self.gate.pass();
         self.time.now()
     }
 
@@ -794,10 +837,10 @@ fn an_executor_that_died_at_the_clock_asks_for_no_device() {
             .is_some_and(|record| record.phase == SlotPhase::Attached)
     });
     // The attach's turn may still be reading the clock.
-    std::thread::sleep(Duration::from_millis(50));
+    let_wait_begin(Duration::from_millis(50));
     backend.hold_device_requests();
     backend.lose_device();
-    clock.held.store(true, Ordering::SeqCst);
+    clock.gate.shut();
     let reads = clock.reads.load(Ordering::SeqCst);
     sender.send(frame(at, 1)).expect("accepted");
     eventually("read the clock", || {
@@ -808,7 +851,7 @@ fn an_executor_that_died_at_the_clock_asks_for_no_device() {
         handle.detach(&sender, at.slot, waited),
         Err(ExecutorFailure::Wedged { waited })
     );
-    clock.held.store(false, Ordering::SeqCst);
+    clock.gate.open();
     eventually("detached the slot", || {
         sender
             .slot_status(at.slot)
@@ -1010,9 +1053,9 @@ fn a_clock_that_panics_is_reported_and_does_not_spin_the_raster_thread() {
     });
     // Time for the turn that published the loss to end and the thread to
     // wait; a thread that spins reads the clock thousands of times by then.
-    std::thread::sleep(Duration::from_millis(50));
+    let_wait_begin(Duration::from_millis(50));
     let settled = clock.reads.load(Ordering::SeqCst);
-    std::thread::sleep(Duration::from_millis(100));
+    stay_quiet_for(Duration::from_millis(100));
     let later = clock.reads.load(Ordering::SeqCst);
     assert!(
         later <= settled + 2,
@@ -1096,17 +1139,15 @@ fn a_panic_in_the_stop_wakes_the_owner_and_reaches_it() {
     assert!(message.contains("scripted detach panic"), "{message}");
 }
 
-/// The owner's clock, whose first read waits for a gate and then panics.
+/// The owner's clock, whose first read waits for its gate and then panics.
 #[derive(Debug, Default)]
 struct GatedClock {
-    open: AtomicBool,
+    gate: Gate,
 }
 
 impl flui_foundation::MonotonicClock for GatedClock {
     fn now(&self) -> web_time::Instant {
-        while !self.open.load(Ordering::SeqCst) {
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        self.gate.pass();
         panic!("the gated clock fails on purpose");
     }
 
@@ -1128,6 +1169,7 @@ impl flui_foundation::MonotonicClock for GatedClock {
 #[test]
 fn a_failure_held_before_a_stop_that_comes_first_wakes_the_owner() {
     let clock = Arc::new(GatedClock::default());
+    clock.gate.shut();
     let (wake, woken) = mpsc::channel();
     let (mut handle, sender) = RasterExecutor::spawn(
         ScriptedSlots::new(),
@@ -1142,7 +1184,7 @@ fn a_failure_held_before_a_stop_that_comes_first_wakes_the_owner() {
     eventually("saw the stop", || {
         sender.health() == ExecutorHealth::ShutDown
     });
-    clock.open.store(true, Ordering::SeqCst);
+    clock.gate.open();
     assert_eq!(stopping.join().expect("the stop returns"), Ok(()));
     woken
         .recv_timeout(PATIENCE)
@@ -1153,15 +1195,12 @@ fn a_failure_held_before_a_stop_that_comes_first_wakes_the_owner() {
     ));
 }
 
-/// A capture whose destructor blocks until its gate opens, or [`PATIENCE`].
-struct BlockingDrop(Arc<AtomicBool>);
+/// A capture whose destructor blocks until its gate opens.
+struct BlockingDrop(Arc<Gate>);
 
 impl Drop for BlockingDrop {
     fn drop(&mut self) {
-        let started = Instant::now();
-        while !self.0.load(Ordering::SeqCst) && started.elapsed() < PATIENCE {
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        self.0.pass();
     }
 }
 
@@ -1182,7 +1221,8 @@ impl Drop for BlockingDrop {
 /// ```
 #[test]
 fn a_wake_whose_destructor_blocks_does_not_hold_the_stop_past_its_deadline() {
-    let gate = Arc::new(AtomicBool::new(false));
+    let gate = Arc::new(Gate::default());
+    gate.shut();
     let blocking = BlockingDrop(Arc::clone(&gate));
     let (mut handle, _sender) = RasterExecutor::spawn(
         ScriptedSlots::new(),
@@ -1203,7 +1243,7 @@ fn a_wake_whose_destructor_blocks_does_not_hold_the_stop_past_its_deadline() {
         asked.elapsed() < WEDGED_AFTER,
         "the stop keeps its deadline"
     );
-    gate.store(true, Ordering::SeqCst);
+    gate.open();
 }
 
 /// The owner waits for the thread's answer to an attach: an attach the
@@ -1242,7 +1282,7 @@ fn the_owner_waits_for_the_threads_answer_to_an_attach() {
             .send(attach_command(slot, 2))
             .expect("the attach is accepted");
         let release = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
+            let_wait_begin(Duration::from_millis(50));
             held.release();
         });
         thread
@@ -1300,7 +1340,7 @@ fn the_owner_waits_for_the_thread_to_let_go_of_a_surface() {
         let let_go = Arc::new(AtomicBool::new(false));
         let ending = Arc::clone(&let_go);
         let release = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
+            let_wait_begin(Duration::from_millis(50));
             ending.store(true, Ordering::SeqCst);
             held.release();
         });
@@ -1403,7 +1443,7 @@ fn the_owner_waits_for_its_frames_no_longer_than_it_says() {
         .send(frame(at, 2))
         .expect("the frame is accepted");
     let release = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(20));
+        let_wait_begin(Duration::from_millis(20));
         held.release();
     });
     assert!(
@@ -1938,9 +1978,9 @@ fn a_raster_thread_gives_its_transient_pools_back_once_its_slots_stand_idle() {
     eventually("gave its transient pools back", || released() == 1);
     // Time for the turn that released to end and the thread to wait; a thread
     // that turns on a past deadline reads the clock thousands of times by then.
-    std::thread::sleep(Duration::from_millis(50));
+    let_wait_begin(Duration::from_millis(50));
     let settled = clock.reads.load(Ordering::SeqCst);
-    std::thread::sleep(Duration::from_millis(100));
+    stay_quiet_for(Duration::from_millis(100));
     assert_eq!(
         clock.reads.load(Ordering::SeqCst),
         settled,

@@ -1373,7 +1373,7 @@ fn save_layer_output_preserves_damage_and_recovers_after_invalid_clip() {
         ("translucent SrcOver", 0.4, false),
         ("translucent SrcOver after blur", 0.4, true),
     ] {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             let build = |invalid: bool| {
                 let mut tree = LayerTree::new(LayerNode::new(Layer::from(
                     TransformLayer::at_rest(Matrix4::IDENTITY),
@@ -1448,7 +1448,7 @@ fn save_layer_output_preserves_damage_and_recovers_after_invalid_clip() {
             capture.mark_full_repaint();
             capture.render_scene(&valid).expect("same painter recovers");
             assert_eq!(capture.read_rgba().expect("recovered readback"), expected);
-        }));
+        });
         if result.is_err() {
             failures.push(name);
         }

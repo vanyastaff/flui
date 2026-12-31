@@ -2,7 +2,6 @@
 //! application runs whatever the log's subscriber does.
 
 use std::cell::Cell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use flui_foundation::PresentationId;
 use flui_foundation::trail::{Query, Ran, TRAIL_TARGET, Trail, WindowTrail, is_framework_type};
@@ -48,9 +47,9 @@ fn a_write_the_application_opens_is_named_before_it_runs() {
     assert_eq!(handlers(&trail), [line], "and once");
 
     let line = line!() + 2;
-    let panicked = catch_unwind(AssertUnwindSafe(|| {
+    let panicked = flui_foundation::panic::catch(|| {
         source.write(|_ctx| panic!("before any write"));
-    }));
+    });
     assert!(panicked.is_err());
     assert_eq!(handlers(&trail).last(), Some(&line));
 }

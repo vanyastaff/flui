@@ -1,7 +1,7 @@
 //! What a test sees of the inspector's window.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use flui::geometry::Rect;
 use flui::painting::DrawOp;
@@ -18,14 +18,11 @@ use flui_driver::protocol::input::ActionSequence;
 /// what it tells takes a moment to come. The window need not settle: while there is no app it asks
 /// for one again and again.
 pub fn eventually<Q: Quantity>(t: &mut Tester, find: &Find<Q>, matcher: fn() -> Matcher) {
-    let began = Instant::now();
-    while began.elapsed() < Duration::from_secs(10) {
+    let _ = flui_testing::try_eventually(Duration::from_secs(10), || {
         t.pump_for(Duration::from_millis(50));
-        if t.try_expect(find, matcher()).is_ok() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
+        t.try_expect(find, matcher()).ok().map(drop)
+    });
+    // Says what the window shows instead, where it never came.
     t.expect(find, matcher());
 }
 

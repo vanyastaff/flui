@@ -9,7 +9,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use flui_engine::{
@@ -25,7 +25,7 @@ use flui_engine::{
     },
     wgpu,
 };
-use flui_foundation::testing::capability::Capability;
+use flui_foundation::testing::{self, capability::Capability};
 use flui_foundation::{
     FrameEpoch, FrameStamp, ManualClock, PresentationAddress, PresentationId, SurfaceGeneration,
     UiRuntimeId,
@@ -65,16 +65,12 @@ fn poll_until_snapshot(
     sender: &RasterSender,
     slot: SlotId,
 ) -> SnapshotOutcome {
-    let deadline = Instant::now() + SNAPSHOT_MAP_DEADLINE;
     let mut answers = Vec::new();
-    while Instant::now() < deadline {
+    testing::eventually("the snapshot is answered", SNAPSHOT_MAP_DEADLINE, || {
         let _ = executor.step();
-        if sender.drain_snapshots(slot, &mut answers) > 0 {
-            return answers.remove(0);
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    panic!("snapshot did not complete within SNAPSHOT_MAP_DEADLINE");
+        sender.drain_snapshots(slot, &mut answers);
+        (!answers.is_empty()).then(|| answers.remove(0))
+    })
 }
 
 /// Copying the retained image of a presented slot answers with the exact bytes
@@ -466,24 +462,20 @@ fn an_idle_executor_completes_a_pending_map() {
     // First frame on a fresh GPU context compiles pipelines cold; allow up to
     // 10 s for the initial frame setup before measuring the idle snapshot.
     let mut outcomes = Vec::new();
-    let frame_deadline = Instant::now() + Duration::from_secs(10);
-    while outcomes.is_empty() && Instant::now() < frame_deadline {
+    testing::eventually("the frame is presented", Duration::from_secs(10), || {
         sender.drain_outcomes(slot, &mut outcomes);
-        std::thread::sleep(Duration::from_millis(1));
-    }
+        (!outcomes.is_empty()).then_some(())
+    });
     assert_eq!(outcomes.len(), 1, "frame presented");
 
     // Executor is now idle with no frames owed. Request a 1920x1080 snapshot.
-    let started = Instant::now();
     let t = ticket(1);
     sender.snapshot(slot, t, None).expect("snapshot accepted");
     let mut answers = Vec::new();
-    while answers.is_empty() && started.elapsed() < SNAPSHOT_MAP_DEADLINE {
+    testing::eventually("the snapshot is answered", SNAPSHOT_MAP_DEADLINE, || {
         sender.drain_snapshots(slot, &mut answers);
-        if answers.is_empty() {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
+        (!answers.is_empty()).then_some(())
+    });
     assert_eq!(answers.len(), 1, "idle executor must complete pending map");
     let SnapshotAnswer::Pixels(pixels) = &answers[0].answer else {
         panic!("expected pixels, got {:?}", answers[0].answer);

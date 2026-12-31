@@ -1012,9 +1012,7 @@ fn parley_runs_read_back() {
     ];
     let failed: Vec<&str> = rows
         .iter()
-        .filter(|(_, row)| {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| row(&renderer))).is_err()
-        })
+        .filter(|(_, row)| flui_foundation::panic::catch(|| row(&renderer)).is_err())
         .map(|(name, _)| *name)
         .collect();
     assert!(
@@ -1412,9 +1410,7 @@ fn text_shadows_read_back() {
     ];
     let failed: Vec<&str> = rows
         .iter()
-        .filter(|(_, row)| {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| row(&renderer))).is_err()
-        })
+        .filter(|(_, row)| flui_foundation::panic::catch(|| row(&renderer)).is_err())
         .map(|(name, _)| *name)
         .collect();
     assert!(

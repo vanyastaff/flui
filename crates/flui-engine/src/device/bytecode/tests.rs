@@ -135,6 +135,10 @@ fn threads_that_ask_for_one_stage_compile_it_once() {
     let counted = Arc::clone(&times);
     let run = Bytecode::empty(Compiler::new("a slow one", move |hlsl| {
         counted.fetch_add(1, Ordering::Relaxed);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: the others are to be waiting by then, and nothing tells of a parked thread"
+        )]
         std::thread::sleep(std::time::Duration::from_millis(20));
         Ok(hlsl.source.as_bytes().into())
     }));

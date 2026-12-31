@@ -343,9 +343,9 @@ fn an_unwound_frame_keys_nothing() {
     assert!(draw(&mut context, slot, &mut frame, &scene, FULL) > 0);
     context.panic_in_next_frame();
     frame = frame_after(frame);
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let unwound = flui_foundation::panic::catch(|| {
         context.render(slot, frame, &scene, FULL, TrackTime::REST)
-    }));
+    });
     assert!(unwound.is_err(), "the injected panic unwinds the frame");
     assert_eq!(
         context.kept_scene_images(slot),
@@ -700,9 +700,9 @@ fn a_torn_painter_leaves_the_kept_images_counted_and_reclaimable() {
     keep(&mut context, slot, &mut frame, &scene);
     context.panic_in_next_frame();
     frame = frame_after(frame);
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let unwound = flui_foundation::panic::catch(|| {
         context.render(slot, frame, &scene, FULL, TrackTime::REST)
-    }));
+    });
     assert!(unwound.is_err(), "the injected panic unwinds the frame");
     assert!(context.painter.is_none(), "the unwind tore the painter");
     assert_eq!(
@@ -884,9 +884,9 @@ fn a_detached_slots_images_retire_through_the_ledger() {
     keep(&mut context, slot, &mut frame, &scenes[0]);
     context.panic_in_next_frame();
     frame = frame_after(frame);
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let unwound = flui_foundation::panic::catch(|| {
         context.render(slot, frame, &scenes[0], FULL, TrackTime::REST)
-    }));
+    });
     assert!(unwound.is_err(), "the injected panic unwinds the frame");
     // Work the device has not finished may still read the image.
     context

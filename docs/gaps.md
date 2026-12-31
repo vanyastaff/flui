@@ -1529,5 +1529,5 @@ What ADR-0511's pages of tiles leave open:
 
 > **Environments:** all · **Who it hurts:** Contributors: a sleep or a hand-written `catch_unwind` in a test of these crates is not refused, so tests that fail at times keep coming · **Parity:** none (test infrastructure)
 
-- One allowance of `clippy::disallowed_methods` hides every entry of `clippy.toml` in the tests of `flui`, `flui-app`, `flui-cli`, `flui-devtools`, `flui-driver`, `flui-engine`, `flui-hot-reload`, `flui-inspector`, `flui-native`, `flui-system` and `flui-testing` ([ADR-0634](adr/ADR-0634-the-bans-of-clippy-toml-hold-in-tests-too-and-a-sleep-is-one-of-them.md) §3). For `flui-driver`, `flui-inspector` and `flui-system` it covers `tests/main.rs` alone. `git grep 'ADR-0634 §3'` names the roots.
+- One allowance of `clippy::disallowed_methods` hides every entry of `clippy.toml` in the tests of `flui-app`, `flui-cli`, `flui-driver`, `flui-native` and `flui-system` ([ADR-0634](adr/ADR-0634-the-bans-of-clippy-toml-hold-in-tests-too-and-a-sleep-is-one-of-them.md) §3). For `flui-driver` and `flui-system` it covers `tests/main.rs` alone. `git grep 'ADR-0634 §3'` names the roots.
 - A crate leaves the list with the change that removes its allowances. The entry closes with the last one.

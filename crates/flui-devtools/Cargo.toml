@@ -93,6 +93,8 @@ inspector = ["dep:flui-sdk", "dep:tracing", "dep:rustc-hash"]
 full = ["profiling", "timeline", "inspector"]
 
 [dev-dependencies]
+# `panic::catch` and `testing::eventually`.
+flui-foundation = { workspace = true, features = ["testing"] }
 # `log_capture::disarm_interest_cache`, which this crate's tracing-capturing
 # tests call so a sibling test cannot poison their callsites' cached interest,
 # and the headless UI runtime the end-to-end tests drive real frames through.
@@ -122,7 +124,6 @@ criterion = { workspace = true }
 [target.'cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))'.dev-dependencies]
 flui-app = { workspace = true, features = ["testing"] }
 flui-engine = { workspace = true, features = ["testing"] }
-flui-foundation = { workspace = true, features = ["testing"] }
 flui-layer = { workspace = true }
 flui-painting = { workspace = true }
 flui-runtime = { workspace = true, features = ["testing"] }

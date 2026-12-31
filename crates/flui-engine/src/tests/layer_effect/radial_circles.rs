@@ -237,7 +237,7 @@ pub(super) fn radial_refusal_and_next_frame(renderer: &HeadlessRenderer) {
     let mut failed = Vec::new();
     for (index, shader) in inputs.into_iter().enumerate() {
         for mode in [BlendMode::SrcOver, BlendMode::Darken] {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let outcome = flui_foundation::panic::catch(|| {
                 let mut canvas = Canvas::new();
                 canvas.draw_rect(
                     Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
@@ -259,7 +259,7 @@ pub(super) fn radial_refusal_and_next_frame(renderer: &HeadlessRenderer) {
                 expect_pixel(&frame, (24, 24), [255; 4]);
                 expect_pixel(&frame, (56, 56), [0, 255, 0, 255]);
                 expect_pixel(&capture(renderer, &healthy), (24, 24), [0, 255, 0, 255]);
-            }));
+            });
             if outcome.is_err() {
                 failed.push((index, mode));
             }

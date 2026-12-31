@@ -3,7 +3,6 @@
 //! and the UI runtime keeps producing frames once the cause is gone.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -103,10 +102,10 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
 fn a_contained_frame_failure_is_raised_after_the_pump() {
     let (mut ui_runtime, _armed) = tripwire_ui_runtime(true);
 
-    let raised = catch_unwind(AssertUnwindSafe(|| ui_runtime.pump(Duration::ZERO)))
+    let raised = flui_foundation::panic::catch(|| ui_runtime.pump(Duration::ZERO))
         .expect_err("the contained frame failure must be raised");
 
-    let text = panic_text(&*raised);
+    let text = panic_text(raised.payload());
     assert!(
         text.contains("frame segment panicked in Scene"),
         "the raised panic carries the ui_runtime's segment report, got {text:?}"
@@ -126,7 +125,7 @@ fn a_contained_frame_failure_is_raised_after_the_pump() {
 #[test]
 fn the_ui_runtime_makes_progress_after_a_raised_failure() {
     let (mut ui_runtime, armed) = tripwire_ui_runtime(true);
-    let _ = catch_unwind(AssertUnwindSafe(|| ui_runtime.pump(Duration::ZERO)))
+    let _ = flui_foundation::panic::catch(|| ui_runtime.pump(Duration::ZERO))
         .expect_err("the armed tripwire fails the first frame");
 
     armed.set(false);
@@ -189,10 +188,10 @@ fn an_incomplete_frame_retains_callbacks_until_repair_and_recovers_after_their_u
         })
         .expect("the presentation's completion lane is alive");
 
-    let raised = catch_unwind(AssertUnwindSafe(|| ui_runtime.pump(Duration::ZERO)))
+    let raised = flui_foundation::panic::catch(|| ui_runtime.pump(Duration::ZERO))
         .expect_err("the incomplete pump raises its frame failure");
 
-    let text = panic_text(&*raised);
+    let text = panic_text(raised.payload());
     assert!(
         text.contains("frame segment panicked in Scene"),
         "the incomplete pump's failure is raised, got {text:?}"
@@ -205,9 +204,9 @@ fn an_incomplete_frame_retains_callbacks_until_repair_and_recovers_after_their_u
     assert_eq!(ui_runtime.sink().submits(), 0);
 
     armed.set(false);
-    let raised = catch_unwind(AssertUnwindSafe(|| ui_runtime.pump_next_frame()))
+    let raised = flui_foundation::panic::catch(|| ui_runtime.pump_next_frame())
         .expect_err("repair delivers the retained callback's own failure");
-    assert_eq!(panic_text(&*raised), "post-frame callback panicked");
+    assert_eq!(panic_text(raised.payload()), "post-frame callback panicked");
     assert_eq!(invocations.load(Ordering::SeqCst), 1);
     assert_eq!(ui_runtime.sink().submits(), 1);
     let _ = assert_progress_after_unwind(&mut ui_runtime);
@@ -226,10 +225,10 @@ fn an_uncontained_unwind_is_raised_as_itself() {
     schedule_post_frame_panic(&ui_runtime);
     ui_runtime.request_frame();
 
-    let raised = catch_unwind(AssertUnwindSafe(|| ui_runtime.pump(Duration::ZERO)))
+    let raised = flui_foundation::panic::catch(|| ui_runtime.pump(Duration::ZERO))
         .expect_err("the post-frame panic unwinds out of the pump");
 
-    assert_eq!(panic_text(&*raised), "post-frame callback panicked");
+    assert_eq!(panic_text(raised.payload()), "post-frame callback panicked");
     let _outcome = assert_progress_after_unwind(&mut ui_runtime);
 }
 
@@ -379,7 +378,7 @@ fn a_primary_window_that_breaks_as_it_goes_is_told_past_the_windows_left() {
         let turn = || {
             let _ = host.pump_past_failures(Duration::ZERO);
         };
-        catch_unwind(AssertUnwindSafe(turn)).is_err()
+        flui_foundation::panic::catch(turn).is_err()
     };
     assert!(
         !breaks_as_it_closes(1),
@@ -811,7 +810,7 @@ fn tripwire_on_display(period: Duration) -> (HeadlessHost, Rc<Cell<bool>>) {
 /// Pump `host` once after `wait` and report whether the pump raised a dropped
 /// frame: whether a frame was attempted and failed.
 fn attempt_after(host: &mut HeadlessHost, wait: Duration) -> bool {
-    catch_unwind(AssertUnwindSafe(|| host.pump(wait))).is_err()
+    flui_foundation::panic::catch(|| host.pump(wait)).is_err()
 }
 
 /// With no input, sleep until each wake the UI runtime arms and pump, as a
@@ -1341,12 +1340,10 @@ fn an_unshown_frame_is_recovered_as_its_reason_says() {
         host.attach(&flui_widgets::SizedBox::new(10.0, 10.0))
             .expect("a fresh host has no root");
         host.leave_unshown(1, how);
-        let first = catch_unwind(AssertUnwindSafe(|| host.pump(Duration::ZERO)));
+        let first = flui_foundation::panic::catch(|| host.pump(Duration::ZERO));
         let raised = first.err().map(|payload| {
-            let text = flui_foundation::panic::payload_text(payload.as_ref())
-                .unwrap_or_default()
-                .to_owned();
-            flui_foundation::panic::discard_payload(payload);
+            let text = payload.text().unwrap_or_default().to_owned();
+            drop(payload);
             text
         });
         match (dropped, &raised) {
@@ -1556,11 +1553,11 @@ fn a_dispatch_resumes_the_runtimes_raise_of_its_handler_and_verdict_panics() {
         assert_eq!(accepted.get(), 0, "the lone verdict waits for the flush");
 
         let down = pointer_down(Offset::new(4.0, 6.0), PointerKind::Touch).expect("finite down");
-        let result = catch_unwind(AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             host.dispatch(PlatformInput::Pointer(down));
-        }));
+        });
 
-        let text = result.err().map(|payload| panic_text(&*payload));
+        let text = result.err().map(|payload| panic_text(payload.payload()));
         assert_eq!(
             text.as_deref(),
             raised,
@@ -1647,10 +1644,10 @@ fn dispatch_contact_move(
     }
 
     let moved = pointer_move(at, PointerKind::Touch).expect("finite move");
-    let result = catch_unwind(AssertUnwindSafe(|| {
+    let result = flui_foundation::panic::catch(|| {
         host.dispatch(PlatformInput::Pointer(moved));
-    }));
-    let text = result.err().map(|payload| panic_text(&*payload));
+    });
+    let text = result.err().map(|payload| panic_text(payload.payload()));
     (text, moves.get(), accepted.get())
 }
 

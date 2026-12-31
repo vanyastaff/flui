@@ -863,17 +863,12 @@ pub(crate) fn a_scroll_view_is_an_item_of_each_scrolling_host() {
 /// panic names the caller's line, not a later frame.
 pub(crate) fn a_list_view_refuses_an_unusable_extent_where_it_is_created() {
     fn refusal(make: impl FnOnce()) -> Option<String> {
-        let payload = flui_foundation::panic::catch(make).err()?;
-        payload
-            .payload()
-            .downcast_ref::<String>()
-            .cloned()
-            .or_else(|| {
-                payload
-                    .payload()
-                    .downcast_ref::<&str>()
-                    .map(|s| (*s).to_owned())
-            })
+        Some(
+            flui_foundation::panic::catch(make)
+                .err()?
+                .text()?
+                .to_owned(),
+        )
     }
     for extent in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         let fixed = refusal(|| drop(ListView::new(extent, Vec::<BoxedView>::new())));

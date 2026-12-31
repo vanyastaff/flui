@@ -169,7 +169,7 @@ pub(crate) fn replacing_a_hero_navigator_retires_routes_after_attachment() {
             if fails {
                 let failure = result.expect_err("authored retirement failure propagates");
                 assert_eq!(
-                    failure.payload().downcast_ref::<&str>().copied(),
+                    failure.text(),
                     Some("outgoing Hero navigator capture failed")
                 );
             } else {

@@ -3,11 +3,9 @@
 //! strict `Find<One>` holds only of one element, and the reads answer from the published tree.
 
 use std::cell::Cell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_foundation::panic::payload_text;
 use flui_interaction::pointer::HitTestBehavior;
 use flui_platform::TargetPlatform;
 use flui_protocol::input::{Direction, TypeMode};
@@ -181,11 +179,11 @@ fn a_secondary_tap_has_no_semantic_form() {
     assert_eq!(diagnosis.verb, "secondary_tap");
     assert_eq!(clicks.get(), 0, "nothing reached the element");
 
-    let payload = catch_unwind(AssertUnwindSafe(|| {
+    let payload = flui_foundation::panic::catch(|| {
         t.with(semantic()).secondary_tap(&find::text("Note"));
-    }))
+    })
     .expect_err("the panicking form raises the refusal");
-    let message = payload_text(&*payload).unwrap_or_default().to_owned();
+    let message = payload.text().unwrap_or_default().to_owned();
     assert!(message.contains("`secondary_tap`"), "{message}");
     assert_eq!(clicks.get(), 0);
 }
@@ -643,16 +641,16 @@ fn settle_names_a_repeating_animation_and_freeze_at_holds_its_frame() {
 fn checks_raise_every_soft_failure_once_the_body_returns() {
     let mut t = catalog();
     let reached = Cell::new(false);
-    let payload = catch_unwind(AssertUnwindSafe(|| {
+    let payload = flui_foundation::panic::catch(|| {
         t.checks(|c| {
             c.expect(&find::text("Missing"), matcher::exists());
             c.expect(&find::text("Once"), matcher::exists());
             c.expect(&find::text("Absent"), matcher::exists());
             reached.set(true);
         });
-    }))
+    })
     .expect_err("the soft failures are raised");
-    let message = payload_text(&*payload).unwrap_or_default().to_owned();
+    let message = payload.text().unwrap_or_default().to_owned();
     assert!(reached.get(), "a soft failure does not stop the body");
     assert!(
         message.contains("2 soft failure(s)")

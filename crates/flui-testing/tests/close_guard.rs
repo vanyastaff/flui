@@ -218,7 +218,7 @@ pub(crate) fn a_panicking_close_reaches_the_test_once_every_due_close_is_done() 
     failing.holds.borrow_mut().clear();
     other.holds.borrow_mut().clear();
 
-    let turn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| host.pump(Duration::ZERO)));
+    let turn = flui_foundation::panic::catch(|| host.pump(Duration::ZERO));
     assert!(turn.is_err(), "the observer's panic reaches the test");
     assert!(host.is_closed(first));
     assert!(
@@ -242,7 +242,7 @@ pub(crate) fn a_held_program_close_is_consent_to_a_quit_and_closes_nothing() {
         "the program's close closes nothing alone"
     );
     // The first window's observer fails as the host's drop detaches it.
-    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(host)));
+    let dropped = flui_foundation::panic::catch(|| drop(host));
     assert!(dropped.is_err());
 }
 
@@ -587,15 +587,14 @@ pub(crate) fn a_session_end_steps_panic_is_kept_before_the_host_logs_it() {
     let _ = host.pump(Duration::ZERO);
 
     let query = tracing::subscriber::with_default(FailsOnTurnEvents, || {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            host.end_session(SessionEndPhase::Query)
-        }))
+        flui_foundation::panic::catch(|| host.end_session(SessionEndPhase::Query))
     });
     let raised = query.expect_err("the step's panic is raised after the query");
     let message = raised
+        .payload()
         .downcast_ref::<String>()
         .map(String::as_str)
-        .or_else(|| raised.downcast_ref::<&str>().copied())
+        .or_else(|| raised.payload().downcast_ref::<&str>().copied())
         .expect("the panics carry a message");
     assert!(
         message.contains("a subscriber fails at the session-end query"),
@@ -678,10 +677,11 @@ impl CloseHost for Headless {
 
 impl ClosingApp for HeadlessApp {
     fn turn(&mut self) -> Option<Box<dyn std::any::Any + Send>> {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             let _ = self.host.pump(Duration::ZERO);
-        }))
+        })
         .err()
+        .map(flui_foundation::panic::CaughtPanic::into_payload)
     }
 
     fn turns_to_quit(&self) -> usize {

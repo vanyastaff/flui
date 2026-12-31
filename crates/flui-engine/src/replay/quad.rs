@@ -135,6 +135,10 @@ mod tests {
                 return vec4<f32>(part / 255.0, 0.0, 0.0);
             }";
         let text = crate::shaders::RECT_INSTANCED_UNCLIPPED.wgsl() + counted;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0513 §1: the test draws with a pipeline of its own"
+        )]
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
             source: wgpu::ShaderSource::Wgsl(text),
@@ -144,6 +148,10 @@ mod tests {
             dst_factor: wgpu::BlendFactor::One,
             operation: wgpu::BlendOperation::Add,
         };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0513 §1: the test draws with a pipeline of its own"
+        )]
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: None,
             layout: None,

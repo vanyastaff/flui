@@ -257,6 +257,10 @@ impl flui_platform::SurfaceTarget for BlockingSurface {
         _: Option<flui_foundation::FrameStamp>,
         _: flui_platform::SwapChainStatistics,
     ) {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: the fault is a notify that blocks, longer than the contract allows"
+        )]
         std::thread::sleep(std::time::Duration::from_secs(3));
     }
 

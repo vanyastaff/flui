@@ -519,10 +519,10 @@ mod tests {
     fn a_frame_that_unwinds_loses_no_texture() {
         const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
         let mut pool = TexturePool::with_capacity(crate::tests::support::noop_device(), 8);
-        let frame = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let frame = flui_foundation::panic::catch(|| {
             let _content = pool.acquire(64, 64, FORMAT);
             panic!("the frame");
-        }));
+        });
         assert!(frame.is_err());
         let memory = MemoryLedger::default().measure(&mut [&mut pool]);
         assert_eq!((memory.pinned, memory.transient), (0, 64 * 64 * 4));

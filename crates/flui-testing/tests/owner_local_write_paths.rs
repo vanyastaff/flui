@@ -6,7 +6,6 @@
 //! outer callback with the writes before it still applied.
 
 use flui_view::LifecycleContext;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use flui_view::__runtime::BuildOwner;
 use flui_view::SignalWriteExt;
@@ -44,7 +43,7 @@ pub(crate) fn nested_write_panics_inside_an_event_ctx() {
     let a = graph.signal(0u32);
     let b = graph.signal(0u32);
 
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         source.write(|outer| {
             a.set(outer, 1).expect("outer write");
             source.write(|inner| {
@@ -52,11 +51,11 @@ pub(crate) fn nested_write_panics_inside_an_event_ctx() {
                 panic!("nested callback failure");
             });
         });
-    }))
+    })
     .expect_err("the nested panic reaches the outer callback");
 
     assert_eq!(
-        flui_foundation::panic::payload_text(&*failure),
+        failure.text(),
         Some("nested callback failure"),
         "the nested panic is the outer callback's first panic"
     );

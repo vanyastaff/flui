@@ -3,13 +3,11 @@
 //! §7 says, losing no failure.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{AnimationController, DrivenController, RepeatMode};
 use flui_foundation::geometry::Size;
-use flui_foundation::panic::payload_text;
 use flui_interaction::focus::KeyEventResult;
 use flui_platform::input::keyboard::{Key, KeyEvent, KeyPress, KeyState, Modifiers};
 use flui_protocol::client::{Connection as _, EndChecks};
@@ -227,9 +225,9 @@ fn a_caught_panic_then_drop_skips_the_end_checks() {
         let mut t = Tester::mount(LeftTicking {
             kept: Rc::clone(&kept),
         });
-        let caught = catch_unwind(AssertUnwindSafe(|| t.read(&find::text("Missing"))));
+        let caught = flui_foundation::panic::catch(|| t.read(&find::text("Missing")));
         let payload = caught.expect_err("a read of a missing text raises");
-        let message = payload_text(&*payload).expect("a raised error panics with its text");
+        let message = payload.text().expect("a raised error panics with its text");
         assert!(
             message.contains("Missing"),
             "the panic is the failure: {message}"
@@ -472,16 +470,16 @@ fn the_end_reads_the_ledger_after_the_root_is_unmounted() {
 fn a_test_that_panics_with_a_live_tester_keeps_its_own_failure() {
     let (message, skipped, unpassed) = std::thread::spawn(|| {
         let (caught, log) = capture(|| {
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 let kept = Rc::new(RefCell::new(Vec::new()));
                 let _t = Tester::mount(LeftTicking {
                     kept: Rc::clone(&kept),
                 });
                 panic!("the body's own failure");
-            }))
+            })
         });
         let payload = caught.expect_err("the body panics");
-        let message = payload_text(&*payload).unwrap_or_default().to_owned();
+        let message = payload.text().unwrap_or_default().to_owned();
         (message, skipped_because(&log), unpassed_checks(&log))
     })
     .join()
@@ -590,12 +588,12 @@ fn an_ambiguous_read_counts_every_match_and_names_ten() {
 fn finish_unchecked_writes_a_soft_failure_left_unraised() {
     let ((), log) = capture(|| {
         let mut t = Tester::mount(Text::new("Shown"));
-        let caught = catch_unwind(AssertUnwindSafe(|| {
+        let caught = flui_foundation::panic::catch(|| {
             t.checks(|c| {
                 c.expect(&find::text("Missing"), matcher::exists());
                 panic!("the body fails after a soft failure");
             });
-        }));
+        });
         assert!(caught.is_err());
         t.finish_unchecked("the body's panic is the failure under test");
     });
@@ -664,10 +662,10 @@ fn a_panic_as_the_root_unmounts_still_releases_and_keeps_the_audit() {
             )),
         )));
         t.perform(&shift_down());
-        catch_unwind(AssertUnwindSafe(move || t.try_finish()))
+        flui_foundation::panic::catch(move || t.try_finish())
     });
     let payload = caught.expect_err("the drop's panic fails the end");
-    let message = payload_text(&*payload).unwrap_or_default().to_owned();
+    let message = payload.text().unwrap_or_default().to_owned();
     assert!(message.contains("a drop failed"), "{message}");
     assert_eq!(
         *heard.borrow(),
@@ -777,7 +775,7 @@ fn a_panic_while_the_end_settles_still_unmounts_and_is_the_failure_raised() {
             fail: fail.clone(),
             disposed: Rc::clone(&disposed),
         };
-        let caught = catch_unwind(AssertUnwindSafe(|| {
+        let caught = flui_foundation::panic::catch(|| {
             if observed {
                 let t = Tester::mount(view);
                 fail.set(true);
@@ -787,9 +785,9 @@ fn a_panic_while_the_end_settles_still_unmounts_and_is_the_failure_raised() {
                 fail.set(true);
                 t.finish();
             }
-        }));
+        });
         let payload = caught.expect_err("the settle's frame panics");
-        let message = payload_text(&*payload).unwrap_or_default().to_owned();
+        let message = payload.text().unwrap_or_default().to_owned();
         let disposed = disposed.get();
         assert!(
             message.contains("panicked in paint: the painter panics"),
@@ -1022,9 +1020,9 @@ fn a_panic_in_the_replacing_frame_is_the_failure_and_poisons_the_tester() {
     for (row, mounted, replacement, step, failure, step_name) in rows {
         let ((), log) = capture(|| {
             let mut t = Tester::mount(mounted());
-            let caught = catch_unwind(AssertUnwindSafe(|| step(&mut t, replacement())));
+            let caught = flui_foundation::panic::catch(|| step(&mut t, replacement()));
             let payload = caught.expect_err("the replacing frame panics");
-            let message = payload_text(&*payload).unwrap_or_default().to_owned();
+            let message = payload.text().unwrap_or_default().to_owned();
             assert!(
                 message.contains(failure),
                 "{row}: the application's panic is the failure: {message}"
@@ -1309,11 +1307,11 @@ impl ViewState<PanicsOnLifecycle> for PanicsOnLifecycleState {
 fn a_panic_in_a_platform_write_is_the_failure_and_poisons_the_tester() {
     let ((), log) = capture(|| {
         let mut t = Tester::mount(PanicsOnLifecycle);
-        let caught = catch_unwind(AssertUnwindSafe(|| {
+        let caught = flui_foundation::panic::catch(|| {
             t.platform().set_window_focused(false);
-        }));
+        });
         let payload = caught.expect_err("the listener panics inside the write");
-        let message = payload_text(&*payload).unwrap_or_default().to_owned();
+        let message = payload.text().unwrap_or_default().to_owned();
         assert!(
             message.contains("a lifecycle listener failed"),
             "the listener's panic is the failure: {message}"
@@ -1357,9 +1355,9 @@ fn a_platform_write_after_the_end_fails_and_names_the_step() {
                 .connection_mut()
                 .finish(&flui_protocol::client::EndChecks::default());
             assert!(unpassed.is_empty(), "{verb}: {unpassed:?}");
-            let caught = catch_unwind(AssertUnwindSafe(|| write(&mut t)));
+            let caught = flui_foundation::panic::catch(|| write(&mut t));
             let payload = caught.expect_err("a write after the end fails");
-            let message = payload_text(&*payload).unwrap_or_default().to_owned();
+            let message = payload.text().unwrap_or_default().to_owned();
             assert!(
                 message.contains("the test has ended") && message.contains(verb),
                 "{verb}: the failure names the end and the step: {message}"
@@ -1910,7 +1908,7 @@ fn an_audit_failure_counts_the_findings_its_report_does_not_list() {
         );
     };
     for room in 0..starts + headline.len() {
-        let written = catch_unwind(AssertUnwindSafe(|| write!(Bounded(room), "{failed}")));
+        let written = flui_foundation::panic::catch(|| write!(Bounded(room), "{failed}"));
         assert!(
             matches!(written, Ok(Err(std::fmt::Error))),
             "a sink with room for {room} bytes refuses the rest, and the message says so"
@@ -1940,9 +1938,9 @@ fn a_refused_semantics_action_raises_and_an_audit_after_the_end_is_an_error() {
     for (verb, ask) in rows {
         let clicks = Rc::new(Cell::new(0_u32));
         let mut t = Tester::mount(counting_button("Save", (80.0, 48.0), &clicks));
-        let caught = catch_unwind(AssertUnwindSafe(|| ask(&mut t)));
+        let caught = flui_foundation::panic::catch(|| ask(&mut t));
         let payload = caught.expect_err("a button offers neither");
-        let message = payload_text(&*payload).unwrap_or_default().to_owned();
+        let message = payload.text().unwrap_or_default().to_owned();
         assert!(
             message.contains("the window answered"),
             "{verb}: the refusal is the failure: {message}"

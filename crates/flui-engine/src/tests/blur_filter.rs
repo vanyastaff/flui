@@ -49,7 +49,7 @@ mod gpu_tests {
         ];
         let mut failures = Vec::new();
         for (name, filter) in cases {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let result = flui_foundation::panic::catch(|| {
                 let picture = |x, color| {
                     let mut canvas = Canvas::new();
                     canvas.draw_rect(Rect::from_xywh(x, 16.0, 12.0, 32.0), &Paint::fill(color));
@@ -95,7 +95,7 @@ mod gpu_tests {
                     after[0] < 16 && after[1] > 240,
                     "last sibling vanished: {after:?}"
                 );
-            }));
+            });
             if result.is_err() {
                 failures.push(name);
             }

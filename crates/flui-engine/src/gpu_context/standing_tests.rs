@@ -92,8 +92,7 @@ impl Standing {
     /// A frame that ends in a panic before its submission.
     fn unwinds(&mut self, scene: &Scene) {
         self.context.panic_in_next_frame();
-        let unwound =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.draw(scene, WHOLE).0));
+        let unwound = flui_foundation::panic::catch(|| self.draw(scene, WHOLE).0);
         assert!(!matches!(unwound, Ok(Ok(PresentOutcome::Presented))));
     }
 

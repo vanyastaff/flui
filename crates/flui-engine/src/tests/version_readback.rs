@@ -242,13 +242,7 @@ fn a_raster_panic_renders_the_next_frame_in_full() {
     apply(&mut capture, damage);
     capture.panic_after_next_record();
     let scene = Scene::from_version(row.version());
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the test holds the raster frame's own panic"
-    )]
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        capture.render_scene(&scene)
-    }));
+    let unwound = flui_foundation::panic::catch(|| capture.render_scene(&scene));
     assert!(unwound.is_err(), "the injected panic unwinds the frame");
 
     // Box 3 alone is damaged now; box 1's colour was never shown.

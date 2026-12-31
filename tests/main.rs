@@ -8,22 +8,15 @@
 //! adapter its `goldens.toml` names, ADR-0400 §6) are
 //! targets of their own.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
-
 /// Runs every named row of `family`, even after one fails, then panics once
 /// naming each failed row with its message. A failed row's payload is
 /// discarded under containment (ADR-0281).
 pub(crate) fn run_rows(family: &str, rows: &[(&str, fn())]) {
     let mut failures = Vec::new();
     for &(name, row) in rows {
-        if let Err(payload) = std::panic::catch_unwind(row) {
-            let message = flui_foundation::panic::payload_text(&*payload)
-                .unwrap_or("<non-string panic payload>");
+        if let Err(caught) = flui_foundation::panic::catch(row) {
+            let message = caught.text().unwrap_or("<non-string panic payload>");
             failures.push(format!("  {name}: {message}"));
-            flui_foundation::panic::discard_payload(payload);
         }
     }
     assert!(

@@ -2,11 +2,9 @@
 //! the frame is presented, and the test fails at its next pump, verb or end unless it takes the
 //! report with `take_destructor_panics`, on the headless host and the scenario tester alike.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_foundation::panic::payload_text;
 use flui_testing::host::{DestructorPanicSeen, HeadlessHost, HeadlessWindow};
 use flui_testing::scenario::Tester;
 use flui_testing::widgets::SharedSignal;
@@ -67,10 +65,10 @@ impl ViewState<Toggle> for ToggleState {
 
 /// Runs `test`, which either took the report or is failed by it.
 fn judge(row: &str, takes: bool, test: impl FnOnce()) {
-    match catch_unwind(AssertUnwindSafe(test)) {
+    match flui_foundation::panic::catch(test) {
         Ok(()) => assert!(takes, "{row}: the panic no test took is raised"),
         Err(payload) => {
-            let text = payload_text(&*payload).unwrap_or_default();
+            let text = payload.text().unwrap_or_default();
             assert!(
                 !takes && text.contains("Failing") && text.contains("the view's destructor fails"),
                 "{row}, takes {takes}: {text}"

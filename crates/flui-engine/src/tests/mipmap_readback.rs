@@ -419,6 +419,10 @@ fn a_generated_level_is_the_area_mean_of_the_one_before() {
             let copied = make([across, down], 1);
             let mut copy =
                 device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the test makes the levels itself, outside a frame whose copies are counted"
+            )]
             copy.copy_texture_to_texture(
                 wgpu::TexelCopyTextureInfo {
                     mip_level: level,

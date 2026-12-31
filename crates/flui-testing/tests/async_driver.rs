@@ -2,7 +2,6 @@
 //! frame, and owns them: its teardown retires them.
 
 use std::cell::RefCell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -188,10 +187,10 @@ fn late_completion_after_an_ordinary_teardown() {
 /// first failure.
 fn late_completion_after_a_teardown_that_panics() {
     let (laid, view) = mount_task_owner(true);
-    let teardown = catch_unwind(AssertUnwindSafe(move || drop(laid)));
+    let teardown = flui_foundation::panic::catch(move || drop(laid));
     let payload = teardown.expect_err("the destructor panic reaches the ui_runtime's owner");
     assert_eq!(
-        payload.downcast_ref::<&str>().copied(),
+        payload.payload().downcast_ref::<&str>().copied(),
         Some("state drop probe"),
         "the first failure stays authoritative"
     );

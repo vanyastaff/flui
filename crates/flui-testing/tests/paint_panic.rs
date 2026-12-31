@@ -2,11 +2,9 @@
 //! with the object's box filled, and the test fails at its next pump, verb or end unless it takes
 //! the report with `take_paint_panics`, on the headless host and the scenario tester alike.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
 use flui_foundation::geometry::Size;
-use flui_foundation::panic::payload_text;
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::scenario::{Tester, find, matcher};
@@ -59,9 +57,9 @@ impl ViewState<Beside> for BesideState {
     }
 }
 
-fn raised_text(caught: std::thread::Result<()>) -> String {
+fn raised_text(caught: Result<(), flui_foundation::panic::CaughtPanic>) -> String {
     let payload = caught.expect_err("the paint panic the test did not take is raised");
-    payload_text(&*payload).unwrap_or_default().to_owned()
+    payload.text().unwrap_or_default().to_owned()
 }
 
 /// The frame of a paint panic is presented and its report kept: the host's next pump raises it
@@ -92,9 +90,9 @@ fn a_paint_panic_fails_the_test_unless_taken() {
             assert_eq!(panic.message, "the painter panics");
             let _ = host.pump(Duration::ZERO);
         } else {
-            let text = raised_text(catch_unwind(AssertUnwindSafe(|| {
+            let text = raised_text(flui_foundation::panic::catch(|| {
                 let _ = host.pump(Duration::ZERO);
-            })));
+            }));
             assert!(
                 text.contains("RenderCustomPaint") && text.contains("the painter panics"),
                 "host: the raise names the render object and its panic: {text}"
@@ -103,7 +101,7 @@ fn a_paint_panic_fails_the_test_unless_taken() {
     }
 
     for takes in [false, true] {
-        let caught = catch_unwind(AssertUnwindSafe(|| {
+        let caught = flui_foundation::panic::catch(|| {
             let mut t = Tester::mount(Beside {
                 number: SharedSignal::new(0),
             });
@@ -112,7 +110,7 @@ fn a_paint_panic_fails_the_test_unless_taken() {
                 assert_eq!(taken.len(), 1, "tester: one report, got {taken:?}");
             }
             t.finish();
-        }));
+        });
         if takes {
             assert!(caught.is_ok(), "tester: a taken report is not raised");
         } else {
@@ -184,7 +182,7 @@ fn every_tester_verb_raises_an_untaken_paint_panic() {
         let mut t = Tester::mount(Beside {
             number: SharedSignal::new(0),
         });
-        let text = raised_text(catch_unwind(AssertUnwindSafe(|| verb(&mut t))));
+        let text = raised_text(flui_foundation::panic::catch(|| verb(&mut t)));
         assert!(
             text.contains("RenderCustomPaint") && text.contains("the painter panics"),
             "{row}: the verb raises the report: {text}"
@@ -222,9 +220,9 @@ fn a_frame_past_the_report_bound_keeps_sixteen_and_counts_the_rest() {
             assert_eq!(host.take_paint_panics().len(), PAINT_PANIC_REPORT_BOUND);
             let _ = host.pump(Duration::ZERO);
         } else {
-            let text = raised_text(catch_unwind(AssertUnwindSafe(|| {
+            let text = raised_text(flui_foundation::panic::catch(|| {
                 let _ = host.pump(Duration::ZERO);
-            })));
+            }));
             assert!(
                 text.contains("(and 19 more render objects"),
                 "the raise counts every other report: {text}"

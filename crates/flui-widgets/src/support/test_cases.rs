@@ -8,12 +8,7 @@ pub(crate) fn run_cases(family: &str, cases: &[Case]) {
     let mut failures = Vec::new();
     for (name, case) in cases {
         if let Err(payload) = flui_foundation::panic::catch(case) {
-            let message = payload
-                .payload()
-                .downcast_ref::<String>()
-                .map(String::as_str)
-                .or_else(|| payload.payload().downcast_ref::<&str>().copied())
-                .unwrap_or("<non-string panic payload>");
+            let message = payload.text().unwrap_or("<non-string panic payload>");
             failures.push(format!("  {name}: {message}"));
         }
     }

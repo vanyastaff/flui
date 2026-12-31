@@ -51,8 +51,8 @@ fn an_artifact_change_wakes_the_host() {
         FILE,
     )
     .expect("the watcher starts");
-    std::thread::sleep(Duration::from_millis(50));
-    assert!(wakes.try_recv().is_err(), "no change, no wake");
+    let quiet = wakes.recv_timeout(Duration::from_millis(50));
+    assert!(quiet.is_err(), "no change, no wake");
     assert!(!changed.load(Ordering::Acquire), "no change is recorded");
 
     // The artifact appears after the watcher read its baseline, when no file was there.
@@ -207,7 +207,7 @@ fn panicking_render_preserves_font_reset_for_retry() {
     let path = scratch_artifact("font-reset-panic");
     let mut hook = ScenePluginHook::new(&path);
     let scene = Scene::default();
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let outcome = flui_foundation::panic::catch(|| {
         ScenePluginHook::render_loaded_scene(
             &mut hook.pending_font_reset,
             &scene,
@@ -216,7 +216,7 @@ fn panicking_render_preserves_font_reset_for_retry() {
                 panic!("render failure");
             },
         );
-    }));
+    });
     assert!(outcome.is_err());
     hook.observe_image_update(false);
     assert!(ScenePluginHook::render_loaded_scene(
@@ -263,7 +263,7 @@ fn scene_frame_reset_recovery_matrix() {
     ];
     let mut failures = Vec::new();
     for &(name, case) in cases {
-        if std::panic::catch_unwind(case).is_err() {
+        if flui_foundation::panic::catch(case).is_err() {
             failures.push(name);
         }
     }
@@ -285,7 +285,7 @@ fn a_watcher_that_panicked_is_joined_with_its_payload_contained() {
         stop: Arc::new(AtomicBool::new(false)),
         handle: Some(std::thread::spawn(|| std::panic::panic_any(PanicsOnDrop))),
     };
-    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(watcher)));
+    let dropped = flui_foundation::panic::catch(|| drop(watcher));
     assert!(dropped.is_ok(), "dropping the watcher does not panic");
 }
 

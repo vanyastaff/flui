@@ -1536,8 +1536,6 @@ mod tests {
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn a_subscriber_hears_of_a_programs_pipeline_the_cache_has() {
-        use std::panic::{AssertUnwindSafe, catch_unwind};
-
         use crate::tests::support::PanickingSubscriber;
 
         let device = crate::tests::support::noop_device();
@@ -1558,7 +1556,7 @@ mod tests {
         )
         .expect("the program is valid");
         let heard = tracing::subscriber::with_default(PanickingSubscriber, || {
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 let _pipeline = cache.fragment_program(
                     gpu,
                     &program,
@@ -1566,7 +1564,7 @@ mod tests {
                     ProgramGeometry::Quad,
                     ProgramUse::Paint,
                 );
-            }))
+            })
         });
         assert!(heard.is_err(), "the subscriber heard of it");
         assert_eq!(cache.program_pipelines(), 1);

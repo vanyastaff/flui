@@ -8,6 +8,15 @@ use flui_devtools::{Capture, CaptureLimits, JankLine, Profiler, ProfilerConfig};
 use tracing::Dispatch;
 use tracing_subscriber::layer::SubscriberExt;
 
+/// Takes as long as the work it stands for.
+fn work_for(length: Duration) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0634: a profile times the machine's clock, so the work of a test takes real time"
+    )]
+    std::thread::sleep(length);
+}
+
 /// Runs `body` with `capture`'s layer installed on this thread.
 pub(crate) fn capturing(capture: &Capture, body: impl FnOnce()) {
     flui_testing::log_capture::disarm_interest_cache();
@@ -27,7 +36,7 @@ pub(crate) fn frame(period_us: Option<u64>, takes: Duration) {
         frame.record("period_us", period_us);
     }
     if !takes.is_zero() {
-        std::thread::sleep(takes);
+        work_for(takes);
     }
 }
 
@@ -46,7 +55,7 @@ fn frame_rate_counts_produced_frames_per_second_from_frame_starts() {
 
     capturing(&capture, || {
         for _ in 0..2 {
-            std::thread::sleep(Duration::from_millis(50));
+            work_for(Duration::from_millis(50));
             frame(None, Duration::ZERO);
         }
     });
@@ -145,7 +154,7 @@ fn a_capture_bounded_to_one_frame_keeps_the_newest() {
     capturing(&capture, || frame(None, Duration::ZERO));
     let first = capture.frames()[0].span().start();
     capturing(&capture, || {
-        std::thread::sleep(Duration::from_millis(5));
+        work_for(Duration::from_millis(5));
         frame(None, Duration::ZERO);
     });
 

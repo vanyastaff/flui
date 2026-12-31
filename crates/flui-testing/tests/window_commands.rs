@@ -2,7 +2,6 @@
 //! (`close_now`), and from cleanup without ever panicking
 //! (`close_for_cleanup`), so a test already unwinding keeps its first failure.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_native::testing::HeadlessPlatform;
@@ -34,11 +33,11 @@ impl Drop for ClosesOnDrop {
 fn a_refused_close_fails_the_test_only_where_asked_to() {
     let window = a_window_that_cannot_close();
     assert!(
-        catch_unwind(AssertUnwindSafe(|| window.close_now())).is_err(),
+        flui_foundation::panic::catch(|| window.close_now()).is_err(),
         "close_now fails the test"
     );
     assert!(
-        catch_unwind(AssertUnwindSafe(|| window.close_for_cleanup())).is_ok(),
+        flui_foundation::panic::catch(|| window.close_for_cleanup()).is_ok(),
         "close_for_cleanup logs instead"
     );
 }
@@ -47,13 +46,13 @@ fn a_refused_close_fails_the_test_only_where_asked_to() {
 /// panic a second time, which would abort the binary and lose the first
 /// failure.
 fn a_cleanup_while_unwinding_keeps_the_first_failure() {
-    let unwound = catch_unwind(AssertUnwindSafe(|| {
+    let unwound = flui_foundation::panic::catch(|| {
         let _guard = ClosesOnDrop(a_window_that_cannot_close());
         panic!("the test's own failure");
-    }));
+    });
     let payload = unwound.expect_err("the test failed");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&"the test's own failure")
     );
 }

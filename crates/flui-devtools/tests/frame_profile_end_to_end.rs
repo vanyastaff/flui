@@ -7,10 +7,6 @@
 //! runners run, and reads the profile back. If the scheduler stops opening
 //! the `frame` span, or the pipeline renames a phase span, this is the test
 //! that fails — the unit tests cannot.
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
 #![cfg(feature = "profiling")]
 
 use std::sync::Arc;
@@ -25,6 +21,15 @@ use flui_sdk::view::{RenderView, View};
 use flui_testing::widgets::{LaidOut, lay_out_animated};
 use tracing::Dispatch;
 use tracing_subscriber::layer::SubscriberExt;
+
+/// Takes as long as the work it stands for.
+fn work_for(length: Duration) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0634: a profile times the machine's clock, so the work of a test takes real time"
+    )]
+    std::thread::sleep(length);
+}
 
 /// The smallest tree that builds, lays out and paints: one render leaf.
 #[derive(Clone)]
@@ -385,7 +390,7 @@ fn retained_rendering_spans_cannot_charge_a_later_frame() {
                 "retained real {name} producer"
             );
         }
-        std::thread::sleep(original.duration() + Duration::from_millis(20));
+        work_for(original.duration() + Duration::from_millis(20));
         laid.post_frame_handle()
             .schedule(move |_| {
                 let spans = std::mem::take(&mut *retained.lock());
@@ -458,7 +463,7 @@ fn retained_sampling_spans_end_at_exit_and_do_not_charge_a_later_frame() {
             {
                 let _reentered = span.enter();
             }
-            std::thread::sleep(Duration::from_millis(20));
+            work_for(Duration::from_millis(20));
             self.1.set(started.elapsed());
             *self.0.borrow_mut() = Some(span);
             t.clamp(0.0, 1.0)
@@ -612,7 +617,7 @@ fn a_closed_sampling_span_cannot_charge_listener_work_in_the_same_frame() {
                 let _entered = span.enter();
                 // The later visit exceeds the measured first visit on any host;
                 // counting it as sampling must exceed that original envelope.
-                std::thread::sleep(envelope + Duration::from_millis(20));
+                work_for(envelope + Duration::from_millis(20));
                 delivered.set(delivered.get() + 1);
             }
         }));
@@ -670,7 +675,7 @@ fn animation_phase_names_and_inclusive_extents_are_respected() {
             let _frame = tracing::debug_span!(target: "flui.frame", "frame").entered();
             let _outer = phase_span(phase).entered();
             let _nested = phase_span(phase).entered();
-            std::thread::sleep(Duration::from_millis(20));
+            work_for(Duration::from_millis(20));
         });
         let frame = profiler.frame_stats().expect("consumer frame");
         let measured = frame.phase(phase).expect("phase extent");
@@ -722,7 +727,7 @@ fn a_guard_after_clear_updates_its_own_event() {
     timeline.record_instant("old");
     timeline.clear();
     let current = timeline.record_event("current");
-    std::thread::sleep(Duration::from_millis(1));
+    work_for(Duration::from_millis(1));
     drop(current);
     let events = timeline.events();
     assert_eq!(events.len(), 1);
@@ -780,36 +785,9 @@ fn run_reentrant_name_case(kind: &str) {
 
 #[cfg(feature = "timeline")]
 fn isolated_reentrant_name(kind: &str) {
-    use std::process::{Command, Stdio};
-    let mut child = Command::new(std::env::current_exe().expect("test executable"))
-        .args([
-            "--exact",
-            "developer_history_respects_capacity_and_clear",
-            "--nocapture",
-        ])
-        .env("FLUI_TIMELINE_NAME_CASE", kind)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn timeline consumer child");
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        if child.try_wait().expect("child status").is_some() {
-            break;
-        }
-        if std::time::Instant::now() >= deadline {
-            child.kill().expect("kill blocked child");
-            let output = child.wait_with_output().expect("reap blocked child");
-            panic!("name conversion {kind} blocked: {output:?}");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let output = child.wait_with_output().expect("consumer output");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("1 passed"),
-        "name conversion {kind} failed: {output:?}"
-    );
+    flui_foundation::testing::child::of_this_test()
+        .limit(Duration::from_secs(10))
+        .run(|| run_reentrant_name_case(kind));
 }
 
 #[cfg(feature = "timeline")]
@@ -827,11 +805,6 @@ fn completed_name_conversion_can_reenter_the_timeline() {
 
 #[test]
 fn developer_history_respects_capacity_and_clear() {
-    #[cfg(feature = "timeline")]
-    if let Ok(kind) = std::env::var("FLUI_TIMELINE_NAME_CASE") {
-        run_reentrant_name_case(&kind);
-        return;
-    }
     let cases: &[(&str, fn())] = &[
         (
             "retained_rendering_spans",
@@ -900,7 +873,9 @@ fn developer_history_respects_capacity_and_clear() {
     ];
     let mut failures = Vec::new();
     for &(name, case) in cases {
-        if std::panic::catch_unwind(case).is_err() {
+        // The child a case starts runs that case alone.
+        let row = || flui_foundation::testing::child::part(name, case);
+        if flui_foundation::panic::catch(row).is_err() {
             failures.push(name);
         }
     }
@@ -935,7 +910,7 @@ fn a_real_frame_is_judged_against_the_period_its_scheduler_reports() {
             host.attach(&Leaf).expect("the leaf attaches");
             let _mounted = host.pump(Duration::ZERO);
             host.post_frame_handle()
-                .schedule(|_| std::thread::sleep(WORK))
+                .schedule(|_| work_for(WORK))
                 .expect("frame work");
             host.request_frame();
             let _outcome = host.pump(Duration::from_millis(16));

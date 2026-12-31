@@ -1,10 +1,5 @@
 //! The engine's integration suite, through the public API.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
-
 mod executor;
 #[cfg(not(target_arch = "wasm32"))]
 mod host_device;

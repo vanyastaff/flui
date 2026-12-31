@@ -808,13 +808,7 @@ fn a_frame_not_shown_is_retried_without_recording() {
     }
     apply(&mut capture, DamageRegion::Full(FullReason::FirstFrame));
     capture.panic_after_next_record();
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the test holds the raster frame's own panic"
-    )]
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        capture.render_scene(&scene)
-    }));
+    let unwound = flui_foundation::panic::catch(|| capture.render_scene(&scene));
     assert!(unwound.is_err(), "the injected panic unwinds the frame");
     capture.render_scene(&scene).expect("the retry renders");
     let retry = drawn(&capture);

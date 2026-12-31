@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+use crate::raster_thread::{eventually, stay_quiet_for};
 use flui_engine::{
     Error, RasterExecutor, RasterSender,
     executor::{
@@ -1016,6 +1017,10 @@ fn the_raster_thread_draws_a_spring_while_the_owner_is_blocked() {
             .expect("the frame is accepted");
 
         // The owner is blocked: it sends nothing and drains nothing.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: an owner that is blocked does nothing for so long"
+        )]
         std::thread::sleep(BLOCKED);
         let end = TrackTime::now(&SystemClock);
         let sampled = backend
@@ -1083,13 +1088,6 @@ fn the_raster_thread_draws_a_spring_while_the_owner_is_blocked() {
 fn a_tick_without_room_is_asked_for_again_within_its_refresh() {
     use std::sync::atomic::AtomicBool;
 
-    let eventually = |what: &str, ready: &dyn Fn() -> bool| {
-        let started = std::time::Instant::now();
-        while !ready() {
-            assert!(started.elapsed() < Duration::from_secs(10), "never {what}");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    };
     let clock = ManualClock::new();
     let backend = ScriptedSlots::new();
     let room = Arc::new(AtomicBool::new(false));
@@ -1113,17 +1111,17 @@ fn a_tick_without_room_is_asked_for_again_within_its_refresh() {
     let _receipt = sender
         .send(frame(slot, stamp, tracked_scene(track), Some(cadence)))
         .expect("the frame is accepted");
-    eventually("drew the frame", &|| backend.renders().len() == 1);
+    eventually("drew the frame", || backend.renders().len() == 1);
 
     clock.advance(INTERVAL);
-    eventually("asked for room", &|| refused.load(Ordering::SeqCst) == 1);
+    eventually("asked for room", || refused.load(Ordering::SeqCst) == 1);
     // Several turns of the thread, which reads a clock that stands still again.
-    std::thread::sleep(INTERVAL * 5);
+    stay_quiet_for(INTERVAL * 5);
     assert_eq!(backend.tick_asks(), [INTERVAL], "once at one time");
     assert_eq!(backend.renders().len(), 1, "the tick had no room");
 
     clock.advance(INTERVAL / 4);
-    eventually("asked again", &|| refused.load(Ordering::SeqCst) == 2);
+    eventually("asked again", || refused.load(Ordering::SeqCst) == 2);
     room.store(true, Ordering::SeqCst);
     let quarter = INTERVAL / 4;
     for (later, tick, asks) in [
@@ -1132,7 +1130,7 @@ fn a_tick_without_room_is_asked_for_again_within_its_refresh() {
     ] {
         let drawn = backend.renders().len();
         clock.advance(later);
-        eventually("drew the tick", &|| backend.renders().len() == drawn + 1);
+        eventually("drew the tick", || backend.renders().len() == drawn + 1);
         let (_, at) = *backend.sampled().last().expect("a render");
         assert_eq!(at, start.saturating_add(INTERVAL * tick));
         assert_eq!(backend.tick_asks().len(), asks);
@@ -1141,9 +1139,9 @@ fn a_tick_without_room_is_asked_for_again_within_its_refresh() {
     room.store(false, Ordering::SeqCst);
     let settles = (track.settles_at()).saturating_duration_since(TrackTime::now(&clock));
     clock.advance(settles + INTERVAL);
-    eventually("drew the scene at rest", &|| backend.renders().len() == 4);
+    eventually("drew the scene at rest", || backend.renders().len() == 4);
     assert_eq!(backend.tick_asks().len(), 4, "the last tick asks nobody");
-    eventually("told the owner", &|| {
+    eventually("told the owner", || {
         sender.take_track_settled(slot).is_some()
     });
     drop(sender);
@@ -1184,13 +1182,6 @@ fn a_tick_without_room_is_asked_for_again_within_its_refresh() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_tick_with_room_ends_by_its_present_or_a_notice() {
-    let eventually = |what: &str, ready: &dyn Fn() -> bool| {
-        let started = std::time::Instant::now();
-        while !ready() {
-            assert!(started.elapsed() < Duration::from_secs(10), "never {what}");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    };
     let clock = ManualClock::new();
     let backend = ScriptedSlots::new();
     // How many renders the owner was last woken after.
@@ -1220,7 +1211,7 @@ fn a_tick_with_room_ends_by_its_present_or_a_notice() {
     };
     let take_panic = || {
         let failure = std::cell::RefCell::new(None);
-        eventually("held the panic", &|| {
+        eventually("held the panic", || {
             let held = sender.take_failure(slot);
             let holds = held.is_some();
             *failure.borrow_mut() = held;
@@ -1236,16 +1227,16 @@ fn a_tick_with_room_ends_by_its_present_or_a_notice() {
         backend.calls().iter().filter(|call| told(call)).count()
     };
     send(spring());
-    eventually("drew the frame", &|| backend.renders().len() == 1);
+    eventually("drew the frame", || backend.renders().len() == 1);
     clock.advance(INTERVAL);
-    eventually("drew a tick", &|| backend.renders().len() == 2);
+    eventually("drew a tick", || backend.renders().len() == 2);
     backend.script_render(ScriptedAnswer::Answer(PresentOutcome::NotShown));
     clock.advance(INTERVAL);
-    eventually("told the end of a hidden tick", &|| ended() == 1);
+    eventually("told the end of a hidden tick", || ended() == 1);
     assert_eq!(backend.renders().len(), 3);
 
     send(spring());
-    eventually("drew the next frame", &|| backend.renders().len() == 4);
+    eventually("drew the next frame", || backend.renders().len() == 4);
     backend.answer_tick_room_with(|| panic!("the window's answer"));
     clock.advance(INTERVAL);
     take_panic();
@@ -1253,17 +1244,17 @@ fn a_tick_with_room_ends_by_its_present_or_a_notice() {
 
     let at_rest = Layer::from(TransformLayer::at_rest(Matrix4::IDENTITY));
     send((Scene::new(LayerTree::new(at_rest)), None));
-    eventually("drew the frame at rest", &|| backend.renders().len() == 5);
+    eventually("drew the frame at rest", || backend.renders().len() == 5);
     let (_, damage) = backend.renders()[4];
     assert!(matches!(damage, DamageRegion::Full(_)), "{damage:?}");
 
     backend.answer_tick_room_with(|| true);
     send(spring());
-    eventually("drew the last frame", &|| backend.renders().len() == 6);
+    eventually("drew the last frame", || backend.renders().len() == 6);
     backend.panic_in_next_tick_end();
     backend.script_render(ScriptedAnswer::Answer(PresentOutcome::NoDamage));
     clock.advance(INTERVAL);
-    eventually("woke the owner for the panic of the notice", &|| {
+    eventually("woke the owner for the panic of the notice", || {
         woken_after.load(Ordering::SeqCst) == 7
     });
     take_panic();

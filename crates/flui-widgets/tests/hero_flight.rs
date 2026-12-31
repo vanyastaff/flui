@@ -714,10 +714,7 @@ fn rect_mapping_failure(phase: &'static str) {
             _ => panic!("unknown failure phase"),
         };
         let failure = result.expect_err("the authored failure propagates");
-        assert_eq!(
-            failure.payload().downcast_ref::<&str>().copied(),
-            Some(expected)
-        );
+        assert_eq!(failure.text(), Some(expected));
         // A mapping that was built is destroyed once, by the evaluation
         // failure's unwind or by its own failing destructor (ADR-0281).
         let built = usize::from(phase != "factory");
