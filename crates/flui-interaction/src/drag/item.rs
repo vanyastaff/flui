@@ -174,15 +174,10 @@ impl SessionData {
     }
 
     /// Retire every in-process value and serialized payload closure individually
-    /// under `failure` so two panicking destructors inside one drag session
-    /// cannot abort during teardown (ADR-0281 §3).
+    /// under `failure` once `data` is the last strong owner so two panicking
+    /// destructors inside one drag session cannot abort during teardown
+    /// (ADR-0281 §3) without disturbing a live shared drag.
     pub(crate) fn retire(data: Rc<Self>, failure: &mut crate::close::ClosePanic) {
-        for item in &data.items {
-            for slot in &item.serialized {
-                let state = slot.state.replace(LazyState::Running);
-                failure.retire(state);
-            }
-        }
         match Rc::try_unwrap(data) {
             Ok(owned) => {
                 for item in owned.items {
@@ -190,7 +185,9 @@ impl SessionData {
                         failure.retire(value);
                     }
                     for slot in item.serialized {
-                        failure.retire(slot);
+                        let SerializedSlot { format, state } = slot;
+                        failure.retire(state.into_inner());
+                        failure.retire(format);
                     }
                 }
             }
