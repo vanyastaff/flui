@@ -74,7 +74,7 @@ fn an_inner_catch_ends_its_records_and_a_bare_hand_off_names_no_line() {
         let mut first = FirstPanic::new();
         first.contain(|| panic!("handed on"));
         // A same-text raise caught raw stays in the run's records.
-        let _ = std::panic::catch_unwind(|| panic!("handed on"));
+        caught_raw(|| panic!("handed on"));
         let payload = first.into_payload().expect("the run panicked");
         std::panic::resume_unwind(payload);
     });
@@ -83,6 +83,16 @@ fn an_inner_catch_ends_its_records_and_a_bare_hand_off_names_no_line() {
         None,
         "a bare resume names no line, not the raw raise's"
     );
+}
+
+/// Raises and catches around the crate's own catch, so that nothing claims the record.
+fn caught_raw(run: impl FnOnce() + std::panic::UnwindSafe) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0287: the test needs a catch that `flui_foundation::panic` does not see"
+    )]
+    let raised = std::panic::catch_unwind(run);
+    drop(raised);
 }
 
 /// A `None` the compiler cannot see through, so `unwrap` panics with std's own text.
@@ -120,13 +130,13 @@ fn a_same_text_raise_caught_raw_inside_the_run_leaves_no_location() {
     // Control: a raw catch of another text inside the run does not matter.
     let line = line!() + 3;
     let caught = caught_at(|| {
-        let _ = std::panic::catch_unwind(|| panic!("another text"));
+        caught_raw(|| panic!("another text"));
         panic!("same text");
     });
     assert_at(caught.location(), line);
 
     let caught = caught_at(|| {
-        let _ = std::panic::catch_unwind(|| panic!("same text"));
+        caught_raw(|| panic!("same text"));
         panic!("same text");
     });
     assert_eq!(caught.location(), None);
@@ -138,7 +148,7 @@ struct RaisesOnDrop(usize);
 impl Drop for RaisesOnDrop {
     fn drop(&mut self) {
         for raise in 0..self.0 {
-            let _ = std::panic::catch_unwind(|| panic!("raised on drop {raise}"));
+            caught_raw(|| panic!("raised on drop {raise}"));
         }
     }
 }
@@ -150,7 +160,7 @@ impl Drop for RaisesOnDropThenOnce {
     fn drop(&mut self) {
         drop(RaisesOnDrop(self.0));
         let text = self.1;
-        let _ = std::panic::catch_unwind(|| std::panic::panic_any(text));
+        caught_raw(|| std::panic::panic_any(text));
     }
 }
 

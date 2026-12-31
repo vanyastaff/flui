@@ -206,9 +206,9 @@ fn a_write_is_published_though_a_listener_of_it_panics() {
         .listenable()
         .listen(Rc::new(|| panic!("listener failure")));
 
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         writer.set_pixels(40.0, OffsetWriteCause::UserInput);
-    }));
+    });
     assert!(failure.is_err(), "the listener's panic is the caller's");
     run.pump();
     assert_eq!(published(&run), (Some(40.0), Some(100.0)));

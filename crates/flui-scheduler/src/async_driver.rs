@@ -1039,7 +1039,6 @@ impl std::fmt::Debug for AsyncDriver {
 mod tests {
     use super::*;
     use crate::{OwnerFrame, UpdateScheduler};
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::AtomicUsize;
 
     // It reaches the owner's task store, whose futures may hold `Rc` state.
@@ -1150,16 +1149,16 @@ mod tests {
                         polls: Arc::clone(&rejected_polls),
                         drops: Arc::clone(&rejected_drops),
                     });
-                    let refusal = catch_unwind(AssertUnwindSafe(|| {
+                    let refusal = flui_foundation::panic::catch(|| {
                         if eager {
                             alias.spawn_local_eager(future)
                         } else {
                             Some(alias.spawn_local(future))
                         }
-                    }))
+                    })
                     .expect_err("exhausted driver must refuse both task admission paths");
                     assert_eq!(
-                        refusal.downcast_ref::<&str>().copied(),
+                        refusal.payload().downcast_ref::<&str>().copied(),
                         Some("AsyncDriver task identities exhausted; refusing identity reuse")
                     );
                     assert_eq!(driver.pending_task_count(), 2);
@@ -1193,13 +1192,13 @@ mod tests {
             assert_eq!(frame.pump_background(|| {}).expect("live owner turn"), 1);
             assert_eq!(driver.pending_task_count(), 0);
             for eager in [false, true] {
-                let refusal = catch_unwind(AssertUnwindSafe(|| {
+                let refusal = flui_foundation::panic::catch(|| {
                     if eager {
                         driver.spawn_local_eager(Box::pin(async {}))
                     } else {
                         Some(driver.spawn_local(Box::pin(async {})))
                     }
-                }));
+                });
                 assert!(
                     refusal.is_err(),
                     "removal must not reset exhausted identities"
@@ -1238,9 +1237,9 @@ mod tests {
         let _token = driver.spawn_local(Box::pin(PanicsOnPoll));
         assert_eq!(frame.async_driver().pending_task_count(), before + 1);
 
-        let unwind = catch_unwind(AssertUnwindSafe(|| {
+        let unwind = flui_foundation::panic::catch(|| {
             frame.pump_background(|| {}).expect("live owner turn")
-        }));
+        });
         assert!(
             unwind.is_err(),
             "the panic must propagate out of poll_ready"
@@ -1402,9 +1401,9 @@ mod tests {
             Poll::<()>::Pending
         })));
 
-        let unwind = catch_unwind(AssertUnwindSafe(|| {
+        let unwind = flui_foundation::panic::catch(|| {
             frame.pump_background(|| {}).expect("live owner turn")
-        }));
+        });
         assert!(
             unwind.is_err(),
             "the panic must propagate out of poll_ready"
@@ -1460,7 +1459,7 @@ mod tests {
         // constructs `_payload`) before it is cancelled.
         assert_eq!(frame.pump_background(|| {}).expect("live owner turn"), 1);
 
-        let unwind = catch_unwind(AssertUnwindSafe(|| token.cancel()));
+        let unwind = flui_foundation::panic::catch(|| token.cancel());
         assert!(
             unwind.is_err(),
             "cancel() must propagate the removed future's destructor panic"

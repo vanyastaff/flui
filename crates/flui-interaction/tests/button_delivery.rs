@@ -135,7 +135,7 @@ fn assert_button_contacts(move_panics: bool, edge_panics: bool, resampling: bool
                 1,
                 "the movement awaits frame delivery"
             );
-            let edge = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let edge = flui_foundation::panic::catch(|| {
                 binding.handle_pointer_event(
                     &PointerEvent::ButtonChange(ButtonChange::Pressed(PointerPress::new(
                         pointer,
@@ -145,12 +145,12 @@ fn assert_button_contacts(move_panics: bool, edge_panics: bool, resampling: bool
                     ))),
                     route,
                 );
-            }));
+            });
             if move_panics && base == 0 {
                 let payload = edge
                     .expect_err("the earlier movement failure leaves dispatch after edge delivery");
                 assert_eq!(
-                    payload.downcast_ref::<&str>(),
+                    payload.payload().downcast_ref::<&str>(),
                     Some(&"older movement failure")
                 );
             } else {

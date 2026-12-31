@@ -4,16 +4,11 @@
 
 use std::{
     cell::{Cell, RefCell},
-    panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
     time::Duration,
 };
 
-use flui_foundation::{
-    ManualClock, MonotonicClock as _,
-    geometry::Offset,
-    panic::{PanicRecovery, payload_text},
-};
+use flui_foundation::{ManualClock, MonotonicClock as _, geometry::Offset, panic::PanicRecovery};
 use flui_interaction::{
     __runtime::{
         has_pending_deadlines_snapshot, next_deadline_snapshot, tick_deadlines_with_recovery,
@@ -333,7 +328,7 @@ fn end_pointer_frame_contains_member_drop_panic_and_resets_depth() {
             panic_on_drop: None,
         });
 
-        let failed = catch_unwind(AssertUnwindSafe(|| {
+        let failed = flui_foundation::panic::catch(|| {
             binding.pointer_frame(|| {
                 let r1_dyn: Rc<dyn GestureRecognizer> = r1.clone();
                 let r2_dyn: Rc<dyn GestureRecognizer> = r2.clone();
@@ -343,10 +338,10 @@ fn end_pointer_frame_contains_member_drop_panic_and_resets_depth() {
                 drop(r2_dyn);
                 drop(r1);
             });
-        }));
+        });
         let err = failed.expect_err("pointer_frame must propagate panic");
         assert_eq!(
-            payload_text(err.as_ref()),
+            err.text(),
             Some(expected_msg),
             "panic_on_end={panic_on_end:?}: first failure must be preserved"
         );

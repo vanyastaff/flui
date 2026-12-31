@@ -10,7 +10,6 @@
 use flui_interaction::gesture::GestureContest;
 use std::{
     cell::{Cell, RefCell},
-    panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
     sync::atomic::{AtomicU32, Ordering},
     time::Duration,
@@ -548,11 +547,14 @@ fn a_refused_second_press_ends_the_double_tap_that_waited() {
     moving.set(true);
     failing.set(true);
     let press = down(id(7), spot, touch);
-    let failure = catch_unwind(AssertUnwindSafe(|| lane.send(&press)));
+    let failure = flui_foundation::panic::catch(|| lane.send(&press));
     moving.set(false);
     failing.set(false);
     let failure = failure.expect_err("the cancel callback's failure");
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"cancel failed"));
+    assert_eq!(
+        failure.payload().downcast_ref::<&str>(),
+        Some(&"cancel failed")
+    );
     lane.send(&up(id(7), spot, touch));
     double(8);
     assert_eq!((doubles.get(), cancels.get()), (2, 2));
@@ -597,7 +599,7 @@ fn long_press_callback_can_dispose_its_recognizer() {
     *slot.borrow_mut() = Some(Rc::clone(&long_press));
     lane.join(&long_press);
     lane.send(&down(id(2), at(10.0, 10.0), PointerKind::Touch));
-    let pumped = catch_unwind(AssertUnwindSafe(|| lane.frames(600)));
+    let pumped = flui_foundation::panic::catch(|| lane.frames(600));
     assert!(
         pumped.is_ok(),
         "disposing from on_long_press must not panic"
@@ -624,9 +626,9 @@ fn double_tap_callback_can_dispose_its_recognizer() {
     click(&lane, id(2), at(10.0, 10.0), touch);
     lane.frames(50);
     lane.send(&down(id(3), at(12.0, 10.0), touch));
-    let released = catch_unwind(AssertUnwindSafe(|| {
+    let released = flui_foundation::panic::catch(|| {
         lane.send(&up(id(3), at(12.0, 10.0), touch));
-    }));
+    });
     assert!(
         released.is_ok(),
         "disposing from on_double_tap must not panic"
@@ -650,9 +652,9 @@ fn tap_move_callback_can_dispose_its_recognizer() {
     lane.join(&tap);
     let touch = PointerKind::Touch;
     lane.send(&down(id(2), at(10.0, 10.0), touch));
-    let moved = catch_unwind(AssertUnwindSafe(|| {
+    let moved = flui_foundation::panic::catch(|| {
         lane.send(&motion(id(2), at(11.0, 10.0), touch));
-    }));
+    });
     assert!(moved.is_ok(), "disposing from on_tap_move must not panic");
     // A disposed recognizer is no longer routed (its detector unmounted).
     assert!(lane.arena.is_empty());
@@ -673,9 +675,9 @@ fn panicking_double_tap_callback_leaves_the_next_double_tap_working() {
     for (first, second, expect_panic) in [(2, 3, true), (4, 5, false)] {
         click(&lane, id(first), at(10.0, 10.0), touch);
         lane.frames(50);
-        let completed = catch_unwind(AssertUnwindSafe(|| {
+        let completed = flui_foundation::panic::catch(|| {
             click(&lane, id(second), at(12.0, 10.0), touch);
-        }));
+        });
         assert_eq!(completed.is_err(), expect_panic);
         lane.frames(400);
         assert!(lane.arena.is_empty(), "no arena stays held after the panic");
@@ -903,7 +905,7 @@ fn panicking_first_callback_still_runs_the_rest() {
         .build();
     lane.join(&long_press);
     lane.send(&down(id(2), at(10.0, 10.0), PointerKind::Touch));
-    let pumped = catch_unwind(AssertUnwindSafe(|| lane.frames(600)));
+    let pumped = flui_foundation::panic::catch(|| lane.frames(600));
     assert!(pumped.is_err(), "the first panic resumes");
     assert_eq!(starts.get(), 1, "on_long_press_start still fires");
 
@@ -916,9 +918,9 @@ fn panicking_first_callback_still_runs_the_rest() {
         .on_tap(move |_| t.set(t.get() + 1))
         .build();
     lane.join(&tap);
-    let released = catch_unwind(AssertUnwindSafe(|| {
+    let released = flui_foundation::panic::catch(|| {
         click(&lane, id(2), at(10.0, 10.0), PointerKind::Touch);
-    }));
+    });
     assert!(released.is_err(), "the first panic resumes");
     assert_eq!(taps.get(), 1, "on_tap still fires");
     assert!(lane.arena.is_empty());
@@ -945,12 +947,12 @@ fn panicking_multi_tap_callback_leaves_the_next_pair_working() {
             &make_up_event_for_id(id(a), at(10.0, 10.0), PointerKind::Touch)
                 .expect("valid fixture sample"),
         ));
-        let completed = catch_unwind(AssertUnwindSafe(|| {
+        let completed = flui_foundation::panic::catch(|| {
             recognizer.handle_event(PointerDispatch::at_root(
                 &make_up_event_for_id(id(b), at(90.0, 10.0), PointerKind::Touch)
                     .expect("valid fixture sample"),
             ));
-        }));
+        });
         assert_eq!(completed.is_err(), expect_panic);
     }
     assert_eq!(taps.get(), 2, "the pair after the panic is recognized");
@@ -2015,11 +2017,17 @@ fn gesture_lifecycle_matrix() {
     ];
     let mut failures = Vec::new();
     for &(name, case) in cases {
-        if let Err(payload) = catch_unwind(case) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             let message = payload
+                .payload()
                 .downcast_ref::<String>()
                 .cloned()
-                .or_else(|| payload.downcast_ref::<&str>().map(ToString::to_string))
+                .or_else(|| {
+                    payload
+                        .payload()
+                        .downcast_ref::<&str>()
+                        .map(ToString::to_string)
+                })
                 .unwrap_or_default();
             failures.push(format!("{name}: {message}"));
         }
@@ -2367,12 +2375,15 @@ fn composition_preserves_first_callback_failure_and_recovers() {
     let fallback_entry = second.add(pointer, &fallback);
     arena.close(pointer);
     fallback_entry.resolve(GestureDisposition::Accepted);
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         preferred_entry.resolve(GestureDisposition::Rejected);
-    }))
+    })
     .expect_err("preferred callback fails");
     assert_eq!(
-        failure.downcast_ref::<String>().map(String::as_str),
+        failure
+            .payload()
+            .downcast_ref::<String>()
+            .map(String::as_str),
         Some("preferred rejection failure")
     );
     assert_eq!(
@@ -2550,7 +2561,7 @@ struct Model {
 fn quietly(run: impl FnOnce()) {
     // Panicking members are part of the property; their panics resume out of
     // the arena by design.
-    let _ = catch_unwind(AssertUnwindSafe(run));
+    let _ = flui_foundation::panic::catch(run);
 }
 
 impl Model {
@@ -2874,9 +2885,10 @@ fn dispose_retires_two_panicking_captures_one_at_a_time() {
             let _ = &second;
         })
         .build();
-    let failure = catch_unwind(AssertUnwindSafe(|| drop(tap)))
+    let failure = flui_foundation::panic::catch(|| drop(tap))
         .expect_err("the first capture's panic surfaces from final owner drop");
     let message = failure
+        .payload()
         .downcast_ref::<String>()
         .map_or_default(String::as_str);
     assert!(
@@ -2904,9 +2916,9 @@ fn panicking_window_end_still_admits_the_far_contact() {
     let kind = PointerKind::Touch;
     click(&lane, id(2), at(10.0, 10.0), kind);
     lane.frames(50);
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         lane.send(&down(id(3), at(300.0, 10.0), kind));
-    }));
+    });
     assert!(failure.is_err(), "premise: the cancel callback panicked");
     lane.send(&up(id(3), at(300.0, 10.0), kind));
     lane.frames(50);
@@ -3061,15 +3073,12 @@ fn arena_retirement_preserves_the_first_failure_and_recovers() {
         // Borrowed candidates remain owned by their caller throughout a
         // resolve call. Exercise framework retirement instead: rejection
         // releases the external owner, leaving delivery's last Rc snapshot.
-        let result = catch_unwind(AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             arena.resolve(pointer, None);
-        }));
+        });
         if let Some(expected_failure) = expected_failure {
             let failure = result.expect_err("a failing retirement or rejection must propagate");
-            assert_eq!(
-                flui_foundation::panic::payload_text(failure.as_ref()),
-                Some(expected_failure),
-            );
+            assert_eq!(failure.text(), Some(expected_failure),);
         } else {
             result.expect("healthy notification retirement and rejection complete");
         }

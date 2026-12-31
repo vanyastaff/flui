@@ -366,12 +366,12 @@ pub(crate) fn a_panicking_reassemble_hook_leaves_every_node_reassembled() {
     let raised =
         tracing::subscriber::with_default(PanicsOnTheReassembleEvent(Arc::clone(&events)), || {
             tracing::callsite::rebuild_interest_cache();
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f.owner.reassemble()))
+            flui_foundation::panic::catch(|| f.owner.reassemble())
         })
         .expect_err("a hook's panic is raised once every hook has run");
     tracing::callsite::rebuild_interest_cache();
     assert_eq!(
-        flui_foundation::panic::payload_text(&*raised),
+        raised.text(),
         Some("CountingRoot: the reassemble hook failed"),
         "of the three panics, the first is the one raised"
     );
@@ -409,12 +409,9 @@ pub(crate) fn a_reassemble_with_semantics_on_reaches_every_node_when_its_wake_pa
 
     f.owner
         .set_on_need_visual_update(|| panic!("the host's wake failed"));
-    let raised = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f.owner.reassemble()))
+    let raised = flui_foundation::panic::catch(|| f.owner.reassemble())
         .expect_err("the wake's panic is raised once everything has run");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*raised),
-        Some("the host's wake failed"),
-    );
+    assert_eq!(raised.text(), Some("the host's wake failed"),);
     f.owner.set_on_need_visual_update(|| {});
 
     assert_eq!(

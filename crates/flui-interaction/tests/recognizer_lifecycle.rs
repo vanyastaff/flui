@@ -3,13 +3,11 @@
 use flui_interaction::gesture::GestureContest;
 use std::{
     cell::{Cell, RefCell},
-    panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
     time::Duration,
 };
 
 use flui_foundation::ManualClock;
-use flui_foundation::panic::payload_text;
 use flui_interaction::{
     gesture::{GestureArena, GestureArenaMember},
     ids::PointerId,
@@ -207,18 +205,15 @@ fn panicking_deadline_query_does_not_hide_other_deadlines() {
                 arena.add(PointerId::new(std::num::NonZeroU64::MIN), member);
             }
 
-            let failure = catch_unwind(AssertUnwindSafe(|| {
+            let failure = flui_foundation::panic::catch(|| {
                 if pending_query {
                     let _ = arena.has_pending_deadlines();
                 } else {
                     let _ = arena.next_deadline();
                 }
-            }))
+            })
             .expect_err("the first query failure resumes after all members are queried");
-            assert_eq!(
-                payload_text(failure.as_ref()),
-                Some("first deadline query failed")
-            );
+            assert_eq!(failure.text(), Some("first deadline query failed"));
             assert_eq!(second.queries.get(), 1, "later failing members are queried");
             assert_eq!(healthy.queries.get(), 1, "healthy deadline is not hidden");
 
@@ -259,10 +254,10 @@ fn arena_member_lifecycle_contract() {
     ];
     let mut failures = Vec::new();
     for &(name, case) in cases {
-        if let Err(payload) = catch_unwind(case) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             failures.push(format!(
                 "{name}: {}",
-                payload_text(payload.as_ref()).unwrap_or("non-string failure")
+                payload.text().unwrap_or("non-string failure")
             ));
         }
     }

@@ -4,7 +4,6 @@
 use std::{
     cell::{Cell, RefCell},
     num::NonZeroU64,
-    panic::{AssertUnwindSafe, catch_unwind},
     rc::{Rc, Weak},
     time::{Duration, Instant},
 };
@@ -209,17 +208,17 @@ fn lane_callback_retirement_contains_two_panicking_destructors() {
                 })
                 .expect("register clipper");
             *target_slot.borrow_mut() = Some(target.clone());
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 if use_read {
                     let _ = handle.read_path_clipper(target, Size::new(10.0, 10.0));
                 } else {
                     let _ = handle.invoke_path_clipper(target, Size::new(10.0, 10.0));
                 }
-            }))
+            })
         });
         let err = failure.expect_err("clipper call panic must propagate without abort");
         assert_eq!(
-            payload_text(err.as_ref()),
+            err.text(),
             Some("clipper-call-first"),
             "use_read={use_read}: clipper call panic must win over capture drop panic"
         );
@@ -245,15 +244,12 @@ fn lane_callback_retirement_contains_two_panicking_destructors() {
                     true
                 })
                 .expect("declare axis");
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 let _ = handle.unregister_scroll(scroll);
-            }))
+            })
         });
         let err = failure.expect_err("first destructor panic must propagate without abort");
-        assert_eq!(
-            payload_text(err.as_ref()),
-            Some("scroll-handler-drop-first")
-        );
+        assert_eq!(err.text(), Some("scroll-handler-drop-first"));
     }
 
     // Subcase C: `replace_mouse_region`, `unregister_mouse_region`, `detach_mouse_region`, and
@@ -276,7 +272,7 @@ fn lane_callback_retirement_contains_two_panicking_destructors() {
                     on_hover: None,
                 })
                 .expect("register mouse region");
-            catch_unwind(AssertUnwindSafe(|| match op {
+            flui_foundation::panic::catch(|| match op {
                 0 => {
                     let _ = handle.replace_mouse_region(target, MouseRegionCallbacks::default());
                 }
@@ -286,13 +282,13 @@ fn lane_callback_retirement_contains_two_panicking_destructors() {
                 _ => {
                     let _ = handle.detach_mouse_region(target);
                 }
-            }))
+            })
         });
         let Err(err) = failure else {
             panic!("op {op}: first callback drop panic must propagate");
         };
         assert_eq!(
-            payload_text(err.as_ref()),
+            err.text(),
             Some("mouse-enter-drop-first"),
             "op {op}: enter drop panic must be preserved without aborting"
         );
@@ -333,44 +329,44 @@ fn lane_callback_retirement_contains_two_panicking_destructors() {
         });
 
         // 1. `register_mouse_region` outside `lane.enter` (`InactiveRuntime`).
-        let failed = catch_unwind(AssertUnwindSafe(|| {
+        let failed = flui_foundation::panic::catch(|| {
             let _ = handle.register_mouse_region(two_bombs());
-        }));
+        });
         assert_eq!(
-            payload_text(failed.expect_err("inactive register drop panic").as_ref()),
+            failed.expect_err("inactive register drop panic").text(),
             Some("err-mouse-enter-first")
         );
 
         // 2. `replace_mouse_region` outside `lane.enter` (`InactiveRuntime`).
-        let failed = catch_unwind(AssertUnwindSafe(|| {
+        let failed = flui_foundation::panic::catch(|| {
             let _ = pres_a.replace_mouse_region(target_a.clone(), two_bombs());
-        }));
+        });
         assert_eq!(
-            payload_text(failed.expect_err("inactive replace drop panic").as_ref()),
+            failed.expect_err("inactive replace drop panic").text(),
             Some("err-mouse-enter-first")
         );
 
         // 3. `replace_mouse_region` with wrong owner (`validate_target` error) and `TargetGone`.
         let failed_owner = lane.enter(|| {
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 let _ = pres_b.replace_mouse_region(target_a.clone(), two_bombs());
-            }))
+            })
         });
         assert_eq!(
             payload_text(
                 failed_owner
                     .expect_err("foreign owner replace drop panic")
-                    .as_ref()
+                    .payload()
             ),
             Some("err-mouse-enter-first")
         );
         let failed_gone = lane.enter(|| {
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 let _ = handle.replace_mouse_region(dead_target, two_bombs());
-            }))
+            })
         });
         assert_eq!(
-            payload_text(failed_gone.expect_err("gone replace drop panic").as_ref()),
+            failed_gone.expect_err("gone replace drop panic").text(),
             Some("err-mouse-enter-first")
         );
 
@@ -413,12 +409,12 @@ fn lane_callback_retirement_contains_two_panicking_destructors() {
                 .token();
             handle.unregister_pointer(t1).expect("unreg t1");
             handle.unregister_pointer(t2).expect("unreg t2");
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 let _ = handle.release_route(route);
-            }))
+            })
         });
         assert_eq!(
-            payload_text(failed.expect_err("first route handler panic").as_ref()),
+            failed.expect_err("first route handler panic").text(),
             Some("route-handler-drop-first"),
             "release_route must retire route entries individually without aborting"
         );
@@ -714,13 +710,13 @@ fn mouse_tracker_dispatch_hover_and_refresh_devices_invariants() {
 
         let hover_ev = hover_move(1, Offset::new(10.0, 10.0));
         let first = lane
-            .enter(|| catch_unwind(AssertUnwindSafe(|| tracker.dispatch_hover(&hover_ev, &hit))));
+            .enter(|| flui_foundation::panic::catch(|| tracker.dispatch_hover(&hover_ev, &hit)));
         let first =
             first.expect("dispatch_hover must return FirstPanic instead of unwinding directly");
-        let resumed = catch_unwind(AssertUnwindSafe(|| first.resume()));
+        let resumed = flui_foundation::panic::catch(|| first.resume());
         let err = resumed.expect_err("first hover callback panic must be preserved");
         assert_eq!(
-            payload_text(err.as_ref()),
+            err.text(),
             Some("mouse-hover-callback-first"),
             "resolved MouseRegionCell drop panic must not replace earlier hover callback panic"
         );
@@ -906,11 +902,11 @@ fn tap_region_activation_contains_cell_drop_and_ignores_non_live_groups() {
         let _reg_b = registry.register(weak_b).expect("reg b");
         drop(region_b);
 
-        let result = catch_unwind(AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             registry.tell_activation(PointerButtons::only(PointerButton::PRIMARY), &[], &|_| {
                 false
             })
-        }));
+        });
         let first = result
             .expect("tell_activation must return FirstPanic rather than unwinding on cell drop");
         assert_eq!(
@@ -918,10 +914,10 @@ fn tap_region_activation_contains_cell_drop_and_ignores_non_live_groups() {
             vec![TapPhase::Down, TapPhase::Up, TapPhase::Tap],
             "remaining live region must still hear Down, Up, and Tap"
         );
-        let resumed = catch_unwind(AssertUnwindSafe(|| first.resume()));
+        let resumed = flui_foundation::panic::catch(|| first.resume());
         let err = resumed.expect_err("first deliver panic must be preserved");
         assert_eq!(
-            payload_text(err.as_ref()),
+            err.text(),
             Some("tap-deliver-first"),
             "panicking cell drop must not replace earlier deliver panic"
         );
@@ -1047,7 +1043,7 @@ fn hit_test_clear_dispatch_smart_zoom_and_resampler_timestamp_overflow() {
             HitTestEntry::new(RenderId::new(1))
                 .metadata(HitMetadata::new(DropPanic("clear-meta-panic"))),
         );
-        let failed = catch_unwind(AssertUnwindSafe(|| result.clear()));
+        let failed = flui_foundation::panic::catch(|| result.clear());
         assert!(failed.is_err());
         assert!(result.is_empty());
 
@@ -1071,9 +1067,9 @@ fn hit_test_clear_dispatch_smart_zoom_and_resampler_timestamp_overflow() {
             HitTestEntry::new(RenderId::new(2))
                 .metadata(HitMetadata::new(DropPanic("clear-meta-second"))),
         );
-        let failed = catch_unwind(AssertUnwindSafe(|| result.clear()));
+        let failed = flui_foundation::panic::catch(|| result.clear());
         let err = failed.expect_err("first metadata panic must resume without aborting");
-        assert_eq!(payload_text(err.as_ref()), Some("clear-meta-first"));
+        assert_eq!(err.text(), Some("clear-meta-first"));
     }
 
     // Subcase B: `HitTestResult::dispatch_smart_zoom` must skip an entry whose lane is inactive
@@ -1206,16 +1202,13 @@ fn binding_scroll_leave_pan_zoom_hit_test_and_borrow_invariants() {
                 path.clone()
             });
             assert_eq!(binding.active_pointer_count(), 1);
-            let failed = catch_unwind(AssertUnwindSafe(|| {
+            let failed = flui_foundation::panic::catch(|| {
                 binding.handle_pointer_event(&phased_scroll(ScrollPhase::Ended, 0.0, 3), |_| {
                     panic!("scroll-end-hit-test-panic");
                 });
-            }));
+            });
             let err = failed.expect_err("hit_test_fn panic must propagate");
-            assert_eq!(
-                payload_text(err.as_ref()),
-                Some("scroll-end-hit-test-panic")
-            );
+            assert_eq!(err.text(), Some("scroll-end-hit-test-panic"));
         });
         assert_eq!(
             binding.active_pointer_count(),
@@ -1317,13 +1310,13 @@ fn binding_scroll_leave_pan_zoom_hit_test_and_borrow_invariants() {
                 );
                 h
             });
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 binding.handle_pointer_event(&leave, |_| panic!("leave-hit-test-second"));
-            }))
+            })
         });
         let err = failed.expect_err("earlier queued-hover metadata panic must propagate");
         assert_eq!(
-            payload_text(err.as_ref()),
+            err.text(),
             Some("queued-hover-meta-first"),
             "Leave hit_test_fn panic must not clobber earlier drop_queued_hovers panic"
         );
@@ -1352,7 +1345,7 @@ fn binding_scroll_leave_pan_zoom_hit_test_and_borrow_invariants() {
                 .expect("scroll")
         });
         let failed = lane.enter(|| {
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 let mut enclosing = smallvec::SmallVec::new();
                 enclosing.push((
                     RenderId::new(90),
@@ -1377,10 +1370,10 @@ fn binding_scroll_leave_pan_zoom_hit_test_and_borrow_invariants() {
                         cut: false,
                     },
                 );
-            }))
+            })
         });
         let err = failed.expect_err("first enclosing metadata panic must propagate without abort");
-        assert_eq!(payload_text(err.as_ref()), Some("enclosing-first"));
+        assert_eq!(err.text(), Some("enclosing-first"));
         assert_eq!(
             scroll_hits.get(),
             1,
@@ -1424,14 +1417,14 @@ fn binding_scroll_leave_pan_zoom_hit_test_and_borrow_invariants() {
                 );
                 h
             });
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 binding.handle_pointer_event(&pan_zoom_event(11, PanZoomPhase::Start), |_| {
                     HitTestResult::new()
                 });
-            }))
+            })
         });
         let err = failed.expect_err("prior PanZoom metadata drop panic must propagate");
-        assert_eq!(payload_text(err.as_ref()), Some("pan-zoom-prior-meta"));
+        assert_eq!(err.text(), Some("pan-zoom-prior-meta"));
         assert_eq!(
             retired.get(),
             1,
@@ -1506,7 +1499,7 @@ fn binding_scroll_leave_pan_zoom_hit_test_and_borrow_invariants() {
                 h
             });
             binding.flush_pending_moves();
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 binding.handle_pointer_event(&leave, |_| {
                     let mut h = HitTestResult::new();
                     h.add(
@@ -1516,11 +1509,11 @@ fn binding_scroll_leave_pan_zoom_hit_test_and_borrow_invariants() {
                     );
                     h
                 });
-            }))
+            })
         });
         let err = failed.expect_err("dispatch panic must propagate");
         assert_eq!(
-            payload_text(err.as_ref()),
+            err.text(),
             Some("leave-dispatch-first"),
             "Leave ephemeral dispatch panic must not be replaced by HitMetadata drop panic"
         );
@@ -1554,15 +1547,15 @@ fn binding_scroll_leave_pan_zoom_hit_test_and_borrow_invariants() {
                 h
             });
             let bomb = DropPanic("unused-active-leave-hittest");
-            catch_unwind(AssertUnwindSafe(move || {
+            flui_foundation::panic::catch(move || {
                 binding2_ref.handle_pointer_event(&active_leave, move |_| {
                     let _ = &bomb;
                     HitTestResult::new()
                 });
-            }))
+            })
         });
         assert_eq!(
-            payload_text(failed_active.expect_err("active leave panic").as_ref()),
+            failed_active.expect_err("active leave panic").text(),
             Some("unused-active-leave-hittest"),
             "unused hit_test_fn drops before cached-route dispatch on active Leave without aborting"
         );
@@ -1585,15 +1578,15 @@ fn binding_scroll_leave_pan_zoom_hit_test_and_borrow_invariants() {
         ));
         let failed_unseen = lane2.enter(|| {
             let bomb = DropPanic("unseen-leave-hittest-drop");
-            catch_unwind(AssertUnwindSafe(move || {
+            flui_foundation::panic::catch(move || {
                 binding2_ref.handle_pointer_event(&unseen_leave, move |_| {
                     let _ = &bomb;
                     HitTestResult::new()
                 });
-            }))
+            })
         });
         assert_eq!(
-            payload_text(failed_unseen.expect_err("unseen leave drop panic").as_ref()),
+            failed_unseen.expect_err("unseen leave drop panic").text(),
             Some("unseen-leave-hittest-drop")
         );
         assert_eq!(
@@ -1669,7 +1662,7 @@ fn binding_scroll_leave_pan_zoom_hit_test_and_borrow_invariants() {
             ),
         )));
         let failed = lane.enter(|| {
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 binding.handle_pointer_event(&button_change, |_| {
                     let mut h = HitTestResult::new();
                     h.add(
@@ -1679,10 +1672,10 @@ fn binding_scroll_leave_pan_zoom_hit_test_and_borrow_invariants() {
                     );
                     h
                 });
-            }))
+            })
         });
         assert_eq!(
-            payload_text(failed.expect_err("ephemeral button change panic").as_ref()),
+            failed.expect_err("ephemeral button change panic").text(),
             Some("button-change-dispatch-first")
         );
 
@@ -1693,18 +1686,18 @@ fn binding_scroll_leave_pan_zoom_hit_test_and_borrow_invariants() {
                 h
             });
             let bomb = DropPanic("button-change-unused-hittest");
-            catch_unwind(AssertUnwindSafe(move || {
+            flui_foundation::panic::catch(move || {
                 binding.handle_pointer_event(&button_change, move |_| {
                     let _ = &bomb;
                     HitTestResult::new()
                 });
-            }))
+            })
         });
         assert_eq!(
             payload_text(
                 failed_active
                     .expect_err("active button change panic")
-                    .as_ref()
+                    .payload()
             ),
             Some("button-change-unused-hittest")
         );
@@ -1729,15 +1722,15 @@ fn binding_scroll_leave_pan_zoom_hit_test_and_borrow_invariants() {
             // unused `hit_test_fn`. Replacing the queued hover move triggers `queued-move-meta-first`
             // in `queue_pending_move`; unused `hit_test_fn` must be contained so it does not abort.
             let bomb = DropPanic("unused-touch-move-hittest");
-            catch_unwind(AssertUnwindSafe(move || {
+            flui_foundation::panic::catch(move || {
                 binding.handle_pointer_event(&moved(31, Offset::new(15.0, 15.0)), move |_| {
                     let _ = &bomb;
                     HitTestResult::new()
                 });
-            }))
+            })
         });
         assert_eq!(
-            payload_text(failed.expect_err("unused move hit_test_fn panic").as_ref()),
+            failed.expect_err("unused move hit_test_fn panic").text(),
             Some("unused-touch-move-hittest"),
             "unused hit_test_fn drop on pressed && !tracked Move must stay contained without aborting"
         );

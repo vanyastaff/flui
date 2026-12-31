@@ -31,9 +31,9 @@ assert_impl_all!(InputSurface: Copy, Send, Sync);
 
 fn run_rows(rows: &[(&str, fn())]) {
     for &(name, row) in rows {
-        if let Err(payload) = std::panic::catch_unwind(row) {
+        if let Err(payload) = flui_foundation::panic::catch(row) {
             eprintln!("row `{name}` failed");
-            std::panic::resume_unwind(payload);
+            payload.raise();
         }
     }
 }
@@ -425,10 +425,10 @@ fn a_callback_that_closes_then_panics_retires_preserving_its_failure() {
         || std::panic::panic_any("closer failed"),
         |_| panic!("a preserving retirement runs no rejection"),
     );
-    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fixture.press()))
+    let payload = flui_foundation::panic::catch(|| fixture.press())
         .expect_err("the callback's failure reaches the dispatch's caller");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&"closer failed"),
         "the first failure is the callback's, not the retirement's"
     );
@@ -678,13 +678,16 @@ fn a_down_whose_hit_test_panics_still_closes_the_arena() {
     assert!(binding.arena().is_open(contact));
 
     let unwind = lane.enter(|| {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             binding.handle_pointer_event(&down, |_| panic!("route panic"));
-        }))
+        })
     });
 
     let payload = unwind.expect_err("the hit-test panic propagates");
-    assert_eq!(payload.downcast_ref::<&str>(), Some(&"route panic"));
+    assert_eq!(
+        payload.payload().downcast_ref::<&str>(),
+        Some(&"route panic")
+    );
     assert!(
         !binding.arena().is_open(contact),
         "Down must close the arena before the hit-test panic resumes"
@@ -757,14 +760,17 @@ fn ordinary_close_during_up_defers_terminal_arena_settlement() {
         });
 
         let result = lane.enter(|| {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 binding.handle_pointer_event(&up, |_| route.clone());
-            }))
+            })
         });
 
         if panics_after_close {
             let payload = result.expect_err("panic after Ordinary close must resume");
-            assert_eq!(payload.downcast_ref::<&str>(), Some(&"up closer failed"));
+            assert_eq!(
+                payload.payload().downcast_ref::<&str>(),
+                Some(&"up closer failed")
+            );
             assert!(
                 log.borrow().is_empty(),
                 "preserving retirement must run neither accept nor reject: {:?}",
@@ -842,13 +848,13 @@ fn ordinary_close_during_up_defers_terminal_arena_settlement() {
 
         let payload = lane
             .enter(|| {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                flui_foundation::panic::catch(|| {
                     close_gestures(&binding, CloseMode::Ordinary);
-                }))
+                })
             })
             .expect_err("panic during close drain must resume");
         assert_eq!(
-            payload.downcast_ref::<&str>(),
+            payload.payload().downcast_ref::<&str>(),
             Some(&"close drain move failed")
         );
         assert_eq!(

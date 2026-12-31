@@ -370,8 +370,8 @@ fn scale_and_force_press_owner_lifecycle() {
     ];
     let mut failures = Vec::new();
     for &(name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(case) {
-            flui_foundation::panic::discard_payload(payload);
+        if let Err(payload) = flui_foundation::panic::catch(case) {
+            drop(payload);
             failures.push(name);
         }
     }
@@ -380,7 +380,6 @@ fn scale_and_force_press_owner_lifecycle() {
 
 fn force_history_preserves_thresholds_and_first_failure() {
     use flui_platform::EventTime;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     for failing in [false, true] {
         let arena = GestureArena::new();
@@ -432,13 +431,13 @@ fn force_history_preserves_thresholds_and_first_failure() {
                 .with_coalesced(vec![sample(0.7, 1), sample(0.9, 2)])
                 .with_predicted(vec![sample(1.0, 4)]),
             );
-            let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let outcome = flui_foundation::panic::catch(|| {
                 recognizer.handle_event(PointerDispatch::at_root(&packet));
-            }));
+            });
             if failing && attempt == 0 {
                 let failure = outcome.expect_err("first historical observer failure must escape");
                 assert_eq!(
-                    failure.downcast_ref::<&str>(),
+                    failure.payload().downcast_ref::<&str>(),
                     Some(&"first historical pressure failure")
                 );
             } else {

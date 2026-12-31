@@ -1205,7 +1205,6 @@ impl std::fmt::Debug for PostFrameHandle {
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
 
     use static_assertions::assert_not_impl_any;
@@ -1226,9 +1225,9 @@ mod tests {
             .schedule(|_| panic!("post-frame probe"))
             .expect("lane alive");
         assert!(
-            catch_unwind(AssertUnwindSafe(|| owner
+            flui_foundation::panic::catch(|| owner
                 .drive_frame(crate::Instant::now(), || {}, || {})
-                .expect("live owner frame")))
+                .expect("live owner frame"))
             .is_err()
         );
         assert_eq!(scheduler.phase(), SchedulerPhase::Idle);
@@ -1277,11 +1276,11 @@ mod tests {
             .expect("lane alive");
 
         let (panicked, _) = flui_testing::log_capture::capture(|| {
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 owner
                     .drive_frame(crate::Instant::now(), || {}, || {})
                     .expect("live owner frame");
-            }))
+            })
         });
         assert!(panicked.is_err());
         assert_eq!(scheduler.phase(), SchedulerPhase::Idle);

@@ -75,15 +75,12 @@ fn produced_result_is_destroyed_after_completion_failure() {
         .schedule(|_| panic!("post-frame primary"))
         .expect("live owner");
     let now = Instant::now();
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         owner.drive_frame(now, || {}, || ResultCapture(drops.clone()))
-    }))
+    })
     .err()
     .expect("callback failure escapes");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*failure),
-        Some("post-frame primary")
-    );
+    assert_eq!(failure.text(), Some("post-frame primary"));
     assert_eq!(
         drops.get(),
         1,
@@ -128,17 +125,14 @@ fn handled_nested_failure_destroys_completion_envelope() {
         let owner =
             EXECUTING_OWNER.with(|slot| slot.borrow().as_ref().expect("installed owner").clone());
         let capture = RefusedCapture;
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             owner.pump_background(move || {
                 let _ = &capture;
                 panic!("nested body must not run");
             })
-        }))
+        })
         .expect_err("refused envelope destructor failed");
-        assert_eq!(
-            flui_foundation::panic::payload_text(&*failure),
-            Some("refused capture failure")
-        );
+        assert_eq!(failure.text(), Some("refused capture failure"));
     }
     let scheduler = UpdateScheduler::new();
     let owner = Rc::new(OwnerFrame::try_new(&scheduler).expect("fresh owner"));

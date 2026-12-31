@@ -516,11 +516,12 @@ fn a_fixture_id_that_names_an_occupant_panics_in_a_testing_build() {
     static TABLE: SealPool<Render> = SealPool::new();
     let (owner, _, leaves) = mounted(&TABLE);
     let fixture = RenderId::fixture(leaves[0].index(), leaves[0].name().count());
-    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        owner.render_tree().get(fixture).is_some()
-    }));
+    let panicked = flui_foundation::panic::catch(|| owner.render_tree().get(fixture).is_some());
     let message = panicked.expect_err("a fixture that names an occupant panics");
-    let message = message.downcast_ref::<String>().map_or("", String::as_str);
+    let message = message
+        .payload()
+        .downcast_ref::<String>()
+        .map_or("", String::as_str);
     assert!(
         message.contains("the tree minted"),
         "the panic names the fix: {message}"
@@ -546,10 +547,14 @@ fn the_testing_constructor_names_the_owner_bound_when_no_seal_is_free() {
     static TABLE: SealPool<Render> = SealPool::new();
     let held = hold_every_free_seal(&TABLE);
     assert_eq!(held.len(), 4095);
-    let panicked =
-        std::panic::catch_unwind(|| PipelineOwner::new_in(TextContextHandle::standalone(), &TABLE));
+    let panicked = flui_foundation::panic::catch(|| {
+        PipelineOwner::new_in(TextContextHandle::standalone(), &TABLE)
+    });
     let message = panicked.expect_err("no seal is free");
-    let message = message.downcast_ref::<String>().map_or("", String::as_str);
+    let message = message
+        .payload()
+        .downcast_ref::<String>()
+        .map_or("", String::as_str);
     for part in [
         "4095",
         "BatchSize::NumIterations",

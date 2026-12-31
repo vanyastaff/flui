@@ -473,13 +473,14 @@ mod tests {
             });
             let nodes = owner.render_tree.len();
 
-            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let caught = flui_foundation::panic::catch(|| {
                 insertion(&mut owner, parent);
-            }));
+            });
 
             let payload = caught.expect_err("the panic of `attach` goes on");
             assert!(
-                flui_foundation::panic::payload_text(payload.as_ref())
+                payload
+                    .text()
                     .is_some_and(|text| text.ends_with("attach boom")),
                 "{name}: the first panic is the one raised"
             );

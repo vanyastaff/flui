@@ -2,7 +2,6 @@
 //! store left there, and nothing of what the application wrote itself.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_interaction::testing::InMemoryTextStore;
@@ -381,9 +380,8 @@ fn a_commit_that_waits_behind_a_failure_is_counted_as_it_runs() {
                 panic!("the grant the commit was asked for in");
             }
         });
-        let failed = catch_unwind(AssertUnwindSafe(|| {
-            store.request_lock(failing, LockTiming::Sync)
-        }));
+        let failed =
+            flui_foundation::panic::catch(|| store.request_lock(failing, LockTiming::Sync));
         assert!(failed.is_err(), "{left:?}");
         assert_eq!(
             (store.composition().is_some(), written.so_far()),
@@ -538,10 +536,10 @@ fn a_field_that_panics_as_it_is_let_go_keeps_no_field_from_the_platform() {
     store.set_observer(Some(Rc::new(PanicsAsItGoes)));
     host.focus_store(Some(store));
     let next = InMemoryTextStore::new("next");
-    let failure = catch_unwind(AssertUnwindSafe(|| host.focus_store(Some(next.clone()))))
+    let failure = flui_foundation::panic::catch(|| host.focus_store(Some(next.clone())))
         .expect_err("the first field's panic");
     assert_eq!(
-        failure.downcast_ref::<&str>(),
+        failure.payload().downcast_ref::<&str>(),
         Some(&"the field's own code")
     );
     platform.edit(|field| insert(field, "x"));

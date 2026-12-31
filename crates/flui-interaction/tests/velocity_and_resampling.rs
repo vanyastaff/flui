@@ -36,11 +36,17 @@ use web_time::Instant;
 fn run_rows(family: &str, rows: &[(&str, fn())]) {
     let mut failures = Vec::new();
     for (name, row) in rows {
-        if let Err(payload) = std::panic::catch_unwind(*row) {
+        if let Err(payload) = flui_foundation::panic::catch(*row) {
             let message = payload
+                .payload()
                 .downcast_ref::<String>()
                 .cloned()
-                .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                .or_else(|| {
+                    payload
+                        .payload()
+                        .downcast_ref::<&str>()
+                        .map(|s| (*s).to_owned())
+                })
                 .unwrap_or_default();
             failures.push(format!("{name}: {message}"));
         }
@@ -1000,7 +1006,6 @@ fn resampler_interpolates_on_event_time_and_never_drops_terminals() {
 }
 
 fn failed_delivery_preserves_accepted_terminal_debt() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     for (sample_first, stop_recovery) in
         [(false, false), (false, true), (true, false), (true, true)]
     {
@@ -1028,7 +1033,7 @@ fn failed_delivery_preserves_accepted_terminal_debt() {
                     resampler.add_event_at(event, at + Duration::from_millis(index as u64));
                 }
                 let mut observed = Vec::new();
-                let failed = catch_unwind(AssertUnwindSafe(|| {
+                let failed = flui_foundation::panic::catch(|| {
                     let callback = |event| {
                         observed.push(event);
                         std::panic::panic_any("first delivery failure");
@@ -1038,10 +1043,10 @@ fn failed_delivery_preserves_accepted_terminal_debt() {
                     } else {
                         resampler.stop(callback);
                     }
-                }))
+                })
                 .expect_err("delivery failure");
                 assert_eq!(
-                    failed.downcast_ref::<&str>(),
+                    failed.payload().downcast_ref::<&str>(),
                     Some(&"first delivery failure")
                 );
                 assert!(matches!(observed.as_slice(), [PointerEvent::Down(_)]));
@@ -1533,7 +1538,7 @@ fn queue_diagnostic_permits_inspection() {
         let observed = Arc::new(AtomicUsize::new(0));
         INSPECTED.with(|inspected| *inspected.borrow_mut() = Some(resampler.clone()));
         flui_testing::log_capture::disarm_interest_cache();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             tracing::subscriber::with_default(
                 InspectQueue {
                     observed: observed.clone(),
@@ -1545,7 +1550,7 @@ fn queue_diagnostic_permits_inspection() {
                     });
                 },
             );
-        }));
+        });
         INSPECTED.with(|inspected| *inspected.borrow_mut() = None);
         assert_eq!(
             observed.load(Ordering::Relaxed),
@@ -1555,7 +1560,7 @@ fn queue_diagnostic_permits_inspection() {
         if fail {
             let payload = result.expect_err("subscriber failure propagates");
             assert_eq!(
-                payload.downcast_ref::<&str>(),
+                payload.payload().downcast_ref::<&str>(),
                 Some(&"sampling diagnostic failure")
             );
         } else {

@@ -2,10 +2,6 @@
 //! that writes process-global state keeps its own `[[test]]` target instead (see
 //! `Cargo.toml`).
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
 #[path = "async_driver_waker.rs"]
 mod async_driver_waker;
 
@@ -52,7 +48,7 @@ mod owner_retirement_custody;
 pub(crate) fn run_table(table: &str, cases: &[(&str, fn())]) {
     let failed: Vec<&str> = cases
         .iter()
-        .filter(|(_, case)| std::panic::catch_unwind(*case).is_err())
+        .filter(|(_, case)| flui_foundation::panic::catch(*case).is_err())
         .map(|(name, _)| *name)
         .collect();
     assert!(failed.is_empty(), "{table}: failing cases: {failed:?}");

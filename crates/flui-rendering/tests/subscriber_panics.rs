@@ -1,8 +1,6 @@
 //! A tracing subscriber is user code. One that panics as a layout root's span opens or closes
 //! leaves the owner able to lay out again.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
 use flui_foundation::geometry::Size;
 use flui_objects::{RenderColoredBox, RenderPadding};
 use flui_rendering::constraints::BoxConstraints;
@@ -71,7 +69,7 @@ fn layout_survives(subscriber: PanicsOnSpan) {
     let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let unwound = tracing::subscriber::with_default(subscriber, || {
         tracing::callsite::rebuild_interest_cache();
-        catch_unwind(AssertUnwindSafe(|| owner.layout_pass().run_layout()))
+        flui_foundation::panic::catch(|| owner.layout_pass().run_layout())
     });
     assert!(unwound.is_err(), "the subscriber's panic continues");
     assert!(!owner.is_laying_out(), "the layout phase was left");
@@ -177,7 +175,7 @@ fn a_paint_that_unwinds_lets_go_of_no_boundary() {
     // The event that tells of the patch a paint buffered.
     let unwound = tracing::subscriber::with_default(PanicsOnEventWith("ops"), || {
         tracing::callsite::rebuild_interest_cache();
-        catch_unwind(AssertUnwindSafe(|| stage.tree()))
+        flui_foundation::panic::catch(|| stage.tree())
     });
     tracing::callsite::rebuild_interest_cache();
     assert!(unwound.is_err(), "the subscriber's panic continues");

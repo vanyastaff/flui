@@ -240,10 +240,10 @@ fn metadata_boundary_failure_preserves_the_newer_delivery_debt() {
         let newer = PointerEvent::Move(PointerMove::new(changed, PointerButtons::only(PointerButton::PRIMARY), sample(30, 30.0)));
         binding.handle_pointer_event_with_result(&started, &path);
         binding.handle_pointer_event_with_result(&older, &HitTestResult::new());
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             binding.handle_pointer_event_with_result(&newer, &HitTestResult::new());
-        })).expect_err("crossing metadata delivers the earlier packet");
-        assert_eq!(failure.downcast_ref::<&str>(), Some(&"older metadata packet first failure"));
+        }).expect_err("crossing metadata delivers the earlier packet");
+        assert_eq!(failure.payload().downcast_ref::<&str>(), Some(&"older metadata packet first failure"));
         assert!(binding.has_pending_motion(), "newer accepted packet survives first callback failure");
         binding.flush_pending_moves();
         let finished = up(changed, 40);
@@ -424,8 +424,8 @@ fn pointer_identity_contracts() {
             role_change_keeps_the_same_contact,
         ),
     ] {
-        if let Err(payload) = std::panic::catch_unwind(row) {
-            flui_foundation::panic::discard_payload(payload);
+        if let Err(payload) = flui_foundation::panic::catch(row) {
+            drop(payload);
             failures.push(name);
         }
     }

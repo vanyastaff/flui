@@ -76,13 +76,6 @@
 //! [`web_time`]: https://docs.rs/web-time
 
 #![forbid(unsafe_code)]
-#![cfg_attr(
-    test,
-    allow(
-        clippy::disallowed_methods,
-        reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-    )
-)]
 // `[workspace.lints]` supplies the baseline; this crate already holds the
 // stricter missing-docs bar.
 #![deny(missing_docs)]

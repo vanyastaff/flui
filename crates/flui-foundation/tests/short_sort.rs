@@ -1,7 +1,6 @@
 //! `ShortSort` against the sorts of `std`.
 
 use std::cmp::Reverse;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use flui_foundation::ShortSort as _;
 use proptest::prelude::*;
@@ -57,13 +56,13 @@ fn a_comparison_that_panics_loses_no_entry() {
     let sort = |allowed: usize| {
         let mut list: Vec<Box<usize>> = (0..40).rev().map(Box::new).collect();
         let mut compared = 0;
-        let sorted = catch_unwind(AssertUnwindSafe(|| {
+        let sorted = flui_foundation::panic::catch(|| {
             list.sort_short_by(|one, other| {
                 compared += 1;
                 assert!(compared <= allowed, "the comparison gives up");
                 one.cmp(other)
             });
-        }));
+        });
         list.sort();
         assert!(
             list.iter().map(|entry| **entry).eq(0..40),

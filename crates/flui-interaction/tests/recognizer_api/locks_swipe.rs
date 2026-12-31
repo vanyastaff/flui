@@ -448,11 +448,17 @@ fn run_rows(rows: &[(&str, fn())]) {
     let failures: Vec<String> = rows
         .iter()
         .filter_map(|&(name, row)| {
-            std::panic::catch_unwind(row).err().map(|payload| {
+            flui_foundation::panic::catch(row).err().map(|payload| {
                 let message = payload
+                    .payload()
                     .downcast_ref::<String>()
                     .cloned()
-                    .or_else(|| payload.downcast_ref::<&str>().map(ToString::to_string))
+                    .or_else(|| {
+                        payload
+                            .payload()
+                            .downcast_ref::<&str>()
+                            .map(ToString::to_string)
+                    })
                     .unwrap_or_default();
                 format!("{name}: {message}")
             })

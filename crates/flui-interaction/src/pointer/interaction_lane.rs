@@ -3455,7 +3455,6 @@ pub fn resolve_local_payload(
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
 
     use static_assertions::assert_not_impl_any;
@@ -3494,9 +3493,9 @@ mod tests {
             ),
         ];
         for &(name, case) in cases {
-            if let Err(payload) = std::panic::catch_unwind(case) {
+            if let Err(payload) = flui_foundation::panic::catch(case) {
                 eprintln!("matrix case `{name}` failed");
-                std::panic::resume_unwind(payload);
+                payload.raise();
             }
         }
     }
@@ -3539,9 +3538,10 @@ mod tests {
             assert_eq!(&*order.borrow(), &[1, 2]);
 
             // The captured payload is the FIRST panic, resumable by the owner.
-            let resumed = catch_unwind(AssertUnwindSafe(|| captured.resume()))
+            let resumed = flui_foundation::panic::catch(|| captured.resume())
                 .expect_err("resume must propagate the panic");
             let message = resumed
+                .payload()
                 .downcast_ref::<&str>()
                 .copied()
                 .expect("panic payload is the original &str");
@@ -3580,9 +3580,9 @@ mod tests {
             ),
         ];
         for &(name, case) in cases {
-            if let Err(payload) = std::panic::catch_unwind(case) {
+            if let Err(payload) = flui_foundation::panic::catch(case) {
                 eprintln!("matrix case `{name}` failed");
-                std::panic::resume_unwind(payload);
+                payload.raise();
             }
         }
     }

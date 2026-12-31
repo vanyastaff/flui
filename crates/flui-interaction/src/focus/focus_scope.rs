@@ -2492,11 +2492,10 @@ pub(crate) fn focus_node_identity_exhaustion_preserves_notifications() {
     let _ = first.request_focus();
     let _ = last.request_focus();
     for _ in 0..8 {
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            FocusNode::create_with_mint(None, None, &counter)
-        }))
-        .expect_err("exhausted allocator must permanently refuse");
-        flui_foundation::panic::discard_payload(failure);
+        let failure =
+            flui_foundation::panic::catch(|| FocusNode::create_with_mint(None, None, &counter))
+                .expect_err("exhausted allocator must permanently refuse");
+        drop(failure);
     }
     let _ = first.request_focus();
     assert_eq!(

@@ -2,7 +2,6 @@
 //! and the localization of every coordinate a hit entry receives.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_foundation::RenderId;
@@ -644,11 +643,11 @@ fn refresh_callback_panic_reaches_every_device() {
     });
     assert_eq!(enters.get(), 2);
 
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         lane.enter(|| tracker.refresh_devices(None, |_, _, _| HitTestResult::new()));
-    }));
+    });
     let payload = failure.expect_err("an exit panic resumes after the refresh");
-    let message = payload.downcast_ref::<&str>().copied();
+    let message = payload.payload().downcast_ref::<&str>().copied();
     assert_eq!(
         message,
         Some("first region exit"),
@@ -687,15 +686,15 @@ fn refresh_hit_test_panic_keeps_the_device_for_the_next_refresh() {
     });
     take(&log);
 
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         lane.enter(|| {
             tracker.refresh_devices(None, |_, position, _| {
                 assert!(position != pen_at, "hit test failed");
                 HitTestResult::new()
             });
         });
-    }));
-    failure.expect_err("the hit-test panic resumes after the refresh");
+    });
+    let _ = failure.expect_err("the hit-test panic resumes after the refresh");
     assert_eq!(
         take(&log),
         ["exit M 2"],
@@ -743,17 +742,17 @@ fn refresh_preserves_the_first_failure_in_device_delivery_order() {
             }
         });
 
-        let payload = catch_unwind(AssertUnwindSafe(|| {
+        let payload = flui_foundation::panic::catch(|| {
             lane.enter(|| {
                 tracker.refresh_devices(None, |_, position, _| {
                     assert!(position != probe_at, "probe failure");
                     HitTestResult::new()
                 });
             });
-        }))
+        })
         .expect_err("the first failure resumes after delivering the committed exit");
         assert_eq!(
-            payload.downcast_ref::<&str>(),
+            payload.payload().downcast_ref::<&str>(),
             Some(&if callback_first {
                 "callback failure"
             } else {
@@ -900,7 +899,7 @@ fn assert_region_retirement_recovery(competing: bool) {
                 .expect("unregister captured region");
         }
     });
-    let payload = catch_unwind(AssertUnwindSafe(|| {
+    let payload = flui_foundation::panic::catch(|| {
         lane.enter(|| {
             tracker.update_with_motion(
                 &hover(MOUSE, PointerKind::Mouse, at, 2),
@@ -908,10 +907,10 @@ fn assert_region_retirement_recovery(competing: bool) {
                 &HitTestResult::new(),
             );
         });
-    }))
+    })
     .expect_err("first capture failure resumes");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&"first capture failure")
     );
     assert_eq!(first_drops.get(), 1);
@@ -1144,13 +1143,13 @@ fn latest_cursor_publication_survives_reentry_replacement_and_failure() {
                 .mouse_annotation(MouseTrackerAnnotation::new(region, target)),
         );
         let event = hover(MOUSE, PointerKind::Mouse, Offset::new(5.0, 5.0), 1);
-        let result = catch_unwind(AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             lane.enter(|| tracker.update_with_motion(&event, PointerMotionKind::Hover, &outer));
-        }));
+        });
         if failed.get() {
             let payload = result.expect_err("publication resumes after committed work");
             assert_eq!(
-                payload.downcast_ref::<&str>(),
+                payload.payload().downcast_ref::<&str>(),
                 Some(&if case == CursorReentryCase::CompetingFailure {
                     "cursor enter first failure"
                 } else {
@@ -1492,7 +1491,7 @@ fn ambient_batch_delivers_accepted_regions_before_later_probe_reentry(
             &HitTestResult::new(),
         );
         assert_eq!(take(&log), ["enter Old"]);
-        let result = catch_unwind(AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             tracker.refresh_devices(None, |_, position, _| {
                 if position == original_position {
                     transient.clone()
@@ -1507,11 +1506,12 @@ fn ambient_batch_delivers_accepted_regions_before_later_probe_reentry(
                     sibling.clone()
                 }
             });
-        }));
+        });
         if exit_failure || probe_failure {
             assert_eq!(
                 result
                     .expect_err("ambient failure propagates")
+                    .payload()
                     .downcast_ref::<&str>(),
                 Some(&if exit_failure {
                     "earlier ambient exit failure"
@@ -1641,10 +1641,10 @@ fn removed_cursor_owner_failure_keeps_default_publication_deliverable() {
         &cursor_path(&[Some(CursorIcon::Text)]),
     );
     failed.set(true);
-    let payload = catch_unwind(AssertUnwindSafe(|| tracker.remove_device(device(MOUSE))))
+    let payload = flui_foundation::panic::catch(|| tracker.remove_device(device(MOUSE)))
         .expect_err("default publication failure resumes after ownership withdrawal");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&"removed owner cursor failure")
     );
     assert!(tracker.device_position(device(MOUSE)).is_none());
@@ -2022,8 +2022,8 @@ fn perspective_vectors_follow_the_current_focal_and_preserve_counts() {
 fn run_rows(table: &str, rows: &[(&str, fn())]) {
     let mut failures = Vec::new();
     for &(name, case) in rows {
-        if let Err(payload) = catch_unwind(|| child::part(name, case)) {
-            flui_foundation::panic::discard_payload(payload);
+        if let Err(payload) = flui_foundation::panic::catch(|| child::part(name, case)) {
+            drop(payload);
             failures.push(name);
         }
     }
@@ -2323,9 +2323,9 @@ fn a_failed_refresh_is_run_again() {
             &HitTestResult::new(),
         );
     });
-    catch_unwind(AssertUnwindSafe(|| {
+    let _ = flui_foundation::panic::catch(|| {
         lane.enter(|| tracker.refresh_devices(revision, |_, _, _| panic!("hit test failed")));
-    }))
+    })
     .expect_err("the hit-test panic resumes after the refresh");
 
     let over = path(&[(1, region)]);
@@ -2446,9 +2446,9 @@ fn an_owed_cursor_is_probed_again() {
         assert!(refused.replace(true), "the first publication fails");
         sink.borrow_mut().push(icon(cursor));
     }));
-    catch_unwind(AssertUnwindSafe(|| {
+    let _ = flui_foundation::panic::catch(|| {
         lane.enter(|| tracker.refresh_devices(revision, counting_probe(&probes, text.clone())));
-    }))
+    })
     .expect_err("the callback's panic resumes after the refresh");
     assert_eq!(probes.get(), 2, "a new callback is owed the cursor");
 
@@ -2502,9 +2502,9 @@ fn a_removed_owners_cursor_is_paid_without_a_probe() {
         assert!(first.replace(true), "the first publication fails");
         sink.borrow_mut().push(icon(cursor));
     }));
-    catch_unwind(AssertUnwindSafe(|| {
+    let _ = flui_foundation::panic::catch(|| {
         lane.enter(|| tracker.remove_device(device(MOUSE)));
-    }))
+    })
     .expect_err("the arrow's first publication fails");
     assert!(refused.get(), "the removal published the arrow");
 

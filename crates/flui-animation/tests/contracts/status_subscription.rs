@@ -220,9 +220,9 @@ fn a_custom_source_lends_its_delivery_scope_to_wrappers() {
         let seen = Rc::clone(&seen);
         Rc::new(move |_, recovery| seen.set(Some(recovery.has_failure())))
     });
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let unwound = flui_foundation::panic::catch(|| {
         source.statuses.notify(&AnimationStatus::Reverse);
-    }))
+    })
     .is_err();
     assert!(unwound, "the parent listener's panic propagates");
     assert_eq!(
@@ -277,10 +277,10 @@ fn a_failed_retirement_withdraws_before_the_next_subscription() {
             let _keep = &capture;
         })
     });
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(subscription)))
+    let failure = flui_foundation::panic::catch(|| drop(subscription))
         .expect_err("capture retirement must report its failure");
     assert_eq!(
-        failure.downcast_ref::<&str>(),
+        failure.payload().downcast_ref::<&str>(),
         Some(&"status capture retirement failed")
     );
     let calls = Rc::new(Cell::new(0));
@@ -321,10 +321,10 @@ fn removal_during_a_failed_round_preserves_failure_and_progress() {
         let calls = Rc::clone(&tail_calls);
         Rc::new(move |_| calls.set(calls.get() + 1))
     });
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| controller.forward()))
+    let failure = flui_foundation::panic::catch(|| controller.forward())
         .expect_err("the first status failure must be resumed");
     assert_eq!(
-        failure.downcast_ref::<&str>(),
+        failure.payload().downcast_ref::<&str>(),
         Some(&"first status failure")
     );
     assert_eq!(removed_calls.get(), 0);
@@ -499,10 +499,10 @@ fn enclosing_cleanup_preserves_its_first_failure() {
     });
     let _run = controller.forward().unwrap();
     assert_eq!(calls.get(), 1);
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| recovery.finish()))
+    let failure = flui_foundation::panic::catch(|| recovery.finish())
         .expect_err("the enclosing failure must be resumed");
     assert_eq!(
-        failure.downcast_ref::<&str>(),
+        failure.payload().downcast_ref::<&str>(),
         Some(&"enclosing cleanup failure")
     );
 }

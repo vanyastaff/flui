@@ -7,7 +7,6 @@
 //! Hermite basis at `s = 1/2`, and Motion's `stagger` formula
 //! `step · |origin − i|` evaluated by hand.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
 use flui_animation::{
@@ -432,7 +431,7 @@ fn panicking_drops_keep_the_validation_error() {
         ),
     ];
     for (build, expected) in cases {
-        let error = catch_unwind(AssertUnwindSafe(build))
+        let error = flui_foundation::panic::catch(build)
             .expect("a panicking keyframe destructor must not escape build")
             .expect_err("the track is invalid");
         assert_eq!(error, expected);
@@ -955,7 +954,7 @@ fn panicking_curve_leaves_track_intact() {
         .to(1.0, ms(100), PanicsLate)
         .build()
         .expect("fits");
-    let failed = catch_unwind(AssertUnwindSafe(|| track.value_at(ms(80))));
+    let failed = flui_foundation::panic::catch(|| track.value_at(ms(80)));
     assert!(failed.is_err(), "the curve panics late in the segment");
     assert_close(track.value_at(ms(40)), 0.4, "the next query samples afresh");
     assert_eq!(track.value_at(ms(100)), 1.0);

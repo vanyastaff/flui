@@ -152,8 +152,8 @@ fn multi_contact_events_keep_independent_pointer_identity() {
             tracked_cancel_allows_a_new_pair as fn(),
         ),
     ] {
-        if let Err(payload) = std::panic::catch_unwind(case) {
-            flui_foundation::panic::discard_payload(payload);
+        if let Err(payload) = flui_foundation::panic::catch(case) {
+            drop(payload);
             failures.push(name);
         }
     }

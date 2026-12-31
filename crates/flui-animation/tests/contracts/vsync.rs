@@ -150,7 +150,7 @@ fn a_change_of_pace_is_told_below() {
     // The registry above is told first and fails.
     let failing = middle.listen_pace(Rc::new(|| panic!("a listener fails")));
     assert!(driver.set_real_time(false));
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut frame));
+    let failure = flui_foundation::panic::catch(&mut frame);
     assert!(failure.is_err(), "the failure reaches the frame");
     assert_eq!(took(), [false], "and the one below was told");
     drop(failing);

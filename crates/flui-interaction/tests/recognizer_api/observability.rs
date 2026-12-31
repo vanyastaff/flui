@@ -156,12 +156,12 @@ fn stable_recognizer_observability_kinds_reach_the_subscriber() {
     ];
     let mut failures = Vec::new();
     for &(name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(case) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             eprintln!("case {name}");
             failures.push(payload);
         }
     }
     if let Some(first) = failures.into_iter().next() {
-        std::panic::resume_unwind(first);
+        first.raise();
     }
 }

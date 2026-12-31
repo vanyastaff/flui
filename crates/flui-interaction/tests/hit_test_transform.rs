@@ -1,5 +1,4 @@
 use std::cell::Cell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset};
@@ -112,14 +111,17 @@ fn tiny_invertible_paint_transform_maps_local_coordinates() {
 fn paint_transform_unwind_restores_the_next_scope() {
     let mut result = HitTestResult::new();
     let _ = result.with_paint_offset(Offset::new(10.0, 20.0), |result| {
-        let failure: Result<Option<()>, _> = catch_unwind(AssertUnwindSafe(|| {
+        let failure: Result<Option<()>, _> = flui_foundation::panic::catch(|| {
             result.with_paint_transform(Matrix4::scaling(2.0, 3.0, 1.0), |result| {
                 result.add(HitTestEntry::new(RenderId::new(1)));
                 panic!("descendant failed");
             })
-        }));
+        });
         let payload = failure.expect_err("descendant failure must propagate");
-        assert_eq!(payload.downcast_ref::<&str>(), Some(&"descendant failed"));
+        assert_eq!(
+            payload.payload().downcast_ref::<&str>(),
+            Some(&"descendant failed")
+        );
         result
             .with_paint_transform(Matrix4::translation(3.0, 4.0, 0.0), |result| {
                 result.add(HitTestEntry::new(RenderId::new(2)));
@@ -147,16 +149,16 @@ fn refused_callback_retirement_failure_preserves_the_next_scope() {
     let _ = result.with_paint_offset(Offset::new(10.0, 20.0), |result| {
         let capture = Capture(&retirements);
         let called_ref = &called;
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             result.with_paint_transform(Matrix4::scaling(0.0, 1.0, 1.0), move |_| {
                 called_ref.set(true);
                 drop(capture);
                 true
             })
-        }));
+        });
         let payload = failure.expect_err("refused callback capture retirement must propagate");
         assert_eq!(
-            payload.downcast_ref::<&str>(),
+            payload.payload().downcast_ref::<&str>(),
             Some(&"refused capture retired")
         );
         assert!(!called.get(), "refusal must not invoke the callback body");
@@ -504,8 +506,8 @@ fn hit_test_transform_admission() {
             paint_transform_unwind_restores_the_next_scope as fn(),
         ),
     ] {
-        if let Err(payload) = catch_unwind(case) {
-            flui_foundation::panic::discard_payload(payload);
+        if let Err(payload) = flui_foundation::panic::catch(case) {
+            drop(payload);
             failures.push(name);
         }
     }
@@ -525,8 +527,8 @@ fn hit_test_offset_admission() {
             infinite_paint_offset_skips_the_callback as fn(),
         ),
     ] {
-        if let Err(payload) = catch_unwind(case) {
-            flui_foundation::panic::discard_payload(payload);
+        if let Err(payload) = flui_foundation::panic::catch(case) {
+            drop(payload);
             failures.push(name);
         }
     }

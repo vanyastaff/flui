@@ -95,13 +95,13 @@ impl Observer {
         OBSERVED.with(|observed| {
             let controller = observed.borrow().clone();
             if let Some(controller) = controller {
-                let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let read = flui_foundation::panic::catch(|| {
                     (
                         controller.value(),
                         controller.status(),
                         controller.is_animating(),
                     )
-                }));
+                });
                 if read.is_err() {
                     self.borrow_failures.fetch_add(1, Ordering::Relaxed);
                 }
@@ -372,15 +372,15 @@ fn subscriber_failures_preserve_delivery_and_recovery() {
                     if fault.span != "animation_controller" {
                         armed.store(true, Ordering::Relaxed);
                     }
-                    let sampled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let sampled = flui_foundation::panic::catch(|| {
                         driver.tick_all(&clock.frame(Duration::ZERO));
                         driver.tick_all(&clock.frame(Duration::from_millis(100)));
-                    }));
+                    });
                     if callback_fails {
                         let failure =
                             sampled.expect_err("the real listener failure stays authoritative");
                         assert_eq!(
-                            failure.downcast_ref::<&str>(),
+                            failure.payload().downcast_ref::<&str>(),
                             Some(&"real listener failure"),
                             "{fault:?}"
                         );
@@ -587,12 +587,12 @@ fn subscriber_retirement_after_failed_close() {
         drop(guard.borrow_mut().take());
         panic!("real listener failure");
     }));
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let outcome = flui_foundation::panic::catch(|| {
         controller.tick_at(Duration::from_millis(100));
-    }));
+    });
     let payload = outcome.expect_err("real listener failure must remain authoritative");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&"real listener failure")
     );
     assert!(run.is_complete());
@@ -648,11 +648,14 @@ fn source_failure_survives_failed_observation_and_keeps_peers_deliverable() {
         let mut clock = flui_animation::MotionClock::new();
         driver.tick_all(&clock.frame(Duration::ZERO));
         armed.store(true, Ordering::Relaxed);
-        let sampled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let sampled = flui_foundation::panic::catch(|| {
             driver.tick_all(&clock.frame(Duration::from_millis(50)));
-        }));
+        });
         let payload = sampled.expect_err("the source failure remains authoritative");
-        assert_eq!(payload.downcast_ref::<&str>(), Some(&"real source failure"));
+        assert_eq!(
+            payload.payload().downcast_ref::<&str>(),
+            Some(&"real source failure")
+        );
         assert!(
             !armed.load(Ordering::Relaxed),
             "the failing sampling close actually ran"
@@ -847,7 +850,7 @@ fn observer_admission_round(admissions: &[Admission]) {
                 armed: Arc::clone(&armed),
                 calls: Arc::clone(&calls),
             };
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let result = flui_foundation::panic::catch(|| {
                 tracing::subscriber::with_default(
                     tracing_subscriber::registry().with(observer),
                     || {
@@ -897,7 +900,7 @@ fn observer_admission_round(admissions: &[Admission]) {
                         );
                     },
                 );
-            }));
+            });
             OBSERVED.with(|slot| {
                 slot.borrow_mut().take();
             });
@@ -1024,7 +1027,7 @@ fn subscriber_disposal_silences_value_delivery() {
             armed: Arc::clone(&armed),
             hook,
         };
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             tracing::subscriber::with_default(
                 tracing_subscriber::registry().with(observer),
                 || {
@@ -1069,7 +1072,7 @@ fn subscriber_disposal_silences_value_delivery() {
                     assert!(next.is_complete());
                 },
             );
-        }));
+        });
         OBSERVED_OWNER.with(|slot| drop(slot.borrow_mut().take()));
         if result.is_err() {
             failures.push(hook);
@@ -1192,9 +1195,9 @@ fn subscriber_cancellation_silences_the_displaced_source(use_simulation: bool) {
             let mut clock = flui_animation::MotionClock::new();
             driver.tick_all(&clock.frame(Duration::ZERO));
             armed.store(true, Ordering::Relaxed);
-            let sampled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let sampled = flui_foundation::panic::catch(|| {
                 driver.tick_all(&clock.frame(Duration::from_millis(50)));
-            }));
+            });
             OBSERVED.with(|observed| *observed.borrow_mut() = None);
             assert!(
                 sampled.is_ok(),
@@ -1519,9 +1522,8 @@ fn a_group_whose_preparation_panicked_is_refused() {
     refuses("MotionUpdate::run", "admission_aborted", || {
         let result = MotionUpdate::run(|update| {
             update.retarget(&mut left, 1.0, linear())?;
-            let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                update.retarget(&mut right, target, linear())
-            }));
+            let prepared =
+                flui_foundation::panic::catch(|| update.retarget(&mut right, target, linear()));
             assert!(prepared.is_err());
             Ok(())
         });
@@ -1549,11 +1551,8 @@ fn a_panicking_refusal_subscriber_keeps_the_typed_error() {
     let owning = tracing::Dispatch::new(tracing_subscriber::registry().with(PanicOnRefusal));
     tracing::dispatcher::with_default(&owning, || {
         let controller = AnimationController::builder(Duration::from_secs(1)).build();
-        let refuse = || {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                controller.animate_to(f64::NAN, None).is_err()
-            }))
-        };
+        let refuse =
+            || flui_foundation::panic::catch(|| controller.animate_to(f64::NAN, None).is_err());
         assert!(
             matches!(refuse(), Ok(true)),
             "the current dispatcher's panic is contained"
@@ -1564,8 +1563,9 @@ fn a_panicking_refusal_subscriber_keeps_the_typed_error() {
             matches!(from_foreign, Ok(true)),
             "the owning dispatcher's panic is contained"
         );
-        let subjectless =
-            std::panic::catch_unwind(|| AnimatedValue::try_new(f64::NAN, linear(), None).is_err());
+        let subjectless = flui_foundation::panic::catch(|| {
+            AnimatedValue::try_new(f64::NAN, linear(), None).is_err()
+        });
         assert!(
             matches!(subjectless, Ok(true)),
             "a refusal without a controller is contained"
@@ -1601,9 +1601,8 @@ fn a_panicking_span_clone_keeps_the_typed_error() {
     flui_testing::log_capture::disarm_interest_cache();
     tracing::subscriber::with_default(PanicOnClone, || {
         let controller = AnimationController::builder(Duration::from_secs(1)).build();
-        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            controller.animate_to(f64::NAN, None).is_err()
-        }));
+        let refused =
+            flui_foundation::panic::catch(|| controller.animate_to(f64::NAN, None).is_err());
         assert!(
             matches!(refused, Ok(true)),
             "a panic while naming the controller is contained"
@@ -1896,17 +1895,14 @@ fn competing_status_panics(fails: bool) -> (String, Vec<(String, String, String)
             };
             let _first = controller.listen_status(once("first"));
             let _second = controller.listen_status(once("second"));
-            let payload =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| controller.forward()))
-                    .expect_err("the first listener's failure escapes");
+            let payload = flui_foundation::panic::catch(|| controller.forward())
+                .expect_err("the first listener's failure escapes");
             // The next frame still runs the admitted run to its end.
             let mut clock = flui_animation::MotionClock::new();
             driver.tick_all(&clock.frame(Duration::ZERO));
             driver.tick_all(&clock.frame(Duration::from_millis(100)));
             assert_eq!(controller.value(), 1.0);
-            flui_foundation::panic::payload_text(payload.as_ref())
-                .unwrap_or_default()
-                .to_owned()
+            payload.text().unwrap_or_default().to_owned()
         });
     let reports = reports.lock().clone();
     (escaped, reports)
@@ -2012,9 +2008,9 @@ fn a_simulation_that_never_settles_is_reported_once() {
         let controller = AnimationController::builder(Duration::from_secs(1)).build();
         let run = controller.animate_with(Endless).expect("finite start");
         for seconds in [0, 61, 62] {
-            let frame = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let frame = flui_foundation::panic::catch(|| {
                 controller.tick_at(Duration::from_secs(seconds));
-            }));
+            });
             assert!(frame.is_ok(), "a diagnostic subscriber failed the frame");
         }
         assert!(controller.is_animating() && !run.is_complete());
@@ -2052,9 +2048,8 @@ fn a_refusal_and_a_failing_span_close_keep_the_typed_error() {
     flui_testing::log_capture::disarm_interest_cache();
     tracing::subscriber::with_default(PanicOnRefusalAndClose, || {
         let controller = AnimationController::builder(Duration::from_secs(1)).build();
-        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            controller.animate_to(f64::NAN, None).is_err()
-        }));
+        let refused =
+            flui_foundation::panic::catch(|| controller.animate_to(f64::NAN, None).is_err());
         assert!(
             matches!(refused, Ok(true)),
             "both subscriber panics are contained"

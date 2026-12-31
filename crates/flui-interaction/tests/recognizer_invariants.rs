@@ -2,12 +2,10 @@
 
 use std::cell::{Cell, RefCell};
 use std::num::{NonZeroU8, NonZeroU64};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
 use flui_foundation::geometry::{Axis, Offset, Point};
-use flui_foundation::panic::payload_text;
 use flui_foundation::{ManualClock, MonotonicClock};
 use flui_interaction::binding::GestureBinding;
 use flui_interaction::events::{
@@ -217,13 +215,13 @@ fn contact_tracing_panics_do_not_drop_held_out_or_replace_first_failure() {
         let hold = HoldGestureRecognizer::builder(arena)
             .on_hold(move |_| held_cb.set(held_cb.get() + 1))
             .build();
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             tracing::dispatcher::with_default(&start_dispatch, || {
                 hold.add_pointer(PointerDispatch::at_root(&d));
             });
-        }))
+        })
         .expect_err("first panic must propagate");
-        assert_eq!(payload_text(failure.as_ref()), Some("held-out-rival-panic"));
+        assert_eq!(failure.text(), Some("held-out-rival-panic"));
         assert_eq!(rival1.rejected.get(), 1);
         assert_eq!(
             rival2.rejected.get(),
@@ -252,14 +250,14 @@ fn contact_tracing_panics_do_not_drop_held_out_or_replace_first_failure() {
         arena.close(pid(1));
 
         let u = up(1, Offset::new(0.0, 0.0));
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             tracing::dispatcher::with_default(&stop_dispatch, || {
                 drag.handle_event(PointerDispatch::at_root(&u));
             });
-        }))
+        })
         .expect_err("first rival panic must propagate");
         assert_eq!(
-            payload_text(failure.as_ref()),
+            failure.text(),
             Some("first-rival-accept"),
             "tracing::debug! panic must not replace the first panic in finish(Withdrawn)"
         );
@@ -290,15 +288,15 @@ fn contact_tracing_panics_do_not_drop_held_out_or_replace_first_failure() {
         let _e = arena.add(pid(1), &rival);
         arena.close(pid(1));
 
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             let _guard = FinishOnDrop {
                 tap: Rc::clone(&tap),
                 up_event: up(1, Offset::new(0.0, 0.0)),
             };
             panic!("outer-unwind");
-        }))
+        })
         .expect_err("outer unwind must propagate without double-panic abort");
-        assert_eq!(payload_text(failure.as_ref()), Some("outer-unwind"));
+        assert_eq!(failure.text(), Some("outer-unwind"));
     }
 
     // Subcase D: `PrimaryContact::begin` directly delivers `HeldOut` rejections before emitting
@@ -319,14 +317,14 @@ fn contact_tracing_panics_do_not_drop_held_out_or_replace_first_failure() {
             .holding_contact(),
         );
         let d = down(1, Offset::new(5.0, 5.0));
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             tracing::dispatcher::with_default(&start_dispatch, || {
                 let _ = contact.begin(PointerDispatch::at_root(&d), &GestureSettings::default());
             });
-        }))
+        })
         .expect_err("first HeldOut panic must propagate from PrimaryContact::begin");
         assert_eq!(
-            payload_text(failure.as_ref()),
+            failure.text(),
             Some("begin-held-out-first"),
             "start_tracking panic must not drop or replace HeldOut panic in PrimaryContact::begin"
         );
@@ -360,14 +358,14 @@ fn contact_tracing_panics_do_not_drop_held_out_or_replace_first_failure() {
         let _e = arena.add(pid(1), &rival);
         arena.close(pid(1));
 
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             tracing::dispatcher::with_default(&stop_dispatch, || {
                 let _ = contact.finish(ContactEnd::Contending);
             });
-        }))
+        })
         .expect_err("sweep panic must propagate");
         assert_eq!(
-            payload_text(failure.as_ref()),
+            failure.text(),
             Some("contending-sweep-first"),
             "stop_tracking panic must not replace sweep panic in finish(Contending)"
         );
@@ -395,11 +393,11 @@ fn hold_delivers_on_release_when_contact_end_panics() {
         drag.add_pointer(PointerDispatch::at_root(&d));
         hold.add_pointer(PointerDispatch::at_root(&d));
 
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             let _ = hold.cancel();
-        }))
+        })
         .expect_err("rival panic propagates");
-        assert_eq!(payload_text(failure.as_ref()), Some("hold-cancel-rival"));
+        assert_eq!(failure.text(), Some("hold-cancel-rival"));
         assert_eq!(
             released.get(),
             1,
@@ -425,14 +423,15 @@ fn hold_delivers_on_release_when_contact_end_panics() {
         arena.close(pid(1));
 
         let u = up(1, Offset::new(5.0, 5.0));
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             tracing::dispatcher::with_default(&stop_dispatch, || {
                 hold.handle_event(PointerDispatch::at_root(&u));
             });
-        }))
+        })
         .expect_err("finish panic propagates");
         assert!(
-            payload_text(failure.as_ref())
+            failure
+                .text()
                 .is_some_and(|m| m.contains("tracing debug subscriber panicked"))
         );
         assert_eq!(
@@ -469,15 +468,16 @@ fn hold_delivers_on_release_when_contact_end_panics() {
             .expect("rival joins alongside hold");
         arena.close(pid(1));
 
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             tracing::dispatcher::with_default(&reject_dispatch, || {
                 rival_entry.resolve(GestureDisposition::Accepted);
                 arena.drain_deferred_resolutions();
             });
-        }))
+        })
         .expect_err("reject diagnostic panic propagates");
         assert!(
-            payload_text(failure.as_ref())
+            failure
+                .text()
                 .is_some_and(|m| m.contains("tracing debug subscriber panicked"))
         );
         assert_eq!(
@@ -726,11 +726,11 @@ fn long_press_self_driven_up_in_claiming_delivers_pending_and_does_not_leak() {
             .build();
 
         let d = down(1, Offset::new(10.0, 10.0));
-        let _ = catch_unwind(AssertUnwindSafe(|| {
+        let _ = flui_foundation::panic::catch(|| {
             tracing::dispatcher::with_default(&start_dispatch, || {
                 lp.add_pointer(PointerDispatch::at_root(&d));
             });
-        }))
+        })
         .expect_err("start_tracking panic must propagate");
         arena.close(pid(1));
         arena.drain_deferred_resolutions();
@@ -787,12 +787,12 @@ fn long_press_up_disarm_deadline_and_clock_epoch_containment() {
             *slot.borrow_mut() = Some(Box::new(|| panic!("disarm-deadline-second")));
         });
         let u = up(1, Offset::new(10.0, 10.0));
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             lp.handle_event(PointerDispatch::at_root(&u));
-        }))
+        })
         .expect_err("first panic must propagate");
         assert_eq!(
-            payload_text(failure.as_ref()),
+            failure.text(),
             Some("fire-deadline-first"),
             "disarm_deadline panic must not replace earlier fire_deadline panic"
         );
@@ -849,11 +849,11 @@ fn long_press_up_disarm_deadline_and_clock_epoch_containment() {
         arena.drain_deferred_resolutions();
         clock.inner.advance(Duration::from_secs(1));
         let u2 = up(2, Offset::new(10.0, 10.0));
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             lp.handle_event(PointerDispatch::at_root(&u2));
-        }))
+        })
         .expect_err("first panic must propagate");
-        assert_eq!(payload_text(failure.as_ref()), Some("lp-start-first"));
+        assert_eq!(failure.text(), Some("lp-start-first"));
         assert_eq!(ended.get(), 1);
         assert_eq!(lp.cancel(), CancelOutcome::Idle);
     }
@@ -972,14 +972,14 @@ fn double_tap_waiting_add_pointer_preserves_first_failure_across_clock_panic() {
         dt.handle_event(PointerDispatch::at_root(&u1));
 
         let d2 = down(2, Offset::new(500.0, 500.0));
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             tracing::dispatcher::with_default(&start_dispatch, || {
                 dt.add_pointer(PointerDispatch::at_root(&d2));
             });
-        }))
+        })
         .expect_err("first panic must propagate");
         assert_eq!(
-            payload_text(failure.as_ref()),
+            failure.text(),
             Some("first-cancel-panic"),
             "contact.begin panic must not replace earlier retire_attempt panic"
         );
@@ -1031,12 +1031,12 @@ fn double_tap_waiting_add_pointer_preserves_first_failure_across_clock_panic() {
         }));
         let d2 = make_down_event_for_id(pid(2), Offset::new(500.0, 500.0), PointerKind::Mouse)
             .expect("mouse down");
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             dt.add_pointer(PointerDispatch::at_root(&d2));
-        }))
+        })
         .expect_err("first panic must propagate");
         assert_eq!(
-            payload_text(failure.as_ref()),
+            failure.text(),
             Some("mouse-retire-first"),
             "mouse down_time clock panic must not replace retire_attempt panic"
         );
@@ -1411,14 +1411,15 @@ fn tap_cancel_lifted_entry_and_cancel_inside_up_and_buttons() {
         tap.add_pointer(PointerDispatch::at_root(&d));
         arena.close(pid(1));
         let u = up(1, Offset::new(10.0, 10.0));
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             tracing::dispatcher::with_default(&stop_dispatch, || {
                 tap.handle_event(PointerDispatch::at_root(&u));
             });
-        }))
+        })
         .expect_err("stop_tracking panic must propagate");
         assert!(
-            payload_text(failure.as_ref())
+            failure
+                .text()
                 .is_some_and(|m| m.contains("tracing debug subscriber panicked"))
         );
         assert_eq!(taps.get(), 1, "accepted tap must still deliver on_tap");
@@ -1546,11 +1547,11 @@ fn tap_and_drag_retires_contact_before_terminal_notices_and_keeps_ready_clean() 
             .build();
 
         let d1 = down(1, Offset::new(10.0, 10.0));
-        let _ = catch_unwind(AssertUnwindSafe(|| {
+        let _ = flui_foundation::panic::catch(|| {
             tracing::dispatcher::with_default(&start_dispatch, || {
                 rec.add_pointer(PointerDispatch::at_root(&d1));
             });
-        }))
+        })
         .expect_err("start_tracking panic must propagate");
         arena.close(pid(1));
         let u1 = up(1, Offset::new(10.0, 10.0));
@@ -1713,11 +1714,11 @@ fn force_press_up_in_claiming_withdraws_and_sample_now_reentry_guards_current() 
             .build();
 
         let d = with_pressure(down(1, Offset::new(10.0, 10.0)), 0.2);
-        let _ = catch_unwind(AssertUnwindSafe(|| {
+        let _ = flui_foundation::panic::catch(|| {
             tracing::dispatcher::with_default(&start_dispatch, || {
                 fp.add_pointer(PointerDispatch::at_root(&d));
             });
-        }))
+        })
         .expect_err("start_tracking panic must propagate");
         arena.close(pid(1));
         let m = with_pressure(moved(1, Offset::new(10.0, 10.0)), 0.7);
@@ -2186,11 +2187,11 @@ fn swipe_failed_admit_preserves_released_and_overflow_preserves_edge_direction()
                 .build();
 
         let d = stamped(down(1, Offset::new(0.0, 10.0)), 100_000_000);
-        let _ = catch_unwind(AssertUnwindSafe(|| {
+        let _ = flui_foundation::panic::catch(|| {
             tracing::dispatcher::with_default(&start_dispatch, || {
                 swipe.add_pointer(PointerDispatch::at_root(&d));
             });
-        }))
+        })
         .expect_err("start_tracking panic must propagate");
         arena.close(pid(1));
         for i in 1..=5_u64 {
@@ -2201,14 +2202,15 @@ fn swipe_failed_admit_preserves_released_and_overflow_preserves_edge_direction()
             swipe.handle_event(PointerDispatch::at_root(&m));
         }
         let u = stamped(up(1, Offset::new(100.0, 10.0)), 196_000_000);
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             tracing::dispatcher::with_default(&stop_dispatch, || {
                 swipe.handle_event(PointerDispatch::at_root(&u));
             });
-        }))
+        })
         .expect_err("stop_tracking panic must propagate");
         assert!(
-            payload_text(failure.as_ref())
+            failure
+                .text()
                 .is_some_and(|m| m.contains("tracing debug subscriber panicked"))
         );
         assert_eq!(

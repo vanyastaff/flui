@@ -2,7 +2,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::future::{Future, poll_fn};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::rc::{Rc, Weak};
 use std::task::{Context, Poll};
@@ -20,17 +19,14 @@ impl Drop for RejectedCapture {
 
 fn catch_nested_refusal_failure(owner: &OwnerFrame) {
     let capture = RejectedCapture;
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         owner.pump_background(move || {
             let _ = &capture;
             panic!("refused preparation ran");
         })
-    }))
+    })
     .expect_err("refused capture retirement reports its failure");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("nested refused capture failure")
-    );
+    assert_eq!(failure.text(), Some("nested refused capture failure"));
 }
 
 struct FinishedFuture {
@@ -129,7 +125,7 @@ fn nested_cancellation_failure_propagates_from_a_healthy_turn() {
         let _ = &inner;
     }));
     let now = Instant::now();
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         owner.drive_frame(
             now,
             || {
@@ -139,13 +135,10 @@ fn nested_cancellation_failure_propagates_from_a_healthy_turn() {
             },
             || {},
         )
-    }))
+    })
     .expect_err("the nested destructor's failure propagates");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*failure),
-        Some("nested refused capture failure")
-    );
-    flui_foundation::panic::discard_payload(failure);
+    assert_eq!(failure.text(), Some("nested refused capture failure"));
+    drop(failure);
     assert_eq!(owner.pump_background(|| {}), Ok(0));
 }
 
@@ -886,12 +879,9 @@ fn owner_drop_preserves_first_failure_through_terminal_release() {
             let _ = &capture;
         })
         .expect("queued owner envelope");
-    let failure = catch_unwind(AssertUnwindSafe(|| drop(owner)))
+    let failure = flui_foundation::panic::catch(|| drop(owner))
         .expect_err("owner drop propagates first failure after terminal release");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("owner drop first failure")
-    );
+    assert_eq!(failure.text(), Some("owner drop first failure"));
     assert!(
         weak.upgrade().is_none(),
         "terminal cleanup closes weak authority"
@@ -1035,7 +1025,7 @@ fn standalone_refusal_ends_custody(frame: bool) {
     let scheduler = UpdateScheduler::new();
     let owner = OwnerFrame::try_new(&scheduler).expect("fresh owner");
     assert!(owner.retire().is_none());
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         let capture = RejectedCapture;
         if frame {
             let now = Instant::now();
@@ -1051,12 +1041,9 @@ fn standalone_refusal_ends_custody(frame: bool) {
                 let _ = &capture;
             });
         }
-    }))
+    })
     .expect_err("standalone refused envelope reports its destructor failure");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("nested refused capture failure")
-    );
+    assert_eq!(failure.text(), Some("nested refused capture failure"));
     assert_healthy_refusal_retires(&owner);
 }
 

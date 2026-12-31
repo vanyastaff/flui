@@ -5,7 +5,6 @@
 
 use std::{
     cell::{Cell, RefCell},
-    panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
     time::Duration,
 };
@@ -283,10 +282,10 @@ fn a_failing_cancel_is_resumed_after_every_contact_ended() {
     rig.lines();
 
     let (failed, captured) =
-        flui_testing::log_capture::capture(|| catch_unwind(AssertUnwindSafe(|| rig.withdraw(id))));
+        flui_testing::log_capture::capture(|| flui_foundation::panic::catch(|| rig.withdraw(id)));
     let payload = failed.expect_err("the first failure is resumed");
     assert_eq!(
-        payload.downcast_ref::<&str>().copied(),
+        payload.payload().downcast_ref::<&str>().copied(),
         Some("first cancel failure")
     );
     assert_eq!(
@@ -345,10 +344,10 @@ fn a_failing_hover_exit_is_resumed_and_reported_behind_an_earlier_failure() {
         rig.lines();
 
         let (failed, captured) = flui_testing::log_capture::capture(|| {
-            catch_unwind(AssertUnwindSafe(|| rig.withdraw(id)))
+            flui_foundation::panic::catch(|| rig.withdraw(id))
         });
         let payload = failed.expect_err("a failing exit is resumed");
-        assert_eq!(payload.downcast_ref::<&str>().copied(), expected);
+        assert_eq!(payload.payload().downcast_ref::<&str>().copied(), expected);
         let reported: Vec<_> = captured
             .records()
             .iter()

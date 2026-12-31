@@ -1,7 +1,6 @@
 //! Owner retirement through the same public handles used by mounted text fields.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -226,10 +225,10 @@ fn store_failure_wins_callback_failure_and_the_owner_recovers() {
         }))
         .expect("initial attach");
     let failure =
-        catch_unwind(AssertUnwindSafe(|| handle.detach(token))).expect_err("retirement panics");
+        flui_foundation::panic::catch(|| handle.detach(token)).expect_err("retirement panics");
     // The payload is typed, so the winner is told apart by its type.
-    let store_won = failure.is::<StoreFailure>();
-    flui_foundation::panic::discard_payload(failure);
+    let store_won = failure.payload().is::<StoreFailure>();
+    drop(failure);
     assert!(
         store_won,
         "the store retires first and its opaque payload wins"
@@ -299,12 +298,9 @@ fn failed_anchor_delivers_other_retired_store_grants() {
         .expect("queued tail");
     handle.attach(client()).expect("retire second store");
     owner.set_transaction_open(false);
-    let failure = catch_unwind(AssertUnwindSafe(|| owner.run_deferred_grants()))
+    let failure = flui_foundation::panic::catch(|| owner.run_deferred_grants())
         .expect_err("first grant panics");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*failure),
-        Some("first grant")
-    );
+    assert_eq!(failure.text(), Some("first grant"));
     assert!(ran.get(), "the failed anchor delivers the accepted tail");
 }
 
@@ -498,11 +494,8 @@ fn closing_during_a_grant_cancels_the_tail_and_preserves_the_first_failure() {
     }
     owner.set_transaction_open(false);
     let failure =
-        catch_unwind(AssertUnwindSafe(|| owner.run_deferred_grants())).expect_err("grant failure");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*failure),
-        Some("grant after close")
-    );
+        flui_foundation::panic::catch(|| owner.run_deferred_grants()).expect_err("grant failure");
+    assert_eq!(failure.text(), Some("grant after close"));
     assert!(!delivered.get(), "terminal close cancels accepted tail");
     assert_eq!(handle.ensure_open(), Err(TextInputError::Closed));
     assert_eq!(owner.run_deferred_grants(), 0);
@@ -580,16 +573,13 @@ fn store_closing_its_owner_while_gated_releases_the_platform_outside_the_unwind(
         inner: InMemoryTextStore::new(""),
         owner: Rc::downgrade(&owner),
     });
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         handle.attach(callback_client_with_store(store, || {
             panic!("rejected client retirement");
         }))
-    }))
+    })
     .expect_err("the rejected client's retirement fails");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*failure),
-        Some("rejected client retirement")
-    );
+    assert_eq!(failure.text(), Some("rejected client retirement"));
     assert_eq!(
         released.get(),
         Some(false),
@@ -664,19 +654,16 @@ fn retired_store_closing_its_owner_releases_the_platform_outside_the_unwind() {
                 panic!("retired client callback");
             }))
             .expect("first client attaches");
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             if replace {
                 handle.attach(client()).map(|_| ())
             } else {
                 handle.detach(token).map(|_| ())
             }
-        }))
+        })
         .expect_err("the retired client's callback fails");
-        assert_eq!(
-            flui_foundation::panic::payload_text(&*failure),
-            Some("retired client callback")
-        );
-        flui_foundation::panic::discard_payload(failure);
+        assert_eq!(failure.text(), Some("retired client callback"));
+        drop(failure);
         assert_eq!(
             released.get(),
             Some(false),
@@ -876,12 +863,12 @@ fn failed_nested_gate_reservation_preserves_the_valid_outer_attachment() {
             owner.is_attached(token),
             "valid outer client remains admitted"
         );
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             owner.dispatch(&flui_platform::ImeEvent::Commit("first".into()));
-        }))
+        })
         .expect_err("owner reports contained gate failure on its next turn");
         assert_eq!(
-            failure.downcast_ref::<&str>(),
+            failure.payload().downcast_ref::<&str>(),
             Some(&"nested gate installation failure"),
             "failed nested installation precedes competing outgoing retirement"
         );
@@ -1002,9 +989,9 @@ fn text_input_retirement_allows_reentry_and_preserves_recovery() {
     ];
     let failed = RefCell::new(Vec::new());
     for &(name, case) in cases {
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(case)) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             failed.borrow_mut().push(name);
-            flui_foundation::panic::discard_payload(payload);
+            drop(payload);
         }
     }
     assert!(
@@ -1058,12 +1045,9 @@ fn callback_after_a_failed_store_is_destroyed() {
         ))
         .expect("initial attach");
     let failure =
-        catch_unwind(AssertUnwindSafe(|| handle.detach(token))).expect_err("retirement panics");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("store retirement")
-    );
-    flui_foundation::panic::discard_payload(failure);
+        flui_foundation::panic::catch(|| handle.detach(token)).expect_err("retirement panics");
+    assert_eq!(failure.text(), Some("store retirement"));
+    drop(failure);
     assert_eq!(
         drops.load(Ordering::Relaxed),
         1,
@@ -1127,13 +1111,10 @@ fn client_rejected_by_a_closing_store_is_destroyed_after_its_failure() {
         _probe: OnDrop(Box::new(|| panic!("rejected store retirement"))),
     });
     let rejected = counted_callback(TextInputClient::new(store), &drops);
-    let failure = catch_unwind(AssertUnwindSafe(|| handle.attach(rejected)))
+    let failure = flui_foundation::panic::catch(|| handle.attach(rejected))
         .expect_err("the rejected store's failure propagates");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("rejected store retirement")
-    );
-    flui_foundation::panic::discard_payload(failure);
+    assert_eq!(failure.text(), Some("rejected store retirement"));
+    drop(failure);
     assert_eq!(
         drops.load(Ordering::Relaxed),
         1,
@@ -1151,16 +1132,13 @@ fn owner_dropped_during_an_unwind_destroys_its_store() {
     handle
         .attach(TextInputClient::new(counted_store(&drops)))
         .expect("initial attach");
-    let failure = catch_unwind(AssertUnwindSafe(move || {
+    let failure = flui_foundation::panic::catch(move || {
         let _owner = owner;
         panic!("outer failure");
-    }))
+    })
     .expect_err("the outer failure propagates");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("outer failure")
-    );
-    flui_foundation::panic::discard_payload(failure);
+    assert_eq!(failure.text(), Some("outer failure"));
+    drop(failure);
     assert_eq!(drops.load(Ordering::Relaxed), 1, "the store is destroyed");
     assert_eq!(handle.ensure_open(), Err(TextInputError::OwnerGone));
     assert_eq!(*platform.allowed.borrow_mut(), [true, false]);
@@ -1297,15 +1275,16 @@ fn superseded_attach_propagates_failure_when_owner_closed_during_retirement() {
         }))),
     });
 
-    let failure = catch_unwind(AssertUnwindSafe(|| {
-        handle.attach(TextInputClient::new(outer_store))
-    }))
-    .expect_err("failure raised during superseded retirement of a closed owner must propagate");
+    let failure =
+        flui_foundation::panic::catch(|| handle.attach(TextInputClient::new(outer_store)))
+            .expect_err(
+                "failure raised during superseded retirement of a closed owner must propagate",
+            );
     assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
+        failure.text(),
         Some("retired superseded store failed after close")
     );
-    flui_foundation::panic::discard_payload(failure);
+    drop(failure);
 }
 
 /// When `set_commit_gate` panics, `store` and `on_session_start` must be retired separately under
@@ -1334,13 +1313,10 @@ fn failed_gate_install_retires_store_and_callback_separately() {
         let _keep = &cb_drop;
     });
 
-    let failure = catch_unwind(AssertUnwindSafe(|| handle.attach(rejected)))
+    let failure = flui_foundation::panic::catch(|| handle.attach(rejected))
         .expect_err("original gate install panic propagates");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("gate install failed")
-    );
-    flui_foundation::panic::discard_payload(failure);
+    assert_eq!(failure.text(), Some("gate install failed"));
+    drop(failure);
     assert_eq!(
         callback_dropped.load(Ordering::Relaxed),
         1,
@@ -1416,13 +1392,10 @@ fn failed_outgoing_complete_closing_owner_retires_incoming_client_separately() {
         let _keep = &cb_drop;
     });
 
-    let failure = catch_unwind(AssertUnwindSafe(|| handle.attach(incoming)))
+    let failure = flui_foundation::panic::catch(|| handle.attach(incoming))
         .expect_err("outgoing complete panic propagates");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("outgoing complete failed after close")
-    );
-    flui_foundation::panic::discard_payload(failure);
+    assert_eq!(failure.text(), Some("outgoing complete failed after close"));
+    drop(failure);
     assert_eq!(
         callback_dropped.load(Ordering::Relaxed),
         1,
@@ -1482,15 +1455,10 @@ fn set_commit_gate_closing_owner_and_parking_failure_resumes_it() {
         owner: Rc::downgrade(&owner),
     });
 
-    let failure = catch_unwind(AssertUnwindSafe(|| {
-        handle.attach(TextInputClient::new(store))
-    }))
-    .expect_err("failure parked after closing owner in set_commit_gate must resume");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("parked-after-close-in-gate")
-    );
-    flui_foundation::panic::discard_payload(failure);
+    let failure = flui_foundation::panic::catch(|| handle.attach(TextInputClient::new(store)))
+        .expect_err("failure parked after closing owner in set_commit_gate must resume");
+    assert_eq!(failure.text(), Some("parked-after-close-in-gate"));
+    drop(failure);
     assert!(!owner.holds_failure());
 }
 
@@ -1515,13 +1483,10 @@ fn unsupported_backend_retires_store_and_callback_separately() {
         let _keep = &cb_drop;
     });
 
-    let failure = catch_unwind(AssertUnwindSafe(|| handle.attach(rejected)))
+    let failure = flui_foundation::panic::catch(|| handle.attach(rejected))
         .expect_err("first destructor panic propagates");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("unsupported store drop panicked")
-    );
-    flui_foundation::panic::discard_payload(failure);
+    assert_eq!(failure.text(), Some("unsupported store drop panicked"));
+    drop(failure);
     assert_eq!(
         callback_dropped.load(Ordering::Relaxed),
         1,

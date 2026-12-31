@@ -5,7 +5,6 @@ use flui_scheduler::__runtime::DriveFrame as _;
 use flui_scheduler::{OwnerFrame, TaskToken, UpdateScheduler};
 use std::cell::RefCell;
 use std::future::Future;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -87,12 +86,9 @@ fn probe(
     })
 }
 
-fn assert_panic(result: std::thread::Result<()>, message: &str) {
+fn assert_panic(result: Result<(), flui_foundation::panic::CaughtPanic>, message: &str) {
     let payload = result.expect_err("the original failure must propagate");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*payload),
-        Some(message)
-    );
+    assert_eq!(payload.text(), Some(message));
 }
 
 fn assert_next_task(frame: &OwnerFrame) {
@@ -112,9 +108,9 @@ fn poll_failure(eager: bool, bombs: usize) {
     let future = probe(Outcome::Panic, bombs, &drops, &observed, None);
     if eager {
         assert_panic(
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 let _token = driver.spawn_local_eager(future);
-            })),
+            }),
             "poll failure",
         );
     } else {
@@ -125,9 +121,9 @@ fn poll_failure(eager: bool, bombs: usize) {
             ran.fetch_add(1, Ordering::Relaxed);
         }));
         assert_panic(
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 frame.pump_background(|| {}).expect("live owner turn");
-            })),
+            }),
             "poll failure",
         );
         assert_eq!(driver.pending_task_count(), 1);
@@ -174,10 +170,10 @@ fn token_during_unwind() {
     let drops = Arc::new(AtomicUsize::new(0));
     let observed = Rc::new(RefCell::new(None));
     assert_panic(
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             let _token = driver.spawn_local(probe(Outcome::Pending, 2, &drops, &observed, None));
             panic!("outer failure");
-        })),
+        }),
         "outer failure",
     );
     assert_eq!(
@@ -208,9 +204,9 @@ fn retirement(cancel: bool, nested: bool) {
     *cancellation.borrow_mut() = Some(token);
     let sibling = driver.spawn_local(Box::pin(async {}));
     assert_panic(
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             frame.pump_background(|| {}).expect("live owner turn");
-        })),
+        }),
         "future destructor",
     );
     assert_eq!(drops.load(Ordering::Relaxed), 1);
@@ -244,14 +240,14 @@ fn spawn_hook_failure(eager: bool) {
     let drops = Arc::new(AtomicUsize::new(0));
     let observed = Rc::new(RefCell::new(None));
     assert_panic(
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             let future = probe(Outcome::Pending, 2, &drops, &observed, None);
             if eager {
                 let _token = driver.spawn_local_eager(future);
             } else {
                 let _token = driver.spawn_local(future);
             }
-        })),
+        }),
         "spawn hook",
     );
     assert_eq!(
@@ -323,16 +319,13 @@ fn hook_retirement() {
         drops: Arc::clone(&refused_drops),
         armed: true,
     };
-    let offered = catch_unwind(AssertUnwindSafe(|| {
+    let offered = flui_foundation::panic::catch(|| {
         driver.set_request_frame(move || {
             let _capture = &refused;
         });
-    }));
+    });
     let payload = offered.expect_err("the refused hook's destructor panic reaches the caller");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*payload),
-        Some("future destructor")
-    );
+    assert_eq!(payload.text(), Some("future destructor"));
     assert_eq!(refused_drops.load(Ordering::Relaxed), 1);
 
     drop(frame);
@@ -344,16 +337,13 @@ fn hook_retirement() {
         drops: Arc::clone(&dead_drops),
         armed: true,
     };
-    let offered = catch_unwind(AssertUnwindSafe(|| {
+    let offered = flui_foundation::panic::catch(|| {
         driver.set_request_frame(move || {
             let _capture = &dead;
         });
-    }));
+    });
     let payload = offered.expect_err("a dead driver hands the destructor panic back");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*payload),
-        Some("future destructor")
-    );
+    assert_eq!(payload.text(), Some("future destructor"));
     assert_eq!(dead_drops.load(Ordering::Relaxed), 1);
 }
 
@@ -492,7 +482,7 @@ fn independent_owner_turn_preserves_pending_demand() {
 fn hook_retirement_during_unwind() {
     let drops = Arc::new(AtomicUsize::new(0));
     assert_panic(
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             let scheduler = UpdateScheduler::new();
             let frame =
                 OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
@@ -505,7 +495,7 @@ fn hook_retirement_during_unwind() {
             });
             let _frame = frame;
             panic!("outer failure");
-        })),
+        }),
         "outer failure",
     );
     assert_eq!(drops.load(Ordering::Relaxed), 1);
@@ -558,13 +548,13 @@ fn refused_spawn() {
     let observed = Rc::new(RefCell::new(None));
     tracing::subscriber::with_default(PanickingSubscriber, || {
         assert_panic(
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 let _spawn = SpawnOnDrop {
                     driver: dead.clone(),
                     future: Some(probe(Outcome::Pending, 2, &drops, &observed, None)),
                 };
                 panic!("outer failure");
-            })),
+            }),
             "outer failure",
         );
         assert_eq!(

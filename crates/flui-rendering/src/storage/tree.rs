@@ -1074,9 +1074,7 @@ mod tests {
         drop(tree.remove_shallow(first).expect("first removed"));
         assert!(tree.age_next_free_slot_for_test(), "a slot is free");
         let last = tree.insert_box_child(parent, make_leaf()).expect("last");
-        let removed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            tree.remove_shallow(last).is_some()
-        }));
+        let removed = flui_foundation::panic::catch(|| tree.remove_shallow(last).is_some());
         let next = tree.insert_box_child(parent, make_leaf()).expect("next");
 
         let lease = tree.lease();

@@ -5,7 +5,6 @@ use std::{
     cell::{Cell, RefCell},
     fmt::Write as _,
     num::NonZeroU32,
-    panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
     time::Duration,
 };
@@ -13,7 +12,6 @@ use std::{
 use flui_foundation::{
     ManualClock, MonotonicClock,
     geometry::{Bounds, Point},
-    panic::payload_text,
 };
 use flui_interaction::{
     __runtime::{CloseMode, close_text_input, withdraw_text_input},
@@ -374,11 +372,11 @@ fn run_deferred_grants_honors_withdrawn_lifecycle() {
         drop(store);
         owner.set_transaction_open(false);
 
-        let failed = catch_unwind(AssertUnwindSafe(|| {
+        let failed = flui_foundation::panic::catch(|| {
             let _ = owner.run_deferred_grants();
-        }));
+        });
         let err = failed.expect_err("panic from withdrawing grant must resume");
-        assert_eq!(payload_text(err.as_ref()), Some("withdraw-and-panic"));
+        assert_eq!(err.text(), Some("withdraw-and-panic"));
         assert!(
             !second_grant_ran.get(),
             "second grant on the same store must not run after grant 1 withdrew and panicked"
@@ -797,11 +795,11 @@ fn pull_host_focus_store_none_panic_retries_on_close_and_drop() {
         let tok = handle.attach(TextInputClient::new(store)).expect("attach");
         assert!(host.focused.borrow().is_some());
 
-        let failed = catch_unwind(AssertUnwindSafe(|| {
+        let failed = flui_foundation::panic::catch(|| {
             let _ = handle.detach(tok);
-        }));
+        });
         let err = failed.expect_err("first focus_store(None) panic must propagate");
-        assert_eq!(payload_text(err.as_ref()), Some("focus-none-panic"));
+        assert_eq!(err.text(), Some("focus-none-panic"));
         assert_eq!(host.unfocus_calls.get(), 1);
         assert!(
             host.focused.borrow().is_some(),
@@ -955,11 +953,11 @@ fn push_platform_detach_disable_panic_retries_on_close_and_drop() {
             assert!(call_num != 1, "disable-panic");
         }));
 
-        let failed = catch_unwind(AssertUnwindSafe(|| {
+        let failed = flui_foundation::panic::catch(|| {
             let _ = handle.detach(tok);
-        }));
+        });
         let err = failed.expect_err("first set_ime_allowed(false) panic must propagate");
-        assert_eq!(payload_text(err.as_ref()), Some("disable-panic"));
+        assert_eq!(err.text(), Some("disable-panic"));
         assert_eq!(platform.disable_calls.get(), 1);
         assert!(
             platform.allowed.get(),
@@ -1004,11 +1002,11 @@ fn push_platform_detach_disable_panic_retries_on_close_and_drop() {
                 let t2 = handle_cb
                     .attach(TextInputClient::new(s2_cb.clone()))
                     .expect("reentrant attach s2");
-                let inner = catch_unwind(AssertUnwindSafe(|| {
+                let inner = flui_foundation::panic::catch(|| {
                     let _ = handle_cb.detach(t2);
-                }));
+                });
                 assert_eq!(
-                    payload_text(inner.expect_err("inner detach must panic").as_ref()),
+                    inner.expect_err("inner detach must panic").text(),
                     Some("inner-disable-panic")
                 );
             } else if call_num == 2 {

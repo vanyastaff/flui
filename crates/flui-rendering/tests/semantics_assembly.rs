@@ -68,16 +68,16 @@ pub(crate) fn a_panicking_semantics_callback_leaves_the_phase() {
         owner.layout_pass().into_paint().run_paint(writer)
     });
     painted.expect("paint");
-    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let payload = flui_foundation::panic::catch(|| {
         owner
             .layout_pass()
             .into_paint()
             .into_semantics()
             .run_semantics()
-    }))
+    })
     .expect_err("the callback's panic propagates");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&"semantics callback failed")
     );
     assert!(
@@ -179,13 +179,13 @@ pub(crate) fn a_failing_semantics_transition_keeps_it() {
         let mut scene = SceneHost::new();
         let (mut owner, published) = painted(&Arc::new(AtomicBool::new(false)), &mut scene);
         let wakes = counter(&mut owner, wake_panics.then_some("wake failed"));
-        let enabled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let enabled = flui_foundation::panic::catch(|| {
             owner.set_semantics_enabled(true);
-        }));
+        });
         match (enabled, wake_panics) {
             (Ok(()), false) => {}
             (Err(payload), true) => assert_eq!(
-                flui_foundation::panic::payload_text(payload.as_ref()),
+                payload.text(),
                 Some("wake failed"),
                 "the wake's panic reaches the caller"
             ),
@@ -218,14 +218,11 @@ pub(crate) fn a_failing_semantics_transition_keeps_it() {
     let frame = scene.run_frame(&mut owner);
     frame.expect("the frame assembles semantics");
     teardown.store(true, Ordering::SeqCst);
-    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let payload = flui_foundation::panic::catch(|| {
         owner.set_semantics_enabled(false);
-    }))
+    })
     .expect_err("the teardown's panic reaches the caller");
-    assert_eq!(
-        flui_foundation::panic::payload_text(payload.as_ref()),
-        Some("teardown failed")
-    );
+    assert_eq!(payload.text(), Some("teardown failed"));
     assert!(!owner.semantics_enabled(), "semantics stays disabled");
 }
 
@@ -1748,16 +1745,9 @@ pub(crate) fn a_handler_that_panics_as_it_is_replaced_leaves_the_next_pass_whole
         leaf.configuration = Some(pressable(&Rc::new(Cell::new(false))));
     });
     run.owner_mut().mark_needs_semantics(alpha);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the test observes the handler's panic reaching the frame's caller"
-    )]
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.pump()));
+    let outcome = flui_foundation::panic::catch(|| run.pump());
     let payload = outcome.expect_err("the handler's panic reaches the caller");
-    assert_eq!(
-        flui_foundation::panic::payload_text(payload.as_ref()),
-        Some("handler teardown failed")
-    );
+    assert_eq!(payload.text(), Some("handler teardown failed"));
 
     // The next frame finishes the work the panicked one left.
     run.pump();

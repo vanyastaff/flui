@@ -7,7 +7,6 @@
 
 use flui_animation::__runtime::VsyncDriver;
 use std::cell::RefCell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -283,7 +282,7 @@ fn overshooting_curve_stays_within_bounds() {
 fn max_duration_start_from(from: f64, start: fn(&AnimationController)) {
     let controller = AnimationController::builder(Duration::MAX).build();
     controller.set_value(from).expect("no build is running");
-    let started = catch_unwind(AssertUnwindSafe(|| start(&controller)));
+    let started = flui_foundation::panic::catch(|| start(&controller));
     assert!(
         started.is_ok(),
         "a Duration::MAX run starts without panicking"
@@ -837,7 +836,7 @@ fn explicit_finish_retires_sources_with_failure_custody() {
             assert!(outcome.is_ok());
             delivered.set(delivered.get() + 1);
         });
-        let result = catch_unwind(AssertUnwindSafe(|| controller.finish()));
+        let result = flui_foundation::panic::catch(|| controller.finish());
         if mode == "healthy" {
             assert_eq!(result.unwrap(), Ok(()));
         } else {
@@ -849,10 +848,7 @@ fn explicit_finish_retires_sources_with_failure_custody() {
             } else {
                 "source retirement failure"
             };
-            assert_eq!(
-                flui_foundation::panic::payload_text(failure.as_ref()),
-                Some(expected)
-            );
+            assert_eq!(failure.text(), Some(expected));
         }
         assert!(
             original.is_complete(),
@@ -1034,11 +1030,8 @@ fn explicit_finish_preserves_success_after_waker_failure() {
         Pin::new(&mut run).poll(&mut Context::from_waker(&waker)),
         Poll::Pending
     ));
-    let failure = catch_unwind(AssertUnwindSafe(|| controller.finish())).expect_err("wake fails");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("completion wake failure")
-    );
+    let failure = flui_foundation::panic::catch(|| controller.finish()).expect_err("wake fails");
+    assert_eq!(failure.text(), Some("completion wake failure"));
     assert_eq!(calls.count(), 1);
     assert_eq!(controller.value(), 1.0);
     assert!(matches!(

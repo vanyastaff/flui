@@ -130,9 +130,9 @@ mod tests {
         let original = affinity.owner();
         let foreign_view = std::sync::Arc::clone(&affinity);
         let panicked = std::thread::spawn(move || {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::panic::catch(|| {
                 foreign_view.bind_current();
-            }))
+            })
             .is_err()
         })
         .join()

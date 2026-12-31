@@ -2,7 +2,6 @@
 //! never change, and gives its memory back by whole entries (ADR-0603 §2 and §3).
 
 use std::any::TypeId;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use flui_foundation::work_track::{ENTRY_EVENTS, SubjectId, SubjectKey, WorkKind, WorkTrack};
 use web_time::{Duration, Instant};
@@ -190,10 +189,10 @@ fn a_segment_that_outruns_the_ring_says_what_it_lost() {
 fn an_event_open_at_a_panic_is_written() {
     let track = WorkTrack::new(0);
     let subject = phase(&track, "layout");
-    let unwound = catch_unwind(AssertUnwindSafe(|| {
+    let unwound = flui_foundation::panic::catch(|| {
         let _open = track.open(WorkKind::Layout, subject);
         panic!("a layout that panics");
-    }));
+    });
     assert!(unwound.is_err());
     // The next event is at the top again.
     drop(track.open(WorkKind::Paint, subject));

@@ -294,12 +294,9 @@ fn multidrag_cancel_finishes_every_contact_and_recovers() {
             .expect("valid fixture sample");
         recognizer.handle_event(PointerDispatch::at_root(&event));
     }
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| recognizer.cancel()))
+    let failure = flui_foundation::panic::catch(|| recognizer.cancel())
         .expect_err("first client cancellation must propagate");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("multi-drag cancel panic")
-    );
+    assert_eq!(failure.text(), Some("multi-drag cancel panic"));
     assert_eq!(
         later_cancels.get(),
         1,

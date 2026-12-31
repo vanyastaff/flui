@@ -3,7 +3,6 @@
 use flui_interaction::gesture::GestureContest;
 use std::{
     cell::{Cell, RefCell},
-    panic::AssertUnwindSafe,
     rc::Rc,
     sync::Arc,
     time::Duration,
@@ -220,9 +219,9 @@ fn query_failure_has_one_bounded_probe_and_inert_reads() {
     let _healthy_entry = binding.arena().add(pointer(2), &healthy);
     assert!(sample(&binding, clock.now()));
     assert_eq!(member.queries.get(), 1);
-    let deadline = std::panic::catch_unwind(AssertUnwindSafe(|| {
+    let deadline = flui_foundation::panic::catch(|| {
         flui_interaction::__runtime::next_deadline_snapshot(&binding)
-    }));
+    });
     assert!(
         deadline.is_ok(),
         "a host snapshot read must not invoke a failed query"
@@ -763,14 +762,10 @@ fn a_wake_failure_destroys_the_last_backend_owner_before_unwind() {
         .arena()
         .register_deadline_member(pointer(1), &erased)
         .expect("source");
-    let caught = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        registration.update_handle().publish(Some(at(&clock)))
-    }));
+    let caught =
+        flui_foundation::panic::catch(|| registration.update_handle().publish(Some(at(&clock))));
     let payload = caught.expect_err("wake delivery fails after deadline commit");
-    assert_eq!(
-        flui_foundation::panic::payload_text(payload.as_ref()),
-        Some("wake delivery first failure")
-    );
+    assert_eq!(payload.text(), Some("wake delivery first failure"));
     assert_eq!(
         drops.load(std::sync::atomic::Ordering::Relaxed),
         1,
@@ -1144,8 +1139,8 @@ fn nested_public_verdict_operation(
     // A failed fixture assertion must not unwind through a leftover panicking
     // destructor: destroy it here, under containment.
     let leftover = child_owner.borrow_mut().take();
-    if let Err(payload) = std::panic::catch_unwind(AssertUnwindSafe(|| drop(leftover))) {
-        flui_foundation::panic::discard_payload(payload);
+    if let Err(payload) = flui_foundation::panic::catch(|| drop(leftover)) {
+        drop(payload);
     }
     assert_eq!(child_notices.get(), 1);
     assert!(child_released);
@@ -1369,8 +1364,8 @@ fn open_deadline_poll_with_nested_retirement(panic_after_retirement: bool) {
     // A failed fixture assertion must not unwind through a leftover panicking
     // destructor: destroy it here, under containment.
     let leftover = child_owner.borrow_mut().take();
-    if let Err(payload) = std::panic::catch_unwind(AssertUnwindSafe(|| drop(leftover))) {
-        flui_foundation::panic::discard_payload(payload);
+    if let Err(payload) = flui_foundation::panic::catch(|| drop(leftover)) {
+        drop(payload);
     }
     assert_eq!(child_notices.get(), 1);
     assert_eq!(child_drops.get(), 1);
@@ -1605,16 +1600,16 @@ fn owner_deadline_recovery_matrix() {
             a_returning_open_deadline_poll_contains_its_distinct_nested_failure as fn(),
         ),
     ] {
-        if let Err(payload) = std::panic::catch_unwind(case) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             eprintln!("deadline recovery case `{name}` failed");
             if first_failure.is_none() {
                 first_failure = Some(payload);
             } else {
-                flui_foundation::panic::discard_payload(payload);
+                drop(payload);
             }
         }
     }
     if let Some(payload) = first_failure {
-        std::panic::resume_unwind(payload);
+        payload.raise();
     }
 }

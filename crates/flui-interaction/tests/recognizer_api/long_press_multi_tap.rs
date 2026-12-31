@@ -2,7 +2,6 @@
 
 use std::{
     cell::{Cell, RefCell},
-    panic::{AssertUnwindSafe, catch_unwind},
     rc::{Rc, Weak},
     time::Duration,
 };
@@ -184,13 +183,13 @@ fn long_press_overflow_and_callback_failure_allow_fresh_terminal_delivery() {
         clock.advance(Duration::from_millis(500));
         recognizer.poll_deadline(super::at(&clock));
         let up = press_event(72, Offset::ZERO, 500_000_000, true);
-        let result = catch_unwind(AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             recognizer.handle_event(PointerDispatch::at_root(&up));
-        }));
+        });
         if attempt == 0 {
             let failure = result.expect_err("end callback fails once");
             assert_eq!(
-                failure.downcast_ref::<&str>(),
+                failure.payload().downcast_ref::<&str>(),
                 Some(&"first end callback failure")
             );
             fail.set(false);
@@ -254,12 +253,12 @@ fn long_press_clock_failure_preserves_first_failure_and_replacement() {
         recognizer.poll_deadline(recognizer.deadline().expect("initial deadline"));
         clock.armed.store(true, Ordering::Relaxed);
         let moved = press_move(73, &[(510_000_000, 1.0)], &[]);
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             recognizer.handle_event(PointerDispatch::at_root(&moved));
-        }))
+        })
         .expect_err("clock fails");
         assert_eq!(
-            failure.downcast_ref::<&str>(),
+            failure.payload().downcast_ref::<&str>(),
             Some(&"first press clock failure")
         );
         fail_cancel.set(false);
@@ -399,9 +398,12 @@ fn next_multi_tap_after_a_callback_panic() {
         recognizer.add_pointer(PointerDispatch::at_root(&down(raw)));
     }
     up(recognizer.as_ref(), 41);
-    let failure = catch_unwind(AssertUnwindSafe(|| up(recognizer.as_ref(), 42)))
+    let failure = flui_foundation::panic::catch(|| up(recognizer.as_ref(), 42))
         .expect_err("first multi tap callback fails");
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"multi tap failure"));
+    assert_eq!(
+        failure.payload().downcast_ref::<&str>(),
+        Some(&"multi tap failure")
+    );
     fail.set(false);
     for raw in [43, 44] {
         recognizer.add_pointer(PointerDispatch::at_root(&down(raw)));
@@ -581,13 +583,13 @@ fn a_failing_withdrawal_still_ends_the_standalone_contest() {
     let up = press_event(1, Offset::ZERO, 100_000_000, true);
     let failing = FailingOnRejection(std::sync::atomic::AtomicBool::new(true));
     let released = tracing::subscriber::with_default(failing, || {
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             recognizer.handle_event(PointerDispatch::at_root(&up));
-        }))
+        })
     });
     let payload = released.expect_err("the withdrawal's failure resumes");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&"withdrawal delivery failure")
     );
     assert!(
@@ -706,9 +708,9 @@ fn held_press_and_multi_tap_owner_contracts() {
     ];
     let mut failed = Vec::new();
     for &(name, case) in cases {
-        if let Err(payload) = catch_unwind(case) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             failed.push(name);
-            flui_foundation::panic::discard_payload(payload);
+            drop(payload);
         }
     }
     assert!(failed.is_empty(), "failed cases: {failed:?}");

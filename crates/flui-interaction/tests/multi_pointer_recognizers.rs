@@ -8,7 +8,6 @@ use flui_interaction::gesture::{
 use std::{
     cell::{Cell, RefCell},
     f64::consts::PI,
-    panic::{AssertUnwindSafe, catch_unwind},
     rc::{Rc, Weak},
     time::Duration,
 };
@@ -198,7 +197,7 @@ impl Rig {
 
 /// Run `op`, which must panic with a callback's payload.
 fn expect_panic(what: &str, op: impl FnOnce()) {
-    let result = catch_unwind(AssertUnwindSafe(op));
+    let result = flui_foundation::panic::catch(op);
     assert!(result.is_err(), "{what}: the callback panic must propagate");
 }
 
@@ -210,7 +209,7 @@ fn trip(flag: &Cell<bool>, message: &str) {
 fn run_rows(family: &str, rows: &[(&str, fn())]) {
     let mut failures = Vec::new();
     for (name, row) in rows {
-        if catch_unwind(*row).is_err() {
+        if flui_foundation::panic::catch(*row).is_err() {
             failures.push(*name);
         }
     }
@@ -1640,7 +1639,7 @@ fn finite_tap_drag_inputs_cannot_publish_overflowing_motion() {
         recognizer.add_pointer(PointerDispatch::at_root(&down));
         arena.close(id(1));
         arena.drain_deferred_resolutions();
-        let result = catch_unwind(AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             for (index, x) in std::iter::once(first).chain(later).enumerate() {
                 let mut movement =
                     make_move_event_for_id(id(1), Offset::new(x, 0.0), PointerKind::Touch)
@@ -1660,7 +1659,7 @@ fn finite_tap_drag_inputs_cannot_publish_overflowing_motion() {
                 }
                 recognizer.handle_event(PointerDispatch::at_root(&movement));
             }
-        }));
+        });
         assert!(
             deltas.borrow().iter().all(|delta| delta.is_finite()),
             "finite input must not publish infinite delta: {:?}",
@@ -1679,7 +1678,7 @@ fn finite_tap_drag_inputs_cannot_publish_overflowing_motion() {
         if fail_cancel {
             let payload = result.expect_err("cancellation callback failure propagates");
             assert_eq!(
-                payload.downcast_ref::<&str>(),
+                payload.payload().downcast_ref::<&str>(),
                 Some(&"overflow cancellation failure")
             );
         } else {

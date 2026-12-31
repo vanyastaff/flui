@@ -91,13 +91,6 @@
 //!    `flui-testing`, which owns the virtual clock.
 
 #![forbid(unsafe_code)]
-#![cfg_attr(
-    test,
-    allow(
-        clippy::disallowed_methods,
-        reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-    )
-)]
 // Public items keep their contract documentation at the API boundary.
 #![deny(missing_docs)]
 

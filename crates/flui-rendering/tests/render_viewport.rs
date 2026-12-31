@@ -460,7 +460,6 @@ pub(crate) fn viewport_positions_first_sliver_for_axis_and_growth_matrix() {
 fn a_listener_that_panics_leaves_the_scroll_position_notifying() {
     use std::{
         cell::{Cell, RefCell},
-        panic::{AssertUnwindSafe, catch_unwind},
         rc::Rc,
     };
 
@@ -478,9 +477,9 @@ fn a_listener_that_panics_leaves_the_scroll_position_notifying() {
     position.add_listener(Rc::clone(&failing));
     position.add_listener(Rc::clone(&counting));
 
-    let unwound = catch_unwind(AssertUnwindSafe(|| {
+    let unwound = flui_foundation::panic::catch(|| {
         writer.set_pixels(10.0, OffsetWriteCause::UserInput);
-    }));
+    });
     assert!(unwound.is_err(), "the listener's panic continues");
     assert_eq!(
         *heard.borrow(),

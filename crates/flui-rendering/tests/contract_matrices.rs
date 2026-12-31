@@ -29,9 +29,9 @@ fn layout_failure_matrix() {
         ("sliver_geometry_validation::sliver_leaf_layout_rejects_invalid_geometry_before_state_commit", crate::sliver_geometry_validation::sliver_leaf_layout_rejects_invalid_geometry_before_state_commit),
     ];
     for &(name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(case) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             eprintln!("matrix case `{name}` failed");
-            std::panic::resume_unwind(payload);
+            payload.raise();
         }
     }
 }
@@ -49,9 +49,9 @@ fn frame_failure_matrix() {
         ("retained_boundary_layers::a_pass_that_unwinds_does_not_downgrade_a_real_repaint_to_an_update", crate::retained_boundary_layers::a_pass_that_unwinds_does_not_downgrade_a_real_repaint_to_an_update),
     ];
     for &(name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(case) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             eprintln!("matrix case `{name}` failed");
-            std::panic::resume_unwind(payload);
+            payload.raise();
         }
     }
 }
@@ -79,11 +79,11 @@ fn lifecycle_matrix() {
         ("structural_invalidation::pure_reorder_marks_layout_only", crate::structural_invalidation::pure_reorder_marks_layout_only),
     ];
     for &(name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(|| {
+        if let Err(payload) = flui_foundation::panic::catch(|| {
             flui_foundation::testing::child::part(name, case);
         }) {
             eprintln!("matrix case `{name}` failed");
-            std::panic::resume_unwind(payload);
+            payload.raise();
         }
     }
 }
@@ -116,9 +116,9 @@ fn semantics_assembly_matrix() {
         ("semantics_assembly::a_retiring_semantics_owner_leaves_its_findings_to_the_pipeline", crate::semantics_assembly::a_retiring_semantics_owner_leaves_its_findings_to_the_pipeline),
     ];
     for &(name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(case) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             eprintln!("matrix case `{name}` failed");
-            std::panic::resume_unwind(payload);
+            payload.raise();
         }
     }
 }
@@ -238,9 +238,9 @@ fn paint_matrix() {
         ("retained_boundary_layers::a_removed_root_retires_the_scene_a_pass_that_unwound_left_unrecorded", crate::retained_boundary_layers::a_removed_root_retires_the_scene_a_pass_that_unwound_left_unrecorded),
     ];
     for &(name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(case) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             eprintln!("matrix case `{name}` failed");
-            std::panic::resume_unwind(payload);
+            payload.raise();
         }
     }
 }
@@ -271,9 +271,9 @@ fn layout_protocol_matrix() {
         ("sliver_to_box_adapter::sliver_to_box_adapter_lays_out_box_child_and_commits_geometry", crate::sliver_to_box_adapter::sliver_to_box_adapter_lays_out_box_child_and_commits_geometry),
     ];
     for &(name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(case) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             eprintln!("matrix case `{name}` failed");
-            std::panic::resume_unwind(payload);
+            payload.raise();
         }
     }
 }

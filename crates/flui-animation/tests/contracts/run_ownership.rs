@@ -284,10 +284,10 @@ fn a_listener_that_panics_at_the_start_leaves_the_run() {
     let (_owner, c) = controller();
     let failing = c.listen(Rc::new(|| std::panic::panic_any("start listener failure")));
     let heard = Heard::on(&c);
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c.forward().map(drop)))
+    let failure = flui_foundation::panic::catch(|| c.forward().map(drop))
         .expect_err("the listener's failure resumes from the command");
     assert_eq!(
-        failure.downcast_ref::<&str>().copied(),
+        failure.payload().downcast_ref::<&str>().copied(),
         Some("start listener failure")
     );
     assert!(c.is_animating(), "the run outlives its listener's failure");

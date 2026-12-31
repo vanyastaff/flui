@@ -62,9 +62,9 @@ fn tap_builder_lifecycle_contract() {
             a_held_second_press_of_a_double_tap_is_told_to_no_tap_behind_it,
         ),
     ] {
-        if let Err(payload) = std::panic::catch_unwind(row) {
+        if let Err(payload) = flui_foundation::panic::catch(row) {
             eprintln!("tap contract `{name}` failed");
-            std::panic::resume_unwind(payload);
+            payload.raise();
         }
     }
 }
@@ -462,13 +462,16 @@ fn replacing_builder_callback_preserves_retirement_failure() {
     let builder = TapGestureRecognizer::builder(arena.clone()).on_tap(move |_| {
         std::hint::black_box(&old);
     });
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+    let failure = flui_foundation::panic::catch(move || {
         drop(builder.on_tap(move |_| {
             std::hint::black_box(&incoming);
         }));
-    }))
+    })
     .expect_err("old capture failure must resume");
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"old callback drop"));
+    assert_eq!(
+        failure.payload().downcast_ref::<&str>(),
+        Some(&"old callback drop")
+    );
     assert_eq!(old_drops.get(), 1);
     assert_eq!(
         incoming_drops.get(),
@@ -516,7 +519,7 @@ fn panicking_cancel_callback_cannot_strand_tap_tracking() {
     // at close, which sends it.
     arena.close(down.pointer_id().expect("fixture contact identity"));
     arena.drain_deferred_resolutions();
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| recognizer.cancel()));
+    let failure = flui_foundation::panic::catch(|| recognizer.cancel());
     assert!(failure.is_err());
     assert_eq!(recognizer.cancel(), CancelOutcome::Idle);
     recognizer.add_pointer(PointerDispatch::at_root(&down));

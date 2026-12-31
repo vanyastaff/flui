@@ -1497,9 +1497,9 @@ fn an_update_that_fails_half_way_leaves_no_stale_name() {
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let node = owner.insert::<BoxProtocol>(Box::new(Mounted::new(faulty(&first))));
     let mut next = faulty(&second);
-    let updated = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let updated = flui_foundation::panic::catch(|| {
         owner.update_render_object::<Mounted<Faulty>>(node, |shown| shown.update(&mut next))
-    }));
+    });
     assert!(updated.is_err());
     assert_eq!((first.get(), second.get()), (None, Some(node)));
     owner.remove_render_object(node);
@@ -1709,7 +1709,7 @@ fn a_source_that_refused_its_listener_is_heard_after_the_next_update() {
             .update_render_object::<Mounted<Follows>>(node, |shown| shown.update(&mut next))
     };
     refusing.0.0.set(true);
-    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| update(&refusing)));
+    let refused = flui_foundation::panic::catch(|| update(&refusing));
     assert!(refused.is_err());
     assert!(refusing.0.1.is_empty());
 
@@ -1769,9 +1769,9 @@ fn a_source_that_refuses_costs_no_other_its_listener_nor_the_update_its_marks() 
     let owner = run.owner_mut();
     assert_eq!(owner.queued_for_layout(), []);
     let mut next = of(&Maybe::new(true), &other);
-    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let refused = flui_foundation::panic::catch(|| {
         owner.update_render_object::<Mounted<FollowsTwo>>(node, |shown| shown.update(&mut next))
-    }));
+    });
     assert!(refused.is_err());
     assert_eq!(other.0.changed.len(), 1);
     owner.drain_pending_dirty();
@@ -1799,10 +1799,10 @@ fn a_source_that_refuses_costs_no_other_of_its_field_its_listener() {
     let mut next = FollowsAll {
         sources: vec![Watched::new(Maybe::new(true)), Watched::new(other.clone())],
     };
-    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let refused = flui_foundation::panic::catch(|| {
         run.owner_mut()
             .update_render_object::<Mounted<FollowsAll>>(node, |shown| shown.update(&mut next))
-    }));
+    });
     assert!(refused.is_err());
     assert_eq!(other.0.changed.len(), 1);
 }
@@ -1834,9 +1834,9 @@ fn an_update_that_fails_half_way_is_done_again_and_heard() {
     let node = run.root();
     let owner = run.owner_mut();
     let mut next = of(&brought);
-    let updated = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let updated = flui_foundation::panic::catch(|| {
         owner.update_render_object::<Mounted<HalfWay>>(node, |shown| shown.update(&mut next))
-    }));
+    });
     assert!(updated.is_err());
     owner.drain_pending_dirty();
     assert_eq!(owner.queued_for_layout(), [node]);
@@ -1938,7 +1938,7 @@ fn a_withdrawal_that_fails_leaves_no_other_source_listened_to() {
     let mut node = Mounted::new(listening(&[&failing, &next], Some(&own)));
     let object: &mut dyn RenderObject<BoxProtocol> = &mut node;
     object.attach(handle);
-    let detached = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| object.detach()));
+    let detached = flui_foundation::panic::catch(|| object.detach());
     assert!(detached.is_err());
     assert_eq!([failing.heard(), next.heard(), own.heard()], [(1, 1); 3]);
 }

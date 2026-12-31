@@ -267,7 +267,7 @@ fn a_listener_that_fails_mid_swipe_leaves_the_swipe_open() {
             .expect("finite"),
         ),
     );
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fixture.send(&update)));
+    let failed = flui_foundation::panic::catch(|| fixture.send(&update));
     assert!(failed.is_err(), "the listener's panic is resumed");
     fixture.send(&swipe(1, TouchpadSwipePhase::End));
     assert_eq!(fixture.lines(), ["1 Start", "1 Update", "1 End", "won"]);
@@ -322,13 +322,13 @@ fn ordinary_close_during_swipe_end_defers_arena_settlement() {
             })),
         );
         fixture.send(&start(1));
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             fixture.send(&swipe(1, TouchpadSwipePhase::End));
-        }));
+        });
         if panics_after_close {
             let payload = result.expect_err("panic after Ordinary close must resume");
             assert_eq!(
-                payload.downcast_ref::<&str>(),
+                payload.payload().downcast_ref::<&str>(),
                 Some(&"swipe end closer failed")
             );
             assert_eq!(
@@ -389,13 +389,13 @@ fn ordinary_close_during_swipe_end_defers_arena_settlement() {
         });
         let payload = lane
             .enter(|| {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                flui_foundation::panic::catch(|| {
                     binding.cancel_active_pointers();
-                }))
+                })
             })
             .expect_err("panic after Ordinary close during cancel_touchpad_swipe must resume");
         assert_eq!(
-            payload.downcast_ref::<&str>(),
+            payload.payload().downcast_ref::<&str>(),
             Some(&"swipe cancel closer failed")
         );
         assert_eq!(

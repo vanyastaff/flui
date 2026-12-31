@@ -299,8 +299,7 @@ mod fire_due_tests {
         );
 
         manual.advance(Duration::from_millis(10));
-        let caught =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| deadlines.fire_due()));
+        let caught = flui_foundation::panic::catch(|| deadlines.fire_due());
         assert!(caught.is_err(), "the first waker's panic must still resume");
         assert_eq!(
             second_woke.load(std::sync::atomic::Ordering::SeqCst),

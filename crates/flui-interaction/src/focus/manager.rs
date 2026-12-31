@@ -1865,9 +1865,9 @@ mod tests {
             ),
         ];
         for &(name, case) in cases {
-            if let Err(payload) = std::panic::catch_unwind(case) {
+            if let Err(payload) = flui_foundation::panic::catch(case) {
                 eprintln!("matrix case `{name}` failed");
-                std::panic::resume_unwind(payload);
+                payload.raise();
             }
         }
     }
@@ -2060,9 +2060,9 @@ mod tests {
             ),
         ];
         for &(name, case) in cases {
-            if let Err(payload) = std::panic::catch_unwind(case) {
+            if let Err(payload) = flui_foundation::panic::catch(case) {
                 eprintln!("matrix case `{name}` failed");
-                std::panic::resume_unwind(payload);
+                payload.raise();
             }
         }
     }
@@ -2108,7 +2108,6 @@ mod tests {
 
     fn close_retires_each_capture_and_preserves_first_failure() {
         use crate::focus::{FocusRequestOutcome, ReadingOrderPolicy};
-        use std::panic::{AssertUnwindSafe, catch_unwind};
 
         // Final notifications precede outgoing ownership retirement. Each
         // failure point runs alone, followed by chronological competition.
@@ -2179,11 +2178,10 @@ mod tests {
                 .root_scope()
                 .set_traversal_policy(Rc::new(ClosingPolicy(capture("policy"))));
 
-            let outcome = catch_unwind(AssertUnwindSafe(|| manager.close()));
+            let outcome = flui_foundation::panic::catch(|| manager.close());
             let first = outcome.err().map(|payload| {
-                let text =
-                    flui_foundation::panic::payload_text(payload.as_ref()).map(str::to_owned);
-                flui_foundation::panic::discard_payload(payload);
+                let text = payload.text().map(str::to_owned);
+                drop(payload);
                 text
             });
             let detached = nodes.iter().all(|node| !node.is_attached());
@@ -2195,21 +2193,21 @@ mod tests {
 
             // Safe negative control: if old close stopped early, release its
             // leftover captures separately before asserting the defect.
-            let _ = catch_unwind(AssertUnwindSafe(|| drop(node_listener)));
-            let _ = catch_unwind(AssertUnwindSafe(|| {
+            let _ = flui_foundation::panic::catch(|| drop(node_listener));
+            let _ = flui_foundation::panic::catch(|| {
                 drop(manager_listener);
-            }));
-            let _ = catch_unwind(AssertUnwindSafe(|| manager.clear_global_key_handlers()));
-            let _ = catch_unwind(AssertUnwindSafe(|| nodes[1].clear_on_key_event()));
-            let _ = catch_unwind(AssertUnwindSafe(|| nodes[1].clear_position()));
-            let _ = catch_unwind(AssertUnwindSafe(|| {
+            });
+            let _ = flui_foundation::panic::catch(|| manager.clear_global_key_handlers());
+            let _ = flui_foundation::panic::catch(|| nodes[1].clear_on_key_event());
+            let _ = flui_foundation::panic::catch(|| nodes[1].clear_position());
+            let _ = flui_foundation::panic::catch(|| {
                 nodes[1].register_context(Rc::new(())).relinquish();
-            }));
-            let _ = catch_unwind(AssertUnwindSafe(|| {
+            });
+            let _ = flui_foundation::panic::catch(|| {
                 manager
                     .root_scope()
                     .set_traversal_policy(Rc::new(ReadingOrderPolicy));
-            }));
+            });
 
             assert_eq!(
                 first.flatten().as_deref(),
@@ -2420,14 +2418,12 @@ mod tests {
     }
 
     fn closed_rejections_preserve_outer_failure_and_healthy_retirement() {
-        use std::panic::{AssertUnwindSafe, catch_unwind};
-
         for kind in 0..7 {
             let (manager, nodes) = manager_with_nodes(1);
             manager.close();
             let drops = Rc::new(Cell::new(0));
             for panic in [false, true] {
-                let outcome = catch_unwind(AssertUnwindSafe(|| {
+                let outcome = flui_foundation::panic::catch(|| {
                     reject_focus_capture(
                         &manager,
                         &nodes[0],
@@ -2439,15 +2435,12 @@ mod tests {
                             panic,
                         },
                     );
-                }));
+                });
                 if panic {
                     let payload =
                         outcome.expect_err("ordinary rejected capture destruction propagates");
-                    assert_eq!(
-                        flui_foundation::panic::payload_text(payload.as_ref()),
-                        Some("first rejected capture retirement")
-                    );
-                    flui_foundation::panic::discard_payload(payload);
+                    assert_eq!(payload.text(), Some("first rejected capture retirement"));
+                    drop(payload);
                 } else {
                     outcome.expect("healthy rejected capture destruction succeeds");
                 }
@@ -2548,9 +2541,9 @@ mod tests {
         let _ = nodes[0].request_focus();
 
         let panicking_listener = nodes[0].listen(|| panic!("boom: listener under test panics"));
-        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let panicked = flui_foundation::panic::catch(|| {
             let _ = nodes[1].request_focus();
-        }));
+        });
         assert!(panicked.is_err(), "the listener panic must propagate");
         // Uninstall it: it would otherwise re-panic on every later
         // notification that touches node 0, including the manager's own

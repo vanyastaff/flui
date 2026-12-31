@@ -753,18 +753,19 @@ mod tests {
         };
         let signal = Signal::<u32>::from_slot(graph.slot());
 
-        let subscription_only = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            signal.with(&ctx, |value| *value)
-        }));
+        let subscription_only = crate::panic::catch(|| signal.with(&ctx, |value| *value));
         let payload = subscription_only.expect_err("the subscription panic must resume");
-        assert_eq!(payload.downcast_ref::<&str>(), Some(&"subscription probe"));
+        assert_eq!(
+            payload.payload().downcast_ref::<&str>(),
+            Some(&"subscription probe")
+        );
 
-        let dual_panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let dual_panic = crate::panic::catch(|| {
             signal.with(&ctx, |_| panic!("reader probe"));
-        }));
+        });
         let payload = dual_panic.expect_err("the original read panic must resume");
         assert_eq!(
-            payload.downcast_ref::<&str>(),
+            payload.payload().downcast_ref::<&str>(),
             Some(&"reader probe"),
             "a secondary subscription panic must not replace the user failure"
         );
@@ -780,16 +781,16 @@ mod tests {
         let signal = Signal::<u32>::from_slot(graph.slot());
         let captured = DropBomb("reader capture destructor probe");
 
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let outcome = crate::panic::catch(|| {
             signal.with(&ctx, move |_| {
                 let _capture_stays_owned_by_the_reader = &captured;
                 panic!("reader probe");
             });
-        }));
+        });
 
         let payload = outcome.expect_err("the reader panic must resume");
         assert_eq!(
-            payload.downcast_ref::<&str>(),
+            payload.payload().downcast_ref::<&str>(),
             Some(&"reader probe"),
             "the capture destructor panic must remain secondary"
         );
@@ -805,15 +806,15 @@ mod tests {
         let signal = Signal::<u32>::from_slot(SignalSlot::new(graph.graph_id(), 0, 0));
         let captured = DropBomb("unread closure destructor probe");
 
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let outcome = crate::panic::catch(|| {
             let _ = signal.peek(&graph, move |_| {
                 let _ = &captured;
             });
-        }));
+        });
 
         let payload = outcome.expect_err("the graph panic must resume");
         assert_eq!(
-            payload.downcast_ref::<&str>(),
+            payload.payload().downcast_ref::<&str>(),
             Some(&"graph probe"),
             "the unread closure's destructor panic must remain secondary"
         );
@@ -863,16 +864,19 @@ mod tests {
         let tracked = Rc::clone(&dropped);
         let captured = DropBomb("reader capture destructor probe");
 
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let outcome = crate::panic::catch(|| {
             signal.with(&ctx, move |_| {
                 let _capture_stays_owned_by_the_reader = &captured;
                 Tracked(Rc::clone(&tracked))
             })
-        }));
+        });
 
         let payload = outcome.expect_err("the disposal panic resumes");
         assert_eq!(
-            payload.downcast_ref::<String>().map(String::as_str),
+            payload
+                .payload()
+                .downcast_ref::<String>()
+                .map(String::as_str),
             Some("reader capture destructor probe")
         );
         assert_eq!(
@@ -1002,12 +1006,15 @@ mod tests {
         };
         let signal = Signal::<u32>::from_slot(graph.slot.slot());
 
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let outcome = crate::panic::catch(|| {
             let _ = signal.peek(&graph, |_| -> u32 { panic!("reader probe") });
-        }));
+        });
 
         let payload = outcome.expect_err("the reader panic resumes");
-        assert_eq!(payload.downcast_ref::<&str>(), Some(&"reader probe"));
+        assert_eq!(
+            payload.payload().downcast_ref::<&str>(),
+            Some(&"reader probe")
+        );
         assert!(
             !graph.finalized.get(),
             "the graph saw the reader fail instead of a finished read"
@@ -1025,15 +1032,18 @@ mod tests {
         };
         let signal = Signal::<u32>::from_slot(graph.slot());
         let captured = DropBomb("reader capture destructor probe");
-        let disposal = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let disposal = crate::panic::catch(|| {
             drop(signal.with(&ctx, move |_| {
                 let _capture_stays_owned_by_the_reader = &captured;
                 DropBomb("value destructor probe")
             }));
-        }));
+        });
         let payload = disposal.expect_err("the disposal panic resumes");
         assert_eq!(
-            payload.downcast_ref::<String>().map(String::as_str),
+            payload
+                .payload()
+                .downcast_ref::<String>()
+                .map(String::as_str),
             Some("reader capture destructor probe"),
             "the value's destructor panic stays secondary to the disposal panic"
         );
@@ -1043,11 +1053,11 @@ mod tests {
             graph: &refusing,
             sink: Some(&recorder),
         };
-        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let refused = crate::panic::catch(|| {
             Signal::<u32>::from_slot(refusing.0.slot())
                 .try_with(&ctx, |_| DropBomb("value destructor probe"))
                 .map(drop)
-        }));
+        });
         assert!(
             matches!(refused, Ok(Err(SignalError::Released { .. }))),
             "the refusal is returned over the value's destructor panic"
@@ -1058,12 +1068,12 @@ mod tests {
             graph: &graph,
             sink: Some(&sink),
         };
-        let subscription = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let subscription = crate::panic::catch(|| {
             drop(signal.with(&ctx, |_| DropBomb("value destructor probe")));
-        }));
+        });
         let payload = subscription.expect_err("the subscription panic resumes");
         assert_eq!(
-            payload.downcast_ref::<&str>(),
+            payload.payload().downcast_ref::<&str>(),
             Some(&"subscription probe"),
             "the value's destructor panic stays secondary to the subscription panic"
         );

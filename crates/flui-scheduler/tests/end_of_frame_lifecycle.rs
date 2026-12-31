@@ -134,7 +134,7 @@ fn a_registration_from_inside_an_aborted_frames_waker_demands_exactly_one_frame(
     );
 
     let edges_before = edges.load(Ordering::SeqCst);
-    let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let attempt = flui_foundation::panic::catch(|| {
         flui_scheduler::OwnerFrame::try_new(&scheduler)
             .expect("the scheduler has no live owner frame")
             .drive_frame(
@@ -143,7 +143,7 @@ fn a_registration_from_inside_an_aborted_frames_waker_demands_exactly_one_frame(
                 || panic!("the pipeline fails this frame"),
             )
             .expect("live owner frame");
-    }));
+    });
     assert!(attempt.is_err(), "the frame must have aborted");
 
     assert_eq!(

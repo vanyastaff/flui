@@ -375,7 +375,7 @@ fn failed_source_is_dropped(status_fails: bool, retarget: bool) {
         .expect("live curve");
     let callback = status_fails
         .then(|| controller.listen_status(Rc::new(|_| panic!("authoritative status failure"))));
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         if retarget {
             let _run = controller
                 .retarget(
@@ -389,10 +389,10 @@ fn failed_source_is_dropped(status_fails: bool, retarget: bool) {
         } else {
             let _velocity = controller.velocity();
         }
-    }))
+    })
     .expect_err("derivative hook fails");
     assert_eq!(
-        failure.downcast_ref::<&str>().copied(),
+        failure.payload().downcast_ref::<&str>().copied(),
         Some(if status_fails {
             "authoritative status failure"
         } else {
@@ -462,15 +462,15 @@ fn hostile_source_after_sample_failure(initial: bool) {
         _second: CountedDrop(drops.clone()),
         initial,
     };
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let outcome = flui_foundation::panic::catch(|| {
         let _future = controller
             .animate_with(source)
             .expect("finite initial source");
         controller.tick_at(std::time::Duration::from_secs_f64(0.25));
-    }));
+    });
     let payload = outcome.expect_err("source callback fails");
     assert_eq!(
-        payload.downcast_ref::<&str>().copied(),
+        payload.payload().downcast_ref::<&str>().copied(),
         Some(if initial {
             "authoritative initial sample failure"
         } else {
@@ -667,12 +667,12 @@ fn status_failure_drops_retired_source_and_callback() {
         panic!("authoritative status failure");
     }));
     *callback_id.borrow_mut() = Some(id);
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let outcome = flui_foundation::panic::catch(|| {
         controller.stop().expect("stop source");
-    }));
+    });
     let payload = outcome.expect_err("status callback fails");
     assert_eq!(
-        payload.downcast_ref::<&str>().copied(),
+        payload.payload().downcast_ref::<&str>().copied(),
         Some("authoritative status failure")
     );
     drop(payload);
@@ -719,10 +719,10 @@ fn ordinary_retirement_failure_preserves_new_run() {
     let mut old = controller
         .animate_with(FailingRetirement)
         .expect("retiring source");
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| controller.forward()));
+    let outcome = flui_foundation::panic::catch(|| controller.forward());
     let payload = outcome.expect_err("old source retirement fails");
     assert_eq!(
-        payload.downcast_ref::<&str>().copied(),
+        payload.payload().downcast_ref::<&str>().copied(),
         Some("authoritative retirement failure")
     );
     drop(payload);
@@ -754,10 +754,10 @@ fn retirement_failure_drops_later_callback_envelope() {
             let _opaque = (&first, &second);
         }))
         .forget();
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| owner.dispose()));
+    let outcome = flui_foundation::panic::catch(|| owner.dispose());
     let payload = outcome.expect_err("source retirement fails");
     assert_eq!(
-        payload.downcast_ref::<&str>().copied(),
+        payload.payload().downcast_ref::<&str>().copied(),
         Some("authoritative retirement failure")
     );
     drop(payload);
@@ -889,14 +889,11 @@ fn terminal_owner_matrix(kind: TerminalOwner) {
             panics,
         };
         let owner = terminal_fixture(kind, probe("terminal first"), probe("terminal second"));
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(owner)));
+        let outcome = flui_foundation::panic::catch(move || drop(owner));
         if panics {
             let payload = outcome.expect_err("terminal failure propagates");
-            assert_eq!(
-                flui_foundation::panic::payload_text(payload.as_ref()),
-                Some("terminal first")
-            );
-            flui_foundation::panic::discard_payload(payload);
+            assert_eq!(payload.text(), Some("terminal first"));
+            drop(payload);
         } else {
             assert!(outcome.is_ok());
         }
@@ -995,13 +992,10 @@ fn driven_terminal_cancels_before_retiring_callback() {
         .forget();
     let observer = driven.controller().clone();
     let run = observer.forward().expect("live driven run");
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(driven)))
-        .expect_err("driven capture failure");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("driven first")
-    );
-    flui_foundation::panic::discard_payload(failure);
+    let failure =
+        flui_foundation::panic::catch(|| drop(driven)).expect_err("driven capture failure");
+    assert_eq!(failure.text(), Some("driven first"));
+    drop(failure);
     assert!(run.is_canceled());
     assert!(matches!(
         observer.forward(),
@@ -1017,13 +1011,10 @@ fn driven_terminal_cancels_before_retiring_callback() {
         assert!(outcome.is_err());
         panic!("primary driven continuation");
     });
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(owner)))
+    let failure = flui_foundation::panic::catch(|| drop(owner))
         .expect_err("continuation failure is authoritative");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*failure),
-        Some("primary driven continuation")
-    );
-    flui_foundation::panic::discard_payload(failure);
+    assert_eq!(failure.text(), Some("primary driven continuation"));
+    drop(failure);
     assert!(vsync.is_empty());
     assert!(run.is_canceled());
     assert!(matches!(
@@ -1200,23 +1191,23 @@ fn parent_subscriptions_detach_all_after_failure() {
     for incoming in [false, true] {
         let parent = terminal_parent(true);
         let proxy = ProxyAnimation::new(parent.clone());
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let failure = flui_foundation::panic::catch(move || {
             if incoming {
                 let _proxy = proxy;
                 panic!("subscription incoming");
             }
             drop(proxy);
-        }))
+        })
         .expect_err("subscription failure");
         assert_eq!(
-            flui_foundation::panic::payload_text(failure.as_ref()),
+            failure.text(),
             Some(if incoming {
                 "subscription incoming"
             } else {
                 "value removal"
             })
         );
-        flui_foundation::panic::discard_payload(failure);
+        drop(failure);
         assert!(parent.values.borrow_mut().is_empty());
         assert!(parent.statuses.borrow_mut().is_empty());
         assert_eq!(
@@ -1265,21 +1256,18 @@ fn split_owned_curves_retire_independently() {
                 panics,
             })
         };
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             let split = Split::with_curves(0.5, probe("split first"), probe("split second"));
             assert_eq!(split.split(), 0.5);
             assert_eq!(split.begin_curve().transform(0.25), 0.25);
             assert_eq!(split.end_curve().transform(0.75), 0.75);
             assert_eq!(split.transform(0.75), 0.75);
             drop(split);
-        }));
+        });
         if panics {
             let payload = failure.expect_err("split failure");
-            assert_eq!(
-                flui_foundation::panic::payload_text(payload.as_ref()),
-                Some("split first")
-            );
-            flui_foundation::panic::discard_payload(payload);
+            assert_eq!(payload.text(), Some("split first"));
+            drop(payload);
         } else {
             assert!(failure.is_ok());
         }
@@ -1340,13 +1328,9 @@ fn split_partial_clone_failure_drops_the_partial_clone() {
         curve("cloned first", false),
         curve("cloned second", true),
     );
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| split.clone()))
-        .expect_err("second clone fails");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("split clone failure")
-    );
-    flui_foundation::panic::discard_payload(failure);
+    let failure = flui_foundation::panic::catch(|| split.clone()).expect_err("second clone fails");
+    assert_eq!(failure.text(), Some("split clone failure"));
+    drop(failure);
     assert_eq!(split.transform(0.25), 0.25, "original remains usable");
     drop(split);
     assert_eq!(
@@ -1367,15 +1351,10 @@ fn constructors_preserve_incoming_sources_and_partial_subscriptions() {
         drops: drops.clone(),
         panics: false,
     });
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        CurvedAnimation::new(parent.clone(), curve)
-    }))
-    .expect_err("second registration fails");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("parent registration failure")
-    );
-    flui_foundation::panic::discard_payload(failure);
+    let failure = flui_foundation::panic::catch(|| CurvedAnimation::new(parent.clone(), curve))
+        .expect_err("second registration fails");
+    assert_eq!(failure.text(), Some("parent registration failure"));
+    drop(failure);
     assert_eq!(*drops.borrow_mut(), vec!["constructor curve"]);
     assert!(parent.values.borrow_mut().is_empty());
     assert_eq!(*parent.removed.borrow_mut(), vec!["value removal"]);
@@ -1384,15 +1363,10 @@ fn constructors_preserve_incoming_sources_and_partial_subscriptions() {
     std::rc::Rc::get_mut(&mut parent)
         .expect("unique test parent")
         .fail_registration_at = 2;
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        ProxyAnimation::new(parent.clone())
-    }))
-    .expect_err("proxy status registration fails");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("parent registration failure")
-    );
-    flui_foundation::panic::discard_payload(failure);
+    let failure = flui_foundation::panic::catch(|| ProxyAnimation::new(parent.clone()))
+        .expect_err("proxy status registration fails");
+    assert_eq!(failure.text(), Some("parent registration failure"));
+    drop(failure);
     assert!(parent.values.borrow_mut().is_empty());
 
     let mut current = terminal_parent(false);
@@ -1403,15 +1377,11 @@ fn constructors_preserve_incoming_sources_and_partial_subscriptions() {
     std::rc::Rc::get_mut(&mut next)
         .expect("unique next parent")
         .fail_registration_at = 1;
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        AnimationSwitch::new(current.clone(), Some(next.clone()))
-    }))
-    .expect_err("next value registration fails");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("parent registration failure")
-    );
-    flui_foundation::panic::discard_payload(failure);
+    let failure =
+        flui_foundation::panic::catch(|| AnimationSwitch::new(current.clone(), Some(next.clone())))
+            .expect_err("next value registration fails");
+    assert_eq!(failure.text(), Some("parent registration failure"));
+    drop(failure);
     assert!(
         current.values.borrow_mut().is_empty(),
         "accepted current registration must detach when later next registration fails"
@@ -1436,15 +1406,10 @@ fn constructors_preserve_incoming_sources_and_partial_subscriptions() {
         drops: drops.clone(),
         panics: false,
     });
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        AnimationSwitch::new(current, Some(next))
-    }))
-    .expect_err("initial parent sample fails");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("parent value failure")
-    );
-    flui_foundation::panic::discard_payload(failure);
+    let failure = flui_foundation::panic::catch(move || AnimationSwitch::new(current, Some(next)))
+        .expect_err("initial parent sample fails");
+    assert_eq!(failure.text(), Some("parent value failure"));
+    drop(failure);
 
     let old = terminal_parent(false);
     let proxy = ProxyAnimation::new(old.clone());
@@ -1457,15 +1422,12 @@ fn constructors_preserve_incoming_sources_and_partial_subscriptions() {
         drops: drops.clone(),
         panics: false,
     });
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         proxy.set_parent(replacement);
-    }))
+    })
     .expect_err("old parent status fails");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("parent status failure")
-    );
-    flui_foundation::panic::discard_payload(failure);
+    assert_eq!(failure.text(), Some("parent status failure"));
+    drop(failure);
     old.fail_status.store(false, Ordering::SeqCst);
     assert_eq!(proxy.value(), 0.5);
     drop(proxy);
@@ -1590,25 +1552,19 @@ fn split_partial_deserialization_preserves_errors_and_wire_name() {
         "both decoded curves are destroyed and the error returned"
     );
     let split = decode(0.5, "bomb first", SerdeInput::Text("bomb second")).expect("valid split");
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(split)))
-        .expect_err("decoded ordinary retirement");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("serde curve retirement")
-    );
-    flui_foundation::panic::discard_payload(failure);
+    let failure =
+        flui_foundation::panic::catch(|| drop(split)).expect_err("decoded ordinary retirement");
+    assert_eq!(failure.text(), Some("serde curve retirement"));
+    drop(failure);
     assert_eq!(SERDE_CURVE_DROPS.load(Ordering::SeqCst), 5);
     let split = decode(0.5, "bomb first", SerdeInput::Text("bomb second")).expect("incoming split");
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+    let failure = flui_foundation::panic::catch(move || {
         let _split = split;
         panic!("serde incoming");
-    }))
+    })
     .expect_err("incoming decoded failure");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("serde incoming")
-    );
-    flui_foundation::panic::discard_payload(failure);
+    assert_eq!(failure.text(), Some("serde incoming"));
+    drop(failure);
     assert_eq!(SERDE_CURVE_DROPS.load(Ordering::SeqCst), 7);
 
     let split =

@@ -132,17 +132,14 @@ fn vsync_retirement_reentry(removal: VsyncRemoval) {
         drop(owner);
         *registration.borrow_mut() = Some(id.clone());
         assert_eq!(drops.get(), 0, "registry owns the last controller");
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match removal {
+        let result = flui_foundation::panic::catch(|| match removal {
             VsyncRemoval::Controller => registry.unregister(&id),
             VsyncRemoval::Child => registry.detach_child(&id),
-        }));
+        });
         if panics {
             let failure = result.expect_err("ordinary retirement failure propagates");
-            assert_eq!(
-                flui_foundation::panic::payload_text(failure.as_ref()),
-                Some("vsync retirement first")
-            );
-            flui_foundation::panic::discard_payload(failure);
+            assert_eq!(failure.text(), Some("vsync retirement first"));
+            drop(failure);
         } else {
             assert!(result.is_ok());
         }

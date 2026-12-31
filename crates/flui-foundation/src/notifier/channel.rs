@@ -957,7 +957,6 @@ impl<Arg> Notifier<Arg> {
 
 #[cfg(test)]
 mod tests {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
@@ -971,9 +970,9 @@ mod tests {
         let _counting = n.subscribe(Rc::new(move |&()| {
             r.fetch_add(1, Ordering::SeqCst);
         }));
-        let failure = catch_unwind(AssertUnwindSafe(|| n.notify(&())))
+        let failure = crate::panic::catch(|| n.notify(&()))
             .expect_err("first listener failure propagates after the tail");
-        assert_eq!(crate::panic::payload_text(&*failure), Some("boom"));
+        assert_eq!(failure.text(), Some("boom"));
         assert_eq!(ran.load(Ordering::SeqCst), 1);
     }
 

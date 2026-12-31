@@ -3,7 +3,6 @@
 //! committed when the host can or cannot do it.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Bounds, Point, Size};
@@ -1136,12 +1135,9 @@ fn the_owner_drives_its_text_store_host() {
 
 /// Run `run`, which must propagate the panic `expected`.
 fn expect_panic(expected: &str, run: impl FnOnce()) {
-    let payload = catch_unwind(AssertUnwindSafe(run)).expect_err("the panic propagates");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*payload),
-        Some(expected)
-    );
-    flui_foundation::panic::discard_payload(payload);
+    let payload = flui_foundation::panic::catch(run).expect_err("the panic propagates");
+    assert_eq!(payload.text(), Some(expected));
+    drop(payload);
 }
 
 /// Both queued host operations would panic during a close: the first
@@ -1172,9 +1168,9 @@ fn two_panicking_host_operations_in_a_close_still_unfocus() {
 fn run_rows(cases: &[(&str, fn())]) {
     let mut failed = Vec::new();
     for &(name, case) in cases {
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(case)) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             failed.push(name);
-            flui_foundation::panic::discard_payload(payload);
+            drop(payload);
         }
     }
     assert!(failed.is_empty(), "failed cases: {failed:?}");

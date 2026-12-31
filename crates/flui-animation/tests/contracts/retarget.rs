@@ -1738,9 +1738,9 @@ fn a_failed_tick_keeps_the_published_seam() {
             .expect("quadratic source");
         controller.tick_at(Duration::from_millis(250));
         let before = (controller.value(), controller.velocity());
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             controller.tick_at(Duration::from_millis(500));
-        }));
+        });
         assert_eq!(failure.is_err(), panic);
         assert_eq!(controller.value(), before.0);
         assert_eq!(
@@ -1779,9 +1779,9 @@ fn a_failed_tick_preserves_a_pending_playback_rate() {
             .expect("quadratic source");
         controller.tick_at(Duration::from_millis(250));
         controller.set_playback_rate(PlaybackRate::try_new(2.0).expect("finite rate"));
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             controller.tick_at(Duration::from_millis(500));
-        }));
+        });
         assert_eq!(failure.is_err(), panic);
         assert_eq!(controller.playback_rate(), PlaybackRate::NORMAL);
         assert_eq!(controller.velocity(), 0.5);
@@ -1882,9 +1882,9 @@ fn a_failed_completion_query_keeps_the_published_seam() {
         .animate_with(FailingCompletion)
         .expect("quadratic simulation");
     controller.tick_at(Duration::from_millis(250));
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         controller.tick_at(Duration::from_millis(500));
-    }));
+    });
     assert!(failure.is_err());
     assert_eq!(controller.value(), 0.0625);
     assert_eq!(controller.velocity(), 0.5);
@@ -2033,12 +2033,10 @@ fn a_panicking_curve_slope_leaves_the_old_segment_running() {
         duration: Duration::from_secs(1),
         curve: SharedCurve::new(PanickingSlope),
     };
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        controller.retarget(0.8, &motion)
-    }))
-    .expect_err("new curve refuses by panic");
+    let failure = flui_foundation::panic::catch(|| controller.retarget(0.8, &motion))
+        .expect_err("new curve refuses by panic");
     assert_eq!(
-        failure.downcast_ref::<&str>().copied(),
+        failure.payload().downcast_ref::<&str>().copied(),
         Some("retarget slope failure")
     );
     assert!(poll_run(&mut old).is_pending());
@@ -2482,9 +2480,9 @@ fn retarget_after_a_failed_frame_uses_the_published_time() {
             .expect("quadratic source");
         driver.tick_all(&clock.frame(Duration::ZERO));
         driver.tick_all(&clock.frame(Duration::from_millis(250)));
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             driver.tick_all(&clock.frame(Duration::from_millis(500)));
-        }));
+        });
         assert_eq!(failure.is_err(), panic);
         let motion = MotionSpec::Spring(spring(10.0, 0.5));
         let _next = controller.retarget(0.8, &motion).expect("published seam");

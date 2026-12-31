@@ -1608,12 +1608,13 @@ mod tests {
 
     /// Zero input panics with a helpful message.
     fn element_id_new_zero_panics() {
-        let payload = std::panic::catch_unwind(|| ElementId::new(0))
-            .expect_err("ElementId::new(0) must panic");
+        let payload =
+            crate::panic::catch(|| ElementId::new(0)).expect_err("ElementId::new(0) must panic");
         let message = payload
+            .payload()
             .downcast_ref::<String>()
             .map(String::as_str)
-            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .or_else(|| payload.payload().downcast_ref::<&str>().copied())
             .unwrap_or_default();
         assert!(
             message.contains("ElementId::new requires n >= 1"),

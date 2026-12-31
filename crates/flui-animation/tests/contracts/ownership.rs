@@ -186,9 +186,9 @@ fn child_snapshot_custody_survives_reentry_and_retires_outside_borrows() {
             callback_events.borrow_mut().push("callback finished");
             assert!(!callback_failure, "first child callback");
         }));
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let result = flui_foundation::panic::catch(|| {
             parent_driver.tick_all(&tick);
-        }));
+        });
         assert_eq!(
             *events.borrow(),
             vec!["callback finished", "second", "third"]
@@ -196,7 +196,7 @@ fn child_snapshot_custody_survives_reentry_and_retires_outside_borrows() {
         if callback_failure || drop_failure {
             let payload = result.expect_err("authored failure propagates after retirement");
             assert_eq!(
-                payload.downcast_ref::<&str>().copied(),
+                payload.payload().downcast_ref::<&str>().copied(),
                 Some(if callback_failure {
                     "first child callback"
                 } else {
@@ -328,11 +328,10 @@ fn a_failed_attachment_wake_rolls_back_before_recovery() {
         );
         panic!("attachment wake failure");
     })));
-    let failure =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parent.attach_child(&child)))
-            .expect_err("wake failure propagates after rollback");
+    let failure = flui_foundation::panic::catch(|| parent.attach_child(&child))
+        .expect_err("wake failure propagates after rollback");
     assert_eq!(
-        failure.downcast_ref::<&str>(),
+        failure.payload().downcast_ref::<&str>(),
         Some(&"attachment wake failure")
     );
     parent_driver.set_frame_requester(None);
@@ -673,7 +672,6 @@ fn unbound_time_run_completes_once() {
 
 fn rebinding_retires_the_old_registry_after_committing_the_new_clock() {
     use std::cell::Cell;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
 
     struct Capture {
@@ -702,11 +700,14 @@ fn rebinding_retires_the_old_registry_after_committing_the_new_clock() {
     drop(old);
     drop(old_driver);
 
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         owner.rebind(None).expect("release old clock");
-    }))
+    })
     .expect_err("outgoing registry capture fails");
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"registry retirement"));
+    assert_eq!(
+        failure.payload().downcast_ref::<&str>(),
+        Some(&"registry retirement")
+    );
     assert!(!owner.is_bound());
     assert_eq!(
         owner.controller().value(),
@@ -736,7 +737,6 @@ fn rebinding_retires_the_old_registry_after_committing_the_new_clock() {
 
 fn rebinding_preserves_delivery_failure_before_outgoing_retirement() {
     use std::cell::Cell;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
 
     struct Capture(Rc<Cell<usize>>);
@@ -785,13 +785,16 @@ fn rebinding_preserves_delivery_failure_before_outgoing_retirement() {
                     .listen(Rc::new(move || observed.set(observed.get() + 1))),
             );
         }
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             owner
                 .rebind((binding == "replacement").then_some(&replacement))
                 .expect("clock transition");
-        }))
+        })
         .expect_err("clock delivery fails");
-        assert_eq!(failure.downcast_ref::<&str>(), Some(&"clock delivery"));
+        assert_eq!(
+            failure.payload().downcast_ref::<&str>(),
+            Some(&"clock delivery")
+        );
         assert_eq!(
             retired.get(),
             1,
@@ -892,7 +895,6 @@ fn dropping_the_last_owner_from_its_own_listener_mid_frame() {
 
 fn disposal_registry_custody(failure: &str) {
     use std::cell::Cell;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
 
     struct Capture {
@@ -937,13 +939,13 @@ fn disposal_registry_custody(failure: &str) {
     drop(registry);
     drop(driver);
 
-    let result = catch_unwind(AssertUnwindSafe(|| owner.dispose()));
+    let result = flui_foundation::panic::catch(|| owner.dispose());
     if failure == "none" {
         assert!(result.is_ok());
     } else {
         let payload = result.expect_err("the first failure resumes after cleanup");
         assert_eq!(
-            payload.downcast_ref::<&str>(),
+            payload.payload().downcast_ref::<&str>(),
             Some(&if failure == "registry" {
                 "registry retirement"
             } else {
@@ -1169,15 +1171,12 @@ fn reentrant_owner_retirement_joins_registry_custody() {
         });
         drop(registry);
         drop(driver);
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let outcome = flui_foundation::panic::catch(|| {
             controller.set_value(0.25).expect("no build is running");
-        }));
+        });
         assert_eq!(outcome.is_err(), earlier_failure);
         if let Err(payload) = outcome {
-            assert_eq!(
-                flui_foundation::panic::payload_text(&*payload),
-                Some("earlier driven listener failure")
-            );
+            assert_eq!(payload.text(), Some("earlier driven listener failure"));
         }
         assert!(storage.borrow().is_none() && run.is_canceled());
         observed.push((earlier_failure, drops.get()));
@@ -1313,16 +1312,16 @@ fn closing_a_registry_withdraws_kernels_before_delivery() {
                 failure: capture_failure,
             };
             let rejected_wakes = Rc::clone(&wakes);
-            let rejection = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let rejection = flui_foundation::panic::catch(|| {
                 driver.set_frame_requester(Some(Rc::new(move || {
                     std::hint::black_box(&rejected);
                     rejected_wakes.set(rejected_wakes.get() + 1);
                 })));
-            }));
+            });
             assert_eq!(rejection.is_err(), capture_failure);
             if let Err(failure) = rejection {
                 assert_eq!(
-                    failure.downcast_ref::<&str>(),
+                    failure.payload().downcast_ref::<&str>(),
                     Some(&"requester retirement")
                 );
             }
@@ -1344,21 +1343,20 @@ fn closing_a_registry_withdraws_kernels_before_delivery() {
                 .rebind(Some(&independent))
                 .expect("retired owner stays retired");
             assert!(!first.is_bound());
-            let result =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match delivery {
-                    Delivery::Finish => receipt.finish(),
-                    Delivery::Drop => drop(receipt),
-                    Delivery::Incoming => {
-                        let _receipt = receipt;
-                        std::panic::panic_any("outer unwind");
-                    }
-                    Delivery::HeldFailure => {
-                        let mut recovery = flui_foundation::panic::PanicRecovery::new();
-                        recovery.run(|| std::panic::panic_any("held failure"));
-                        receipt.publish_with(&mut recovery.scope());
-                        recovery.finish();
-                    }
-                }));
+            let result = flui_foundation::panic::catch(|| match delivery {
+                Delivery::Finish => receipt.finish(),
+                Delivery::Drop => drop(receipt),
+                Delivery::Incoming => {
+                    let _receipt = receipt;
+                    std::panic::panic_any("outer unwind");
+                }
+                Delivery::HeldFailure => {
+                    let mut recovery = flui_foundation::panic::PanicRecovery::new();
+                    recovery.run(|| std::panic::panic_any("held failure"));
+                    receipt.publish_with(&mut recovery.scope());
+                    recovery.finish();
+                }
+            });
             let expected = match delivery {
                 Delivery::Incoming => Some("outer unwind"),
                 Delivery::HeldFailure => Some("held failure"),
@@ -1368,7 +1366,7 @@ fn closing_a_registry_withdraws_kernels_before_delivery() {
             };
             assert_eq!(result.is_err(), expected.is_some());
             if let Err(failure) = result {
-                assert_eq!(failure.downcast_ref::<&str>().copied(), expected);
+                assert_eq!(failure.payload().downcast_ref::<&str>().copied(), expected);
             }
             assert_eq!(
                 *outcomes.borrow(),
@@ -1544,7 +1542,6 @@ fn nested_mute_and_rebind_address_the_live_driver() {
 
 fn last_driven_owner_release_revokes_its_driver() {
     use std::cell::{Cell, RefCell};
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
 
     for fail in [false, true] {
@@ -1578,17 +1575,14 @@ fn last_driven_owner_release_revokes_its_driver() {
         drop(driver);
         armed.set(true);
 
-        let first = catch_unwind(AssertUnwindSafe(|| {
+        let first = flui_foundation::panic::catch(|| {
             controller.set_playback_rate(
                 flui_animation::PlaybackRate::try_new(2.0).expect("valid playback rate"),
             );
-        }));
+        });
         assert_eq!(first.is_err(), fail);
         if let Err(payload) = first {
-            assert_eq!(
-                flui_foundation::panic::payload_text(&*payload),
-                Some("wake failure after owner release")
-            );
+            assert_eq!(payload.text(), Some("wake failure after owner release"));
         }
         assert!(owner.borrow().is_none());
         assert_eq!(wakes.get(), 1);
@@ -1628,7 +1622,6 @@ fn last_driven_owner_release_revokes_its_driver() {
 
 fn wake_failure_preserves_delivery_and_recovery() {
     use std::cell::Cell;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
     for competing in [false, true] {
         let driver = VsyncDriver::new();
@@ -1655,9 +1648,12 @@ fn wake_failure_preserves_delivery_and_recovery() {
             .controller()
             .listen_status(Rc::new(move |_| observed.set(observed.get() + 1)))
             .forget();
-        let failure = catch_unwind(AssertUnwindSafe(|| owner.controller().forward()));
+        let failure = flui_foundation::panic::catch(|| owner.controller().forward());
         let payload = failure.expect_err("wake failure propagates after delivery");
-        assert_eq!(payload.downcast_ref::<&str>(), Some(&"wake failure"));
+        assert_eq!(
+            payload.payload().downcast_ref::<&str>(),
+            Some(&"wake failure")
+        );
         assert_eq!(
             delivered.get(),
             1,
@@ -1969,7 +1965,6 @@ fn proxy_parented_to_a_capturing_switch_is_freed() {
 /// the one that propagates.
 #[test]
 fn fixed_parent_wrappers_retire_value_listeners_before_status_observers() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
 
     struct ValueBomb;
@@ -2008,10 +2003,10 @@ fn fixed_parent_wrappers_retire_value_listeners_before_status_observers() {
                 let _keep = &status;
             }))
             .forget();
-        let failure = catch_unwind(AssertUnwindSafe(|| drop(wrapper)))
+        let failure = flui_foundation::panic::catch(|| drop(wrapper))
             .expect_err("a failing capture propagates from the last owner");
         assert_eq!(
-            failure.downcast_ref::<&str>(),
+            failure.payload().downcast_ref::<&str>(),
             Some(&"value capture failure"),
             "{name}"
         );
@@ -2024,7 +2019,6 @@ fn fixed_parent_wrappers_retire_value_listeners_before_status_observers() {
 /// channel's deferred retirement destroys it, outside the failed delivery.
 #[test]
 fn listener_removal_during_a_failing_delivery_drops_the_capture() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
 
     for ((name, wrap), panic_first) in combinators()
@@ -2062,10 +2056,10 @@ fn listener_removal_during_a_failing_delivery_drops_the_capture() {
         if !panic_first {
             failing.push(wrapper.listen(panicking()));
         }
-        let failure = catch_unwind(AssertUnwindSafe(|| parent.set_value(0.25)))
+        let failure = flui_foundation::panic::catch(|| parent.set_value(0.25))
             .expect_err("the first listener's failure propagates");
         assert_eq!(
-            failure.downcast_ref::<&str>(),
+            failure.payload().downcast_ref::<&str>(),
             Some(&"first listener failure"),
             "{name}"
         );
@@ -2104,7 +2098,6 @@ fn combinators() -> [(&'static str, Wrap); 5] {
 /// destroys it at once.
 #[test]
 fn value_listener_removed_during_a_status_round_waits_for_the_round() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
 
     for (name, wrap) in combinators() {
@@ -2136,7 +2129,7 @@ fn value_listener_removed_during_a_status_round_waits_for_the_round() {
             let _fail = wrapper.listen_status(Rc::new(move |_| {
                 assert!(!fails, "later status failure");
             }));
-            let run = catch_unwind(AssertUnwindSafe(|| parent.forward()));
+            let run = flui_foundation::panic::catch(|| parent.forward());
             assert_eq!(run.is_err(), fails, "{name}");
             assert_eq!(
                 drops.load(Ordering::SeqCst),
@@ -2150,7 +2143,6 @@ fn value_listener_removed_during_a_status_round_waits_for_the_round() {
 #[test]
 fn proxy_listener_removal_joins_its_enclosing_cleanup() {
     use std::cell::Cell;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
 
     struct Capture {
@@ -2197,7 +2189,7 @@ fn proxy_listener_removal_joins_its_enclosing_cleanup() {
         }));
         parent.set_value(0.25).expect("no build is running");
         assert_eq!(calls.get(), 1);
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let outcome = flui_foundation::panic::catch(|| {
             let mut failure = flui_foundation::panic::FirstPanic::new();
             if case != "healthy" {
                 failure.contain(|| panic!("first cleanup failure"));
@@ -2207,13 +2199,13 @@ fn proxy_listener_removal_joins_its_enclosing_cleanup() {
             // there cannot override the first failure.
             failure.contain(|| drop(listening));
             failure.resume();
-        }));
+        });
         if case == "healthy" {
             outcome.expect("healthy cleanup supports capture reentry");
         } else {
             let failure = outcome.expect_err("the enclosing failure remains authoritative");
             assert_eq!(
-                failure.downcast_ref::<&str>(),
+                failure.payload().downcast_ref::<&str>(),
                 Some(&"first cleanup failure")
             );
         }

@@ -2040,18 +2040,18 @@ mod tests {
         let mut cx_b = Context::from_waker(&counting_waker);
         assert!(Pin::new(&mut future_b).poll(&mut cx_b).is_pending());
 
-        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let unwind = flui_foundation::panic::catch(|| {
             crate::OwnerFrame::try_new(&scheduler)
                 .expect("the scheduler has no live owner frame")
                 .drive_frame(crate::Instant::now(), || {}, || {})
                 .expect("live owner frame");
-        }));
+        });
         assert!(unwind.is_err(), "the waker's own panic must propagate");
         assert_eq!(
             unwind
                 .as_ref()
                 .err()
-                .and_then(|payload| flui_foundation::panic::payload_text(&**payload)),
+                .and_then(flui_foundation::panic::CaughtPanic::text),
             Some("waker probe"),
             "the original waker panic, not a secondary one"
         );
@@ -2125,16 +2125,16 @@ mod tests {
 
         scheduler.add_post_frame_callback(Box::new(|_timing| panic!("post-frame probe")));
 
-        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let unwind = flui_foundation::panic::catch(|| {
             crate::OwnerFrame::try_new(&scheduler)
                 .expect("the scheduler has no live owner frame")
                 .drive_frame(crate::Instant::now(), || {}, || {})
                 .expect("live owner frame");
-        }));
+        });
 
         let payload = unwind.expect_err("the post-frame callback's panic must still propagate");
         assert_eq!(
-            flui_foundation::panic::payload_text(&*payload),
+            payload.text(),
             Some("post-frame probe"),
             "the callback panicked first in this frame's own order, so its payload -- not \
              the notify step's -- must be what escapes"

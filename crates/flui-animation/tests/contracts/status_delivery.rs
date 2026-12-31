@@ -6,10 +6,9 @@
 //! The delivery and recovery rows run in the ordinary suite.
 
 use flui_animation::__runtime::VsyncDriver;
-use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::future::Future;
-use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
+use std::panic::panic_any;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -58,13 +57,6 @@ fn seen(log: &Log) -> Vec<AnimationStatus> {
 /// A one-second `[0, 1]` controller advanced only by explicit times.
 fn controller() -> AnimationController {
     AnimationController::builder(Duration::from_secs(1)).build()
-}
-
-fn payload_text(payload: &(dyn Any + Send)) -> Option<&str> {
-    payload
-        .downcast_ref::<&str>()
-        .copied()
-        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
 }
 
 /// A linear curve that panics with `message` the first time it is sampled.
@@ -119,7 +111,7 @@ fn panicking_status_listener_does_not_starve_later_listeners() {
     let (third, listener) = recorder();
     controller.listen_status(listener).forget();
 
-    let started = catch_unwind(AssertUnwindSafe(|| controller.forward()));
+    let started = flui_foundation::panic::catch(|| controller.forward());
 
     assert_eq!(
         seen(&second),
@@ -132,7 +124,7 @@ fn panicking_status_listener_does_not_starve_later_listeners() {
         "every later listener gets the status"
     );
     let payload = started.expect_err("the panic is re-raised after the round");
-    assert_eq!(payload_text(payload.as_ref()), Some("status listener"));
+    assert_eq!(payload.text(), Some("status listener"));
     assert_eq!(
         controller.status(),
         Forward,
@@ -153,7 +145,7 @@ fn competing_status_listener_panics_re_raise_the_first() {
     let (last, listener) = recorder();
     controller.listen_status(listener).forget();
 
-    let started = catch_unwind(AssertUnwindSafe(|| controller.forward()));
+    let started = flui_foundation::panic::catch(|| controller.forward());
 
     assert_eq!(
         seen(&last),
@@ -162,7 +154,7 @@ fn competing_status_listener_panics_re_raise_the_first() {
     );
     let payload = started.expect_err("a panic is re-raised after the round");
     assert_eq!(
-        payload_text(payload.as_ref()),
+        payload.text(),
         Some("first"),
         "the first payload is re-raised, the second is dropped"
     );
@@ -187,9 +179,9 @@ fn panicking_value_listener_is_re_raised_after_the_round() {
     let _failing = controller.listen(std::rc::Rc::new(|| panic_any("value listener")));
     let (later, _listening) = value_counter(&controller);
 
-    let ticked = catch_unwind(AssertUnwindSafe(|| {
+    let ticked = flui_foundation::panic::catch(|| {
         controller.tick_at(std::time::Duration::from_secs_f64(0.5));
-    }));
+    });
 
     assert_eq!(*later.borrow_mut(), 1, "a later value listener runs");
     assert_eq!(
@@ -198,7 +190,7 @@ fn panicking_value_listener_is_re_raised_after_the_round() {
         "the sample was committed before the call"
     );
     let payload = ticked.expect_err("the panic is re-raised after the round");
-    assert_eq!(payload_text(payload.as_ref()), Some("value listener"));
+    assert_eq!(payload.text(), Some("value listener"));
 }
 
 fn competing_value_listener_panics_re_raise_the_first() {
@@ -208,13 +200,13 @@ fn competing_value_listener_panics_re_raise_the_first() {
     let _second = controller.listen(std::rc::Rc::new(|| panic_any("second")));
     let (later, _listening) = value_counter(&controller);
 
-    let ticked = catch_unwind(AssertUnwindSafe(|| {
+    let ticked = flui_foundation::panic::catch(|| {
         controller.tick_at(std::time::Duration::from_secs_f64(0.5));
-    }));
+    });
 
     assert_eq!(*later.borrow_mut(), 1, "the round finishes");
     let payload = ticked.expect_err("a panic is re-raised after the round");
-    assert_eq!(payload_text(payload.as_ref()), Some("first"));
+    assert_eq!(payload.text(), Some("first"));
 }
 
 fn panicking_continuation_during_dispose_finishes_the_dispose() {
@@ -229,10 +221,10 @@ fn panicking_continuation_during_dispose_finishes_the_dispose() {
         *sink.borrow_mut() = Some(end.is_err());
     });
 
-    let disposed = catch_unwind(AssertUnwindSafe(|| owner.dispose()));
+    let disposed = flui_foundation::panic::catch(|| owner.dispose());
 
     let payload = disposed.expect_err("the continuation's panic is re-raised");
-    assert_eq!(payload_text(payload.as_ref()), Some("first"));
+    assert_eq!(payload.text(), Some("first"));
     assert_eq!(
         *outcome.borrow_mut(),
         Some(true),
@@ -261,7 +253,7 @@ fn panicking_status_listener_leaves_the_next_frame_ticking() {
         }))
         .forget();
 
-    let _ = catch_unwind(AssertUnwindSafe(|| controller.forward()));
+    let _ = flui_foundation::panic::catch(|| controller.forward());
     controller.tick_at(std::time::Duration::from_secs_f64(0.5));
     assert_eq!(
         controller.value(),
@@ -289,11 +281,11 @@ fn vsync_walk_ticks_siblings_after_a_panicking_controller() {
         &flui_animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(0.0)),
     );
 
-    let walk = catch_unwind(AssertUnwindSafe(|| {
+    let walk = flui_foundation::panic::catch(|| {
         driver.tick_all(
             &flui_animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(0.5)),
         );
-    }));
+    });
 
     assert_eq!(
         sibling.controller().value(),
@@ -302,7 +294,7 @@ fn vsync_walk_ticks_siblings_after_a_panicking_controller() {
     );
     let payload = walk.expect_err("the walk re-raises the contained panic");
     assert_eq!(
-        payload_text(payload.as_ref()),
+        payload.text(),
         Some("first"),
         "the first payload is the one re-raised"
     );
@@ -319,11 +311,11 @@ fn vsync_walk_ticks_the_parent_after_a_panicking_child_registry() {
         &flui_animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(0.0)),
     );
 
-    let walk = catch_unwind(AssertUnwindSafe(|| {
+    let walk = flui_foundation::panic::catch(|| {
         driver.tick_all(
             &flui_animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(0.5)),
         );
-    }));
+    });
 
     assert_eq!(
         own.controller().value(),
@@ -331,7 +323,7 @@ fn vsync_walk_ticks_the_parent_after_a_panicking_child_registry() {
         "the parent's own controller is ticked after a child registry panicked"
     );
     let payload = walk.expect_err("the walk re-raises the contained panic");
-    assert_eq!(payload_text(payload.as_ref()), Some("child"));
+    assert_eq!(payload.text(), Some("child"));
 }
 
 fn vsync_walk_after_a_panic_ticks_every_controller() {
@@ -342,11 +334,11 @@ fn vsync_walk_after_a_panic_ticks_every_controller() {
     driver.tick_all(
         &flui_animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(0.0)),
     );
-    let _ = catch_unwind(AssertUnwindSafe(|| {
+    let _ = flui_foundation::panic::catch(|| {
         driver.tick_all(
             &flui_animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(0.5)),
         );
-    }));
+    });
 
     driver.tick_all(
         &flui_animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(0.75)),
@@ -532,11 +524,11 @@ fn reentrant_completion_delivers_its_outcome_before_the_next_status() {
         sink.borrow_mut().push("completed outcome");
     });
 
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         controller.tick_at(std::time::Duration::from_secs_f64(1.0));
-    }))
+    })
     .expect_err("first listener failure is resumed after delivery");
-    assert_eq!(payload_text(failure.as_ref()), Some("completion listener"));
+    assert_eq!(failure.text(), Some("completion listener"));
     assert_eq!(
         *order.borrow_mut(),
         ["completed status", "completed outcome", "reverse status"]
@@ -618,9 +610,9 @@ fn status_failure_drops_removed_captures_and_competing_payloads() {
     let (tail, listener) = recorder();
     controller.listen_status(listener).forget();
 
-    let failure = catch_unwind(AssertUnwindSafe(|| controller.forward()))
+    let failure = flui_foundation::panic::catch(|| controller.forward())
         .expect_err("first failure resumes after the healthy tail");
-    assert_eq!(payload_text(failure.as_ref()), Some("first status failure"));
+    assert_eq!(failure.text(), Some("first status failure"));
     assert_eq!(seen(&tail), [Forward]);
     assert_eq!(
         drops.load(Ordering::SeqCst),
@@ -843,16 +835,16 @@ fn dropping_wrapper_silences_its_tail(kind: &str) {
                 })));
             }
             *owner.borrow_mut() = Some(wrapper);
-            let result = catch_unwind(AssertUnwindSafe(|| {
+            let result = flui_foundation::panic::catch(|| {
                 if status {
                     parent.forward().expect("run admitted");
                 } else {
                     parent.set_value(0.5).expect("no build is running");
                 }
-            }));
+            });
             if failed {
                 let failure = result.expect_err("parent failure is resumed");
-                assert_eq!(payload_text(&*failure), Some("first parent failure"));
+                assert_eq!(failure.text(), Some("first parent failure"));
             } else {
                 result.expect("ordinary owner release is healthy");
             }
@@ -935,15 +927,15 @@ fn wrapper_keeps_parent_failure_custody(status: bool, kind: &str) {
             observed.set(observed.get() + 1);
         })));
     }
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         if status {
             parent.forward().expect("run admitted");
         } else {
             parent.set_value(0.5).expect("no build is running");
         }
-    }))
+    })
     .expect_err("parent failure resumes after wrapper tail");
-    assert_eq!(payload_text(&*failure), Some("first parent failure"));
+    assert_eq!(failure.text(), Some("first parent failure"));
     assert_eq!(calls.get(), 1, "wrapper tail runs after parent failure");
     assert_eq!(
         drops.load(Ordering::SeqCst),
@@ -1073,9 +1065,9 @@ fn relay_retirement_case(inside_child: bool, kind: &str, status: bool, competing
     source.set_value(values[0]).expect("no build is running");
     assert_eq!(drops.load(Ordering::SeqCst), 1, "healthy capture retires");
     armed.set(true);
-    let failure = catch_unwind(AssertUnwindSafe(|| source.set_value(values[1])))
+    let failure = flui_foundation::panic::catch(|| source.set_value(values[1]))
         .expect_err("child relay failure resumes after parent tail");
-    assert_eq!(payload_text(&*failure), Some("first child relay failure"));
+    assert_eq!(failure.text(), Some("first child relay failure"));
     assert_eq!(calls.get(), 2, "healthy parent tail still runs");
     assert_eq!(
         drops.load(Ordering::SeqCst),
@@ -1174,9 +1166,9 @@ fn removed_value_capture_custody(mode: &str) {
     let observed = calls.clone();
     let _listening = controller.listen(std::rc::Rc::new(move || observed.set(observed.get() + 1)));
     let failure = if mode == "status" {
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             controller.forward().expect("run admitted");
-        }))
+        })
     } else {
         controller.forward().expect("run admitted");
         if mode == "peer" {
@@ -1184,21 +1176,21 @@ fn removed_value_capture_custody(mode: &str) {
             driver.tick_all(
                 &flui_animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(0.0)),
             );
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 driver.tick_all(
                     &flui_animation::MotionClock::new()
                         .frame(std::time::Duration::from_secs_f64(0.5)),
                 );
-            }))
+            })
         } else {
-            catch_unwind(AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 controller.tick_at(std::time::Duration::from_secs_f64(0.5));
-            }))
+            })
         }
     }
     .expect_err("first failure resumes after the healthy tail");
     assert_eq!(
-        payload_text(&*failure),
+        failure.text(),
         Some(match mode {
             "status" => "first status failure",
             "peer" => "first peer failure",
@@ -1262,8 +1254,8 @@ fn status_failure_drops_a_reentrantly_removed_new_subscription() {
     let (tail, listener) = recorder();
     controller.listen_status(listener).forget();
     let failure =
-        catch_unwind(AssertUnwindSafe(|| controller.forward())).expect_err("status failure");
-    assert_eq!(payload_text(failure.as_ref()), Some("first status failure"));
+        flui_foundation::panic::catch(|| controller.forward()).expect_err("status failure");
+    assert_eq!(failure.text(), Some("first status failure"));
     assert_eq!(seen(&tail), [Forward]);
     assert_eq!(drops.load(Ordering::SeqCst), 2);
     controller.tick_at(std::time::Duration::from_secs_f64(1.0));
@@ -1315,15 +1307,15 @@ fn completed_run_capture_custody(explicit: bool) {
     let calls = install_capturing_continuation(&controller, &drops);
     let (tail, listener) = recorder();
     controller.listen_status(listener).forget();
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         if explicit {
             controller.finish().expect("finite run finishes");
         } else {
             controller.tick_at(std::time::Duration::from_secs_f64(1.0));
         }
-    }))
+    })
     .expect_err("status failure");
-    assert_eq!(payload_text(failure.as_ref()), Some("first status failure"));
+    assert_eq!(failure.text(), Some("first status failure"));
     assert_eq!(seen(&tail), [ForwardSettled]);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(drops.load(Ordering::SeqCst), 2);
@@ -1359,15 +1351,15 @@ fn completed_run_waiter_custody(explicit: bool) {
             Poll::Pending
         ));
     }
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         if explicit {
             controller.finish().expect("finite run finishes");
         } else {
             controller.tick_at(std::time::Duration::from_secs_f64(1.0));
         }
-    }))
+    })
     .expect_err("status failure");
-    assert_eq!(payload_text(failure.as_ref()), Some("first status failure"));
+    assert_eq!(failure.text(), Some("first status failure"));
     assert_eq!(calls.count(), 1);
     assert_eq!(drops.load(Ordering::SeqCst), 2);
     assert!(matches!(
@@ -1403,15 +1395,15 @@ fn completed_run_failure_custody(explicit: bool) {
         assert!(outcome.is_ok());
         called.fetch_add(1, Ordering::SeqCst);
     });
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         if explicit {
             controller.finish().expect("finite run finishes");
         } else {
             controller.tick_at(std::time::Duration::from_secs_f64(1.0));
         }
-    }))
+    })
     .expect_err("first status failure");
-    assert_eq!(payload_text(failure.as_ref()), Some("first status failure"));
+    assert_eq!(failure.text(), Some("first status failure"));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(drops.load(Ordering::SeqCst), 2);
     let _reverse = controller.reverse().expect("recovery run starts");
@@ -1447,13 +1439,13 @@ fn frame_failure_drops_run_captures(nested: bool) {
     driver.tick_all(
         &flui_animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(0.0)),
     );
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         driver.tick_all(
             &flui_animation::MotionClock::new().frame(std::time::Duration::from_secs_f64(1.0)),
         );
-    }))
+    })
     .expect_err("frame failure");
-    assert_eq!(payload_text(failure.as_ref()), Some("first status failure"));
+    assert_eq!(failure.text(), Some("first status failure"));
     assert_eq!(sibling.value(), 1.0);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(drops.load(Ordering::SeqCst), 2);

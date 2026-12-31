@@ -3,11 +3,10 @@
 
 use std::{
     cell::{Cell, RefCell},
-    panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
 };
 
-use flui_foundation::{ReadingPlace, geometry::Rect, panic::payload_text};
+use flui_foundation::{ReadingPlace, geometry::Rect};
 use flui_interaction::{
     __runtime::{CloseMode, close_focus, mark_widget_owned, withdraw_focus},
     focus::{
@@ -80,11 +79,11 @@ fn set_descendants_are_focusable_false_preserves_self_primary_focus() {
             );
         });
 
-        let failed = catch_unwind(AssertUnwindSafe(|| {
+        let failed = flui_foundation::panic::catch(|| {
             parent.set_descendants_are_focusable(false);
-        }));
+        });
         let err = failed.expect_err("unfocus listener panic must propagate");
-        assert_eq!(payload_text(err.as_ref()), Some("unfocus-listener-panic"));
+        assert_eq!(err.text(), Some("unfocus-listener-panic"));
         assert!(
             manager.primary_focus().is_none(),
             "focused descendant must be unfocused when ancestor sets descendants_are_focusable(false)"
@@ -116,11 +115,11 @@ fn set_descendants_are_focusable_false_preserves_self_primary_focus() {
             assert!(!(prev.is_some() && next.is_none()), "leaf-unfocus-panic");
         });
 
-        let failed = catch_unwind(AssertUnwindSafe(|| {
+        let failed = flui_foundation::panic::catch(|| {
             leaf.set_can_request_focus(false);
-        }));
+        });
         let err = failed.expect_err("leaf unfocus panic must propagate");
-        assert_eq!(payload_text(err.as_ref()), Some("leaf-unfocus-panic"));
+        assert_eq!(err.text(), Some("leaf-unfocus-panic"));
         assert!(manager.primary_focus().is_none());
         assert_eq!(
             leaf_hits.get(),
@@ -148,11 +147,11 @@ fn set_descendants_are_focusable_false_preserves_self_primary_focus() {
             assert!(!(prev.is_some() && next.is_none()), "scope-unfocus-panic");
         });
 
-        let failed = catch_unwind(AssertUnwindSafe(|| {
+        let failed = flui_foundation::panic::catch(|| {
             scope.as_focus_node().set_can_request_focus(false);
-        }));
+        });
         let err = failed.expect_err("scope unfocus panic must propagate");
-        assert_eq!(payload_text(err.as_ref()), Some("scope-unfocus-panic"));
+        assert_eq!(err.text(), Some("scope-unfocus-panic"));
         assert!(manager.primary_focus().is_none());
         assert!(
             sibling_notified.get(),
@@ -167,11 +166,11 @@ fn set_descendants_are_focusable_false_preserves_self_primary_focus() {
         let _ = manager.root_scope().set_first_focus();
         let _sub = node.subscribe(|| panic!("skip-listener-panic"));
 
-        let failed = catch_unwind(AssertUnwindSafe(|| {
+        let failed = flui_foundation::panic::catch(|| {
             node.set_skip_traversal(false);
-        }));
+        });
         let err = failed.expect_err("skip listener panic must propagate");
-        assert_eq!(payload_text(err.as_ref()), Some("skip-listener-panic"));
+        assert_eq!(err.text(), Some("skip-listener-panic"));
         assert!(
             node.has_primary_focus(),
             "set_skip_traversal(false) must still fulfill pending ancestor first-focus after listener panic"
@@ -410,11 +409,11 @@ fn attach_child_bumps_generation_and_captures_attachment_before_callbacks() {
         assert_eq!(second.request_focus(), FocusRequestOutcome::Queued);
         let _sub = first.subscribe(|| panic!("first-queued-panic"));
 
-        let failed = catch_unwind(AssertUnwindSafe(|| {
+        let failed = flui_foundation::panic::catch(|| {
             let _ = manager.root_scope().attach_node(&container);
-        }));
+        });
         let err = failed.expect_err("first queued panic must propagate");
-        assert_eq!(payload_text(err.as_ref()), Some("first-queued-panic"));
+        assert_eq!(err.text(), Some("first-queued-panic"));
         assert!(
             second.has_primary_focus(),
             "sibling queued focus request must still be fulfilled after an earlier child panicked"
@@ -434,11 +433,11 @@ fn attach_child_bumps_generation_and_captures_attachment_before_callbacks() {
             );
         });
 
-        let failed = catch_unwind(AssertUnwindSafe(|| {
+        let failed = flui_foundation::panic::catch(|| {
             let _ = att.replace_node(&replacement);
-        }));
+        });
         let err = failed.expect_err("replace listener panic must propagate");
-        assert_eq!(payload_text(err.as_ref()), Some("replace-listener-panic"));
+        assert_eq!(err.text(), Some("replace-listener-panic"));
         assert_eq!(
             current.request_focus(),
             FocusRequestOutcome::Stale,
@@ -567,11 +566,11 @@ fn settle_orphaned_focus_and_entry_transitions_contain_panics() {
         assert!(manager.has_orphaned_focus());
 
         should_panic.set(true);
-        let failed = catch_unwind(AssertUnwindSafe(|| {
+        let failed = flui_foundation::panic::catch(|| {
             manager.settle_orphaned_focus();
-        }));
+        });
         let err = failed.expect_err("position panic must propagate");
-        assert_eq!(payload_text(err.as_ref()), Some("position-panic"));
+        assert_eq!(err.text(), Some("position-panic"));
         assert!(
             !manager.has_orphaned_focus(),
             "orphan marker is consumed after settle attempt"
@@ -613,12 +612,12 @@ fn settle_orphaned_focus_and_entry_transitions_contain_panics() {
         });
 
         let _ = first.request_focus();
-        let failed = catch_unwind(AssertUnwindSafe(|| {
+        let failed = flui_foundation::panic::catch(|| {
             let _ = manager.focus_next();
-        }));
+        });
         let err = failed.expect_err("entry_target panic must propagate");
         assert_eq!(
-            payload_text(err.as_ref()),
+            err.text(),
             Some("entry-target-first"),
             "perform_with_manager must preserve entry_target panic over subsequent listener panic"
         );
@@ -645,12 +644,12 @@ fn settle_orphaned_focus_and_entry_transitions_contain_panics() {
 
         let _ = child.request_focus();
         assert_eq!(att_c.detach(), FocusDetachOutcome::Detached);
-        let failed = catch_unwind(AssertUnwindSafe(|| {
+        let failed = flui_foundation::panic::catch(|| {
             manager.settle_orphaned_focus();
-        }));
+        });
         let err = failed.expect_err("orphan entry_target panic must propagate");
         assert!(
-            payload_text(err.as_ref()) == Some("orphan-entry-first"),
+            err.text() == Some("orphan-entry-first"),
             "settle_orphaned_focus must preserve entry_target panic over subsequent listener panic"
         );
     }
@@ -672,11 +671,11 @@ fn settle_orphaned_focus_and_entry_transitions_contain_panics() {
                 );
             }
         });
-        let failed = catch_unwind(AssertUnwindSafe(|| {
+        let failed = flui_foundation::panic::catch(|| {
             let _ = manager.root_scope().set_first_focus();
-        }));
+        });
         let err = failed.expect_err("set_first_focus entry_target panic must propagate");
-        assert_eq!(payload_text(err.as_ref()), Some("enter-first"));
+        assert_eq!(err.text(), Some("enter-first"));
     }
     {
         // Double panic: a position panics in `sorted_traversal_order` AND fallback
@@ -694,11 +693,11 @@ fn settle_orphaned_focus_and_entry_transitions_contain_panics() {
         let _ = node_b.request_focus();
         assert_eq!(att_b.detach(), FocusDetachOutcome::Detached);
 
-        let failed = catch_unwind(AssertUnwindSafe(|| {
+        let failed = flui_foundation::panic::catch(|| {
             manager.settle_orphaned_focus();
-        }));
+        });
         let err = failed.expect_err("first panic must propagate");
-        assert_eq!(payload_text(err.as_ref()), Some("order-first"));
+        assert_eq!(err.text(), Some("order-first"));
         assert!(manager.primary_focus().is_none());
     }
     {
@@ -738,11 +737,11 @@ fn settle_orphaned_focus_and_entry_transitions_contain_panics() {
         assert_eq!(att_gone.detach(), FocusDetachOutcome::Detached);
         *scope_slot.borrow_mut() = Some(child_scope);
 
-        let failed = catch_unwind(AssertUnwindSafe(|| {
+        let failed = flui_foundation::panic::catch(|| {
             manager.settle_orphaned_focus();
-        }));
+        });
         let err = failed.expect_err("policy order panic must propagate");
-        assert_eq!(payload_text(err.as_ref()), Some("policy-order-first"));
+        assert_eq!(err.text(), Some("policy-order-first"));
         assert!(
             manager.primary_focus().is_none(),
             "primary_focus must still be cleared when scope drops with a panicking policy"
@@ -1048,15 +1047,15 @@ fn key_ledger_tracks_post_modality_target_unfocused_claimants_and_close() {
             }
         });
 
-        let failed = catch_unwind(AssertUnwindSafe(|| {
+        let failed = flui_foundation::panic::catch(|| {
             let _ = manager.dispatch_key_event(&key_event(
                 KeyState::Down(KeyPress::First),
                 k,
                 Code::Enter,
             ));
-        }));
+        });
         let err = failed.expect_err("cancellation panic must propagate");
-        assert_eq!(payload_text(err.as_ref()), Some("cancel-before-modality"));
+        assert_eq!(err.text(), Some("cancel-before-modality"));
         assert_eq!(
             *order.borrow(),
             vec!["cancel", "modality"],
@@ -1102,13 +1101,13 @@ fn key_ledger_tracks_post_modality_target_unfocused_claimants_and_close() {
         let mut ime_down = key_event(KeyState::Down(KeyPress::First), k, Code::Enter);
         ime_down.composition = ImeComposition::Active;
         flui_testing::log_capture::disarm_interest_cache();
-        let failed = catch_unwind(AssertUnwindSafe(|| {
+        let failed = flui_foundation::panic::catch(|| {
             tracing::subscriber::with_default(PanickingTraceSubscriber, || {
                 let _ = manager.dispatch_key_event(&ime_down);
             });
-        }));
+        });
         let err = failed.expect_err("earlier cancel panic must propagate over tracing panic");
-        assert_eq!(payload_text(err.as_ref()), Some("cancel-before-trace"));
+        assert_eq!(err.text(), Some("cancel-before-trace"));
     }
 }
 
@@ -1777,15 +1776,15 @@ fn directional_step_discards_stale_step_on_reparent_detach_withdraw_and_leave_vi
         let moved = Rc::new(Cell::new(None));
         let moved_cb = Rc::clone(&moved);
         let mgr_cb = Rc::clone(&manager);
-        let failed = catch_unwind(AssertUnwindSafe(move || {
+        let failed = flui_foundation::panic::catch(move || {
             let _guard = UnwindDirectionalStep {
                 manager: mgr_cb,
                 moved: moved_cb,
             };
             panic!("outer-unwind");
-        }));
+        });
         assert_eq!(
-            payload_text(failed.expect_err("outer panic").as_ref()),
+            failed.expect_err("outer panic").text(),
             Some("outer-unwind")
         );
         assert_eq!(
@@ -2489,11 +2488,14 @@ fn reentrant_request_focus_on_resumed_scope_fulfills_pending_first_focus() {
             }
         });
 
-        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let payload = flui_foundation::panic::catch(|| {
             let _ = scope.as_focus_node().request_focus();
-        }))
+        })
         .expect_err("blur listener panic must propagate");
-        assert_eq!(payload.downcast_ref::<&str>(), Some(&"other blur failed"));
+        assert_eq!(
+            payload.payload().downcast_ref::<&str>(),
+            Some(&"other blur failed")
+        );
         assert!(
             child.has_primary_focus(),
             "listener panic on other -> scope must not strand primary focus on scope backing node"
@@ -2658,12 +2660,12 @@ fn reentrant_request_focus_on_resumed_scope_fulfills_pending_first_focus() {
         scope.set_traversal_policy(policy);
         drop(scope);
 
-        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let payload = flui_foundation::panic::catch(|| {
             let _ = scope_node.request_focus();
-        }))
+        })
         .expect_err("first panic from policy::order must propagate");
         assert_eq!(
-            payload.downcast_ref::<&str>(),
+            payload.payload().downcast_ref::<&str>(),
             Some(&"policy order panic"),
             "FocusScopeNode drop inside drain_pending_focus_transitions must not overwrite the first panic"
         );
@@ -2701,12 +2703,12 @@ fn unchanged_traversal_modality_flip_runs_in_active_focus_round() {
             }
         });
 
-        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let payload = flui_foundation::panic::catch(|| {
             let _ = node_a.request_focus();
-        }))
+        })
         .expect_err("modality listener panic must propagate");
         assert_eq!(
-            payload.downcast_ref::<&str>(),
+            payload.payload().downcast_ref::<&str>(),
             Some(&"modality flip failed")
         );
         assert!(
@@ -2749,12 +2751,12 @@ fn unchanged_traversal_modality_flip_runs_in_active_focus_round() {
             }
         });
 
-        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let payload = flui_foundation::panic::catch(|| {
             let _ = node_a.request_focus();
-        }))
+        })
         .expect_err("first outer panic must propagate");
         assert_eq!(
-            payload.downcast_ref::<&str>(),
+            payload.payload().downcast_ref::<&str>(),
             Some(&"first outer panic"),
             "modality flip inside apply_focus_transition must preserve the outer round's first panic"
         );
@@ -2843,8 +2845,6 @@ fn unchanged_traversal_modality_flip_runs_in_active_focus_round() {
 
 #[test]
 fn write_registered_rolls_back_new_value_when_displaced_drop_panics() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
     use flui_foundation::geometry::Rect;
     use flui_interaction::focus::FocusPosition;
 
@@ -2883,12 +2883,12 @@ fn write_registered_rolls_back_new_value_when_displaced_drop_panics() {
     node.set_position(Rc::new(BombPosition(Rc::clone(&armed))));
 
     let token = Rc::new(());
-    let result = catch_unwind(AssertUnwindSafe(|| {
+    let result = flui_foundation::panic::catch(|| {
         let _reg = node.register_position(Rc::new(RetainedPosition {
             rect: Rect::from_ltwh(10.0, 20.0, 30.0, 40.0),
             _token: Rc::clone(&token),
         }));
-    }));
+    });
     assert!(result.is_err(), "displaced Drop panic must propagate");
     assert!(!armed.get(), "displaced Drop must have run");
     assert_eq!(

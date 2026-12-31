@@ -340,12 +340,12 @@ pub(crate) fn a_reassemble_reaches_every_node_when_a_wake_or_a_hook_panics() {
             run.owner_mut()
                 .set_on_need_visual_update(|| panic!("the host's wake failed"));
         }
-        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let payload = flui_foundation::panic::catch(|| {
             run.owner_mut().reassemble();
-        }))
+        })
         .expect_err("the first panic is raised once everything has run");
         assert_eq!(
-            flui_foundation::panic::payload_text(&*payload),
+            payload.text(),
             Some(raised),
             "{case}: the first of the panics is the one raised",
         );

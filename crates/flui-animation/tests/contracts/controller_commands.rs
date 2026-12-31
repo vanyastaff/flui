@@ -559,9 +559,9 @@ fn a_panicking_status_listener_leaves_the_finished_run_ok() {
             "status listener panics on completion"
         );
     }));
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let result = flui_foundation::panic::catch(|| {
         c.tick_at(Duration::from_millis(100));
-    }));
+    });
     assert!(result.is_err());
     assert_eq!(
         *seen.borrow_mut(),
