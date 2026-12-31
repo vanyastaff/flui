@@ -16,14 +16,14 @@ use crate::{
     },
     tests::support::Numbers,
 };
-use flui_foundation::geometry::{Matrix4, Offset, RRect};
+use flui_foundation::geometry::{Matrix4, Offset, Point, RRect};
 use flui_layer::TransformLayer;
 use flui_painting::{
     paint::{
-        Clip, ColorLut, ColorMatrix, CubicResampler, FilterAmount, Image, ImageShader, Paint,
-        Shader, TileMode,
+        BlendMode, Clip, ColorLut, ColorMatrix, CubicResampler, FilterAmount, Image, ImageShader,
+        Paint, Path, Shader, TileMode,
     },
-    styling::Color,
+    styling::{Color, ColorRamp},
 };
 use smallvec::{SmallVec, smallvec};
 
@@ -292,7 +292,13 @@ fn the_rest_of_a_cut_picture_shows_in_no_other() {
 /// Every kind of draw moves with its picture, with the scissor and the shape that cut it, and looks as where it was
 /// drawn. What a mask or a hard shape cuts, and what begins far from the window, stays there in an input of its own.
 ///
-/// Red-check: leave a draw, its scissor or its shape where it was, or move what may not.
+/// Red-check: leave a draw, its scissor or its shape where it was, or move what may not, as what is mixed by a mask.
+///
+/// ```diff
+/// src/record/command_ir/append.rs
+/// -if !run.is_cut_smoothly() {
+/// +if true {
+/// ```
 ///
 /// ```diff
 /// src/record/command_ir/append.rs
@@ -377,7 +383,66 @@ fn every_kind_of_draw_moves_with_its_picture() {
             }),
         ),
     ];
+    let ramp = || ColorRamp::from([Color::rgba(200, 0, 40, 255), Color::rgba(0, 40, 200, 90)]);
+    let linear = Shader::LinearGradient {
+        from: Offset::new(0.0, 0.0),
+        to: Offset::new(60.0, 0.0),
+        ramp: ramp(),
+        tile_mode: TileMode::Clamp,
+    };
+    let in_a_round_clip = |draw: Draw| -> Draw {
+        Box::new(move |painter| {
+            painter.clip_rrect(RRect::from_rect_circular(area, 12.0), Clip::AntiAlias);
+            draw(painter);
+        })
+    };
+    let whole = Rect::from_ltrb(-9.0, -9.0, 80.0, 60.0);
+    let picture = || Image::from_rgba8(8, 8, [30, 140, 90, 255, 250, 250, 40, 255].repeat(32));
+    let leaf = || {
+        let mut path = Path::new();
+        path.move_to(Point::new(-5.0, 20.0));
+        path.quadratic_bezier_to(Point::new(30.0, -14.0), Point::new(70.0, 20.0));
+        path.quadratic_bezier_to(Point::new(30.0, 54.0), Point::new(-5.0, 20.0));
+        path.close();
+        path
+    };
+    let blue = |mode: BlendMode| Paint::fill(Color::rgb(20, 90, 200)).with_blend_mode(mode);
+    let mut more = more;
+    more.extend([
+        (
+            "a path without smooth edges",
+            Box::new(move |painter: &mut FramePainter| {
+                painter.draw_path(&leaf(), &blue(BlendMode::SrcOver).with_anti_alias(false));
+            }) as Draw,
+        ),
+        (
+            "a path that adds",
+            Box::new(move |painter| painter.draw_path(&leaf(), &blue(BlendMode::Plus))),
+        ),
+        (
+            "a path that adds in a round clip",
+            in_a_round_clip(Box::new(move |painter| {
+                painter.draw_path(&leaf(), &blue(BlendMode::Plus));
+            })),
+        ),
+        (
+            "an image that adds in a round clip",
+            in_a_round_clip(Box::new(move |painter| {
+                painter.draw_image(&picture(), whole, BlendMode::Plus);
+            })),
+        ),
+        (
+            "a gradient that adds in a round clip",
+            in_a_round_clip(Box::new(move |painter| {
+                let paint = Paint::default().with_shader(linear.clone());
+                painter.draw_rect(whole, &paint.with_blend_mode(BlendMode::Plus));
+            })),
+        ),
+    ]);
     let stays = [
+        "a path that adds in a round clip",
+        "an image that adds in a round clip",
+        "a gradient that adds in a round clip",
         "an image a mask cuts",
         "a box in a hard round clip",
         "a box from far away",
@@ -515,6 +580,42 @@ fn an_input_counts_the_texels_between_its_pictures() {
     assert_eq!(inputs, 1);
     // Each is blurred from 58 texels a side at the most, and the rows are not all full.
     assert!(most <= 24 * 58 * 58 * 3 / 2, "{most} texels at once");
+}
+
+/// Pictures past what one segment has room for, here of the shapes that cut them, lie in another input together.
+///
+/// Red-check: leave those that were refused to themselves.
+///
+/// ```diff
+/// src/record/filter_sheet.rs
+/// -layout.refused.push(tile);
+/// +let _ = tile;
+/// ```
+#[test]
+fn pictures_past_the_table_of_clips_share_another_input() {
+    let mut stage = Stage::new(WINDOW);
+    let page = |painter: &mut FramePainter| {
+        for at in 0..400 {
+            let place = [f64::from(at % 25) * 25.0, f64::from(at / 25) * 25.0];
+            let area = Rect::from_xywh(place[0] + 4.0, place[1] + 4.0, 16.0, 16.0);
+            blurred(painter, 0.6, |painter| {
+                painter.save();
+                painter.clip_rrect(RRect::from_rect_circular(area, 5.0), Clip::AntiAlias);
+                let byte = (at % 256) as u8;
+                painter.draw_rect(area, &Paint::fill(Color::rgb(byte, 230, 60)));
+                painter.restore();
+            });
+        }
+    };
+    let inputs = inputs_of(page);
+    let held = inputs.iter().filter(|input| input.is_some()).count();
+    assert!((2..=4).contains(&held), "{held} inputs of {}", inputs.len());
+    let (own, shared) = (
+        frame(&mut stage, true, page),
+        frame(&mut stage, false, page),
+    );
+    let worst = farthest(&own.pixels, &shared.pixels);
+    assert!(worst.0 <= 1, "{worst:?} levels off");
 }
 
 /// The matrix of a card of `area`, turned about its middle by `about_y` and `about_x` radians under a camera 400

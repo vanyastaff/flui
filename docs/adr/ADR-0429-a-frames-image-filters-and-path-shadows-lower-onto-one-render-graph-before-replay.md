@@ -302,11 +302,14 @@ share a texture, and pictures far apart one with little empty in it. Once the li
 each picture are cut to the pixels its filter reads and moved to a tile by whole pixels, with their scissors and the
 shapes that cut them (`DrawSegment::append_moved`), as the draws of a kept chunk move when it scrolls. So a tile holds
 what the picture's own texture would, within the rounding of an `f32`, and the noise of a gradient, which goes by the pixel.
-Some keep the place they are drawn at: a picture with items of its own (a group, or a filter in it), one a mask or a hard shape cuts,
+A segment that has no room for a picture, by its clips or its stops, begins another texture there.
+Some keep the place they are drawn at: a picture with items of its own (a group, or a filter in it), one a mask or a hard shape cuts
+(or that some device mixes by a mask, as one under `Plus` that a clip cuts),
 one that shows a content or reads what is under it, and one that begins more than 2^19 pixels away, where a move rounds by more. Such a one is held against
-the four latest inputs, and joins one of up to 256 by the rule of layers, where none draws on a pixel another reads. The inputs of a sheet
+the four latest inputs, and joins one of up to 256 by the rule of layers, where none draws on a pixel another reads. The pictures of a sheet
 hold no more pixels together than the attachment, or are one: of a picture that moves the pixels its filter reads count, of the others the
-whole texture, the empty ones between them too. An input of those that stay may
+whole texture, the empty ones between them too. What is left empty between tiles is not counted: the layout keeps it under what they
+hold, or the price of a pass. An input of those that stay may
 be a quarter longer than the attachment up to 2048 texels, which every device holds, since what comes near a camera is spread past the edges of the window: the picture
 past that begins another sheet, which the same segment shows.
 

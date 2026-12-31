@@ -4,7 +4,7 @@ use smallvec::SmallVec;
 
 use super::{
     CachedImageDraw, DrawRun, DrawSegment, ExternalImage, ExternalSource, GradientRun, RecordedRun,
-    ResidentMeshBatch, ScissorRect, ScissorRegion, ShaderFill, TessellatedBatch,
+    ResidentMeshBatch, ScissorRect, ScissorRegion, ShaderFill, TessellatedBatch, is_mixed_alone,
 };
 use crate::record::{
     batches::GRADIENT_STOPS_PER_SEGMENT,
@@ -82,7 +82,7 @@ impl DrawSegment {
         self.append_moved(other, None)
     }
 
-    /// Whether [`Self::append_moved`] may move the draws: not those a mask cuts, which is drawn where its clip
+    /// Whether [`Self::append_moved`] may move the draws: not those a mask cuts or may cut, drawn where its clip
     /// stands, nor those a hard shape cuts ([`ClipSlot::shifted`]), nor the quads of contents and of copies, nor
     /// those that begin so far away that they would land elsewhere ([`NEAR`]).
     pub(crate) fn can_move(&self) -> bool {
@@ -90,7 +90,7 @@ impl DrawSegment {
         let runs = self
             .runs
             .iter()
-            .all(|run| run.form != ClipForm::Mask && !matches!(run.kind, DrawRun::ReadingImage(_)));
+            .all(|run| !self.may_read_a_mask(run) && !matches!(run.kind, DrawRun::ReadingImage(_)));
         runs && !self.clip_table.holds_a_hard_one()
             && self.tess_batches.iter().all(|batch| is_soft(&batch.clip))
             && (self.resident_mesh_batches.iter()).all(|batch| is_soft(&batch.clip))
@@ -99,6 +99,29 @@ impl DrawSegment {
                 .all(|image| matches!(image.texture, ExternalSource::Application(..)))
             // As far again is more than a picture ever moves.
             && self.farthest_position() < NEAR / 2.0
+    }
+
+    /// Whether a mask cuts `run`, or does on some device: draws whose mode keeps coverage apart from colour are
+    /// mixed by one in place of the shape they name.
+    fn may_read_a_mask(&self, run: &RecordedRun) -> bool {
+        if run.form == ClipForm::Mask {
+            return true;
+        }
+        if !run.is_cut_smoothly() {
+            return false;
+        }
+        match &run.kind {
+            // The shader of a fill reads the shape itself.
+            DrawRun::ShaderFill(_) => false,
+            DrawRun::Tess(range) => (self.tess_batches[range.clone()].iter())
+                .any(|batch| is_mixed_alone(batch.pipeline_key.blend_mode())),
+            DrawRun::ResidentMesh(range) => (self.resident_mesh_batches[range.clone()].iter())
+                .any(|batch| is_mixed_alone(batch.pipeline_key.blend_mode())),
+            DrawRun::CachedImage(range) => {
+                (self.cached_images[range.clone()].iter()).any(|draw| is_mixed_alone(draw.mode))
+            }
+            kind => (self.gradient_spans(kind)).any(|(_, span)| is_mixed_alone(span.blend)),
+        }
     }
 
     /// How far the farthest place that [`Self::append_moved`] moves lies from the origin of the device along either

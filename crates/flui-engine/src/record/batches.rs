@@ -401,7 +401,10 @@ fn for_each_draw(items: &mut [DrawItem], visit: &mut impl FnMut(Drawn<'_>)) {
             }
             DrawItem::Filter(op) => {
                 for_each_draw(&mut op.items, visit);
-                visit(Drawn::Segment(&mut op.input));
+                // Its draws are among those of the filter that holds its picture.
+                if !op.is_held_by_another() {
+                    visit(Drawn::Segment(&mut op.input));
+                }
             }
             DrawItem::Spatial(op) => {
                 for surface in op.payload.surfaces_mut() {
