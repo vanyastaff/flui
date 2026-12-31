@@ -39,18 +39,20 @@ impl GestureArenaMember for SelectionClaim {
             if let Some(drag) = self.drag.get()
                 && drag.contact == contest.pointer()
                 && drag.touch
+                && let ContactMotion::Selects {
+                    anchor,
+                    held_at: None,
+                } = drag.motion
             {
                 self.drag.set(None);
                 // If an enclosing Scrollable claimed this touch contact on the
                 // slop-crossing move after `Listener` already extended a
                 // provisional drag selection, collapse back to the press anchor.
-                if let ContactMotion::Selects { anchor, .. } = drag.motion {
-                    let ctrl = self.controller.borrow().clone();
-                    ctrl.move_caret_to(
-                        flui_painting::typography::TextPosition::downstream(anchor.0),
-                        false,
-                    );
-                }
+                let ctrl = self.controller.borrow().clone();
+                ctrl.move_caret_to(
+                    flui_painting::typography::TextPosition::downstream(anchor.0),
+                    false,
+                );
             }
         }
     }
