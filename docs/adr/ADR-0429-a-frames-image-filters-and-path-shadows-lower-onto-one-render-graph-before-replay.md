@@ -266,11 +266,11 @@ again, with the pictures each holds already (`filter_sheet::share_passes`). 24 f
 are 5 passes. Layers join while the textures such a list makes, those of the layers in it among them, hold no more texels together than the attachment has
 pixels, which is the bound for a segment of the page too.
 
-**The picture of a 3D scene, or of a group of cards, is shown in the same way** where it lies on whole pixels
+**The picture of a 3D scene, or of a group of cards, is shown in the same way**, texel by texel where it lies on whole pixels
 ([ADR-0473](ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md) §3).
 It is no texture of the graph: replay hands it to the segment that shows it, and one lent by the pool goes back once that
 segment is drawn. One whose clips leave it no pixel is not drawn at all. A page of six still scenes, whose pictures are kept, is one pass, in place of 13. A scene that is
-magnified, turned or moved between pixels is composited in a pass of its own.
+magnified, turned or moved between pixels is a quad of the segment too, read between its texels and with smooth sides.
 
 **The shadows one segment shows share their passes.** Their tiles lie side by side in a sheet
 (`record::shadow_sheet`), in rows of falling height: one pass draws every silhouette, each cut to its tile,

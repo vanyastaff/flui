@@ -20,10 +20,9 @@ use flui_painting::{
     styling::Color,
 };
 
-mod quad;
 mod tiling;
 
-use quad::{DrawnQuad, ImageQuad, SmoothSides};
+use crate::record::image_quad::{ImageQuad, SmoothSides, valid_affine, valid_rect};
 use tiling::ImageTiling;
 
 /// A sprite's quad: each sprite carries a transform of its own beside the stack's, which the
@@ -74,27 +73,9 @@ impl ImageInk<'_> {
     /// `quad` showing the part `uv` of its texture, whose texels are read as `read` says.
     fn instance(&self, quad: &ImageQuad, uv: [f32; 4], read: TexelRead) -> TextureInstance {
         let read = read.blended(self.mode).of_alpha(self.colors.alpha_only);
-        placed_instance(quad, uv, self.colors.tint, read).with_clip_id(self.clip_id)
+        quad.showing(uv, self.colors.tint, read)
+            .with_clip_id(self.clip_id)
     }
-}
-
-/// `quad` as it is drawn, showing the part `uv` of its texture times the premultiplied `tint`.
-fn placed_instance(
-    quad: &ImageQuad,
-    uv: [f32; 4],
-    tint: [f32; 4],
-    read: TexelRead,
-) -> TextureInstance {
-    let DrawnQuad {
-        origin,
-        x,
-        y,
-        uv,
-        smooth,
-    } = quad.drawn(uv);
-    TextureInstance::new(quad.bounds, uv, tint)
-        .with_quad(origin, x, y)
-        .with_read(read.within_sides(smooth.bits()))
 }
 
 impl LoadedImage {
@@ -321,27 +302,6 @@ fn load_image(
         sampling: ImageSampling::new(quality, levels),
         tiles: cached.tiles.as_ref().map(|grid| grid.layout()),
     })
-}
-fn valid_affine(matrix: Matrix4) -> bool {
-    matrix.m.into_iter().all(f64::is_finite)
-        && matrix.m[3] == 0.0
-        && matrix.m[7] == 0.0
-        && matrix.m[11] == 0.0
-        && matrix.m[15] == 1.0
-}
-fn valid_rect(rect: Rect<f64>) -> bool {
-    [
-        rect.left(),
-        rect.top(),
-        rect.right(),
-        rect.bottom(),
-        rect.width(),
-        rect.height(),
-    ]
-    .into_iter()
-    .all(f64::is_finite)
-        && rect.width() > 0.0
-        && rect.height() > 0.0
 }
 #[cfg(all(test, feature = "testing"))]
 fn full_source(image: &Image) -> Rect<f64> {
@@ -831,7 +791,8 @@ impl DrawBatcher {
             _ => read,
         };
         let clip_id = Self::intern_state_clip(target, state);
-        let instance = placed_instance(&quad, src_uv.map(|v| v as f32), [opacity; 4], read)
+        let instance = quad
+            .showing(src_uv.map(|v| v as f32), [opacity; 4], read)
             .with_clip_id(clip_id);
         target.segment.external_images.push(
             &mut target.segment.budget,

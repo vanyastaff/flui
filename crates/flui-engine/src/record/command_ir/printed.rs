@@ -486,13 +486,11 @@ impl PrintedIr {
         self.line(
             depth,
             format_args!(
-                "{kind} at={:?} {:?} viewport={:?} logical={:?} pixel_exact={} clamped={} \
+                "{kind} at={:?} viewport={:?} logical={:?} clamped={} \
                  scissor={} clip={:?} shown_as={:?}",
-                op.origin_and_x,
-                op.axis_y,
+                op.place,
                 op.viewport_px,
                 op.logical_size,
-                op.pixel_exact,
                 op.clamped,
                 Scissor(op.scissor),
                 op.clip,

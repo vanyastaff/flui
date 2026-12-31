@@ -26,6 +26,7 @@ pub(crate) mod frame_text;
 pub(crate) mod glyph_quad;
 pub(crate) mod gpu_pages;
 pub(crate) mod homography;
+pub(crate) mod image_quad;
 pub(crate) mod image_source;
 pub(crate) mod ink;
 pub(crate) mod instancing;

@@ -1,31 +1,34 @@
-//! The quad an image, or a part of one, is drawn over.
+//! The quad a picture, or a part of one, is drawn over.
 
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_painting::paint::Paint;
 
-use super::{valid_affine, valid_rect};
-use crate::record::state_stack::{Fitted, NotSnapped};
+use crate::record::{
+    instancing::TextureInstance,
+    state_stack::{Fitted, NotSnapped},
+    texel_read::TexelRead,
+};
 
 /// The sides of a quad that leave parts of pixels uncovered: those where the picture ends between
 /// pixels (ADR-0559 §1). A side two quads of one picture share is none of them, or what is under
 /// the picture would show through it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct SmoothSides {
-    pub(super) left: bool,
-    pub(super) top: bool,
-    pub(super) right: bool,
-    pub(super) bottom: bool,
+pub(crate) struct SmoothSides {
+    pub(crate) left: bool,
+    pub(crate) top: bool,
+    pub(crate) right: bool,
+    pub(crate) bottom: bool,
 }
 
 impl SmoothSides {
-    pub(super) const ALL: Self = Self {
+    pub(crate) const ALL: Self = Self {
         left: true,
         top: true,
         right: true,
         bottom: true,
     };
 
-    pub(super) const NONE: Self = Self {
+    pub(crate) const NONE: Self = Self {
         left: false,
         top: false,
         right: false,
@@ -34,7 +37,7 @@ impl SmoothSides {
 
     /// The sides a picture drawn with `paint` has smooth: all of them, or none where the paint
     /// asks for whole pixels.
-    pub(super) fn of(paint: Option<&Paint>) -> Self {
+    pub(crate) fn of(paint: Option<&Paint>) -> Self {
         if paint.is_none_or(|paint| paint.anti_alias) {
             Self::ALL
         } else {
@@ -43,7 +46,7 @@ impl SmoothSides {
     }
 
     /// The sides of `part` that lie on the outline of `whole`.
-    pub(super) fn on_outline(part: Rect<f64>, whole: Rect<f64>) -> Self {
+    pub(crate) fn on_outline(part: Rect<f64>, whole: Rect<f64>) -> Self {
         Self {
             left: part.left() <= whole.left(),
             top: part.top() <= whole.top(),
@@ -53,7 +56,7 @@ impl SmoothSides {
     }
 
     /// The sides both hold.
-    pub(super) const fn and(self, other: Self) -> Self {
+    pub(crate) const fn and(self, other: Self) -> Self {
         Self {
             left: self.left && other.left,
             top: self.top && other.top,
@@ -63,7 +66,7 @@ impl SmoothSides {
     }
 
     /// One bit a side, as `texture_instanced.wgsl` reads them.
-    pub(super) const fn bits(self) -> u32 {
+    pub(crate) const fn bits(self) -> u32 {
         self.left as u32
             | (self.top as u32) << 1
             | (self.right as u32) << 2
@@ -86,23 +89,23 @@ const LONGEST: f64 = 1_048_576.0;
 
 /// A parallelogram in device pixels: a corner and the two edges from it.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct ImageQuad {
+pub(crate) struct ImageQuad {
     origin: [f32; 2],
-    pub(super) x: [f32; 2],
-    pub(super) y: [f32; 2],
-    pub(super) bounds: Rect<f64>,
+    pub(crate) x: [f32; 2],
+    pub(crate) y: [f32; 2],
+    pub(crate) bounds: Rect<f64>,
     smooth: SmoothSides,
 }
 
 /// An [`ImageQuad`] as it is handed to the GPU: past each of its smooth sides by [`SIDE_REACH`],
 /// with the place in the texture its corners have there.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct DrawnQuad {
-    pub(super) origin: [f32; 2],
-    pub(super) x: [f32; 2],
-    pub(super) y: [f32; 2],
-    pub(super) uv: [f32; 4],
-    pub(super) smooth: SmoothSides,
+pub(crate) struct DrawnQuad {
+    pub(crate) origin: [f32; 2],
+    pub(crate) x: [f32; 2],
+    pub(crate) y: [f32; 2],
+    pub(crate) uv: [f32; 4],
+    pub(crate) smooth: SmoothSides,
 }
 
 impl ImageQuad {
@@ -110,7 +113,7 @@ impl ImageQuad {
     /// destination is drawn at its device rectangle, so the source maps onto whole pixels and
     /// an image at one texel per pixel is sampled at texel centres; a destination that is not
     /// snapped keeps its true corners (ADR-0425 §4), and draws the sides of `smooth` smoothly.
-    pub(super) fn try_new(
+    pub(crate) fn try_new(
         matrix: Matrix4,
         dst: Rect<f64>,
         placed: Result<Fitted, NotSnapped>,
@@ -176,7 +179,7 @@ impl ImageQuad {
     /// The part of this quad between the fractions `[x0, y0, x1, y1]` of its two edges:
     /// the parts of one quad cut at the same fractions share their edges. A side inside the quad is
     /// not smooth.
-    pub(super) fn part(&self, fractions: [f64; 4]) -> Option<Self> {
+    pub(crate) fn part(&self, fractions: [f64; 4]) -> Option<Self> {
         let [fx0, fy0, fx1, fy1] = fractions;
         let at = |fx: f64, fy: f64| {
             [
@@ -208,8 +211,23 @@ impl ImageQuad {
         })
     }
 
+    /// The draw of this quad that shows the part `uv` of a texture, read as `read` says, times the premultiplied
+    /// `tint`.
+    pub(crate) fn showing(&self, uv: [f32; 4], tint: [f32; 4], read: TexelRead) -> TextureInstance {
+        let DrawnQuad {
+            origin,
+            x,
+            y,
+            uv,
+            smooth,
+        } = self.drawn(uv);
+        TextureInstance::new(self.bounds, uv, tint)
+            .with_quad(origin, x, y)
+            .with_read(read.within_sides(smooth.bits()))
+    }
+
     /// This quad, which shows the part `uv` of a texture, as it is drawn.
-    pub(super) fn drawn(&self, uv: [f32; 4]) -> DrawnQuad {
+    pub(crate) fn drawn(&self, uv: [f32; 4]) -> DrawnQuad {
         let Self {
             origin,
             x,
@@ -298,6 +316,28 @@ fn bounds_of(corners: [[f64; 2]; 4]) -> Rect<f64> {
     Rect::from_ltrb(least[0], least[1], most[0], most[1])
 }
 
+pub(crate) fn valid_affine(matrix: Matrix4) -> bool {
+    matrix.m.into_iter().all(f64::is_finite)
+        && matrix.m[3] == 0.0
+        && matrix.m[7] == 0.0
+        && matrix.m[11] == 0.0
+        && matrix.m[15] == 1.0
+}
+pub(crate) fn valid_rect(rect: Rect<f64>) -> bool {
+    [
+        rect.left(),
+        rect.top(),
+        rect.right(),
+        rect.bottom(),
+        rect.width(),
+        rect.height(),
+    ]
+    .into_iter()
+    .all(f64::is_finite)
+        && rect.width() > 0.0
+        && rect.height() > 0.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,7 +347,7 @@ mod tests {
     ///
     /// Red-check: leave `tells_its_sides` out of `drawn`, and the leaning quad is weighed.
     /// ```diff
-    /// src/record/batches/images/quad.rs
+    /// src/record/image_quad.rs
     /// -        if drawn.tells_its_sides([across * wide, down * high]) {
     /// +        if true {
     /// ```
