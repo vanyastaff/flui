@@ -500,11 +500,11 @@ mod tests {
         let whole = source("https://a.example/{z}/{x}/{y}").expect("a source");
         let part = whole.clone().try_levels(5..=14).expect("levels");
         let above = |of: &TileSource, level| of.levels_above(level).collect::<Vec<_>>();
-        assert_eq!(above(&whole, 0), []);
+        assert_eq!(above(&whole, 0), [0_u8; 0]);
         assert_eq!(above(&whole, 1), [0]);
         assert_eq!(above(&whole, 2), [0]);
         assert_eq!(above(&whole, 7), [4, 2, 0]);
-        assert_eq!(above(&part, 5), []);
+        assert_eq!(above(&part, 5), [0_u8; 0]);
         assert_eq!(above(&part, 6), [5]);
         assert_eq!(above(&part, 10), [7, 5]);
     }
