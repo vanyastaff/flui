@@ -584,7 +584,7 @@ fn any_chain(random: &mut Numbers) -> SmallVec<[ImageFilterPass; 4]> {
 /// ```
 ///
 /// ```diff
-/// src/filters/color_chain.rs
+/// src/filters/color_matrix.rs
 /// -shift: between.map_or([0; 2], Between::shift),
 /// +shift: [0; 2],
 /// ```

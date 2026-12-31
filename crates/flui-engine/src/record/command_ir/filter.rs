@@ -35,11 +35,8 @@ pub(crate) enum GammaDirection {
 /// A pixel-level filter applied to the rendered content of an offscreen layer
 /// before it is composited onto its parent surface.
 ///
-/// The filter is applied during `flush_opacity_layer`, immediately after
-/// `render_items_to_offscreen` completes, by a full-screen quad pass that reads
-/// the layer offscreen and writes into a separate pooled texture (ping-pong
-/// avoiding read/write aliasing). The filtered texture is then forwarded into
-/// both composite arms in place of the raw offscreen.
+/// The quad that shows the layer applies it to the texels it reads (`record::image_source::QuadFilter`),
+/// so it takes no pass and no texture.
 ///
 /// ## Correctness invariant: premultiplied alpha
 ///
@@ -119,7 +116,7 @@ impl LayerFilter {
     }
 }
 
-/// An inline-storage chain of [`LayerFilter`]s folded in `flush_opacity_layer`.
+/// An inline-storage chain of [`LayerFilter`]s, which the quad that shows a layer applies.
 ///
 /// Inline capacity N=2 covers the overwhelmingly common cases:
 /// - 1 filter (a single `ColorMatrix`), and
@@ -287,7 +284,8 @@ pub(crate) enum ImageFilterPass {
     ///
     /// Bounds-preserving: grows `FilterOp::output_support` by **0** pixels.
     ///
-    /// It is drawn as a layer's chain of that one filter (`StepPlan::color`), over the whole frame.
+    /// The quad that shows what the chain makes applies one that ends it and leaves transparency clear
+    /// (`ImageColoring::take_matrices_of`); any other is a pass over the whole frame (`filters::color_matrix`).
     ///
     /// ## Two-route rule
     ///
@@ -296,7 +294,7 @@ pub(crate) enum ImageFilterPass {
     /// layer's `Compose` and every backdrop filter produce this variant: the
     /// lowering at record time (`record::filter_chain::lower`)
     /// promotes Matrix/ColorAdjust to `ImageFilterPass::ColorMatrix` so the
-    /// ordered fold can interleave them with growing passes. One shader draws both.
+    /// ordered fold can interleave them with growing passes. One function of `color_filter.wgsl` draws both.
     ColorMatrix(ColorMatrix),
     /// The input seen through an affine map: the output pixel centred at `p`
     /// shows the input at `map · p`, both in root device pixels, read through

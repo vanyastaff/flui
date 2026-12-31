@@ -214,8 +214,7 @@ The families split into two closed sets:
   (§4).
 - Built at `Four` only, the seeding draw and the empty draw of §3. At `One` only, every other family: the early-Z
   families (early-Z admits no four-sample pass, §3), the composites a pass of their own draws
-  (the portable isolation's composite, the backdrop composite, the picture of a 3D scene that is turned or lies
-  between pixels), the fills of images and programs, which draw in a pass of one sample beside
+  (the portable isolation's composite, the backdrop composite), the fills of images and programs, which draw in a pass of one sample beside
   other runs ([ADR-0524](ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md)),
   the filter passes, the clip mask, the mipmap
   and blit pipelines, and the path shadow's silhouette and blur.

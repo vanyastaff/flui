@@ -3,7 +3,7 @@
 //! that straight and premultiplied values differ.
 //!
 //! Both users of the shader's `filter_mode` are drawn: a color-filter layer
-//! (`shaders/effects/color_chain.wgsl` or the quad that shows the layer) and a filtered image draw
+//! (the quad that shows the layer) and a filtered image draw
 //! (`filters::image_source`). The filtered result is composited over a
 //! backdrop that is black on the left half and white on the right half. Over
 //! black the pixel is the filter's premultiplied color; over white it adds

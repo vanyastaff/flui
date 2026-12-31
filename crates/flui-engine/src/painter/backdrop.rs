@@ -110,7 +110,10 @@ impl FramePainter {
             step.support_radius()?;
         }
         let coloring = (glass.is_none() && blend == BlendMode::SrcOver)
-            .then(|| ImageColoring::take_matrix_of_a_pane(&mut steps))
+            .then(|| {
+                let past_one = crate::shaders::is_extended_range(self.surface_format);
+                ImageColoring::take_matrices_of_a_pane(&mut steps, past_one)
+            })
             .flatten()
             .map(Box::new);
         let layer_clip_bounds = self

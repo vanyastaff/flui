@@ -247,7 +247,8 @@ impl FramePainter {
     /// Open a compositing layer routed through a multi-stage
     /// [`LayerFilterChain`] before compositing. The layer's region is `bounds`
     /// as given; [`Self::save_layer_with_filter_stages`] cuts it to the clip
-    /// in force and composites under that clip.
+    /// in force and composites under that clip. One quad applies all of the
+    /// chain: at most [`MOST_QUAD_FILTERS`](crate::record::image_source::MOST_QUAD_FILTERS) filters.
     pub(crate) fn save_layer_with_filter_chain(
         &mut self,
         bounds: Option<Rect<f64>>,

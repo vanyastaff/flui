@@ -225,10 +225,10 @@ fn a_page_of_cards_cut_by_a_path_costs_one_pass_more() {
 
 /// A layer whose clip has no finite bounds refuses the frame, also where others beside it share a target.
 ///
-/// Red-check: leave `placed_quads` out of `layer_share::may_share`.
+/// Red-check: leave `has_quads` out of `layer_share::may_share`.
 /// ```diff
 /// src/record/layer_share.rs
-/// -layer.placed_quads(on).is_some()
+/// -layer.has_quads(on)
 /// +true
 /// ```
 #[test]

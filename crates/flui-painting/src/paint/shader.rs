@@ -736,6 +736,7 @@ fn is_host_reserved_ident(ident: &str) -> bool {
             | "RECT_FLAG_SUPERELLIPSE"
             | "sdfToAlpha"
             | "ScreenDerivatives"
+            | "roundedToFloat"
             | "middleInPass"
             | "stepsThrough"
             | "PlaceInBox"

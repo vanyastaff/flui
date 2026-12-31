@@ -443,7 +443,7 @@ fn scenes_of_a_card(painter: &mut crate::painter::FramePainter, scenes: usize, t
 /// number of bound resources, and a device that runs out of it is lost.
 ///
 /// Red-check: leave `reserve_prepared` out of `GpuReplay::prepare_image_fill`, of
-/// `GpuReplay::prepare_program_fill`, of `GpuReplay::draw_picture_apart`, of the quads of a layer, of
+/// `GpuReplay::prepare_program_fill`, of the quads of a layer or a scene, of
 /// `ImageSourceFilter::upload`, of the filters of `flush_opacity_layer` or the shadows of
 /// `replay_path_shadows`, or of `GpuReplay::render_card_scene3d`, and the larger frame of its row is
 /// drawn.
@@ -458,11 +458,6 @@ fn scenes_of_a_card(painter: &mut crate::painter::FramePainter, scenes: usize, t
 /// +        ctx.resources.reserve_prepared(PreparedCost::objects(0))?;
 /// ```
 /// ```diff
-/// src/replay/scene3d/apart.rs
-/// -        ctx.resources.reserve_prepared(PreparedCost::objects(1))?;
-/// +        ctx.resources.reserve_prepared(PreparedCost::objects(0))?;
-/// ```
-/// ```diff
 /// src/replay/flush/external_images.rs
 /// -            ctx.resources.reserve_prepared(PreparedCost::objects(1))?;
 /// +            ctx.resources.reserve_prepared(PreparedCost::objects(0))?;
@@ -471,11 +466,6 @@ fn scenes_of_a_card(painter: &mut crate::painter::FramePainter, scenes: usize, t
 /// src/record/image_source.rs
 /// -        resources.reserve_prepared(PreparedCost::objects(1))?;
 /// +        resources.reserve_prepared(PreparedCost::objects(0))?;
-/// ```
-/// ```diff
-/// src/replay/offscreen.rs
-/// -                        .checked_mul(6)
-/// +                        .checked_mul(0)
 /// ```
 /// ```diff
 /// src/replay/path_shadow.rs
@@ -537,12 +527,13 @@ fn a_frame_admits_what_its_draws_bind() {
             }
         }),
         ("layers of two filters", 4, 40, |painter, layers| {
-            for _ in 0..layers {
-                // The quad applies the second alike in all of them, and a pass each the first.
+            for layer in 0..layers {
+                // Quads of the same filters share their upload.
+                let faded = ColorMatrix::saturation(FilterAmount::new(layer as f32 / 64.0));
                 let gamma = LayerFilter::Gamma(GammaDirection::LinearToSrgb);
                 painter.save_layer_with_filter_stages(
                     Some(Rect::from_xywh(0.0, 0.0, 32.0, 32.0)),
-                    smallvec::smallvec![gamma; 2],
+                    smallvec::smallvec![LayerFilter::ColorMatrix(faded), gamma],
                 );
                 two_shapes(painter);
                 painter.restore_layer();
@@ -581,7 +572,7 @@ fn a_frame_admits_what_its_draws_bind() {
         ("3D scenes of a card", 8, 40, |painter, scenes| {
             scenes_of_a_card(painter, scenes, 0.0);
         }),
-        // No segment shows one that is turned.
+        // One that is turned is read between its texels.
         ("turned 3D scenes", 8, 40, |painter, scenes| {
             scenes_of_a_card(painter, scenes, 0.1);
         }),

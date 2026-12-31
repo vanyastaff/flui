@@ -246,10 +246,12 @@ impl Page {
         self.draw(&mut whole, DamageRegion::Full(FullReason::FirstFrame));
         let [one, other] =
             [&mut kept, &mut whole].map(|capture| capture.read_rgba().expect("readback"));
+        // The scissor of a partial frame cuts the triangles of the card, and WARP places what is on them anew: 2
+        // levels in one pixel of 1.8 million. Real cards are within 1.
         let differ = (0..SIDE * SIDE)
             .filter(|&at| {
                 let at = (at * 4) as usize;
-                (at..at + 4).any(|channel| one[channel].abs_diff(other[channel]) > 1)
+                (at..at + 4).any(|channel| one[channel].abs_diff(other[channel]) > 2)
             })
             .map(|at| (at % SIDE, at / SIDE))
             .collect();

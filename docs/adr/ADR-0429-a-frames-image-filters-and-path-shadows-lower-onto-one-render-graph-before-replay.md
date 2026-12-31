@@ -14,7 +14,8 @@
   the picture of a 3D scene is drawn in the pass of the page, and so is what a mask cuts, and a draw under a mode that
   reads what is under it is a layer of that draw, and so is a program that masks a layer under such a mode
 - **Revised:** 2026-12-31: §4, the filters of a segment share their passes whatever their steps, but for a program, a map
-  after another step, and a map before a blur that reads past an edge
+  after another step, and a map before a blur that reads past an edge, and the quad that shows a layer applies all of its
+  colour filters
 - **Superseded-by:**
   - [ADR-0454](ADR-0454-a-2d-pass-that-draws-a-tessellated-edge-draws-at-four-samples-and-resolves-into-its-targets-image.md) for the SSAA tile it counts among the pool paths and the targets the graph needs: the tile is deleted, and the multisample attachments are held by a cache of their own, outside the graph (ADR-0454 §3)
   - [ADR-0458](ADR-0458-flui-engines-top-level-modules-form-layers-and-import-only-downward.md) for §1's owner of `FrameGraph` only: `replay::ReplayResources`, owned by `FramePainter` beside `GpuResources`, replaces `GpuResources` (ADR-0458 §3 M12)
@@ -96,7 +97,7 @@ the op's `stage` field (`FilterOp`, `PathShadowOp`, `PendingOpacityLayer`, `Back
 |---|---|---|
 | Filter | the input (`Render2d`, clears), one `Filter` pass per target of each `ImageFilterPass` (`pass_target_sizes`: a blur's passes and a morphology's, one for a matrix, LUT or resample); the filters one segment shows draw theirs together (§4) | `Composite` reading the last target, writing the context's attachment; replay draws it in the pass of the segment around it where that takes its quad (§4) |
 | Path shadow | the `R8Unorm` mask (`Render2d`), the blur across (`Filter`, `R8Unorm`), the blur down (`Filter`, frame format) | `Composite` reading the tile, writing the context's attachment; replay draws it in the pass of the segment around it where that takes its quad (§4) |
-| Layer (`OpacityLayer`) | the content cut to the bounds of the layers that share it (`Render2d`, clears), one `Filter` pass per eight of the `LayerFilter`s (`ColorMatrix`, `Mode`, gamma) its quad does not apply (§4) | `Composite` reading the last texture, writing the context's attachment; replay draws it in the pass of a segment beside the layer where one takes its quads (§4) |
+| Layer (`OpacityLayer`) | the content cut to the bounds of the layers that share it (`Render2d`, clears); its quad applies its colour filters (§4) | `Composite` reading it, writing the context's attachment; replay draws it in the pass of a segment beside the layer where one takes its quads (§4) |
 | Backdrop | on the first read of a group in the attachment, for each run of a chain that serves the group (ADR-0230): the copy of the rect it samples (`Copy` of the attachment) and one `Filter` pass per target of each step of the chain (`pass_target_sizes`, ADR-0468), those of the runs of one capture together (ADR-0230) | `Composite` reading the last target of the run that serves the read, writing the context's attachment; replay draws it in the pass of the segment that follows where that segment took the pane (ADR-0230) |
 
 A stage that writes its context keeps its nested inputs live and orders them before their reader.
@@ -211,15 +212,26 @@ mode, whose number the instance carries. Opaque boxes hide what lies under them 
 A page of 24 cards, each a ground, a layer under a mode of the 13 that read and a label, takes one copy, in place of
 24, and three passes: one for the contents of the layers, one for the grounds, and one for the quads and the labels.
 
-**The quad applies the last colour filter.** A colour filter reads one texel, so the quad that shows a layer
-runs it on what it samples, by the pipelines of a filtered image (ADR-0501 §4): the last filter of the
-chain, and with a matrix the blend before it, come before the opacity and the clip
-(`ImageColoring::take_last_of`). A chain of one takes no pass and no texture of its own, so the layer
-shares a target like one that fades. The filters before the last run in the fused pass
-(`shaders/effects/color_chain.wgsl`), eight to a pass. A matrix that ends the chain of an image filter is
-the quad's too, unless it colours transparent black: the quad covers what the steps before made, and such a
-matrix shows past that. A layer whose composite takes a pass of its own keeps every filter in passes. The
-gallery's page of colour filters is 3 passes, in place of 57.
+**The quad applies the colour filters.** A colour filter reads one texel, so the quad that shows a layer
+runs all of the layer's on what it samples, first to last, before the opacity and the clip
+(`ImageColoring::of_layer`). One filter, a blend with the matrix after it being one, is drawn by the pipelines of a
+filtered image (ADR-0501 §4), and a product that ends the chain joins the tint. Neighbours become one matrix first,
+where that shows the same (`joined`): `Modulate`, `DstIn`, `DstOut`, `SrcIn` and `SrcAtop` of a colour are matrices, and
+one that makes no channel leave the unit range is multiplied with the next, if that leaves transparency clear. Where the
+target may hold colours past 1.0 the filters stay as they are through the first matrix or gamma, which holds them to the range. What is left
+of several is a uniform of up to 16 that `shaders/image_source_filters.wgsl` walks, in pipelines of their own, so an
+image through one filter pays for no loop. The matrices such a chain starts with, up to eight, are read at fixed places
+ahead of the loop, since a read at a place known at run time alone costs a GPU more. The quads' filters count against the
+work a frame may ask for, like the passes of an image filter. So
+a layer of filters has no pass and no texture but its content, shares a target like one that fades, and 24 such layers
+of two matrices take 2 passes, in place of 49. Layers of filters in one another with nothing between are one layer while
+one quad has room for the filters of all; past 16 the inner ones are a layer inside.
+
+The matrices that end the chain of an image filter are the quad's too, unless one colours transparent black: the quad
+covers what the steps before made, and such a matrix shows past that, so it stays a step and so do those before it.
+
+Rejected: chains drawn into the textures the filters of a segment share, which takes a pass and a second texture of every
+layer's size for what the quad reads anyway.
 
 **Layers that share no pixel share a target.** `record::layer_share` runs once the frame is recorded:
 the content of a layer is added to that of an earlier one (`DrawSegment::append`), whose target then
@@ -230,7 +242,7 @@ keep them apart. A layer joins one of the latest eight targets that is near enou
 no more pixels than the two and 131 072 more, the price of a pass, and no more than 256 layers. A target lives until its
 last quad, whatever passes stand between, so those that wait for a layer hold no more pixels together than the
 attachment, or are one: the oldest waits no longer. No layer joins past the end of a rect of a partial frame. A layer is left alone that holds items besides one
-segment and the layers, filters and path shadows it shows, or has a filter its quad does not apply. What a layer draws past its bounds inside the
+segment and the layers, filters and path shadows it shows. What a layer draws past its bounds inside the
 attachment or the rect, where a target of its own would cut it, is cut by a scissor before another layer joins it
 (`DrawSegment::cut_to`): a picture that covers more than the rounded card it fades in under. A layer inside a card holds no
 more than the card, and is cut again when the lists of several cards are joined, for the target they share holds what lies past one of them.
@@ -254,11 +266,11 @@ again, with the pictures each holds already (`filter_sheet::share_passes`). 24 f
 are 5 passes. Layers join while the textures such a list makes, those of the layers in it among them, hold no more texels together than the attachment has
 pixels, which is the bound for a segment of the page too.
 
-**The picture of a 3D scene, or of a group of cards, is shown in the same way** where it lies on whole pixels
+**The picture of a 3D scene, or of a group of cards, is shown in the same way**, texel by texel where it lies on whole pixels
 ([ADR-0473](ADR-0473-a-still-3d-scene-keeps-its-resolved-image-in-its-windows-cache-and-composites-pixel-exact-at-rest.md) §3).
 It is no texture of the graph: replay hands it to the segment that shows it, and one lent by the pool goes back once that
 segment is drawn. One whose clips leave it no pixel is not drawn at all. A page of six still scenes, whose pictures are kept, is one pass, in place of 13. A scene that is
-magnified, turned or moved between pixels is composited in a pass of its own.
+magnified, turned or moved between pixels is a quad of the segment too, read between its texels and with smooth sides.
 
 **The shadows one segment shows share their passes.** Their tiles lie side by side in a sheet
 (`record::shadow_sheet`), in rows of falling height: one pass draws every silhouette, each cut to its tile,
@@ -309,8 +321,8 @@ begins, and the runs of the two stay apart.
   of one size and one of the rows the blur's second pass reads (ADR-0506 §3), and binds two and
   that one (26 928 of 58 140 bytes at 51 by 51 texels); a second such chain in the frame binds
   one texture more, since one segment shows both.
-- Good, because a layer's content and filter chain ping-pong in two slots however long the chain
-  (`a_layer_filter_chain_binds_two_textures_of_its_size`), and a layer over a backdrop blur and an
+- Good, because a layer binds one texture however many colour filters it has
+  (`fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_region`), and a layer over a backdrop blur and an
   image filter binds 54 400 of 96 016 declared bytes, where the pool path held 64 804 at its peak.
 - Good, because no offscreen stage chooses a load or a store: every transient's first write clears
   and a write nothing reads later is discarded.
@@ -334,7 +346,7 @@ begins, and the runs of the two stay apart.
   copies the attachment, two reads side by side show parts of one run, and a read inside a layer
   copies the layer's content.
 - `painter::tests::frame_graph::whole_frame_aliasing_binds_under_half_of_a_chains_declared_bytes`,
-  `a_layer_filter_chain_binds_two_textures_of_its_size` and
+  `fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_region` and
   `a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path`: the numbers above.
 - `painter::tests::frame_graph::an_intermediate_is_stored_only_for_a_later_reader`, and the same
   assertion in each test above: every transient write stores if and only if a later pass reads
