@@ -164,7 +164,7 @@ fn space_its_children_ask_for(
 }
 
 /// Whether two offsets are the same but for rounding.
-fn meets(a: Offset, b: Offset) -> bool {
+pub(super) fn meets(a: Offset, b: Offset) -> bool {
     (a.dx - b.dx).abs() <= NEGLIGIBLE && (a.dy - b.dy).abs() <= NEGLIGIBLE
 }
 
