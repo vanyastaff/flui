@@ -237,8 +237,8 @@ fn a_page_of_filtered_layers_takes_two_passes() {
 ///
 /// ```diff
 /// src/record/image_source.rs
-/// -            matches!(pass, ImageFilterPass::ColorMatrix(matrix) if !matrix.modifies_transparent_black())
-/// +            matches!(pass, ImageFilterPass::ColorMatrix(_))
+/// -            ImageFilterPass::ColorMatrix(matrix) => !matrix.modifies_transparent_black(),
+/// +            ImageFilterPass::ColorMatrix(_) => true,
 /// ```
 #[test]
 fn matrices_after_a_blur_are_the_quads_unless_one_colours_transparency() {

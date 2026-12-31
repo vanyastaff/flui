@@ -437,7 +437,10 @@ impl ImageColoring<QuadFilter> {
     pub(crate) fn take_matrices_of<A: smallvec::Array<Item = ImageFilterPass>>(
         passes: &mut SmallVec<A>,
     ) -> Option<Self> {
-        let is_the_quads = |pass: &ImageFilterPass| matches!(pass, ImageFilterPass::ColorMatrix(matrix) if !matrix.modifies_transparent_black());
+        let is_the_quads = |pass: &ImageFilterPass| match pass {
+            ImageFilterPass::ColorMatrix(matrix) => !matrix.modifies_transparent_black(),
+            _ => false,
+        };
         let last_pass = passes.iter().rposition(|pass| !is_the_quads(pass))?;
         let coloring = Self::through_matrices(&passes[last_pass + 1..])?;
         passes.truncate(last_pass + 1);
