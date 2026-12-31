@@ -2,6 +2,7 @@
 //! chart, the tree of what held what, and every single one.
 
 use std::cell::RefCell;
+use std::fmt::Write as _;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,7 +16,7 @@ use flui::widgets::{
     ExcludeSemantics, FocusableSliver, MergeSemantics, ScrollController, SliverFixedExtentList,
     TreeRow, TreeRowExtent, TreeSliver, TreeSliverController,
 };
-use flui_driver::protocol::perf::short_type_name;
+use flui_driver::protocol::perf::{BudgetSource, short_type_name};
 use flui_driver::protocol::timeline::WorkKind;
 use flui_driver::time_line::{Breakdown, Lane};
 
@@ -24,7 +25,8 @@ use super::timeline_pane::Inks;
 use super::tree_pane::Marker;
 use super::work_pane::{Hands, split_of};
 use crate::ledger::{
-    About, Calls, Column as By, Did, Event, Extent, Heavy, Way, Ways, heaviest, sort_events,
+    About, Calls, Column as By, Did, Event, Extent, Heavy, Slow, Way, Ways, heaviest, slowest,
+    sort_events,
 };
 use crate::outline::Chain;
 use crate::work::{Mark, Sheet, told_time};
@@ -52,6 +54,8 @@ const MARKER: f64 = 18.0;
 pub(super) enum Table {
     /// What the bar under the pointer is and what its frame's time went to.
     Frame,
+    /// The frames, the slowest first, and what kept each.
+    Slowest,
     /// The kinds of work on each subject, added up.
     Heaviest,
     /// The same as a tree of what held what.
@@ -61,11 +65,18 @@ pub(super) enum Table {
 }
 
 impl Table {
-    pub(super) const ALL: [Self; 4] = [Self::Frame, Self::Heaviest, Self::Calls, Self::Events];
+    pub(super) const ALL: [Self; 5] = [
+        Self::Frame,
+        Self::Slowest,
+        Self::Heaviest,
+        Self::Calls,
+        Self::Events,
+    ];
 
     pub(super) const fn name(self) -> &'static str {
         match self {
             Self::Frame => "Frame",
+            Self::Slowest => "Slowest",
             Self::Heaviest => "Heaviest",
             Self::Calls => "Call tree",
             Self::Events => "Events",
@@ -76,6 +87,7 @@ impl Table {
     const fn columns(self) -> &'static [By] {
         match self {
             Self::Frame => &[],
+            Self::Slowest => &[By::Longest, By::Work, By::Raster, By::Gpu],
             Self::Heaviest | Self::Calls => &[By::Times, By::Own, By::Total],
             Self::Events => &[By::Began, By::Own, By::Total],
         }
@@ -85,7 +97,8 @@ impl Table {
 /// What a person left the tables at, for as long as the pane of the time line is there.
 #[derive(Clone)]
 pub(super) struct Kept {
-    /// The column that the heaviest kinds of work are sorted by, and the one the events are.
+    /// The column that each table is sorted by.
+    slowest_by: Signal<By>,
     heaviest_by: Signal<By>,
     events_by: Signal<By>,
     ways: Rc<RefCell<Ways>>,
@@ -98,6 +111,7 @@ pub(super) struct Kept {
 impl Kept {
     pub(super) fn new(ctx: &dyn LifecycleContext) -> Self {
         Self {
+            slowest_by: ctx.signal(By::Longest),
             heaviest_by: ctx.signal(By::Own),
             events_by: ctx.signal(By::Began),
             ways: Rc::default(),
@@ -109,6 +123,7 @@ impl Kept {
     /// The column `table` is sorted by, where a person can choose it.
     fn sorted(&self, table: Table) -> Option<Signal<By>> {
         match table {
+            Table::Slowest => Some(self.slowest_by),
             Table::Heaviest => Some(self.heaviest_by),
             Table::Events => Some(self.events_by),
             Table::Frame | Table::Calls => None,
@@ -145,12 +160,14 @@ impl PartialEq for Ledger {
             && self.table == other.table
             && self.chosen == other.chosen
             && self.sheet.has_same_subjects(&other.sheet)
+            && self.sheet.read.budget_us() == other.sheet.read.budget_us()
     }
 }
 
 /// What the rows of a table are made of, for as long as the segments on the chart are the same.
 #[derive(Clone)]
 enum Rows {
+    Slowest(Rc<[Slow]>),
     Heaviest(Rc<Breakdown>, Rc<[Heavy]>),
     Calls(Rc<Calls>),
     Events(Rc<[Event]>),
@@ -184,6 +201,7 @@ impl LedgerState {
         }
         let segments = view.extent.segments.iter().map(|segment| &**segment);
         let rows = match view.table.value() {
+            Table::Slowest => Rows::Slowest(slowest(&view.extent, by).into()),
             Table::Frame | Table::Heaviest => {
                 let spent = Breakdown::of(segments);
                 let heaviest = heaviest(&spent, &view.extent, by);
@@ -212,6 +230,7 @@ impl ViewState<Ledger> for LedgerState {
         let sorted = view.kept.sorted(table);
         let by = sorted.map_or(By::Total, |sorted| sorted.get(ctx));
         let mut split = None;
+        let mut told = view.extent.told();
         let list = match self.rows(view, by) {
             Rows::Heaviest(spent, heaviest) => {
                 split = Some(split_of(&spent, &colors));
@@ -228,13 +247,7 @@ impl ViewState<Ledger> for LedgerState {
                 let row = move |at: usize| {
                     let heavy = heaviest.get(at)?;
                     let (_, longest) = *most.iter().find(|(lane, _)| *lane == heavy.did.lane())?;
-                    let (name, note) = match &heavy.about {
-                        About::Subject(subject) => (
-                            short_type_name(view.sheet.name_of(*subject)),
-                            view.sheet.created_at(*subject).map(str::to_owned),
-                        ),
-                        About::Step(name) => (name.to_string(), None),
-                    };
+                    let (name, note) = view.named(heavy);
                     let line = Line {
                         did: heavy.did,
                         name,
@@ -245,6 +258,7 @@ impl ViewState<Ledger> for LedgerState {
                             told_time(heavy.spent_us),
                         ],
                         part: heavy.own_us / longest,
+                        is_late: false,
                     };
                     Some(view.pressed(at, line, heavy.longest))
                 };
@@ -275,16 +289,21 @@ impl ViewState<Ledger> for LedgerState {
                             told_time(bar.spent_us),
                         ],
                         part: f64::from(event.own_us) / most_us,
+                        is_late: false,
                     };
                     Some(view.pressed(at, line, mark))
                 };
                 FocusableSliver::new(SliverFixedExtentList::builder(ROW, count, row)).boxed()
             }
+            Rows::Slowest(frames) => {
+                told = view.told_of(&frames, by);
+                view.slowest(frames)
+            }
             Rows::Calls(calls) => view.calls(calls),
         };
         let quiet = colors.on_surface_variant;
         let mut heads: Vec<BoxedView> = vec![
-            Expanded::new(line(view.extent.told(), quiet)).boxed(),
+            Expanded::new(line(told, quiet)).boxed(),
             SizedBox::width(PART).boxed(),
         ];
         for &column in table.columns() {
@@ -330,6 +349,78 @@ impl ViewState<Ledger> for LedgerState {
 }
 
 impl Ledger {
+    /// How many of `frames`, which are in the order of `by`, took longer than the display gives one.
+    fn told_of(&self, frames: &[Slow], by: By) -> String {
+        let (budget_us, from) = self.sheet.read.budget_us();
+        let late = frames.iter().filter(|frame| frame.took_us > budget_us);
+        let budget = told_time(budget_us);
+        let whose = match from {
+            BudgetSource::Display => format!("the {budget} of the display"),
+            _ => format!("{budget}, 60 frames a second"),
+        };
+        let at = match by {
+            By::Work => " in the work",
+            By::Raster => " in the raster",
+            By::Gpu => " on the GPU",
+            _ => "",
+        };
+        let (late, frames) = (late.count(), frames.len());
+        format!("{late} of {frames} frames took longer{at} than {whose}")
+    }
+
+    /// The rows of `frames`: each with what the stage it is listed by spent the most time on.
+    fn slowest(&self, frames: Rc<[Slow]>) -> BoxedView {
+        let most_us = frames.first().map_or(0.0, |frame| frame.took_us);
+        let (budget_us, _) = self.sheet.read.budget_us();
+        let view = self.clone();
+        let count = frames.len();
+        let row = move |at: usize| {
+            let frame = *frames.get(at)?;
+            let (segment, why) = view.extent.why(frame)?;
+            let (_, longest_us) = frame.stages.longest();
+            let (name, created_at) = view.named(&why);
+            let mut note = format!("{name}, {}", told_time(why.own_us));
+            if let Some(created_at) = created_at {
+                let _ = write!(note, ", {created_at}");
+            }
+            let is_late = longest_us > budget_us;
+            if is_late {
+                let _ = write!(note, "; {} late", told_time(longest_us - budget_us));
+            }
+            // A stage that nothing was told of has no time, not none of it.
+            let known = |us: Option<f64>| us.map_or_else(|| "-".to_owned(), told_time);
+            let line = Line {
+                did: why.did,
+                name: match segment.frame {
+                    Some(frame) => format!("frame {frame}"),
+                    None => format!("segment {}", segment.number),
+                },
+                note: Some(note),
+                numbers: vec![
+                    told_time(longest_us),
+                    told_time(frame.stages.work_us),
+                    known(frame.stages.raster_us),
+                    known(frame.stages.gpu_us),
+                ],
+                part: frame.took_us / most_us,
+                is_late,
+            };
+            Some(view.pressed(at, line, why.longest))
+        };
+        FocusableSliver::new(SliverFixedExtentList::builder(ROW, count, row)).boxed()
+    }
+
+    /// What `heavy` is about, and where a view of it is created.
+    fn named(&self, heavy: &Heavy) -> (String, Option<String>) {
+        match &heavy.about {
+            About::Subject(subject) => (
+                short_type_name(self.sheet.name_of(*subject)),
+                self.sheet.created_at(*subject).map(str::to_owned),
+            ),
+            About::Step(name) => (name.to_string(), None),
+        }
+    }
+
     /// The rows of `calls`.
     fn calls(&self, calls: Rc<Calls>) -> BoxedView {
         let most_us = calls.longest_us();
@@ -351,6 +442,7 @@ impl Ledger {
                     told_time(node.spent_us),
                 ],
                 part: node.spent_us / most_us,
+                is_late: false,
             };
             let opens = row
                 .has_children
@@ -406,6 +498,8 @@ struct Line {
     numbers: Vec<String>,
     /// How long it took beside the longest row, from 0 to 1.
     part: f64,
+    /// Whether its first number is past what a frame may take.
+    is_late: bool,
 }
 
 /// What a row that is pressed does.
@@ -462,8 +556,13 @@ impl StatelessView for LedgerRow {
             Expanded::new(name).boxed(),
             SizedBox::width(PART).child(part).boxed(),
         ];
-        for number in &self.line.numbers {
-            let number = Align::new(Alignment::CENTER_RIGHT).child(line(number.as_str(), text));
+        for (at, number) in self.line.numbers.iter().enumerate() {
+            let ink = if at == 0 && self.line.is_late {
+                colors.error
+            } else {
+                text
+            };
+            let number = Align::new(Alignment::CENTER_RIGHT).child(line(number.as_str(), ink));
             cells.push(SizedBox::width(NUMBER).child(number).boxed());
         }
         let choose = Rc::clone(&self.choose);

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use flui::widgets::TreeNodeSource;
 use flui_driver::protocol::timeline::WorkKind;
-use flui_driver::time_line::{Bar, Breakdown, CallNode, CallTree, Lane, Longest, Segment};
+use flui_driver::time_line::{Bar, Breakdown, CallNode, CallTree, Lane, Longest, Segment, Stages};
 use rustc_hash::FxHashMap;
 
 use crate::outline::Chain;
@@ -19,6 +19,11 @@ pub(crate) enum Column {
     Times,
     Own,
     Total,
+    /// The stage of a frame that took the longest.
+    Longest,
+    Work,
+    Raster,
+    Gpu,
 }
 
 impl Column {
@@ -28,6 +33,10 @@ impl Column {
             Self::Times => "Times",
             Self::Own => "Own",
             Self::Total => "Total",
+            Self::Longest => "Longest",
+            Self::Work => "Work",
+            Self::Raster => "Raster",
+            Self::Gpu => "GPU",
         }
     }
 }
@@ -238,9 +247,9 @@ pub(crate) fn heaviest(spent: &Breakdown, extent: &Extent, column: Column) -> Ve
         },
     });
     let of = |heavy: &Heavy| match column {
-        Column::Times | Column::Began => f64::from(heavy.times),
         Column::Own => heavy.own_us,
         Column::Total => heavy.spent_us,
+        _ => f64::from(heavy.times),
     };
     let mut heaviest: Vec<Heavy> = work.chain(steps).collect();
     heaviest.sort_by(|one, other| of(other).total_cmp(&of(one)));
@@ -250,12 +259,60 @@ pub(crate) fn heaviest(spent: &Breakdown, extent: &Extent, column: Column) -> Ve
 /// Puts `events` of `extent` in the order of `column`: the first first, or the longest first.
 pub(crate) fn sort_events(events: &mut [Event], extent: &Extent, column: Column) {
     match column {
-        Column::Began | Column::Times => {}
         Column::Own => events.sort_by(|one, other| other.own_us.total_cmp(&one.own_us)),
         Column::Total => {
             let spent = |event: &Event| extent.bar_of(*event).map_or(0.0, |(_, bar)| bar.spent_us);
             events.sort_by(|one, other| spent(other).total_cmp(&spent(one)));
         }
+        _ => {}
+    }
+}
+
+/// A frame of an [`Extent`], and how long the stage of it that is looked at took.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Slow {
+    /// Its segment's place in the extent.
+    segment: u32,
+    pub(crate) stages: Stages,
+    /// A lane of the engine; `None` for the work of the owners.
+    lane: Option<Lane>,
+    pub(crate) took_us: f64,
+}
+
+/// The frames of `extent` that are known to their end, the one whose stage of `column` took the
+/// longest first; one nothing was told of that stage of is left out. What presented nothing is no
+/// frame.
+pub(crate) fn slowest(extent: &Extent, column: Column) -> Vec<Slow> {
+    let segments = extent.segments.iter().enumerate();
+    let frames = segments.filter(|(_, segment)| segment.is_whole && segment.epoch.is_some());
+    let mut frames: Vec<Slow> = frames
+        .filter_map(|(at, segment)| {
+            let stages = segment.stages();
+            let (lane, took_us) = match column {
+                Column::Work => (None, stages.work_us),
+                Column::Raster => (Some(Lane::Raster), stages.raster_us?),
+                Column::Gpu => (Some(Lane::Gpu), stages.gpu_us?),
+                _ => stages.longest(),
+            };
+            Some(Slow {
+                segment: at as u32,
+                stages,
+                lane,
+                took_us,
+            })
+        })
+        .collect();
+    // Of frames alike the earliest stays first.
+    frames.sort_by(|one, other| other.took_us.total_cmp(&one.took_us));
+    frames
+}
+
+impl Extent {
+    /// The segment of `frame`, and what the stage that is looked at spent the most time on.
+    pub(crate) fn why(&self, frame: Slow) -> Option<(&Arc<Segment>, Heavy)> {
+        let segment = self.segments.get(frame.segment as usize)?;
+        let mut spent = heaviest(&segment.breakdown(), self, Column::Own).into_iter();
+        Some((segment, spent.find(|heavy| heavy.did.lane() == frame.lane)?))
     }
 }
 

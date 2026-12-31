@@ -12,6 +12,7 @@ mod call_tree;
 mod explain;
 mod file;
 mod input;
+mod stages;
 mod step_names;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -27,6 +28,7 @@ use flui_protocol::tree::WindowId;
 pub use self::breakdown::{Breakdown, Longest, LongestStep, Placed, Share, StepShare};
 pub use self::call_tree::{CallNode, CallTree};
 pub use self::input::{Input, KEPT_INPUTS};
+pub use self::stages::Stages;
 use crate::{Driver, Result};
 
 /// How many bars and steps a [`TimeLine`] keeps: as many as the app's own ring holds events. The

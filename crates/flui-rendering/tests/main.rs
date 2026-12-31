@@ -126,6 +126,8 @@ mod revealed_size;
 mod seam_records;
 #[path = "semantics_assembly.rs"]
 mod semantics_assembly;
+#[path = "settled_tracks.rs"]
+mod settled_tracks;
 #[path = "sliver_direction_matrix.rs"]
 mod sliver_direction_matrix;
 #[path = "sliver_fill_remaining.rs"]

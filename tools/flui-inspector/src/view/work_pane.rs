@@ -493,20 +493,10 @@ impl WorkPaneState {
     }
 
     /// The chart, and what a pointer and the keys do to it.
-    fn chart(
-        &self,
-        desk: &Desk,
-        sheet: &Sheet,
-        seen: Seen,
-        ctx: &dyn BuildContext,
-    ) -> LayoutBuilder {
+    fn chart(&self, desk: &Desk, sheet: &Sheet, seen: Seen) -> LayoutBuilder {
         let focus = Rc::clone(&self.focus);
         let hands = self.hands(desk);
-        // Read here and not as the chart is laid out: this pane is built again when it changes.
-        let period = desk.period.get(ctx);
-        let period_us = period
-            .filter(|(stage, _)| *stage == sheet.take.stage)
-            .map(|(_, period)| period as f64);
+        let period_us = sheet.period_us();
         let sheet = sheet.clone();
         LayoutBuilder::new(move |ctx, room| {
             let (width, height) = (room.max_width, room.max_height);
@@ -591,7 +581,7 @@ impl WorkPaneState {
             ColoredBox::new(colors.surface_container)
                 .child(SizedBox::width(NAMES).child(Column::new(names))),
             VerticalDivider::new().width(1.0),
-            Expanded::new(self.chart(desk, sheet, seen, ctx)),
+            Expanded::new(self.chart(desk, sheet, seen)),
         ))
         .cross_axis_alignment(CrossAxisAlignment::Stretch)
     }

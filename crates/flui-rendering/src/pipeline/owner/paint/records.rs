@@ -271,11 +271,16 @@ impl PipelineOwner {
                     } else {
                         self.follower_boundaries.insert(id);
                     }
+                    let before = self.boundary_records.get(&id);
+                    self.settled_tracks
+                        .came_into_view(before.map(|record| &*record.content), &record.content);
                     let replaced = self.boundary_records.insert(id, record);
                     self.let_go_of_record(replaced);
                 }
                 Some(Refreshed::Patched { content, placed }) => {
                     if let Some(record) = self.boundary_records.get_mut(&id) {
+                        self.settled_tracks
+                            .came_into_view(Some(&record.content), &content);
                         record.content = content;
                         record.placed = placed;
                     }
