@@ -696,7 +696,7 @@ fn a_program_filter_whose_pipeline_fails_draws_nothing_not_the_unfiltered_conten
     assert_ne!(
         pixel_at(&mask_pixels, 64, 6, 6),
         [0, 0, 0, 255],
-        "what the refused mask clears holds no other layer"
+        "a refused mask hides no other layer"
     );
     assert_eq!(
         mask_counters.shader_images_missing, 1,

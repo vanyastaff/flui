@@ -94,6 +94,8 @@ pub(crate) struct PlacedQuad {
     blend: BlendMode,
     /// Whether it is mixed with a copy of what is under it, not by the blender.
     reads_beneath: bool,
+    /// [`Mixed::is_coverage`].
+    is_coverage: bool,
     /// What becomes of the texels it shows.
     coloring: ImageColoring,
     /// The one shape that cuts it, or none where only a mask can, and the chain it is of.
@@ -147,6 +149,7 @@ impl SealedSegment {
                 output: shown.output,
                 blend: BlendMode::SrcOver,
                 reads_beneath: false,
+                is_coverage: false,
                 coloring: op.coloring(),
                 clip: cut_by(chain, shown.output),
                 lens: op.lens.as_ref(),
@@ -208,7 +211,7 @@ impl DrawSegment {
         };
         let over = Mixed::by(op.blend, Some(&op.clip));
         let quads = PlacedQuad::of(shown.output, over, op.coloring(), on)
-            .expect("BUG: only a pane drawn over what is there has a colouring");
+            .expect("BUG: the clip has bounds");
         for placed in &quads {
             let output = placed.output;
             let quad = Quad {
@@ -226,12 +229,11 @@ impl DrawSegment {
 
 impl PendingOpacityLayer {
     /// The quad that composites the layer placed `on` an attachment, none where it
-    /// writes no pixel; `None` where it takes a pass of its own.
+    /// writes no pixel; `None` where the clip has no bounds.
     pub(crate) fn placed_quads(&self, on: Onto) -> Option<PlacedQuads> {
         let over = Mixed {
-            blend: self.blend,
             never_clamps: self.half.is_some(),
-            clip: self.composite_clip.as_ref(),
+            ..Mixed::by(self.blend, self.composite_clip.as_ref())
         };
         let coloring = self.coloring.as_deref().unwrap_or(&ImageColoring::PLAIN);
         PlacedQuad::of(self.bounds, over, coloring.faded(self.opacity), on)
@@ -249,8 +251,8 @@ impl PendingOpacityLayer {
 }
 
 impl FilterOp {
-    /// The quad that composites what the filter makes, cut to the pixels it is placed `on`; `None` where it
-    /// takes a pass of its own.
+    /// The quad that composites what the filter makes, cut to the pixels it is placed `on`; `None` where the
+    /// clip has no bounds.
     pub(crate) fn placed_quads(&self, on: Onto) -> Option<PlacedQuads> {
         let over = Mixed::by(BlendMode::SrcOver, self.composite_clip.as_ref());
         PlacedQuad::of(self.output_support, over, ImageColoring::PLAIN, on)
@@ -271,12 +273,9 @@ impl FilterOp {
 }
 
 impl PathShadowOp {
-    /// The quad that composites the shadow, cut to the pixels it is placed `on`; `None` where it takes a pass
-    /// of its own: its texture is coverage, which not every mode mixes as a colour.
+    /// The quad that composites the shadow, cut to the pixels it is placed `on`; `None` where the clip has no
+    /// bounds.
     pub(crate) fn placed_quads(&self, on: Onto) -> Option<PlacedQuads> {
-        if coverage_must_not_fold(self.blend_mode) {
-            return None;
-        }
         let [red, green, blue, alpha] = self.color;
         let alpha = alpha.clamp(0.0, 1.0);
         let tint = [red * alpha, green * alpha, blue * alpha, alpha];
@@ -285,7 +284,10 @@ impl PathShadowOp {
             ..on
         };
         let reached = ShadowTile::reached(self.device_bounds, self.blur, self.offset);
-        let over = Mixed::by(self.blend_mode, self.clip.as_ref());
+        let over = Mixed {
+            is_coverage: true,
+            ..Mixed::by(self.blend_mode, self.clip.as_ref())
+        };
         match reached {
             Some(reached) => PlacedQuad::of(reached, over, ImageColoring::tinted(tint), on),
             None => Some(PlacedQuads::new()),
@@ -315,6 +317,10 @@ struct Mixed<'a> {
     /// Whether the sum with what is under it stays below one at every coverage, as that of the second half of a
     /// layer with a native view does ([`GroupHalf`](crate::record::compositor::GroupHalf)): the blender may add it then.
     never_clamps: bool,
+    /// Whether the alpha of what it shows is the part of each pixel a shape covers, tinted by one colour. Where
+    /// the mode does not fold it into the source, it chooses between what is there and the mixture, as the
+    /// coverage of a clip does.
+    is_coverage: bool,
     clip: Option<&'a GroupClip>,
 }
 
@@ -323,6 +329,7 @@ impl<'a> Mixed<'a> {
         Self {
             blend,
             never_clamps: false,
+            is_coverage: false,
             clip,
         }
     }
@@ -336,6 +343,7 @@ impl PlacedQuad {
             output: self.output,
             blend: self.blend,
             reads_beneath: self.reads_beneath,
+            is_coverage: self.is_coverage,
             coloring: self.coloring,
             clip: self.clip.as_ref().map(|(slot, chain)| (*slot, chain)),
             lens: None,
@@ -344,8 +352,7 @@ impl PlacedQuad {
     }
 
     /// The quad over `bounds` of a content mixed and cut as `over` says, cut to the pixels of `on`: none where it
-    /// writes no pixel. `None` where the clip has no finite bounds, which replay reports, and where a filter would
-    /// colour what a copy is mixed with.
+    /// writes no pixel. `None` where the clip has no finite bounds, which replay reports.
     fn of(
         bounds: Rect<f64>,
         over: Mixed<'_>,
@@ -355,10 +362,10 @@ impl PlacedQuad {
         let Mixed {
             blend,
             never_clamps,
+            is_coverage,
             clip,
         } = over;
         let chain = clip.map(|clip| &clip.chain);
-        // Replay is to report a clip whose bounds are refused.
         let cut = chain.map_or(Ok(None), ClipChain::root_pixels).ok()?;
         let shown = (cut.iter()).try_fold(bounds, |shown, cut| shown.intersect(cut));
         let output = shown.and_then(|shown| {
@@ -371,16 +378,19 @@ impl PlacedQuad {
         };
         let cut = chain.and_then(|chain| cut_by(chain, output));
         let is_cut_smoothly = cut.is_some_and(|(_, chain)| chain.has_antialias());
-        let reads_beneath = !on.sources.draws_in_place(blend)
+        let is_coverage = is_coverage && coverage_must_not_fold(blend);
+        let reads_beneath = is_coverage
+            || !on.sources.draws_in_place(blend)
             || (is_cut_smoothly && !never_clamps && on.sources.needs_portable(blend));
-        // A layer has a colour filter or a mode of its own, and the shader that mixes reads no filter.
-        if reads_beneath && coloring.filter.is_some() {
-            return None;
-        }
+        assert!(
+            !reads_beneath || coloring.filter.is_none(),
+            "BUG: a content has a colour filter or a mode of its own"
+        );
         Some(PlacedQuads::from_iter([Self {
             output,
             blend,
             reads_beneath,
+            is_coverage,
             coloring,
             clip: cut.map(|(slot, chain)| (slot, chain.clone())),
         }]))
@@ -400,6 +410,8 @@ struct Quad<'a> {
     output: Rect<f64>,
     blend: BlendMode,
     reads_beneath: bool,
+    /// [`Mixed::is_coverage`].
+    is_coverage: bool,
     /// What becomes of the texels it shows.
     coloring: ImageColoring,
     /// As [`PlacedQuad::clip`].
@@ -464,7 +476,7 @@ impl DrawSegment {
             return false;
         };
         let read = if quad.reads_beneath {
-            TexelRead::WHOLE.mixed_with_a_copy(quad.blend)
+            TexelRead::WHOLE.mixed_with_a_copy(quad.blend, quad.is_coverage)
         } else {
             TexelRead::WHOLE.blended(quad.blend)
         };

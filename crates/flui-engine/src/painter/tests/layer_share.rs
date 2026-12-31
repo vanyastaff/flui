@@ -1069,7 +1069,7 @@ fn a_page_of_masked_cards_takes_two_passes() {
             let (own, shared) = (page(true), page(false));
             assert!(farthest(&own.pixels, &shared.pixels).0 <= 1, "{inset}");
             let passes = (own.work.render_passes, shared.work.render_passes);
-            assert_eq!(passes, (49, 2), "inset by {inset}");
+            assert_eq!(passes, (48, 2), "inset by {inset}");
         }
     }
 }
@@ -1555,12 +1555,12 @@ fn cards_with_shadows_and_blurs_in_them_share_their_passes() {
             1.0,
         );
     };
-    assert_eq!(passes_of_cards_with(shadow), (145, 5));
-    assert_eq!(passes_of_cards_with(blur), (145, 5));
-    assert_eq!(passes_of_cards_with(two_blurs), (265, 12));
-    assert_eq!(passes_of_cards_with(turn), (121, 10));
-    assert_eq!(passes_of_cards_with(apart), (241, 5));
-    assert_eq!(passes_of_cards_with(halves), (529, 6));
+    assert_eq!(passes_of_cards_with(shadow), (144, 5));
+    assert_eq!(passes_of_cards_with(blur), (144, 5));
+    assert_eq!(passes_of_cards_with(two_blurs), (264, 12));
+    assert_eq!(passes_of_cards_with(turn), (120, 10));
+    assert_eq!(passes_of_cards_with(apart), (240, 5));
+    assert_eq!(passes_of_cards_with(halves), (528, 6));
     let groups = |painter: &mut FramePainter, area: Rect<f64>| {
         for left in [area.left() - 9.0, area.left() + 31.0] {
             let half = Rect::from_xywh(left, area.top(), 32.0, area.height());
@@ -1569,7 +1569,7 @@ fn cards_with_shadows_and_blurs_in_them_share_their_passes() {
             });
         }
     };
-    assert_eq!(passes_of_cards_with(groups), (241, 4));
+    assert_eq!(passes_of_cards_with(groups), (240, 4));
 }
 
 /// Cards whose shadows, with the layers in the cards beside them, make more texels together than the page has pixels take

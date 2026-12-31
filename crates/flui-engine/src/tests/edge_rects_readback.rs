@@ -333,7 +333,7 @@ const CASES: [Case; 14] = [
             &translucent().with_blend_mode(BlendMode::Plus),
         );
     }),
-    // An advanced blend draws in a pass of its own, at one sample as the box on whole pixels it
+    // A shape under an advanced blend is a quad that reads a copy, at one sample as the box on whole pixels it
     // is, and ends the segment, so the second path's pass loads.
     ("a pass that loads", 2, |painter| {
         page(painter);
