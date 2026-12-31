@@ -59,7 +59,7 @@
 
 Three stacks drive FLUI apps and none of them composes with the others:
 
-- `tools/desktop-mcp` observes any Windows app from outside, through MCP;
+- `tools/desktop-mcp`, since deleted, observes any Windows app from outside, through MCP;
 - the devtools agent serves one app's semantics from inside it (`windows`, `read`, `act`,
   `motion`);
 - the [xtask device drivers](https://github.com/vanyastaff/flui/blob/e8a42673ad23a2e88614940a266cd01224dcb25f/tools/xtask/src/device.rs) each hand-roll their input, their result channel and their verdict
@@ -242,8 +242,8 @@ API, a CLI and MCP.
     - Baseline review, HTML, JUnit and SARIF reports, device lifecycle and flake triage are
       driver methods.
     - A dependency test refuses network clients other than the ChromeDriver fetch.
-13. **`tools/desktop-mcp` is retired.** It is not generalized: its OS input safety rules,
-    worker model, UIA backend and error mapping move into `flui-driver`'s Windows lane, and FLUI
+13. **`tools/desktop-mcp` is deleted.** It was not generalized: its OS input safety rules,
+    worker model, UIA backend and error mapping moved into `flui-driver`'s Windows lane, and FLUI
     drives FLUI apps only.
 
 ## Consequences

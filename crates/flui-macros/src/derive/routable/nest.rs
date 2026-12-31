@@ -14,7 +14,7 @@ use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::{Ident, Path, Type, TypePath};
 
-use super::{Child, Route, joins, nest_value};
+use super::{Child, Route, nest_value};
 use crate::hygiene::local;
 
 /// What the `#[nest]` variants add to the expansion.
@@ -104,7 +104,6 @@ fn nest_impl(name: &Ident, route: &Route<'_>, fallback: bool, widgets: &Path) ->
     let idents = route.fields.iter().map(|field| field.ident);
     let of_variant = quote!(Self::#variant { #(#idents,)* .. });
     let with_child = quote!(Self::#variant { #member: #child_binding, .. });
-    let joins = joins(route);
     let clones: Vec<TokenStream> = route
         .fields
         .iter()
@@ -119,7 +118,7 @@ fn nest_impl(name: &Ident, route: &Route<'_>, fallback: bool, widgets: &Path) ->
         &quote!(#widgets::__derive::nested::<Self, #marker>(#replacement)),
     );
     let fallback = fallback.then(|| quote!(_ => ::core::option::Option::None,));
-    let literal = route.fields.is_empty();
+    let same_prefix = same_prefix(route, fallback.is_some(), widgets);
     // The child type is spelled here, so one with a branch that is no nest is
     // reported on the field.
     let branch = route.branches.then(|| {
@@ -139,8 +138,6 @@ fn nest_impl(name: &Ident, route: &Route<'_>, fallback: bool, widgets: &Path) ->
         impl #widgets::__derive::Nest<#marker> for #name {
             type Child = #ty;
 
-            const PREFIX_IS_LITERAL: bool = #literal;
-
             fn child(&self) -> ::core::option::Option<&#ty> {
                 match self {
                     #with_child => ::core::option::Option::Some(::core::ops::Deref::deref(#child_binding)),
@@ -155,16 +152,41 @@ fn nest_impl(name: &Ident, route: &Route<'_>, fallback: bool, widgets: &Path) ->
                 }
             }
 
-            fn prefix(&self) -> ::core::option::Option<#widgets::__derive::RoutePath> {
-                match self {
-                    #of_variant => {
-                        ::core::option::Option::Some(#widgets::__derive::RoutePath::root() #(#joins)*)
-                    }
-                    #fallback
-                }
-            }
+            #same_prefix
 
             #branch
+        }
+    }
+}
+
+/// `fn same_prefix`: the prefix parameters compared, with nothing to compare in a
+/// prefix that has none. The check is spanned to a parameter's type, so one that
+/// is not `Eq` is reported on its field.
+fn same_prefix(route: &Route<'_>, fallback: bool, widgets: &Path) -> TokenStream {
+    let variant = &route.variant.ident;
+    let other = local("other");
+    let side = |prefix: &str| {
+        let bind = |(place, field): (usize, &super::RouteField<'_>)| {
+            let (ident, bound) = (field.ident, local(&format!("{prefix}_{place}")));
+            quote!(#ident: #bound)
+        };
+        let bound: Vec<TokenStream> = route.fields.iter().enumerate().map(bind).collect();
+        quote!(Self::#variant { #(#bound,)* .. })
+    };
+    let (own, theirs) = (side("own"), side("theirs"));
+    let equal = route.fields.iter().enumerate().map(|(place, field)| {
+        let ty = field.ty;
+        let own = local(&format!("own_{place}"));
+        let theirs = local(&format!("theirs_{place}"));
+        quote_spanned!(ty.span()=> && #widgets::__derive::same_param::<#ty>(#own, #theirs))
+    });
+    let fallback = fallback.then(|| quote!(_ => false,));
+    quote! {
+        fn same_prefix(&self, #other: &Self) -> bool {
+            match (self, #other) {
+                (#own, #theirs) => true #(#equal)*,
+                #fallback
+            }
         }
     }
 }

@@ -1,8 +1,9 @@
 //! Turning the executor for one window's slot, the failures that turn leaves
 //! and the device's health as the host reports it.
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::shared_host::resume_unless_unwinding;
-use super::{HostSlot, Placed, RasterHost, SlotTurn, device_retry};
+use super::{HostSlot, Placed, RasterHost, SlotTurn};
 
 use flui_engine::{
     RasterExecutor,
@@ -307,21 +308,70 @@ impl RasterHost {
         SlotTurn::Clean
     }
 
-    /// Give the executor a device probed in fresh instances in place of one
-    /// it gave up on (ADR-0305 §8, ADR-0267), on `address`'s behalf: a full
+    /// Move the return of a given-up device on (ADR-0602), before `address`'s
+    /// frame at `now`: `asked` when its application asked for a try. A full
     /// lifecycle queue is turned for that window's slot and sent to again.
-    pub(super) fn retry_device(&mut self, address: PresentationAddress) -> device_retry::Retry {
+    /// Answers whether the application is to be told that the device it asked
+    /// for did not come.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn turn_device_return(
+        &mut self,
+        address: PresentationAddress,
+        now: web_time::Instant,
+        asked: bool,
+    ) -> bool {
         let Some(placed) = self.placed.as_mut() else {
-            return device_retry::Retry::NotGivenUp;
+            return false;
         };
+        if placed.sender.health() == flui_engine::executor::ExecutorHealth::Died {
+            placed.device_return = super::device_return::DeviceReturn::default();
+            return false;
+        }
+        // Out of its place for the turn, which lends the rest of the host.
+        let mut returning = std::mem::take(&mut placed.device_return);
+        returning.observe(placed.sender.device().health, now);
+        if asked {
+            returning.ask(address);
+        }
+        let mut made_room = FirstPanic::new();
         let mut caught = FirstPanic::new();
-        let retry = device_retry::retry_given_up(&self.factory, placed, |placed, command| {
-            Self::send_with_room(placed, address, command, &mut caught)
+        caught.contain(|| {
+            returning.turn(super::device_return::Turn {
+                factory: &self.factory,
+                placed,
+                now,
+                send: |placed: &mut Placed, command| {
+                    Self::send_with_room(placed, address, command, &mut made_room)
+                },
+            });
         });
-        // The turn that made room ran under the window's frame: its panic is
-        // the frame's to report, resumed here as any turn's is.
-        resume_unless_unwinding(caught);
-        retry
+        placed.device_return = returning;
+        made_room.absorb(caught);
+        made_room.contain(|| placed.spread_news());
+        // What ran under the window's frame is the frame's to report, resumed
+        // here as any turn's panic is. The refusal is taken after it, so a
+        // frame that unwinds leaves it for the next.
+        resume_unless_unwinding(made_room);
+        placed.device_return.take_refusal(address)
+    }
+
+    /// The user acted in one of the windows ([`Placed::user_acted`]).
+    pub(super) fn user_acted(&mut self) {
+        if let Some(placed) = self.placed.as_mut() {
+            placed.user_acted();
+        }
+    }
+
+    /// Follow the executor's record after a turn, so the waits for a device it
+    /// just gave up on start now, and the other windows hear of a give-up or a
+    /// return their own frames did not see.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn follow_device(&mut self, now: web_time::Instant) {
+        if let Some(placed) = self.placed.as_mut() {
+            let health = placed.sender.device().health;
+            placed.device_return.observe(health, now);
+            placed.spread_news();
+        }
     }
 
     /// The panics of `address`'s frames since the last ones were taken: the first that failed a
@@ -388,5 +438,56 @@ impl RasterHost {
         self.placed.as_ref().is_some_and(|placed| {
             placed.sender.health() == flui_engine::executor::ExecutorHealth::Died
         })
+    }
+}
+
+impl Placed {
+    /// Whether the executor gave its device up. The web's owner replaces the
+    /// whole context instead (ADR-0305 §8).
+    pub(super) fn is_given_up(&self) -> bool {
+        cfg!(not(target_arch = "wasm32"))
+            && matches!(self.sender.device().health, DeviceHealth::GivenUp { .. })
+    }
+
+    /// The user acted in a window of this host: a given-up device is tried for
+    /// at once, or once the pause after the last answer is over (ADR-0602 §1).
+    pub(super) fn user_acted(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // A give-up no frame has seen yet starts its waits here.
+            let health = self.sender.device().health;
+            self.device_return
+                .observe(health, crate::app::runner::run_now());
+            self.device_return.act();
+        }
+        #[cfg(target_arch = "wasm32")]
+        debug_assert!(!self.is_given_up(), "BUG: the web gives no device up here");
+    }
+
+    /// Ask every window for a frame when the return has something each is to
+    /// see ([`DeviceReturn::take_news`](super::device_return::DeviceReturn::take_news)).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn spread_news(&mut self) {
+        if self.device_return.take_news() {
+            self.redraws.wake();
+        }
+    }
+
+    /// When a frame of `address`'s window next has something to do for the
+    /// return of a given-up device; `now` for at once.
+    pub(super) fn return_deadline(
+        &self,
+        address: PresentationAddress,
+        now: web_time::Instant,
+    ) -> Option<web_time::Instant> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let deadline = self.device_return.deadline(self, address, now);
+        // Never given up there (`is_given_up`).
+        #[cfg(target_arch = "wasm32")]
+        let deadline = {
+            let _ = address;
+            self.is_given_up().then_some(now)
+        };
+        deadline
     }
 }

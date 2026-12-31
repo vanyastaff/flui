@@ -33,6 +33,7 @@ mod clip_slots;
 mod external;
 mod filter;
 mod parted;
+mod picture_part;
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 pub(crate) mod printed;
 mod shader_fills;
@@ -49,6 +50,7 @@ pub(crate) use filter::{
     blur_kernel,
 };
 
+pub(crate) use picture_part::{PictureId, PicturePart};
 pub(crate) use shader_fills::{
     FillPass, GradientPatches, Hides, LinePen, MeshGradient, PlacedPath, ShaderFill,
     ShaderFillGeometry, ShaderFillPaint, TexturedMeshVertex,
@@ -1726,6 +1728,8 @@ pub(crate) enum DrawItem {
     /// Z-order is the insertion position in `draw_order`: every earlier item
     /// is on the target before the filter result is composited over it.
     Filter(Box<FilterOp>),
+    /// Another part of the picture an earlier [`Self::Filter`] of the same list draws.
+    PicturePart(PicturePart),
     /// `3D-in-2D` PBR viewport (`Scene3d`) or `2D-in-3D` perspective card group (`CardScene3d`).
     Spatial(crate::record::spatial::SpatialOp),
 }
@@ -1739,7 +1743,7 @@ impl DrawItem {
             Self::Filter(op) => op.shown_as.is_some(),
             Self::PathShadow(op) => op.shown_as.is_some(),
             Self::Spatial(op) => op.shown_as.is_some(),
-            Self::Segment(_) | Self::Backdrop(_) => false,
+            Self::Segment(_) | Self::Backdrop(_) | Self::PicturePart(_) => false,
         }
     }
 }

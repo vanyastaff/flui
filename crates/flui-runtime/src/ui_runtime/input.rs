@@ -279,6 +279,19 @@ fn is_discrete_press(input: &PlatformInput) -> bool {
     }
 }
 
+/// Whether `input` is an act of the user that asks for a given-up device again
+/// (ADR-0602 §1): a press, a key, or text from an input method, which sends no
+/// key on a phone.
+fn is_act(input: &PlatformInput) -> bool {
+    match input {
+        PlatformInput::Ime(event) => matches!(
+            event,
+            flui_platform::ImeEvent::Preedit { .. } | flui_platform::ImeEvent::Commit(_)
+        ),
+        _ => is_discrete_press(input),
+    }
+}
+
 /// The back button (X1) going down or up in `event`, and when.
 fn back_button_change(event: &PointerEvent) -> Option<(KeyState, EventTime)> {
     let (state, button, time) = match event {
@@ -603,9 +616,38 @@ impl UiRuntime {
             );
             return Applied::default();
         }
-        if is_discrete_press(&input) && presentation.retry_failure_early() {
-            self.request_redraw_for(presentation);
+        // Before the input goes anywhere: one dropped below is an act all the same. A wake that
+        // panics holds back neither the input nor its dispatch.
+        let mut asked = FirstPanic::new();
+        if is_act(&input) && presentation.frozen_picture().note_act() {
+            asked.contain(|| self.wake_frame());
+        } else if is_discrete_press(&input) && presentation.retry_failure_early() {
+            asked.contain(|| self.request_redraw_for(presentation));
         }
+        let applied = asked
+            .contain(|| self.apply_admitted_input(target, presentation, input, recording, origin));
+        asked.resume();
+        applied.expect("BUG: an input that did not panic was applied")
+    }
+
+    /// The rest of [`Self::apply_platform_input`] for an input `presentation` takes.
+    fn apply_admitted_input(
+        &self,
+        target: InputTarget,
+        presentation: &PresentationState,
+        input: PlatformInput,
+        recording: bool,
+        origin: InputOrigin,
+    ) -> Applied {
+        let target_id = target.presentation;
+        let Some(input) = Self::over_a_live_picture(presentation, input) else {
+            // Held, it would replay on a screen the user has not seen (ADR-0602 §4).
+            tracing::debug!(
+                { flui_foundation::diagnostics::PRESENTATION_ID } = target_id.as_u64(),
+                "dropping pointer input over a picture whose GPU device was given up"
+            );
+            return Applied::default();
+        };
         if !begins_contact(&input) {
             return self.journal_and_route(target, presentation, input, recording, origin);
         }
@@ -651,6 +693,35 @@ impl UiRuntime {
                     .expect("BUG: the commit's failure stays first")
                     .raise()
             }
+        }
+    }
+
+    /// `input` without the pointer events that aim at a frozen picture of `presentation`, or go
+    /// on with a gesture that did (ADR-0602 §4); `None` when nothing is left of it.
+    fn over_a_live_picture(
+        presentation: &PresentationState,
+        input: PlatformInput,
+    ) -> Option<PlatformInput> {
+        let drops = |event: &PointerEvent| {
+            let dropped = (presentation.frozen_picture()).drops(event, presentation.gestures());
+            // A modifier held for a click that goes nowhere is no tap of that key.
+            if dropped && goes_with_a_key(event) {
+                presentation.focus_manager().interrupt_tap();
+            }
+            dropped
+        };
+        match input {
+            PlatformInput::Pointer(event) => {
+                (!drops(&event)).then_some(PlatformInput::Pointer(event))
+            }
+            PlatformInput::PointerFrame(frame) => {
+                let mut events = frame.into_events();
+                events.retain(|event| !drops(event));
+                flui_platform::PointerFrame::try_new(events)
+                    .ok()
+                    .map(PlatformInput::PointerFrame)
+            }
+            other => Some(other),
         }
     }
 
@@ -903,7 +974,23 @@ impl UiRuntime {
             }
             PlatformInput::DragDrop(drag_drop_event) => {
                 let drag_drop_kind = drag_drop_kind(&drag_drop_event);
-                let committed = presentation.frame_commit_state() == FrameCommitState::Committed;
+                let frozen = presentation.frozen_picture().is_frozen();
+                if frozen
+                    && matches!(
+                        drag_drop_event,
+                        DragDropEvent::Dropped { .. } | DragDropEvent::Exited { .. }
+                    )
+                {
+                    // Nobody takes a drop aimed at a picture the application left.
+                    let dispatch = Self::dispatch_after_pending_motion(presentation, || {
+                        self.drag.refuse(presentation.id(), &drag_drop_event);
+                    });
+                    self.finish_addressed_input_dispatch(presentation, dispatch);
+                    return Applied::default();
+                }
+                // A hover then is over nothing, which needs no tree on screen.
+                let committed =
+                    frozen || presentation.frame_commit_state() == FrameCommitState::Committed;
                 // The tree a hit test would read is not on screen: an enter or a move waits for
                 // that tree's commit, as pointer input does, while a drop and
                 // a leave the OS already acted on are delivered now (ADR-0211 §16, ADR-0305 §4).
@@ -982,6 +1069,11 @@ impl UiRuntime {
         kind: flui_interaction::events::PointerKind,
         hit_panic: &mut FirstPanic,
     ) -> Option<Vec<flui_interaction::pointer::HitTestEntry>> {
+        if presentation.frozen_picture().is_frozen() {
+            // The picture no longer follows the application: a drag is over nothing until
+            // the device returns (ADR-0602 §4).
+            return Some(Vec::new());
+        }
         let mut result = presentation.gestures().hit_paths().path();
         // An OS drag event names no time: the tracks are read at the tick of now.
         let query = presentation.pointer_hit_query(kind, None);
@@ -1385,6 +1477,20 @@ impl UiRuntime {
             );
             return Applied::default();
         };
+        // One that names nothing any more is an act of the user all the same.
+        let mut asked = FirstPanic::new();
+        if presentation.frozen_picture().note_act() {
+            asked.contain(|| self.wake_frame());
+        }
+        let applied = asked.contain(|| Self::perform_accessibility(presentation, request));
+        asked.resume();
+        applied.expect("BUG: an action that did not panic was applied")
+    }
+
+    fn perform_accessibility(
+        presentation: &PresentationState,
+        request: &accesskit::ActionRequest,
+    ) -> Applied {
         let decoded = match presentation
             .pipeline()
             .with(|pipeline| pipeline.decode_semantics_action(request))
@@ -1429,7 +1535,7 @@ impl UiRuntime {
             Ok(_) => true,
             Err(error) => {
                 tracing::trace!(
-                    { flui_foundation::diagnostics::PRESENTATION_ID } = presentation_id.as_u64(),
+                    { flui_foundation::diagnostics::PRESENTATION_ID } = presentation.id().as_u64(),
                     ?error,
                     "dropping semantics action against a stale snapshot"
                 );

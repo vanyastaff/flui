@@ -523,6 +523,10 @@ fn ink_feedback_contracts() {
             ink_ripple::a_wave_the_scene_does_not_show_ends_too,
         ),
         (
+            "ink_ripple::ink over child covers a photo",
+            ink_ripple::ink_over_child_covers_a_photo,
+        ),
+        (
             "ink_ripple::the state layer takes up a press that outlives its wave",
             ink_ripple::the_state_layer_takes_up_a_press_that_outlives_its_wave,
         ),
@@ -605,6 +609,10 @@ fn ink_feedback_contracts() {
         (
             "ink_ripple::a settled well detaches its painter",
             ink_ripple::a_settled_well_detaches_its_painter,
+        ),
+        (
+            "ink_ripple::a press shows on the inner of two wells",
+            ink_ripple::a_press_shows_on_the_inner_of_two_wells,
         ),
         (
             "ink_ripple::a disabled ripple configuration paints no feedback",

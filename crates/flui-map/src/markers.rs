@@ -72,7 +72,7 @@ pub(crate) fn pins(
     scene: SceneController<Place>,
     sheet: Option<Rc<Sheet>>,
     look: Look,
-) -> impl IntoView {
+) -> BoxedView {
     let at = markers.iter().map(|it| (World::from(it.place), it.anchor));
     let pins = Pins {
         scene,
@@ -81,7 +81,7 @@ pub(crate) fn pins(
         at: at.collect(),
     };
     let shown = markers.iter().map(|marker| marker.clone().boxed());
-    Flow::new(pins, shown.collect::<Vec<_>>())
+    Flow::new(pins, shown.collect::<Vec<_>>()).boxed()
 }
 
 /// Lays the markers where their places are shown.

@@ -868,198 +868,6 @@ fn a_refused_surface_is_asked_again_at_its_pace() {
     assert_eq!(hold(&host), SurfaceState::Attached);
 }
 
-/// Give the scripted device up: lost, with a backend that cannot rebuild
-/// where the executor runs.
-fn give_device_up(host: &mut RasterHost, slots: &ScriptedSlots) {
-    slots.disallow_device_requests();
-    slots.lose_device();
-    host.service(address());
-    let placed = host.placed.as_ref().expect("placed");
-    assert!(matches!(
-        placed.sender.device().health,
-        DeviceHealth::GivenUp { .. }
-    ));
-    assert!(placed.sender.take_device_failure().is_some());
-}
-
-/// A window given back over a device the executor gave up on gets a device
-/// probed in fresh instances, which the executor adopts before the window's
-/// surface is made: a restore configured on the given-up device would be
-/// refused, and the surface is made with the factory of the new device's
-/// instance (ADR-0305 §8). The device is not rebuilt in place.
-///
-/// Red-check: send the restore before the turn that serves `RetryDevice`
-/// and the backend sees the restore first; drop the retry from
-/// `set_surface` and nothing adopts a device.
-/// ```diff
-/// src/app/runner/raster_host/slot_surface.rs
-/// -            let retry = device_retry::retry_given_up(&self.factory, placed, |placed, command| {
-/// +            let restored = Self::restore_surface(placed, address, crate::app::runner::run_now());
-/// +            let _turned = caught.contain(|| Self::turn_for(placed, address));
-/// +            let retry = device_retry::retry_given_up(&self.factory, placed, |placed, command| {
-/// @@
-/// -            Self::restore_surface(placed, address, crate::app::runner::run_now())
-/// +            restored
-/// ```
-/// ```diff
-/// src/app/runner/raster_host/slot_surface.rs
-/// -            let retry = device_retry::retry_given_up(&self.factory, placed, |placed, command| {
-/// -                Self::send_with_room(placed, address, command, caught)
-/// -            });
-/// +            let retry = device_retry::Retry::NotGivenUp;
-/// ```
-#[test]
-fn a_window_given_back_adopts_a_probed_device_before_its_surface() {
-    let (mut host, slots) = host();
-    let mut scene = TestScene::new(AT);
-    assert_eq!(scene.submit(&mut host), SubmitVerdict::Presented);
-    give_device_up(&mut host, &slots);
-    let _ = host.set_surface(address(), false);
-    host.service(address());
-    let rebuilds = |calls: &[SlotCall]| {
-        calls
-            .iter()
-            .filter(|call| matches!(call, SlotCall::RebuildDevice))
-            .count()
-    };
-    let rebuilt_before = rebuilds(&slots.calls());
-
-    assert!(host.set_surface(address(), true));
-    let calls = slots.calls();
-    let adopted = calls
-        .iter()
-        .rposition(|call| matches!(call, SlotCall::AdoptDevice))
-        .expect("the window's return adopted a probed device");
-    let restored = calls
-        .iter()
-        .rposition(|call| matches!(call, SlotCall::Restore(_)))
-        .expect("the window's return made its surface");
-    assert!(adopted < restored, "{calls:?}");
-    assert_eq!(rebuilds(&calls), rebuilt_before, "nothing rebuilt in place");
-    assert_eq!(hold(&host), SurfaceState::Attached);
-    assert_eq!(
-        host.placed.as_ref().expect("placed").sender.device().health,
-        DeviceHealth::Healthy
-    );
-}
-
-/// The application's retry probes only for a device the executor gave up
-/// on: one that renders is left alone, and a given-up one is replaced by
-/// the probe's device, whose adoption asks the window for a new surface.
-///
-/// Red-check: drop the probe from `retry_device` and the given-up device
-/// is never replaced; drop the factory swap from `retry_given_up` and the
-/// windows' surfaces stay on the old instance.
-/// ```diff
-/// src/app/runner/raster_host/executor_turn.rs
-/// -        let retry = device_retry::retry_given_up(&self.factory, placed, |placed, command| {
-/// -            Self::send_with_room(placed, address, command, &mut caught)
-/// -        });
-/// +        let retry = device_retry::Retry::NotGivenUp;
-/// ```
-/// ```diff
-/// src/app/runner/raster_host/device_retry.rs
-/// -            placed.surfaces = surfaces;
-/// +            let _ = surfaces;
-/// ```
-#[test]
-fn a_device_retry_replaces_only_a_given_up_device() {
-    let (mut host, slots) = host();
-    let mut scene = TestScene::new(AT);
-    assert_eq!(scene.submit(&mut host), SubmitVerdict::Presented);
-    let adoptions = || {
-        slots
-            .calls()
-            .iter()
-            .filter(|call| matches!(call, SlotCall::AdoptDevice))
-            .count()
-    };
-    let _retry = host.retry_device(address());
-    host.service(address());
-    assert_eq!(adoptions(), 0, "a device that renders is not replaced");
-
-    let factory_before = host.placed.as_ref().expect("placed").surfaces.clone();
-    give_device_up(&mut host, &slots);
-    let _retry = host.retry_device(address());
-    host.service(address());
-    assert_eq!(adoptions(), 1);
-    assert!(
-        !host
-            .placed
-            .as_ref()
-            .expect("placed")
-            .surfaces
-            .is_clone_of(&factory_before),
-        "the windows' next surfaces are made on the probe's instance"
-    );
-    assert_eq!(
-        host.placed.as_ref().expect("placed").sender.device().health,
-        DeviceHealth::Healthy
-    );
-    assert_eq!(
-        hold(&host),
-        SurfaceState::NeedsRestore,
-        "the old instance's surface went with the old device"
-    );
-}
-
-/// A retry asked again before the executor served the last one waits for
-/// it: the owner probes no second device while one it sent is unserved, and
-/// the executor adopts only the one.
-///
-/// Red-check: drop the `InFlight` answer from `retry_given_up` and the
-/// second retry probes and sends a second device.
-/// ```diff
-/// src/app/runner/raster_host/device_retry.rs
-/// -    if placed.retries_sent > retries.served {
-/// +    if placed.retries_sent > retries.served && false {
-/// ```
-#[test]
-fn a_retry_asked_again_waits_for_the_device_already_sent() {
-    let (mut host, slots) = host();
-    let mut scene = TestScene::new(AT);
-    assert_eq!(scene.submit(&mut host), SubmitVerdict::Presented);
-    give_device_up(&mut host, &slots);
-    assert_eq!(
-        host.retry_device(address()),
-        super::device_retry::Retry::Sent
-    );
-    assert_eq!(
-        host.retry_device(address()),
-        super::device_retry::Retry::InFlight
-    );
-    assert_eq!(slots.probes(), 1);
-    host.service(address());
-    let adoptions = slots
-        .calls()
-        .iter()
-        .filter(|call| matches!(call, SlotCall::AdoptDevice))
-        .count();
-    assert_eq!(adoptions, 1);
-}
-
-/// A window drawn through a slot of an inline host over scripted slots,
-/// whose device the executor gave up on and whose application was told so.
-fn window_over_a_given_up_device() -> (crate::app::ui_runtime::UiRuntime, RasterSlot, ScriptedSlots)
-{
-    let (mut ui_runtime, mut slot, slots) = window_shown();
-    // The executor gives the device up at once where it cannot rebuild; the
-    // backend then answers that it could, so the give-up is the
-    // application's to retry rather than the owner's to replace.
-    slots.disallow_device_requests();
-    slots.lose_device();
-    let _ = window_frame(&mut slot, &mut ui_runtime);
-    slots.allow_device_requests();
-    let _ = window_frame(&mut slot, &mut ui_runtime);
-    assert!(matches!(slot.device, DeviceHealth::GivenUp { .. }));
-    assert!(
-        ui_runtime
-            .primary_device_recovery()
-            .is_some_and(flui_runtime::frame_failure::DeviceRecovery::is_abandoned)
-    );
-    (ui_runtime, slot, slots)
-}
-
 /// The scene version `ui_runtime`'s window holds.
 fn held_version(ui_runtime: &crate::app::ui_runtime::UiRuntime) -> flui_layer::SceneVersionId {
     ui_runtime
@@ -1524,60 +1332,6 @@ fn a_refused_window_costs_no_texture_frame() {
     }
 }
 
-/// A retry whose probe answers no device, or whose device's adoption
-/// panics, tells the application the device is given up again, and the
-/// window's next frames probe nothing until the application asks once
-/// more; a probe that answers then is adopted.
-///
-/// Red-check: drop the re-noted `Abandoned` from `RasterSlot::pump`, or the
-/// unadopted answer from `retry_given_up`, and every frame probes again.
-/// ```diff
-/// src/app/runner/raster_host/raster_slot.rs
-/// -            ui_runtime.note_primary_device_recovery(Some(
-/// -                flui_runtime::frame_failure::DeviceRecovery::Abandoned { attempts },
-/// -            ));
-/// +            let _ = attempts;
-/// ```
-/// ```diff
-/// src/app/runner/raster_host/device_retry.rs
-/// -    if unadopted {
-/// +    if unadopted && false {
-/// ```
-#[test]
-fn a_retry_that_brings_no_device_gives_the_device_up_again() {
-    for adoption_panics in [false, true] {
-        let (mut ui_runtime, mut slot, slots) = window_over_a_given_up_device();
-        assert!(ui_runtime.retry_render_device());
-        if adoption_panics {
-            slots.script_rebuild(ScriptedAnswer::Panic);
-        } else {
-            slots.refuse_next_probe();
-        }
-        // A refused probe is answered by the frame that probes; a panicked
-        // adoption by the next, which reads the retry served unadopted.
-        let _ = window_frame(&mut slot, &mut ui_runtime);
-        let _ = window_frame(&mut slot, &mut ui_runtime);
-        assert_eq!(slots.probes(), 1, "adoption panics: {adoption_panics}");
-        assert!(
-            ui_runtime
-                .primary_device_recovery()
-                .is_some_and(flui_runtime::frame_failure::DeviceRecovery::is_abandoned),
-            "the application is told the device is given up again \
-             (adoption panics: {adoption_panics})"
-        );
-        let _ = window_frame(&mut slot, &mut ui_runtime);
-        assert_eq!(
-            slots.probes(),
-            1,
-            "no frame probes until the application asks (adoption panics: {adoption_panics})"
-        );
-
-        assert!(ui_runtime.retry_render_device());
-        let _ = window_frame(&mut slot, &mut ui_runtime);
-        assert_eq!(slots.probes(), 2);
-        assert_eq!(slot.device, DeviceHealth::Healthy);
-    }
-}
 /// A surface owed to a window whose pace has run out is made by the wake
 /// the pace's deadline schedules, with no frame to draw: the attempt moves
 /// the deadline on, so a refusing backend never hands the loop a deadline
@@ -1806,8 +1560,8 @@ fn fill_the_lifecycle_queue(host: &mut RasterHost) {
 
 /// What the owner changes and the full lifecycle queue refuses is sent
 /// again once a turn has made room, since nothing asks for it again: a
-/// release before the native window goes, and a device retry when the
-/// window comes back.
+/// release before the native window goes, and the device a try brought for a
+/// given-up one.
 ///
 /// Red-check: send each once (`send_with_room` answering the first
 /// refusal) and the slot keeps its surface, and the given-up device is not
@@ -1829,23 +1583,24 @@ fn what_the_full_queue_refused_is_sent_again() {
     assert!(!host.set_surface(address(), false));
     assert_eq!(hold(&host), SurfaceState::Released);
 
-    // A device retry when the window comes back.
+    // The device a try brought.
     let (mut host, slots) = self::host();
     let mut scene = TestScene::new(AT);
     assert_eq!(scene.submit(&mut host), SubmitVerdict::Presented);
     slots.disallow_device_requests();
     slots.lose_device();
     host.service(address());
-    let _ = host.set_surface(address(), false);
-    let _ = host
-        .placed
-        .as_ref()
-        .expect("placed")
-        .sender
-        .take_device_failure();
     slots.allow_device_requests();
+    host.user_acted();
+    let now = web_time::Instant::now();
+    host.before_frame(address(), now, SurfaceWants::default(), false);
+    let answered_by = std::time::Instant::now() + THREAD_WAIT;
+    while host.frame_deadline(address(), now).is_none() {
+        assert!(std::time::Instant::now() < answered_by, "no answer came");
+        std::thread::yield_now();
+    }
     fill_the_lifecycle_queue(&mut host);
-    let _ = host.set_surface(address(), true);
+    host.before_frame(address(), now, SurfaceWants::default(), false);
     assert_eq!(
         host.placed.as_ref().expect("placed").sender.device().health,
         DeviceHealth::Healthy,
@@ -1869,8 +1624,8 @@ fn what_the_full_queue_refused_is_sent_again() {
 /// ```
 /// ```diff
 /// src/app/runner/raster_host/raster_slot.rs
-/// -            .try_read(|host| host.window_deadline(address))
-/// +            .try_read(|host| host.wake_deadline(|_, at| Some(at)))
+/// -                    host.frame_deadline(address, now),
+/// +                    host.wake_deadline(|_, at| Some(at)),
 /// ```
 #[test]
 fn a_surface_deadline_is_only_its_own_windows() {

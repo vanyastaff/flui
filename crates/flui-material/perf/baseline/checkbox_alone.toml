@@ -2,8 +2,8 @@
 # counts, not timings.
 
 [checkbox_alone]
-allocations = 59
-bytes = 7468
-elements = 4
+allocations = 56
+bytes = 6771
+elements = 3
 reallocations = 1
-render_nodes = 2
+render_nodes = 1

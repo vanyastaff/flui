@@ -802,3 +802,35 @@ pub(crate) fn glass_on_a_plane_drawn_in_parts_takes_them_all() {
     let damage = shown(owner.patch_damage());
     assert!(covered(&damage, all), "under the glass: {damage:?}");
 }
+
+/// One part of a plane is cut to a box, and another shows all of it: a change past the box shows.
+pub(crate) fn a_plane_with_a_whole_part_is_drawn_anew_as_a_whole() {
+    let half = Path::rectangle(Rect::from_ltrb(200.0, 100.0, 300.0, 400.0));
+    let cut = PlanePart::new(0, vec![ClipPathLayer::hard_edge(half.clone())]);
+    let no_clip = ClipPathLayer::new(half, Clip::None);
+    for clips in [vec![], vec![no_clip]] {
+        let plane = CrossingLayer::plane(vec![cut.clone(), PlanePart::new(1, clips)]);
+        let around = [
+            Effect::from(CrossingLayer::space()),
+            Effect::from(plane),
+            at_rest(Matrix4::translation(300.0, 200.0, 0.0)),
+            at_rest(turned(0.3, 500.0)),
+        ];
+        let mut owner = SceneOwner::new();
+        let root = owner.current().root();
+        for _ in 0..2 {
+            let mut writer = owner.writer();
+            let version = writer.next_content_version().expect("a version");
+            let mut content = BoundaryContent::builder();
+            for (index, effect) in around.iter().enumerate() {
+                content.push_effect(effect.clone(), RenderId::new(index + 1), 0);
+            }
+            content.chunk(chunk(200, version, Rect::from_ltrb(40.0, 0.0, 80.0, 40.0)));
+            writer.push(publish(root, content.finish()));
+            owner.apply(SURFACE).expect("a plane");
+        }
+        let damage = shown(owner.patch_damage());
+        let past_the_cut = covering(345.0, 210.0, 365.0, 230.0);
+        assert!(covered(&damage, past_the_cut), "{damage:?}");
+    }
+}

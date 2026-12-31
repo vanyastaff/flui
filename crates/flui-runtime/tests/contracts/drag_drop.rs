@@ -1585,3 +1585,54 @@ fn escape_in_hovered_sibling_window_cancels_in_window_drag() {
     );
     assert_eq!(events(&second_seen), ["enter", "left"]);
 }
+
+/// Once the window's GPU device is given up, a drag over its frozen picture is over nothing: the
+/// receiver under it leaves, the OS is told that nobody accepts, and a drop fails. The next move
+/// after the device returned finds the receiver again (ADR-0602 §4).
+#[test]
+fn a_drag_over_a_picture_without_a_device_is_over_nothing() {
+    use flui_runtime::frame_failure::DeviceRecovery;
+
+    for dropped in [false, true] {
+        let (seen, first) = receiver(Some(COPY), false);
+        let (_unused, second) = receiver(None, false);
+        let world = world(&first, &second, OsDragStart::OnLeavingWindow);
+        let recovers = |recovery| {
+            world.dispatchers[0]
+                .test_callback(
+                    Box::new(move |runtime| runtime.note_primary_device_recovery(recovery)),
+                    &Effects,
+                )
+                .expect("the owner admits the callback");
+        };
+        let hover = |x| {
+            world
+                .dnd
+                .hover(world.first.id(), Point::new(x, 10.0))
+                .expect("a session runs");
+        };
+        let accepted = || world.dnd.cached_feedback().and_then(|told| told.accept);
+        start_foreign(&world);
+        hover(10.0);
+        assert_eq!(
+            (events(&seen), accepted()),
+            (vec!["enter".into()], Some(COPY))
+        );
+
+        recovers(Some(DeviceRecovery::Abandoned { attempts: 3 }));
+        assert_eq!(events(&seen), ["enter", "left"], "at the give-up");
+        assert_eq!(accepted(), None);
+        hover(20.0);
+        assert_eq!(events(&seen), ["enter", "left"]);
+        if dropped {
+            let _ = world.dnd.drop_here();
+            assert_eq!(events(&seen), ["enter", "left"], "nobody takes the drop");
+            assert_eq!(world.dnd.open_offers(), 0, "and the source hears it ended");
+            continue;
+        }
+        recovers(None);
+        hover(30.0);
+        assert_eq!(events(&seen), ["enter", "left", "enter"]);
+        assert_eq!(accepted(), Some(COPY));
+    }
+}

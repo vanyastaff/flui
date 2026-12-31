@@ -89,7 +89,8 @@ name: Nightly platforms
 # beside ci.yml's, and the repository's 10 GB would evict the pull-request
 # entries first. A cold build is the price of a nightly run, not of a merge.
 # A red run on main keeps the "Nightly platforms are red on main" issue open,
-# and a green one closes it.
+# and a green one closes it. A test the platform table names that did not pass on its host makes a run red too
+# (tools/nightly-tests.sh).
 
 on:
   schedule:
@@ -161,7 +162,7 @@ jobs:
         uses: ./.github/actions/rust-toolchain
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-nextest@0.9
 
@@ -316,7 +317,7 @@ jobs:
         uses: ./.github/actions/rust-toolchain
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-nextest@0.9
 
@@ -385,7 +386,7 @@ jobs:
         uses: ./.github/actions/rust-toolchain
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-nextest@0.9
 
@@ -435,7 +436,7 @@ jobs:
         uses: ./.github/actions/rust-toolchain
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-nextest@0.9
 
@@ -508,7 +509,7 @@ jobs:
         uses: ./.github/actions/rust-toolchain
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-nextest@0.9
 
@@ -613,7 +614,7 @@ jobs:
           targets: aarch64-apple-ios-sim
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-nextest@0.9
 
@@ -666,7 +667,7 @@ jobs:
           targets: x86_64-linux-android
 
       - name: Install cargo-nextest and cargo-ndk
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-nextest@0.9,cargo-ndk
 
@@ -756,7 +757,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Install cargo-nextest and wasm-bindgen-cli
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-nextest@0.9,wasm-bindgen-cli@${{ steps.wasm_bindgen.outputs.version }}
 
@@ -840,7 +841,7 @@ jobs:
         uses: ./.github/actions/rust-toolchain
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-nextest@0.9
 
@@ -940,7 +941,7 @@ jobs:
         uses: ./.github/actions/rust-toolchain
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-nextest@0.9
 
@@ -963,12 +964,21 @@ jobs:
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (!inputs.lane || inputs.lane == 'all') }}
     runs-on: ubuntu-26.04
     permissions:
+      actions: read
       issues: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # A filter that leaves a test out, or a device a test does not find, keeps every lane green.
+      - name: The tests the platform table names
+        id: named
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/nightly-tests.sh
 
       - name: Keep the tracking issue
         uses: ./.github/actions/tracking-issue
@@ -977,8 +987,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
         with:
           title: Nightly platforms are red on main
-          outcome: ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && 'failure' || 'success' }}
+          outcome: ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || steps.named.outcome == 'failure') && 'failure' || 'success' }}
           body: >-
             A nightly platform run failed on main. The run names the leg (a cancelled one ran
-            out of its time) and the failing test; fix it or file it as a gap:
+            out of its time) and the failing test, and the step "The tests the platform table names" of
+            `report` those that did not pass on their host; fix it or file it as a gap:
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

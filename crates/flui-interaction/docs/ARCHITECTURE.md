@@ -508,6 +508,10 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   hears nothing. `TapDownDetails` and `TapUpDetails` name the contact, as
   `TapDetails` does, so a caller ends the press it started.
   `an_undecided_press_shows_before_its_release` pins the four orders.
+  While a member that wins on a release competes ahead of it
+  (`ArenaMembership::winning_on_release`), a tap tells nothing at that deadline
+  and waits for its win (ADR-0595), so a held press shows on the control a
+  release runs; `a_held_press_is_told_to_the_tap_a_release_would_run` pins it.
 - **A long press released past its timeout is a long press.** An Up that
   arrives after the deadline but before its poll (a stalled frame) fires the
   deadline first, so start, up and end deliver in that dispatch.

@@ -207,7 +207,7 @@ fn a_drag_that_offers_its_identity_alone_is_of_the_application() {
 #[test]
 fn the_markup_of_a_drag_says_that_it_is_utf_8() {
     let custom = TransferPayload::Custom {
-        mime: "text/html".parse().expect("a media type"),
+        mime: Mime::new("text/html"),
         bytes: b"<b>x</b>".as_slice().into(),
     };
     for payload in [TransferPayload::Html("<b>x</b>".to_owned()), custom] {
