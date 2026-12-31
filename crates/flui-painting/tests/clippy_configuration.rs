@@ -45,12 +45,6 @@ fn settings(path: &str) -> BTreeMap<String, Value> {
 
 /// Fails on an entry of the root that is missing here, on one that says something else, and on one
 /// that only this file has, unless [`DIFFERS`] names it.
-///
-/// Red-check: a ban of the root is not copied.
-/// ```diff
-/// clippy.toml
-/// -    { path = "std::thread::sleep", reason = "ADR-0634: wait for the event, on a channel or a CrossThreadCondvar with a deadline; a test asks flui_foundation::testing::eventually, or moves a virtual clock" },
-/// ```
 #[test]
 fn this_crates_configuration_is_the_roots_but_for_the_text_path() {
     let (root, own) = (settings("../../clippy.toml"), settings("clippy.toml"));
