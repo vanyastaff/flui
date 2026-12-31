@@ -365,7 +365,7 @@ fn halo_mask(
 ) -> Option<Placement> {
     let mut band = Stroke::new(halo * 2.0);
     band.join(Join::Round);
-    let around = coverage_mask(outline, scratch, &band, offset, data)?;
+    let around = coverage_mask(outline, scratch, band, offset, data)?;
     let mut inner = Vec::new();
     let within = coverage_mask(outline, scratch, Style::default(), offset, &mut inner)?;
     if within.width == 0 || within.height == 0 {

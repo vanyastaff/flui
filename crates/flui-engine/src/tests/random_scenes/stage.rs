@@ -384,7 +384,8 @@ fn draw(canvas: &mut Canvas, ink: Ink, contents: &Contents) {
             let (wide, tall) = (words.size().width + 8.0, words.size().height);
             let line = [(0.0, 0.0), (0.4, 0.5), (1.0, 0.7)]
                 .map(|(x, y)| area.min + Offset::new(x * wide, y * wide / 2.0));
-            let (street, at) = (words.along(&line, 2.0, tall / 2.0)).expect("a line longer than it");
+            let (street, at) =
+                (words.along(&line, 2.0, tall / 2.0)).expect("a line longer than it");
             canvas.draw_paragraph(&Arc::new(street.halo(1.5)), at, Color::WHITE);
             canvas.draw_paragraph(&Arc::new(street), at, color);
         }

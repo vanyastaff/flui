@@ -47,8 +47,13 @@ impl FieldSpace {
     /// The space of a glyph whose pen is at `pen`, in logical pixels, and that is turned about it:
     /// its quad is then about its own pen.
     fn turned(&self, pen: [f32; 2], turn: GlyphTurn) -> Self {
-        let [a, b, c, d] = self.linear;
-        let mapped = |x: f32, y: f32| [a.mul_add(x, c * y), b.mul_add(x, d * y)];
+        let [across_x, across_y, down_x, down_y] = self.linear;
+        let mapped = |x: f32, y: f32| {
+            [
+                across_x.mul_add(x, down_x * y),
+                across_y.mul_add(x, down_y * y),
+            ]
+        };
         let (cos, sin) = turn.cos_sin();
         let ([ax, ay], [bx, by]) = (mapped(cos, sin), mapped(-sin, cos));
         let [x, y] = mapped(pen[0] * self.texels, pen[1] * self.texels);

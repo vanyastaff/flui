@@ -925,3 +925,54 @@ pub(crate) fn the_left_stripe_covers_what_lies_left() {
         "{left} {middle} {right}"
     );
 }
+
+/// A halo is its glyph, filled, and the width asked for on every side; it has one channel where the
+/// glyph has stripes, and a picture has none.
+///
+/// Red-check: the band along the outline alone, which leaves the middle of a stem open.
+/// ```diff
+/// src/glyphs/rasterizer.rs
+/// -            *texel = (*texel).max(*covered);
+/// +            let _ = (texel, covered);
+/// ```
+#[test]
+fn a_halo_holds_its_glyph() {
+    let [face, picture] = [0xAAAA_0001, 0xAAAA_0002].map(|blob_id| FaceKey { blob_id, index: 0 });
+    let mut raster = FontRasterizer::new();
+    for (face, bytes) in [(face, ROBOTO.to_vec()), (picture, colrv1_large_font())] {
+        let registered = raster.fonts_mut().register_face(face, Arc::new(bytes));
+        registered.expect("test face registers");
+    }
+    let mut around = Synthesis::new(0, 0);
+    around.halo = 32;
+    for letter in ['O', 'l', '%'] {
+        for size in [14.0_f32, 48.0, 96.0] {
+            let width = around.halo_width(size);
+            let key = GlyphKey::new(face, glyph_id(ROBOTO, letter), size, SubpixelBin::One);
+            let glyph = raster.rasterize(key).expect("a glyph");
+            let halo = key.with_synthesis(around).with_subpixels(true);
+            let halo = raster.rasterize(halo).expect("its halo");
+            assert_eq!(halo.content(), GlyphContent::Mask);
+            let (left, up) = (glyph.left() - halo.left(), halo.top() - glyph.top());
+            for past in [left, up] {
+                assert!(
+                    (past as f32 - width).abs() <= 1.0,
+                    "{letter} at {size}: {past}"
+                );
+            }
+            let row = glyph.width() as usize;
+            for (at, covered) in glyph.data().iter().enumerate() {
+                let (x, y) = (at % row + left as usize, at / row + up as usize);
+                let by = halo.data()[y * halo.width() as usize + x];
+                assert!(by >= *covered, "{letter} at {size}: a hole at {x}, {y}");
+            }
+        }
+    }
+    let key = GlyphKey::new(picture, 1, 24.0, SubpixelBin::Zero);
+    let drawn = raster.rasterize(key).expect("a picture");
+    assert_ne!(drawn.content(), GlyphContent::Mask);
+    let none = raster
+        .rasterize(key.with_synthesis(around))
+        .expect("no halo");
+    assert_eq!((none.width(), none.height()), (0, 0));
+}

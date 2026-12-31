@@ -147,8 +147,8 @@ impl GlyphTurn {
         let middle = self.turned(rect.center().into());
         let (cos, sin) = (f64::from(self.cos.abs()), f64::from(self.sin.abs()));
         let half = Size::new(
-            (cos * rect.width() + sin * rect.height()) / 2.0,
-            (sin * rect.width() + cos * rect.height()) / 2.0,
+            (cos * rect.width()).midpoint(sin * rect.height()),
+            (sin * rect.width()).midpoint(cos * rect.height()),
         );
         Rect::from_ltrb(
             middle.dx - half.width,
