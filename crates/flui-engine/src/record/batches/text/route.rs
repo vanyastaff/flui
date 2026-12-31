@@ -6,7 +6,8 @@
 //! and a quarter-pixel bin. Anywhere else (a moving scale or rotation, a
 //! rotation, skew or non-uniform scale at rest, a projection, a device size
 //! above [`MASK_MAX_DEVICE_SIZE`]) it is the glyph's canonical distance field,
-//! one slot per glyph at [`GlyphContent::MSDF_CANONICAL_SIZE`] whatever the
+//! one slot per glyph at [`GlyphContent::MSDF_CANONICAL_SIZE`], or finer for a
+//! letter of thin strokes (ADR-0620), whatever the
 //! transform, placed by the transform's linear part at exact coordinates, but
 //! for the paragraph's top, which the device grid fits where there is one; a
 //! colour glyph of such a run on the device grid is drawn at its device size

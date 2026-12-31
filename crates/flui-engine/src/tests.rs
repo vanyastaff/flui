@@ -186,3 +186,5 @@ mod text_stripes_readback;
 mod text_zoom_readback;
 #[cfg(feature = "testing")]
 mod texture_generations;
+#[cfg(feature = "testing")]
+mod thin_letter_readback;

@@ -1625,7 +1625,7 @@ pub(crate) mod title {
                             let offset = match image.content() {
                                 GlyphContent::Mask => 0,
                                 GlyphContent::Subpixel => 1,
-                                GlyphContent::Color | GlyphContent::Msdf => 3,
+                                GlyphContent::Color | GlyphContent::Msdf(_) => 3,
                             };
                             let Some(&value) = usize::try_from(index + offset)
                                 .ok()
