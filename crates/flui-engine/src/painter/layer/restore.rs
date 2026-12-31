@@ -11,7 +11,8 @@ use super::super::{
     opacity_elision::{OpacityGroup, try_elide_opacity_segment, weigh_letters_by_tint},
 };
 use crate::record::{
-    command_ir::{DrawItem, DrawSegment, PendingOpacityLayer, RecordError},
+    budget::RecordingBudget,
+    command_ir::{DrawItem, DrawSegment, FilterOp, PendingOpacityLayer, RecordError},
     compositor::{ClosedLayer, LayerComposite, ParentRecording},
 };
 
@@ -28,6 +29,24 @@ impl LayerContent {
             [item] if self.last.is_empty() && self.last.recording_result().is_ok() => Some(item),
             _ => None,
         }
+    }
+
+    /// The one filter of a layer that holds nothing else, and the empty segment left open after it.
+    pub(in crate::painter) fn into_only_filter(
+        mut self,
+    ) -> Result<(Box<FilterOp>, Box<DrawSegment>), Self> {
+        if !matches!(self.only_item(), Some(DrawItem::Filter(_))) {
+            return Err(self);
+        }
+        let Some(DrawItem::Filter(filter)) = self.items.pop() else {
+            unreachable!("BUG: the only item is a filter");
+        };
+        Ok((filter, self.last))
+    }
+
+    /// What the layer spent, and what was refused in it.
+    pub(in crate::painter) fn budget(&self) -> &RecordingBudget {
+        &self.last.budget
     }
 
     /// Makes the one finished segment of a layer that holds nothing else its last one, and
@@ -119,7 +138,7 @@ impl FramePainter {
 
     /// Counts a restore, and answers whether it closes a layer the painter opened: not one it
     /// suppressed, whose count it takes back, nor one that is open around what records now.
-    fn count_restore(&mut self) -> bool {
+    pub(in crate::painter) fn count_restore(&mut self) -> bool {
         let floor = self.compositor.floor();
         if self.suppressed_layer_depth > floor.suppressed {
             self.suppressed_layer_depth -= 1;
@@ -170,7 +189,7 @@ impl FramePainter {
 
     /// Gives back a segment that draws nothing and what it was charged, which is the capacity it retains: whoever
     /// takes it from the pool next is charged for that again.
-    fn park_unused(&mut self, segment: Box<DrawSegment>) {
+    pub(in crate::painter) fn park_unused(&mut self, segment: Box<DrawSegment>) {
         let (bytes, elements) = segment.charged_footprint();
         self.current_segment.budget.release(bytes, elements);
         self.segment_pool.park_segment(segment);

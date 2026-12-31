@@ -13,7 +13,8 @@ use super::{
     batches::SegmentPool,
     command_ir::{
         BackdropOp, DrawItem, DrawSegment, FilterOp, Onto, PathShadowOp, PendingOpacityLayer,
-        PlacedQuads, SealedSegment, SharedTarget, ShownContent, ShownQuads, ShownShadow,
+        PictureId, PicturePart, PlacedQuads, SealedSegment, SharedTarget, ShownContent, ShownQuads,
+        ShownShadow,
     },
     filter_sheet::OpenSheet,
     layer_share::pixels_of,
@@ -70,6 +71,7 @@ pub(crate) fn place_contents(
         texels: 0.0,
         targets: SmallVec::new(),
         sharers: SmallVec::new(),
+        pictures: SmallVec::new(),
         on,
         pool,
         next,
@@ -81,6 +83,7 @@ pub(crate) fn place_contents(
             DrawItem::Segment(segment) => order.segment(segment),
             DrawItem::OpacityLayer(layer) => order.layer(at, layer),
             DrawItem::Filter(filter) => order.filter(filter),
+            DrawItem::PicturePart(part) => order.picture_part(&part),
             DrawItem::PathShadow(shadow) => order.shadow(shadow),
             DrawItem::Backdrop(pane) => order.pane(pane),
             DrawItem::Spatial(op) => order.spatial(op),
@@ -104,13 +107,21 @@ pub(crate) fn place_apart(
     next: &mut u32,
 ) -> usize {
     let after = items.split_off(held.end);
+    let mut pictures = Vec::new();
     for mut item in items.split_off(held.start) {
+        if let DrawItem::PicturePart(part) = &item {
+            let of = pictures.iter().find(|(of, _)| *of == part.of);
+            if let (Some(&(_, content)), Some(quads)) = (of, part.placed_quads(on)) {
+                items.extend(shown_alone(content, quads, pool));
+            }
+            continue;
+        }
         let quads = match &item {
             DrawItem::OpacityLayer(layer) => layer.placed_quads(on),
             DrawItem::Filter(filter) => filter.placed_quads(on),
             DrawItem::PathShadow(shadow) => shadow.placed_quads(on),
             DrawItem::Spatial(op) => op.placed_quads(on),
-            DrawItem::Segment(_) | DrawItem::Backdrop(_) => None,
+            DrawItem::Segment(_) | DrawItem::Backdrop(_) | DrawItem::PicturePart(_) => None,
         };
         let Some(quads) = quads else {
             items.push(item);
@@ -120,7 +131,10 @@ pub(crate) fn place_apart(
         *next += 1;
         match &mut item {
             DrawItem::OpacityLayer(layer) => layer.shown_as.push(content),
-            DrawItem::Filter(filter) => filter.shown_as = Some(content),
+            DrawItem::Filter(filter) => {
+                filter.shown_as = Some(content);
+                pictures.extend(filter.picture.map(|picture| (picture, content)));
+            }
             DrawItem::PathShadow(shadow) => {
                 shadow.shown_as = Some(ShownShadow {
                     content,
@@ -129,20 +143,30 @@ pub(crate) fn place_apart(
                 });
             }
             DrawItem::Spatial(op) => op.shown_as = Some(content),
-            DrawItem::Segment(_) | DrawItem::Backdrop(_) => {}
+            DrawItem::Segment(_) | DrawItem::Backdrop(_) | DrawItem::PicturePart(_) => {}
         }
         items.push(item);
-        if quads.is_empty() {
-            continue;
-        }
-        let mut segment = pool.successor(crate::record::budget::RecordingBudget::default_frame());
-        let is_shown = segment.show_contents(&[ShownQuads { content, quads }], false);
-        assert!(is_shown, "an empty segment has room for one content");
-        items.push(DrawItem::Segment(segment.seal_boxed()));
+        items.extend(shown_alone(content, quads, pool));
     }
     let end = items.len();
     items.extend(after);
     end
+}
+
+/// A segment that shows `quads` of `content` alone; `None` where there are none.
+#[cfg(all(test, feature = "testing"))]
+fn shown_alone(
+    content: ShownContent,
+    quads: PlacedQuads,
+    pool: &mut SegmentPool,
+) -> Option<DrawItem> {
+    if quads.is_empty() {
+        return None;
+    }
+    let mut segment = pool.successor(crate::record::budget::RecordingBudget::default_frame());
+    let is_shown = segment.show_contents(&[ShownQuads { content, quads }], false);
+    assert!(is_shown, "an empty segment has room for one content");
+    Some(DrawItem::Segment(segment.seal_boxed()))
 }
 
 /// How many samples the draws of a segment ask of its pass. All of a pass has as many, and none of one
@@ -173,7 +197,8 @@ impl Samples {
     }
 }
 
-/// The target of a layer that shares it, which the quads of later ones show as well.
+/// The target of a layer that shares it, which the quads of later ones show as well, or a picture that shows in
+/// parts.
 struct LayerTarget {
     content: ShownContent,
     texels: f64,
@@ -196,6 +221,8 @@ struct Order<'a> {
     /// Where each layer that shares a target stood among the items, in their order, and which of the
     /// targets it is.
     sharers: SmallVec<[(usize, usize); 1]>,
+    /// The pictures that later parts may show, and which of the targets each is.
+    pictures: SmallVec<[(PictureId, usize); 1]>,
     on: Onto,
     pool: &'a mut SegmentPool,
     next: &'a mut u32,
@@ -272,6 +299,25 @@ impl Order<'_> {
             .expect("BUG: a segment draws the quad of a layer that shares its target");
         self.pool
             .recycle_draw_items([DrawItem::OpacityLayer(layer)]);
+        self.show_again(target, quads);
+    }
+
+    /// Shows a part of a picture that an earlier filter draws. One whose filter is refused has none, and the
+    /// frame fails with it.
+    fn picture_part(&mut self, part: &PicturePart) {
+        let held = self.pictures.iter().find(|(of, _)| *of == part.of);
+        let Some(&(_, target)) = held else {
+            return;
+        };
+        match part.placed_quads(self.on) {
+            Some(quads) => self.show_again(target, quads),
+            // Replay reports the clip.
+            None => self.apart(DrawItem::PicturePart(part.clone())),
+        }
+    }
+
+    /// Shows `quads` of the content of `target`, which stands before.
+    fn show_again(&mut self, target: usize, quads: PlacedQuads) {
         if quads.is_empty() {
             return;
         }
@@ -294,11 +340,37 @@ impl Order<'_> {
             self.apart(DrawItem::Filter(filter));
             return;
         };
-        filter.color_in_its_quad(&mut quads);
+        // A filter the quad applies would be asked of each part.
+        if filter.picture.is_none() {
+            filter.color_in_its_quad(&mut quads);
+        }
         let content = self.number();
         filter.shown_as = Some(content);
         let area = |(width, height): (u32, u32)| f64::from(width) * f64::from(height);
         let texels = area(filter.makes().size());
+        let held = filter.picture.map(|picture| {
+            let target = LayerTarget {
+                content,
+                texels,
+                is_counted: !quads.is_empty(),
+            };
+            (picture, target)
+        });
+        self.filtered(filter, content, quads, texels);
+        if let Some((picture, target)) = held {
+            self.pictures.push((picture, self.targets.len()));
+            self.targets.push(target);
+        }
+    }
+
+    /// Adds `filter`, which makes `content`, to the sheet of those before it or to one it begins.
+    fn filtered(
+        &mut self,
+        mut filter: Box<FilterOp>,
+        content: ShownContent,
+        quads: PlacedQuads,
+        texels: f64,
+    ) {
         if quads.is_empty() || !filter.takes_a_sheet() {
             self.content(DrawItem::Filter(filter), content, quads, texels);
             return;

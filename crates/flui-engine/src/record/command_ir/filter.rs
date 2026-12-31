@@ -5,7 +5,7 @@ use flui_foundation::geometry::Rect;
 use flui_painting::paint::{BlurKernel, ColorMatrix};
 use smallvec::SmallVec;
 
-use super::{DrawItem, GroupClip, ScissorRect, SealedSegment, ShownContent, StageId};
+use super::{DrawItem, GroupClip, PictureId, ScissorRect, SealedSegment, ShownContent, StageId};
 use crate::record::filter_sheet::SharedPasses;
 use crate::record::resample::{Homography, ResampleFilter};
 
@@ -541,6 +541,8 @@ pub(crate) struct FilterOp {
     /// Its number where a segment draws its quad (`record::content_place`), so that its own turn draws
     /// what it makes alone.
     pub(crate) shown_as: Option<ShownContent>,
+    /// Which picture it is, where later parts of the frame show what it makes too.
+    pub(crate) picture: Option<PictureId>,
     /// How its passes are drawn with those of others (`record::filter_sheet`).
     pub(crate) shared: Option<SharedPasses>,
     /// The frame graph stages the lowering declared for this op (ADR-0429);

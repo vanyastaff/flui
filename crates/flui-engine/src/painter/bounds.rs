@@ -126,6 +126,7 @@ fn item_bounds(item: &DrawItem, reach: Reach) -> ContentBounds {
         DrawItem::Segment(seg) => segment_bounds(seg, reach),
         DrawItem::OpacityLayer(layer) => composited(layer.content, layer.composite_clip.as_ref()),
         DrawItem::Filter(op) => composited(op.output_support, op.composite_clip.as_ref()),
+        DrawItem::PicturePart(part) => composited(part.output, part.clip.as_ref()),
         DrawItem::PathShadow(op) => {
             let [sx, sy] = op.blur.lengths();
             let [dx, dy] = op.offset.map(f64::from);
@@ -238,6 +239,7 @@ pub(super) fn undamaged_geometric_bounds(
                     }
                 }
                 DrawItem::Filter(op) => composited(op.content_bounds, op.composite_clip.as_ref()),
+                DrawItem::PicturePart(part) => composited(part.content, part.clip.as_ref()),
                 other => item_bounds(other, Reach::Geometry),
             };
             acc.union(bounds)

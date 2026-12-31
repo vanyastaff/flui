@@ -3,7 +3,8 @@
 - **Status:** Implemented (2026-12-30)
 - **Date:** 2026-12-29
 - **Revised:** 2026-12-30: planes that cross or go round in a circle are drawn in parts, where the first
-  text drew them whole (§2, §4)
+  text drew them whole (§2, §4). 2026-12-31: a plane seen through a camera is one picture that its parts
+  show, where each part drew the plane again (§2, §4)
 - **Related:** [ADR-0436](ADR-0436-a-tilted-card-is-its-live-subtree-under-a-perspective-transform-and-a-scene-view-picks-meshes-by-raycast.md)
   (one tilted card), [ADR-0437](ADR-0437-a-transform-layer-with-a-perspective-row-draws-its-subtree-offscreen-and-composites-it-through-a-per-fragment-projective-resample.md)
   (each transform layer flattens, which this record keeps), [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
@@ -83,7 +84,7 @@ is drawn first, then that plane whole, then what is nearer, each side in its own
 The line of a cut is where the two depths are equal, which after the division is a straight line of the
 screen. No other plane is cut, and one box that only leans past another is not either. A circle of more
 than six is not cut but broken, its farthest drawn first and whole, until six are left: each cut may part
-all the others, and each part costs a drawing. Two that cross take three parts, three up to ten, and six up
+all the others, and each part costs a quad and a clip of its own. Two that cross take three parts, three up to ten, and six up
 to about sixty; eight took over a hundred.
 
 The parts of one plane meet without a gap. Away from the plane that cuts, both sides of the line take
@@ -114,11 +115,17 @@ children before any pose.
 A node of the scene has one place (ADR-0304), and a plane is a node behind its repaint boundary. So a
 plane that shows in parts is not slotted for each. `CrossingLayer` holds the space, and in it each plane
 once, with its parts: the clips of each and its place among the parts of all. The raster side draws the
-parts by those places, and records the plane again for each. Damage, coordinates, followers and semantics
+parts by those places. Damage, coordinates, followers and semantics
 read the plane whole, which is more than any part shows and needs no rule of its own. A changed part changes
 the layer of its plane, whose whole extent is then drawn again. A space in which nothing is cut holds no such
 layer. What reads one plane against another reads whole ones in the order of their first parts, and may be
 wrong at a cut: the contrast audit, two native views, and grouped glass (`docs/gaps.md`).
+
+A plane seen through a camera is a picture before it is composited (ADR-0437), and that picture is drawn once.
+The first part that shows draws it, and each later one shows it again by a quad under the clips of that part.
+A plane under no camera is no picture: its draws go straight into the pass of the page, at full sharpness and
+with stripes of subpixels in its text. A picture of it would take a pass and lose both, so it is recorded for
+each of its parts. So is a plane that is composited in two halves around a native view (ADR-0577 §2).
 
 A second parent for a node was the other way. The chain from a node to the surface, on which damage, the
 cull and followers rest, would become a set of chains. Drawing each plane once, clipped to where it is the
@@ -128,8 +135,9 @@ nearest, takes one drawing for each and loses what shows through a translucent p
 
 - Good, because a coordinate, a semantics rect and the damage follow with no rule for this box.
 - Good, because each pixel shows the planes in their depth, up to six in one circle.
-- Bad, because a plane is recorded and drawn again for each of its parts: two that cross take three
-  drawings. One picture composited in parts would take one (`docs/gaps.md`).
+- Good, because the text and the passes of a plane under a camera do not grow with the parts it shows in.
+- Bad, because a part whose cut no clip slot tells takes a coverage mask, drawn anew while the space turns, and
+  a plane under no camera is recorded again for each of its parts (`docs/gaps.md`).
 - Bad, because a plane is a picture under a projective resample, as every tilted card is (ADR-0437).
 - Neutral, because the order of the tree, and with it of focus and of what a screen reader reads,
   stays that of the list. A side turned away stays mounted, and the application keeps the keyboard off it
@@ -145,6 +153,8 @@ nearest, takes one drawing for each and loses what shows through a translucent p
 - `flui`'s `golden` target, `crossing_planes_readback`: each pixel of two that cross and of three woven,
   opaque and translucent, is what the poses say, and a window whose planes come to cross and part again is the
   scene drawn whole.
+- `flui-engine`'s `plane_parts_readback`: planes that cross at random look as they do with each part drawn as a
+  plane of its own, and more parts take no more passes besides those of their masks.
 - `flui-widgets` `space_3d::a_turn_of_a_space_paints_nothing_on_its_planes`.
 
 ## Pros and cons of the options

@@ -81,17 +81,18 @@ impl CrossingLayer {
         self.0.as_deref().unwrap_or_default()
     }
 
-    /// The box over what the clips leave of a plane that is drawn in parts; `None` where none of them
-    /// is cut.
-    pub(crate) fn over_its_parts(&self) -> Option<Rect<f64>> {
+    /// The box over what the clips leave of a plane that is drawn in parts; `None` where one of them
+    /// is not cut, or there is none.
+    #[must_use]
+    pub fn over_its_parts(&self) -> Option<Rect<f64>> {
         let left = |part: &PlanePart| {
             (part.clips.iter())
                 .map(ClipPathLayer::bounds)
                 .reduce(|left, clip| left.intersect(&clip).unwrap_or(Rect::ZERO))
         };
-        (self.parts().iter())
-            .filter_map(left)
-            .reduce(|over, part| over.union(&part))
+        let mut boxes = self.parts().iter().map(left);
+        let first = boxes.next()??;
+        boxes.try_fold(first, |over, part| Some(over.union(&part?)))
     }
 
     /// The same, with every clip moved by `offset`.

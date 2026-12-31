@@ -207,6 +207,9 @@ impl GpuReplay {
                 self.replay_spatial(op, prepared, ctx, target)
             }
             DrawItem::Filter(op) => self.replay_filter(op, &items[index..], ctx),
+            DrawItem::PicturePart(part) => Err(crate::record::command_ir::GroupClip::refusal(
+                part.clip.as_ref(),
+            )),
         }
     }
 }
@@ -231,7 +234,7 @@ impl ItemGroup {
             DrawItem::OpacityLayer(layer) => Self::Layer(layer.blend),
             DrawItem::PathShadow(_) => Self::PathShadow,
             DrawItem::Spatial(_) => Self::Scene3d,
-            DrawItem::Filter(_) => Self::Filter,
+            DrawItem::Filter(_) | DrawItem::PicturePart(_) => Self::Filter,
         }
     }
 }
