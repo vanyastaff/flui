@@ -163,7 +163,7 @@ impl PipelineOwner {
         point: flui_foundation::geometry::Point,
         ancestor: Option<RenderId>,
     ) -> Option<flui_foundation::geometry::Point> {
-        let ancestor = ancestor.or(self.root_id)?;
+        let ancestor = ancestor.or(self.root_id())?;
         let transform = self.transform_to(id, ancestor)?;
         let (x, y) = transform.transform_point(point.x, point.y);
         Some(flui_foundation::geometry::Point::new(x, y))
@@ -188,7 +188,7 @@ impl PipelineOwner {
         point: flui_foundation::geometry::Point,
         ancestor: Option<RenderId>,
     ) -> Option<flui_foundation::geometry::Point> {
-        let ancestor = ancestor.or(self.root_id)?;
+        let ancestor = ancestor.or(self.root_id())?;
         let inverse = self.transform_to(id, ancestor)?.try_inverse()?;
         let (x, y) = inverse.unproject_to_plane(point.x, point.y)?;
         Some(flui_foundation::geometry::Point::new(x, y))

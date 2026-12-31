@@ -240,7 +240,7 @@ impl BlockCache {
 
 #[cfg(test)]
 mod tests {
-    use flui_foundation::generation::Generation;
+    use flui_foundation::generation::Count;
     use flui_foundation::geometry::{Point, Rect};
 
     use super::*;
@@ -251,7 +251,7 @@ mod tests {
     const WINDOW: Cull = Cull::To(Rect::from_min_max(Point::ZERO, Point::new(100.0, 50.0)));
 
     fn parent() -> RenderId {
-        RenderId::new_gen(3, Generation::FIRST)
+        RenderId::fixture(3, Count::FIRST)
     }
 
     /// A row 100 units wide and 20 tall at `top`.

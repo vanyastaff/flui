@@ -39,11 +39,11 @@ impl PipelineOwner {
         let mut at = node;
         loop {
             if self.render_tree.get(at)?.popup().is_some() {
-                return self.transform_to(at, self.root_id?);
+                return self.transform_to(at, self.root_id()?);
             }
             match self.render_tree.parent(at) {
                 Some(parent) => at = parent,
-                None => return (self.root_id == Some(at)).then_some(Matrix4::IDENTITY),
+                None => return (self.root_id() == Some(at)).then_some(Matrix4::IDENTITY),
             }
         }
     }
@@ -110,7 +110,7 @@ impl PipelineOwner {
 
     /// The newest popup page shown at `position`, and its corner in the window.
     fn page_at(&self, position: Offset) -> Option<(RenderId, Offset)> {
-        let root = self.root_id?;
+        let root = self.root_id?.id();
         self.popups.iter().rev().find_map(|&page| {
             let node = self.render_tree.get(page)?;
             let size = node.laid_out_size()?;
@@ -130,7 +130,7 @@ impl PipelineOwner {
         while let Some(parent) = self.render_tree.parent(top) {
             top = parent;
         }
-        self.root_id == Some(top)
+        self.root_id() == Some(top)
     }
 }
 

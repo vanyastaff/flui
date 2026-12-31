@@ -89,6 +89,7 @@ mod presentation_forest;
 mod presentation_scene;
 pub mod pump;
 mod recording_wire;
+mod render_owners;
 pub mod renderer_binding;
 mod runtime_services;
 mod semantics_host;

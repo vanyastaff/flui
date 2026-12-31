@@ -157,14 +157,16 @@ impl UiRuntime {
     /// `RenderView` and first frame would disagree with its OWN window's
     /// actual scale — silently defaulting to `1.0` regardless of what
     /// the window's snapshot actually reports.
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// [`RefusedAssembly`](super::RefusedAssembly) with the window when the render id
+    /// domain's table leased the presentation's owner no seal (ADR-0565 §3).
     pub fn assemble_presentation(
         &self,
         window: impl Into<PresentationWindow>,
-    ) -> PresentationState {
-        self.presentation_factory()
-            .assemble(window.into())
-            .unwrap_or_else(|_| unreachable!("BUG: a borrowed UI runtime owns its scheduler"))
+    ) -> Result<PresentationState, super::RefusedAssembly> {
+        self.presentation_factory().assemble(window.into())
     }
 
     /// Install an already-[`assembled`](Self::assemble_presentation)
@@ -315,7 +317,9 @@ impl UiRuntime {
     pub(crate) fn install_second_presentation_for_test(&mut self) -> PresentationId {
         let window: Rc<dyn flui_platform::PlatformWindow> =
             Rc::new(flui_platform::testing::MockWindow::new().focused(false));
-        let presentation = self.assemble_presentation(window);
+        let presentation = self
+            .assemble_presentation(window)
+            .expect("the presentation is assembled");
         self.install_presentation(presentation)
     }
 

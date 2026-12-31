@@ -150,6 +150,23 @@ fn the_peak_of_a_window_is_what_it_held_at_once_above_its_start() {
     assert_eq!(none, 0, "a window that holds nothing reports zero");
 }
 
+#[test]
+fn a_seal_lease_asks_nothing_of_the_heap() {
+    use flui_foundation::generation::SealPool;
+    use flui_foundation::markers::Render;
+    static TABLE: SealPool<Render> = SealPool::new();
+    let (counts, ()) = HeapCounts::during(|| {
+        let lease = black_box(TABLE.lease().expect("a fresh table has a free seal"));
+        drop(lease);
+        let again = black_box(TABLE.lease().expect("the seal came back"));
+        drop(again);
+    });
+    assert_eq!(
+        counts.allocations, 0,
+        "a lease and its return allocate nothing"
+    );
+}
+
 /// Fails where the values that left a tree wait in one buffer that doubles, or where an emptied
 /// queue keeps the room of the removal that filled it.
 #[test]

@@ -20,7 +20,7 @@ use flui_foundation::geometry::{Axis, AxisDirection};
 use flui_foundation::inspect::{
     Fields, Inspect, InspectId, InspectTree, Link, Links, NodeView, Shared, ToValue, Value,
 };
-use flui_foundation::{SemanticsId, TextDirection};
+use flui_foundation::{RenderId, SemanticsId, TextDirection};
 
 use crate::attributes::{RareAttributes, SemanticsAttributes};
 use crate::collection::Collection;
@@ -53,7 +53,7 @@ impl Inspect for SemanticsConfiguration {
                 name: "Authored",
             },
             SemanticsIndexOrigin::Collection(host) => {
-                Value::Shared(Shared::minted("SemanticsCollection", host.as_u64()))
+                Value::Shared(Shared::minted("SemanticsCollection", host.name().as_u64()))
             }
         });
         out.field("index_origin", &index_origin)
@@ -461,7 +461,7 @@ impl InspectTree for SemanticsTree {
             // `facts` says where it lies in the window.
             rect: None,
             links: Links {
-                render: node.source_render_id(),
+                render: node.source_render_id().map(RenderId::name),
                 semantics: Some(id),
                 ..Links::default()
             },

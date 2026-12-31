@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+  --> tests/ui/a_plain_release_does_not_commit_into_a_sealed_ledger.rs:11:19
+   |
+11 |     sealed.commit(step);
+   |            ------ ^^^^ expected `SealedRelease`, found `Release`
+   |            |
+   |            arguments to this method are incorrect
+   |
+note: method defined here
+  --> src/generation/sealed.rs
+   |
+   | impl<T: SealedDomain> SealedGenSlots<T> {
+...
+   |     pub fn commit(&mut self, release: SealedRelease) {
+   |            ^^^^^^

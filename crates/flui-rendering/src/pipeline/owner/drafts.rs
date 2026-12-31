@@ -40,7 +40,7 @@ pub(super) fn hand_over(owner: &mut impl Lend) {
         let verdict = failure.contain(|| draft.decide()).unwrap_or_else(|| {
             failure.contain(|| {
                 tracing::error!(
-                    id = id.as_u64(),
+                    id = %id,
                     "whoever decides on what the layout of a render object proposed panicked"
                 );
             });
@@ -66,7 +66,7 @@ pub(super) fn hand_over(owner: &mut impl Lend) {
             Rerun::Spent => {
                 failure.contain(|| {
                     tracing::warn!(
-                        id = id.as_u64(),
+                        id = %id,
                         "a render object asked for a layout of itself in too many frames running; \
                          it waits for a change from outside"
                     );
@@ -117,7 +117,7 @@ impl PipelineOwner {
             }
             (id, node) = (parent_id, parent);
         }
-        self.root_id == Some(id)
+        self.root_id.map(crate::storage::Held::id) == Some(id)
     }
 
     fn take_draft(&mut self, id: RenderId, epoch: AttachmentEpoch) -> Option<DueDraft> {

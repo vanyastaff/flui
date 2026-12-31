@@ -9,6 +9,9 @@ error[E0277]: `*const ()` cannot be sent between threads safely
    = help: within `Model<Form>`, the trait `Send` is not implemented for `*const ()`
 note: required because it appears within the type `PhantomData<*const ()>`
   --> $RUST/core/src/marker.rs
+   |
+   | pub struct PhantomData<T: PointeeSized>;
+   |            ^^^^^^^^^^^
 note: required because it appears within the type `Model<Form>`
   --> $WORKSPACE/crates/flui-foundation/src/read_scope/model.rs
    |
@@ -31,6 +34,9 @@ error[E0277]: `*const ()` cannot be sent between threads safely
    = help: within `flui_view::Field<Form, String>`, the trait `Send` is not implemented for `*const ()`
 note: required because it appears within the type `PhantomData<*const ()>`
   --> $RUST/core/src/marker.rs
+   |
+   | pub struct PhantomData<T: PointeeSized>;
+   |            ^^^^^^^^^^^
 note: required because it appears within the type `Model<Form>`
   --> $WORKSPACE/crates/flui-foundation/src/read_scope/model.rs
    |
@@ -58,6 +64,9 @@ error[E0277]: `*const ()` cannot be sent between threads safely
    = help: within `ReadSignal<String>`, the trait `Send` is not implemented for `*const ()`
 note: required because it appears within the type `PhantomData<*const ()>`
   --> $RUST/core/src/marker.rs
+   |
+   | pub struct PhantomData<T: PointeeSized>;
+   |            ^^^^^^^^^^^
 note: required because it appears within the type `ReadSignal<String>`
   --> $WORKSPACE/crates/flui-foundation/src/read_scope/model.rs
    |

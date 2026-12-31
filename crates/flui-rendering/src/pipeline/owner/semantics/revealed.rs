@@ -87,7 +87,7 @@ impl PipelineOwner {
             std::iter::successors(Some(id), |&id| tree.parent(id)).collect();
         path.reverse();
         // A detached subtree is on no surface.
-        if path.first().copied() != self.root_id {
+        if path.first().copied() != self.root_id.map(crate::storage::Held::id) {
             return None;
         }
         let mut transform = Matrix4::IDENTITY;

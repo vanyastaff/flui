@@ -463,9 +463,9 @@ mod tests {
             &Paint::fill(Color::rgb(shade, 0, 0)),
         );
         LayerNode::new(Layer::Picture(PictureLayer::new(canvas.finish()))).with_render(
-            flui_foundation::RenderId::new_gen(
+            flui_foundation::RenderId::fixture(
                 u32::from(shade),
-                flui_foundation::generation::Generation::FIRST,
+                flui_foundation::generation::Count::FIRST,
             ),
         )
     }

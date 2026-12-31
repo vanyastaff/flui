@@ -193,7 +193,7 @@ fn largest<T>(terms: &[T], size: impl Fn(&T) -> f64) -> impl Iterator<Item = &T>
 pub(super) fn part_of(pipeline: &PipelineOwner, id: RenderId) -> LayoutPart {
     let node = pipeline.render_tree().get(id);
     let mut part = LayoutPart::new(
-        handle_of(flui_foundation::inspect::Link::Render(id)),
+        handle_of(flui_foundation::inspect::Link::Render(id.name())),
         node.map_or("<gone>", |node| node.kind()),
     );
     part.made_at = node

@@ -78,7 +78,7 @@ impl CaughtPaints {
         if owner.paint_poison.contains(id) {
             tracing::debug!(
                 render_object,
-                id = id.as_u64(),
+                id = %id,
                 %site,
                 "a poisoned render object's paint panicked again; its box stays filled"
             );

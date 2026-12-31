@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use flui_foundation::RenderId;
-use flui_foundation::generation::Generation;
+use flui_foundation::generation::Count;
 use flui_foundation::inspect::{
     Fields, INSPECT_FAILED, Inspect, InspectId, InspectTree, Level, Link, Links, NodeView, Rgba,
     Shared, Untyped, Value,
@@ -13,7 +13,7 @@ use flui_foundation::inspect::{
 use flui_foundation::testing::seam::{Kept, Names, Record};
 
 fn render(slot: u32) -> RenderId {
-    RenderId::new_gen(slot, Generation::FIRST)
+    RenderId::fixture(slot, Count::FIRST)
 }
 
 /// A node that writes the fields its test gives it.
@@ -54,7 +54,7 @@ struct Tree<N = Node>(Vec<(N, Vec<u32>)>);
 impl<N> Tree<N> {
     fn held(&self, id: InspectId) -> Option<&(N, Vec<u32>)> {
         match id.link() {
-            Link::Render(id) => self.0.get(id.index() as usize),
+            Link::Render(name) => self.0.get(name.slot() as usize),
             _ => None,
         }
     }
@@ -83,8 +83,8 @@ impl<N: Inspect> InspectTree for Tree<N> {
     }
 
     fn facts(&self, id: InspectId, out: &mut Fields<'_>) {
-        if let Link::Render(id) = id.link() {
-            out.field("slot", &id.index());
+        if let Link::Render(name) = id.link() {
+            out.field("slot", &name.slot());
             out.field("owed", &true);
         }
     }

@@ -1,0 +1,109 @@
+error[E0599]: the method `as_u64` exists for struct `GenId<flui_foundation::markers::Render>`, but its trait bounds were not satisfied
+ --> tests/ui/a_sealed_id_has_no_packed_value.rs:9:16
+  |
+9 |     let _ = id.as_u64();
+  |                ^^^^^^ method cannot be called on `GenId<flui_foundation::markers::Render>` due to unsatisfied trait bounds
+  |
+ ::: src/id.rs
+  |
+  |                 pub enum $gmarker {}
+  |                 -------------------- doesn't satisfy `<_ as GenDomain>::Key = PlainKey`
+  |
+  = note: the following trait bounds were not satisfied:
+          `<flui_foundation::markers::Render as GenDomain>::Key = PlainKey`
+
+error[E0599]: the associated function or constant `from_u64` exists for struct `GenId<flui_foundation::markers::Render>`, but its trait bounds were not satisfied
+  --> tests/ui/a_sealed_id_has_no_packed_value.rs:10:23
+   |
+10 |     let _ = RenderId::from_u64(1 << 32);
+   |                       ^^^^^^^^ associated function or constant cannot be called on `GenId<flui_foundation::markers::Render>` due to unsatisfied trait bounds
+   |
+  ::: src/id.rs
+   |
+   |                 pub enum $gmarker {}
+   |                 -------------------- doesn't satisfy `<_ as GenDomain>::Key = PlainKey`
+   |
+note: if you're trying to build a new `GenId<flui_foundation::markers::Render>` consider using one of the following associated functions:
+      GenId::<T>::new
+      GenId::<T>::fixture
+  --> src/id.rs
+   |
+   |     pub fn new(n: usize) -> Self {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+   |     pub fn fixture(slot: u32, count: Count) -> Self {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: the following trait bounds were not satisfied:
+           `<flui_foundation::markers::Render as GenDomain>::Key = PlainKey`
+
+error[E0599]: the method `generation` exists for struct `GenId<flui_foundation::markers::Render>`, but its trait bounds were not satisfied
+  --> tests/ui/a_sealed_id_has_no_packed_value.rs:11:16
+   |
+11 |     let _ = id.generation();
+   |                ^^^^^^^^^^ method cannot be called on `GenId<flui_foundation::markers::Render>` due to unsatisfied trait bounds
+   |
+  ::: src/id.rs
+   |
+   |                 pub enum $gmarker {}
+   |                 -------------------- doesn't satisfy `<_ as GenDomain>::Key = PlainKey`
+   |
+   = note: the following trait bounds were not satisfied:
+           `<flui_foundation::markers::Render as GenDomain>::Key = PlainKey`
+
+error[E0599]: the associated function or constant `new_gen` exists for struct `GenId<flui_foundation::markers::Render>`, but its trait bounds were not satisfied
+  --> tests/ui/a_sealed_id_has_no_packed_value.rs:12:23
+   |
+12 |     let _ = RenderId::new_gen(0, Generation::FIRST);
+   |                       ^^^^^^^ associated function or constant cannot be called on `GenId<flui_foundation::markers::Render>` due to unsatisfied trait bounds
+   |
+  ::: src/id.rs
+   |
+   |                 pub enum $gmarker {}
+   |                 -------------------- doesn't satisfy `<_ as GenDomain>::Key = PlainKey`
+   |
+note: if you're trying to build a new `GenId<flui_foundation::markers::Render>` consider using one of the following associated functions:
+      GenId::<T>::new
+      GenId::<T>::fixture
+  --> src/id.rs
+   |
+   |     pub fn new(n: usize) -> Self {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+   |     pub fn fixture(slot: u32, count: Count) -> Self {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: the following trait bounds were not satisfied:
+           `<flui_foundation::markers::Render as GenDomain>::Key = PlainKey`
+
+error[E0277]: the trait bound `u64: From<ArenaSeal>` is not satisfied
+  --> tests/ui/a_sealed_id_has_no_packed_value.rs:14:13
+   |
+14 |     let _ = u64::from(seal);
+   |             ^^^ the trait `From<ArenaSeal>` is not implemented for `u64`
+   |
+   = help: `u64` implements trait `From<T>`:
+             From<bool>
+             From<char>
+             From<std::ascii::Char>
+             From<u16>
+             From<u32>
+             From<u8>
+
+error[E0277]: the trait bound `u64: From<SealedCount>` is not satisfied
+  --> tests/ui/a_sealed_id_has_no_packed_value.rs:15:13
+   |
+15 |     let _ = u64::from(id.sealed_count());
+   |             ^^^ the trait `From<SealedCount>` is not implemented for `u64`
+   |
+   = help: `u64` implements trait `From<T>`:
+             From<bool>
+             From<char>
+             From<std::ascii::Char>
+             From<u16>
+             From<u32>
+             From<u8>
+
+error[E0605]: non-primitive cast: `SealedCount` as `u64`
+  --> tests/ui/a_sealed_id_has_no_packed_value.rs:16:13
+   |
+16 |     let _ = id.sealed_count() as u64;
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^ an `as` expression can only be used to convert between primitive types or to coerce to a specific trait object

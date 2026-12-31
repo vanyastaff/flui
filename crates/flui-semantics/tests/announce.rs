@@ -13,12 +13,12 @@ use flui_semantics::{
 use std::cell::RefCell;
 
 fn root() -> SemanticsNode {
-    let mut node = SemanticsNode::new().with_source_render_id(RenderId::new_gen(
+    let mut node = SemanticsNode::new().with_source_render_id(RenderId::fixture(
         0,
-        flui_foundation::generation::Generation::try_from(
-            core::num::NonZeroU32::new(7).expect("fixture generation is non-zero"),
+        flui_foundation::generation::Count::try_from(
+            core::num::NonZeroU32::new(7).expect("a fixture count is non-zero"),
         )
-        .expect("a fixture generation leaves the reserved bit clear"),
+        .expect("a fixture count is within its width"),
     ));
     node.config_mut().set_label("Window");
     node
@@ -406,12 +406,12 @@ fn a_root_that_clips_its_content_keeps_both_announcers() {
     let announcements = announcements();
     let (mut owner, received, _) = owner_with(&announcements);
     let root = owner.root().expect("the owner is rooted");
-    let mut content = SemanticsNode::new().with_source_render_id(RenderId::new_gen(
+    let mut content = SemanticsNode::new().with_source_render_id(RenderId::fixture(
         1,
-        flui_foundation::generation::Generation::try_from(
-            core::num::NonZeroU32::new(7).expect("fixture generation is non-zero"),
+        flui_foundation::generation::Count::try_from(
+            core::num::NonZeroU32::new(7).expect("a fixture count is non-zero"),
         )
-        .expect("a fixture generation leaves the reserved bit clear"),
+        .expect("a fixture count is within its width"),
     ));
     content.config_mut().set_label("Content");
     content.set_rect(Rect::from_ltwh(0.0, 0.0, 100.0, 100.0));

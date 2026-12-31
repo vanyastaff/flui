@@ -16,7 +16,7 @@
 
 use std::marker::PhantomData;
 
-use crate::id::{ElementId, GenId, Marker};
+use crate::id::{ElementId, GenDomain, GenId};
 
 /// A generational key whose slot index can address a dense side table.
 ///
@@ -27,7 +27,7 @@ pub trait SlotKey: Copy + Eq {
     fn slot(self) -> usize;
 }
 
-impl<T: Marker> SlotKey for GenId<T> {
+impl<T: GenDomain> SlotKey for GenId<T> {
     #[inline]
     fn slot(self) -> usize {
         self.index() as usize

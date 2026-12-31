@@ -44,6 +44,10 @@ a defect rather than hold one, start from [instruments](instruments.md).
 - **A finding of the audit at a test's end is mended.** A test that breaks a rule on purpose says so with
   `Tester::expect_finding(rule, reason)`, which fails once the rule holds again.
 - **Tests are cited by name** in documents and ADRs: `rg` a name before renaming it.
+- **A bench whose input holds a render owner names a batch below 4 095 inputs**
+  (`BatchSize::NumIterations` or `PerIteration`): at most 4 095 owners live at once (ADR-0565 §3),
+  and `SmallInput` keeps a tenth of a fast round alive. No CI job runs a bench, so the testing
+  constructor's panic at its first run is what says so.
 - **A readback distinguishes fixed from broken:** pick samples the bug changes. `flui-engine`'s
   goldens run at `--test-threads 1`.
 - **A flaky test** usually touches process-global state (`flui-log`'s subscriber,

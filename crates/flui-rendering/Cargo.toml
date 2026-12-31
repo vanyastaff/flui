@@ -200,6 +200,9 @@ serde = ["dep:serde", "flui-painting/serde"]
 # Forwards to `flui-layer/testing` so the layer-tree walkers (`structure`,
 # `first_picture_bounds`, diagnostics dump) are reused rather than duplicated,
 # and to `flui-foundation/testing` for the writer `testing::seam` prints with.
+# It also gates the test constructors of an owner and a tree (`PipelineOwner::new`,
+# `new_with_capacity`, `new_in`, `try_new_in`, `RenderTree::new`) and the panic of a
+# fixture id that names an occupant (ADR-0565 §2, §3).
 testing = ["flui-foundation/testing", "flui-layer/testing", "flui-semantics/testing"]
 # `testing::strategy`: proptest strategies for constraints. Apart from `testing`, so a kit that does
 # not draw them links no proptest.

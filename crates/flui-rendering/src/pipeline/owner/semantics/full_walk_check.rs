@@ -43,7 +43,7 @@ impl PipelineOwner {
             .filter(|owner| !owner.tree().is_empty())?;
         let walk = walk_the_whole_tree(
             &self.render_tree,
-            self.root_id,
+            self.root_id.map(crate::storage::Held::id),
             owner,
             &mut self.semantics_regions,
             &self.paint_poison,

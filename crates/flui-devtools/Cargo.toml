@@ -106,7 +106,9 @@ flui-scheduler = { workspace = true }
 # The end-to-end tests' one-leaf tree: a `RenderView` over `RenderSizedBox`,
 # and the pipeline owner the inspector tests lay it out with. Neither is SDK surface.
 flui-objects = { workspace = true }
-flui-rendering = { workspace = true }
+# `PipelineOwner::new`, which `tests/tree_observer_inspector.rs` builds an owner with, exists
+# under the `testing` feature alone (ADR-0565 §3).
+flui-rendering = { workspace = true, features = ["testing"] }
 # The inspector tests' and the observer-overhead bench's bare build owner and element
 # tree, which only `flui_view::__runtime` names (ADR-0081 §4).
 flui-view = { workspace = true }

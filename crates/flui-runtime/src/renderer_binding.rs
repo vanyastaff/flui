@@ -17,6 +17,7 @@
 //! `RenderingBinding` directly only when working with the rendering
 //! layer without widgets.
 
+use flui_foundation::generation::SealRefused;
 use flui_foundation::panic::catch;
 use std::cell::Cell;
 
@@ -149,8 +150,13 @@ impl std::fmt::Debug for RenderingBinding {
 impl RenderingBinding {
     /// Creates a rendering binding with its own [`PipelineOwner`], measuring
     /// text through `text`.
-    pub fn new(text: TextContextHandle) -> Self {
-        Self::new_with_pipeline(PipelineCell::new(PipelineOwner::new(text)))
+    ///
+    /// # Errors
+    ///
+    /// [`SealRefused`] when the render id domain's table leases the owner no seal
+    /// (ADR-0565 §3).
+    pub fn new(text: TextContextHandle) -> Result<Self, SealRefused> {
+        PipelineOwner::try_new(text).map(|owner| Self::new_with_pipeline(PipelineCell::new(owner)))
     }
 
     /// Creates a rendering binding over `pipeline_owner`, the same
@@ -463,7 +469,8 @@ mod tests {
     /// `UiRuntime::render_frame`
     /// (`deferred_painted_frame_waits_for_the_later_present_to_commit`).
     fn the_gate_follows_its_deferrals_until_a_frame_is_sent() {
-        let binding = RenderingBinding::new(TextContextHandle::standalone());
+        let binding =
+            RenderingBinding::new(TextContextHandle::standalone()).expect("a seal is free");
         assert!(binding.send_frames_to_engine(), "nothing is deferred");
 
         binding.defer_first_frame();
@@ -483,7 +490,8 @@ mod tests {
     }
 
     fn an_exhausted_deferral_count_preserves_all_existing_deferrals() {
-        let binding = RenderingBinding::new(TextContextHandle::standalone());
+        let binding =
+            RenderingBinding::new(TextContextHandle::standalone()).expect("a seal is free");
         // Exhausting the public counter would require billions of calls. Seed
         // this failure boundary, then exercise only the public gate operations.
         binding.first_frame_deferred_count.set(u32::MAX);

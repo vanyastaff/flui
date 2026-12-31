@@ -2,8 +2,10 @@
 //! ratio, text sizing, the layout premise and the render tree handle.
 
 use flui_foundation::RenderId;
+use flui_foundation::generation::SlotName;
 
 use crate::constraints::BoxConstraints;
+use crate::storage::Held;
 
 use super::{LayoutPremise, PipelineOwner};
 
@@ -89,24 +91,35 @@ impl PipelineOwner {
 
     /// Returns the root render object ID.
     pub fn root_id(&self) -> Option<RenderId> {
-        self.root_id
+        self.root_id.map(Held::id)
     }
 
-    /// Sets the root render object ID. A node never laid out is queued, as
+    /// Sets the root render object ID, and answers whether the root slot holds what was asked:
+    /// `true` for `None` and for an id this owner's tree holds, `false` for an id of another
+    /// owner, of a removed node or of no node, which leaves the root slot, the layout premise and
+    /// the hit records as they were (ADR-0565 §2). A node never laid out is queued, as
     /// [`insert`](Self::insert) queues one: it has no parent whose layout reaches it.
-    pub fn set_root_id(&mut self, id: Option<RenderId>) {
-        if id != self.root_id {
+    pub fn set_root_id(&mut self, id: Option<RenderId>) -> bool {
+        let held = match id {
+            Some(id) => match self.render_tree.held(id) {
+                Some(held) => Some(held),
+                None => return false,
+            },
+            None => None,
+        };
+        if held != self.root_id {
             self.scheduler.invalidate_layout_premise();
         }
-        self.replace_root_id(id);
-        if let Some(id) = id {
-            self.queue_new_root(id);
+        self.replace_root_id(held);
+        if let Some(held) = held {
+            self.queue_new_root(held.id());
         }
+        true
     }
 
     /// Points the root slot at `id`. A root that leaves the slot leaves no mark on the
     /// semantics nodes it built, so the next semantics pass is told to assemble afresh.
-    pub(super) fn replace_root_id(&mut self, id: Option<RenderId>) {
+    pub(super) fn replace_root_id(&mut self, id: Option<Held>) {
         if id != self.root_id {
             self.hit_records_revision += 1;
         }
@@ -157,7 +170,7 @@ impl PipelineOwner {
     pub fn set_root_constraints(&mut self, constraints: Option<BoxConstraints>) {
         let changed = constraints.is_some() && constraints != self.root_constraints;
         self.root_constraints = constraints;
-        if changed && let Some(root_id) = self.root_id {
+        if changed && let Some(root_id) = self.root_id() {
             self.mark_needs_layout(root_id);
         }
     }
@@ -191,6 +204,14 @@ impl PipelineOwner {
     ) -> flui_foundation::TreeError<crate::error::RenderError> {
         let context = error.node().map_or_default(|id| self.tree_context(id));
         flui_foundation::TreeError::new(error, context)
+    }
+
+    /// The id of this owner's render object that `name` names: its slot holds a node at
+    /// `name`'s count. A name carries no seal, so the owner the name was sent from resolves it;
+    /// a name whose count has passed is gone (ADR-0565 §4).
+    #[must_use]
+    pub fn render_id_named(&self, name: SlotName) -> Option<RenderId> {
+        self.render_tree.named(name)
     }
 
     /// Returns a reference to the render tree.
@@ -259,7 +280,7 @@ impl PipelineOwner {
             )]
             let changed = owner.device_pixel_ratio() != dpr;
             owner.set_device_pixel_ratio(dpr);
-            if changed && let Some(root_id) = self.root_id {
+            if changed && let Some(root_id) = self.root_id() {
                 self.mark_needs_semantics(root_id);
             }
         }

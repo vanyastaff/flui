@@ -345,7 +345,7 @@ impl PipelineOwner {
         // without consulting the interval — enter a detached object.
         let semantics_root_vacated_before = self.semantics_root_vacated;
         let vacated_owner_root = self
-            .root_id
+            .root_id()
             .filter(|root_id| root_ids.contains(root_id))
             .inspect(|_| self.replace_root_id(None));
 
@@ -516,7 +516,11 @@ impl PipelineOwner {
         // Restore the root slot this batch vacated, before the dirty marks
         // below — a re-rooted owner must be able to schedule from it.
         if let Some(owner_root) = token.vacated_owner_root {
-            self.replace_root_id(Some(owner_root));
+            self.replace_root_id(Some(
+                self.render_tree
+                    .held(owner_root)
+                    .expect("BUG: a relocated root was inserted into this tree"),
+            ));
             self.semantics_root_vacated = token.semantics_root_vacated_before;
         }
 
