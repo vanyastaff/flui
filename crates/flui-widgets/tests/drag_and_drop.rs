@@ -720,7 +720,7 @@ pub(crate) fn a_drag_the_os_refuses_shows_its_feedback_again() {
     finger().move_to(&mut t, LogicalPoint::new(600.0, 30.0));
     settle(&mut t);
     assert!(t.platform().os_drags().started().is_empty(), "refused");
-    assert!(!texts_at(&mut t, "feedback").is_empty());
+    assert_ne!(texts_at(&mut t, "feedback"), []);
     finger().release(&mut t);
     settle(&mut t);
     assert_eq!(
