@@ -24,9 +24,10 @@ use std::time::{Duration, Instant};
 use flui_driver::explore::{Exploration, Progress, Tried};
 use flui_driver::{Driver, Explore, Interrupt, Launch};
 use flui_protocol::audit::{AuditParams, AuditReport, without_measures};
+use flui_protocol::check::CheckedWork;
 use flui_protocol::locator::Locator;
-use flui_protocol::method::{AuditScreen, PerfStart, PerfStop};
-use flui_protocol::perf::{PerfReport, PerfStartParams, ViewCost};
+use flui_protocol::method::{AuditScreen, PerfExplain, PerfStart, PerfStop};
+use flui_protocol::perf::{FrameCost, PerfExplainParams, PerfReport, PerfStartParams, ViewCost};
 use flui_protocol::session::WindowParams;
 use flui_protocol::tree::{ElementRef, WindowId};
 
@@ -108,12 +109,19 @@ fn quoted(word: &str) -> String {
     }
 }
 
+/// What a span of frames came to.
+struct Measured {
+    report: PerfReport,
+    /// What the longest of its frames spent the most time of its own on, where the app told it.
+    longest: Option<CheckedWork>,
+}
+
 /// The app, as the check asks it about a window.
 trait Asked {
     /// Opens a span of frames; whether the app did.
     fn start(&mut self, window: WindowId) -> bool;
     /// Closes the span, for what it measured; `None` where the app has none or does not answer.
-    fn stop(&mut self, window: WindowId) -> Option<PerfReport>;
+    fn stop(&mut self, window: WindowId) -> Option<Measured>;
     /// What is wrong with the screen; `None` where the app does not answer.
     fn audit(&mut self, window: WindowId) -> Option<AuditReport>;
 }
@@ -123,11 +131,24 @@ impl Asked for Driver {
         let mut start = PerfStartParams::new(window);
         start.worst = Some(FRAMES_KEPT);
         start.views = Some(VIEWS_KEPT);
+        start.timeline = Some(true);
         self.call::<PerfStart>(start).is_ok()
     }
 
-    fn stop(&mut self, window: WindowId) -> Option<PerfReport> {
-        self.call::<PerfStop>(WindowParams::new(window)).ok()
+    fn stop(&mut self, window: WindowId) -> Option<Measured> {
+        // The time line goes with its span, so it is read first.
+        let told = self.call::<PerfExplain>(PerfExplainParams::new(window));
+        let report = self.call::<PerfStop>(WindowParams::new(window)).ok()?;
+        let longest = told.ok().and_then(|told| {
+            // The report's times are the owners' work alone, and so is the frame that it names.
+            let work = |frame: &FrameCost| frame.parts.work_ms();
+            let frames = told.slowest.into_iter();
+            let frame = frames.max_by(|one, other| work(one).total_cmp(&work(other)))?;
+            let most = frame.work.into_iter().next()?;
+            let (name, place) = (most.name, most.created_at);
+            Some(CheckedWork::new(most.kind, name, place, most.own_ms))
+        });
+        Some(Measured { report, longest })
     }
 
     fn audit(&mut self, window: WindowId) -> Option<AuditReport> {
@@ -278,7 +299,11 @@ impl Seen {
     }
 
     /// Takes in the frames and builds of `span`, closed after step `number`.
-    fn cost(&mut self, number: u32, span: Span, cost: PerfReport) {
+    fn cost(&mut self, number: u32, span: Span, measured: Measured) {
+        let Measured {
+            report: cost,
+            longest,
+        } = measured;
         let late_ms = self.frames.take(&cost, span.opened.elapsed());
         if late_ms > 0.0 || cost.dropped.is_some_and(|dropped| dropped > 0) {
             self.slow.push(SlowStep {
@@ -288,6 +313,7 @@ impl Seen {
                 late_ms,
                 frames: cost.frames,
                 dropped: cost.dropped,
+                longest,
                 costliest_view: cost.views.first().map(|view| ViewAt {
                     view: view.view.clone(),
                     created_at: view.created_at.clone(),
@@ -565,6 +591,14 @@ mod tests {
         );
     }
 
+    /// `report` of an app that told no time line.
+    fn measured(report: PerfReport) -> Measured {
+        Measured {
+            report,
+            longest: None,
+        }
+    }
+
     fn open(actions: &[&str]) -> Span {
         Span {
             window: WindowId::nth(1).expect("a window"),
@@ -578,17 +612,17 @@ mod tests {
     #[test]
     fn a_span_is_charged_to_the_steps_taken_while_it_was_open() {
         let mut seen = Seen::default();
-        seen.cost(1, open(&["tap a"]), span(&[4.0]));
+        seen.cost(1, open(&["tap a"]), measured(span(&[4.0])));
         assert!(seen.slow.is_empty(), "no frame ran late: {:?}", seen.slow);
 
         let mut late = span(&[30.0]);
         late.dropped = None;
         late.views = vec![view("shop::Row", BuildCause::ParentUpdate, 2, Some("enum"))];
-        seen.cost(3, open(&["tap b", "tap c"]), late.clone());
+        seen.cost(3, open(&["tap b", "tap c"]), measured(late.clone()));
         late.views[0]
             .causes
             .push(CauseCount::new(BuildCause::StateChange, 1));
-        seen.cost(4, open(&["tap d"]), late);
+        seen.cost(4, open(&["tap d"]), measured(late));
         let [slow, _] = seen.slow.as_slice() else {
             panic!("two slow steps: {:?}", seen.slow);
         };
@@ -697,9 +731,9 @@ mod tests {
             self.open.insert(window)
         }
 
-        fn stop(&mut self, window: WindowId) -> Option<PerfReport> {
+        fn stop(&mut self, window: WindowId) -> Option<Measured> {
             self.asked.push(format!("stop {window}"));
-            self.open.remove(&window).then(|| span(&[30.0]))
+            self.open.remove(&window).then(|| measured(span(&[30.0])))
         }
 
         fn audit(&mut self, window: WindowId) -> Option<AuditReport> {

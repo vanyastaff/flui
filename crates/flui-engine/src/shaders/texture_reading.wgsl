@@ -3,17 +3,24 @@
 // gain map: the copy is bound in its place.
 //
 // Of `texture_image.wgsl`, whose second level such a quad does not read: `far.xy` is the root pixel
-// that the first texel of the copy holds. Needs `blend_math.wgsl` beside it.
+// that the first texel of the copy holds, and `far.z` is not zero where the texels are the coverage of
+// a shape in one colour, a shadow's (`TexelRead::mixed_with_a_copy`). Needs `blend_math.wgsl` beside it.
 
 override clamp_plus: bool = true;
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let source = sampledImage(in);
+    let color = sampledTexel(in);
+    let source = color * in.tint;
     let texel = vec2<i32>(floor(in.world_pos) - in.far.xy);
     let beneath = textureLoad(image_gain_map, texel, 0);
     let mode = (in.read >> READ_MODE_SHIFT) & 31u;
-    let mixed = blend_composite(mode, source, beneath, clamp_plus);
+    var mixed: vec4<f32>;
+    if (in.far.z != 0.0) {
+        mixed = blend_porter_duff_covered(mode, source, color.a, beneath, clamp_plus);
+    } else {
+        mixed = blend_composite(mode, source, beneath, clamp_plus);
+    }
     // The part of the pixel the clip leaves chooses between what was there and all of the mixture:
     // less of the source is not the same under a mode such as `Src` or `DstIn`.
     return mix(beneath, mixed, imageCoverage(in, in.position.xy));

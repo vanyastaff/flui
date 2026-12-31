@@ -321,7 +321,7 @@ impl RenderBox for RenderScene3dView {
         if let Some(placed) = placed {
             *transform *= placed;
         }
-        *transform *= Matrix4::translation(child_offset.dx, child_offset.dy, 0.0);
+        transform.translate_within(child_offset.dx, child_offset.dy);
     }
 
     /// A child on a mesh turned away from the camera, or beside the view, is not there for

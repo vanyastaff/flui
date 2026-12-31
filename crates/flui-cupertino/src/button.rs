@@ -422,8 +422,10 @@ fn resolve_foreground_color(
         return color.resolve(ctx);
     }
     match (view.style, enabled) {
-        (ButtonFillStyle::Filled, _) => theme.primary_contrasting_color,
+        (ButtonFillStyle::Filled, true) => theme.primary_contrasting_color,
         (_, true) => theme.primary_color,
+        // Flutter 3.50.4 keeps a filled button's contrasting colour here, which is white on a
+        // light grey fill; UIKit greys the title of each style.
         (_, false) => CupertinoColors::TERTIARY_LABEL.resolve_from(ctx),
     }
 }

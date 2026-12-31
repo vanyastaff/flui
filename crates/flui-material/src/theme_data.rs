@@ -173,10 +173,10 @@ pub struct AppBarThemeData {
 /// `clip_behavior`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CardThemeData {
-    /// Overrides [`Card`](crate::Card)'s default fill color
-    /// (`ColorScheme.surfaceContainerLow`).
+    /// Overrides the default fill color of every variant of [`Card`](crate::Card).
     pub color: Option<Color>,
-    /// Overrides [`Card`](crate::Card)'s default elevation (`1.0`).
+    /// Overrides the default elevation of every variant of [`Card`](crate::Card): one above zero
+    /// gives a filled and an outlined card a shadow too.
     pub elevation: Option<f64>,
     /// Overrides [`Card`](crate::Card)'s default shadow color (`ColorScheme.shadow`).
     pub shadow_color: Option<Color>,

@@ -177,6 +177,8 @@ pub struct WorkRead {
     pub entries: Vec<WorkEntry>,
     /// How many entries after the one asked from the ring took back before this read.
     pub dropped: u64,
+    /// Whether entries after these were left for the next read.
+    pub has_more: bool,
 }
 
 /// A closed entry as the ring keeps it: where its events are, not the events.
@@ -355,6 +357,16 @@ impl WorkTrack {
         }
     }
 
+    /// The number of the oldest segment the ring still holds an entry of, or of the next one where it
+    /// holds none.
+    #[must_use]
+    pub fn oldest_segment(&self) -> u64 {
+        let ring = self.ring.borrow();
+        ring.closed
+            .front()
+            .map_or(ring.last_segment.saturating_add(1), |entry| entry.segment)
+    }
+
     /// The closed entries after `since`, oldest first: at most `max_entries` of them, and no more
     /// than hold `max_events` together, though always one where one is there.
     #[must_use]
@@ -367,6 +379,7 @@ impl WorkTrack {
         let mut read = WorkRead {
             entries: Vec::new(),
             dropped: first_held.saturating_sub(since.saturating_add(1)),
+            has_more: false,
         };
         let mut start = 0_usize;
         let mut taken = 0_usize;
@@ -375,6 +388,7 @@ impl WorkTrack {
             if entry.seq > since {
                 let fits = taken + entry.events <= max_events || read.entries.is_empty();
                 if read.entries.len() == max_entries || !fits {
+                    read.has_more = true;
                     break;
                 }
                 taken += entry.events;

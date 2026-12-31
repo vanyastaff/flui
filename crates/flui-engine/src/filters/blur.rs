@@ -12,12 +12,8 @@ use flui_painting::paint::{BlurAxis, LineStep, TileMode};
 pub(crate) use pipeline::BlurPipeline;
 
 use crate::{
-    filters::{
-        pass::{SingleSourceFilterPass, encode_single_source_filter},
-        sheet::{Between, TileDraw},
-    },
-    graph::PassTarget,
-    record::blur_plan::{ALL_TAPS, BlurPass, BlurPlan, BlurStep, NEAR_TAPS, Texels, line_taps},
+    filters::sheet::{Between, StepDraw},
+    record::blur_plan::{ALL_TAPS, BlurPass, BlurPlan, BlurStep, NEAR_TAPS, line_taps},
     resources::uniform_pool::UniformPool,
 };
 
@@ -212,14 +208,6 @@ impl<'a> Drawn<'a> {
     }
 }
 
-/// The GPU borrows one blur's passes encode through.
-pub(crate) struct BlurEncoder<'a> {
-    pub(crate) pipeline: &'a BlurPipeline,
-    pub(crate) uniform_pool: &'a mut UniformPool,
-    pub(crate) device: &'a wgpu::Device,
-    pub(crate) encoder: &'a mut crate::device::encoder::FrameEncoder,
-}
-
 /// What the shader reads for pass `index` of `plan`, drawn as `drawn`. Where it is `shared`, no read
 /// leaves its own part of the source.
 fn uniforms(
@@ -283,66 +271,23 @@ fn uniforms(
     )
 }
 
-/// Encodes the passes of `plan` over `source` into `targets`, one a pass in
-/// its order, and returns what the last one holds.
-pub(crate) fn apply_blur(
-    plan: &BlurPlan,
-    source: &wgpu::TextureView,
-    targets: &[PassTarget],
-    gpu: BlurEncoder<'_>,
-) -> Texels {
-    assert_eq!(
-        targets.len(),
-        plan.passes().len(),
-        "BUG: a blur's caller binds one target per pass of its plan"
-    );
-    let BlurEncoder {
-        pipeline,
-        uniform_pool,
-        device,
-        encoder,
-    } = gpu;
-    uniform_pool.begin_batch();
-    let mut read = source;
-    for (index, (pass, target)) in plan.passes().iter().zip(targets).enumerate() {
-        let drawn = Drawn::of(pass, plan, pipeline);
-        let uniform = uniforms(plan, index, &drawn, None);
-        encode_single_source_filter(
-            SingleSourceFilterPass {
-                label: drawn.label,
-                pipeline: drawn.pipeline,
-                bind_group_layout: &pipeline.bind_group_layout,
-                sampler: &pipeline.sampler,
-                uniform_bytes: cast_slice(&[uniform]),
-                source: read,
-                target,
-            },
-            uniform_pool,
-            device,
-            encoder,
-        );
-        read = &target.view;
-    }
-    uniform_pool.end_batch();
-    plan.result()
-}
-
-/// Pass `index` of `plan` as a tile of a sheet, where its textures are shared `between` tiles.
-pub(super) fn tile<'a>(
+/// Pass `index` of `plan`, where its textures are shared `between` tiles.
+pub(super) fn draw<'a>(
     plan: &BlurPlan,
     index: usize,
-    between: Between,
+    between: Option<Between>,
     pipeline: &'a BlurPipeline,
     uniform_pool: &mut UniformPool,
-) -> TileDraw<'a> {
+) -> StepDraw<'a> {
     let drawn = Drawn::of(&plan.passes()[index], plan, pipeline);
-    let uniforms = uniforms(plan, index, &drawn, Some(between));
-    TileDraw {
+    let uniforms = uniforms(plan, index, &drawn, between);
+    StepDraw {
         label: drawn.label,
         pipeline: drawn.pipeline,
         layout: &pipeline.bind_group_layout,
-        sampler: &pipeline.sampler,
         uniforms: uniform_pool.alloc(cast_slice(&[uniforms])),
+        sampler: Some(&pipeline.sampler),
+        lookup: None,
     }
 }
 

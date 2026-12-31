@@ -99,6 +99,9 @@ impl WidgetsLocalizations for GlobalWidgetsLocalizations {
     fn back_button_label(&self) -> &'static str {
         DefaultWidgetsLocalizations.back_button_label()
     }
+    fn open_navigation_menu_label(&self) -> &'static str {
+        DefaultWidgetsLocalizations.open_navigation_menu_label()
+    }
     fn delete_button_tooltip(&self) -> &'static str {
         DefaultWidgetsLocalizations.delete_button_tooltip()
     }

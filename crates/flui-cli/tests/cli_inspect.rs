@@ -9,6 +9,7 @@ use std::process::{Command, Output};
 
 use flui_driver::Endpoint;
 use flui_driver::session::{Credentials, FILE_NAME};
+use flui_driver::time_line::TimeLine;
 use tempfile::TempDir;
 
 /// The stand-in inspector: its arguments, its input and what of the agent is in its environment.
@@ -218,4 +219,33 @@ fn an_app_and_a_trace_are_not_asked_for_together() {
     let (output, said) = run(inspect(&app).args(both));
     assert_eq!(output.status.code(), Some(2), "{said}");
     assert!(said.contains("cannot be used with"), "{said}");
+}
+
+/// A saved time line needs no app, and what is no time line is said before the inspector is built.
+#[test]
+fn a_saved_time_line_is_shown_with_no_app_running() {
+    let (_root, app) = project(true);
+    let window = flui_protocol::tree::WindowId::nth(1).expect("a window");
+    let saved = app.join("slow.json");
+    std::fs::write(&saved, TimeLine::of(window).to_file()).expect("a file");
+    let (output, said) = run(inspect(&app).args(["--profile", "slow.json"]));
+    assert!(output.status.success(), "{said}");
+    let told = said
+        .split_once("started with --profile ")
+        .and_then(|(_, rest)| rest.split_once(", told \"\", serves an agent: false"))
+        .map_or_else(|| panic!("{said}"), |(file, _)| Path::new(file));
+    assert!(told.is_absolute(), "{said}");
+    assert_eq!(
+        told.canonicalize().expect("the file it was told"),
+        saved.canonicalize().expect("the saved file"),
+        "{said}"
+    );
+
+    std::fs::write(&saved, "{\"traceEvents\": []}").expect("a file");
+    let (output, said) = run(inspect(&app).args(["--profile", "slow.json"]));
+    assert!(!output.status.success(), "{said}");
+    assert!(
+        said.contains("it is no time line") && !said.contains("started with"),
+        "{said}"
+    );
 }

@@ -30,7 +30,9 @@ use crate::{
         fragment_program::{FillOutput, FragmentProgramPipelines, ProgramPipelineKey},
         registered::ProgramTable,
         runs::{EarlyZPipeline, RunGroups, RunLayouts, RunPipeline, SampleSeed},
-        textures::{TextureCompositeKey, TextureCompositePipelines, TextureLayouts},
+        textures::{
+            ChainedQuadKey, TextureCompositeKey, TextureCompositePipelines, TextureLayouts,
+        },
         variants::{PipelineVariants, ShapeGeometry},
     },
     replay::{
@@ -71,6 +73,7 @@ pub(crate) struct PipelineSet {
     pub(crate) glyph_gradient_bind_group_layout: GroupLayout,
     pub(crate) clip_table_bind_group_layout: GroupLayout,
     pub(crate) image_filter_layout: GroupLayout,
+    pub(crate) quad_filters_layout: GroupLayout,
     pub(crate) yuv_planes_bind_group_layout: GroupLayout,
     /// The empty group a clipped shape binds at group 1, so that no hole is
     /// left there and no stale Direct3D 12 root parameter after a glyph run.
@@ -112,6 +115,7 @@ impl PipelineSet {
         let gradient_stops = crate::pipelines::effects::gradient_bind_group_layout(gpu);
         let texture = crate::pipelines::textures::texture_bind_group_layout(gpu);
         let image_filter = crate::record::image_source::layout(gpu);
+        let quad_filters = crate::record::image_source::chain_layout(gpu);
         let empty = gpu.bind_group_layout("Clipped Shape Group One (empty)", &[]);
         let shape_group_one = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Clipped Shape Group One (empty)"),
@@ -154,15 +158,17 @@ impl PipelineSet {
                     texture: texture.clone(),
                     clip_table: clip_table.clone(),
                     image_filter: image_filter.clone(),
+                    quad_filters: quad_filters.clone(),
                 },
             ),
-            filters: PassSet::new(device, surface_format, viewport),
+            filters: PassSet::new(device, surface_format),
             texture_bind_group_layout: texture,
             glyph_atlas_bind_group_layout: glyph_atlas,
             gradient_bind_group_layout: gradient_stops,
             glyph_gradient_bind_group_layout: glyph_gradient,
             clip_table_bind_group_layout: clip_table,
             image_filter_layout: image_filter,
+            quad_filters_layout: quad_filters,
             yuv_planes_bind_group_layout: external_yuv::planes_bind_group_layout(gpu),
             shape_group_one,
             fragment_programs: None,
@@ -256,7 +262,7 @@ impl PipelineSet {
         })
     }
 
-    /// The pipelines of the layer filters and of the advanced blend, each
+    /// The pipelines of the filters, each
     /// found as it is asked for.
     pub(crate) fn filters<'a>(&'a self, device: &'a wgpu::Device) -> Filters<'a> {
         self.filters.on(self.frame_device(device))
@@ -430,6 +436,16 @@ impl PipelineSet {
     ) -> &wgpu::RenderPipeline {
         let gpu = self.source.on_frame(device, &self.demanded);
         self.textures.composite(gpu, key)
+    }
+
+    /// The pipeline of a quad that applies several colour filters, as `key` says.
+    pub(crate) fn chained_quad(
+        &mut self,
+        device: &wgpu::Device,
+        key: ChainedQuadKey,
+    ) -> &wgpu::RenderPipeline {
+        let gpu = self.source.on_frame(device, &self.demanded);
+        self.textures.chained(gpu, key)
     }
 
     /// The pipeline that draws a decoded image into the isolation pair, with

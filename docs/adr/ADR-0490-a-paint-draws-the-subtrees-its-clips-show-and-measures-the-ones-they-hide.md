@@ -26,7 +26,7 @@
   whose lines no layout holds yet among the ones a measure answers a larger box for (ADR-0491 §4). 2026-12-25: a
   repaint steps over hidden children by blocks of 16 (§5). 2026-12-30: that larger box holds the paragraph's span
   backgrounds and decorations too, whose count a measure does not tell (§4); and
-  option 6 is built beside the chosen ones (ADR-0304 §2)
+  option 6 is built beside the chosen ones (ADR-0304 §2); a moved space carries the reach and the cull over its edge (§1, §2, ADR-0622)
 - **Sources:** `chromium/chromium@d3196b84`
   `third_party/blink/renderer/platform/graphics/paint/cull_rect.cc:49-70` (a cull rect is kept
   until a scroll moves it far enough, and is expanded by twice that distance) and
@@ -138,7 +138,9 @@ kept for it. What it set or read inside a drawing it bounded does not count (§4
 painter holds starts a lent recording, so none takes the answer back.
 
 A fragment scope closes over the reach inside it: a rect or rounded-rect clip whose behaviour is not
-`Clip::None` leaves of it what the clip shows (§3's edge included), a transform scope or the node's
+`Clip::None` leaves of it what the clip shows (§3's edge included), a moved space
+([ADR-0622](ADR-0622-a-viewport-paints-what-it-scrolls-in-a-space-that-moves-so-a-scroll-changes-one-layer.md))
+moves it by what the space moves by, a transform scope or the node's
 own transform effect makes a bounded reach `Unbounded`, and a shader mask, a backdrop filter, an
 annotated region, a leader, a follower and a mesh surface make it `Pinned`. A child that still owes a
 layout and a paint that read its anchor are `Pinned`. A child skipped by `skip_paint` is `Nothing`:
@@ -154,7 +156,8 @@ The walk carries a `Cull` (`Open`, `To(Rect)`, `Shut`) down to each child: the p
 own space that shows through every rect and rounded-rect clip scope open around it. Each clip shows
 its rect grown by §3's edge where the clip was opened, and a cull is `Shut` where the rects shown
 share no area. Inside a transform scope, under a node's own transform effect and inside a pinned
-scope a cull that is not `Shut` is `Open` again: no transform shows what no clip leaves room for. A
+scope a cull that is not `Shut` is `Open` again: no transform shows what no clip leaves room for. Inside a
+moved space it is the same cull, less what the space moves by. A
 clip a render object declares as an effect does not narrow it: a
 composited-layer update replaces such a clip without a paint, so no paint may depend on it.
 

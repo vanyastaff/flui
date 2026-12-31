@@ -279,8 +279,6 @@ impl Reader {
             if is_still && desk.strip.peek(ctx, has_frames_of_it)? {
                 return Ok(false);
             }
-            let period = strip.period_us().map(|period| (stage, period));
-            desk.period.set_if_changed(ctx, period)?;
             desk.strip.set(ctx, Some(strip))?;
             // A frame of another window or run is none of this strip.
             let is_gone = desk.look.chosen.peek(ctx, |chosen| match chosen {

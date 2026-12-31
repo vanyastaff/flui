@@ -1,15 +1,19 @@
 //! Mounted Slider contracts: input proposals, allocated paint and live numeric actions.
-use crate::common::{lay_out, tight};
+use crate::common::in_window;
+use crate::keyboard_focus::{chord, down};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::Size;
-use flui_interaction::events::{Code, Key, KeyPress, KeyState, NamedKey};
-use flui_interaction::testing::input::KeyEventBuilder;
-use flui_layer::Layer;
+use flui_interaction::events::{Key, Modifiers, NamedKey};
 use flui_painting::{DrawOp, paint::PaintStyle};
+use flui_protocol::audit::AuditRule;
+use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::constraints::BoxConstraints;
-use flui_semantics::{AccessibilityNodeId, ActionCall, NumericRange, SemanticsActionRequest};
+use flui_semantics::{NumericRange, SemanticsActionInvocation};
 use flui_testing::a11y::{Action, ActionData, ActionRequest, NodeId, TreeId};
-use flui_testing::widgets::LaidOut;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::gesture::tap_at;
+use flui_testing::scenario::{HeldPointer, Tester};
+use flui_view::IntoView;
 use flui_widgets::{Directionality, Semantics, SizedBox, Slider};
 use std::{
     cell::{Cell, RefCell},
@@ -34,17 +38,28 @@ fn unnamed(range: NumericRange, log: &Proposals) -> Slider {
 fn standard(log: &Proposals) -> Semantics {
     slider(range(25.0, 0.0, 100.0, 10.0), log)
 }
-fn ops(laid: &LaidOut) -> Vec<DrawOp> {
-    let mut ops = Vec::new();
-    for (_, node) in laid.layer_tree().expect("mounted frame painted").iter() {
-        if let Layer::Picture(picture) = node.layer() {
-            ops.extend(picture.picture().iter().map(|command| command.op.clone()));
-        }
-    }
-    ops
+/// `view` under `space`, which may be fractional, narrower than a window or unbounded.
+fn mount(space: Constrain, view: impl IntoView) -> Tester {
+    Tester::mount(space.child(view))
 }
-fn thumb(laid: &LaidOut) -> f64 {
-    ops(laid)
+fn ops(t: &mut Tester) -> Vec<DrawOp> {
+    let frame = t.frame();
+    let painted = frame.draw_list();
+    let commands = painted.commands().iter();
+    commands.map(|command| command.op.clone()).collect()
+}
+/// The size of the slider's box, which is the clip it paints in.
+fn slider_size(t: &mut Tester) -> Size {
+    ops(t)
+        .iter()
+        .find_map(|op| match op {
+            DrawOp::ClipRect { rect, .. } => Some(rect.size()),
+            _ => None,
+        })
+        .expect("the slider clips its paint")
+}
+fn thumb(t: &mut Tester) -> f64 {
+    ops(t)
         .iter()
         .find_map(|op| match op {
             DrawOp::Circle { center, paint, .. } if paint.style == PaintStyle::Fill => {
@@ -54,24 +69,32 @@ fn thumb(laid: &LaidOut) -> f64 {
         })
         .expect("thumb was painted")
 }
-fn rings(laid: &LaidOut) -> usize {
-    ops(laid)
+fn rings(t: &mut Tester) -> usize {
+    ops(t)
         .iter()
         .filter(
             |op| matches!(op, DrawOp::Circle { paint, .. } if paint.style == PaintStyle::Stroke),
         )
         .count()
 }
-fn tap(laid: &LaidOut, x: f64, y: f64) {
-    laid.dispatch_pointer_down(x, y);
-    laid.dispatch_pointer_up(x, y);
+fn point(x: f64, y: f64) -> LogicalPoint {
+    LogicalPoint::new(x, y)
 }
-fn semantic_node(laid: &LaidOut) -> NodeId {
-    laid.a11y_tree()
-        .expect("semantics enabled")
-        .find_by_label("Volume")
+fn tap(t: &mut Tester, x: f64, y: f64) {
+    t.perform(&tap_at(point(x, y)));
+}
+fn semantic_node(t: &mut Tester) -> NodeId {
+    let tree = t.platform().accessibility_tree();
+    tree.find_by_label("Volume")
         .expect("numeric slider node")
         .id()
+}
+/// The slider's action for `action`, held to run after the application changed.
+fn held(t: &mut Tester, action: Action, data: Option<ActionData>) -> SemanticsActionInvocation {
+    let node = semantic_node(t);
+    t.platform()
+        .resolve_accessibility_action(&request(action, node, data))
+        .expect("the slider offers it")
 }
 fn request(action: Action, node: NodeId, data: Option<ActionData>) -> ActionRequest {
     ActionRequest {
@@ -81,50 +104,47 @@ fn request(action: Action, node: NodeId, data: Option<ActionData>) -> ActionRequ
         data,
     }
 }
-fn semantic_mount(log: &Proposals) -> LaidOut {
-    let mut laid = lay_out(standard(log), tight(100.0, 32.0));
-    laid.enable_semantics();
-    laid.pump();
-    laid
+fn semantic_mount(log: &Proposals) -> Tester {
+    let mut t = in_window(standard(log), 100, 32);
+    t.pump();
+    t
 }
-fn key(laid: &LaidOut, named: NamedKey) -> bool {
-    laid.focus_manager()
-        .dispatch_key_event(
-            &KeyEventBuilder::new(Code::Unidentified)
-                .state(KeyState::Down(KeyPress::First))
-                .key(Key::Named(named))
-                .build(),
-        )
-        .is_handled()
+fn key(t: &mut Tester, named: NamedKey) -> bool {
+    down(t, &Key::Named(named))
 }
 
 pub(crate) fn slider_uses_allocated_fractional_bounds_for_paint_and_pointer_mapping() {
-    fn check(constraints: BoxConstraints) {
+    fn check(space: Constrain) {
         let log = Proposals::default();
-        let laid = lay_out(standard(&log), constraints);
-        assert_eq!(laid.size(laid.root()), Size::new(80.5, 18.25));
-        assert_eq!(thumb(&laid), 24.125);
-        assert!(ops(&laid).iter().any(|op| matches!(op, DrawOp::ClipRect { rect, .. } if rect.width() == 80.5 && rect.height() == 18.25)));
-        tap(&laid, 8.0, 9.0);
-        tap(&laid, 72.5, 9.0);
+        let mut t = mount(space, standard(&log));
+        assert_eq!(slider_size(&mut t), Size::new(80.5, 18.25));
+        assert_eq!(thumb(&mut t), 24.125);
+        assert!(ops(&mut t).iter().any(|op| matches!(op, DrawOp::ClipRect { rect, .. } if rect.width() == 80.5 && rect.height() == 18.25)));
+        tap(&mut t, 8.0, 9.0);
+        tap(&mut t, 72.5, 9.0);
         assert_eq!(&*log.borrow(), &[0.0, 100.0]);
-        tap(&laid, 90.0, 9.0);
+        tap(&mut t, 90.0, 9.0);
         assert_eq!(
             log.borrow().len(),
             2,
             "outside allocated bounds cannot hit control"
         );
+        t.finish();
     }
     fn tight_case() {
-        check(tight(80.5, 18.25));
+        check(Constrain::tight(Size::new(80.5, 18.25)));
     }
     fn loose_case() {
-        check(BoxConstraints::new(0.0, 80.5, 0.0, 18.25));
+        check(Constrain::loose(Size::new(80.5, 18.25)));
     }
     fn unbounded_case() {
         let log = Proposals::default();
-        let laid = lay_out(standard(&log), BoxConstraints::UNCONSTRAINED);
-        assert_eq!(laid.size(laid.root()), Size::new(160.0, 32.0));
+        let mut t = mount(
+            Constrain::new(BoxConstraints::UNCONSTRAINED),
+            standard(&log),
+        );
+        assert_eq!(slider_size(&mut t), Size::new(160.0, 32.0));
+        t.finish();
     }
     crate::common::cases::run_cases(
         "slider allocated geometry",
@@ -138,224 +158,208 @@ pub(crate) fn slider_uses_allocated_fractional_bounds_for_paint_and_pointer_mapp
 
 pub(crate) fn slider_drag_proposals_do_not_commit_without_parent_update() {
     let log = Proposals::default();
-    let mut laid = semantic_mount(&log);
-    let before = thumb(&laid);
-    laid.dispatch_pointer_down(29.0, 16.0);
-    laid.dispatch_pointer_move(71.0, 16.0);
-    laid.dispatch_pointer_move(50.0, 16.0);
-    laid.dispatch_pointer_up(50.0, 16.0);
+    let mut t = semantic_mount(&log);
+    let before = thumb(&mut t);
+    let contact = HeldPointer::mouse();
+    contact.press(&mut t, point(29.0, 16.0));
+    contact.move_to(&mut t, point(71.0, 16.0));
+    contact.move_to(&mut t, point(50.0, 16.0));
+    contact.release(&mut t);
     assert!(
         log.borrow().contains(&75.0),
         "real arena accepted horizontal drag"
     );
     assert_eq!(log.borrow().last(), Some(&50.0));
-    assert!(key(&laid, NamedKey::ArrowRight));
+    assert!(key(&mut t, NamedKey::ArrowRight));
     assert_eq!(
         log.borrow().last(),
         Some(&35.0),
         "step after a drag proposal reads the owner's unchanged value"
     );
-    laid.tick();
+    t.pump();
     assert_eq!(
-        thumb(&laid),
+        thumb(&mut t),
         before,
         "proposals alone do not commit the thumb"
     );
     assert_eq!(
-        laid.a11y_tree()
-            .expect("tree")
+        t.platform()
+            .accessibility_tree()
             .find_by_label("Volume")
             .expect("slider")
             .raw()
             .numeric_value(),
         Some(25.0)
     );
-    laid.pump_widget(slider(range(50.0, 0.0, 100.0, 10.0), &log));
-    assert_eq!(thumb(&laid), 50.0);
+    t.replace_root(slider(range(50.0, 0.0, 100.0, 10.0), &log));
+    assert_eq!(thumb(&mut t), 50.0);
     assert_eq!(
-        laid.a11y_tree()
-            .expect("tree")
+        t.platform()
+            .accessibility_tree()
             .find_by_label("Volume")
             .expect("slider")
             .raw()
             .numeric_value(),
         Some(50.0)
     );
+    t.finish();
 }
 
 pub(crate) fn slider_ambient_rtl_and_explicit_override_mirror_input_and_thumb() {
     let log = Proposals::default();
-    let mut laid = lay_out(
+    let mut t = in_window(
         Directionality::new(TextDirection::Rtl, standard(&log)),
-        tight(100.0, 32.0),
+        100,
+        32,
     );
-    assert_eq!(thumb(&laid), 71.0);
-    tap(&laid, 8.0, 16.0);
+    assert_eq!(thumb(&mut t), 71.0);
+    tap(&mut t, 8.0, 16.0);
     assert_eq!(log.borrow().last(), Some(&100.0));
-    assert!(key(&laid, NamedKey::ArrowRight));
+    assert!(key(&mut t, NamedKey::ArrowRight));
     assert_eq!(log.borrow().last(), Some(&15.0));
-    laid.pump_widget(Directionality::new(
+    t.replace_root(Directionality::new(
         TextDirection::Rtl,
         named(unnamed(range(25.0, 0.0, 100.0, 10.0), &log).text_direction(TextDirection::Ltr)),
     ));
-    assert_eq!(thumb(&laid), 29.0);
-    tap(&laid, 8.0, 16.0);
+    assert_eq!(thumb(&mut t), 29.0);
+    tap(&mut t, 8.0, 16.0);
     assert_eq!(log.borrow().last(), Some(&0.0));
-    assert!(key(&laid, NamedKey::ArrowRight));
+    assert!(key(&mut t, NamedKey::ArrowRight));
     assert_eq!(log.borrow().last(), Some(&35.0));
-    laid.pump_widget(Directionality::new(TextDirection::Ltr, standard(&log)));
+    t.replace_root(Directionality::new(TextDirection::Ltr, standard(&log)));
     assert_eq!(
-        thumb(&laid),
+        thumb(&mut t),
         29.0,
         "ambient dependency updates actual painter"
     );
+    t.finish();
 }
 
 pub(crate) fn slider_extreme_range_interpolation_and_step_remain_finite() {
     let log = Proposals::default();
-    let mut laid = lay_out(
+    let mut t = in_window(
         slider(range(0.0, -f64::MAX, f64::MAX, f64::MAX), &log),
-        tight(100.0, 32.0),
+        100,
+        32,
     );
-    assert_eq!(thumb(&laid), 50.0);
-    tap(&laid, 29.0, 16.0);
-    tap(&laid, 50.0, 16.0);
-    tap(&laid, 71.0, 16.0);
+    assert_eq!(thumb(&mut t), 50.0);
+    tap(&mut t, 29.0, 16.0);
+    tap(&mut t, 50.0, 16.0);
+    tap(&mut t, 71.0, 16.0);
     assert_eq!(&*log.borrow(), &[-f64::MAX / 2.0, 0.0, f64::MAX / 2.0]);
-    laid.pump_widget(slider(
+    t.replace_root(slider(
         range(f64::MAX / 2.0, -f64::MAX, f64::MAX, f64::MAX),
         &log,
     ));
-    assert!(key(&laid, NamedKey::ArrowRight));
+    assert!(key(&mut t, NamedKey::ArrowRight));
     assert_eq!(
         log.borrow().last(),
         Some(&f64::MAX),
         "overflowing positive step saturates"
     );
-    laid.pump_widget(slider(
+    t.replace_root(slider(
         range(-f64::MAX / 2.0, -f64::MAX, f64::MAX, f64::MAX),
         &log,
     ));
-    assert!(key(&laid, NamedKey::ArrowLeft));
+    assert!(key(&mut t, NamedKey::ArrowLeft));
     assert_eq!(log.borrow().last(), Some(&-f64::MAX));
     assert!(log.borrow().iter().all(|value| value.is_finite()));
+    t.finish();
 }
 
 pub(crate) fn slider_degenerate_geometry_or_span_is_inert() {
     let log = Proposals::default();
-    let laid = lay_out(standard(&log), tight(0.0, 32.0));
-    tap(&laid, 0.0, 16.0);
+    let mut t = mount(Constrain::tight(Size::new(0.0, 32.0)), standard(&log));
+    tap(&mut t, 0.0, 16.0);
     assert!(
         log.borrow().is_empty(),
         "zero-width pointer mapping is inert"
     );
     // Geometry gates pointers, not otherwise valid numeric input: platform
     // input after a resize to zero width is still admitted.
-    let mut numeric = lay_out(
-        SizedBox::new(100.0, 32.0).child(standard(&log)),
-        BoxConstraints::new(0.0, 100.0, 0.0, 32.0),
-    );
-    numeric.enable_semantics();
+    let narrow = |width: f64| {
+        let slider = SizedBox::new(width, 32.0).child(standard(&log));
+        Constrain::loose(Size::new(100.0, 32.0)).child(slider)
+    };
+    let mut numeric = Tester::mount(narrow(100.0));
     numeric.pump();
-    let node = semantic_node(&numeric);
+    let node = semantic_node(&mut numeric);
     numeric
-        .invoke_semantics_action(request(Action::Focus, node, None))
+        .platform()
+        .accessibility_action(request(Action::Focus, node, None))
         .expect("focus before resize");
-    numeric.pump_widget(SizedBox::new(0.0, 32.0).child(standard(&log)));
-    let node = semantic_node(&numeric);
-    let listener = numeric
-        .accessibility_action_listener()
-        .expect("platform action listener after resize");
+    numeric.replace_root(narrow(0.0));
+    let node = semantic_node(&mut numeric);
+    let listener = numeric.platform().accessibility_listener();
     listener(request(
         Action::SetValue,
         node,
         Some(ActionData::NumericValue(33.125)),
     ));
-    numeric.tick();
-    assert!(key(&numeric, NamedKey::ArrowRight));
+    numeric.pump();
+    assert!(key(&mut numeric, NamedKey::ArrowRight));
     assert_eq!(
         &*log.borrow(),
         &[33.125, 35.0],
         "zero geometry does not add a numeric admission rule"
     );
     log.borrow_mut().clear();
-    let mut laid = lay_out(slider(range(7.0, 7.0, 7.0, 1.0), &log), tight(100.0, 32.0));
-    laid.enable_semantics();
-    laid.pump();
-    tap(&laid, 50.0, 16.0);
+    t.expect_finding(AuditRule::Unreachable, "the slider has no width");
+    t.finish();
+    let mut t = in_window(slider(range(7.0, 7.0, 7.0, 1.0), &log), 100, 32);
+    t.pump();
+    tap(&mut t, 50.0, 16.0);
     assert!(log.borrow().is_empty());
-    assert!(!key(&laid, NamedKey::ArrowRight));
+    assert!(!key(&mut t, NamedKey::ArrowRight));
     assert!(
-        !laid
-            .a11y_tree()
-            .expect("tree")
+        !t.platform()
+            .accessibility_tree()
             .find_by_label("Volume")
             .expect("slider")
             .supports_action(Action::Increment)
     );
+    t.finish();
+    numeric.expect_finding(AuditRule::Unreachable, "the slider is resized to no width");
+    numeric.finish();
 }
 
 pub(crate) fn slider_focus_keys_and_semantic_actions_share_controlled_proposals() {
     let log = Proposals::default();
-    let mut laid = semantic_mount(&log);
-    let node = semantic_node(&laid);
-    assert_eq!(rings(&laid), 0);
-    laid.invoke_semantics_action(request(Action::Focus, node, None))
+    let mut t = semantic_mount(&log);
+    let node = semantic_node(&mut t);
+    assert_eq!(rings(&mut t), 0);
+    t.platform()
+        .accessibility_action(request(Action::Focus, node, None))
         .expect("real focus route");
-    laid.tick();
-    assert_eq!(rings(&laid), 1, "focus edge repaints outline");
+    t.pump();
+    assert_eq!(rings(&mut t), 1, "focus edge repaints outline");
     for named in [
         NamedKey::ArrowRight,
         NamedKey::ArrowLeft,
         NamedKey::Home,
         NamedKey::End,
     ] {
-        assert!(key(&laid, named));
+        assert!(key(&mut t, named));
     }
     assert_eq!(&*log.borrow(), &[35.0, 15.0, 0.0, 100.0]);
-    for modifiers in [
-        flui_interaction::events::Modifiers::NONE,
-        flui_interaction::events::Modifiers::SHIFT,
-    ] {
-        assert!(
-            laid.focus_manager()
-                .dispatch_key_event(
-                    &KeyEventBuilder::new(Code::Unidentified)
-                        .state(KeyState::Down(KeyPress::First))
-                        .key(Key::character("+"))
-                        .modifiers(modifiers)
-                        .build()
-                )
-                .is_handled()
-        );
+    for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+        assert!(chord(&mut t, &Key::character("+"), modifiers));
         assert_eq!(log.borrow().last(), Some(&35.0));
     }
-    assert!(
-        !laid
-            .focus_manager()
-            .dispatch_key_event(
-                &KeyEventBuilder::new(Code::Unidentified)
-                    .state(KeyState::Down(KeyPress::First))
-                    .key(Key::Named(NamedKey::ArrowRight))
-                    .modifiers(flui_interaction::events::Modifiers::SHIFT)
-                    .build()
-            )
-            .is_handled()
-    );
+    let shifted_arrow = Key::Named(NamedKey::ArrowRight);
+    assert!(!chord(&mut t, &shifted_arrow, Modifiers::SHIFT));
     log.borrow_mut().truncate(4);
-    let listener = laid
-        .accessibility_action_listener()
-        .expect("platform action listener");
+    let listener = t.platform().accessibility_listener();
     listener(request(Action::Increment, node, None));
-    laid.tick();
+    t.pump();
     listener(request(Action::Decrement, node, None));
-    laid.tick();
+    t.pump();
     listener(request(
         Action::SetValue,
         node,
         Some(ActionData::NumericValue(33.125)),
     ));
-    laid.tick();
+    t.pump();
     assert_eq!(
         &log.borrow()[4..],
         &[35.0, 15.0, 33.125],
@@ -370,7 +374,7 @@ pub(crate) fn slider_focus_keys_and_semantic_actions_share_controlled_proposals(
         Some(ActionData::Value("not numeric".into())),
     ] {
         listener(request(Action::SetValue, node, data));
-        laid.tick();
+        t.pump();
     }
     assert_eq!(
         log.borrow().len(),
@@ -378,18 +382,18 @@ pub(crate) fn slider_focus_keys_and_semantic_actions_share_controlled_proposals(
         "malformed and excluded values do not invoke callbacks"
     );
 
-    laid.pump_widget(standard(&log));
+    t.replace_root(standard(&log));
     // The focused node persists but the actual canvas shrinks with its parent.
     // A separate mount exercises the outline where its radius exceeds bounds.
-    let mut tiny = lay_out(standard(&log), tight(3.5, 2.25));
-    tiny.enable_semantics();
+    let mut tiny = mount(Constrain::tight(Size::new(3.5, 2.25)), standard(&log));
     tiny.pump();
-    let node = semantic_node(&tiny);
-    tiny.invoke_semantics_action(request(Action::Focus, node, None))
+    let node = semantic_node(&mut tiny);
+    tiny.platform()
+        .accessibility_action(request(Action::Focus, node, None))
         .expect("focus tiny control");
-    tiny.tick();
-    assert_eq!(rings(&tiny), 1);
-    let commands = ops(&tiny);
+    tiny.pump();
+    assert_eq!(rings(&mut tiny), 1);
+    let commands = ops(&mut tiny);
     let clip = commands.iter().position(|op| matches!(op, DrawOp::ClipRect { rect, .. } if rect.width() == 3.5 && rect.height() == 2.25)).expect("actual tiny allocation clip");
     let outline = commands
         .iter()
@@ -398,24 +402,18 @@ pub(crate) fn slider_focus_keys_and_semantic_actions_share_controlled_proposals(
         )
         .expect("outline paint");
     assert!(clip < outline, "outline is emitted inside allocated clip");
+    t.finish();
+    tiny.finish();
 }
 
 pub(crate) fn slider_disable_callback_replacement_and_unmount_retire_old_actions() {
     let log = Proposals::default();
     let replacement = Proposals::default();
-    let mut laid = semantic_mount(&log);
-    let node = semantic_node(&laid);
-    let invocation = laid
-        .pipeline_owner()
-        .with(|owner| {
-            owner.resolve_semantics_action(SemanticsActionRequest {
-                node_id: AccessibilityNodeId::from_u64(node.0).expect("valid node"),
-                call: ActionCall::SetNumericValue(80.0),
-            })
-        })
-        .expect("cache admitted setter");
-    laid.pump_widget(slider(range(25.0, 0.0, 50.0, 5.0), &replacement));
-    let _ = laid.enter_owner_scope(|| invocation.invoke());
+    let mut t = semantic_mount(&log);
+    let to_eighty = Some(ActionData::NumericValue(80.0));
+    let invocation = held(&mut t, Action::SetValue, to_eighty);
+    t.replace_root(slider(range(25.0, 0.0, 50.0, 5.0), &replacement));
+    let _ = t.platform().run_accessibility_action(invocation);
     assert!(
         replacement.borrow().is_empty(),
         "cached setter rechecks current narrowed range"
@@ -423,36 +421,31 @@ pub(crate) fn slider_disable_callback_replacement_and_unmount_retire_old_actions
     assert!(log.borrow().is_empty());
     // An accepted down survives an ordinary controlled configuration update.
     // Up invokes the current callback, not the one registered at contact time.
-    laid.dispatch_pointer_down(71.0, 16.0);
-    laid.pump_widget(slider(range(25.0, 0.0, 50.0, 5.0), &log));
-    laid.dispatch_pointer_up(71.0, 16.0);
+    let contact = HeldPointer::mouse();
+    contact.press(&mut t, point(71.0, 16.0));
+    t.replace_root(slider(range(25.0, 0.0, 50.0, 5.0), &log));
+    contact.release(&mut t);
     assert_eq!(&*log.borrow(), &[37.5]);
     assert!(replacement.borrow().is_empty());
     log.borrow_mut().clear();
-    laid.pump_widget(slider(range(25.0, 0.0, 50.0, 5.0), &replacement));
-    let node = semantic_node(&laid);
-    laid.invoke_semantics_action(request(
-        Action::SetValue,
-        node,
-        Some(ActionData::NumericValue(33.125)),
-    ))
-    .expect("current setter");
+    t.replace_root(slider(range(25.0, 0.0, 50.0, 5.0), &replacement));
+    let node = semantic_node(&mut t);
+    t.platform()
+        .accessibility_action(request(
+            Action::SetValue,
+            node,
+            Some(ActionData::NumericValue(33.125)),
+        ))
+        .expect("current setter");
     assert_eq!(&*replacement.borrow(), &[33.125]);
-    let old = laid
-        .pipeline_owner()
-        .with(|owner| {
-            owner.resolve_semantics_action(SemanticsActionRequest {
-                node_id: AccessibilityNodeId::from_u64(node.0).expect("valid node"),
-                call: ActionCall::Increment,
-            })
-        })
-        .expect("cache increment");
-    laid.dispatch_pointer_down(71.0, 16.0);
-    laid.pump_widget(named(Slider::new(range(25.0, 0.0, 50.0, 5.0))));
-    laid.dispatch_pointer_up(71.0, 16.0);
-    tap(&laid, 50.0, 16.0);
-    assert!(!key(&laid, NamedKey::ArrowRight));
-    let _ = laid.enter_owner_scope(|| old.invoke());
+    let old = held(&mut t, Action::Increment, None);
+    let contact = HeldPointer::mouse();
+    contact.press(&mut t, point(71.0, 16.0));
+    t.replace_root(named(Slider::new(range(25.0, 0.0, 50.0, 5.0))));
+    contact.release(&mut t);
+    tap(&mut t, 50.0, 16.0);
+    assert!(!key(&mut t, NamedKey::ArrowRight));
+    let _ = t.platform().run_accessibility_action(old);
     assert_eq!(
         replacement.borrow().len(),
         1,
@@ -460,8 +453,8 @@ pub(crate) fn slider_disable_callback_replacement_and_unmount_retire_old_actions
     );
     // Cache a fresh action, remove its owner, then exercise a replacement owner
     // in the same presentation to prove the stale request cannot break progress.
-    laid.pump_widget(standard(&replacement));
-    tap(&laid, 50.0, 16.0);
+    t.replace_root(standard(&replacement));
+    tap(&mut t, 50.0, 16.0);
     assert_eq!(
         &*replacement.borrow(),
         &[33.125, 50.0],
@@ -470,45 +463,40 @@ pub(crate) fn slider_disable_callback_replacement_and_unmount_retire_old_actions
     // An arena-accepted drag is also cancelled by disabling the consumer.
     // Reenabling must admit a new contact after the interrupted terminal event.
     {
+        let mouse = HeldPointer::mouse();
         let drag_log = Proposals::default();
-        let mut drag = lay_out(standard(&drag_log), tight(100.0, 32.0));
-        drag.dispatch_pointer_down(29.0, 16.0);
-        drag.dispatch_pointer_move(71.0, 16.0);
+        let mut drag = in_window(standard(&drag_log), 100, 32);
+        mouse.press(&mut drag, point(29.0, 16.0));
+        mouse.move_to(&mut drag, point(71.0, 16.0));
         assert!(drag_log.borrow().contains(&75.0));
         let accepted = drag_log.borrow().len();
-        drag.pump_widget(Slider::new(range(25.0, 0.0, 100.0, 10.0)));
-        drag.dispatch_pointer_move(50.0, 16.0);
-        drag.dispatch_pointer_up(50.0, 16.0);
+        drag.replace_root(Slider::new(range(25.0, 0.0, 100.0, 10.0)));
+        mouse.move_to(&mut drag, point(50.0, 16.0));
+        mouse.release(&mut drag);
         assert_eq!(drag_log.borrow().len(), accepted);
-        drag.pump_widget(standard(&drag_log));
-        tap(&drag, 50.0, 16.0);
+        drag.replace_root(standard(&drag_log));
+        tap(&mut drag, 50.0, 16.0);
         assert_eq!(drag_log.borrow().len(), accepted + 1);
         assert_eq!(drag_log.borrow().last(), Some(&50.0));
+        drag.finish();
     }
-    let node = semantic_node(&laid);
-    let stale = laid
-        .pipeline_owner()
-        .with(|owner| {
-            owner.resolve_semantics_action(SemanticsActionRequest {
-                node_id: AccessibilityNodeId::from_u64(node.0).expect("valid node"),
-                call: ActionCall::Increment,
-            })
-        })
-        .expect("cache live action");
-    laid.pump_widget(SizedBox::new(100.0, 32.0));
-    let _ = laid.enter_owner_scope(|| stale.invoke());
+    let stale = held(&mut t, Action::Increment, None);
+    t.replace_root(SizedBox::new(100.0, 32.0));
+    let _ = t.platform().run_accessibility_action(stale);
     assert_eq!(replacement.borrow().len(), 2);
-    laid.pump_widget(standard(&replacement));
-    let node = semantic_node(&laid);
-    laid.invoke_semantics_action(request(Action::Increment, node, None))
+    t.replace_root(standard(&replacement));
+    let node = semantic_node(&mut t);
+    t.platform()
+        .accessibility_action(request(Action::Increment, node, None))
         .expect("replacement owner remains usable");
     assert_eq!(&*replacement.borrow(), &[33.125, 50.0, 35.0]);
+    t.finish();
 }
 
 pub(crate) fn slider_focus_manager_close_during_pointer_focus_rejects_proposal() {
     let log = Proposals::default();
-    let laid = lay_out(standard(&log), tight(100.0, 32.0));
-    let manager = laid.focus_manager();
+    let mut t = in_window(standard(&log), 100, 32);
+    let manager = t.platform().focus_manager();
     let closing = Rc::downgrade(&manager);
     let closed = Rc::new(Cell::new(false));
     let observed = Rc::clone(&closed);
@@ -518,7 +506,7 @@ pub(crate) fn slider_focus_manager_close_during_pointer_focus_rejects_proposal()
             closing.upgrade().expect("live focus manager").close();
         }
     });
-    tap(&laid, 71.0, 16.0);
+    tap(&mut t, 71.0, 16.0);
     assert!(closed.get(), "actual focus listener closed its manager");
     assert!(manager.is_closed());
     assert!(manager.primary_focus().is_none());
@@ -529,7 +517,10 @@ pub(crate) fn slider_focus_manager_close_during_pointer_focus_rejects_proposal()
     // This closes only the focus manager; the next independent presentation
     // must still accept input through its own live manager and writer context.
     let healthy_log = Proposals::default();
-    let healthy = lay_out(standard(&healthy_log), tight(100.0, 32.0));
-    tap(&healthy, 71.0, 16.0);
+    let mut healthy = in_window(standard(&healthy_log), 100, 32);
+    tap(&mut healthy, 71.0, 16.0);
     assert_eq!(&*healthy_log.borrow(), &[75.0]);
+    t.expect_finding(AuditRule::NoKeyboard, "its focus manager is closed");
+    t.finish();
+    healthy.finish();
 }

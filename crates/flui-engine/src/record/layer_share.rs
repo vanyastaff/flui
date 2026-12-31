@@ -12,6 +12,8 @@ use std::ops::Range;
 use flui_foundation::geometry::Rect;
 use smallvec::{SmallVec, smallvec};
 
+#[cfg(all(test, feature = "testing"))]
+use crate::record::content_place::place_apart;
 use crate::record::{
     backdrop_share::STARTING_PIXELS,
     batches::SegmentPool,
@@ -41,15 +43,17 @@ pub(crate) struct Part<'a> {
 /// show ([`place_contents`]), those of nested groups and surfaces included, once the frame is recorded:
 /// what the list of a scene part that faults takes back is told by its place in the order. A layer
 /// goes past no end of `parts`, which are the rects of a partial frame in their order, or the whole,
-/// and then name the items left.
+/// and then name the items left. The attachment blends from `sources`, and `past_one` says whether it may
+/// hold colours past 1.0.
 pub(crate) fn share_targets<'a>(
     items: &mut Vec<DrawItem>,
     parts: impl IntoIterator<Item = Part<'a>>,
-    sources: BlendSources,
+    (sources, past_one): (BlendSources, bool),
     pool: &mut SegmentPool,
 ) {
     let mut sharing = Sharing {
         sources,
+        past_one,
         pool,
         shown: 0,
     };
@@ -76,11 +80,12 @@ pub(crate) fn share_all(items: &mut Vec<DrawItem>, on: Onto, pool: &mut SegmentP
         items: &mut whole,
         pixels: on.pixels,
     };
-    share_targets(items, [part], on.sources, pool);
+    share_targets(items, [part], (on.sources, on.past_one), pool);
 }
 
 struct Sharing<'a> {
     sources: BlendSources,
+    past_one: bool,
     pool: &'a mut SegmentPool,
     /// How many layers, filters, path shadows and 3D scenes of the frame have their quads in a segment.
     shown: u32,
@@ -100,13 +105,18 @@ impl Sharing<'_> {
         let on = Onto {
             pixels,
             sources: self.sources,
+            past_one: self.past_one,
         };
+        #[cfg(all(test, feature = "testing"))]
+        if self.pool.places_contents_apart {
+            for item in &mut items[held.clone()] {
+                self.inside(item, pixels);
+            }
+            return place_apart(items, held, on, self.pool, &mut self.shown);
+        }
         // What lies inside a layer first: with nothing between its segments it is one, which may share.
         for item in &mut items[held.clone()] {
             self.inside(item, pixels);
-            if let DrawItem::OpacityLayer(layer) = item {
-                layer.color_in_its_quad(on);
-            }
         }
         share_in(items, held.clone(), on, None);
         for item in &mut items[held.clone()] {
@@ -182,10 +192,7 @@ impl Sharing<'_> {
                     self.whole(&mut surface.items, &mut surface.final_segment, pixels);
                 }
             }
-            DrawItem::Segment(_)
-            | DrawItem::Backdrop(_)
-            | DrawItem::AdvancedShape(_)
-            | DrawItem::PathShadow(_) => {}
+            DrawItem::Segment(_) | DrawItem::Backdrop(_) | DrawItem::PathShadow(_) => {}
         }
     }
 
@@ -315,11 +322,10 @@ fn texels_in(items: &[DrawItem], pixels: PixelBox) -> f64 {
 }
 
 /// Whether `layer` may draw with others: it is composited from its content alone,
-/// which is one segment, by a quad the segment around it can draw, and `on` holds some of it. A mask of a program is
-/// of the whole target. What lies inside the layer, whose quads that segment draws, goes along to the target it draws in.
+/// which is one segment, by a quad the segment around it can draw, and `on` holds some of it. What lies inside the
+/// layer, whose quads that segment draws, goes along to the target it draws in.
 fn may_share(layer: &PendingOpacityLayer, on: Onto) -> bool {
-    layer.placed_quads(on).is_some()
-        && layer.filters.is_empty()
+    layer.has_quads(on)
         && pixels_of(layer.target()).meets(on.pixels)
         && layer.items.iter().all(|item| match item {
             DrawItem::OpacityLayer(inner) => !inner.shown_as.is_empty(),
@@ -328,7 +334,6 @@ fn may_share(layer: &PendingOpacityLayer, on: Onto) -> bool {
             DrawItem::PathShadow(op) => op.shown_as.is_some(),
             _ => false,
         })
-        && !layer.final_segment.holds_a_mask()
 }
 
 /// Has `layer` hold its target for others to draw in: the pixels of it that `on` holds, with nothing drawn past them.

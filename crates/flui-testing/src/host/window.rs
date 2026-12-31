@@ -483,14 +483,14 @@ impl HeadlessWindow {
     /// The operating system's drag sessions this window plays: what a drag
     /// that escalated out of the window asked for, and how the OS ends it.
     #[must_use]
-    pub fn os_drags(&self) -> &HeadlessOsDrags {
+    pub fn os_drags(&self) -> &Rc<HeadlessOsDrags> {
         &self.os_drags
     }
 
     /// The recording actuator this window plays haptics on: every request the
     /// UI runtime handed the platform, with the outcome it returned.
     #[must_use]
-    pub fn haptic_actuator(&self) -> &super::FakeHaptics {
+    pub fn haptic_actuator(&self) -> &Rc<super::FakeHaptics> {
         &self.haptics
     }
 

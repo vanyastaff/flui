@@ -48,7 +48,7 @@ pub struct HeadlessRenderer {
     capture: RefCell<Capture>,
     /// The adapter the device was made on, read once: it never changes, and
     /// a read during a capture would otherwise find `capture` borrowed.
-    #[cfg(feature = "testing")]
+    #[cfg(any(test, feature = "testing"))]
     adapter: wgpu::AdapterInfo,
 }
 
@@ -118,7 +118,7 @@ impl HeadlessRenderer {
 
     fn over(mut context: GpuContext) -> Self {
         context.expect_captures(CAPTURE_FORMAT);
-        #[cfg(feature = "testing")]
+        #[cfg(any(test, feature = "testing"))]
         let adapter = context.adapter_info();
         Self {
             capture: RefCell::new(Capture {
@@ -129,7 +129,7 @@ impl HeadlessRenderer {
                 last_slot: None,
                 mint: SlotMint::default(),
             }),
-            #[cfg(feature = "testing")]
+            #[cfg(any(test, feature = "testing"))]
             adapter,
         }
     }
@@ -173,7 +173,7 @@ impl HeadlessRenderer {
     /// The adapter this renderer draws on, as wgpu reports it: its name and
     /// driver info are how a golden names the one adapter its references
     /// were drawn on (ADR-0400 §6).
-    #[cfg(feature = "testing")]
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
         &self.adapter

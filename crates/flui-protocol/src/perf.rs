@@ -5,6 +5,15 @@
 //! the interval of its frames where the host shows each for several refreshes; when neither is
 //! known they are `None`, and a budget that names them cannot judge.
 
+mod explained;
+mod type_name;
+
+pub use explained::{
+    BudgetSource, EngineStage, FrameCost, PerfExplainParams, PerfExplanation, StageTimes, StepCost,
+    WorkCost, WorkParts,
+};
+pub use type_name::short_type_name;
+
 use crate::tree::WindowId;
 use crate::verdict::Verdict;
 
@@ -43,9 +52,9 @@ pub struct PerfStartParams {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub views: Option<u32>,
-    /// Whether the span reads the window's time line (`perf.read`, ADR-0603): what its owners
-    /// did in each frame, in order. The window keeps one, of 262 144 events, while a span of it
-    /// asked; each build, layout and paint is timed for it.
+    /// Whether the span keeps the time line that `perf.explain` sums up and `perf.read` answers whole.
+    /// It is what the window's owners did in each frame, in order (ADR-0603). The window keeps one, of
+    /// 262 144 events, while a span of it asked; each build, layout and paint is timed for it.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")

@@ -18,16 +18,20 @@ use flui_sdk::foundation::{
 use flui_sdk::geometry::{Matrix4, Offset, Rect, Size};
 use flui_sdk::painting::paint::{FilterQuality, Paint};
 use flui_sdk::painting::styling::Color;
-use flui_sdk::painting::{Canvas, CustomPaintContext, CustomPainter};
+use flui_sdk::painting::{Canvas, CustomPaintContext, CustomPainter, LineWidth, WidthStops};
 use flui_sdk::widgets::scene::SceneController;
 
 use crate::camera::MapCamera;
+use crate::cut::Shape;
 use crate::geo::World;
-use crate::grid::{self, Span, Tile, cells_of, spans_of, tiles_a_side};
-use crate::loader::{Loader, Services};
+use crate::grid::{self, Span, Tile, add_spans, by_level, cells_of, tiles_a_side};
+use crate::loader::{Loader, Services, Wanted};
 use crate::picture::{Drawn, compose};
 use crate::rules::{MapRules, Place};
-use crate::source::TileSource;
+use crate::source::{MapSource, TileSource};
+use crate::style::{ByZoom, MapStyle};
+use crate::tiles::Content;
+use crate::words::{Moment, Words};
 
 /// The most a map keeps, in bytes of pixels, beside what it shows.
 const KEEPS: usize = if cfg!(any(
@@ -41,6 +45,10 @@ const KEEPS: usize = if cfg!(any(
 };
 /// It keeps this many times what it shows, within [`KEEPS`].
 const SHOWN_TIMES: usize = 3;
+
+/// What a tile of shapes is taken to hold before it is here: that of a town. One of a capital has
+/// four times as much, one of the open country a tenth.
+const SHAPES_A_TILE: usize = 1 << 20;
 
 /// The numbers of a list are counted from a tile whose column and row are whole multiples of this.
 const BLOCK: f64 = 64.0;
@@ -56,6 +64,19 @@ pub(crate) struct Look {
     pub(crate) rules: MapRules,
     /// Pixels a point.
     pub(crate) ratio: f64,
+    /// Nothing comes in slowly.
+    pub(crate) is_still: bool,
+}
+
+/// What the clock of a [`Sheet`] has to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Next {
+    /// Nothing comes in.
+    Rest,
+    /// The next frame has to look again.
+    Look,
+    /// The same, told while a frame is painted: nothing may hear of it before that is done.
+    LookAfterThis,
 }
 
 /// Where the numbers of a list are counted from.
@@ -68,10 +89,15 @@ struct Base {
 
 impl Base {
     /// The one for a view that `camera` is in the middle of.
-    fn of(camera: MapCamera, level: u8) -> Self {
+    fn of(camera: MapCamera, source: &TileSource) -> Self {
+        let level = source.level_at(camera.zoom());
         let tiles = tiles_a_side(level);
         let World { x, y } = camera.world_centre();
-        let block = |at: f64| (at * tiles / BLOCK).floor() * BLOCK;
+        // Past the last level a tile is drawn larger by the zoom, and a block of them has as many
+        // pixels all the same: a kept recording is good for a move of 2^23.
+        let larger = camera.zoom().get() - source.ahead() - f64::from(level);
+        let tiles_a_block = (BLOCK * (-larger.floor().max(0.0)).exp2()).max(1.0);
+        let block = |at: f64| (at * tiles / tiles_a_block).floor() * tiles_a_block;
         Self {
             level,
             column: block(x),
@@ -95,6 +121,8 @@ struct Lists {
     /// What is drawn, with where it is counted from.
     drawn: Vec<Drawn>,
     base: Option<Base>,
+    /// How many layers of the style are there ([`MapStyle::there_at`]).
+    there: usize,
     next: Vec<Drawn>,
 }
 
@@ -129,13 +157,20 @@ pub(crate) struct Sheet {
     scene: SceneController<Place>,
     loader: Rc<Loader>,
     look: Cell<Look>,
+    /// How shapes are drawn; none for pictures.
+    style: RefCell<Option<MapStyle>>,
+    /// The style is another than that of the list, or the display is.
+    restyled: Cell<bool>,
     lists: RefCell<Lists>,
     /// Another list is drawn.
     changed: Rc<ChangeNotifier>,
     /// The list drawn is not the one painted last.
     unpainted: Cell<bool>,
-    /// Hears whether a tile is coming in, for whom the list has to be made at each frame.
-    comes_in: Box<dyn Fn(bool)>,
+    words: Words,
+    /// A tile is coming in.
+    coming: Cell<bool>,
+    /// Hears whether a tile or a word is coming in, for which the next frame has to look again.
+    comes_in: Box<dyn Fn(Next)>,
 }
 
 impl fmt::Debug for Sheet {
@@ -149,47 +184,102 @@ impl fmt::Debug for Sheet {
 impl Sheet {
     pub(crate) fn new(
         scene: SceneController<Place>,
-        source: TileSource,
+        source: &MapSource,
         look: Look,
         services: &Services,
-        comes_in: impl Fn(bool) + 'static,
+        comes_in: impl Fn(Next) + 'static,
     ) -> Rc<Self> {
         Rc::new_cyclic(|own: &Weak<Self>| {
             let own = own.clone();
-            let dense = source.is_dense_at(look.ratio);
             Self {
                 scene,
-                loader: Loader::new(source, dense, services, move || {
-                    if let Some(own) = own.upgrade() {
-                        own.follow();
-                    }
-                }),
+                loader: Loader::new(
+                    source.tiles().clone(),
+                    wanted(source, look.ratio),
+                    services,
+                    move || {
+                        if let Some(own) = own.upgrade() {
+                            own.follow();
+                        }
+                    },
+                ),
                 look: Cell::new(look),
+                style: RefCell::new(source.style().cloned()),
+                restyled: Cell::new(false),
                 lists: RefCell::default(),
                 changed: Rc::new(ChangeNotifier::new()),
                 unpainted: Cell::new(true),
+                words: Words::new(),
+                coming: Cell::new(false),
                 comes_in: Box::new(comes_in),
             }
         })
     }
 
     /// Whether these are the tiles for `source` on a display of `ratio`.
-    pub(crate) fn serves(&self, source: &TileSource, ratio: f64) -> bool {
-        self.loader.source().has_the_tiles_of(source)
-            && self.loader.is_dense() == source.is_dense_at(ratio)
+    pub(crate) fn serves(&self, source: &MapSource, ratio: f64) -> bool {
+        self.loader.source().has_the_tiles_of(source.tiles())
+            && *self.loader.wanted() == wanted(source, ratio)
+    }
+
+    /// Other colours or widths for the same shapes. A [`Self::look`] follows.
+    pub(crate) fn restyle(&self, style: Option<&MapStyle>) {
+        if self.style.borrow().as_ref() != style {
+            let old = self.style.replace(style.cloned());
+            self.restyled.set(true);
+            // What the words are written in is given as they are painted.
+            let is_as_before =
+                matches!((&old, style), (Some(old), Some(new)) if old.writes_as(new));
+            self.words.restyle(is_as_before);
+        }
     }
 
     /// The view has another size or another display. It is called as the view is built, so nobody
     /// is told: what is built is painted, where the list is another.
     pub(crate) fn look(&self, look: Look) {
-        self.look.set(look);
+        let old = self.look.replace(look);
+        // The widths of lines are in pixels.
+        if old.ratio != look.ratio && self.style.borrow().is_some() {
+            self.restyled.set(true);
+        }
         let _ = self.list();
+        self.follow_with_words();
     }
 
     /// The camera, a tile or the time went on.
     pub(crate) fn follow(&self) {
         if self.list() {
             self.changed.notify_listeners();
+        }
+        self.follow_with_words();
+    }
+
+    /// Whether the style writes anything.
+    pub(crate) fn has_words(&self) -> bool {
+        (self.style.borrow().as_ref())
+            .is_some_and(|style| style.drawn().any(|(layer, _)| layer.is_words()))
+    }
+
+    fn follow_with_words(&self) {
+        let words = self.has_words() && self.words.follow(self.moment());
+        let next = if self.coming.get() || words {
+            Next::Look
+        } else {
+            Next::Rest
+        };
+        (self.comes_in)(next);
+    }
+
+    fn moment(&self) -> Moment {
+        let look = self.look.get();
+        Moment {
+            camera: self.camera(self.scene.place()),
+            view: look.rules.view,
+            beside: self.beside(),
+            ratio: look.ratio,
+            tiles: self.loader.tiles.borrow().state(),
+            now: self.loader.now(),
+            is_still: look.is_still,
         }
     }
 
@@ -208,7 +298,10 @@ impl Sheet {
             self.camera(self.scene.rests_at()),
         );
         let level = source.level_at(camera.zoom());
-        let base = Some(Base::of(camera, level));
+        let base = Some(Base::of(camera, source));
+        let there = (self.style.borrow().as_ref()).map_or(0, |it| it.there_at(camera.zoom().get()));
+        let is_as_before =
+            |lists: &Lists| lists.base == base && lists.there == there && !self.restyled.get();
         let tile = camera.zoom().side() / tiles_a_side(level);
         let wider = Size::new(
             tile.mul_add(2.0, view.width),
@@ -219,19 +312,25 @@ impl Sheet {
         lists.next_spans.iter_mut().for_each(Vec::clear);
         let [at_rest, seen, above, around] = &mut lists.next_spans;
         if rest != camera {
-            spans_of(rest, view, source.level_at(rest.zoom()), at_rest);
+            add_spans(rest, view, source.level_at(rest.zoom()), at_rest);
         }
-        spans_of(camera, view, level, seen);
+        add_spans(camera, view, level, seen);
+        // Held while it moves too: a zoom out and a flight go over levels that nobody has asked for yet, and
+        // these are all there is to show of them.
+        // Under what is seen through nothing stands in.
+        let coarser =
+            (!source.is_see_through()).then(|| source.levels_above(source.level_at(rest.zoom())));
+        for coarser in coarser.into_iter().flatten() {
+            add_spans(rest, view, coarser, above);
+        }
         if !self.scene.is_moving() && !seen.is_empty() {
-            if let Some(coarser) = source.level_above(level, 2) {
-                spans_of(camera, view, coarser, above);
-            }
-            spans_of(camera, wider, level, around);
+            add_spans(camera, wider, level, around);
         }
         if lists.settled_at == Some(self.loader.tiles.borrow().state())
-            && lists.base == base
+            && is_as_before(&lists)
             && lists.next_spans == lists.spans
         {
+            self.coming.set(false);
             // The same tiles, and all of them are here: most steps of a pan.
             self.lists.replace(lists);
             return false;
@@ -245,13 +344,15 @@ impl Sheet {
         lists.wishes.add(&lists.around);
         cells_of(seen, camera, view, &mut lists.cells);
         lists.wishes.add(&lists.cells);
+        // What stands in for whatever comes next.
+        for of_level in by_level(above) {
+            cells_of(of_level, rest, view, &mut lists.around);
+            lists.wishes.add(&lists.around);
+        }
         let needed = lists.wishes.tiles.len();
-        // For what comes next: something to stand in, and the neighbours.
-        cells_of(above, camera, view, &mut lists.around);
-        lists.wishes.add(&lists.around);
+        // And the neighbours, of which no more than there is room for beside those.
         cells_of(around, camera, wider, &mut lists.around);
         lists.wishes.add(&lists.around);
-        // No more than there is room for beside what is seen.
         lists
             .wishes
             .tiles
@@ -262,6 +363,7 @@ impl Sheet {
         lists
             .cells
             .sort_unstable_by_key(|cell| (cell.row, cell.column));
+        let budget = self.budget(lists.cells.len());
         let coming = {
             let mut tiles = self.loader.tiles.borrow_mut();
             let see_through = source.is_see_through();
@@ -275,22 +377,24 @@ impl Sheet {
             // What is wished for stays: a tile sent away for it to come in would be asked for
             // again, and send another away, for as long as the map is looked at.
             let stays = shown().chain(lists.wishes.tiles.iter().copied());
-            tiles.look(stays, self.budget(lists.cells.len()));
+            tiles.look(stays, budget);
             let coming = tiles.come_in(shown(), now);
             let has_all = !coming
                 && (lists.wishes.tiles.iter()).all(|&tile| tiles.asks_at(tile, now).is_none());
             lists.settled_at = has_all.then(|| tiles.state());
             coming
         };
-        let is_other = lists.base != base || lists.next != lists.drawn;
+        let is_other = !is_as_before(&lists) || lists.next != lists.drawn;
         if is_other {
             self.unpainted.set(true);
+            self.restyled.set(false);
             lists.base = base;
+            lists.there = there;
             let Lists { drawn, next, .. } = &mut lists;
             std::mem::swap(drawn, next);
         }
         self.lists.replace(lists);
-        (self.comes_in)(coming);
+        self.coming.set(coming);
         is_other
     }
 
@@ -299,10 +403,15 @@ impl Sheet {
         (self.bytes_a_tile() * shown * SHOWN_TIMES).min(KEEPS)
     }
 
-    /// How many bytes the picture of a tile takes at most.
+    /// How many bytes a tile takes: a picture at most, and shapes as a rule.
     fn bytes_a_tile(&self) -> usize {
-        let pixels = usize::from(self.loader.source().pixels(self.loader.is_dense()));
-        pixels * pixels * 4
+        match self.loader.wanted() {
+            Wanted::Pictures { dense } => {
+                let pixels = usize::from(self.loader.source().pixels(*dense));
+                pixels * pixels * 4
+            }
+            Wanted::Shapes(_) => SHAPES_A_TILE.max(self.loader.tiles.borrow().usual()),
+        }
     }
 
     fn matrix(&self) -> Matrix4 {
@@ -319,7 +428,7 @@ impl Sheet {
         let look = self.look.get();
         let camera = self.camera(self.scene.place());
         let source = self.loader.source();
-        let base = Base::of(camera, source.level_at(camera.zoom()));
+        let base = Base::of(camera, source);
         let tiles = tiles_a_side(base.level);
         let corner = World {
             x: base.column / tiles,
@@ -348,11 +457,101 @@ impl Sheet {
         self.unpainted.set(false);
         let lists = self.lists.borrow();
         let Some(base) = lists.base else { return };
+        match &*self.style.borrow() {
+            Some(style) => self.paint_shapes(canvas, base, &lists.drawn, style),
+            None => self.paint_pictures(canvas, base, &lists.drawn),
+        }
+    }
+
+    /// Paints the tiles of one level after those of the one it lies over: the ground of each, and
+    /// then layer by layer over all of them.
+    fn paint_shapes(&self, canvas: &mut Canvas, base: Base, drawn: &[Drawn], style: &MapStyle) {
+        let source = self.loader.source();
+        let ratio = self.look.get().ratio;
+        let zoom = self.camera(self.scene.place()).zoom().get();
+        let tiles = self.loader.tiles.borrow();
+        let ground = Paint::fill(style.ground()).with_anti_alias(false);
+        for level in drawn.chunk_by(|a, b| a.cell.level == b.cell.level) {
+            let deeper = i32::from(level[0].cell.level) - i32::from(base.level);
+            // The size of a point of the tiles in points of the level that is shown.
+            let unit = f64::from(-deeper).exp2();
+            let shown = || {
+                level.iter().filter_map(|drawn| {
+                    let Some(Content::Shapes(shapes)) = tiles.content(drawn.cell.tile()) else {
+                        return None;
+                    };
+                    Some((
+                        corner_of(drawn.cell, base, source.side() * unit, source.side()),
+                        shapes,
+                    ))
+                })
+            };
+            for (corner, _) in shown() {
+                let side = source.side() * unit + REACH;
+                canvas.draw_rect(Rect::from_ltwh(corner.dx, corner.dy, side, side), &ground);
+            }
+            // The zoom at which a tile of this level is as large as it is made for.
+            let own_zoom = source.ahead() + f64::from(level[0].cell.level);
+            for (layer, pick) in style
+                .drawn()
+                .filter(|(layer, _)| layer.is_at(zoom) && !layer.is_words())
+            {
+                let stroke = layer.stroke(line_width(layer.size(), own_zoom, ratio));
+                let is_seen_through = !layer.color().is_opaque();
+                let color = layer.color().with_alpha(u8::MAX);
+                let mut is_open = false;
+                for (corner, shapes) in shown() {
+                    let shape = shapes.shape(pick);
+                    if *shape == Shape::Nothing || layer.color().is_transparent() {
+                        continue;
+                    }
+                    if is_seen_through && !is_open {
+                        // Streets cross, and tiles meet: each place is coloured once.
+                        canvas.save_layer_opacity(None, f64::from(layer.color().alpha_f32()));
+                        is_open = true;
+                    }
+                    canvas.save();
+                    canvas.translate(corner.dx, corner.dy);
+                    canvas.scale(unit, unit);
+                    match shape {
+                        Shape::Nothing | Shape::Words(_) => {}
+                        Shape::Areas(mesh) => canvas.draw_area_mesh(mesh, color),
+                        Shape::Lines(mesh) => canvas.draw_line_mesh(mesh, stroke.clone(), color),
+                    }
+                    canvas.restore();
+                }
+                if is_open {
+                    canvas.restore();
+                }
+            }
+        }
+    }
+
+    fn paint_words(&self, ctx: &mut CustomPaintContext<'_>) {
+        let style = self.style.borrow();
+        let Some(style) = &*style else { return };
+        let (lists, tiles) = (self.lists.borrow(), self.loader.tiles.borrow());
+        let shown = lists
+            .drawn
+            .iter()
+            .filter_map(|drawn| match tiles.content(drawn.cell.tile()) {
+                Some(Content::Shapes(shapes)) => Some((drawn.cell, shapes)),
+                _ => None,
+            });
+        let moment = self.moment();
+        let again = self.words.paint(ctx, style, shown, moment);
+        drop((lists, tiles));
+        if again {
+            (self.comes_in)(Next::LookAfterThis);
+        }
+    }
+
+    fn paint_pictures(&self, canvas: &mut Canvas, base: Base, drawn: &[Drawn]) {
         let source = self.loader.source();
         let reach = if source.is_see_through() { 0.0 } else { REACH };
         let tiles = self.loader.tiles.borrow();
-        for drawn in &lists.drawn {
-            let Some(image) = tiles.image(drawn.cell.tile()) else {
+        for drawn in drawn {
+            let Some(Content::Picture(image)) = tiles.content(drawn.cell.tile()) else {
                 continue;
             };
             let part = drawn.part;
@@ -360,17 +559,9 @@ impl Sheet {
             let deeper = f64::from(drawn.cell.level + part.deeper) - f64::from(base.level);
             let unit = source.side() * (-deeper).exp2();
             let parts = f64::from(part.deeper).exp2();
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "a column is under 2^40: a view shows a few copies of 2^30"
-            )]
-            let column = drawn.cell.column as f64;
-            let across =
-                |at: u32| (column * parts + f64::from(at)) * unit - base.column * source.side();
-            let down = |at: u32| {
-                (f64::from(drawn.cell.row) * parts + f64::from(at)) * unit
-                    - base.row * source.side()
-            };
+            let corner = corner_of(drawn.cell, base, unit * parts, source.side());
+            let across = |at: u32| f64::from(at).mul_add(unit, corner.dx);
+            let down = |at: u32| f64::from(at).mul_add(unit, corner.dy);
             let to = Rect::from_ltrb(
                 across(part.left),
                 down(part.top),
@@ -393,6 +584,37 @@ impl Sheet {
                 .with_filter_quality(FilterQuality::Low);
             canvas.draw_image_region(image.clone(), from, to, Some(&paint));
         }
+    }
+}
+
+/// Where the corner of `cell` lies, whose tiles are `own_side` wide, in points of the level of `base`,
+/// whose tiles are `side`.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a column is under 2^40: a view shows a few copies of 2^30"
+)]
+fn corner_of(cell: grid::Cell, base: Base, own_side: f64, side: f64) -> Offset<f64> {
+    Offset::new(
+        cell.column as f64 * own_side - base.column * side,
+        f64::from(cell.row) * own_side - base.row * side,
+    )
+}
+
+/// `width`, which goes by the zoom, by the scale at which a tile is drawn that has its own size at
+/// `own_zoom`, on a display of `ratio`.
+fn line_width(width: &ByZoom, own_zoom: f64, ratio: f64) -> LineWidth {
+    let stops = (width.stops().iter())
+        .map(|(zoom, width)| ((zoom - own_zoom).exp2() * ratio, width * ratio));
+    WidthStops::try_new(stops).map_or(LineWidth::Physical(0.0), LineWidth::PhysicalByScale)
+}
+
+/// What the tiles of `source` are made into for a display of `ratio`.
+fn wanted(source: &MapSource, ratio: f64) -> Wanted {
+    match source.style() {
+        Some(style) => Wanted::Shapes(std::sync::Arc::clone(style.picks())),
+        None => Wanted::Pictures {
+            dense: source.tiles().is_dense_at(ratio),
+        },
     }
 }
 
@@ -434,6 +656,66 @@ impl Animation<Matrix4> for SheetMatrix {
 
     fn is_animating(&self) -> bool {
         self.0.scene.is_moving()
+    }
+}
+
+/// Where the words of a [`Sheet`] lie since they were painted, which follows its scene.
+#[derive(Debug)]
+pub(crate) struct WordsMatrix(pub(crate) Rc<Sheet>);
+
+impl Listenable for WordsMatrix {
+    fn listen(&self, listener: ListenerCallback) -> Subscription {
+        // Painted anew they lie where the map is now, moved by nothing.
+        let painted = self.0.words.changed.listen(Rc::clone(&listener));
+        Subscription::joined(self.0.scene.animation().listen(listener), painted)
+    }
+
+    fn listen_with_recovery(&self, relay: ListenerObserver) -> Subscription {
+        let painted = (self.0.words.changed).listen_with_recovery(Rc::clone(&relay));
+        let moved = self.0.scene.animation().listen_with_recovery(relay);
+        Subscription::joined(moved, painted)
+    }
+}
+
+impl Animation<Matrix4> for WordsMatrix {
+    fn value(&self) -> Matrix4 {
+        let at = self.0.words.moved(&self.0.moment());
+        Matrix4::translation(at.dx, at.dy, 0.0)
+    }
+
+    fn status(&self) -> AnimationStatus {
+        self.0.scene.animation().status()
+    }
+
+    fn listen_status_with_recovery(&self, observer: StatusObserver) -> Subscription {
+        (self.0.scene.animation()).listen_status_with_recovery(observer)
+    }
+
+    fn is_animating(&self) -> bool {
+        self.0.scene.is_moving()
+    }
+}
+
+/// Paints the words over a [`Sheet`].
+#[derive(Debug)]
+pub(crate) struct WordsPainter {
+    pub(crate) sheet: Rc<Sheet>,
+}
+
+impl CustomPainter for WordsPainter {
+    fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+        self.sheet.paint_words(ctx);
+    }
+
+    fn should_repaint(&self, old: &dyn CustomPainter) -> bool {
+        let old: &dyn Any = old;
+        (old.downcast_ref::<Self>()).is_none_or(|old| {
+            !Rc::ptr_eq(&old.sheet, &self.sheet) || self.sheet.words.is_asked_for()
+        })
+    }
+
+    fn repaint(&self) -> Option<Rc<dyn Listenable>> {
+        Some(Rc::clone(&self.sheet.words.changed) as Rc<dyn Listenable>)
     }
 }
 
@@ -482,19 +764,34 @@ mod tests {
                 view,
             },
             ratio: 1.0,
+            is_still: true,
         }
     }
 
-    fn sheet(scene: SceneController<Place>, look: Look) -> (Rc<Sheet>, OwnerFrame) {
-        let scheduler = SchedulerBuilder::new().build();
-        let owner = OwnerFrame::try_new(&scheduler).expect("a fresh owner");
-        let source = TileSource::try_new(
+    fn source() -> TileSource {
+        TileSource::try_new(
             "https://tiles.example/{z}/{x}/{y}.png",
             Attribution::new("Example"),
         )
-        .expect("the address of tiles");
+        .expect("the address of tiles")
+    }
+
+    fn sheet(scene: SceneController<Place>, look: Look) -> (Rc<Sheet>, OwnerFrame) {
+        sheet_of(source(), scene, look)
+    }
+
+    fn sheet_of(
+        source: TileSource,
+        scene: SceneController<Place>,
+        look: Look,
+    ) -> (Rc<Sheet>, OwnerFrame) {
+        let scheduler = SchedulerBuilder::new().build();
+        let owner = OwnerFrame::try_new(&scheduler).expect("a fresh owner");
         let services = Services::without_http(owner.async_driver());
-        (Sheet::new(scene, source, look, &services, |_| {}), owner)
+        (
+            Sheet::new(scene, &source.into(), look, &services, |_| {}),
+            owner,
+        )
     }
 
     /// A list made while the view is built, of which nobody is told, is painted; the same list
@@ -529,6 +826,39 @@ mod tests {
         assert!(painter().should_repaint(&painter()));
     }
 
+    /// A view so large that its own tiles fill the memory still holds those that stand in for them, and one
+    /// of a source that is seen through asks for none.
+    ///
+    /// Red-check: only what is seen is needed.
+    ///
+    /// ```diff
+    /// src/sheet.rs
+    /// -            .truncate((KEEPS / self.bytes_a_tile()).max(needed));
+    /// +            .truncate((KEEPS / self.bytes_a_tile()).max(needed - 4));
+    /// ```
+    #[test]
+    fn a_large_view_holds_what_stands_in() {
+        let place = MapCamera::at(
+            GeoPoint::try_new(0.0, 0.0).expect("a place"),
+            Zoom::new(6.0),
+        );
+        // More tiles than there is room for.
+        let large = look(Size::new(5120.0, 4096.0));
+        let levels = |sheet: &Sheet| {
+            let lists = sheet.lists.borrow();
+            let levels = lists.wishes.tiles.iter().map(|tile| tile.level);
+            levels.collect::<std::collections::BTreeSet<_>>()
+        };
+        for (source, expected) in [
+            (source(), vec![0, 2, 4, 6]),
+            (source().see_through(), vec![6]),
+        ] {
+            let (sheet, _owner) = sheet_of(source, SceneController::new(Place::At(place)), large);
+            sheet.look(large);
+            assert_eq!(levels(&sheet), expected.into_iter().collect());
+        }
+    }
+
     /// A window that goes to a display with other pixels keeps the tiles, unless their address
     /// gives others there.
     ///
@@ -551,6 +881,7 @@ mod tests {
         );
         let source = |address| TileSource::try_new(address, Attribution::new("Example"));
         let plain = source("https://tiles.example/{z}/{x}/{y}.png").expect("an address");
+        let plain = plain.into();
         assert!(sheet.serves(&plain, 1.0) && sheet.serves(&plain, 2.0));
         let dense = source("https://tiles.example/{z}/{x}/{y}{r}.png").expect("an address");
         assert!(!dense.is_dense_at(1.0) && dense.is_dense_at(1.25));

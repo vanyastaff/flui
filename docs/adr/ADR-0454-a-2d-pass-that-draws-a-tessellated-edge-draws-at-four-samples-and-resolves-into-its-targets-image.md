@@ -214,8 +214,7 @@ The families split into two closed sets:
   (§4).
 - Built at `Four` only, the seeding draw and the empty draw of §3. At `One` only, every other family: the early-Z
   families (early-Z admits no four-sample pass, §3), the composites a pass of their own draws
-  (the advanced-blend composite, the portable isolation's composite, the backdrop composite, the
-  path shadow's composite), the fills of images and programs, which draw in a pass of one sample beside
+  (the portable isolation's composite, the backdrop composite), the fills of images and programs, which draw in a pass of one sample beside
   other runs ([ADR-0524](ADR-0524-a-fill-by-an-image-or-a-program-is-a-draw-of-the-pass-its-neighbours-share.md)),
   the filter passes, the clip mask, the mipmap
   and blit pipelines, and the path shadow's silhouette and blur.
@@ -231,10 +230,10 @@ above at a second count and no other variant.
 
 A content target is an attachment that drawn content lands in: the frame's root (the candidate
 of a retained plan, the surface texture of a direct one), an `OpacityLayer` or `SaveLayer`
-offscreen, a `Filter`'s content offscreen, an `AdvancedShape` foreground, the pair of the portable
+offscreen, a `Filter`'s content offscreen, the pair of the portable
 isolation (§4), a damage rect of a partial frame (§3) and the live 2D surface of a
 3D scene. It is a single-sample image, its texture when it has one (a target given as a view only
-has none), and an attachment origin. Readers (a backdrop copy, an advanced blend, the portable isolation, a
+has none), and an attachment origin. Readers (a backdrop copy, a copy a blend reads, the portable isolation, a
 filter, the presentation blit) read that image. A multisample attachment exists only inside a
 pass (§3) and has no usage other than `RENDER_ATTACHMENT` and `TRANSIENT_ATTACHMENT`, so wgpu
 refuses a bind group or a copy that names it and a pass that loads or stores it
@@ -410,8 +409,8 @@ four samples for its own sake is isolated at `One`: two triangles cut to pixels
 (`TessEdges::OnPixels`), a box in a gradient, whose shader covers its edge, an image (§6) and a fill
 by a shader (ADR-0524).
 
-A path in one of the 15 advanced modes is an `AdvancedShapeOp` whose foreground is a content
-target: its foreground pass draws at `Four` by §3, then the backdrop copy and composite every
+A path in one of the 15 advanced modes is a layer of that path alone (ADR-0429 §4), a content
+target: its pass draws the path as under `SrcOver`, at `Four` by §3 where it is a mesh, then the backdrop copy and the quad every
 advanced draw takes run at `One`, and its edges add nothing to them. "No pass per path" holds for
 the 14 Porter-Duff modes, which is what the tile's five passes were spent on.
 

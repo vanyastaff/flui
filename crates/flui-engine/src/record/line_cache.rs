@@ -1,5 +1,6 @@
 //! The points of line meshes on the GPU: each mesh a frame draws has a stretch of a page of
-//! points, placed at its first draw and kept between frames.
+//! points, placed at its first draw and kept between frames. The outline of an area mesh has one of
+//! a page of indices too, for the triangles between its points.
 //!
 //! A mesh never changes, so its address names what it holds; the cache keeps a weak hold on it,
 //! and no other mesh takes the address while that stands. The width, the colour and the transform
@@ -22,12 +23,15 @@ use crate::resources::{
 /// The draws a mesh stays on the GPU after its last: two seconds at 60 frames a second.
 const DRAWS_KEPT: u64 = 120;
 
-/// The points of a mesh on their way to the GPU or there.
+/// The points and triangles of a mesh on their way to the GPU or there.
 #[derive(Debug)]
 struct Placed {
     mesh: WeakLineMesh,
     address: usize,
     span: Span,
+    /// Where the lengths along the lines are, once a pattern was drawn by them.
+    lengths: Option<Span>,
+    triangles: Option<Span>,
     generation: Generation,
     last_used: DrawTick,
 }
@@ -46,6 +50,7 @@ pub(crate) struct LineCache {
     recency: RecencyList<Placed>,
     by_address: FxHashMap<usize, EntryId>,
     points: Shelf,
+    triangles: Shelf,
     generations: GenerationMint,
     now: DrawTick,
     /// The bytes of pages dropped since the last report.
@@ -58,6 +63,7 @@ impl LineCache {
             recency: RecencyList::new(),
             by_address: FxHashMap::default(),
             points: Shelf::new(Held::Points),
+            triangles: Shelf::new(Held::Indices),
             generations: GenerationMint::default(),
             now: DrawTick::from_count(0),
             dropped: DroppedBytes::default(),
@@ -78,15 +84,38 @@ impl LineCache {
         }
         let generation = self.generations.next().ok()?;
         let span = self.points.place(bytemuck::cast_slice(mesh.points()))?;
+        let triangles = if mesh.triangles().is_empty() {
+            None
+        } else {
+            let placed = (self.triangles).place(bytemuck::cast_slice(mesh.triangles()));
+            if placed.is_none() {
+                self.points.release(span, &mut self.dropped);
+                return None;
+            }
+            placed
+        };
         let slot = self.recency.push_newest(Placed {
             mesh: mesh.downgrade(),
             address,
             span,
+            lengths: None,
+            triangles,
             generation,
             last_used: self.now,
         });
         self.by_address.insert(address, slot);
         Some(LinePlace { slot, generation })
+    }
+
+    /// [`Self::place`] of a mesh a pattern is drawn along, with a place for the lengths along its lines
+    /// too. A mesh that has its own keeps it, so a recording of the whole lines stands.
+    pub(crate) fn place_with_lengths(&mut self, mesh: &LineMesh) -> Option<LinePlace> {
+        let place = self.place(mesh)?;
+        let placed = self.recency.touch(place.slot);
+        if placed.lengths.is_none() {
+            placed.lengths = Some((self.points).place(bytemuck::cast_slice(mesh.lengths()))?);
+        }
+        Some(place)
     }
 
     /// Whether each of `places` still holds what it held; where all do, they are drawn in this
@@ -113,34 +142,65 @@ impl LineCache {
     /// The ledger refuses the frame when a new page would pass its hard limit. What was placed
     /// waits for the next call.
     pub(crate) fn prepare(&mut self, uploads: &mut PageUploads<'_>) -> crate::error::Result<u64> {
-        self.points
-            .prepare(uploads, "line mesh page bytes", |device, capacity| {
+        let points =
+            (self.points).prepare(uploads, "line mesh page bytes", |device, capacity| {
                 gpu_pages::buffer(device, Held::Points, capacity)
-            })
+            })?;
+        let resource = "area mesh page bytes";
+        let triangles = (self.triangles).prepare(uploads, resource, |device, capacity| {
+            gpu_pages::buffer(device, Held::Indices, capacity)
+        })?;
+        Ok(points + triangles)
     }
 
     /// The buffer that holds the points at `place` and which of its elements they are; `None` once
     /// the slot holds others or none, or before [`Self::prepare`].
     pub(crate) fn placed(&self, place: LinePlace) -> Option<(&wgpu::Buffer, Range<u32>)> {
-        let placed = self.recency.peek(place.slot)?;
-        if placed.generation != place.generation {
-            return None;
-        }
-        match self.points.gpu(placed.span)? {
-            PageGpu::Buffer(buffer) => Some((buffer, placed.span.range())),
-            PageGpu::Sheet { .. } => None,
-        }
+        let placed = self.at(place)?;
+        on_page(&self.points, placed.span)
+    }
+
+    /// [`Self::placed`] of the lengths along the lines, one for each point; `None` where no pattern was
+    /// drawn by them.
+    pub(crate) fn placed_lengths(&self, place: LinePlace) -> Option<(&wgpu::Buffer, Range<u32>)> {
+        on_page(&self.points, self.at(place)?.lengths?)
+    }
+
+    /// [`Self::placed`] of the indices of the triangles at `place`, which count from the first of its
+    /// points; `None` where it has none too.
+    pub(crate) fn placed_triangles(&self, place: LinePlace) -> Option<(&wgpu::Buffer, Range<u32>)> {
+        on_page(&self.triangles, self.at(place)?.triangles?)
+    }
+
+    fn at(&self, place: LinePlace) -> Option<&Placed> {
+        (self.recency.peek(place.slot)).filter(|placed| placed.generation == place.generation)
     }
 
     fn held(&self) -> u64 {
         let entries = self.recency.len() * RecencyList::<Placed>::NODE_BYTES;
-        self.points.bytes().saturating_add(entries as u64)
+        (self.points.bytes())
+            .saturating_add(self.triangles.bytes())
+            .saturating_add(entries as u64)
     }
 
     fn remove(&mut self, slot: EntryId) {
         let placed = self.recency.remove(slot);
         self.by_address.remove(&placed.address);
         self.points.release(placed.span, &mut self.dropped);
+        if let Some(lengths) = placed.lengths {
+            self.points.release(lengths, &mut self.dropped);
+        }
+        if let Some(triangles) = placed.triangles {
+            self.triangles.release(triangles, &mut self.dropped);
+        }
+    }
+}
+
+/// The page of `shelf` that `span` lies in, and where in it.
+fn on_page(shelf: &Shelf, span: Span) -> Option<(&wgpu::Buffer, Range<u32>)> {
+    match shelf.gpu(span)? {
+        PageGpu::Buffer(buffer) => Some((buffer, span.range())),
+        PageGpu::Sheet { .. } => None,
     }
 }
 

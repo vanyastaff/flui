@@ -95,8 +95,13 @@ fn a_painters_transform_states_the_box_of_its_one_child() {
         fn(&mut PaintContext<'_, Variable>),
         Option<Rect>,
     );
-    let cases: [Case; 6] = [
+    let cases: [Case; 7] = [
         ("where it is laid out", |ctx| ctx.paint_child(0), Some(red)),
+        (
+            "in a space of its own",
+            |ctx| ctx.paint_child_in_own_space(0),
+            Some(red),
+        ),
         (
             "where it is painted",
             |ctx| ctx.paint_child_at(1, Offset::new(3.0, 4.0)),

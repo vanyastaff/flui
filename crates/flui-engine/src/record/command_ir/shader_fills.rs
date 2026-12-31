@@ -1,9 +1,10 @@
-//! The draws of image shaders and of fragment programs, and those of the lines of a mesh.
+//! The draws of image shaders and of fragment programs, and those of the lines and areas of a mesh.
 
 use std::ops::Range;
 
-use flui_painting::paint::{
-    BlendMode, CoverageClass, FragmentShader, ImageShader, VertexBlendMode,
+use flui_painting::{
+    LineMark, LinePattern,
+    paint::{BlendMode, CoverageClass, FragmentShader, ImageShader, VertexBlendMode},
 };
 
 use super::{DrawRun, DrawSegment, RecordError, ScissorRect};
@@ -16,6 +17,7 @@ use crate::{
         clip_slot::ClipSlot,
         ink::{PixelBox, sdf_box_bounds},
         line_cache::LinePlace,
+        path_tiles::DrawnLean,
     },
     resources::{generation::Generation, recency::EntryId},
     shaders::keys::ShaderGeometryKind,
@@ -37,11 +39,26 @@ pub(crate) enum ShaderFillPaint {
     Gradient(MeshGradient),
     /// A gradient over a grid of points, which fills a [`ShaderFillGeometry::Patches`] alone.
     Patches(GradientPatches),
-    /// The pen of a line mesh, which fills a [`ShaderFillGeometry::Lines`] alone.
+    /// The pen of a line mesh, which fills a [`ShaderFillGeometry::Lines`] or a
+    /// [`ShaderFillGeometry::Area`] alone.
     Pen(LinePen),
     /// A program that masks what its target holds (`ProgramUse::Mask`,
     /// ADR-0467 §2).
-    Mask(FragmentShader),
+    Mask {
+        shader: FragmentShader,
+        hides: Hides,
+    },
+}
+
+/// Whose pixels under a mask are not shown where the device refuses its program: they must not be shown
+/// unmasked (ADR-0467 §3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hides {
+    /// Those of the layer it is drawn in.
+    ItsLayer,
+    /// Those of the layer around that one as well: the mask is mixed with it by a mode that reads what is
+    /// there, and is drawn in a layer of its own for that.
+    TheLayerAroundToo,
 }
 
 /// A gradient read at the points a mesh names, as `mesh_gradient.wgsl` takes it. A colour is one
@@ -61,30 +78,113 @@ pub(crate) struct MeshGradient {
     pub(crate) focal: [f32; 4],
 }
 
-/// The colour and the width of the lines of a mesh, as `line_mesh.wgsl` takes them.
+/// The colour and the width of the lines of a mesh, as `include/mesh_pen.wgsl` has them.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LinePen {
     /// Straight, without its alpha, which is the opacity of the fill.
-    pub(crate) color: [f32; 3],
+    color: [f32; 3],
     /// In device pixels.
-    pub(crate) width: f32,
+    half_width: f32,
+    /// What the lines have of the colour.
+    share: f32,
+    pattern: PenPattern,
+}
+
+/// What a pen repeats along its lines; all zeros where it draws them whole.
+#[derive(Clone, Copy, Debug)]
+struct PenPattern {
+    /// How long one is in units of the mesh, below zero where it goes against the line.
+    every: f32,
+    /// What part of it is a dash; none where it is an arrow.
+    dash: f32,
+    /// Device pixels in a unit of the mesh.
+    scale: f32,
 }
 
 impl LinePen {
-    /// Half the width the lines are drawn in: a pixel at the least, since a narrower one would miss
-    /// the centres of the pixels it crosses.
-    pub(crate) const fn half_width(self) -> f32 {
-        (self.width * 0.5).max(0.5)
+    /// The one of lines `width` device pixels wide. A line narrower than a pixel would miss the
+    /// centres of the pixels it crosses: it is drawn a pixel wide in a share of its colour.
+    pub(crate) const fn of_width(color: [f32; 3], width: f32) -> Self {
+        Self {
+            color,
+            half_width: (width * 0.5).max(0.5),
+            share: width.min(1.0),
+            pattern: PenPattern {
+                every: 0.0,
+                dash: 0.0,
+                scale: 0.0,
+            },
+        }
     }
 
-    /// What a line narrower than a pixel keeps of its colour, drawn a pixel wide.
+    /// The pen that draws `pattern` along lines whose mesh has `scale` pixels in a unit. Dashes of less
+    /// than two pixels with their gap are a fainter line: a pixel would show none of them.
+    pub(crate) fn patterned(mut self, pattern: LinePattern, scale: f64) -> Self {
+        let width = f64::from(self.half_width) * 2.0;
+        let (dash, facing) = match pattern.mark() {
+            LineMark::Dash(on) => (on / pattern.every(), 1.0),
+            LineMark::ArrowBack => (0.0, -1.0),
+            _ => (0.0, 1.0),
+        };
+        let every = pattern.every() * width;
+        if dash > 0.0 && every < 2.0 {
+            self.share *= dash as f32;
+            return self;
+        }
+        self.pattern = PenPattern {
+            // Within what the shader divides a length by.
+            every: (every / scale).clamp(1e-20, 1e30) as f32 * facing,
+            // Nothing is an arrow to the shader, and a dash of next to nothing is none.
+            dash: if dash > 0.0 {
+                (dash as f32).max(1e-6)
+            } else {
+                0.0
+            },
+            scale: scale as f32,
+        };
+        self
+    }
+
+    /// The one of the edge of an area, whose triangles colour the pixels they hold the centre of:
+    /// it smooths the half pixel past them and is no wider.
+    pub(crate) const fn of_edge(color: [f32; 3]) -> Self {
+        Self {
+            color,
+            half_width: 0.0,
+            share: 1.0,
+            pattern: PenPattern {
+                every: 0.0,
+                dash: 0.0,
+                scale: 0.0,
+            },
+        }
+    }
+
+    pub(crate) const fn has_pattern(&self) -> bool {
+        self.pattern.every != 0.0
+    }
+
+    /// The pattern as `LineMeshUniforms` has it.
+    pub(crate) const fn pattern(self) -> [f32; 3] {
+        let PenPattern { every, dash, scale } = self.pattern;
+        [every, dash, scale]
+    }
+
+    pub(crate) const fn color(self) -> [f32; 3] {
+        self.color
+    }
+
+    pub(crate) const fn half_width(self) -> f32 {
+        self.half_width
+    }
+
     pub(crate) const fn share(self) -> f32 {
-        self.width.min(1.0)
+        self.share
     }
 
     /// How far past the points the colour goes: over the half pixel an edge is smoothed over.
     pub(crate) const fn reach(self) -> f32 {
-        self.half_width() + 0.5
+        self.half_width + 0.5
     }
 }
 
@@ -132,7 +232,9 @@ impl ShaderFillPaint {
                 first_stop: by(patches.first_stop)?,
                 ..*patches
             }),
-            Self::Image(_) | Self::Program { .. } | Self::Mask(_) | Self::Pen(_) => self.clone(),
+            Self::Image(_) | Self::Program { .. } | Self::Mask { .. } | Self::Pen(_) => {
+                self.clone()
+            }
         })
     }
 }
@@ -144,6 +246,8 @@ pub(crate) struct PlacedPath {
     pub(crate) generation: Generation,
     /// The length of a tile unit in the space of the bounds.
     pub(crate) unit: f32,
+    /// How tile space leans against that space.
+    pub(crate) lean: DrawnLean,
     /// Where the origin of tile space lies, from the origin of the bounds.
     pub(crate) origin: [f32; 2],
 }
@@ -174,18 +278,20 @@ pub(crate) enum ShaderFillGeometry {
     /// The segments of a line mesh, whose points the line cache keeps at this place and the vertex
     /// stage makes quads of.
     Lines(LinePlace),
+    /// The triangles of an area mesh, which the line cache keeps with its outline at this place.
+    Area(LinePlace),
 }
 
 impl ShaderFillGeometry {
     /// The pipeline geometry an image or a program fills this by; `None` for the patches of a
-    /// gradient and for lines, which have a pipeline of their own.
+    /// gradient, for lines and for areas, which have a pipeline of their own.
     pub(crate) const fn kind(&self) -> Option<ShaderGeometryKind> {
         Some(match self {
             Self::Box => ShaderGeometryKind::Quad,
             Self::Mesh(_) => ShaderGeometryKind::Mesh,
             Self::Tiles(_) => ShaderGeometryKind::Tiles,
             Self::TexturedMesh { .. } => ShaderGeometryKind::TexturedMesh,
-            Self::Patches | Self::Lines(_) => return None,
+            Self::Patches | Self::Lines(_) | Self::Area(_) => return None,
         })
     }
 
@@ -197,14 +303,15 @@ impl ShaderFillGeometry {
             | Self::Mesh(_)
             | Self::TexturedMesh { .. }
             | Self::Patches
-            | Self::Lines(_) => None,
+            | Self::Lines(_)
+            | Self::Area(_) => None,
         }
     }
 
-    /// Where the points it is drawn from are, where it is lines.
+    /// Where the points it is drawn from are, where it is lines or an area.
     pub(crate) const fn lines(&self) -> Option<LinePlace> {
         match self {
-            Self::Lines(place) => Some(*place),
+            Self::Lines(place) | Self::Area(place) => Some(*place),
             Self::Box
             | Self::Mesh(_)
             | Self::TexturedMesh { .. }
@@ -217,7 +324,12 @@ impl ShaderFillGeometry {
     pub(crate) const fn vertex_blend(&self) -> Option<VertexBlendMode> {
         match self {
             Self::TexturedMesh { blend, .. } => *blend,
-            Self::Box | Self::Mesh(_) | Self::Tiles(_) | Self::Patches | Self::Lines(_) => None,
+            Self::Box
+            | Self::Mesh(_)
+            | Self::Tiles(_)
+            | Self::Patches
+            | Self::Lines(_)
+            | Self::Area(_) => None,
         }
     }
 
@@ -237,6 +349,7 @@ impl ShaderFillGeometry {
             Self::Patches => Self::Patches,
             Self::Tiles(placed) => Self::Tiles(*placed),
             Self::Lines(place) => Self::Lines(*place),
+            Self::Area(place) => Self::Area(*place),
             Self::Mesh(indices) => Self::Mesh(moved(indices, mesh)?),
             Self::TexturedMesh { indices, blend } => Self::TexturedMesh {
                 indices: moved(indices, textured)?,
@@ -258,8 +371,7 @@ pub(crate) enum FillPass {
     /// A pass with a depth attachment, whose every draw takes a step of its own
     /// (ADR-0481 §4), beside fills alone.
     Stepped,
-    /// Passes of its own: its blend keeps its coverage apart or reads the target, or it is a
-    /// mask, which empties its target where it cannot be drawn.
+    /// Passes of its own: its blend keeps its coverage apart.
     Own,
 }
 
@@ -349,7 +461,7 @@ impl ShaderFill {
             | ShaderFillPaint::Gradient(_)
             | ShaderFillPaint::Patches(_)
             | ShaderFillPaint::Pen(_) => 0,
-            ShaderFillPaint::Program { shader, .. } | ShaderFillPaint::Mask(shader) => {
+            ShaderFillPaint::Program { shader, .. } | ShaderFillPaint::Mask { shader, .. } => {
                 shader.uniform_bytes().len()
             }
         }
@@ -357,7 +469,7 @@ impl ShaderFill {
 
     /// Whether the fill masks its target.
     pub(crate) const fn is_mask(&self) -> bool {
-        matches!(self.paint, ShaderFillPaint::Mask(_))
+        matches!(self.paint, ShaderFillPaint::Mask { .. })
     }
 
     /// How the fill is drawn.
@@ -369,7 +481,7 @@ impl ShaderFill {
             }
             CoverageClass::Advanced => false,
         };
-        if self.is_mask() || !blends_in_place {
+        if !blends_in_place {
             FillPass::Own
         } else if self.single_coverage == SingleCoverage::Required {
             FillPass::Stepped
@@ -395,12 +507,6 @@ pub(crate) struct TexturedMeshVertex {
 }
 
 impl DrawSegment {
-    /// Whether a program masks what the target holds. One that is refused clears the target whole
-    /// (ADR-0467 §3), so no draw of another layer may be in it, nor go past the mask.
-    pub(crate) fn holds_a_mask(&self) -> bool {
-        self.shader_fills.iter().any(ShaderFill::is_mask)
-    }
-
     /// Appends a mesh in unit-square coordinates and returns the range of
     /// [`Self::gradient_mesh_indices`] that draws it, or `None` when the
     /// recording budget refused it (the refusal is recorded on the budget).

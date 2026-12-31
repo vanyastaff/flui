@@ -246,7 +246,9 @@ pub(super) fn the_standard_menus_are_there_while_the_loop_runs() {
 /// can be (ADR-0557 §7 to §11).
 pub(super) fn the_bar_has_the_entries_of_the_window_in_front() {
     let main = MainThreadMarker::new().expect("the cases run on the main thread");
-    let app = cases::launched(main);
+    // Not launched here: AppKit gives an application that launches without a bar one of its own,
+    // which the host would keep.
+    let app = NSApplication::sharedApplication(main);
     let platform = MacOSPlatform::try_new().expect("the AppKit platform");
     let log = AppLog::new();
     log.bootstrap(move |owner| {

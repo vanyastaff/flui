@@ -94,8 +94,7 @@ the path cache keeps for it ([ADR-0512](ADR-0512-a-paths-solid-fill-is-tiles-of-
 [ADR-0520](ADR-0520-a-paths-solid-stroke-is-the-tiles-of-its-outline.md)), those its own fill draws where the
 blur leaves the texel of the mask at a device pixel. A wide blur makes the texel coarser
 (`ShadowTile::texel_of`), and the tiles are cut for that texel, so its box stays inside a tile's reach.
-A path the tiles refuse (a transform that leans its axes past ADR-0512's bound, a contour past its
-limits) is tessellated once at the transform's scale into the segment
+A path the tiles refuse (one stretched or crowded past the limits of ADR-0512 §4) is tessellated once at the transform's scale into the segment
 pool's recycled buffers, on the frame's budget. A frame that draws its fills from triangles
 ([ADR-0515](ADR-0515-the-fills-of-a-frame-are-tiles-while-their-pieces-cost-less-than-a-four-sample-pass.md))
 still cuts its masks from tiles, whose pages it uploads with those of its shaded paths. The segment is
@@ -124,8 +123,8 @@ The shadows one segment shows take these passes together, their tiles side by si
 ([ADR-0429](ADR-0429-a-frames-image-filters-and-path-shadows-lower-onto-one-render-graph-before-replay.md) §4).
 The transients come from the layer pool and alias; the graph gives each write its load and
 store. The tile holds premultiplied white times coverage. A quad of the segment around the shadow
-shows it at the offset, tinted by the colour, under the recorded clip and scissor; `composite_group_texture`
-draws one that the blender cannot mix by its mode as coverage (ADR-0429 §4).
+shows it at the offset, tinted by the colour, under the recorded clip and scissor; one that the blender cannot mix
+by its mode as coverage is a quad that reads a copy of what is under it (ADR-0429 §4).
 
 ### §3 Pipelines
 

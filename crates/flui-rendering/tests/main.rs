@@ -45,6 +45,7 @@ mod intrinsics_cache;
 mod layout_cycle_guard;
 #[path = "layout_dirty_root.rs"]
 mod layout_dirty_root;
+mod moved_space;
 mod own_moves;
 mod shown_box;
 #[path = "snapshot_paints.rs"]
@@ -93,6 +94,8 @@ mod boundary_contents;
 
 #[path = "described_scroll_position.rs"]
 mod described_scroll_position;
+#[path = "kept_laid_out.rs"]
+mod kept_laid_out;
 #[path = "kept_semantics.rs"]
 mod kept_semantics;
 #[path = "kept_under_clips.rs"]
@@ -125,6 +128,8 @@ mod revealed_size;
 mod seam_records;
 #[path = "semantics_assembly.rs"]
 mod semantics_assembly;
+#[path = "settled_tracks.rs"]
+mod settled_tracks;
 #[path = "sliver_direction_matrix.rs"]
 mod sliver_direction_matrix;
 #[path = "sliver_fill_remaining.rs"]

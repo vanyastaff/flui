@@ -244,6 +244,9 @@ pub(crate) struct Part {
     clip: Option<Rect>,
     /// How opaque the children are drawn, from 0 to 1.
     opacity: f64,
+    /// Whether each is drawn in a space of its own, as one that moves against the others is
+    /// ([`PaintContext::paint_child_in_own_space`]).
+    in_own_space: bool,
 }
 
 impl Part {
@@ -257,28 +260,36 @@ impl Part {
         })
     }
 
-    /// Whether the children are drawn whole and opaque.
+    /// Whether the children are drawn whole and opaque, in the space of the sliver.
     fn is_plain(&self) -> bool {
-        self.clip.is_none() && self.opacity == 1.0
+        self.clip.is_none() && self.opacity == 1.0 && !self.in_own_space
     }
 
     /// Paints the children in the order of their slots, under the clip and without the opacity.
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
         let slots = self.slots.clone();
+        let paint_child = |ctx: &mut PaintContext<'_, Variable>, slot| {
+            if self.in_own_space {
+                ctx.paint_child_in_own_space(slot);
+            } else {
+                ctx.paint_child(slot);
+            }
+        };
         match self.clip {
             Some(clip) => ctx.with_clip_rect(clip, Clip::HardEdge, |ctx| {
-                slots.for_each(|slot| ctx.paint_child(slot));
+                slots.for_each(|slot| paint_child(ctx, slot));
             }),
-            None => slots.for_each(|slot| ctx.paint_child(slot)),
+            None => slots.for_each(|slot| paint_child(ctx, slot)),
         }
     }
 
-    /// Takes `next` into this part when it shows the slot right after this part's last, whole
-    /// and as opaque as this part does, and says whether it did.
+    /// Takes `next` into this part when it shows the slot right after this part's last, whole,
+    /// as opaque as this part does and in the same space, and says whether it did.
     fn absorb(&mut self, next: &Self) -> bool {
         let joins = self.clip.is_none()
             && next.clip.is_none()
             && self.opacity == next.opacity
+            && self.in_own_space == next.in_own_space
             && self.slots.end == next.slots.start;
         if joins {
             self.slots.end = next.slots.end;
@@ -337,6 +348,7 @@ impl Parts {
             slots,
             clip: None,
             opacity: 1.0,
+            in_own_space: false,
         })
     }
 
@@ -403,6 +415,19 @@ impl PartsBuilder {
             slots: slot..slot + 1,
             clip,
             opacity: 1.0,
+            in_own_space: false,
+        });
+    }
+
+    /// Shows the child in `slot` whole, as one that moves against what is shown beside it: a header
+    /// kept at the edge of the viewport while the rows scroll under it. It keeps its recording as it
+    /// moves (ADR-0622 §5).
+    pub(crate) fn show_in_own_space(&mut self, slot: usize) {
+        self.parts.push(Part {
+            slots: slot..slot + 1,
+            clip: None,
+            opacity: 1.0,
+            in_own_space: true,
         });
     }
 
@@ -413,6 +438,7 @@ impl PartsBuilder {
             slots: slot..slot + 1,
             clip: None,
             opacity,
+            in_own_space: false,
         });
     }
 

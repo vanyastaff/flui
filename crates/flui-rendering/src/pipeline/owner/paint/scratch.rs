@@ -63,6 +63,8 @@ impl PaintScratch {
         recycle_map(&mut composer.effect_owner);
         recycle_vec(&mut composer.regrown);
         recycle_vec(&mut composer.layer_patches);
+        recycle_vec(&mut composer.patched);
+        recycle_set(&mut composer.unpatched);
         recycle_set(&mut composer.republished);
         recycle_vec(&mut composer.retiring.nodes);
         recycle_set(&mut composer.retiring.found);
@@ -263,6 +265,11 @@ pub(super) struct ComposerScratch {
     pub(super) regrown: Vec<usize>,
     /// The layers of the pass's [`LayerPatch`]es, each taken when its boundary is served.
     pub(super) layer_patches: Vec<Option<(EntryIndex, Effect)>>,
+    /// The render objects the pass's [`LayerPatch`]es serve.
+    pub(super) patched: Vec<RenderId>,
+    /// The nodes that asked for the layer update being settled and that no effect of its content
+    /// is of, as far as that is known.
+    pub(super) unpatched: FxHashSet<RenderId>,
     pub(super) republished: FxHashSet<SceneNodeId>,
     pub(super) retiring: Retiring,
     /// A staged patch's maps, handed back by `scene_applied`.
@@ -384,6 +391,8 @@ impl ComposerScratch {
         self.effect_owner.clear();
         self.regrown.clear();
         self.layer_patches.clear();
+        self.patched.clear();
+        self.unpatched.clear();
         self.republished.clear();
         self.retiring.clear();
         self.records.clear();

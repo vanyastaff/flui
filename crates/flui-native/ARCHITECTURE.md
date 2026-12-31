@@ -1070,7 +1070,10 @@ trait depends on `flui-platform` instead.
   compiles; `input::keys::mapping` reads one table of locations through the Win32
   and AppKit columns and the DOM's
   number; `input::scroll::mapping` reads one table of turns through the
-  Win32 registry, the Web's, Android's, AppKit's, X11's and Wayland's steps. Beside it, one file per platform, each pure
+  Win32 registry, the Web's, Android's, AppKit's, X11's and Wayland's steps.
+  `input::keys::repeat` is the repeat of a held key, which Wayland and UIKit leave to
+  the client.
+  Beside it, one file per platform, each pure
   half forbidding `unsafe`: `windows/` (`mod.rs`: `InputWindows`, the
   class's input hook, which keeps each window's `InputWindow` keyed by its
   identity; `raw.rs`, the messages decoded; `keys.rs`, the pure key tables;

@@ -6,17 +6,20 @@ use flui_painting::paint::{ColorLut, ColorLutKind};
 
 use crate::{
     device::{pipeline_device::PipelineDevice, pipeline_table::GroupLayout},
-    filters::pass::{FilterSamplers, FullscreenPipelineSpec, create_fullscreen_replace_pipeline},
-    graph::PassTarget,
-    resources::GpuResources,
+    filters::{
+        pass::{FullscreenPipelineSpec, create_fullscreen_replace_pipeline},
+        sheet::{Between, StepDraw},
+    },
     resources::memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder},
+    resources::uniform_pool::UniformPool,
 };
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 struct Lut1dUniforms {
     preserve_alpha: u32,
-    _pad: [u32; 3],
+    _pad: u32,
+    shift: [i32; 2],
 }
 const _: () = assert!(std::mem::size_of::<Lut1dUniforms>() == 16);
 
@@ -24,7 +27,8 @@ const _: () = assert!(std::mem::size_of::<Lut1dUniforms>() == 16);
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 struct Lut3dUniforms {
     dimension: f32,
-    _pad: [f32; 3],
+    _pad: f32,
+    shift: [i32; 2],
 }
 const _: () = assert!(std::mem::size_of::<Lut3dUniforms>() == 16);
 
@@ -163,7 +167,7 @@ impl LutPipeline {
     pub(crate) fn new(
         gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
-        samplers: &FilterSamplers,
+        sampler: &wgpu::Sampler,
     ) -> Self {
         let make_layout = |label: &'static str, view_dimension: wgpu::TextureViewDimension| {
             gpu.bind_group_layout(
@@ -238,7 +242,7 @@ impl LutPipeline {
             pipeline_3d,
             layout_1d,
             layout_3d,
-            sampler: samplers.linear.clone(),
+            sampler: sampler.clone(),
         }
     }
 }
@@ -369,104 +373,47 @@ fn upload_lut(
     }
 }
 
-/// Disjoint GPU execution borrows for a LUT filter pass.
-pub(crate) struct LutGpuEnv<'a> {
-    pub luts: &'a mut LutCache,
-    pub resources: &'a mut GpuResources,
-    pub device: &'a wgpu::Device,
-    pub queue: &'a wgpu::Queue,
-    pub encoder: &'a mut crate::device::encoder::FrameEncoder,
-}
-
-/// Map `source` through `lut` into `target`.
-pub(crate) fn apply_lut(
-    lut: &ColorLut,
-    source: &wgpu::TextureView,
-    target: &PassTarget,
-    pipeline: &LutPipeline,
-    env: LutGpuEnv<'_>,
-) {
-    let LutGpuEnv {
-        luts,
-        resources,
-        device,
-        queue,
-        encoder,
-    } = env;
-    let cached_lut = luts.get_or_upload(device, queue, lut);
-    let uniform_pool = resources.uniform_pool_mut();
-
-    let uniform_slice = if cached_lut.is_3d {
-        let u = Lut3dUniforms {
-            dimension: f32::from(cached_lut.dimension),
-            _pad: [0.0; 3],
+/// The pass that maps a texture through `table`, where its textures are shared `between` tiles.
+pub(super) fn draw<'a>(
+    table: &CachedLutGpu,
+    between: Option<Between>,
+    pipeline: &'a LutPipeline,
+    uniform_pool: &mut UniformPool,
+) -> StepDraw<'a> {
+    let shift = between.map_or([0; 2], Between::shift);
+    let (label, layout, drawn, uniforms) = if table.is_3d {
+        let uniforms = Lut3dUniforms {
+            dimension: f32::from(table.dimension),
+            _pad: 0.0,
+            shift,
         };
-        uniform_pool.alloc(cast_slice(&[u]))
-    } else {
-        let u = Lut1dUniforms {
-            preserve_alpha: 0,
-            _pad: [0; 3],
-        };
-        uniform_pool.alloc(cast_slice(&[u]))
-    };
-
-    let (layout, render_pipeline, label) = if cached_lut.is_3d {
         (
+            "FLUI 3D LUT Pass",
             &pipeline.layout_3d,
             &pipeline.pipeline_3d,
-            "FLUI 3D LUT Pass",
+            uniform_pool.alloc(cast_slice(&[uniforms])),
         )
     } else {
+        let uniforms = Lut1dUniforms {
+            preserve_alpha: 0,
+            _pad: 0,
+            shift,
+        };
         (
+            "FLUI 1D LUT Pass",
             &pipeline.layout_1d,
             &pipeline.pipeline_1d,
-            "FLUI 1D LUT Pass",
+            uniform_pool.alloc(cast_slice(&[uniforms])),
         )
     };
-
-    encoder.count_bind_group_creations(1);
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some(label),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_slice.as_binding_resource(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(source),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::Sampler(&pipeline.sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: wgpu::BindingResource::TextureView(&cached_lut.view),
-            },
-        ],
-    });
-
-    let mut pass = encoder.begin_render_pass(
+    StepDraw {
         label,
-        &wgpu::RenderPassDescriptor {
-            label: None,
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &target.view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: target.ops,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        },
-    );
-    pass.set_pipeline(render_pipeline);
-    pass.set_bind_group(0, &bind_group, &[]);
-    pass.draw(0..3, 0..1);
+        pipeline: drawn,
+        layout,
+        uniforms,
+        sampler: Some(&pipeline.sampler),
+        lookup: Some(table.view.clone()),
+    }
 }
 
 #[cfg(all(test, feature = "testing"))]
