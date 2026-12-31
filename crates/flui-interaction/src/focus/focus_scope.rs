@@ -520,8 +520,9 @@ pub struct FocusNodeFlags {
     pub traversal_edge_behavior: Option<TraversalEdgeBehavior>,
 }
 
-/// Deferred focus fulfillment owed after [`FocusNode::attach_node_unsettled`]
-/// committed structural ownership without running user focus listeners.
+/// Deferred focus fulfillment owed after
+/// [`crate::__runtime::attach_focus_node_unsettled`] committed structural
+/// ownership without running user focus listeners.
 #[must_use = "call settle() after storing the attachment and installing registrations"]
 pub struct FocusAttachSettlement {
     parent: Rc<FocusNode>,
@@ -555,8 +556,8 @@ impl FocusAttachSettlement {
 }
 
 /// Deferred focus notifications and fulfillment owed after
-/// [`FocusAttachment::replace_node_unsettled`] committed structural ownership
-/// without running user focus listeners.
+/// [`crate::__runtime::replace_focus_node_unsettled`] committed structural
+/// ownership without running user focus listeners.
 #[must_use = "store ownership state, call settle(), then update registrations"]
 pub struct FocusReplaceSettlement {
     manager: Rc<FocusManager>,
