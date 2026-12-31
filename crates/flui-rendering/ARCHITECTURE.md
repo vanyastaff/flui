@@ -1191,7 +1191,7 @@ it in the content writes one stretch and leaves the ones inside it true.
 A child painted twice in one
 content, every child of a content in which a repaint boundary was painted twice (all its slots but one go when
 the content ends, ADR-0304 §3), a child left out by a clip, and anything after a pass that unwound, which clears them all. The
-stretches inside such a child go at the start of a later pass, when they may be half of what is kept
+stretches inside such a child go at the start of a later pass, once twice as many are kept as the last look left or one pass added
 (`Stretches::drop_out_of_use`).
 
 **A missing mark is visible** here too, for the whole subtree.
