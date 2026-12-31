@@ -159,7 +159,7 @@ fn a_page_of_coloured_panes_costs_the_passes_of_one() {
 /// Red-check: leave the matrix out of the quad.
 /// ```diff
 /// src/record/image_source.rs
-/// -let coloring = Self::through_matrices(passes);
+/// -let coloring = Self::through_matrices(passes, past_one);
 /// -passes.clear();
 /// +let coloring = Some(Self::PLAIN);
 /// +passes.clear();

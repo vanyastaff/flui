@@ -384,6 +384,13 @@ fn fused_chain_matches_unfused_for_all_29_blend_modes() {
     }
 }
 
+/// Red-check: join the first filter of a layer whatever its target holds.
+///
+/// ```diff
+/// src/record/image_source.rs
+/// -    let kept = usize::from(past_one);
+/// +    let kept = usize::from(past_one && false);
+/// ```
 #[test]
 fn fused_chain_matches_unfused_on_hdr_rgba16f_out_of_gamut_inputs() {
     let (device, queue) = crate::tests::support::test_device_and_queue("ColorChain HDR");
@@ -478,9 +485,22 @@ fn fused_chain_matches_unfused_on_hdr_rgba16f_out_of_gamut_inputs() {
         };
 
     let full = ten_stage_mixed_chain();
-    for &len in &[4usize, 10] {
-        let (fused_px, fused_work) = render_hdr(&mut painter, &full[..len], true);
-        let (unfused_px, unfused_work) = render_hdr(&mut painter, &full[..len], false);
+    // Blends that come to matrices hold what they read past 1.0 to it, which the product of both would not.
+    let half = |blend_mode| LayerFilter::Mode {
+        color: [0.5, 0.5, 0.5, 0.75],
+        blend_mode,
+    };
+    let to_linear = LayerFilter::Gamma(GammaDirection::SrgbToLinear);
+    let dimmed = [
+        half(BlendMode::Modulate),
+        half(BlendMode::Modulate),
+        to_linear,
+    ];
+    let faded = [half(BlendMode::DstIn), to_linear];
+    for filters in [&full[..4], &full[..], &dimmed, &faded] {
+        let len = filters.len();
+        let (fused_px, fused_work) = render_hdr(&mut painter, filters, true);
+        let (unfused_px, unfused_work) = render_hdr(&mut painter, filters, false);
         for (idx, (a, b)) in fused_px.iter().zip(unfused_px.iter()).enumerate() {
             for ch in 0..4 {
                 assert!(

@@ -84,6 +84,8 @@ pub(crate) struct Onto {
     pub(crate) pixels: PixelBox,
     /// What the device blends from.
     pub(crate) sources: BlendSources,
+    /// Whether it, and so the target of a layer it shows, may hold colours past 1.0.
+    pub(crate) past_one: bool,
 }
 
 /// A quad of a content as a segment is to draw it.
@@ -231,7 +233,7 @@ impl PendingOpacityLayer {
     /// The quad that composites the layer placed `on` an attachment, none where it
     /// writes no pixel; `None` where the clip has no bounds.
     pub(crate) fn placed_quads(&self, on: Onto) -> Option<PlacedQuads> {
-        self.quads_through(ImageColoring::of_layer(&self.filters), on)
+        self.quads_through(ImageColoring::of_layer(&self.filters, on.past_one), on)
     }
 
     /// Whether [`Self::placed_quads`] has an answer.
@@ -259,8 +261,8 @@ impl FilterOp {
     /// Leaves the last steps of the chain to `quads`, the ones that show what it makes, where they are
     /// matrices of colours: they apply them to the pixels they write, and what the step before made is
     /// all they need. One that colours transparency reads past what that holds.
-    pub(crate) fn color_in_its_quad(&mut self, quads: &mut PlacedQuads) {
-        let Some(coloring) = ImageColoring::take_matrices_of(&mut self.passes) else {
+    pub(crate) fn color_in_its_quad(&mut self, quads: &mut PlacedQuads, past_one: bool) {
+        let Some(coloring) = ImageColoring::take_matrices_of(&mut self.passes, past_one) else {
             return;
         };
         self.pass_frames.truncate(self.passes.len());

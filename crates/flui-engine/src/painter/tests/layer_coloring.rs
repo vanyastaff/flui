@@ -36,11 +36,12 @@ fn ground(painter: &mut FramePainter) {
     painter.draw_rect(whole, &Paint::fill(Color::rgb(90, 130, 170)));
 }
 
-/// `filters` with two matrices after them that change nothing: the quad runs a chain where it would run
+/// `filters` with two gammas after them that undo each other: the quad runs a chain where it would run
 /// one filter.
 fn in_a_chain(filters: &LayerFilterChain) -> LayerFilterChain {
-    let nothing = LayerFilter::ColorMatrix(ColorMatrix::identity());
-    filters.iter().copied().chain([nothing; 2]).collect()
+    let nothing = [GammaDirection::SrgbToLinear, GammaDirection::LinearToSrgb];
+    let nothing = nothing.map(LayerFilter::Gamma);
+    filters.iter().copied().chain(nothing).collect()
 }
 
 /// Draws `content` through `filters`, each on a layer of its own. A layer that takes the place of what is
@@ -312,10 +313,11 @@ fn matrices_after_a_blur_are_the_quads_unless_one_colours_transparency() {
 fn filters_past_what_a_quad_holds_take_a_layer_more() {
     let mut stage = Stage::new(SIZE);
     let area = Rect::from_xywh(12.0, 10.0, 52.0, 44.0);
-    // The channels move round, so the number that ran is the number of turns.
+    // The channels move round, so the number that ran is the number of turns. Each may leave the unit range by
+    // a little, so no two of them are one matrix.
     let turn = LayerFilter::ColorMatrix(ColorMatrix::new([
-        0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-        1.0, 0.0,
+        0.0, 1.0, 0.0, 0.0, 0.0001, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0,
     ]));
     let mut nested = |filters: usize| {
         let frame = stage.frame(|painter| {
@@ -339,30 +341,23 @@ fn filters_past_what_a_quad_holds_take_a_layer_more() {
     }
 }
 
-/// Inside the input of an image filter the colour filters count against the work of a frame, each for the pixels
-/// of its quad, so a small scene cannot ask for hours of it.
+/// The colour filters of quads count against the work of a frame, each for the pixels it is applied to, so a small
+/// scene cannot ask for hours of it: on the page, and in the input of an image filter.
 ///
 /// Red-check: count none of them.
 ///
 /// ```diff
 /// src/replay/flush/external_images.rs
-/// -            (ctx.resources).admit_effect_work(work.fold(0, usize::saturating_add))?;
-/// +            let _ = work;
+/// -        (ctx.resources).admit_effect_work(work.fold(0, usize::saturating_add))?;
+/// +        let _ = work;
 /// ```
 #[test]
-fn colour_filters_inside_a_filter_count_as_its_work() {
+fn colour_filters_count_as_work() {
     let window = (1024, 1024);
     let mut stage = Stage::new(window);
     let area = Rect::from_xywh(0.0, 0.0, 1024.0, 1024.0);
-    let frame = stage.frame(|painter| {
-        let blur = ImageFilterPass::Blur {
-            sigma_x: 1.0,
-            sigma_y: 1.0,
-            correlation: 0.0,
-            tile_mode: flui_painting::paint::TileMode::Decal,
-        };
-        painter.save_layer_with_image_filter(ImageFilterSpec::Chain(smallvec::smallvec![blur]));
-        // 16 stages over 2^20 pixels, 64 times: past the thousand million of a frame.
+    // 16 stages over 2^20 pixels, 64 times: past the thousand million of a frame.
+    let layers = |painter: &mut FramePainter| {
         for _ in 0..64 {
             painter.save_layer_with_filter_stages(
                 Some(area),
@@ -371,11 +366,25 @@ fn colour_filters_inside_a_filter_count_as_its_work() {
             painter.draw_rect(area, &Paint::fill(Color::rgba(200, 40, 40, 9)));
             painter.restore_layer();
         }
+    };
+    let in_a_filter = |painter: &mut FramePainter| {
+        let blur = ImageFilterPass::Blur {
+            sigma_x: 1.0,
+            sigma_y: 1.0,
+            correlation: 0.0,
+            tile_mode: flui_painting::paint::TileMode::Decal,
+        };
+        painter.save_layer_with_image_filter(ImageFilterSpec::Chain(smallvec::smallvec![blur]));
+        layers(painter);
         painter.restore_layer();
-    });
-    let refused = frame.err().expect("the frame is refused").to_string();
-    assert!(
-        refused.contains("cumulative effect sampling work"),
-        "{refused}"
-    );
+    };
+    let pages: [&dyn Fn(&mut FramePainter); 2] = [&layers, &in_a_filter];
+    for page in pages {
+        let refused = stage.frame(page).err().expect("the frame is refused");
+        let refused = refused.to_string();
+        assert!(
+            refused.contains("cumulative effect sampling work"),
+            "{refused}"
+        );
+    }
 }

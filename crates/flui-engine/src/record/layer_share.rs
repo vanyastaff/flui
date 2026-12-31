@@ -43,15 +43,17 @@ pub(crate) struct Part<'a> {
 /// show ([`place_contents`]), those of nested groups and surfaces included, once the frame is recorded:
 /// what the list of a scene part that faults takes back is told by its place in the order. A layer
 /// goes past no end of `parts`, which are the rects of a partial frame in their order, or the whole,
-/// and then name the items left.
+/// and then name the items left. The attachment blends from `sources`, and `past_one` says whether it may
+/// hold colours past 1.0.
 pub(crate) fn share_targets<'a>(
     items: &mut Vec<DrawItem>,
     parts: impl IntoIterator<Item = Part<'a>>,
-    sources: BlendSources,
+    (sources, past_one): (BlendSources, bool),
     pool: &mut SegmentPool,
 ) {
     let mut sharing = Sharing {
         sources,
+        past_one,
         pool,
         shown: 0,
     };
@@ -78,11 +80,12 @@ pub(crate) fn share_all(items: &mut Vec<DrawItem>, on: Onto, pool: &mut SegmentP
         items: &mut whole,
         pixels: on.pixels,
     };
-    share_targets(items, [part], on.sources, pool);
+    share_targets(items, [part], (on.sources, on.past_one), pool);
 }
 
 struct Sharing<'a> {
     sources: BlendSources,
+    past_one: bool,
     pool: &'a mut SegmentPool,
     /// How many layers, filters, path shadows and 3D scenes of the frame have their quads in a segment.
     shown: u32,
@@ -102,6 +105,7 @@ impl Sharing<'_> {
         let on = Onto {
             pixels,
             sources: self.sources,
+            past_one: self.past_one,
         };
         #[cfg(all(test, feature = "testing"))]
         if self.pool.places_contents_apart {

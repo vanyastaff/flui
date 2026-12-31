@@ -294,7 +294,7 @@ impl Order<'_> {
             self.apart(DrawItem::Filter(filter));
             return;
         };
-        filter.color_in_its_quad(&mut quads);
+        filter.color_in_its_quad(&mut quads, self.on.past_one);
         let content = self.number();
         filter.shown_as = Some(content);
         let area = |(width, height): (u32, u32)| f64::from(width) * f64::from(height);

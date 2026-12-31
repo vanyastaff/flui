@@ -115,7 +115,7 @@ impl ImageSourceFilter {
 
     fn matrix(matrix: &ColorMatrix) -> Self {
         let mut value = generated::image_source_filter_layout::ImageSourceFilter::zeroed();
-        value.kind = 1;
+        value.kind = MATRIX_KIND;
         Self::set_matrix(&mut value, matrix);
         Self(value)
     }
@@ -187,10 +187,13 @@ impl ImageSourceFilter {
     }
 
     /// What `filters` do one after another, in as few stages as show the same ([`joined`]).
-    fn stages_of(filters: impl ExactSizeIterator<Item = LayerFilter>) -> SmallVec<[Self; 2]> {
+    fn stages_of(
+        filters: impl ExactSizeIterator<Item = LayerFilter>,
+        past_one: bool,
+    ) -> SmallVec<[Self; 2]> {
         let filters: SmallVec<[LayerFilter; 4]> = match filters.len() {
             0 | 1 => filters.collect(),
-            _ => joined(filters),
+            _ => joined(filters, past_one),
         };
         if let [
             LayerFilter::Mode { color, blend_mode },
@@ -212,19 +215,24 @@ impl ImageSourceFilter {
 /// where nothing is lost between them.
 ///
 /// A stage holds its result to the unit range, so only a matrix that never leaves it joins the next, and the next
-/// must leave transparency clear, since a transparent colour is black to it. Colours past 1.0, of a layer on a
-/// display with headroom, reach the product as they are.
-fn joined(filters: impl IntoIterator<Item = LayerFilter>) -> SmallVec<[LayerFilter; 4]> {
+/// must leave transparency clear, since a transparent colour is black to it. Where the first may read colours
+/// `past_one`, as on a display with headroom, it stays as it is: a matrix that never leaves the unit range from
+/// inside it does from outside. What it makes is in the range, so the others join.
+fn joined(
+    filters: impl IntoIterator<Item = LayerFilter>,
+    past_one: bool,
+) -> SmallVec<[LayerFilter; 4]> {
     let mut joined = SmallVec::<[LayerFilter; 4]>::new();
+    let kept = usize::from(past_one);
     for filter in filters {
         let filter = match filter {
-            LayerFilter::Mode { color, blend_mode } => {
+            LayerFilter::Mode { color, blend_mode } if joined.len() >= kept => {
                 matrix_of_mode(color, blend_mode).map_or(filter, LayerFilter::ColorMatrix)
             }
             _ => filter,
         };
         if let (Some(LayerFilter::ColorMatrix(first)), LayerFilter::ColorMatrix(second)) =
-            (joined.last_mut(), &filter)
+            (joined.iter_mut().skip(kept).next_back(), &filter)
             && stays_in_range(first)
             && scales_alpha(second)
             && let Ok(product) = second.try_multiply(first)
@@ -284,22 +292,20 @@ fn scales_alpha(matrix: &ColorMatrix) -> bool {
 
 /// The columns of `matrix` as a shader multiplies by them, and what it adds.
 ///
-/// Each row is scaled so that no sum over a colour overflows `f32`, which WGSL gives no meaning. The shader holds
-/// what the row makes to the unit range, and past 2^64 any sum that does not cancel is out of it.
+/// No sum of a row over a colour overflows `f32`, which WGSL gives no meaning: a row with a number past 2^100, room
+/// for the colours of half floats, has its huge numbers scaled down to that together. The shader holds what the row
+/// makes to the unit range, and theirs is out of it either way. The others stay: they alone show where the huge
+/// ones cancel or meet a channel of zero.
 pub(crate) fn columns_of(matrix: &ColorMatrix) -> ([[f32; 4]; 4], [f32; 4]) {
-    const MOST: f32 = (1_u128 << 64) as f32;
+    const MOST: f32 = (1_u128 << 100) as f32;
+    const HUGE: f32 = (1_u128 << 64) as f32;
     let mut rows = *matrix.values();
-    for [weights @ .., offset] in rows.as_chunks_mut::<5>().0 {
-        let largest = weights
-            .iter()
-            .fold(0.0_f32, |most, one| most.max(one.abs()));
+    for row in rows.as_chunks_mut::<5>().0 {
+        let largest = row.iter().fold(0.0_f32, |most, one| most.max(one.abs()));
         if largest > MOST {
-            for weight in weights {
-                *weight = *weight / largest * MOST;
+            for number in row.iter_mut().filter(|number| number.abs() > HUGE) {
+                *number = *number / largest * MOST;
             }
-            // Where the weights cancel the offset alone is shown, so it is not scaled to nothing.
-            let (scaled, held) = (*offset / largest * MOST, offset.clamp(-1.0, 1.0));
-            *offset = if scaled.abs() > 1.0 { scaled } else { held };
         }
     }
     let column = |column: usize| std::array::from_fn(|row| rows[row * 5 + column]);
@@ -324,9 +330,17 @@ pub(crate) enum QuadFilter {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct FilterStages {
     count: u32,
-    _pad: [u32; 3],
+    /// How many stages at the start are matrices, at most [`MOST_LEADING_MATRICES`].
+    leading_matrices: u32,
+    _pad: [u32; 2],
     stages: [generated::image_source_filter_layout::ImageSourceFilter; MOST_QUAD_FILTERS],
 }
+
+/// The kind of a stage that is a matrix, as `image_source_filter.wgsl` numbers it.
+const MATRIX_KIND: u32 = 1;
+
+/// The most matrices `image_source_filters.wgsl` runs ahead of its loop.
+const MOST_LEADING_MATRICES: usize = 8;
 
 const _: () = {
     assert!(size_of::<FilterStages>() as u64 == QUAD_FILTERS_UNIFORM_BYTES);
@@ -370,6 +384,10 @@ impl QuadFilter {
         ImageSourceFilter::admit(device, resources)?;
         let mut value = FilterStages::zeroed();
         value.count = stages.len() as u32;
+        let matrices = stages.iter().take(MOST_LEADING_MATRICES);
+        value.leading_matrices = matrices
+            .take_while(|ImageSourceFilter(stage)| stage.kind == MATRIX_KIND)
+            .count() as u32;
         for (place, ImageSourceFilter(stage)) in value.stages.iter_mut().zip(stages.iter()) {
             *place = *stage;
         }
@@ -485,13 +503,15 @@ impl<F> ImageColoring<F> {
 }
 
 impl ImageColoring<QuadFilter> {
-    /// What the quad that shows a layer does to its texels: all of the layer's `filters`, in their order.
-    pub(crate) fn of_layer(filters: &LayerFilterChain) -> Self {
+    /// What the quad that shows a layer does to its texels, which may hold colours `past_one`: all of the layer's
+    /// `filters`, in their order.
+    pub(crate) fn of_layer(filters: &LayerFilterChain, past_one: bool) -> Self {
         let mut filters = filters.as_slice();
         let (mut alpha_only, mut tint) = (false, [1.0; 4]);
         if let [before @ .., LayerFilter::Mode { color, blend_mode }] = filters {
-            // A layer of a window with headroom holds colours past 1.0, and what a filter makes does not.
-            let product = Product::of_destination(*color, *blend_mode, before.is_empty());
+            // What a filter makes is held to 1.0.
+            let past_one = past_one && before.is_empty();
+            let product = Product::of_destination(*color, *blend_mode, past_one);
             // The alpha is taken before the filters, and the tint after them.
             if let Some(product) = product.filter(|one| before.is_empty() || !one.alpha_only) {
                 (alpha_only, tint) = (product.alpha_only, product.factor);
@@ -500,17 +520,21 @@ impl ImageColoring<QuadFilter> {
         }
         Self {
             alpha_only,
-            filter: QuadFilter::of(&ImageSourceFilter::stages_of(filters.iter().copied())),
+            filter: QuadFilter::of(&ImageSourceFilter::stages_of(
+                filters.iter().copied(),
+                past_one,
+            )),
             tint,
         }
     }
 
-    fn through_matrices(matrices: &[ImageFilterPass]) -> Option<Self> {
+    fn through_matrices(matrices: &[ImageFilterPass], past_one: bool) -> Option<Self> {
         let matrices = matrices.iter().map(|pass| match pass {
             ImageFilterPass::ColorMatrix(matrix) => LayerFilter::ColorMatrix(*matrix),
             _ => panic!("BUG: a quad applies matrices of colours, not {pass:?}"),
         });
-        let filter = Some(QuadFilter::of(&ImageSourceFilter::stages_of(matrices))?);
+        let stages = ImageSourceFilter::stages_of(matrices, past_one);
+        let filter = Some(QuadFilter::of(&stages)?);
         Some(Self {
             filter,
             ..Self::PLAIN
@@ -521,13 +545,14 @@ impl ImageColoring<QuadFilter> {
     /// backdrop holds every pixel the pane writes, so with no other pass before them they may colour transparency too.
     pub(crate) fn take_matrices_of_a_pane(
         passes: &mut SmallVec<[ImageFilterPass; 1]>,
+        past_one: bool,
     ) -> Option<Self> {
         if (passes.iter()).all(|pass| matches!(pass, ImageFilterPass::ColorMatrix(_))) {
-            let coloring = Self::through_matrices(passes);
+            let coloring = Self::through_matrices(passes, past_one);
             passes.clear();
             return coloring;
         }
-        Self::take_matrices_of(passes)
+        Self::take_matrices_of(passes, past_one)
     }
 
     /// Takes from the end of `passes` the matrices of colours one quad applies to what the passes before them
@@ -535,13 +560,14 @@ impl ImageColoring<QuadFilter> {
     /// it stays a pass, and those before it do.
     pub(crate) fn take_matrices_of<A: smallvec::Array<Item = ImageFilterPass>>(
         passes: &mut SmallVec<A>,
+        past_one: bool,
     ) -> Option<Self> {
         let is_the_quads = |pass: &ImageFilterPass| match pass {
             ImageFilterPass::ColorMatrix(matrix) => !matrix.modifies_transparent_black(),
             _ => false,
         };
         let last_pass = passes.iter().rposition(|pass| !is_the_quads(pass))?;
-        let coloring = Self::through_matrices(&passes[last_pass + 1..])?;
+        let coloring = Self::through_matrices(&passes[last_pass + 1..], past_one)?;
         passes.truncate(last_pass + 1);
         Some(coloring)
     }
@@ -720,7 +746,7 @@ mod tests {
         let (mut asked, mut left) = (0, 0);
         for _ in 0..2000 {
             let filters: Vec<_> = (0..4).map(|_| one(&mut numbers)).collect();
-            let fewer = joined(filters.iter().copied());
+            let fewer = joined(filters.iter().copied(), false);
             asked += filters.len();
             left += fewer.len();
             for _ in 0..8 {
@@ -741,12 +767,12 @@ mod tests {
     /// The numbers a shader multiplies by make in `f32` what the matrix makes, however large they are, and no sum
     /// overflows.
     ///
-    /// Red-check: scale the offset with the weights to nothing, or scale neither.
+    /// Red-check: scale every number of such a row, or none.
     ///
     /// ```diff
     /// src/record/image_source.rs
-    /// -            *offset = if scaled.abs() > 1.0 { scaled } else { held };
-    /// +            *offset = scaled;
+    /// -            for number in row.iter_mut().filter(|number| number.abs() > HUGE) {
+    /// +            for number in row.iter_mut().filter(|number| number.abs() > HUGE - HUGE) {
     /// ```
     ///
     /// ```diff
@@ -770,12 +796,14 @@ mod tests {
             [-most, -most, 0.0, 0.0, most],
             [most, 0.0, 0.0, 0.0, -most / 2.0],
             [1e30, 0.0, 0.0, 0.0, -1e29],
+            [most, 0.0, 0.0, 1.0, 0.0],
+            [1e30, 0.0, 0.0, 0.5, 0.0],
             [2.0, -1.0, 0.0, 0.0, 0.25],
         ] {
             let matrix = row(numbers);
             let (columns, added) = columns_of(&matrix);
             for color in [
-                [0.0, 0.0, 0.0, 1.0],
+                [0.0, 0.5, 0.2, 1.0],
                 [0.5, 0.5, 0.2, 1.0],
                 [1.0, 0.25, 1.0, 0.5],
             ] {

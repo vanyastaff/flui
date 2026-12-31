@@ -473,15 +473,12 @@ impl GpuReplay {
             return Ok(None);
         }
         // What can be refused comes first, so that a refusal leaves no quad in the shared batch.
-        if self.filter_attachment_depth != 0 {
-            // Inside the input of a filter the work of colour filters counts against the frame's, as that of
-            // the filter does.
-            let work = images.iter().filter_map(|image| {
-                let stages = image.filter.as_ref()?.stages();
-                Some(stages.saturating_mul(image.instance.area() as usize))
-            });
-            (ctx.resources).admit_effect_work(work.fold(0, usize::saturating_add))?;
-        }
+        // The work of colour filters counts against the frame's, as that of an image filter's passes does.
+        let work = images.iter().filter_map(|image| {
+            let stages = image.filter.as_ref()?.stages();
+            Some(stages.saturating_mul(image.instance.area() as usize))
+        });
+        (ctx.resources).admit_effect_work(work.fold(0, usize::saturating_add))?;
         let beneath = self.make_room_beneath(segment, ctx)?;
         self.external_images.bind(images, beneath.as_ref(), ctx)?;
         let filters =
