@@ -683,6 +683,26 @@ pub(super) fn is_menu_entry_enabled(
     answer.unwrap_or(false)
 }
 
+/// The request of the drag that leaves with `press`, which the platform lifts
+/// (`UiRuntime::lift`): none where the UI runtime is gone or busy, since the
+/// platform waits inside its own call.
+pub(super) fn lift(
+    dispatcher: PresentationDispatcher,
+    press: flui_foundation::PressId,
+) -> Option<flui_platform::transfer::drag::OsDragRequest> {
+    let answer = current_host(dispatcher.owner_thread).and_then(|host| {
+        let _callback = host
+            .logical()
+            .begin_callback(host.effects())
+            .map_err(DispatchError::from)?;
+        host.logical()
+            .presentation_dispatcher(dispatcher.address)
+            .and_then(|target| target.lift(press, host.effects()))
+            .map_err(DispatchError::from)
+    });
+    answer.ok().flatten()
+}
+
 pub(super) fn dispatch_platform_ui_runtime(
     dispatcher: PresentationDispatcher,
     event: RuntimeTask,

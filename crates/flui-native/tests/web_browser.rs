@@ -1458,10 +1458,7 @@ fn dragstart_runs_a_waiting_session_and_refuses_otherwise() {
         .window
         .drag_source()
         .expect("the web starts HTML drags");
-    assert!(matches!(
-        source.start_timing(),
-        OsDragStart::AtStart { eager_data: true }
-    ));
+    assert!(matches!(source.start_timing(), OsDragStart::AtStart));
     let ended = Rc::new(RefCell::new(Vec::new()));
 
     // A runtime starts its session at its quiescent point, still inside the

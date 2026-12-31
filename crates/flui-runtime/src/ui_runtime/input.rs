@@ -7,10 +7,11 @@ use crate::held_input::begins_scroll;
 use crate::presentation::{PresentationLifecycle, PresentationState};
 use crate::renderer_binding::{EnclosingMarks, ViewHitTest};
 use flui_foundation::panic::{CaughtPanic, FirstPanic, catch};
-use flui_foundation::{InputSequenceId, PresentationId};
+use flui_foundation::{InputSequenceId, PresentationId, PressId};
 use flui_interaction::{events::PointerEvent, ids::InputSurface, pointer::DownHit};
 use flui_platform::input::keyboard::KeyState;
 use flui_platform::input::pointer::{ButtonChange, PointerButton};
+use flui_platform::transfer::drag::OsDragRequest;
 use flui_platform::{DragDropEvent, EventTime, FrameRequest, PlatformInput};
 use flui_scheduler::AppLifecycleState;
 use std::cell::Cell;
@@ -841,10 +842,7 @@ impl UiRuntime {
                 if goes_with_a_key(&pointer_event) {
                     presentation.focus_manager().interrupt_tap();
                 }
-                let should_hold_pointer = presentation.frame_commit_state()
-                    != FrameCommitState::Committed
-                    || !presentation.held_pointer_input().borrow().is_empty();
-                if should_hold_pointer {
+                if Self::holds_pointer(presentation) {
                     presentation.hold_input(!self.holds_input(presentation));
                     let pointer_id =
                         flui_interaction::events::PointerEventExt::pointer_id(&pointer_event);
@@ -883,10 +881,7 @@ impl UiRuntime {
                 if frame.events().iter().any(goes_with_a_key) {
                     presentation.focus_manager().interrupt_tap();
                 }
-                let should_hold_pointer = presentation.frame_commit_state()
-                    != FrameCommitState::Committed
-                    || !presentation.held_pointer_input().borrow().is_empty();
-                if should_hold_pointer {
+                if Self::holds_pointer(presentation) {
                     presentation.hold_input(!self.holds_input(presentation));
                     // Without a committed tree the events wait one by one,
                     // each with its own row: what is held is replayed in
@@ -1094,6 +1089,45 @@ impl UiRuntime {
             }
             ViewHitTest::TreeBusy => None,
         }
+    }
+
+    /// Whether pointer input of `presentation` waits for the tree on screen, or for what waits
+    /// already.
+    fn holds_pointer(presentation: &PresentationState) -> bool {
+        presentation.frame_commit_state() != FrameCommitState::Committed
+            || !presentation.held_pointer_input().borrow().is_empty()
+    }
+
+    /// The platform's own gesture for dragging completed on `press` in `presentation_id`'s
+    /// window (ADR-0586): the request of the drag that leaves with it, or `None`, which leaves
+    /// the press as it was.
+    ///
+    /// The motion of the press that waits for a frame is delivered first, so a scroll it
+    /// starts keeps the press. `None` too while the window's pointer input is held back.
+    ///
+    /// # Panics
+    ///
+    /// With the first panic of the application's code; a drag it had started ends cancelled.
+    pub fn lift(&self, presentation_id: PresentationId, press: PressId) -> Option<OsDragRequest> {
+        self.enter(|ui_runtime| {
+            let presentation = ui_runtime.presentations.get(presentation_id)?;
+            if ui_runtime.refuses_input(presentation) || Self::holds_pointer(presentation) {
+                return None;
+            }
+            let mut lifted = None;
+            let mut dispatch = Self::dispatch_after_pending_motion(presentation, || {
+                lifted = ui_runtime
+                    .drag
+                    .lift(presentation_id, press, presentation.gestures());
+            });
+            if dispatch.is_held() {
+                let unanswered = lifted.take();
+                // Its end hook ends the session, telling the source.
+                dispatch.contain(|| drop(unanswered));
+            }
+            ui_runtime.finish_addressed_input_dispatch(presentation, dispatch);
+            lifted
+        })
     }
 
     /// Whether `presentation` holds input for a commit: pointer events, or the hover of an OS drag.

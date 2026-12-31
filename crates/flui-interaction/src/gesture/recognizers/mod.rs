@@ -95,8 +95,8 @@ pub use multi_tap::{
 };
 pub use multidrag::{
     MultiDragAxis, MultiDragEndDetails, MultiDragGestureRecognizer,
-    MultiDragGestureRecognizerBuilder, MultiDragHandle, MultiDragStartCallback,
-    MultiDragUpdateDetails,
+    MultiDragGestureRecognizerBuilder, MultiDragHandle, MultiDragLiftCallback, MultiDragLiftStart,
+    MultiDragStartCallback, MultiDragUpdateDetails,
 };
 pub use recognizer::{
     CancelOutcome, DownTake, GestureRecognizer, GestureRecognizerState, cancel_all,

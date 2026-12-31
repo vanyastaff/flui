@@ -565,6 +565,13 @@ fn a_key_let_go_under_a_grab_is_released_as_the_grab_ends() {
 struct PanicsAtTheRelease(Rc<RecordingWindowHandler>);
 
 impl flui_platform::WindowHandler for PanicsAtTheRelease {
+    fn lift(
+        &self,
+        press: flui_foundation::PressId,
+    ) -> Option<flui_platform::transfer::drag::OsDragRequest> {
+        self.0.lift(press)
+    }
+
     fn input(&self, event: PlatformInput) -> flui_platform::DispatchEventResult {
         if let PlatformInput::Keyboard(key) = &event
             && key.state == KeyState::Up

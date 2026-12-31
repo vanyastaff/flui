@@ -7,6 +7,7 @@ use flui_platform::transfer::data::TransferActions;
 use flui_platform::transfer::drag::{AllowedActions, DragError};
 
 use super::item::DragItem;
+use super::lift::PreparedDrag;
 use super::owner::{DragHandle, DragSession, DragStart};
 use super::receiver::DragPoint;
 use crate::pointer::mouse_tracker::WeakMouseTracker;
@@ -73,6 +74,15 @@ impl DragAndDrop {
     /// As [`DragHandle::start`].
     pub fn start(&self, start: DragStart) -> Result<DragSession, DragError> {
         self.handle.start(start)
+    }
+
+    /// Make `start` ready for a platform that lifts its press now ([`DragHandle::prepare`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`DragHandle::start`].
+    pub fn prepare(&self, start: DragStart) -> Result<Option<PreparedDrag>, DragError> {
+        self.handle.prepare(start)
     }
 
     /// Hold `start` for the next [`paste`](Self::paste): a cut when `action`

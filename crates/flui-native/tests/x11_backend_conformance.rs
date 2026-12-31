@@ -198,16 +198,17 @@ const UNEXERCISED: &[(&str, Unexercised, &str)] = &[
     ),
     (
         "an_at_start_backend_never_escalates_mid_drag",
-        Unexercised::NotApplicable(
-            "the backend starts its session when the pointer leaves the window",
-        ),
+        Unexercised::NotApplicable("the backend starts its session after the drag began"),
+        "an X11 window starts its XDND session as the pointer leaves it",
+    ),
+    (
+        "a_lifting_backend_starts_its_session_at_the_lift_alone",
+        Unexercised::NotApplicable("the backend starts its session itself"),
         "an X11 window starts its XDND session as the pointer leaves it",
     ),
     (
         "start_decision_includes_sibling_presentation_with_identity_only_offer",
-        Unexercised::NotApplicable(
-            "the backend starts its session when the pointer leaves the window",
-        ),
+        Unexercised::NotApplicable("the backend starts its session after the drag began"),
         "an X11 window starts its XDND session as the pointer leaves it",
     ),
     (
