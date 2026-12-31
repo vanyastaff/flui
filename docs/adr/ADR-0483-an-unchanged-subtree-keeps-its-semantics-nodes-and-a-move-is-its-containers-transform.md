@@ -143,7 +143,9 @@ together: their nodes, the rect around all they reach and the one around all tha
 Where the node was neither marked nor laid out since and nothing in the run is marked, the next walk asks
 the conditions above once, of the run's first child and of that rect, and then only looks each node up
 in the arena. The nodes above and the placing read the run as one. So a scroll goes over the rows of a long
-page one by one only in the runs an edge of the window cuts. A row that shows where it stands in a set, or
+page one by one only where an edge of the window, or of a cache nothing can scroll into, cuts a run, and
+once more when the run is whole again. A mark below a node that stands lets go of all its runs, which the
+next pass over its children makes anew. A row that shows where it stands in a set, or
 that holds a popup, is in no run. A subtree of 32 nodes or more that an edge cuts is walked, down to where
 its runs are, since cutting each of its nodes costs more.
 
@@ -308,8 +310,9 @@ rows at the edges and compared what siblings share once:
 - Bad, because a change that is seen from above describes its ancestors again and looks each of their
   other children up, which takes 0.3 µs a child.
 - Bad, because the table holds about 200 bytes for each child it records.
-- Bad, because a scrolled eager page still pays that for every row: a column of 2 000 rows costs 700 µs
-  a frame where 73 are its own. A lazy list has no such rows.
+- Bad, because a scrolled eager page still pays something for every row: for a column of 2 000 rows the
+  assembly takes 1.0 million instructions a frame and the flush, which looks for rows that came into
+  reach (§7), 2.8 million. A lazy list has no such rows.
 - Bad, because a list whose item count changes walks the window once, since every row's position is
   held to the count.
 - Neutral, because on Linux a row that only moved emits no `BoundsChanged` of its own: its container

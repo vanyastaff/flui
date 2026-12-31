@@ -1392,7 +1392,7 @@ fn build_semantics_fragments_impl<'f>(
         }));
     }
     let Merged {
-        children,
+        mut children,
         absorbed_inside,
         follows_clips,
     } = merge_child_fragments(
@@ -1403,8 +1403,17 @@ fn build_semantics_fragments_impl<'f>(
         regions.built,
         decisions.children_merge_into_ancestor,
         decisions.child_context.names_a_control,
-        walk.last.map(|last| last.arena),
     );
+    if config.makes_document_selections() {
+        if let Some(last) = walk.last {
+            take_apart(&mut children, last.arena);
+        }
+        in_reading_order(
+            &mut children,
+            config.text_direction().unwrap_or_default(),
+            arena,
+        );
+    }
     // AFTER the fold, so this is a genuine fallback. An `IndexedSemantics` on
     // the item is a NON-boundary configuration absorbed by its nearest ancestor
     // boundary — the row — which happens in the merge above. Applying the
@@ -1633,7 +1642,6 @@ fn merge_child_fragments<'f>(
     built: &'f FrameArena,
     suppress_conflicts: bool,
     names_a_control: bool,
-    last: Option<&SemanticsTree>,
 ) -> Merged<'f> {
     let conflicts = (!suppress_conflicts).then(|| {
         mark_configuration_conflicts(config, &fragments, names_a_control, fragments.allocator())
@@ -1646,7 +1654,6 @@ fn merge_child_fragments<'f>(
     } else {
         Fold::Ordinary(config)
     };
-    let scratch = *fragments.allocator();
     let total = fragments.len();
     // Allocated on the first child that needs a list of its own: an absorbed pending node's
     // list is taken over instead, so a chain of absorbed nodes over many descendants moves one
@@ -1697,20 +1704,9 @@ fn merge_child_fragments<'f>(
             }
         }
     }
-    let config = fold.finish();
+    fold.finish();
     drop(conflicts);
     drop(drained);
-
-    if config.makes_document_selections() {
-        if let Some(last) = last {
-            take_apart(&mut children, last);
-        }
-        in_reading_order(
-            &mut children,
-            config.text_direction().unwrap_or_default(),
-            scratch,
-        );
-    }
     Merged {
         children,
         absorbed_inside,

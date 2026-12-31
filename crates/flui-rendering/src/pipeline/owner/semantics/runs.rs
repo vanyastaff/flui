@@ -1,5 +1,6 @@
 //! Neighbouring children that a pass keeps as one (ADR-0483 §2): of a long page that scrolls, each
-//! run of rows wholly in the window or wholly out of it costs one look, not one for each row.
+//! run of rows wholly in the window or wholly out of it is asked once what the clips leave of it, and
+//! each of its rows only whether the arena still has its nodes.
 
 use std::rc::Rc;
 
@@ -95,7 +96,8 @@ pub(super) struct Runs {
     /// The node's, which every layout of it advances.
     layout_generation: u32,
     children: usize,
-    runs: Box<[Option<Rc<Run>>]>,
+    /// `None` where the children in the slots make none.
+    by_number: Box<[Option<Rc<Run>>]>,
 }
 
 /// A run a pass took over, in place of the nodes in it.
@@ -291,7 +293,7 @@ impl<'a> RunsWalk<'a> {
         handed_down: &Inherited,
     ) -> Option<(TakenRun, Reach, usize)> {
         let number = slot / RUN;
-        let run = self.known?.runs.get(number)?.as_ref()?;
+        let run = self.known?.by_number.get(number)?.as_ref()?;
         if self.marked.binary_search(&number).is_ok() {
             return None;
         }
@@ -384,7 +386,7 @@ impl<'a> RunsWalk<'a> {
         self.runs.iter().any(Option::is_some).then(|| Runs {
             layout_generation: node.layout_generation(),
             children: node.children().len(),
-            runs: self.runs.into_boxed_slice(),
+            by_number: self.runs.into_boxed_slice(),
         })
     }
 }

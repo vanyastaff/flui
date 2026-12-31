@@ -1,5 +1,5 @@
-//! The neighbouring children a semantics pass keeps together (ADR-0483 §2): what it takes in one
-//! look, and what makes it look at each.
+//! The neighbouring children a semantics pass keeps together (ADR-0483 §2): what it takes as
+//! one, and what makes it go over each.
 //!
 //! As in `kept_semantics`, each pass that keeps a subtree is also compared with a walk of the
 //! whole tree.
@@ -10,9 +10,9 @@ use flui_foundation::geometry::{Matrix4, Offset, Rect};
 use flui_objects::RenderTransform;
 use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{FrameRun, Probe, TreeNode, box_node, edit_render_object};
-use flui_semantics::{SemanticsAction, SemanticsActionHandler, SemanticsConfiguration};
+use flui_semantics::{SemanticsAction, SemanticsActionHandler, SemanticsConfiguration, SetSize};
 
-use crate::kept_semantics::{down, edit_container, labels, mark, move_to, relabel};
+use crate::kept_semantics::{down, edit_container, labels, mark, move_to, published, relabel};
 use crate::kept_under_clips::{HUNDRED, revealable, under};
 use crate::semantics_assembly::{SemanticsContainer, SemanticsLeaf};
 
@@ -144,12 +144,65 @@ fn rows_barred_by_a_later_one_come_back() {
     assert_eq!(labels(&run)[..40], ROWS[..]);
 }
 
+/// Red-check: put a row that has a place in a set in a run.
+/// ```diff
+/// src/pipeline/owner/semantics/runs.rs
+/// -                if facts.holds_popup || facts.declares_position || facts.membership.is_some() {
+/// +                if facts.holds_popup {
+/// ```
+#[test]
+fn a_row_with_a_place_in_a_set_is_held_to_the_set() {
+    let mut run = settled_page();
+    let size = |run: &mut FrameRun, size| {
+        edit_container(run, "holder", |holder| {
+            let set = holder.configuration.as_mut();
+            set.expect("it reveals its rows")
+                .set_size_of_set(SetSize::Known(size));
+        });
+    };
+    size(&mut run, 40);
+    edit_row(&mut run, ROWS[3], |row| {
+        let mut config = SemanticsConfiguration::new();
+        config.set_position_in_set(3);
+        row.configuration = Some(config);
+    });
+    for to in [3.0, 4.0, 5.0] {
+        scroll(&mut run, to);
+    }
+    let place = |run: &FrameRun| published(run, ROWS[3]).0.config().position_in_set();
+    assert_eq!(kept_in_runs(&run), 8, "the last run alone");
+    assert_eq!(place(&run), Some(3));
+
+    size(&mut run, 2);
+    scroll(&mut run, 6.0);
+    assert_eq!(place(&run), None, "the set has no such place any more");
+}
+
+/// Red-check: put a row that ranks among its siblings in a run.
+/// ```diff
+/// src/pipeline/owner/semantics.rs
+/// -                let is_whole = is_whole && rank == 0 && !fragments.blocks_previous_siblings;
+/// +                let is_whole = is_whole && !fragments.blocks_previous_siblings;
+/// ```
+#[test]
+fn a_row_read_after_its_siblings_is_in_no_run() {
+    let mut run = settled_page();
+    edit_row(&mut run, ROWS[3], |row| row.reading_rank = 1);
+    for to in [3.0, 4.0, 5.0] {
+        scroll(&mut run, to);
+    }
+    assert_eq!(kept_in_runs(&run), 8, "the last run alone");
+    let read = labels(&run);
+    assert_eq!(read[..4], [ROWS[0], ROWS[1], ROWS[2], ROWS[4]]);
+    assert_eq!(read[39], ROWS[3]);
+}
+
 /// A node that makes selections for the texts below it reads them by their places, run or not.
 ///
 /// Red-check: order the runs as they are.
 /// ```diff
 /// src/pipeline/owner/semantics.rs
-/// -            take_apart(&mut children, last);
+/// -            take_apart(&mut children, last.arena);
 /// +            let _ = (take_apart, last);
 /// ```
 #[test]
