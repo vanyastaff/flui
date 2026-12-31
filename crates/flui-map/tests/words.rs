@@ -442,8 +442,8 @@ fn a_turned_map_is_read_from_left_to_right() {
 /// Red-check: a word that was there is not known again.
 /// ```diff
 /// src/words.rs
-/// -            let comes = was.map_or(begins, |(was, _)| old.swap_remove(was).comes);
-/// +            let comes = begins;
+/// -            let (id, comes) = was.map_or_else(|| (next_id(), begins), |was| (was.id, was.comes));
+/// +            let (id, comes) = was.map_or_else(|| (next_id(), begins), |was| (was.id, begins));
 /// ```
 #[test]
 fn a_name_stays_over_the_levels_and_goes_with_a_pan() {
