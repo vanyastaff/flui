@@ -284,7 +284,7 @@ impl GestureBinding {
                 // settled here.
                 let contest = self.arena.detach(pointer);
                 first_panic = self.dispatch_ephemeral(event, &open.path);
-                if self.close.tombstone().preserved() {
+                if self.close.withholds_delivery() {
                     self.arena.defer_withdrawn(contest);
                 } else {
                     let settled = caught(|| {
@@ -320,7 +320,7 @@ impl GestureBinding {
         let contest = self.arena.detach(open.pointer());
         let delivered = self.dispatch_ephemeral(&PointerEvent::TouchpadSwipe(cancel), &open.path);
         keep_first(first_panic, delivered, "touchpad swipe cancel");
-        if self.close.tombstone().preserved() {
+        if self.close.withholds_delivery() {
             self.arena.defer_withdrawn(contest);
         } else {
             let abandoned = caught(|| {

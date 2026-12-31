@@ -2602,6 +2602,15 @@ impl FocusScopeNode {
             }
         }
 
+        // Under a preserving failure (`sorted_traversal_order` skips user policies and
+        // returns empty), fall back to pure tree order so a resumed scope still advances
+        // off its backing node to a live eligible descendant without running user policy.
+        if self.close_mode() == CloseMode::PreservingFailure {
+            return self.collect_focusable_nodes().into_iter().find(|node| {
+                is_traversable(node) && node.ancestors().any(|parent| parent.id() == scope_id)
+            });
+        }
+
         self.sorted_traversal_order(None).into_iter().find(|node| {
             is_traversable(node) && node.ancestors().any(|parent| parent.id() == scope_id)
         })
@@ -2621,11 +2630,20 @@ impl FocusScopeNode {
         }
     }
 
-    /// This scope holds the focus itself, again perhaps.
-    pub(super) fn resume_first_focus(&self) {
+    /// This scope holds the focus itself, again perhaps. Returns `true` when
+    /// it resumed waiting from [`FirstFocus::Left`].
+    pub(super) fn resume_first_focus(&self) -> bool {
         if self.first_focus.get() == FirstFocus::Left {
             self.first_focus.set(FirstFocus::Awaited);
+            true
+        } else {
+            false
         }
+    }
+
+    /// Whether this scope is still waiting for a descendant to take first focus.
+    pub(super) fn has_awaited_first_focus(&self) -> bool {
+        self.first_focus.get() == FirstFocus::Awaited
     }
 
     /// Attempt an already-queued first-focus intent after a tree or

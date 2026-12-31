@@ -1021,17 +1021,15 @@ fn a_close_tells_regions_as_it_tells_arena_members() {
         }
         // The drain rejects the arena's members in an ordinary close and none in a
         // preserving one; the regions follow the same mode. In the rows closed from an up's
-        // owed motion the up's sweep has already accepted the contact's member, so the
-        // drain finds nothing to reject.
+        // owed motion, the detached arena batch is deferred to the close drain alongside the
+        // region terminal instead of sweeping on a closed binding.
         let expected: &[&str] = match row {
-            Row::Ordinary => &[
+            Row::Ordinary | Row::DuringTerminal => &[
                 "member rejected",
                 "member rejected",
                 "region Cancel Outside",
             ],
-            Row::Preserving => &[],
-            Row::DuringTerminal => &["member accepted", "region Cancel Outside"],
-            Row::TurnedPreserving => &["member accepted"],
+            Row::Preserving | Row::TurnedPreserving => &[],
         };
         assert_eq!(bed.lines(), expected, "{row:?}");
         assert!(

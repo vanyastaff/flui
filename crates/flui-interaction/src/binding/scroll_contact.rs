@@ -59,6 +59,8 @@ enum Verdict {
 /// The contest between the feeds and the scroll targets of one sequence.
 pub(super) struct Arbitration {
     verdict: Rc<Cell<Verdict>>,
+    /// Number of scroll proxies admitted on `Down` that have not yet cancelled.
+    remaining_proxies: Rc<Cell<usize>>,
     /// The packets since `Began`, kept while the verdict is pending.
     buffered: RefCell<Vec<ScrollEvent>>,
     /// The pointer targets standing in the contact's path for the scroll
@@ -142,11 +144,19 @@ impl GestureBinding {
                     }
                     return ContactOutcome::None;
                 };
-                if let Some(arbitration) = &opened.contact.arbitration {
+                let arbitration = opened.contact.arbitration.clone();
+                if let Some(arbitration) = &arbitration {
                     arbitration.buffered.borrow_mut().push(*event);
                 }
                 *latch.contact.borrow_mut() = Some(opened.contact);
                 self.send_contact_event(surface, opened.event, Some(feeds), first);
+                if !self.close.withholds_delivery()
+                    && let Some(arbitration) = arbitration
+                    && arbitration.verdict.get() == Verdict::Pending
+                    && arbitration.remaining_proxies.get() == 0
+                {
+                    arbitration.verdict.set(Verdict::Recognizer);
+                }
                 ContactOutcome::Consumed
             }
             ScrollAdmission::Terminal(Some(latch)) => {
@@ -329,6 +339,7 @@ impl GestureBinding {
             return (path, None);
         }
         let verdict = Rc::new(Cell::new(Verdict::Pending));
+        let remaining_proxies = Rc::new(Cell::new(0usize));
         let mut proxies = Vec::new();
         for entry in fresh.path() {
             if let Some(target) = feeds(entry) {
@@ -372,7 +383,9 @@ impl GestureBinding {
             let Ok(proxy_handle) = scroll.owner_lane_handle() else {
                 continue;
             };
-            let Ok(proxy) = self.register_scroll_proxy(&proxy_handle, axis, &verdict) else {
+            let Ok(proxy) =
+                self.register_scroll_proxy(&proxy_handle, axis, &verdict, &remaining_proxies)
+            else {
                 continue;
             };
             proxies.push(proxy.clone());
@@ -383,6 +396,7 @@ impl GestureBinding {
         let arbitration = (!proxies.is_empty()).then(|| {
             Rc::new(Arbitration {
                 verdict,
+                remaining_proxies,
                 buffered: RefCell::new(Vec::new()),
                 proxies,
             })
@@ -397,21 +411,36 @@ impl GestureBinding {
         handle: &InteractionDispatchHandle,
         axis: Axis,
         verdict: &Rc<Cell<Verdict>>,
+        remaining_proxies: &Rc<Cell<usize>>,
     ) -> Result<PointerTarget, crate::pointer::InteractionDispatchError> {
         let axis = match axis {
             Axis::Horizontal => DragAxis::Horizontal,
             Axis::Vertical => DragAxis::Vertical,
         };
         let (won, lost) = (Rc::clone(verdict), Rc::clone(verdict));
+        let remaining_on_down = Rc::clone(remaining_proxies);
+        let remaining_on_cancel = Rc::clone(remaining_proxies);
+        let entered = Cell::new(false);
+        let cancelled = Cell::new(false);
         let recognizer = DragGestureRecognizer::builder(self.arena.arena().clone(), axis)
             .settings(self.default_profiles.provider())
+            .on_down(move |_| {
+                if !entered.replace(true) {
+                    remaining_on_down.set(remaining_on_down.get().saturating_add(1));
+                }
+            })
             .on_start(move |_| {
                 if won.get() == Verdict::Pending {
                     won.set(Verdict::Scroll);
                 }
             })
             .on_cancel(move || {
-                if lost.get() == Verdict::Pending {
+                if cancelled.replace(true) {
+                    return;
+                }
+                let left = remaining_on_cancel.get().saturating_sub(1);
+                remaining_on_cancel.set(left);
+                if left == 0 && lost.get() == Verdict::Pending {
                     lost.set(Verdict::Recognizer);
                 }
             })
