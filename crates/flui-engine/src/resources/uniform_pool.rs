@@ -1,6 +1,6 @@
 //! Reusable per-frame uniform ring buffer for filter, clip, and composite passes.
 //!
-//! Every GPU filter pass (gamma, blur, morphology, color_matrix, mode,
+//! Every GPU filter pass (blur, morphology, colour chain,
 //! resample), tessellated clip, and segment
 //! clip table writes a small uniform block. Instead of creating dozens of
 //! per-size `wgpu::Buffer` objects, this pool bump-allocates 256-byte-aligned

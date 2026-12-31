@@ -5,7 +5,6 @@ use smallvec::SmallVec;
 use crate::{
     device::RenderTarget,
     error::{Error, Result},
-    filters::sheet::{SheetEncoder, apply_sheet},
     graph::{
         PassTarget,
         frame::{BackdropRun, StageId, chain_cost, pass_target_sizes},
@@ -60,11 +59,11 @@ impl GpuReplay {
             return self.skip_backdrop(op, ctx, backing);
         };
         let backing = backing?;
-        let (makes, blurs, shows) = ctx.replay_resources.frame_graph().backdrop(stage);
+        let (makes, sheet, shows) = ctx.replay_resources.frame_graph().backdrop(stage);
         if !makes.is_empty() {
             let mut runs = ctx.replay_resources.frame_graph_mut().lend_backdrops();
             let made = &mut runs[makes.start as usize..makes.end as usize];
-            let filtered = self.filter_backdrops(made, blurs, ctx, backing);
+            let filtered = self.filter_backdrops(made, sheet, ctx, backing);
             let graph = ctx.replay_resources.frame_graph_mut();
             graph.return_backdrops(runs);
             filtered?;
@@ -111,40 +110,27 @@ impl GpuReplay {
         }
     }
 
-    /// Copies what each of `runs` reads of `backing` and encodes its chain. The first of them are blurred
-    /// together by the passes of `blurs`, where there are any, before a later one copies: their textures
+    /// Copies what each of `runs` reads of `backing` and encodes its chain. The first of them are filtered
+    /// together by the passes of `sheet`, where there are any, before a later one copies: their textures
     /// may be its own then.
     fn filter_backdrops(
         &self,
         runs: &mut [BackdropRun],
-        blurs: Option<StageId>,
+        sheet: Option<StageId>,
         ctx: &mut ReplayContext<'_>,
         backing: &wgpu::Texture,
     ) -> Result<()> {
-        let shares = runs.iter().take_while(|run| run.shares_its_blur()).count();
+        let shares = runs
+            .iter()
+            .take_while(|run| run.shares_its_passes())
+            .count();
         let (together, apart) = runs.split_at_mut(shares);
         for run in together {
             self.copy_backdrop(run, ctx, backing)?;
         }
-        if blurs.is_some() {
-            let ReplayContext {
-                pipelines,
-                resources,
-                replay_resources,
-                device,
-                encoder,
-                ..
-            } = ctx.reborrow();
-            apply_sheet(
-                replay_resources.frame_graph(),
-                blurs,
-                SheetEncoder {
-                    filters: pipelines.filters(device),
-                    uniform_pool: resources.uniform_pool_mut(),
-                    device,
-                    encoder,
-                },
-            );
+        if sheet.is_some() {
+            let (graph, mut steps) = ctx.filter_steps();
+            steps.apply_sheet(graph, sheet);
         }
         for run in apart {
             let source = self.copy_backdrop(run, ctx, backing)?;

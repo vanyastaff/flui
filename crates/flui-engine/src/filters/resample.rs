@@ -3,7 +3,7 @@
 //! separable 16-tap Mitchell-Netravali bicubic filter, into a target its
 //! caller binds.
 //!
-//! [`apply_resample`] is the pass a transform image filter and a transform
+//! [`draw`] is the pass a transform image filter and a transform
 //! layer with a perspective row lower to (ADR-0437). Each output texel shows
 //! the source at the map of its centre, or of a grid of points about it for a
 //! mean, divided by its homogeneous coordinate, so rotation, shear, scale and
@@ -18,11 +18,7 @@ pub(crate) use crate::record::resample::{Homography, ResampleFilter, ResamplePla
 pub(crate) use pipeline::ResamplePipeline;
 
 use crate::{
-    filters::{
-        pass::{SingleSourceFilterPass, encode_single_source_filter},
-        sheet::{Between, TileDraw},
-    },
-    graph::PassTarget,
+    filters::sheet::{Between, StepDraw},
     resources::uniform_pool::UniformPool,
 };
 
@@ -30,8 +26,6 @@ mod generated;
 mod pipeline;
 
 use generated::resample;
-
-const LABEL: &str = "FLUI Resample Pass";
 
 /// What the shader reads for `plan`: the output texel whose centre is `p` shows the source at
 /// `(X, Y) / Z`, where `(X, Y, Z) = map · (p, 1)`, read through the plan's filter (a mean maps a grid of
@@ -81,45 +75,22 @@ fn uniforms(plan: &ResamplePlan) -> resample::ResampleUniforms {
     )
 }
 
-/// Encodes the pass of `plan` over `source` into `target`, a texture of its own.
-pub(crate) fn apply_resample(
+/// The pass of `plan`, where its textures are shared `between` tiles.
+pub(crate) fn draw<'a>(
     plan: &ResamplePlan,
-    source: &wgpu::TextureView,
-    target: &PassTarget,
-    pipeline: &ResamplePipeline,
-    uniform_pool: &mut UniformPool,
-    device: &wgpu::Device,
-    encoder: &mut crate::device::encoder::FrameEncoder,
-) {
-    encode_single_source_filter(
-        SingleSourceFilterPass {
-            label: LABEL,
-            pipeline: &pipeline.pipeline,
-            bind_group_layout: &pipeline.bind_group_layout,
-            sampler: &pipeline.sampler,
-            uniform_bytes: cast_slice(&[uniforms(plan)]),
-            source,
-            target,
-        },
-        uniform_pool,
-        device,
-        encoder,
-    );
-}
-
-/// The pass of `plan` as a tile of a sheet, where its textures are shared `between` tiles.
-pub(super) fn tile<'a>(
-    plan: &ResamplePlan,
-    between: Between,
+    between: Option<Between>,
     pipeline: &'a ResamplePipeline,
     uniform_pool: &mut UniformPool,
-) -> TileDraw<'a> {
-    let plan = plan.between(between.source_at, between.source_size, between.target_at);
-    TileDraw {
-        label: LABEL,
+) -> StepDraw<'a> {
+    let plan = between.map_or(*plan, |at| {
+        plan.between(at.source_at, at.source_size, at.target_at)
+    });
+    StepDraw {
+        label: "FLUI Resample Pass",
         pipeline: &pipeline.pipeline,
         layout: &pipeline.bind_group_layout,
-        sampler: &pipeline.sampler,
         uniforms: uniform_pool.alloc(cast_slice(&[uniforms(&plan)])),
+        sampler: Some(&pipeline.sampler),
+        lookup: None,
     }
 }

@@ -439,7 +439,7 @@ fn a_far_plane_fades_evenly_across_its_lean() {
 /// ```
 #[test]
 fn a_pixel_the_horizon_crosses_shows_what_its_samples_reach() {
-    use crate::filters::{pass::FilterSamplers, resample};
+    use crate::filters::{pass::filter_sampler, resample};
     use glam::{DMat3, DVec3};
 
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -453,7 +453,7 @@ fn a_pixel_the_horizon_crosses_shows_what_its_samples_reach() {
     let pipeline = resample::ResamplePipeline::new(
         crate::device::pipeline_device::PipelineSource::default().ahead(&device),
         format,
-        &FilterSamplers::new(&device),
+        &filter_sampler(&device),
     );
     let (width, height) = (160_u32, 32_u32);
     let white = resources
@@ -501,7 +501,7 @@ fn a_pixel_the_horizon_crosses_shows_what_its_samples_reach() {
         let shown = resources.layer_texture_pool_mut().acquire(1, 1, format);
         let mut encoder =
             crate::device::encoder::FrameEncoder::new(&device, Some("horizon pixel test"));
-        resample::apply_resample(
+        let draw = resample::draw(
             &resample::ResamplePlan {
                 map,
                 filter: resample::ResampleFilter::Mean,
@@ -509,13 +509,12 @@ fn a_pixel_the_horizon_crosses_shows_what_its_samples_reach() {
                 source_size: (width, height),
                 size: (1, 1),
             },
-            white.view(),
-            &crate::graph::PassTarget::pooled(&shown),
+            None,
             &pipeline,
             resources.uniform_pool_mut(),
-            &device,
-            &mut encoder,
         );
+        let target = crate::graph::PassTarget::pooled(&shown);
+        draw.encode(white.view(), &target, &device, &mut encoder);
         queue.submit(encoder.finish());
         let texel =
             crate::tests::support::readback_texels(&device, &queue, shown.texture(), 1, 1, 4);

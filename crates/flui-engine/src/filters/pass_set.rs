@@ -8,20 +8,18 @@ use std::cell::OnceCell;
 use crate::{
     device::pipeline_device::PipelineDevice,
     filters::{
-        blur::BlurPipeline, color_chain::ColorChainPipeline, color_matrix::ColorMatrixPipeline,
-        lut::LutPipeline, morphology::MorphologyPipeline, pass::FilterSamplers,
-        resample::ResamplePipeline,
+        blur::BlurPipeline, color_chain::ColorChainPipeline, lut::LutPipeline,
+        morphology::MorphologyPipeline, pass::filter_sampler, resample::ResamplePipeline,
     },
 };
 
-/// The filter passes' pipelines of one target format, sharing one pair of
-/// samplers.
+/// The filter passes' pipelines of one target format, sharing one
+/// sampler.
 #[derive(Clone)]
 pub(crate) struct PassSet {
     surface_format: wgpu::TextureFormat,
-    samplers: FilterSamplers,
+    sampler: wgpu::Sampler,
     color_chain: OnceCell<ColorChainPipeline>,
-    color_matrix: OnceCell<ColorMatrixPipeline>,
     morphology: OnceCell<MorphologyPipeline>,
     resample: OnceCell<ResamplePipeline>,
     blur: OnceCell<BlurPipeline>,
@@ -33,7 +31,6 @@ pub(crate) struct PassSet {
 pub(crate) enum FilterKind {
     Blur,
     ColorChain,
-    ColorMatrix,
     Lut,
     Morphology,
     Resample,
@@ -41,9 +38,8 @@ pub(crate) enum FilterKind {
 
 impl FilterKind {
     /// Every filter, the likeliest to be drawn first.
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 5] = [
         Self::Blur,
-        Self::ColorMatrix,
         Self::Resample,
         Self::ColorChain,
         Self::Morphology,
@@ -56,9 +52,8 @@ impl PassSet {
     pub(crate) fn new(device: &wgpu::Device, surface_format: wgpu::TextureFormat) -> Self {
         Self {
             surface_format,
-            samplers: FilterSamplers::new(device),
+            sampler: filter_sampler(device),
             color_chain: OnceCell::new(),
-            color_matrix: OnceCell::new(),
             morphology: OnceCell::new(),
             resample: OnceCell::new(),
             blur: OnceCell::new(),
@@ -83,37 +78,31 @@ impl<'a> Filters<'a> {
     pub(crate) fn color_chain(self) -> &'a ColorChainPipeline {
         let Self { gpu, set } = self;
         set.color_chain
-            .get_or_init(|| ColorChainPipeline::new(gpu, set.surface_format, &set.samplers))
-    }
-
-    pub(crate) fn color_matrix(self) -> &'a ColorMatrixPipeline {
-        let Self { gpu, set } = self;
-        set.color_matrix
-            .get_or_init(|| ColorMatrixPipeline::new(gpu, set.surface_format, &set.samplers))
+            .get_or_init(|| ColorChainPipeline::new(gpu, set.surface_format))
     }
 
     pub(crate) fn morphology(self) -> &'a MorphologyPipeline {
         let Self { gpu, set } = self;
         set.morphology
-            .get_or_init(|| MorphologyPipeline::new(gpu, set.surface_format, &set.samplers))
+            .get_or_init(|| MorphologyPipeline::new(gpu, set.surface_format))
     }
 
     pub(crate) fn resample(self) -> &'a ResamplePipeline {
         let Self { gpu, set } = self;
         set.resample
-            .get_or_init(|| ResamplePipeline::new(gpu, set.surface_format, &set.samplers))
+            .get_or_init(|| ResamplePipeline::new(gpu, set.surface_format, &set.sampler))
     }
 
     pub(crate) fn blur(self) -> &'a BlurPipeline {
         let Self { gpu, set } = self;
         set.blur
-            .get_or_init(|| BlurPipeline::new(gpu, set.surface_format, &set.samplers))
+            .get_or_init(|| BlurPipeline::new(gpu, set.surface_format, &set.sampler))
     }
 
     pub(crate) fn lut(self) -> &'a LutPipeline {
         let Self { gpu, set } = self;
         set.lut
-            .get_or_init(|| LutPipeline::new(gpu, set.surface_format, &set.samplers))
+            .get_or_init(|| LutPipeline::new(gpu, set.surface_format, &set.sampler))
     }
 
     /// Finds the pipelines of `kind`, as the frame that draws it first would.
@@ -121,7 +110,6 @@ impl<'a> Filters<'a> {
         match kind {
             FilterKind::Blur => _ = self.blur(),
             FilterKind::ColorChain => _ = self.color_chain(),
-            FilterKind::ColorMatrix => _ = self.color_matrix(),
             FilterKind::Lut => _ = self.lut(),
             FilterKind::Morphology => _ = self.morphology(),
             FilterKind::Resample => _ = self.resample(),

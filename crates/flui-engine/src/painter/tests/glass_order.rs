@@ -375,12 +375,12 @@ fn a_pane_in_no_group_shows_what_was_drawn_in_or_around_its_layer() {
 /// src/record/backdrop_share.rs
 /// -                first += 1;
 /// ```
-/// Or let `FrameGraphBuilder::capture` share the blurs of runs whatever they copy.
+/// Or let `FrameGraphBuilder::capture` share the passes of runs whatever they copy.
 /// ```diff
 /// src/graph/frame.rs
 /// -            let joins = texels <= room
-/// -                && lone_blur(&op_of(run.item).chain, &run.draw, max_extent).is_some();
-/// +            let joins = lone_blur(&op_of(run.item).chain, &run.draw, max_extent).is_some();
+/// -                && shared_steps(&op_of(run.item).chain, &run.draw, max_extent).is_some();
+/// +            let joins = shared_steps(&op_of(run.item).chain, &run.draw, max_extent).is_some();
 /// ```
 #[test]
 fn panes_apart_blur_in_the_passes_of_one() {
