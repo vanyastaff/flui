@@ -6,7 +6,7 @@ use flui_painting::{
     paint::{BlendMode, ColorFilter, ColorMatrix},
     styling::Color,
 };
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 
 use crate::{
     device::domain::PreparedCost,
@@ -78,12 +78,12 @@ impl ImageSourceFilter {
             ),
             (
                 "image filter uniform bytes",
-                IMAGE_FILTER_UNIFORM_BYTES,
+                QUAD_FILTERS_UNIFORM_BYTES,
                 limits.max_uniform_buffer_binding_size,
             ),
             (
                 "image filter buffer bytes",
-                IMAGE_FILTER_UNIFORM_BYTES,
+                QUAD_FILTERS_UNIFORM_BYTES,
                 limits.max_buffer_size,
             ),
         ]
@@ -186,31 +186,122 @@ impl ImageSourceFilter {
         Ok(())
     }
 
-    /// What `filters` do one after another: a blend and the matrix after it are one stage.
-    fn stages_of(mut filters: &[LayerFilter]) -> SmallVec<[Self; 2]> {
-        let mut stages = SmallVec::new();
-        while let [first, rest @ ..] = filters {
-            filters = rest;
-            stages.push(match (*first, rest) {
-                (
-                    LayerFilter::Mode { color, blend_mode },
-                    [LayerFilter::ColorMatrix(matrix), after @ ..],
-                ) => {
-                    filters = after;
-                    Self::mode_then_matrix(color, blend_mode, matrix)
-                }
-                (LayerFilter::Mode { color, blend_mode }, _) => Self::mode(color, blend_mode),
-                (LayerFilter::ColorMatrix(matrix), _) => Self::matrix(&matrix),
-                (LayerFilter::Gamma(direction), _) => Self::gamma(direction),
-            });
+    /// What `filters` do one after another, in as few stages as show the same ([`joined`]).
+    fn stages_of(filters: impl ExactSizeIterator<Item = LayerFilter>) -> SmallVec<[Self; 2]> {
+        let filters: SmallVec<[LayerFilter; 4]> = match filters.len() {
+            0 | 1 => filters.collect(),
+            _ => joined(filters),
+        };
+        if let [
+            LayerFilter::Mode { color, blend_mode },
+            LayerFilter::ColorMatrix(matrix),
+        ] = filters.as_slice()
+        {
+            return smallvec![Self::mode_then_matrix(*color, *blend_mode, matrix)];
         }
-        stages
+        let stage = |filter| match filter {
+            LayerFilter::Mode { color, blend_mode } => Self::mode(color, blend_mode),
+            LayerFilter::ColorMatrix(matrix) => Self::matrix(&matrix),
+            LayerFilter::Gamma(direction) => Self::gamma(direction),
+        };
+        filters.into_iter().map(stage).collect()
     }
 }
 
+/// `filters` with each blend that comes to a matrix as that matrix, and with matrices after each other multiplied
+/// where nothing is lost between them.
+///
+/// A stage holds its result to the unit range, so only a matrix that never leaves it joins the next, and the next
+/// must leave transparency clear, since a transparent colour is black to it. Colours past 1.0, of a layer on a
+/// display with headroom, reach the product as they are.
+fn joined(filters: impl IntoIterator<Item = LayerFilter>) -> SmallVec<[LayerFilter; 4]> {
+    let mut joined = SmallVec::<[LayerFilter; 4]>::new();
+    for filter in filters {
+        let filter = match filter {
+            LayerFilter::Mode { color, blend_mode } => {
+                matrix_of_mode(color, blend_mode).map_or(filter, LayerFilter::ColorMatrix)
+            }
+            _ => filter,
+        };
+        if let (Some(LayerFilter::ColorMatrix(first)), LayerFilter::ColorMatrix(second)) =
+            (joined.last_mut(), &filter)
+            && stays_in_range(first)
+            && scales_alpha(second)
+            && let Ok(product) = second.try_multiply(first)
+        {
+            *first = product;
+        } else {
+            joined.push(filter);
+        }
+    }
+    joined
+}
+
+/// The matrix that blends the straight `color` over any other by `mode`, of the modes that come to one.
+fn matrix_of_mode([red, green, blue, alpha]: [f32; 4], mode: BlendMode) -> Option<ColorMatrix> {
+    let holds = |channel: f32| (0.0..=1.0).contains(&channel);
+    if ![red, green, blue, alpha].into_iter().all(holds) {
+        return None;
+    }
+    // What each colour channel is multiplied by and what is added to it, and the factor of the alpha.
+    let (factors, added, of_alpha) = match mode {
+        BlendMode::Modulate => ([red, green, blue], [0.0; 3], alpha),
+        BlendMode::DstIn => ([1.0; 3], [0.0; 3], alpha),
+        BlendMode::DstOut => ([1.0; 3], [0.0; 3], 1.0 - alpha),
+        BlendMode::SrcIn => ([0.0; 3], [red, green, blue], alpha),
+        BlendMode::SrcAtop => (
+            [1.0 - alpha; 3],
+            [red, green, blue].map(|channel| channel * alpha),
+            1.0,
+        ),
+        _ => return None,
+    };
+    let mut values = [0.0; 20];
+    for channel in 0..3 {
+        values[channel * 6] = factors[channel];
+        values[channel * 5 + 4] = added[channel];
+    }
+    values[18] = of_alpha;
+    Some(ColorMatrix::new(values))
+}
+
+/// Whether `matrix` makes no channel of a colour in the unit range leave it, but for a rounding.
+fn stays_in_range(matrix: &ColorMatrix) -> bool {
+    const ROUNDING: f32 = 1e-5;
+    let (rows, _) = matrix.values().as_chunks::<5>();
+    rows.iter().all(|[weights @ .., offset]| {
+        let least = weights.iter().fold(*offset, |sum, one| sum + one.min(0.0));
+        let most = weights.iter().fold(*offset, |sum, one| sum + one.max(0.0));
+        least >= -ROUNDING && most <= 1.0 + ROUNDING
+    })
+}
+
+/// Whether the alpha `matrix` makes is a multiple of the alpha it reads.
+fn scales_alpha(matrix: &ColorMatrix) -> bool {
+    let values = matrix.values();
+    values[15..18] == [0.0; 3] && values[19] == 0.0
+}
+
 /// The columns of `matrix` as a shader multiplies by them, and what it adds.
+///
+/// Each row is scaled so that no sum over a colour overflows `f32`, which WGSL gives no meaning. The shader holds
+/// what the row makes to the unit range, and past [`MOST`] weights any that does not cancel is out of it.
 pub(crate) fn columns_of(matrix: &ColorMatrix) -> ([[f32; 4]; 4], [f32; 4]) {
-    let rows = matrix.values();
+    const MOST: f32 = (1_u128 << 64) as f32;
+    let mut rows = *matrix.values();
+    for [weights @ .., offset] in rows.as_chunks_mut::<5>().0 {
+        let largest = weights
+            .iter()
+            .fold(0.0_f32, |most, one| most.max(one.abs()));
+        if largest > MOST {
+            for weight in weights {
+                *weight = *weight / largest * MOST;
+            }
+            // Where the weights cancel the offset alone is shown, so it is not scaled to nothing.
+            let (scaled, held) = (*offset / largest * MOST, offset.clamp(-1.0, 1.0));
+            *offset = if scaled.abs() > 1.0 { scaled } else { held };
+        }
+    }
     let column = |column: usize| std::array::from_fn(|row| rows[row * 5 + column]);
     (std::array::from_fn(column), column(4))
 }
@@ -254,6 +345,14 @@ impl QuadFilter {
             [] => None,
             [only] => Some(Self::One(*only)),
             _ => Some(Self::Chain(stages.into())),
+        }
+    }
+
+    /// How many stages a pixel passes through.
+    pub(crate) fn stages(&self) -> usize {
+        match self {
+            Self::One(_) => 1,
+            Self::Chain(stages) => stages.len(),
         }
     }
 
@@ -401,17 +500,17 @@ impl ImageColoring<QuadFilter> {
         }
         Self {
             alpha_only,
-            filter: QuadFilter::of(&ImageSourceFilter::stages_of(filters)),
+            filter: QuadFilter::of(&ImageSourceFilter::stages_of(filters.iter().copied())),
             tint,
         }
     }
 
     fn through_matrices(matrices: &[ImageFilterPass]) -> Option<Self> {
-        let stages = matrices.iter().map(|pass| match pass {
-            ImageFilterPass::ColorMatrix(matrix) => ImageSourceFilter::matrix(matrix),
+        let matrices = matrices.iter().map(|pass| match pass {
+            ImageFilterPass::ColorMatrix(matrix) => LayerFilter::ColorMatrix(*matrix),
             _ => panic!("BUG: a quad applies matrices of colours, not {pass:?}"),
         });
-        let filter = Some(QuadFilter::of(&stages.collect::<SmallVec<[_; 2]>>())?);
+        let filter = Some(QuadFilter::of(&ImageSourceFilter::stages_of(matrices))?);
         Some(Self {
             filter,
             ..Self::PLAIN
@@ -530,4 +629,165 @@ fn layout_of(gpu: PipelineDevice<'_>, label: &'static str, bytes: u64) -> GroupL
             count: None,
         }],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flui_painting::paint::FilterAmount;
+
+    /// Numbers from 0.0 to 1.0, the same in every run.
+    struct Numbers(u64);
+
+    impl Numbers {
+        fn next(&mut self) -> f32 {
+            self.0 = self.0.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(1);
+            (self.0 >> 40) as f32 / (1_u64 << 24) as f32
+        }
+
+        fn color(&mut self) -> [f32; 4] {
+            // Clear and full channels among them.
+            std::array::from_fn(|_| (self.next() * 1.4 - 0.2).clamp(0.0, 1.0))
+        }
+    }
+
+    /// `filters` one after another, each held to the unit range and black where it is transparent.
+    fn shown(filters: &[LayerFilter], color: [f32; 4]) -> [f32; 4] {
+        filters.iter().fold(color, |color, filter| {
+            let made = match filter {
+                LayerFilter::ColorMatrix(matrix) => matrix.apply(color),
+                LayerFilter::Mode {
+                    color: of,
+                    blend_mode,
+                } => {
+                    let [of, under] = [*of, color].map(Color::from_rgba_f32_array);
+                    of.blend(under, *blend_mode).to_rgba_f32_array()
+                }
+                LayerFilter::Gamma(_) => panic!("no gamma is asked for here"),
+            };
+            if made[3] > 0.0 { made } else { [0.0; 4] }
+        })
+    }
+
+    /// Chains of matrices and blends show the same joined, over colours with clear and full channels, and enough of
+    /// them join.
+    ///
+    /// Red-check: join a matrix that leaves the unit range, join one that colours transparency, or multiply the two
+    /// the wrong way round.
+    ///
+    /// ```diff
+    /// src/record/image_source.rs
+    /// -            && stays_in_range(first)
+    /// ```
+    ///
+    /// ```diff
+    /// src/record/image_source.rs
+    /// -            && scales_alpha(second)
+    /// ```
+    ///
+    /// ```diff
+    /// src/record/image_source.rs
+    /// -            && let Ok(product) = second.try_multiply(first)
+    /// +            && let Ok(product) = first.try_multiply(second)
+    /// ```
+    #[test]
+    fn joined_filters_show_what_they_do_apart() {
+        let mut numbers = Numbers(7);
+        let mut one = |numbers: &mut Numbers| {
+            let amount = numbers.next() * 1.6;
+            let filter = match (numbers.next() * 8.0) as u32 {
+                0 => ColorMatrix::saturation(FilterAmount::new(amount)),
+                1 => ColorMatrix::contrast(FilterAmount::new(amount)),
+                2 => ColorMatrix::invert(),
+                // Any alpha of the colours, and a floor under the alpha.
+                3 => ColorMatrix::new(std::array::from_fn(|_| numbers.next() * 0.3 - 0.05)),
+                kind => {
+                    return LayerFilter::Mode {
+                        color: numbers.color(),
+                        blend_mode: [
+                            BlendMode::Modulate,
+                            BlendMode::DstIn,
+                            BlendMode::DstOut,
+                            BlendMode::SrcIn,
+                            BlendMode::SrcAtop,
+                            BlendMode::Screen,
+                        ][((kind - 4) as f32 * 1.5 + numbers.next() * 1.5) as usize],
+                    };
+                }
+            };
+            LayerFilter::ColorMatrix(filter)
+        };
+        let (mut asked, mut left) = (0, 0);
+        for _ in 0..2000 {
+            let filters: Vec<_> = (0..4).map(|_| one(&mut numbers)).collect();
+            let fewer = joined(filters.iter().copied());
+            asked += filters.len();
+            left += fewer.len();
+            for _ in 0..8 {
+                let color = numbers.color();
+                let (apart, one) = (shown(&filters, color), shown(&fewer, color));
+                // As a target holds them: a faint pixel shows little of its colour.
+                let gap = |at: usize| match at {
+                    3 => (apart[3] - one[3]).abs(),
+                    _ => (apart[at] * apart[3] - one[at] * one[3]).abs(),
+                };
+                let gap = (0..4).map(gap).fold(0.0, f32::max);
+                assert!(gap < 1e-3, "{filters:?} of {color:?}: {apart:?}, {one:?}");
+            }
+        }
+        assert!(left * 4 < asked * 3, "{left} of {asked} left");
+    }
+
+    /// The numbers a shader multiplies by make in `f32` what the matrix makes, however large they are, and no sum
+    /// overflows.
+    ///
+    /// Red-check: scale the offset with the weights to nothing, or scale neither.
+    ///
+    /// ```diff
+    /// src/record/image_source.rs
+    /// -            *offset = if scaled.abs() > 1.0 { scaled } else { held };
+    /// +            *offset = scaled;
+    /// ```
+    ///
+    /// ```diff
+    /// src/record/image_source.rs
+    /// -        if largest > MOST {
+    /// +        if largest > f32::INFINITY {
+    /// ```
+    #[test]
+    fn a_matrix_of_large_numbers_overflows_in_no_sum() {
+        let row = |numbers: [f32; 5]| {
+            let mut values = [0.0; 20];
+            values[..5].copy_from_slice(&numbers);
+            values[18] = 1.0;
+            ColorMatrix::new(values)
+        };
+        let most = f32::MAX;
+        for numbers in [
+            [most, most, most, 0.0, 0.0],
+            [most, -most, 0.0, 0.0, 0.5],
+            [most, -most, 0.0, 0.0, 100.0],
+            [-most, -most, 0.0, 0.0, most],
+            [most, 0.0, 0.0, 0.0, -most / 2.0],
+            [1e30, 0.0, 0.0, 0.0, -1e29],
+            [2.0, -1.0, 0.0, 0.0, 0.25],
+        ] {
+            let matrix = row(numbers);
+            let (columns, added) = columns_of(&matrix);
+            for color in [
+                [0.0, 0.0, 0.0, 1.0],
+                [0.5, 0.5, 0.2, 1.0],
+                [1.0, 0.25, 1.0, 0.5],
+            ] {
+                let sum = (0..4).fold(0.0, |sum, at| sum + columns[at][0] * color[at]) + added[0];
+                assert!(sum.is_finite(), "{numbers:?} of {color:?}");
+                let shown = sum.clamp(0.0, 1.0);
+                let expected = matrix.apply(color)[0];
+                assert!(
+                    (shown - expected).abs() < 1e-5,
+                    "{numbers:?} of {color:?}: {shown}, {expected}"
+                );
+            }
+        }
+    }
 }

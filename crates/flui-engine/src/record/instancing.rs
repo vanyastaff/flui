@@ -708,6 +708,13 @@ pub(crate) struct TextureInstance {
 static_assertions::const_assert_eq!(std::mem::size_of::<TextureInstance>(), 96);
 
 impl TextureInstance {
+    /// The pixels the quad covers.
+    pub(crate) fn area(&self) -> f32 {
+        let [.., across_x, across_y] = self.origin_and_x;
+        let [down_x, down_y] = self.axis_y;
+        (across_x * down_y - across_y * down_x).abs()
+    }
+
     /// A quad over `dst_rect` showing `src_uv` of a texture, every texel of it as its sampler
     /// reads it, times the premultiplied `tint`.
     #[must_use]

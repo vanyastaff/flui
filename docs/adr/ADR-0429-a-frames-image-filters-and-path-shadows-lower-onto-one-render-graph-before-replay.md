@@ -315,8 +315,8 @@ begins, and the runs of the two stay apart.
   of one size and one of the rows the blur's second pass reads (ADR-0506 §3), and binds two and
   that one (26 928 of 58 140 bytes at 51 by 51 texels); a second such chain in the frame binds
   one texture more, since one segment shows both.
-- Good, because a layer's content and filter chain ping-pong in two slots however long the chain
-  (`a_layer_filter_chain_binds_two_textures_of_its_size`), and a layer over a backdrop blur and an
+- Good, because a layer binds one texture however many colour filters it has
+  (`fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_region`), and a layer over a backdrop blur and an
   image filter binds 54 400 of 96 016 declared bytes, where the pool path held 64 804 at its peak.
 - Good, because no offscreen stage chooses a load or a store: every transient's first write clears
   and a write nothing reads later is discarded.
@@ -340,7 +340,7 @@ begins, and the runs of the two stay apart.
   copies the attachment, two reads side by side show parts of one run, and a read inside a layer
   copies the layer's content.
 - `painter::tests::frame_graph::whole_frame_aliasing_binds_under_half_of_a_chains_declared_bytes`,
-  `a_layer_filter_chain_binds_two_textures_of_its_size` and
+  `fading_24px_icon_in_4k_window_sizes_offscreen_to_content_while_src_keeps_region` and
   `a_layer_over_a_backdrop_and_an_image_filter_binds_less_than_the_pool_path`: the numbers above.
 - `painter::tests::frame_graph::an_intermediate_is_stored_only_for_a_later_reader`, and the same
   assertion in each test above: every transient write stores if and only if a later pass reads

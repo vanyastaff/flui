@@ -96,7 +96,7 @@ fn no_pixel_between_two_opaque_tiles_shows_the_ground() {
     }
     let [without, with] = holes;
     assert_eq!(with, 0, "without the reach there are {without}");
-    // Where a card rounds is its own affair: some leave no hole here without the reach.
+    // Where a card rounds is its own affair: Apple's leaves no hole here without the reach (issue 5398).
     if renderer.adapter_info().device_type == wgpu::DeviceType::Cpu {
         assert!(without > 0, "the pictures tell nothing of a hole");
     }

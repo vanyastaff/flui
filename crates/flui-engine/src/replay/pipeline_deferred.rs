@@ -40,8 +40,8 @@ pub(crate) enum DeferredPipeline {
     /// The two-plane Y'CbCr pipeline of an external texture, in a pass at this count and stroke
     /// depth.
     ExternalYuv(Samples, DepthUse),
-    /// A quad that applies several colour filters under `SrcOver`. One under another mode, a half of a layer with
-    /// a native view, is built as a frame asks: next to no layer is.
+    /// A quad that applies several colour filters, under `SrcOver`: a layer has either filters or a mode, and
+    /// one of filters is never drawn in halves, since a native view under it is not shown (ADR-0577).
     ChainedQuad(ChainedQuadKey),
     /// A pane of glass that bends its backdrop, in a pass of these samples and stroke depth.
     Lens(Samples, DepthUse),

@@ -321,7 +321,7 @@ fn texels_in(items: &[DrawItem], pixels: PixelBox) -> f64 {
 /// which is one segment, by a quad the segment around it can draw, and `on` holds some of it. What lies inside the
 /// layer, whose quads that segment draws, goes along to the target it draws in.
 fn may_share(layer: &PendingOpacityLayer, on: Onto) -> bool {
-    layer.placed_quads(on).is_some()
+    layer.has_quads(on)
         && pixels_of(layer.target()).meets(on.pixels)
         && layer.items.iter().all(|item| match item {
             DrawItem::OpacityLayer(inner) => !inner.shown_as.is_empty(),

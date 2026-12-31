@@ -78,8 +78,8 @@ fn saturation(amount: f32) -> LayerFilter {
 ///
 /// ```diff
 /// src/record/image_source.rs
-/// -                    Self::mode_then_matrix(color, blend_mode, matrix)
-/// +                    Self::matrix(matrix)
+/// -            return smallvec![Self::mode_then_matrix(*color, *blend_mode, matrix)];
+/// +            return smallvec![Self::matrix(matrix)];
 /// ```
 ///
 /// ```diff
@@ -111,11 +111,20 @@ fn a_quad_filters_a_layer_as_a_pass_of_its_own_does() {
             };
             chains.push(smallvec::smallvec![mode]);
         }
-        let mode = LayerFilter::Mode {
-            color: [0.8, 0.2, 0.35, alpha],
-            blend_mode: BlendMode::SrcAtop,
-        };
-        chains.push(smallvec::smallvec![mode, saturation(0.3)]);
+        let [atop, over] = [BlendMode::SrcAtop, BlendMode::SrcOver].map(|blend_mode| {
+            let color = [0.8, 0.2, 0.35, alpha];
+            LayerFilter::Mode { color, blend_mode }
+        });
+        // A matrix after a matrix, after a blend, and after one that leaves the unit range.
+        chains.push(smallvec::smallvec![atop, saturation(0.3)]);
+        chains.push(smallvec::smallvec![over, saturation(0.3)]);
+        chains.push(smallvec::smallvec![
+            saturation(2.5),
+            over,
+            saturation(0.3),
+            atop
+        ]);
+        chains.push(smallvec::smallvec![saturation(2.5), saturation(0.3)]);
         // What ends a chain with a product is the tint of the quad, or its alpha alone.
         for blend_mode in [
             BlendMode::Modulate,
@@ -328,4 +337,45 @@ fn filters_past_what_a_quad_holds_take_a_layer_more() {
         let worst = farthest(&shown.pixels, &turned[(filters - 1) % 3].pixels);
         assert!(worst.0 <= 2, "{filters} filters: {worst:?} apart");
     }
+}
+
+/// Inside the input of an image filter the colour filters count against the work of a frame, each for the pixels
+/// of its quad, so a small scene cannot ask for hours of it.
+///
+/// Red-check: count none of them.
+///
+/// ```diff
+/// src/replay/flush/external_images.rs
+/// -            (ctx.resources).admit_effect_work(work.fold(0, usize::saturating_add))?;
+/// +            let _ = work;
+/// ```
+#[test]
+fn colour_filters_inside_a_filter_count_as_its_work() {
+    let window = (1024, 1024);
+    let mut stage = Stage::new(window);
+    let area = Rect::from_xywh(0.0, 0.0, 1024.0, 1024.0);
+    let frame = stage.frame(|painter| {
+        let blur = ImageFilterPass::Blur {
+            sigma_x: 1.0,
+            sigma_y: 1.0,
+            correlation: 0.0,
+            tile_mode: flui_painting::paint::TileMode::Decal,
+        };
+        painter.save_layer_with_image_filter(ImageFilterSpec::Chain(smallvec::smallvec![blur]));
+        // 16 stages over 2^20 pixels, 64 times: past the thousand million of a frame.
+        for _ in 0..64 {
+            painter.save_layer_with_filter_stages(
+                Some(area),
+                smallvec::smallvec![saturation(2.5); 16],
+            );
+            painter.draw_rect(area, &Paint::fill(Color::rgba(200, 40, 40, 9)));
+            painter.restore_layer();
+        }
+        painter.restore_layer();
+    });
+    let refused = frame.err().expect("the frame is refused").to_string();
+    assert!(
+        refused.contains("cumulative effect sampling work"),
+        "{refused}"
+    );
 }

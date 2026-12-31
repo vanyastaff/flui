@@ -94,7 +94,7 @@ pub(crate) fn place_contents(
 }
 
 /// [`place_contents`] with nothing joined: each content is drawn where it stands, in passes of its own, and shown by
-/// a segment that holds its quads alone. The filters of a layer stay passes.
+/// a segment that holds its quads alone.
 #[cfg(all(test, feature = "testing"))]
 pub(crate) fn place_apart(
     items: &mut Vec<DrawItem>,

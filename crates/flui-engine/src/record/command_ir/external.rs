@@ -231,11 +231,19 @@ impl PendingOpacityLayer {
     /// The quad that composites the layer placed `on` an attachment, none where it
     /// writes no pixel; `None` where the clip has no bounds.
     pub(crate) fn placed_quads(&self, on: Onto) -> Option<PlacedQuads> {
+        self.quads_through(ImageColoring::of_layer(&self.filters), on)
+    }
+
+    /// Whether [`Self::placed_quads`] has an answer.
+    pub(crate) fn has_quads(&self, on: Onto) -> bool {
+        self.quads_through(ImageColoring::PLAIN, on).is_some()
+    }
+
+    fn quads_through(&self, coloring: ImageColoring<QuadFilter>, on: Onto) -> Option<PlacedQuads> {
         let over = Mixed {
             never_clamps: self.half.is_some(),
             ..Mixed::by(self.blend, self.composite_clip.as_ref())
         };
-        let coloring = ImageColoring::of_layer(&self.filters);
         PlacedQuad::of(self.bounds, over, coloring.faded(self.opacity), on)
     }
 }
