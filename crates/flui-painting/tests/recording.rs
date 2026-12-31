@@ -58,7 +58,7 @@ pub(crate) fn shear_factors_map_the_named_axes_in_recorded_commands() {
 /// calls; release builds finalise silently, so the row is debug-only.
 #[cfg(debug_assertions)]
 pub(crate) fn finish_panics_in_debug_on_unrestored_save() {
-    let payload = std::panic::catch_unwind(|| {
+    let payload = flui_foundation::panic::catch(|| {
         let mut canvas = Canvas::new();
         canvas.save();
         canvas.translate(50.0, 50.0);
@@ -66,9 +66,10 @@ pub(crate) fn finish_panics_in_debug_on_unrestored_save() {
     })
     .expect_err("finish() must reject an unrestored save() in debug builds");
     let message = payload
+        .payload()
         .downcast_ref::<String>()
         .map(String::as_str)
-        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .or_else(|| payload.payload().downcast_ref::<&str>().copied())
         .unwrap_or_default();
     assert!(
         message.contains("unrestored save() calls"),
@@ -1223,7 +1224,7 @@ pub(crate) fn a_destructor_that_panics_during_clear_leaves_the_list_empty() {
         draw(&mut canvas);
         let mut list = canvas.take_recording();
 
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| list.clear()));
+        let unwound = flui_foundation::panic::catch(|| list.clear());
         assert!(
             unwound.is_err(),
             "{name}: the list was the last owner of the bytes"
@@ -1263,7 +1264,7 @@ pub(crate) fn a_measure_hands_back_what_a_callers_code_may_drop() {
     assert!(measured.moves_with_start && measured.drawn_blind);
     assert!(measuring.is_empty());
     let held = measured.held.expect("it holds a paragraph");
-    let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(held)));
+    let dropped = flui_foundation::panic::catch(|| drop(held));
     assert!(dropped.is_err(), "the taker dropped the caller's bytes");
 
     let shadow = shaped_paragraph();
@@ -1505,7 +1506,7 @@ pub(crate) fn a_destructor_that_panics_during_reset_leaves_the_canvas_empty() {
     canvas.draw_paragraph(&paragraph, Offset::ZERO, Color::BLACK);
     drop(paragraph);
 
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| canvas.reset()));
+    let unwound = flui_foundation::panic::catch(|| canvas.reset());
     assert!(
         unwound.is_err(),
         "the recorded paragraph was the bytes' last owner"

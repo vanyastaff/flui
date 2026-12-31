@@ -6,7 +6,7 @@ pub(crate) type Case = (&'static str, fn());
 pub(crate) fn run_cases(table: &str, cases: &[Case]) {
     let mut failed = Vec::new();
     for &(name, case) in cases {
-        if std::panic::catch_unwind(case).is_err() {
+        if flui_foundation::panic::catch(case).is_err() {
             failed.push(name);
         }
     }

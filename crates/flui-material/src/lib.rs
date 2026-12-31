@@ -24,13 +24,6 @@
 //! ```
 
 #![deny(unsafe_code)]
-#![cfg_attr(
-    test,
-    allow(
-        clippy::disallowed_methods,
-        reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-    )
-)]
 #![deny(missing_docs)]
 
 /// The unit tests count what a control's state path asks of the heap

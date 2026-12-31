@@ -1,10 +1,5 @@
 //! Public-API contracts of the compositor tree.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
-
 /// Counts what each test thread asks of the heap, so a contract can hold an
 /// allocation-free path (`scene_reclaim`).
 #[global_allocator]
@@ -70,7 +65,7 @@ mod watched_leaders;
 fn run_rows(family: &str, rows: &[(&str, fn())]) {
     let failed: Vec<&str> = rows
         .iter()
-        .filter(|(_, row)| std::panic::catch_unwind(row).is_err())
+        .filter(|(_, row)| flui_foundation::panic::catch(row).is_err())
         .map(|(name, _)| *name)
         .collect();
     assert!(failed.is_empty(), "{family}: failed rows {failed:?}");

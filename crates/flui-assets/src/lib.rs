@@ -34,13 +34,6 @@
 //! ```
 
 #![forbid(unsafe_code)]
-#![cfg_attr(
-    test,
-    allow(
-        clippy::disallowed_methods,
-        reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-    )
-)]
 #![deny(missing_docs)]
 // A result nothing reads is a defect: a query and a builder that returns `Self` are `#[must_use]`.
 #![warn(clippy::must_use_candidate, clippy::return_self_not_must_use)]

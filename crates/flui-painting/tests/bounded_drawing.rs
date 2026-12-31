@@ -236,9 +236,9 @@ pub(crate) fn a_bounded_drawing_is_a_scope_of_its_canvas() {
                 canvas.clip_rect(Rect::from_ltrb(0.0, 0.0, 200.0, 200.0));
             }
             let (saves, transform) = (canvas.save_count(), canvas.transform_matrix());
-            let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let drawn = flui_foundation::panic::catch(|| {
                 canvas.draw_within(BOUND, draw);
-            }));
+            });
             assert_eq!(drawn.is_err(), name.starts_with("a panic"), "{name}");
             assert_eq!(canvas.save_count(), saves, "{name}");
             assert_eq!(canvas.transform_matrix(), transform, "{name}");
@@ -320,12 +320,15 @@ pub(crate) fn a_bounded_drawing_that_starts_the_canvas_anew_is_refused_and_leave
         for _ in 0..before {
             canvas.draw_rect(Rect::from_ltrb(10.0, 20.0, 50.0, 40.0), &red());
         }
-        let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let drawn = flui_foundation::panic::catch(|| {
             canvas.draw_within(BOUND, start_anew);
-        }));
+        });
         if cfg!(debug_assertions) {
             let refused = drawn.expect_err(name);
-            let words = refused.downcast_ref::<&str>().expect("words of its own");
+            let words = refused
+                .payload()
+                .downcast_ref::<&str>()
+                .expect("words of its own");
             assert!(
                 words.starts_with("draw_within must draw on the canvas it is lent"),
                 "{name}: {words}"
@@ -436,11 +439,12 @@ pub(crate) fn a_bound_adds_no_volatile_part_and_no_empty_drawing() {
 fn refused(around: Draw, draw: Draw) -> Option<String> {
     let mut canvas = Canvas::new();
     around(&mut canvas);
-    let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let drawn = flui_foundation::panic::catch(|| {
         canvas.draw_within(BOUND, draw);
-    }));
+    });
     drawn.err().map(|payload| {
         payload
+            .payload()
             .downcast_ref::<String>()
             .cloned()
             .expect("a formatted message")
@@ -608,7 +612,7 @@ pub(crate) fn each_side_a_shape_leaves_its_bound_by_is_told() {
         ];
         for (side, x, y, dx, dy) in touching {
             for (past, leaves) in [(0.0, false), (0.1, true)] {
-                let drawn = std::panic::catch_unwind(|| {
+                let drawn = flui_foundation::panic::catch(|| {
                     Canvas::new().draw_within(BOUND, |canvas| {
                         canvas.translate(x + past * dx, y + past * dy);
                         draw(canvas);

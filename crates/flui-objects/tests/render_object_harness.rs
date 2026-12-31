@@ -155,10 +155,6 @@
 //! escapes, and no string holds a `/*` its line does not close (one is spelled
 //! through `BLOCK_COMMENT_OPENER`) or a `//` followed by a block comment.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
 // Row functions are plain `fn`s run by the family tables below, so clippy no
 // longer treats them as `#[test]` bodies where `unwrap` is allowed.
 #![expect(
@@ -297,6 +293,7 @@ use flui_foundation::geometry::{
     EdgeInsets, Matrix4, Offset, Point, RRect, Rect, RelativeRect, Size,
 };
 use flui_foundation::inspect::{Fields, Inspect, OwnedValue, Rgba, Variant};
+use flui_foundation::panic::CaughtPanic;
 use flui_foundation::{ChangeNotifier, TextDirection};
 use flui_interaction::pointer::{
     HitMetadata, HitTestBehavior, HitTestResult, MouseRegionCallbacks,
@@ -741,9 +738,7 @@ fn harness_custom_paint_detach_finishes_both_subscriptions_after_failure() {
         let mut run = listening_custom_paint(&background, &foreground);
         assert_eq!((background.source.len(), foreground.source.len()), (1, 1));
         let root = run.root();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run.owner_mut().remove_render_object(root)
-        }));
+        let result = flui_foundation::panic::catch(|| run.owner_mut().remove_render_object(root));
         if background_fails || foreground_fails {
             let payload = result.expect_err("removal failure propagates");
             let expected = if background_fails {
@@ -752,7 +747,10 @@ fn harness_custom_paint_detach_finishes_both_subscriptions_after_failure() {
                 "foreground removal"
             };
             assert_eq!(
-                payload.downcast_ref::<String>().map(String::as_str),
+                payload
+                    .payload()
+                    .downcast_ref::<String>()
+                    .map(String::as_str),
                 Some(expected)
             );
         } else {
@@ -800,7 +798,7 @@ fn harness_custom_paint_failed_replacement_commits_new_painter_and_revokes_old_r
                 .with_size(Size::new(20.0, 20.0))
                 .run_frame();
             let root = run.root();
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let result = flui_foundation::panic::catch(|| {
                 let painter: Option<Rc<dyn CustomPainter>> =
                     Some(Rc::new(ListeningPainter(new.clone(), Color::BLUE)));
                 let (behind, in_front) = if foreground {
@@ -809,7 +807,7 @@ fn harness_custom_paint_failed_replacement_commits_new_painter_and_revokes_old_r
                     (painter, None)
                 };
                 show_painters(&mut run, root, behind, in_front);
-            }));
+            });
             assert!(result.is_err(), "removal failure is observable");
             assert_eq!(
                 new.source.len(),
@@ -897,13 +895,13 @@ fn harness_flow_subscription_migration_and_owner_release_finish_after_failure() 
     .with_size(Size::new(20.0, 20.0))
     .run_frame();
     let root = run.root();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let result = flui_foundation::panic::catch(|| {
         flui_rendering::testing::update_render_object::<RenderFlow>(
             run.owner_mut(),
             root,
             |flow| flow.set_delegate(Rc::new(ListeningFlowDelegate(new.clone()))),
         );
-    }));
+    });
     assert!(result.is_err());
     assert_eq!(
         new.source.len(),
@@ -977,11 +975,23 @@ impl Drop for FaultPainter {
     }
 }
 
-fn caught_failure<T>(outcome: Result<T, Box<dyn Any + Send>>) -> String {
-    let payload = outcome.err().expect("authored failure propagates");
-    flui_foundation::panic::payload_text(payload.as_ref())
-        .expect("string fixture payload")
-        .to_owned()
+/// Clicks what `run` publishes as `target`, as assistive technology does.
+fn click(run: &flui_rendering::testing::FrameRun, target: flui_semantics::AccessibilityNodeId) {
+    use flui_semantics::{ActionCall, SemanticsActionRequest};
+    let owner = run.owner().semantics_owner();
+    let click = SemanticsActionRequest::new(target, ActionCall::click());
+    let resolved = owner.expect("the run has semantics").resolve_action(click);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0424: a test below the runtime has no presentation to dispatch through"
+    )]
+    let clicked = resolved.expect("the target takes a click").invoke();
+    clicked.expect("a click gives no arguments");
+}
+
+fn caught_failure<T>(outcome: Result<T, CaughtPanic>) -> String {
+    let caught = outcome.err().expect("authored failure propagates");
+    caught.text().expect("string fixture payload").to_owned()
 }
 
 fn harness_custom_paint_comparison_failure_keeps_the_old_presentation() {
@@ -1004,7 +1014,7 @@ fn harness_custom_paint_comparison_failure_keeps_the_old_presentation() {
         let rejected_faults = Rc::new(PainterFaults::default());
         rejected_faults.comparison.set(Some(comparison));
         let root = run.root();
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let outcome = flui_foundation::panic::catch(|| {
             let painter = Rc::new(FaultPainter {
                 source: new.clone(),
                 faults: rejected_faults.clone(),
@@ -1012,7 +1022,7 @@ fn harness_custom_paint_comparison_failure_keeps_the_old_presentation() {
                 name: "rejected",
             });
             show_painters(&mut run, root, Some(painter), None);
-        }));
+        });
         let expected = if comparison == ComparisonFailure::Paint {
             "paint comparison"
         } else {
@@ -1064,11 +1074,11 @@ fn harness_custom_paint_failed_subscription_is_inert_and_can_be_replaced() {
             let root = run.root();
             let mut next =
                 RenderCustomPaint::new(Some(replacement.clone()), None, Size::new(20.0, 20.0));
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let outcome = flui_foundation::panic::catch(|| {
                 update_render_object::<Mounted<RenderCustomPaint>>(run.owner_mut(), root, |node| {
                     node.update(&mut next)
                 });
-            }));
+            });
             // The replaced painter leaves its listenable before the other is asked for its own.
             let expected = if old_cancellation_fails {
                 "old removal"
@@ -1121,7 +1131,7 @@ fn harness_custom_paint_owner_release_preserves_first_retirement_failure() {
         .run_frame();
         a.retirement.set(background_fails);
         b.retirement.set(foreground_fails);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(run)));
+        let result = flui_foundation::panic::catch(|| drop(run));
         if background_fails || foreground_fails {
             let expected = if background_fails {
                 "background retirement"
@@ -1160,10 +1170,10 @@ fn harness_custom_paint_old_painter_retirement_cannot_erase_the_replacement() {
     .run_frame();
     faults.retirement.set(true);
     let root = run.root();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let result = flui_foundation::panic::catch(|| {
         let painter = Rc::new(ListeningPainter(new.clone(), Color::BLUE));
         show_painters(&mut run, root, Some(painter), None);
-    }));
+    });
     assert_eq!(caught_failure(result), "old retirement");
     assert_eq!((old.source.len(), new.source.len()), (0, 1));
     assert!(run.pump().painted);
@@ -6131,9 +6141,7 @@ fn harness_custom_paint_states_the_track_of_a_painters_colour() {
         let beside = |ink| [(0.0, ink), (0.0, Color::RED), (0.0, ink), (0.0, Color::RED)];
         assert_eq!(ink(&run), beside(Color::WHITE));
         assert_eq!(run.owner_mut().settle_tracks(half), 0, "on its way");
-        let settled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run.owner_mut().settle_tracks(end)
-        }));
+        let settled = flui_foundation::panic::catch(|| run.owner_mut().settle_tracks(end));
         assert_eq!(settled.is_err(), fails);
         assert_eq!(*told.borrow(), [end; 2]);
         run.pump();
@@ -6727,9 +6735,9 @@ fn exercise_opacity_completion(wake_failure: bool, sliver: bool) {
                     "first opacity wake"
                 );
             });
-            let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let failed = flui_foundation::panic::catch(|| {
                 controller.tick_at(Duration::from_millis(100));
-            }));
+            });
             assert!(failed.is_err(), "the authored wake failure propagates");
         } else {
             let handle = run
@@ -7058,9 +7066,9 @@ fn harness_animated_transform_completion_keeps_semantics_after_wake_failure() {
         );
     });
     assert!(
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             controller.tick_at(Duration::from_millis(100));
-        }))
+        })
         .is_err()
     );
     assert!(!controller.is_animating());
@@ -7686,9 +7694,9 @@ fn harness_skeleton_retries_a_delivery_whose_wake_failed() {
             "the first wake fails"
         );
     });
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failed = flui_foundation::panic::catch(|| {
         controller.set_value(0.6).expect("no build is running");
-    }));
+    });
     assert!(failed.is_err(), "the authored wake failure propagates");
     controller.set_value(0.7).expect("no build is running");
     assert_eq!(
@@ -7893,9 +7901,9 @@ fn harness_skeleton_does_not_retry_a_delivery_already_running() {
             });
         }
     });
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failed = flui_foundation::panic::catch(|| {
         controller.set_value(0.4).expect("no build is running");
-    }));
+    });
     assert!(failed.is_err(), "the authored wake failure propagates");
     controller.set_value(0.6).expect("no build is running");
     TOGGLED.with(|slot| slot.borrow_mut().take());
@@ -8911,13 +8919,7 @@ fn harness_custom_paint_repaint_refreshes_region_geometry_identity_and_actions()
             )],
             "a repainting region keeps identity but refreshes accessible content: foreground={foreground}"
         );
-        run.owner()
-            .semantics_owner()
-            .unwrap()
-            .resolve_action(SemanticsActionRequest::new(id, ActionCall::click()))
-            .unwrap()
-            .invoke()
-            .expect("a click gives no arguments");
+        click(&run, id);
         assert_eq!(
             (
                 old_calls.load(Ordering::Relaxed),
@@ -9186,7 +9188,7 @@ fn harness_rejected_semantics_drafts_preserve_the_error_and_destroy_the_callback
         invalid.set(true);
         let root = run.root();
         run.owner_mut().mark_needs_semantics(root);
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.try_pump()));
+        let outcome = flui_foundation::panic::catch(|| run.try_pump());
         assert!(
             outcome.is_ok(),
             "rejected callbacks replace the primary semantics error: host={host:?}, custom={custom}, blocked={blocked}, fails={fails:?}"
@@ -9262,7 +9264,7 @@ fn harness_a_moved_region_painter_retires_the_handlers_it_replaces_after_the_pha
             transform,
             |node| node.update(&mut RenderTransform::new(Matrix4::translation(x, 0.0, 0.0))),
         );
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.try_pump()))
+        flui_foundation::panic::catch(|| run.try_pump())
     };
     let published = |run: &flui_rendering::testing::FrameRun| {
         semantics_content(run)
@@ -9294,7 +9296,7 @@ fn harness_a_moved_region_painter_retires_the_handlers_it_replaces_after_the_pha
     assert_eq!(dropped[0].load(Ordering::Relaxed), 1);
     // The published handlers carry panicking captures too; they retire with
     // the owner.
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(run)));
+    let _ = flui_foundation::panic::catch(move || drop(run));
 }
 
 fn harness_accepted_semantics_drafts_retire_filtered_callbacks() {
@@ -9417,13 +9419,7 @@ fn harness_custom_paint_semantic_regions_keep_order_geometry_identity_and_action
         "an authored region publishes the synthetic domain bit, which no render id carries"
     );
     let target = original[0].1;
-    run.owner()
-        .semantics_owner()
-        .unwrap()
-        .resolve_action(SemanticsActionRequest::new(target, ActionCall::click()))
-        .unwrap()
-        .invoke()
-        .expect("a click gives no arguments");
+    click(&run, target);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 
     authored.borrow_mut().swap(0, 1);
@@ -10679,7 +10675,7 @@ fn harness_follower_layer_a_claim_a_listener_refuses_does_not_stand() {
             panic!("the listener refuses");
         }
     }));
-    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(claims.claim())));
+    let refused = flui_foundation::panic::catch(|| drop(claims.claim()));
     assert!(refused.is_err(), "the panic reaches the caller");
     assert_eq!(heard.get(), 1, "told once");
     assert_eq!(claims.followed(), older.link());
@@ -17191,7 +17187,7 @@ fn animated_size_mid_flight() -> (SizeMotion, VsyncDriver, MotionClock, FrameRun
 /// Pumps a frame whose resize is refused by a panic of the curve, which leaves the frame once every
 /// proposal of its layout was heard.
 fn pump_refused_resize(run: &mut FrameRun) {
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.pump()));
+    let failed = flui_foundation::panic::catch(|| run.pump());
     assert!(failed.is_err(), "the authored curve refused the resize");
 }
 
@@ -17838,7 +17834,7 @@ fn harness_viewport_lays_out_at_a_whole_device_pixel_of_its_offset() {
 /// go reaches the caller, and leaves neither a layout lost nor a callback that wakes the viewport.
 fn harness_viewport_reports_what_its_offset_raises() {
     fn raised(act: impl FnOnce()) -> String {
-        caught_failure(std::panic::catch_unwind(std::panic::AssertUnwindSafe(act)))
+        caught_failure(flui_foundation::panic::catch(act))
     }
     for kind in ViewportKind::ALL {
         let source = Rc::new(ViewportCallbacks::default());
@@ -17918,9 +17914,9 @@ fn harness_viewport_replacement_finishes_subscription_migration_after_failure() 
                 .run_frame();
             old.fail_remove.set(old_fails);
             new.fail_add.set(new_fails);
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let result = flui_foundation::panic::catch(|| {
                 kind.replace_offset(&mut run, ObservedViewportOffset::new(new.clone()));
-            }));
+            });
             if old_fails || new_fails {
                 assert_eq!(
                     caught_failure(result),
@@ -20369,7 +20365,7 @@ type Case = (&'static str, fn());
 fn run_family(family: &str, cases: &[Case]) {
     let mut failed = Vec::new();
     for &(name, case) in cases {
-        if std::panic::catch_unwind(case).is_err() {
+        if flui_foundation::panic::catch(case).is_err() {
             failed.push(name);
         }
     }

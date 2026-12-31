@@ -62,13 +62,6 @@
 
 // A struct with only public fields is open, or says why it is closed (ADR-0556).
 #![warn(clippy::exhaustive_structs)]
-#![cfg_attr(
-    test,
-    allow(
-        clippy::disallowed_methods,
-        reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-    )
-)]
 #![deny(missing_docs)]
 #![warn(rustdoc::broken_intra_doc_links)]
 #![warn(rustdoc::private_intra_doc_links)]

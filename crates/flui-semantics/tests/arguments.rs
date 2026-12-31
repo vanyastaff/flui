@@ -20,6 +20,7 @@ use flui_semantics::{
 };
 
 use crate::fixture::{Fixture, element, placement};
+use crate::run_alone::RunAlone as _;
 
 /// The arguments of an operation that takes `held`, one of `most`.
 fn count(held: u32, most: u32) -> Vec<ArgumentForm> {
@@ -137,7 +138,7 @@ fn the_values_of_a_call_reach_the_command() {
             .resolve_wire_action(&request)
             .expect("it is offered");
         let resolved = f.owner.resolve_action(resolved);
-        resolved.expect("the owner routes it").invoke()
+        resolved.expect("the owner routes it").run_alone()
     };
     let add = |count: i32| CommandCall::new("Add Apples").with("count", count);
     assert_eq!(asked(add(12)), Ok(ActionOutcome::Performed));
@@ -239,7 +240,7 @@ fn a_click_takes_arguments_by_every_name_it_goes_by() {
             let resolved = asked(name).expect("it is offered");
             let routed = f.owner.resolve_action(resolved);
             let routed = routed.expect("the owner routes it");
-            assert_eq!(routed.invoke(), Ok(ActionOutcome::Performed));
+            assert_eq!(routed.run_alone(), Ok(ActionOutcome::Performed));
             assert_eq!(taken.borrow()[at..], [12], "{name:?}");
         }
 
@@ -269,7 +270,7 @@ fn a_command_whose_arguments_changed_is_the_same_command() {
         .expect("it is offered");
     f.rebuild(2, &[], |c| row(c, &adds, count(1, 3).into()));
     let resolved: Result<_, SemanticsActionError> = f.owner.resolve_action(resolved);
-    let did = resolved.expect("it is the same command").invoke();
+    let did = resolved.expect("it is the same command").run_alone();
     assert_eq!(did, Ok(ActionOutcome::Performed));
     assert_eq!(*taken.borrow(), [2]);
 }

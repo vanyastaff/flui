@@ -1,11 +1,6 @@
 //! The warning a decoration gives once in a process, in a process of its own: a test beside
 //! this one could have had it said already.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
-
 use flui_foundation::geometry::{DevicePixelRatio, Offset, Rect};
 use flui_painting::styling::{
     BorderRadius, BorderRadiusExt, BoxDecoration, Color, DecorationPaintOptions,
@@ -71,9 +66,9 @@ fn a_panicking_subscriber_does_not_end_a_decoration() {
         assert_eq!(painted(rect, &radius), 1);
     };
     let heard = || {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             tracing::subscriber::with_default(PanicsOnWarnings, hit_and_painted);
-        }))
+        })
     };
     assert!(heard().is_err(), "the subscriber heard the warning");
     for _ in 0..2 {

@@ -5,7 +5,6 @@ use flui_platform::transfer::data::{
     TransferCompleter, TransferError, TransferPayload, TransferRequest,
 };
 use std::future::Future;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,13 +22,9 @@ fn assert_text(request: &mut TransferRequest, expected: &str) {
     };
     assert_eq!(text, expected);
 }
-fn retain_failure(result: std::thread::Result<()>, expected: &str) {
-    let payload = result.expect_err("the first failure escapes");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*payload),
-        Some(expected)
-    );
-    flui_foundation::panic::discard_payload(payload);
+fn retain_failure(result: Result<(), flui_foundation::panic::CaughtPanic>, expected: &str) {
+    let caught = result.expect_err("the first failure escapes");
+    assert_eq!(caught.text(), Some(expected));
 }
 fn next_request() {
     let (mut request, completer) = TransferRequest::pending();
@@ -104,9 +99,9 @@ fn clone_failure_preserves_registration() {
     assert!(poll(&mut request, &previous).is_pending());
     let failing = cloning_waker(|| panic!("clone primary"));
     retain_failure(
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             let _ = poll(&mut request, &failing);
-        })),
+        }),
         "clone primary",
     );
     completer.complete(Ok(TransferPayload::Text("survived".into())));
@@ -122,9 +117,9 @@ fn wake_failure_destroys_the_waker_and_keeps_delivery() {
     assert!(poll(&mut request, &waker).is_pending());
     drop(waker);
     retain_failure(
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             completer.complete(Ok(TransferPayload::Text("durable".into())));
-        })),
+        }),
         "wake secondary",
     );
     assert_eq!(calls.count(), 1);
@@ -143,10 +138,10 @@ fn owner_disconnect_during_unwind_preserves_primary() {
     assert!(poll(&mut request, &waker).is_pending());
     drop(waker);
     retain_failure(
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             let _producer = completer;
             panic!("producer primary");
-        })),
+        }),
         "producer primary",
     );
     assert_eq!(calls.count(), 1);
@@ -163,10 +158,10 @@ fn cancellation_during_unwind_preserves_primary() {
     assert!(poll(&mut request, &waker).is_pending());
     drop(waker);
     retain_failure(
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             let _consumer = request;
             panic!("consumer primary");
-        })),
+        }),
         "consumer primary",
     );
     assert!(completer.is_cancelled());
@@ -181,7 +176,7 @@ fn cancellation_wake_failure_preserves_cancelled_state() {
     assert!(poll(&mut request, &waker).is_pending());
     drop(waker);
     retain_failure(
-        catch_unwind(AssertUnwindSafe(|| drop(request))),
+        flui_foundation::panic::catch(|| drop(request)),
         "wake secondary",
     );
     assert!(completer.is_cancelled());
@@ -225,9 +220,9 @@ fn ready_skips_executor_clone() {
         Poll::Ready(Ok(TransferPayload::Text(_)))
     ));
     retain_failure(
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             let _ = poll(&mut request, Waker::noop());
-        })),
+        }),
         "BUG: TransferRequest polled again after it resolved",
     );
     next_request();
@@ -248,9 +243,9 @@ fn cancellation_and_disconnect_resolve() {
         Poll::Ready(Err(TransferError::SourceGone))
     ));
     retain_failure(
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             let _ = poll(&mut request, Waker::noop());
-        })),
+        }),
         "BUG: TransferRequest polled again after it resolved",
     );
     next_request();

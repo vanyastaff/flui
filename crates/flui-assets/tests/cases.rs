@@ -5,14 +5,15 @@ type Case = (&'static str, fn());
 pub fn run_cases(cases: &[Case]) {
     let mut failures = Vec::new();
     for &(name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(case) {
+        if let Err(payload) = flui_foundation::panic::catch(case) {
             let text = payload
+                .payload()
                 .downcast_ref::<String>()
                 .map(String::as_str)
-                .or_else(|| payload.downcast_ref::<&str>().copied())
+                .or_else(|| payload.payload().downcast_ref::<&str>().copied())
                 .unwrap_or("opaque panic payload");
             failures.push(format!("{name}: {text}"));
-            flui_foundation::panic::discard_payload(payload);
+            drop(payload);
         }
     }
     assert!(

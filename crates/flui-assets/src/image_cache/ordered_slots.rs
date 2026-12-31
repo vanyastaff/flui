@@ -317,10 +317,10 @@ mod tests {
 
         // Drop `held` while already unwinding: `OrderedSlots::release` must
         // contain the waiter panic instead of double-panicking and aborting.
-        let unwind_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let unwind_result = flui_foundation::panic::catch(|| {
             let _guard = held;
             panic!("outer unwind");
-        }));
+        });
         assert!(unwind_result.is_err());
 
         // Capacity must still be intact for subsequent reservations.

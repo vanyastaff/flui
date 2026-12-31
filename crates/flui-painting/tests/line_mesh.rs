@@ -258,12 +258,12 @@ fn a_clip_and_a_bound_hold_lines_at_any_scale() {
 fn a_line_that_panics_midway_is_not_added() {
     let mut lines = LineMesh::builder();
     lines.line([[0.0, 0.0], [4.0, 0.0]]);
-    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let caught = flui_foundation::panic::catch(|| {
         lines.ring((0..5).map(|at| {
             assert!(at < 3, "the points end here");
             [at as f32 * 90.0, 70.0]
         }));
-    }));
+    });
     assert!(caught.is_err());
     let whole = lines.line([[0.0, 3.0], [4.0, 3.0]]).finish();
     let expected = mesh(|lines| {

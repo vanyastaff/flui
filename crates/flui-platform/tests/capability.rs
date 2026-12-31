@@ -386,7 +386,7 @@ fn a_second_retirement_panic_does_not_replace_the_first() {
         let _ = &panicking;
     });
 
-    let retired = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| owner.pending.retire()))
+    let retired = flui_foundation::panic::catch(|| owner.pending.retire())
         .expect("a later panic does not escape the retirement");
     let payload = retired.expect("the first capture's panic is handed back");
     assert_eq!(
@@ -426,7 +426,7 @@ fn an_undrained_answer_panicking_at_retirement_is_handed_back() {
         .resolve(PanicOnDrop("undrained answer dropped"))
         .expect("the owner is live");
 
-    let retired = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| owner.pending.retire()))
+    let retired = flui_foundation::panic::catch(|| owner.pending.retire())
         .expect("the answer's panic does not escape the retirement");
     let payload = retired.expect("the answer's panic is handed back");
     assert_eq!(
@@ -494,9 +494,9 @@ fn a_panicking_callback_keeps_a_panicking_capture_and_the_owner_goes_on() {
     });
     resolver.resolve(1).expect("owner live");
 
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| owner.turn()))
+    let failure = flui_foundation::panic::catch(|| owner.turn())
         .expect_err("the callback's panic reaches the owner");
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"callback"));
+    assert_eq!(failure.payload().downcast_ref::<&str>(), Some(&"callback"));
 
     let (next, answer) = owner.source.pending::<u32>();
     let seen = Rc::new(Cell::new(None));
@@ -520,9 +520,12 @@ fn a_panicking_posted_callback_keeps_a_panicking_capture() {
         })
         .expect("owner live");
 
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| owner.turn()))
+    let failure = flui_foundation::panic::catch(|| owner.turn())
         .expect_err("the callback's panic reaches the owner");
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"posted callback"));
+    assert_eq!(
+        failure.payload().downcast_ref::<&str>(),
+        Some(&"posted callback")
+    );
 }
 
 thread_local! {

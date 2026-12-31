@@ -2,7 +2,6 @@
 //! change of it marks, and what becomes of it when the painter panics.
 
 use std::cell::Cell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -225,7 +224,7 @@ pub(crate) fn harness_interactive_keeps_a_drawing_through_a_panic_of_its_painter
     let mut run = mount(control(Some(&shown), PaintOrder::UnderChild));
     let fail = |run: &mut FrameRun, next: &Ink| {
         let next = control(Some(next), PaintOrder::UnderChild);
-        let outcome = catch_unwind(AssertUnwindSafe(|| show(run, next)));
+        let outcome = flui_foundation::panic::catch(|| show(run, next));
         assert!(outcome.is_err(), "the panic is the caller's");
     };
 
@@ -274,7 +273,7 @@ pub(crate) fn harness_interactive_draws_a_track_until_it_rests() {
         };
         let mut run = mount(control(Some(&ink), PaintOrder::UnderChild));
         assert_eq!(tints(&run), 1);
-        let told = catch_unwind(AssertUnwindSafe(|| run.owner_mut().settle_tracks(end)));
+        let told = flui_foundation::panic::catch(|| run.owner_mut().settle_tracks(end));
         assert_eq!(told.is_err(), fails.is_some());
         assert!(run.pump().painted);
         assert_eq!((tints(&run), fills(&run)), (0, vec![Color::BLACK, CHILD]));

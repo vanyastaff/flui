@@ -1,7 +1,6 @@
 //! `MemoryStorage`'s holds against the code a caller's waker runs.
 
 use std::future::Future;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
 
 use std::sync::{Arc, mpsc};
@@ -101,7 +100,7 @@ fn a_panicking_waker_leaves_the_other_held_copies_woken() {
             .is_pending()
     );
 
-    let released = catch_unwind(AssertUnwindSafe(|| drop(held)));
+    let released = flui_foundation::panic::catch(|| drop(held));
     assert!(released.is_err(), "the waker's panic reaches the release");
     assert!(woken.was_woken(), "the second copy is woken all the same");
     assert!(
@@ -132,10 +131,10 @@ fn competing_waker_panics_keep_the_first_and_wake_the_rest() {
         assert!(copy.poll(&mut Context::from_waker(waker)).is_pending());
     }
 
-    let released = catch_unwind(AssertUnwindSafe(|| drop(held)));
+    let released = flui_foundation::panic::catch(|| drop(held));
     let payload = released.expect_err("the first waker's panic reaches the release");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&"the first waiting copy's waker panics"),
         "the first failure is the one resumed"
     );

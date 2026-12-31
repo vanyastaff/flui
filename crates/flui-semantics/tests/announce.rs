@@ -1,6 +1,5 @@
 //! Announcements through the owner's two announcer nodes (ADR-0204 §4).
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -209,7 +208,7 @@ fn a_failed_delivery_keeps_the_announcement() {
         .announce("Uploaded", Urgency::Polite)
         .expect("accepted");
     failing.store(true, Ordering::SeqCst);
-    let failed = catch_unwind(AssertUnwindSafe(|| owner.flush()));
+    let failed = flui_foundation::panic::catch(|| owner.flush());
     assert!(failed.is_err(), "the adapter panicked");
     failing.store(false, Ordering::SeqCst);
     assert!(owner.needs_flush(), "the message waits for a delivery");
@@ -325,7 +324,7 @@ fn the_agent_journal_holds_each_delivered_announcement() {
         .announce("Connection lost", Urgency::Assertive)
         .expect("accepted");
     failing.store(true, Ordering::SeqCst);
-    let _ = catch_unwind(AssertUnwindSafe(|| owner.flush()));
+    let _ = flui_foundation::panic::catch(|| owner.flush());
     failing.store(false, Ordering::SeqCst);
     assert!(
         owner

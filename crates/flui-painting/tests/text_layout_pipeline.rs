@@ -25,9 +25,7 @@ fn invalid_font_size_does_not_unwind(font_size: f64, scale: f64) {
         TextSpan::styled("AAA", TextStyle::new().with_font_size(font_size)).into(),
     ));
 
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        painter.layout(&mut context, 0.0, 400.0)
-    }));
+    let result = flui_foundation::panic::catch(|| painter.layout(&mut context, 0.0, 400.0));
     let result = result.expect("an invalid authored/resolved size must not panic");
     assert!(matches!(
         result,

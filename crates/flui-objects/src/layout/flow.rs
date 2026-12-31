@@ -746,14 +746,10 @@ mod tests {
         // 1. A replay at `size_b` that panics must not leave `size_a` marked valid over an emptied
         //    buffer.
         panic_on_replay.set(true);
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "unit test verifies unwind safety of RenderFlow::with_replayed_presentation"
-        )]
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let unwound = flui_foundation::panic::catch(|| {
             let mut ignored = Matrix4::IDENTITY;
             RenderBox::apply_paint_transform(&flow, 0, Offset::ZERO, size_b, &mut ignored);
-        }));
+        });
         assert!(unwound.is_err());
         panic_on_replay.set(false);
         x.set(24.0);

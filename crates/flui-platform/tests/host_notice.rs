@@ -101,10 +101,10 @@ fn a_panicking_release_hook_reaches_the_releaser_with_the_block_gone() {
     let request = SessionEndRequest::new().on_release(|| panic!("the release hook fails"));
     let block = request.block("a").expect("open book");
     request.answer();
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(block)));
+    let outcome = flui_foundation::panic::catch(|| drop(block));
     let payload = outcome.expect_err("the hook's panic reaches whoever released the block");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&"the release hook fails")
     );
     assert!(
@@ -117,13 +117,13 @@ fn a_release_hook_that_panics_during_an_unwind_does_not_abort() {
     let request = SessionEndRequest::new().on_release(|| panic!("the release hook fails"));
     let block = request.block("a").expect("open book");
     request.answer();
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+    let outcome = flui_foundation::panic::catch(move || {
         let _held = block;
         panic!("the releaser's own failure");
-    }));
+    });
     let payload = outcome.expect_err("the releaser's panic unwinds");
     assert_eq!(
-        payload.downcast_ref::<&str>(),
+        payload.payload().downcast_ref::<&str>(),
         Some(&"the releaser's own failure"),
         "the first failure stays the one unwinding"
     );

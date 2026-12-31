@@ -12,7 +12,6 @@
 use flui_sdk::view::LifecycleContext;
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -58,7 +57,7 @@ pub fn a_panicking_position_observer_does_not_hide_the_index_change() {
     let _index = controller.listen(move || counter.set(counter.get() + 1));
     let _observer = controller.position().listen(Rc::new(panics_once()));
 
-    let outcome = catch_unwind(AssertUnwindSafe(|| controller.animate_to(1)));
+    let outcome = flui_sdk::foundation::panic::catch(|| controller.animate_to(1));
 
     assert!(outcome.is_err(), "the observer's panic reaches the caller");
     assert_eq!(controller.index(), 1);
@@ -88,7 +87,7 @@ pub fn a_nested_change_beside_a_panicking_observer_does_not_outlive_it() {
     let _nested = controller.position().listen(Rc::new(nested));
     let _failing = controller.position().listen(Rc::new(panics_once()));
 
-    let outcome = catch_unwind(AssertUnwindSafe(|| controller.animate_to(1)));
+    let outcome = flui_sdk::foundation::panic::catch(|| controller.animate_to(1));
     assert!(outcome.is_err(), "the observer's panic reaches the caller");
     assert_eq!(controller.index(), 2, "the nested change committed last");
     assert_eq!(
@@ -241,11 +240,11 @@ pub fn a_listener_that_removes_itself_and_panics_does_not_skip_the_rest() {
     let counter = Rc::clone(&heard);
     let _later = controller.listen(move || counter.set(counter.get() + 1));
 
-    let outcome = catch_unwind(AssertUnwindSafe(|| controller.set_index(1)));
+    let outcome = flui_sdk::foundation::panic::catch(|| controller.set_index(1));
 
     let payload = outcome.expect_err("the listener's panic reaches the caller");
     assert_eq!(
-        payload.downcast_ref::<&str>().copied(),
+        payload.payload().downcast_ref::<&str>().copied(),
         Some("listener failure"),
         "the first failure stays authoritative"
     );
@@ -309,7 +308,7 @@ pub fn on_tap_runs_beside_a_panicking_position_observer() {
         48,
     );
 
-    let unwound = catch_unwind(AssertUnwindSafe(|| t.tap(&find::text("Two"))));
+    let unwound = flui_sdk::foundation::panic::catch(|| t.tap(&find::text("Two")));
 
     assert!(unwound.is_err(), "the observer's panic reaches the tap");
     assert_eq!(controller.index(), 1);

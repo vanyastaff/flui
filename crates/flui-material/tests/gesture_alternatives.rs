@@ -5,7 +5,6 @@
 //!
 //! The kit's check ([`assert_gesture_alternatives`]) mounts its subject on testers of its own.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
 use flui_material::{Tab, TabBar, TabBarView, TabController, Theme, ThemeData};
@@ -161,11 +160,12 @@ pub(crate) fn tab_bar_view_with_its_tab_bar() {
 /// single-pointer path that is not there. The check rejects it, naming the
 /// commands, and mounting it warns on `flui.a11y`.
 pub(crate) fn tab_bar_view_without_a_tab_bar() {
-    let payload = catch_unwind(AssertUnwindSafe(|| {
+    let payload = flui_sdk::foundation::panic::catch(|| {
         assert_gesture_alternatives(&check(false));
-    }))
+    })
     .expect_err("a pager whose companion is missing fails the check");
     let message = payload
+        .payload()
         .downcast_ref::<String>()
         .cloned()
         .unwrap_or_default();

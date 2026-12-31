@@ -315,7 +315,7 @@ fn without_a_sink_a_named_route_is_announced() {
     // A route that fails to show and is gone by the retry is never spoken.
     routes.failing.store(true, Ordering::SeqCst);
     routes.page(5, Some("Profile"));
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| routes.owner.flush()));
+    let failed = flui_foundation::panic::catch(|| routes.owner.flush());
     assert!(failed.is_err(), "the delivery failed");
     routes.failing.store(false, Ordering::SeqCst);
     let before = routes.updates.borrow().len();
@@ -381,7 +381,7 @@ fn a_failed_sink_or_delivery_loses_no_change_and_speaks_once() {
 
     routes.failing.store(true, Ordering::SeqCst);
     routes.page(4, Some("Account"));
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| routes.owner.flush()));
+    let failed = flui_foundation::panic::catch(|| routes.owner.flush());
     assert!(failed.is_err(), "the delivery failed");
     assert_eq!(calls.borrow().len(), 1, "an undelivered route is not told");
 

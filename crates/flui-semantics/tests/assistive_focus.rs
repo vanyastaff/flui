@@ -3,7 +3,6 @@
 //! owner the tree is in by then.
 
 use std::cell::RefCell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_semantics::{AccessibilityNodeId, AssistiveFocus, AssistiveFocusHandler};
@@ -116,7 +115,7 @@ fn a_panicking_handler_does_not_silence_the_others() {
     let fixture = tree(&handlers);
     let mut focus = AssistiveFocus::default();
     let change = focus.move_to(Some(node(3)), Some(&fixture.owner));
-    let outcome = catch_unwind(AssertUnwindSafe(|| change.invoke()));
+    let outcome = flui_foundation::panic::catch(|| change.invoke());
     assert!(outcome.is_err(), "the panic is resumed");
     assert_eq!(*log.borrow(), [("root", true)], "the root still heard");
 }
