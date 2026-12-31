@@ -1,9 +1,10 @@
 //! Filtered pictures that share their passes look as those that take passes of their own.
 
 use super::{
+    among_occluders::{Draw, HALF_SEEN, TEXTURE, kinds},
     clip_frames::Stage,
     frame_graph::lowered_onto,
-    held_draws::farthest,
+    held_draws::{farthest, pixels_apart},
     shown_contents::{blurred, frame},
     *,
 };
@@ -15,10 +16,13 @@ use crate::{
     },
     tests::support::Numbers,
 };
-use flui_foundation::geometry::{Matrix4, RRect};
+use flui_foundation::geometry::{Matrix4, Offset, RRect};
 use flui_layer::TransformLayer;
 use flui_painting::{
-    paint::{Clip, ColorLut, ColorMatrix, CubicResampler, FilterAmount, Paint, TileMode},
+    paint::{
+        Clip, ColorLut, ColorMatrix, CubicResampler, FilterAmount, Image, ImageShader, Paint,
+        Shader, TileMode,
+    },
     styling::Color,
 };
 use smallvec::{SmallVec, smallvec};
@@ -41,7 +45,7 @@ fn fill(painter: &mut FramePainter, area: Rect<f64>, color: Color) {
 ///
 /// Red-check: leave a part of `filters::blur::uniforms` out for a shared pass (the interior,
 /// where the source or the target begins), or join inputs that meet
-/// (`FilterOp::take_input_of`).
+/// (`FilterOp::take_input_of`), which hold the pictures that a hard shape keeps in their places.
 ///
 /// ```diff
 /// src/filters/blur.rs
@@ -105,7 +109,12 @@ fn blurs_in_one_sheet_look_as_in_their_own() {
                 });
                 let byte = random.below(256) as u8;
                 let alpha = [255, 140][random.below(2) as usize];
-                fill(painter, area, Color::rgba(byte, 230, 60, alpha));
+                let color = Color::rgba(byte, 230, 60, alpha);
+                if random.below(3) == 0 {
+                    kept_fill(painter, area, color);
+                } else {
+                    fill(painter, area, color);
+                }
                 if random.below(3) == 0 {
                     let paint = Paint::fill(Color::BLACK).with_opacity(0.5);
                     painter.save_layer(Some(area), &paint);
@@ -190,55 +199,234 @@ fn inputs_of(draw: impl FnOnce(&mut FramePainter)) -> Vec<Option<usize>> {
     let input_of = |item: &DrawItem| match item {
         DrawItem::Filter(op) => match &op.shared.as_ref()?.input {
             SheetInput::Holds { parts, .. } => Some(Some(parts.len())),
-            SheetInput::Of(_) => Some(None),
+            SheetInput::Of { .. } | SheetInput::Waits(_) => Some(None),
         },
         _ => None,
     };
     items.iter().filter_map(input_of).collect()
 }
 
-/// Pictures that lie on each other are drawn in inputs of their own, and one apart from both joins the
-/// latest.
-#[test]
-fn pictures_on_each_other_have_inputs_of_their_own() {
-    let inputs = inputs_of(|painter| {
-        for area in [card(0), card(0).inflate(-20.0, -20.0), card(1)] {
-            blurred(painter, 5.0, |painter| fill(painter, area, Color::BLUE));
-        }
-    });
-    assert_eq!(inputs, [Some(1), Some(2), None]);
+/// Fills `area` under a hard round shape that cuts its corners, so that the draw keeps its place.
+fn kept_fill(painter: &mut FramePainter, area: Rect<f64>, color: Color) {
+    painter.save();
+    painter.clip_rrect(RRect::from_rect_circular(area, 9.0), Clip::HardEdge);
+    painter.draw_rect(area, &Paint::fill(color));
+    painter.restore();
 }
 
-/// A picture of which a clip shows a part is drawn whole over its input: one that lies on the rest of it
-/// takes an input of its own.
+type Fill = fn(&mut FramePainter, Rect<f64>, Color);
+
+/// Pictures that lie on each other move beside each other in one input. Those that have to keep their places are
+/// drawn in inputs of their own, and one apart from both joins the latest.
+#[test]
+fn pictures_on_each_other_share_an_input_where_they_can_move() {
+    let inputs = |fill: Fill| {
+        inputs_of(|painter| {
+            for area in [card(0), card(0).inflate(-20.0, -20.0), card(1)] {
+                blurred(painter, 5.0, |painter| fill(painter, area, Color::BLUE));
+            }
+        })
+    };
+    assert_eq!(inputs(fill), [Some(0), None, None]);
+    assert_eq!(inputs(kept_fill), [Some(1), Some(2), None]);
+}
+
+/// A picture of which a clip shows a part is drawn whole over its input where it keeps its place: one that lies on
+/// the rest of it takes an input of its own. One that moves is cut to its tile, beside which another lies.
 ///
-/// Red-check: leave the ink out of `InputPart::is_drawn_on_by`.
+/// Red-check: leave the ink out of `InputPart::is_drawn_on_by`, or either picture whole as it moves.
 ///
 /// ```diff
 /// src/record/filter_sheet.rs
 /// -self.own.meets(other.ink) || self.ink.meets(other.own)
 /// +self.own.meets(other.own)
 /// ```
+///
+/// ```diff
+/// src/record/filter_sheet.rs
+/// -holder.input.cut_to(packed.own, PixelBox::EVERYWHERE);
+/// ```
+///
+/// ```diff
+/// src/record/filter_sheet.rs
+/// -op.input.cut_to(tile.own, PixelBox::EVERYWHERE);
+/// ```
 #[test]
-fn a_picture_under_the_rest_of_a_cut_one_has_an_input_of_its_own() {
-    let wide = Rect::from_xywh(20.0, 20.0, 400.0, 100.0);
-    let page = |painter: &mut FramePainter| {
-        painter.save();
-        painter.clip_rect(Rect::from_xywh(0.0, 0.0, 80.0, 200.0), Clip::HardEdge);
-        blurred(painter, 3.0, |painter| fill(painter, wide, Color::BLUE));
-        painter.restore();
-        let beside = Rect::from_xywh(110.0, 30.0, 60.0, 60.0);
-        blurred(painter, 3.0, |painter| {
-            fill(painter, beside, Color::rgba(230, 60, 20, 140));
-        });
-    };
-    assert_eq!(inputs_of(page), [Some(1), Some(1)]);
+fn the_rest_of_a_cut_picture_shows_in_no_other() {
     let mut stage = Stage::new(WINDOW);
-    let (own, shared) = (
-        frame(&mut stage, true, page),
-        frame(&mut stage, false, page),
-    );
-    assert!(farthest(&own.pixels, &shared.pixels).0 <= 1);
+    for (fill, inputs) in [
+        (fill as Fill, [Some(0), None]),
+        (kept_fill, [Some(1), Some(1)]),
+    ] {
+        for is_cut_first in [true, false] {
+            let page = |painter: &mut FramePainter| {
+                for is_cut in [is_cut_first, !is_cut_first] {
+                    if is_cut {
+                        let wide = Rect::from_xywh(20.0, 20.0, 400.0, 100.0);
+                        painter.save();
+                        painter.clip_rect(Rect::from_xywh(0.0, 0.0, 80.0, 200.0), Clip::HardEdge);
+                        blurred(painter, 3.0, |painter| fill(painter, wide, Color::BLUE));
+                        painter.restore();
+                    } else {
+                        let beside = Rect::from_xywh(110.0, 30.0, 60.0, 60.0);
+                        blurred(painter, 3.0, |painter| {
+                            fill(painter, beside, Color::rgba(230, 60, 20, 140));
+                        });
+                    }
+                }
+            };
+            assert_eq!(inputs_of(page), inputs);
+            let (own, shared) = (
+                frame(&mut stage, true, page),
+                frame(&mut stage, false, page),
+            );
+            let worst = farthest(&own.pixels, &shared.pixels);
+            assert!(
+                worst.0 <= 1,
+                "{inputs:?}, cut first {is_cut_first}: {worst:?}"
+            );
+        }
+    }
+}
+
+/// Every kind of draw moves with its picture, with the scissor and the shape that cut it, and looks as where it was
+/// drawn. What a mask or a hard shape cuts, and what begins far from the window, stays there in an input of its own.
+///
+/// Red-check: leave a draw, its scissor or its shape where it was, or move what may not.
+///
+/// ```diff
+/// src/record/command_ir/append.rs
+/// -by.map_or(clip, |by| clip.shifted(by))
+/// +let _ = by;
+/// +clip
+/// ```
+///
+/// ```diff
+/// src/record/command_ir/append.rs
+/// -scissor.map(|scissor| by.map_or(scissor, |by| by.of_rect(scissor)))
+/// +let _ = by;
+/// +scissor
+/// ```
+///
+/// ```diff
+/// src/record/command_ir/append.rs
+/// -translate: moved(fill.translate, by),
+/// ```
+///
+/// ```diff
+/// src/record/command_ir/append.rs
+/// -extend(&mut self.vertices, &other.vertices, |one| moved(one, by));
+/// +extend(&mut self.vertices, &other.vertices, |one| one);
+/// ```
+///
+/// ```diff
+/// src/record/command_ir/append.rs
+/// -&& self.farthest_position() < NEAR / 2.0
+/// ```
+#[test]
+fn every_kind_of_draw_moves_with_its_picture() {
+    const SIZE: (u32, u32) = (256, 192);
+    let area = Rect::from_ltrb(0.0, 0.0, 60.0, 40.0);
+    let solid = |painter: &mut FramePainter| {
+        painter.draw_rect(
+            Rect::from_ltrb(-9.0, -9.0, 80.0, 60.0),
+            &Paint::fill(Color::rgb(20, 90, 200)),
+        );
+    };
+    let more: Vec<(&'static str, Draw)> = vec![
+        (
+            "a box in a clip",
+            Box::new(move |painter| {
+                painter.clip_rect(area, Clip::AntiAlias);
+                solid(painter);
+            }),
+        ),
+        (
+            "a box in a turned round clip",
+            Box::new(move |painter| {
+                painter.rotate(0.3);
+                painter.clip_rrect(RRect::from_rect_circular(area, 12.0), Clip::AntiAlias);
+                solid(painter);
+            }),
+        ),
+        (
+            "a shader in a round clip",
+            Box::new(move |painter| {
+                painter.clip_rrect(RRect::from_rect_circular(area, 12.0), Clip::AntiAlias);
+                let shader = Shader::Image(ImageShader::from_image(
+                    Image::from_rgba8(8, 8, [30, 140, 90, 255, 250, 250, 40, 255].repeat(32)),
+                    TileMode::Repeat,
+                    TileMode::Mirror,
+                ));
+                let whole = Rect::from_ltrb(-9.0, -9.0, 80.0, 60.0);
+                painter.draw_rect(whole, &Paint::default().with_shader(shader));
+            }),
+        ),
+        (
+            "a box in a hard round clip",
+            Box::new(move |painter| {
+                painter.clip_rrect(RRect::from_rect_circular(area, 12.0), Clip::HardEdge);
+                solid(painter);
+            }),
+        ),
+        (
+            "a box from far away",
+            Box::new(|painter| {
+                let far = Rect::from_ltrb(-20_000_001.0, 0.0, 41.0, 40.0);
+                painter.draw_rect(far, &Paint::fill(Color::rgb(20, 90, 200)));
+            }),
+        ),
+    ];
+    let stays = [
+        "an image a mask cuts",
+        "a box in a hard round clip",
+        "a box from far away",
+    ];
+    for (what, draw) in kinds().into_iter().chain(more) {
+        let mut stage = Stage::new(SIZE);
+        stage.lend(TEXTURE, HALF_SEEN);
+        let page = |painter: &mut FramePainter| {
+            let dilated = |painter: &mut FramePainter, left: f64, top: f64| {
+                painter.save_layer_with_image_filter(ImageFilterSpec::Chain(smallvec![
+                    ImageFilterPass::Morph {
+                        radius: [1.0, 0.0],
+                        op: MorphOp::Dilate,
+                    }
+                ]));
+                painter.save();
+                painter.translate(Offset::new(left, top));
+                draw(painter);
+                painter.restore();
+                painter.restore_layer();
+            };
+            dilated(painter, 60.25, 70.5);
+            // On the first.
+            dilated(painter, 71.0, 79.0);
+            dilated(painter, 150.75, 30.0);
+        };
+        let (own, shared) = (
+            frame(&mut stage, true, page),
+            frame(&mut stage, false, page),
+        );
+        let worst = farthest(&own.pixels, &shared.pixels);
+        // The edge of an upright letter in a gradient reads its page at ties, which round by where it stands on
+        // the target, moved or not.
+        let (levels, pixels) = if what == "text in a gradient" {
+            (20, 16)
+        } else {
+            (1, 0)
+        };
+        assert!(worst.0 <= levels, "{what}: {worst:?} levels off");
+        let apart = pixels_apart(&own.pixels, &shared.pixels, 1);
+        assert!(apart <= pixels, "{what}: {apart} pixels are apart");
+        let moves = if what == "an application's texture" {
+            // Only the stage has one lent: what they hold, the dilation and the page.
+            shared.work.render_passes == 3
+        } else {
+            inputs_of(page) == [Some(0), None, None]
+        };
+        assert_eq!(moves, !stays.contains(&what), "{what}");
+    }
 }
 
 /// What the pictures of one sheet hold is no more texels than the attachment has: those past that begin a
@@ -249,7 +437,6 @@ fn a_picture_under_the_rest_of_a_cut_one_has_an_input_of_its_own() {
 /// ```diff
 /// src/record/filter_sheet.rs
 /// -if texels > room {
-/// -// It keeps what it holds for the sheet it begins.
 /// -return false;
 /// -}
 /// ```
@@ -272,46 +459,62 @@ fn blurs_of_many_texels_take_a_sheet_after_another() {
     assert_eq!(items.len(), 4 + 1, "a segment shows them");
 }
 
-/// An input grows by the empty texels between its pictures too: pairs of small ones far apart, each pair on
-/// the one before, hold no more than the attachment together.
+/// An input of pictures that keep their places grows by the empty texels between them too: pairs of small ones far
+/// apart, each pair on the one before, hold no more than the attachment together. Those that move lie in one input
+/// that holds little else.
 ///
-/// Red-check: count what a picture blurs in `OpenSheet::join` in place of what its input grows by.
+/// Red-check: count what a picture blurs in `OpenSheet::join` in place of what its input grows by, or leave the pictures
+/// where they are.
 ///
 /// ```diff
 /// src/record/filter_sheet.rs
-/// -let texels = taken.map_or_else(|| op.held_texels(), |(grown, _)| grown);
-/// +let texels = op.held_texels();
+/// -let texels = taken.map_or_else(|| input.texels(), |(grown, _)| grown);
+/// +let texels = texels_of(op.fb_dim);
+/// ```
+///
+/// ```diff
+/// src/record/filter_sheet.rs
+/// -if width.max(height) <= longest {
+/// +if width > longest && height > longest {
 /// ```
 #[test]
 fn an_input_counts_the_texels_between_its_pictures() {
     let small = |at: f64| Rect::from_xywh(at, at, 40.0, 40.0);
-    let page = |painter: &mut FramePainter| {
-        for _ in 0..12 {
-            for area in [small(0.0), small(320.0)] {
-                blurred(painter, 3.0, |painter| fill(painter, area, Color::BLUE));
+    // How many inputs the pictures take, and the most texels that those of one sheet hold.
+    let inputs_with = |fill: Fill| {
+        let (mut painter, items) = lowered_onto(WINDOW, |painter| {
+            for _ in 0..12 {
+                for area in [small(0.0), small(320.0)] {
+                    blurred(painter, 3.0, |painter| fill(painter, area, Color::BLUE));
+                }
             }
+        });
+        painter.release_frame_graph_for_test();
+        let (mut held, mut most, mut inputs) = (0, 0, 0);
+        for item in &items {
+            let DrawItem::Filter(op) = item else { continue };
+            let shared = op.shared.as_ref().expect("each shares its passes");
+            if shared.members > 0 {
+                held = 0;
+            }
+            if let SheetInput::Holds { frame, .. } = &shared.input {
+                held += frame.dim.0 * frame.dim.1;
+                inputs += 1;
+            }
+            most = most.max(held);
         }
+        (inputs, most)
     };
-    let (mut painter, items) = lowered_onto(WINDOW, page);
-    painter.release_frame_graph_for_test();
-    let mut held = 0;
-    let mut inputs = 0;
-    for item in &items {
-        let DrawItem::Filter(op) = item else { continue };
-        let shared = op.shared.as_ref().expect("each shares its passes");
-        if shared.members > 0 {
-            held = 0;
-        }
-        if let SheetInput::Holds { frame, .. } = &shared.input {
-            held += frame.dim.0 * frame.dim.1;
-            inputs += 1;
-        }
-        assert!(held <= WINDOW.0 * WINDOW.1, "{held} texels at once");
-    }
+    let (inputs, most) = inputs_with(kept_fill);
     assert!(
         (12..24).contains(&inputs),
         "{inputs}: pairs join while there is room"
     );
+    assert!(most <= WINDOW.0 * WINDOW.1, "{most} texels at once");
+    let (inputs, most) = inputs_with(fill);
+    assert_eq!(inputs, 1);
+    // Each is blurred from 58 texels a side at the most, and the rows are not all full.
+    assert!(most <= 24 * 58 * 58 * 3 / 2, "{most} texels at once");
 }
 
 /// The matrix of a card of `area`, turned about its middle by `about_y` and `about_x` radians under a camera 400
@@ -457,7 +660,7 @@ fn mapped_pictures_in_one_sheet_look_as_in_their_own() {
 
 /// Cards turned under a camera share the textures that hold what they show and the passes that turn them. Those
 /// that state their boxes are drawn no larger than they show, and all of these fit one sheet; those that
-/// state none are drawn twice as large, and as many fill more than one of the size of the window.
+/// state none are drawn twice as large, and as many hold more texels than the window, so they take a second sheet.
 ///
 /// Red-check: leave the input where its parent draws it in `FramePainter::open_projection`, or leave the
 /// extent out there.
@@ -492,7 +695,7 @@ fn turned_cards_share_their_textures_and_passes() {
             }
         }
     };
-    for (states_boxes, passes) in [(false, 12), (true, 3)] {
+    for (states_boxes, passes) in [(false, 5), (true, 3)] {
         let (own, shared) = (
             frame(&mut stage, true, page(states_boxes)),
             frame(&mut stage, false, page(states_boxes)),

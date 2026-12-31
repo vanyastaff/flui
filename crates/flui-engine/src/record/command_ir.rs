@@ -23,7 +23,10 @@ use crate::{
         PlacedGlyphInstance, RadialGradientInstance, RectInstance, ShadowInstance,
         SweepGradientInstance, TextureInstance,
     },
-    record::{lens::PaneLens, path_tiles::DrawnLean, run_order::RunOrder, vertex::Vertex},
+    record::{
+        lens::PaneLens, path_tiles::DrawnLean, pixel_shift::PixelShift, run_order::RunOrder,
+        vertex::Vertex,
+    },
     resources::{generation::Generation, texture_cache::TextureKey},
     shaders::keys::PipelineKey,
 };
@@ -675,15 +678,28 @@ impl SealedSegment {
         self.0.append(&other.0)
     }
 
+    /// [`DrawSegment::append_moved`], once nothing is recorded into either any more.
+    pub(crate) fn append_moved(&mut self, other: &Self, by: Option<PixelShift>) -> bool {
+        self.0.append_moved(&other.0, by)
+    }
+
+    /// [`DrawSegment::can_move`].
+    pub(crate) fn can_move(&self) -> bool {
+        self.0.can_move()
+    }
+
     /// [`DrawSegment::draws_tessellated_edges`].
     pub(crate) fn draws_tessellated_edges(&mut self) -> bool {
         self.0.draws_tessellated_edges()
     }
 
-    /// Has its draws read no clip that holds them whole, joins its runs and shares their scissors, which
-    /// nothing recorded after may name.
-    pub(crate) fn join_runs(&mut self, order: &mut RunOrder) {
+    /// Has its draws read no clip that holds them whole, which nothing recorded after may name.
+    pub(crate) fn name_what_cuts(&mut self, order: &mut RunOrder) {
         order.name_what_cuts(&mut self.0);
+    }
+
+    /// Joins its runs and shares their scissors, once each draw names what cuts it.
+    pub(crate) fn join_runs(&mut self, order: &mut RunOrder) {
         order.join(&mut self.0);
         order.gather_copies(&mut self.0);
         order.share_scissors(&mut self.0);
@@ -760,7 +776,7 @@ pub(crate) struct RecordedRun {
     /// from hold them; `None` for a run whose draws were recorded here,
     /// measured once the frame is recorded.
     pub(crate) ink: Option<PixelBox>,
-    /// What cuts its draws: the form of [`Self::clip`] until [`SealedSegment::join_runs`], and from
+    /// What cuts its draws: the form of [`Self::clip`] until [`SealedSegment::name_what_cuts`], and from
     /// then on, of a chain whose shapes hold a draw whole, what the others make
     /// ([`DrawSegment::name_what_cuts`]).
     pub(crate) form: crate::record::clip_chain::ClipForm,
