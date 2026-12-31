@@ -13,6 +13,7 @@ use flui_interaction::pointer::HitTestResult;
 use flui_objects::{RenderColoredBox, RenderFlex};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::error::RenderError;
+use flui_rendering::layout::Mounted;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::storage::IntrinsicDimension;
@@ -23,7 +24,7 @@ use flui_rendering::{RenderUpdateImpact, TextContextHandle};
 /// the leaves `[a, b, c]`.
 fn mounted(table: &'static SealPool<Render>) -> (PipelineOwner, RenderId, [RenderId; 3]) {
     let mut owner = PipelineOwner::new_in(TextContextHandle::standalone(), table);
-    let root = owner.set_root_render_object(Box::new(RenderFlex::row()));
+    let root = owner.set_root_render_object(Box::new(Mounted::new(RenderFlex::row())));
     let leaves = [0, 1, 2].map(|_| {
         owner
             .insert_child_render_object(root, Box::new(RenderColoredBox::red(10.0, 10.0)))
@@ -351,7 +352,7 @@ fn a_render_id_of_another_owner_resolves_nowhere() {
 fn an_owner_on_a_returned_seal_refuses_every_id_of_the_owner_before_it() {
     static TABLE: SealPool<Render> = SealPool::new();
     let mut first = PipelineOwner::new_in(TextContextHandle::standalone(), &TABLE);
-    let root = first.set_root_render_object(Box::new(RenderFlex::row()));
+    let root = first.set_root_render_object(Box::new(Mounted::new(RenderFlex::row())));
     let removed = first
         .insert_child_render_object(root, Box::new(RenderColoredBox::red(1.0, 1.0)))
         .expect("the row takes a leaf");
@@ -401,7 +402,7 @@ fn an_owner_on_a_returned_seal_refuses_every_id_of_the_owner_before_it() {
 fn a_first_occupant_on_a_returned_seal_is_named_with_its_count() {
     static TABLE: SealPool<Render> = SealPool::new();
     let mut first = PipelineOwner::new_in(TextContextHandle::standalone(), &TABLE);
-    let root = first.set_root_render_object(Box::new(RenderFlex::row()));
+    let root = first.set_root_render_object(Box::new(Mounted::new(RenderFlex::row())));
     let leaf = first
         .insert_child_render_object(root, Box::new(RenderColoredBox::red(1.0, 1.0)))
         .expect("the row takes a leaf");
@@ -415,7 +416,7 @@ fn a_first_occupant_on_a_returned_seal_is_named_with_its_count() {
     drop(first);
     let mut later = PipelineOwner::new_in(TextContextHandle::standalone(), &TABLE);
     drop(held);
-    let occupant = later.set_root_render_object(Box::new(RenderFlex::row()));
+    let occupant = later.set_root_render_object(Box::new(Mounted::new(RenderFlex::row())));
     let expected = floor.next().expect("the floor is below the last count");
     assert_eq!(
         occupant.name().count(),
