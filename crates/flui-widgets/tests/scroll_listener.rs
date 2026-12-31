@@ -837,7 +837,7 @@ fn a_panicking_callback_does_not_cost_the_notification_beside_it() {
     log.borrow_mut().clear();
 
     extent.update(|extent| *extent = 500.0);
-    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.pump()));
+    let panicked = flui_foundation::panic::catch(|| app.pump());
     assert!(panicked.is_err(), "the callback's panic propagates");
     assert_eq!(
         changes(&log),

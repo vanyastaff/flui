@@ -1368,7 +1368,7 @@ pub(crate) fn a_panicking_blur_listener_keeps_the_clicked_selection() {
     scene.settle();
     armed.set(true);
     let end = scene.at(paragraph, 1.0) + Offset::new(4.0, 0.0);
-    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scene.shift_click(end)));
+    let caught = flui_foundation::panic::catch(|| scene.shift_click(end));
     assert!(
         caught.is_err(),
         "the blur listener's panic reaches the caller"
@@ -1416,9 +1416,9 @@ pub(crate) fn a_panicking_listener_keeps_what_the_keys_remember() {
     assert_eq!(scene.selected().as_deref(), Some("aaaa"));
 
     armed.set(true);
-    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let caught = flui_foundation::panic::catch(|| {
         scene.key(Key::Named(NamedKey::End), Code::End, Modifiers::SHIFT)
-    }));
+    });
     armed.set(false);
     assert!(caught.is_err(), "the listener's panic reaches the caller");
     assert_eq!(scene.selected().as_deref(), Some("aaaa "));

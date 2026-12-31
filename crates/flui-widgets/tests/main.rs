@@ -3,10 +3,6 @@
 //! link time and target/ disk. The shared harness is mounted once as `crate::common`.
 
 #![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
-#![allow(
     clippy::unwrap_used,
     reason = "scenario functions are rows of the contract tables, so clippy no longer sees them as test functions"
 )]

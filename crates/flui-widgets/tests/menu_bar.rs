@@ -3,7 +3,6 @@
 //! the strip is worked by the pointer and by the keyboard.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -885,7 +884,7 @@ fn a_panic_as_a_menu_opens_leaves_a_menu_that_closes() {
     let mut live = live(WidgetsApp::new(bar), Rc::default(), SharedSignal::new(true));
     live.press(&["Tab"]);
     armed.set(true);
-    let opened = catch_unwind(AssertUnwindSafe(|| live.tap(&item("File"))));
+    let opened = flui_foundation::panic::catch(|| live.tap(&item("File")));
     assert!(!armed.get(), "the listener ran: {opened:?}");
     live.settle();
     assert_eq!(live.entries(), ["Quit"]);

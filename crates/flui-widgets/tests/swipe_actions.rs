@@ -381,7 +381,6 @@ pub(crate) fn swipe_actions_unmounted_mid_swipe_perform_nothing() {
 /// before the command runs, whether a tap or a full swipe performed it, and
 /// the next swipe works.
 pub(crate) fn a_panicking_swipe_action_leaves_the_row_closed() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     let log = Log::default();
     let options = Options {
         full_swipe: true,
@@ -392,24 +391,24 @@ pub(crate) fn a_panicking_swipe_action_leaves_the_row_closed() {
     t.perform(&seq::slow(Device::Touch, at(250.0, 30.0), at(120.0, 30.0)));
     t.settle();
     assert!(near(content(&mut t), -160.0), "open");
-    let tapped = catch_unwind(AssertUnwindSafe(|| {
+    let tapped = flui_foundation::panic::catch(|| {
         t.perform(&seq::press(Device::Touch, at(260.0, 30.0)));
-    }));
+    });
     let payload = tapped.expect_err("the tapped action's panic reaches the caller");
     assert_eq!(
-        payload.downcast_ref::<&str>().copied(),
+        payload.payload().downcast_ref::<&str>().copied(),
         Some("intentional Delete action panic")
     );
     t.settle();
     assert!(near(content(&mut t), 0.0), "the tap closed the row first");
 
-    let swiped = catch_unwind(AssertUnwindSafe(|| {
+    let swiped = flui_foundation::panic::catch(|| {
         t.perform(&seq::slow(Device::Touch, at(270.0, 30.0), at(5.0, 30.0)));
         t.settle();
-    }));
+    });
     let payload = swiped.expect_err("the full swipe's panic reaches the frame");
     assert_eq!(
-        payload.downcast_ref::<&str>().copied(),
+        payload.payload().downcast_ref::<&str>().copied(),
         Some("intentional Delete action panic")
     );
     t.settle();

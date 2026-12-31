@@ -552,10 +552,10 @@ pub(super) fn overlay_entry_identity_exhaustion_preserves_existing_entries() {
             "refused admission cannot alias or replace existing entries"
         );
     }
-    let failure = std::panic::catch_unwind(|| OverlayEntryId::next_from(&mint))
+    let failure = flui_foundation::panic::catch(|| OverlayEntryId::next_from(&mint))
         .expect_err("the panicking reservation refuses too");
     assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
+        failure.text(),
         Some("overlay entry identities exhausted; OverlayEntry::try_new reports it as IdExhausted"),
         "the panic names the typed twin"
     );

@@ -2,7 +2,6 @@
 //! table in `contracts.rs`, each driven by touch, pen and mouse contacts.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -253,7 +252,6 @@ pub(crate) fn line(from: Offset<f64>, to: Offset<f64>, steps: u32) -> Vec<Offset
 
 /// Contacts and wheel notches, as the scenario tester plays them.
 pub(crate) mod seq {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::time::Duration;
 
     use flui_foundation::geometry::Offset;
@@ -397,12 +395,8 @@ pub(crate) mod seq {
     ) -> Vec<String> {
         let mut failures = Vec::new();
         let mut contained = |step: &mut dyn FnMut()| {
-            if let Err(payload) = catch_unwind(AssertUnwindSafe(step)) {
-                failures.push(
-                    flui_foundation::panic::payload_text(&*payload)
-                        .unwrap_or_default()
-                        .to_owned(),
-                );
+            if let Err(payload) = flui_foundation::panic::catch(step) {
+                failures.push(payload.text().unwrap_or_default().to_owned());
             }
         };
         let (first, rest) = points.split_first().expect("a drag has a start");
@@ -1243,7 +1237,7 @@ pub(crate) fn an_idle_wheel_sequence_ends_at_its_latch_deadline() {
     packet(&mut t, ScrollUnit::Lines, 1.0, None);
     // The frame driver contains the failure or resumes it; either way the
     // end was delivered.
-    let _ = catch_unwind(AssertUnwindSafe(|| t.pump_for(idle + SAMPLE)));
+    let _ = flui_foundation::panic::catch(|| t.pump_for(idle + SAMPLE));
     assert!(failed.get(), "the participant failed at the end");
     inner.on_end.borrow_mut().take();
     t.pump_for(idle * 2);
@@ -2235,7 +2229,7 @@ pub(crate) fn a_step_that_is_not_finite_reaches_no_participant() {
         }
     });
     probe.take();
-    let jumped = catch_unwind(AssertUnwindSafe(|| controller.jump_to(f64::NAN)));
+    let jumped = flui_foundation::panic::catch(|| controller.jump_to(f64::NAN));
     assert!(jumped.is_ok(), "a jump to NaN does not panic");
     assert_eq!(controller.pixels(), 300.0, "and moves nothing");
     assert!(
@@ -2256,7 +2250,7 @@ pub(crate) fn a_step_that_is_not_finite_reaches_no_participant() {
         .update_dimensions(300.0, -f64::MAX, f64::MAX)
         .expect("ordered extents");
     controller.jump_to(-f64::MAX).expect("no build is running");
-    let jumped = catch_unwind(AssertUnwindSafe(|| controller.jump_to(f64::MAX)));
+    let jumped = flui_foundation::panic::catch(|| controller.jump_to(f64::MAX));
     assert!(
         jumped.is_ok(),
         "a jump whose distance overflows does not panic"
@@ -2375,7 +2369,7 @@ fn a_participant_cannot_dispatch_an_assistive_scroll_into_its_own_chain() {
                 if steps.get() == 3
                     && let Some(action) = held.take()
                 {
-                    let _ = action.invoke();
+                    let _ = crate::common::run_here(action);
                     was_sent.set(true);
                 }
             }
@@ -2759,13 +2753,11 @@ pub(crate) fn a_release_taken_over_by_reentrant_code_still_ends_its_sequence() {
         if taker == Taker::Physics {
             *physics.jump.borrow_mut() = Some(controller.clone());
         }
-        let raised = catch_unwind(AssertUnwindSafe(|| finger.release(&mut t)))
+        let raised = flui_foundation::panic::catch(|| finger.release(&mut t))
             .err()
             .map(|payload| {
-                let text = flui_foundation::panic::payload_text(&*payload)
-                    .unwrap_or("an opaque payload")
-                    .to_owned();
-                flui_foundation::panic::discard_payload(payload);
+                let text = payload.text().unwrap_or("an opaque payload").to_owned();
+                drop(payload);
                 text
             });
         t.settle();
@@ -2911,15 +2903,13 @@ pub(crate) fn a_drag_step_resumes_the_first_of_a_listener_and_a_participant_pani
         }));
     let finger = HeldPointer::touch();
     finger.press(&mut t, seq::point(at(150.0, 100.0)));
-    let raised = catch_unwind(AssertUnwindSafe(|| {
+    let raised = flui_foundation::panic::catch(|| {
         finger.move_to(&mut t, seq::point(at(150.0, 200.0)));
-    }))
+    })
     .err()
     .map(|payload| {
-        let text = flui_foundation::panic::payload_text(&*payload)
-            .unwrap_or("an opaque payload")
-            .to_owned();
-        flui_foundation::panic::discard_payload(payload);
+        let text = payload.text().unwrap_or("an opaque payload").to_owned();
+        drop(payload);
         text
     });
     assert!(

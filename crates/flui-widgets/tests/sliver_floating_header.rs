@@ -717,11 +717,9 @@ impl Simulation for SamplingPanics {
 
 /// The text of the panic `run` resumed, if it resumed one.
 fn raised(run: impl FnOnce()) -> Option<String> {
-    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).err()?;
-    let text = flui_foundation::panic::payload_text(&*payload)
-        .unwrap_or("an opaque payload")
-        .to_owned();
-    flui_foundation::panic::discard_payload(payload);
+    let payload = flui_foundation::panic::catch(run).err()?;
+    let text = payload.text().unwrap_or("an opaque payload").to_owned();
+    drop(payload);
     Some(text)
 }
 

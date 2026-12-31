@@ -84,7 +84,7 @@ fn assert_identity_admission_custody(case: &str) {
     let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
     navigator.push(SimpleRoute::<()>::new(|_| crate::Text::new("base").boxed()));
     let base = navigator.current().expect("base route");
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let result = flui_foundation::panic::catch(|| {
         navigator.push_prepared(
             "push",
             route,
@@ -99,7 +99,7 @@ fn assert_identity_admission_custody(case: &str) {
                 history.push_with_id(id, route).1
             },
         )
-    }));
+    });
     if case == "healthy" {
         let (admitted, _) = result.expect("last valid identity admits real route");
         assert_eq!(admitted.get(), u64::MAX, "the last identity is admitted");
@@ -119,7 +119,7 @@ fn assert_identity_admission_custody(case: &str) {
     } else {
         let failure = result.expect_err("capacity failure remains authoritative");
         assert_eq!(
-            flui_foundation::panic::payload_text(failure.as_ref()),
+            failure.text(),
             Some("BUG: route identity capacity exhausted")
         );
         assert_eq!(
@@ -134,7 +134,7 @@ fn assert_identity_admission_custody(case: &str) {
         );
         assert_eq!(navigator.current(), Some(base));
         for _ in 0..2 {
-            assert!(std::panic::catch_unwind(|| RouteId::next_from(&counter)).is_err());
+            assert!(flui_foundation::panic::catch(|| RouteId::next_from(&counter)).is_err());
         }
     }
     assert_eq!(navigator.current(), Some(base));
@@ -217,7 +217,7 @@ fn assert_identity_batch_admission_custody(case: &str) {
         AtomicIdMint::<NonZeroU64>::starting_after(if entry_refused { 0 } else { u64::MAX - 2 });
     let entries =
         AtomicIdMint::<NonZeroU64>::starting_after(if entry_refused { u64::MAX - 2 } else { 0 });
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         navigator.replace_tail_using(
             Some(base),
             vec![route(0), route(1)],
@@ -233,10 +233,10 @@ fn assert_identity_batch_admission_custody(case: &str) {
                 )
             },
         )
-    }))
+    })
     .expect_err("the last batch reservation refuses before publication");
     assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
+        failure.text(),
         Some(if entry_refused {
             "overlay entry identities exhausted; OverlayEntry::try_new reports it as IdExhausted"
         } else {

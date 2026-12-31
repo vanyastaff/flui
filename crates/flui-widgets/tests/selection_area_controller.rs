@@ -3,7 +3,6 @@
 //! with what made it. The tests run on the scenario tester.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -347,7 +346,7 @@ pub(crate) fn a_panicking_listener_still_lets_the_controller_notify() {
         .on_selection_changed(|_ctx, _change| -> () { panic!("the listener fails") });
     let t = Tester::mount_in(WidgetsApp::new(area), window());
     let first = controller.texts()[0].clone();
-    let failed = catch_unwind(AssertUnwindSafe(|| controller.select(span(&first, 0, 5))));
+    let failed = flui_foundation::panic::catch(|| controller.select(span(&first, 0, 5)));
     assert!(failed.is_err(), "the listener's panic reaches the caller");
     assert_eq!(notified.get(), 1, "the controller still notified");
     assert_eq!(

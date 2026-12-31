@@ -986,8 +986,8 @@ fn a_content_whose_build_panics_leaves_the_value_and_the_next_build() {
     let mut t = mounted(party.field());
     *party.kept.in_build.borrow_mut() = Some(Box::new(|| panic!("the content's build failed")));
     party.controller.insert_str("x");
-    let pumped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.pump()));
-    let _: Result<(), ()> = pumped.map_err(flui_foundation::panic::discard_payload);
+    let pumped = flui_foundation::panic::catch(|| t.pump());
+    drop(pumped);
     assert!(party.kept.in_build.borrow().is_none(), "it ran");
     assert_eq!(party.written(), "to *x");
     party.controller.insert_str("y");

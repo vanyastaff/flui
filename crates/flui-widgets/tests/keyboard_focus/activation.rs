@@ -3,7 +3,6 @@
 //! leaves the keyboard working.
 
 use std::cell::Cell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_interaction::focus::FocusNode;
@@ -298,7 +297,7 @@ pub(crate) fn keyboard_continues_after_callback_panic() {
         .expect("Tab focused the first button");
     // Whether the panic reaches this caller is the runtime boundary's
     // business; what is pinned is the next operation.
-    drop(catch_unwind(AssertUnwindSafe(|| down(&mut t, &enter))));
+    drop(flui_foundation::panic::catch(|| down(&mut t, &enter)));
     up(&mut t, &enter);
     assert!(tab(&mut t), "Tab after the panicking press moves the focus");
     let second = manager.primary_focus().expect("the second button");
@@ -316,7 +315,7 @@ pub(crate) fn keyboard_continues_after_callback_panic() {
             .on_focus_change(|_ctx, focused| assert!(!focused, "focus listener failed")),
         Focus::new(SizedBox::new(40.0, 40.0)).focus_node(Rc::clone(&next)),
     )));
-    drop(catch_unwind(AssertUnwindSafe(|| tab(&mut t))));
+    drop(flui_foundation::panic::catch(|| tab(&mut t)));
     up(&mut t, &Key::Named(NamedKey::Tab));
     assert!(
         failing.has_primary_focus(),

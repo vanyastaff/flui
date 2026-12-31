@@ -358,7 +358,7 @@ fn a_panic_of_a_page_whose_shell_leaves_its_branch_is_told_last() {
     let waits = app.push_for_result("/user/3");
     *app.seen.leaves.borrow_mut() = Some(Box::new(|| panic!("the scope fails")));
     let router = app.router();
-    let popped = catch_unwind(AssertUnwindSafe(|| router.pop_with(4_u32)));
+    let popped = flui_foundation::panic::catch(|| router.pop_with(4_u32));
     assert!(popped.is_err());
     app.settle();
     assert_eq!(resolved(waits), Poll::Ready(Some(4)));

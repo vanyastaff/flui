@@ -854,7 +854,7 @@ pub(crate) fn a_reading_that_panics_leaves_the_transition_where_it_was() {
         fails.set(Some(asked));
         c.set_value(value).expect("no build is running");
         // Whether the host raises the failure of this frame or reports it later is its own rule.
-        let _reported = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.pump()));
+        let _reported = flui_foundation::panic::catch(|| t.pump());
         fails.set(None);
         assert_eq!(matrix(&mut t, 0), before, "{asked:?}: the last reading");
         c.set_value(value / 2.0).expect("no build is running");

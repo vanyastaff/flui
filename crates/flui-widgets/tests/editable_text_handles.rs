@@ -848,7 +848,7 @@ pub(crate) fn a_panic_on_the_last_drag_move_still_ends_the_drag() {
                 sample(millis, shift(prefix)),
             )));
     }
-    let released = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let released = flui_foundation::panic::catch(|| {
         scene
             .laid
             .dispatch_pointer_event(&PointerEvent::Up(PointerRelease::new(
@@ -857,7 +857,7 @@ pub(crate) fn a_panic_on_the_last_drag_move_still_ends_the_drag() {
                 held,
                 sample(48, shift("alpha beta ")),
             )));
-    }));
+    });
     // Whether the panic reaches here or the input path contains it, the
     // listener failed on the release's change.
     drop(released);
@@ -924,7 +924,7 @@ pub(crate) fn a_panic_on_a_long_press_release_still_ends_the_press() {
         "the press selected beta"
     );
     let gamma = scene.along(start_of("alpha beta ga"));
-    let released = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let released = flui_foundation::panic::catch(|| {
         scene
             .laid
             .dispatch_pointer_event(&PointerEvent::Up(PointerRelease::new(
@@ -933,7 +933,7 @@ pub(crate) fn a_panic_on_a_long_press_release_still_ends_the_press() {
                 PointerButtons::only(PointerButton::PRIMARY),
                 sample(1050, gamma),
             )));
-    }));
+    });
     // Whether the panic reaches here or the input path contains it, the
     // listener failed on the release's change.
     drop(released);
@@ -1001,9 +1001,9 @@ pub(crate) fn a_panic_on_the_long_press_selection_still_claims_the_contact() {
             PointerButtons::NONE,
             sample(0, press),
         )));
-    let pressed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let pressed = flui_foundation::panic::catch(|| {
         scene.laid.pump_for(Duration::from_millis(1000));
-    }));
+    });
     // Whether the panic reaches here or the frame contains it, the listener
     // failed on the pressed word.
     drop(pressed);

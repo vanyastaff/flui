@@ -1647,8 +1647,6 @@ pub(crate) fn predictive_back_handles_mid_gesture_push_nested_inner_veto_and_unb
 /// blockers (`PopPacing` cleanup), and direct supersession without intermediate
 /// `Progressed` events.
 pub(crate) fn predictive_back_respects_navigation_blocker_and_mid_gesture_vetoes() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
     use crate::navigator::local_history::HandleProbe;
     use flui_platform::{BackGestureEdge, BackGestureEvent};
     use flui_widgets::__test_access::LocalHistoryEntry;
@@ -1835,9 +1833,9 @@ pub(crate) fn predictive_back_respects_navigation_blocker_and_mid_gesture_vetoes
     panic_in_blocker.set(true);
     toggle.notify_listeners();
     let _ = host.pump(FRAME);
-    let unwound = catch_unwind(AssertUnwindSafe(|| {
+    let unwound = flui_foundation::panic::catch(|| {
         let _ = host.simulate_back_gesture(window, BackGestureEvent::Committed);
-    }));
+    });
     assert!(unwound.is_err());
     panic_in_blocker.set(false);
     block_active.set(false);

@@ -14,7 +14,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -456,7 +455,7 @@ fn a_guard_panic_leaves_the_stack_and_the_router_usable() {
         &|| drop(router.go("/admin")),
     ];
     for edit in edits {
-        assert!(catch_unwind(AssertUnwindSafe(edit)).is_err());
+        assert!(flui_foundation::panic::catch(edit).is_err());
         assert_eq!(seen.stack(), [Home, Page { n: 1 }]);
     }
     assert_eq!(router.push(Login), Ok(()), "the next edit is not `InGuard`");

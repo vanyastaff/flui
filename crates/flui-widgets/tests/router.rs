@@ -436,12 +436,9 @@ fn observer_panic_recovery(edit: fn(&RouterHandle<AppRoute>), expected: AppRoute
         assert_eq!(during.current().as_ref(), Some(&observed));
         panic!("observer failure");
     });
-    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| edit(&router)))
-        .expect_err("the user observer panicked");
-    assert_eq!(
-        flui_foundation::panic::payload_text(panic.as_ref()),
-        Some("observer failure")
-    );
+    let panic =
+        flui_foundation::panic::catch(|| edit(&router)).expect_err("the user observer panicked");
+    assert_eq!(panic.text(), Some("observer failure"));
     assert_eq!(router.current().as_ref(), Some(&expected));
     laid.pump();
     assert_eq!(
@@ -670,14 +667,11 @@ fn an_observer_failure_destroys_the_replaced_router_value() {
         retired_in_drop.set(true);
     }));
     observe_once(&navigator, || panic!("first observer failure"));
-    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let panic = flui_foundation::panic::catch(|| {
         router.replace(DropRoute::new(2)).expect("mounted");
-    }))
+    })
     .expect_err("observer failure propagates");
-    assert_eq!(
-        flui_foundation::panic::payload_text(panic.as_ref()),
-        Some("first observer failure")
-    );
+    assert_eq!(panic.text(), Some("first observer failure"));
     assert!(
         retired.get(),
         "the replaced value is destroyed after the first failure (ADR-0281)"
@@ -710,14 +704,11 @@ fn a_go_observer_failure_destroys_temporary_route_values() {
         arm_in_observer.set(true);
         panic!("first go observer failure");
     });
-    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let panic = flui_foundation::panic::catch(|| {
         router.go("/0/1").expect("known path");
-    }))
+    })
     .expect_err("observer failure propagates");
-    assert_eq!(
-        flui_foundation::panic::payload_text(panic.as_ref()),
-        Some("first go observer failure")
-    );
+    assert_eq!(panic.text(), Some("first go observer failure"));
     armed.set(false);
     assert_eq!(
         destroyed.get(),
@@ -824,11 +815,8 @@ impl Drop for TerminalBomb {
     }
 }
 
-fn assert_terminal_failure(failure: Box<dyn std::any::Any + Send>, expected: &str) {
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some(expected)
-    );
+fn assert_terminal_failure(failure: flui_foundation::panic::CaughtPanic, expected: &str) {
+    assert_eq!(failure.text(), Some(expected));
     // A fresh owner must remain operational after terminal containment.
     let next = NavigatorHandle::new(flui_foundation::BuildPhase::default());
     next.push(SimpleRoute::<()>::new(|_| Text::new("first").boxed()));
@@ -871,7 +859,7 @@ fn terminal_observer_competition() {
     let second_calls = Rc::clone(&second.calls);
     navigator.add_observer(Rc::new(TerminalObserver(first)));
     navigator.add_observer(Rc::new(TerminalObserver(second)));
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(navigator)))
+    let failure = flui_foundation::panic::catch(|| drop(navigator))
         .expect_err("the first terminal observer must fail");
     assert_terminal_failure(failure, "first observer");
     assert_eq!(first_calls.get(), 1);
@@ -886,10 +874,10 @@ fn terminal_navigator_during_incoming_unwind() {
     let second_calls = Rc::clone(&second.calls);
     navigator.add_observer(Rc::new(TerminalObserver(first)));
     navigator.add_observer(Rc::new(TerminalObserver(second)));
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+    let failure = flui_foundation::panic::catch(move || {
         let _owner = navigator;
         panic!("incoming failure");
-    }))
+    })
     .expect_err("the incoming failure reaches the caller");
     assert_terminal_failure(failure, "incoming failure");
     assert_eq!(first_calls.get(), 1);
@@ -933,7 +921,7 @@ fn terminal_router_config_destroys_factories_after_route_failure() {
         let _ = &transitions;
         child
     });
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(router)))
+    let failure = flui_foundation::panic::catch(|| drop(router))
         .expect_err("the initial route must fail retirement");
     assert_terminal_failure(failure, "initial route");
     assert_eq!(page_calls.get(), 1);
@@ -949,7 +937,7 @@ fn terminal_route_result_failure_destroys_later_observer() {
     let observer = TerminalBomb::counting("later observer");
     let observer_calls = Rc::clone(&observer.calls);
     navigator.add_observer(Rc::new(TerminalObserver(observer)));
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(navigator)))
+    let failure = flui_foundation::panic::catch(|| drop(navigator))
         .expect_err("the route's retained result must fail retirement");
     assert_terminal_failure(failure, "route result");
     assert_eq!(result_calls.load(std::sync::atomic::Ordering::Relaxed), 1);
@@ -1019,7 +1007,7 @@ fn terminal_route_record_destroys_pending_waker() {
     );
     drop(waker);
     drop(result);
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(navigator)))
+    let failure = flui_foundation::panic::catch(|| drop(navigator))
         .expect_err("the route owner must fail before its pending waiter");
     assert_terminal_failure(failure, "route owner");
     assert_eq!(route_calls.get(), 1);
@@ -1045,7 +1033,7 @@ fn terminal_overlay_entries_compete() {
     overlay.insert(&second_entry, &InsertPosition::Top);
     drop(first_entry);
     drop(second_entry);
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(overlay)))
+    let failure = flui_foundation::panic::catch(|| drop(overlay))
         .expect_err("first overlay builder must fail terminal retirement");
     assert_terminal_failure(failure, "first overlay builder");
     assert_eq!(first_calls.get(), 1);
@@ -1064,11 +1052,11 @@ fn terminal_page_route_matrix(case: &str) {
     })
     .with_current_result(result);
     let incoming = case == "page-incoming";
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+    let outcome = flui_foundation::panic::catch(move || {
         let owner = route;
         assert!(!incoming, "incoming route");
         drop(owner);
-    }));
+    });
     match case {
         "page-healthy" => assert!(outcome.is_ok()),
         "page-factory" => {
@@ -1144,17 +1132,14 @@ fn terminal_router_construction_matrix(case: &str) {
     if case == "router-parser" {
         let page = TerminalBomb::counting("parser page");
         let calls = Rc::clone(&page.calls);
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             let _ = Router::<CloneRoute>::from_location("/panic", move |_, _| {
                 let _ = &page;
                 Text::new("page").boxed()
             });
-        }))
+        })
         .expect_err("custom back-stack panic propagates");
-        assert_eq!(
-            flui_foundation::panic::payload_text(failure.as_ref()),
-            Some("first route parser failure")
-        );
+        assert_eq!(failure.text(), Some("first route parser failure"));
         assert_eq!(
             calls.get(),
             1,
@@ -1166,14 +1151,10 @@ fn terminal_router_construction_matrix(case: &str) {
                 .expect("known path");
         // The state's copy of the initial stack is pinned by the router's
         // `state_construction_destroys_the_copies_before_a_failing_clone`.
-        let failure =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(router.clone())))
-                .expect_err("second route clone fails");
+        let failure = flui_foundation::panic::catch(|| drop(router.clone()))
+            .expect_err("second route clone fails");
         drop(router);
-        assert_eq!(
-            flui_foundation::panic::payload_text(failure.as_ref()),
-            Some("first route clone failure")
-        );
+        assert_eq!(failure.text(), Some("first route clone failure"));
         // The floor the location gave, and the copy made before the failing
         // one: the restored stack is copied before the floor, which no copy of
         // the router then holds.
@@ -1363,7 +1344,7 @@ fn terminal_mounted_router_retires_accepted_values() {
         "the retained router still owns its accepted stack"
     );
     route_armed.set(true);
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(router)))
+    let failure = flui_foundation::panic::catch(|| drop(router))
         .expect_err("the accepted typed value must fail first");
     assert_terminal_failure(failure, "accepted router value");
     assert_eq!(retired.get(), 1);
@@ -2265,14 +2246,9 @@ pub(crate) fn a_frame_hook_panic_while_queueing_leaves_later_changes_told() {
     let (heard, _listening) = listen(&router);
     let driver = home.driver();
     driver.set_request_frame(|| panic!("frame hook failure"));
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        router.push(AppRoute::Note { id: 1 })
-    }))
-    .expect_err("the frame hook's panic reaches the caller");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("frame hook failure")
-    );
+    let failure = flui_foundation::panic::catch(|| router.push(AppRoute::Note { id: 1 }))
+        .expect_err("the frame hook's panic reaches the caller");
+    assert_eq!(failure.text(), Some("frame hook failure"));
     driver.set_request_frame(|| {});
 
     router
@@ -2667,13 +2643,9 @@ fn a_panicking_waker_leaves_the_other_unmount_results_delivered() {
         Poll::Pending
     );
 
-    let failure =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop((router, home, laid))))
-            .expect_err("the waker's panic reaches the unmount");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("waker failure")
-    );
+    let failure = flui_foundation::panic::catch(|| drop((router, home, laid)))
+        .expect_err("the waker's panic reaches the unmount");
+    assert_eq!(failure.text(), Some("waker failure"));
     assert_eq!(failing.count(), 1);
     assert_eq!(healthy.count(), 1, "the other task is woken");
     assert_eq!(first.try_take(), Some(None));

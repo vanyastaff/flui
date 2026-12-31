@@ -699,9 +699,9 @@ fn assert_registry_migration_survives_a_wake_failure<V: flui_view::View>(
     })));
     // The owner-call boundary may contain the callback failure. In either
     // case every property belongs to the new scope before it can wake.
-    let _outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let _outcome = flui_foundation::panic::catch(|| {
         laid.pump_widget(tree(next.clone(), true));
-    }));
+    });
     assert!(
         woke.get(),
         "the new registry must encounter the failing wake hook"
@@ -1293,15 +1293,12 @@ fn exercise_switching_registry(fail_wake: bool) {
             }
         })));
     }
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let outcome = flui_foundation::panic::catch(|| {
         laid.pump_widget(tree(next.clone(), true));
-    }));
+    });
     if let Err(payload) = outcome {
         assert!(fail_wake);
-        assert_eq!(
-            flui_foundation::panic::payload_text(payload.as_ref()),
-            Some("switcher migration wake failed")
-        );
+        assert_eq!(payload.text(), Some("switcher migration wake failed"));
     }
     driver.set_frame_requester(None);
     assert!(old.is_empty(), "incoming and outgoing owners both migrate");
@@ -2734,13 +2731,14 @@ pub(crate) fn animated_lerp_retires_each_anchor_on_unmount() {
         t.replace_root(tree(80.0));
         t.pump_for(RUN / 2);
         charges.set(1);
-        let unmounted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let unmounted = flui_foundation::panic::catch(|| {
             t.replace_root(SizedBox::new(10.0, 10.0));
-        }));
+        });
         charges.set(0);
         let failure = unmounted.expect_err("the first anchor's failure reaches the caller");
         assert!(
-            flui_foundation::panic::payload_text(failure.as_ref())
+            failure
+                .text()
                 .is_some_and(|text| text.ends_with("anchor retirement failed")),
             "the failure reported is the anchor's"
         );

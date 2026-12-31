@@ -14,7 +14,6 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::str::FromStr;
@@ -1047,7 +1046,7 @@ fn a_guard_that_fails_as_a_branch_returns_changes_nothing() {
     for edit in [RouterHandle::go, |router: &RouterHandle<_>, to: &str| {
         router.push(at(to))
     }] {
-        let failed = catch_unwind(AssertUnwindSafe(|| edit(&router, "/")));
+        let failed = flui_foundation::panic::catch(|| edit(&router, "/"));
         assert!(failed.is_err(), "the guard is asked about what comes back");
         assert_eq!(app.stack(), ["/search"]);
     }

@@ -2,7 +2,6 @@
 //! where it comes to rest, and what shows it.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -360,9 +359,9 @@ pub(crate) fn a_listener_that_panics_leaves_the_scene_going() {
     let _heard = controller.animation().listen(Rc::new(move || {
         assert!(!panics.replace(false), "a listener's own fault");
     }));
-    let sent = catch_unwind(AssertUnwindSafe(|| {
+    let sent = flui_foundation::panic::catch(|| {
         controller.go(to(600.0));
-    }));
+    });
     assert!(sent.is_err());
     assert!(controller.is_moving());
     t.pump_for(Duration::from_millis(500));
@@ -621,7 +620,7 @@ pub(crate) fn a_rest_is_told_past_a_listener_that_panics() {
         last.set(scene.is_moving());
     }));
     let _place = (controller.listenable()).listen(Rc::new(|| panic!("a listener's own fault")));
-    let written = catch_unwind(AssertUnwindSafe(|| controller.set_place(20.0)));
+    let written = flui_foundation::panic::catch(|| controller.set_place(20.0));
     assert!(written.is_err());
     assert!((controller.place() - 20.0).abs() < f64::EPSILON);
     assert!(!controller.is_moving() && !moving.get());
@@ -649,7 +648,7 @@ pub(crate) fn a_fling_ends_for_the_scrollables_around_it() {
     let _rest = controller.animation().listen(Rc::new(move || {
         assert!(scene.is_moving(), "a listener's own fault");
     }));
-    assert!(catch_unwind(AssertUnwindSafe(|| controller.stop())).is_err());
+    assert!(flui_foundation::panic::catch(|| controller.stop()).is_err());
     assert_eq!(
         probe.ended(),
         [(probe.started()[0], ScrollEndReason::Preempted)]
@@ -679,10 +678,10 @@ pub(crate) fn a_route_that_can_not_be_fitted_goes_on() {
         })
     });
     t.pump_for(Duration::from_millis(100));
-    let fitted = catch_unwind(AssertUnwindSafe(|| {
+    let fitted = flui_foundation::panic::catch(|| {
         t.replace_root(page(200.0));
         t.pump();
-    }));
+    });
     assert!(fitted.is_err());
     t.pump_for(Duration::from_millis(500));
     assert!((controller.place() - 600.0).abs() < f64::EPSILON);
@@ -890,7 +889,7 @@ pub(crate) fn a_fling_that_can_not_begin_ends_for_the_scrollables_around_it() {
     assert!(controller.place() < 0.0, "on its way back");
     assert_eq!(probe.ended(), []);
     let _place = (controller.listenable()).listen(Rc::new(|| panic!("a listener's own fault")));
-    let released = catch_unwind(AssertUnwindSafe(|| flings.release(&mut t)));
+    let released = flui_foundation::panic::catch(|| flings.release(&mut t));
     assert!(released.is_err());
     assert_eq!(probe.ended().len(), 1);
     assert!(!controller.is_moving());
@@ -919,9 +918,9 @@ pub(crate) fn a_route_that_can_not_be_fitted_at_its_end_is_over() {
             from + (600.0 - from) * share
         })
     });
-    let gone = catch_unwind(AssertUnwindSafe(|| {
+    let gone = flui_foundation::panic::catch(|| {
         t.pump_for(Duration::from_millis(200));
-    }));
+    });
     assert!(gone.is_err());
     assert!((controller.place() - 600.0).abs() < f64::EPSILON);
     assert!(!controller.is_moving());
