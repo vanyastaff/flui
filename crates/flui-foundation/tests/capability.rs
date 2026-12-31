@@ -79,6 +79,13 @@ fn an_attempt_that_failed_says_why() {
     });
 }
 
+#[test]
+fn starts_refuses_a_capability_that_is_no_program() {
+    let failure = catch(|| Capability::AtSpi.starts()).expect_err("`at-spi` is no program");
+    let text = failure.text().expect("it says why");
+    assert!(text.contains("`at-spi`"), "{text}");
+}
+
 /// A program is looked for by the name a job gives it.
 #[cfg(unix)]
 #[test]

@@ -101,6 +101,7 @@ impl Tree {
         let run = output(
             self.nextest(package, "run")
                 .args(RUN)
+                .args(["--success-output", "immediate"])
                 .args(passed.targets_of(test))
                 .args(["-E", &filter_of(&[test])]),
         );

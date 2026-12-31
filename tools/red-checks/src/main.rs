@@ -83,7 +83,7 @@ fn main() -> Result<ExitCode> {
 
     let mut tree = None;
     let mut before = 0;
-    let (mut proofs, mut faults) = (0, 0);
+    let (mut proofs, mut skipped, mut faults) = (0, 0, 0);
     for (sources, chosen) in packages {
         let within = |place: usize| place.clamp(before, before + chosen.len()) - before;
         let share = within(part.start)..within(part.end);
@@ -128,6 +128,8 @@ fn main() -> Result<ExitCode> {
             );
             if verdict.is_proof() {
                 proofs += 1;
+            } else if verdict.is_skipped() {
+                skipped += 1;
             } else {
                 faults += 1;
                 println!("{named}");
@@ -135,7 +137,11 @@ fn main() -> Result<ExitCode> {
         }
     }
     if !options.list {
-        println!("{proofs} noticed, {faults} not");
+        if skipped == 0 {
+            println!("{proofs} noticed, {faults} not");
+        } else {
+            println!("{proofs} noticed, {skipped} skipped, {faults} not");
+        }
     }
     Ok(if faults == 0 {
         ExitCode::SUCCESS

@@ -16,6 +16,8 @@ pub enum Verdict {
     /// The test that runs the case failed, and no panic it printed stands in the case itself: the
     /// case that failed may be another.
     NoticedElsewhere,
+    /// The test ended early for want of a capability (`testing::capability`).
+    Skipped(String),
     /// The test passed: it does not hold what its comment says.
     Unnoticed,
     /// The broken code does not compile, so nothing ran.
@@ -33,10 +35,19 @@ impl Verdict {
         matches!(self, Self::Noticed | Self::NoticedElsewhere)
     }
 
+    /// Whether the test ended early for want of a capability.
+    #[must_use]
+    pub const fn is_skipped(&self) -> bool {
+        matches!(self, Self::Skipped(_))
+    }
+
     /// Of `run`, which ran `test` for `site`.
     pub(crate) fn of(run: &Output, package: &Path, site: &Site, test: &str) -> Self {
         // cargo-nextest's documented exit codes (`nextest_metadata::NextestExitCode`).
         match run.status.code() {
+            Some(0) if test == site.function => {
+                skipped_in(run).map_or(Self::Unnoticed, Self::Skipped)
+            }
             Some(0) => Self::Unnoticed,
             Some(100) if test == site.function => Self::Noticed,
             Some(100) => Self::of_a_case(&String::from_utf8_lossy(&run.stderr), package, site),
@@ -63,11 +74,26 @@ impl Verdict {
     }
 }
 
+fn skipped_in(run: &Output) -> Option<String> {
+    for bytes in [&run.stderr, &run.stdout] {
+        let text = String::from_utf8_lossy(bytes);
+        if let Some(line) = text
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with("skipped: no "))
+        {
+            return Some(line.to_owned());
+        }
+    }
+    None
+}
+
 impl fmt::Display for Verdict {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (word, output) = match self {
             Self::Noticed => ("noticed", None),
             Self::NoticedElsewhere => ("noticed, though the case itself shows no panic", None),
+            Self::Skipped(why) => (why.as_str(), None),
             Self::Unnoticed => ("NOT NOTICED: the test passes on broken code", None),
             Self::DoesNotBuild(output) => ("the broken code does not build", Some(output)),
             Self::NoTest => ("no such test ran", None),

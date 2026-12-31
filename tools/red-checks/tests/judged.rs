@@ -38,6 +38,7 @@ fn each_test_is_judged_by_its_break_and_the_checkout_stays_whole() {
     std::fs::write(root.join("Cargo.toml"), manifest).expect("written");
     let lock = "version = 4\n\n[[package]]\nname = \"sum\"\nversion = \"0.1.0\"\n";
     std::fs::write(root.join("Cargo.lock"), lock).expect("written");
+    std::fs::write(root.join(".gitattributes"), "* text=auto eol=lf\n").expect("written");
     std::fs::write(root.join(".gitignore"), "target\n").expect("written");
     git(root, &["init", "--quiet"]);
     git(root, &["add", "."]);
@@ -55,7 +56,10 @@ fn each_test_is_judged_by_its_break_and_the_checkout_stays_whole() {
     };
     let tree = Tree::of_checkout(root).expect("a worktree");
     let passed = tree
-        .passes(&sources.package, &["notices", "table"])
+        .passes(
+            &sources.package,
+            &["notices", "table", "lacks_a_capability"],
+        )
         .expect("the code as it is passes");
     let breaks: Vec<(Break, String)> = sources
         .breaks()
@@ -83,7 +87,11 @@ fn each_test_is_judged_by_its_break_and_the_checkout_stays_whole() {
             together.push((place, verdict.clone()));
         })
         .expect("a build and its runs");
-    assert_eq!(left, [1, 2], "what passes and what does not build");
+    assert_eq!(
+        left,
+        [1, 2, 5],
+        "what passes, what does not build, and what skips"
+    );
     assert_eq!(
         together,
         [0, 3, 4].map(|place| (place, judged[place].1.clone())),
@@ -92,8 +100,8 @@ fn each_test_is_judged_by_its_break_and_the_checkout_stays_whole() {
     let mended = std::fs::read_to_string(root.join("target/red-checks/src/lib.rs"));
     assert_eq!(mended.expect("read"), LIB, "no switch is left behind");
 
-    let [notices, too_little, no_build, first, second] = judged.as_slice() else {
-        panic!("five breaks: {judged:?}");
+    let [notices, too_little, no_build, first, second, skipped] = judged.as_slice() else {
+        panic!("six breaks: {judged:?}");
     };
     assert_eq!(notices, &("notices".to_owned(), Verdict::Noticed));
     assert_eq!(
@@ -109,11 +117,19 @@ fn each_test_is_judged_by_its_break_and_the_checkout_stays_whole() {
         second,
         &("second_case".to_owned(), Verdict::NoticedElsewhere)
     );
+    assert_eq!(
+        skipped,
+        &(
+            "lacks_a_capability".to_owned(),
+            Verdict::Skipped("skipped: no x11 (the test found none)".to_owned()),
+        )
+    );
     let proofs: Vec<bool> = judged
         .iter()
         .map(|(_, verdict)| verdict.is_proof())
         .collect();
-    assert_eq!(proofs, [true, false, false, true, true]);
+    assert_eq!(proofs, [true, false, false, true, true, false]);
+    assert!(skipped.1.is_skipped() && !too_little.1.is_skipped());
 
     let whole = std::fs::read_to_string(root.join("src/lib.rs")).expect("read");
     assert_eq!(whole, LIB, "the checkout is never broken");

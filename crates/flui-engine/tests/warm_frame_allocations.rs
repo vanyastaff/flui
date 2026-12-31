@@ -1594,7 +1594,18 @@ fn warm_frame_creates_no_textures_or_bind_groups() {
     };
 
     // Without an adapter wgpu's no-op backend still counts what is made.
-    let (device, queue) = if let Some(adapter) = adapter_or_skip() {
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        apply_limit_buckets: false,
+        ..Default::default()
+    }))
+    .map_err(|why| {
+        format!(
+            "warm_frame_creates_no_textures_or_bind_groups: {why}; the no-op backend runs instead"
+        )
+    });
+    let (device, queue) = if let Some(adapter) = Capability::Gpu.tried(adapter) {
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("Warm frame zero GPU creation test"),
             ..Default::default()

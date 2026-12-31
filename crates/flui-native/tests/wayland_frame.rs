@@ -94,9 +94,8 @@ mod cases {
             .map(|(name, case)| {
                 let session = session.clone();
                 libtest_mimic::Trial::test(name, move || {
-                    match session.as_deref() {
-                        Some(session) => case(session),
-                        None => eprintln!("skipped: no Xvfb or Weston to run against"),
+                    if let Some(session) = session.as_deref() {
+                        case(session);
                     }
                     Ok(())
                 })

@@ -86,11 +86,16 @@ fn answers(number: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use flui_foundation::testing::capability::Capability;
+
     use super::start;
 
     /// Two cases of one process that start a server at once each have their own.
     #[test]
     fn servers_started_at_once_are_two() {
+        if !Capability::Xvfb.starts() {
+            return;
+        }
         // An array's `map` runs over all before the next step: every thread is started before one
         // is waited for, and every server ended before one is looked at, so that a server that did
         // not start, or a thread that panicked, leaves none of the others behind.
@@ -108,16 +113,14 @@ mod tests {
                 })
             })
         });
-        let mut displays = Vec::new();
-        for display in ended {
-            match display.expect("the thread that starts a server does not panic") {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    eprintln!("skipped: no Xvfb");
-                    return;
-                }
-                display => displays.push(display.expect("Xvfb starts")),
-            }
-        }
+        let mut displays: Vec<String> = ended
+            .into_iter()
+            .map(|display| {
+                display
+                    .expect("the thread that starts a server does not panic")
+                    .expect("Xvfb starts")
+            })
+            .collect();
         displays.sort();
         displays.dedup();
         assert_eq!(displays.len(), 4, "{displays:?}");
