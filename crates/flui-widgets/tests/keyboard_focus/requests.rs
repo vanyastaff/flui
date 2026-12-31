@@ -9,7 +9,7 @@ use flui_view::prelude::*;
 use flui_widgets::Focus;
 use flui_widgets::{Row, SizedBox};
 
-use crate::common::harness::mount;
+use flui_testing::scenario::Tester;
 
 type Slot = Rc<RefCell<Option<Rc<FocusNode>>>>;
 
@@ -43,35 +43,35 @@ pub(crate) fn stale_focus_request_is_inert() {
     // Disposed with its widget.
     let slot: Slot = Rc::default();
     let other = FocusNode::with_debug_label("other");
-    let mut harness = mount(captured_beside(&slot, &other));
+    let mut t = Tester::mount(captured_beside(&slot, &other));
     let retired = captured(&slot);
     assert_eq!(other.request_focus(), FocusRequestOutcome::Focused);
-    harness.swap_root(Row::new((
+    t.replace_root(Row::new((
         SizedBox::new(20.0, 20.0),
         Focus::new(SizedBox::new(20.0, 20.0)).focus_node(Rc::clone(&other)),
     )));
-    harness.tick();
+    t.pump();
     assert!(
         other.has_primary_focus(),
         "removing a sibling keeps the focus"
     );
     assert_eq!(retired.request_focus(), FocusRequestOutcome::Stale);
-    harness.swap_root(captured_beside(&Rc::default(), &other));
-    harness.tick();
+    t.replace_root(captured_beside(&Rc::default(), &other));
+    t.pump();
     assert!(other.has_primary_focus(), "the stale request never lands");
 
     // Replaced by an app node on rebuild.
     let slot: Slot = Rc::default();
     let other = FocusNode::with_debug_label("other");
     let adopted = FocusNode::with_debug_label("adopted");
-    let mut harness = mount(captured_beside(&slot, &other));
+    let mut t = Tester::mount(captured_beside(&slot, &other));
     let replaced = captured(&slot);
     assert_eq!(other.request_focus(), FocusRequestOutcome::Focused);
-    harness.swap_root(Row::new((
+    t.replace_root(Row::new((
         Focus::new(Capture(Rc::clone(&slot))).focus_node(Rc::clone(&adopted)),
         Focus::new(SizedBox::new(20.0, 20.0)).focus_node(Rc::clone(&other)),
     )));
-    harness.tick();
+    t.pump();
     assert!(
         Rc::ptr_eq(&captured(&slot), &adopted),
         "the widget hosts the app's node now"
@@ -81,14 +81,16 @@ pub(crate) fn stale_focus_request_is_inert() {
 
     // The app's own node is not retired with its host.
     let app_node = FocusNode::with_debug_label("app node");
-    let mut harness = mount(Focus::new(SizedBox::new(20.0, 20.0)).focus_node(Rc::clone(&app_node)));
-    harness.swap_root(SizedBox::new(20.0, 20.0));
-    harness.tick();
+    let mut t =
+        Tester::mount(Focus::new(SizedBox::new(20.0, 20.0)).focus_node(Rc::clone(&app_node)));
+    t.replace_root(SizedBox::new(20.0, 20.0));
+    t.pump();
     assert_eq!(app_node.request_focus(), FocusRequestOutcome::Queued);
-    harness.swap_root(Focus::new(SizedBox::new(20.0, 20.0)).focus_node(Rc::clone(&app_node)));
-    harness.tick();
+    t.replace_root(Focus::new(SizedBox::new(20.0, 20.0)).focus_node(Rc::clone(&app_node)));
+    t.pump();
     assert!(
         app_node.has_primary_focus(),
         "it takes the focus when hosted again"
     );
+    t.finish();
 }

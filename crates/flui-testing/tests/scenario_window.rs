@@ -577,6 +577,28 @@ fn the_assistive_cursor_is_told_to_the_subtree_it_enters_and_leaves() {
     t.finish();
 }
 
+/// The window's focus manager answers for the tree the window shows, and tells its listener of a
+/// move the keyboard makes.
+#[test]
+fn the_focus_manager_follows_the_keyboard() {
+    use flui_interaction::focus::FocusNode;
+    use flui_widgets::Focus;
+
+    let node = FocusNode::with_debug_label("field");
+    let mut t = Tester::mount(Focus::new(SizedBox::new(48.0, 48.0)).focus_node(Rc::clone(&node)));
+    let manager = t.platform().focus_manager();
+    let moves = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&moves);
+    let _listener = manager.listen(move |old, new| {
+        seen.borrow_mut().push((old.is_some(), new.is_some()));
+    });
+    assert!(manager.primary_focus().is_none());
+    t.press_keys(&["tab"]);
+    assert!(node.has_primary_focus());
+    assert_eq!(*moves.borrow(), [(false, true)]);
+    t.finish();
+}
+
 /// The pages of an application that opens `myapp:` links.
 #[derive(flui_widgets::Routable, Debug, Clone, PartialEq)]
 enum Place {

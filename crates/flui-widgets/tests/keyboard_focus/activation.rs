@@ -6,7 +6,6 @@ use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
-use flui_interaction::focus::FocusManager;
 use flui_interaction::focus::FocusNode;
 use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::{Key, KeyPress, KeyState, Modifiers, NamedKey};
@@ -15,10 +14,11 @@ use flui_widgets::{
     Action, ActionOutcome, Actions, ActivateIntent, BackIntent, CallbackAction, DismissIntent,
     Focus,
 };
-use flui_widgets::{RawButton, Row, SizedBox};
+use flui_widgets::{RawButton, Row, SizedBox, Text};
 
 use super::{chord, down, key, press, tab, up};
-use crate::common::harness::{Harness, mount};
+use flui_protocol::wire::Role;
+use flui_testing::scenario::{Tester, find};
 
 /// A control a test can activate: how it is built decides what answers
 /// [`ActivateIntent`].
@@ -46,36 +46,43 @@ impl Action<ActivateIntent> for DisabledActivate {
     }
 }
 
+/// The face of a button named `name`, 40 × 40.
+fn face(name: &'static str) -> SizedBox {
+    SizedBox::new(40.0, 40.0).child(Text::new(name))
+}
+
 /// `control` alone in the tree, 40 × 40 at the origin, and the activation
 /// count it bumps.
-fn mount_control(control: Control) -> (Harness, Rc<Cell<u32>>) {
+fn mount_control(control: Control) -> (Tester, Rc<Cell<u32>>) {
     let activations = Rc::new(Cell::new(0));
     let counted = Rc::clone(&activations);
-    let harness = match control {
-        Control::RawButton => mount(
-            RawButton::new(SizedBox::new(40.0, 40.0))
-                .on_pressed(move |_ctx| counted.set(counted.get() + 1)),
+    let t = match control {
+        Control::RawButton => Tester::mount(
+            RawButton::new(face("Go")).on_pressed(move |_ctx| counted.set(counted.get() + 1)),
         ),
-        Control::Custom => mount(Actions::new(Focus::new(SizedBox::new(40.0, 40.0))).action(
-            CallbackAction::new(move |_ctx, _: &ActivateIntent| counted.set(counted.get() + 1)),
-        )),
-        Control::Disabled => {
-            mount(Actions::new(Focus::new(SizedBox::new(40.0, 40.0))).action(DisabledActivate))
+        Control::Custom => {
+            Tester::mount(Actions::new(Focus::new(SizedBox::new(40.0, 40.0))).action(
+                CallbackAction::new(move |_ctx, _: &ActivateIntent| counted.set(counted.get() + 1)),
+            ))
         }
+        Control::Disabled => Tester::mount(
+            Actions::new(Focus::new(SizedBox::new(40.0, 40.0))).action(DisabledActivate),
+        ),
     };
-    (harness, activations)
+    (t, activations)
 }
 
 /// Press `pressed`, hold it through five auto-repeats, release it. Returns
 /// whether the key-down was consumed.
-fn hold(manager: &FocusManager, pressed: &Key, count: impl Fn() -> u32) -> (bool, u32) {
-    let consumed = down(manager, pressed);
+fn hold(t: &mut Tester, pressed: &Key, count: impl Fn() -> u32) -> (bool, u32) {
+    let consumed = down(t, pressed);
     for _ in 0..5 {
-        let _ =
-            manager.dispatch_key_event(&key(KeyState::Down(KeyPress::AutoRepeat), pressed.clone()));
+        let _ = t
+            .platform()
+            .key(key(KeyState::Down(KeyPress::AutoRepeat), pressed.clone()));
     }
     let held = count();
-    up(manager, pressed);
+    up(t, pressed);
     (consumed, held)
 }
 
@@ -97,23 +104,21 @@ pub(crate) fn keyboard_activation_matches_click() {
     ];
 
     // The baseline: one click is one activation.
-    let (click, clicks) = mount_control(Control::RawButton);
-    click.dispatch_pointer_down(20.0, 20.0);
-    click.dispatch_pointer_up(20.0, 20.0);
+    let (mut click, clicks) = mount_control(Control::RawButton);
+    click.tap(&find::role(Role::Button));
     assert_eq!(clicks.get(), 1, "a click activates once");
 
     for control in [Control::RawButton, Control::Custom, Control::Disabled] {
         for (name, pressed, held, before_release) in rows {
-            let (harness, activations) = mount_control(control);
-            let manager = harness.focus_manager();
-            assert!(tab(&manager), "{control:?}: Tab focuses the control");
+            let (mut t, activations) = mount_control(control);
+            assert!(tab(&mut t), "{control:?}: Tab focuses the control");
             let count = || activations.get();
             let (consumed, while_held) = if held {
-                hold(&manager, pressed, count)
+                hold(&mut t, pressed, count)
             } else {
-                let consumed = down(&manager, pressed);
+                let consumed = down(&mut t, pressed);
                 let while_held = count();
-                up(&manager, pressed);
+                up(&mut t, pressed);
                 (consumed, while_held)
             };
             let expected = match control {
@@ -152,7 +157,7 @@ pub(crate) fn navigation_keys_reach_back_and_dismiss_once() {
     let backs = Rc::new(Cell::new(0));
     let dismissals = Rc::new(Cell::new(0));
     let (counted_back, counted_dismiss) = (Rc::clone(&backs), Rc::clone(&dismissals));
-    let harness = mount(
+    let mut t = Tester::mount(
         Actions::new(Focus::new(SizedBox::new(40.0, 40.0)))
             .action(CallbackAction::new(move |_ctx, _: &BackIntent| {
                 counted_back.set(counted_back.get() + 1);
@@ -161,15 +166,14 @@ pub(crate) fn navigation_keys_reach_back_and_dismiss_once() {
                 counted_dismiss.set(counted_dismiss.get() + 1);
             })),
     );
-    let manager = harness.focus_manager();
-    assert!(tab(&manager));
+    assert!(tab(&mut t));
 
     let escape = Key::Named(NamedKey::Escape);
     assert!(
-        press(&manager, &escape),
+        press(&mut t, &escape),
         "Escape is consumed by the dismiss action"
     );
-    let _ = hold(&manager, &escape, || 0);
+    let _ = hold(&mut t, &escape, || 0);
     assert_eq!(dismissals.get(), 2, "Escape dismisses once per press");
 
     let apple = matches!(
@@ -192,23 +196,24 @@ pub(crate) fn navigation_keys_reach_back_and_dismiss_once() {
         )
     };
     assert!(
-        chord(&manager, &back, back_modifiers),
+        chord(&mut t, &back, back_modifiers),
         "the platform's back chord is consumed"
     );
-    assert!(press(&manager, &Key::Named(NamedKey::BrowserBack)));
-    assert!(press(&manager, &Key::Named(NamedKey::GoBack)));
+    assert!(press(&mut t, &Key::Named(NamedKey::BrowserBack)));
+    assert!(press(&mut t, &Key::Named(NamedKey::GoBack)));
     assert_eq!(
         backs.get(),
         3,
         "the back chord, BrowserBack and GoBack each go back once"
     );
-    let _ = chord(&manager, &foreign, foreign_modifiers);
+    let _ = chord(&mut t, &foreign, foreign_modifiers);
     assert_eq!(
         backs.get(),
         3,
         "the other platform's back chord does not go back"
     );
     assert_eq!(dismissals.get(), 2, "and nothing else dismissed");
+    t.finish();
 }
 
 /// Typing a space or pressing Escape in a field inside an activatable,
@@ -220,7 +225,7 @@ pub(crate) fn keys_typed_in_a_field_stay_in_the_field() {
     let commands = Rc::new(Cell::new(0));
     let (activated, dismissed) = (Rc::clone(&commands), Rc::clone(&commands));
     let field = FocusNode::with_debug_label("field");
-    let harness = crate::common::harness::mount_with_ime(
+    let mut t = Tester::mount(
         Actions::new(EditableText::new(
             TextEditingController::new(),
             Rc::clone(&field),
@@ -234,9 +239,8 @@ pub(crate) fn keys_typed_in_a_field_stay_in_the_field() {
     );
     let _ = field.request_focus();
     assert!(field.has_primary_focus());
-    let manager = harness.focus_manager();
-    let _ = press(&manager, &Key::character(" "));
-    let _ = press(&manager, &Key::Named(NamedKey::Escape));
+    let _ = press(&mut t, &Key::character(" "));
+    let _ = press(&mut t, &Key::Named(NamedKey::Escape));
     assert_eq!(commands.get(), 0, "the enclosing control saw neither key");
     assert!(field.has_primary_focus(), "and the field keeps the focus");
 }
@@ -247,30 +251,31 @@ pub(crate) fn keys_typed_in_a_field_stay_in_the_field() {
 pub(crate) fn a_space_released_after_tab_activates_nothing() {
     let (first, second) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
     let (counted_first, counted_second) = (Rc::clone(&first), Rc::clone(&second));
-    let harness = mount(Row::new((
-        RawButton::new(SizedBox::new(40.0, 40.0))
+    let mut t = Tester::mount(Row::new((
+        RawButton::new(face("Go"))
             .on_pressed(move |_ctx| counted_first.set(counted_first.get() + 1)),
-        RawButton::new(SizedBox::new(40.0, 40.0))
+        RawButton::new(face("Next"))
             .on_pressed(move |_ctx| counted_second.set(counted_second.get() + 1)),
     )));
-    let manager = harness.focus_manager();
+    let manager = t.platform().focus_manager();
     let space = Key::character(" ");
-    assert!(tab(&manager), "Tab focuses the first button");
+    assert!(tab(&mut t), "Tab focuses the first button");
     let pressed = manager.primary_focus().expect("the first button");
-    let _ = down(&manager, &space);
-    assert!(tab(&manager), "Tab moves on while Space is held");
+    let _ = down(&mut t, &space);
+    assert!(tab(&mut t), "Tab moves on while Space is held");
     assert!(!Rc::ptr_eq(
         &pressed,
         &manager.primary_focus().expect("the second button")
     ));
-    up(&manager, &space);
+    up(&mut t, &space);
     assert_eq!(
         (first.get(), second.get()),
         (0, 0),
         "the release activates neither button"
     );
-    let _ = press(&manager, &space);
+    let _ = press(&mut t, &space);
     assert_eq!((first.get(), second.get()), (0, 1), "a fresh press does");
+    t.finish();
 }
 
 /// A panic in a button's press or in a focus listener reaches the caller of
@@ -280,47 +285,43 @@ pub(crate) fn keyboard_continues_after_callback_panic() {
     // A press that panics.
     let activations = Rc::new(Cell::new(0));
     let counted = Rc::clone(&activations);
-    let harness = mount(Row::new((
-        RawButton::new(SizedBox::new(40.0, 40.0))
-            .on_pressed(|_ctx| -> () { panic!("on_pressed failed") }),
-        RawButton::new(SizedBox::new(40.0, 40.0))
-            .on_pressed(move |_ctx| counted.set(counted.get() + 1)),
+    let mut t = Tester::mount(Row::new((
+        RawButton::new(face("Go")).on_pressed(|_ctx| -> () { panic!("on_pressed failed") }),
+        RawButton::new(face("Next")).on_pressed(move |_ctx| counted.set(counted.get() + 1)),
     )));
-    let manager = harness.focus_manager();
+    let manager = t.platform().focus_manager();
     let enter = Key::Named(NamedKey::Enter);
-    assert!(tab(&manager));
+    assert!(tab(&mut t));
     let first = manager
         .primary_focus()
         .expect("Tab focused the first button");
     // Whether the panic reaches this caller is the runtime boundary's
     // business; what is pinned is the next operation.
-    drop(catch_unwind(AssertUnwindSafe(|| down(&manager, &enter))));
-    up(&manager, &enter);
-    assert!(
-        tab(&manager),
-        "Tab after the panicking press moves the focus"
-    );
+    drop(catch_unwind(AssertUnwindSafe(|| down(&mut t, &enter))));
+    up(&mut t, &enter);
+    assert!(tab(&mut t), "Tab after the panicking press moves the focus");
     let second = manager.primary_focus().expect("the second button");
     assert!(!Rc::ptr_eq(&first, &second));
-    assert!(press(&manager, &enter));
+    assert!(press(&mut t, &enter));
     assert_eq!(activations.get(), 1, "and the next button activates");
+    t.finish_unchecked("the press that panicked went through the tester");
 
     // A focus listener that panics on gaining focus.
     let failing = FocusNode::with_debug_label("panicking listener");
     let next = FocusNode::with_debug_label("after the panicking listener");
-    let harness = mount(Row::new((
+    let mut t = Tester::mount(Row::new((
         Focus::new(SizedBox::new(40.0, 40.0))
             .focus_node(Rc::clone(&failing))
             .on_focus_change(|_ctx, focused| assert!(!focused, "focus listener failed")),
         Focus::new(SizedBox::new(40.0, 40.0)).focus_node(Rc::clone(&next)),
     )));
-    let manager = harness.focus_manager();
-    drop(catch_unwind(AssertUnwindSafe(|| tab(&manager))));
-    up(&manager, &Key::Named(NamedKey::Tab));
+    drop(catch_unwind(AssertUnwindSafe(|| tab(&mut t))));
+    up(&mut t, &Key::Named(NamedKey::Tab));
     assert!(
         failing.has_primary_focus(),
         "the focus moved before its listener failed"
     );
-    assert!(tab(&manager), "the next Tab is handled");
+    assert!(tab(&mut t), "the next Tab is handled");
     assert!(next.has_primary_focus(), "and moves the focus on");
+    t.finish_unchecked("the focus listener panicked through the tester");
 }

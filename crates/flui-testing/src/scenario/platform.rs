@@ -8,12 +8,15 @@
 //! scenario over a [`Connection`](flui_protocol::client::Connection) cannot write them.
 
 use std::panic::Location;
+use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::MotionOverride;
 use flui_foundation::PopupId;
 use flui_foundation::geometry::DevicePixelRatio;
+use flui_interaction::focus::FocusManager;
 use flui_interaction::ids::InputSurface;
+use flui_platform::input::keyboard::KeyEvent;
 use flui_platform::menu::{MenuBarPicture, MenuEntryId};
 use flui_platform::native_view::NativeViewPlacement;
 use flui_platform::popup::{PopupArea, PopupEvent, PopupShow};
@@ -251,6 +254,18 @@ where
         })
     }
 
+    /// The focus manager of the window: which node has the focus, and every move of it as it
+    /// happens. A key reaches it through
+    /// [`Tester::press_keys`] or [`key`](Self::key).
+    #[track_caller]
+    pub fn focus_manager(&mut self) -> Rc<FocusManager> {
+        self.query("platform.focus_manager", |host| {
+            host.ui_runtime()
+                .widgets()
+                .with_build_owner(flui_view::__runtime::BuildOwner::focus_manager)
+        })
+    }
+
     /// Whether the window has told the platform that it takes the next Back, which decides whose
     /// preview a predictive Back shows.
     #[track_caller]
@@ -348,6 +363,14 @@ where
     #[track_caller]
     pub fn deliver(&mut self, input: PlatformInput) -> &mut Self {
         self.report("platform.deliver", |host| host.dispatch(input))
+    }
+
+    /// Hand the window one key event, as its host does, and whether the application took it: the
+    /// platform answers itself a key that nothing took. No frame runs, and a key pressed so is
+    /// not let go at the test's end; [`Tester::press_keys`] is what the user does.
+    #[track_caller]
+    pub fn key(&mut self, event: KeyEvent) -> bool {
+        self.query("platform.key", |host| host.dispatch_key(event))
     }
 
     /// The menus the window has in the system's menu bar; `None` where that shows its standard
