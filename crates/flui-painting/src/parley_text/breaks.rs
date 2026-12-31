@@ -44,6 +44,10 @@ enum Kind {
     /// A line may end there, with a hyphen.
     Hyphen,
     /// A line may end there, and shows nothing.
+    #[cfg_attr(
+        not(feature = "english-hyphenation"),
+        expect(dead_code, reason = "the patterns alone tell of one")
+    )]
     Unmarked,
     /// No line ends there.
     Kept,
