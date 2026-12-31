@@ -67,8 +67,27 @@ pub(super) fn broken(paint: Paint, style: BorderStyle, length: f64, ends: [LineE
     paint.with_dash(vec![dash, gap], phase)
 }
 
-/// Paints `border` about `shape`, some side of which is of dashes or dots. `shader`, where there is
-/// one, takes the place of the colours of the sides.
+/// The paint of a closed line of `length` in `side`'s style, which begins and ends with half a gap.
+pub(super) fn ring_paint(side: ResolvedSide, length: f64, shader: Option<&Shader>) -> Paint {
+    broken(
+        stroke(side, shader),
+        side.style,
+        length,
+        [LineEnd::HalfGap; 2],
+    )
+}
+
+/// The paint of a whole line in the middle of the band of `side`.
+pub(super) fn stroke(side: ResolvedSide, shader: Option<&Shader>) -> Paint {
+    let width = side.logical();
+    match shader {
+        Some(shader) => Paint::stroke(Color::WHITE, width).with_shader(shader.clone()),
+        None => Paint::stroke(side.color, width),
+    }
+}
+
+/// Paints `border` about `shape`, some side of which is of dashes or dots, and which has a hole.
+/// `shader`, where there is one, takes the place of the colours of the sides.
 ///
 /// Four sides alike under four round corners are one closed line. Else each side is a line of its
 /// own: in a round corner it meets the next one half way, and in a square one the horizontal side
@@ -80,13 +99,6 @@ pub(super) fn paint_broken_border(
     shader: Option<&Shader>,
 ) {
     let lines = SideLines::new(shape, border);
-    let stroke = |side: ResolvedSide| {
-        let width = side.logical();
-        match shader {
-            Some(shader) => Paint::stroke(Color::WHITE, width).with_shader(shader.clone()),
-            None => Paint::stroke(side.color, width),
-        }
-    };
     let is_cut = lines.leave_the_outer_edge();
     if is_cut {
         canvas.save();
@@ -95,14 +107,12 @@ pub(super) fn paint_broken_border(
     let is_round = lines.corners.iter().all(|corner| corner.is_round());
     if let Some(side) = border.uniform_side().filter(|_| is_round) {
         let ring = lines.ring();
-        let length = ring.measure().total_length();
-        let ends = [LineEnd::HalfGap; 2];
-        canvas.draw_path(&ring, &broken(stroke(side), side.style, length, ends));
+        let length = Path::from_rrect(ring).measure().total_length();
+        canvas.draw_rrect(ring, &ring_paint(side, length, shader));
     } else {
-        for index in 0..4 {
-            let side = lines.sides[index];
+        for (index, side) in lines.sides.into_iter().enumerate() {
             if side.paints() {
-                lines.paint_side(canvas, index, stroke(side));
+                lines.paint_side(canvas, index, stroke(side, shader));
             }
         }
     }
@@ -167,8 +177,9 @@ impl SideLines {
     }
 
     /// Whether a stroke along these lines may leave the outer edge in a corner that is round there:
-    /// where the line in the middle is square, or the two sides differ in width, since a stroke is as
-    /// wide in the corner as along its side.
+    /// where the line in the middle is square, where the two sides differ in width, since a stroke is
+    /// as wide in the corner as along its side, and where the corner is no part of a circle, since the
+    /// edges of a stroke along an ellipse are none.
     fn leave_the_outer_edge(&self) -> bool {
         let outer = [
             self.outer.top_left,
@@ -180,23 +191,27 @@ impl SideLines {
             let widths = [index, (index + 3) % 4].map(|side| self.sides[side].width);
             radius.x > 0.0
                 && radius.y > 0.0
-                && (!self.corners[index].is_round() || widths[0] != widths[1])
+                && (radius.x != radius.y
+                    || !self.corners[index].is_round()
+                    || widths[0] != widths[1])
         })
     }
 
-    /// The closed line through all four corners, each of them round.
-    fn ring(&self) -> Path {
-        let mut path = Path::new();
-        for side in 0..4 {
-            self.go_along(&mut path, side);
-        }
-        path.close();
-        path
+    /// The closed line through all four corners.
+    fn ring(&self) -> RRect {
+        let [top_left, top_right, bottom_right, bottom_left] = self.corners;
+        RRect::from_rect_and_corners(
+            Rect::from_min_max(top_left.tip, bottom_right.tip),
+            top_left.radius,
+            top_right.radius,
+            bottom_right.radius,
+            bottom_left.radius,
+        )
     }
 
-    /// Adds side `index` to `path`: from the middle of a round corner, or the end the side has in a
-    /// square one, to that of the next corner. A path that has a line goes on from its end.
-    fn go_along(&self, path: &mut Path, index: usize) {
+    /// Side `index` as one line: from the middle of a round corner, or the end the side has in a
+    /// square one, to that of the next corner.
+    fn along(&self, index: usize) -> Path {
         // Of an eighth of a turn on a circle of radius 1: where it ends on each axis, how far along
         // the tangent its control point is, and the weight of the conic it is.
         const END: f64 = std::f64::consts::FRAC_1_SQRT_2;
@@ -215,24 +230,49 @@ impl SideLines {
         };
         let (from, to) = (self.corners[index], self.corners[(index + 1) % 4]);
         let (first, last) = self.straight(index);
+        let folds = self.end_a_curve_passes(index).is_some();
+        let mut path = Path::new();
         if from.is_round() {
-            if path.is_empty() {
-                path.move_to(at(from, -1.0, -END, END));
-            }
+            path.move_to(at(from, -1.0, -END, END));
             path.conic_to(
                 at(from, -1.0, -CONTROL, 1.0),
                 at(from, -1.0, 0.0, 1.0),
                 WEIGHT,
             );
+        } else if folds {
+            path.move_to(at(to, 1.0, 0.0, 1.0));
         } else {
             path.move_to(first);
         }
         if to.is_round() {
             path.line_to(at(to, 1.0, 0.0, 1.0));
             path.conic_to(at(to, 1.0, CONTROL, 1.0), at(to, 1.0, END, END), WEIGHT);
-        } else {
+        } else if !folds {
             path.line_to(last);
         }
+        path
+    }
+
+    /// The part of the box side `index` stays in, where the curve of its one round corner goes past
+    /// the end it has in the square one: a vertical side beside a corner nearly as high as the box.
+    fn end_a_curve_passes(&self, index: usize) -> Option<Rect<f64>> {
+        let (from, to) = (self.corners[index], self.corners[(index + 1) % 4]);
+        let (first, last) = self.straight(index);
+        let (round, end) = match (from.is_round(), to.is_round()) {
+            (true, false) => (from, last),
+            (false, true) => (to, first),
+            _ => return None,
+        };
+        let is_horizontal = index.is_multiple_of(2);
+        if is_horizontal || round.radius.y <= (end.y - round.tip.y).abs() {
+            return None;
+        }
+        let Rect { min, max } = self.outer.rect;
+        Some(if end.y > round.tip.y {
+            Rect::from_ltrb(min.x, min.y, max.x, end.y)
+        } else {
+            Rect::from_ltrb(min.x, end.y, max.x, max.y)
+        })
     }
 
     /// The ends of side `index`, were both its corners square: a horizontal side has the corner, and a
@@ -279,16 +319,56 @@ impl SideLines {
         };
         let ends = [end(from, before), end(to, after)];
         if from.is_round() || to.is_round() {
-            let mut path = Path::new();
-            self.go_along(&mut path, index);
+            let path = self.along(index);
             let length = path.measure().total_length();
-            canvas.draw_path(&path, &broken(stroke, style, length, ends));
+            let paint = broken(stroke, style, length, ends);
+            let part = self.end_a_curve_passes(index);
+            if let Some(part) = part {
+                canvas.save();
+                canvas.clip_rect(part);
+            }
+            canvas.draw_path(&path, &paint);
+            if part.is_some() {
+                canvas.restore();
+            }
         } else {
             let (first, last) = self.straight(index);
             let length = (last.x - first.x).abs() + (last.y - first.y).abs();
-            canvas.draw_line(first, last, &broken(stroke, style, length, ends));
+            draw_broken_line(canvas, first, last, &broken(stroke, style, length, ends));
         }
     }
+}
+
+/// Draws the line from `first` to `last`, parallel to an axis, that [`broken`] gave `paint` for: in
+/// parts of whole dashes and gaps where it has many, since a renderer lays out no more than some
+/// thousands of dashes in one line and draws one with more solid.
+pub(super) fn draw_broken_line(
+    canvas: &mut Canvas,
+    first: Point<f64>,
+    last: Point<f64>,
+    paint: &Paint,
+) {
+    const DASHES_OF_A_PART: f64 = 2048.0;
+    let length = (last.x - first.x).abs() + (last.y - first.y).abs();
+    let part = paint
+        .dash_pattern
+        .as_ref()
+        .map_or(length, |dashes| dashes.cycle_length() * DASHES_OF_A_PART);
+    let at = |distance: f64| {
+        let share = distance / length;
+        Point::new(
+            first.x + (last.x - first.x) * share,
+            first.y + (last.y - first.y) * share,
+        )
+    };
+    let (mut from, mut done) = (first, 0.0);
+    while length - done > part {
+        done += part;
+        let to = at(done);
+        canvas.draw_line(from, to, paint);
+        from = to;
+    }
+    canvas.draw_line(from, last, paint);
 }
 
 /// Along each side of a box, clockwise from the top, and out of the box there.

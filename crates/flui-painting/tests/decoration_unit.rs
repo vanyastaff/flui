@@ -2227,7 +2227,7 @@ pub(crate) fn a_broken_border_is_a_line_in_the_middle_of_its_band() {
     let circle = square.set_shape(BoxShape::Circle);
     for ring in [round, circle] {
         let ops = commands(&ring);
-        let [DrawOp::Path { paint, .. }] = &ops[..] else {
+        let [DrawOp::RRect { paint, .. } | DrawOp::Circle { paint, .. }] = &ops[..] else {
             panic!("one line, not {ops:?}")
         };
         assert!(paint.dash_pattern.is_some());
@@ -2265,7 +2265,7 @@ pub(crate) fn a_border_is_drawn_in_its_gradient() {
     );
     for shape in [BoxShape::Rectangle, BoxShape::Circle] {
         let ops = commands(&plain.clone().set_shape(shape).set_border(Some(sides)));
-        let [DrawOp::DRRect { paint, .. }] = &ops[..] else {
+        let [DrawOp::DRRect { paint, .. } | DrawOp::Path { paint, .. }] = &ops[..] else {
             panic!("one ring, not {ops:?}")
         };
         assert_eq!(paint.color, Color::WHITE);
@@ -2306,4 +2306,41 @@ pub(crate) fn the_gradient_of_a_border_blends_with_a_colour() {
 
     assert!(!shaded.blends_evenly_with(&green));
     assert!(shaded.blends_evenly_with(&shaded.clone().set_border(Some(ring(Color::BLUE)))));
+}
+
+/// A side of more dashes than a renderer lays out in one line is several, each of whole dashes.
+pub(crate) fn a_long_broken_side_is_drawn_in_parts() {
+    let height = 100_000.0;
+    let left = BorderSide::new(Color::RED, 1.0, BorderStyle::Dotted);
+    let border = Border::new(None, None, None, Some(left));
+    let decoration = BoxDecoration::new().set_border(Some(border));
+    let ops = commands_in(Rect::from_ltrb(0.0, 0.0, 50.0, height), &decoration);
+    let mut at = height;
+    for op in &ops {
+        let DrawOp::Line { p1, p2, paint } = op else {
+            panic!("a line, not {op:?}")
+        };
+        let cycle = paint.dash_pattern.as_ref().expect("dots").cycle_length();
+        assert_eq!(p1.y, at);
+        at = p2.y;
+        let dots = (p1.y - p2.y) / cycle;
+        assert!(dots <= 2048.5, "{dots}");
+        let is_last = at == 0.0;
+        assert!(is_last || (dots - dots.round()).abs() < 1e-6, "{dots}");
+    }
+    assert_eq!((at, ops.len()), (0.0, 25));
+}
+
+/// Dashes of sides that lie on one another would be drawn over each other: the band is whole. A
+/// single side is broken on a box of no more than its height.
+pub(crate) fn a_broken_border_needs_room_for_its_sides() {
+    let thick = BoxDecoration::new().set_border(Some(Border::all(dashed(Color::RED, 30.0))));
+    assert!(matches!(commands(&thick)[..], [DrawOp::DRRect { .. }]));
+    let bottom = Border::new(None, None, Some(dashed(Color::RED, 1.0)), None);
+    let divider = BoxDecoration::new().set_border(Some(bottom));
+    let ops = commands_in(Rect::from_ltrb(0.0, 0.0, 100.0, 1.0), &divider);
+    let [DrawOp::Line { paint, .. }] = &ops[..] else {
+        panic!("one line, not {ops:?}")
+    };
+    assert!(paint.dash_pattern.is_some());
 }

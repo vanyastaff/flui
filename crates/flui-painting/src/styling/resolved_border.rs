@@ -2,7 +2,8 @@
 //!
 //! An authored [`Border`] has no paint and no insets: a painter or a layout resolves it at the
 //! presentation's ratio first, so the band it paints and the inset a child is placed at are
-//! one number, and the engine fits both edges of each band `width × ratio` pixels apart.
+//! one number, and the engine fits both edges of each band `width × ratio` pixels apart, but for the
+//! sides of a border under a radius that differ where one is of dashes (ADR-0628).
 
 use flui_foundation::geometry::{
     DevicePixelRatio, EdgeInsets, RRect, Radius, Rect, StrokeWidth, resolve_stroke_width,
@@ -148,11 +149,22 @@ impl ResolvedBorder {
         [self.left, self.top, self.right, self.bottom]
     }
 
-    /// Whether a side that paints is of dashes or dots.
-    pub(crate) fn is_broken(&self) -> bool {
-        self.sides()
-            .into_iter()
-            .any(|side| side.paints() && !side.style.is_solid())
+    /// Whether this border about `shape` is drawn as dashes or dots: a side that paints is of them,
+    /// and the box has room for its sides beside each other. Where two of them lie on one another the
+    /// band is drawn whole.
+    pub(crate) fn is_broken(&self, shape: &RRect) -> bool {
+        let [left, top, right, bottom] = self.sides();
+        let is_styled = |side: ResolvedSide| side.paints() && !side.style.is_solid();
+        if ![left, top, right, bottom].into_iter().any(is_styled) {
+            return false;
+        }
+        let outer = self.outer_edge(shape).rect;
+        let across = left.logical() + right.logical() < outer.width();
+        let down = top.logical() + bottom.logical() < outer.height();
+        // A side alone in its direction is as wide as it says, as a line under a box of no height.
+        let is_upright = left.paints() || right.paints();
+        (across || !(left.paints() && right.paints()))
+            && (down || !(is_upright || top.paints() && bottom.paints()))
     }
 
     /// The one side every side equals, when all four are alike and paint.

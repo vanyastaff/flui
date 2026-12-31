@@ -2025,6 +2025,14 @@ fn decoration_contract() {
                 decoration_unit::hidden_uniform_circle_borders_do_not_paint,
             ),
             (
+                "a_long_broken_side_is_drawn_in_parts",
+                decoration_unit::a_long_broken_side_is_drawn_in_parts,
+            ),
+            (
+                "a_broken_border_needs_room_for_its_sides",
+                decoration_unit::a_broken_border_needs_room_for_its_sides,
+            ),
+            (
                 "a_broken_border_is_a_line_in_the_middle_of_its_band",
                 decoration_unit::a_broken_border_is_a_line_in_the_middle_of_its_band,
             ),

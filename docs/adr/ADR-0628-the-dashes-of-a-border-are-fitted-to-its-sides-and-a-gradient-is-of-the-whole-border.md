@@ -46,7 +46,15 @@ line, all alike. A line with no room for a gap is solid.
 - A line between the cells of a table begins and ends with half a gap, so it goes on in step in the next table.
 
 Where one side of a border is broken, the solid ones beside it are strokes too, each as wide in the round corner
-as along the side.
+as along the side. A stroke that may leave the outer edge in a corner, as in an oval one, is cut by that edge.
+
+A border whose sides lie on one another, for want of room, is drawn whole. A straight side of thousands of dashes is
+several lines, since the engine lays out 4,096 dashes in one and draws a longer one solid.
+
+Dashes stand on whole device pixels where the solid border does. The engine fits a dashed line parallel to an axis and
+the dashed stroke of a rounded rectangle, and stretches the pattern as the line is stretched, so one that closed still
+does. This extends the rows "Line" and "Stroke of a rectangle or a rounded rectangle" of ADR-0425 §4. Sides that
+differ under a radius are paths and stay between pixels (`docs/gaps.md`).
 
 ### §2. The gradient of a border
 
@@ -63,16 +71,18 @@ several colours it comes half way.
 ### Consequences
 
 - Good, because insets, damage and hit tests read the widths of the sides and know nothing of the styles.
-- Good, because a border of dashes is one draw as a ring, and at most four otherwise.
+- Good, because a border of dashes is one line as a ring, and four of any common length otherwise.
 - Bad, because a pattern of an application's own (long and short in turn) is still drawn with `Paint::with_dash`.
 - Bad, because the dashes of a side that grows move as they are fitted anew.
+- Bad, because a round border of more than 4,096 dashes is drawn solid.
 - Bad, because a table laid out row by row fits the dashes of its outer sides in each row, which begins and ends with a
   dash, so two of them meet between rows.
 
 ### Confirmation
 
 - `broken_border`: `a_line_ends_as_it_is_told_to_and_its_gaps_are_alike`, `a_line_with_no_room_for_a_gap_is_whole`.
-- `broken_border_readback`: what each form inks, on the pixels.
+- `broken_border_readback`: what each form inks, on the pixels, at fractional ratios and places too.
+- `decoration_unit`: `a_long_broken_side_is_drawn_in_parts`, `a_broken_border_needs_room_for_its_sides`.
 
 ## Pros and cons of the options
 

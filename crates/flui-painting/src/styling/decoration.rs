@@ -555,10 +555,10 @@ where
     }
 
     /// Whether a [`lerp`](Self::lerp) between the two moves every field evenly, with no switch on the
-    /// way: both have a color, a gradient, one of the border and each side of a border or neither has, in the same shape,
-    /// with gradients of one kind, tiling and color space, sides of one style and place, and as many
-    /// shadows, on the same side of the edge. Corners and images may be on one side alone: they grow
-    /// evenly from nothing.
+    /// way: both have a color, a gradient, a gradient of the border and each side of a border or neither
+    /// has, in the same shape, with gradients of one kind, tiling and color space, sides of one style and
+    /// place, and as many shadows, on the same side of the edge. Corners and images may be on one side
+    /// alone: they grow evenly from nothing.
     ///
     /// Between such decorations a lerp may start from one that itself moves, as another lerp does.
     ///

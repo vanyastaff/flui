@@ -9,7 +9,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
-    paint::{Clip, ClipOp, Paint, Path, Shader},
+    paint::{Clip, ClipOp, Paint, Path, PathFillType, Shader},
     styling::{
         Border, BorderRadius, BoxDecoration, Color, FillAndBorder, Gradient, ResolvedBorder,
     },
@@ -19,7 +19,7 @@ use flui_foundation::geometry::{Circle, DevicePixelRatio, Offset, Point, RRect, 
 use super::box_shadow_paint::{
     CastShape, circle_rrect, paint_inset_shadow, paint_outer_shadow, shadow_outset,
 };
-use super::broken_border::paint_broken_border;
+use super::broken_border::{paint_broken_border, ring_paint, stroke};
 use super::resolved_border::ResolvedSide;
 use crate::canvas::Canvas;
 use crate::display_list::EdgePlacement;
@@ -503,33 +503,41 @@ fn paint_circle_border(
     if !border.sides().into_iter().any(ResolvedSide::paints) {
         return;
     }
-    if let Some(side) = border.uniform_side()
-        && side.logical() > (circle.radius + side.outside()) * 2.0
-    {
-        return;
-    }
-    if border.is_broken() {
-        paint_broken_border(canvas, &circle_rrect(circle), border, shader);
-        return;
-    }
+    let shape = circle_rrect(circle);
+    let is_broken = border.is_broken(&shape);
     if let Some(side) = border.uniform_side() {
         let width = side.logical();
         let outer = circle.radius + side.outside();
-        canvas.draw_circle(
-            circle.center,
-            outer - width / 2.0,
-            &match shader {
-                Some(shader) => Paint::stroke(Color::WHITE, width).with_shader(shader.clone()),
-                None => Paint::stroke(side.color, width),
-            },
-        );
+        if width > outer * 2.0 {
+            return;
+        }
+        let radius = outer - width / 2.0;
+        let paint = if is_broken {
+            ring_paint(side, radius * std::f64::consts::TAU, shader)
+        } else {
+            stroke(side, shader)
+        };
+        canvas.draw_circle(circle.center, radius, &paint);
+        return;
+    }
+    if is_broken {
+        paint_broken_border(canvas, &shape, border, shader);
         return;
     }
     if let Some(shader) = shader {
-        paint_ring(canvas, &circle_rrect(circle), border, &shaded(shader));
+        // As the band below, it stands where its fill does: a ring is fitted to the grid, and a path
+        // is not.
+        if edges == EdgePlacement::AsRecorded {
+            let mut ring = Path::with_fill_type(PathFillType::EvenOdd);
+            ring.add_oval(border.outer_edge(&shape).rect);
+            ring.add_oval(border.inner_edge(&shape).rect);
+            canvas.draw_path(&ring, &shaded(shader));
+        } else {
+            paint_ring(canvas, &shape, border, &shaded(shader));
+        }
         return;
     }
-    let mut band = border.band(&circle_rrect(circle));
+    let mut band = border.band(&shape);
     band.edges = edges;
     canvas.draw_border(band);
 }
@@ -669,7 +677,7 @@ pub(crate) fn paint_border(
         return;
     }
     let shape = rrect.unwrap_or_else(|| RRect::from_rect(rect));
-    if border.is_broken() {
+    if border.is_broken(&shape) {
         paint_broken_border(canvas, &shape, border, shader);
         return;
     }

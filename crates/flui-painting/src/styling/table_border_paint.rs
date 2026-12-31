@@ -17,7 +17,7 @@ use crate::{
 use flui_foundation::geometry::{DevicePixelRatio, Point, Rect, resolve_stroke_width};
 
 use super::box_decoration_paint::{fitted_rrect, paint_border};
-use super::broken_border::{LineEnd, broken};
+use super::broken_border::{LineEnd, broken, draw_broken_line};
 use crate::canvas::Canvas;
 
 impl TableBorder {
@@ -50,7 +50,8 @@ impl TableBorder {
             let width = resolve_stroke_width(border.vertical_inside.width, ratio);
             let paint = interior(border.vertical_inside, width.get(), rect.height());
             for &x in columns {
-                canvas.draw_line(
+                draw_broken_line(
+                    canvas,
                     Point::new(rect.min.x + x, rect.min.y),
                     Point::new(rect.min.x + x, rect.max.y),
                     &paint,
@@ -65,7 +66,8 @@ impl TableBorder {
             let paint = interior(border.horizontal_inside, width.get(), right - left);
             // The sides of a table narrower than both of them leave the line no room.
             for &y in rows.iter().filter(|_| left < right) {
-                canvas.draw_line(
+                draw_broken_line(
+                    canvas,
                     Point::new(left, rect.min.y + y),
                     Point::new(right, rect.min.y + y),
                     &paint,

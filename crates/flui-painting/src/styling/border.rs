@@ -12,20 +12,22 @@ pub enum BorderStyle {
     #[default]
     Solid,
 
-    /// Draw the border as dashes twice as long as it is wide, three times when it is thinner than
-    /// three logical pixels, with gaps about as long. The gaps are fitted to the side, so a side
-    /// ends as it begins, and a square corner is a whole dash.
-    Dashed,
-
-    /// Draw the border as round dots as wide as it is, with gaps about as long, fitted as those of
-    /// [`Dashed`](Self::Dashed).
-    Dotted,
-
     /// Omit the border entirely.
     ///
     /// This is different from having a width of zero, as it affects
     /// how the border is rendered.
     None,
+
+    /// Draw the border as dashes twice as long as it is wide, three times when it is thinner than
+    /// three logical pixels, with gaps about as long. The gaps are fitted to the side, so a side
+    /// ends as it begins, and a square corner is a whole dash. A side with no room for a gap is a
+    /// solid line, and so is a border whose sides lie on one another or a round one of more than
+    /// some thousands of dashes.
+    Dashed,
+
+    /// Draw the border as round dots as wide as it is, with gaps about as long, fitted as those of
+    /// [`Dashed`](Self::Dashed).
+    Dotted,
 }
 
 impl BorderStyle {

@@ -1,6 +1,6 @@
 //! What a border of dashes, of dots or in a gradient inks (ADR-0628).
 
-use flui_foundation::geometry::{DevicePixelRatio, Point, Rect};
+use flui_foundation::geometry::{DevicePixelRatio, Point, Radius, Rect};
 use flui_layer::SceneBuilder;
 use flui_painting::{
     BoxShape, Canvas,
@@ -69,17 +69,28 @@ fn bordered(border: Border, radius: f64) -> BoxDecoration {
         .set_border_radius((radius > 0.0).then(|| BorderRadius::circular(radius)))
 }
 
-/// Asserts that `broken` inks a good part of what `solid` does, no pixel past it, and at no pixel
-/// more of it but by `blend`.
+/// Asserts that `broken` inks a good part of what `solid` does, and no more of any pixel but by
+/// `blend`.
 fn assert_part_of(case: &str, broken: &[Rgb], solid: &[Rgb], blend: u8) {
-    let sum = |pixels: &[Rgb]| pixels.iter().map(|[red, ..]| u64::from(*red)).sum::<u64>();
-    for (index, (one, whole)) in broken.iter().zip(solid).enumerate() {
+    assert_no_more(case, broken, solid, blend);
+    assert_a_good_part(case, broken, solid);
+}
+
+/// Asserts that `one` inks no pixel more than `whole` does but by `blend`.
+fn assert_no_more(case: &str, one: &[Rgb], whole: &[Rgb], blend: u8) {
+    for (index, (one, whole)) in one.iter().zip(whole).enumerate() {
         let at = (index as u32 % SIZE, index as u32 / SIZE);
         assert!(
             one[0] <= whole[0].saturating_add(blend),
             "{case}: {at:?} {one:?} {whole:?}"
         );
     }
+}
+
+/// Asserts that `broken` has the ink of a line with gaps about as long as its dashes, of the ink of
+/// `solid`.
+fn assert_a_good_part(case: &str, broken: &[Rgb], solid: &[Rgb]) {
+    let sum = |pixels: &[Rgb]| pixels.iter().map(|[red, ..]| u64::from(*red)).sum::<u64>();
     let share = sum(broken) as f64 / sum(solid) as f64;
     assert!(
         (0.3..0.8).contains(&share),
@@ -124,65 +135,146 @@ fn straight_dashes_stand_where_the_solid_side_does() {
     }
 }
 
-/// Dashes and dots stay in the band of a border whatever its corners are, one rounder than its line
-/// among them, and whichever sides it has.
-///
-/// Red-check: let the square corner of a line past the round one of its box.
-/// ```diff
-/// ../flui-painting/src/styling/broken_border.rs
-/// -    let is_cut = lines.leave_the_outer_edge();
-/// +    let is_cut = false;
-/// ```
+/// Dashes and dots stay in the band of a border whatever its corners are, one rounder than its line,
+/// an oval one and one as high as the box among them, and whichever sides it has. A pixel is inked
+/// once: the sides are half clear.
 #[test]
 fn a_broken_border_stays_in_its_band() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
+    let side = |width, style| BorderSide::new(Color::WHITE.with_alpha(128), width, style);
     let rect = Rect::from_ltrb(6.0, 6.0, 86.0, 70.0);
+    let round = BorderRadius::circular;
+    let oval = BorderRadius {
+        top_left: Radius::new(40.0, 10.0),
+        top_right: Radius::new(12.0, 30.0),
+        bottom_right: Radius::ZERO,
+        bottom_left: Radius::new(20.0, 14.0),
+    };
+    let leaf = BorderRadius {
+        top_left: Radius::circular(64.0),
+        ..BorderRadius::ZERO
+    };
     for style in [BorderStyle::Dashed, BorderStyle::Dotted] {
         let mixed = |style| {
+            let solid = side(3.0, BorderStyle::Solid);
             Border::new(
                 Some(side(3.0, style)),
-                Some(side(3.0, BorderStyle::Solid)),
+                Some(solid),
                 Some(side(3.0, style)),
                 None,
             )
         };
         let all = |width| move |style| Border::all(side(width, style));
-        let borders: [(&str, f64, OfStyle<'_>); 6] = [
-            ("round", 20.0, &all(3.0)),
-            ("thick", 12.0, &all(8.0)),
-            ("rounder than its line", 5.0, &all(12.0)),
-            ("outside", 8.0, &|style| {
+        let borders: [(&str, BorderRadius, OfStyle<'_>); 9] = [
+            ("round", round(20.0), &all(3.0)),
+            ("thick", round(12.0), &all(8.0)),
+            ("rounder than its line", round(5.0), &all(12.0)),
+            ("oval", oval, &all(4.0)),
+            ("a leaf", leaf, &all(4.0)),
+            (
+                "four oval",
+                BorderRadius::all(Radius::new(40.0, 10.0)),
+                &all(8.0),
+            ),
+            ("outside", round(8.0), &|style| {
                 Border::all(side(4.0, style).with_stroke_align(1.0))
             }),
-            ("three square sides", 0.0, &mixed),
-            ("three round sides", 14.0, &mixed),
+            ("three square sides", BorderRadius::ZERO, &mixed),
+            ("three round sides", round(14.0), &mixed),
         ];
         for (case, radius, border) in borders {
-            let at = (1.0, 0.0);
-            let broken = decorated(&renderer, at, rect, &bordered(border(style), radius));
-            // A side with no neighbour is as wide as elsewhere up to the middle of its corner, where
-            // the solid one tapers.
-            let whole = if case == "three round sides" {
-                all(3.0)(BorderStyle::Solid)
-            } else {
-                border(BorderStyle::Solid)
+            let drawn = |border| {
+                let decoration = BoxDecoration::new()
+                    .set_border(Some(border))
+                    .set_border_radius(Some(radius));
+                decorated(&renderer, (1.0, 0.0), rect, &decoration)
             };
-            let solid = decorated(&renderer, at, rect, &bordered(whole, radius));
-            assert_part_of(&format!("{style:?} {case}"), &broken, &solid, 40);
+            let case = format!("{style:?} {case}");
+            let broken = drawn(border(style));
+            let solid = drawn(border(BorderStyle::Solid));
+            // In an oval corner, and beside a side that is not there, a stroke is as wide as along its
+            // side where the solid band is narrower: there the edge of the box alone bounds it.
+            if case.contains("oval") || case.contains("three round") {
+                let fill = BoxDecoration::with_color(Color::WHITE.with_alpha(128));
+                let fill = fill.set_border_radius(Some(radius));
+                let fill = decorated(&renderer, (1.0, 0.0), rect, &fill);
+                assert_no_more(&case, &broken, &fill, 24);
+            } else {
+                assert_no_more(&case, &broken, &solid, 24);
+            }
+            assert_a_good_part(&case, &broken, &solid);
+        }
+    }
+}
+
+/// A round border of dashes stands where the solid one does at any place of the box: its straight
+/// parts cover whole rows and columns, and no more than its corners blend.
+///
+/// Red-check: draw the contour where it is recorded.
+/// ```diff
+/// src/record/batches/shapes.rs
+/// -                    rect: centre,
+/// +                    rect: rrect.rect,
+/// ```
+#[test]
+fn round_dashes_stand_where_the_solid_ring_does() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let rect = Rect::from_ltrb(4.1, 4.3, 44.7, 38.9);
+    for scale in [1.25, 1.5, 2.0] {
+        for origin in [0.0, 0.3, 0.75] {
+            for style in [BorderStyle::Dashed, BorderStyle::Dotted] {
+                let at = (scale, origin);
+                let drawn = |style| {
+                    let border = Border::all(side(2.0, style));
+                    decorated(&renderer, at, rect, &bordered(border, 8.0))
+                };
+                let solid = drawn(BorderStyle::Solid);
+                assert_part_of(&format!("{style:?} at {at:?}"), &drawn(style), &solid, 48);
+            }
+        }
+    }
+}
+
+/// A gradient on a circle whose sides differ stands about its fill, which is on no grid, and a
+/// solid side in a gradient on the grid beside its dashed neighbours.
+#[test]
+fn a_gradient_stands_where_the_colours_do() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let white = || Gradient::Linear(LinearGradient::horizontal([Color::WHITE; 2]));
+    let of = |style| {
+        let sides = [side(2.0, style), side(4.0, BorderStyle::Solid)].map(Some);
+        Border::new(sides[0], sides[1], sides[0], sides[1])
+    };
+    let circle = bordered(of(BorderStyle::Solid), 0.0)
+        .set_color(Some(Color::rgb(0, 0, 90)))
+        .set_shape(BoxShape::Circle);
+    let square = bordered(of(BorderStyle::Dashed), 0.0);
+    let rect = Rect::from_ltrb(4.1, 4.3, 44.7, 38.9);
+    for scale in [1.25, 1.5] {
+        for origin in [0.0, 0.3, 0.75] {
+            for (case, plain) in [("circle", &circle), ("square", &square)] {
+                let shaded = plain.clone().set_border_gradient(Some(white()));
+                let plain = decorated(&renderer, (scale, origin), rect, plain);
+                let shaded = decorated(&renderer, (scale, origin), rect, &shaded);
+                for (index, (one, other)) in shaded.iter().zip(&plain).enumerate() {
+                    let at = (index as u32 % SIZE, index as u32 / SIZE);
+                    assert!(
+                        one[0].abs_diff(other[0]) <= 40,
+                        "{case} {scale} {origin}: {at:?} {one:?} {other:?}"
+                    );
+                }
+            }
         }
     }
 }
 
 /// The dashes of a ring are alike, and so are its gaps, where it closes too.
-///
-/// Red-check: leave the gaps as long as the dashes.
-/// ```diff
-/// ../flui-painting/src/styling/broken_border.rs
-/// -    let cycle = dash + gap;
-/// +    let cycle = dash * 2.0;
-/// ```
 #[test]
 fn a_ring_of_dashes_has_no_seam() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {

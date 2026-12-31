@@ -41,8 +41,8 @@ impl DrawBatcher {
             return;
         }
 
-        // Dashes parallel to an axis stand on whole pixels as the solid line does.
-        let fitted = Self::fitted_dashes(state, p1, p2, paint);
+        // A line parallel to an axis stands on whole pixels whatever draws it.
+        let fitted = Self::fitted_line(state, p1, p2, paint);
         let (p1, p2, paint) = fitted
             .as_ref()
             .map_or((p1, p2, paint), |(p1, p2, paint)| (*p1, *p2, paint));
@@ -61,16 +61,19 @@ impl DrawBatcher {
         self.draw_path(target, state, &line, &stroke);
     }
 
-    /// The dashed line from `p1` to `p2` where the solid one is drawn: with its ends and its two edges
+    /// The line from `p1` to `p2` as a path has it where a solid one is drawn: its ends and its two edges
     /// on whole device pixels, and its dashes stretched as the line is. `None` for a line that is
-    /// not dashed, is parallel to no axis or is thinner than a pixel.
-    fn fitted_dashes(
+    /// parallel to no axis, is thinner than a pixel, or has round ends that are not those of dashes.
+    fn fitted_line(
         state: &GpuStateStack,
         p1: Point<f64>,
         p2: Point<f64>,
         paint: &Paint,
     ) -> Option<(Point<f64>, Point<f64>, Paint)> {
-        let dashes = paint.dash_pattern.as_ref()?;
+        let dashes = paint.dash_pattern.as_ref();
+        if dashes.is_none() && paint.stroke_cap == StrokeCap::Round {
+            return None;
+        }
         let cap = paint.stroke_cap;
         let mut paint = paint.clone().with_stroke_cap(StrokeCap::Butt);
         let ink = Self::axis_parallel_ink(p1, p2, &paint)?;
@@ -91,9 +94,12 @@ impl DrawBatcher {
             (ends.0, ends.1, (p2.y - p1.y).abs())
         };
         paint.stroke_cap = cap;
-        let stretch = ((to.x - from.x).abs() + (to.y - from.y).abs()) / length;
-        let intervals = dashes.intervals.iter().map(|on| on * stretch).collect();
-        Some((from, to, paint.with_dash(intervals, dashes.phase * stretch)))
+        if let Some(dashes) = dashes {
+            let stretch = ((to.x - from.x).abs() + (to.y - from.y).abs()) / length;
+            let intervals = dashes.intervals.iter().map(|on| on * stretch).collect();
+            paint = paint.with_dash(intervals, dashes.phase * stretch);
+        }
+        Some((from, to, paint))
     }
 
     fn try_draw_sdf_line(
