@@ -404,7 +404,10 @@ pub(crate) fn pack_inputs(items: &mut [DrawItem], longest: u32, layout: &mut Inp
                     pack_inputs(&mut surface.items, longest, layout);
                 }
             }
-            DrawItem::Segment(_) | DrawItem::Backdrop(_) | DrawItem::PathShadow(_) => {}
+            DrawItem::Segment(_)
+            | DrawItem::Backdrop(_)
+            | DrawItem::PathShadow(_)
+            | DrawItem::PicturePart(_) => {}
         }
     }
     for first in 0..items.len() {
