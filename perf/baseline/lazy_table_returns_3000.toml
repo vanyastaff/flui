@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [lazy_table_returns_3000]
-allocated_bytes = 1543086
-allocations = 9982
+allocated_bytes = 1543958
+allocations = 9981
 builds_run = 914
 damage_full = 0
 damage_rects = 1

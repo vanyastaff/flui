@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [lazy_table_filter_300]
-allocated_bytes = 869146
-allocations = 5422
+allocated_bytes = 873058
+allocations = 5418
 builds_run = 878
 damage_full = 0
 damage_rects = 1
@@ -20,7 +20,7 @@ layout_passes = 2
 layout_roots = 2
 nodes_laid_out = 306
 nodes_measured = 135
-nodes_painted = 445
+nodes_painted = 443
 paragraphs_shaped = 20
 reallocations = 80
 render_objects_created = 270

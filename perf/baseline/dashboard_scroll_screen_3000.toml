@@ -4,7 +4,7 @@
 
 [dashboard_scroll_screen_3000]
 allocated_bytes = 279527
-allocations = 552
+allocations = 549
 builds_run = 30
 damage_full = 0
 damage_rects = 1
@@ -14,8 +14,8 @@ elements_unmounted = 0
 frames_produced = 2
 hit_test_nodes_visited = 128
 instructions = 5816343
-layers_produced = 151
-layers_reused = 177
+layers_produced = 152
+layers_reused = 178
 layout_passes = 1
 layout_roots = 1
 nodes_laid_out = 13

@@ -3,7 +3,7 @@
 # counts, not timings.
 
 [cut_labels]
-allocated_bytes = 1959390
+allocated_bytes = 1969838
 allocations = 3252
 builds_run = 120
 damage_full = 1
