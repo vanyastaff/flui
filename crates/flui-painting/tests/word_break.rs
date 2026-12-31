@@ -79,8 +79,8 @@ fn a_line_of_korean_ends_between_words() {
 /// Red-check: keep the words of every script.
 /// ```diff
 /// src/parley_text/breaks.rs
-/// -        if word_break == WordBreak::KeepAll || beside.into_iter().flatten().any(is_hangul) {
-/// +        if word_break == WordBreak::KeepAll || beside.into_iter().flatten().any(|_| true) {
+/// -                && (word_break == WordBreak::KeepAll || beside_hangul());
+/// +                && (word_break == WordBreak::KeepAll || true);
 /// ```
 #[test]
 fn chinese_and_japanese_break_between_ideographs_where_hangul_is_kept() {
@@ -90,6 +90,11 @@ fn chinese_and_japanese_break_between_ideographs_where_hangul_is_kept() {
         assert!(kept.len() > 4, "{text}: {kept:?}");
         assert_eq!(ends(text, WordBreak::KeepAll), [text.len()], "{text}");
     }
+    let beside_korean = format!("한국어 {CHINESE}");
+    let kept = ends(&beside_korean, WordBreak::KeepHangul);
+    let word = "한국어 ".len();
+    assert!(kept.iter().all(|&end| end >= word), "{kept:?}");
+    assert!(kept.len() > 4, "{kept:?}");
 }
 
 /// The places are counted past every kind of hard break, and past a box.
