@@ -27,6 +27,16 @@ pub(crate) struct Charges {
     pub(crate) elements: usize,
 }
 
+impl Charges {
+    /// What is left of these without `earlier`.
+    pub(crate) fn since(self, earlier: Self) -> Self {
+        Self {
+            bytes: self.bytes.saturating_sub(earlier.bytes),
+            elements: self.elements.saturating_sub(earlier.elements),
+        }
+    }
+}
+
 /// The fault of an open [`crate::painter::ChunkScope`]: its kind and, when
 /// an unregistered external texture caused it, that texture's id so the
 /// registry can owe its bounds to the slot's damage tracker once the texture

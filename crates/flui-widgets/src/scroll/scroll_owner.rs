@@ -344,6 +344,15 @@ struct Driving {
     run: Option<Rc<RunTag>>,
 }
 
+/// What becomes of the hold of a contact as its owner closes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holding {
+    /// The contact went to a successor on the same position, which ends the hold.
+    GoesOn,
+    /// No owner serves the contact any more.
+    Ends,
+}
+
 /// What starting a release's run came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RunStart {
@@ -684,6 +693,9 @@ impl ScrollOwner {
             *successor.keyboard.borrow_mut() = keyboard;
             *successor.autoscroll.borrow_mut() = autoscroll;
             successor.told.set(self.told.take());
+            // The hold is the position's, which the successor goes on with.
+            self.close(Holding::GoesOn);
+            return;
         }
         self.retire();
     }
@@ -691,6 +703,10 @@ impl ScrollOwner {
     /// Close the owner: no new run, remainder or residual reaches it, and
     /// the sequences it holds end [`Cancelled`](ScrollEndReason::Cancelled).
     pub(crate) fn retire(&self) {
+        self.close(Holding::Ends);
+    }
+
+    fn close(&self, holding: Holding) {
         if !self.alive.replace(false) {
             return;
         }
@@ -724,6 +740,9 @@ impl ScrollOwner {
                     .sequence
                     .end(ScrollEndReason::Cancelled, &mut failure);
             }
+        }
+        if holding == Holding::Ends {
+            let _: Option<()> = failure.contain(|| self.controller.writer().release_hold());
         }
         failure.resume();
     }
@@ -1282,6 +1301,7 @@ impl ScrollOwner {
     fn end_activity_at_rest(&self, failure: &mut FirstPanic) {
         if !self.runs_motion() {
             self.env.activity.end(&self.controller, failure);
+            let _: Option<()> = failure.contain(|| self.controller.writer().release_hold());
         }
     }
 
@@ -2625,6 +2645,8 @@ impl ScrollOwner {
     /// press's sequence takes over and stops the motion.
     pub(crate) fn hold(self: &Rc<Self>, id: Option<InputSequenceId>, kind: PointerKind) {
         let mut failure = FirstPanic::new();
+        // Before the stop, whose listeners read it.
+        self.controller.writer().hold();
         let device = ScrollDevice::Pointer { kind, device: None };
         if let Some(sequence) = self.begin_contact_with(id, device, &mut failure) {
             sequence.set_held(true);
@@ -2647,6 +2669,7 @@ impl ScrollOwner {
             return;
         };
         sequence.set_held(false);
+        let is_open = end == HoldEnd::Yielded && !sequence.is_drag_lost();
         match end {
             HoldEnd::Lifted => sequence.release(Vec2::ZERO, &mut failure),
             // This scrollable's own drag may take the contact next and stop
@@ -2665,7 +2688,12 @@ impl ScrollOwner {
         {
             Self::settle(&sequence, sequence.end_reason(), &mut failure);
         }
-        self.end_activity_at_rest(&mut failure);
+        if !is_open {
+            self.end_activity_at_rest(&mut failure);
+        } else if !self.runs_motion() {
+            // The press still holds the content: this scrollable's drag takes it next, or loses it.
+            self.env.activity.end(&self.controller, &mut failure);
+        }
         failure.resume();
     }
 
@@ -2680,6 +2708,7 @@ impl ScrollOwner {
             sequence.set_end_reason(ScrollEndReason::ArenaLost);
             let mut failure = FirstPanic::new();
             Self::settle(&sequence, ScrollEndReason::ArenaLost, &mut failure);
+            let _: Option<()> = failure.contain(|| self.controller.writer().release_hold());
             failure.resume();
         }
     }

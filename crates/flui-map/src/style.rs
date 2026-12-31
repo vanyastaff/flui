@@ -5,9 +5,11 @@ use std::sync::Arc;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::typography::TextStyle;
 use flui_sdk::painting::{LinePattern, LineStroke, LineWidth};
+use flui_sdk::widgets::IconData;
 
 use crate::mvt::Value;
 use crate::palette::MapPalette;
+use crate::places::MapPlace;
 
 /// What a [`VectorSource`](crate::VectorSource) is drawn as: a ground, and layers over it, the first
 /// one lowest.
@@ -103,7 +105,20 @@ impl MapStyle {
     /// [Shortbread](https://shortbread-tiles.org/schema/1.0/) schema, which OpenStreetMap serves.
     #[must_use]
     pub fn streets(palette: &MapPalette) -> Self {
-        crate::streets::style(palette)
+        crate::streets::style(palette, Vec::new())
+    }
+
+    /// The map of [`Self::streets`] with an icon over each place that `icon_of` has one for, and its name from
+    /// a little closer on. The names of streets and of towns have room before them.
+    ///
+    /// The font of the icons is one the application has: `MapPlace::material_icon`, with the feature
+    /// `material-icons`, brings its own.
+    #[must_use]
+    pub fn streets_and_places(
+        palette: &MapPalette,
+        icon_of: impl Fn(MapPlace) -> Option<IconData>,
+    ) -> Self {
+        crate::streets::style(palette, crate::places::layers(palette, icon_of))
     }
 
     pub(crate) const fn ground(&self) -> Color {
@@ -212,6 +227,7 @@ impl MapLayer {
             says: "name".into(),
             language: None,
             greatest: None,
+            nameless: false,
         };
         Self::of(What::Words(names), source.into(), size.into(), ink)
     }
@@ -236,6 +252,33 @@ impl MapLayer {
     #[must_use]
     pub const fn halo(mut self, color: Color, width: f64) -> Self {
         self.lettering.halo = Some((color, width));
+        self
+    }
+
+    /// Stands `icon` over each place, `size` points large, and its name under it where there is room for
+    /// both. A place without a name has its icon too, and words of a size below 6 leave the icons alone.
+    /// They are in the colour of the words, over the same halo. A street has none. Of words alone.
+    ///
+    /// The icon is a letter of a font, which the application has among its own.
+    ///
+    /// ```
+    /// use flui_map::{ByZoom, MapLayer};
+    /// use flui_sdk::painting::styling::Color;
+    /// use flui_sdk::widgets::IconData;
+    ///
+    /// let cup = IconData::new(0xE541).with_font_family("Material Icons");
+    /// let cafes = MapLayer::words("pois", ByZoom::new([(17.0, 0.0), (17.5, 11.0)]), Color::BLACK)
+    ///     .icon(cup, 16.0)
+    ///     .only("amenity", ["cafe"])
+    ///     .from_zoom(16.0);
+    /// # let _ = cafes;
+    /// ```
+    #[must_use]
+    pub fn icon(mut self, icon: IconData, size: impl Into<ByZoom>) -> Self {
+        if let What::Words(words) = &mut self.pick.what {
+            words.nameless = true;
+            self.lettering.icon = Some((icon, size.into()));
+        }
         self
     }
 
@@ -358,6 +401,11 @@ impl MapLayer {
         })
     }
 
+    /// What stands over a place, and how large.
+    pub(crate) const fn icon_drawn(&self) -> Option<&(IconData, ByZoom)> {
+        self.lettering.icon.as_ref()
+    }
+
     pub(crate) const fn halo_drawn(&self) -> Option<(Color, f64)> {
         self.lettering.halo
     }
@@ -478,6 +526,8 @@ pub(crate) struct Naming {
     language: Option<Arc<str>>,
     /// The key of the number that says which go first.
     pub(crate) greatest: Option<Arc<str>>,
+    /// What has no name is taken too: it has an icon.
+    pub(crate) nameless: bool,
 }
 
 impl Naming {
@@ -493,6 +543,8 @@ impl Naming {
 struct Lettering {
     style: TextStyle,
     halo: Option<(Color, f64)>,
+    /// What stands over each place, and how large.
+    icon: Option<(IconData, ByZoom)>,
     /// The side of the least square that is named, in points; none by zero.
     least: f64,
 }

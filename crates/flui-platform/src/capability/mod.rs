@@ -32,6 +32,7 @@ mod main_thread;
 mod owner;
 pub mod questions;
 mod registrar;
+mod runtime_caches;
 mod runtime_local;
 #[cfg(any(test, feature = "scripted"))]
 pub mod scripted;
@@ -58,6 +59,7 @@ pub use flui_foundation::panic::FirstPanic;
 pub use main_thread::{MAX_POSTED_WORK, MainThreadRefused, PostedWork};
 pub use owner::{OwnerJob, OwnerPoster, OwnerRetired, OwnerScope, PendingCompletions};
 pub use registrar::{CapabilityRegistrar, Plugin, RegisteredProvider};
+pub use runtime_caches::{RuntimeCaches, RuntimeCachesCapability};
 pub use runtime_local::RuntimeLocals;
 pub use way_back::{ForwardToken, Reachable, WayBack};
 pub use window_lifetime::{WindowCloseWatch, WindowCloser, WindowLifetime};

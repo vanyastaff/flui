@@ -62,6 +62,8 @@ pub mod os;
 mod owner;
 #[cfg(target_os = "linux")]
 mod portal;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod program;
 mod providers;
 pub mod quick_actions;
 pub mod sandbox;

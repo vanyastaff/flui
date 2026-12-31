@@ -11,7 +11,7 @@ use flui_sdk::geometry::{Offset, Point, RRect, Rect, Size};
 use flui_sdk::painting::paint::Paint;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::typography::{TextLink, TextSpan, TextStyle};
-use flui_sdk::painting::{CustomPaintContext, CustomPainter};
+use flui_sdk::painting::{CustomPaintContext, CustomPainter, TextSizing};
 use flui_sdk::rendering::objects::StackFit;
 use flui_sdk::scheduler::PostFrameHandle;
 use flui_sdk::view::BoxedView;
@@ -25,13 +25,16 @@ use flui_sdk::widgets::{
     Positioned, RepaintBoundary, Semantics, SizedBox, Stack, Text, WheelScaleGate, ZoomIntent,
 };
 
-use crate::geo::GeoPoint;
+use crate::clusters::{BuildCluster, ClusterPins, MapCluster, MapClusters};
+use crate::geo::{GeoPoint, World};
 use crate::loader::Services;
 use crate::map::{Map, Seen};
 use crate::markers::{MapMarker, pins};
 use crate::rules::MapRules;
+use crate::shapes::{MapGeometry, MapShape, OverPainter};
 use crate::sheet::{Look, Next, Sheet, SheetMatrix, SheetPainter, WordsMatrix, WordsPainter};
 use crate::source::MapSource;
+use crate::words::CREDIT;
 
 /// How often at least the list is made while a tile comes in: at each frame of a run this long,
 /// which begins anew as long as one does.
@@ -45,6 +48,25 @@ pub struct MapTap {
     pub place: GeoPoint,
     /// Where it is in the view, from the top left.
     pub at: Offset<f64>,
+    world: World,
+    /// How wide the world is, in points.
+    side: f64,
+}
+
+impl MapTap {
+    /// Whether the tap is on `geometry`: inside one of its areas, or up to `within` points of the screen from a
+    /// line, a border or a dot. A finger wants some 20 points.
+    #[must_use]
+    pub fn is_on(&self, geometry: &MapGeometry, within: f64) -> bool {
+        geometry.is_at(self.world, within / self.side)
+    }
+
+    /// Which line or dot of `geometry` is nearest to the tap, up to `within` points of the screen away, by the
+    /// order they were given in. Lines without a place are not counted.
+    #[must_use]
+    pub fn nearest_of(&self, geometry: &MapGeometry, within: f64) -> Option<usize> {
+        geometry.nearest(self.world, within / self.side)
+    }
 }
 
 /// Shows a [`Map`] with the tiles of a [`MapSource`]: pictures of a [`TileSource`](crate::TileSource),
@@ -54,7 +76,8 @@ pub struct MapTap {
 /// the keys, the two controls in its corner and assistive technology zoom it. The words of the
 /// source are in its lower corner.
 ///
-/// A map says nothing to one who does not see it. What is on it that matters, a list beside it
+/// A map of shapes says the names that are written on it to who has it read, and one of pictures says nothing, as do
+/// the [shapes](MapView::shapes) of the application. What is on a map that matters, a list beside it
 /// has to say as well.
 #[derive(Clone, StatefulView)]
 pub struct MapView {
@@ -66,6 +89,8 @@ pub struct MapView {
     background: Option<Color>,
     has_words: bool,
     markers: Rc<[MapMarker]>,
+    shapes: Rc<[MapShape]>,
+    clusters: Option<(MapClusters, BuildCluster)>,
     on_tap: Option<ValueCallback<MapTap>>,
     on_link: Option<RefCallback<TextLink>>,
 }
@@ -92,6 +117,8 @@ impl MapView {
             background: None,
             has_words: true,
             markers: Rc::default(),
+            shapes: Rc::default(),
+            clusters: None,
             on_tap: None,
             on_link: None,
         }
@@ -118,6 +145,29 @@ impl MapView {
     #[must_use]
     pub fn markers(mut self, markers: impl IntoIterator<Item = MapMarker>) -> Self {
         self.markers = markers.into_iter().collect();
+        self
+    }
+
+    /// Draws `shapes` over the ground, a later one over an earlier, and under the names of streets and places.
+    /// Other colours and widths for the same geometry cost a paint, and send nothing of it to the GPU. They say
+    /// nothing to assistive technology.
+    #[must_use]
+    pub fn shapes(mut self, shapes: impl IntoIterator<Item = MapShape>) -> Self {
+        self.shapes = shapes.into_iter().collect();
+        self
+    }
+
+    /// Stands what `build` makes over each group of `clusters` that is in view, or near it. A tap on one is
+    /// the widget's own: it may [show](Map::show) the [bounds](MapCluster::bounds) of the group, or a list of its
+    /// [places](MapCluster::places) where no zoom of the source parts them.
+    #[must_use]
+    pub fn clusters<V: IntoView>(
+        mut self,
+        clusters: &MapClusters,
+        build: impl Fn(&MapCluster) -> V + 'static,
+    ) -> Self {
+        let build: BuildCluster = Rc::new(move |cluster| build(cluster).into_view().boxed());
+        self.clusters = Some((clusters.clone(), build));
         self
     }
 
@@ -260,6 +310,7 @@ impl ViewState<MapView> for MapViewState {
             post_frame: self.post_frame.clone(),
             ratio,
             is_still,
+            sizing: MediaQuery::text_sizing_of(ctx).unwrap_or_else(TextSizing::fixed),
         };
         let map = LayoutBuilder::new(move |_, constraints| laid.build(constraints.biggest()));
         // The words are a node beside the map's, which is one control of one value.
@@ -281,6 +332,7 @@ struct Laid {
     post_frame: Option<PostFrameHandle>,
     ratio: f64,
     is_still: bool,
+    sizing: TextSizing,
 }
 
 impl Laid {
@@ -323,9 +375,15 @@ impl Laid {
                     )
                     .boxed()
             });
+            let over = (!sheet.over.is_empty()).then(|| {
+                let sheet = Rc::clone(&sheet);
+                MatrixTransition::new(Rc::new(SheetMatrix(Rc::clone(&sheet))))
+                    .child(CustomPaint::new().painter(OverPainter { sheet }))
+                    .boxed()
+            });
             let ground = MatrixTransition::new(Rc::new(SheetMatrix(Rc::clone(&sheet))))
                 .child(CustomPaint::new().painter(SheetPainter { sheet }));
-            [Some(ground.boxed()), words]
+            [Some(ground.boxed()), over, words]
         });
         let picture: Vec<_> = picture.into_iter().flatten().flatten().collect();
         let style = view.source.style();
@@ -341,12 +399,15 @@ impl Laid {
                 GestureDetector::new()
                     .on_tap_up(move |ctx, tap| {
                         let at = tap.local_position;
-                        let place = rules.camera(scene.place()).to_world(at, size);
+                        let camera = rules.camera(scene.place());
+                        let place = camera.to_world(at, size);
                         on_tap(
                             ctx,
                             MapTap {
                                 place: GeoPoint::from(place),
                                 at,
+                                world: place,
+                                side: camera.zoom().side(),
                             },
                         );
                     })
@@ -356,10 +417,20 @@ impl Laid {
         };
         let alternatives = view.alternatives.clone().unwrap_or_else(controls);
         // Without a marker too: the first one that comes disturbs no gesture under way.
-        let pins = pins(&view.markers, map.scene().clone(), sheet, look);
+        let pins = pins(&view.markers, map.scene().clone(), sheet.clone(), look);
+        let clusters = view.clusters.as_ref().map(|(clusters, build)| ClusterPins {
+            clusters: clusters.clone(),
+            build: Rc::clone(build),
+            scene: map.scene().clone(),
+            sheet,
+            look,
+        });
+        // In a place of its own also where there are none: the markers over them keep theirs.
+        let clusters = clusters.map_or_else(|| SizedBox::shrink().boxed(), ViewExt::boxed);
+        let over = [clusters, pins];
         SceneGestures::new("MapView", map.scene().clone(), rules, alternatives, scene)
             .input(view.input)
-            .over(pins)
+            .over(Stack::new(over).fit(StackFit::Expand))
             .boxed()
     }
 
@@ -373,6 +444,8 @@ impl Laid {
             && shown.sheet.serves(&view.source, look.ratio)
         {
             shown.sheet.restyle(view.source.style());
+            shown.sheet.over.draw(&view.shapes);
+            shown.sheet.words.size_by(self.sizing.clone());
             shown.sheet.look(look);
             return Some(Rc::clone(&shown.sheet));
         }
@@ -408,6 +481,8 @@ impl Laid {
             }))
         };
         let follows = [follow(&*view.map.scene().animation()), follow(&self.clock)];
+        sheet.over.draw(&view.shapes);
+        sheet.words.size_by(self.sizing.clone());
         sheet.look(look);
         let old = self.sheet.replace(Some(Shown {
             sheet: Rc::clone(&sheet),
@@ -471,7 +546,7 @@ impl CustomPainter for Control {
 fn words(view: &MapView) -> BoxedView {
     let attribution = view.source.tiles().attribution();
     let style = TextStyle::default()
-        .with_font_size(11.0)
+        .with_font_size(CREDIT)
         .with_color(Color::rgb(0x20, 0x20, 0x20));
     let span = TextSpan::new(attribution.words()).with_style(style);
     let text = match (attribution.address(), view.on_link.clone()) {

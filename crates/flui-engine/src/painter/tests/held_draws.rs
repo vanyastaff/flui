@@ -35,7 +35,7 @@ pub(super) fn farthest(one: &[u8], other: &[u8]) -> (u8, usize, usize) {
 }
 
 /// How many pixels of one frame are more than `levels` away from the other's in some channel.
-fn pixels_apart(one: &[u8], other: &[u8], levels: u8) -> usize {
+pub(super) fn pixels_apart(one: &[u8], other: &[u8], levels: u8) -> usize {
     let away = |(a, b): (&u8, &u8)| a.abs_diff(*b) > levels;
     let pixels = one.chunks(4).zip(other.chunks(4));
     pixels.filter(|(a, b)| a.iter().zip(*b).any(away)).count()
@@ -477,7 +477,9 @@ fn a_draw_under_a_mask_keeps_its_scissor() {
         painter.restore();
     }
     painter.finish_current_segment();
-    painter.segment_pool.join_runs(&mut painter.draw_order);
+    painter
+        .segment_pool
+        .join_runs(&mut painter.draw_order, painter.size);
     let [DrawItem::Segment(segment)] = &painter.draw_order[..] else {
         panic!("one segment holds the three");
     };
@@ -518,7 +520,9 @@ fn a_draw_held_beside_one_its_clip_cuts_names_no_slot() {
         painter.draw_rect(area, &Paint::fill(Color::RED));
     }
     painter.finish_current_segment();
-    painter.segment_pool.join_runs(&mut painter.draw_order);
+    painter
+        .segment_pool
+        .join_runs(&mut painter.draw_order, painter.size);
     let [DrawItem::Segment(segment)] = &painter.draw_order[..] else {
         panic!("one segment holds the three");
     };
@@ -739,7 +743,9 @@ fn a_draw_names_the_one_of_two_shapes_that_cuts_it() {
             painter.draw_rect(area, &Paint::fill(Color::RED));
         }
         painter.finish_current_segment();
-        painter.segment_pool.join_runs(&mut painter.draw_order);
+        painter
+            .segment_pool
+            .join_runs(&mut painter.draw_order, painter.size);
         let [DrawItem::Segment(segment)] = &painter.draw_order[..] else {
             panic!("one segment holds them");
         };
@@ -808,7 +814,9 @@ fn a_path_under_two_shapes_takes_no_entry_of_the_table() {
     path.close();
     painter.draw_path(&path, &Paint::fill(Color::RED));
     painter.finish_current_segment();
-    painter.segment_pool.join_runs(&mut painter.draw_order);
+    painter
+        .segment_pool
+        .join_runs(&mut painter.draw_order, painter.size);
     let [DrawItem::Segment(segment)] = &painter.draw_order[..] else {
         panic!("one segment holds it");
     };

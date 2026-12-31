@@ -22,6 +22,16 @@ const BLANKS: usize = 4096;
 const AFTER_A_FAILURE: Duration = Duration::from_secs(5);
 const AFTER_TOO_MUCH: Duration = Duration::from_secs(30);
 const LONGEST_WAIT: Duration = Duration::from_mins(5);
+/// The most the maps of one source keep, in bytes, unless what they show takes more.
+pub(crate) const KEEPS: usize = if cfg!(any(
+    target_os = "android",
+    target_os = "ios",
+    target_arch = "wasm32"
+)) {
+    48 << 20
+} else {
+    192 << 20
+};
 
 /// Why a tile did not come.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +169,11 @@ impl Tiles {
         if self.here.len() >= TELLS {
             self.usual = self.usual.max(self.bytes / self.here.len());
         }
+    }
+
+    /// How much is here.
+    pub(crate) const fn bytes(&self) -> usize {
+        self.bytes
     }
 
     /// How many bytes a tile takes as a rule. It only grows: with a number that fell again, tiles would

@@ -60,7 +60,7 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
 
 ## Current state
 
-- **Three stacks.** `tools/desktop-mcp` drives any Windows app from outside: UIA, xcap, enigo,
+- **Three stacks.** `tools/desktop-mcp`, since deleted, drives any Windows app from outside: UIA, xcap, enigo,
   24 MCP tools, ADR-0080's errors. macOS is partial and Linux unsupported. The devtools agent
   (`crates/flui-devtools/src/agent`, ADR-0095 §3) serves one app's semantics from inside it
   (`windows`, `read`, `act`, `motion` over NDJSON on a named pipe or Unix socket). The xtask device
@@ -148,7 +148,7 @@ check is a `flui-driver` scenario with one report format and one exit-code rule.
   `partial`, `incidental`). For `os` input, `ran` means the app's input journal observed the
   injected event, not merely that the OS accepted it. A timed-out action is never retried
   automatically.
-- **R14.** OS input keeps desktop-mcp's safety rules: it requires a target window, re-checks
+- **R14.** OS input keeps its safety rules: it requires a target window, re-checks
   foreground and the window under the point before each event, refuses when physical input is
   held, refuses shell hotkeys, and releases everything it pressed, including on failure.
 - **R14a.** An OS-input run on the user's own desktop is announced before it takes input:

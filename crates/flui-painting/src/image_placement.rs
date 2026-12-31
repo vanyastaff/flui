@@ -11,12 +11,16 @@
 use flui_foundation::geometry::{Rect, Size};
 
 use crate::{
-    Alignment, BoxFit,
+    Alignment, AlignmentDirectional, AlignmentGeometry, BoxFit,
     canvas::Canvas,
     paint::{ColorFilter, Image, ImageRepeat, Paint},
 };
 
 /// How an image is placed into the rectangle it paints.
+///
+/// The alignment is of the type `A`. One that may follow the text direction is made physical by
+/// [`map_alignment`](Self::map_alignment); [`destination`](Self::destination) and
+/// [`paint`](Self::paint) exist with an [`Alignment`] alone.
 ///
 /// The two placements are separate variants because they do not combine: a
 /// centre slice always fills its rectangle, so a fit that crops or letterboxes
@@ -24,7 +28,7 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 #[derive(flui_foundation::inspect::Inspect)]
-pub enum ImagePlacement {
+pub enum ImagePlacement<A: Copy = Alignment> {
     /// Inscribe the image with `fit`, place it at `alignment` and optionally
     /// repeat it to cover the rest of the rectangle.
     Fitted {
@@ -33,7 +37,7 @@ pub enum ImagePlacement {
         /// Where the fitted image sits; on a cropping fit, also which part of
         /// the image stays visible.
         #[inspect(unit = fraction)]
-        alignment: Alignment,
+        alignment: A,
         /// Whether copies of the fitted image cover the rest of the rectangle.
         repeat: ImageRepeat,
     },
@@ -61,10 +65,10 @@ impl Default for ImagePlacement {
     }
 }
 
-impl ImagePlacement {
+impl<A: Copy> ImagePlacement<A> {
     /// A fitted, unrepeated placement.
     #[must_use]
-    pub const fn fitted(fit: BoxFit, alignment: Alignment) -> Self {
+    pub const fn fitted(fit: BoxFit, alignment: A) -> Self {
         Self::Fitted {
             fit,
             alignment,
@@ -72,6 +76,37 @@ impl ImagePlacement {
         }
     }
 
+    /// This placement with the alignment `of` gives for its own; a nine-slice has none.
+    #[must_use]
+    pub fn map_alignment<B: Copy>(self, of: impl FnOnce(A) -> B) -> ImagePlacement<B> {
+        match self {
+            Self::Fitted {
+                fit,
+                alignment,
+                repeat,
+            } => ImagePlacement::Fitted {
+                fit,
+                alignment: of(alignment),
+                repeat,
+            },
+            Self::Sliced { center } => ImagePlacement::Sliced { center },
+        }
+    }
+}
+
+impl From<ImagePlacement> for ImagePlacement<AlignmentGeometry> {
+    fn from(placement: ImagePlacement) -> Self {
+        placement.map_alignment(AlignmentGeometry::Absolute)
+    }
+}
+
+impl From<ImagePlacement<AlignmentDirectional>> for ImagePlacement<AlignmentGeometry> {
+    fn from(placement: ImagePlacement<AlignmentDirectional>) -> Self {
+        placement.map_alignment(AlignmentGeometry::Directional)
+    }
+}
+
+impl ImagePlacement {
     /// A nine-slice placement around `center`, in source pixels.
     #[must_use]
     pub const fn sliced(center: Rect<f64>) -> Self {

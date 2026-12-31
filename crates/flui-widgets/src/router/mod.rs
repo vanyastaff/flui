@@ -8,7 +8,7 @@
 //! stack with values (`push`, `replace`, `pop`) or with a location (`go`), and
 //! reads the location back.
 //!
-//! Consecutive values of one `#[nest]` variant with one printed prefix form a
+//! Consecutive values of one `#[nest]` variant with equal prefix parameters form a
 //! run, which the Router's navigator shows as one shell page; the [`Outlet`]
 //! the shell places shows the run's values on a navigator of its own
 //! (ADR-0443 §2).

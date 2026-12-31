@@ -16,8 +16,7 @@ makes other names meet. The words stand upright and keep their size while the gr
 `flui-map` choose and place them, so that none lies over another, none jumps, and a finger on the map costs no more than
 it does without them?
 
-In scope: names of places and streets in the tiles of a `VectorSource`. Out: icons, words of the application's own, words
-in the accessibility tree.
+In scope: names of places and streets in the tiles of a `VectorSource`. Out: words of the application's own.
 
 ## Decision drivers
 
@@ -67,6 +66,13 @@ colour is painted with the words that are there.
 **§5 The style.** The size goes by the zoom and one under 6 points writes nothing, so a city lets go of its name where the
 view is inside it. `MapLayer::as_large_as` names only what is large on the screen by its own area: tiles name each cistern.
 
+**§6 Who has it read, and who needs large text.** The names that stand are regions of the picture (ADR-0223), at most 64, those in the view first and of them those
+that were placed first, a street once: an assistive technology says one as a finger comes over it, and goes from one to the next. A place's icon and its name
+are one region, and an icon whose name had no room says it all the same. The words are as large as the person set text to be, up to
+twice what the style says: past that a view has room for a few. Which words are written goes by the style alone, so large text brings no name that was too
+small. Of a system that answers each size of text by itself, as Android does, one answer is taken, that for the size of the words of the source, and all words of the map
+grow as that one. Without an answer for that size, which any text laid out in it brings, they are as the style says.
+
 ### Consequences
 
 - Good, because names cross tiles, and no word is cut or said twice at a seam.
@@ -75,14 +81,14 @@ view is inside it. `MapLayer::as_large_as` names only what is large on the scree
 - Bad, because the words lag behind a quick zoom by up to 200 ms: they overlap for that long as streets come nearer.
 - Bad, because a street that crosses the edge of a tile is two lines, so a short one there may have room for its name on
   neither.
-- Bad, because the words of a map are not in the accessibility tree: a reader hears the map's value, not its streets.
-- Neutral, because a word keeps its size whatever size of text the person set.
+- Good, because the names are in the accessibility tree at their places, in the order of their importance.
+- Bad, because large text leaves room for fewer names.
 
 ### Confirmation
 
 - `crates/flui-map/tests/words.rs`: the places of names, which have room, a map that is turned and turned over, a pan of many
   words, a tile that comes late, another colour, the way round the world, the
-  next level, fading, a language, the size by the zoom.
+  next level, fading, a language, the size by the zoom and by the person, the names that are said.
 - `names.rs` and `cut.rs` of `flui-map`: the pieces of a street, the bounds, the edge of a tile.
 - Measured in a container without a GPU on real tiles of Paris in a view of 900 by 640 points, `flui-map` optimised: 171 names
   that may stand, 95 words placed in 1.0 ms; a frame that shapes 24 of them takes up to 1.9 ms.

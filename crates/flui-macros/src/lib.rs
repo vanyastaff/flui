@@ -468,7 +468,7 @@ pub fn derive_render_config(input: TokenStream) -> TokenStream {
 /// ```
 ///
 /// A `#[nest]` variant holds exactly one `Nested<C>` field, `C` a route type
-/// whose locations sit below the prefix, and a field per prefix parameter.
+/// whose locations sit below the prefix, and an `Eq` field per prefix parameter.
 /// The field is found by the last segment of its type, `Nested<…>`, since a
 /// macro sees spellings and not types: a type of the application's own named
 /// `Nested` reads as one. `to_path` prints the prefix and joins the child's

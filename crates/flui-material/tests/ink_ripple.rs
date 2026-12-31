@@ -11,21 +11,21 @@
 use std::time::Duration;
 
 use flui_material::{InkWell, RippleConfiguration, RippleScope, StateLayerAlpha, Theme, ThemeData};
-use flui_objects::RenderCustomPaint;
+use flui_objects::RenderInteractive;
 use flui_protocol::client::Connection as _;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{PointerButton, PointerDevice, STEP};
+use flui_rendering::layout::Mounted;
 use flui_sdk::animation::MotionOverride;
 use flui_sdk::geometry::{Point, Rect};
 use flui_sdk::painting::styling::Color;
 use flui_sdk::painting::{Alignment, DrawOp, TrackTime};
 use flui_sdk::platform::{MotionPreference, SystemPreferences};
-use flui_sdk::rendering::layout::Mounted;
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Align, GestureDetector, OverflowBox, Row, SizedBox, Text, WidgetState, WidgetStateProperty,
-    WidgetStatesController,
+    Align, ColoredBox, GestureDetector, OverflowBox, Row, SizedBox, Text, WidgetState,
+    WidgetStateProperty, WidgetStatesController,
 };
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec};
@@ -563,6 +563,39 @@ pub fn a_long_press_winning_the_arena_cancels_the_wave() {
     t.finish();
 }
 
+/// A press held on a well inside another well shows on the inner one, whose
+/// tap a release runs: one wave, and the outer well's states hold no press.
+/// Beside the inner well the outer one shows its own.
+pub fn a_press_shows_on_the_inner_of_two_wells() {
+    let (inner, outer) = (
+        WidgetStatesController::default(),
+        WidgetStatesController::default(),
+    );
+    let small = InkWell::new()
+        .states_controller(inner.clone())
+        .on_tap(|_| {})
+        .child(SizedBox::new(40.0, 20.0).child(Text::new("In")));
+    let mut t = mount(tinted(
+        InkWell::new()
+            .states_controller(outer.clone())
+            .on_tap(|_| {})
+            .child(SizedBox::new(WIDTH, HEIGHT).child(Align::new(Alignment::CENTER).child(small))),
+    ));
+    let pressed =
+        |states: &WidgetStatesController| states.value().contains_state(WidgetState::Pressed);
+    for (x, on_inner) in [(50.0, true), (10.0, false)] {
+        down(&mut t, x, 20.0);
+        t.pump_for(ms(150));
+        assert_eq!(pressed(&inner), on_inner, "the inner well at {x}");
+        assert_eq!(pressed(&outer), !on_inner, "the outer well at {x}");
+        let grown = waves(&mut t);
+        assert_eq!(grown.len(), 1, "one wave at {x}: {grown:?}");
+        lift(&mut t);
+        t.pump_for(ms(600));
+    }
+    t.finish();
+}
+
 /// The well shows the one contact its tap recognizer tracks: a second
 /// contact that lands while it is pending grows no wave, and the tracked one
 /// fades once it moves past the slop.
@@ -697,7 +730,7 @@ pub fn a_settled_well_detaches_its_painter() {
 pub fn a_hover_fades_with_no_frame_of_the_tree() {
     let mut t = mount(tinted(well()));
     let painted = |t: &mut Tester| {
-        let painters = (t.frame()).read_all::<Mounted<RenderCustomPaint>, bool>(|node| {
+        let painters = (t.frame()).read_all::<Mounted<RenderInteractive>, bool>(|node| {
             node.configuration().painter().is_some()
         });
         painters.into_iter().any(|(_, painted)| painted)
@@ -773,7 +806,7 @@ pub fn a_wave_grows_and_fades_with_no_frame_of_the_tree() {
 
     t.pump_for(ms(100));
     t.pump_for(ms(16));
-    let painters = (t.frame()).read_all::<Mounted<RenderCustomPaint>, bool>(|node| {
+    let painters = (t.frame()).read_all::<Mounted<RenderInteractive>, bool>(|node| {
         node.configuration().painter().is_some()
     });
     assert!(
@@ -801,9 +834,48 @@ pub fn a_slowed_clock_animates_the_wave_in_the_tree() {
     t.finish();
 }
 
+/// Ink over a child that paints its whole box is painted after it, and ink under it before it:
+/// the one is seen and the other is covered.
+///
+/// Red-check: leave the order out, and the ink lies under the photo.
+/// ```diff
+/// src/ink_well.rs
+/// -            node = node.drawing(Rc::new(painter), view.ink);
+/// +            node = node.drawing(Rc::new(painter), PaintOrder::UnderChild);
+/// ```
+pub fn ink_over_child_covers_a_photo() {
+    const PHOTO: Color = Color::BLUE;
+    for over in [false, true] {
+        let photo = ColoredBox::new(PHOTO).child(labelled());
+        let mut well = InkWell::new().child(photo).on_tap(|_| {});
+        if over {
+            well = well.ink_over_child();
+        }
+        let mut t = mount(tinted(well));
+        assert!(!attached(&mut t));
+        down(&mut t, 50.0, 20.0);
+        t.pump_for(ms(300));
+        assert_eq!(waves(&mut t).len(), 1);
+        let shown = t.frame().shown_commands();
+        let photo = (shown.iter())
+            .position(
+                |shown| matches!(&shown.command.op, DrawOp::Rect { paint, .. } if paint.color == PHOTO),
+            )
+            .expect("the photo");
+        let wave = (shown.iter())
+            .position(|shown| matches!(shown.command.op, DrawOp::Circle { .. }))
+            .expect("the wave");
+        assert_eq!(photo < wave, over, "photo at {photo}, wave at {wave}");
+        lift(&mut t);
+        t.pump_for(ms(400));
+        assert!(!attached(&mut t), "the painter came off");
+        t.finish();
+    }
+}
+
 /// Whether a painter is attached.
 fn attached(t: &mut Tester) -> bool {
-    let painters = (t.frame()).read_all::<Mounted<RenderCustomPaint>, bool>(|node| {
+    let painters = (t.frame()).read_all::<Mounted<RenderInteractive>, bool>(|node| {
         node.configuration().painter().is_some()
     });
     painters.into_iter().any(|(_, painted)| painted)

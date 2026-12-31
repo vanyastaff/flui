@@ -9,7 +9,7 @@
 
 use web_time::{Duration, Instant};
 
-use crate::device::request::{DeviceHealth, DeviceRequestId};
+use crate::device::request::{DEVICE_REQUEST_DEADLINE, DeviceHealth, DeviceRequestId};
 
 /// The first wait after a failed rebuild: about one frame at 60 Hz.
 pub(crate) const REBUILD_BASE: Duration = Duration::from_millis(16);
@@ -26,13 +26,6 @@ pub(crate) const REBUILD_ATTEMPTS_AT_CAP: u32 = 10;
 /// `REBUILD_BASE << 6` is past the cap, so the shift stops there and never
 /// overflows on a long streak.
 const SHIFT_CAP: u32 = 6;
-
-/// How long a device request may go unanswered before its attempt fails: a
-/// driver that hangs inside the request would otherwise hold the device lost
-/// with no attempt counted. Its worker is left to end on its own; the next
-/// attempt starts another. Past what a driver takes after a reset (hundreds
-/// of milliseconds), short of what a user waits for a frozen window.
-pub(crate) const DEVICE_REQUEST_DEADLINE: Duration = Duration::from_secs(5);
 
 /// What one failed rebuild left the streak at, for the executor to log once
 /// its state is committed.

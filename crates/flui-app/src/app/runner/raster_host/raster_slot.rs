@@ -421,12 +421,23 @@ impl RasterSlot {
     }
 
     /// The deadline this window's own frame serves, for its wake's dirty
-    /// gate: [`RasterHost::window_deadline`](super::RasterHost::window_deadline), which the loop also wakes for
-    /// while the window's frames run.
+    /// gate at `now`: [`RasterHost::frame_deadline`](super::RasterHost::frame_deadline),
+    /// and now when the device was given up, or is given up no longer, in
+    /// another window's frame: this one's runtime learns of it in its own.
     pub(crate) fn frame_deadline(&self) -> Option<Instant> {
         let address = self.address;
+        let gives_up = |health: DeviceHealth| matches!(health, DeviceHealth::GivenUp { .. });
         self.host
-            .try_read(|host| host.window_deadline(address))
+            .try_read(|host| {
+                let now = crate::app::runner::run_now();
+                let unheard = !self.renderer_dead
+                    && !host.executor_died()
+                    && gives_up(host.device_health()) != gives_up(self.device);
+                super::super::host::merge_wake_deadlines(
+                    unheard.then_some(now),
+                    host.frame_deadline(address, now),
+                )
+            })
             .flatten()
     }
 
@@ -438,7 +449,7 @@ impl RasterSlot {
     /// only do not come may be seen, and keeps what it shows (ADR-0507 §1).
     #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::app::runner) fn show_for(
-        &self,
+        &mut self,
         ui_runtime: &mut crate::app::ui_runtime::UiRuntime,
         action: WakeAction,
     ) {
@@ -455,14 +466,22 @@ impl RasterSlot {
     /// Tracks on their way in a window that hides are owed a frame
     /// ([`settle_picture`](Self::settle_picture)), which waits in `ui_runtime` until the window is
     /// seen: nothing else would ask for one then.
-    pub(crate) fn show(&self, ui_runtime: &mut crate::app::ui_runtime::UiRuntime, shown: bool) {
+    /// Its runtime hears here of a device another window's frames lost or regained, which its own
+    /// frame would tell it: until then it owes its surface none (ADR-0389).
+    pub(crate) fn show(&mut self, ui_runtime: &mut crate::app::ui_runtime::UiRuntime, shown: bool) {
         if shown {
             self.host
                 .set_visibility(self.address, SlotVisibility::Shown);
         } else {
             self.host
                 .set_visibility(self.address, SlotVisibility::Hidden);
-            self.settle_picture(ui_runtime).resume();
+            let mut first = self.settle_picture(ui_runtime);
+            first.contain(|| {
+                if self.settle_device(ui_runtime) {
+                    ui_runtime.mark_primary_needs_full_repaint();
+                }
+            });
+            first.resume();
         }
     }
 
@@ -503,9 +522,10 @@ impl RasterSlot {
     /// Run the window's frame at `now` through its slot and answer whether it
     /// presented.
     ///
-    /// Before the frame: a probe for a device to replace a given-up one,
-    /// when the application asked for it (a probe that answers none tells
-    /// the application the device is given up again), a surface the window is owed whose pace is due
+    /// Before the frame: the return of a given-up device moves on, on its clock, at an act
+    /// of the user or when the application asked (ADR-0602; a try the application
+    /// asked for that brings no device tells it
+    /// the device is given up again), a surface the window is owed whose pace is due
     /// ([`RasterHost::restore_due`](super::RasterHost::restore_due)), the colour of the display the window is
     /// on (`display`; a changed profile sets the surface up again, ADR-0256
     /// §6), the stripes its text takes (ADR-0528 §4), and a turn of the executor, which asks for a lost device that is
@@ -533,9 +553,12 @@ impl RasterSlot {
         let retry = self.device_retry_asked(ui_runtime);
         // A host already turning is asked again on the next wake: the
         // device stays given up and the runtime's request stands.
-        let before = self
-            .host
-            .try_with(|host| host.before_frame(address, now, wanted, retry));
+        let before = self.host.try_with(|host| {
+            if ui_runtime.take_primary_user_act() {
+                host.user_acted();
+            }
+            host.before_frame(address, now, wanted, retry)
+        });
         if let (
             Some(BeforeFrame {
                 retry_failed: true, ..
@@ -544,7 +567,7 @@ impl RasterSlot {
         ) = (before, self.device)
         {
             // The request is answered: the device is given up again, and
-            // the next frame probes nothing until the application asks.
+            // its frames are held for the next try.
             ui_runtime.note_primary_device_recovery(Some(
                 flui_runtime::frame_failure::DeviceRecovery::Abandoned { attempts },
             ));

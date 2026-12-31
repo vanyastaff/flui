@@ -1486,6 +1486,19 @@ impl GestureBinding {
         failure.finish();
     }
 
+    /// Refuse the contact of `pointer` that goes down over a picture its
+    /// presentation no longer follows (ADR-0602 §4): nothing of it, another
+    /// button pressed meanwhile included, reaches a target until a fresh Down
+    /// from the same device.
+    pub fn refuse_contact(&self, pointer: PointerSource) {
+        self.contacts.refuse_released(pointer);
+    }
+
+    /// The contact of `pointer` that [`Self::refuse_contact`] refused ended.
+    pub fn end_refused_contact(&self, pointer: PointerId) {
+        self.contacts.finish_refusal(pointer);
+    }
+
     /// Synthesize a terminal [`PointerEvent::Cancel`] for every pointer
     /// with an active contact sequence, delivered through the normal
     /// terminal path — recognizers observe a real Cancel (route dispatch,

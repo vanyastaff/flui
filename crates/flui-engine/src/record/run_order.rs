@@ -885,9 +885,9 @@ mod tests {
     ///
     /// Red-check: put the bound at 2^21.
     /// ```diff
-    /// src/record/cache/capture.rs
-    /// -        const NEAR: f32 = (1_u32 << 20) as f32;
-    /// +        const NEAR: f32 = (1_u32 << 21) as f32;
+    /// src/record/pixel_shift.rs
+    /// -pub(crate) const NEAR: f32 = (1_u32 << 20) as f32;
+    /// +pub(crate) const NEAR: f32 = (1_u32 << 21) as f32;
     /// ```
     ///
     /// Red-check: leave the move out of the bound.

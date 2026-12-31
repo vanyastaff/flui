@@ -129,6 +129,19 @@ where
         })
     }
 
+    /// From now on the system answers each size of text by itself, as Android does, and answers it at the size
+    /// that was asked for ([`HeadlessHost::script_text_sizing`]): text whose size nobody has the answer of waits.
+    ///
+    /// # Panics
+    ///
+    /// When it was called before, or when the test has ended.
+    #[track_caller]
+    pub fn answer_each_text_size(&mut self) -> &mut Self {
+        self.report("platform.answer_each_text_size", |host| {
+            let _ = host.script_text_sizing(host.primary_window());
+        })
+    }
+
     /// A face that comes while the application runs: the one in `bytes` is added to those text is
     /// shaped with ([`HeadlessHost::register_font`]).
     ///

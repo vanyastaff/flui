@@ -249,6 +249,19 @@ jobs:
             || { echo "::error::a model named here is no test of widgets_it"; exit 1; }
 
       # After a red step above too: a finding in one model does not hide this one.
+      - name: The model of the tabs of Material, 64 times its cases
+        if: ${{ !cancelled() }}
+        env:
+          FLUI_CASES_TIMES: 64
+        run: |
+          set -euo pipefail
+          cargo test --locked -p flui-material --test material_it -- --exact \
+            tabs_model::the_tabs_and_their_pages_are_where_the_model_says \
+            2>&1 | tee "$RUNNER_TEMP/tabs.log"
+          grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/tabs.log" \
+            || { echo "::error::a model named here is no test of material_it"; exit 1; }
+
+      # After a red step above too: a finding in one model does not hide this one.
       - name: The models of the composition ledger and of the focus tree, 64 times their cases
         if: ${{ !cancelled() }}
         env:

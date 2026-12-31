@@ -307,7 +307,8 @@ fn tracks_that_could_not_be_drawn_move_on_with_the_next_frame() {
 /// of a hidden slot with none in the executor, and the box stands on its way.
 /// ```diff
 /// src/app/runner/raster_host/raster_slot.rs
-/// -            self.settle_picture(ui_runtime).resume();
+/// -            let mut first = self.settle_picture(ui_runtime);
+/// +            let mut first = flui_foundation::panic::FirstPanic::new();
 /// ```
 /// ```diff
 /// /crates/flui-engine/src/executor/tracks.rs
@@ -352,7 +353,7 @@ fn a_slide_in_a_window_that_hid_goes_on_once_it_is_seen() {
 /// ```
 #[test]
 fn a_window_whose_frames_do_not_come_keeps_its_slot_shown() {
-    let (mut ui_runtime, slot, _slots) = window_sliding();
+    let (mut ui_runtime, mut slot, _slots) = window_sliding();
     let shown = |slot: &RasterSlot| {
         let read = |host: &super::RasterHost| {
             let placed = host.placed.as_ref().expect("the window has a slot");

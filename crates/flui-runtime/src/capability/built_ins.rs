@@ -10,6 +10,7 @@ use flui_platform::TargetPlatform;
 use flui_platform::assets::AssetBundleCapability;
 use flui_platform::capability::{
     Capability, CapabilityProvider, CapabilityRegistrar, HostBridge, Plugin,
+    RuntimeCachesCapability,
 };
 use flui_platform::http::HttpCapability;
 use flui_view::background::BackgroundCapability;
@@ -19,7 +20,7 @@ use super::{CapabilityConflict, CapabilityRegistry};
 
 /// The providers a host ships for an application in one window system.
 ///
-/// The clipboard, the background lanes, the storage, the application's
+/// The clipboard, the background lanes, the storage, the caches of each UI runtime (ADR-0633), the application's
 /// assets (ADR-0384) and, with the `images` feature, each UI runtime's image
 /// cache (ADR-0387) are in every window system; the primary selection only
 /// where the window system has one (X11's and Wayland's, so Linux's, never a
@@ -34,7 +35,7 @@ pub struct BuiltIns {
 
 impl BuiltIns {
     /// The providers every window system has: `clipboard`, `background`,
-    /// `storage` and `assets`, in `windows`, and with the `images` feature
+    /// `storage` and `assets`, in `windows`, the caches of each UI runtime, and with the `images` feature
     /// the image cache each UI runtime keeps.
     #[must_use]
     pub fn new(
@@ -49,6 +50,7 @@ impl BuiltIns {
         registrar.provide::<BackgroundCapability>(background);
         registrar.provide::<StorageCapability>(storage);
         registrar.provide::<AssetBundleCapability>(assets);
+        registrar.provide::<RuntimeCachesCapability>(RuntimeCachesCapability::of_runtime);
         #[cfg(feature = "images")]
         registrar.provide::<flui_assets::ImageCacheCapability>(
             flui_assets::ImageCacheCapability::per_runtime,

@@ -286,6 +286,7 @@ mod uri_list {
 
     /// The local path a `file:` URI names in `style`, or `None` for any other
     /// URI, a `file:` URI with no absolute path, a malformed percent escape, a
+    /// NUL,
     /// path that is not UTF-8, and, in the POSIX style, a remote host.
     /// Windows: `file:///C:/a` reads as `C:\a`, `file://host/share/a` as
     /// `\\host\share\a`, `file:///a` as `\a`. POSIX: `file:///a` (and
@@ -300,12 +301,17 @@ mod uri_list {
             Some(after) => after.split_at(after.find('/').unwrap_or(after.len())),
             None => ("", rest),
         };
-        let decoded = String::from_utf8(percent_decoded(path)?).ok()?;
+        let text = |part| {
+            let text = String::from_utf8(percent_decoded(part)?).ok()?;
+            // A NUL ends a name on every system, so what follows it would be a name of its own.
+            (!text.contains('\0')).then_some(text)
+        };
+        let decoded = text(path)?;
         let remote = !host.is_empty() && !host.eq_ignore_ascii_case("localhost");
         match style {
             #[cfg(any(windows, test, feature = "testing"))]
             PathStyle::Windows if remote => {
-                let host = String::from_utf8(percent_decoded(host)?).ok()?;
+                let host = text(host)?;
                 Some(format!(r"\\{host}{}", decoded.replace('/', "\\")).into())
             }
             #[cfg(any(windows, test, feature = "testing"))]

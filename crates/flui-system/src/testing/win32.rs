@@ -87,6 +87,8 @@ pub(crate) struct FakeShell {
     pub(crate) dangerous: bool,
     pub(crate) hold_error: Option<i32>,
     pub(crate) executed: CrossThreadMutex<Vec<String>>,
+    /// The paths it was asked to reveal or trash.
+    pub(crate) paths: CrossThreadMutex<Vec<PathBuf>>,
     pub(crate) trashed: Result<Trashed, i32>,
 }
 
@@ -99,6 +101,7 @@ impl FakeShell {
             dangerous: false,
             hold_error: None,
             executed: CrossThreadMutex::new(Vec::new()),
+            paths: CrossThreadMutex::default(),
             trashed: Ok(Trashed::Done),
         }
     }
@@ -132,11 +135,13 @@ impl ShellSystem for FakeShell {
         Ok(())
     }
 
-    fn reveal(&self, _: &Path) -> Result<(), i32> {
+    fn reveal(&self, path: &Path) -> Result<(), i32> {
+        self.paths.lock().push(path.to_path_buf());
         Ok(())
     }
 
-    fn trash(&self, _: &Path, _: Option<Owner>) -> Result<Trashed, i32> {
+    fn trash(&self, path: &Path, _: Option<Owner>) -> Result<Trashed, i32> {
+        self.paths.lock().push(path.to_path_buf());
         self.trashed
     }
 }

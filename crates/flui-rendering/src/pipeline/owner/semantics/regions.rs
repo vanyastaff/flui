@@ -15,6 +15,7 @@ use super::BuiltSemanticsNode;
 use super::kept::{KeptSubtrees, SubtreeRecord};
 use super::laid_out::Arrangement;
 use super::marks::{MarkedPaths, Standing};
+use super::runs::Runs;
 use super::text_runs::TextRunIdentities;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -90,12 +91,16 @@ pub(super) struct AssemblyRegions<'f> {
     pub(super) standing: Standing<'f>,
     /// How the nodes a layout went through that say nothing of themselves held their children.
     pub(super) arranged: FrameVec<'f, (RenderId, Arrangement)>,
+    /// The runs this pass took or made of the children of the nodes it walked.
+    pub(super) runs: FrameVec<'f, (RenderId, Runs)>,
     /// How many render nodes this pass described.
     pub(super) described: usize,
     /// The pass kept a subtree it has to see into, or one whose nodes are gone: it walks again.
     pub(super) kept_too_much: bool,
     /// How many children this pass took from the last one.
     pub(super) kept_subtrees: usize,
+    /// How many of them it took in runs.
+    pub(super) kept_in_runs: usize,
     pub(super) callbacks: AssemblyCallbacks,
 }
 
@@ -120,9 +125,11 @@ impl<'f> AssemblyRegions<'f> {
             staged: Vec::new_in(built),
             standing: Standing::new(built),
             arranged: Vec::new_in(built),
+            runs: Vec::new_in(built),
             described: 0,
             kept_too_much: false,
             kept_subtrees: 0,
+            kept_in_runs: 0,
             callbacks: AssemblyCallbacks::default(),
         }
     }
@@ -137,9 +144,11 @@ impl<'f> AssemblyRegions<'f> {
         self.staged.clear();
         self.standing.clear();
         self.arranged.clear();
+        self.runs.clear();
         self.described = 0;
         self.kept_too_much = false;
         self.kept_subtrees = 0;
+        self.kept_in_runs = 0;
     }
 
     /// Drops the records staged from the `since`th on that list the node of `source`.
