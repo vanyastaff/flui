@@ -199,6 +199,15 @@ impl Rig {
 ///
 /// Red-check: put `prepare_textures` ahead of the window `open` in
 /// `GpuContext::prepare_frame` and both rows present.
+/// ```diff
+/// src/gpu_context/refusal.rs
+/// -        let window = self.domain.frame_errors().open();
+/// +        let early = self.prepare_textures(slot, size);
+/// +        let window = self.domain.frame_errors().open();
+/// @@
+/// -            let wrote = self.prepare_textures(slot, size);
+/// +            let wrote = early;
+/// ```
 #[test]
 fn an_upload_the_device_refuses_fails_its_frame_on_each_path() {
     let mut rig = Rig::new();
@@ -232,8 +241,17 @@ fn an_upload_the_device_refuses_fails_its_frame_on_each_path() {
 /// an upload can: a window frame's setup runs under the same error window
 /// as its uploads, so the frame fails with the refusal before it draws.
 ///
-/// Red-check: take the painter in `GpuContext::draw_slot` after
-/// `prepare_frame` returns, outside its window, and the frame presents.
+/// Red-check: divert the painter setup's errors out of the window of
+/// `GpuContext::prepare_frame`, as a setup taken outside it would raise them, and
+/// the frame presents.
+/// ```diff
+/// src/gpu_context/refusal.rs
+/// -                let painter = this.take_painter(format, size);
+/// +                let errors = std::sync::Arc::clone(this.domain.frame_errors());
+/// +                let diverted = errors.divert();
+/// +                let painter = this.take_painter(format, size);
+/// +                let _ = diverted.close();
+/// ```
 #[test]
 fn a_painter_setup_the_device_refuses_fails_the_window_frame() {
     let mut rig = Rig::new();
@@ -286,9 +304,9 @@ fn an_upload_that_runs_out_of_memory_settles_as_out_of_memory() {
 /// frame on each path. The painter goes with its texture cache, and the
 /// next frame uploads the image again and presents.
 ///
-/// Red-check: raise the fault from a thread of its own in
-/// `TextureCache::upload_ktx2_texture`, as an upload made off the frame's
-/// thread or outside its window would, and both rows present.
+/// The fault is raised inside `TextureCache::upload_ktx2_texture`: an upload
+/// made off the frame's thread, or outside its window, would leave the window
+/// without it and both rows would present.
 #[test]
 fn a_decoded_ktx2_upload_the_device_refuses_fails_its_frame_on_each_path() {
     use flui_painting::paint::Ktx2Format;
@@ -340,6 +358,15 @@ fn a_decoded_ktx2_upload_the_device_refuses_fails_its_frame_on_each_path() {
 ///
 /// Red-check: leave the blitter in place in `GpuContext::after_fault` and the next frame builds
 /// nothing; keep a build that raised an error in `BuiltOnce::get_or_build` and it does the same.
+/// ```diff
+/// src/gpu_context/refusal.rs
+/// -        self.blit = None;
+/// ```
+/// ```diff
+/// src/device/built_once.rs
+/// -        if frame_errors::raised_on_this_thread() == raised {
+/// +        if true {
+/// ```
 #[test]
 fn a_presentation_pipeline_the_device_refused_does_not_outlive_its_frame() {
     const BLIT: &str = "Intermediate Blit Pipeline";
@@ -375,6 +402,11 @@ fn a_presentation_pipeline_the_device_refused_does_not_outlive_its_frame() {
 ///
 /// Red-check: forget the table in `GpuContext::after_fault` for every device and the frame
 /// builds its pipelines again.
+/// ```diff
+/// src/gpu_context/refusal.rs
+/// -        if self.domain.uses_error_scopes() {
+/// +        if true {
+/// ```
 #[test]
 fn a_fault_of_a_native_frame_leaves_the_built_pipelines() {
     let mut rig = Rig::new();
@@ -397,7 +429,12 @@ fn a_fault_of_a_native_frame_leaves_the_built_pipelines() {
 /// panicked first, that panic is the one resumed.
 ///
 /// Red-check: resume `caught` in place of `GpuContext::resume_refused` in
-/// `draw_slot` and the rows whose frame returned its fault take none.
+/// `draw_once` and the rows whose frame returned its fault take none.
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -            self.resume_refused(caught, fault);
+/// +            caught.resume();
+/// ```
 #[test]
 fn a_fault_read_before_a_panic_in_its_cleanup_is_kept() {
     const CLEANUP: &str = "injected panic dropping a torn painter";
@@ -432,6 +469,11 @@ fn a_fault_read_before_a_panic_in_its_cleanup_is_kept() {
 /// Red-check: drop `after_unwound_fault` from the unwound branch of
 /// `GpuContext::prepare_frame` and the textures of both paths stay on the
 /// device.
+/// ```diff
+/// src/gpu_context/refusal.rs
+///              window.close_unwound();
+/// -            self.after_unwound_fault(slot, &mut caught);
+/// ```
 #[test]
 fn an_upload_that_panics_after_its_refusal_lets_the_textures_go() {
     let mut rig = Rig::new();
@@ -457,8 +499,24 @@ fn an_upload_that_panics_after_its_refusal_lets_the_textures_go() {
 /// is unchanged, repaints the whole window with a new painter.
 ///
 /// Red-check: put the painter back after `Error::Gpu` in
-/// `GpuContext::draw_slot` and it keeps its recordings; present after the
-/// fault in `WindowSlot::draw_lent` and the window announces the frame.
+/// `GpuContext::draw_once` and it keeps its recordings; announce the present of a
+/// frame that failed in `WindowSlot::draw_lent` and the window shows it.
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -            self.reset_faulted_painter(slot, painter, &mut caught, fault);
+/// +            self.painter = Some(painter);
+/// ```
+/// ```diff
+/// src/surface/slot/draw.rs
+///                  clock: &mut *draw.clock,
+///              },
+/// -        )?;
+/// +        )
+/// +        .inspect_err(|_| {
+/// +            self.target
+/// +                .pre_present_notify(frame, swap_chain_statistics(held.surface(), 0));
+/// +        })?;
+/// ```
 #[test]
 fn a_faulted_window_frame_is_neither_presented_nor_committed() {
     let (mut context, slot, shown, refused) =
@@ -521,6 +579,12 @@ fn a_faulted_window_frame_is_neither_presented_nor_committed() {
 ///
 /// Red-check: have `RefusedCalls::of` install its own handler through
 /// `on_uncaptured_error` and the window keeps no fault.
+/// ```diff
+/// src/testing/windows.rs
+/// -        let _earlier = errors.take_log();
+/// +        domain.device().on_uncaptured_error(Arc::new(|_: wgpu::Error| {}));
+/// +        let _earlier = errors.take_log();
+/// ```
 #[test]
 fn refused_calls_read_the_window_log_and_keep_the_frame_errors_writer() {
     let (context, _slot, _shown, refused) =
@@ -625,6 +689,18 @@ fn deferred_error_scopes_deliver_late_fault_and_reset_retained_damage() {
 /// Red-check: leave out the `forget` call or `order_again` in `GpuContext::after_fault` and
 /// no pipeline is built after the fault; keep the old warm-up, whose orders were given, and the
 /// same.
+/// ```diff
+/// src/gpu_context/refusal.rs
+/// -            self.domain.pipeline_table().forget();
+/// ```
+/// ```diff
+/// src/gpu_context/refusal.rs
+/// -            self.order_again();
+/// ```
+/// ```diff
+/// src/gpu_context/refusal.rs
+/// -            self.warmup = None;
+/// ```
 #[test]
 fn a_fault_a_browser_reports_late_has_every_pipeline_built_anew() {
     let mut rig = Rig::new();

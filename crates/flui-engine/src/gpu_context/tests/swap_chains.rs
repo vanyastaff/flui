@@ -22,6 +22,11 @@ use crate::{
 ///
 /// Red-check: let `WindowSlot::attach` skip the support check and the
 /// attach answers `Ok`.
+/// ```diff
+/// src/surface/slot.rs
+/// -        presentable(gpu, &surface.lease)?;
+///          let layers = surface.layers(gpu.adapter);
+/// ```
 #[test]
 fn a_window_its_adapter_cannot_present_to_is_refused_at_attach() {
     use std::sync::Arc;
@@ -67,6 +72,14 @@ fn a_window_its_adapter_cannot_present_to_is_refused_at_attach() {
 /// Red-check: keep the count in `HeldChain::replaced_by` and the second present
 /// of the first frame counts one, and so does the frame after the resize; count
 /// no present and every frame says 0.
+/// ```diff
+/// src/surface/configuration.rs
+/// -        self.presents = 0;
+/// ```
+/// ```diff
+/// src/surface/slot/draw.rs
+/// -        chain.presents = chain.presents.saturating_add(1);
+/// ```
 #[cfg(not(windows))]
 #[test]
 fn each_swap_chain_counts_its_presents_from_none() {
@@ -115,6 +128,39 @@ fn each_swap_chain_counts_its_presents_from_none() {
 /// after `pre_present_notify` and each chain is counted one present late; tell it
 /// of the latency with the next present alone, and it never hears of the change
 /// taken back.
+/// ```diff
+/// src/surface/slot/draw.rs
+/// -        if chain.presents == 0 {
+/// +        if true {
+/// ```
+/// ```diff
+/// src/surface/slot/draw.rs
+/// -        if chain.presents == 0 {
+/// -            tell_host(
+/// -                &*self.target,
+/// -                surface,
+/// -                self.latency,
+/// -                chain.config.present_mode,
+/// -                self.lease.host_waits(),
+/// -            );
+/// -        }
+///          self.target
+///              .pre_present_notify(frame, swap_chain_statistics(surface, chain.presents));
+/// +        if chain.presents == 0 {
+/// +            tell_host(
+/// +                &*self.target,
+/// +                surface,
+/// +                self.latency,
+/// +                chain.config.present_mode,
+/// +                self.lease.host_waits(),
+/// +            );
+/// +        }
+/// ```
+/// ```diff
+/// src/surface/slot.rs
+/// -        if let Some(surface) = self.lease.surface().map(HeldSurface::surface) {
+/// +        if let Some(surface) = None::<&wgpu::Surface<'static>> {
+/// ```
 #[test]
 fn each_swap_chain_is_told_of_before_its_first_present() {
     use crate::executor::RasterBackend as _;
@@ -182,8 +228,13 @@ fn each_swap_chain_is_told_of_before_its_first_present() {
 /// released and draws nothing until its owner restores one made with the
 /// probe's factory (ADR-0305 §8).
 ///
-/// Red-check: keep the window surfaces in `GpuContext::adopt` and the
+/// Red-check: keep the window surfaces in `GpuContext::leave_instance` and the
 /// frame acquires from the old instance's surface (here, a timeout).
+/// ```diff
+/// src/gpu_context/rebuild.rs
+/// -                window.release();
+/// +                let _ = window;
+/// ```
 #[test]
 fn adopting_a_probed_device_drops_every_window_surface() {
     use std::sync::Arc;
@@ -249,6 +300,12 @@ fn adopting_a_probed_device_drops_every_window_surface() {
 ///
 /// Red-check: write the new size into the slot before the configure, and
 /// the slot reports the size the surface never took.
+/// ```diff
+/// src/surface/slot.rs
+/// +        self.size = Some(size);
+///          if let Some(chain) = chain {
+///              let mut config = configured.chain.config.clone();
+/// ```
 #[test]
 fn a_resize_whose_configure_panics_leaves_the_old_size() {
     use std::sync::Arc;
@@ -289,8 +346,14 @@ fn a_resize_whose_configure_panics_leaves_the_old_size() {
 /// the pixels shown, so the next frame of an unchanged scene repaints in
 /// full instead of skipping.
 ///
-/// Red-check: drop the `surface_changed` from `WindowSlot::set_frame_latency`
-/// and the unchanged frame is skipped.
+/// Red-check: drop the `surface_changed` from `WindowSlot::commit` and the
+/// unchanged frame after a latency change is skipped.
+/// ```diff
+/// src/surface/slot.rs
+///              configured.owed_configures.configured();
+///          }
+/// -        self.frame.surface_changed();
+/// ```
 #[test]
 fn a_latency_change_repaints_the_next_frame() {
     use std::sync::Arc;
@@ -319,7 +382,17 @@ fn a_latency_change_repaints_the_next_frame() {
 /// configures for the display reported by then.
 ///
 /// Red-check: let `WindowSlot::set_display_color` store the display
-/// without configuring, and the slot keeps granting `Hdr`.
+/// without configuring, and the slot never takes up the display's range.
+/// ```diff
+/// src/surface/slot.rs
+///                  configured.color.set_display(Some(display));
+///                  return Ok(());
+///              }
+///          }
+/// -        self.configure(gpu)
+/// +        let _ = gpu;
+/// +        Ok(())
+/// ```
 #[test]
 fn a_slot_moved_to_an_sdr_display_reconfigures_for_its_range() {
     use std::sync::Arc;
@@ -433,6 +506,16 @@ fn a_slot_moved_to_an_sdr_display_reconfigures_for_its_range() {
 /// and both frames sample for headroom 1; drop `self.frame.surface_changed()`
 /// from the colour configure in `surface/slot.rs` and the frame owing nothing
 /// is skipped.
+/// ```diff
+/// src/surface/present.rs
+/// -        self.painter.sample_images_for(self.output.headroom());
+/// ```
+/// ```diff
+/// src/surface/slot.rs
+///              owed_configures: OwedConfigures::on(gpu.adapter.get_info().backend),
+///          });
+/// -        self.frame.surface_changed();
+/// ```
 #[test]
 fn a_change_of_headroom_drops_the_slots_copies() {
     use std::sync::Arc;

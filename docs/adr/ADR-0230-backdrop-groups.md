@@ -8,6 +8,11 @@
   goes before the draws recorded since the pane before it where it meets none of them.
 - **Revised:** 2026-12-30: panes in no group share a backdrop where nothing they read was drawn since, and the
   runs of one capture blur in the same passes.
+- **Revised:** 2026-12-30: a display list that meets no pane before it is recorded beneath them.
+- **Revised:** 2026-12-30: panes a mask cuts are drawn beneath a segment too, and the quad of a pane applies the
+  colour matrix that ends its filter.
+- **Revised:** 2026-12-31: the runs of one capture share their passes whatever their filter, a pane of colour matrices
+  alone has none, and the quad applies all the matrices that end a filter.
 - **Related:** ADR-0115 (image source regions)
 
 ## Context
@@ -44,9 +49,9 @@ the device may cut short, one that repeats it, whose period is what the
 frame reads, a program, which reads the box of its content, and a resample. So does a pane whose
 shared frame a texture of the device would cut short.
 
-Runs of one capture that are a blur each, and lie too far apart to be one run, blur in the same passes: each pass
-writes a sheet with a tile for every run, as those of blurred pictures do (ADR-0429 §4,
-`FrameGraphBuilder::blurred_runs`). Two bars and the page between them take the passes of one bar. What the runs copy is
+Runs of one capture that lie too far apart to be one run, or whose filters are unlike, share their passes: each pass
+writes a sheet with a tile for every run, as those of filtered pictures do (ADR-0429 §4,
+`FrameGraphBuilder::runs_of_a_sheet`). Two bars and the page between them take the passes of one bar. What the runs copy is
 held until the first of the passes, so as many share as copy no more texels together than the attachment has, and the
 rest run their chains one after another as before.
 
@@ -61,8 +66,12 @@ copied its part from again.
 A pane is a quad of the segment recorded after it, drawn beneath its other draws in the same pass
 (`SealedSegment::show_beneath`, called by the lowering), and not a pass of its own: a pass loads and
 stores its whole attachment, which on a GPU that renders by tiles costs more than the pane. Its quad
-is the pixels whose centres it holds, in either pass, so four samples cover it as one does. It keeps
-a pass where a mask cuts it, it is mixed by another mode than `SrcOver`, the segment's table of clips
+is the pixels whose centres it holds, in either pass, so four samples cover it as one does. Panes a mask
+cuts stand beneath too, each run of one mask in a draw of its own. The colour matrices that end the filter of
+a pane mixed by `SrcOver`, and turn no transparent pixel into a visible one, are applied by the quad,
+which reads each texel once, and not by passes before it. Matrices that are the whole filter are applied so even if they
+colour transparency, since such a pane covers its shape and no more: its quad reads the copy. A pane keeps
+a pass where it is mixed by another mode than `SrcOver`, the segment's table of clips
 has no room for its shape, no segment follows it in its layer, or it ends a rect of a partial frame,
 since the next rect is drawn in a pass that may hold none of its pixels. A pane that captures reads
 what the panes before it drew, so those stay in passes before its copy.
@@ -89,6 +98,16 @@ between them, a layer or a segment sealed for another reason, ends the walk. Two
 its own. Under an image filter the layer may reach past the target, and what is drawn out there is not compared. In any
 open layer the group the application gave another pane is not taken: a layer that composites nothing puts its panes
 into the list around it, where that group may already have an older backdrop.
+
+What lies between two panes need not part them. A display list that shares no pixel with what the panes before it read
+or write, nor with a draw of the segment on them, looks the same beneath them, so it is recorded there, at the end of
+the segment they stand on (`FramePainter::go_beneath`), and the next pane follows them directly: a feed of pictures
+with a frosted button on each copies one page with every picture on it, where each button copied a page of its own.
+The pixels of a list are its damage extent (ADR-0545 §3) and two more on each side, since a stroke thinner than a pixel is
+drawn a pixel wide, its corners cut to reach no farther than that. A list keeps its place where its extent says too
+little: under a map that turns, and in a layer that is filtered. So it does after a pane of a group the application gave,
+since a later pane of the group shows the page without what was drawn after the first; where the blur of a pane reaches
+it; and after more than 32 panes in a row, so that a long feed copies the page once for as many.
 
 Rejected: a pass held open from one segment to the next, since a segment uploads its instances by
 commands no pass may hold; and moving the draws of a later segment into an earlier one after

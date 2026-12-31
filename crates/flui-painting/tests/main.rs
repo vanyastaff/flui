@@ -18,6 +18,10 @@
     clippy::disallowed_methods,
     reason = "test code catches a panic to assert on it (ADR-0303 §5)"
 )]
+#[path = "along_a_line.rs"]
+mod along_a_line;
+#[path = "area_mesh.rs"]
+mod area_mesh;
 #[path = "caret_contract.rs"]
 mod caret_contract;
 
@@ -351,6 +355,16 @@ mod compile_fail;
 mod damage_extent;
 #[path = "decoration_unit.rs"]
 mod decoration_unit;
+#[path = "dictionary_lines.rs"]
+mod dictionary_lines;
+#[path = "flutter_text_corpus.rs"]
+mod flutter_text_corpus;
+
+/// A text breaks into the lines Flutter breaks it into, and its carets and points lie as there.
+#[test]
+fn every_text_of_the_corpus_breaks_and_stands_as_in_flutter() {
+    flutter_text_corpus::every_text_of_the_corpus_breaks_and_stands_as_in_flutter();
+}
 #[path = "font_assets.rs"]
 mod font_assets;
 #[path = "font_registration.rs"]
@@ -362,12 +376,16 @@ mod foreign_image;
 #[global_allocator]
 static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
     flui_foundation::testing::heap::CountingAllocator;
+#[path = "glass_lens.rs"]
+mod glass_lens;
 #[path = "golden_store.rs"]
 mod golden_store;
 #[path = "host_faces_oracle.rs"]
 mod host_faces_oracle;
 #[path = "hue_lerp.rs"]
 mod hue_lerp;
+#[path = "hyphenation.rs"]
+mod hyphenation;
 #[path = "image_decode.rs"]
 mod image_decode;
 #[path = "image_gain_map.rs"]
@@ -382,6 +400,8 @@ mod image_placement;
 mod image_profile;
 #[path = "ktx2_decode.rs"]
 mod ktx2_decode;
+#[path = "line_mesh.rs"]
+mod line_mesh;
 #[path = "logical_anchors.rs"]
 mod logical_anchors;
 #[path = "long_text.rs"]
@@ -406,22 +426,40 @@ mod recording;
 mod rich_text_example;
 #[path = "scene3d_animations.rs"]
 mod scene3d_animations;
+#[path = "scene3d_bent_rays.rs"]
+mod scene3d_bent_rays;
 #[path = "scene3d_contract.rs"]
 mod scene3d_contract;
 #[path = "scene3d_cutout_rays.rs"]
 mod scene3d_cutout_rays;
 #[path = "scene3d_environment_map.rs"]
 mod scene3d_environment_map;
+#[path = "scene3d_glb_draco.rs"]
+mod scene3d_glb_draco;
 #[path = "scene3d_glb_layout.rs"]
 mod scene3d_glb_layout;
 #[path = "scene3d_glb_lights.rs"]
 mod scene3d_glb_lights;
 #[path = "scene3d_glb_maps.rs"]
 mod scene3d_glb_maps;
+#[path = "scene3d_glb_packed.rs"]
+mod scene3d_glb_packed;
+#[path = "scene3d_glb_quantized.rs"]
+mod scene3d_glb_quantized;
+#[path = "scene3d_gltf_files.rs"]
+mod scene3d_gltf_files;
+#[path = "scene3d_mesh_tree.rs"]
+mod scene3d_mesh_tree;
 #[path = "scene3d_morph_targets.rs"]
 mod scene3d_morph_targets;
+#[path = "scene3d_poses.rs"]
+mod scene3d_poses;
+#[path = "scene3d_second_uvs.rs"]
+mod scene3d_second_uvs;
 #[path = "scene3d_skins.rs"]
 mod scene3d_skins;
+#[path = "scene3d_vertex_colors.rs"]
+mod scene3d_vertex_colors;
 
 #[test]
 fn scene3d_contract() {
@@ -486,6 +524,8 @@ mod shape_cache;
 mod shapes_contract;
 #[path = "shared_text.rs"]
 mod shared_text;
+#[path = "side_steps.rs"]
+mod side_steps;
 #[path = "skip_ink.rs"]
 mod skip_ink;
 #[path = "soft_hyphen.rs"]
@@ -510,6 +550,10 @@ fn text_memory_contract() {
     run_cases(
         "text_memory",
         &[
+            (
+                "a_caret_places_every_line_in_a_few_blocks",
+                tm::a_caret_places_every_line_in_a_few_blocks,
+            ),
             (
                 "a_label_holds_what_its_line_shows",
                 tm::a_label_holds_what_its_line_shows,
@@ -646,6 +690,10 @@ fn text_overflow_contract() {
             (
                 "the_ellipsis_is_painted_as_the_root_is",
                 to::the_ellipsis_is_painted_as_the_root_is,
+            ),
+            (
+                "what_is_drawn_behind_hanging_space_is_measured",
+                to::what_is_drawn_behind_hanging_space_is_measured,
             ),
             (
                 "a_box_keeps_the_lines_it_is_high_for",
@@ -836,6 +884,14 @@ fn text_rewrap_contract() {
                 tr::any_text_dragged_lays_out_what_a_fresh_one_does,
             ),
             (
+                "a_text_taken_to_another_box_is_what_a_fresh_one_is",
+                tr::a_text_taken_to_another_box_is_what_a_fresh_one_is,
+            ),
+            (
+                "an_ellipsis_that_hides_nothing_changes_nothing",
+                tr::an_ellipsis_that_hides_nothing_changes_nothing,
+            ),
+            (
                 "a_paragraph_nobody_reads_is_laid_out_by_addition",
                 tr::a_paragraph_nobody_reads_is_laid_out_by_addition,
             ),
@@ -870,6 +926,18 @@ fn text_rewrap_contract() {
             (
                 "a_measure_collects_no_glyph",
                 tr::a_measure_collects_no_glyph,
+            ),
+            (
+                "an_end_two_pieces_from_a_kerned_letter_is_asked_of_parley",
+                tr::an_end_two_pieces_from_a_kerned_letter_is_asked_of_parley,
+            ),
+            (
+                "a_measure_of_a_gradient_copies_no_layout",
+                tr::a_measure_of_a_gradient_copies_no_layout,
+            ),
+            (
+                "a_measure_places_no_line_for_what_is_beside_its_glyphs",
+                tr::a_measure_places_no_line_for_what_is_beside_its_glyphs,
             ),
             (
                 "a_recolour_before_the_first_drawing_is_drawn",
@@ -1567,6 +1635,10 @@ fn recording_contract() {
                 recording::a_count_a_shadow_may_not_be_in_is_told_of,
             ),
             (
+                "a_count_of_what_is_beside_glyphs_is_told_of",
+                recording::a_count_of_what_is_beside_glyphs_is_told_of,
+            ),
+            (
                 "a_buffer_handed_to_a_measure_leaves_its_extent",
                 recording::a_buffer_handed_to_a_measure_leaves_its_extent,
             ),
@@ -1955,6 +2027,30 @@ fn decoration_contract() {
                 decoration_unit::hidden_uniform_circle_borders_do_not_paint,
             ),
             (
+                "a_long_broken_side_is_drawn_in_parts",
+                decoration_unit::a_long_broken_side_is_drawn_in_parts,
+            ),
+            (
+                "a_broken_border_needs_room_for_its_sides",
+                decoration_unit::a_broken_border_needs_room_for_its_sides,
+            ),
+            (
+                "a_broken_border_is_a_line_in_the_middle_of_its_band",
+                decoration_unit::a_broken_border_is_a_line_in_the_middle_of_its_band,
+            ),
+            (
+                "a_broken_side_keeps_its_style_until_half_way",
+                decoration_unit::a_broken_side_keeps_its_style_until_half_way,
+            ),
+            (
+                "a_border_is_drawn_in_its_gradient",
+                decoration_unit::a_border_is_drawn_in_its_gradient,
+            ),
+            (
+                "the_gradient_of_a_border_blends_with_a_colour",
+                decoration_unit::the_gradient_of_a_border_blends_with_a_colour,
+            ),
+            (
                 "hidden_table_borders_do_not_paint",
                 decoration_unit::hidden_table_borders_do_not_paint,
             ),
@@ -2072,6 +2168,7 @@ fn text_contract() {
         "text",
         &[
             ("exact_profiles_reach_every_measurement_and_painted_run", text_layout_pipeline::exact_profiles_reach_every_measurement_and_painted_run),
+            ("a_limit_holds_every_kind_of_sizing_to_its_factor", text_layout_pipeline::a_limit_holds_every_kind_of_sizing_to_its_factor),
             ("exact_frontier_is_complete_and_does_not_publish_stale_geometry", text_layout_pipeline::exact_frontier_is_complete_and_does_not_publish_stale_geometry),
             ("captured_answers_reach_retained_clones_without_reshaping_old_geometry", text_layout_pipeline::captured_answers_reach_retained_clones_without_reshaping_old_geometry),
             ("captured_live_geometry_rejects_conflicts_after_warm_eviction", text_layout_pipeline::captured_live_geometry_rejects_conflicts_after_warm_eviction),
@@ -2986,6 +3083,10 @@ fn text_language_contract() {
                 "a_painter_is_set_a_language",
                 tl::a_painter_is_set_a_language,
             ),
+            (
+                "a_measurement_gives_a_text_its_language",
+                tl::a_measurement_gives_a_text_its_language,
+            ),
             #[cfg(feature = "serde")]
             (
                 "a_style_is_written_with_its_language",
@@ -3182,3 +3283,5 @@ fn text_indent_contract() {
         ],
     );
 }
+#[path = "word_break.rs"]
+mod word_break;

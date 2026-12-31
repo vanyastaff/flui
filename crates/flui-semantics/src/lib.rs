@@ -93,7 +93,7 @@ pub use agent::{
 pub use announce::{AnnounceError, Announcements, Announcer};
 pub use applicability::RoleAttribute;
 pub use assistive_focus::{AssistiveFocus, AssistiveFocusChange};
-pub use audit::MinimumTarget;
+pub use audit::{GestureClaim, MinimumTarget};
 pub use collection::{
     CellPosition, SemanticsCollection, SemanticsCollectionKind, SemanticsCollectionOrigin,
     SemanticsIndexOrigin, SetSize, SortDirection, TableShape,
@@ -119,8 +119,8 @@ pub use relation::{SemanticsAnchor, SemanticsRelation};
 pub use role::{LiveSetting, SemanticsRole, Urgency};
 pub use states::{AutoComplete, Current, HasPopup, Invalid, States, Toggled};
 pub use text_content::{
-    MAX_RUN_CHARACTERS, TextContent, TextRun, TextRunError, TextRunParts, TextRunPosition,
-    TextRunSelection,
+    MAX_RUN_CHARACTERS, PlacedTextBlock, PlacedTextRun, TextBlock, TextContent, TextRun,
+    TextRunError, TextRunParts, TextRunPosition, TextRunSelection,
 };
 pub use tree::{RefusedEdit, SemanticsTree};
 

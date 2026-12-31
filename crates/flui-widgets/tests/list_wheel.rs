@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use crate::common::{LaidOut, lay_out, tight};
+use crate::common::in_window;
 use flui_animation::{MotionOverride, SharedCurve, curves};
 use flui_foundation::geometry::{Axis, Size};
 use flui_foundation::{TextDirection, ValueKey, ViewKey as _};
@@ -661,7 +661,7 @@ fn a_wheel_builds_what_is_in_sight() {
         .shape(WheelShape::default())
         .controller(ListWheelController::with_initial_item(500_000)),
     );
-    let built = built.borrow();
+    let built = built.borrow().clone();
     assert!(built.len() <= 10, "{built:?}");
     assert!(built.contains(&500_000));
     t.finish();
@@ -933,7 +933,7 @@ fn a_wheel_pulled_past_its_last_item_stays_on_it_when_more_follow() {
 
 #[test]
 fn a_looping_wheel_of_three_items_announces_each_copy_as_its_item() {
-    let mut laid = lay_out(
+    let mut t = in_window(
         ListWheelScrollView::builder(3, ITEM, |index| {
             Semantics::new()
                 .container(true)
@@ -941,12 +941,12 @@ fn a_looping_wheel_of_three_items_announces_each_copy_as_its_item() {
                 .child(SizedBox::new(100.0, ITEM))
         })
         .looping(true),
-        tight(VIEW, VIEW),
+        VIEW as u32,
+        VIEW as u32,
     );
-    laid.enable_semantics();
-    laid.tick();
-    laid.tick();
-    let tree = laid.a11y_tree().expect("semantics are enabled");
+    t.pump();
+    t.pump();
+    let tree = t.platform().accessibility_tree();
     let mut announced = [0; 3];
     for node in tree.nodes() {
         let Some(item) = node.label().and_then(|label| label.strip_prefix("item ")) else {
@@ -958,6 +958,7 @@ fn a_looping_wheel_of_three_items_announces_each_copy_as_its_item() {
         announced[item] += 1;
     }
     assert!(announced.iter().all(|&copies| copies >= 2), "{announced:?}");
+    t.finish();
 }
 
 #[test]
@@ -983,8 +984,8 @@ fn home_in_a_notch_past_the_seam_goes_to_the_turn_the_notch_goes_to() {
 const TARGET: &str = "the target";
 
 /// A wheel of 60 on `controller` whose item `target` alone is named, under semantics.
-fn named_target(controller: &ListWheelController, target: usize, looping: bool) -> LaidOut {
-    let mut laid = lay_out(
+fn named_target(controller: &ListWheelController, target: usize, looping: bool) -> Tester {
+    let mut t = in_window(
         ListWheelScrollView::builder(60, ITEM, move |index| {
             let item = Semantics::new()
                 .container(true)
@@ -997,22 +998,22 @@ fn named_target(controller: &ListWheelController, target: usize, looping: bool) 
         })
         .controller(controller.clone())
         .looping(looping),
-        tight(VIEW, VIEW),
+        VIEW as u32,
+        VIEW as u32,
     );
-    laid.enable_semantics();
-    laid.pump();
-    laid
+    t.pump();
+    t
 }
 
-fn ask(laid: &mut LaidOut, target: NodeId, action: Action, data: Option<ActionData>) {
-    let did = laid.invoke_semantics_action(ActionRequest {
+fn ask(t: &mut Tester, target: NodeId, action: Action, data: Option<ActionData>) {
+    let did = t.platform().accessibility_action(ActionRequest {
         action,
         target_tree: TreeId::ROOT,
         target_node: target,
         data,
     });
     assert_eq!(did.expect("it is offered"), ActionOutcome::Performed);
-    laid.pump_for(LONG);
+    t.pump_for(LONG);
 }
 
 /// Asks the item `target` of a wheel on `controller` into view, as assistive technology does.
@@ -1107,9 +1108,9 @@ fn focus_on_a_cut_off_wheel_item_centres_it() {
 fn a_wheel_publishes_its_item_and_a_looping_one_no_pixel_position() {
     for looping in [false, true] {
         let controller = ListWheelController::with_initial_item(10);
-        let mut laid = named_target(&controller, 12, looping);
-        let numbers = |laid: &LaidOut| {
-            let tree = laid.a11y_tree().expect("semantics are on");
+        let mut t = named_target(&controller, 12, looping);
+        let numbers = |t: &mut Tester| {
+            let tree = t.platform().accessibility_tree();
             let slider = tree.find(Role::Slider).expect("the position").raw();
             [
                 slider.numeric_value(),
@@ -1119,11 +1120,11 @@ fn a_wheel_publishes_its_item_and_a_looping_one_no_pixel_position() {
             ]
         };
         assert_eq!(
-            numbers(&laid),
+            numbers(&mut t),
             [Some(10.0), Some(0.0), Some(59.0), Some(1.0)]
         );
 
-        let tree = laid.a11y_tree().expect("semantics are on");
+        let tree = t.platform().accessibility_tree();
         let slider = tree.find(Role::Slider).expect("the position").id();
         let view = tree.find(Role::ScrollView).expect("the viewport").raw();
         assert_eq!(view.scroll_y(), (!looping).then_some(10.0 * ITEM));
@@ -1134,46 +1135,49 @@ fn a_wheel_publishes_its_item_and_a_looping_one_no_pixel_position() {
             "a place on the run is none in the content"
         );
 
-        ask(&mut laid, slider, Action::Increment, None);
+        ask(&mut t, slider, Action::Increment, None);
         assert_eq!(controller.selected_item(), Some(11));
         let to = Some(ActionData::NumericValue(58.0));
-        ask(&mut laid, slider, Action::SetValue, to);
+        ask(&mut t, slider, Action::SetValue, to);
         assert_eq!(controller.selected_item(), Some(58));
-        assert_eq!(numbers(&laid)[0], Some(58.0));
+        assert_eq!(numbers(&mut t)[0], Some(58.0));
 
         // At its last item a loop goes on.
-        ask(&mut laid, slider, Action::Increment, None);
-        let tree = laid.a11y_tree().expect("semantics are on");
+        ask(&mut t, slider, Action::Increment, None);
+        let tree = t.platform().accessibility_tree();
         let last = tree.find(Role::Slider).expect("the position");
         assert_eq!(controller.selected_item(), Some(59));
         assert_eq!(last.supports_action(Action::Increment), looping);
+        t.finish();
     }
 }
 
 #[test]
 fn an_assistive_reveal_judges_an_item_where_the_wheel_is_now() {
     let controller = ListWheelController::with_initial_item(10);
-    let mut laid = named_target(&controller, 8, false);
-    let tree = laid.a11y_tree().expect("semantics are on");
+    let mut t = named_target(&controller, 8, false);
+    let tree = t.platform().accessibility_tree();
     let node = tree.find_by_label(TARGET).expect("it is announced").id();
     // The item showed whole in what was published last, and does no longer.
     controller.jump_to_item(14).expect("no build is running");
-    ask(&mut laid, node, Action::ScrollIntoView, None);
+    ask(&mut t, node, Action::ScrollIntoView, None);
     assert_eq!(controller.selected_item(), Some(8));
+    t.finish();
 }
 
 #[test]
 fn an_empty_wheel_has_no_numeric_position() {
-    let mut laid = lay_out(
+    let mut t = in_window(
         ListWheelScrollView::builder(0, ITEM, named),
-        tight(VIEW, VIEW),
+        VIEW as u32,
+        VIEW as u32,
     );
-    laid.enable_semantics();
-    laid.pump();
-    let tree = laid.a11y_tree().expect("semantics are on");
+    t.pump();
+    let tree = t.platform().accessibility_tree();
     let slider = tree.find(Role::Slider).expect("the position");
     assert_eq!(slider.raw().numeric_value(), None);
     assert!(!slider.supports_action(Action::SetValue));
+    t.finish();
 }
 
 #[test]
@@ -1216,4 +1220,5 @@ fn tab_stops_at_each_wheel_and_the_arrows_turn_the_one_it_stops_at() {
     t.semantics_action(&named("Hours"), ActionName::Focus);
     t.pump();
     t.expect(&named("Hours"), matcher::focused());
+    t.finish();
 }

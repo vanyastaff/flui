@@ -393,7 +393,8 @@ impl MountedScroll {
     pub(super) fn assert_marker(&self) {
         let cells = painted_cells(&self.laid);
         assert_eq!(cells.len(), 1, "one painted scroll marker");
-        let expected = Rect::from_ltwh(0.0, 500.0 - self.pixels(), 10.0, 10.0);
+        // A scroll position is drawn on a whole pixel (ADR-0425).
+        let expected = Rect::from_ltwh(0.0, 500.0 - self.pixels().round(), 10.0, 10.0);
         assert_eq!(
             cells[0].bounds, expected,
             "controller position reaches committed paint"

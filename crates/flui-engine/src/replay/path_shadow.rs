@@ -6,8 +6,8 @@
 //! and the second along the other or, where the blur leans, along a line across
 //! both, into a premultiplied white tile, and a quad shows the tile tinted by the
 //! shadow's colour at the shadow's offset, under the clip and scissor the shadow
-//! was recorded with: one of the segment around it, or a composite of its own. The
-//! tiles of the shadows one segment shows lie side by side in a sheet and take
+//! was recorded with, one of the segment around it. The tiles of the shadows
+//! one segment shows lie side by side in a sheet and take
 //! the three passes together ([`shadow_sheet`](crate::record::shadow_sheet)). The mask, the first
 //! blur and the white sheet are transients of the frame graph, which the lowering
 //! declared before replay: they alias with every other offscreen stage of the
@@ -24,10 +24,9 @@ use std::ops::Range;
 use bytemuck::{Pod, Zeroable};
 use flui_painting::paint::BlurStyle;
 
-use super::{GpuReplay, ReplayContext, composite::GroupCompositeSpec};
+use super::{GpuReplay, ReplayContext};
 use crate::{
     device::{
-        RenderTarget,
         encoder::{CountedPass, FrameEncoder},
         pipeline_descriptor::{PipelineDescriptor, Stage},
         pipeline_device::PipelineDevice,
@@ -41,7 +40,7 @@ use crate::{
     },
     pixel_space::TexelRect,
     record::{
-        command_ir::{DrawItem, PathShadowOp, Silhouette},
+        command_ir::{DrawItem, GroupClip, PathShadowOp, Silhouette},
         path_cache::PathCache,
         path_tiles::TileVertex,
         shadow_sheet::SheetTile,
@@ -486,23 +485,21 @@ fn cast_by<'a>(items: &'a [DrawItem], placed: &SheetTile) -> &'a PathShadowOp {
 
 impl GpuReplay {
     /// Replays the shadow `op`, the first of `items`, and those of `items` that share its passes: the
-    /// masks and blurs of their tiles, into the textures the frame graph bound to the op's stage, and
-    /// the tinted composite onto `target`, unless a segment shows it. One whose passes an earlier shadow
-    /// drew has its failure to report alone.
+    /// masks and blurs of their tiles, into the textures the frame graph bound to the op's stage. One
+    /// whose passes an earlier shadow drew has its failure to report alone.
     pub(super) fn replay_path_shadows(
         &mut self,
         op: &PathShadowOp,
         items: &[DrawItem],
         ctx: &mut ReplayContext<'_>,
-        target: RenderTarget<'_>,
     ) -> Result<()> {
         if let Some(error) = op.record_error.clone() {
             return Err(error.into_error());
         }
-        if op
-            .shown_as
-            .is_some_and(|shown| shown.content != shown.sheet)
-        {
+        let Some(shown) = op.shown_as else {
+            return Err(GroupClip::refusal(op.clip.as_ref()));
+        };
+        if shown.content != shown.sheet {
             return Ok(());
         }
         let mut instances = std::mem::take(&mut self.shadow_instances);
@@ -510,40 +507,7 @@ impl GpuReplay {
         instances.masks.clear();
         instances.blurs.clear();
         self.shadow_instances = instances;
-        drawn?;
-
-        if op.shown_as.is_some() {
-            return Ok(());
-        }
-        let graph = ctx.replay_resources.frame_graph();
-        let attachment = (self.attachment_origin, ctx.viewport_size);
-        let (&[placed], &[sheet]) = graph.path_shadows(op.stage, attachment) else {
-            return Ok(());
-        };
-        let shadow = graph.target(sheet.steps[2]);
-        let holds = placed.shown_as(&placed.tile, sheet.size);
-        let [red, green, blue, alpha] = op.color;
-        self.composite_group_texture(
-            &shadow.view,
-            GroupCompositeSpec {
-                bounds: placed.tile.output,
-                uv: holds.uv(placed.tile.output),
-                foreground_sampling: if holds.is_reduced() {
-                    wgpu::FilterMode::Linear
-                } else {
-                    wgpu::FilterMode::Nearest
-                },
-                opacity: alpha,
-                tint: [red, green, blue],
-                mode: op.blend_mode,
-                clip: op.clip.as_ref(),
-                scissor: op.scissor,
-                foreground_is_coverage: true,
-                never_clamps: false,
-            },
-            ctx,
-            target,
-        )
+        drawn
     }
 
     /// Draws the tiles of the shadows lowered with `op`, the first of `items`.

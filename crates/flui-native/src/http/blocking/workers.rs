@@ -34,10 +34,13 @@ pub(super) const IDLE: Duration = Duration::from_secs(10);
 /// origin when it answers one.
 pub(super) type Job = Box<dyn FnOnce(&Place<'_>) -> Option<Moved> + Send>;
 
-/// A job a redirect sends to another origin, where it waits for a place.
+/// A job that goes on at another origin, or at the disk, where it waits for a
+/// place.
 pub(super) struct Moved {
     pub(super) origin: Arc<str>,
     pub(super) job: Job,
+    /// Whether somebody waits for it: the others go behind.
+    pub(super) is_awaited: bool,
 }
 
 /// A job's place at its origin.
@@ -66,7 +69,9 @@ impl Place<'_> {
 ///
 /// A thread that looks for a job takes it from the origin with the fewest
 /// under way, among those that wait the one that waits longest, so an origin
-/// with many requests keeps no other waiting.
+/// with many requests keeps no other waiting. A job that nobody waits for goes
+/// when no thread could take another. The disk, where the kept answers lie, is
+/// one origin more, with the same places (ADR-0612 §3).
 pub(super) struct Workers {
     /// How long a thread waits for a job: [`IDLE`], less in a test.
     idle_for: Duration,
@@ -104,6 +109,8 @@ struct Origin {
     taken: usize,
     /// The jobs that wait, each with its turn.
     waiting: VecDeque<(u64, Job)>,
+    /// Those that nobody waits for, which go when none of the others is left.
+    behind: VecDeque<(u64, Job)>,
     /// Whether the last answer came over a connection that carries many.
     multiplexes: bool,
 }
@@ -112,13 +119,24 @@ impl Origin {
     /// How many jobs that wait could start in the origin's sure places, and
     /// how many more in shared ones.
     fn startable(&self) -> (usize, usize) {
-        let sure = self.waiting.len().min(SURE.saturating_sub(self.taken));
+        let waiting = self.waiting.len() + self.behind.len();
+        let sure = waiting.min(SURE.saturating_sub(self.taken));
         let shared = if self.multiplexes {
-            (self.waiting.len() - sure).min(MULTIPLEXED.saturating_sub(self.taken + sure))
+            (waiting - sure).min(MULTIPLEXED.saturating_sub(self.taken + sure))
         } else {
             0
         };
         (sure, shared)
+    }
+
+    /// Whether the next job is one that nobody waits for, and its turn.
+    fn next(&self) -> Option<(bool, u64)> {
+        let awaited = self.waiting.front().map(|(turn, _)| (false, *turn));
+        awaited.or_else(|| self.behind.front().map(|(turn, _)| (true, *turn)))
+    }
+
+    fn is_done_with(&self) -> bool {
+        self.taken == 0 && self.waiting.is_empty() && self.behind.is_empty()
     }
 }
 
@@ -133,19 +151,23 @@ impl State {
         sure + shared.min(SHARED - self.shared)
     }
 
-    /// Has `job` wait for a place at `origin`.
-    fn wait(&mut self, origin: &str, job: Job) {
+    /// Has `job` wait for a place at `origin`, behind the others if it is not
+    /// awaited.
+    fn wait(&mut self, origin: &str, job: Job, is_awaited: bool) {
         let turn = self.turn;
         self.turn += 1;
-        if let Some(entry) = self.origins.get_mut(origin) {
-            entry.waiting.push_back((turn, job));
-            return;
+        if !self.origins.contains_key(origin) {
+            self.origins.insert(Arc::from(origin), Origin::default());
         }
-        let entry = Origin {
-            waiting: VecDeque::from([(turn, job)]),
-            ..Origin::default()
+        let Some(entry) = self.origins.get_mut(origin) else {
+            return;
         };
-        self.origins.insert(Arc::from(origin), entry);
+        let queue = if is_awaited {
+            &mut entry.waiting
+        } else {
+            &mut entry.behind
+        };
+        queue.push_back((turn, job));
     }
 
     /// The job to start next, and its origin, whose place it takes.
@@ -159,13 +181,13 @@ impl State {
                 sure > 0 || (shares && shared > 0)
             })
             .filter_map(|(origin, entry)| {
-                let (turn, _) = entry.waiting.front()?;
-                Some((origin, (entry.taken, *turn)))
+                let (is_behind, turn) = entry.next()?;
+                Some((origin, (is_behind, entry.taken, turn)))
             })
             .min_by_key(|(_, order)| *order)?;
         let origin = Arc::clone(origin);
         let entry = self.origins.get_mut(&origin)?;
-        let (_, job) = entry.waiting.pop_front()?;
+        let (_, job) = (entry.waiting.pop_front()).or_else(|| entry.behind.pop_front())?;
         entry.taken += 1;
         if entry.taken > SURE {
             self.shared += 1;
@@ -182,7 +204,7 @@ impl State {
             self.shared -= 1;
         }
         entry.taken -= 1;
-        if entry.taken == 0 && entry.waiting.is_empty() {
+        if entry.is_done_with() {
             self.origins.remove(origin);
         }
     }
@@ -191,7 +213,7 @@ impl State {
     fn take_back(&mut self, origin: &str) -> Option<Job> {
         let entry = self.origins.get_mut(origin)?;
         let (_, job) = entry.waiting.pop_back()?;
-        if entry.taken == 0 && entry.waiting.is_empty() {
+        if entry.is_done_with() {
             self.origins.remove(origin);
         }
         Some(job)
@@ -216,7 +238,7 @@ impl Workers {
     /// [`HttpError::Host`] when no thread runs and none can start.
     pub(super) fn run(self: &Arc<Self>, origin: &str, job: Job) -> Result<(), HttpError> {
         let mut state = self.state.lock();
-        state.wait(origin, job);
+        state.wait(origin, job, true);
         match self.staff(&mut state, 0) {
             // The threads there are get to it.
             Err(error) if state.threads == 0 => {
@@ -316,8 +338,8 @@ impl Workers {
             });
             state = self.state.lock();
             state.leave(&origin);
-            if let Some(Moved { origin, job }) = moved {
-                state.wait(&origin, job);
+            if let Some(moved) = moved {
+                state.wait(&moved.origin, moved.job, moved.is_awaited);
             }
             // This thread takes one of the jobs that can start now; one it
             // cannot start a thread for waits for the next that is free.

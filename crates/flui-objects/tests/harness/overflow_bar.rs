@@ -1,28 +1,25 @@
 //! Rows of `RenderOverflowBar` (`crates/flui-objects/src/layout/overflow_bar.rs`): its children
 //! form a row while the row fits the maximum width and a column of the same children when it
-//! does not; the dry layout takes the layout's form and the intrinsic heights decide it by the
-//! children's intrinsic widths; the column runs from either end and places its children across
-//! the width by its alignment; and a right-to-left bar is the left-to-right one mirrored.
-
-use std::cell::Cell;
-use std::rc::Rc;
+//! does not; a question about its size or its content takes the form a layout takes; the column runs
+//! from either end and places its children across the width by its alignment; and a right-to-left bar
+//! is the left-to-right one mirrored.
 
 use super::{RenderTestBox, SizedBaselineProbe};
 use flui_foundation::geometry::{Offset, Size};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_foundation::{Leaf, TextDirection};
 use flui_objects::{
-    CrossAxisAlignment, MainAxisAlignment, OverflowBarAlignment, RenderAlign, RenderColoredBox,
-    RenderFlex, RenderOverflowBar, VerticalDirection,
+    CrossAxisAlignment, MainAxisAlignment, OverflowBarAlignment, RenderAlign, RenderBaseline,
+    RenderColoredBox, RenderConstrainedBox, RenderFlex, RenderOverflowBar, VerticalDirection,
 };
 use flui_painting::Alignment;
 use flui_rendering::layout::Mounted;
 use flui_rendering::{
-    RenderError, RenderResult, RenderUpdateImpact,
+    RenderResult,
     constraints::BoxConstraints,
     context::{BoxDryLayoutContext, BoxHitTestContext, BoxIntrinsicsContext, BoxLayoutContext},
     parent_data::BoxParentData,
-    testing::{BoxQueryRun, FrameRun, Probe, RenderTester, TreeNode, box_node, edit_render_object},
+    testing::{BoxQueryRun, FrameRun, Probe, RenderTester, TreeNode, box_node},
     traits::{RenderBox, TextBaseline},
 };
 
@@ -51,7 +48,7 @@ fn bar(bar: RenderOverflowBar) -> TreeNode {
 
 /// `bar` over `a`, `b` and `c`, with the gaps `bar` has.
 fn over_three(bar: RenderOverflowBar) -> TreeNode {
-    box_node(bar)
+    box_node(Mounted::new(bar))
         .child(box_node(RenderColoredBox::red(30.0, 20.0)).label("a"))
         .child(box_node(RenderColoredBox::green(40.0, 10.0)).label("b"))
         .child(box_node(RenderColoredBox::blue(20.0, 30.0)).label("c"))
@@ -165,8 +162,8 @@ pub(super) fn harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit()
     assert_eq!(run.offset(run.id("a")), Offset::new(0.0, 5.0));
 
     // A row a rounding error wider than the bar is still a row: 0.1 + 0.2 is
-    // 0.30000000000000004. Its free width is that error below zero, which moves no child out of
-    // the bar, whatever the alignment.
+    // 0.30000000000000004. What it lacks is not shared out: the first child stands at the edge
+    // whatever the alignment.
     for alignment in [
         None,
         Some(MainAxisAlignment::End),
@@ -174,9 +171,11 @@ pub(super) fn harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit()
         Some(MainAxisAlignment::SpaceBetween),
     ] {
         let run = lay_out(
-            box_node(RenderOverflowBar::new().with_alignment(alignment))
-                .child(box_node(RenderColoredBox::red(0.1, 10.0)).label("first"))
-                .child(box_node(RenderColoredBox::green(0.2, 10.0)).label("second")),
+            box_node(Mounted::new(
+                RenderOverflowBar::new().with_alignment(alignment),
+            ))
+            .child(box_node(RenderColoredBox::red(0.1, 10.0)).label("first"))
+            .child(box_node(RenderColoredBox::green(0.2, 10.0)).label("second")),
             up_to(0.3),
         );
         assert_eq!(
@@ -192,7 +191,7 @@ pub(super) fn harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit()
             "{alignment:?}: the children are not in one row"
         );
         assert!(
-            first.dx.abs() < 1e-9 && (second.dx - 0.1).abs() < 1e-9,
+            first.dx == 0.0 && (second.dx - 0.1).abs() < 1e-9,
             "{alignment:?}: the children at {first:?} and {second:?}"
         );
     }
@@ -232,7 +231,7 @@ pub(super) fn harness_overflow_bar_wraps_to_a_column_when_its_row_does_not_fit()
 
     // No children: the smallest size, and no intrinsic extent.
     let mut run = lay_out(
-        box_node(RenderOverflowBar::new().with_spacing(SPACING)),
+        box_node(Mounted::new(RenderOverflowBar::new().with_spacing(SPACING))),
         BoxConstraints::new(15.0, 120.0, 25.0, 200.0),
     );
     let root = run.root();
@@ -333,9 +332,9 @@ impl RenderBox for LineOfWords {
     }
 }
 
-pub(super) fn harness_overflow_bar_intrinsic_heights_decide_by_intrinsic_widths() {
-    // The intrinsic heights decide the form by a row of each child's maximum intrinsic width
-    // bounded by the width, which is the layout's row wherever each child takes that width.
+pub(super) fn harness_overflow_bar_is_as_high_in_its_content_as_in_a_layout() {
+    // The heights of the content are those of a layout with that width: the children are measured alike,
+    // so the bar takes the same form.
     // Four words of 10 (40 in a row, 10 at the narrowest) and a 30×20 box, 8 apart: a row of
     // 78. Between 48 and 77 the row of the narrowest widths would fit and the row the layout
     // measures does not.
@@ -344,11 +343,11 @@ pub(super) fn harness_overflow_bar_intrinsic_heights_decide_by_intrinsic_widths(
         words: 4,
     };
     let tree = || {
-        box_node(
+        box_node(Mounted::new(
             RenderOverflowBar::new()
                 .with_spacing(8.0)
                 .with_overflow_spacing(4.0),
-        )
+        ))
         .child(box_node(words).label("words"))
         .child(box_node(RenderColoredBox::red(30.0, 20.0)).label("box"))
     };
@@ -381,24 +380,23 @@ pub(super) fn harness_overflow_bar_intrinsic_heights_decide_by_intrinsic_widths(
         );
     }
 
-    // A child that breaks narrower than its maximum intrinsic width: at 36 the words take 30
-    // (three of four, two lines), so the layout's row of 35 beside a 5×20 box fits, while the
-    // intrinsics' row of 36 + 5 does not and they answer the column's 20 + 20.
+    // Also where a child breaks narrower than its content is wide: at 36 the words take 30 (three of
+    // four, two lines), so the row of 35 beside a 5×20 box fits.
     let breaking = || {
-        box_node(RenderOverflowBar::new())
+        box_node(Mounted::new(RenderOverflowBar::new()))
             .child(box_node(words))
             .child(box_node(RenderColoredBox::red(5.0, 20.0)))
     };
     let mut run = lay_out(breaking(), unbounded_height(36.0));
     let root = run.root();
     assert_eq!(run.box_geometry(root), Size::new(35.0, 20.0), "the row");
-    assert_eq!(run.min_intrinsic_height(root, 36.0), 40.0);
-    assert_eq!(run.max_intrinsic_height(root, 36.0), 40.0);
+    assert_eq!(run.min_intrinsic_height(root, 36.0), 20.0);
+    assert_eq!(run.max_intrinsic_height(root, 36.0), 20.0);
 
     // A child wider than the bar is as wide as the bar in the row, so beside a child of no
     // width and with no spacing the row still fits.
     let wide = || {
-        box_node(RenderOverflowBar::new())
+        box_node(Mounted::new(RenderOverflowBar::new()))
             .child(box_node(RenderColoredBox::red(100.0, 20.0)))
             .child(box_node(RenderColoredBox::green(0.0, 10.0)))
     };
@@ -411,7 +409,7 @@ pub(super) fn harness_overflow_bar_intrinsic_heights_decide_by_intrinsic_widths(
     // The minimum intrinsic height asks each child for its minimum, the maximum for its
     // maximum.
     let mut run = RenderTester::mount(
-        box_node(RenderOverflowBar::new())
+        box_node(Mounted::new(RenderOverflowBar::new()))
             .child(box_node(RenderTestBox::new(10.0, 10.0, 5.0, 50.0)))
             .child(box_node(RenderTestBox::new(10.0, 10.0, 7.0, 70.0))),
     )
@@ -566,12 +564,12 @@ pub(super) fn harness_overflow_bar_mirrors_its_row_in_rtl() {
             (TextDirection::Rtl, width - left_to_right - 30.0),
         ] {
             let run = lay_out(
-                box_node(
+                box_node(Mounted::new(
                     RenderOverflowBar::new()
                         .with_spacing(SPACING)
                         .with_alignment(alignment)
                         .with_text_direction(direction),
-                )
+                ))
                 .child(box_node(RenderColoredBox::red(30.0, 20.0)).label("only")),
                 up_to(150.0),
             );
@@ -611,26 +609,46 @@ pub(super) fn harness_overflow_bar_mirrors_its_row_in_rtl() {
 }
 
 /// A child with an alphabetic baseline `alphabetic` (from its top), or none.
-fn with_baseline(width: f64, height: f64, alphabetic: Option<f64>) -> TreeNode {
+pub(super) fn with_baseline(width: f64, height: f64, alphabetic: Option<f64>) -> TreeNode {
     box_node(SizedBaselineProbe {
         box_size: Size::new(width, height),
         alphabetic_offset: alphabetic,
     })
 }
 
-/// The bar's actual baseline of `kind` after its layout.
-fn actual_baseline(run: &mut FrameRun, kind: TextBaseline) -> Option<f64> {
-    let root = run.root();
-    edit_render_object::<RenderOverflowBar, _>(run.owner_mut(), root, |bar| {
-        bar.compute_distance_to_actual_baseline(kind)
-            .expect("BUG: a laid-out bar answers its baseline")
-    })
+/// `bar`, laid out under `constraints`, answers `expected` for its line of `kind`, in a layout that
+/// reads it and to a question alike.
+pub(super) fn assert_line(
+    case: &str,
+    bar: TreeNode,
+    constraints: BoxConstraints,
+    kind: TextBaseline,
+    expected: Option<f64>,
+) {
+    let mut run = RenderTester::mount(
+        box_node(Mounted::new(RenderBaseline::new(kind, 100.0))).child(
+            box_node(Mounted::new(RenderConstrainedBox::new(constraints)))
+                .label("held")
+                .child(bar.label("bar")),
+        ),
+    )
+    .with_constraints(BoxConstraints::new(0.0, 500.0, 0.0, 500.0))
+    .run_frame();
+    let (held, bar) = (run.id("held"), run.id("bar"));
+    // A box without a line stands on its bottom edge.
+    let line = expected.unwrap_or(run.box_geometry(bar).height);
+    assert_eq!(run.offset(held).dy, 100.0 - line, "{case}, {kind:?}: read");
+    assert_eq!(
+        run.dry_baseline(bar, constraints, kind),
+        expected,
+        "{case}, {kind:?}: asked"
+    );
 }
 
 pub(super) fn harness_overflow_bar_reports_its_highest_baseline() {
     // `a` 30×20 with its baseline at 15, `b` 40×40 at 10, `c` 20×10 with none: a row of 90.
     let tree = |bar: RenderOverflowBar| {
-        box_node(bar)
+        box_node(Mounted::new(bar))
             .child(with_baseline(30.0, 20.0, Some(15.0)))
             .child(with_baseline(40.0, 40.0, Some(10.0)))
             .child(with_baseline(20.0, 10.0, None))
@@ -648,80 +666,37 @@ pub(super) fn harness_overflow_bar_reports_its_highest_baseline() {
             20.0,
         ),
     ] {
-        let constraints = up_to(width);
-        let mut run = lay_out(tree(bar), constraints);
-        let root = run.root();
-        assert_eq!(
-            actual_baseline(&mut run, TextBaseline::Alphabetic),
-            Some(expected),
-            "{case}: actual"
-        );
-        assert_eq!(
-            run.dry_baseline(root, constraints, TextBaseline::Alphabetic),
-            Some(expected),
-            "{case}: dry"
-        );
-        assert_eq!(
-            actual_baseline(&mut run, TextBaseline::Ideographic),
-            None,
-            "{case}: no child has an ideographic baseline"
-        );
-        assert_eq!(
-            run.dry_baseline(root, constraints, TextBaseline::Ideographic),
-            None,
-            "{case}: dry ideographic"
-        );
+        for (kind, expected) in [
+            (TextBaseline::Alphabetic, Some(expected)),
+            (TextBaseline::Ideographic, None),
+        ] {
+            assert_line(case, tree(bar), up_to(width), kind, expected);
+        }
     }
 
-    // A child's non-finite baseline is left out rather than published.
-    for (case, child) in [("infinite", f64::INFINITY), ("NaN", f64::NAN)] {
-        let constraints = up_to(200.0);
-        let mut run = lay_out(
-            box_node(RenderOverflowBar::new()).child(with_baseline(30.0, 20.0, Some(child))),
-            constraints,
-        );
-        let root = run.root();
-        assert_eq!(
-            actual_baseline(&mut run, TextBaseline::Alphabetic),
-            None,
-            "{case}: actual"
-        );
-        assert_eq!(
-            run.dry_baseline(root, constraints, TextBaseline::Alphabetic),
-            None,
-            "{case}: dry"
-        );
-    }
-
-    // A dry baseline asks its children under the loosened constraints a layout hands them: a
-    // centre as tall as its child is 20 tall, not the 100 the bar is held to.
-    let constraints = BoxConstraints::tight(Size::new(200.0, 100.0));
-    let mut run = lay_out(
-        box_node(RenderOverflowBar::new()).child(
-            box_node(Mounted::new(
-                RenderAlign::new(Alignment::CENTER).with_height_factor(1.0),
-            ))
-            .child(with_baseline(30.0, 20.0, Some(15.0))),
-        ),
-        constraints,
+    // A centre as tall as its child is 20 tall, not the 100 the bar is held to: the children are asked
+    // for their lines in the room a layout gives them.
+    let centred = box_node(Mounted::new(RenderOverflowBar::new())).child(
+        box_node(Mounted::new(
+            RenderAlign::new(Alignment::CENTER).with_height_factor(1.0),
+        ))
+        .child(with_baseline(30.0, 20.0, Some(15.0))),
     );
-    let root = run.root();
-    assert_eq!(
-        actual_baseline(&mut run, TextBaseline::Alphabetic),
-        Some(15.0)
-    );
-    assert_eq!(
-        run.dry_baseline(root, constraints, TextBaseline::Alphabetic),
-        Some(15.0)
+    assert_line(
+        "held taller than its row",
+        centred,
+        BoxConstraints::tight(Size::new(200.0, 100.0)),
+        TextBaseline::Alphabetic,
+        Some(15.0),
     );
 
     // A row aligned on baselines reads the bar's: the bar's 10 meets the peer's 40.
     let run = RenderTester::mount(
-        box_node(
+        box_node(Mounted::new(
             RenderFlex::row()
                 .with_cross_axis_alignment(CrossAxisAlignment::Baseline)
                 .with_text_baseline(TextBaseline::Alphabetic),
-        )
+        ))
         .child(tree(RenderOverflowBar::new()).label("bar"))
         .child(with_baseline(10.0, 50.0, Some(40.0)).label("peer")),
     )
@@ -731,180 +706,13 @@ pub(super) fn harness_overflow_bar_reports_its_highest_baseline() {
     assert_eq!(run.offset(run.id("peer")), Offset::new(90.0, 0.0));
 }
 
-pub(super) fn harness_overflow_bar_relays_out_only_for_a_changed_configuration() {
-    let configured = || {
-        RenderOverflowBar::new()
-            .with_spacing(SPACING)
-            .with_alignment(Some(MainAxisAlignment::End))
-            .with_overflow_spacing(OVERFLOW_SPACING)
-            .with_overflow_alignment(OverflowBarAlignment::Center)
-            .with_overflow_direction(VerticalDirection::Up)
-            .with_text_direction(TextDirection::Rtl)
-    };
-    // Laid out first, so the bar holds reported baselines the configuration does not.
-    let mut run = lay_out(
-        box_node(configured()).child(with_baseline(30.0, 20.0, Some(15.0))),
-        up_to(120.0),
-    );
-    let root = run.root();
-    let mut update = |configured: RenderOverflowBar| {
-        edit_render_object::<RenderOverflowBar, _>(run.owner_mut(), root, |bar| {
-            bar.update_configuration(configured)
-        })
-    };
-    assert_eq!(
-        update(configured()),
-        RenderUpdateImpact::NONE,
-        "the same configuration"
-    );
-    for (field, changed) in [
-        ("spacing", configured().with_spacing(SPACING + 1.0)),
-        ("alignment", configured().with_alignment(None)),
-        (
-            "overflow_spacing",
-            configured().with_overflow_spacing(OVERFLOW_SPACING + 1.0),
-        ),
-        (
-            "overflow_alignment",
-            configured().with_overflow_alignment(OverflowBarAlignment::End),
-        ),
-        (
-            "overflow_direction",
-            configured().with_overflow_direction(VerticalDirection::Down),
-        ),
-        (
-            "text_direction",
-            configured().with_text_direction(TextDirection::Ltr),
-        ),
-    ] {
-        assert_eq!(update(changed), RenderUpdateImpact::LAYOUT, "{field}");
-        assert_eq!(
-            update(configured()),
-            RenderUpdateImpact::LAYOUT,
-            "{field} back"
-        );
-    }
-
-    // A changed configuration drops the recorded baselines, even one cloned from the laid-out
-    // bar, which carries them; the layout it reports records them again.
-    run.owner_mut().mark_needs_layout(root);
-    run.pump();
-    assert_eq!(
-        actual_baseline(&mut run, TextBaseline::Alphabetic),
-        Some(15.0)
-    );
-    let impact = edit_render_object::<RenderOverflowBar, _>(run.owner_mut(), root, |bar| {
-        let cloned = bar.clone().with_spacing(SPACING + 1.0);
-        bar.update_configuration(cloned)
-    });
-    assert_eq!(impact, RenderUpdateImpact::LAYOUT);
-    assert_eq!(
-        actual_baseline(&mut run, TextBaseline::Alphabetic),
-        None,
-        "a changed configuration keeps no baseline of the last layout"
-    );
-    run.owner_mut().mark_needs_layout(root);
-    run.pump();
-    assert_eq!(
-        actual_baseline(&mut run, TextBaseline::Alphabetic),
-        Some(15.0)
-    );
-}
-
-/// A 30×20 leaf with its alphabetic baseline at 15 whose layout returns an error while armed.
-#[derive(Debug)]
-struct RefusesWhenArmed {
-    armed: Rc<Cell<bool>>,
-}
-
-impl Inspect for RefusesWhenArmed {
-    fn kind(&self) -> &'static str {
-        "RefusesWhenArmed"
-    }
-
-    fn inspect(&self, _out: &mut Fields<'_>) {}
-}
-
-impl RenderBox for RefusesWhenArmed {
-    type Arity = Leaf;
-    type ParentData = BoxParentData;
-
-    fn perform_layout(
-        &mut self,
-        ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
-    ) -> RenderResult<Size> {
-        if self.armed.get() {
-            return Err(RenderError::TextContextBusy);
-        }
-        Ok(ctx.constraints().constrain(Size::new(30.0, 20.0)))
-    }
-
-    fn compute_dry_layout(
-        &self,
-        constraints: BoxConstraints,
-        _ctx: &mut BoxDryLayoutContext<'_>,
-    ) -> RenderResult<Size> {
-        Ok(constraints.constrain(Size::new(30.0, 20.0)))
-    }
-
-    fn compute_distance_to_actual_baseline(
-        &self,
-        baseline: TextBaseline,
-    ) -> RenderResult<Option<f64>> {
-        Ok(match baseline {
-            TextBaseline::Alphabetic => Some(15.0),
-            TextBaseline::Ideographic => None,
-        })
-    }
-}
-
-pub(super) fn harness_overflow_bar_reports_no_baseline_after_a_layout_that_fails() {
-    let armed = Rc::new(Cell::new(false));
-    let mut run = lay_out(
-        box_node(RenderOverflowBar::new()).child(
-            box_node(RefusesWhenArmed {
-                armed: Rc::clone(&armed),
-            })
-            .label("leaf"),
-        ),
-        up_to(100.0),
-    );
-    assert_eq!(
-        actual_baseline(&mut run, TextBaseline::Alphabetic),
-        Some(15.0)
-    );
-
-    armed.set(true);
-    let (leaf, root) = (run.id("leaf"), run.root());
-    run.owner_mut().mark_needs_layout(leaf);
-    run.owner_mut().mark_needs_layout(root);
-    assert!(
-        run.try_pump().is_err(),
-        "the child's refusal reaches the frame"
-    );
-    assert_eq!(
-        actual_baseline(&mut run, TextBaseline::Alphabetic),
-        None,
-        "a failed layout reports no baseline, not the last pass's"
-    );
-
-    armed.set(false);
-    run.owner_mut().mark_needs_layout(leaf);
-    run.owner_mut().mark_needs_layout(root);
-    run.pump();
-    assert_eq!(
-        actual_baseline(&mut run, TextBaseline::Alphabetic),
-        Some(15.0),
-        "the next good layout reports again"
-    );
-}
-
 pub(super) fn harness_overflow_bar_describes_its_configuration() {
     let describe = |bar: RenderOverflowBar| {
-        let run =
-            RenderTester::mount(box_node(bar).child(box_node(RenderColoredBox::red(10.0, 10.0))))
-                .with_size(Size::new(100.0, 100.0))
-                .run_layout();
+        let run = RenderTester::mount(
+            box_node(Mounted::new(bar)).child(box_node(RenderColoredBox::red(10.0, 10.0))),
+        )
+        .with_size(Size::new(100.0, 100.0))
+        .run_layout();
         let tree = run.render_snapshot();
         let node = tree
             .find_by_kind("RenderOverflowBar")

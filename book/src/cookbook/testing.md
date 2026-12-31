@@ -60,7 +60,7 @@ no semantics is found by the identifier you give a group around it,
 How a screen looks is held by a picture in your repository. With `flui`'s feature `golden` in the
 dev-dependencies, `t.settle().golden(&goldens!(), "card")` draws the window's frame and compares it
 with `tests/goldens/card.png` (`goldens!` is in `flui::testing::golden`). `flui test --bless` takes
-the first picture, and each later one after you have looked at the change; `flui test` compares, and
+the first picture. `flui test` compares, `flui test --review` shows each change and takes it, and
 a difference fails with three files: the frame, the picture and what differs. Text and shadows
 differ from one graphics driver to another, so the pictures belong to the adapter that
 `tests/goldens/goldens.toml` names. A machine without it says that it verified nothing; run

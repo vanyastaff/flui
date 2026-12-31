@@ -5612,6 +5612,7 @@
   },
   {
    "name": "intrinsic_height_over_baseline_row_loose_child_not_stretched",
+   "departs": "Flutter asks a loose child of a row for its height at its whole share of the width; here it is asked at the width it takes while its height is open",
    "constraints": {
     "minWidth": 0,
     "maxWidth": 200,

@@ -1,6 +1,6 @@
 //! What a render object is configured with, and what a change of it marks.
 
-use super::{Recall, Watches};
+use super::{Leaves, Recall, Watches};
 use crate::RenderUpdateImpact;
 
 /// Derive [`RenderConfig`] for a struct: each field says what a change of it marks.
@@ -35,6 +35,10 @@ pub use flui_macros::RenderConfig;
 /// `#[remembers(M)]` on the struct names the [`Memory`](super::Memory) its node keeps from frame to frame,
 /// which a layout reads and answers through its [`Cx`](super::Cx). That of a part is not kept.
 ///
+/// `#[keeps(G)]` on the struct names what a layout leaves for the hooks beside where the children lie:
+/// the edges of rows it draws lines along. The body gives it to [`Cx::keep`](super::Cx::keep), and a
+/// hook reads it by [`Shown::kept`](super::Shown::kept). That of a part is not kept either.
+///
 /// A part listens and reads its animations as a whole does, and its [`Render`](super::Render), if it
 /// has one, is not asked: the hooks of the whole say what of the part they use.
 ///
@@ -67,6 +71,10 @@ pub trait RenderConfig {
     #[doc(hidden)]
     type Recall: Recall;
 
+    /// What the last layout left for the hooks: an `Option` of what `#[keeps(..)]` names, or `()`.
+    #[doc(hidden)]
+    type Left: Leaves;
+
     /// Swaps in each field of `next` that differs, and answers what the changes mark. What was
     /// replaced is left in `next`, for the caller to drop where user code may run.
     #[doc(hidden)]
@@ -80,6 +88,7 @@ pub trait RenderConfig {
 
 impl<T: RenderConfig> RenderConfig for Box<T> {
     type Recall = T::Recall;
+    type Left = T::Left;
 
     fn update(&mut self, next: &mut Self) -> RenderUpdateImpact {
         T::update(self, next)

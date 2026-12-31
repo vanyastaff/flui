@@ -5,6 +5,7 @@
 //! A "row" here is an item of either: a row of a list, a tile of a grid.
 
 use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
 #[expect(
     clippy::disallowed_types,
     reason = "keys are hashes of the application's item keys"
@@ -17,14 +18,17 @@ use flui_animation::{
     Animation, AnimationController, DrivenController, MotionSpec, Vsync, VsyncUpdate,
 };
 
+use flui_foundation::TextDirection;
 use flui_foundation::ViewKey;
-use flui_foundation::geometry::{Offset, Point, Size};
+use flui_foundation::geometry::{Axis, Offset, Point, Size};
 use flui_interaction::drag::DragView;
-use flui_objects::{Placement, PlacementSlot, SubtreeAnchor};
+use flui_objects::{PlacedBand, Placement, PlacementSlot, SubtreeAnchor};
 use flui_painting::styling::Color;
 use flui_rendering::pipeline::WeakPipelineCell;
 use flui_rendering::traits::Motion;
 
+use crate::__private::AnchoredBox;
+use crate::localization::Directionality;
 use crate::scroll::ScrollView;
 use crate::{AnimatedBuilder, PhysicalModel, Transform};
 use flui_platform::transfer::data::TransferActions;
@@ -65,20 +69,11 @@ pub(super) struct RowDrag {
     /// order the rows are shown in, which keeps a gap there; for any other
     /// the index of the row it is over.
     pub(super) over: Option<usize>,
-    /// Whether a row reported the drag over it since the list last looked:
-    /// the rows answer a move before the list around them does.
-    pub(super) row_reported: bool,
-    /// The row whose report last moved the gap. It slides away under the
-    /// pointer, so its reports are not heard until another row reports.
-    pub(super) shifted: Option<Rc<dyn ViewKey>>,
     /// The lift the proxy decorator reads.
     pub(super) lift: DrivenController,
     /// How far the proxy was from the dragged item's row when the drag
     /// ended, in the window's space: the row lands from there.
     pub(super) landing: Option<Offset<f64>>,
-    /// Where the drag was when it last left the list, for the drop that
-    /// follows its own leave; cleared when it is over a row again.
-    pub(super) left_over: Option<usize>,
 }
 
 /// Where the lead drag shows its item: the rows between `from` and `over`
@@ -142,6 +137,36 @@ pub(super) fn record_in(records: &Records, key: &dyn ViewKey) -> Option<ItemReco
         .cloned()
 }
 
+/// Where a row rests in the list's drop target.
+struct Rest {
+    at: Offset<f64>,
+    size: Size,
+}
+
+impl Rest {
+    /// The middle of a gap as large as `gap`, opened at this row's place by an
+    /// item whose own place is beyond it, there, or before it, as `place` says
+    /// of this row: before the row, which goes on, or after it, which goes back.
+    fn gap_middle(&self, gap: Option<Size>, place: Ordering, view: &Config, rtl: bool) -> Offset {
+        let Size { width, height } = self.size;
+        let middle = Offset::new(width / 2.0, height / 2.0);
+        let gap = match (&view.layout, gap) {
+            (Layout::List { .. }, Some(gap)) if place != Ordering::Equal => gap,
+            // The tiles of a grid are one size, and an item's own place is its gap.
+            _ => return self.at + middle,
+        };
+        let horizontal = view.scroll_direction == Axis::Horizontal;
+        let to_the_end = (place == Ordering::Greater) != (horizontal && rtl);
+        self.at
+            + match (horizontal, to_the_end) {
+                (true, false) => Offset::new(gap.width / 2.0, middle.dy),
+                (true, true) => Offset::new(width - gap.width / 2.0, middle.dy),
+                (false, false) => Offset::new(middle.dx, gap.height / 2.0),
+                (false, true) => Offset::new(middle.dx, height - gap.height / 2.0),
+            }
+    }
+}
+
 /// One mounted list or grid, as its rows share it.
 pub(super) struct Shared {
     pub(super) view: RefCell<Config>,
@@ -158,6 +183,12 @@ pub(super) struct Shared {
     /// Advances whenever the order the rows are shown in changes; the rows
     /// slide only across a change of it.
     pub(super) generation: Cell<u64>,
+    /// The gap the rows were last built with, which their layout has.
+    pub(super) laid: Cell<Option<Gap>>,
+    /// The rows laid out last, and how far each is from its rest.
+    pub(super) band: Rc<PlacedBand>,
+    /// The node of the drop target around the rows.
+    pub(super) target: SubtreeAnchor,
     /// Each item's record, rebuilt from the keys by each build.
     pub(super) records: RefCell<Records>,
     pub(super) vsync: RefCell<Option<Vsync>>,
@@ -201,10 +232,24 @@ impl Shared {
     /// Where the top-left corner of the node published into `anchor` is
     /// painted in the window, or `None` when it is not laid out.
     pub(super) fn painted_at(&self, anchor: &SubtreeAnchor) -> Option<Offset<f64>> {
+        self.painted_in(anchor, None)
+    }
+
+    /// The same in the space of the node published into `within`, or in the
+    /// window's without one.
+    fn painted_in(
+        &self,
+        anchor: &SubtreeAnchor,
+        within: Option<&SubtreeAnchor>,
+    ) -> Option<Offset<f64>> {
         let id = anchor.get()?;
+        let within = match within {
+            Some(within) => Some(within.get()?),
+            None => None,
+        };
         let owner = self.pipeline.borrow().as_ref()?.upgrade()?;
         owner
-            .try_with(|owner| owner.local_to_global(id, Point::new(0.0, 0.0), None))
+            .try_with(|owner| owner.local_to_global(id, Point::new(0.0, 0.0), within))
             .flatten()
             .map(|at| Offset::new(at.x, at.y))
             .filter(|at| at.dx.is_finite() && at.dy.is_finite())
@@ -224,7 +269,9 @@ impl Shared {
             (Rc::clone(&lead.key), lead.over?)
         };
         let from = view.index_of(&*key)?;
-        (over < view.item_count).then_some(Gap { from, over })
+        // Rows may have left since: past the last place is the last.
+        let over = over.min(view.item_count.checked_sub(1)?);
+        Some(Gap { from, over })
     }
 
     /// Whether `key` is the lead drag's item, which its row shows as a gap.
@@ -257,11 +304,8 @@ impl Shared {
             drags.push(RowDrag {
                 key: Rc::clone(key),
                 over: None,
-                row_reported: false,
-                shifted: None,
                 lift,
                 landing: None,
-                left_over: None,
             });
             replaced
         };
@@ -311,28 +355,12 @@ impl Shared {
 
     /// The drag of `key` is over `over` now; the preview hears of each
     /// change, per dragged item, and a change of the lead's moves the gap.
-    pub(super) fn hover(
-        &self,
-        key: &Rc<dyn ViewKey>,
-        over: Option<usize>,
-        shifted: Option<&Rc<dyn ViewKey>>,
-    ) {
-        let Some((changed, lead, replaced)) = self.with_drag(&**key, |drag, lead| {
-            let changed = std::mem::replace(&mut drag.over, over) != over;
-            if over.is_some() {
-                drag.left_over = None;
-            }
-            let replaced = if changed {
-                std::mem::replace(&mut drag.shifted, shifted.cloned())
-            } else {
-                None
-            };
-            (changed, lead, replaced)
+    fn hover(&self, key: &Rc<dyn ViewKey>, over: Option<usize>) {
+        let Some((changed, lead)) = self.with_drag(&**key, |drag, lead| {
+            (std::mem::replace(&mut drag.over, over) != over, lead)
         }) else {
             return;
         };
-        // Dropped once the cell is released: a key's destructor is app code.
-        drop(replaced);
         if !changed {
             return;
         }
@@ -347,65 +375,69 @@ impl Shared {
         self.write(|ctx| preview(ctx, ReorderPreview { from, over }));
     }
 
-    /// A drag of `key` is over the row of the item keyed `row`.
+    /// The drag of `key` moved to `at` in the list's drop target: whether a
+    /// drop there moves its item.
     ///
-    /// The lead drag puts its item where that row is shown, and the rows
-    /// between make room; over its own row, the gap, it stays where it is.
-    /// Any other drag is over the row's item.
-    pub(super) fn over_row(&self, key: &Rc<dyn ViewKey>, row: &Rc<dyn ViewKey>) {
+    /// The place is read among the rows as they rest, not as they are painted
+    /// on their way there. The lead drag puts its item at the place whose gap
+    /// has its middle nearest the pointer. That is one place for each point,
+    /// wherever the gap is now, so the rows that make room send it nowhere
+    /// else. Any other drag is over the item of the row there, or over nothing.
+    pub(super) fn moved(&self, key: &Rc<dyn ViewKey>, at: Offset<f64>, rtl: bool) -> bool {
         let view = self.view.borrow().clone();
-        let gap = self.gap(&view);
-        let Some(item) = view.index_of(&**row) else {
-            return;
+        let laid = self.laid.get();
+        let Some(lead) = self.with_drag(&**key, |_, lead| lead) else {
+            return false;
         };
-        let Some((report, cleared)) = self.with_drag(&**key, |drag, lead| {
-            drag.row_reported = true;
-            if !lead {
-                return (Some((Some(item), None)), None);
-            }
-            if row.key_eq(&**key) {
-                let cleared = drag.shifted.take();
-                return (Some((drag.over.or(Some(item)), None)), cleared);
-            }
-            if drag
-                .shifted
-                .as_ref()
-                .is_some_and(|shifted| shifted.key_eq(&**row))
-            {
-                return (None, None);
-            }
-            (
-                Some((Some(Gap::slot_of(gap, item)), Some(Rc::clone(row)))),
-                None,
-            )
-        }) else {
-            return;
+        let over = if lead {
+            let Some(item) = view.index_of(&**key) else {
+                return false;
+            };
+            let own = Gap::slot_of(laid, item);
+            let gap = (self.record(&**key)).and_then(|record| self.row_size(&record.anchor));
+            self.rests(&view, laid)
+                .map(|(place, rest)| (place, rest.gap_middle(gap, place.cmp(&own), &view, rtl)))
+                .map(|(place, middle)| (place, view.along(at - middle).distance_squared()))
+                .min_by(|(_, one), (_, other)| one.total_cmp(other))
+                .map(|(place, _)| place)
+        } else {
+            self.rests(&view, laid)
+                .find(|(_, rest)| {
+                    let from = view.along(at - rest.at);
+                    let to =
+                        view.along(rest.at + Offset::new(rest.size.width, rest.size.height) - at);
+                    from.dx >= 0.0 && from.dy >= 0.0 && to.dx >= 0.0 && to.dy >= 0.0
+                })
+                .map(|(place, _)| Gap::item_at(laid, place))
         };
-        // Dropped once the cell is released: a key's destructor is app code.
-        drop(cleared);
-        if let Some((over, shifted)) = report {
-            self.hover(key, over, shifted.as_ref());
-        }
+        self.hover(key, over);
+        over.is_some()
     }
 
-    /// Whether a row answered the drag of `key` since the list last asked.
-    pub(super) fn take_row_reported(&self, key: &dyn ViewKey) -> bool {
-        self.with_drag(key, |drag, _| std::mem::take(&mut drag.row_reported))
-            .unwrap_or(false)
-    }
-
-    /// The drag of `key` moved over no row inside the list: the lead keeps
-    /// its gap, which a drop there takes, and any other is over nothing.
-    pub(super) fn over_no_row(&self, key: &Rc<dyn ViewKey>) {
-        if self.with_drag(&**key, |_, lead| lead) == Some(false) {
-            self.hover(key, None, None);
-        }
+    /// The rows laid out last, each by its place in the order they are laid
+    /// out in and where it rests in the list's drop target.
+    fn rests<'a>(
+        &'a self,
+        view: &'a Config,
+        laid: Option<Gap>,
+    ) -> impl Iterator<Item = (usize, Rest)> + 'a {
+        let band = (0..).map_while(|nth| self.band.get(nth));
+        band.filter(|&(place, _)| place < view.item_count)
+            .filter_map(move |(place, away)| {
+                let key = (view.key_of)(Gap::item_at(laid, place));
+                let anchor = self.record(&*key)?.anchor;
+                let rest = Rest {
+                    at: self.painted_in(&anchor, Some(&self.target))? - away,
+                    size: self.row_size(&anchor)?,
+                };
+                Some((place, rest))
+            })
     }
 
     /// The drag of `key` was let go over the list: the item goes where the
     /// drag shows it.
     pub(super) fn dropped(&self, ctx: &mut EventContext<'_>, key: &dyn ViewKey) {
-        if let Some(Some(to)) = self.with_drag(key, |drag, _| drag.over.or(drag.left_over)) {
+        if let Some(Some(to)) = self.with_drag(key, |drag, _| drag.over) {
             let _ = self.reorder(ctx, key, to, ReorderCause::Drag);
         }
     }
@@ -454,13 +486,8 @@ impl Shared {
     }
 
     /// The drag of `key` left the list: over no row, and the gap closes.
-    /// Where it was is kept for a drop: the drag machinery tells every
-    /// target but the one dropped on that the drag left before the drop.
     pub(super) fn left(&self, key: &Rc<dyn ViewKey>) {
-        let _ = self.with_drag(&**key, |drag, _| {
-            drag.left_over = drag.over.or(drag.left_over);
-        });
-        self.hover(key, None, None);
+        self.hover(key, None);
     }
 
     /// Move the item keyed `key` to `to`, and announce its new position;
@@ -476,7 +503,9 @@ impl Shared {
         let Some(from) = view.index_of(key) else {
             return false;
         };
-        if from == to || to >= view.item_count {
+        // Rows may have left since: past the last place is the last.
+        let to = to.min(view.item_count.saturating_sub(1));
+        if from == to {
             return false;
         }
         // Named before the app's model moves the item.
@@ -518,6 +547,9 @@ impl Shared {
             drags: RefCell::new(Vec::new()),
             clock: RefCell::new(clock),
             generation: Cell::new(0),
+            laid: Cell::new(None),
+            band: Rc::new(PlacedBand::new()),
+            target: SubtreeAnchor::new(),
             records: RefCell::new(Records::default()),
             vsync: RefCell::new(None),
             rebuild: ctx.rebuild_handle(),
@@ -589,12 +621,14 @@ impl Shared {
         *self.strings.borrow_mut() = BoxedWidgetsLocalizations::maybe_of(ctx);
         let _prev = self.view.replace(view.clone());
         let gap = self.gap(view);
+        self.laid.set(gap);
         let placement = Placement::new(
             self.clock.borrow().controller().clone(),
             MotionSpec::default().duration(SLIDE),
             self.records_in(view, gap),
             self.generation.get(),
-        );
+        )
+        .band(Rc::clone(&self.band));
         let shared = Rc::clone(self);
         let config = view.clone();
         let rows = config.clone();
@@ -639,26 +673,15 @@ impl Shared {
                     .boxed()
             }
         };
-        // The rows report where a drag is. The list, which answers each move
-        // after the rows under it, hears a move no row answered (the space
-        // after the last row) and the drag leaving it; a row's own leave
-        // would report it between two rows. A drop the rows do not take
-        // lands where the lead drag shows its item.
-        let between = Rc::clone(self);
+        let scrollable = AnchoredBox::new(self.target.clone(), scrollable).boxed();
+        let rtl = Directionality::maybe_of(ctx) == Some(TextDirection::Rtl);
+        let moved = Rc::clone(self);
         let dropped = Rc::clone(self);
         let left = Rc::clone(self);
         DropTarget::bare(
-            move |drag: &DragView<'_>| {
+            move |drag: &DragView<'_>, at| {
                 let payload = drag.value::<RowPayload>()?;
-                if !Rc::ptr_eq(&payload.list, &between) {
-                    return None;
-                }
-                if !between.take_row_reported(&*payload.key) {
-                    between.over_no_row(&payload.key);
-                }
-                between
-                    .with_drag(&*payload.key, |drag, _| drag.over.is_some())
-                    .unwrap_or(false)
+                (Rc::ptr_eq(&payload.list, &moved) && moved.moved(&payload.key, at.local, rtl))
                     .then_some(TransferActions::MOVE)
             },
             move |_hover| scrollable.clone(),

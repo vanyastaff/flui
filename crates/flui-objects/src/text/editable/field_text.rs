@@ -6,16 +6,30 @@ use std::ops::Range;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Rect, Size};
 use flui_painting::typography::{
-    InlineSpan, PlaceholderAlignment, PlaceholderSpan, TextAlign, TextBaseline, TextBox,
-    TextDecoration, TextLanguage, TextLineBounds, TextPosition, TextRange, TextSpan, TextStyle,
+    InlineSpan, LineSide, PlaceholderAlignment, PlaceholderSpan, TextAlign, TextBaseline, TextBox,
+    TextDecoration, TextLanguage, TextLineBounds, TextLineLayout, TextPosition, TextRange,
+    TextSpan, TextStyle,
 };
 use flui_painting::{
-    Canvas, Invalidation, LongTextPainter, TextConstraints, TextMeasurement, TextMeasurementError,
-    TextPainter, TextSizing,
+    Canvas, Invalidation, LinesMemo, LongTextPainter, TextConstraints, TextMeasurement,
+    TextMeasurementError, TextPainter, TextSizing,
 };
 use smallvec::SmallVec;
 
-use crate::text::runs::LaidLines;
+/// Lines of the field's text as one layout describes them: counted from their own first byte, line
+/// and top.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LaidLines<'a> {
+    /// The text the lines hold.
+    pub(super) text: &'a str,
+    pub(super) lines: &'a [TextLineLayout],
+    /// The byte of the whole text that `text` starts at.
+    pub(super) start: usize,
+    /// How far down the text they start.
+    pub(super) top: f64,
+    /// What was kept of the lines, where they are laid out apart from the rest of the text.
+    pub(super) memo: Option<&'a LinesMemo>,
+}
 
 /// A field's text with its style, laid out and painted: one line as one
 /// paragraph, and many in blocks, since a text of many may be long (ADR-0492).
@@ -398,6 +412,23 @@ impl FieldText {
         ask!(self, painter => painter.position_for_offset(point))
     }
 
+    pub(super) fn step_to_side(
+        &self,
+        from: TextPosition,
+        side: LineSide,
+        unit: impl Fn(&str, usize, bool) -> usize,
+    ) -> TextPosition {
+        ask!(self, painter => painter.step_to_side(from, side, unit))
+    }
+
+    pub(super) fn painted_edge(&self, range: Range<usize>, side: LineSide) -> Option<TextPosition> {
+        ask!(self, painter => painter.painted_edge(range, side))
+    }
+
+    pub(super) fn reading_direction(&self, position: TextPosition) -> TextDirection {
+        ask!(self, painter => painter.reading_direction(position))
+    }
+
     pub(super) fn line_of(&self, position: TextPosition) -> usize {
         ask!(self, painter => painter.line_of(position))
     }
@@ -418,29 +449,27 @@ impl FieldText {
         ask!(self, painter => painter.word_boundary(position))
     }
 
-    /// The lines of the last layout, by the paragraph or block they were laid out in,
-    /// with how far down the text each group's tops count from.
-    pub(super) fn laid_lines(&self) -> impl Iterator<Item = (LaidLines<'_>, f64)> {
+    /// The lines of the last layout, by the paragraph or block they were laid out in.
+    pub(super) fn laid_lines(&self) -> impl Iterator<Item = LaidLines<'_>> {
         let (line, blocks) = match self {
             Self::Line(line) => {
                 let laid = LaidLines {
                     text: line.text(),
                     lines: line.painter.line_layouts(),
                     start: 0,
-                    first_line: 0,
+                    top: 0.0,
+                    memo: None,
                 };
-                (Some((laid, 0.0)), None)
+                (Some(laid), None)
             }
             Self::Lines(lines) => (None, Some(lines.line_layouts())),
         };
-        let blocks = blocks.into_iter().flatten().map(|block| {
-            let laid = LaidLines {
-                text: block.text,
-                lines: block.lines,
-                start: block.start,
-                first_line: block.first_line,
-            };
-            (laid, block.top)
+        let blocks = blocks.into_iter().flatten().map(|block| LaidLines {
+            text: block.text,
+            lines: block.lines,
+            start: block.start,
+            top: block.top,
+            memo: Some(block.memo),
         });
         line.into_iter().chain(blocks)
     }

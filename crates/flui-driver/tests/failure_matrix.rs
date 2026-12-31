@@ -14,10 +14,12 @@ use flui_driver::protocol::tree::ReadQuery;
 use flui_driver::protocol::verdict::Verdict;
 use flui_driver::testing::ScriptedLane;
 use flui_driver::{
-    Awaited, Driver, Error, InputPath, InputPolicy, Isolation, Launch, Locator, TextMatch,
+    Awaited, Driver, Error, GestureOptions, InputPath, InputPolicy, Isolation, Launch, Locator,
+    TapParams, TextMatch, method,
 };
 
 use crate::fixtures::{Counter, Gallery, Probe};
+use crate::scenarios::{element_of, point_of};
 use crate::waits::shows;
 use flui_testing::scenario::matcher::{self, gone, name};
 
@@ -125,7 +127,7 @@ fn the_app_exits_mid_command(app: App) {
     let mut driver = start(app, &probe);
     let mut window = driver.main_window().expect("a window");
     // The handler closes the app's only window, and the app exits while the tap is answered.
-    let ended = window.locate(named("Quit")).tap();
+    let ended = window.act::<method::ElementTap>(TapParams::new(named("Quit")));
     eprintln!("quit answered {ended:?}");
     match ended {
         Err(Error::Gone {
@@ -154,14 +156,8 @@ fn the_app_exits_mid_command(app: App) {
 fn driver_goes_with_a_contact_held(app: App) {
     let probe = Probe::default();
     let mut driver = start(app, &probe);
+    let at = point_of(&mut driver, "hold").expect("a point to press");
     let mut window = driver.main_window().expect("a window");
-    let hold = window
-        .locate(Locator::identifier("hold"))
-        .resolve()
-        .expect("the hold surface")
-        .actionability()
-        .expect("its facts");
-    let at = hold.point.expect("a point to press");
     window
         .perform(press_and_hold(at))
         .expect("the press is delivered");
@@ -186,15 +182,8 @@ fn an_accepted_action_times_out(app: App) {
         .frame_period(Duration::from_millis(33))
         .expect("a headless launch");
     let mut driver = Driver::launch(launch).expect("the headless app starts");
+    let at = point_of(&mut driver, "increment").expect("a point to tap");
     let mut window = driver.main_window().expect("a window");
-    let at = window
-        .locate(Locator::identifier("increment"))
-        .resolve()
-        .expect("the button")
-        .actionability()
-        .expect("its facts")
-        .point
-        .expect("a point to tap");
     let tapped = window.perform(gestures::tap(
         at,
         PointerButton::Primary,
@@ -241,22 +230,20 @@ fn app_code_panics_during_a_request(app: App) {
     let mut driver = start(app, &probe);
     let mut window = driver.main_window().expect("a window");
     // On the semantic path the handler runs in the agent's job, which contains it.
-    let failed = window
-        .locate(named("Explode"))
-        .require(InputPath::Semantic)
-        .tap();
+    let semantic = GestureOptions::default().via(InputPolicy::require(InputPath::Semantic));
+    let explode = TapParams::new(named("Explode"));
+    let failed = window.act::<method::ElementTap>(explode.clone().options(semantic));
     assert!(
         matches!(failed, Err(Error::Platform { .. })),
         "{app:?}: {failed:?}"
     );
     assert_eq!(probe.explosions(), 1);
     // On the synthetic path it panics in the frame that dispatches the tap, which contains it.
-    let _ = window.locate(named("Explode")).tap();
+    let _ = window.act::<method::ElementTap>(explode);
     assert_eq!(probe.explosions(), 2);
     // The agent stays serving.
     window
-        .locate(Locator::identifier("increment"))
-        .tap()
+        .act::<method::ElementTap>(TapParams::new(Locator::identifier("increment")))
         .expect("the next request is answered");
     shows(&mut driver, count(), name("Count: 1"));
 }
@@ -266,8 +253,7 @@ fn a_callback_replaces_what_was_tapped(app: App) {
     let mut driver = start(app, &probe);
     let mut window = driver.main_window().expect("a window");
     let outcome = window
-        .locate(named("Replace me"))
-        .tap()
+        .act::<method::ElementTap>(TapParams::new(named("Replace me")))
         .expect("the tap whose callback replaces its target");
     assert_eq!(outcome.effect.kind, EffectKind::Ran, "{app:?}");
     shows(&mut driver, named("Replaced"), matcher::count(1));
@@ -277,18 +263,16 @@ fn a_callback_replaces_what_was_tapped(app: App) {
 fn a_handle_outlives_its_element(app: App) {
     let probe = Probe::default();
     let mut driver = start(app, &probe);
+    let old = element_of(&mut driver, named("Replace me")).expect("the button");
     let mut window = driver.main_window().expect("a window");
-    let old = window
-        .locate(named("Replace me"))
-        .resolve()
-        .expect("the button")
-        .reference();
     window
-        .element(old)
-        .tap()
+        .act::<method::ElementTap>(TapParams::new(old))
         .expect("the button replaces itself");
     shows(&mut driver, named("Replaced"), matcher::count(1));
-    let stale = driver.main_window().expect("a window").element(old).tap();
+    let stale = driver
+        .main_window()
+        .expect("a window")
+        .act::<method::ElementTap>(TapParams::new(old));
     assert!(
         matches!(
             stale,
@@ -317,14 +301,12 @@ fn two_os_input_sessions_on_one_desktop(app: App) {
     first
         .main_window()
         .expect("a window")
-        .locate(Locator::identifier("increment"))
-        .tap()
+        .act::<method::ElementTap>(TapParams::new(Locator::identifier("increment")))
         .expect("the first session sends OS input");
     let refused = second
         .main_window()
         .expect("a window")
-        .locate(Locator::identifier("increment"))
-        .tap();
+        .act::<method::ElementTap>(TapParams::new(Locator::identifier("increment")));
     assert!(
         matches!(refused, Err(Error::Busy { .. })),
         "{app:?}: the second session waits its turn: {refused:?}"
@@ -333,8 +315,7 @@ fn two_os_input_sessions_on_one_desktop(app: App) {
     second
         .main_window()
         .expect("a window")
-        .locate(Locator::identifier("increment"))
-        .tap()
+        .act::<method::ElementTap>(TapParams::new(Locator::identifier("increment")))
         .expect("once the first session ends, the second takes the desktop");
 }
 
@@ -346,8 +327,7 @@ fn a_path_the_target_lacks(app: App) {
     let tapped = report.check("tap through the OS", || {
         driver
             .main_window()?
-            .locate(Locator::identifier("increment"))
-            .tap()
+            .act::<method::ElementTap>(TapParams::new(Locator::identifier("increment")))
     });
     match tapped {
         Err(Error::NotSupported {
@@ -404,8 +384,7 @@ fn the_user_interrupts_an_os_run(app: App) {
     let interrupted = report.check("tap through the OS", || {
         driver
             .main_window()?
-            .locate(Locator::identifier("increment"))
-            .tap()
+            .act::<method::ElementTap>(TapParams::new(Locator::identifier("increment")))
     });
     match interrupted {
         Err(Error::InterruptedByUser { ref event, .. }) => assert_eq!(event, "a mouse move"),

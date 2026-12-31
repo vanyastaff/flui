@@ -22,7 +22,7 @@ use flui_testing::scenario::{AuditRule, HeldPointer, Tester, find};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, LifecycleContext, ViewExt};
 use flui_widgets::{
-    ColoredBox, Column, EditableText, EditingText, FieldLines, Focus, GestureDetector,
+    ColoredBox, Column, DragSlot, EditableText, EditingText, FieldLines, Focus, GestureDetector,
     MergeSemantics, PlaceholderContent, PlaceholderHandle, Row, ScrollController, ScrollView,
     Semantics, SingleChildScrollView, SizedBox, Text, TextEditingController, WidgetsApp,
 };
@@ -612,6 +612,45 @@ fn a_press_that_moves_on_a_chips_button_selects_only_past_a_taps_reach() {
         assert_eq!(opened.get(), 1, "a drag is no tap");
         t.finish();
     }
+}
+
+/// A widget in the text that follows a pan keeps a drag that begins on it, a slow one too.
+///
+/// Red-check: claim a mouse as soon as it leaves a click's reach.
+/// ```diff
+/// src/text/editable_text/drag_claim.rs
+/// -contact.settings.exceeds_pan_slop_for(contact.kind, moved)
+/// +contact.settings.exceeds_hit_slop(contact.kind, moved)
+/// ```
+#[test]
+fn a_chip_that_pans_keeps_a_slow_drag() {
+    struct Panned(Rc<Cell<u32>>);
+    impl PlaceholderContent for Panned {
+        fn build(&self, _placeholder: PlaceholderHandle) -> BoxedView {
+            let moves = Rc::clone(&self.0);
+            GestureDetector::new()
+                .drag(DragSlot::pan().on_update(move |_ctx, _details| moves.set(moves.get() + 1)))
+                .child(SizedBox::new(60.0, 16.0).child(ColoredBox::new(Color::BLACK)))
+                .boxed()
+        }
+    }
+
+    let (party, moves) = (Party::of("to "), Rc::new(Cell::new(0)));
+    party
+        .controller
+        .insert_placeholder(Panned(Rc::clone(&moves)))
+        .expect("an id is left");
+    let mut t = mounted(party.field());
+    let [before, _] = carets(&mut t, [3, 6]);
+    let from = LogicalPoint::new(before.left() + 20.0, before.center().y);
+    let mouse = HeldPointer::mouse();
+    mouse.press(&mut t, from);
+    for step in 1..=20 {
+        mouse.move_to(&mut t, LogicalPoint::new(from.x + f64::from(step), from.y));
+    }
+    mouse.release(&mut t);
+    assert!(moves.get() > 10, "the chip pans: {}", moves.get());
+    t.finish();
 }
 
 /// A field that hands the focus to a chip in its box stays at the chip when it is laid out narrower,

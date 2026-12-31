@@ -10,9 +10,10 @@ use flui_foundation::TextDirection;
 use flui_interaction::focus::KeyEventResult;
 use flui_objects::{FieldLines, LineStep, RenderEditable, SubtreeAnchor};
 use flui_painting::text_boundaries::{
-    graphemes, next_grapheme_boundary, previous_grapheme_boundary,
+    graphemes, next_grapheme_boundary, next_lettered_word_end, next_word_start,
+    previous_grapheme_boundary, previous_lettered_word_start, previous_word_start,
 };
-use flui_painting::typography::TextPosition;
+use flui_painting::typography::{LineSide, TextPosition};
 use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::{Modifiers, NamedKey};
 use flui_platform::text::store::EnterAction;
@@ -72,7 +73,7 @@ enum LineIntent {
     ScrollEnd { forward: bool },
 }
 
-pub(super) const fn is_apple(platform: TargetPlatform) -> bool {
+pub(crate) const fn is_apple(platform: TargetPlatform) -> bool {
     matches!(platform, TargetPlatform::MacOS | TargetPlatform::iOS)
 }
 
@@ -318,6 +319,78 @@ impl LineKeys {
             x.filter(|_| revision == before || revision == before.wrapping_add(1))
                 .map(|x| Aim { x, revision }),
         );
+    }
+
+    /// Which way on in the text is where the key goes: as the paragraph of the caret reads, or of
+    /// the anchor for a key that `extend`s the selection, whose moving end crosses paragraphs of
+    /// either direction. `None` for an edit no frame has laid out yet.
+    pub(super) fn reading_direction(
+        &self,
+        controller: &TextEditingController,
+        extend: bool,
+    ) -> Option<TextDirection> {
+        let caret = controller.caret_position();
+        let selection = controller.selection();
+        let at = if !extend || selection.is_empty() {
+            caret
+        } else if caret.offset == selection.start {
+            TextPosition::upstream(selection.end)
+        } else {
+            TextPosition::downstream(selection.start)
+        };
+        self.with_layout(controller, |editable| editable.reading_direction(at))
+            .flatten()
+    }
+
+    /// Moves the caret to `side` of the screen by a character or a word, over the text painted
+    /// there. A character leaves a selection at its end on that side; a word goes on from the
+    /// caret, or on Apple platforms from that end. `false` for an edit no frame has laid out yet.
+    pub(super) fn step_to_side(
+        &self,
+        controller: &TextEditingController,
+        side: LineSide,
+        by_word: bool,
+        apple: bool,
+    ) -> bool {
+        let selection = controller.selection();
+        let caret = controller.caret_position();
+        let character = |text: &str, from: usize, on: bool| {
+            if on {
+                next_grapheme_boundary(text, from)
+            } else {
+                previous_grapheme_boundary(text, from)
+            }
+        };
+        let word = |text: &str, from: usize, on: bool| match (apple, on) {
+            (true, true) => next_lettered_word_end(text, from),
+            (true, false) => previous_lettered_word_start(text, from),
+            (false, true) => next_word_start(text, from),
+            (false, false) => previous_word_start(text, from),
+        };
+        let to = self.with_layout(controller, |editable| {
+            let leaves = !selection.is_empty() && (apple || !by_word);
+            let from = if leaves {
+                let reads = editable.reading_direction(caret)?;
+                let on = (side == LineSide::Right) == (reads == TextDirection::Ltr);
+                let end = if on { selection.end } else { selection.start };
+                let painted = editable.painted_edge(selection.clone(), side);
+                painted.unwrap_or(TextPosition::downstream(end))
+            } else {
+                caret
+            };
+            if by_word {
+                editable.step_to_side(from, side, word)
+            } else if leaves {
+                Some(from)
+            } else {
+                editable.step_to_side(from, side, character)
+            }
+        });
+        let Some(to) = to.flatten() else {
+            return false;
+        };
+        controller.move_caret_to(to, false);
+        true
     }
 
     /// Deletes back to the start of the line the caret is painted on:

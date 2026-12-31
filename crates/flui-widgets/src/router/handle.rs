@@ -278,6 +278,10 @@ impl<R: Routable> RouterHandle<R> {
     /// nowhere for it, and answers [`Recheck::Cut`] when the stack itself was
     /// left as it is.
     ///
+    /// No [`NavigationBlocker`](super::NavigationBlocker) is asked, not of a page
+    /// the guard still admits either when a redirect goes on from it: save what
+    /// must outlast a sign-out before this.
+    ///
     /// A handle of a run asks about the router's whole stack too, and may do so
     /// while another entry is above the run.
     ///

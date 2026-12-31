@@ -794,9 +794,11 @@ One service of one host, in order:
 3. Reconcile, when the delegate changed (§5). A resident whose key the builder no longer
    answers leaves, and its key joins the declined keys of step 6, where `main` clamps the count
    (`sliver_adaptor.rs:770-772`).
-4. Evict every resident the region does not contain and no lease holds, but for a service that
-   reconciled under a region that follows a child: it evicts none and answers `Worked` (§6). The
-   leases are resolved again when the reconcile ran, since its updates may take or release one
+4. Evict every resident the region does not contain, no lease holds and no reconcile moved, but for
+   a service that reconciled under a region that follows a child: it evicts none (§6). A child left
+   that way makes the service answer `Worked`, and a `Build` service that neither reconciled nor built one
+   in step 5 evicts the moved ones after it. The leases are resolved again when the reconcile ran,
+   since its updates may take or release one
    (`main` does the
    same, `sparse_children.rs:200-208`).
 5. `Build` only: merge the wanted keys in, the shown ones first when they are more than the
@@ -1021,11 +1023,10 @@ pub type FindKey<K> = Rc<dyn Fn(&dyn ViewKey) -> Option<K>>;
    element shows the item that now sits there. That limit is ADR-0052's and is stated on the
    builder's documentation.
 7. **A keyed child whose new key is outside the region keeps its state only under a lease.**
-   `find_key` finds the child wherever its item went, and the reconcile moves it there. The
-   eviction of the same service then judges it by its new key: inside the region it stays, and
-   outside it stays only while a lease or a pin holds it, or until the next service where the list
-   has a stuck header (§6). Without one it is evicted, and its
-   state with it, as a row that scrolls out is.
+   `find_key` finds the child wherever its item went, and the reconcile moves it there. It is judged
+   by its new key once a service after the reconcile builds nothing (§6): inside the region it
+   stays, and outside it stays only while a lease or a pin holds it. Without one it is evicted, and
+   its state with it, as a row that scrolls out is.
 
 The reconcile runs before the eviction (ADR-0052), so a keyed child that moved into the region
 is found before the pass decides what leaves.
@@ -1100,13 +1101,27 @@ record is written by code that is generic over the key.
   `IndexBand::new(band).keeping(header)`, whether the header lies in the band or outside it. The
   host builds and keeps a key because the region holds it, and no longer reads
   `kept_outside_band()` back from the render object.
+- **A child that moved is judged by a region that knows where it stands.** A list keeps its extents
+  by key. After a reconcile the first region is of a layout that read the extents of the items that
+  stood at those keys before, so it may leave out a row the viewport shows: two short rows put in
+  under a tall one move the next row past the band, and once they are measured it is in sight
+  again. So a child whose key a reconcile changed stays through the services that build a wanted
+  key, each of which answers `Worked`, and the first later one that builds none judges it. What it
+  costs is a pass for each such service, where a moved child is outside the region, and the
+  children it keeps are those that stood when the data changed. Every other child leaves at once,
+  and before the wanted keys are built, so an item under a `GlobalKey` still goes from one list to
+  another in one frame with no report.
+  A service that only evicts, at the end of a frame whose passes ran out, builds nothing and so
+  judges no moved child: the wanted keys are still owed, and the service after the frame builds them.
+  A moved item under a `GlobalKey` that another list builds in those passes, from data that holds
+  the item in both lists, is a duplicate and is reported as one.
 - **A stuck header is kept through data that moves after the layout.** A layout builder may
   rebuild the host between a layout and its service, and the region then names the key an item had
-  under the older data. So where the region follows a child, a service that reconciled evicts
-  nothing: when it holds a child the region does not, it answers `Worked`, and the service after
-  the next layout judges them all by a region of the current data. That costs a pass where a
-  change of the data moves a child of such a list out of its band. An ordinary row whose item moves
-  out of the band in that window leaves as §5 item 7 says.
+  under the older data, which may be the key another item has now though no child moved. So where
+  the region follows a child, a service that reconciled evicts nothing: when it holds a child the
+  region does not, it answers `Worked`, and the service after the next layout judges them all by a
+  region of the current data. That costs a pass where a change of the data moves a child of such a
+  list out of its band.
 
 ### §7 The offset index is keyed by a dense ordinal and names no key
 

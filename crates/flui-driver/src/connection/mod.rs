@@ -70,6 +70,35 @@ pub(crate) struct Call {
     pub(crate) interrupts: Vec<Interrupt>,
     /// Whether one that is raised does not withdraw it, and only leaves it a moment to be answered in.
     pub(crate) outlasts_interrupts: bool,
+    /// Whom to tell once the app queued it for its window.
+    pub(crate) queued: Option<OnceQueued>,
+}
+
+/// What is told that the app queued a call for its window: whatever is asked of the window from here on,
+/// over whichever connection, is taken after it.
+pub(crate) struct OnceQueued(Box<dyn FnOnce() + Send>);
+
+impl OnceQueued {
+    #[cfg_attr(
+        not(feature = "mcp"),
+        expect(
+            dead_code,
+            reason = "only the MCP server has calls beside a wait to hold back"
+        )
+    )]
+    pub(crate) fn new(tell: impl FnOnce() + Send + 'static) -> Self {
+        Self(Box::new(tell))
+    }
+
+    pub(crate) fn tell(self) {
+        (self.0)();
+    }
+}
+
+impl std::fmt::Debug for OnceQueued {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OnceQueued")
+    }
 }
 
 impl Call {
@@ -165,6 +194,7 @@ impl Requests {
         let id = RequestId::Number(self.sent);
         let mut request = Request::new(id, call.method, &call.params);
         request.epoch = Some(run);
+        request.tells_queued = call.queued.is_some();
         let line = line(&request)?;
         // The app ends the conversation at a longer one, and with it all the session left there.
         if line.len() > MAX_LINE + 1 {
@@ -255,6 +285,7 @@ impl PendingReply {
         };
         Ok(match line {
             ServerLine::Hello { hello } => Heard::Hello(hello),
+            ServerLine::Queued { queued } if waited(&queued) => Heard::Queued,
             ServerLine::Event(event) => Heard::Event(event),
             ServerLine::Answered { id, result } if waited(&id) => {
                 // A result's `blob` announces a payload whatever the method (ADR-0238 §2).
@@ -283,6 +314,8 @@ impl PendingReply {
 pub(crate) enum Heard {
     /// The answer to the hello.
     Hello(Box<HelloReply>),
+    /// The request waited for is queued for its window.
+    Queued,
     /// The answer to the request waited for, with the payload it announced.
     Answer(Result<Reply>),
     /// An event.
@@ -464,6 +497,11 @@ mod tests {
                 json!({ "window": window, "state": "building" }),
                 true,
             ),
+            (
+                "perf.read",
+                json!({ "window": window, "journal": "work" }),
+                true,
+            ),
             ("perf.start", json!({ "window": window }), false),
             ("perf.stop", json!({ "window": window }), false),
             (
@@ -501,6 +539,7 @@ mod tests {
                 budget: Duration::from_millis(5),
                 interrupts: Vec::new(),
                 outlasts_interrupts: false,
+                queued: None,
             };
             let Error::Timeout {
                 effect: ran, retry, ..

@@ -6,8 +6,9 @@ use std::rc::Rc;
 use flui_animation::{Animation, MotionSpec, MotionUpdate, MotionValue, Vsync, VsyncUpdate};
 use flui_foundation::geometry::{EdgeInsets, Matrix4};
 use flui_foundation::{ChangeNotifier, CreationSite, Subscription};
+use flui_layer::DecorationTrack;
 use flui_painting::Alignment;
-use flui_painting::styling::Color;
+use flui_painting::styling::{BoxDecoration, Color};
 use flui_rendering::traits::Motion;
 use flui_scheduler::ClockSource;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
@@ -16,11 +17,13 @@ use flui_view::{Child, IntoView, ViewState};
 use crate::animated::implicitly_animated::{ImplicitMotion, MotionBuilder, TransformTween};
 use crate::animated::logical_length::LogicalLength;
 use crate::animated::property_motion::{PropertyMotion, relay_to};
+use crate::animated::sent_motion::{SentMotion, StagedSend};
 use crate::animated::tracked_motion::{StagedRun, TrackedMotion, clock_of};
+use crate::container::GroundTracks;
 use crate::{AnimatedBuilder, Container};
 use flui_view::environment::VsyncScope;
 
-/// Animates [`Container`]'s alignment, padding, color, width, height, margin and
+/// Animates [`Container`]'s alignment, padding, color, decoration, width, height, margin and
 /// transform whenever any of them changes.
 ///
 /// Numeric properties retain independent component velocities and deadlines.
@@ -29,18 +32,33 @@ use flui_view::environment::VsyncScope;
 /// overshooting curve may carry a value past its target; padding, margin, width
 /// and height are clamped at zero, the other properties extrapolate.
 /// Matrix replacement preserves the displayed decomposition with C⁰ continuity;
-/// its progress has separate motion. Non-finite initial properties are omitted,
-/// and non-finite updates preserve all previously admitted property targets.
+/// its progress has separate motion. Non-finite initial numbers are omitted, and an update with one
+/// preserves all previously admitted property targets; a decoration is taken as it is given.
 ///
 /// Driven by a binding under a [`VsyncScope`]. Under a [`spring`](MotionBuilder::spring), a cubic
-/// curve (the default) or a linear one the colour is stated once as a motion track that the raster
-/// side draws with no frame from this tree, as [`AnimatedSlide`](crate::AnimatedSlide) says; a
-/// refresh then repaints the background and nothing beside it.
+/// curve (the default) or a linear one the colour and the decoration are each stated once as a motion
+/// track that the raster side draws with no frame from this tree, as
+/// [`AnimatedSlide`](crate::AnimatedSlide) says; a refresh then repaints the background and nothing
+/// beside it. A border that changes its widths moves the child, so the tree moves that decoration.
+///
+/// ```
+/// use flui_painting::styling::{BorderRadius, BorderRadiusExt, BoxDecoration, Color};
+/// use flui_widgets::{AnimatedContainer, Text};
+///
+/// // A chip that rounds off and takes a colour once it is chosen.
+/// fn chip(chosen: bool) -> AnimatedContainer {
+///     let (color, radius) = if chosen { (Color::rgb(90, 180, 250), 16.0) } else { (Color::WHITE, 4.0) };
+///     let look = BoxDecoration::with_color(color).set_border_radius(Some(BorderRadius::circular(radius)));
+///     AnimatedContainer::new().height(32.0).decoration(look).child(Text::new("Metric"))
+/// }
+/// # let _ = chip(true);
+/// ```
 #[derive(Clone, StatefulView)]
 pub struct AnimatedContainer {
     alignment: Option<Alignment>,
     padding: Option<EdgeInsets>,
     color: Option<Color>,
+    decoration: Option<BoxDecoration>,
     width: Option<f64>,
     height: Option<f64>,
     margin: Option<EdgeInsets>,
@@ -60,6 +78,7 @@ impl AnimatedContainer {
             alignment: None,
             padding: None,
             color: None,
+            decoration: None,
             width: None,
             height: None,
             margin: None,
@@ -91,10 +110,17 @@ impl AnimatedContainer {
         self
     }
 
-    /// Animate toward this background color.
+    /// Animate toward this background color, painted over the [`decoration`](Self::decoration).
     #[must_use]
     pub fn color(mut self, color: Color) -> Self {
         self.color = Some(color);
+        self
+    }
+
+    /// Animate toward this decoration, as [`BoxDecoration::lerp`] blends the two.
+    #[must_use]
+    pub fn decoration(mut self, decoration: BoxDecoration) -> Self {
+        self.decoration = Some(decoration);
         self
     }
 
@@ -182,6 +208,47 @@ impl MovingColor {
     }
 }
 
+/// The motion of the decoration, as [`MovingColor`] is of the background.
+#[derive(Debug)]
+struct MovingDecoration {
+    motion: SentMotion<DecorationTrack>,
+    /// Held for its drop.
+    _relay: Subscription,
+}
+
+impl MovingDecoration {
+    /// At rest at `decoration`.
+    fn at(
+        decoration: BoxDecoration,
+        motion: &MotionSpec,
+        clock: Option<ClockSource>,
+        vsync: Option<Vsync>,
+        notifications: &Rc<ChangeNotifier>,
+    ) -> Self {
+        let label = "AnimatedContainer.decoration";
+        let mut motion = SentMotion::on(label, decoration, motion, clock);
+        motion.bind_to(vsync);
+        let motion = motion.tracked_where(insets_alike);
+        let relay = motion.relay_to(notifications);
+        Self {
+            motion,
+            _relay: relay,
+        }
+    }
+}
+
+/// Whether the borders of both inset the child alike.
+fn insets_alike(one: &BoxDecoration, other: &BoxDecoration) -> bool {
+    let sides = |decoration: &BoxDecoration| {
+        let border = decoration.border.unwrap_or_default();
+        // A share past either end is that end, and one that is not a number is inside: so it is drawn.
+        let align = |share: f64| share.clamp(0.0, 1.0).max(0.0);
+        [border.top, border.right, border.bottom, border.left]
+            .map(|side| side.map(|side| (side.width, align(side.stroke_align), side.style)))
+    };
+    sides(one) == sides(other)
+}
+
 /// What takes the place of the colour's motion once the update of all the properties is admitted.
 enum StagedColor<'owners> {
     Run(StagedRun<'owners, Color>),
@@ -191,13 +258,21 @@ enum StagedColor<'owners> {
     },
 }
 
+/// As [`StagedColor`], of the decoration.
+enum StagedDecoration<'owners> {
+    Run(Box<StagedSend<'owners, DecorationTrack>>),
+    /// The decoration of the view comes or goes.
+    Owner(&'owners mut Option<MovingDecoration>),
+}
+
 /// State for [`AnimatedContainer`] — owns independent property trajectories.
 #[derive(Debug)]
 pub struct AnimatedContainerState {
     alignment: PropertyMotion<Alignment>,
     padding: PropertyMotion<EdgeInsets>,
     color: Option<MovingColor>,
-    /// The clock a run of the colour is stated on, for one that appears later.
+    decoration: Option<MovingDecoration>,
+    /// The clock a run of the colour or the decoration is stated on, for one that appears later.
     clock: Option<ClockSource>,
     width: PropertyMotion<LogicalLength>,
     height: PropertyMotion<LogicalLength>,
@@ -243,6 +318,10 @@ impl StatefulView for AnimatedContainer {
             .expect("BUG: initial padding was made finite"),
             color: (self.color).map(|color| {
                 MovingColor::at(color, &self.motion, clock.clone(), None, &notifications)
+            }),
+            decoration: (self.decoration.clone()).map(|decoration| {
+                let clock = clock.clone();
+                MovingDecoration::at(decoration, &self.motion, clock, None, &notifications)
             }),
             clock,
             width: PropertyMotion::try_new(
@@ -292,6 +371,9 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
             if let Some(color) = &mut self.color {
                 color.motion.stage_binding(update, self.vsync.clone());
             }
+            if let Some(decoration) = &mut self.decoration {
+                (decoration.motion).stage_binding(update, self.vsync.clone());
+            }
         }) {
             tracing::error!(%error, "container animation has no clock");
         }
@@ -305,8 +387,14 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
         let progress = self.transform_progress.animation();
         let alignment = self.alignment.animation();
         let padding = self.padding.animation();
-        let color =
-            (self.color.as_ref()).map(|color| (color.motion.stream(), color.motion.track()));
+        let color = (self.color.as_ref()).map(|color| color.motion.stream());
+        let decoration = (self.decoration.as_ref()).map(|decoration| decoration.motion.source());
+        let tracks = GroundTracks {
+            color: (self.color.as_ref()).and_then(|color| color.motion.track()),
+            decoration: (self.decoration.as_ref()).and_then(|moving| moving.motion.track()),
+        };
+        let tracks =
+            (tracks.color.is_some() || tracks.decoration.is_some()).then(|| Rc::new(tracks));
         let width = self.width.animation();
         let height = self.height.animation();
         let margin = self.margin.animation();
@@ -316,15 +404,18 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
             // An overshooting curve extrapolates the tweens past their targets; the
             // insets and the size are clamped into their non-negative domain here,
             // where they meet the property (ADR-0149).
-            let mut container = Container::new();
+            let mut container = Container::new().tracks(tracks.clone());
             if let Some(value) = &alignment {
                 container = container.alignment(value.value());
             }
             if let Some(value) = &padding {
                 container = container.padding(value.value().clamp_non_negative());
             }
-            if let Some((value, track)) = &color {
-                container = container.color(value.value()).color_track(track.clone());
+            if let Some(value) = &color {
+                container = container.color(value.value());
+            }
+            if let Some(value) = &decoration {
+                container = container.decoration(value.value());
             }
             if let Some(value) = &width {
                 container = container.width(non_negative(value.value().0));
@@ -368,8 +459,11 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                 .value()
         });
         let color = Cell::new(None);
+        let decoration = Cell::new(None);
         // Closed once the others have told of their change.
         let mut gone = None;
+        let mut gone_decoration = None;
+        let mut replaced = None;
         let result = MotionUpdate::run_with(
             |update| {
                 self.alignment.stage(
@@ -431,6 +525,13 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                     // An appearing colour has no value to come from.
                     (slot, target) => Some(StagedColor::Owner { slot, target }),
                 });
+                decoration.set(match (&mut self.decoration, &new_view.decoration) {
+                    (Some(decoration), Some(target)) => decoration
+                        .motion
+                        .stage(update, target.clone(), &new_view.motion)?
+                        .map(|run| StagedDecoration::Run(Box::new(run))),
+                    (slot, _) => Some(StagedDecoration::Owner(slot)),
+                });
                 Ok(())
             },
             || {
@@ -451,6 +552,22 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
                     }
                     None => {}
                 }
+                match decoration.take() {
+                    Some(StagedDecoration::Run(run)) => replaced = Some(run.commit()),
+                    Some(StagedDecoration::Owner(slot)) => {
+                        let next = new_view.decoration.clone().map(|decoration| {
+                            MovingDecoration::at(
+                                decoration,
+                                &new_view.motion,
+                                self.clock.clone(),
+                                self.vsync.clone(),
+                                &self.notifications,
+                            )
+                        });
+                        gone_decoration = std::mem::replace(slot, next);
+                    }
+                    None => {}
+                }
             },
         );
         if let Err(error) = result {
@@ -459,6 +576,10 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
         if let Some(mut gone) = gone {
             gone.motion.dispose();
         }
+        if let Some(mut gone) = gone_decoration {
+            gone.motion.dispose();
+        }
+        drop(replaced);
     }
 
     fn dispose(&mut self) {
@@ -471,6 +592,9 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
             self.transform_progress.stage_disposal(update);
             if let Some(color) = &mut self.color {
                 color.motion.stage_disposal(update);
+            }
+            if let Some(decoration) = &mut self.decoration {
+                decoration.motion.stage_disposal(update);
             }
             Ok(())
         })

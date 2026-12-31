@@ -4,9 +4,14 @@
 //! The fixture is `paint_reach`'s: a 100 x 50 window that clips its children, over 20 px rows it puts
 //! `pitch` apart.
 
-use flui_foundation::geometry::Rect;
-use flui_layer::{GroupComposite, Layer};
-use flui_objects::RenderInputRegion;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use flui_foundation::geometry::{Offset, Rect};
+use flui_layer::{GroupComposite, Layer, LayerLink};
+use flui_objects::{
+    RenderFollowerLayer, RenderInputRegion, RenderLeaderLayer, RenderRepaintBoundary,
+};
 use flui_painting::paint::{BlendMode, Clip};
 use flui_rendering::{
     input_regions::InputRegionKind,
@@ -143,6 +148,144 @@ fn a_child_painted_twice_reports_its_regions_once() {
     assert_eq!(stage.owner.input_regions().len(), 2, "one region a child");
     assert!(stage.owner.painted_before(second, first));
     assert!(!stage.owner.painted_before(first, second));
+}
+
+/// Where a row paints its repaint boundary, first to last: how far down, and in a group of which
+/// opacity.
+type Places = Rc<RefCell<Vec<(f64, f64)>>>;
+
+/// An opacity that says of a place that its group erases what is under it.
+const ERASES: f64 = -1.0;
+
+/// A window over one row that paints its first child, a repaint boundary over strip 0, at each of
+/// `places` with its second, strip 1 in a group of its own, over them at 40 down; then a leader there, and a follower of it.
+fn boundary_at(places: &Places) -> Stage {
+    let mut strips = Strips::default();
+    let boundary = box_node(Mounted::new(RenderRepaintBoundary)).child(strips.next());
+    let faded = stating(stated(PaintOpacity::new(0.5))).label("faded");
+    let places = Rc::clone(places);
+    let link = LayerLink::new();
+    let leader = box_node(Mounted::new(RenderLeaderLayer::new(link)));
+    let follower = box_node(Mounted::new(RenderFollowerLayer::new(link)));
+    let row = drawn(move |ctx| {
+        for &(down, opacity) in &*places.borrow() {
+            let group = if opacity == ERASES {
+                in_mode(1.0, BlendMode::DstOut)
+            } else {
+                PaintOpacity::new(opacity)
+            };
+            ctx.with_opacity(group, |ctx| {
+                ctx.paint_child_at(0, Offset::new(0.0, down));
+            });
+        }
+        ctx.paint_child_at(1, Offset::new(0.0, 40.0));
+        ctx.paint_child_at(2, Offset::new(0.0, 40.0));
+        ctx.paint_child(3);
+    });
+    let row = row
+        .label("row")
+        .child(boundary)
+        .child(faded.child(strips.next()))
+        .child(leader.child(strips.next()))
+        .child(follower.child(strips.next()));
+    // A boundary of its own, so that a layer update has a content to patch.
+    let row = box_node(Mounted::new(RenderRepaintBoundary)).child(row);
+    Stage::of(box_node(Window::new()).label("window").child(row), strips)
+}
+
+/// A repaint boundary painted at several places of one content stands at the last, or at the last
+/// that shows where a later one is in a group at an opacity of 0, as the scene has one node for it:
+/// the frame is applied, and a retained one is a fresh one's, which repaints and layer updates after
+/// it stay.
+///
+/// Red-check: let every slot stay in the content.
+/// ```diff
+/// src/pipeline/owner/paint/composer.rs
+/// -        self.builder.remove_slots(gone);
+/// +        let _ = gone;
+/// ```
+///
+/// Red-check: leave the boundary where an earlier paint of the pass placed it when the last place is
+/// the one of the frame before.
+/// ```diff
+/// src/pipeline/owner/paint.rs
+/// -        let before = committed.filter(|record| record.node == node && slotted == Slotted::Once);
+/// +        let before = committed.filter(|record| record.node == node);
+/// ```
+///
+/// Red-check: count what a layer update changes from where it stood before the slot went.
+/// ```diff
+/// src/pipeline/owner/paint/composer.rs
+///          for at in (self.effect_slots.iter_mut()).flat_map(|(_, slots)| &mut slots.indices) {
+/// -            *at = at.moved_up_past(gone);
+/// +            let _ = (&at, gone);
+/// ```
+///
+/// Red-check: look a follower up where it stood before the slot went.
+/// ```diff
+/// src/pipeline/owner/paint/composer.rs
+///          for (_, at, _) in &mut self.followers {
+/// -            *at = at.moved_up_past(gone);
+/// +            let _ = (&at, gone);
+/// ```
+///
+/// Red-check: take a group that erases for one that shows what is in it.
+/// ```diff
+/// /crates/flui-layer/src/scene/content.rs
+/// -                && opacity.composite().shown_alpha() == 0.0
+/// +                && opacity.alpha() == 0.0
+/// ```
+#[test]
+fn a_boundary_painted_twice_stands_at_its_last_place_that_shows() {
+    let places = Places::default();
+    let mut retained: Option<Stage> = None;
+    for (painted, stands) in [
+        (vec![(0.0, 1.0), (30.0, 1.0)], 30.0),
+        (vec![(0.0, 1.0), (30.0, 1.0)], 30.0),
+        (vec![(30.0, 1.0), (0.0, 1.0)], 0.0),
+        (vec![(5.0, 1.0)], 5.0),
+        (vec![(0.0, 1.0), (30.0, 1.0), (10.0, 1.0)], 10.0),
+        (vec![(20.0, 1.0), (30.0, 0.0)], 20.0),
+        (vec![(20.0, 1.0), (30.0, 0.0), (10.0, 0.5)], 10.0),
+        (vec![(20.0, 0.0), (30.0, 0.0)], 30.0),
+        (vec![(20.0, 1.0), (30.0, ERASES)], 20.0),
+    ] {
+        *places.borrow_mut() = painted.clone();
+        let mut fresh = boundary_at(&places);
+        let _ = fresh.tree();
+        let stage = match &mut retained {
+            Some(stage) => {
+                let row = stage.labels.get("row").expect("labelled");
+                stage.owner.mark_needs_paint(row);
+                stage
+            }
+            None => retained.insert(boundary_at(&places)),
+        };
+        let _ = stage.tree();
+        let strip = Rect::from_ltrb(0.0, stands, 100.0, stands + 20.0);
+        assert_eq!(stage.drawn(), fresh.drawn(), "{painted:?}");
+        let there = stage.drawn().into_iter().filter(|rect| rect.top() != 40.0);
+        assert_eq!(there.collect::<Vec<_>>(), [strip], "{painted:?}");
+        let followed = stage.owner.presented_placement(stage.strips[3]);
+        let followed = followed.map(|placed| placed.transform.transform_point(0.0, 0.0));
+        assert_eq!(followed, Some((0.0, 40.0)), "{painted:?}: the follower");
+
+        for alpha in [0.25, 0.5] {
+            let faded = stage.labels.get("faded").expect("labelled");
+            restate(stage, faded, stated(PaintOpacity::new(alpha)));
+            let before = stage.owner.counters();
+            let seen = composites(stage);
+            let walked = stage.owner.counters().since(before).nodes_painted;
+            assert_eq!(
+                walked, 0,
+                "{painted:?}: the group's layer is updated where it stands"
+            );
+            let own = GroupComposite::new(alpha, BlendMode::SrcOver);
+            let count = seen.iter().filter(|&&group| group == own).count();
+            let scopes = painted.iter().filter(|&&(_, scope)| scope == alpha).count();
+            assert_eq!(count, 1 + scopes, "{painted:?}: {seen:?}");
+        }
+    }
 }
 
 /// A first strip in view and `row` far under it.

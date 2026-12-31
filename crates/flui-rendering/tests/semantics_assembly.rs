@@ -14,8 +14,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::{Offset, Point, Rect, Size};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::{Leaf, Variable};
+use flui_objects::RenderTransform;
+use flui_rendering::layout::Mounted;
 use flui_rendering::{
     constraints::BoxConstraints,
     context::BoxLayoutContext,
@@ -399,9 +401,9 @@ impl EditedField {
         owner
             .tree()
             .iter()
-            .find_map(|(_, node)| node.config().text_content()?.run_identities())
-            .unwrap_or_default()
-            .to_vec()
+            .filter_map(|(_, node)| node.config().text_content()?.run_identities())
+            .flatten()
+            .collect()
     }
 
     fn becomes(&mut self, edited: SemanticsLeaf) {
@@ -638,7 +640,6 @@ pub(crate) fn a_field_that_left_gives_its_identities_back() {
         .iter()
         .filter_map(|(_, node)| node.config().text_content()?.run_identities())
         .flatten()
-        .copied()
         .collect();
     assert_eq!(both.len(), 3, "one identity per run of both fields");
 
@@ -781,6 +782,8 @@ pub(crate) struct SemanticsContainer {
     pub(crate) scroll_cache: Option<Rect<f64>>,
     /// How far below the last each child stands.
     pub(crate) spacing: f64,
+    /// The children it lays out, where that is not all of them.
+    pub(crate) lays_out: Option<std::ops::Range<usize>>,
     pub(crate) regions: Vec<flui_semantics::SemanticsRegion>,
 }
 
@@ -854,7 +857,7 @@ impl RenderBox for SemanticsContainer {
     ) -> flui_rendering::RenderResult<Size> {
         Ok({
             let constraints = *ctx.constraints();
-            for i in 0..ctx.child_count() {
+            for i in self.lays_out.clone().unwrap_or(0..ctx.child_count()) {
                 ctx.layout_child(i, constraints.loosen())?;
                 let first = self.child_offset.unwrap_or(Offset::ZERO);
                 #[expect(clippy::cast_precision_loss, reason = "a test has few children")]
@@ -2053,4 +2056,30 @@ pub(crate) fn a_retiring_semantics_owner_leaves_its_findings_to_the_pipeline() {
         );
         assert_eq!(owner.take_unchecked_semantics_diagnostics(), [refused]);
     }
+}
+
+/// A leaf that turns about its left side, out past the camera: what is behind the eye has no place, so
+/// the rect ends where the leaf leaves the view and does not come back from the other side.
+#[test]
+fn the_rect_of_a_leaf_that_goes_on_past_the_camera_is_what_is_in_front_of_it() {
+    use crate::kept_semantics::{labels, leaf, page, published};
+    let stood = |pose: Matrix4| {
+        let seen = Matrix4::camera_at(5.0) * pose;
+        page([box_node(Mounted::new(RenderTransform::new(seen))).child(leaf("a"))])
+    };
+    // Its right side, 10 away, is behind the eye: the depth is `x * sin(1.0)`, the camera is at 5.
+    let run = stood(Matrix4::rotation_y(-1.0));
+    let (_, rect) = published(&run, "a");
+    assert_eq!((rect.left(), rect.top()), (0.0, 0.0));
+    assert!(rect.right() > 1000.0 && rect.bottom() > 1000.0, "{rect:?}");
+
+    // Before the eye is reached, all four corners are seen, as they always were.
+    let run = stood(Matrix4::rotation_y(-0.3));
+    let (_, rect) = published(&run, "a");
+    let nearer = 1.0 - 10.0 * 0.3_f64.sin() / 5.0;
+    let corner = (10.0 * 0.3_f64.cos() / nearer, 10.0 / nearer);
+    assert!((rect.right() - corner.0).hypot(rect.bottom() - corner.1) < 1e-9);
+
+    let behind = stood(Matrix4::translation(0.0, 0.0, 6.0));
+    assert_eq!(labels(&behind), Vec::<String>::new());
 }

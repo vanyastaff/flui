@@ -1089,8 +1089,12 @@ mod tests {
     /// and new glyphs come with each frame: they find room, since a frame's
     /// end lets the tiles go that the text reads least.
     ///
-    /// Red-check: let `end_frame` clean nothing, and the fourth frame drops a
-    /// new glyph.
+    /// Red-check: let `end_frame` clean nothing, and the fourth frame drops a new glyph.
+    /// ```diff
+    /// src/resources/glyph_atlas/tiles.rs
+    /// -        let (room, cleaned) = self.clean(draw, missing, gone);
+    /// +        let (room, cleaned): (u32, bool) = (missing - missing, false);
+    /// ```
     #[test]
     fn a_page_read_thinly_drops_nothing() {
         let mut drawn = Drawn::new(1024);
@@ -1289,8 +1293,21 @@ mod tests {
     /// page gets one as soon as the text leaves four cells, wherever they
     /// lie, and beside a glyph that would take more than those.
     ///
-    /// Red-check: clear no place for a while after one was not to be had, or
-    /// only for the largest glyph a frame dropped, and it stays out.
+    /// Red-check: clear no place for a while after one was not to be had, and it stays out.
+    /// ```diff
+    /// src/resources/glyph_atlas/tiles.rs
+    /// -        let placed = dropped
+    /// -            .blocks
+    /// +        let placed = self.crowded.is_none() && dropped
+    /// +            .blocks
+    /// ```
+    /// Red-check: clear a place only for the largest glyph a frame dropped, and it stays out.
+    /// ```diff
+    /// src/resources/glyph_atlas/tiles.rs
+    /// -            .any(|&size| self.clear_place(size, draw, room, gone));
+    /// +            .take(1)
+    /// +            .any(|&size| self.clear_place(size, draw, room, gone));
+    /// ```
     #[test]
     fn a_large_glyph_waits_neither_for_time_nor_for_a_larger_one() {
         for beside in [None, Some([700, 900])] {
@@ -1443,10 +1460,29 @@ mod tests {
     /// tiles each of ten windows has a few glyphs on, which would lie across
     /// two tiles again for another window each time.
     ///
-    /// Red-check: compare only what the draw itself read in `clean`, and the
-    /// second window places its text on every draw; leave `crowded` unset
-    /// where no place is made, and it does beside the large glyph; let a tile
-    /// open as one nobody read, and the ten windows place theirs in turn.
+    /// Red-check: compare only what the draw itself read in `clean`, and the second window places its text
+    /// on every draw.
+    /// ```diff
+    /// src/resources/glyph_atlas/tiles.rs
+    /// -                !tile.was_needed(draw)
+    /// +                tile.needed_at < draw
+    /// ```
+    /// Red-check: leave `crowded` unset where no place is made, and it does beside the large glyph.
+    /// ```diff
+    /// src/resources/glyph_atlas/tiles.rs
+    /// -            self.crowded = Some((draw, cells));
+    /// +            let _ = cells;
+    /// ```
+    /// Red-check: let a tile that holds little yet open as one nobody needs, and the ten windows place
+    /// theirs in turn.
+    /// ```diff
+    /// src/resources/glyph_atlas/tiles.rs
+    /// -            needed_at: now.draw,
+    /// +            needed_at: DrawTick::default(),
+    /// @@
+    /// -        if tile.read >= worth_keeping.min(tile.filled) {
+    /// +        if tile.read >= worth_keeping {
+    /// ```
     #[test]
     fn windows_that_draw_in_turn_keep_their_glyphs_on_a_full_page() {
         // Sixteen glyphs to a tile. A window reads the glyphs it shares with
@@ -1483,8 +1519,13 @@ mod tests {
     /// both and their texts: neither clears a place where the other's glyph
     /// lies, so both come to rest on the page.
     ///
-    /// Red-check: in `clear_place` spare only what the draw itself read, and
-    /// each window's glyph is left out of every second of its frames.
+    /// Red-check: in `clear_place` spare only what the draw itself read, and each window's glyph is left
+    /// out of every second of its frames.
+    /// ```diff
+    /// src/resources/glyph_atlas/tiles.rs
+    /// -                if tile.is_large() && tile.was_needed(draw) {
+    /// +                if tile.is_large() && tile.read_at == draw {
+    /// ```
     #[test]
     fn windows_that_draw_in_turn_keep_a_large_glyph_each() {
         let windows = [(0..5, [200, 300]), (0..10, [300, 300])];
@@ -1519,8 +1560,17 @@ mod tests {
     /// lie: a place is made for a glyph of four cells where they leave four,
     /// and where they leave three nothing goes, and nothing is owed.
     ///
-    /// Red-check: count what goes by its texels, half a cell of them to a
-    /// cell, and the page of thirteen makes a place at the end of every frame.
+    /// Red-check: count what goes by its texels, half a cell of them to a cell, and the page of thirteen
+    /// makes a place at the end of every frame.
+    /// ```diff
+    /// src/resources/glyph_atlas/tiles.rs
+    /// -        if size[0] * size[1] > room {
+    /// -            return false;
+    /// -        }
+    /// @@
+    /// -        let Some((_, place)) = place else {
+    /// +        let Some((_, place)) = place.filter(|&(texels, _)| self.cells_for(texels) <= room) else {
+    /// ```
     #[test]
     fn a_page_makes_no_place_the_text_has_to_take_back() {
         for (cells, fits) in [(12, true), (13, false)] {

@@ -25,13 +25,14 @@ use flui_objects::RenderParagraph;
 use flui_painting::text_boundaries;
 use flui_painting::typography::{LineMetrics, TextAffinity, TextPosition};
 use flui_platform::input::capabilities::PointerKindSet;
-use flui_platform::input::keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey};
+use flui_platform::input::keyboard::{Key, KeyEvent, KeyState, Modifiers};
 use flui_rendering::pipeline::PipelineOwner;
-use flui_semantics::{DocumentPosition, DocumentSelection};
+use flui_semantics::{DocumentPosition, DocumentSelection, SemanticsAnchor};
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 
 use super::handles::{play_step, run_direction_at};
+use super::keys::KeyStep;
 use super::order::ReadingOrder;
 use super::shown::LaidParagraph;
 use super::{HandleSide, SelectableEntry, SelectionChangeCause, SelectionInput, SelectionModel};
@@ -40,9 +41,9 @@ use crate::interaction::recognizer_attachment::RecognizerAttachment;
 use crate::interaction::{
     Action, ActionOutcome, CopySelectionTextIntent, DismissIntent, Listener, SelectAllTextIntent,
 };
-use crate::support::{command_modifiers, has_any_command_modifier};
+use crate::support::command_modifiers;
 use crate::surface_point::surface_point_in_root;
-use crate::text::editable_text::is_word_jump_modifier;
+use crate::text::editable_text::is_apple;
 use flui_view::environment::GesturePolicy;
 
 /// How far a press selects, and how far a drag from it moves at a time.
@@ -83,6 +84,9 @@ pub(super) struct CaretMemory {
     /// The horizontal place, in render-root coordinates, that consecutive
     /// line steps keep to across shorter lines.
     column: Option<f64>,
+    /// The way Left and Right go, by the paragraph the selection began in. A key that keeps all that
+    /// was selected can leave that text at the end that moves.
+    sides: Option<TextDirection>,
 }
 
 impl CaretMemory {
@@ -93,6 +97,7 @@ impl CaretMemory {
         Self {
             upstream: at.affinity == TextAffinity::Upstream,
             column: Some(column),
+            sides: None,
         }
     }
 
@@ -103,6 +108,7 @@ impl CaretMemory {
         Self {
             upstream: *extent == hit.at && hit.affinity == TextAffinity::Upstream,
             column: None,
+            sides: None,
         }
     }
 }
@@ -553,6 +559,12 @@ impl SelectionModel {
         }
     }
 
+    /// Whether the drag in progress started in `text`.
+    pub(super) fn drag_began_in(&self, text: &SemanticsAnchor) -> bool {
+        let drag = self.pointer.drag.borrow();
+        drag.as_ref().is_some_and(|drag| drag.start.text() == text)
+    }
+
     /// A text the drag in progress started on left: the drag goes on from
     /// `kept`'s anchor, the end that stays put, by character; without a
     /// selection left, it ends. `held` says whether a position's text is
@@ -639,10 +651,11 @@ impl SelectionModel {
         ActionOutcome::Performed
     }
 
-    /// Shift with an arrow, Home or End moves the selection's moving end: by
-    /// character, by word with the platform's word modifier, to the line's
-    /// edge, or a line up or down, crossing into the neighbouring text at an
-    /// edge. Any key takes a touch's toolbar away.
+    /// Shift with a key of [`KeyStep`] moves the selection's moving end, crossing into the
+    /// neighbouring text at an edge. Any key takes a touch's toolbar away.
+    ///
+    /// On macOS and iOS a key that goes to an end of the line or of the texts keeps all that was
+    /// selected: it moves the end of the selection on its side, whichever moved last.
     pub(super) fn key(&self, ctx: &mut EventContext<'_>, event: &KeyEvent) -> KeyEventResult {
         if !matches!(event.state, KeyState::Down(_)) {
             return KeyEventResult::Ignored;
@@ -651,61 +664,90 @@ impl SelectionModel {
         self.hide_toolbar(&mut failure);
         failure.resume();
         let modifiers = command_modifiers(event.modifiers);
+        let Key::Named(key) = event.key else {
+            return KeyEventResult::Ignored;
+        };
         if !modifiers.contains(Modifiers::SHIFT) {
             return KeyEventResult::Ignored;
         }
-        let Some(selection) = self.selection.borrow().clone() else {
+        // An end that new words left inside a character goes from where it is shown.
+        let selection = self.selection.borrow().clone();
+        let Some(selection) = selection.and_then(|it| self.registry.snap(&it)) else {
             return KeyEventResult::Ignored;
         };
-        let by_word = is_word_jump_modifier(modifiers, self.platform.get());
-        let has_extra_cmd = has_any_command_modifier(modifiers);
-        let memory = self.caret.get();
-        let mut next_memory = CaretMemory::default();
         let ordered = self.ordered();
-        let Some(rank) = ordered.rank_of(selection.focus()) else {
+        if ordered.rank_of(selection.focus()).is_none() {
+            return KeyEventResult::Ignored;
+        }
+        let platform = self.platform.get();
+        let mut memory = self.caret.get();
+        let direction =
+            (memory.sides).unwrap_or_else(|| self.sides_direction(&ordered, selection.anchor()));
+        let Some(step) = KeyStep::of(key, modifiers, platform, direction) else {
             return KeyEventResult::Ignored;
         };
-        let byte = selection.focus().byte().min(ordered[rank].shown);
+        let last_moved = selection.focus();
+        let (mut anchor, mut moving) = (selection.anchor(), selection.focus());
+        if is_apple(platform)
+            && let KeyStep::LineEnd { forward } | KeyStep::TextEnd { forward } = step
+        {
+            let (start, end) = ordered.sorted(anchor, moving);
+            let (fixed, side) = if forward { (start, end) } else { (end, start) };
+            if side != moving {
+                // An end the keys did not move last: a selection ends on the line before a wrap.
+                memory = CaretMemory {
+                    upstream: forward,
+                    ..CaretMemory::default()
+                };
+            }
+            (anchor, moving) = (fixed, side);
+        }
+        let Some(rank) = ordered.rank_of(moving) else {
+            return KeyEventResult::Ignored;
+        };
+        let byte = moving.byte().min(ordered[rank].shown);
         // The lines are those of the text with no host: an end in a text nested in it is taken
         // from its placeholder there.
         let (outer, outer_byte) = ordered.outermost(rank, byte);
-        let line_memory = if outer == rank {
-            memory
-        } else {
-            CaretMemory {
-                upstream: false,
-                ..memory
-            }
-        };
-        let focus = match &event.key {
-            Key::Named(NamedKey::ArrowRight | NamedKey::ArrowLeft) if !by_word && has_extra_cmd => {
-                return KeyEventResult::Ignored;
-            }
-            Key::Named(
-                NamedKey::Home | NamedKey::End | NamedKey::ArrowDown | NamedKey::ArrowUp,
-            ) if has_extra_cmd => {
-                return KeyEventResult::Ignored;
-            }
-            Key::Named(NamedKey::ArrowRight) => ordered.after(rank, byte, by_word),
-            Key::Named(NamedKey::ArrowLeft) => ordered.before(rank, byte, by_word),
-            Key::Named(NamedKey::Home | NamedKey::End) => {
-                let end = matches!(event.key, Key::Named(NamedKey::End));
+        if outer != rank {
+            memory.upstream = false;
+        }
+        let mut next_memory = CaretMemory::default();
+        let focus = match step {
+            KeyStep::Along {
+                size,
+                forward: true,
+            } => ordered.after(rank, byte, size),
+            KeyStep::Along {
+                size,
+                forward: false,
+            } => ordered.before(rank, byte, size),
+            KeyStep::LineEnd { forward: end } => {
                 next_memory.upstream = end;
-                self.line_edge(&ordered[outer].entry, outer_byte, end, line_memory.upstream)
+                self.line_edge(&ordered[outer].entry, outer_byte, end, memory.upstream)
                     .map(|edge| ordered[outer].at(edge))
             }
-            Key::Named(NamedKey::ArrowDown | NamedKey::ArrowUp) => {
-                let down = matches!(event.key, Key::Named(NamedKey::ArrowDown));
-                self.line_step(&ordered, outer, outer_byte, down, line_memory)
-                    .map(|(focus, memory)| {
-                        next_memory = memory;
-                        focus
-                    })
-            }
-            _ => return KeyEventResult::Ignored,
+            KeyStep::Line { down } => self
+                .line_step(&ordered, outer, outer_byte, down, memory)
+                .map(|(focus, memory)| {
+                    next_memory = memory;
+                    focus
+                }),
+            KeyStep::TextEnd { forward } => ordered.whole().map(|whole| {
+                if forward {
+                    whole.focus().clone()
+                } else {
+                    whole.anchor().clone()
+                }
+            }),
         };
         if let Some(focus) = focus {
-            let selection = DocumentSelection::new(selection.anchor().clone(), focus);
+            if moving != last_moved && focus == *moving {
+                // The other end is there already: the one moved last goes on moving.
+                return KeyEventResult::Handled;
+            }
+            next_memory.sides = Some(direction);
+            let selection = DocumentSelection::new(anchor.clone(), focus);
             self.commit(
                 ctx,
                 Some(&selection),
@@ -714,6 +756,23 @@ impl SelectionModel {
             );
         }
         KeyEventResult::Handled
+    }
+
+    /// Which way Left and Right go: as the paragraph the selection began in reads, or that of the
+    /// text around it when it is nested in one, and as the area while that is not laid out. The
+    /// end that moves crosses texts of either direction, and would turn back at the first of the
+    /// other one. A field extends its selection by the same rule.
+    fn sides_direction(&self, ordered: &ReadingOrder, anchor: &DocumentPosition) -> TextDirection {
+        ordered
+            .rank_of(anchor)
+            .and_then(|rank| {
+                let (outer, byte) = ordered.outermost(rank, anchor.byte());
+                self.with_paragraph(&ordered[outer].entry, |paragraph, _, _| {
+                    let at = TextPosition::downstream(byte);
+                    Some(paragraph.painter().reading_direction(at))
+                })
+            })
+            .unwrap_or_else(|| self.direction.get())
     }
 
     /// The start or end of the line `byte` is on; `upstream` places a byte
@@ -1129,6 +1188,7 @@ impl ViewState<SelectionGestures> for SelectionGesturesState {
         // start in a margin.
         let listener = Listener::new()
             .behavior(HitTestBehavior::Translucent)
+            .gestures_offered_by("the keys that select and copy, and the text a reader is given")
             .on_pointer_down(move |_ctx, dispatch| {
                 if let (Some(model), PointerEvent::Down(press)) = (shift.upgrade(), dispatch.local)
                 {

@@ -72,7 +72,7 @@ pub mod foreign_bytes;
 #[cfg(any(test, feature = "testing"))]
 pub mod gap;
 /// The blocking HTTP client's scripted stack.
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod http;
 /// A loopback server for the HTTP clients over a real stack.
 #[cfg(all(test, any(ureq_host, target_os = "windows", target_os = "macos")))]

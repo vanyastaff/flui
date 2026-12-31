@@ -14,6 +14,9 @@ impl GestureRecognizer for ExternalRecognizer {
         None
     }
 
+    fn gestures(&self) -> flui_interaction::gesture::PointerGestures {
+        flui_interaction::gesture::PointerGestures::NONE
+    }
     fn add_pointer(&self, _down: PointerDispatch<'_>) {}
 
     fn handle_event(&self, _dispatch: PointerDispatch<'_>) {}

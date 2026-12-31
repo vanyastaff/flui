@@ -588,7 +588,7 @@ pub(super) fn flush_all_by(deadline: Instant) {
 /// Take what the owner's turn brought: what the host's providers posted,
 /// closes carried over, storage's answers to writes and reads, and the held
 /// writes whose interval is over; then open the windows whose read settled.
-/// The owner calls it after every turn.
+/// The owner calls it at every wake and after every turn of a UI runtime.
 pub(super) fn tick() {
     let Some(shared) = shared() else {
         return;

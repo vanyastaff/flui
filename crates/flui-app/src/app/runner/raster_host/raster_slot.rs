@@ -95,6 +95,20 @@ impl FrameSink for SlotFrame {
             .try_read(|host| host.drain_gpu_times(address, into));
     }
 
+    fn keep_frame_timings(&mut self, keep: bool) {
+        // A host that is turning is told with the next frame.
+        let address = self.address;
+        let _told = self
+            .host
+            .try_with(|host| host.follow_time_line(address, keep));
+    }
+
+    fn take_frame_timings(&mut self, into: &mut Vec<flui_foundation::FrameTiming>) {
+        // A host that is turning keeps them for a later frame of the window.
+        let address = self.address;
+        let _taken = self.host.try_read(|host| host.drain_timings(address, into));
+    }
+
     fn take_raster_counters(&mut self) -> Option<flui_foundation::RasterCounters> {
         let address = self.address;
         self.host

@@ -17,17 +17,15 @@ use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_sdk::animation::{Animation, JumpAt, Keyframes, Stagger, StaggerOrigin, Steps};
+use flui_sdk::animation::{JumpAt, Keyframes, Stagger, StaggerOrigin, Steps};
 use flui_sdk::foundation::{CreationSite, Listenable};
 use flui_sdk::geometry::{Point, RRect, Rect, Size};
 use flui_sdk::painting::paint::Paint;
 use flui_sdk::painting::styling::Color;
-use flui_sdk::painting::{
-    Canvas, CustomPaintContext, CustomPainter, InkMotion, RepeatTrack, TransformTrack,
-};
+use flui_sdk::painting::{Canvas, CustomPaintContext, CustomPainter, InkMotion, TransformTrack};
 use flui_sdk::semantics::{NumericRange, SemanticsRole};
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{CustomPaint, MotionScope, RepeatingMotion, Semantics};
+use flui_sdk::widgets::{CustomPaint, MotionScope, RepeatingMotion, RepeatingPhase, Semantics};
 
 use crate::{CupertinoColor, CupertinoDynamicColor};
 
@@ -268,20 +266,12 @@ impl ViewState<CupertinoActivityIndicator> for CupertinoActivityIndicatorState {
     }
 
     fn build(&self, view: &CupertinoActivityIndicator, ctx: &dyn BuildContext) -> impl IntoView {
-        let enabled = flui_sdk::widgets::TickerMode::is_enabled(ctx);
-        let reduced = flui_sdk::view::environment::MediaQuery::motion_of(ctx)
-            == Some(flui_sdk::animation::MotionPolicy::Reduce);
-        let moving = view.animates() && self.turn.is_driven() && enabled && !reduced;
         let color = view
             .color
             .map_or_else(|| TICK_COLOR.resolve_from(ctx), |color| color.resolve(ctx));
         let progress = view.progress();
         let painter = TickPainter {
-            turn: match self.turn.track().filter(|_| moving) {
-                Some(track) => Turn::Drawn(track),
-                None if moving => Turn::Animated(Rc::clone(self.turn.phase())),
-                None => Turn::Still,
-            },
+            turn: self.turn.shown(ctx),
             phases: Rc::clone(&self.phases),
             color,
             progress,
@@ -313,41 +303,11 @@ impl ViewState<CupertinoActivityIndicator> for CupertinoActivityIndicatorState {
     }
 }
 
-/// How the brightest tick goes round.
-#[derive(Clone)]
-enum Turn {
-    Still,
-    /// The ticks at rest are turned by the raster side, one place at a time: the same picture as
-    /// the alphas moved on by one.
-    Drawn(RepeatTrack),
-    /// The painter gives each tick its alpha at the phase.
-    Animated(Rc<dyn Animation<f64>>),
-}
-
-impl PartialEq for Turn {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Still, Self::Still) => true,
-            (Self::Drawn(one), Self::Drawn(other)) => one == other,
-            (Self::Animated(one), Self::Animated(other)) => Rc::ptr_eq(one, other),
-            _ => false,
-        }
-    }
-}
-
-impl std::fmt::Debug for Turn {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Still => f.write_str("Still"),
-            Self::Drawn(track) => f.debug_tuple("Drawn").field(track).finish(),
-            Self::Animated(phase) => f.debug_tuple("Animated").field(&phase.value()).finish(),
-        }
-    }
-}
-
 #[derive(Debug)]
 struct TickPainter {
-    turn: Turn,
+    /// By a track the ticks at rest are turned by the raster side, one place at a time: the same picture
+    /// as the alphas moved on by one, which is how the painter goes by the phase.
+    turn: RepeatingPhase,
     phases: Rc<Phases>,
     color: Color,
     /// The fraction of the ticks shown, in `0..=1`.
@@ -362,12 +322,12 @@ impl CustomPainter for TickPainter {
             return;
         }
         match &self.turn {
-            Turn::Still => self.draw_ticks(ctx.canvas(), size, radius, Duration::ZERO),
-            Turn::Animated(phase) => {
+            RepeatingPhase::Still => self.draw_ticks(ctx.canvas(), size, radius, Duration::ZERO),
+            RepeatingPhase::Animated(phase) => {
                 let elapsed = CYCLE.mul_f64(phase.value().clamp(0.0, 1.0));
                 self.draw_ticks(ctx.canvas(), size, radius, elapsed);
             }
-            Turn::Drawn(track) => {
+            RepeatingPhase::Track(track) => {
                 let centre = Point::new(size.width / 2.0, size.height / 2.0);
                 let turn = TransformTrack::rotation(track.stepped(TICKS).into(), centre);
                 ctx.draw_in_motion(&InkMotion::new().transformed(turn), |canvas| {
@@ -387,10 +347,7 @@ impl CustomPainter for TickPainter {
     }
 
     fn repaint(&self) -> Option<Rc<dyn Listenable>> {
-        match &self.turn {
-            Turn::Animated(phase) => Some(Rc::clone(phase) as Rc<dyn Listenable>),
-            Turn::Still | Turn::Drawn(_) => None,
-        }
+        self.turn.repaint()
     }
 }
 

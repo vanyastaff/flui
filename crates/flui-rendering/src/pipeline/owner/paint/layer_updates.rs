@@ -25,9 +25,10 @@ use crate::pipeline::PaintKind;
 pub(super) struct LayerPatch {
     /// Its layers among the pass's `layer_patches`.
     pub(super) layers: Range<usize>,
-    /// The render objects whose requests it serves, whose flags `run_paint` clears only once the
-    /// frame commits: the walk can still unwind after the patch is built.
-    pub(super) consumed: SmallVec<[RenderId; 2]>,
+    /// The render objects whose requests it serves, among the pass's `patched`. `run_paint` clears
+    /// their flags only once the frame commits: the walk can still unwind after the patch is
+    /// built.
+    pub(super) consumed: Range<usize>,
 }
 
 impl PipelineOwner {
@@ -49,19 +50,22 @@ impl PipelineOwner {
             else {
                 continue;
             };
-            let first = work.layer_patches.len();
-            match self.layer_patch(record, targets, work) {
-                Some(consumed) => {
-                    let layers = first..work.layer_patches.len();
-                    patches.insert(queued.id, LayerPatch { layers, consumed });
-                }
-                None => work.layer_patches.truncate(first),
+            let (first, first_node) = (work.layer_patches.len(), work.patched.len());
+            if self.layer_patch(record, targets, work).is_some() {
+                let patch = LayerPatch {
+                    layers: first..work.layer_patches.len(),
+                    consumed: first_node..work.patched.len(),
+                };
+                patches.insert(queued.id, patch);
+            } else {
+                work.layer_patches.truncate(first);
+                work.patched.truncate(first_node);
             }
         }
     }
 
     /// Adds to the `layer_patches` of `work` the effect-layer replacements `record`'s content
-    /// needs this frame and returns the nodes whose requests they serve, or
+    /// needs this frame and to its `patched` the nodes whose requests they serve.
     /// `None` when one of them cannot be expressed as a patch.
     ///
     /// Walks the nodes whose own effect layers this content holds and rebuilds
@@ -95,16 +99,21 @@ impl PipelineOwner {
         record: &BoundaryRecord,
         targets: &[RenderId],
         work: &mut ComposerScratch,
-    ) -> Option<SmallVec<[RenderId; 2]>> {
-        if targets.iter().any(|target| {
-            !record
-                .effect_slots()
-                .iter()
-                .any(|(owner, _)| owner == target)
-        }) {
+    ) -> Option<()> {
+        // The targets no effect of this content is of. One pass over the content's nodes takes
+        // the others out: a content of a thousand fading nodes has a thousand of each.
+        let without_effect = &mut work.unpatched;
+        without_effect.clear();
+        without_effect.extend(targets);
+        for (owner, _) in record.effect_slots() {
+            if without_effect.is_empty() {
+                break;
+            }
+            without_effect.remove(owner);
+        }
+        if !without_effect.is_empty() {
             return None;
         }
-        let mut consumed: SmallVec<[RenderId; 2]> = SmallVec::new();
         // In record order, so a target resolves in the sequence a full
         // repaint's paint walk would visit it in.
         for (render_id, slots) in record.effect_slots() {
@@ -125,7 +134,9 @@ impl PipelineOwner {
             }
             let mut fresh = SmallVec::<[Effect; OWN_EFFECTS]>::new();
             let built = flui_foundation::panic::catch(|| {
-                own_effect_layers(node.paint_effects(), slots.origin, &mut fresh);
+                if let Some(effects) = node.paint_effects() {
+                    own_effect_layers(effects, slots.origin, node.laid_out_size(), &mut fresh);
+                }
             });
             if let Err(panic) = built {
                 // Recorded first: what the build left drops contained after.
@@ -157,8 +168,8 @@ impl PipelineOwner {
                 }
                 work.layer_patches.push(Some((index, layer)));
             }
-            consumed.push(render_id);
+            work.patched.push(render_id);
         }
-        Some(consumed)
+        Some(())
     }
 }

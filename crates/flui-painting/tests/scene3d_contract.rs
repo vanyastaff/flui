@@ -11,7 +11,8 @@ use flui_painting::{
     scene3d::{
         AlphaMode, Camera3d, Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d,
         EnvironmentMap, GlbError, MAX_SURFACE_DEPTH, Mesh3d, MeshInstance3d, PbrMaterial,
-        PointLight3d, RadianceSh9, Ray3d, Scene3d, SpotLight3d, SurfacePicture, Vertex3d,
+        PointLight3d, RadianceSh9, Ray3d, Scene3d, SecondMaps, SpotLight3d, SurfacePicture,
+        Vertex3d,
     },
     styling::Color,
 };
@@ -389,8 +390,8 @@ pub fn security_and_validator_hardening() {
         );
     }
 
-    // 4. Mirrored (`det < 0`) single-sided mesh instance still raycasts cleanly when its
-    //    flipped face faces the camera.
+    // 4. A mirrored (`det < 0`) single-sided mesh is hit from its front, which stays the outside
+    //    (glTF 2.0, a node whose determinant is negative).
     let quad = Mesh3d::quad(2.0, 2.0);
     let mirrored_scene = Scene3d::new(Camera3d::perspective(
         [0.0, 0.0, 3.0],
@@ -400,7 +401,7 @@ pub fn security_and_validator_hardening() {
     .with_instance(MeshInstance3d::new(
         quad,
         PbrMaterial::default(),
-        Matrix4::scaling(1.0, 1.0, -1.0),
+        Matrix4::scaling(-1.0, 1.0, 1.0),
     ));
     let hit = mirrored_scene
         .raycast(
@@ -560,7 +561,7 @@ pub fn content_hash_follows_equality_and_every_builder() {
     use flui_foundation::geometry::Size;
     use flui_painting::{
         paint::Image,
-        scene3d::{LayerSurface, MeshSurfaceId, Projection3d},
+        scene3d::{LayerSurface, MaterialMap, MeshSurfaceId, Projection3d, TextureWrap},
     };
 
     let mesh = Mesh3d::quad(1.0, 1.0);
@@ -742,6 +743,33 @@ pub fn content_hash_follows_equality_and_every_builder() {
             }),
         ),
         (
+            "wrap",
+            with_material(&|m| m.wrap(TextureWrap::Clamp, TextureWrap::Repeat)),
+        ),
+        (
+            "wrap along the other axis",
+            with_material(&|m| m.wrap(TextureWrap::Repeat, TextureWrap::Clamp)),
+        ),
+        ("pixelated", with_material(&|m| m.pixelated(true))),
+        (
+            "second coordinates",
+            with_material(&|m| m.at_second_uvs([MaterialMap::Normal])),
+        ),
+        (
+            "second coordinates' sides",
+            with_material(&|m| {
+                let ends = SecondMaps::default().wrap(TextureWrap::Clamp, TextureWrap::Clamp);
+                m.at_second_uvs(ends)
+            }),
+        ),
+        (
+            "unlit",
+            with_material(&|mut m| {
+                m.unlit = true;
+                m
+            }),
+        ),
+        (
             "double sided",
             with_material(&|mut m| {
                 m.double_sided = true;
@@ -770,6 +798,30 @@ pub fn content_hash_follows_equality_and_every_builder() {
         ),
     ];
     variants.push(("first", first.clone()));
+    let fingerprint = |scene: &Scene3d| {
+        let mut canvas = Canvas::new();
+        canvas.draw_scene3d(Rect::from_xywh(0.0, 0.0, 100.0, 100.0), scene.clone());
+        canvas.finish().fingerprint()
+    };
+    let lit = |lit: bool| with_material(&|material| material.unlit(!lit));
+    assert_ne!(
+        fingerprint(&lit(true)),
+        fingerprint(&lit(false)),
+        "a list is recorded again as its surface leaves the light"
+    );
+    let read_otherwise = [
+        material().pixelated(true),
+        material().at_second_uvs([MaterialMap::Occlusion]),
+        material().wrap(TextureWrap::Clamp, TextureWrap::Repeat),
+    ];
+    for read in read_otherwise {
+        let read = with_material(&|_| read.clone());
+        assert_ne!(
+            fingerprint(&read),
+            fingerprint(&lit(true)),
+            "a list is recorded again as its textures are read otherwise"
+        );
+    }
     for (index, (label, variant)) in variants.iter().enumerate() {
         for (other_label, other) in &variants[index + 1..] {
             assert_ne!(variant, other, "{label} differs from {other_label}");

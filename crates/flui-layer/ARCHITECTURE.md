@@ -22,7 +22,8 @@ Citations below name symbols, not line numbers.
 | `MeshSurfaceLayer` | `mesh_surface.rs` | Its subtree is the live surface a 3D mesh shows (ADR-0438): nothing under it draws into the parent; the engine records it into an offscreen keyed by its `MeshSurfaceId` and `zoom` times its size (ADR-0568), which the bound material of a later `Scene3d` samples. Its reach and damage are its `viewport` (the scene view's box), and an annotation lookup does not descend into it. |
 | `PopupLayer` | `popup.rs` | Its subtree is the page of a popup of the window (ADR-0536 §5), shown on the popup's own surface: nothing under it is drawn, bounds, damages or answers an annotation lookup in the window. The engine steps over the subtree in the window's frame and draws it alone in the frame of a `Scene::of_popup`, which no host asks for yet. |
 | `MeshMotionLayer` | `mesh_motion.rs` | The mesh gradients of its subtree show the mesh a `MeshTrack` has at the time (ADR-0439 §2); written by `PaintContext::draw_moving_mesh` |
-| `DecorationMotionLayer` | `decoration_motion.rs` | Draws the decoration a `DecorationTrack` has at the time in place of its subtree, whose one command bounds it (ADR-0439 §2); written by `PaintContext::draw_moving_decoration` |
+| `PictureMotionLayer` | `picture_motion.rs` | Draws a `MovingPicture` as it is at the time, the decoration of a `DecorationTrack` or the line of a `LineTrack`, in place of its subtree, whose one command bounds it (ADR-0606 §3); written by `PaintContext::draw_moving_decoration` and `CustomPaintContext::draw_moving_line` |
+| `CrossingLayer`, `PlanePart` | `crossing.rs` | Planes of a 3D space that go through each other: the engine draws each under it in parts, by their places, and every other reader meets it once and whole (ADR-0591 §4); written by `PaintContext::with_crossing`, which `RenderSpace3d` calls |
 | `OverPopupsLayer` | `over_popups.rs` | Its subtree is drawn in the window and again over the page of each popup it crosses (ADR-0536 §5); `SceneVersion::over_popup` places it there |
 | `MotionTrack`, `TransformTrack`, `TrackTime`, `TrackCadence` | [`src/track.rs`](src/track.rs), `src/track/spring.rs`, `src/track/bezier.rs` | An animation as a pure function of time, carried by `TransformLayer::tracked` and `OpacityLayer::tracked` (decision 10). |
 | `SceneBuilder` push/pop, `build` to a `Scene` | [`src/compositor/builder.rs`](src/compositor/builder.rs) `SceneBuilder` | Hand-authored scenes only; the production frame is a scene patch (decision 5). |
@@ -47,11 +48,12 @@ extension point, and plugin authors cannot define layer types — the accepted t
 
 Hot-path payloads (`Picture` at 8 B, `Offset` at 16 B, `ClipRect` at 40 B, `Leader` at 48 B with
 the parts of a text range behind `Arc`, `Opacity` at 40 B with its optional track behind `Arc`,
-`ColorFilter` at 8 B and `ImageFilter` at 24 B with a filter shared from whoever states it, and
+`ColorFilter` at 8 B and `ImageFilter` at 24 B with a filter shared from whoever states it, `ClipRRect` and
+`ClipSuperellipse` at 56 B with corners other than four round ones of one radius behind `Arc`, and
 `Transform` at 64 B storing 2D affine matrices inline in `[f64; 6]` and general 3D matrices behind
-`Arc<Matrix4>`) sit inline, so a sealed picture run, a boundary offset, a rectangle clip, an
-opacity or a filter update or a 2D transform tick allocates nothing; the eight larger clip, mask,
-backdrop, follower, annotation and surface payloads sit behind `Arc` so `Layer` and `Effect` fit
+`Arc<Matrix4>`) sit inline, so a sealed picture run, a boundary offset, a clip to a rectangle or a card, an
+opacity or a filter update or a 2D transform tick allocates nothing; the seven larger path clip, mask,
+backdrop, follower, annotation, surface and popup payloads sit behind `Arc` so `Layer` and `Effect` fit
 in one 64 B cache line on 64-bit targets and clone without heap allocation. Pinned by compile-time
 assertions and `layer::tests::layer_fits_in_one_cache_line_without_allocating_for_2d_transforms`.
 
@@ -97,7 +99,8 @@ follower's chain being counted: **Unasserted:** no test pins this.
 
 Both anchors, the follower's own `size` and its `LeaderClip` live on the layer so
 `FollowerLayer::linked_offset` (`Alignment::along_size` on both rectangles, plus
-`target_offset`, in the leader's coordinates) and the clip test run from the layer tree alone —
+`target_offset`, less the place its subtree is painted from, `FollowerLayer::origin`, in the
+leader's coordinates) and the clip test run from the layer tree alone. It is
 the same transform the GPU walk, the damage producers, the annotation lookup and the follower
 hit-test side table all read. Anchors outside `[-1, 1]` are legal off-rectangle pivots. Under
 `LeaderClip::Hide` the leader's anchor point is mapped up the leader's chain and tested against
@@ -224,8 +227,8 @@ that path; the height grows by one new root per level when a slot passes the cap
 lookup walks two to four levels at scene sizes FLUI meets. Beside the nodes, tables of the
 same shape index link layers (leaders and followers by `LayerLink`), texture users (by
 `TextureId`) and the nodes whose content holds what a pass looks for: an effect that reads outside
-itself, a track, a follower, an annotated region or a native view (`src/scene/holders.rs`). Versions share the
-last ones, all of them behind one count, until a patch adds or takes out a node that holds one.
+itself, a track, a follower, an annotated region or a native view (`src/scene/holders.rs`). One of the
+last is written only as a node comes to hold its feature or holds it no more.
 
 A node is a `SceneNodeId`: its owner's `Lineage` and a generational slot key the `SceneOwner`
 mints through `GenSlots`. Minting advances the slot's generation, so an id of a patch never
@@ -339,9 +342,13 @@ it cuts a blur ([ADR-0517](../../docs/adr/ADR-0517-a-stored-bound-holds-under-an
 Under a motion track that turns, a clip is kept whole. A chain with a perspective is read as the renderer
 draws it ([ADR-0437](../../docs/adr/ADR-0437-a-transform-layer-with-a-perspective-row-draws-its-subtree-offscreen-and-composites-it-through-a-per-fragment-projective-resample.md) §2):
 everything inside the layer lands flat, in the pixels around it, and `Camera` (`scene/geometry/camera.rs`)
-takes the box of that to the box of its projected corners. A stored bound has none across a camera, so a
-placed or slotted node that holds a 3D layer, and an effect above one in the same content, still damage
-all their clips show.
+takes the box of that to the box of its projected corners. A stored bound has none across a camera: where the
+bound of a placed or slotted node, or of an effect in a content, says no more than "anywhere", its
+footprint is read by its parts (`scene/geometry/by_part.rs`), each through the whole chain from its own bound
+where it has one, and at most 1024 of them; a scope that holds more, or a part that draws anywhere, damages
+all its clips show. A filter inside a perspective reads and writes in the pixels it is drawn in, and
+both rects reach the surface through its cameras and motions; one that reaches past a clip around a camera, or
+past the surface, takes all that shows there (`scene/geometry/effect_space.rs`).
 A node's foreground filter inputs are read
 only once the damage meets its subtree footprint, in one fold; until then only the content's
 closure entries are visited, never its other chunks. A surface
@@ -474,15 +481,15 @@ that drew beside the chunks that draw, and options no row honoured: the readout 
 ## Producers
 
 One variant has no production producer today: `Picture`.
-The other eighteen are written into the retained scene as effect entries of a boundary's content
+The other twenty are written into the retained scene as effect entries of a boundary's content
 (`ContentBuilder::push_effect`), by `flui-rendering`'s paint composer
 (`crates/flui-rendering/src/pipeline/owner/paint/composer.rs`, `push_layer`) and, for the performance
 overlay, by `flui-runtime`:
 
 - `scope_layer` and `clip_layer` turn a recorded `FragmentScope` or `PaintClip` into `Opacity`,
   `ClipRect`, `ClipRRect`, `ClipSuperellipse`, `ClipPath`, `ShaderMask`, `BackdropFilter`,
-  `AnnotatedRegion`, `Leader`, `Follower`, `MeshSurface`, `Popup`, `OverPopups`, `MeshMotion` and
-  `DecorationMotion`. `ClipSuperellipse` comes from
+  `AnnotatedRegion`, `Leader`, `Follower`, `MeshSurface`, `Popup`, `OverPopups`, `Crossing`, `MeshMotion` and
+  `PictureMotion`. `ClipSuperellipse` comes from
   `PaintClip::RSuperellipse`, which `RenderClipRSuperellipse` (`flui-objects`, behind the
   `ClipRSuperellipse` widget) records; `AnnotatedRegion` comes from `PaintContext::with_annotated_region`,
   which `RenderAnnotatedRegion` calls; `MeshSurface` comes from `PaintContext::with_mesh_surface`,

@@ -35,7 +35,7 @@ struct FragmentProgramHost {
     transform: vec4<f32>,
     transform_translate: vec4<f32>,
     // The box `uv` spans in a PaintQuad or a Mask, `[x, y, width, height]` in the space of
-    // `local_pos`: `bounds` are fitted to the device grid, and it is not.
+    // `buildHostVertexOutput`'s `local_pos`: `bounds` are fitted to the device grid, and it is not.
     uv_box: vec4<f32>,
     // Paint/Mask: `[opacity, product, 0, 0]`; Filter: `[reach_x, reach_y, 0, 0]`
     paint_meta: vec4<f32>,
@@ -119,7 +119,7 @@ fn flui_image_grad(slot: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> 
     if (slot >= 4u) {
         return vec4<f32>(0.0);
     }
-    let held = flui_host.slots[slot];
+    let held = &flui_host.slots[slot];
     if ((held.slot_flags.z & SLOT_BOUND) == 0u) {
         return vec4<f32>(0.0);
     }
@@ -202,24 +202,8 @@ fn buildHostVertexOutput(local_pos: vec2<f32>, uv: vec2<f32>) -> VertexOutput {
     var out: VertexOutput;
     out.clip_position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
     out.world_pos = world_pos;
-    out.local_pos = local_pos;
     out.uv = uv;
     return out;
-}
-
-@vertex
-fn vs_main(@builtin(vertex_index) vi: u32) -> VertexOutput {
-    let ux = array<f32, 6>(0.0, 1.0, 0.0, 1.0, 1.0, 0.0);
-    let uy = array<f32, 6>(0.0, 0.0, 1.0, 0.0, 1.0, 1.0);
-    let unit = vec2<f32>(ux[vi], uy[vi]);
-    let fringe_device = 1.5;
-    let col0_len = max(length(flui_host.transform.xy), 1e-6);
-    let col1_len = max(length(flui_host.transform.zw), 1e-6);
-    let size_safe = max(flui_host.bounds.zw, vec2<f32>(1e-6));
-    let expand = vec2<f32>(fringe_device / col0_len, fringe_device / col1_len) / size_safe;
-    let local_pos = (unit * (1.0 + 2.0 * expand) - expand) * flui_host.bounds.zw;
-    let uv = (local_pos - flui_host.uv_box.xy) / max(flui_host.uv_box.zw, vec2<f32>(1e-6));
-    return buildHostVertexOutput(local_pos, uv);
 }
 
 @vertex
@@ -260,12 +244,10 @@ fn fs_filter(in: FilterVertexOutput) -> @location(0) vec4<f32> {
 }
 
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
-    let centered_pos = in.local_pos - flui_host.bounds.zw * 0.5;
     // The derivatives come before user code, which may branch, and `flui_fragment` runs
     // in uniform control flow, before `clipAlpha`'s discard and the box's field,
     // which branches per fragment, so user `dpdx`/`dpdy`/`fwidth` calls remain WebGPU/Tint
     // uniform.
-    let box_derivatives = screenDerivatives(centered_pos);
     // Of `uv` before it is clamped, which would leave a pixel at the edge no step.
     flui_uv_step_x = dpdx(in.uv);
     flui_uv_step_y = dpdy(in.uv);
@@ -275,7 +257,7 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     user_color.a = user_color.a * flui_host.paint_meta.x;
 
     let clip_alpha = clipAlpha(in.clip_position.xy, in.world_pos, flui_host.clip);
-    let shape_alpha = shapeCoverage(in, centered_pos, box_derivatives);
+    let shape_alpha = shapeCoverage(in);
 
     var shaded: ShadedFragment;
     shaded.color = user_color;

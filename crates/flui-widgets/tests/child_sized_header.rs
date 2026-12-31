@@ -296,7 +296,8 @@ fn a_header_child_rebuilds_when_content_scrolls_under_it() {
 
 /// The elements each frame of a scroll to each of `steps` rebuilds, the
 /// frame of the scroll and the next, over `first` scrolled to 5 first.
-fn rebuilds_over(first: BoxedView, steps: &[f64]) -> Vec<(usize, usize)> {
+/// The tree is still up: its end may build it again.
+fn rebuilds_over(first: BoxedView, steps: &[f64]) -> (Tester, Vec<(usize, usize)>) {
     let controller = ScrollController::new();
     let mut t = Tester::mount(scroll_view(&controller, first, 0..20));
     scroll_to(&mut t, &controller, 5.0);
@@ -310,8 +311,7 @@ fn rebuilds_over(first: BoxedView, steps: &[f64]) -> Vec<(usize, usize)> {
             (scrolled, t.frame().report().build.elements_built)
         })
         .collect();
-    t.finish();
-    rebuilds
+    (t, rebuilds)
 }
 
 /// Once content is scrolled under a header, a further scroll changes none of
@@ -326,10 +326,11 @@ fn a_scroll_that_changes_no_header_value_rebuilds_nothing() {
         .child(SizedBox::new(WINDOW.width, 60.0))
         .into_view()
         .boxed();
-    let expected = rebuilds_over(plain, &steps);
+    let (t, expected) = rebuilds_over(plain, &steps);
+    t.finish();
     for header in HEADERS {
         let reader = FrameReader::new(60.0);
-        let rebuilds = rebuilds_over(header.over(&reader), &steps);
+        let (t, rebuilds) = rebuilds_over(header.over(&reader), &steps);
         assert_eq!(rebuilds, expected, "{header:?}: the header adds no rebuild");
         assert_eq!(
             reader.builds(),
@@ -337,6 +338,7 @@ fn a_scroll_that_changes_no_header_value_rebuilds_nothing() {
             "{header:?}: the child read the frame before the first layout, at rest and \
              scrolled under, and not again"
         );
+        t.finish();
     }
 }
 

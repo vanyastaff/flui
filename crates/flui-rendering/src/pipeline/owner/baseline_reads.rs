@@ -3,14 +3,16 @@
 //!
 //! A layout mark stops at the first relayout boundary, so a box whose
 //! baseline moves at an unchanged size relays out alone, and the parent that
-//! aligned on the old line keeps it. Each read whose chain (the box asked and
-//! the boxes below it that forward their only child's baseline) holds a
-//! boundary is recorded here: the box asked and the line the reader saw.
-//! After a relayout root's walk, the pipeline reads again the line of each
-//! recorded box on the root's forwarding chain, and a line that moved, or one
-//! read over a layout builder that had not run ([`ReadLine::Unbuilt`]), marks
-//! the box's parent. A read whose chain holds no boundary records nothing,
-//! since any mark on that chain already walks up to the reader.
+//! aligned on the old line keeps it. Each read that entered a boundary (the
+//! box asked, or a box below it whose line its own is taken from) is recorded
+//! here: the box asked and the line the reader saw.
+//! The pipeline climbs from each relayout root it lays out to the recorded
+//! boxes whose line may be that of the root, and at the end of the batch reads
+//! again the line of each, once however many roots lie below it. A line that
+//! moved, or one read over a layout builder that had not run
+//! ([`ReadLine::Unbuilt`]), marks the box's parent. A read that entered no
+//! boundary records nothing, since a mark of any box it entered walks up to the
+//! reader.
 //!
 //! The record is what the reader saw, not a copy of the box's state: each
 //! read across a boundary writes it, and it is taken when it marks the
@@ -24,6 +26,7 @@ use std::cell::RefCell;
 
 use flui_foundation::{RenderId, SlotSet};
 use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 
 use super::eviction::evict_records;
 use super::subtree_arena::ChainLine;
@@ -61,9 +64,55 @@ impl ReadLine {
     }
 }
 
-/// The lines a reader saw of one box, one slot per [`TextBaseline`]; a kind
-/// nobody read is `None`.
-type SeenLines = [Option<ReadLine>; 2];
+/// What a reader saw of one box: 24 bytes, as a page of text keeps one for most of its lines.
+#[derive(Debug, Default)]
+struct Seen {
+    /// The distance of a [`Saw::Line`], as `f64` bits; one slot per [`TextBaseline`].
+    lines: [u64; 2],
+    kinds: [Saw; 2],
+    /// Whether the box is in [`BaselineReads::to_compare`].
+    is_to_compare: bool,
+}
+
+const _: () = assert!(size_of::<Seen>() == 24);
+
+/// [`ReadLine`] without its distance, or no read.
+#[derive(Debug, Clone, Copy, Default)]
+enum Saw {
+    #[default]
+    Nothing,
+    Line,
+    Absent,
+    Refused,
+    Unbuilt,
+}
+
+impl Seen {
+    fn see(&mut self, baseline: TextBaseline, line: ReadLine) {
+        let at = slot(baseline);
+        self.kinds[at] = match line {
+            ReadLine::Line(bits) => {
+                self.lines[at] = bits;
+                Saw::Line
+            }
+            ReadLine::Absent => Saw::Absent,
+            ReadLine::Refused => Saw::Refused,
+            ReadLine::Unbuilt => Saw::Unbuilt,
+        };
+    }
+
+    /// The line last seen of this kind; `None` where nobody read one.
+    const fn line(&self, baseline: TextBaseline) -> Option<ReadLine> {
+        let at = slot(baseline);
+        Some(match self.kinds[at] {
+            Saw::Nothing => return None,
+            Saw::Line => ReadLine::Line(self.lines[at]),
+            Saw::Absent => ReadLine::Absent,
+            Saw::Refused => ReadLine::Refused,
+            Saw::Unbuilt => ReadLine::Unbuilt,
+        })
+    }
+}
 
 const fn slot(baseline: TextBaseline) -> usize {
     match baseline {
@@ -93,7 +142,11 @@ pub(super) struct BaselineRead {
 /// and every other method takes `&mut self` and reads it without a borrow.
 #[derive(Debug, Default)]
 pub(super) struct BaselineReads {
-    seen: RefCell<FxHashMap<RenderId, SeenLines>>,
+    seen: RefCell<FxHashMap<RenderId, Seen>>,
+    /// The recorded boxes with a root laid out below them since their last
+    /// comparison, each once. One whose record went since is passed over. A batch seldom has more
+    /// than one.
+    to_compare: SmallVec<[RenderId; 4]>,
 }
 
 impl BaselineReads {
@@ -102,37 +155,57 @@ impl BaselineReads {
     /// recorded keeps its entry, so a walk over a settled tree allocates
     /// nothing here.
     pub(super) fn record(&self, read: BaselineRead) {
-        self.seen.borrow_mut().entry(read.asked).or_default()[slot(read.baseline)] =
-            Some(read.line);
+        let mut seen = self.seen.borrow_mut();
+        (seen.entry(read.asked).or_default()).see(read.baseline, read.line);
     }
 
-    /// Whether a read is recorded for `asked`.
-    pub(super) fn is_recorded(&mut self, asked: RenderId) -> bool {
-        self.seen.get_mut().contains_key(&asked)
-    }
-
-    /// Takes the record of `asked` when `line_now` answers any kind its
-    /// reader saw with another line, and returns whether it did: the reader
-    /// is then to be marked. `line_now` runs once per kind seen.
-    pub(super) fn take_if_moved(
-        &mut self,
-        asked: RenderId,
-        mut line_now: impl FnMut(TextBaseline) -> ReadLine,
-    ) -> bool {
-        let seen = self.seen.get_mut();
-        let Some(lines) = seen.get(&asked) else {
-            return false;
-        };
-        let moved = KINDS
-            .into_iter()
-            .any(|baseline| lines[slot(baseline)].is_some_and(|line| line != line_now(baseline)));
-        if moved {
-            seen.remove(&asked);
+    /// A root was laid out whose line may be that of `asked`: a recorded box is
+    /// compared by the next [`Self::take_moved`].
+    pub(super) fn compare_later(&mut self, asked: RenderId) {
+        if let Some(seen) = self.seen.get_mut().get_mut(&asked)
+            && !std::mem::replace(&mut seen.is_to_compare, true)
+        {
+            self.to_compare.push(asked);
         }
-        moved
     }
 
-    /// Drops the records of removed or relocated nodes. Ids are generational,
+    /// Whether no read is recorded, so that no line is to be compared.
+    pub(super) fn is_empty(&mut self) -> bool {
+        self.seen.get_mut().is_empty()
+    }
+
+    /// Whether [`Self::take_moved`] has a box to compare.
+    pub(super) fn has_to_compare(&self) -> bool {
+        !self.to_compare.is_empty()
+    }
+
+    /// Compares each box noted by [`Self::compare_later`], and takes the record
+    /// of one when `line_now` answers any kind its reader saw with another line:
+    /// `moved` is left with those, whose readers are then to be marked.
+    /// `line_now` runs once per kind seen of a box, and does not unwind.
+    pub(super) fn take_moved(
+        &mut self,
+        moved: &mut Vec<RenderId>,
+        mut line_now: impl FnMut(RenderId, TextBaseline) -> ReadLine,
+    ) {
+        let all = self.seen.get_mut();
+        for asked in self.to_compare.drain(..) {
+            let Some(seen) = all.get_mut(&asked) else {
+                continue;
+            };
+            seen.is_to_compare = false;
+            let has_moved = KINDS.into_iter().any(|baseline| {
+                seen.line(baseline)
+                    .is_some_and(|line| line != line_now(asked, baseline))
+            });
+            if has_moved {
+                all.remove(&asked);
+                moved.push(asked);
+            }
+        }
+    }
+
+    /// Drops the records of removed nodes. Ids are generational,
     /// so a stale record never aliases a new node; this keeps the map from
     /// growing across tree churn.
     pub(super) fn evict(&mut self, removed: &SlotSet<RenderId>) {

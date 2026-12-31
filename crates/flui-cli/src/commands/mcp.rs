@@ -14,8 +14,9 @@ use std::time::Duration;
 use clap::builder::{PossibleValuesParser, TypedValueParser as _};
 use flui_driver::Interrupt;
 use flui_driver::mcp::{App, Grant, Host, IDLE_TIMEOUT, authorities, groups, serve};
+use flui_driver::references::Pending;
 use flui_driver::trace::{TraceOptions, TraceSummary};
-use flui_protocol::error::ErrorObject;
+use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::method::{Authority, Tier};
 use flui_protocol::session::LaunchParams;
 use serde_json::Value;
@@ -48,9 +49,10 @@ pub(crate) struct McpArgs {
     exclude_tools: Vec<String>,
 
     /// Let the model reach past the app: `files` lets it name files of the machine the app runs on,
-    /// for the app to read or write (`dialog_answer_path`, of the group `control`), and `launch` lets it
+    /// for the app to read or write (`dialog_answer_path`, of the group `control`); `launch` lets it
     /// build and start the project in the working directory, and end it (`app_launch`, of the group
-    /// `control`)
+    /// `control`). `references` lets it take and refuse what the tests would change in the project's goldens
+    /// and layouts (`references_accept`, of the group `pixels`)
     #[arg(
         long,
         value_name = "AUTHORITY",
@@ -236,6 +238,16 @@ impl Host for Project {
     ) -> Result<Value, ErrorObject> {
         let mut run = run::connect(self.session(), interrupt)?;
         run::call(&mut run, method, params, interrupt)
+    }
+
+    fn references(&mut self) -> Result<Pending, ErrorObject> {
+        std::env::current_dir()
+            .map_err(CliError::from)
+            .and_then(crate::commands::test::pending_of)
+            .map_err(|error| {
+                let why = format!("no project's tests are found: {error}");
+                ErrorObject::new(ErrorCode::NotFound, why)
+            })
     }
 
     fn launch(&mut self, params: &LaunchParams, interrupt: &Interrupt) -> Result<(), ErrorObject> {

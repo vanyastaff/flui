@@ -310,7 +310,7 @@ pub(crate) fn a_direction_flip_reconfigures_preserved_render_objects_in_place() 
     let parent: [Parent; 3] = [
         |t| {
             t.frame()
-                .only::<flui_objects::RenderFlex>()
+                .only::<flui_rendering::layout::Mounted<flui_objects::RenderFlex>>()
                 .expect("one row")
                 .render
         },
@@ -322,7 +322,7 @@ pub(crate) fn a_direction_flip_reconfigures_preserved_render_objects_in_place() 
         },
         |t| {
             t.frame()
-                .only::<flui_objects::RenderTable>()
+                .only::<Mounted<flui_objects::RenderTable>>()
                 .expect("one table")
                 .render
         },

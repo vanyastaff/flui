@@ -509,6 +509,12 @@ mod tests {
     ///
     /// Red-check: with nothing done in the drop of `PooledTexture`, the pool
     /// creates two textures and counts the lost one as lent.
+    /// ```diff
+    /// src/resources/texture_pool.rs
+    /// -            let displaced = self.shelf.lock().take_back(texture);
+    /// -            drop(displaced);
+    /// +            drop(texture);
+    /// ```
     #[test]
     fn a_frame_that_unwinds_loses_no_texture() {
         const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -527,8 +533,21 @@ mod tests {
     /// A kept texture is its holder's to count: the pool counts none of it, a
     /// drop frees it, and `give_back` makes it idle.
     ///
-    /// Red-check: let the drop push a kept texture, and the freed one is idle;
-    /// leave `give_back` without its count, and the other handle's bytes go.
+    /// Red-check: let the drop push a kept texture, and the freed one is idle.
+    /// ```diff
+    /// src/resources/texture_pool.rs
+    /// -        if !self.kept
+    /// -            && let Some(texture) = self.texture.take()
+    /// -        {
+    /// +        if let Some(texture) = self.texture.take() {
+    /// ```
+    ///
+    /// Red-check: leave `give_back` without its count, and the other handle's
+    /// bytes go.
+    /// ```diff
+    /// src/resources/texture_pool.rs
+    /// -            self.shelf.lock().lent_bytes += self.size_bytes();
+    /// ```
     #[test]
     fn a_kept_texture_is_freed_by_its_drop_and_idle_once_given_back() {
         const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
@@ -571,8 +590,23 @@ mod tests {
     /// A pooled texture the pool drops, evicted or pushed out by a full
     /// pool, stays counted until the submission that may read it completes.
     ///
-    /// Red-check: drop the `dropped.add` in `evict_one` or in `take_back`,
-    /// and the transient class reads 0 while submission 4 is in flight.
+    /// Red-check: drop the `dropped.add` in `evict_one`, and the transient class
+    /// reads 0 while submission 4 is in flight.
+    /// ```diff
+    /// src/resources/texture_pool.rs
+    /// -        self.dropped.add(MemoryClass::Transient, bytes);
+    /// -        if self.available.is_empty() {
+    /// +        if self.available.is_empty() {
+    /// ```
+    ///
+    /// Red-check: drop the one where `take_back` displaces the oldest, and the
+    /// same class misses a pushed out texture.
+    /// ```diff
+    /// src/resources/texture_pool.rs
+    /// -            self.dropped.add(MemoryClass::Transient, bytes);
+    /// -            oldest
+    /// +            oldest
+    /// ```
     #[test]
     fn a_dropped_pool_texture_stays_counted_until_its_submission_completes() {
         let device = crate::tests::support::noop_device();

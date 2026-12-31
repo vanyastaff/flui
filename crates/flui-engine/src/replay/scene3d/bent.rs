@@ -14,6 +14,9 @@ pub(super) struct DrawnMesh {
     pub(super) mesh: NonZeroU64,
     /// The instance, by its place in the scene, whose own vertices they join, where it is bent.
     pub(super) bent: Option<u32>,
+    /// Whether it is [mirrored](MeshInstance3d::is_mirrored), so that its triangles are the mesh's with their
+    /// corners the other way around.
+    pub(super) is_mirrored: bool,
 }
 
 impl DrawnMesh {
@@ -23,6 +26,7 @@ impl DrawnMesh {
         Self {
             mesh: instance.mesh.id(),
             bent: instance.is_bent().then(index),
+            is_mirrored: instance.is_mirrored(),
         }
     }
 }
@@ -68,7 +72,7 @@ impl BentVertices {
                 complete = false;
                 continue;
             }
-            self.vertices.extend(bent.map(GpuVertex3d::from));
+            self.vertices.extend(GpuVertex3d::all(&instance.mesh, bent));
             let index = DrawnMesh::of(index, instance).bent;
             self.runs
                 .extend(index.map(|index| (index, start..self.vertices.len())));
@@ -124,7 +128,7 @@ mod tests {
     /// A posed sphere of `(sectors + 1) * 21` vertices.
     fn sphere(sectors: u32) -> MeshInstance3d {
         let mesh = Mesh3d::uv_sphere(1.0, sectors, 20);
-        let joints = vec![VertexJoints::whole(0); mesh.vertices().len()];
+        let joints = std::iter::repeat_n(VertexJoints::whole(0), mesh.vertices().len()).collect();
         let mesh = mesh.with_joints(joints).expect("a joint for each vertex");
         MeshInstance3d::new(mesh, PbrMaterial::default(), Matrix4::IDENTITY)
             .posed(SkinPose3d::new([Matrix4::IDENTITY]))

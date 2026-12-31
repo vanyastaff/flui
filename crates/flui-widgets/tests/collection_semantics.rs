@@ -5,10 +5,10 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::rc::Rc;
 
-use crate::common::{LaidOut, lay_out, tight};
 use flui_semantics::{CellPosition, SemanticsRole, SetSize, SortDirection, TableShape};
 use flui_testing::a11y::A11yTree;
 use flui_testing::a11y::{A11ySortDirection, Role};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 use flui_view::ViewExt;
 use flui_view::element::{ItemCount, SemanticSetMapping};
 use flui_widgets::prelude::*;
@@ -28,13 +28,17 @@ fn rows(prefix: &'static str, count: usize) -> Rc<dyn Fn(usize) -> Option<flui_v
     Rc::new(move |index| (index < count).then(|| labelled(format!("{prefix}{index}"))))
 }
 
-/// A scroll view over the given slivers, tall enough to build every row.
-fn laid_out(slivers: Vec<flui_view::BoxedView>) -> LaidOut {
-    let mut laid = lay_out(CustomScrollView::new(slivers), tight(200.0, 480.0));
-    laid.enable_semantics();
-    laid.tick();
-    laid.tick();
-    laid
+/// The tree a window of `width` by `height` publishes for `view`.
+fn published(view: impl View, width: u32, height: u32) -> A11yTree {
+    let mut t = Tester::mount_in(view, TestWindow::new(WindowSpec::new(width, height)));
+    let tree = t.platform().accessibility_tree();
+    t.finish();
+    tree
+}
+
+/// The tree of a scroll view over the given slivers, tall enough to build every row.
+fn of_slivers(slivers: Vec<flui_view::BoxedView>) -> A11yTree {
+    published(CustomScrollView::new(slivers), 200, 480)
 }
 
 /// What a screen reader is told about each labelled row: its label, its
@@ -54,20 +58,13 @@ fn announced(tree: &A11yTree) -> Vec<(String, Option<usize>, Option<usize>)> {
         .collect()
 }
 
-fn tree(laid: &LaidOut) -> A11yTree {
-    laid.a11y_tree().expect("semantics are enabled")
-}
-
 /// "Item 3 of 5": the position is the item's and the size is its container's.
 pub(crate) fn a_lazy_list_item_reads_its_position_and_its_containers_size() {
-    let mut laid = lay_out(
+    let tree = published(
         ListView::builder(5, 48.0, |i| (i < 5).then(|| labelled(format!("row{i}")))),
-        tight(200.0, 480.0),
+        200,
+        480,
     );
-    laid.enable_semantics();
-    laid.tick();
-    laid.tick();
-    let tree = tree(&laid);
 
     let expected: Vec<_> = (0..5)
         .map(|i| (format!("row{i}"), Some(i), Some(5)))
@@ -87,18 +84,14 @@ pub(crate) fn a_lazy_list_item_reads_its_position_and_its_containers_size() {
 /// A virtualized list publishes the whole set's size and the rows' true
 /// positions, not the number of rows it happened to build.
 pub(crate) fn a_virtualized_list_publishes_its_full_size_and_true_positions() {
-    let mut laid = lay_out(
+    let tree = published(
         ListView::builder(100, 48.0, |i| {
             (i < 100).then(|| labelled(format!("row{i}")))
         })
         .controller(ScrollController::with_initial_scroll_offset(48.0 * 40.0)),
-        tight(200.0, 144.0),
+        200,
+        144,
     );
-    laid.enable_semantics();
-    laid.tick();
-    laid.tick();
-    laid.tick();
-    let tree = tree(&laid);
     let rows = announced(&tree);
 
     assert!(
@@ -139,10 +132,9 @@ pub(crate) fn a_virtualized_list_publishes_its_full_size_and_true_positions() {
 /// publishes none, rather than the number of rows built, and the rows keep
 /// their positions ("item 12").
 pub(crate) fn an_unknown_length_publishes_no_size() {
-    let laid = laid_out(vec![
+    let tree = of_slivers(vec![
         SliverList::new(ItemCount::Unknown, 48.0, rows("row", 5)).boxed(),
     ]);
-    let tree = tree(&laid);
 
     let expected: Vec<_> = (0..5).map(|i| (format!("row{i}"), Some(i), None)).collect();
     assert_eq!(announced(&tree), expected, "{}", tree.describe());
@@ -152,10 +144,9 @@ pub(crate) fn an_unknown_length_publishes_no_size() {
 /// items alone, in a size that counts them alone, and a separator announces no
 /// position of its own.
 pub(crate) fn separators_are_not_members_of_the_set() {
-    let laid = laid_out(vec![
+    let tree = of_slivers(vec![
         SliverList::separated(3, 48.0, rows("item", 3), rows("sep", 2)).boxed(),
     ]);
-    let tree = tree(&laid);
 
     assert_eq!(
         announced(&tree),
@@ -188,12 +179,7 @@ pub(crate) fn an_unknown_set_inside_a_known_one_withholds_the_outer_size() {
                 .boxed()
         })
     });
-    let mut laid = lay_out(outer, tight(200.0, 400.0));
-    laid.enable_semantics();
-    laid.tick();
-    laid.tick();
-    laid.tick();
-    let tree = tree(&laid);
+    let tree = published(outer, 200, 400);
     let rows = announced(&tree);
 
     let outer_rows: Vec<_> = rows.iter().filter(|r| r.0.starts_with("outer")).collect();
@@ -227,12 +213,7 @@ pub(crate) fn a_known_set_inside_a_known_one_reads_its_own_size() {
                 .boxed()
         })
     });
-    let mut laid = lay_out(outer, tight(200.0, 400.0));
-    laid.enable_semantics();
-    laid.tick();
-    laid.tick();
-    laid.tick();
-    let tree = tree(&laid);
+    let tree = published(outer, 200, 400);
 
     for (label, position, size) in announced(&tree)
         .into_iter()
@@ -258,8 +239,7 @@ pub(crate) fn slivers_composed_into_one_set_continue_its_positions() {
     let second = SliverList::new(3, 48.0, rows("b", 3)).semantics(
         SemanticSetMapping::one_to_one(ItemCount::Exact(3)).composed_at(2, SetSize::Known(5)),
     );
-    let laid = laid_out(vec![first.boxed(), second.boxed()]);
-    let tree = tree(&laid);
+    let tree = of_slivers(vec![first.boxed(), second.boxed()]);
 
     assert_eq!(
         announced(&tree),
@@ -280,11 +260,10 @@ pub(crate) fn slivers_composed_into_one_set_continue_its_positions() {
 /// agree: two lists of three rows read positions 0 to 2 twice, which one
 /// container could not say.
 pub(crate) fn two_sets_in_one_scroll_view_do_not_share_a_container() {
-    let laid = laid_out(vec![
+    let tree = of_slivers(vec![
         SliverList::new(3, 48.0, rows("a", 3)).boxed(),
         SliverList::new(3, 48.0, rows("b", 3)).boxed(),
     ]);
-    let tree = tree(&laid);
 
     assert_eq!(
         announced(&tree),
@@ -322,8 +301,7 @@ pub(crate) fn an_explicitly_indexed_row_keeps_its_own_position() {
                 .boxed()
         })
     });
-    let laid = laid_out(vec![SliverList::new(3, 48.0, builder).boxed()]);
-    let tree = tree(&laid);
+    let tree = of_slivers(vec![SliverList::new(3, 48.0, builder).boxed()]);
 
     assert_eq!(
         announced(&tree),
@@ -389,10 +367,7 @@ pub(crate) fn a_table_publishes_its_shape_cells_and_sort() {
                 ),
             ),
         ]));
-    let mut laid = lay_out(table, tight(200.0, 200.0));
-    laid.enable_semantics();
-    laid.tick();
-    let tree = tree(&laid);
+    let tree = published(table, 200, 200);
 
     let table = find(&tree, "Orders");
     assert_eq!(
@@ -429,10 +404,7 @@ pub(crate) fn a_table_of_unknown_length_publishes_no_row_count() {
         .label("Feed")
         .table_shape(TableShape::new(SetSize::Unknown, SetSize::Known(2)))
         .child(SizedBox::new(60.0, 24.0));
-    let mut laid = lay_out(table, tight(200.0, 200.0));
-    laid.enable_semantics();
-    laid.tick();
-    let tree = tree(&laid);
+    let tree = published(table, 200, 200);
 
     let grid = find(&tree, "Feed");
     assert_eq!(
@@ -469,10 +441,7 @@ pub(crate) fn a_tree_publishes_its_levels_and_selection_rule() {
                     .position_in_set(0),
             ),
         ]));
-    let mut laid = lay_out(tree_view, tight(200.0, 200.0));
-    laid.enable_semantics();
-    laid.tick();
-    let tree = tree(&laid);
+    let tree = published(tree_view, 200, 200);
 
     assert!(find(&tree, "Files").is_multiselectable());
     assert_eq!(find(&tree, "src").outline_level(), Some(1));
@@ -499,10 +468,7 @@ pub(crate) fn a_hand_built_list_declares_its_size_and_positions() {
                 })
                 .collect::<Vec<_>>(),
         ));
-    let mut laid = lay_out(list, tight(200.0, 200.0));
-    laid.enable_semantics();
-    laid.tick();
-    let tree = tree(&laid);
+    let tree = published(list, 200, 200);
 
     for i in 0..3 {
         let step = find(&tree, &format!("step{i}"));
@@ -535,10 +501,7 @@ pub(crate) fn a_position_beyond_its_set_is_not_announced() {
                 Semantics::new().position_in_set(7),
             ),
         ]));
-    let mut laid = lay_out(list, tight(200.0, 200.0));
-    laid.enable_semantics();
-    laid.tick();
-    let tree = tree(&laid);
+    let tree = published(list, 200, 200);
 
     assert_eq!(find(&tree, "inside").position_in_set(), Some(1));
     assert_eq!(
@@ -569,10 +532,7 @@ pub(crate) fn a_declared_unknown_set_inside_a_known_one_withholds_the_outer_size
         .label("Outer")
         .size_of_set(SetSize::Known(2))
         .child(inner);
-    let mut laid = lay_out(outer, tight(200.0, 200.0));
-    laid.enable_semantics();
-    laid.tick();
-    let tree = tree(&laid);
+    let tree = published(outer, 200, 200);
 
     let member = find(&tree, "unsized member");
     assert_eq!(
@@ -589,8 +549,7 @@ pub(crate) fn a_declared_unknown_set_inside_a_known_one_withholds_the_outer_size
 pub(crate) fn a_window_with_no_member_resident_keeps_the_sets_size() {
     let sliver = SliverList::new(10, 48.0, rows("header", 10))
         .semantics(SemanticSetMapping::interleaved(Rc::new(|_| None), 40));
-    let laid = laid_out(vec![sliver.boxed()]);
-    let tree = tree(&laid);
+    let tree = of_slivers(vec![sliver.boxed()]);
 
     let lists = tree.find_all(Role::List);
     assert_eq!(lists.len(), 1, "{}", tree.describe());
@@ -612,10 +571,7 @@ pub(crate) fn a_row_publishes_its_own_index() {
         "Order",
         Semantics::new().row_index(nz(4000)),
     );
-    let mut laid = lay_out(row, tight(200.0, 200.0));
-    laid.enable_semantics();
-    laid.tick();
-    let tree = tree(&laid);
+    let tree = published(row, 200, 200);
 
     let order = find(&tree, "Order");
     assert_eq!(
@@ -630,34 +586,28 @@ pub(crate) fn a_row_publishes_its_own_index() {
 /// the first, not to every control in it, which would announce two buttons as
 /// "item 1".
 pub(crate) fn a_row_of_several_controls_is_one_member() {
-    let laid = {
-        let mut laid = lay_out(
-            ListView::builder(2, 96.0, |index| {
-                (index < 2).then(|| {
-                    SizedBox::new(200.0, 96.0)
-                        .child(Column::new(vec![
-                            table_node(
-                                SemanticsRole::Button,
-                                &format!("first{index}"),
-                                Semantics::new(),
-                            ),
-                            table_node(
-                                SemanticsRole::Button,
-                                &format!("second{index}"),
-                                Semantics::new(),
-                            ),
-                        ]))
-                        .boxed()
-                })
-            }),
-            tight(200.0, 400.0),
-        );
-        laid.enable_semantics();
-        laid.tick();
-        laid.tick();
-        laid
-    };
-    let tree = tree(&laid);
+    let tree = published(
+        ListView::builder(2, 96.0, |index| {
+            (index < 2).then(|| {
+                SizedBox::new(200.0, 96.0)
+                    .child(Column::new(vec![
+                        table_node(
+                            SemanticsRole::Button,
+                            &format!("first{index}"),
+                            Semantics::new(),
+                        ),
+                        table_node(
+                            SemanticsRole::Button,
+                            &format!("second{index}"),
+                            Semantics::new(),
+                        ),
+                    ]))
+                    .boxed()
+            })
+        }),
+        200,
+        400,
+    );
 
     for index in 0..2 {
         assert_eq!(
@@ -686,8 +636,7 @@ pub(crate) fn a_lone_member_sits_below_its_container() {
                 .boxed()
         })
     });
-    let laid = laid_out(vec![SliverList::new(1, 48.0, only).boxed()]);
-    let tree = tree(&laid);
+    let tree = of_slivers(vec![SliverList::new(1, 48.0, only).boxed()]);
 
     assert_eq!(
         announced(&tree),
@@ -722,8 +671,7 @@ pub(crate) fn an_explicit_position_in_a_descendant_suppresses_the_stamp() {
                 .boxed()
         })
     });
-    let laid = laid_out(vec![SliverList::new(2, 48.0, builder).boxed()]);
-    let tree = tree(&laid);
+    let tree = of_slivers(vec![SliverList::new(2, 48.0, builder).boxed()]);
 
     assert_eq!(
         announced(&tree),
@@ -767,10 +715,7 @@ pub(crate) fn a_cell_beyond_its_table_is_not_announced() {
             table_node(R::Row, "fourth row", Semantics::new().row_index(nz(4))),
             table_node(R::Row, "third row", Semantics::new().row_index(nz(3))),
         ]));
-    let mut laid = lay_out(table, tight(200.0, 300.0));
-    laid.enable_semantics();
-    laid.tick();
-    let tree = tree(&laid);
+    let tree = published(table, 200, 300);
 
     assert_eq!(find(&tree, "inside").row_index(), Some(1));
     assert_eq!(
@@ -804,10 +749,7 @@ pub(crate) fn a_size_the_adapters_cannot_convert_counts_as_unknown() {
         .label("Small")
         .size_of_set(SetSize::Known(5))
         .child(inner);
-    let mut laid = lay_out(outer, tight(200.0, 200.0));
-    laid.enable_semantics();
-    laid.tick();
-    let tree = tree(&laid);
+    let tree = published(outer, 200, 200);
 
     let member = find(&tree, "huge member");
     assert_eq!(
@@ -836,8 +778,7 @@ pub(crate) fn an_unpublishable_position_withholds_no_total() {
             }
         })
     });
-    let laid = laid_out(vec![SliverList::new(3, 48.0, builder).boxed()]);
-    let tree = tree(&laid);
+    let tree = of_slivers(vec![SliverList::new(3, 48.0, builder).boxed()]);
 
     assert_eq!(
         announced(&tree),
@@ -860,10 +801,7 @@ pub(crate) fn a_set_declared_by_size_keeps_its_lone_member() {
             .position_in_set(0)
             .child(SizedBox::new(200.0, 48.0)),
     );
-    let mut laid = lay_out(set, tight(200.0, 200.0));
-    laid.enable_semantics();
-    laid.tick();
-    let tree = tree(&laid);
+    let tree = published(set, 200, 200);
 
     let member = find(&tree, "lone");
     assert_eq!(
@@ -894,10 +832,7 @@ pub(crate) fn a_shapeless_table_bounds_its_own_cells() {
         .label("Outer")
         .table_shape(TableShape::new(SetSize::Known(3), SetSize::Known(3)))
         .child(inner);
-    let mut laid = lay_out(outer, tight(200.0, 200.0));
-    laid.enable_semantics();
-    laid.tick();
-    let tree = tree(&laid);
+    let tree = published(outer, 200, 200);
 
     assert_eq!(
         find(&tree, "deep cell").row_index(),
@@ -933,10 +868,7 @@ pub(crate) fn an_empty_unknown_set_keeps_the_outer_size() {
             item("holds a list", 0, true),
             item("plain", 1, false),
         ]));
-    let mut laid = lay_out(outer, tight(200.0, 200.0));
-    laid.enable_semantics();
-    laid.tick();
-    let tree = tree(&laid);
+    let tree = published(outer, 200, 200);
 
     for (label, index) in [("holds a list", 0), ("plain", 1)] {
         let member = find(&tree, label);
@@ -960,9 +892,8 @@ pub(crate) fn a_lazy_sliver_names_its_collection() {
         SliverFixedExtentList::builder(48.0, 2, |i| (i < 2).then(|| labelled(format!("f{i}"))))
             .semantics_label("Drafts");
     let unnamed = SliverList::new(2, 48.0, rows("u", 2));
-    let laid = laid_out(vec![list.boxed(), fixed.boxed(), unnamed.boxed()]);
-    let lists_tree = tree(&laid);
-    let lists: Vec<Option<&str>> = lists_tree
+    let tree = of_slivers(vec![list.boxed(), fixed.boxed(), unnamed.boxed()]);
+    let lists: Vec<Option<&str>> = tree
         .find_all(Role::List)
         .iter()
         .map(flui_testing::a11y::A11yNode::label)
@@ -971,10 +902,10 @@ pub(crate) fn a_lazy_sliver_names_its_collection() {
         lists,
         vec![Some("Inbox"), Some("Drafts"), None],
         "{}",
-        lists_tree.describe()
+        tree.describe()
     );
 
-    let mut laid = lay_out(
+    let tree = published(
         GridView::count(
             2,
             (0..4)
@@ -982,16 +913,13 @@ pub(crate) fn a_lazy_sliver_names_its_collection() {
                 .collect::<Vec<_>>(),
         )
         .semantics_label("Photos"),
-        tight(200.0, 480.0),
+        200,
+        480,
     );
-    laid.enable_semantics();
-    laid.tick();
-    laid.tick();
-    let grid_tree = tree(&laid);
-    let grids: Vec<Option<&str>> = grid_tree
+    let grids: Vec<Option<&str>> = tree
         .find_all(Role::Grid)
         .iter()
         .map(flui_testing::a11y::A11yNode::label)
         .collect();
-    assert_eq!(grids, vec![Some("Photos")], "{}", grid_tree.describe());
+    assert_eq!(grids, vec![Some("Photos")], "{}", tree.describe());
 }

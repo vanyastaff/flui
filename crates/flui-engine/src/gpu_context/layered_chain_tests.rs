@@ -243,8 +243,33 @@ impl LayeredWindow {
 /// Red-check: configure the held surface in `WindowSlot::reconfigure` instead of
 /// an added one and no layer is added; drop `before` in
 /// `LayeredChains::replaced` and the first layer is gone before the second is
-/// shown; show the layer from `replaced` and it is shown before a present; leave
+/// shown; show the layer as it is added and it is shown before a present; leave
 /// `waiting` set in `presented` and the second present shows it again.
+/// ```diff
+/// src/surface/slot.rs
+/// -        let added = self.layers.as_mut().and_then(LayeredChains::add);
+/// -        let (Some(held), Some(configured)) = (
+/// +        let added: Option<HeldSurface> = None;
+/// +        let (Some(held), Some(configured)) = (
+/// ```
+/// ```diff
+/// src/surface/layers.rs
+/// -            self.shown = before;
+/// +            drop(before);
+/// ```
+/// ```diff
+/// src/surface/layers.rs
+/// -        self.source.add()
+/// +        let added = self.source.add();
+/// +        if let Some(surface) = &added {
+/// +            let _ = self.source.show(surface);
+/// +        }
+/// +        added
+/// ```
+/// ```diff
+/// src/surface/layers.rs
+/// -        self.waiting = false;
+/// ```
 #[test]
 fn a_resized_window_shows_its_last_frame_until_one_of_the_new_size_is_presented() {
     let mut window = LayeredWindow::new();
@@ -269,6 +294,11 @@ fn a_resized_window_shows_its_last_frame_until_one_of_the_new_size_is_presented(
 ///
 /// Red-check: put `before` in `shown` whether or not a layer waits, and the frame
 /// on the screen is dropped for one nobody saw.
+/// ```diff
+/// src/surface/layers.rs
+/// -        } else if !self.waiting {
+/// +        } else {
+/// ```
 #[test]
 fn a_layer_replaced_before_its_first_present_is_dropped_and_the_shown_one_stays() {
     let mut window = LayeredWindow::new();
@@ -291,8 +321,6 @@ fn a_layer_replaced_before_its_first_present_is_dropped_and_the_shown_one_stays(
 
 /// The window goes to the layer its frame was presented on, not to the one added
 /// last: a layer added after it whose surface took no configuration is gone.
-///
-/// Red-check: show the layer added last and the window shows one with no frame.
 #[test]
 fn a_layer_that_took_no_configuration_is_never_shown() {
     let mut window = LayeredWindow::new();
@@ -317,8 +345,18 @@ fn a_layer_that_took_no_configuration_is_never_shown() {
 /// chain's corner.
 ///
 /// Red-check: give every chain the window's size in `Configured::chain_on_resize`
-/// and the third size adds a layer; leave `Configured::extent` at the size before
-/// and the frame is drawn at that one.
+/// and the first size within a chain makes another; leave `Configured::extent` at the
+/// size before and the frame is drawn at that one.
+/// ```diff
+/// src/surface/configuration.rs
+/// -        (!serves).then_some(room)
+/// +        let _ = serves;
+/// +        (held != size).then_some(size)
+/// ```
+/// ```diff
+/// src/surface/slot.rs
+/// -            configured.extent = size;
+/// ```
 #[test]
 fn a_size_within_the_swap_chain_configures_nothing() {
     let mut window = LayeredWindow::new();
@@ -351,6 +389,11 @@ fn a_size_within_the_swap_chain_configures_nothing() {
 ///
 /// Red-check: ask only whether the held chain holds the size in
 /// `Configured::chain_on_resize`, and the last size adds no layer.
+/// ```diff
+/// src/surface/configuration.rs
+/// -        let serves = size.0 <= held.0 && size.1 <= held.1 && texels(held) <= 2 * texels(room);
+/// +        let serves = size.0 <= held.0 && size.1 <= held.1;
+/// ```
 #[test]
 fn a_window_dragged_much_smaller_gives_its_large_swap_chain_back() {
     let mut window = LayeredWindow::new();
@@ -372,8 +415,14 @@ fn a_window_dragged_much_smaller_gives_its_large_swap_chain_back() {
 /// A chain's room ends at the largest texture of the device, up to which every
 /// size of a window is one a chain can have.
 ///
-/// Red-check: leave `max` out of `side_with_room` and the device refuses the
-/// configuration.
+/// Red-check: leave `max` out of `side_with_room` and the chain is asked for past the
+/// device's limit.
+/// ```diff
+/// src/surface/configuration.rs
+/// -    if room < max { room } else { max }
+/// +    let _ = max;
+/// +    room
+/// ```
 #[test]
 fn the_room_of_a_swap_chain_ends_at_the_devices_limit() {
     let mut window = LayeredWindow::new();
@@ -402,6 +451,27 @@ fn the_room_of_a_swap_chain_ends_at_the_devices_limit() {
 /// at the last present; count presents over sizes and the chain is made anew in
 /// the middle of a drag; ask for room whatever `Settling` answers, or only where
 /// the size outgrew the chain, and the sizes after are not the window's.
+/// ```diff
+/// src/surface/slot/draw.rs
+/// -        self.fit_chain(&draw.gpu);
+/// ```
+/// ```diff
+/// src/surface/slot.rs
+/// -            configured.settling = Settling::from_now();
+/// +            if configured.settling.is_over() {
+/// +                configured.settling = Settling::from_now();
+/// +            }
+/// ```
+/// ```diff
+/// src/surface/configuration.rs
+/// -        if self.settling.is_over() {
+/// +        if false {
+/// ```
+/// ```diff
+/// src/surface/configuration.rs
+/// -            return (held != size).then_some(size);
+/// +            return (size.0 > held.0 || size.1 > held.1).then_some(size);
+/// ```
 #[test]
 fn a_window_that_keeps_its_size_gets_a_swap_chain_of_that_size() {
     let mut window = LayeredWindow::new();
@@ -445,6 +515,10 @@ fn a_window_that_keeps_its_size_gets_a_swap_chain_of_that_size() {
 ///
 /// Red-check: leave the two sizes out of `Configured::needs_intermediate` and the
 /// second frame is drawn over the whole chain.
+/// ```diff
+/// src/surface/configuration.rs
+/// -            || self.extent != self.chain.size()
+/// ```
 #[test]
 fn a_frame_smaller_than_its_swap_chain_reaches_it_through_a_blit() {
     let mut window = LayeredWindow::with(|layers| layers, WindowSlot::offering_copy_src);
@@ -464,6 +538,29 @@ fn a_frame_smaller_than_its_swap_chain_reaches_it_through_a_blit() {
 ///
 /// Red-check: configure the held surface in `WindowSlot::configure`,
 /// `set_frame_latency` or `set_swap_mode` and that call adds no layer.
+/// ```diff
+/// src/surface/slot.rs
+/// -        let added = self.layers.as_mut().and_then(LayeredChains::add);
+/// -        if added.is_none() && self.lease.surface().is_some_and(HeldSurface::is_on_window) {
+/// -            // The window takes a swap chain of its own only without the layers.
+/// -            self.layers = None;
+/// -        }
+/// +        let added: Option<HeldSurface> = None;
+/// ```
+/// ```diff
+/// src/surface/slot.rs
+/// +        let layers = self.layers.take();
+///          let reconfigured = self.reconfigure(gpu, config, self.swap.clone());
+/// +        self.layers = layers;
+///          // Committed once the surface took it, as a resize is.
+/// ```
+/// ```diff
+/// src/surface/slot.rs
+///          config.present_mode = resolved;
+/// +        let layers = self.layers.take();
+///          let reconfigured = self.reconfigure(gpu, config, swap);
+/// +        self.layers = layers;
+/// ```
 #[test]
 fn a_rebuild_another_latency_and_another_swap_mode_are_new_layers_too() {
     let mut window = LayeredWindow::new();
@@ -490,6 +587,12 @@ fn a_rebuild_another_latency_and_another_swap_mode_are_new_layers_too() {
 /// not: its swap chains are the ones a suspended application must not keep.
 ///
 /// Red-check: leave `layers` in `WindowSlot::release` and the shown layer lives.
+/// ```diff
+/// src/surface/slot.rs
+/// -        self.layers = None;
+///          self.unconfigure();
+///          self.background_downgrade_warned = false;
+/// ```
 #[test]
 fn a_released_window_keeps_no_layer() {
     let mut window = LayeredWindow::new();
@@ -505,6 +608,13 @@ fn a_released_window_keeps_no_layer() {
 /// display's HDR range is read through it, and no surface on a layer tells it.
 ///
 /// Red-check: keep it in `shown` and the first present drops it.
+/// ```diff
+/// src/surface/layers.rs
+/// -        if before.as_ref().is_some_and(HeldSurface::is_on_window) {
+/// -            self.window = before;
+/// -        } else if !self.waiting {
+/// +        if !self.waiting {
+/// ```
 #[test]
 fn the_windows_own_surface_is_kept_beside_the_layers() {
     let (context, factory) = noop_context();
@@ -534,6 +644,24 @@ fn the_windows_own_surface_is_kept_beside_the_layers() {
 /// frame twice; show the layer first and the frame is on the screen before the host
 /// said when; have nothing finished, and a frame the host waited for is still drawn
 /// as its window takes the size.
+/// ```diff
+/// src/surface/slot/draw.rs
+/// -        if !self.layers.as_ref().is_some_and(LayeredChains::is_waiting) {
+/// +        if true {
+/// ```
+/// ```diff
+/// src/surface/layers.rs
+/// -        target.before_shown(&|| {});
+///          if !self.source.show(held) {
+///              return false;
+///          }
+/// +        target.before_shown(&|| {});
+/// ```
+/// ```diff
+/// src/surface/slot/draw.rs
+/// -                .before_shown(&|| wait_for_gpu(draw.gpu.device, Some(DRAWN_WITHIN)));
+/// +                .before_shown(&|| {});
+/// ```
 #[test]
 fn a_host_hears_of_a_frame_right_before_it_is_seen() {
     let mut window = LayeredWindow::new();
@@ -570,9 +698,21 @@ fn a_host_hears_of_a_frame_right_before_it_is_seen() {
 /// place, as on a window without layers. One configured from the start on the
 /// window itself asks for no layer again: the two do not go together.
 ///
-/// Red-check: answer an error from `WindowSlot::reconfigure` for a refused layer
-/// and the resize fails; keep the layers in `WindowSlot::configure` and the last
-/// resize asks for one.
+/// Red-check: leave the held chain as it is in `WindowSlot::reconfigure` for a refused
+/// layer and nothing is configured at the new size; keep the layers in
+/// `WindowSlot::configure` and the last resize asks for one.
+/// ```diff
+/// src/surface/slot.rs
+/// +        if added.is_none() && self.layers.is_some() {
+/// +            return unchanged(config, swap);
+/// +        }
+///          let (Some(held), Some(configured)) = (
+/// ```
+/// ```diff
+/// src/surface/slot.rs
+///              // The window takes a swap chain of its own only without the layers.
+/// -            self.layers = None;
+/// ```
 #[test]
 fn a_window_that_gets_no_layer_resizes_its_swap_chain_in_place() {
     let mut window = LayeredWindow::with(
@@ -604,9 +744,21 @@ fn a_window_that_gets_no_layer_resizes_its_swap_chain_in_place() {
 /// chain on the window itself, of the window's own size.
 ///
 /// Red-check: ignore what `LayeredChains::presented` answers and the frame is
-/// `Presented` on a window that shows none of it; keep the layers in
-/// `WindowSlot::leave_layers` and the next frame asks for another; keep the
-/// surface on the layer and it is still there.
+/// `Presented` on a window that shows none of it; keep the surface on the layer and
+/// it is still there.
+/// ```diff
+/// src/surface/slot/draw.rs
+/// -            && !layers.presented(held, draw.gpu.device, &*self.target)
+/// +            && {
+/// +                let _ = layers.presented(held, draw.gpu.device, &*self.target);
+/// +                false
+/// +            }
+/// ```
+/// ```diff
+/// src/surface/slot.rs
+/// -        drop(self.lease.replace(window));
+/// +        drop(window);
+/// ```
 #[test]
 fn a_layer_the_window_cannot_show_puts_the_swap_chain_on_the_window() {
     let mut window = LayeredWindow::with(refusing_to_show, |slot| slot);
@@ -639,9 +791,17 @@ fn a_layer_the_window_cannot_show_puts_the_swap_chain_on_the_window() {
 /// owner for another surface rather than hold one that never shows a frame, and
 /// makes none of that one's swap chains on a layer.
 ///
-/// Red-check: leave the configure in `WindowSlot::leave_layers` out of its scope, or
-/// answer its own error, and the owner makes no surface; forget the refusal and the
-/// last assertion fails.
+/// Red-check: answer the configure's own error from `WindowSlot::leave_layers` and the
+/// owner makes no surface; forget the refusal and the last assertion fails.
+/// ```diff
+/// src/surface/slot.rs
+/// -            (Err(error), _) => error.to_string(),
+/// +            (Err(error), _) => return Err(error),
+/// ```
+/// ```diff
+/// src/surface/slot.rs
+/// -        self.layers_refused = true;
+/// ```
 #[test]
 fn a_window_that_shows_no_layer_and_takes_no_swap_chain_asks_for_a_surface() {
     for offers_a_configuration in [true, false] {

@@ -214,6 +214,15 @@ impl SpanDecor {
         self.backgrounds.iter().any(Option::is_some)
     }
 
+    /// Whether some span has a background or draws a decoration, and how many times as thick as
+    /// its font's line the thickest of those is.
+    pub(super) fn beside_glyphs(&self) -> (bool, Option<f64>) {
+        let thickness = |decoration: &TextDecoration| f64::from(decoration.thickness.get());
+        let thickest = self.decorations.iter().flatten().map(thickness);
+        let thickest = thickest.reduce(f64::max);
+        (thickest.is_some() || self.fills(), thickest)
+    }
+
     /// Records the span backgrounds of a paragraph laid out as `layout` with
     /// its top-left at `offset`.
     pub(super) fn paint_backgrounds(

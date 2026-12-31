@@ -5,8 +5,8 @@ use flui_foundation::geometry::{Matrix4, Point, Rect};
 use flui_painting::{
     CommandValues,
     scene3d::{
-        Camera3d, GlbError, Mesh3d, MeshError, MeshInstance3d, MorphTarget3d, MorphWeights3d,
-        PbrMaterial, Scene3d, SkinPose3d, Vertex3d, VertexJoints, VertexOffset3d,
+        Camera3d, GlbError, Mesh3d, MeshError, MeshInstance3d, MeshJoints, MorphTarget3d,
+        MorphWeights3d, PbrMaterial, Scene3d, SkinPose3d, Vertex3d, VertexJoints, VertexOffset3d,
     },
 };
 
@@ -66,17 +66,17 @@ fn assert_near<const N: usize>(is: [f32; N], expected: [f32; N], case: &str) {
 /// Red-check: a target is all there or not at all
 /// ```diff
 /// src/scene3d/morph.rs
-/// -                    position[axis] += weight * f64::from(offset.position[axis]);
-/// +                    position[axis] += f64::from(offset.position[axis]);
+/// -                *sum += weight * f64::from(by);
+/// +                *sum += f64::from(by);
 /// ```
 ///
 /// Red-check: the first vertex stated is the only one moved
 /// ```diff
 /// src/scene3d/morph.rs
-/// -            let weight = f64::from(weight);
 /// -            for offset in &*target.offsets {
-/// +            let weight = f64::from(weight);
+/// -                sums[offset.vertex as usize].add(offset, weight);
 /// +            for offset in &target.offsets[..1] {
+/// +                sums[offset.vertex as usize].add(offset, weight);
 /// ```
 #[test]
 fn a_vertex_goes_as_far_as_the_weights_of_its_targets_say() {
@@ -113,15 +113,15 @@ fn a_vertex_goes_as_far_as_the_weights_of_its_targets_say() {
 /// Red-check: a vertex no target moves is taken to a normal of one
 /// ```diff
 /// src/scene3d/morph.rs
-/// -            if sum == made(vertex) {
-/// +            if false && sum == made(vertex) {
+/// -        if self == Self::made(vertex) {
+/// +        if false && self == Self::made(vertex) {
 /// ```
 ///
 /// Red-check: a normal is as long as its parts add up to
 /// ```diff
 /// src/scene3d/morph.rs
-/// -                normal: unit(normal, vertex.normal),
-/// +                normal: normal.map(|part| part as f32),
+/// -            normal: unit(normal, vertex.normal),
+/// +            normal: normal.map(|part| part as f32),
 /// ```
 #[test]
 fn a_normal_turns_with_its_target() {
@@ -167,12 +167,13 @@ fn a_normal_turns_with_its_target() {
 /// Red-check: a mesh given joints has no targets
 /// ```diff
 /// src/scene3d/mesh.rs
-/// -        let morph = self.morph.clone();
-/// +        let morph = None;
+/// -            skin: Some(skin),
+/// +            skin: Some(skin),
+/// +            morph: None,
 /// ```
 #[test]
 fn joints_bend_what_the_targets_made() {
-    let joints = vec![VertexJoints::whole(0); 4];
+    let joints: MeshJoints = std::iter::repeat_n(VertexJoints::whole(0), 4).collect();
     let targets = sheet().morph_targets().to_vec();
     let plain = Mesh3d::quad(1.0, 1.0);
     let joints_first = plain.with_joints(joints.clone()).expect("a joint each");
@@ -209,7 +210,7 @@ fn joints_bend_what_the_targets_made() {
 #[test]
 fn the_box_of_a_changed_mesh_holds_all_of_it() {
     let pose = SkinPose3d::new([Matrix4::rotation_y(0.8) * Matrix4::scaling(1.0, -2.0, 1.0)]);
-    let jointed = sheet().with_joints(vec![VertexJoints::whole(0); 4]);
+    let jointed = sheet().with_joints(std::iter::repeat_n(VertexJoints::whole(0), 4).collect());
     let jointed = jointed.expect("a joint for each vertex");
     for weights in [[0.0, 0.0], [1.0, 1.0], [-3.0, 0.5], [2.0, -1.0]] {
         let still = shown(&weights);
@@ -325,7 +326,7 @@ fn a_list_reads_apart_by_the_shape_of_what_it_shows() {
         flui_painting::testing::record(|canvas| canvas.draw_scene3d(VIEW, seen(instance.clone())))
     };
     let turned = |angle: f64| SkinPose3d::new([Matrix4::rotation_x(angle)]);
-    let jointed = sheet().with_joints(vec![VertexJoints::whole(0); 4]);
+    let jointed = sheet().with_joints(std::iter::repeat_n(VertexJoints::whole(0), 4).collect());
     let jointed = jointed.expect("a joint for each vertex");
     let first = jointed.morph_targets()[..1].to_vec();
     let first = jointed
@@ -385,7 +386,7 @@ fn all_corners(position: [f32; 3], normal: [f32; 3]) -> MorphTarget3d {
 fn weights_past_the_numbers_of_a_shader_are_not_finite() {
     assert!(seen(shown(&[1e37, 1e37])).is_finite());
     assert!(!seen(shown(&[0.0, 3e38])).is_finite());
-    let jointed = sheet().with_joints(vec![VertexJoints::whole(0); 4]);
+    let jointed = sheet().with_joints(std::iter::repeat_n(VertexJoints::whole(0), 4).collect());
     let jointed = jointed.expect("a joint for each vertex");
     let small = SkinPose3d::new([Matrix4::scaling(1e-10, 1e-10, 1e-10)]);
     let small = |weight| seen(shown_of(jointed.clone(), &[0.0, weight]).posed(small.clone()));
@@ -492,7 +493,7 @@ fn along_x(file: &mut File, by: [f32; 3]) -> usize {
 }
 
 /// How far each instance of `scene` has its second vertex, made at `x = 1`, from there.
-fn drawn(scene: &Scene3d) -> Vec<f32> {
+pub(crate) fn drawn(scene: &Scene3d) -> Vec<f32> {
     let instances = scene.instances().iter();
     let second = |instance| vertices(instance)[1].position[0] - 1.0;
     instances.map(second).collect()
@@ -500,7 +501,7 @@ fn drawn(scene: &Scene3d) -> Vec<f32> {
 
 /// A file whose mesh has a primitive of two targets, which take a vertex 1 and 10 along `x`, and one of none,
 /// under `nodes`. The mesh says what `stated` does beside them.
-fn two_targets(nodes: &str, stated: &str) -> File {
+pub(crate) fn two_targets(nodes: &str, stated: &str) -> File {
     let mut file = File::new(nodes);
     let one = along_x(&mut file, [0.0, 1.0, 0.0]);
     let ten = along_x(&mut file, [10.0; 3]);

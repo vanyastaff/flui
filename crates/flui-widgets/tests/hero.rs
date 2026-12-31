@@ -583,9 +583,16 @@ pub(crate) fn unmount_releases_hero_configuration_despite_a_retained_handle() {
 /// rather than rebuilding it. `create_state` therefore runs exactly once across a whole
 /// flight.
 ///
-/// Red-check: revert `HeroState::build` to the old toggling shape (pass-through out of
-/// flight, `SizedBox → Offstage → child` in flight) — the child's depth changes, its
-/// element is rebuilt, and `create_state` runs again.
+/// Red-check: pass the child through bare out of flight, so that its depth changes at take-off
+/// (the child's element is rebuilt and `create_state` runs again).
+/// ```diff
+/// src/navigator/flight_seat.rs
+/// +        if frozen.is_none() {
+/// +            return AnchoredBox::new(anchor, child.clone());
+/// +        }
+///          if let Some(size) = frozen
+///              && !self.includes_child()
+/// ```
 pub(crate) fn a_hero_child_keeps_its_state_across_a_flight_without_a_global_key() {
     /// Counts how many times its state is created.
     #[derive(Clone)]

@@ -79,6 +79,28 @@ fn even_colors_stand_at_even_steps() {
     assert_eq!(mesh.bounds(), Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
 }
 
+/// In an even grid every handle is a third of the way to the neighbour on its side, in a grid of many
+/// columns too, and none where no neighbour is.
+#[test]
+fn the_handles_of_an_even_grid_are_a_third_of_the_way() {
+    let mesh = even(8, 5);
+    let (across, down) = (1.0 / 7.0 / 3.0, 1.0 / 4.0 / 3.0);
+    for row in 0..5 {
+        for column in 0..8 {
+            let handles = mesh.handles(column, row);
+            let there = |is_there: bool, way: f64| if is_there { way } else { 0.0 };
+            for (is, dx, dy) in [
+                (handles.left, there(column > 0, -across), 0.0),
+                (handles.right, there(column < 7, across), 0.0),
+                (handles.top, 0.0, there(row > 0, -down)),
+                (handles.bottom, 0.0, there(row < 4, down)),
+            ] {
+                assert!(near(is, Offset::new(dx, dy)), "{column}, {row}: {is:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_curve_passes_its_point_smoothly() {
     // The neighbours in the row stand 0.3 before and 0.6 after, on a slope.
@@ -127,6 +149,32 @@ fn the_box_of_a_mesh_holds_its_handles() {
     });
     let mesh = MeshGradient::try_new(2, points).expect("a grid of 2 by 2");
     assert_eq!(mesh.bounds(), Rect::from_ltrb(0.0, -0.25, 1.5, 1.0));
+
+    // At each corner two handles are of the patch and two point out of the grid.
+    let out = 3.0;
+    for (index, left, top, right, bottom) in [
+        (0, -out, -out, 1.25, 1.5),
+        (1, -1.25, -out, out, 1.5),
+        (2, -out, -1.5, 1.25, out),
+        (3, -1.25, -1.5, out, out),
+    ] {
+        let mut points = even(2, 2).points().to_vec();
+        points[index].handles = Some(MeshHandles {
+            left: Offset::new(left, 0.0),
+            top: Offset::new(0.0, top),
+            right: Offset::new(right, 0.0),
+            bottom: Offset::new(0.0, bottom),
+        });
+        let mesh = MeshGradient::try_new(2, points).expect("a grid of 2 by 2");
+        let wide = if index % 2 == 0 {
+            (0.0, 1.25)
+        } else {
+            (-0.25, 1.0)
+        };
+        let high = if index < 2 { (0.0, 1.5) } else { (-0.5, 1.0) };
+        let wanted = Rect::from_ltrb(wide.0, high.0, wide.1, high.1);
+        assert_eq!(mesh.bounds(), wanted, "corner {index}");
+    }
 }
 
 #[test]
@@ -169,6 +217,16 @@ fn a_mesh_moves_to_another_point_by_point() {
     );
     assert_eq!(middle.color_space(), GradientColorSpace::Srgb);
 
+    // One point of a grid that is wider than high gets handles of its own: it leaves from its smooth ones.
+    let from = even(4, 3);
+    let mut points = from.points().to_vec();
+    points[6].handles = Some(handles);
+    let to = MeshGradient::try_new(4, points).expect("a grid of 4 by 3");
+    let start = MeshGradient::lerp(&from, &to, 0.0).expect("grids of one size");
+    assert_eq!(start.points()[6].handles, Some(from.handles(2, 1)));
+
+    let from = even(3, 3);
+    assert_eq!(MeshGradient::lerp(&from, &even(3, 2), 0.5), None);
     let other = even(2, 2);
     assert_eq!(MeshGradient::lerp(&from, &other, 0.5), None);
     assert_eq!(from.lerp_to(&other, 0.4), from);

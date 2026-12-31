@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-09-04)
 - **Date:** 2026-09-04
+- **Revised:** 2026-12-30: `RenderTable` passes a last row that is not whole over without a warning of its own,
+  and a cell of `IntrinsicHeight` is asked for its height and laid out once
 - **Related:** [ADR-0050](ADR-0050-global-key-identity-and-frame-reservations.md) (key identity), [ADR-0052](ADR-0052-lazy-sliver-child-identity-and-recovery.md) (the salted-key precedent); issue #544
 
 ## Context
@@ -90,9 +92,10 @@ involved, which is a public API that panics on caller data.
 row is padded with empty cells, a long row's extras are dropped, against the first row's cell count
 and `columns.len()` respectively — and each warns once naming the lengths involved. Both
 `debug_assert!`s are gone because the state they described can no longer be constructed.
-`RenderTable` keeps a release-safe warning in place of its own assertion and bounds `paint` to the
-grid its last layout positioned, so a direct consumer of the lower layer gets the same
-self-consistency between what is drawn and what is touchable.
+`RenderTable` lays out whole rows alone and leaves the rest out by name, so for a direct consumer of the
+lower layer what is drawn and what is touchable agree too. It says nothing of the cells it leaves out:
+a layout body (ADR-0521 §1) has no diagnostic that is given once, and the widgets, which every
+application goes through, give theirs.
 
 **Why repair rather than reject.** Issue #544 asks for "a fallible constructor or validated builder
 for caller-controlled structural errors", and a design for one existed: a `TableRows`
@@ -126,18 +129,17 @@ keeps it from being silent. A padded cell holds its slot instead of shifting the
 
 ## Amendment: `TableCellVerticalAlignment::IntrinsicHeight`
 
-The variant Flutter has and FLUI did not. A cell with it is measured with `Top`/`Middle`/`Bottom`,
-so its own content contributes to how tall the row becomes, and is then re-laid-out tight to the
-settled row height with `Fill` (`rendering/table.dart:1401-1405` and `:1437-1441`). The contrast
+The variant Flutter has and FLUI did not. A cell with it is asked for its height at the width of its
+column, so its own content contributes to how tall the row becomes, and is then laid out once, tight to the
+settled row height as `Fill` is (`rendering/table.dart:1401-1405` and `:1437-1441` lay it out twice). A cell
+that answers no question about its size, as one that builds in layout, counts as empty there. The contrast
 with `Fill` is which pass sees it: a row whose cells are all `Fill` has zero height because none
 of them is measured, while a row whose cells are all `IntrinsicHeight` is as tall as its tallest
 cell and every cell in it ends up that tall.
 
-Four sites in `RenderTable`, one of which was not a `match`: `compute_dry_baseline` tested
-`alignment == Baseline`, which silently absorbs any new variant. It happened to want the same
-answer this variant needs, by luck rather than by design, so it is now a `match` and the next
+`RenderTable` matches on the enum in its one layout body and tests no variant for equality, so the next
 variant added to this enum is a compile error there instead of a silent default.
 
 `TableCellVerticalAlignment` is deliberately not `#[non_exhaustive]`, so adding a variant is a
 breaking change for an external matcher. That is accepted: the enum is small, closed in concept,
-and exhaustive matching on it is what caught three of the four sites that needed updating.
+and exhaustive matching on it is what finds the places a new variant changes.

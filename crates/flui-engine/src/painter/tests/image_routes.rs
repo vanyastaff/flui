@@ -59,6 +59,21 @@ fn glass(side: u32) -> impl Fn(u32, u32) -> [u8; 4] {
 ///
 /// Red-check: leave `read_at` out of `texture_image.wgsl`, clamp no read of a level in
 /// `texture_sampled.wgsl`, or premultiply no upload, and a case fails.
+/// ```diff
+/// src/shaders/texture_image.wgsl
+/// -color = read_point(in, read_at(in, in.uv));
+/// +color = read_point(in, in.uv);
+/// ```
+/// ```diff
+/// src/shaders/texture_sampled.wgsl
+/// -let at = clamp(uv, clamps.xy, clamps.zw);
+/// +let at = uv;
+/// ```
+/// ```diff
+/// src/resources/texture_cache/rows.rs
+/// -for texel in texels.as_chunks_mut::<4>().0 {
+/// +for texel in texels.as_chunks_mut::<4>().0.iter_mut().take(0) {
+/// ```
 #[test]
 fn the_sampler_and_the_walk_read_the_same_picture() {
     let (device, queue) = test_device_and_queue();
@@ -161,6 +176,26 @@ fn the_sampler_and_the_walk_read_the_same_picture() {
 /// Red-check: stop `opaque_pixels` a run early, answer `true` for `BC1` RGBA in
 /// `Ktx2Image::is_opaque`, or answer `false` for a kind of image in `TextureKey::drawn`, and a
 /// case fails.
+/// ```diff
+/// src/resources/texture_cache/rows.rs
+/// -ImagePixels::Rgba8 => bytes.as_chunks::<4>().0.chunks(RUN).all(|run| {
+/// +ImagePixels::Rgba8 => bytes.as_chunks::<4>().0.chunks(RUN).rev().skip(1).all(|run| {
+/// ```
+/// ```diff
+/// /crates/flui-painting/src/paint/ktx2/opacity.rs
+/// -level.as_chunks::<8>().0.iter().all(bc1_is_opaque)
+/// +true
+/// ```
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -ImageContent::Ktx2(ktx2) => !ktx2.is_opaque(),
+/// +ImageContent::Ktx2(_) => false,
+/// ```
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -_ => image.pixels() == ImagePixels::Rgba8,
+/// +_ => false,
+/// ```
 #[test]
 fn the_sampler_reads_premultiplied_and_opaque_images_and_the_walk_any_other() {
     use crate::tests::support::{BC1_BLACK, two_level_ktx2};
@@ -337,6 +372,11 @@ fn the_sampler_reads_premultiplied_and_opaque_images_and_the_walk_any_other() {
 /// texels as they are given.
 ///
 /// Red-check: answer the key itself in `TextureKey::entry`, and a second texture is counted.
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -if is_entry {
+/// +if true || is_entry {
+/// ```
 #[test]
 fn blocks_are_held_once_for_a_draw_and_a_program() {
     use crate::tests::support::{BC1_BLACK, two_level_ktx2};
@@ -362,7 +402,7 @@ fn blocks_are_held_once_for_a_draw_and_a_program() {
 /// Blocks the device does not sample and nothing here decodes are refused once for whoever reads
 /// them.
 ///
-/// Red-check: keep a refusal under the key of the draw, and a second one is counted.
+/// The refusal stands under `TextureKey::refusal`, which the keys of both readers answer alike.
 #[cfg(not(feature = "ktx2-software-decode"))]
 #[test]
 fn blocks_nothing_reads_are_refused_once_for_a_draw_and_a_program() {
@@ -393,6 +433,22 @@ fn cache_with(features: wgpu::Features) -> TextureCache {
 ///
 /// Red-check: leave the device's side or the added texels out of `upload_standalone`, or count the
 /// levels by the held sides.
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -cells if cells <= self.max_side => cells,
+/// -_ => side,
+/// +cells => cells,
+/// ```
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -let level_zero = held_width as usize * held_height as usize * pixels.bytes_per_pixel();
+/// +let level_zero = width as usize * height as usize * pixels.bytes_per_pixel();
+/// ```
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -width.max(height).ilog2() + 1
+/// +held_width.max(held_height).ilog2() + 1
+/// ```
 #[test]
 fn a_chained_image_takes_whole_cells_within_the_devices_side() {
     let mut cache = cache_with(wgpu::Features::empty());
@@ -438,6 +494,23 @@ fn a_chained_image_takes_whole_cells_within_the_devices_side() {
 /// Red-check: leave the share out of `read_point` in `texture_image.wgsl`, or mix the two levels
 /// the other way, and a colour is a level's own; multiply no plain level in
 /// `TextureCache::upload_ktx2_texture`, and one is as bright as if it were opaque.
+/// ```diff
+/// src/shaders/texture_image.wgsl
+/// -if (share == 0.0) {
+/// +if (share >= 0.0) {
+/// ```
+/// ```diff
+/// src/shaders/texture_image.wgsl
+/// -return mix(color, read_level(in, uv, in.far, level + 1), share);
+/// +return mix(read_level(in, uv, in.far, level + 1), color, share);
+/// ```
+/// ```diff
+/// src/resources/texture_cache.rs
+///  let mut texels = Cow::Borrowed(level.bytes());
+///  if alpha == TexelAlpha::Premultiplied {
+/// -premultiply_rgba8(texels.to_mut());
+/// +let _ = &mut texels;
+/// ```
 #[test]
 fn a_scale_between_two_levels_mixes_them() {
     let (device, queue) = test_device_and_queue();
@@ -491,6 +564,11 @@ fn a_scale_between_two_levels_mixes_them() {
 ///
 /// Red-check: multiply no decoded level in `TextureCache::upload_ktx2_texture` and the second image
 /// shows its colour as if it were opaque.
+/// ```diff
+/// src/resources/texture_cache.rs
+/// -premultiply_rgba8(&mut rgba);
+/// +let _ = &mut rgba;
+/// ```
 #[test]
 fn translucent_blocks_show_one_colour_sampled_or_decoded() {
     // Alpha 100 at each texel, and red under it.
@@ -527,6 +605,11 @@ fn translucent_blocks_show_one_colour_sampled_or_decoded() {
 ///
 /// Red-check: add one to the level in `read_point` of `texture_image.wgsl` and a pixel is a mean
 /// of four texels.
+/// ```diff
+/// src/shaders/texture_image.wgsl
+/// -let level = i32(in.read & READ_LEVEL_MASK);
+/// +let level = i32(in.read & READ_LEVEL_MASK) + 1;
+/// ```
 #[test]
 fn an_image_at_its_own_size_shows_its_texels() {
     let (device, queue) = test_device_and_queue();
@@ -582,8 +665,20 @@ fn an_image_at_its_own_size_shows_its_texels() {
 /// levels an odd side halves unevenly and between two of them: the crop is white and what
 /// surrounds it green, so a pixel of a neighbour is greener than it is red.
 ///
-/// Red-check: double the texels of a level in place of `TexelWindow::halved`, or clamp the
-/// second level to the first's, and a crop turns green.
+/// Red-check: let `TexelWindow::halved` keep every texel the window touches, or clamp the second
+/// level to the first's, and a crop turns green.
+/// ```diff
+/// src/record/texel_read.rs
+/// -let start = first.div_ceil(2);
+/// -let past = (end + 2).saturating_sub(reach) / 2;
+/// +let start = first / 2;
+/// +let past = end.div_ceil(2) + 0 * reach;
+/// ```
+/// ```diff
+/// src/record/texel_read.rs
+/// -far: far.map_or([0.0; 4], |far| far.centres()),
+/// +far: near.centres(),
+/// ```
 #[test]
 fn a_minified_crop_takes_nothing_from_its_neighbours() {
     const SIDE: u32 = 509;
@@ -705,7 +800,13 @@ fn a_turned_image_costs_what_a_level_one_does() {
 
 /// An image shader and a program read an image of one quality from one texture.
 ///
-/// Red-check: load `TextureKey::as_given` for every slot in `resolve_program_slots`.
+/// Red-check: load `TextureKey::as_given` for every slot in `resolve_program_slots`, and the cache
+/// holds a second texture.
+/// ```diff
+/// src/filters/program.rs
+/// -let key = if image_shader.filter_quality == Some(FilterQuality::None) {
+/// +let key = if true || image_shader.filter_quality == Some(FilterQuality::None) {
+/// ```
 #[test]
 fn a_program_and_an_image_shader_share_a_texture() {
     use flui_painting::paint::{FragmentProgram, ImageShader, ImageSlot, Shader, TileMode};

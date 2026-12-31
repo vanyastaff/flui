@@ -7,11 +7,13 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
-use flui_sdk::geometry::{Axis, Offset, Size};
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::ActionSequence;
+use flui_sdk::geometry::Axis;
 use flui_sdk::interaction::DragEndDetails;
 use flui_sdk::painting::styling::Color;
-use flui_sdk::rendering::BoxConstraints;
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, ViewExt};
 use flui_sdk::widgets::{
@@ -21,8 +23,8 @@ use flui_sdk::widgets::{
 use flui_testing::gesture_alternatives::{
     AlternativesSubject, GestureAlternativesCheck, assert_gesture_alternatives,
 };
-use flui_testing::replay::PointerScript;
-use flui_testing::widgets::lay_out;
+use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 
 /// Archive the row.
 struct Archive;
@@ -114,12 +116,25 @@ fn filing_row() -> (Actions, GestureAlternatives, impl Fn() -> Filed + 'static) 
     (view, alternatives, move || (archived.get(), pinned.get()))
 }
 
+/// A finger's fast swipe along the row, from `x` to `to`, lifted while it moves.
+fn swipe(x: f64, to: f64) -> ActionSequence {
+    let finger = (1..=6).fold(
+        Pointer::touch(LogicalPoint::new(x, 25.0)).down(),
+        |finger, step| {
+            let x = x + (to - x) * f64::from(step) / 6.0;
+            finger.move_to(LogicalPoint::new(x, 25.0), Duration::from_millis(8))
+        },
+    );
+    Gesture::new().pointer(finger.up()).build()
+}
+
 /// How often a fresh row was filed after `gesture`.
-fn after(gesture: &PointerScript) -> Filed {
+fn after(gesture: &ActionSequence) -> Filed {
     let (view, _alternatives, model) = filing_row();
-    let mut laid = lay_out(view, BoxConstraints::tight(Size::new(400.0, 100.0)));
-    laid.replay(gesture);
-    laid.pump_for(std::time::Duration::from_secs(1));
+    let mut t = Tester::mount_in(view, TestWindow::new(WindowSpec::new(400, 100)));
+    t.perform(gesture);
+    t.pump_for(Duration::from_secs(1));
+    t.finish();
     model()
 }
 
@@ -127,8 +142,8 @@ fn after(gesture: &PointerScript) -> Filed {
 fn a_package_gesture_widget_reaches_its_intent_on_every_path() {
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "FlingToFile",
-        BoxConstraints::tight(Size::new(400.0, 100.0)),
-        PointerScript::swipe(Offset::new(250.0, 25.0), Offset::new(40.0, 25.0)),
+        WindowSpec::new(400, 100),
+        swipe(250.0, 40.0),
         row,
     ));
 }
@@ -136,18 +151,12 @@ fn a_package_gesture_widget_reaches_its_intent_on_every_path() {
 #[test]
 fn a_package_gesture_widget_performs_its_second_command_from_its_gesture() {
     assert_eq!(
-        after(&PointerScript::swipe(
-            Offset::new(100.0, 25.0),
-            Offset::new(320.0, 25.0)
-        )),
+        after(&swipe(100.0, 320.0)),
         (0, 1),
         "the fling to the right performs the second command through the chain"
     );
     assert_eq!(
-        after(&PointerScript::swipe(
-            Offset::new(2.0, 25.0),
-            Offset::new(220.0, 25.0)
-        )),
+        after(&swipe(2.0, 220.0)),
         (0, 0),
         "a touch from the window's edge strip is the operating system's"
     );

@@ -19,7 +19,7 @@ fn a_muted_ancestor_starves_an_unmuted_descendant() {
     let c = owner.controller();
     let run = c.forward().unwrap();
     middle.set_muted(true);
-    assert!(!inner.is_muted());
+    assert!(!inner.is_muted() && !inner.is_advancing() && outer.is_advancing());
     let mut clock = MotionClock::new();
     driver.tick_all(&clock.frame(Duration::ZERO));
     driver.tick_all(&clock.frame(Duration::from_millis(500)));
@@ -30,6 +30,7 @@ fn a_muted_ancestor_starves_an_unmuted_descendant() {
     );
     assert!(run.is_pending());
     middle.set_muted(false);
+    assert!(inner.is_advancing());
     driver.tick_all(&clock.frame(Duration::from_secs(1)));
     driver.tick_all(&clock.frame(Duration::from_millis(1400)));
     assert!(

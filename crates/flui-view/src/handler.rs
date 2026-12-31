@@ -103,7 +103,7 @@ fn assert_line_is_the_callbacks<F>(site: CreationSite) {
         .iter()
         .any(|krate| callback.starts_with(krate));
     assert!(
-        !place.is_framework() || is_framework_type(callback) || is_example,
+        is_framework_type(callback) || is_example || !place.is_framework(),
         "BUG: the builder at {place} takes the callback {callback} without `#[track_caller]`, so \
          the development agent is told this line and not the application's",
     );

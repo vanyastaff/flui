@@ -1,11 +1,12 @@
 //! The packages of a checkout and the breaks their tests name.
 
+use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context as _, Result, ensure};
 
-use crate::scan::{Break, Site, in_words};
+use crate::scan::{Break, Site, function, in_words};
 
 /// The Rust files of one package, as they are in the working tree.
 #[derive(Debug)]
@@ -14,6 +15,8 @@ pub struct Sources {
     pub package: PathBuf,
     /// Each file from the package's directory, with its text.
     files: Vec<(PathBuf, String)>,
+    /// Each test with the place of its file among them, read once for all that are asked about.
+    tests: OnceCell<Vec<(usize, Site)>>,
 }
 
 impl Sources {
@@ -44,6 +47,7 @@ impl Sources {
             .map(|package| Self {
                 package: package.to_owned(),
                 files: Vec::new(),
+                tests: OnceCell::new(),
             })
             .collect();
         for source in sources {
@@ -99,27 +103,72 @@ impl Sources {
     }
 
     /// The name of the test that runs `site`: its own, or that of the test that names it as one of
-    /// its cases, in its file before any other.
+    /// its cases, in its file before any other. A case in the table of a test binary with a `main` of
+    /// its own is a test by itself.
     #[must_use]
     pub fn test_of(&self, site: &Site) -> Option<String> {
-        let mut files: Vec<_> = self.files.iter().collect();
-        files.sort_by_key(|(file, _)| *file != site.file);
-        let tests: Vec<(Site, &str)> = files
-            .into_iter()
-            .flat_map(|(file, text)| {
-                let tests = Site::tests_in(file, text);
-                tests.into_iter().map(move |test| (test, text.as_str()))
-            })
-            .collect();
+        let tests = self.tests.get_or_init(|| {
+            let files = self.files.iter().enumerate();
+            files
+                .flat_map(|(at, (file, text))| {
+                    let tests = Site::tests_in(file, text);
+                    tests.into_iter().map(move |test| (at, test))
+                })
+                .collect()
+        });
         // Another test above it may have its name in a comment.
-        tests
-            .iter()
-            .find(|(test, _)| test == site)
+        if tests.iter().any(|(_, test)| test == site) {
+            return Some(site.function.clone());
+        }
+        let names = |(at, test): &&(usize, Site)| test.names(&self.files[*at].1, &site.function);
+        let (own, others): (Vec<_>, Vec<_>) =
+            tests.iter().partition(|(_, test)| test.file == site.file);
+        (own.iter().copied().find(names))
+            // A file with a function of that name of its own means that one.
             .or_else(|| {
+                let own = format!("fn {}(", site.function);
+                (others.iter().copied())
+                    .filter(|(at, _)| !self.files[*at].1.contains(&own))
+                    .find(names)
+            })
+            .map(|(_, test)| test.function.clone())
+            .or_else(|| self.test_of_a_table(site, tests))
+            .or_else(|| {
+                self.is_a_trial(&site.function)
+                    .then(|| site.function.clone())
+            })
+    }
+
+    /// The test that runs the constant table in which `site` stands, or names the function that
+    /// gathers that table with others.
+    fn test_of_a_table(&self, site: &Site, tests: &[(usize, Site)]) -> Option<String> {
+        let (_, text) = self.files.iter().find(|(file, _)| *file == site.file)?;
+        let quoted = format!("\"{}\"", site.function);
+        let above = text.split_once(&quoted)?.0;
+        let table = (above.lines().rev())
+            .find_map(|line| line.split_once("const ")?.1.split_once(": ["))?
+            .0;
+        let named = format!("{}::{table}", site.file.file_stem()?.to_str()?);
+        self.files
+            .iter()
+            .enumerate()
+            .find_map(|(at, (_, text))| {
+                let above = text.split_once(&named)?.0;
+                let gathers = above.lines().rev().find_map(function)?;
                 tests
                     .iter()
-                    .find(|(test, text)| test.names(text, &site.function))
+                    .filter(|(of, _)| *of == at)
+                    .map(|(_, test)| test)
+                    .find(|test| test.function == gathers || test.names(text, gathers))
             })
-            .map(|(test, _)| test.function.clone())
+            .map(|test| test.function.clone())
+    }
+
+    /// Whether a test binary with a `main` of its own runs `function` as a test of that name: the
+    /// table of its trials holds the name in quotes.
+    fn is_a_trial(&self, function: &str) -> bool {
+        let quoted = format!("\"{function}\"");
+        let holds = |part: &str| self.files.iter().any(|(_, text)| text.contains(part));
+        holds("libtest_mimic::Trial::test(") && holds(&quoted)
     }
 }

@@ -35,7 +35,7 @@ use flui_semantics::{
 /// them, for a test to remove.
 fn linked(decoy: bool) -> TreeNode {
     let (first, second) = (LayerLink::new(), LayerLink::new());
-    let column = box_node(RenderFlex::column());
+    let column = box_node(Mounted::new(RenderFlex::column()));
     let column = if decoy {
         column.child(box_node(RenderSizedBox::fixed(1.0, 1.0)).label("decoy"))
     } else {
@@ -244,7 +244,7 @@ fn named(line: &str) -> String {
 fn the_paint_record_names_boundaries_and_runs_by_their_lines() {
     let run = RenderTester::mount(
         box_node(Mounted::new(RenderRepaintBoundary)).child(
-            box_node(RenderFlex::column())
+            box_node(Mounted::new(RenderFlex::column()))
                 .child(box_node(RenderColoredBox::red(10.0, 10.0)))
                 .child(
                     box_node(Mounted::new(RenderOpacity::new(0.5))).child(
@@ -471,7 +471,7 @@ fn a_texture_command_names_its_texture_by_where_it_was_met() {
 
 /// A column of a leader and of boxes that show the textures of these ids, in order.
 fn textured(ids: [u64; 3]) -> TreeNode {
-    let column = box_node(RenderFlex::column()).child(
+    let column = box_node(Mounted::new(RenderFlex::column())).child(
         box_node(Mounted::new(RenderLeaderLayer::new(LayerLink::new())))
             .child(box_node(RenderSizedBox::fixed(8.0, 8.0))),
     );
@@ -537,7 +537,7 @@ fn a_texture_box_names_its_texture_by_where_it_was_met() {
 fn the_paint_record_says_what_the_tree_no_longer_holds() {
     let mut run = RenderTester::mount(
         box_node(Mounted::new(RenderRepaintBoundary)).child(
-            box_node(RenderFlex::column())
+            box_node(Mounted::new(RenderFlex::column()))
                 .child(box_node(RenderColoredBox::red(10.0, 10.0)).label("painter"))
                 .child(
                     box_node(Mounted::new(RenderRepaintBoundary))
@@ -706,7 +706,7 @@ fn a_parent_data_view_s_setting_is_in_the_configuration_record() {
 
     let row = |flex: i32| {
         let run = RenderTester::mount(
-            box_node(RenderFlex::row())
+            box_node(Mounted::new(RenderFlex::row()))
                 .child(
                     box_node(RenderSizedBox::fixed(8.0, 8.0))
                         .with_flex_parent_data(FlexParentData::flexible(flex)),
@@ -772,7 +772,7 @@ fn a_panic_describing_a_child_keeps_what_its_parent_data_view_set() {
     use flui_rendering::parent_data::FlexParentData;
 
     let run = RenderTester::mount(
-        box_node(RenderFlex::row())
+        box_node(Mounted::new(RenderFlex::row()))
             .child(box_node(Unprintable).with_flex_parent_data(FlexParentData::flexible(1))),
     )
     .with_constraints(BoxConstraints::tight(Size::new(100.0, 20.0)))
@@ -830,18 +830,14 @@ fn parent_data_describes_what_a_view_set_under_parent_names() {
                 end: Some(8.0),
             }),
         ),
-        Box::new(MultiChildLayoutParentData::zero().with_id("title".to_owned())),
+        Box::new(MultiChildLayoutParentData::zero().with_id("title")),
         Box::new(SliverCrossAxisParentData::new(
             SliverCrossAxisAllocation::Content,
         )),
         Box::new(SliverCrossAxisParentData::new(
             SliverCrossAxisAllocation::Flex(NonZeroU32::new(3).expect("3 is not zero")),
         )),
-        Box::new(TableCellParentData::new(
-            0,
-            0,
-            TableCellVerticalAlignment::Middle,
-        )),
+        Box::new(TableCellParentData::new().with_alignment(TableCellVerticalAlignment::Middle)),
     ];
     let defaults: Vec<Box<dyn ParentData>> = vec![
         Box::new(BoxParentData::default()),
@@ -883,6 +879,75 @@ fn parent_data_describes_what_a_view_set_under_parent_names() {
             "ParentData\n",
         )
     );
+}
+
+/// The line of a semantics node at `rect` that says `said` and nothing else.
+fn semantics_line(indent: &str, rect: &str, said: &[(&str, &str)]) -> String {
+    const SILENT: &[(&str, &str)] = &[
+        ("clips_children", "false"),
+        ("popup_page", "false"),
+        ("role", "none"),
+        ("label", "none"),
+        ("value", "none"),
+        ("hint", "none"),
+        ("identifier", "none"),
+        ("heading_level", "none"),
+        ("text_direction", "none"),
+        ("toggled", "none"),
+        ("selected", "none"),
+        ("expanded", "none"),
+        ("enabled", "none"),
+        ("read_only", "none"),
+        ("focusable", "none"),
+        ("focused", "none"),
+        ("hidden", "none"),
+        ("modal", "none"),
+        ("required", "none"),
+        ("busy", "none"),
+        ("scopes_route", "none"),
+        ("names_route", "none"),
+        ("invalid", "none"),
+        ("current", "none"),
+        ("has_popup", "none"),
+        ("auto_complete", "none"),
+        ("orientation", "none"),
+        ("live_region", "none"),
+        ("live_atomic", "none"),
+        ("position_in_set", "none"),
+        ("size_of_set", "none"),
+        ("level", "none"),
+        ("row_index", "none"),
+        ("sort_direction", "none"),
+        ("multiselectable", "none"),
+        ("tooltip", "none"),
+        ("placeholder", "none"),
+        ("fallback_label", "none"),
+        ("keyboard_shortcut", "none"),
+        ("language", "none"),
+        ("words_language", "none"),
+        ("url", "none"),
+        ("role_description", "none"),
+        ("native_view", "none"),
+        ("scroll_position", "none"),
+        ("scroll_axis_direction", "none"),
+        ("scroll_extent_min", "none"),
+        ("scroll_extent_max", "none"),
+        ("index_origin", "none"),
+        ("focus_node", "none"),
+        ("blocks_previous_siblings", "false"),
+        ("makes_document_selections", "false"),
+        ("actions", "[]"),
+        ("custom_actions", "[]"),
+    ];
+    let mut line = format!("{indent}SemanticsNode  rect={rect}  reveal_rect={rect}");
+    for (name, silent) in SILENT {
+        let value = said
+            .iter()
+            .find(|(said, _)| said == name)
+            .map_or(silent, |(_, value)| value);
+        line.extend(["  ", name, "=", value]);
+    }
+    line
 }
 
 /// A semantics node's line says what its configuration tells assistive technology (its role,
@@ -943,7 +1008,7 @@ fn the_semantics_record_says_what_a_node_announces() {
             ))
             .child(box_node(RenderSizedBox::fixed(20.0, 10.0)))
         };
-        box_node(RenderFlex::column())
+        box_node(Mounted::new(RenderFlex::column()))
             .child(node(&announced, false))
             .child(node(&blocked, true))
     };
@@ -953,52 +1018,40 @@ fn the_semantics_record_says_what_a_node_announces() {
     let record = seam::semantics(run.pipeline()).expect("semantics are on");
     // A blocked node offers none of the actions its configuration declares.
     let expected = [
-        concat!(
-            "SemanticsNode  rect=0,0 20x600  reveal_rect=0,0 20x600  clips_children=false  popup_page=false",
-            "  role=none  label=none  value=none  hint=none  tooltip=none",
-            "  fallback_label=none  placeholder=none",
-            "  heading_level=none  toggled=none  selected=none  expanded=none  enabled=none",
-            "  read_only=none  focusable=none  focused=none  hidden=none  modal=none",
-            "  required=none  busy=none  invalid=none  current=none  has_popup=none",
-            "  auto_complete=none  orientation=none  scopes_route=none  names_route=none",
-            "  live_region=none  live_atomic=none  identifier=none  role_description=none",
-            "  keyboard_shortcut=none  language=none  url=none  native_view=none  text_direction=none",
-            "  position_in_set=none  row_index=none  level=none  multiselectable=none",
-            "  scroll_position=none  scroll_extent_min=none  scroll_extent_max=none",
-            "  blocks_previous_siblings=false  makes_document_selections=false  actions=[]",
-            "  custom_actions=[]",
+        semantics_line("", "0,0 20x600", &[]),
+        semantics_line(
+            "  ",
+            "0,0 20x10",
+            &[
+                ("role", "button"),
+                ("label", "\"Save\""),
+                ("value", "\"draft\""),
+                ("hint", "\"stores the draft\""),
+                ("identifier", "\"save\""),
+                ("text_direction", "Rtl"),
+                ("toggled", "On"),
+                ("selected", "true"),
+                ("expanded", "false"),
+                ("invalid", "Grammar"),
+                ("current", "Page"),
+                ("has_popup", "Menu"),
+                ("auto_complete", "List"),
+                ("live_region", "Polite"),
+                ("position_in_set", "3"),
+                ("level", "2"),
+                ("multiselectable", "true"),
+                ("tooltip", "\"Save the draft\""),
+                ("placeholder", "\"untitled\""),
+                ("keyboard_shortcut", "\"Ctrl+S\""),
+                ("language", "\"en\""),
+                ("url", "\"https://example.com/save\""),
+                ("role_description", "\"save button\""),
+                ("index_origin", "Authored"),
+                ("actions", "[click, customAction]"),
+                ("custom_actions", "[\"Archive\"]"),
+            ],
         ),
-        concat!(
-            "  SemanticsNode  rect=0,0 20x10  reveal_rect=0,0 20x10  clips_children=false  popup_page=false",
-            "  role=button  label=\"Save\"  value=\"draft\"  hint=\"stores the draft\"",
-            "  tooltip=\"Save the draft\"  fallback_label=none  placeholder=\"untitled\"  heading_level=none",
-            "  toggled=On  selected=true  expanded=false  enabled=none  read_only=none",
-            "  focusable=none  focused=none  hidden=none  modal=none  required=none",
-            "  busy=none  invalid=Grammar  current=Page  has_popup=Menu  auto_complete=List",
-            "  orientation=none  scopes_route=none  names_route=none  live_region=Polite",
-            "  live_atomic=none  identifier=\"save\"  role_description=\"save button\"",
-            "  keyboard_shortcut=\"Ctrl+S\"  language=\"en\"  url=\"https://example.com/save\"",
-            "  native_view=none  text_direction=Rtl  position_in_set=3  row_index=none  level=2",
-            "  multiselectable=true  scroll_position=none  scroll_extent_min=none",
-            "  scroll_extent_max=none  blocks_previous_siblings=false",
-            "  makes_document_selections=false  actions=[click, customAction]",
-            "  custom_actions=[\"Archive\"]",
-        ),
-        concat!(
-            "  SemanticsNode  rect=0,10 20x10  reveal_rect=0,10 20x10  clips_children=false  popup_page=false",
-            "  role=none  label=\"Blocked\"  value=none  hint=none  tooltip=none",
-            "  fallback_label=none  placeholder=none  heading_level=none  toggled=none  selected=none",
-            "  expanded=none  enabled=none  read_only=none  focusable=none  focused=none",
-            "  hidden=none  modal=none  required=none  busy=none  invalid=none",
-            "  current=none  has_popup=none  auto_complete=none  orientation=none",
-            "  scopes_route=none  names_route=none  live_region=none  live_atomic=none",
-            "  identifier=none  role_description=none  keyboard_shortcut=none",
-            "  language=none  url=none  native_view=none  text_direction=none  position_in_set=none",
-            "  row_index=none  level=none  multiselectable=none  scroll_position=none",
-            "  scroll_extent_min=none  scroll_extent_max=none",
-            "  blocks_previous_siblings=false  makes_document_selections=false  actions=[]",
-            "  custom_actions=[]",
-        ),
+        semantics_line("  ", "0,10 20x10", &[("label", "\"Blocked\"")]),
     ];
     assert_eq!(record.lines().collect::<Vec<&str>>(), expected);
     assert_eq!(
@@ -1024,7 +1077,8 @@ fn a_3d_command_says_what_its_scene_holds() {
     };
     use flui_painting::scene3d::{
         AlphaMode, Camera3d, Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d,
-        EnvironmentMap, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d, SurfaceContent,
+        EnvironmentMap, MaterialMap, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d, SurfaceContent,
+        TextureWrap,
     };
     use std::sync::Arc;
 
@@ -1087,7 +1141,7 @@ fn a_3d_command_says_what_its_scene_holds() {
     assert_eq!(parted(&kept, &reflected(200)), 1, "what surfaces reflect");
 
     type Dress<'a> = &'a dyn Fn(&mut MeshInstance3d);
-    let of_mesh: [(&str, Dress<'_>); 17] = [
+    let of_mesh: [(&str, Dress<'_>); 21] = [
         ("mesh", &|mesh| mesh.mesh = Mesh3d::cube(2.0)),
         ("place", &|mesh| mesh.transform = Matrix4::rotation_y(0.5)),
         ("colour", &|mesh| mesh.material.base_color[0] = 0.125),
@@ -1101,6 +1155,14 @@ fn a_3d_command_says_what_its_scene_holds() {
         ("alpha", &|mesh| {
             mesh.material.alpha_mode = AlphaMode::Cutout { cutoff: 0.5 };
         }),
+        ("wrap", &|mesh| {
+            mesh.material.wrap = [Some(TextureWrap::Clamp), None];
+        }),
+        ("pixelated", &|mesh| mesh.material.pixelated ^= true),
+        ("second coordinates", &|mesh| {
+            mesh.material.second_maps = [MaterialMap::Normal].into();
+        }),
+        ("light", &|mesh| mesh.material.unlit ^= true),
         ("sides", &|mesh| mesh.material.double_sided ^= true),
         ("metallic map", &|mesh| {
             mesh.material.metallic_roughness_texture = Some(image(2));

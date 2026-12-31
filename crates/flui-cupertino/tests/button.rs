@@ -5,12 +5,13 @@
 
 use crate::common;
 
-use flui_cupertino::CupertinoButton;
+use flui_cupertino::{CupertinoButton, CupertinoColors};
 use flui_objects::RenderAnimatedOpacity;
 use flui_protocol::tree::outline;
 use flui_protocol::wire::{ActionName, Role};
 use flui_rendering::layout::Mounted;
 use flui_sdk::geometry::Size;
+use flui_sdk::painting::DrawOp;
 use flui_sdk::view::SignalWriteExt;
 use flui_sdk::widgets::SizedBox;
 use flui_sdk::widgets::Text;
@@ -524,7 +525,7 @@ pub fn a_contactless_activation_runs_the_handler_without_a_fade() {
 /// the theme's brightness resolves: `SEPARATOR` is alpha 73 light and 153
 /// dark.
 pub fn a_plain_button_paints_its_resolved_colour_with_its_own_alpha() {
-    use flui_cupertino::{CupertinoColors, CupertinoTheme, CupertinoThemeData};
+    use flui_cupertino::{CupertinoTheme, CupertinoThemeData};
     use flui_sdk::painting::DrawOp;
     use flui_sdk::platform::Brightness;
 
@@ -550,6 +551,73 @@ pub fn a_plain_button_paints_its_resolved_colour_with_its_own_alpha() {
             })
             .collect::<Vec<u8>>();
         assert_eq!(fills, [alpha], "{brightness:?}: the fill's alpha");
+        t.finish();
+    }
+}
+
+/// The ring of a focused button runs along the rounded fill, not along its box.
+///
+/// Red-check:
+/// ```diff
+/// src/button.rs
+/// -            .focus_ring(SurfaceOutline::Rounded(corners))
+/// +            .focus_ring(SurfaceOutline::RECTANGLE)
+/// ```
+pub fn the_focus_ring_follows_the_corners_of_the_fill() {
+    let button = CupertinoButton::filled(Text::new("Tap")).on_pressed(|_ctx| {});
+    let mut t = Tester::mount_in(button, button_window());
+    t.press_keys(&["Tab"]);
+    let ops = t.frame().draw_list();
+    let fill = ops
+        .iter()
+        .find_map(|command| match &command.op {
+            DrawOp::RRect { rrect, .. } => Some(*command.payload(*rrect)),
+            _ => None,
+        })
+        .expect("the fill has corners");
+    let ring = ops
+        .iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::DRRect { rrects, .. } => Some(command.payload(*rrects).outer),
+            _ => None,
+        })
+        .next_back()
+        .expect("the button draws its ring");
+    assert_eq!(ring, fill);
+    t.finish();
+}
+
+/// The title of a disabled button is the tertiary label's grey on a filled button too, whose
+/// contrasting colour would not be read on the disabled fill.
+///
+/// Red-check:
+/// ```diff
+/// src/button.rs
+/// -        (ButtonFillStyle::Filled, true) => theme.primary_contrasting_color,
+/// +        (ButtonFillStyle::Filled, _) => theme.primary_contrasting_color,
+/// ```
+pub fn the_title_of_a_disabled_button_is_grey_in_every_style() {
+    let styles = [
+        CupertinoButton::new(Text::new("Tap")),
+        CupertinoButton::tinted(Text::new("Tap")),
+        CupertinoButton::filled(Text::new("Tap")),
+    ];
+    for button in styles {
+        let mut t = Tester::mount_in(button, button_window());
+        let ops = t.frame().draw_list();
+        let ink = ops
+            .iter()
+            .find_map(|command| match &command.op {
+                DrawOp::Paragraph {
+                    paragraph, fill, ..
+                } => paragraph
+                    .runs()
+                    .next()
+                    .and_then(|run| run.fill().unwrap_or(fill).color()),
+                _ => None,
+            })
+            .expect("the title is drawn");
+        assert_eq!(ink, CupertinoColors::TERTIARY_LABEL.color);
         t.finish();
     }
 }

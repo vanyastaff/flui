@@ -288,6 +288,37 @@ impl NavigatorHandle {
         self.replace_tail_using(keep, below, top, commit, RouteReservation::reserve)
     }
 
+    /// Replace the routes between `keep` (the bottom, for `None`) and `stays`,
+    /// popups included, with `below` in one flush and no transition; `stays`
+    /// keeps its page as it is. Returns the new routes' ids to the typed commit,
+    /// bottom to top, before delivery.
+    pub(crate) fn replace_under<P: NavigatorRoute, O>(
+        &self,
+        keep: Option<RouteId>,
+        below: Vec<P>,
+        stays: RouteId,
+        commit: impl FnOnce(Vec<RouteId>) -> O,
+    ) -> O {
+        let mut below = super::super::lifecycle::Terminal::new(below);
+        let mut commit = super::super::lifecycle::Terminal::new(commit);
+        // Every identity is reserved before a page is recorded, as in
+        // `replace_tail`.
+        let reserved: Vec<_> = below.iter().map(|_| RouteReservation::reserve()).collect();
+        let ids: Vec<RouteId> = reserved.iter().map(|it| it.route()).collect();
+        for (route, reservation) in below.iter().zip(reserved) {
+            self.prepare_reserved(route, reservation);
+        }
+        let ((), committed) = self.commit_pages(
+            "replace_under",
+            |history| {
+                let below = ids.iter().copied().zip(below.take_value()).collect();
+                history.replace_under_with_ids(keep, below, stays);
+            },
+            || commit.take_value()(ids.clone()),
+        );
+        committed
+    }
+
     pub(super) fn replace_tail_using<P: NavigatorRoute, O>(
         &self,
         keep: Option<RouteId>,

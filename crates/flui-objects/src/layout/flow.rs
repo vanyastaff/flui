@@ -427,14 +427,14 @@ impl RenderBox for RenderFlow {
     /// `set_clip_behavior` across `Clip::None` is a layer-COUNT change and
     /// stays a structural `PAINT` — the one clip producer whose clip can
     /// appear and disappear.
-    fn paint_effects(&self, size: Size) -> PaintEffects {
+    fn paint_effects(&self, size: Size) -> Option<PaintEffects> {
         if self.clip_behavior == Clip::None {
-            return PaintEffects::NONE;
+            return None;
         }
-        PaintEffects::NONE.with_clip(PaintClip::Rect {
+        Some(PaintEffects::NONE.with_clip(PaintClip::Rect {
             rect: Rect::from_origin_size(Point::ZERO, size),
             behavior: self.clip_behavior,
-        })
+        }))
     }
 
     fn describe_approximate_paint_clip(&self, _child_slot: usize, size: Size) -> Option<Rect> {

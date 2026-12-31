@@ -39,7 +39,8 @@ impl MeshSurfaceId {
 }
 
 /// A material's surface drawn from the layer subtree named by [`id`](Self::id), laid out at
-/// [`size`](Self::size) logical pixels: a hit at `uv` lands at `uv * size` in that subtree.
+/// [`size`](Self::size) logical pixels: a hit at `uv` lands at [`PbrMaterial::surface_point`](super::PbrMaterial::surface_point)
+/// in that subtree.
 ///
 /// The engine rasterizes the subtree at the size the camera shows it (ADR-0568), so the texels the
 /// material samples are not authored here, unlike a [`SurfaceContent::Picture`]'s

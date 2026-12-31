@@ -541,7 +541,13 @@ fn optimized_fxc_device(label: &str) -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
 /// first frame drawing with it, and a debug build, whose shaders FXC leaves alone, never shows
 /// it.
 ///
-/// Red-check: create a pipeline of the key space with three samples and its entry is refused.
+/// Red-check: create the pipelines of the key space with three samples and
+/// their entries are refused.
+/// ```diff windows
+/// src/pipelines/variants.rs
+/// -                    count: samples.count(),
+/// +                    count: 3,
+/// ```
 #[cfg(target_os = "windows")]
 #[test]
 fn a_release_build_makes_every_pipeline_on_direct3d_12() {

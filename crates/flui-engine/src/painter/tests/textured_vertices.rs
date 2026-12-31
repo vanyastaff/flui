@@ -118,8 +118,17 @@ const SHAPE: Parallelogram = Parallelogram {
 /// the inverse map names times that colour.
 ///
 /// Red-check: truncate the indices to `u16` in `expand_triangle_list`, or bind
-/// `vs_mesh` for a textured mesh in `ShaderGeometryKind::entry_point`, and the pixels
-/// miss.
+/// `vs_mesh` for a textured mesh, and the pixels miss.
+/// ```diff
+/// src/record/batches/vertices.rs
+/// -list.extend_from_slice(&indices[..indices.len() - indices.len() % 3]);
+/// +list.extend(indices[..indices.len() - indices.len() % 3].iter().map(|&at| u32::from(at as u16)));
+/// ```
+/// ```diff
+/// src/pipelines/fragment_program.rs
+/// -ShaderGeometryKind::TexturedMesh => "vs_textured_mesh",
+/// +ShaderGeometryKind::TexturedMesh => "vs_mesh",
+/// ```
 #[test]
 fn textured_vertex_mesh_above_65536_vertices_samples_image() {
     let (image, texel) = quadrants();
@@ -231,6 +240,11 @@ fn uncoloured_shape() -> VertexMesh {
 ///
 /// Red-check: set the mesh's blend to `Some(blend_mode)` in `draw_shaded_vertices`
 /// whatever its colours, and `Dst` draws white.
+/// ```diff
+/// src/record/batches/vertices.rs
+/// -blend: colors.map(|_| blend_mode),
+/// +blend: Some(blend_mode),
+/// ```
 #[test]
 fn a_mesh_without_colours_draws_the_sample() {
     let (image, texel) = quadrants();
@@ -257,8 +271,18 @@ fn a_mesh_without_colours_draws_the_sample() {
 /// A mesh's triangles are its coverage: a pixel whose centre they hold is whole, though the
 /// bounds of the mesh end a quarter of a pixel from it, and the box of a rectangle would cut it.
 ///
-/// Red-check: give a mesh `cut_by_box` in `image_fill_constants`, and the first pixels of each
-/// lose a part of their alpha.
+/// Red-check: give a mesh of vertices or of a path `cut_by_box` in
+/// `image_fill_constants`, and its first pixels lose a part of their alpha.
+/// ```diff
+/// src/pipelines/fragment_program.rs
+/// -ShaderGeometryKind::TexturedMesh => &[("cut_by_box", 0.0), ("may_have_vertex_colors", 1.0)],
+/// +ShaderGeometryKind::TexturedMesh => &[("cut_by_box", 1.0), ("may_have_vertex_colors", 1.0)],
+/// ```
+/// ```diff
+/// src/pipelines/fragment_program.rs
+/// -ShaderGeometryKind::Mesh => &[("cut_by_box", 0.0), ("may_have_vertex_colors", 0.0)],
+/// +ShaderGeometryKind::Mesh => &[("cut_by_box", 1.0), ("may_have_vertex_colors", 0.0)],
+/// ```
 #[test]
 fn an_image_over_a_mesh_is_not_cut_by_the_box_of_its_bounds() {
     use flui_painting::paint::Path;
@@ -288,9 +312,16 @@ fn an_image_over_a_mesh_is_not_cut_by_the_box_of_its_bounds() {
         path.line_to(Point::from(corner));
     }
     path.close();
+    // It leans past what tiles are cut for (ADR-0512 §2), its top still level.
+    let mut leaning = flui_foundation::geometry::Matrix4::IDENTITY;
+    leaning.m[4] = -0.8;
+    leaning.m[12] = 0.8 * 25.0;
     let aliased = paint.with_anti_alias(false);
-    let filled = render(&mut painter(), |canvas| canvas.draw_path(&path, &aliased));
-    let ends = [9, 10].map(|y| alpha(&filled, 25, y));
+    let filled = render(&mut painter(), |canvas| {
+        canvas.transform(leaning);
+        canvas.draw_path(&path, &aliased);
+    });
+    let ends = [9, 10].map(|y| alpha(&filled, 30, y));
     assert_eq!(ends, [0, 255], "a path in triangles");
 }
 
@@ -300,6 +331,11 @@ fn an_image_over_a_mesh_is_not_cut_by_the_box_of_its_bounds() {
 ///
 /// Red-check: pass an empty slice in place of `tex_coords.unwrap_or(vertices)` in
 /// `draw_vertices`, and the mesh draws nothing.
+/// ```diff
+/// src/record/batches/vertices.rs
+/// -shader_points: tex_coords.unwrap_or(vertices),
+/// +shader_points: tex_coords.unwrap_or_default(),
+/// ```
 #[test]
 fn a_mesh_without_texture_coordinates_samples_at_its_positions() {
     let (image, texel) = quadrants();
@@ -329,6 +365,15 @@ fn a_mesh_without_texture_coordinates_samples_at_its_positions() {
 ///
 /// Red-check: apply the current transform to the sample points in
 /// `draw_shaded_vertices` as well, and the pixels miss.
+/// ```diff
+/// src/record/batches/vertices.rs
+/// -shader_point: shader_point(point),
+/// +shader_point: {
+/// +let m = state.current_transform_matrix().m;
+/// +let [x, y] = shader_point(point);
+/// +[x * m[0] as f32 + m[12] as f32, y * m[5] as f32 + m[13] as f32]
+/// +},
+/// ```
 #[test]
 fn a_textured_mesh_under_a_transform_samples_its_own_coordinates() {
     use flui_foundation::geometry::Matrix4;
@@ -358,6 +403,11 @@ fn a_textured_mesh_under_a_transform_samples_its_own_coordinates() {
 ///
 /// Red-check: drop the `is_finite` check in `draw_shaded_vertices` and the first triangle
 /// draws its vertex colour.
+/// ```diff
+/// src/record/batches/vertices.rs
+/// -if !(shader_points.iter()).all(|point| shader_point(point).into_iter().all(f32::is_finite))
+/// +if false && !(shader_points.iter()).all(|point| shader_point(point).into_iter().all(f32::is_finite))
+/// ```
 #[test]
 fn a_texture_coordinate_past_f32_drops_the_mesh() {
     let (image, _) = quadrants();
@@ -411,6 +461,11 @@ fn a_texture_coordinate_past_f32_drops_the_mesh() {
 ///
 /// Red-check: write the `image_shader_image_not_loaded` event in `load_shader_image`
 /// where the load fails, and the panic unwinds the half-recorded frame.
+/// ```diff
+/// src/replay/flush/shader_fills.rs
+/// -tracing::warn!(?error, "image shader draw refused: image unavailable");
+/// +tracing::warn!(event = "image_shader_image_not_loaded", ?error, "image shader draw refused");
+/// ```
 #[test]
 fn a_panicking_subscriber_at_the_refusal_leaves_the_next_frame_working() {
     let oversized = super::oversized_levels::one_level_ktx2();
@@ -461,6 +516,11 @@ fn a_panicking_subscriber_at_the_refusal_leaves_the_next_frame_working() {
 ///
 /// Red-check: return `None` without `note_unsampled` in `load_whole` and the
 /// count stays `0`.
+/// ```diff
+/// src/replay/scene3d.rs
+/// -cache.note_unsampled(WholeImageReader::Material, error);
+/// +let _ = error;
+/// ```
 #[test]
 fn a_material_image_without_a_level_that_fits_is_reported() {
     use flui_painting::scene3d::{Card3d, CardScene3d};
@@ -496,6 +556,10 @@ fn a_material_image_without_a_level_that_fits_is_reported() {
 ///
 /// Red-check: skip the odd triangles of a strip in `expand_triangle_list` and the strip
 /// misses pixels the list draws.
+/// ```diff
+/// src/record/batches/vertices.rs
+/// -list.extend_from_slice(&[triangle[1], triangle[0], triangle[2]]);
+/// ```
 #[test]
 fn vertex_modes_draw_as_their_triangle_lists() {
     let points = vec![
@@ -547,9 +611,26 @@ fn vertex_modes_draw_as_their_triangle_lists() {
 /// mode's formula, every one of the fourteen, whose results differ pairwise by more than the
 /// tolerance. `VertexBlendMode` has no advanced mode, so none can be asked for.
 ///
-/// Red-check: swap `color` and `in.vertex_color` in `shadeFragment`'s vertex-colour
-/// branch, swap two arms of `VertexBlendFactors::of`, or drop `FLAG_VERTEX_COLORS` from
-/// the flags `prepare_image_fill` writes, and the pixels miss.
+/// Red-check: swap `color` and `in.vertex_color` in `withVertexColor`, swap two arms of
+/// `VertexBlendFactors::of`, or drop `FLAG_VERTEX_COLORS` from the flags
+/// `prepare_image_fill` writes, and the pixels miss.
+/// ```diff
+/// src/shaders/image_shader_shape.wgsl
+/// -return blendVertexColor(color, in.vertex_color, img_u.corner_radii, img_u.image_meta.w);
+/// +return blendVertexColor(in.vertex_color, color, img_u.corner_radii, img_u.image_meta.w);
+/// ```
+/// ```diff
+/// src/pipelines/fragment_program.rs
+/// -Some(Mode::SrcIn) => [0.0, 1.0, 0.0, 0.0],
+/// -Some(Mode::DstIn) => [0.0, 0.0, 0.0, 1.0],
+/// +Some(Mode::SrcIn) => [0.0, 0.0, 0.0, 1.0],
+/// +Some(Mode::DstIn) => [0.0, 1.0, 0.0, 0.0],
+/// ```
+/// ```diff
+/// src/replay/flush/shader_fills.rs
+/// -vertex_colors: fill.geometry.vertex_blend().is_some(),
+/// +vertex_colors: false,
+/// ```
 #[test]
 fn vertex_blend_mode_combines_colours_with_the_shader() {
     let image = Image::from_rgba8(2, 2, [0, 0, 255, 64].repeat(4));
@@ -669,6 +750,11 @@ fn expect_inside(pixels: &[u8], case: &str, expected: [f64; 4]) {
 ///
 /// Red-check: leave `note_unsampled` out of `load_shader_image` and the
 /// count stays `0`.
+/// ```diff
+/// src/replay/flush/shader_fills.rs
+/// -cache.note_unsampled(WholeImageReader::ImageShader, error);
+/// +let _ = error;
+/// ```
 #[test]
 fn a_mesh_of_an_image_without_a_level_that_fits_is_reported() {
     let image = super::oversized_levels::one_level_ktx2();

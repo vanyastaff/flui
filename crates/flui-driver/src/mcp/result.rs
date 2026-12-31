@@ -8,11 +8,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use flui_protocol::error::ErrorObject;
 use flui_protocol::method::Hold;
+use flui_protocol::session::RunMark;
 use serde_json::{Value, json};
 
 use super::budget::Budget;
 use super::image;
-use super::session::{Answer, Lost, News};
+use super::session::{Answer, Lost, News, Picture};
 use crate::rows::Row;
 
 /// The key a result says in that its connection replaced one that broke.
@@ -24,11 +25,7 @@ pub(super) fn of(row: &Row, answer: Result<Answer, ErrorObject>, budget: Budget)
     let answered = answer.and_then(|answer| within(answer, budget));
     let is_error = answered.is_err();
     let structured = match answered {
-        Ok(Answer {
-            mut value,
-            image,
-            run,
-        }) => {
+        Ok((mut value, image, run)) => {
             if let Some(lines) = row.text(&value, run, budget.bytes()) {
                 content.push(text(lines));
                 None
@@ -92,12 +89,22 @@ pub(super) fn say(result: &mut Value, news: News, lists_holds: bool) {
     }
 }
 
-/// `answer` with its image, if it has one, as the model reads it.
-fn within(mut answer: Answer, budget: Budget) -> Result<Answer, ErrorObject> {
-    if let Some(pixels) = answer.image.take() {
-        answer.image = Some(image::fit(&mut answer.value, pixels, budget)?);
-    }
-    Ok(answer)
+/// What `answer` holds, with its picture, if it has one, as the PNG file the model reads.
+#[expect(
+    clippy::type_complexity,
+    reason = "taken apart where it is called, and nowhere else"
+)]
+fn within(
+    answer: Answer,
+    budget: Budget,
+) -> Result<(Value, Option<Vec<u8>>, Option<RunMark>), ErrorObject> {
+    let mut value = answer.value;
+    let png = match answer.image {
+        None => None,
+        Some(Picture::Png(png)) => Some(png),
+        Some(Picture::Screenshot(rows)) => Some(image::fit(&mut value, rows, budget)?),
+    };
+    Ok((value, png, answer.run))
 }
 
 /// `text` as far as `most` bytes, and how much more there is.

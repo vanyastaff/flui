@@ -27,7 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use flui_driver::testing::{
         RecordedDevice, SimulatorRecording, record_simulator_windows, wait_for_committed_window,
     };
-    use flui_driver::{InputPath, Locator};
+    use flui_driver::{GestureOptions, InputPath, InputPolicy, Locator, TapParams, method};
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(udid), Some(out), Some(shows)) = (args.first(), args.get(1), args.get(2)) else {
@@ -87,11 +87,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
         wait_for_committed_window(&mut session, Duration::from_secs(90))?;
         if let Some(focus) = args.get(6) {
-            session
-                .main_window()?
-                .locate(Locator::identifier(focus.as_str()))
-                .require(InputPath::Synthetic)
-                .tap()?;
+            let options = GestureOptions::default().via(InputPolicy::require(InputPath::Synthetic));
+            let tap = TapParams::new(Locator::identifier(focus.as_str())).options(options);
+            session.main_window()?.act::<method::ElementTap>(tap)?;
         }
         // A tap's focus and the keyboard it brings settle, and the bridge serves them, before
         // the windows are read.

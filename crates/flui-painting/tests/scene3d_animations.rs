@@ -20,7 +20,7 @@ pub(crate) struct File {
 /// The type of an accessor of floats.
 pub(crate) const SCALAR: &str = r#""componentType":5126,"type":"SCALAR""#;
 pub(crate) const VEC3: &str = r#""componentType":5126,"type":"VEC3""#;
-const VEC4: &str = r#""componentType":5126,"type":"VEC4""#;
+pub(crate) const VEC4: &str = r#""componentType":5126,"type":"VEC4""#;
 
 impl File {
     /// `nodes` hold mesh 0, a triangle.
@@ -106,13 +106,13 @@ pub(crate) fn after(animation: Animation3d<'_>, seconds: f64) -> Scene3d {
     animation.scene_at(Duration::from_secs_f64(seconds))
 }
 
-fn place(scene: &Scene3d, instance: usize) -> [f64; 3] {
+pub(crate) fn place(scene: &Scene3d, instance: usize) -> [f64; 3] {
     let m = scene.instances()[instance].transform.m;
     [m[12], m[13], m[14]]
 }
 
 #[track_caller]
-fn assert_near(is: &Matrix4, expected: &Matrix4, case: &str) {
+pub(crate) fn assert_near(is: &Matrix4, expected: &Matrix4, case: &str) {
     let apart = is.m.iter().zip(expected.m).map(|(a, b)| (a - b).abs());
     assert!(
         apart.fold(0.0, f64::max) < 1e-5,
@@ -223,8 +223,8 @@ fn a_curve_of_rotations_is_a_rotation_all_along() {
 /// Red-check: a signed byte is read as an unsigned one
 /// ```diff
 /// src/scene3d/glb/buffers.rs
-/// -                (f32::from(part[0].cast_signed()) / 127.0).max(-1.0)
-/// +                f32::from(part[0]) / 127.0
+/// -            BYTE => (1, |part| f32::from(part[0].cast_signed()), 127.0),
+/// +            BYTE => (1, |part| f32::from(part[0]), 127.0),
 /// ```
 #[test]
 fn a_rotation_turns_along_the_shorter_arc() {

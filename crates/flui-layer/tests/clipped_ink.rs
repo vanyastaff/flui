@@ -3,13 +3,14 @@
 //! maps above turn or stretch the box (ADR-0304 §4).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Point, Rect};
 use flui_foundation::testing::goals::Goals;
 use flui_layer::{
-    BoundaryContent, Chunk, ClipRectLayer, ContentVersion, DamageRect, Effect, SceneOwner,
-    TransformLayer,
+    BoundaryContent, Chunk, ClipRectLayer, ContentVersion, CubicBezier, CubicBezierTrack,
+    DamageRect, Effect, SceneOwner, TrackTime, TransformLayer, TransformTrack,
 };
 use flui_painting::Canvas;
 use flui_painting::paint::{BlurStyle, Clip, MaskFilter, Paint};
@@ -43,7 +44,7 @@ struct Case {
     ink: Rect<f64>,
     /// The part of the map nearest to the ink: in its content, or over the slot of its boundary.
     inner: Matrix4,
-    /// The part above the boundary that draws the other.
+    /// The part above the boundary that draws the other, with the place on the surface.
     outer: Matrix4,
     /// How wide the ink is blurred, 0 for a sharp one.
     sigma: f64,
@@ -53,7 +54,7 @@ struct Case {
 
 impl Case {
     fn map(&self) -> Matrix4 {
-        Matrix4::translation(300.0, 250.0, 0.0) * self.outer * self.inner
+        self.outer * self.inner
     }
 }
 
@@ -108,11 +109,30 @@ fn any_case(rng: &mut Rng) -> Case {
         clip,
         ink,
         inner,
-        outer,
+        outer: placed(outer),
         sigma,
         clipped,
         turned,
     }
+}
+
+/// `above`, with the space it maps in the middle of the surface.
+fn placed(above: Matrix4) -> Matrix4 {
+    Matrix4::translation(300.0, 250.0, 0.0) * above
+}
+
+/// The corners of `rect` under `map`.
+fn quad(map: &Matrix4, rect: Rect<f64>) -> [Point<f64>; 4] {
+    [
+        (rect.min.x, rect.min.y),
+        (rect.max.x, rect.min.y),
+        (rect.max.x, rect.max.y),
+        (rect.min.x, rect.max.y),
+    ]
+    .map(|(x, y)| {
+        let (x, y) = map.transform_point(x, y);
+        Point::new(x, y)
+    })
 }
 
 /// The area `quad`, a convex polygon, has in `pixel`.
@@ -166,19 +186,7 @@ fn distance_to(rect: Rect<f64>, at: Point<f64>) -> f64 {
 /// around the ink in its own space, and the map carries it (ADR-0545 §1).
 fn pixels(case: &Case) -> Vec<Rect<f64>> {
     let map = case.map();
-    let quad = |rect: Rect<f64>| {
-        [
-            (rect.min.x, rect.min.y),
-            (rect.max.x, rect.min.y),
-            (rect.max.x, rect.max.y),
-            (rect.min.x, rect.max.y),
-        ]
-        .map(|(x, y)| {
-            let (x, y) = map.transform_point(x, y);
-            Point::new(x, y)
-        })
-    };
-    let (clip, ink) = (quad(case.clip), quad(case.ink));
+    let (clip, ink) = (quad(&map, case.clip), quad(&map, case.ink));
     let back = map.try_inverse().expect("a map of full rank");
     let blurred = 3.0 * case.sigma;
     let window = Rect::from_ltrb(0.0, 0.0, 800.0, 600.0);
@@ -264,7 +272,7 @@ pub(crate) fn a_pixel_that_shows_ink_through_a_clip_is_never_lost() {
         clip: Rect::from_ltrb(0.0, 0.0, 100.0, 100.0),
         ink: Rect::from_ltrb(0.0, 90.0, 50.0, 200.0),
         inner: Matrix4::rotation_z(std::f64::consts::FRAC_PI_4),
-        outer: Matrix4::scaling(0.1, 0.1, 1.0),
+        outer: placed(Matrix4::scaling(0.1, 0.1, 1.0)),
         sigma: 0.0,
         clipped: Clipped::ByALayer,
         turned: Turned::InBoth,
@@ -275,7 +283,9 @@ pub(crate) fn a_pixel_that_shows_ink_through_a_clip_is_never_lost() {
         clip: Rect::from_ltrb(100.0, 205.0, 102.0, 400.0),
         ink: Rect::from_ltrb(0.0, 0.0, 200.0, 200.0),
         inner: Matrix4::rotation_z(std::f64::consts::FRAC_PI_4),
-        outer: Matrix4::scaling(1.0, 0.7, 1.0) * Matrix4::rotation_z(-std::f64::consts::FRAC_PI_4),
+        outer: placed(
+            Matrix4::scaling(1.0, 0.7, 1.0) * Matrix4::rotation_z(-std::f64::consts::FRAC_PI_4),
+        ),
         sigma: 6.0,
         clipped: Clipped::ByALayer,
         turned: Turned::InBoth,
@@ -304,8 +314,7 @@ pub(crate) fn a_pixel_that_shows_ink_through_a_clip_is_never_lost() {
         // The boundary whose slot holds the part of the map nearest to the ink.
         let between = (case.turned == Turned::AboveTwice).then(|| writer.mint_node());
         let mut around = BoundaryContent::builder();
-        let above = Matrix4::translation(300.0, 250.0, 0.0) * case.outer;
-        let above = Effect::from(TransformLayer::at_rest(above));
+        let above = Effect::from(TransformLayer::at_rest(case.outer));
         around.push_effect(above, RenderId::new(1), 0);
         around.slot(between.unwrap_or(node));
         around.pop_effect();
@@ -378,6 +387,112 @@ pub(crate) fn a_pixel_that_shows_ink_through_a_clip_is_never_lost() {
                 if case.clipped == Clipped::ByItsList {
                     assert!(covered(&diffed, at), "{name}, a diff found {diffed:?}");
                 }
+            }
+        }
+    }
+}
+
+/// A pixel that shows ink through a clip while a motion track turns the two, or scales them down to a
+/// third, is damaged when the ink is painted again or goes, and met by a cull, at every place of the motion:
+/// a patch holds whatever tick shows it. However far the maps above the track and below it scale the
+/// axes apart, and where a clip inside the track cuts what the first left once more.
+pub(crate) fn a_pixel_that_shows_ink_through_a_clip_in_a_motion_is_never_lost() {
+    let goals = Goals::new();
+    let thrice = goals.must_times(20, "a second clip cuts what shows");
+    for round in 1..=1_000_u64 {
+        let seed = 0x9E37_79B9_7F4A_7C15 ^ round.wrapping_mul(0x2545_F491_4F6C_DD1D);
+        let rng = &mut Rng(seed);
+        let stretch = |rng: &mut Rng| {
+            let (along, across) = (between(rng, 1.0, 4.0), between(rng, 0.05, 1.0));
+            if rng.below(2) == 0 {
+                Matrix4::scaling(along, across, 1.0)
+            } else {
+                Matrix4::scaling(across, along, 1.0)
+            }
+        };
+        let above = placed(stretch(rng));
+        let mut case = any_case(rng);
+        case.sigma = 0.0;
+        case.inner = stretch(rng);
+        case.turned = Turned::InTheContent;
+        let turns = rng.below(4) != 0;
+        let (from, to) = if turns {
+            (0.0, std::f64::consts::TAU)
+        } else {
+            (1.0, 1.0 / 3.0)
+        };
+        let (linear, whole) = (CubicBezier::LINEAR, Duration::from_secs(1));
+        let way = CubicBezierTrack::try_new(linear, TrackTime::ZERO, whole, from, to)
+            .expect("a track")
+            .into();
+        let track = if turns {
+            TransformTrack::rotation(way, Point::ZERO)
+        } else {
+            TransformTrack::scale(way, Point::ZERO)
+        };
+        // Over the slot, inside the track.
+        let second = (rng.below(2) == 0).then(|| {
+            let corner = (between(rng, -5.0, 10.0), between(rng, -5.0, 10.0));
+            let (width, height) = (between(rng, 0.2, 14.0), between(rng, 0.2, 14.0));
+            Rect::from_xywh(corner.0, corner.1, width, height)
+        });
+
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let node = writer.mint_node();
+        let mut around = BoundaryContent::builder();
+        let effects = [
+            Some(Effect::from(TransformLayer::at_rest(above))),
+            Some(Effect::from(TransformLayer::tracked(
+                Matrix4::IDENTITY,
+                track,
+            ))),
+            second.map(|clip| Effect::from(ClipRectLayer::new(clip, Clip::AntiAlias))),
+        ];
+        let depth = effects.iter().flatten().count();
+        for (ordinal, effect) in (0..).zip(effects.into_iter().flatten()) {
+            around.push_effect(effect, RenderId::new(1), ordinal);
+        }
+        around.slot(node);
+        for _ in 0..depth {
+            around.pop_effect();
+        }
+        writer.push(publish(root, around.finish()));
+        for _ in 0..2 {
+            let version = writer.next_content_version().expect("a version");
+            writer.push(publish(node, content(&case, ink(&case, version))));
+            owner.apply(SURFACE).expect("ink under a clip in a motion");
+            writer = owner.writer();
+        }
+        let damage = shown(owner.patch_damage());
+        let painted = owner.current().clone();
+        (owner.writer()).push(publish(node, BoundaryContent::builder().finish()));
+        owner.apply(SURFACE).expect("the ink and its clip gone");
+        let gone = shown(owner.patch_damage());
+
+        for step in 0..=48 {
+            let at = from + (to - from) * f64::from(step) / 48.0;
+            case.outer = if turns {
+                above * Matrix4::rotation_z(at)
+            } else {
+                above * Matrix4::scaling(at, at, 1.0)
+            };
+            let through_the_second = second.map(|clip| quad(&case.outer, clip));
+            for pixel in pixels(&case) {
+                if let Some(quad) = through_the_second {
+                    if area_in(quad, pixel) <= 1e-6 {
+                        continue;
+                    }
+                    thrice.reach_if(true);
+                }
+                let at = DamageRect::try_covering(pixel, SURFACE.size)
+                    .expect("finite")
+                    .expect("on the surface");
+                let name = format!("seed {seed:x}: {case:?}, {second:?}, {pixel:?}");
+                assert!(covered(&damage, at), "{name}, damaged {damage:?}");
+                assert!(covered(&gone, at), "{name}, gone from {gone:?}");
+                assert!(subtree_meets(&painted, pixel, node), "{name}");
             }
         }
     }

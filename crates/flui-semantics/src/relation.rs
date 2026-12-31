@@ -9,6 +9,8 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+use flui_foundation::inspect::{Shared, ToValue, Value};
+
 /// An opaque name for the node (or nodes) that declare it.
 ///
 /// Identity is the allocation: two anchors are equal only when one is a clone
@@ -42,6 +44,13 @@ impl Hash for SemanticsAnchor {
 impl fmt::Debug for SemanticsAnchor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "SemanticsAnchor({:p})", Arc::as_ptr(&self.0))
+    }
+}
+
+/// Which nodes name the same anchor, never the anchor's address.
+impl ToValue for SemanticsAnchor {
+    fn to_value(&self) -> Value<'_> {
+        Value::Shared(Shared::arc("SemanticsAnchor", &self.0))
     }
 }
 

@@ -295,8 +295,27 @@ fn minified_white_cutout_adjacent_to_transparent_eliminates_dark_halos() {
 /// image weigh nothing, and one that covers nothing else repeats the image's last.
 /// A level of a cut-out is the mean of its texels that are there.
 ///
-/// Red-check: in `mipmap_downsample.wgsl` take the shares of an even side at every size, leave
-/// the clamp by the image's end out of `reach`, or clamp no `at` to the last texel held.
+/// Red-check: in `mipmap_downsample.wgsl` take the shares of an even side at
+/// every size.
+/// ```diff
+/// src/shaders/effects/mipmap_downsample.wgsl
+/// -    if (!is_even) {
+/// +    if (false) {
+/// ```
+///
+/// Red-check: leave the clamp by the image's end out of `reach`.
+/// ```diff
+/// src/shaders/effects/mipmap_downsample.wgsl
+/// -    if (repeats > 0.0) {
+/// +    if (false) {
+/// ```
+///
+/// Red-check: clamp no `at` to the last texel held there.
+/// ```diff
+/// src/shaders/effects/mipmap_downsample.wgsl
+/// -    let held = min(at, i32(ceil(next_end)) - 1);
+/// +    let held = at;
+/// ```
 #[test]
 fn a_generated_level_is_the_area_mean_of_the_one_before() {
     use std::num::NonZeroU8;

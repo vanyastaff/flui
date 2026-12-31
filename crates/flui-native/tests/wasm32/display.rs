@@ -300,6 +300,7 @@ export function installDisplayProbe(windowManagement) {
     permission = windowManagement === 'prompt' ? 'prompt' : 'granted';
     if (windowManagement !== 'none') {
         define('navigator', {
+            maxTouchPoints: 0,
             permissions: {
                 query: ({ name }) => {
                     permissionNames.push(name);
@@ -313,7 +314,7 @@ export function installDisplayProbe(windowManagement) {
         });
         define('getScreenDetails', () => { screenDetailsCalls += 1; return Promise.resolve(details); });
     } else {
-        define('navigator', {});
+        define('navigator', { maxTouchPoints: 0 });
         delete globalThis.getScreenDetails;
     }
     restore = () => {

@@ -1,13 +1,14 @@
 //! Capturing a chunk's slice of a [`DrawSegment`] into an immutable
 //! [`ChunkRecording`].
 
+use super::named_bases::{NamedBases, indices_from};
 use super::tail::{Covering, Tail, relative};
 use super::window::CaptureWindow;
 use crate::pixel_space::RootRect;
 use crate::record::clip_slot::ClipSlot;
 use crate::record::command_ir::{
-    CachedImageDraw, DrawRun, DrawSegment, GradientRun, ResidentMeshBatch, ResidentMeshDraw,
-    ScissorRect, ScissorRegion, ShaderFill, TessellatedBatch, TexturedMeshVertex,
+    CachedImageDraw, DrawRun, DrawSegment, GradientForm, GradientRun, ResidentMeshBatch,
+    ResidentMeshDraw, ScissorRect, ScissorRegion, ShaderFill, TessellatedBatch, TexturedMeshVertex,
 };
 use crate::record::effects::GradientStop;
 use crate::record::glyph_quad::{GlyphInstance, GlyphQuad, MappedQuad, UPRIGHT};
@@ -16,6 +17,7 @@ use crate::record::instancing::{
     ArcInstance, EllipticalRectInstance, LinearGradientInstance, PlacedGlyphInstance,
     RadialGradientInstance, RectInstance, ShadowInstance, SweepGradientInstance,
 };
+use crate::record::line_cache::LinePlace;
 use crate::record::pixel_shift::{GridExtent, PixelOrigin, PixelShift, farthest};
 use crate::record::vertex::Vertex;
 use crate::resources::generation::Generation;
@@ -58,6 +60,30 @@ pub(crate) struct SegmentMark {
     pub(super) textured_mesh_vertices: usize,
     pub(super) textured_mesh_indices: usize,
     pub(super) runs: Tail,
+}
+
+impl SegmentMark {
+    /// The bases a recording's runs are made relative to: its own arenas. Its first tessellated
+    /// batch is the growth of the batch before the mark where that one grew (`grew`), and so is
+    /// its first batch of resident meshes (`resident_grew`).
+    fn arena_bases(&self, grew: bool, resident_grew: bool) -> ArenaBases {
+        ArenaBases {
+            rects: self.rects,
+            elliptical_rects: self.elliptical_rects,
+            arcs: self.arcs,
+            shadows: self.shadows,
+            linear_gradients: self.linear_gradients,
+            radial_gradients: self.radial_gradients,
+            sweep_gradients: self.sweep_gradients,
+            tess_batches: self.tess_batches.len - usize::from(grew),
+            resident_mesh_batches: self.resident_mesh_batches.len - usize::from(resident_grew),
+            cached_images: self.cached_images,
+            external_images: self.external_images,
+            shader_fills: self.shader_fills,
+            glyphs: self.glyphs,
+            placed_glyphs: self.placed_glyphs,
+        }
+    }
 }
 
 /// One chunk's slice of a segment, every range relative to where it began.
@@ -200,6 +226,12 @@ impl ChunkRecording {
             .chain(tiled)
     }
 
+    /// Where the points of each line mesh the recording draws are, checked against `LineCache` on
+    /// splice.
+    pub(crate) fn line_placements(&self) -> impl Iterator<Item = LinePlace> + Clone + '_ {
+        (self.shader_fills.iter()).filter_map(|fill| fill.geometry.lines())
+    }
+
     /// The gradient stops this recording splices into a segment's stop table.
     pub(crate) fn gradient_stop_count(&self) -> usize {
         self.stops.len()
@@ -248,16 +280,6 @@ impl ArenaBases {
     }
 }
 
-/// Each of `items` through `rebase`, in a vector of exactly their number, as `Added::capture`
-/// makes one. `None` when one does not rebase.
-fn rebased<T, U>(items: &[T], rebase: impl Fn(&T) -> Option<U>) -> Option<Vec<U>> {
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        out.push(rebase(item)?);
-    }
-    Some(out)
-}
-
 /// The scissor regions a chunk added, over instances counted from `base`, where the chunk's begin.
 fn capture_regions(
     regions: &[ScissorRegion],
@@ -278,7 +300,7 @@ fn capture_gradient_runs(
     let mesh_base = u32::try_from(mesh_base).ok()?;
     tail.added(runs)?.capture(|run, range| {
         let mut run = run.over(relative(range, base)?);
-        if let Some(mesh) = &mut run.mesh {
+        if let GradientForm::Mesh(mesh) = &mut run.form {
             *mesh = mesh.start.checked_sub(mesh_base)?..mesh.end.checked_sub(mesh_base)?;
         }
         Some(run)
@@ -527,77 +549,20 @@ impl DrawSegment {
         if external_images.len() != mark.external_images {
             return None;
         }
-        let stops_mark = u32::try_from(mark.stops).ok()?;
-        let vertex_mark = u32::try_from(mark.vertices).ok()?;
-        let mesh_vertex_mark = u32::try_from(mark.mesh_vertices).ok()?;
-        let mesh_index_mark = u32::try_from(mark.mesh_indices).ok()?;
-        let textured_vertex_mark = u32::try_from(mark.textured_mesh_vertices).ok()?;
-        let textured_index_mark = u32::try_from(mark.textured_mesh_indices).ok()?;
-
+        let named = NamedBases::of(mark)?;
         let stops = current_gradient_stops.get(mark.stops..)?;
-        let linear_gradients = rebased(
-            linear_gradient_batch
-                .instances
-                .get(mark.linear_gradients..)?,
-            |shape: &LinearGradientInstance| {
-                Some(shape.with_stop_offset(shape.stop_offset.checked_sub(stops_mark)?))
-            },
-        )?;
-        let radial_gradients = rebased(
-            radial_gradient_batch
-                .instances
-                .get(mark.radial_gradients..)?,
-            |shape: &RadialGradientInstance| {
-                Some(shape.with_stop_offset(shape.stop_offset.checked_sub(stops_mark)?))
-            },
-        )?;
-        let sweep_gradients = rebased(
-            sweep_gradient_batch.instances.get(mark.sweep_gradients..)?,
-            |shape: &SweepGradientInstance| {
-                Some(shape.with_stop_offset(shape.stop_offset.checked_sub(stops_mark)?))
-            },
-        )?;
-        let glyphs = glyph_batch.instances.get(mark.glyphs..)?.to_vec();
+        // A glyph or a path drawn in a gradient names a header its own chunk added, so a chunk
+        // that added no stop has none to move.
         let placed_glyphs = placed_glyph_batch.instances.get(mark.placed_glyphs..)?;
-        // A glyph drawn in a gradient names a header its own chunk added.
-        let placed_glyphs = if stops.is_empty() {
-            placed_glyphs.to_vec()
-        } else {
-            rebased(placed_glyphs, |glyph: &PlacedGlyphInstance| {
-                glyph.with_stops_from(stops_mark)
-            })?
-        };
-        // So does a path.
         let mesh_draws = resident_mesh_instances.get(mark.resident_mesh_instances..)?;
-        let mesh_draws = if stops.is_empty() {
-            mesh_draws.to_vec()
+        let (placed_glyphs, mesh_draws) = if stops.is_empty() {
+            (placed_glyphs.to_vec(), mesh_draws.to_vec())
         } else {
-            rebased(mesh_draws, |draw: &ResidentMeshDraw| {
-                draw.with_stops_from(stops_mark)
-            })?
+            (
+                named.stop_readers(placed_glyphs)?,
+                named.stop_readers(mesh_draws)?,
+            )
         };
-        let mesh_indices = rebased(
-            gradient_mesh_indices.get(mark.mesh_indices..)?,
-            |index: &u32| index.checked_sub(mesh_vertex_mark),
-        )?;
-        let textured_indices = rebased(
-            textured_mesh_indices.get(mark.textured_mesh_indices..)?,
-            |index: &u32| index.checked_sub(textured_vertex_mark),
-        )?;
-        let fills = rebased(
-            shader_fills.get(mark.shader_fills..)?,
-            |fill: &ShaderFill| {
-                Some(ShaderFill {
-                    paint: (fill.paint).with_first_stop(|first| first.checked_sub(stops_mark))?,
-                    geometry: (fill.geometry)
-                        .rebased([mesh_index_mark, textured_index_mark], u32::checked_sub)?,
-                    ..fill.clone()
-                })
-            },
-        )?;
-        let new_indices = rebased(indices.get(mark.indices..)?, |index: &u32| {
-            index.checked_sub(vertex_mark)
-        })?;
 
         let batches = mark.tess_batches.added(tess_batches)?;
         let grown_batch = (batches.grown.as_ref())
@@ -612,25 +577,7 @@ impl DrawSegment {
             Some(batch.over(relative(range, mark.resident_mesh_instances)?))
         })?;
 
-        // Ranges index the recording's own arenas. Its first tessellated
-        // batch is the growth of the batch before the mark when that grew.
-        let bases = ArenaBases {
-            rects: mark.rects,
-            elliptical_rects: mark.elliptical_rects,
-            arcs: mark.arcs,
-            shadows: mark.shadows,
-            linear_gradients: mark.linear_gradients,
-            radial_gradients: mark.radial_gradients,
-            sweep_gradients: mark.sweep_gradients,
-            tess_batches: mark.tess_batches.len - usize::from(grown_batch.is_some()),
-            resident_mesh_batches: mark.resident_mesh_batches.len
-                - usize::from(grown_resident_batch.is_some()),
-            cached_images: mark.cached_images,
-            external_images: mark.external_images,
-            shader_fills: mark.shader_fills,
-            glyphs: mark.glyphs,
-            placed_glyphs: mark.placed_glyphs,
-        };
+        let bases = mark.arena_bases(grown_batch.is_some(), grown_resident_batch.is_some());
         let captured_runs = mark.runs.added(runs)?.capture(|run, range| {
             let run = run.kind.with_range(range);
             Some(CapturedRun {
@@ -647,16 +594,28 @@ impl DrawSegment {
                 .to_vec(),
             arcs: arc_batch.instances.get(mark.arcs..)?.to_vec(),
             shadows: shadow_batch.instances.get(mark.shadows..)?.to_vec(),
-            linear_gradients,
-            radial_gradients,
-            sweep_gradients,
-            glyphs,
+            linear_gradients: named.stop_readers(
+                linear_gradient_batch
+                    .instances
+                    .get(mark.linear_gradients..)?,
+            )?,
+            radial_gradients: named.stop_readers(
+                radial_gradient_batch
+                    .instances
+                    .get(mark.radial_gradients..)?,
+            )?,
+            sweep_gradients: named
+                .stop_readers(sweep_gradient_batch.instances.get(mark.sweep_gradients..)?)?,
+            glyphs: glyph_batch.instances.get(mark.glyphs..)?.to_vec(),
             placed_glyphs,
             stops: stops.to_vec(),
             mesh_vertices: gradient_mesh_vertices.get(mark.mesh_vertices..)?.to_vec(),
-            mesh_indices,
+            mesh_indices: indices_from(
+                gradient_mesh_indices.get(mark.mesh_indices..)?,
+                named.mesh_vertices,
+            )?,
             vertices: vertices.get(mark.vertices..)?.to_vec(),
-            indices: new_indices,
+            indices: indices_from(indices.get(mark.indices..)?, named.vertices)?,
             tess_batches: batches,
             grown_batch,
             resident_mesh_instances: mesh_draws,
@@ -695,11 +654,14 @@ impl DrawSegment {
                 mark.mesh_indices,
             )?,
             cached_images: cached_images.get(mark.cached_images..)?.to_vec(),
-            shader_fills: fills,
+            shader_fills: named.shader_fills(shader_fills.get(mark.shader_fills..)?)?,
             textured_mesh_vertices: textured_mesh_vertices
                 .get(mark.textured_mesh_vertices..)?
                 .to_vec(),
-            textured_mesh_indices: textured_indices,
+            textured_mesh_indices: indices_from(
+                textured_mesh_indices.get(mark.textured_mesh_indices..)?,
+                named.textured_vertices,
+            )?,
             runs: captured_runs,
             clip,
             cut,

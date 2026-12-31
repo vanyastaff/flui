@@ -1,11 +1,5 @@
 //! [`Table`], [`TableRow`], and [`TableCell`] — grid layout over `RenderTable`.
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "`RenderTable` takes its column widths as a std map, keyed by the column indexes the application chose"
-)]
-use std::collections::HashMap;
-
 use flui_foundation::{TextDirection, ViewKey};
 use flui_objects::RenderTable;
 
@@ -19,7 +13,7 @@ use flui_rendering::parent_data::TableCellVerticalAlignment;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::StatelessView;
 use flui_view::{
-    BoxedView, BuildContext, IntoView, ParentDataView, RenderView, View, ViewExt,
+    BoxedView, BuildContext, ConfiguredView, IntoView, ParentDataView, View, ViewExt,
     impl_parent_data_view, impl_render_view,
 };
 
@@ -233,10 +227,6 @@ impl StatelessView for KeyedCell {
 /// Column 0 sits against the start edge of the ambient [`Directionality`]:
 /// the left edge in LTR, the right edge in RTL.
 #[derive(Clone, Debug)]
-#[expect(
-    clippy::disallowed_types,
-    reason = "the column widths are a std map because `RenderTable` takes one"
-)]
 pub struct Table {
     rows: Vec<TableRow>,
     /// `rows`' cells in row-major order, each a `KeyedCell` carrying its row's
@@ -244,7 +234,7 @@ pub struct Table {
     /// Built once with the table rather than per visit, so a rebuild costs
     /// no more cloning than the rows themselves already do.
     cells: Vec<BoxedView>,
-    column_widths: HashMap<usize, TrackSize>,
+    column_widths: Vec<(usize, TrackSize)>,
     default_column_width: TrackSize,
     default_vertical_alignment: TableCellVerticalAlignment,
     text_baseline: Option<TextBaseline>,
@@ -252,10 +242,6 @@ pub struct Table {
     site: CreationSite,
 }
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "the column widths are a std map because `RenderTable` takes one"
-)]
 impl Table {
     /// A table of `rows`, with the default column width, alignment, no
     /// border, and no explicit text baseline.
@@ -265,7 +251,7 @@ impl Table {
         Self {
             cells: identified_cells(&rows, |_, cell| cell.clone()),
             rows,
-            column_widths: HashMap::new(),
+            column_widths: Vec::new(),
             default_column_width: TrackSize::Flex(1.0),
             default_vertical_alignment: TableCellVerticalAlignment::Top,
             text_baseline: None,
@@ -278,7 +264,7 @@ impl Table {
     /// column named twice keeps its last width.
     #[must_use]
     pub fn column_widths(mut self, widths: impl IntoIterator<Item = (usize, TrackSize)>) -> Self {
-        self.column_widths = widths.into_iter().collect::<HashMap<usize, TrackSize>>();
+        self.column_widths = widths.into_iter().collect();
         self
     }
 
@@ -312,13 +298,19 @@ impl Table {
         self
     }
 
-    /// The number of columns — the first row's cell count (`0` with no rows).
-    fn column_count(&self) -> usize {
-        self.rows.first().map_or(0, |row| row.cells.len())
+    /// How wide each column is: there are as many as the first row has cells.
+    fn columns(&self) -> Vec<TrackSize> {
+        let count = self.rows.first().map_or(0, |row| row.cells.len());
+        let mut columns = vec![self.default_column_width.clone(); count];
+        for (column, width) in &self.column_widths {
+            if let Some(column) = columns.get_mut(*column) {
+                column.clone_from(width);
+            }
+        }
+        columns
     }
 
-    /// One [`Option<BoxDecoration>`] per row, in row order — the shape
-    /// `RenderTable::row_decorations` expects.
+    /// The decoration of each row, in row order, in text that runs in `direction`.
     fn row_decorations(&self, direction: TextDirection) -> Vec<Option<BoxDecoration>> {
         let resolved = |row: &TableRow| Some(row.decoration.as_ref()?.resolve_with(|| direction));
         self.rows.iter().map(resolved).collect()
@@ -415,57 +407,29 @@ pub(crate) fn identified_cells(
     cells
 }
 
-impl RenderView for Table {
+impl ConfiguredView for Table {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderTable;
+    type Render = RenderTable;
 
-    fn create_render_object(&self, ctx: &flui_view::RenderObjectContext<'_>) -> Self::RenderObject {
-        debug_assert!(
-            self.rows
-                .iter()
-                .all(|row| row.cells.len() == self.column_count()),
-            "every Table row must have the same number of cells as the first row",
-        );
+    fn configure(
+        &self,
+        ctx: &flui_view::RenderObjectContext<'_>,
+        _shown: Option<&RenderTable>,
+    ) -> RenderTable {
         let direction = Directionality::of_render_object(ctx);
-        RenderTable::new(self.column_count())
-            .with_column_widths(self.column_widths.clone())
-            .with_default_column_width(self.default_column_width.clone())
-            .with_default_vertical_alignment(self.default_vertical_alignment)
+        RenderTable::new(self.columns())
+            .with_vertical_alignment(self.default_vertical_alignment)
             .with_text_baseline(self.text_baseline)
             .with_border(self.border)
             .with_row_decorations(self.row_decorations(direction))
             .with_text_direction(direction)
     }
 
-    fn update_render_object(
-        &self,
-        ctx: &flui_view::RenderObjectContext<'_>,
-        render_object: &mut Self::RenderObject,
-    ) -> flui_rendering::RenderUpdateImpact {
-        // No shape check here: `Table::new` squared the rows up, so the grid
-        // this hands the render object always divides evenly.
-        let mut impact = flui_rendering::RenderUpdateImpact::NONE;
-        let direction = Directionality::of_render_object(ctx);
-        impact |= render_object.set_column_count(self.column_count());
-        impact |= render_object.set_column_widths(self.column_widths.clone());
-        impact |= render_object.set_default_column_width(self.default_column_width.clone());
-        impact |= render_object.set_default_vertical_alignment(self.default_vertical_alignment);
-        impact |= render_object.set_text_baseline(self.text_baseline);
-        impact |= render_object.set_border(self.border);
-        impact |= render_object.set_row_decorations(self.row_decorations(direction));
-        impact |= render_object.set_text_direction(direction);
-        impact
-    }
-
     fn has_children(&self) -> bool {
-        self.rows.iter().any(|row| !row.cells.is_empty())
+        !self.cells.is_empty()
     }
 
     fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
-        // Row-major, the exact order `RenderTable`'s flat child list expects
-        // (`row = index / column_count`, `col = index % column_count`), each
-        // cell carrying its row's identity so the flat reconcile preserves
-        // rows the way a row-scoped one would.
         for cell in &self.cells {
             visitor(cell);
         }
@@ -475,11 +439,6 @@ impl RenderView for Table {
 impl_render_view!(Table, site = site);
 
 /// Overrides a cell's vertical alignment within its [`Table`] row.
-///
-/// A [`ParentDataView`] contributing a [`TableCellParentData`] to its child's
-/// render node — mirrors [`Positioned`](crate::Positioned) exactly. Only
-/// `vertical_alignment` is set; `x`/`y`/`offset` are inert defaults since
-/// `RenderTable` overwrites them unconditionally during layout.
 #[derive(Clone, Debug)]
 pub struct TableCell {
     vertical_alignment: TableCellVerticalAlignment,
@@ -515,7 +474,7 @@ impl ParentDataView for TableCell {
     }
 
     fn create_parent_data(&self) -> Self::ParentData {
-        TableCellParentData::zero().with_alignment(self.vertical_alignment)
+        TableCellParentData::new().with_alignment(self.vertical_alignment)
     }
 
     fn apply_parent_data(

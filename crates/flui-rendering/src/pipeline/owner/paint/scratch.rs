@@ -23,6 +23,7 @@ use super::{
     records::{BoundaryRecord, Orphan, Placed, Refreshed},
     retire::Retiring,
     spilled::SpilledPool,
+    stretches::PaintSerial,
 };
 
 /// The collections a paint pass fills and empties, kept by the owner across
@@ -62,6 +63,8 @@ impl PaintScratch {
         recycle_map(&mut composer.effect_owner);
         recycle_vec(&mut composer.regrown);
         recycle_vec(&mut composer.layer_patches);
+        recycle_vec(&mut composer.patched);
+        recycle_set(&mut composer.unpatched);
         recycle_set(&mut composer.republished);
         recycle_vec(&mut composer.retiring.nodes);
         recycle_set(&mut composer.retiring.found);
@@ -92,6 +95,7 @@ impl PaintScratch {
     /// Lets go of what is kept between passes for each parent in `removed`, which left the tree.
     pub(in crate::pipeline::owner) fn evict(&mut self, removed: &SlotSet<RenderId>) {
         self.composer.reach.blocks.evict(removed);
+        self.composer.reach.stretches.evict(removed);
     }
 
     /// Hands back the maps a staged patch held, for the next pass to stage
@@ -252,8 +256,8 @@ pub(super) struct ComposerScratch {
     pub(super) child_paint_orders: Vec<(RenderId, Option<ChildPaintOrder>)>,
     pub(super) consumed_updates: Vec<RenderId>,
     pub(super) visited: FxHashSet<RenderId>,
-    pub(super) ordinals: FxHashMap<(u64, RenderId), (u32, u32)>,
-    pub(super) effect_owner: FxHashMap<(u64, RenderId), usize>,
+    pub(super) ordinals: FxHashMap<(PaintSerial, RenderId), (u32, u32)>,
+    pub(super) effect_owner: FxHashMap<(PaintSerial, RenderId), usize>,
     /// The records of the open contents' effect slots that took one more
     /// index after they were made, in the order they took them, each content's
     /// after its outer one's: what a subtree left out gives back of a render
@@ -261,6 +265,11 @@ pub(super) struct ComposerScratch {
     pub(super) regrown: Vec<usize>,
     /// The layers of the pass's [`LayerPatch`]es, each taken when its boundary is served.
     pub(super) layer_patches: Vec<Option<(EntryIndex, Effect)>>,
+    /// The render objects the pass's [`LayerPatch`]es serve.
+    pub(super) patched: Vec<RenderId>,
+    /// The nodes that asked for the layer update being settled and that no effect of its content
+    /// is of, as far as that is known.
+    pub(super) unpatched: FxHashSet<RenderId>,
     pub(super) republished: FxHashSet<SceneNodeId>,
     pub(super) retiring: Retiring,
     /// A staged patch's maps, handed back by `scene_applied`.
@@ -382,6 +391,8 @@ impl ComposerScratch {
         self.effect_owner.clear();
         self.regrown.clear();
         self.layer_patches.clear();
+        self.patched.clear();
+        self.unpatched.clear();
         self.republished.clear();
         self.retiring.clear();
         self.records.clear();

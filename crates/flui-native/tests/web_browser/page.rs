@@ -10,7 +10,7 @@ use std::rc::Rc;
 use flui_native::testing::app::{AppCall, AppLog, run_keeping_owner};
 use flui_native::{HostWindow, OwnerPlatform, Platform as _, WebPlatform};
 use flui_platform::input::keyboard::{Code, Key, KeyPress, KeyState, Modifiers};
-use flui_platform::input::pointer::{PointerEvent, PointerMove};
+use flui_platform::input::pointer::{PointerButton, PointerEvent, PointerMove};
 use flui_platform::{
     Cursor, CursorIcon, CursorImage, InputLatency, Launch, OpenTarget, Opened, PlatformInput,
     SessionEndPhase, SurfaceChange, SystemNavigationState, WindowCommand, WindowExecutionState,
@@ -68,6 +68,17 @@ export function keyWith(type, key, code, shift, repeat) {
         bubbles: true, cancelable: true, key, code, shiftKey: shift, repeat,
     }));
 }
+// A key without Shift; `meta` says whether Command is held once it changed.
+export function keyUnder(type, key, code, meta) {
+    canvas().dispatchEvent(new KeyboardEvent(type, { bubbles: true, cancelable: true, key, code, metaKey: meta }));
+}
+// Say the page runs on the system of `platform`; an empty one takes that back.
+export function pretendPlatform(platform) {
+    delete navigator.userAgentData;
+    if (platform) {
+        Object.defineProperty(navigator, 'userAgentData', { value: { platform }, configurable: true });
+    }
+}
 export function hasRawUpdates() { return 'onpointerrawupdate' in window; }
 // One mouse move to (30, 10) by way of (10, 10) and (20, 10), which the
 // browser held back for the frame.
@@ -83,6 +94,15 @@ export function moveThrough(type) {
     // `coalescedEvents` of the constructor is not in every browser.
     Object.defineProperty(move, 'getCoalescedEvents', { value: () => [sample(10), sample(20), sample(30)] });
     canvas().dispatchEvent(move);
+}
+// A mouse event at (20, 10) of the button 0, with Control held or not.
+export function primaryWith(type, buttons, ctrlKey) {
+    const over = canvas().getBoundingClientRect();
+    canvas().dispatchEvent(new PointerEvent(type, {
+        bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', isPrimary: true,
+        button: type === 'pointermove' ? -1 : 0, buttons, ctrlKey,
+        clientX: over.left + 20, clientY: over.top + 10,
+    }));
 }
 "#)]
 extern "C" {
@@ -112,6 +132,12 @@ extern "C" {
     async fn cursor_image_sides(cursor: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_name = keyWith)]
     fn key_with(kind: &str, key: &str, code: &str, shift: bool, repeat: bool);
+    #[wasm_bindgen(js_name = keyUnder)]
+    fn key_under(kind: &str, key: &str, code: &str, meta: bool);
+    #[wasm_bindgen(js_name = primaryWith)]
+    fn primary_with(kind: &str, buttons: u16, control: bool);
+    #[wasm_bindgen(js_name = pretendPlatform)]
+    fn pretend_platform(platform: &str);
     #[wasm_bindgen(js_name = hasRawUpdates)]
     fn has_raw_updates() -> bool;
     #[wasm_bindgen(js_name = moveThrough)]
@@ -323,6 +349,66 @@ fn a_key_reaches_the_window_with_its_modifiers_and_its_repeat() {
     }
 }
 
+/// A browser on macOS tells the page nothing of a key let go while Command is
+/// held (`NSApplication` keeps that `keyUp:`), so the key goes up with
+/// Command: once, before it, and not where the keyboard left the canvas in
+/// between. Elsewhere the browser tells every release, and the window says
+/// what the browser did.
+#[wasm_bindgen_test]
+fn a_key_let_go_under_command_goes_up_with_it() {
+    let released = |platform: &str, script: fn()| {
+        pretend_platform(platform);
+        let canvas = HostedCanvas::open();
+        pretend_platform("");
+        assert!(focus_canvas());
+        script();
+        let keys = canvas.keys.borrow();
+        keys.iter()
+            .filter(|key| key.state == KeyState::Up)
+            .map(|key| (key.code, key.modifiers.contains(Modifiers::META)))
+            .collect::<Vec<_>>()
+    };
+    let command_k = || {
+        key_under("keydown", "Meta", "MetaLeft", true);
+        key_under("keydown", "k", "KeyK", true);
+        key_under("keyup", "Meta", "MetaLeft", false);
+    };
+    let both = [(Code::KeyK, false), (Code::MetaLeft, false)];
+    assert_eq!(released("macOS", command_k), both);
+    assert_eq!(released("Windows", command_k), [(Code::MetaLeft, false)]);
+    assert_eq!(
+        released("macOS", || {
+            key_under("keydown", "k", "KeyK", false);
+            key_under("keydown", "Meta", "MetaLeft", true);
+            key_under("keyup", "Meta", "MetaLeft", false);
+            key_under("keyup", "k", "KeyK", false);
+        }),
+        [(Code::KeyK, false), (Code::MetaLeft, false)],
+        "a key held past Command is let go once"
+    );
+    assert_eq!(
+        released("macOS", || {
+            key_under("keydown", "k", "KeyK", false);
+            key_under("keyup", "k", "KeyK", false);
+            key_under("keydown", "Meta", "MetaLeft", true);
+            key_under("keyup", "Meta", "MetaLeft", false);
+        }),
+        both,
+        "a release the browser told is not told again"
+    );
+    assert_eq!(
+        released("macOS", || {
+            key_under("keydown", "Meta", "MetaLeft", true);
+            key_under("keydown", "k", "KeyK", true);
+            assert!(focus_elsewhere());
+            assert!(focus_canvas());
+            key_under("keyup", "Meta", "MetaLeft", false);
+        }),
+        [(Code::MetaLeft, false)],
+        "the window lost the keyboard, and K with it"
+    );
+}
+
 /// The canvas shows the cursor the window asks for: a system one by its
 /// name, none, and an image the browser decodes, with its hotspot.
 #[wasm_bindgen_test]
@@ -396,4 +482,45 @@ fn a_move_holds_its_samples_and_low_latency_hears_raw_updates() {
         assert_eq!(step(0), 10.0, "{latency:?}: {past:?}");
         assert_eq!(x(event.current()) - past[1], 10.0, "{latency:?}: {past:?}");
     }
+}
+
+/// A browser on macOS reports a click with Control held as the button 0, and
+/// raises the context menu for it: the page hears the secondary button from
+/// its press to its release, whenever Control is let go. Elsewhere it is a
+/// primary press with Control held.
+#[wasm_bindgen_test]
+fn a_control_click_on_a_mac_is_a_secondary_click() {
+    let heard = |platform: &str| {
+        pretend_platform(platform);
+        fresh_canvas();
+        let page = WebPlatform::try_new().expect("a browser platform");
+        let handler = RecordingWindowHandler::new();
+        let window = page
+            .open_window(WindowOptions::default(), handler.clone())
+            .expect("the page's canvas opens");
+        pretend_platform("");
+        primary_with("pointerdown", 1, true);
+        primary_with("pointermove", 1, false);
+        primary_with("pointerup", 0, false);
+        window.close_for_cleanup();
+        let mut held = Vec::new();
+        for input in handler.inputs() {
+            match input {
+                PlatformInput::Pointer(PointerEvent::Down(press)) => held.push(press.button()),
+                PlatformInput::Pointer(PointerEvent::Move(moved)) => {
+                    let buttons = moved.buttons;
+                    held.extend(
+                        [PointerButton::PRIMARY, PointerButton::SECONDARY]
+                            .into_iter()
+                            .filter(|button| buttons.contains(*button)),
+                    );
+                }
+                PlatformInput::Pointer(PointerEvent::Up(release)) => held.push(release.button()),
+                _ => {}
+            }
+        }
+        held
+    };
+    assert_eq!(heard("macOS"), [PointerButton::SECONDARY; 3]);
+    assert_eq!(heard("Windows"), [PointerButton::PRIMARY; 3]);
 }

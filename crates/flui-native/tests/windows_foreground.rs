@@ -29,7 +29,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use flui_native::{HostWindow, Platform as _, WindowsPlatform};
-use flui_platform::{Attention, CursorGrab, WindowCommand, WindowFocus, WindowOptions};
+use flui_platform::{Attention, CursorGrab, WindowCommand, WindowFocus, WindowMode, WindowOptions};
 use flui_testing::window_commands::AdmitAndApply as _;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Threading::{
@@ -291,6 +291,76 @@ fn an_activation_takes_the_foreground_only_when_it_is_handed_over() {
     window.close_for_cleanup();
 }
 
+/// A minimized window the application activates stays in the taskbar while
+/// another application has the foreground, and asks for attention there; once
+/// that application hands this process the right, the same command brings the
+/// window out in the mode it was minimized from.
+///
+/// Red-check: restore the window before Windows answers, and it comes out over the
+/// application the user works with.
+/// ```diff windows
+/// src/window/windows/window.rs
+/// -        if request_foreground(self.hwnd) == Foreground::Refused {
+/// +        self.show_native(SW_RESTORE);
+/// +        if request_foreground(self.hwnd) == Foreground::Refused {
+/// ```
+#[test]
+fn a_minimized_window_comes_out_once_the_foreground_is_handed_over() {
+    if !crate::input_desktop_for("the activation of a minimized window") {
+        return;
+    }
+    let platform = WindowsPlatform::try_new().expect("native Windows platform");
+    let opened = crate::Opened::on(
+        &platform,
+        WindowOptions::default()
+            .title("activated while minimized")
+            .visible(true),
+    )
+    .expect("a Win32 window opens");
+    let window: Rc<dyn HostWindow> = Rc::clone(&opened.window);
+    let hwnd = crate::win32_handle(window.as_ref());
+    let apply = |command: WindowCommand| {
+        window
+            .admit_and_apply(command)
+            .unwrap_or_else(|refusal| panic!("the command is supported: {refusal:?}"));
+        let _ = messages_until(Duration::from_millis(300), || false);
+    };
+    let mut peer = Peer::start();
+    for mode in [WindowMode::Normal, WindowMode::Maximized] {
+        apply(WindowCommand::SetMode(mode));
+        apply(WindowCommand::SetMode(WindowMode::Minimized));
+        // SAFETY: the call reads no memory of the caller's; it changes only which
+        // process may set the foreground next.
+        let _ = unsafe { AllowSetForegroundWindow(peer.child.id()) };
+        assert_eq!(peer.ask("front"), "true", "{mode:?}: the user is elsewhere");
+        let flashed = peer.flashes_of(hwnd);
+
+        apply(WindowCommand::Activate);
+        stays_with(&peer, "the refused activation");
+        assert_eq!(
+            window.state().mode,
+            WindowMode::Minimized,
+            "{mode:?}: refused, the window stays in the taskbar"
+        );
+        assert!(
+            peer.flashes_of(hwnd) > flashed,
+            "{mode:?}: its taskbar button flashes"
+        );
+
+        // SAFETY: the call reads no memory of the caller's and cannot fail.
+        let pid = unsafe { GetCurrentProcessId() };
+        assert_eq!(peer.ask(&format!("allow {pid}")), "true");
+        apply(WindowCommand::Activate);
+        assert!(
+            messages_until(Duration::from_secs(2), || foreground() == hwnd),
+            "{mode:?}: the window comes to the front"
+        );
+        assert_eq!(window.state().mode, mode, "as it was minimized from");
+    }
+    drop(peer);
+    window.close_for_cleanup();
+}
+
 /// Windows gives a window that opens while the user works in another
 /// application its thread's focus at once, though the keys go to the other
 /// one, and tells it nothing of the focus when it comes to the front. The
@@ -388,9 +458,8 @@ fn a_window_that_opens_behind_another_has_the_keyboard_once_in_front() {
 /// asks for attention, or is shown after it asked, until it takes the request
 /// back, is hidden or the user comes to it; in front it asks for nothing.
 ///
-/// Red-check: leave the button flashing as the window is hidden or comes to the
-/// front, take each `WM_ACTIVATE` for the user, or flash the button of a window
-/// in front.
+/// Leaving the button flashing as the window is hidden or comes to the front, taking each
+/// `WM_ACTIVATE` for the user, or flashing the button of a window in front fails it.
 #[test]
 fn a_window_asks_for_attention_from_behind_alone() {
     if !crate::input_desktop_for("a request for attention") {

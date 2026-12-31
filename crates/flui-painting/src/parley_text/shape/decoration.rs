@@ -8,6 +8,11 @@ use super::shown::{Piece, Shows};
 use super::{ParagraphLayout, ShapedSpan};
 use crate::styling::Color;
 
+/// How many of its thicknesses a decoration line reaches from where a line of the font's own
+/// thickness starts, whatever its style: the control points of a wave lie three from its centre,
+/// and the stroke along it is at most two wide at a bend.
+const DECORATION_REACH: f64 = 6.0;
+
 impl ParagraphLayout {
     /// The span backgrounds over the kept lines: one
     /// rectangle per stretch of adjacent clusters on one line whose
@@ -139,6 +144,61 @@ impl ParagraphLayout {
             out.extend(open.take().map(|(stretch, _)| stretch));
         }
         out
+    }
+
+    /// A box that holds the backgrounds of the spans and the lines of their decorations, the
+    /// thickest of which is `thickest` times as thick as its font's (`None` where none is drawn).
+    /// It is told of lines that are counted and placed nowhere yet; of others it is `None`, and
+    /// they say themselves where each stands.
+    pub(crate) fn room_beside_glyphs(&self, thickest: Option<f64>) -> Option<Rect<f64>> {
+        if !self.awaits_placing() {
+            return None;
+        }
+        let (left, right) = self.pens_across();
+        // The box of a line and the row it stands in round apart.
+        let lines = Rect::from_ltrb(
+            f64::from(left),
+            -1.0,
+            f64::from(right),
+            f64::from(self.lines.height) + 1.0,
+        );
+        let Some(thickest) = thickest else {
+            return Some(lines);
+        };
+        // Lines Parley stopped among do not have every face.
+        let layout = self.shaping.layout()?;
+        let last = layout.lines().last()?;
+        if last.text_range().end < self.shaping.text.len() {
+            return None;
+        }
+        let faces = layout
+            .lines()
+            .flat_map(|line| line.runs())
+            .map(|run| (run.font_size(), *run.font_metrics()))
+            .chain(self.ellipsis_face_at_size());
+        // Around a baseline: the highest and the lowest a line of a font's own thickness starts,
+        // and how thick the thickest is.
+        let (mut highest, mut lowest, mut thickness) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for (size, face) in faces {
+            let DecorationMetrics {
+                underline,
+                overline,
+                line_through,
+            } = DecorationMetrics::of(&face, size);
+            for line in [underline, overline, line_through] {
+                highest = highest.min(line.top);
+                lowest = lowest.max(line.top);
+                thickness = thickness.max(line.thickness);
+            }
+        }
+        let reach = thickness * thickest.max(1.0) * DECORATION_REACH;
+        let (first, last) = self.lines.baselines();
+        Some(lines.union(&Rect::from_ltrb(
+            f64::from(left) - reach,
+            f64::from(first) + highest - reach,
+            f64::from(right) + reach,
+            f64::from(last) + lowest + reach,
+        )))
     }
 
     /// The size of the run the ellipsis is set in, and what its face reports there.

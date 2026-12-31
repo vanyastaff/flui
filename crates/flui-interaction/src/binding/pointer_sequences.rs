@@ -287,6 +287,15 @@ impl PointerSequences {
             .is_some_and(|cached| cached.capture.release_requested())
     }
 
+    /// Whether [`Self::release_requests`] would answer any contact, at the cost of
+    /// no list: a frame asks several times, and nearly always for nothing.
+    pub(super) fn has_release_request(&self) -> bool {
+        let retiring = self.retiring.borrow();
+        self.routes.borrow().values().any(|cached| {
+            cached.capture.release_requested() && !retiring.contains(&cached.pointer.id)
+        })
+    }
+
     /// Contacts whose capture was released, excluding those already retiring.
     pub(super) fn release_requests(&self) -> SmallVec<[ReleaseRequest; 4]> {
         let routes = self.routes.borrow();
@@ -325,6 +334,16 @@ impl PointerSequences {
             .filter(|cached| !retiring.contains(&cached.pointer.id))
             .min_by_key(|cached| cached.sequence.0)
             .map(Self::snapshot)
+    }
+
+    /// Whether [`Self::claim_debts`] would answer any contact, at the cost of no
+    /// list.
+    pub(super) fn has_claim_debt(&self) -> bool {
+        let retiring = self.retiring.borrow();
+        self.routes
+            .borrow()
+            .values()
+            .any(|cached| cached.capture.owes_claim() && !retiring.contains(&cached.pointer.id))
     }
 
     /// Contacts an arena hand-off left owing `Cancel(Claimed)` to the rest of

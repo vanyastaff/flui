@@ -240,6 +240,7 @@ fn a_label_answers_as_its_lines_do() {
                     wrap,
                     overflow: TextOverflow::Visible,
                     hyphens: crate::typography::Hyphens::Manual,
+                    word_break: crate::typography::WordBreak::Normal,
                     indent: crate::typography::TextIndent::None,
                     max_height: None,
                 };
@@ -303,6 +304,7 @@ fn on_the_left(spans: &[(SharedText, Option<TextStyle>)], max_width: f32) -> Par
         wrap: TextWrap::Wrap,
         overflow: TextOverflow::Visible,
         hyphens: crate::typography::Hyphens::Manual,
+        word_break: crate::typography::WordBreak::Normal,
         indent: crate::typography::TextIndent::None,
         max_height: None,
     }

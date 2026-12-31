@@ -25,7 +25,7 @@ const MAX_SCENE_LIGHTS: usize = 1_024;
 /// The nodes of a file's scene and what they hold, the instances of `scene` not yet put in their place.
 pub(super) struct Placed {
     pub(super) scene: Scene3d,
-    /// Each after the one that holds it.
+    /// In the order of a walk down from the roots: what a node holds follows it, up to its `end`.
     pub(super) nodes: Vec<Node>,
     /// What moves each instance of `scene`: one of `nodes`, or a skin by its index in the file.
     pub(super) held: Vec<Held>,
@@ -56,7 +56,9 @@ pub(super) fn place(root: &JsonObject, meshes: &[Parts]) -> Result<Placed, GlbEr
     };
     if nodes.is_empty() {
         walk.placed.nodes.push(Node {
+            name: None,
             parent: None,
+            end: 1,
             place: Place::Fixed(Matrix4::IDENTITY),
         });
         for mesh in meshes {
@@ -120,7 +122,9 @@ impl Walk<'_> {
         let node = self.placed.nodes.len();
         self.placed.of_file[at] = Some(node);
         self.placed.nodes.push(Node {
+            name: (stated.get("name").and_then(JsonValue::as_str)).map(Box::from),
             parent,
+            end: node + 1,
             place: read_place(stated)?,
         });
 
@@ -140,6 +144,7 @@ impl Walk<'_> {
             let child = child.as_usize().ok_or(GlbError::MalformedChunk)?;
             self.visit(child, Some(node), depth + 1)?;
         }
+        self.placed.nodes[node].end = self.placed.nodes.len();
         Ok(())
     }
 

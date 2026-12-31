@@ -587,17 +587,13 @@ impl DrawSegment {
             ),
         ] {
             for run in captured {
-                let mesh = run
-                    .mesh
-                    .as_ref()
-                    .map(|mesh| mesh.start + index_base..mesh.end + index_base);
                 Self::push_gradient_span(
                     budget,
                     runs,
                     scissor,
                     run.blend,
                     run.count,
-                    mesh,
+                    run.form.after_indices(index_base),
                     run.single_coverage,
                 );
             }
@@ -693,7 +689,7 @@ fn kept_count(kept: &[usize], range: std::ops::Range<usize>) -> u32 {
 
 /// Whether recording `glyph` under `scissor` would have left it out: the
 /// cull of `batches/text.rs`.
-fn outside_scissor(glyph: &impl GlyphQuad, scissor: ScissorRect) -> bool {
+pub(crate) fn outside_scissor(glyph: &impl GlyphQuad, scissor: ScissorRect) -> bool {
     glyph
         .device_box()
         .is_none_or(|(x, y, w, h)| crate::record::batches::outside_scissor(scissor, x, y, w, h))

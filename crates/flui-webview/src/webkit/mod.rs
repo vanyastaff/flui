@@ -20,11 +20,12 @@ mod words;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
+use flui_platform::Told;
 use flui_platform::http::HttpUrl;
 use flui_platform::native_view::{FocusSide, NativeViewEvents, NativeViewMounting};
 use flui_platform::web_page::{
     EngineEnd, EnginePage, GoingBy, GoingTo, MayGo, NavigationEnd, NavigationId, PageFacts,
-    PageStep, PageTarget, Shown, Told, WebPageEngine,
+    PageStep, PageTarget, Shown, WebPageEngine,
 };
 use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol as _;
@@ -41,6 +42,7 @@ use crate::orders::Orders;
 use delegate::Delegate;
 use going::{Began, Going, Of, Question};
 use view::{Container, WKWebView};
+use words::TEXT;
 
 /// The name a page speaks to the application by: `webkit.messageHandlers.flui`.
 const CHANNEL: &str = "flui";
@@ -499,9 +501,6 @@ impl EnginePage for WebKitPage {
         self.0.web.take_keyboard(from);
     }
 }
-
-/// What `WebKit` calls the address of a text it was handed.
-const TEXT: &str = "about:blank";
 
 /// Whether `uri` is of a text, or of a place in it.
 fn is_a_text(uri: &str) -> bool {

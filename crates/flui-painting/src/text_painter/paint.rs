@@ -3,17 +3,19 @@
 //! the cursor queries read the layout that measured it.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::typography::{
     LineMetrics, TextBox, TextDecoration, TextLineBounds, TextLineLayout, TextPosition, TextRange,
+    TextStyle,
 };
 use flui_foundation::geometry::{Offset, Rect};
 
 use super::decoration::{self, Fills, Pass, Ruled};
 use super::footprint::Footprint;
 use super::{TextLayoutCache, TextPainter, built_once};
-use crate::canvas::Canvas;
-use crate::display_list::{PlacedFills, UNFILLED};
+use crate::canvas::{Canvas, Outline};
+use crate::display_list::{DamageExtent, PlacedFills, ShapedParagraph, UNFILLED};
 use crate::styling::Color;
 use crate::text_layout::drawn_fill;
 
@@ -31,6 +33,22 @@ impl TextPainter {
                  layout that layout() populates"
             )
         })
+    }
+
+    /// The glyphs [`Self::paint`] draws, for a caller that sets them along a line or under a halo of
+    /// their own ([`ShapedParagraph::along`], [`ShapedParagraph::halo`]). The backgrounds, shadows and
+    /// decorations of its spans are not among them.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`layout`](super::TextPainter::layout) has not been
+    /// called.
+    #[must_use]
+    pub fn shaped(&self) -> Arc<ShapedParagraph> {
+        let cache = self.laid_out("shaped");
+        Arc::clone(built_once(&cache.paragraph, || {
+            cache.layout.painted(&cache.fills)
+        }))
     }
 
     // ===== Cursor and Selection =====
@@ -270,38 +288,113 @@ impl TextPainter {
             .as_ref()
             .expect("BUG: TextPainter::layout() must be called before paint() — it reads the cached layout that layout() populates");
 
-        let fill = drawn_fill(text.style(), unfilled, || cache.layout.box_of_text());
-        let mut stretches = std::borrow::Cow::Borrowed(&[][..]);
-        if let Some(decor) = &cache.decor {
-            decor.paint_backgrounds(canvas, &cache.layout, offset);
-            decor.paint_shadows(canvas, &cache.layout, offset);
-            stretches = decor.decorated(&cache.layout, &cache.fills, &fill);
-        }
-        let ranged = Ruled::along_ranges(&cache.layout, 0, ranges, &cache.fills, fill.color());
-        if !ranged.is_empty() {
-            stretches.to_mut().extend(ranged);
-        }
-        let spans = if stretches.iter().any(Ruled::takes_a_spans_gradient) {
-            cache.fills.placed(&cache.layout)
-        } else {
-            PlacedFills::default()
-        };
-        let fills = Fills {
-            root: &fill,
-            spans,
-            at: offset,
-        };
-        decoration::draw(canvas, &stretches, &fills, offset, Pass::UnderGlyphs);
-        // The very paragraph this painter measured: what the engine
-        // rasterises is, by identity, what was laid out. Its glyphs are
-        // collected for a drawing alone.
-        canvas.draw_or_measure(
-            || Footprint::of(&cache.layout).glyphs_at(offset),
-            |canvas| {
-                let painted = built_once(&cache.paragraph, || cache.layout.painted(&cache.fills));
-                canvas.draw_paragraph(painted, offset, fill.clone());
-            },
-        );
-        decoration::draw(canvas, &stretches, &fills, offset, Pass::OverGlyphs);
+        paint_laid_out(canvas, cache, text.style(), offset, unfilled, ranges);
     }
+}
+
+/// [`TextPainter::paint`] of what `cache` holds, a text of the root style `style`.
+fn paint_laid_out(
+    canvas: &mut Canvas,
+    cache: &TextLayoutCache,
+    style: Option<&TextStyle>,
+    offset: Offset<f64>,
+    unfilled: Color,
+    ranges: &[(Range<usize>, TextDecoration)],
+) {
+    let fill = drawn_fill(style, unfilled, || cache.layout.box_of_text());
+    let measured = measure_beside_glyphs(canvas, cache, offset, ranges);
+    let only_measures = canvas.only_measures();
+    let mut stretches = std::borrow::Cow::Borrowed(&[][..]);
+    if let Some(decor) = &cache.decor {
+        if !measured {
+            read_places(cache, only_measures, || {
+                decor.paint_backgrounds(canvas, &cache.layout, offset);
+            });
+        }
+        decor.paint_shadows(canvas, &cache.layout, offset);
+        if !measured {
+            stretches = read_places(cache, only_measures, || {
+                decor.decorated(&cache.layout, &cache.fills, &fill)
+            });
+        }
+    }
+    if !measured && !ranges.is_empty() {
+        let ranged = read_places(cache, only_measures, || {
+            Ruled::along_ranges(&cache.layout, 0, ranges, &cache.fills, fill.color())
+        });
+        stretches.to_mut().extend(ranged);
+    }
+    let spans = if stretches.iter().any(Ruled::takes_a_spans_gradient) {
+        read_places(cache, only_measures, || cache.fills.placed(&cache.layout))
+    } else {
+        PlacedFills::default()
+    };
+    let fills = Fills {
+        root: &fill,
+        spans,
+        at: offset,
+    };
+    decoration::draw(canvas, &stretches, &fills, offset, Pass::UnderGlyphs);
+    // The very paragraph this painter measured: what the engine
+    // rasterises is, by identity, what was laid out. Its glyphs are
+    // collected for a drawing alone.
+    canvas.draw_or_measure(
+        || Footprint::of(&cache.layout).glyphs_at(offset),
+        |canvas| {
+            let painted = built_once(&cache.paragraph, || cache.layout.painted(&cache.fills));
+            canvas.draw_paragraph(painted, offset, fill.clone());
+        },
+    );
+    decoration::draw(canvas, &stretches, &fills, offset, Pass::OverGlyphs);
+}
+
+/// What `read` answers of where the lines of `cache` stand. A measure answers with a box for the
+/// lines of the next widths ([`measure_beside_glyphs`]), so what it reads of these has none of those
+/// placed.
+fn read_places<R>(cache: &TextLayoutCache, only_measures: bool, read: impl FnOnce() -> R) -> R {
+    if only_measures {
+        cache.layout.read_once(read)
+    } else {
+        read()
+    }
+}
+
+/// Adds to a canvas that only measures the box the backgrounds and the decorations of `cache` and
+/// of `ranges` are drawn in, where its lines are placed for nothing else: a paragraph out of view
+/// goes from width to width without that. Says whether it did, and then nothing of them is drawn.
+fn measure_beside_glyphs(
+    canvas: &mut Canvas,
+    cache: &TextLayoutCache,
+    offset: Offset<f64>,
+    ranges: &[(Range<usize>, TextDecoration)],
+) -> bool {
+    let (draws, thickest) = cache
+        .decor
+        .as_ref()
+        .map_or((false, None), |decor| decor.beside_glyphs());
+    let of_ranges = ranges
+        .iter()
+        .map(|(_, decoration)| f64::from(decoration.thickness.get()));
+    let thickest = of_ranges.chain(thickest).reduce(f64::max);
+    if !draws && thickest.is_none() {
+        return false;
+    }
+    canvas.leave_count_in_doubt();
+    if !canvas.only_measures() {
+        return false;
+    }
+    let Some(room) = cache.layout.room_beside_glyphs(thickest) else {
+        return false;
+    };
+    canvas.draw_or_measure(
+        || {
+            let bounds = room.translate_offset(offset);
+            offset.is_finite().then(|| Outline {
+                bounds,
+                extent: DamageExtent::of_bound(bounds),
+            })
+        },
+        |_| {},
+    );
+    true
 }

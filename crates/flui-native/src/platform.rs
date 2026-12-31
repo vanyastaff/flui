@@ -13,6 +13,7 @@ use flui_platform::{
     SystemPreferences, WindowCapabilities, WindowHandler, WindowOptions,
 };
 
+use crate::RefusedLinks;
 use crate::error::{BootstrapError, PlatformError};
 use crate::host::{
     self, Clipboard as _, Displays as _, Drag as _, Host, Launch as _, Lifecycle as _, Loop as _,
@@ -21,6 +22,8 @@ use crate::host::{
 };
 use crate::host_window::{HostWindow, OwnerThreadToken};
 use crate::owner::{OpenWindowError, OwnerPlatform};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::storage::CacheFolder;
 use crate::storage::DataStore;
 
 /// What the platform tells and asks the application it runs, passed once to
@@ -95,6 +98,17 @@ pub trait AppHandler: 'static {
     /// returns; of those that wait for the handler at once, the first
     /// sixteen are kept and a later one is dropped with a warning.
     fn opened(&self, owner: &OwnerPlatform, opened: Opened);
+
+    /// The links of `opened` the application does not open, and why, asked
+    /// as a host that keeps one instance answers a later launch whose links
+    /// they are: the later process says so and ends as a failure (ADR-0339
+    /// §7). [`opened`](Self::opened) follows with the whole of it, where the
+    /// same rule refuses the same links. `None` when the application cannot
+    /// say: the launch is handed back to its process, which runs on its own.
+    /// The answer opens nothing, waits for nothing and calls none of the
+    /// application's callbacks: it can be asked while another of these
+    /// methods runs, a handler inside a modal loop included.
+    fn refused_links(&self, owner: &OwnerPlatform, opened: &Opened) -> Option<RefusedLinks>;
 
     /// A phase of the user's session ending (log off, restart, shut down),
     /// possibly inside a nested native loop. The answer to
@@ -203,6 +217,8 @@ mod sealed {
     use flui_platform::transfer::data::DragTransport;
 
     use crate::host_window::OwnerThreadToken;
+    #[cfg(not(target_arch = "wasm32"))]
+    use crate::storage::CacheFolder;
     use crate::storage::DataStore;
 
     /// The seal of [`Platform`](super::Platform): public in a private module,
@@ -232,6 +248,10 @@ mod sealed {
 
         /// [`OwnerPlatform::data_store`](crate::OwnerPlatform::data_store).
         fn data_store(&self, owner: OwnerThreadToken, app: &AppDataDir) -> Option<DataStore>;
+
+        /// [`OwnerPlatform::cache_folder`](crate::OwnerPlatform::cache_folder).
+        #[cfg(not(target_arch = "wasm32"))]
+        fn cache_folder(&self, owner: OwnerThreadToken, app: &AppDataDir) -> Option<CacheFolder>;
     }
 }
 
@@ -642,6 +662,11 @@ impl<H: Host> sealed::Sealed for HostPlatform<H> {
 
     fn data_store(&self, _: OwnerThreadToken, app: &AppDataDir) -> Option<DataStore> {
         H::Storage::data_store(&self.owner, app)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn cache_folder(&self, _: OwnerThreadToken, app: &AppDataDir) -> Option<CacheFolder> {
+        H::Storage::cache_folder(&self.owner, app)
     }
 }
 

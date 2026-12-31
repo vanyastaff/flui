@@ -23,7 +23,8 @@
 pub(crate) use flui_foundation::panic::ContainedIvars;
 #[cfg(any(
     target_os = "windows",
-    apple_host,
+    target_os = "macos",
+    all(apple_host, system_http_host),
     target_os = "android",
     all(test, not(target_arch = "wasm32"))
 ))]
@@ -153,6 +154,10 @@ mod tests {
     /// A step contained inside an entry is logged with its panic's text, so
     /// the first failure is never a generic line. Red-check: log without the
     /// text.
+    /// ```diff
+    /// src/owner/panic_boundary.rs
+    /// -            panic = flui_foundation::panic::payload_text(&*payload),
+    /// ```
     #[test]
     fn a_contained_callback_is_logged_with_its_text() {
         let (recorder, seen) = Recorder::recording();

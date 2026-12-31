@@ -214,6 +214,11 @@ mod tests {
     /// that has not presented.
     /// Red-check: take the new depth without a word to the count, and every frame
     /// from then on starts one present early.
+    /// ```diff
+    /// src/owner/counted_room.rs
+    /// -        self.taken = self.taken.saturating_sub(i64::from(by));
+    /// +        let _ = by;
+    /// ```
     #[test]
     fn a_chain_made_shallower_holds_its_new_depth() {
         // The room of a chain of two: what its signal has, what a frame took, and
@@ -253,6 +258,11 @@ mod tests {
     /// to spare.
     /// Red-check: count a present only when room was taken for it, and the
     /// chain holds one more present for good.
+    /// ```diff
+    /// src/owner/counted_room.rs
+    /// -        if self.taken > self.on_their_way() || !take() {
+    /// +        if self.taken > self.on_their_way() {
+    /// ```
     #[test]
     fn a_counted_signal_is_waited_for_once_per_present() {
         // The chain holds two presents.
@@ -306,8 +316,19 @@ mod tests {
     /// A chain is empty once every present left it, however much room it has
     /// before, one made without room among them; what the answer took of the
     /// signal is the next presents'.
-    /// Red-check: ask for room instead, or leave the unpaid one out, and the chain
-    /// is empty with one in it.
+    /// Red-check: ask for room instead, and the chain is empty with one in it.
+    /// ```diff
+    /// src/owner/counted_room.rs
+    /// -        self.on_their_way() == 0 && self.held(holds, take) <= 0
+    /// +        let _ = holds;
+    /// +        self.has_room(take)
+    /// ```
+    /// Or leave the unpaid one out.
+    /// ```diff
+    /// src/owner/counted_room.rs
+    /// -        holds.saturating_sub(self.taken).saturating_add(unpaid)
+    /// +        holds.saturating_sub(self.taken)
+    /// ```
     #[test]
     fn a_chain_is_empty_once_every_present_left_it() {
         // The chain holds two presents.
@@ -381,6 +402,10 @@ mod tests {
     /// ends without one. One that goes ahead without room has room of its own.
     /// Red-check: count a frame only as it presents, and every frame starts with
     /// the room of the first, so they reach the chain in pairs.
+    /// ```diff
+    /// src/owner/counted_room.rs
+    /// -        self.turns.sent(frame);
+    /// ```
     #[test]
     fn a_frame_on_its_way_keeps_the_room_it_started_with() {
         let signal = std::cell::Cell::new(2_u32);
@@ -444,6 +469,10 @@ mod tests {
     /// A tick tells the next frame that the renderer drew between it and the one before:
     /// what became of that one is not known then.
     /// Red-check: leave the mark of the tick for the frame after the next.
+    /// ```diff
+    /// src/owner/frame_turns.rs
+    /// -        self.ticked = false;
+    /// ```
     #[test]
     fn a_frame_learns_of_the_ticks_before_it() {
         let (start, interval) = (Instant::now(), Duration::from_millis(10));
@@ -462,6 +491,12 @@ mod tests {
     /// to draw and one whose chain is gone hold no tick back.
     /// Red-check: take the refresh after a frame's start for the one that shows it, and a
     /// tick is shown a refresh before a frame that started for the second one.
+    /// ```diff
+    /// src/owner/frame_turns.rs
+    /// -        self.due.unwrap_or(self.started + interval)
+    /// +        let _ = self.due;
+    /// +        self.started + interval
+    /// ```
     #[test]
     fn a_tick_waits_for_the_refresh_that_shows_the_last_frame() {
         const INTERVAL: Duration = Duration::from_millis(16);
@@ -568,6 +603,14 @@ mod tests {
     /// next one waits gives it its room, and says so.
     /// Red-check: end the oldest frame at every present instead of the frame it
     /// shows, and the next one starts with the room of the second on its way.
+    /// ```diff
+    /// src/owner/frame_turns.rs
+    /// -            self.sent
+    /// -                .retain(|sent| sent.address == frame.address && sent.epoch > frame.epoch);
+    /// +            if !self.sent.is_empty() {
+    /// +                self.sent.remove(0);
+    /// +            }
+    /// ```
     #[test]
     fn a_present_ends_the_frame_it_shows() {
         let signal = std::cell::Cell::new(3_u32);
@@ -964,6 +1007,15 @@ mod tests {
     /// it. With no frame asked for, every refresh shows a tick.
     /// Red-check: let a tick present whatever `tick_has_room` answers, and a window
     /// that types over an animation draws no frame after the first.
+    /// ```diff
+    /// src/owner/counted_room.rs
+    /// -        let turn = self.turns.next(now, interval, Duration::ZERO);
+    /// +        if true {
+    /// +            self.turns.tick_starts();
+    /// +            return true;
+    /// +        }
+    /// +        let turn = self.turns.next(now, interval, Duration::ZERO);
+    /// ```
     #[test]
     fn the_ticks_of_an_animation_leave_a_frame_its_room() {
         for (depth, leads) in [(1, false), (2, false), (2, true)] {
@@ -1023,10 +1075,13 @@ mod tests {
     /// earlier than over a full chain. Of those that do not, the first ones alone cost one
     /// each. That holds also where the window asks once more after each frame and has nothing
     /// to draw, and where its frames come at a multiple of the refresh.
-    /// Red-check: take a refused tick for passed, and every ninth refresh shows nothing
-    /// new; forget how long the last frame took, or have no tick drawn in the refresh before
-    /// the one a long frame is due at, while it is drawn or while it waits, and each of those
-    /// misses one.
+    /// Red-check: have no tick drawn in the refresh before the one a long frame is due at, and
+    /// each of those misses one.
+    /// ```diff
+    /// src/owner/frame_turns.rs
+    /// -            return Turn::TickBeforeFrame;
+    /// +            return Turn::Window;
+    /// ```
     #[test]
     fn frames_now_and_then_beside_an_animation_cost_it_no_refresh() {
         const PHASES: [u64; 4] = [0, 1, 5, 9];
@@ -1083,8 +1138,19 @@ mod tests {
     /// no tick for, whether the compositor takes what that shows as it begins or before, and
     /// the tick after it is drawn then.
     /// Red-check: guess the refresh of the first frame after a rest by the window's lead, and
-    /// each letter typed right after a refresh leaves the next one empty; have one that waits
-    /// for its time start as late as its own time allows, and the compositor misses it.
+    /// each letter typed right after a refresh leaves the next one empty.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -            due: Some(due(starts.max(now), takes)),
+    /// +            due: Some(due(starts.max(now), window)),
+    /// ```
+    /// Or have one that waits for its time start as late as its own time allows, and the
+    /// compositor misses it.
+    /// ```diff
+    /// src/owner/frame_lead.rs
+    /// -            let steps = careful.max(window);
+    /// +            let steps = takes;
+    /// ```
     #[test]
     fn letters_beside_an_animation_cost_it_no_refresh() {
         for (every, taken_before) in (140..=160).flat_map(|every| [(every, 0), (every, 2)]) {
@@ -1109,7 +1175,16 @@ mod tests {
 
     /// A step of a resize waits for the display beside an animation as long as the
     /// presents before its own take, and no longer: no tick queues up behind them.
-    /// Red-check: draw ticks during the wait, and the chain is never empty.
+    /// Red-check: draw ticks during the wait, as soon as the chain has room, and it is never
+    /// empty.
+    /// ```diff
+    /// src/owner/frame_turns.rs
+    /// -            self.window = WindowThread::AwaitsDisplay(now);
+    /// +            let _ = now;
+    /// @@
+    /// -                    return Turn::TickOnceShown;
+    /// +                    return Turn::Tick;
+    /// ```
     #[test]
     fn a_step_of_a_resize_ends_beside_an_animation() {
         for (depth, leads) in [(1, false), (2, false), (2, true)] {
@@ -1135,6 +1210,14 @@ mod tests {
     /// started less than an interval ago, counted from the first time it was told
     /// it may, though the chain has some.
     /// Red-check: answer a tick by the chain's room alone.
+    /// ```diff
+    /// src/owner/counted_room.rs
+    /// -        let turn = self.turns.next(now, interval, Duration::ZERO);
+    /// +        if true {
+    /// +            return self.has_room(&mut take);
+    /// +        }
+    /// +        let turn = self.turns.next(now, interval, Duration::ZERO);
+    /// ```
     #[test]
     fn a_tick_waits_for_a_frame_that_shows_it() {
         const INTERVAL: Duration = Duration::from_millis(16);
@@ -1195,6 +1278,11 @@ mod tests {
     /// is told of the room an unshown tick leaves, which no signal tells of.
     /// Red-check: leave the tick out of what is on its way, and the frame starts
     /// with the tick's room, so its present waits in the chain.
+    /// ```diff
+    /// src/owner/frame_turns.rs
+    /// -        self.sent.len() + usize::from(self.tick)
+    /// +        self.sent.len()
+    /// ```
     #[test]
     fn a_tick_keeps_the_room_it_started_with() {
         const INTERVAL: Duration = Duration::from_millis(16);
@@ -1239,6 +1327,10 @@ mod tests {
     /// A frame that went ahead without room is one that started: no tick is drawn
     /// beside it until it is late.
     /// Red-check: leave it the frame that waits, which asked long ago.
+    /// ```diff
+    /// src/owner/counted_room.rs
+    /// -        self.turns.frame_starts(begun.start, now);
+    /// ```
     #[test]
     fn a_tick_waits_for_a_frame_that_went_ahead() {
         const INTERVAL: Duration = Duration::from_millis(16);
@@ -1268,6 +1360,11 @@ mod tests {
     /// holds as many presents as ever once the window is seen.
     /// Red-check: leave the present for the next frame to pay, and that frame
     /// waits for room the signal no longer has.
+    /// ```diff
+    /// src/owner/counted_room.rs
+    /// -        if self.taken > self.on_their_way() || !take() {
+    /// +        if true {
+    /// ```
     #[test]
     fn presents_that_wait_for_nothing_lose_no_room() {
         const MOST: u32 = 16;

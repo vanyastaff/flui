@@ -491,6 +491,19 @@ fn system_scroll_bars(preferences: ScrollBarPreferences) -> SystemPreferences {
 /// once and moving on drags it from there; where it asks for paging, or says
 /// nothing, a tap pages. Red-check: page whatever the system says, or jump on
 /// the release.
+/// ```diff
+/// src/scroll/scrollbar.rs
+/// -        self.system.get().track_click() == Some(ScrollTrackClick::JumpToSpot)
+/// +        false
+/// ```
+/// ```diff
+/// src/scroll/scrollbar.rs
+/// -            // The press already moved the thumb (`press`).
+/// +            Self::jump_to_spot(&shown, &geometry, at);
+/// @@
+/// -        if landing == Landing::Track && self.jumps_to_spot() {
+/// +        if landing == Landing::Track && self.jumps_to_spot() && false {
+/// ```
 pub(crate) fn a_track_tap_jumps_to_the_spot_where_the_system_asks() {
     for (track_click, after_tap) in [
         // 300 of 3000 show: a thumb of 30 travels 270; its middle at 150 is
@@ -560,6 +573,11 @@ pub(crate) fn a_track_tap_jumps_to_the_spot_where_the_system_asks() {
 /// system asks for scroll bars that always show, and only while scrolling
 /// where it asks for overlay scroll bars or says nothing; an author's choice
 /// wins over the system's either way. Red-check: ignore the system.
+/// ```diff
+/// src/scroll/scrollbar.rs
+/// -            .unwrap_or_else(|| self.system.get().visibility() == Some(ScrollBarVisibility::Always))
+/// +            .unwrap_or(false)
+/// ```
 pub(crate) fn an_unset_thumb_follows_the_systems_scroll_bar_visibility() {
     let always = system_scroll_bars(
         ScrollBarPreferences::default().with_visibility(ScrollBarVisibility::Always),
@@ -968,6 +986,9 @@ fn a_scrollbar_over_two_scroll_views_leaves_the_earlier_one_its_behavior_bar() {
 /// panic (ADR-0478).
 #[cfg(debug_assertions)]
 pub(crate) fn a_shown_thumb_without_a_scroll_view_fails_loudly() {
+    if crate::common::is_not_for_recomputation("the bar panics again at each paint") {
+        return;
+    }
     // A bar that only shows while scrolling has nothing to report.
     mount(Scrollbar::new(SizedBox::new(SIDE, SIDE))).finish();
     let mut t = mount(shown(SizedBox::new(SIDE, SIDE)));

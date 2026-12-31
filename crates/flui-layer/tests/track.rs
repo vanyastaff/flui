@@ -9,7 +9,7 @@ use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_foundation::{RenderId, SurfaceGeneration};
 use flui_layer::{
-    BoundaryContent, Chunk, CubicBezier, CubicBezierTrack, Effect, Motion, MotionTrack,
+    BlurTrack, BoundaryContent, Chunk, CubicBezier, CubicBezierTrack, Effect, Motion, MotionTrack,
     OpacityLayer, RepeatTrack, SceneOp, SceneOwner, Spring, SpringTrack, SurfaceKey, TrackError,
     TrackSample, TrackTime, TransformLayer, TransformTrack,
 };
@@ -199,6 +199,234 @@ pub(crate) fn a_retargeted_track_keeps_value_and_velocity() {
             "{case}"
         );
         assert!(next.settles_at() > switch, "{case}");
+    }
+}
+
+/// A spring is its stiffness and damping over its mass: one four times as heavy, stiff and damped moves alike.
+#[test]
+fn a_heavy_spring_moves_as_a_light_one_a_quarter_as_stiff() {
+    let from = TrackSample {
+        value: 20.0,
+        velocity: -300.0,
+    };
+    for ratio in [0.4, 1.0, 2.5] {
+        let [heavy, light] = [4.0, 1.0].map(|mass| {
+            let damping = ratio * 2.0 * 10.0 * mass;
+            let spring = Spring::try_new(mass, 100.0 * mass, damping).expect("a spring");
+            spring_track(spring, from, 120.0, 0.5)
+        });
+        assert_eq!(heavy.settles_at(), light.settles_at(), "{ratio}");
+        for millis in (0..1_000).step_by(50).map(f64::from) {
+            let [heavy, light] = [heavy, light].map(|track| track.evaluate(after(millis)));
+            let off = (heavy.value - light.value).abs() + (heavy.velocity - light.velocity).abs();
+            assert!(off < 1e-9, "{ratio} at {millis}: {heavy:?} {light:?}");
+        }
+    }
+}
+
+/// A curve that goes on from a motion leaves at its velocity and arrives with none, whatever slopes its ends
+/// have; what it takes over widens its extent by what it throws the value and no more.
+#[test]
+fn a_curve_that_goes_on_leaves_at_the_velocity_it_took_and_lands_at_rest() {
+    let steep = CubicBezier::try_new(0.3, 0.6, 0.7, 0.4).expect("a curve");
+    let length = Duration::from_millis(400);
+    let going_on = |velocity, to| {
+        let from = TrackSample {
+            value: 10.0,
+            velocity,
+        };
+        CubicBezierTrack::try_continuing_from(steep, START, length, from, to)
+    };
+    for velocity in [300.0, -300.0, 0.0] {
+        let track = going_on(velocity, 90.0).expect("a track");
+        let first = track.evaluate(START).velocity;
+        assert!((first - velocity).abs() < 1e-9, "{first}");
+        let last = track.evaluate(after(399.999)).velocity;
+        assert!(last.abs() < 0.01, "{last} as it lands from {velocity}");
+        // Its own slopes are 2 at both ends: 400 a second it does not leave at, and 160 of its way that it
+        // does not land with.
+        let most = 4.0 / 27.0 * ((velocity - 400.0_f64).abs() * 0.4 + 160.0);
+        let (least, greatest) = track.extent();
+        assert!(least >= 10.0 - most - 1e-9, "{least} from {velocity}");
+        assert!(greatest <= 90.0 + most + 1e-9, "{greatest} from {velocity}");
+    }
+    // Thrown up from where it returns to: a third of the way there, by 4/27 of what the velocity covers.
+    let (least, greatest) = going_on(300.0, 10.0).expect("a track").extent();
+    assert_eq!(least, 10.0);
+    assert!((greatest - 10.0 - 120.0 * 4.0 / 27.0).abs() < 1e-9);
+
+    assert_eq!(going_on(f64::NAN, 90.0), Err(TrackError::NonFinite));
+    assert_eq!(going_on(0.0, f64::NAN), Err(TrackError::NonFinite));
+}
+
+/// A motion scaled is every value and velocity times the factor, one that took a velocity over included.
+#[test]
+fn a_curve_that_goes_on_is_scaled_whole() {
+    let steep = CubicBezier::try_new(0.3, 0.6, 0.7, 0.4).expect("a curve");
+    let from = TrackSample {
+        value: 10.0,
+        velocity: -300.0,
+    };
+    let length = Duration::from_millis(400);
+    let track = CubicBezierTrack::try_continuing_from(steep, START, length, from, 90.0);
+    let track = MotionTrack::from(track.expect("a track"));
+    let scaled = track.try_scaled(-2.5, 0.5).expect("a track");
+    for millis in (0..=400).step_by(20).map(f64::from) {
+        let [was, is] = [track, scaled].map(|track| track.evaluate(after(millis)));
+        let off = (is.value + 2.5 * was.value).abs() + (is.velocity + 2.5 * was.velocity).abs();
+        assert!(off < 1e-9, "at {millis}: {is:?} of {was:?}");
+    }
+    let spring = spring_track(springs()[0].1, from, 90.0, 0.5);
+    let quarter = Duration::from_millis(250);
+    let round = RepeatTrack::try_new(START, quarter * 4, 10.0, 90.0).expect("a round");
+    let steps = NonZeroU32::new(5).expect("five");
+    let round = round.advanced(quarter).advanced(quarter);
+    assert_eq!(
+        round.evaluate(START).value,
+        50.0,
+        "each goes on from the last"
+    );
+    for track in [spring.into(), round.into(), round.stepped(steps).into()] {
+        let track: MotionTrack = track;
+        let scaled = track.try_scaled(3.0, 1.5).expect("a track");
+        for millis in (0..=400).step_by(20).map(f64::from) {
+            let [was, is] = [track, scaled].map(|track| track.evaluate(after(millis)));
+            let off = (is.value - 3.0 * was.value).abs() + (is.velocity - 3.0 * was.velocity).abs();
+            assert!(off < 1e-9, "at {millis}: {is:?} of {was:?}");
+        }
+    }
+    for factor in [f64::NAN, f64::INFINITY, 1e307] {
+        assert_eq!(track.try_scaled(factor, 0.5), Err(TrackError::NonFinite));
+    }
+}
+
+/// Each number is held to its own bound: one bad among good ones is refused.
+#[test]
+fn a_track_refuses_each_number_that_is_none() {
+    let (bad, second) = (f64::INFINITY, Duration::from_secs(1));
+    for at in 0..4 {
+        let mut controls = [0.5; 4];
+        controls[at] = bad;
+        let [x1, y1, x2, y2] = controls;
+        let curve = CubicBezier::try_new(x1, y1, x2, y2);
+        assert_eq!(curve, Err(TrackError::NonFinite), "{controls:?}");
+    }
+    let outside = CubicBezier::try_new(0.5, 0.0, 1.1, 1.0);
+    assert_eq!(outside, Err(TrackError::CurveControls));
+    assert_eq!(
+        CubicBezier::EASE.ease(f64::NAN),
+        CubicBezier::EASE.ease(0.0)
+    );
+
+    let spring = Spring::try_new(1.0, 100.0, 20.0).expect("a spring");
+    let huge = f64::MAX;
+    for (from, to) in [(bad, 0.0), (0.0, bad), (-huge, huge)] {
+        let curve = CubicBezierTrack::try_new(CubicBezier::EASE, START, second, from, to);
+        assert_eq!(curve, Err(TrackError::NonFinite), "{from} to {to}");
+        let round = RepeatTrack::try_new(START, second, from, to);
+        assert_eq!(round, Err(TrackError::NonFinite), "{from} to {to}");
+    }
+    for (from, to) in [(bad, 0.0), (0.0, bad)] {
+        let spring = SpringTrack::try_new(spring, START, from, to, 0.5);
+        assert_eq!(spring, Err(TrackError::NonFinite), "{from} to {to}");
+    }
+    let never = SpringTrack::try_new(spring, START, 0.0, 1.0, bad);
+    assert_eq!(never, Err(TrackError::RestDistance));
+    assert_eq!(
+        Spring::try_new(1.0, bad, 20.0),
+        Err(TrackError::SpringParameters)
+    );
+
+    let late = TrackTime::from_nanos(u64::MAX - 5);
+    let curve = CubicBezierTrack::try_new(CubicBezier::EASE, late, second, 0.0, 1.0);
+    assert_eq!(curve, Err(TrackError::NeverRests));
+    let fast = TrackSample {
+        value: 0.0,
+        velocity: 1e307,
+    };
+    let long = Duration::from_secs(100);
+    let thrown = CubicBezierTrack::try_continuing_from(CubicBezier::EASE, START, long, fast, 1.0);
+    assert_eq!(thrown, Err(TrackError::NonFinite));
+}
+
+/// A blur rests when its deviation does, and a time is counted from the clock's epoch up to the end of the
+/// timeline.
+#[test]
+fn a_blur_rests_with_its_deviation() {
+    let length = Duration::from_millis(200);
+    let sigma = CubicBezierTrack::try_new(CubicBezier::EASE, START, length, 4.0, 0.0);
+    let blur = BlurTrack::new(sigma.expect("a track").into());
+    assert_eq!(blur.settles_at(), after(200.0));
+
+    let late = TrackTime::since_epoch(Duration::from_millis(205));
+    assert_eq!(late, after(200.0));
+    assert_eq!(TrackTime::since_epoch(Duration::MAX).as_nanos(), u64::MAX);
+}
+
+/// Rounds longer than a second go so much slower.
+#[test]
+fn a_round_moves_as_fast_as_its_way_over_its_period() {
+    let round = RepeatTrack::try_new(START, Duration::from_secs(4), 10.0, 90.0).expect("a round");
+    let at = round.evaluate(after(1_000.0));
+    assert_eq!((at.value, at.velocity), (30.0, 20.0));
+}
+
+/// Where both coordinates of a curve stand still at an end, a control point on the end point, the speed there
+/// is that of the values beside it.
+#[test]
+fn the_velocity_of_a_curve_that_starts_or_ends_on_its_control_point() {
+    let second = Duration::from_secs(1);
+    let velocity = |[x1, y1, x2, y2]: [f64; 4], millis| {
+        let curve = CubicBezier::try_new(x1, y1, x2, y2).expect("a curve");
+        let track = CubicBezierTrack::try_new(curve, START, second, 0.0, 1.0).expect("a track");
+        track.evaluate(after(millis)).velocity
+    };
+    let start = velocity([0.0, 0.0, 1.0, 0.5], 0.0);
+    assert!((start - 0.5).abs() < 1e-6, "{start}");
+    let start = velocity([0.0, 0.0, 0.5, 1.0], 0.0);
+    assert!((start - 2.0).abs() < 1e-6, "{start}");
+    let end = velocity([0.0, 0.5, 1.0, 1.0], 999.999_999);
+    assert!((end - 0.5).abs() < 1e-3, "{end}");
+}
+
+/// The extent of a curve is what it reaches and no more, before its start and past its end.
+#[test]
+fn the_extent_of_a_curve_is_what_it_reaches() {
+    let second = Duration::from_secs(1);
+    for [y1, y2] in [[-0.6, 1.8], [1.7, 0.6], [0.3, -0.9], [0.2, 0.9], [2.0, 2.0]] {
+        let curve = CubicBezier::try_new(0.3, y1, 0.7, y2).expect("a curve");
+        let track = CubicBezierTrack::try_new(curve, START, second, 0.0, 100.0).expect("a track");
+        let values = (0..=1000).map(|millis| track.evaluate(after(f64::from(millis))).value);
+        let (least, greatest) = values.fold((0.0_f64, 100.0_f64), |(least, greatest), value| {
+            (least.min(value), greatest.max(value))
+        });
+        let extent = track.extent();
+        let off = (extent.0 - least).abs().max((extent.1 - greatest).abs());
+        assert!(off < 0.01, "{y1}, {y2}: {extent:?} for {least}..{greatest}");
+    }
+}
+
+/// The velocity a cubic answers is the rate its value changes at, also for one that took a velocity over
+/// and whose curve ends steeply.
+#[test]
+fn the_velocity_of_a_cubic_is_the_rate_of_its_value() {
+    let steep = CubicBezier::try_new(0.3, 0.6, 0.7, 0.4).expect("a curve");
+    let from = TrackSample {
+        value: 10.0,
+        velocity: 300.0,
+    };
+    let track =
+        CubicBezierTrack::try_continuing_from(steep, START, Duration::from_millis(400), from, 90.0)
+            .expect("a track");
+    let step = 0.01;
+    for millis in (5..396).step_by(10).map(f64::from) {
+        let [before, at, next] = [-step, 0.0, step].map(|off| track.evaluate(after(millis + off)));
+        let rate = (next.value - before.value) / (2.0 * step / 1000.0);
+        assert!(
+            (at.velocity - rate).abs() < 0.1,
+            "at {millis} ms: {} where the value changes by {rate} a second",
+            at.velocity
+        );
     }
 }
 
@@ -1003,6 +1231,52 @@ mod mesh {
         }
     }
 
+    /// It moves while any run does, one that came to rest beside it or not.
+    #[test]
+    fn a_mesh_moves_while_one_of_its_runs_does() {
+        let to = |x| mesh(Color::RED, Point::new(x, 0.5));
+        let quick = CubicBezierTrack::try_new(CubicBezier::EASE, after(0), SECOND / 4, 1.0, 0.0);
+        let track = MeshTrack::still(to(0.2))
+            .try_sent(to(0.4), after(0), quick.expect("a fade"))
+            .and_then(|track| track.try_sent(to(0.8), after(100), fade(after(100))))
+            .expect("one grid");
+        assert!(track.moves_between(after(150), after(200)));
+        assert!(track.moves_between(after(600), after(700)));
+        assert!(!track.moves_between(after(1_100), after(1_200)));
+        assert!(!track.is_still() && MeshTrack::still(to(0.2)).is_still());
+    }
+
+    /// Each point is bent by its own curve and not by that of the point its column and row name swapped.
+    #[test]
+    fn a_side_of_a_mesh_starts_from_the_curve_it_had() {
+        let smooth = mesh(Color::RED, Point::new(0.3, 0.6));
+        let side = 5;
+        let own = MeshHandles {
+            left: Offset::new(-0.1, 0.05),
+            top: Offset::new(0.0, -0.2),
+            right: Offset::new(0.1, 0.0),
+            bottom: Offset::new(0.05, 0.2),
+        };
+        let points = smooth.points().iter().enumerate();
+        let points = points.map(|(index, point)| MeshPoint {
+            handles: (index == side).then_some(own),
+            ..*point
+        });
+        let bent = MeshGradient::try_new(3, points).expect("three rows of three");
+        let track = MeshTrack::still(smooth.clone())
+            .try_sent(bent, after(0), fade(after(0)))
+            .expect("one grid");
+        let (had, has) = (smooth.handles(2, 1), track.mesh_at(after(0)).handles(2, 1));
+        for (had, has) in [
+            (had.left, has.left),
+            (had.top, has.top),
+            (had.right, has.right),
+            (had.bottom, has.bottom),
+        ] {
+            assert!((had - has).distance() < 1e-9, "{had:?} {has:?}");
+        }
+    }
+
     /// What is left of an earlier run ends with the new one, or sooner where it would have, and a mesh
     /// that is sent elsewhere each frame costs no more for it.
     #[test]
@@ -1019,6 +1293,8 @@ mod mesh {
         let quick = sent(&slow, 0.2, 1_000, 100);
         assert_eq!(quick.settles_at(), after(1_100));
         assert_eq!(quick.mesh_at(after(1_100)), to(0.2));
+        let last = middle(&quick, after(1_099)).x - 0.2;
+        assert!(last.abs() < 1e-3, "it comes to rest softly: {last}");
 
         let quick = sent(&MeshTrack::still(to(0.0)), 1.0, 0, 200);
         let slow = sent(&quick, 1.2, 100, 5_000);
@@ -1178,6 +1454,12 @@ mod mesh {
             still.try_sent(moved(), after(0), back),
             Err(TrackError::Fade)
         );
+        let short = CubicBezierTrack::try_new(CubicBezier::LINEAR, after(0), SECOND, 1.0, 0.5)
+            .expect("a second");
+        assert_eq!(
+            still.try_sent(moved(), after(0), short),
+            Err(TrackError::Fade)
+        );
     }
 }
 
@@ -1266,6 +1548,22 @@ mod lens {
         assert_eq!(track.mix_at(after(1_000)), LensMix::from(stated));
         let curve = track.mix_at(after(1)).over(pane()).parts().curve;
         assert_eq!(curve, CornerCurve::Circular, "at once");
+
+        let near = |angle| GlassLens::new(4.0).light(lit(angle, 1.0, 1.0));
+        let ahead = LensTrack::still(near(0.25))
+            .try_sent(near(0.75), after(0), fade(0))
+            .expect("a run");
+        let angle = ahead
+            .mix_at(after(500))
+            .over(pane())
+            .parts()
+            .light
+            .parts()
+            .0;
+        assert!(
+            (angle - 0.5).abs() < 1e-9,
+            "a small turn is the short way: {angle}"
+        );
 
         let between = LensMix::from(plain).lerp_to(&LensMix::from(stated), 0.5);
         let mut shown = numbers(&LensTrack::still(between), 0);
@@ -1396,6 +1694,19 @@ mod lens {
         let wide = Corners::all(Radius::elliptical(f64::INFINITY, 10.0));
         let corner = over(GlassLens::with_corners(wide)).corners.top_left;
         assert!(corner.x > 1e9 && corner.y == 10.0, "{corner:?}");
+        let tall = Corners::all(Radius::elliptical(10.0, f64::INFINITY));
+        let corner = over(GlassLens::with_corners(tall)).corners.top_left;
+        assert!(corner.x == 10.0 && corner.y > 1e9, "{corner:?}");
+
+        let [top_left, top_right, bottom_right, bottom_left] =
+            [1.0, 2.0, 3.0, 4.0].map(Radius::circular);
+        let each = Corners {
+            top_left,
+            top_right,
+            bottom_right,
+            bottom_left,
+        };
+        assert_eq!(over(GlassLens::with_corners(each)).corners, each);
     }
 }
 
@@ -1405,7 +1716,7 @@ mod decoration {
 
     use flui_foundation::geometry::{DevicePixelRatio, Offset, Rect};
     use flui_layer::{
-        CubicBezier, CubicBezierTrack, DecorationMotionLayer, DecorationTrack, RepeatTrack,
+        CubicBezier, CubicBezierTrack, DecorationTrack, PictureMotionLayer, RepeatTrack,
         TrackError, TrackTime,
     };
     use flui_painting::BoxShape;
@@ -1492,6 +1803,39 @@ mod decoration {
             .expect("a fade");
         assert_eq!(format!("{late:?}").matches("Run {").count(), 1);
         assert_eq!(late.decoration_at(after(9_000)), rounded(10.0));
+    }
+
+    /// A decoration that would switch something on the way is reached from a picture that stands: neither a
+    /// motion without end nor runs under way go on beneath it.
+    #[test]
+    fn a_decoration_of_another_kind_is_reached_from_one_that_stands() {
+        let linear = CubicBezier::LINEAR;
+        let round = || rounded(50.0).set_shape(BoxShape::Circle);
+        let runs = |track: &DecorationTrack| format!("{track:?}").matches("Run {").count();
+        let sent = |track: &DecorationTrack, to, at| {
+            track
+                .try_sent(to, after(at), fade(after(at), linear))
+                .expect("a fade")
+        };
+        let still = DecorationTrack::still(rounded(10.0));
+        assert_eq!(
+            runs(&sent(&sent(&still, rounded(50.0), 0), rounded(5.0), 500)),
+            2
+        );
+        // The runs under way alone are of another kind, then what they started from alone.
+        assert_eq!(runs(&sent(&sent(&still, round(), 0), rounded(5.0), 500)), 1);
+        assert_eq!(runs(&sent(&sent(&still, round(), 0), round(), 500)), 1);
+
+        let rounds = RepeatTrack::try_new(after(0), SECOND, 0.0, 1.0).expect("a second");
+        let endless = DecorationTrack::repeating(rounded(10.0), round(), rounds);
+        let stands = |track: &DecorationTrack| !format!("{track:?}").contains("Endless {");
+        assert!(stands(&sent(&endless, rounded(5.0), 500)));
+        assert!(stands(&sent(&endless, round(), 500)));
+        let endless = DecorationTrack::repeating(rounded(10.0), rounded(20.0), rounds);
+        assert!(
+            !stands(&sent(&endless, rounded(5.0), 500)),
+            "one kind goes on"
+        );
     }
 
     #[test]
@@ -1719,7 +2063,7 @@ mod decoration {
                         sent.try_sent(all[third].clone(), after(300), fade(after(300), line))
                     })
                     .expect("fades");
-                let layer = DecorationMotionLayer::new(track, rect, ratio);
+                let layer = PictureMotionLayer::decoration(track, rect, ratio);
                 let reach = layer.reach();
                 for at in (0..1_400).step_by(25) {
                     let Some(drawn) = layer.picture_at(after(at)).bounds() else {
@@ -1730,5 +2074,452 @@ mod decoration {
                 }
             }
         }
+    }
+}
+
+mod lines {
+    use std::f64::consts::TAU;
+    use std::time::Duration;
+
+    use flui_foundation::geometry::{Offset, Point, Rect};
+    use flui_layer::{
+        CubicBezier, LineFigure, LineTrack, LitLine, LitPart, PhaseKeys, PhaseLeg,
+        PictureMotionLayer, RepeatTrack, TrackError, TrackTime,
+    };
+    use flui_painting::DrawOp;
+    use flui_painting::styling::Color;
+
+    fn keys(start: f64, legs: impl IntoIterator<Item = PhaseLeg>) -> PhaseKeys {
+        PhaseKeys::try_new(start, legs).expect("keys")
+    }
+
+    fn constant(value: f64) -> PhaseKeys {
+        PhaseKeys::try_constant(value).expect("finite")
+    }
+
+    fn phases() -> impl Iterator<Item = f64> {
+        (0..=1000).map(|step| f64::from(step) / 1000.0)
+    }
+
+    /// Each leg goes by its curve, a rest stays to the last bit, and a jump shows the value after it.
+    #[test]
+    fn keys_go_by_the_curve_of_each_leg() {
+        let ease = CubicBezier::try_new(0.05, 0.7, 0.1, 1.0).expect("a curve");
+        let value = keys(
+            0.3,
+            [
+                PhaseLeg::to(0.25, 2.3, ease),
+                PhaseLeg::rest(0.5),
+                PhaseLeg::to(0.5, -1.0, ease),
+                PhaseLeg::to(0.75, 1.0, CubicBezier::LINEAR),
+            ],
+        );
+        for phase in phases() {
+            let wanted = match phase {
+                0.0..0.25 => 0.3 + 2.0 * ease.ease(phase / 0.25).value,
+                0.25..0.5 => 2.3,
+                0.5..0.75 => -1.0 + 2.0 * (phase - 0.5) / 0.25,
+                _ => 1.0,
+            };
+            let found = value.value_at(phase);
+            assert!((found - wanted).abs() < 1e-9, "{phase}: {found} {wanted}");
+        }
+        assert_eq!(value.value_at(0.4), 2.3);
+        assert_eq!(value.value_at(0.5), -1.0);
+        assert_eq!((value.value_at(-1.0), value.value_at(2.0)), (0.3, 1.0));
+        assert_eq!(value.value_at(f64::NAN), 0.3);
+    }
+
+    /// Past the last key its value stays, and an even motion goes on from there, also where the curve that led
+    /// to it ends at speed.
+    #[test]
+    fn keys_that_end_early_rest_at_the_last_value() {
+        let steep = CubicBezier::try_new(0.3, 0.2, 0.7, 0.4).expect("a curve");
+        let value = keys(0.0, [PhaseLeg::to(0.5, 8.0, steep)]);
+        assert_eq!(value.value_at(0.75), 8.0);
+        let sum = value.try_with_even(4.0).expect("finite");
+        assert!((sum.value_at(0.75) - 11.0).abs() < 1e-9);
+        // The shift of a line is read at the phase of its parts.
+        let level = LineFigure::Level {
+            y: 0.0,
+            from: 0.0,
+            to: 1.0,
+        };
+        let part = LitPart::new(constant(0.0), constant(0.25));
+        let line = LitLine::try_new(level, 1.0, Color::RED, [part]).expect("a line");
+        let line = line.shifted(constant(0.0).try_with_even(1.0).expect("finite"));
+        assert_eq!(line.lit_at(0.5).collect::<Vec<_>>(), [(0.5, 0.75)]);
+    }
+
+    /// An even motion added is the sum of both at every phase, also where it takes back what a leg gains and
+    /// past the last key.
+    #[test]
+    fn an_even_motion_added_to_keys_is_their_sum() {
+        let ease = CubicBezier::try_new(0.05, 0.7, 0.1, 1.0).expect("a curve");
+        let jerks = keys(
+            0.0,
+            [
+                PhaseLeg::to(0.2, 0.25, ease),
+                PhaseLeg::rest(0.5),
+                PhaseLeg::to(0.7, 0.5, ease),
+            ],
+        );
+        for total in [3.0, -1.25, 0.0] {
+            let sum = jerks.try_with_even(total).expect("finite");
+            for phase in phases() {
+                let wanted = jerks.value_at(phase) + total * phase;
+                let found = sum.value_at(phase);
+                assert!(
+                    (found - wanted).abs() < 1e-9,
+                    "{total} at {phase}: {found} {wanted}"
+                );
+            }
+        }
+        let even = constant(1.0).try_with_even(2.0).expect("finite");
+        assert!((even.value_at(0.25) - 1.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn keys_out_of_order_and_lines_of_no_size_are_refused() {
+        let line = CubicBezier::LINEAR;
+        for until in [[0.5, 0.4], [0.5, 1.1], [-0.1, 0.5], [f64::NAN, 1.0]] {
+            let legs = until.map(|until| PhaseLeg::to(until, 1.0, line));
+            assert_eq!(
+                PhaseKeys::try_new(0.0, legs),
+                Err(TrackError::Keys),
+                "{until:?}"
+            );
+        }
+        let many = |count: u32| PhaseKeys::try_new(0.0, (0..count).map(|_| PhaseLeg::rest(1.0)));
+        assert!(many(16).is_ok());
+        assert_eq!(many(17), Err(TrackError::Keys));
+        let endless = PhaseLeg::to(1.0, f64::INFINITY, line);
+        assert_eq!(
+            PhaseKeys::try_new(0.0, [endless]),
+            Err(TrackError::NonFinite)
+        );
+        assert_eq!(
+            PhaseKeys::try_constant(f64::NAN),
+            Err(TrackError::NonFinite)
+        );
+        assert_eq!(
+            constant(1.0).try_with_even(f64::INFINITY),
+            Err(TrackError::NonFinite)
+        );
+
+        let part = || LitPart::new(constant(0.0), constant(1.0));
+        let level = |to: f64| LineFigure::Level {
+            y: 0.0,
+            from: 5.0,
+            to,
+        };
+        let of = |figure, width, parts: usize| {
+            LitLine::try_new(figure, width, Color::RED, (0..parts).map(|_| part())).map(drop)
+        };
+        assert_eq!(of(level(9.0), 4.0, 2), Ok(()));
+        assert_eq!(
+            of(level(5.5), 0.5, 1),
+            Ok(()),
+            "a hairline, and a short one"
+        );
+        for (figure, width, parts) in [
+            (level(5.0), 4.0, 1),
+            (level(9.0), 0.0, 1),
+            (level(9.0), 4.0, 0),
+            (level(9.0), 4.0, 3),
+        ] {
+            assert_eq!(of(figure, width, parts), Err(TrackError::Line));
+        }
+        let circle = |x, radius, angle| LineFigure::Circle {
+            center: Point::new(x, 0.0),
+            radius,
+            angle,
+        };
+        let below = LineFigure::Level {
+            y: f64::NAN,
+            from: 0.0,
+            to: 9.0,
+        };
+        for (figure, width) in [
+            (level(f64::NAN), 4.0),
+            (level(9.0), f64::INFINITY),
+            (below, 4.0),
+            (circle(f64::NAN, 9.0, 0.0), 4.0),
+            (circle(0.0, f64::INFINITY, 0.0), 4.0),
+            (circle(0.0, 9.0, f64::NAN), 4.0),
+        ] {
+            assert_eq!(of(figure, width, 1), Err(TrackError::NonFinite));
+        }
+    }
+
+    /// The rest of a line leaves a gap at both sides of each part, no wider than the part, whatever the order of
+    /// the parts.
+    #[test]
+    fn the_rest_of_a_line_leaves_gaps_beside_its_parts() {
+        let unlit = |one, other| LitLine::unlit([one, other], 0.125).collect::<Vec<_>>();
+        let none = (0.0, 0.0);
+        assert_eq!(unlit(none, none), [(0.0, 1.0)]);
+        assert_eq!(unlit((0.25, 0.5), none), [(0.0, 0.125), (0.625, 1.0)]);
+        let both = [(0.0, 0.0625), (0.4375, 0.5625)];
+        assert_eq!(unlit((0.6875, 1.0), (0.1875, 0.3125)), both);
+        assert_eq!(unlit((0.1875, 0.3125), (0.6875, 1.0)), both);
+        assert_eq!(unlit((0.5, 0.5), none), [(0.0, 1.0)]);
+        // A gap is no wider than the part it is beside.
+        assert_eq!(unlit((0.5, 0.5625), none), [(0.0, 0.4375), (0.625, 1.0)]);
+        assert_eq!(unlit((0.0, 1.0), none), []);
+    }
+
+    /// Read at each tick of an indicator, on the thread that draws.
+    #[test]
+    fn the_rest_of_a_line_asks_the_heap_for_nothing() {
+        use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
+        assert!(CountingAllocator::is_installed());
+        let (heap, pieces) = HeapCounts::during(|| {
+            LitLine::unlit([(0.5, 0.75), (0.0, 0.25)], 0.05)
+                .map(|(from, to)| to - from)
+                .sum::<f64>()
+        });
+        assert!((pieces - 0.35).abs() < 1e-12, "{pieces}");
+        assert_eq!(heap.allocations, 0, "{heap:?}");
+    }
+
+    /// A circle's part is at most once round, a level line's is cut to it, and one that runs backward is not shown.
+    #[test]
+    fn the_parts_of_a_line_keep_to_it() {
+        let lit = |figure, start: f64, end: f64, shift: f64| {
+            let part = LitPart::new(constant(start), constant(end));
+            let line = LitLine::try_new(figure, 4.0, Color::RED, [part]).expect("a line");
+            line.shifted(constant(shift))
+                .lit_at(0.5)
+                .collect::<Vec<_>>()
+        };
+        let level = LineFigure::Level {
+            y: 0.0,
+            from: 0.0,
+            to: 9.0,
+        };
+        let circle = LineFigure::Circle {
+            center: Point::ZERO,
+            radius: 9.0,
+            angle: 0.0,
+        };
+        assert_eq!(lit(level, 0.5, 1.5, 0.25), [(0.75, 1.0)]);
+        assert_eq!(lit(level, 0.5, 0.75, 1.0), []);
+        assert_eq!(lit(circle, 0.5, 0.75, 1.0), [(1.5, 1.75)]);
+        assert_eq!(lit(circle, 0.5, 2.0, 0.0), [(0.5, 1.5)]);
+        assert_eq!(lit(circle, 0.5, 0.25, 0.0), []);
+    }
+
+    /// The pieces drawn, in order: the rest with its gaps, then the parts lit, from either end and where the
+    /// layer stands; and a round goes over into the next without a step.
+    #[test]
+    fn a_line_is_drawn_as_its_rest_and_its_parts() {
+        let start = TrackTime::from_nanos(0);
+        let round = RepeatTrack::try_new(start, Duration::from_secs(1), 0.0, 1.0).expect("a round");
+        let level = |from, to| LineFigure::Level { y: 2.0, from, to };
+        let line = |figure, parts: Vec<LitPart>| {
+            LitLine::try_new(figure, 4.0, Color::RED, parts).expect("a line")
+        };
+        let still = |from, to| LitPart::new(constant(from), constant(to));
+        let rows = [
+            (
+                level(0.0, 100.0),
+                [
+                    (0.0, 15.0),
+                    (30.0, 55.0),
+                    (80.0, 100.0),
+                    (60.0, 75.0),
+                    (20.0, 25.0),
+                ],
+            ),
+            (
+                level(100.0, 0.0),
+                [
+                    (85.0, 100.0),
+                    (45.0, 70.0),
+                    (0.0, 20.0),
+                    (25.0, 40.0),
+                    (75.0, 80.0),
+                ],
+            ),
+        ];
+        for (figure, wanted) in rows {
+            let line = line(figure, vec![still(0.6, 0.75), still(0.2, 0.25)]);
+            let line = line.try_with_rest(Color::BLUE, 5.0).expect("a rest");
+            let layer = PictureMotionLayer::line(LineTrack::new(line, round))
+                .translated(Offset::new(7.0, 9.0));
+            let picture = layer.picture_at(start);
+            let drawn: Vec<_> = picture
+                .iter()
+                .map(|command| match command.op {
+                    DrawOp::RRect { rrect, paint } => {
+                        let bar = *command.payload(*rrect);
+                        assert_eq!(bar.top_left.x, 2.0, "its ends are round");
+                        (bar.rect, paint.color)
+                    }
+                    _ => panic!("a level line is bars: {command:?}"),
+                })
+                .collect();
+            let wanted = wanted.iter().enumerate().map(|(at, (from, to))| {
+                let color = if at < 3 { Color::BLUE } else { Color::RED };
+                (Rect::from_ltwh(7.0 + from, 9.0, to - from, 4.0), color)
+            });
+            assert_eq!(drawn.len(), 5, "{figure:?}");
+            for ((rect, color), (wanted, tint)) in drawn.into_iter().zip(wanted) {
+                let off = [rect.left() - wanted.left(), rect.right() - wanted.right()];
+                assert!(
+                    off.iter().all(|off| off.abs() < 1e-9),
+                    "{figure:?}: {rect:?} {wanted:?}"
+                );
+                assert_eq!((rect.top(), rect.bottom(), color), (9.0, 13.0, tint));
+            }
+        }
+        let gap = |figure, gap| {
+            let line = line(figure, vec![still(0.0, 1.0)]);
+            line.try_with_rest(Color::BLUE, gap).map(drop)
+        };
+        assert_eq!(gap(level(0.0, 9.0), 0.0), Ok(()));
+        assert_eq!(gap(level(0.0, 9.0), -1.0), Err(TrackError::Line));
+        assert_eq!(gap(level(0.0, 9.0), f64::NAN), Err(TrackError::NonFinite));
+        let circle = LineFigure::Circle {
+            center: Point::new(20.0, 20.0),
+            radius: 18.0,
+            angle: 0.0,
+        };
+        assert_eq!(gap(circle, 1.0), Err(TrackError::Line));
+
+        let turned = LineFigure::Circle {
+            center: Point::new(20.0, 30.0),
+            radius: 18.0,
+            angle: 0.5,
+        };
+        let part = line(turned, vec![still(0.25, 0.75)]);
+        let layer =
+            PictureMotionLayer::line(LineTrack::new(part, round)).translated(Offset::new(7.0, 9.0));
+        let picture = layer.picture_at(start);
+        let ops: Vec<_> = picture.iter().map(|command| command.op).collect();
+        let [
+            DrawOp::Arc {
+                rect,
+                start_angle,
+                sweep_angle,
+                use_center,
+                ..
+            },
+        ] = ops[..]
+        else {
+            panic!("a part of a circle is an arc: {ops:?}");
+        };
+        assert_eq!(*rect, Rect::from_ltwh(9.0, 21.0, 36.0, 36.0));
+        let (from, sweep) = (0.5 + TAU / 4.0, TAU / 2.0);
+        assert!((start_angle - from).abs() < 1e-9 && (sweep_angle - sweep).abs() < 1e-9);
+        assert!(!use_center, "an arc and no sector");
+
+        let turn = constant(0.0).try_with_even(2.0).expect("finite");
+        let line = line(circle, vec![still(0.0, 0.25)]).shifted(turn);
+        let layer = PictureMotionLayer::line(LineTrack::new(line, round));
+        let angle_at = |nanos| {
+            let picture = layer.picture_at(TrackTime::from_nanos(nanos));
+            let command = picture.iter().next().expect("an arc");
+            let DrawOp::Arc {
+                start_angle,
+                sweep_angle,
+                ..
+            } = command.op
+            else {
+                panic!("a circle is an arc");
+            };
+            assert!((sweep_angle - TAU / 4.0).abs() < 1e-9);
+            *start_angle
+        };
+        let (last, first) = (angle_at(999_999_999), angle_at(1_000_000_000));
+        let step = (first - last).rem_euclid(TAU);
+        assert!(step < 1e-6, "{last} goes on as {first}");
+    }
+
+    /// The layer draws within its reach at every time of a round, wherever it stands, right to left too, and moves
+    /// where the parts do and not while they rest.
+    #[test]
+    fn a_moving_line_is_drawn_within_its_reach() {
+        let head = keys(
+            0.0,
+            [
+                PhaseLeg::to(0.5, 1.0, CubicBezier::EASE),
+                PhaseLeg::rest(0.75),
+            ],
+        );
+        let tail = keys(
+            0.0,
+            [
+                PhaseLeg::rest(0.25),
+                PhaseLeg::to(0.5, 1.0, CubicBezier::EASE),
+            ],
+        );
+        let start = TrackTime::from_nanos(0);
+        let round = RepeatTrack::try_new(start, Duration::from_secs(1), 0.0, 1.0).expect("a round");
+        let after = |millis| start.saturating_add(Duration::from_millis(millis));
+        let turn = constant(0.0).try_with_even(1.0).expect("finite");
+        for figure in [
+            LineFigure::Level {
+                y: 2.0,
+                from: 0.0,
+                to: 100.0,
+            },
+            LineFigure::Level {
+                y: 2.0,
+                from: 100.0,
+                to: 0.0,
+            },
+            LineFigure::Circle {
+                center: Point::new(20.0, 20.0),
+                radius: 18.0,
+                angle: -TAU / 4.0,
+            },
+        ] {
+            let part = LitPart::new(tail.clone(), head.clone());
+            let line = LitLine::try_new(figure, 4.0, Color::RED, [part]).expect("a line");
+            let is_level = matches!(figure, LineFigure::Level { .. });
+            let line = if is_level {
+                line
+            } else {
+                line.shifted(turn.clone())
+            };
+            let layer = PictureMotionLayer::line(LineTrack::new(line, round))
+                .translated(Offset::new(7.0, 9.0));
+            let reach = layer.reach();
+            for at in (0..1000).step_by(10) {
+                if let Some(drawn) = layer.picture_at(after(at)).bounds() {
+                    assert_eq!(reach.union(&drawn), reach, "{figure:?} at {at}: {drawn:?}");
+                }
+            }
+            // And no wider than the whole line: a tick would repaint what never moves.
+            let whole = if is_level {
+                Rect::from_ltwh(7.0, 9.0, 100.0, 4.0)
+            } else {
+                Rect::from_ltwh(7.0, 9.0, 40.0, 40.0)
+            };
+            assert_eq!(reach, whole, "{figure:?}");
+            assert!(layer.moves_between(after(100), after(200)));
+            assert!(!layer.moves_between(after(100), after(1100)));
+            assert!(!layer.moves_between(after(800), after(900)));
+            assert_eq!(layer.settles_at(), TrackTime::REST);
+        }
+        // Right to left, the head is at the left.
+        let figure = LineFigure::Level {
+            y: 2.0,
+            from: 100.0,
+            to: 0.0,
+        };
+        let line = LitLine::try_new(
+            figure,
+            4.0,
+            Color::RED,
+            [LitPart::new(constant(0.25), constant(0.5))],
+        );
+        let layer = PictureMotionLayer::line(LineTrack::new(line.expect("a line"), round));
+        assert_eq!(
+            layer.picture_at(start).bounds(),
+            Some(Rect::from_ltwh(50.0, 0.0, 25.0, 4.0))
+        );
     }
 }

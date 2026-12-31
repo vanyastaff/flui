@@ -1,0 +1,16 @@
+name: flui_text_corpus
+description: Writes ../text_lines.json, how Flutter breaks and places each text in ../texts.json.
+publish_to: none
+version: 0.0.0
+
+environment:
+  sdk: ^3.14.0
+  flutter: 3.50.4
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter

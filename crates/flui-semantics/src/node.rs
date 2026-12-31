@@ -358,6 +358,12 @@ impl SemanticsNode {
         self.dirty = true;
     }
 
+    /// Sets the bounding rectangle to what clips leave of the node, whose reveal rect stays.
+    pub fn set_shown_rect(&mut self, rect: Rect<f64>) {
+        self.rect = rect;
+        self.dirty = true;
+    }
+
     /// Retain the render source's unclipped logical geometry, in the node's
     /// own space, after [`Self::set_rect`].
     pub fn set_reveal_rect(&mut self, rect: Rect<f64>) {

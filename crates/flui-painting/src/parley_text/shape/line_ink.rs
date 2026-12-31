@@ -4,7 +4,7 @@
 use parley::{FontData, Glyph};
 use smallvec::SmallVec;
 
-use super::display::{FaceTraits, LABEL_GLYPHS, Placed, synthesis_of};
+use super::display::{FaceTraits, Placed, PlacedGlyphs, synthesis_of};
 use super::kept_line::KeptRun;
 use super::{ParagraphLayout, ShownLine};
 use crate::glyphs::OutlineSpans;
@@ -92,7 +92,7 @@ impl ParagraphLayout {
                 hyphen: None,
             })
         };
-        let mut placed: SmallVec<[Option<Placed>; LABEL_GLYPHS]> = SmallVec::new();
+        let mut placed: PlacedGlyphs = SmallVec::new();
         let across = shown.start - shown.line.origin().0;
         let ellipsis_at = shown.place_glyphs(across, place, &mut placed);
         let mut placed = placed.as_slice();
@@ -100,12 +100,13 @@ impl ParagraphLayout {
             let (of_run, rest) = placed.split_at(run.glyph_count());
             placed = rest;
             let glyphs = run.positioned_glyphs().zip(of_run);
+            let baseline = run.baseline();
             each(
                 &run,
                 shown.line.origin().1,
-                &mut glyphs.filter_map(|(glyph, placed)| {
-                    let placed = placed.as_ref()?;
-                    Some((placed.shown(glyph), placed.across))
+                &mut glyphs.flat_map(|(glyph, placed)| {
+                    let placed = placed.iter();
+                    placed.flat_map(move |placed| placed.shown(glyph, baseline))
                 }),
             );
         }

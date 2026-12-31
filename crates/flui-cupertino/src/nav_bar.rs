@@ -17,7 +17,7 @@ use flui_sdk::widgets::{
 use crate::bar_background::{BarBorder, bar_background, hairline_width};
 use crate::navigation_toolbar::NavigationToolbar;
 use crate::page_scaffold::ObstructingPreferredSizeView;
-use crate::{CupertinoColor, CupertinoTheme, ResolvedCupertinoTheme};
+use crate::{CupertinoColor, CupertinoColors, CupertinoTheme, ResolvedCupertinoTheme};
 
 /// The persistent height of the bar (the minimum interactive dimension).
 pub(crate) const NAV_BAR_PERSISTENT_HEIGHT: f64 = 44.0;
@@ -30,10 +30,6 @@ const NAV_BAR_EDGE_PADDING: f64 = 16.0;
 /// the persistent bar passes to its toolbar
 /// (`flutter/flutter@3.50.1 packages/flutter/lib/src/cupertino/nav_bar.dart:1849`).
 const NAV_BAR_MIDDLE_SPACING: f64 = 6.0;
-
-/// The default border color (`_kDefaultNavBarBorderColor`), the same in
-/// light and dark.
-const DEFAULT_NAV_BAR_BORDER_COLOR: Color = Color::from_argb(0x4D00_0000);
 
 /// A static iOS-style navigation bar: `leading`, `middle` and `trailing`
 /// slots on a 44-point bar with a hairline bottom border.
@@ -56,7 +52,7 @@ const DEFAULT_NAV_BAR_BORDER_COLOR: Color = Color::from_argb(0x4D00_0000);
 ///   space between `leading` and `trailing` is limited to that space. Start
 ///   and end follow the ambient `Directionality`: `leading` is on the right
 ///   in a right-to-left context.
-/// - The default border is a bottom-only line of color `0x4D000000`, one
+/// - The default border is a bottom-only line in [`CupertinoColors::SEPARATOR`], one
 ///   device pixel wide: `1 / device_pixel_ratio` logical pixels under the
 ///   ambient `MediaQuery`, one logical pixel without one.
 ///
@@ -234,7 +230,7 @@ impl StatelessView for CupertinoNavigationBar {
                 None,
                 None,
                 Some(BorderSide::new(
-                    DEFAULT_NAV_BAR_BORDER_COLOR,
+                    CupertinoColors::SEPARATOR.resolve_from(ctx),
                     hairline_width(ctx),
                     BorderStyle::Solid,
                 )),

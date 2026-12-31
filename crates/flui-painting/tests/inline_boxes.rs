@@ -339,6 +339,29 @@ fn a_line_is_as_tall_as_the_boxes_it_shows() {
     assert!(near(only_rect(&cut).bottom(), baseline(&cut)));
 }
 
+/// A line below one an ellipsis made lower keeps its baseline as far under it as its font says.
+#[test]
+fn a_line_below_a_lowered_one_stands_on_its_own_baseline() {
+    let text = || {
+        root("words that are cut before the ")
+            .with_child(measured())
+            .with_child(TextSpan::new("\nsecond"))
+    };
+    let mut cut = painter(text())
+        .with_wrap(TextWrap::NoWrap)
+        .with_overflow(TextOverflow::Ellipsis);
+    lay_out(&mut cut, &mut context(), 90.0, &[sized(10.0, 80.0)]).expect("lays out");
+    let [first, second] = &cut.line_metrics()[..] else {
+        panic!("two lines")
+    };
+    assert!(first.height < 40.0, "the box is hidden: {first:?}");
+    assert!(
+        near(second.baseline, first.height + first.baseline),
+        "{first:?}, {second:?}"
+    );
+    assert!(near(cut.height(), 2.0 * first.height), "{}", cut.height());
+}
+
 /// Each alignment puts the box where it says against the text of its span.
 #[test]
 fn every_placeholder_alignment_places_its_box_against_its_span() {

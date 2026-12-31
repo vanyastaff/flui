@@ -218,9 +218,6 @@ fn repeated_capture_resizes_and_recovers_after_invalid_geometry() {
 ///
 /// A capture of a frame refused partway, then the whole budget reserved
 /// at once.
-///
-/// Red-check: drop the drain after the capture in `render_content` and
-/// the reserve answers `Backpressure`.
 fn a_refused_capture_returns_with_its_work_retired() {
     use flui_foundation::geometry::Rect;
     use flui_layer::{BackdropFilterLayer, Layer, PictureLayer};
@@ -325,8 +322,17 @@ fn an_unwound_capture_leaves_the_next_capture_drawing() {
 /// the pair cost two instances every time. (`wgpu::Adapter` equality cannot
 /// say this: an adapter from a fresh instance compares equal.)
 ///
-/// Red-check: build the twin with `HeadlessRenderer::acquire` (a fresh
-/// instance) instead of from the first renderer's adapter.
+/// A twin built with `HeadlessRenderer::acquire` (a fresh instance) instead of from
+/// the first renderer's adapter counts two instances.
+///
+/// Red-check: drop the drain after the capture in `render_content`, and the reserve
+/// after a refused capture answers `Backpressure`.
+/// ```diff
+/// src/headless.rs
+///          // reports.
+/// -        let drained = drain(context.domain());
+/// +        let drained: Result<()> = Ok(());
+/// ```
 #[test]
 fn twin_renderers_tear_down_without_blocking() {
     // Also here, so the one headless GPU test carries both contracts: a

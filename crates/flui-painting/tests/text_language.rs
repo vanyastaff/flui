@@ -6,8 +6,8 @@ use flui_painting::parley_text::ParagraphSpec;
 use flui_painting::testing::text_context_shapings;
 use flui_painting::typography::{SharedText, TextLanguage, TextSpan, TextStyle};
 use flui_painting::{
-    Canvas, DrawOp, FontCollection, Invalidation, LongTextPainter, TextContext, TextMeasurement,
-    TextPainter, TextSizing,
+    Canvas, DrawOp, FontCollection, Invalidation, LongTextPainter, TextConstraints, TextContext,
+    TextMeasurement, TextPainter, TextSizing,
 };
 
 /// Roboto draws the cedilla of Turkish as a comma in Romanian.
@@ -172,23 +172,7 @@ pub(crate) fn a_painter_is_set_a_language() {
         blocks
             .layout(&mut TextMeasurement::new(&mut context, &sizing), 0.0, 100.0)
             .expect("the fixture text lays out");
-        let [one, long] = [
-            &(|canvas: &mut Canvas| painter.paint(canvas, Offset::ZERO)) as &dyn Fn(&mut Canvas),
-            &|canvas| blocks.paint(canvas, Offset::ZERO, f64::NEG_INFINITY..f64::INFINITY, &[]),
-        ]
-        .map(|paint| {
-            let mut canvas = Canvas::new();
-            paint(&mut canvas);
-            let list = canvas.finish();
-            let paragraphs = list.iter().filter_map(|command| match &command.op {
-                DrawOp::Paragraph { paragraph, .. } => Some(paragraph),
-                _ => None,
-            });
-            paragraphs
-                .flat_map(|paragraph| paragraph.runs())
-                .flat_map(|run| run.glyphs().iter().map(|glyph| glyph.id))
-                .collect::<Vec<_>>()
-        });
+        let (one, long) = (glyphs_of(&painter), glyphs_of_blocks(&blocks));
         assert_eq!(one.len(), 1, "{to:?}");
         assert_eq!(one, long, "{to:?}: in blocks and as one");
         one
@@ -198,6 +182,150 @@ pub(crate) fn a_painter_is_set_a_language() {
     assert_ne!(romanian, cedilla);
     assert_eq!(drawn(Some(language("ro")), Invalidation::None), romanian);
     assert_eq!(drawn(None, Invalidation::Layout), cedilla);
+}
+
+/// A measurement's language is that of a text that names none: what is kept of it answers in no
+/// other, and a painter's own or a style's holds over it.
+///
+/// Red-check: `TextLayoutCache::is_shaped_under` in `src/text_painter.rs` answers by the fonts and
+/// the sizing alone:
+///
+/// ```diff
+/// src/text_painter.rs
+/// -            && self.layout.language() == language
+/// +
+/// ```
+///
+/// Red-check: a measurement's text is laid out in any language
+/// (`NextShaping::take_measured`):
+///
+/// ```diff
+/// src/text_painter/probe.rs
+/// -                    && probe.layout.language() == language =>
+/// +                    =>
+/// ```
+///
+/// Red-check: so are the blocks of a long one (`LaidAs::stands_for`):
+///
+/// ```diff
+/// src/text_painter/long_text.rs
+/// -        self.fonts.matches(fonts) && self.sizing.matches(sizing) && self.language == language
+/// +        self.fonts.matches(fonts) && self.sizing.matches(sizing)
+/// ```
+pub(crate) fn a_measurement_gives_a_text_its_language() {
+    let mut context = context();
+    let sizing = TextSizing::fixed();
+    let roboto = TextStyle::new().with_font_family("Roboto");
+    let (romanian, turkish) = (language("ro"), language("tr"));
+    let text = |style: &TextStyle| {
+        TextPainter::new()
+            .with_text(TextSpan::styled(CEDILLA, style.clone()))
+            .with_text_direction(TextDirection::Ltr)
+    };
+    let own = |own| text(&roboto).with_language(Some(own));
+    let in_style = |own| text(&roboto.clone().with_language(own));
+    let mut layout = |painter: &mut TextPainter, blocks: Option<&mut LongTextPainter>, around| {
+        let mut measurement = TextMeasurement::new(&mut context, &sizing).default_language(around);
+        let constraints = TextConstraints::of_width(0.0, 100.0);
+        measurement
+            .layout(painter, constraints)
+            .expect("the fixture text lays out");
+        if let Some(blocks) = blocks {
+            blocks
+                .layout(&mut measurement, 0.0, 100.0)
+                .expect("the fixture text lays out");
+            assert_eq!(glyphs_of_blocks(blocks), glyphs_of(painter), "{around:?}");
+        }
+        glyphs_of(painter)
+    };
+    let cedilla = layout(&mut text(&roboto), None, None);
+    let comma = layout(&mut own(romanian), None, None);
+    assert_ne!(comma, cedilla, "the Romanian form");
+
+    let mut one = text(&roboto);
+    let mut blocks = LongTextPainter::new(CEDILLA, roboto.clone(), TextDirection::Ltr);
+    for (around, drawn) in [
+        (Some(romanian), &comma),
+        (Some(turkish), &cedilla),
+        (Some(romanian), &comma),
+        (None, &cedilla),
+    ] {
+        let glyphs = layout(&mut one, Some(&mut blocks), around);
+        assert_eq!(&glyphs, drawn, "one text, now in {around:?}");
+        assert_eq!(one.language(), None, "the painter is set none");
+    }
+    for (name, mut painter) in [("painter", own(turkish)), ("style", in_style(turkish))] {
+        let glyphs = layout(&mut painter, None, Some(romanian));
+        assert_eq!(glyphs, cedilla, "the {name}'s own holds");
+    }
+
+    // What is kept of a text answers a question in its own language alone.
+    let constraints = TextConstraints::of_width(0.0, 100.0);
+    for (around, shaped) in [(turkish, 0), (romanian, 1)] {
+        // A context for each, as one text shaped twice is kept by the context itself.
+        let mut context = self::context();
+        let mut one = text(&roboto);
+        TextMeasurement::new(&mut context, &sizing)
+            .default_language(Some(turkish))
+            .layout(&mut one, constraints)
+            .expect("the fixture text lays out");
+        let before = text_context_shapings(&context);
+        TextMeasurement::new(&mut context, &sizing)
+            .default_language(Some(around))
+            .max_intrinsic_width(&one)
+            .expect("the fixture text is measured");
+        assert_eq!(text_context_shapings(&context) - before, shaped, "{around}");
+
+        let mut context = self::context();
+        let mut blocks = LongTextPainter::new(CEDILLA, roboto.clone(), TextDirection::Ltr);
+        let mut laid = TextMeasurement::new(&mut context, &sizing).default_language(Some(turkish));
+        blocks
+            .layout(&mut laid, 0.0, 100.0)
+            .expect("the fixture text lays out");
+        let before = text_context_shapings(&context);
+        let mut asked = TextMeasurement::new(&mut context, &sizing).default_language(Some(around));
+        blocks
+            .dry_size(&mut asked, 0.0, 100.0)
+            .expect("the fixture text is measured");
+        let shapings = text_context_shapings(&context) - before;
+        assert_eq!(shapings, shaped, "blocks, {around}");
+    }
+
+    // One measured in a language and laid out in another, by a context that keeps neither yet.
+    let mut context = self::context();
+    let mut measured = text(&roboto);
+    TextMeasurement::new(&mut context, &sizing)
+        .default_language(Some(romanian))
+        .max_intrinsic_width(&measured)
+        .expect("the fixture text is measured");
+    TextMeasurement::new(&mut context, &sizing)
+        .layout(&mut measured, TextConstraints::of_width(0.0, 100.0))
+        .expect("the fixture text lays out");
+    assert_eq!(glyphs_of(&measured), cedilla, "measured in another");
+}
+
+/// The glyphs of the paragraphs `paint` draws.
+fn glyphs_drawn(paint: impl FnOnce(&mut Canvas)) -> Vec<u16> {
+    let mut canvas = Canvas::new();
+    paint(&mut canvas);
+    let list = canvas.finish();
+    let paragraphs = list.iter().filter_map(|command| match &command.op {
+        DrawOp::Paragraph { paragraph, .. } => Some(paragraph),
+        _ => None,
+    });
+    paragraphs
+        .flat_map(|paragraph| paragraph.runs())
+        .flat_map(|run| run.glyphs().iter().map(|glyph| glyph.id))
+        .collect::<Vec<_>>()
+}
+
+fn glyphs_of(painter: &TextPainter) -> Vec<u16> {
+    glyphs_drawn(|canvas| painter.paint(canvas, Offset::ZERO))
+}
+
+fn glyphs_of_blocks(blocks: &LongTextPainter) -> Vec<u16> {
+    let all = f64::NEG_INFINITY..f64::INFINITY;
+    glyphs_drawn(|canvas| blocks.paint(canvas, Offset::ZERO, all, &[]))
 }
 
 /// A style keeps its language as its tag, and one written before styles had any reads as none.

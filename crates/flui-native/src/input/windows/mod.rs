@@ -212,6 +212,10 @@ struct InputWindow {
     pressed_as: RefCell<crate::input::keys::PressedAs<(u16, bool)>>,
     /// The presses of its keys, which no window system names.
     key_presses: RefCell<crate::input::presses::Presses<()>>,
+    /// Whether the Print Screen key is down by a `WM_KEYDOWN`: Windows sends one
+    /// only for a key a program sends, and for the key itself its `WM_KEYUP`
+    /// alone (`raw::print_screen_press`).
+    print_screen_down: Cell<bool>,
     /// Physical keys held down whose press an input method took
     /// (`VK_PROCESSKEY`): their release is no key either.
     keys_taken_by_input_method: RefCell<raw::HeldKeys>,
@@ -258,6 +262,7 @@ impl InputWindow {
             pending_high_surrogate: Cell::new(None),
             pressed_as: RefCell::default(),
             key_presses: RefCell::default(),
+            print_screen_down: Cell::new(false),
             keys_taken_by_input_method: RefCell::default(),
             popups: RefCell::default(),
             gone: Cell::new(false),
@@ -814,6 +819,9 @@ impl InputWindows {
                         // released where its release went unseen.
                         taken.release(key.scan_code, key.extended);
                         drop(taken);
+                        if self::keys::is_print_screen(key.vk) {
+                            ctx.print_screen_down.set(true);
+                        }
 
                         // Merge the fully-translated character(s) for this
                         // keystroke into the keydown. The message loop runs
@@ -911,6 +919,20 @@ impl InputWindows {
                             .release(key.scan_code, key.extended);
                         if taken {
                             return Some(DefWindowProcW(hwnd, msg, wparam, lparam));
+                        }
+
+                        if self::keys::is_print_screen(key.vk)
+                            && !ctx.print_screen_down.replace(false)
+                        {
+                            let press = ctx.settle_pressed_as(
+                                key.scan_code,
+                                key.extended,
+                                raw::print_screen_press(key, time),
+                            );
+                            ctx.delivery.dispatch_input(press);
+                            if !ctx.is_current() {
+                                return Some(LRESULT(0));
+                            }
                         }
 
                         use raw::key_up_event;
@@ -1473,6 +1495,7 @@ impl InputWindow {
         // The touchpad first: its manipulation ends through the registry.
         self.cancel_touchpad(hwnd);
         self.key_presses.borrow_mut().keyboard_left(|()| true);
+        self.print_screen_down.set(false);
         let time = EventTime::from_nanos(self.message_clock.message_time());
         let cancels =
             self.registry

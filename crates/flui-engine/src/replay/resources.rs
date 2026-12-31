@@ -97,9 +97,9 @@ impl ReplayResources {
         self.scene3d.held_live.truncate(from);
     }
 
-    /// Exclusive access to the LUT cache.
-    pub(crate) fn luts_mut(&mut self) -> &mut LutCache {
-        &mut self.luts
+    /// The frame's render graph, and the colour tables the filters it lowered look up.
+    pub(crate) fn graph_and_luts(&mut self) -> (&FrameGraph, &mut LutCache) {
+        (&self.frame_graph, &mut self.luts)
     }
 
     /// Fetch or upload the GPU texture for `lut` (bounded at `32` LRU entries).

@@ -14,15 +14,15 @@ use flui_painting::typography::{
     TextWrap,
 };
 use flui_painting::{
-    Canvas, DisplayList, DrawOp, Invalidation, TextConstraints, TextContext, TextMeasurement,
-    TextPainter, TextSizing,
+    Canvas, DisplayList, DrawOp, Invalidation, MeasuringCanvas, TextConstraints, TextContext,
+    TextMeasurement, TextPainter, TextSizing,
 };
 use proptest::collection::vec;
 use proptest::prelude::{ProptestConfig, prop_assert, prop_assert_eq};
 use proptest::sample::select;
 use proptest::test_runner::{RngAlgorithm, TestRng, TestRunner};
 
-use crate::text_rewrap::{PROSE, everything, fonts, keeping_nothing, painted, painter};
+use crate::text_rewrap::{PROSE, everything, extent, fonts, keeping_nothing, painted, painter};
 
 const CUTS: [TextOverflow; 3] = [
     TextOverflow::Ellipsis,
@@ -638,6 +638,39 @@ fn rects(list: &DisplayList) -> Vec<Rect<f64>> {
     rects.collect()
 }
 
+/// The colour behind a text reaches under the white space its lines end with, and the box a text is
+/// measured to draw in has it, cut by an ellipsis or not.
+pub(crate) fn what_is_drawn_behind_hanging_space_is_measured() {
+    let coloured = TextStyle::new().with_background_color(Color::RED);
+    let shallow = format!("a line    \nwith what it ends with{}", " ".repeat(20));
+    for (text, wrap, width) in [
+        (shallow.as_str(), TextWrap::NoWrap, 200.0),
+        (shallow.as_str(), TextWrap::Wrap, 60.0),
+        ("one incomprehensibility   ", TextWrap::Wrap, 60.0),
+        ("a\nb          \n", TextWrap::Wrap, 30.0),
+    ] {
+        for (align, direction) in [
+            (TextAlign::Start, TextDirection::Ltr),
+            (TextAlign::Start, TextDirection::Rtl),
+            (TextAlign::Center, TextDirection::Ltr),
+        ] {
+            let text = TextSpan::styled(text, coloured.clone());
+            let painter = painter(text).with_wrap(wrap).with_text_align(align);
+            let painter = painter.with_overflow(TextOverflow::Ellipsis);
+            let painter = laid_out(painter.with_text_direction(direction), width);
+            let measured = extent(&mut MeasuringCanvas::new(), &painter);
+            let drawn = rects(&recorded(&painter));
+            assert_ne!(drawn.len(), 0);
+            for rect in drawn {
+                assert!(
+                    measured.contains_rect(&rect),
+                    "{wrap:?}, {align:?}, {direction:?} in {width}: {rect:?} of {measured:?}"
+                );
+            }
+        }
+    }
+}
+
 /// The ellipsis is painted as the text of the root is, not as the span it follows: in its colour,
 /// its weight and its size, over its background, under its decoration and with its shadow, and the
 /// ink of the paragraph holds it.
@@ -914,6 +947,13 @@ pub(crate) fn the_ellipsis_is_the_place_of_the_hidden_text() {
         (caret(range.end) - right).abs() < 0.01,
         "the kept end follows"
     );
+    // The letters behind the ellipsis are drawn where the text says they are.
+    let drawn = painted(&middle);
+    let runs = drawn.runs().filter(|run| run.glyphs().len() > 1);
+    let last = runs.filter_map(|run| run.glyphs().last().map(|glyph| f64::from(glyph.x)));
+    let last = last.fold(0.0, f64::max);
+    let stands = caret(text.len() - 1);
+    assert!((last - stands).abs() < 0.01, "{last}, not {stands}");
     let hit = |x: f64| middle.position_for_offset(Offset::new(x, 5.0)).offset;
     let quarter = (right - left) / 4.0;
     assert_eq!(hit(left + quarter), range.start);
@@ -924,6 +964,16 @@ pub(crate) fn the_ellipsis_is_the_place_of_the_hidden_text() {
         (covered - middle.width()).abs() < 0.01,
         "a selection has no gap"
     );
+
+    // Cut at its start, the line is one of the whole text.
+    let end = laid_out(
+        label(TextSpan::new(text), TextOverflow::StartEllipsis),
+        80.0,
+    );
+    assert_eq!(hidden(&end)[0].start, 0);
+    let lines = end.line_metrics();
+    let ranges = lines.iter().map(|line| (line.start_index, line.end_index));
+    assert_eq!(ranges.collect::<Vec<_>>(), [(0, text.len())]);
 
     let words = "one incomprehensibility";
     let cut = laid_out(label(TextSpan::new(words), TextOverflow::Ellipsis), 80.0);

@@ -30,7 +30,7 @@
 //
 // The edge is told by `length(unit_pos) - 1` over its slope in device pixels, a band one
 // device pixel wide at any radius, rotation or anisotropic scale. The slope is worked out from the
-// derivatives of `unit_pos`, which are the same over the whole quad, and not taken of the
+// map of the disk, which is the same over the whole quad, and not taken of the
 // distance itself: that one bends, so its difference over a 2x2 block of pixels changes with
 // where the block begins, and a page drawn in part would show another edge than the whole one.
 //
@@ -90,11 +90,12 @@ struct InstanceInput {
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) color: vec4<f32>,
-    // Unit-disk coordinate: `unit_pos = expanded_unit_quad * 2 - 1`, scaled by
-    // the fringe expansion.
-    @location(1) unit_pos: vec2<f32>,
-    @location(2) @interpolate(flat) start_angle: f32,
-    @location(3) @interpolate(flat) sweep_angle: f32,
+    // `stepsThrough` the map of the disk of radius 1.
+    @location(1) @interpolate(flat) steps: vec4<f32>,
+    // Where the arc begins and how far it sweeps.
+    @location(2) @interpolate(flat) angles: vec2<f32>,
+    // The centre, in device pixels from the first texel of the pass.
+    @location(3) @interpolate(flat) centre: vec2<f32>,
     @location(4) world_pos: vec2<f32>,
     @location(5) @interpolate(flat) clip_id: u32,
     @location(6) clip_place: vec2<f32>,
@@ -157,12 +158,9 @@ fn vs_main(
 
     out.position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
     out.color = instance.color;
-    // Pass the EXPANDED unit coord to the fragment. The SDF evaluates
-    // `length(unit_pos) - 1.0` relative to the true unit-circle edge
-    // even on the expanded fringe.
-    out.unit_pos    = exp_unit;
-    out.start_angle = instance.angles.x;
-    out.sweep_angle = instance.angles.y;
+    out.steps = stepsThrough(instance.transform * r_safe);
+    out.angles = instance.angles.xy;
+    out.centre = instance.transform_translate.xy - viewport.root_origin;
     out.world_pos   = device_pos;
     out.clip_place = placeInClip(instance.clip_id, device_pos);
     out.clip_id     = instance.clip_id;
@@ -181,15 +179,15 @@ fn slopeOf(direction: vec2<f32>, across: vec2<f32>, down: vec2<f32>) -> f32 {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    let unit_pos = in.unit_pos;
-    let start    = in.start_angle;
-    let sweep    = in.sweep_angle;
+    // In radii from the centre.
+    let place = placeInBox(in.steps, in.centre, in.position.xy);
+    let unit_pos = place.p;
+    let start = in.angles.x;
+    let sweep = in.angles.y;
 
-    // How far the unit coordinate goes in a device pixel to the right and in one down. Taken here,
-    // before the first `return` and any branch on per-instance data: WebGPU admits derivatives in
-    // uniform control flow alone.
-    let across = dpdx(unit_pos);
-    let down = dpdy(unit_pos);
+    // How far the unit coordinate goes in a device pixel to the right and in one down.
+    let across = place.derivatives.dx;
+    let down = place.derivatives.dy;
 
     // Signed distance to the unit circle's edge, negative inside, over its slope a pixel.
     let from_centre = length(unit_pos);

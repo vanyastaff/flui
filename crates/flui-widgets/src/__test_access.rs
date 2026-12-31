@@ -740,6 +740,26 @@ mod tests {
     /// probe trait; or drop the `#[doc(hidden)]` above `pub mod __test_access;`
     /// in `lib.rs`. `surface_refuses_what_the_pin_cannot_name` plants the
     /// shapes the pin refuses.
+    /// ```diff
+    /// src/__test_access.rs
+    ///  use crate::text::TextEditingController;
+    /// +pub use crate::SizedBox;
+    /// ```
+    /// ```diff
+    /// src/__test_access.rs
+    ///  use crate::text::TextEditingController;
+    /// +pub trait Planted {}
+    /// ```
+    /// ```diff
+    /// src/__test_access.rs
+    ///  pub trait NavigatorProbe {
+    /// +    fn planted(&self) {}
+    /// ```
+    /// ```diff
+    /// src/lib.rs
+    /// -#[doc(hidden)]
+    ///  pub mod __test_access;
+    /// ```
     fn lists_exactly_the_temporary_entries() {
         const SOURCE: &str = include_str!("__test_access.rs");
         const LIB: &str = include_str!("lib.rs");

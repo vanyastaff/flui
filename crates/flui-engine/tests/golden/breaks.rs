@@ -36,7 +36,8 @@ fn changed(
         .collect()
 }
 
-/// Red-check: make `[likeness]` of `tests/goldens/goldens.toml` `beyond = 12` and `drift = 8.0`.
+/// Loosen `[likeness]` of `tests/goldens/goldens.toml` to `beyond = 12` and `drift = 8.0`, and
+/// defects pass.
 #[test]
 fn a_small_defect_in_any_reference_is_not_alike() {
     let store = GoldenStore::open(super::holder::STORE).expect("the engine's goldens");

@@ -624,6 +624,7 @@ impl PipelineCell {
         // Announced once the owner is back in its slot: that runs code the pipeline does not own.
         if let Some(applied) = self.with_mut(|owner| owner.scene_applied(scene)) {
             applied.announce();
+            self.with_mut(PipelineOwner::tell_unheard_tracks);
         }
     }
 

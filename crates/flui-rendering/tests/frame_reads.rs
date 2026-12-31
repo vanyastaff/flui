@@ -17,7 +17,7 @@ fn found(count: RenderObjectCount) -> usize {
 fn two_swatches() -> RenderTester {
     RenderTester::mount(
         box_node(Mounted::new(RenderPadding::all(10.0))).child(
-            box_node(flui_objects::RenderFlex::row())
+            box_node(Mounted::new(flui_objects::RenderFlex::row()))
                 .child(box_node(RenderColoredBox::red(50.0, 40.0)).label("first"))
                 .child(
                     box_node(Mounted::new(RenderPadding::all(5.0)))
@@ -44,7 +44,7 @@ fn a_read_of_one_takes_exactly_one_render_object_of_its_type() {
         "none is not one"
     );
     let row = run
-        .only::<flui_objects::RenderFlex>()
+        .only::<flui_rendering::layout::Mounted<flui_objects::RenderFlex>>()
         .expect("the tree holds one row");
     assert_eq!(row.offset, Offset::new(10.0, 10.0));
     assert_eq!(
