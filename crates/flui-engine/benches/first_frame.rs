@@ -36,6 +36,10 @@ fn main() {
     let start = Instant::now();
     let renderer = pollster::block_on(HeadlessRenderer::try_new()).expect("a GPU adapter");
     let device = start.elapsed();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0634: the bench stands in for an application's build of this length"
+    )]
     std::thread::sleep(build);
     let tree = tree();
     let first = Instant::now();

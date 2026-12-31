@@ -567,6 +567,10 @@ impl Driver {
         }
         let told = Instant::now();
         while (self.is_connected() || self.is_running()) && told.elapsed() < self.reply_budget {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: a process that was attached to is no child, so nothing tells of its end"
+            )]
             std::thread::sleep(WINDOW_RETRY);
             // A connection may learn of its end only as it waits for an answer.
             let _ = self.windows();
@@ -1526,6 +1530,10 @@ impl Driver {
             if !starting || asked.elapsed() >= self.window_wait {
                 break windows;
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: the app is asked for its windows, and may be too early in its start to send events"
+            )]
             std::thread::sleep(WINDOW_RETRY);
         };
         self.window_wait = Duration::ZERO;

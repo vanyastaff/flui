@@ -18,6 +18,10 @@ fn bounded_output(mut command: Command, timeout: Duration) -> Output {
             let output = child.wait_with_output().expect("reap fixture");
             panic!("the fixture exceeded its deadline: {output:?}");
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: std waits for a process without a limit or not at all"
+        )]
         std::thread::sleep(Duration::from_millis(10));
     }
     child.wait_with_output().expect("fixture output")

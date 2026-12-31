@@ -135,6 +135,10 @@ impl LaunchedRun {
                 run.end();
                 let until = Instant::now() + LAST_WORDS;
                 while !written.is_finished() && Instant::now() < until {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "ADR-0634: std joins a thread without a limit or not at all"
+                    )]
                     thread::sleep(LOOK / 5);
                 }
                 let errors = errors.lock();
@@ -193,6 +197,10 @@ impl LaunchedRun {
         drop(self.child.stdin.take());
         let until = Instant::now() + TIDYING;
         while Instant::now() < until && matches!(self.child.try_wait(), Ok(None)) {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: std waits for a process without a limit or not at all"
+            )]
             thread::sleep(LOOK / 5);
         }
         let pid = self.child.id();

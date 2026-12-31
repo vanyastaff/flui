@@ -426,6 +426,10 @@ fn stop(thread: JoinHandle<()>) {
         if Instant::now() >= until {
             return;
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: std joins a thread without a limit or not at all"
+        )]
         thread::sleep(Duration::from_millis(1));
     }
     let _ = thread.join();
@@ -449,6 +453,10 @@ fn stop(thread: JoinHandle<()>) {
     while !thread.is_finished() {
         // SAFETY: the handle of a thread this owns, open until the join below.
         let _ = unsafe { CancelSynchronousIo(HANDLE(thread.as_raw_handle())) };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: Windows does not tell when a thread enters a call that can be cancelled"
+        )]
         thread::sleep(Duration::from_millis(2));
     }
     let _ = thread.join();
@@ -546,7 +554,13 @@ impl Session {
                 None if Instant::now() >= ready_by => {
                     return Err(malformed("opened no tab to drive"));
                 }
-                None => thread::sleep(RETRY),
+                None => {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "ADR-0634: a browser tells of its tabs only a link that follows every one, which this does not"
+                    )]
+                    thread::sleep(RETRY);
+                }
             }
         };
         let attached = ask(
@@ -603,9 +617,17 @@ impl Session {
                 Err(Failure::NoDocument(why))
                     if !left.is_zero() && [REPLACED, NOT_LOADED].contains(&&*why) =>
                 {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "ADR-0634: a page that replaces itself takes along the call that would tell of its load"
+                    )]
                     thread::sleep(RETRY);
                 }
                 Err(Failure::Refused(_)) if !left.is_zero() => {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "ADR-0634: a page that replaces itself takes along the call that would tell of its load"
+                    )]
                     thread::sleep(RETRY);
                 }
                 loaded => {

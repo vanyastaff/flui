@@ -223,6 +223,10 @@ impl ToolRunner {
                     ))
                 });
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: std waits for a process without a limit or not at all"
+            )]
             std::thread::sleep(Duration::from_millis(20));
         };
         self.child = None;

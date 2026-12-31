@@ -131,6 +131,10 @@ impl Cdp {
                     "the browser opened no tab".into(),
                 )));
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: a browser tells of its tabs only a link that follows every one, which this does not"
+            )]
             std::thread::sleep(Duration::from_millis(100));
         };
         let attached = command(

@@ -87,6 +87,10 @@ pub(crate) fn ends_a_writer() {
         .name("flui-end".into())
         .spawn(move || {
             stop.wait();
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: the time itself is what the writer is given"
+            )]
             std::thread::sleep(WRITING);
             std::process::exit(CliError::Interrupted.exit_code());
         });

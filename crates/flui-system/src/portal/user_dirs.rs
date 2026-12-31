@@ -338,6 +338,10 @@ mod tests {
             writer: Some(writer),
         };
         ready.wait();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: nothing tells when a thread has reached a blocking open"
+        )]
         std::thread::sleep(Duration::from_millis(100));
 
         let environment = Environment {

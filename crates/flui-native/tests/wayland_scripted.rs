@@ -15,6 +15,11 @@
 //! of the case, and libwayland-client and libxkbcommon are loaded as the host
 //! loads them.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
+)]
+
 fn main() {
     #[cfg(target_os = "linux")]
     cases::main();

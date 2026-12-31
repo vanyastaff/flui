@@ -447,6 +447,10 @@ impl<A: Answers> Turns<A> {
             self.turn_all();
             self.clients
                 .retain(|_, client| client.waiting.is_some() || !client.unwritten.is_empty());
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: std has no wait over several sockets"
+            )]
             thread::sleep(TICK);
         }
     }

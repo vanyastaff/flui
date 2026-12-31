@@ -1006,6 +1006,10 @@ pub(super) fn run_to_exit(cmd: Command, failure: &str, interrupted: &AtomicBool)
                     return Ok(());
                 }
                 // A signal death right after Ctrl-C is the interruption.
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "ADR-0634: a signal that ended the app may come here later, and nothing says that none will"
+                )]
                 std::thread::sleep(Duration::from_millis(50));
                 if status.code().is_none() && interrupted.swap(false, Ordering::SeqCst) {
                     return Err(CliError::Interrupted);
@@ -1017,6 +1021,10 @@ pub(super) fn run_to_exit(cmd: Command, failure: &str, interrupted: &AtomicBool)
             Ok(None) => {}
             Err(e) => return Err(CliError::context(e, "Could not wait for the application")),
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: std waits for a process without a limit or not at all"
+        )]
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -1640,6 +1648,10 @@ fn watch_exit(process: Arc<CrossThreadMutex<Child>>, record: ProcessRecord) {
         .name("flui-app-exit".to_owned())
         .spawn(move || {
             loop {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "ADR-0634: a wait inside the process's lock would keep the run from ending it"
+                )]
                 std::thread::sleep(EXIT_POLL);
                 let reaped = process.lock().try_wait();
                 match reaped {
@@ -1705,6 +1717,10 @@ impl AppChild {
 fn drain_forwarders(forwarders: &mut Vec<std::thread::JoinHandle<()>>, timeout: Duration) {
     let deadline = Instant::now() + timeout;
     while forwarders.iter().any(|handle| !handle.is_finished()) && Instant::now() < deadline {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: std joins a thread without a limit or not at all"
+        )]
         std::thread::sleep(Duration::from_millis(5));
     }
     for handle in std::mem::take(forwarders) {
@@ -1732,6 +1748,10 @@ fn wait_with_timeout(child: &AppChild, timeout: Duration) {
                     ));
                     return;
                 }
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "ADR-0634: std waits for a process without a limit or not at all"
+                )]
                 std::thread::sleep(Duration::from_millis(50));
             }
             Err(e) => {
@@ -2303,6 +2323,10 @@ impl AndroidSession {
                     ),
                 });
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: adb tells nobody that an app has a process"
+            )]
             std::thread::sleep(Duration::from_millis(500));
         }
     }

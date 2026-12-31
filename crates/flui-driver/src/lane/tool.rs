@@ -138,6 +138,10 @@ fn watch(
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             return Err(Failure::Timeout);
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: std waits for a process without a limit or not at all"
+        )]
         thread::sleep(POLL);
     };
     let read = match early {

@@ -181,6 +181,10 @@ struct LineAbort {
 
 impl Abort for LineAbort {
     fn abort(&self) {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: the scripted line takes as long as the test says"
+        )]
         std::thread::sleep(self.delay);
         self.counters.aborted.fetch_add(1, AtomicOrdering::SeqCst);
         *self.line.aborted.lock() = true;
@@ -237,6 +241,10 @@ impl Connection for ScriptedConnection {
             if self.has_body {
                 upload(Upload::Started);
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: the scripted upload takes as long as the test says"
+            )]
             std::thread::sleep(self.reply.upload);
             if self.has_body {
                 upload(Upload::Finished);

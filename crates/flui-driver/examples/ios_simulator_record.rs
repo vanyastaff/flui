@@ -93,6 +93,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         // A tap's focus and the keyboard it brings settle, and the bridge serves them, before
         // the windows are read.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: the Simulator raises its keyboard over some time and tells the app alone"
+        )]
         std::thread::sleep(Duration::from_secs(3));
         let mut window = session.main_window()?;
         placement = Some(window.placement()?);

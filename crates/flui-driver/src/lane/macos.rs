@@ -172,6 +172,10 @@ mod lane {
     /// Waits until the app has had [`REPEAT_APART`] to read the repeat that went out at `posted`.
     fn repeat_read(posted: Option<Instant>) {
         if let Some(posted) = posted {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: nothing tells when the app has read the repeat"
+            )]
             std::thread::sleep(REPEAT_APART.saturating_sub(posted.elapsed()));
         }
     }
@@ -255,6 +259,10 @@ mod lane {
                 let rest = || {
                     // No guard listens yet: it is armed for the events, after the window is located.
                     undisturbed(safety::LANE, None)?;
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "ADR-0634: the window server moves a window over some time and tells the app alone"
+                    )]
                     std::thread::sleep(MOMENT);
                     Ok(began.elapsed())
                 };
@@ -283,6 +291,10 @@ mod lane {
                 || Ok(frame(&quartz::windows(true)?)),
                 || {
                     undisturbed(safety::LANE, Some(&mut self.guard))?;
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "ADR-0634: the window server moves a window over some time and tells the app alone"
+                    )]
                     std::thread::sleep(MOMENT);
                     Ok(began.elapsed())
                 },
@@ -545,6 +557,10 @@ mod lane {
         }
 
         fn rest(&mut self) {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: the window server brings a window forward over some time and tells the app alone"
+            )]
             std::thread::sleep(MOMENT);
         }
 

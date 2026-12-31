@@ -234,6 +234,10 @@ fn unless_busy<T>(
                     RPC_E_CALL_REJECTED | RPC_E_SERVERCALL_RETRYLATER
                 ) =>
             {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "ADR-0634: COM answers a busy application's caller with a retry later, and no event"
+                )]
                 std::thread::sleep(BUSY_RETRY);
             }
             answer => return Some(answer),
@@ -551,6 +555,10 @@ impl ReadSource for ForeignReads {
                     return;
                 }
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: COM does not tell when a thread enters a call that can be cancelled"
+            )]
             std::thread::sleep(CANCEL_RETRY);
         }
         tracing::debug!("a read of a drop is in no call that can be cancelled");

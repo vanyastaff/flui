@@ -263,6 +263,10 @@ fn go_on(interrupted: &AtomicBool) -> CliResult<()> {
 /// What a tool that ended left, or [`CliError::Interrupted`] where the request to stop ended it.
 fn unless_stopped<T>(outcome: CliResult<T>, interrupted: &AtomicBool) -> CliResult<T> {
     if !matches!(outcome, Err(CliError::Interrupted)) {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: a signal that ended the tool may come here later, and nothing says that none will"
+        )]
         std::thread::sleep(STOP_POLL);
         go_on(interrupted)?;
     }

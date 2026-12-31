@@ -923,6 +923,10 @@ mod tests {
                     let _ = self.ended.lock().send(Ended::Answered);
                     return answer;
                 }
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "ADR-0634: the loop pumps messages and reads two channels, and no one wait covers them"
+                )]
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
@@ -980,6 +984,10 @@ mod tests {
                 return next;
             }
             assert!(std::time::Instant::now() < deadline, "the thread left");
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: the dialog's thread leaves its dialog a moment after the close ran, and tells nobody"
+            )]
             std::thread::sleep(Duration::from_millis(1));
         }
     }

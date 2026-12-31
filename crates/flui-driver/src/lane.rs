@@ -573,6 +573,10 @@ fn send_each(lane: &mut dyn Lane, name: &str, events: &[OsEvent]) -> (Delivered,
             pacing::slices(*pause)
                 .try_for_each(|slice| {
                     undisturbed(&mut *lane)?;
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "ADR-0634: the pause is an event of the recording"
+                    )]
                     thread::sleep(slice);
                     Ok(())
                 })

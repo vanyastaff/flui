@@ -254,6 +254,10 @@ impl Child {
                 break (process.wait().expect("a killed child is reaped"), true);
             }
             // The standard library waits for a process without a limit or not at all.
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: std waits for a process without a limit or not at all"
+            )]
             thread::sleep(Duration::from_millis(5));
         };
         // However late: a child that finished between the last look and the kill did finish.

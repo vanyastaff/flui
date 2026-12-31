@@ -131,6 +131,10 @@ impl Wire for Https {
     }
 
     fn pause(&mut self, wait: Duration) {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: the server answers when asked, and tells nobody that a build is ready"
+        )]
         std::thread::sleep(wait);
     }
 

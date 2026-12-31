@@ -263,9 +263,10 @@ through `flui_foundation::panic` (`commit`, `FirstPanic`, `catch`, ADR-0287) and
 `flui_foundation::panic::os_entry`. A production site that still catches by hand carries
 `#[expect(clippy::disallowed_methods, reason = "ADR-0287: …")]` on its `let` or expression
 statement, or on its function, never on a file or module; the primitives carry one that names them
-as the boundary. Test code is exempt per crate, by `#![cfg_attr(test, allow(..))]` on the crate
-root and `#![allow(..)]` on `tests/main.rs` (ADR-0303 §5). A site that moves to a primitive drops
-its call, and the compiler reports the expectation left behind.
+as the boundary. Test code holds the same rule; a crate whose tests are not moved yet keeps an allowance
+on its root and on `tests/main.rs` (ADR-0634 §3). A site that moves to a primitive drops
+its call, and the compiler reports the expectation left behind. `std::thread::sleep` is refused the same
+way: wait for the event, or say on the statement why nothing tells of it (ADR-0634 §2).
 
 Nothing in the repository schedules builds. On a host shared by several agents and
 checkouts, [heli](https://github.com/vanyastaff/heli) does: every cargo, the

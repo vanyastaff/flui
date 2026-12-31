@@ -127,21 +127,26 @@ impl X11Guard {
 
     /// Classify what the watcher saw since the last look.
     fn drain(&mut self) {
-        let Some(watcher) = &self.watcher else {
-            return;
-        };
-        while let Ok(seen) = watcher.seen.try_recv() {
-            let foreign = match seen {
-                Seen::Ready => None,
-                Seen::Raw(observed) => self.count.foreign(observed).map(ForeignInput::new),
-                Seen::Stopped(_) => Some(ForeignInput::new(STOPPED_WATCHING)),
-            };
-            if self.foreign.is_none() {
-                self.foreign = foreign;
-            }
+        while let Some(Ok(seen)) = self.watcher.as_ref().map(|watcher| watcher.seen.try_recv()) {
+            self.judge(&seen);
         }
-        if self.foreign.is_none() && watcher.overflowed.load(Ordering::Acquire) {
+        if self.foreign.is_none()
+            && let Some(watcher) = &self.watcher
+            && watcher.overflowed.load(Ordering::Acquire)
+        {
             self.foreign = Some(ForeignInput::new(OVERFLOWED));
+        }
+    }
+
+    /// Count `seen` as the lane's own, or keep it as the first foreign input.
+    fn judge(&mut self, seen: &Seen) {
+        let foreign = match seen {
+            Seen::Ready => None,
+            Seen::Raw(observed) => self.count.foreign(*observed).map(ForeignInput::new),
+            Seen::Stopped(_) => Some(ForeignInput::new(STOPPED_WATCHING)),
+        };
+        if self.foreign.is_none() {
+            self.foreign = foreign;
         }
     }
 
@@ -153,16 +158,17 @@ impl X11Guard {
     ///
     /// [`Error::Lane`] with `unavailable` when the echo does not come within [`ECHO_WITHIN`].
     pub(super) fn await_echo(&mut self) -> Result<()> {
-        if self.watcher.is_none() {
-            return Ok(());
-        }
         let deadline = Instant::now() + ECHO_WITHIN;
         loop {
             self.drain();
+            let Some(watcher) = &self.watcher else {
+                return Ok(());
+            };
             if self.count.settled() || self.foreign.is_some() {
                 return Ok(());
             }
-            if Instant::now() >= deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Ok(seen) = watcher.seen.recv_timeout(left) else {
                 return Err(Error::Lane {
                     lane: LANE.to_owned(),
                     unavailable: true,
@@ -172,8 +178,8 @@ impl X11Guard {
                         ECHO_WITHIN.as_millis()
                     ),
                 });
-            }
-            thread::sleep(Duration::from_millis(1));
+            };
+            self.judge(&seen);
         }
     }
 }
@@ -258,7 +264,13 @@ fn watch(display: Option<&str>, stop: &AtomicBool, post: &Post) {
                     return;
                 }
             }
-            Ok(None) => thread::sleep(IDLE),
+            Ok(None) => {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "ADR-0634: the connection has no wait that the stop of this thread would end"
+                )]
+                thread::sleep(IDLE);
+            }
             Err(error) => {
                 post.send(Seen::Stopped(error.to_string()));
                 return;

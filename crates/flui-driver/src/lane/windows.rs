@@ -156,6 +156,10 @@ mod lane {
                     ),
                 });
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: the hook sees every input of the machine, so it only counts and takes no lock to tell"
+            )]
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         Ok(())

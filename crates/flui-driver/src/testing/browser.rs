@@ -10,7 +10,7 @@
 
 use std::io::{self, PipeReader, PipeWriter, Read as _, Write as _};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -112,10 +112,9 @@ impl BrowserLog {
 pub struct ScriptedBrowser {
     token: String,
     log: BrowserLog,
-    /// The driver's ends of the pipes, until it attaches.
-    ends: Option<(PipeWriter, PipeReader)>,
-    /// Set once the driver's session ends what it owns, as it ends a browser.
-    is_ended: Arc<AtomicBool>,
+    /// The ends the driver's session owns, until it attaches: of the pipes, and one that goes with the session, as
+    /// a browser the session ends would.
+    ends: Option<(PipeWriter, PipeReader, mpsc::Sender<()>)>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -147,7 +146,7 @@ impl ScriptedBrowser {
         let (messages, writes) = io::pipe()?;
         let token = crate::launch::launch_token()?;
         let log = BrowserLog::default();
-        let is_ended = Arc::new(AtomicBool::new(false));
+        let (session, ended) = mpsc::channel();
         let mut page = Page {
             token: token.clone(),
             capabilities,
@@ -157,7 +156,7 @@ impl ScriptedBrowser {
             payloads: 0,
             held: Held::default(),
             log: log.clone(),
-            is_ended: Arc::clone(&is_ended),
+            ended,
             messages: Some(writes),
         };
         let thread = thread::Builder::new()
@@ -166,8 +165,7 @@ impl ScriptedBrowser {
         Ok(Self {
             token,
             log,
-            ends: Some((commands, messages)),
-            is_ended,
+            ends: Some((commands, messages, session)),
             thread: Some(thread),
         })
     }
@@ -179,14 +177,14 @@ impl ScriptedBrowser {
     ///
     /// As [`Driver::launch`] from there on; [`Error::InvalidArgument`] the second time.
     pub fn attach(&mut self, wait: Duration) -> Result<Driver> {
-        let (commands, messages) = self
+        let (commands, messages, ended_with_it) = self
             .ends
             .take()
             .ok_or_else(|| Error::invalid_argument("the stand-in serves one session"))?;
         let (session, lines) = Session::attach(
             commands,
             messages,
-            Some(Box::new(Ends(Arc::clone(&self.is_ended)))),
+            Some(Box::new(ended_with_it)),
             Instant::now() + ATTACH_TIMEOUT,
         )?;
         let url = format!("{ORIGIN}/index.html");
@@ -239,15 +237,6 @@ impl std::fmt::Debug for ScriptedBrowser {
     }
 }
 
-/// Ends the stand-in as it drops.
-struct Ends(Arc<AtomicBool>);
-
-impl Drop for Ends {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
-    }
-}
-
 /// The main world of a document of `origin` in the tab's top frame, as the browser names it.
 fn context(id: u64, origin: &str) -> Value {
     json!({
@@ -271,7 +260,8 @@ struct Page {
     payloads: u64,
     held: Held,
     log: BrowserLog,
-    is_ended: Arc<AtomicBool>,
+    /// Tells nothing, and hangs up as the driver's session ends.
+    ended: mpsc::Receiver<()>,
     /// `None` once the browser is gone.
     messages: Option<PipeWriter>,
 }
@@ -331,9 +321,7 @@ impl Page {
             BrowserReply::Silent => return Ok(()),
             BrowserReply::Deaf => {
                 self.play(id, &method, &params)?;
-                while !self.is_ended.load(Ordering::Acquire) {
-                    thread::sleep(Duration::from_millis(5));
-                }
+                let _hung_up = self.ended.recv();
                 return Err(io::ErrorKind::BrokenPipe.into());
             }
             BrowserReply::Gone => {

@@ -279,6 +279,10 @@ fn wait_with_deadline(
                 "process did not finish before its deadline",
             ));
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: std waits for a process without a limit or not at all"
+        )]
         thread::sleep(POLL);
     }
 }

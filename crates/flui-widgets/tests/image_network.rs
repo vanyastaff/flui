@@ -2,7 +2,7 @@
 //! scripted HTTP client: no test reaches the network.
 #![allow(
     clippy::disallowed_methods,
-    reason = "test code catches a panic to assert on it (ADR-0303 §5)"
+    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
 )]
 #![cfg(feature = "images")]
 

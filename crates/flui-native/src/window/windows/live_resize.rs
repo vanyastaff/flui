@@ -54,6 +54,10 @@ pub(super) fn await_time_to_show(chain: &SwapChainRoom) {
             period: since + until,
         });
     if let Some(wait) = time_to_show(own, compositor_refresh) {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: the time to the next refresh is what a frame waits for, and no event marks it"
+        )]
         std::thread::sleep(wait);
     }
 }

@@ -164,6 +164,10 @@ pub fn arrives(at: DevicePoint, mut read: impl FnMut() -> Option<DevicePoint>) -
                  event acts: something holds it elsewhere (a pointer lock, a warp, a clip)"
             )));
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: the system moves its pointer some time after the call and tells nobody"
+        )]
         std::thread::sleep(POINTER_READ_EVERY);
     }
 }

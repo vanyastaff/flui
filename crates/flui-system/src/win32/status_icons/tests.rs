@@ -425,6 +425,10 @@ fn the_icons_window_is_not_closed_by_others_and_its_end_is_told() {
         let end = Instant::now() + Duration::from_secs(20);
         while !is_so() {
             assert!(Instant::now() < end, "timed out: {what}");
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: the icons' own thread makes its window and tells nobody"
+            )]
             std::thread::sleep(Duration::from_millis(5));
         }
     };

@@ -371,6 +371,10 @@ impl Adb for ScriptedAdb {
         // the host's other commands, and no longer than its deadline, where the host ends it.
         drop(script);
         if !rule.taking.is_zero() {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: the scripted command takes as long as the test says"
+            )]
             std::thread::sleep(rule.taking.min(timeout));
         }
         if !rule.taking.is_zero() && rule.taking >= timeout {
@@ -493,6 +497,10 @@ impl AdbStream for ScriptedStream {
             && at <= deadline
         {
             drop(state);
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: the scripted record comes at the time the test says"
+            )]
             std::thread::sleep(at.saturating_duration_since(std::time::Instant::now()));
             state = self.state();
             state.arrive();
@@ -514,6 +522,10 @@ impl AdbStream for ScriptedStream {
         }
         drop(state);
         if !wait.is_zero() {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: a wait for a record that does not come takes its time"
+            )]
             std::thread::sleep(wait.min(Duration::from_millis(2)));
         }
         Ok(None)

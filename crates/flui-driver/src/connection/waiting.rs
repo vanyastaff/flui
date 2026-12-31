@@ -189,6 +189,10 @@ mod tests {
 
         fn receive(&mut self, until: Instant) -> std::result::Result<Option<Frame>, String> {
             if self.sends_events {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "ADR-0634: the pace of the app that this wire stands in for"
+                )]
                 std::thread::sleep(Duration::from_micros(100));
                 let event = json!({
                     "event": "window.closed",
@@ -196,6 +200,10 @@ mod tests {
                 });
                 return Ok(Some(Frame::Line(event.to_string().into_bytes())));
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: a wire that nothing comes on takes the whole wait"
+            )]
             std::thread::sleep(until.saturating_duration_since(Instant::now()));
             Ok(None)
         }

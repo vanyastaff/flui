@@ -107,6 +107,10 @@ pub(super) fn capture(window: Hwnd) -> Result<Image> {
                 FRAME_WITHIN.as_millis()
             )));
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: a frame's event needs a queue of its own thread, and one frame is read"
+        )]
         std::thread::sleep(POLL);
     };
     let read = (|| {

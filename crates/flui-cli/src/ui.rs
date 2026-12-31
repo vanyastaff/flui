@@ -482,7 +482,8 @@ impl Spinner {
                         style(FRAMES[frame % FRAMES.len()]).magenta()
                     ));
                     frame += 1;
-                    std::thread::sleep(FRAME_INTERVAL);
+                    // Its end wakes it: a command does not wait out a frame to go on.
+                    std::thread::park_timeout(FRAME_INTERVAL);
                 }
                 let _ = term.clear_line();
                 let _ = term.show_cursor();
@@ -503,6 +504,7 @@ impl Spinner {
         active.stop.store(true, Ordering::SeqCst);
         let handle = active.thread.borrow_mut().take();
         if let Some(handle) = handle {
+            handle.thread().unpark();
             let _ = handle.join();
         }
         let _ = block(glyph, &message.to_string());
@@ -527,6 +529,7 @@ impl Drop for Spinner {
             active.stop.store(true, Ordering::SeqCst);
             let handle = active.thread.borrow_mut().take();
             if let Some(handle) = handle {
+                handle.thread().unpark();
                 let _ = handle.join();
             }
         }

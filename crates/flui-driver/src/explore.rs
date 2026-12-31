@@ -610,6 +610,10 @@ impl<'a> Explore<'a> {
                 see(&Sight { window, after }, run.driver());
             }
             if !self.pause.is_zero() {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "ADR-0634: the pause itself is what the caller asked for"
+                )]
                 std::thread::sleep(self.pause);
             }
             let is_awaited = !std::mem::take(&mut in_haste);

@@ -235,11 +235,9 @@ mod cases {
                         .expect("weston starts"),
                 );
                 let socket = runtime.0.join(WESTON_SOCKET);
-                let deadline = Instant::now() + PATIENCE;
-                while !socket.exists() {
-                    assert!(Instant::now() < deadline, "timed out waiting for Weston");
-                    std::thread::sleep(Duration::from_millis(10));
-                }
+                flui_foundation::testing::eventually("Weston's socket", PATIENCE, || {
+                    socket.exists().then_some(())
+                });
             }
             let session_bus = Command::new("dbus-daemon")
                 .args(["--session", "--nofork", "--print-address=1"])
@@ -1106,6 +1104,10 @@ mod cases {
                 // manager redirected the root's maps is not one it hears of.
                 let _ = connection.map_window(probe);
                 let _ = connection.flush();
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "ADR-0634: the window is mapped again at each look, so the window manager needs time between two"
+                )]
                 std::thread::sleep(Duration::from_millis(20));
                 if connection
                     .get_property(false, probe, wm_state, wm_state, 0, 2)

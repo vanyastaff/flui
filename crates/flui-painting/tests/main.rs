@@ -16,7 +16,7 @@
 
 #![allow(
     clippy::disallowed_methods,
-    reason = "test code catches a panic to assert on it (ADR-0303 §5)"
+    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
 )]
 #[path = "along_a_line.rs"]
 mod along_a_line;
@@ -343,6 +343,8 @@ fn an_svg_glyph_converts_in_time_linear_in_its_paths() {
 mod cases;
 #[path = "clipped_extent.rs"]
 mod clipped_extent;
+#[path = "clippy_configuration.rs"]
+mod clippy_configuration;
 #[path = "color_blend.rs"]
 mod color_blend;
 #[path = "color_property.rs"]

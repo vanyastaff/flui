@@ -753,6 +753,10 @@ impl ScriptedAgent {
                     ),
                 });
             }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: std joins a thread without a limit or not at all"
+            )]
             thread::sleep(Duration::from_millis(5));
         }
         match thread.join() {
@@ -944,6 +948,10 @@ fn serve(
             AfterLines::Serve => {}
             AfterLines::Close => return Ok(()),
             AfterLines::StopReading(hold) => {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "ADR-0634: the stand-in stops reading for as long as the test says"
+                )]
                 thread::sleep(hold);
                 return Ok(());
             }

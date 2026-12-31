@@ -251,7 +251,7 @@ mod tests {
         controller.inner.borrow_mut().delivering = true;
         #[expect(
             clippy::disallowed_methods,
-            reason = "test code catches a panic to assert on it (ADR-0303 §5)"
+            reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
         )]
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _guard = DeliveringGuard(&controller.inner);

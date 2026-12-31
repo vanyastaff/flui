@@ -26,6 +26,8 @@
   the perf scenarios hold their own baseline, and the other comparisons are workflow steps; and for `worktree` and `doctor`, removed (§9); and for the generators and the changelog check, which left `tools/xtask` too (§10). With
   `tools/xtask` deleted, §4's self-test table (`checks_contract`) and the Confirmation's tests
   of it are gone; a generator's test is in its owning crate.
+  [ADR-0634](ADR-0634-the-bans-of-clippy-toml-hold-in-tests-too-and-a-sleep-is-one-of-them.md) for the last
+  paragraph of §5 only: test code holds the entries of `clippy.toml` too.
 - **Related:** [ADR-0081](ADR-0081-workspace-tiers-and-reach-facts.md) (the tier gate, a rule only
   a gate can hold); [ADR-0097](ADR-0097-no-process-global-state-gate.md) (an allowlist entry that
   names its grant); [ADR-0151](ADR-0151-platform-layer-boundary-and-names.md) §16 (the OS entry

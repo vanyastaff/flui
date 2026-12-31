@@ -231,7 +231,12 @@ pub fn wait_for_committed_window(
     driver: &mut Driver,
     within: Duration,
 ) -> crate::error::Result<()> {
-    wait_for_committed_window_on(driver, within, &SystemClock, std::thread::sleep)
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0634: a Simulator commits its window some time after the launch and tells nobody"
+    )]
+    let pause = std::thread::sleep;
+    wait_for_committed_window_on(driver, within, &SystemClock, pause)
 }
 
 /// [`wait_for_committed_window`] timed by `clock`, pausing between tries with `pause`, so a test
