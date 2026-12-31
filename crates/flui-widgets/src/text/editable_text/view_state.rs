@@ -30,19 +30,12 @@ use crate::text::text_store::{EditableTextStore, FieldParts};
 use crate::{AnimatedBuilder, ScrollView, Scrollable, WidgetsMessages};
 use crate::{DefaultSelectionControls, DotHandles};
 
-impl ViewState<EditableText> for EditableTextState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        // Resolve the focus parent first, but attach only after every
-        // focus/IME listener is installed below. An external node may carry a
-        // focus request queued before mount; `attach_node` fulfills it
-        // synchronously, and no listener may miss that edge.
-        let parent = crate::__private::enclosing_focus_parent(ctx);
-        self.parent = Some(Rc::clone(&parent));
-        let (position, position_registration) =
-            crate::__private::install_position(&self.focus_node, &self.anchor, ctx);
-        self.position = Some(position);
-        self.position_registration = Some(position_registration);
-
+impl EditableTextState {
+    fn init_attached(
+        &mut self,
+        ctx: &dyn LifecycleContext,
+        settlement: flui_interaction::__runtime::FocusAttachSettlement,
+    ) {
         // 1b. The field's text store (ADR-0090), built before the key
         //     handler so a key edit can run the grants queued ahead of it.
         //     `text_input_handle()` and `pipeline_owner()` are frame
@@ -89,21 +82,6 @@ impl ViewState<EditableText> for EditableTextState {
             },
         }));
 
-        // 2. Install the key handler on the node itself. It only fires when
-        //    this node is on the primary-focus dispatch path. Gated on
-        //    `can_request_focus` (kept in sync with `enabled` in
-        //    `did_update_view`) so a stray dispatch to an already-focused
-        //    field that has since been disabled is a no-op.
-        self.key_handler_registration = Some(
-            self.focus_node
-                .register_on_key_event(self.key_handler(&self.focus_node)),
-        );
-
-        // 2b. The clipboard actions, recorded on the node beside the key
-        //     handler: a clipboard chord the handler leaves unconsumed
-        //     reaches the `Shortcuts` above, which resolves it here.
-        self.record_action_chain(ctx);
-
         // 3. Forward controller change events into the rebuild notifier so the
         //    inner AnimatedBuilder rebuilds on every keystroke, and claim the
         //    selection they leave.
@@ -146,11 +124,6 @@ impl ViewState<EditableText> for EditableTextState {
                 rebuild_notifier_for_focus.notify_listeners();
             }
         }));
-
-        // 4b. Rebuild when the node's eligibility changes with no focus edge:
-        //     an ancestor that bars or reopens focus (a route a popup covers)
-        //     changes what the field's semantics publish.
-        self.eligibility_listening = Some(self.eligibility_listener(&self.focus_node));
 
         // 5. Attach/detach the IME client on this field's own focus
         //    transitions, through the handle acquired in 1b.
@@ -324,18 +297,53 @@ impl ViewState<EditableText> for EditableTextState {
         });
         self.follow_handle_scope(ctx);
 
-        // Attach last. Besides normal pre-mount `request_focus`, this also
-        // covers a route scope's pending first-focus intent: either path may
-        // synchronously focus this node during attachment, after both the
-        // caret rebuild and IME listeners are ready.
-        let attachment = parent
-            .attach_node(&self.focus_node)
-            .unwrap_or_else(|error| {
-                crate::interaction::focus::refused_focus_node("EditableText", &error)
-            });
+        let (position, position_registration) =
+            crate::__private::install_position(&self.focus_node, &self.anchor, ctx);
+        self.position = Some(position);
+        self.position_registration = Some(position_registration);
+        self.key_handler_registration = Some(
+            self.focus_node
+                .register_on_key_event(self.key_handler(&self.focus_node)),
+        );
+        self.record_action_chain(ctx);
+        self.eligibility_listening = Some(self.eligibility_listener(&self.focus_node));
+
+        settlement.settle();
+        self.try_autofocus();
+    }
+}
+
+impl ViewState<EditableText> for EditableTextState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        // Validate and commit structural focus-tree ownership first, before
+        // claiming platform primary selection, starting spell-check work, or
+        // mutating any registration on `self.focus_node`. Every post-attach
+        // step runs inside `FirstPanic` so a panic in registration teardown,
+        // focus settlement, or autofocus disposes cleanly while not unwinding
+        // (ADR-0281).
+        let parent = crate::__private::enclosing_focus_parent(ctx);
+        let flags = flui_interaction::__runtime::FocusNodeFlags {
+            can_request_focus: Some(self.accepts_semantics_actions.get()),
+            ..Default::default()
+        };
+        let (attachment, settlement) = flui_interaction::__runtime::attach_focus_node_unsettled(
+            &parent,
+            &self.focus_node,
+            flags,
+        )
+        .unwrap_or_else(|error| {
+            crate::interaction::focus::refused_focus_node("EditableText", &error)
+        });
+        self.parent = Some(parent);
         let previous = self.focus_attachment.replace(Some(Rc::new(attachment)));
         drop(previous);
-        self.try_autofocus();
+
+        let mut failure = FirstPanic::new();
+        failure.contain(|| self.init_attached(ctx, settlement));
+        if failure.is_held() {
+            failure.contain(|| self.dispose());
+            failure.resume();
+        }
     }
 
     fn did_update_view(&mut self, _old_view: &EditableText, new_view: &EditableText) {
@@ -457,105 +465,90 @@ impl ViewState<EditableText> for EditableTextState {
         let mut ime_reconciled = false;
         if !Rc::ptr_eq(&self.focus_node, &new_view.focus_node) {
             let replacement = Rc::clone(&new_view.focus_node);
-            replacement.set_can_request_focus(new_view.enabled);
-            let replacement_key_handler_registration =
-                replacement.register_on_key_event(self.key_handler(&replacement));
-            let replacement_position_registration = self
-                .position
-                .as_ref()
-                .map(|provider| replacement.register_position(Rc::clone(provider)));
-            let replacement_action_chain_registration = self
-                .focus_record
-                .as_ref()
-                .map(|record| record.register_on(&replacement));
-
-            // Keep observing the old node while the transaction reports an
-            // exact-primary loss, so the current IME session is detached.
-            // A queued request on the replacement can be fulfilled within
-            // the same transaction; reconcile that gain explicitly after
-            // switching the observed identity.
             let attachment = self
                 .focus_attachment
                 .borrow()
                 .clone()
                 .expect("BUG: a mounted EditableText must retain its FocusAttachment");
-            // A rejected replacement leaves the current authority in place.
-            // Once replacement commits, the old generation is already stale
-            // before focus listeners run, so semantic reentry is refused until
-            // the returned replacement authority is installed below.
-            //
-            // The focus listeners the replacement notifies are application
-            // code, run inside this update's scope. One that panics unwinds
-            // out of the notifications after the replacement committed,
-            // taking the returned handle and the notifications after it
-            // (this field's own focus listener among them) with it: the
-            // field re-adopts the replacement in place for a handle, then
-            // reconciles its IME session with the focus the listeners left.
-            //
-            // A node the focus tree refuses (one attached to another field)
-            // is a usage error, raised as the update's failure behind any
-            // earlier one in its scope, so the update still completes: the
-            // field keeps its node and handle, and the replacement's
-            // registrations go with this block. It is never re-adopted.
-            let outcome = calls.run(|| attachment.replace_node(&replacement));
-            if let Some(Err(rejection)) = outcome {
-                calls.run(|| {
-                    crate::interaction::focus::refused_focus_node("EditableText", &rejection)
-                });
-            } else {
-                let replaced = outcome.and_then(Result::ok);
-                let notified = replaced.is_some();
-                let replacement_attachment = replaced.or_else(|| {
-                    let parent = self
-                        .parent
-                        .clone()
-                        .expect("BUG: a mounted EditableText holds its focus parent");
-                    calls
-                        .run(|| parent.adopt_node(&replacement))
-                        .map(|adopted| {
-                            adopted.unwrap_or_else(|error| {
-                                crate::interaction::focus::refused_focus_node(
-                                    "EditableText",
-                                    &error,
-                                )
-                            })
-                        })
-                });
-
-                self.key_handler_registration.take();
-                self.position_registration.take();
-                self.action_chain_registration.take();
-                self.focus_node = replacement;
-                self.eligibility_listening = Some(self.eligibility_listener(&self.focus_node));
-                self.key_handler_registration = Some(replacement_key_handler_registration);
-                self.position_registration = replacement_position_registration;
-                self.action_chain_registration = replacement_action_chain_registration;
-                let observed = std::mem::replace(
-                    &mut *self.observed_focus_node.borrow_mut(),
-                    Rc::clone(&self.focus_node),
-                );
-                calls.retire(observed);
-                // With no handle (the re-adoption failed too) the stale one
-                // stays: it refuses semantic reentry, as the replacement's would
-                // until installed.
-                if let Some(replacement_attachment) = replacement_attachment {
+            // Validate and commit the structural replacement before mutating
+            // any flag or registration on `replacement`: a refused replacement
+            // leaves an external node hosted by another widget untouched.
+            let flags = flui_interaction::__runtime::FocusNodeFlags {
+                can_request_focus: Some(new_view.enabled),
+                ..Default::default()
+            };
+            match flui_interaction::__runtime::replace_focus_node_unsettled(
+                &attachment,
+                &replacement,
+                flags,
+            ) {
+                Err(rejection) => {
+                    calls.run(|| {
+                        crate::interaction::focus::refused_focus_node("EditableText", &rejection)
+                    });
+                }
+                Ok((replacement_attachment, settlement)) => {
+                    // Commit zero-user-code ownership state and settle focus
+                    // notifications before retiring old registrations or
+                    // installing new ones (whose replaced values may run user
+                    // `Drop` that panics or re-enters `FocusManager`).
+                    let old_key_handler = self.key_handler_registration.take();
+                    let old_position = self.position_registration.take();
+                    let old_action_chain = self.action_chain_registration.take();
+                    self.focus_node = replacement;
+                    self.eligibility_listening = Some(self.eligibility_listener(&self.focus_node));
                     let previous = self
                         .focus_attachment
                         .replace(Some(Rc::new(replacement_attachment)));
                     drop(previous);
-                }
 
-                if self.focus_node.has_primary_focus() {
-                    calls.run(|| self.rebuild_notifier.notify_listeners());
-                    calls.run(|| self.page_reveal.took_the_focus());
-                    if let Some(transition) = &self.ime_focus_transition {
-                        calls.run(|| transition(true));
-                        ime_reconciled = true;
+                    // Keep observing the old node while settlement reports an
+                    // exact-primary loss, so the current IME session detaches.
+                    // A queued request on the replacement can be fulfilled
+                    // within the same settlement; reconcile that gain below
+                    // after switching the observed identity.
+                    let notified = calls.run(|| settlement.settle()).is_some();
+
+                    calls.retire(old_key_handler);
+                    calls.retire(old_position);
+                    calls.retire(old_action_chain);
+                    if let Some(registration) = calls.run(|| {
+                        let handler = self.key_handler(&self.focus_node);
+                        self.focus_node.register_on_key_event(handler)
+                    }) {
+                        self.key_handler_registration = Some(registration);
                     }
-                } else if !notified && let Some(transition) = &self.ime_focus_transition {
-                    // The notifications were cut short before this field heard
-                    // its old node lose focus: its IME session ends here.
-                    calls.run(|| transition(false));
+                    if let Some(provider) = self.position.clone()
+                        && let Some(registration) =
+                            calls.run(|| self.focus_node.register_position(provider))
+                    {
+                        self.position_registration = Some(registration);
+                    }
+                    if let Some(record) = self.focus_record.clone()
+                        && let Some(registration) =
+                            calls.run(|| record.register_on(&self.focus_node))
+                    {
+                        self.action_chain_registration = Some(registration);
+                    }
+
+                    let observed = std::mem::replace(
+                        &mut *self.observed_focus_node.borrow_mut(),
+                        Rc::clone(&self.focus_node),
+                    );
+                    calls.retire(observed);
+
+                    if self.focus_node.has_primary_focus() {
+                        calls.run(|| self.rebuild_notifier.notify_listeners());
+                        calls.run(|| self.page_reveal.took_the_focus());
+                        if let Some(transition) = &self.ime_focus_transition {
+                            calls.run(|| transition(!new_view.read_only));
+                            ime_reconciled = true;
+                        }
+                    } else if !notified && let Some(transition) = &self.ime_focus_transition {
+                        // The notifications were cut short before this field
+                        // heard its old node lose focus: end its IME session.
+                        calls.run(|| transition(false));
+                    }
                 }
             }
         }

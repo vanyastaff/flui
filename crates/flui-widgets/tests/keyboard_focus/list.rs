@@ -571,3 +571,126 @@ pub(crate) fn grid_keyboard_navigation() {
     assert_eq!(focused(&mut app).as_deref(), Some("tile3000"));
     app.finish();
 }
+
+/// Prepending or swapping keyed rows in a focusable list must keep `remembered` on the
+/// original row's identity instead of cascading to the last built row.
+pub(crate) fn prepending_rows_keeps_remembered_row_identity_instead_of_cascading() {
+    use std::cell::RefCell;
+
+    use flui_foundation::ValueKey;
+    use flui_platform::input::keyboard::Modifiers;
+    use flui_view::prelude::*;
+
+    #[derive(Clone, StatelessView)]
+    struct KeyedRow {
+        #[view(key)]
+        key: ValueKey<&'static str>,
+        label: &'static str,
+    }
+
+    impl StatelessView for KeyedRow {
+        fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+            SizedBox::new(300.0, ROW)
+                .child(RawButton::new(Text::new(self.label)).on_pressed(|_ctx| {}))
+        }
+    }
+
+    type ItemsSlot = Rc<RefCell<Option<(Signal<Vec<&'static str>>, WriterSource)>>>;
+
+    #[derive(Clone, StatefulView)]
+    struct KeyedListPage {
+        slot: ItemsSlot,
+    }
+
+    struct KeyedListPageState(Signal<Vec<&'static str>>);
+
+    impl StatefulView for KeyedListPage {
+        type State = KeyedListPageState;
+        fn create_state(&self, ctx: &dyn LifecycleContext) -> KeyedListPageState {
+            let items = ctx.signal(vec!["rowA", "rowB", "rowC"]);
+            *self.slot.borrow_mut() = Some((items, ctx.writer_source()));
+            KeyedListPageState(items)
+        }
+    }
+
+    impl ViewState<KeyedListPage> for KeyedListPageState {
+        fn build(&self, _view: &KeyedListPage, ctx: &dyn BuildContext) -> impl IntoView {
+            let rows: Vec<flui_view::BoxedView> = self
+                .0
+                .get(ctx)
+                .into_iter()
+                .map(|label| {
+                    KeyedRow {
+                        key: ValueKey::new(label),
+                        label,
+                    }
+                    .boxed()
+                })
+                .collect();
+            let list = ListView::new(ROW, rows).focusable(true);
+            Column::new(vec![
+                button("before".to_owned()),
+                SizedBox::new(300.0, 240.0).child(list).boxed(),
+                button("after".to_owned()),
+            ])
+        }
+    }
+
+    let slot: ItemsSlot = Rc::default();
+    let mut app = Tester::mount_in(
+        KeyedListPage {
+            slot: Rc::clone(&slot),
+        },
+        TestWindow::new(WindowSpec::new(300, 400)),
+    );
+    settle(&mut app);
+    let set_items = |next: Vec<&'static str>| {
+        let (sig, writer) = slot.borrow().clone().expect("mounted signal");
+        writer.write(|ctx| sig.set(ctx, next)).expect("write");
+    };
+
+    // Tab to "before", then Tab into the list (focuses & remembers "rowA" at index 0).
+    tab_once(&mut app);
+    assert_eq!(focused(&mut app).as_deref(), Some("before"));
+    tab_once(&mut app);
+    assert_eq!(focused(&mut app).as_deref(), Some("rowA"));
+
+    // Tab out to "after" while "rowA" stays remembered.
+    tab_once(&mut app);
+    assert_eq!(focused(&mut app).as_deref(), Some("after"));
+
+    // Prepend "rowX" so rowA shifts 0->1, rowB 1->2, rowC 2->3.
+    set_items(vec!["rowX", "rowA", "rowB", "rowC"]);
+    settle(&mut app);
+
+    // Shift-Tab back into the list: must return to "rowA", NOT cascade to "rowC".
+    assert!(super::chord(
+        &mut app,
+        &Key::Named(NamedKey::Tab),
+        Modifiers::SHIFT
+    ));
+    settle(&mut app);
+    assert_eq!(
+        focused(&mut app).as_deref(),
+        Some("rowA"),
+        "prepending a row must keep remembered focus on rowA instead of cascading to rowC"
+    );
+
+    // Tab out, swap rowX and rowA (rowA moves 1->0, rowX moves 0->1), then re-enter.
+    tab_once(&mut app);
+    assert_eq!(focused(&mut app).as_deref(), Some("after"));
+    set_items(vec!["rowA", "rowX", "rowB", "rowC"]);
+    settle(&mut app);
+    assert!(super::chord(
+        &mut app,
+        &Key::Named(NamedKey::Tab),
+        Modifiers::SHIFT
+    ));
+    settle(&mut app);
+    assert_eq!(
+        focused(&mut app).as_deref(),
+        Some("rowA"),
+        "swapping rows must keep remembered focus on rowA instead of stealing it back to rowX"
+    );
+    app.finish();
+}

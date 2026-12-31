@@ -129,6 +129,11 @@ impl ClosePanic {
         self.preserving || self.first.is_held()
     }
 
+    /// Whether [`Self::finish`] will resume a captured panic.
+    pub(crate) fn will_unwind(&self) -> bool {
+        self.first.is_held()
+    }
+
     pub(crate) fn run(&mut self, run: impl FnOnce()) {
         if !self.preserving() {
             let _ = self.invoke(run);

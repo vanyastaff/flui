@@ -94,6 +94,10 @@ struct Inner {
     /// The row Tab returns to. A keyed row whose data moves carries it to its
     /// new index: its marker moves with it.
     remembered: Cell<Option<usize>>,
+    /// The live marker node of the remembered row when built, so keyed index
+    /// shifts only move `remembered` for the row that actually owns it instead
+    /// of cascading across subsequent shifted rows in the same update pass.
+    remembered_node: RefCell<Option<Weak<FocusNode>>>,
     /// A row asked for while it was not built; its marker focuses it on mount.
     pending: Cell<Option<usize>>,
     item_count: Cell<usize>,
@@ -145,6 +149,7 @@ impl ListFocusController {
                 node,
                 rows: RefCell::new(BTreeMap::new()),
                 remembered: Cell::new(None),
+                remembered_node: RefCell::new(None),
                 pending: Cell::new(None),
                 item_count: Cell::new(0),
                 nested: Cell::new(false),
@@ -167,7 +172,16 @@ impl ListFocusController {
         self.inner.remembered.get()
     }
 
-    fn is_remembered(&self, index: usize) -> bool {
+    fn is_remembered_row(&self, index: usize, node: &Rc<FocusNode>) -> bool {
+        if let Some(remembered) = self
+            .inner
+            .remembered_node
+            .borrow()
+            .as_ref()
+            .and_then(Weak::upgrade)
+        {
+            return Rc::ptr_eq(&remembered, node);
+        }
         self.remembered_index() == Some(index)
     }
 
@@ -196,7 +210,21 @@ impl ListFocusController {
     }
 
     fn remember(&self, index: usize) {
-        if self.inner.remembered.replace(Some(index)) != Some(index) {
+        let index_changed = self.inner.remembered.replace(Some(index)) != Some(index);
+        let node = self
+            .inner
+            .rows
+            .borrow()
+            .get(&index)
+            .map(|row| row.node.clone());
+        let previous = self.inner.remembered_node.replace(node.clone());
+        let node_changed = match (&previous, &node) {
+            (Some(prev), Some(next)) => !Weak::ptr_eq(prev, next),
+            (None, None) => false,
+            _ => true,
+        };
+        drop(previous);
+        if index_changed || node_changed {
             self.refresh_pins(Some(index));
         }
     }
@@ -780,6 +808,9 @@ pub(crate) struct FocusableListState {
     controller: ListFocusController,
     /// Keeps the traversal entry registered while the list is mounted.
     _entry: FocusNodeRegistration,
+    /// Exposes built row markers in logical row order for subtree searches
+    /// (such as form first-error focus), without global state.
+    _ordered_children: FocusNodeRegistration,
 }
 
 impl StatefulView for FocusableList {
@@ -798,9 +829,23 @@ impl StatefulView for FocusableList {
                     ListFocusController { inner }.entry()
                 })
         }));
+        let rows_controller = Rc::downgrade(&controller.inner);
+        let ordered_children = flui_interaction::__runtime::register_ordered_children(
+            &node,
+            Rc::new(move || {
+                rows_controller.upgrade().map_or_default(|inner| {
+                    ListFocusController { inner }
+                        .live_rows()
+                        .into_iter()
+                        .map(|(_, row)| row)
+                        .collect()
+                })
+            }),
+        );
         FocusableListState {
             controller,
             _entry: entry,
+            _ordered_children: ordered_children,
         }
     }
 }
@@ -991,11 +1036,15 @@ impl ListItemFocusState {
         let pin = Rc::clone(&self.pin);
         let index = self.index;
         Rc::new(move || {
-            let focused = node.upgrade().is_some_and(|node| node.has_focus());
+            let node_ref = node.upgrade();
+            let focused = node_ref.as_ref().is_some_and(|node| node.has_focus());
             let remembered = controller
                 .as_ref()
                 .and_then(Weak::upgrade)
-                .is_some_and(|inner| ListFocusController { inner }.is_remembered(index));
+                .zip(node_ref.as_ref())
+                .is_some_and(|(inner, node)| {
+                    ListFocusController { inner }.is_remembered_row(index, node)
+                });
             let wants = focused || remembered;
             let held = pin.borrow().is_some();
             if wants && !held {
@@ -1028,6 +1077,21 @@ impl ListItemFocusState {
                     refresh: Rc::downgrade(&self.refresh),
                 },
             );
+            if controller.remembered_index() == Some(self.index)
+                && controller
+                    .inner
+                    .remembered_node
+                    .borrow()
+                    .as_ref()
+                    .and_then(Weak::upgrade)
+                    .is_none()
+            {
+                let previous = controller
+                    .inner
+                    .remembered_node
+                    .replace(Some(Rc::downgrade(&self.node)));
+                drop(previous);
+            }
         }
         (self.refresh)();
     }
@@ -1077,11 +1141,16 @@ impl ViewState<ListItemFocus> for ListItemFocusState {
             let was_remembered = self
                 .controller
                 .as_ref()
-                .is_some_and(|controller| controller.is_remembered(self.index));
+                .is_some_and(|controller| controller.is_remembered_row(self.index, &self.node));
             self.unregister();
             self.index = view.index;
             if was_remembered && let Some(controller) = &self.controller {
                 controller.inner.remembered.set(Some(view.index));
+                let previous = controller
+                    .inner
+                    .remembered_node
+                    .replace(Some(Rc::downgrade(&self.node)));
+                drop(previous);
             }
             self.register();
             self.schedule_mounted();
@@ -1098,6 +1167,18 @@ impl ViewState<ListItemFocus> for ListItemFocusState {
 
     fn dispose(&mut self) {
         self.subscription = None;
+        if let Some(controller) = &self.controller {
+            let ours = controller
+                .inner
+                .remembered_node
+                .borrow()
+                .as_ref()
+                .is_some_and(|node| Weak::ptr_eq(node, &Rc::downgrade(&self.node)));
+            if ours {
+                let previous = controller.inner.remembered_node.replace(None);
+                drop(previous);
+            }
+        }
         self.unregister();
         let lease = self.pin.borrow_mut().take();
         drop(lease);

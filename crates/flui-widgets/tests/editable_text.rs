@@ -4310,3 +4310,134 @@ pub(crate) fn the_raw_fields_pass_read_only_on() {
         }
     }
 }
+
+/// Attempting to mount or replace an `EditableText` onto a `FocusNode` already hosted by another
+/// live `EditableText` must be refused without mutating the live owner's `can_request_focus` flag
+/// or wiping its key handler, and a focus listener panic during `EditableText` attach must retain
+/// its `FocusAttachment` so disposing the field detaches the node.
+pub(crate) fn editable_text_refused_attach_or_replace_preserves_live_owner_and_attach_panic_retains_attachment()
+ {
+    use std::cell::Cell;
+
+    use flui_view::ViewExt;
+    use flui_widgets::{Column, SizedBox};
+
+    // 1. Refused replace_node on EditableText must not disable or wipe the live owner's key
+    //    handler or focus.
+    {
+        let controller_a = TextEditingController::with_text("a");
+        let controller_b = TextEditingController::with_text("b");
+        let node_a = FocusNode::new();
+        let node_b = FocusNode::new();
+
+        let mut harness = crate::common::harness::mount(Column::new(vec![
+            SizedBox::new(120.0, 30.0)
+                .child(EditableText::new(controller_a.clone(), Rc::clone(&node_a)))
+                .boxed(),
+            SizedBox::new(120.0, 30.0)
+                .child(EditableText::new(controller_b.clone(), Rc::clone(&node_b)))
+                .boxed(),
+        ]));
+        let _ = node_a.request_focus();
+        harness.tick();
+        assert!(node_a.has_primary_focus(), "setup: field A is focused");
+
+        // Try to replace field B's node with field A's already-hosted node AND enabled=false.
+        // BuildOwner catches the refused-replacement panic from EditableText B.
+        harness.swap_root(Column::new(vec![
+            SizedBox::new(120.0, 30.0)
+                .child(EditableText::new(controller_a.clone(), Rc::clone(&node_a)))
+                .boxed(),
+            SizedBox::new(120.0, 30.0)
+                .child(EditableText::new(controller_b, Rc::clone(&node_a)).enabled(false))
+                .boxed(),
+        ]));
+        harness.tick();
+
+        assert!(
+            node_a.can_request_focus(),
+            "refused EditableText replacement must not disable the live owner's FocusNode"
+        );
+        assert!(
+            node_a.has_primary_focus(),
+            "refused EditableText replacement must not steal or clear the live owner's primary focus"
+        );
+        let handled = harness
+            .focus_manager()
+            .dispatch_key_event(&character_key_event('z'));
+        assert!(
+            handled.is_handled(),
+            "refused EditableText replacement must not wipe the live owner's key handler"
+        );
+        assert_eq!(
+            controller_a.text(),
+            "az",
+            "live EditableText must still receive typed input after a refused replacement"
+        );
+    }
+
+    // 2. Refused initial mount of a second EditableText onto a live node must not disable or
+    //    unfocus the live owner in create_state/init_state.
+    {
+        let controller_a = TextEditingController::with_text("a");
+        let controller_b = TextEditingController::with_text("b");
+        let node_a = FocusNode::new();
+
+        let mut harness = crate::common::harness::mount(Column::new(vec![
+            SizedBox::new(120.0, 30.0)
+                .child(EditableText::new(controller_a.clone(), Rc::clone(&node_a)))
+                .boxed(),
+        ]));
+        let _ = node_a.request_focus();
+        harness.tick();
+        assert!(node_a.has_primary_focus(), "setup: field A is focused");
+
+        harness.swap_root(Column::new(vec![
+            SizedBox::new(120.0, 30.0)
+                .child(EditableText::new(controller_a, Rc::clone(&node_a)))
+                .boxed(),
+            SizedBox::new(120.0, 30.0)
+                .child(EditableText::new(controller_b, Rc::clone(&node_a)).enabled(false))
+                .boxed(),
+        ]));
+        harness.tick();
+
+        assert!(
+            node_a.can_request_focus(),
+            "refused EditableText mount must not disable the live owner's FocusNode"
+        );
+        assert!(
+            node_a.has_primary_focus(),
+            "refused EditableText mount must not unfocus the live owner"
+        );
+    }
+
+    // 3. A focus listener panicking during EditableText init_state attach must not leak the node
+    //    attached after BuildOwner substitutes ErrorView and disposes the failed element.
+    {
+        let controller = TextEditingController::with_text("hi");
+        let node = FocusNode::new();
+        let armed = Rc::new(Cell::new(true));
+        let armed_cb = Rc::clone(&armed);
+        let _sub = node.subscribe(move || {
+            assert!(
+                !armed_cb.replace(false),
+                "editable attach focus listener boom"
+            );
+        });
+        let _ = node.request_focus();
+
+        let mut harness = crate::common::harness::mount(
+            SizedBox::new(120.0, 30.0).child(EditableText::new(controller, Rc::clone(&node))),
+        );
+        harness.tick();
+        assert!(
+            !armed.get(),
+            "setup: attach focus listener ran and panicked"
+        );
+        assert!(
+            !node.is_attached(),
+            "EditableText must retain FocusAttachment on attach listener panic so dispose detaches the node"
+        );
+    }
+}
