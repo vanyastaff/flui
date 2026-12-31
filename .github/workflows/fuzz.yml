@@ -31,7 +31,7 @@ name: Fuzz
 # limits, runs it again with the same flags, and its fix adds the input's case
 # to the owning crate's tests (docs/testing.md, "Fuzzing").
 #
-# The `models` job runs the models of the widgets and of the composition ledger
+# The `models` job runs the models of the widgets, the composition ledger and the focus tree
 # over 64 times the random cases a pull request draws (docs/testing.md, "A deep
 # run of the models").
 #
@@ -208,7 +208,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-  # The models of the widgets and of the composition ledger, whose random cases
+  # The models of the widgets, the composition ledger and the focus tree, whose random cases
   # are drawn anew each night, 64 times as many as a pull request's run draws. They
   # are not targets of the matrix above: under coverage counters and the sanitizer
   # a case of a mounted Router takes most of a second, against some 5 ms here.
@@ -237,12 +237,19 @@ jobs:
             editing_model::a_controller_does_what_the_model_of_editing_says \
             router_model::a_router_does_what_the_model_of_its_stack_says \
             branches_model::the_tabs_keep_what_the_model_of_their_stacks_keeps \
+            list_model::a_lazy_list_shows_what_the_model_of_its_rows_says \
+            gesture_model::nested_detectors_tell_what_the_model_of_their_gestures_says \
+            field_model::a_mounted_field_tells_each_side_what_the_model_holds \
+            drag_model::drags_do_what_the_model_of_them_says \
+            reorder_model::rows_go_where_the_model_of_them_says \
+            selection_model::a_selection_is_what_the_model_of_its_ends_says \
+            pages_model::a_pager_is_on_the_page_the_model_says \
             2>&1 | tee "$RUNNER_TEMP/models.log"
-          grep -q "test result: ok. 3 passed" "$RUNNER_TEMP/models.log" \
+          grep -q "test result: ok. 10 passed" "$RUNNER_TEMP/models.log" \
             || { echo "::error::a model named here is no test of widgets_it"; exit 1; }
 
       # After a red step above too: a finding in one model does not hide this one.
-      - name: The model of the composition ledger, 64 times its cases
+      - name: The models of the composition ledger and of the focus tree, 64 times their cases
         if: ${{ !cancelled() }}
         env:
           FLUI_CASES_TIMES: 64
@@ -250,9 +257,10 @@ jobs:
           set -euo pipefail
           cargo test --locked -p flui-interaction --test interaction_it -- --exact \
             composition_ledger::the_ledger_follows_the_reference \
+            focus_model::a_focus_tree_does_what_the_model_of_it_says \
             2>&1 | tee "$RUNNER_TEMP/ledger.log"
-          grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/ledger.log" \
-            || { echo "::error::the model named here is no test of interaction_it"; exit 1; }
+          grep -q "test result: ok. 2 passed" "$RUNNER_TEMP/ledger.log" \
+            || { echo "::error::a model named here is no test of interaction_it"; exit 1; }
 
   report:
     name: report

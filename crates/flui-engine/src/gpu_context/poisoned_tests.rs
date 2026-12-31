@@ -329,8 +329,12 @@ pub(super) fn panicking_at<R>(
 /// next frame does not meet the panic again. It is told of as what the frame was drawn without
 /// and as no failure of the slot, and no window repaints for it.
 ///
-/// Red-check: answer `true` in `PoisonedEntries::admits` for a held entry and the frame does not
-/// end; count the painter reset in `draw_slot`'s answer and the epoch moves.
+/// Red-check: count a painter reset for a panic the frame was drawn without, and the epoch moves.
+/// ```diff
+/// src/executor/draw.rs
+/// +        shared.note_painter_reset();
+///          let extra = slot.inbox.lock().left_out.hold(caught);
+/// ```
 #[test]
 fn a_list_that_panics_is_left_out_and_its_frame_is_shown() {
     let Some(mut stage) = Stage::open() else {
@@ -367,6 +371,12 @@ fn a_list_that_panics_is_left_out_and_its_frame_is_shown() {
 /// An effect layer that panics as it opens is left out with what it holds.
 ///
 /// Red-check: answer `Step::Descend` for an entry `begin_entry` leaves out and its list draws.
+/// ```diff
+/// src/layers/recorder.rs
+///          if !self.begin_entry(site, item) {
+/// -            return Step::SkipSubtree;
+/// +            return Step::Descend;
+/// ```
 #[test]
 fn an_effect_that_panics_as_it_opens_is_left_out_with_its_subtree() {
     let Some(mut stage) = Stage::open() else {
@@ -393,6 +403,11 @@ fn an_effect_that_panics_as_it_opens_is_left_out_with_its_subtree() {
 ///
 /// Red-check: leave the note of an entry in place when its recording ends (`end_entry`) and the
 /// layer's list, which is whole, is left out.
+/// ```diff
+/// src/painter.rs
+/// -        self.poisoned.end(scene);
+/// +        let _ = scene;
+/// ```
 #[test]
 fn an_effect_that_panics_as_it_closes_fails_its_frame() {
     let Some(mut stage) = Stage::open() else {
@@ -413,9 +428,14 @@ fn an_effect_that_panics_as_it_closes_fails_its_frame() {
 /// A panic with no place that follows a held list is the frame's, not the list's, and one before
 /// the walk leaves the record as it was.
 ///
-/// Red-check: note an entry `FramePainter::begin_entry` leaves out and the frame is drawn again
-/// for the list without end; let the painter of a draw that did not begin go with the record and
-/// the list is held no more.
+/// Red-check: let the painter of a draw that did not begin go with the record and the list is held
+/// no more.
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -            self.swap_poisoned(slot, &mut painter);
+///          }
+///          painter.set_active_slot(None);
+/// ```
 #[test]
 fn a_panic_beside_a_held_list_is_the_frames() {
     let Some(mut stage) = Stage::open() else {
@@ -449,6 +469,21 @@ fn a_panic_beside_a_held_list_is_the_frames() {
 ///
 /// Red-check: leave the content or the transform out of `RecordedFrom`'s comparison and its rows
 /// count no panic; key a planar transform by its whole matrix and the scroll counts one.
+/// ```diff
+/// src/painter/poisoned.rs
+/// -        same_content
+/// -            && self.transform == other.transform
+/// +        self.transform == other.transform
+/// ```
+/// ```diff
+/// src/painter/poisoned.rs
+/// -            && self.transform == other.transform
+/// ```
+/// ```diff
+/// src/painter/poisoned.rs
+/// -        match RasterKey::from_ctm(ctm) {
+/// +        match None::<(RasterKey, ())> {
+/// ```
 #[test]
 fn a_held_list_is_tried_when_what_it_is_recorded_from_changes() {
     type Change = fn(&mut Stage, &Piece) -> Drawn;
@@ -553,6 +588,10 @@ fn a_held_list_is_tried_when_what_it_is_recorded_from_changes() {
 ///
 /// Red-check: leave `PoisonedEntries::textures_changed` out of `GpuContext::apply_slot_textures`
 /// and the list is left out again.
+/// ```diff
+/// src/gpu_context/textures.rs
+/// -                drawing.poisoned.textures_changed();
+/// ```
 #[test]
 fn a_held_list_draws_once_the_texture_it_waited_for_is_there() {
     let Some(mut stage) = Stage::open() else {
@@ -581,6 +620,10 @@ fn a_held_list_draws_once_the_texture_it_waited_for_is_there() {
 ///
 /// Red-check: leave `note_missing_texture` out of `Recorder::begin_entry` and the window's
 /// second frame draws nothing.
+/// ```diff
+/// src/layers/recorder.rs
+/// -            (self.backend.painter_mut()).note_missing_texture(*texture, bounds);
+/// ```
 #[test]
 fn a_window_draws_the_region_of_a_held_list_whose_texture_came() {
     use super::refusal_tests::{Path, Rig};
@@ -612,6 +655,11 @@ fn a_window_draws_the_region_of_a_held_list_whose_texture_came() {
 ///
 /// Red-check: leave `drawn_again` out of `PoisonedEntries::owes_a_frame` and the window asks for
 /// no frame and draws none.
+/// ```diff
+/// src/painter/poisoned.rs
+/// -        (was_partial && self.drawn_again) || self.waits()
+/// +        self.waits()
+/// ```
 #[test]
 fn a_window_draws_the_rest_of_an_effect_a_partial_frame_drew_again() {
     use super::refusal_tests::{Path, Rig};
@@ -655,6 +703,20 @@ fn a_window_draws_the_rest_of_an_effect_a_partial_frame_drew_again() {
 ///
 /// Red-check: try every due entry whatever the frame met before and the second frame panics three
 /// times; ask for a frame once a scene, as for glyphs, and the last list is never tried.
+/// ```diff
+/// src/painter/poisoned.rs
+/// -                let tried = has_the_turn && !self.tried_in_vain;
+/// +                let tried = true;
+/// ```
+/// ```diff
+/// src/executor/redraw.rs
+/// -            Some(RedrawOwed::Entries) => *asked = true,
+/// +            Some(RedrawOwed::Entries) => {
+/// +                if self.for_glyphs_of.replace(scene) != Some(scene) {
+/// +                    *asked = true;
+/// +                }
+/// +            }
+/// ```
 #[test]
 fn a_frame_tries_one_due_list_and_owes_a_frame_for_the_rest() {
     let Some(mut stage) = Stage::open() else {
@@ -687,6 +749,12 @@ fn a_frame_tries_one_due_list_and_owes_a_frame_for_the_rest() {
 ///
 /// Red-check: end the frame's tries at the first entry it tries, whole or not, and the second
 /// list waits.
+/// ```diff
+/// src/painter/poisoned.rs
+///                      held.waits_since.get_or_insert(self.frame);
+///                  }
+/// +                self.tried_in_vain |= tried;
+/// ```
 #[test]
 fn lists_that_are_whole_again_are_drawn_by_one_frame() {
     let Some(mut stage) = Stage::open() else {
@@ -710,6 +778,11 @@ fn lists_that_are_whole_again_are_drawn_by_one_frame() {
 /// Every frame is shown, for one panic each.
 ///
 /// Red-check: hold the payload of a place that is held already and each frame is told of.
+/// ```diff
+/// src/gpu_context/poisoned.rs
+/// -            Poisoned::Again(_) => Some(unwound),
+/// +            Poisoned::Again(_) => record.left_out_panic.hold(unwound),
+/// ```
 #[test]
 fn a_list_that_panics_in_every_version_is_reported_once() {
     let Some(mut stage) = Stage::open() else {
@@ -735,6 +808,11 @@ fn a_list_that_panics_in_every_version_is_reported_once() {
 /// Of two lists that panic in one frame both are left out, and the first is the one reported.
 ///
 /// Red-check: put a later payload in the place of the one held and the second is reported.
+/// ```diff
+/// src/frame/left_out_panic.rs
+/// -            Some(_) => Some(caught),
+/// +            Some(_) => self.0.replace(caught),
+/// ```
 #[test]
 fn two_lists_that_panic_in_one_frame_are_both_left_out() {
     let Some(mut stage) = Stage::open() else {
@@ -760,6 +838,10 @@ fn two_lists_that_panic_in_one_frame_are_both_left_out() {
 /// a device that refused its work; the slot's next frame tries the list anew.
 ///
 /// Red-check: draw again whatever the frame's error window holds and the frame is shown.
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -            clean &= self.domain.frame_errors().unwound().is_none();
+/// ```
 #[test]
 fn a_fault_beside_a_panic_decides_the_frame() {
     let Some(mut stage) = Stage::open() else {
@@ -791,6 +873,15 @@ fn a_fault_beside_a_panic_decides_the_frame() {
 /// painter.
 ///
 /// Red-check: owe every window a full frame as a painter is dropped and the second count is 0.
+/// ```diff
+/// src/gpu_context/warmup.rs
+/// +        for (_, record) in self.slots.iter_mut() {
+/// +            if let ContextSlot::Window(window) = &mut record.target {
+/// +                window.reset_after_late_fault(None);
+/// +            }
+/// +        }
+///          self.painter_reports.gather(&mut painter);
+/// ```
 #[test]
 fn a_contained_panic_costs_the_other_window_no_repaint() {
     use super::refusal_tests::{Path, Rig};
@@ -826,6 +917,10 @@ fn a_contained_panic_costs_the_other_window_no_repaint() {
 ///
 /// Red-check: leave `PoisonedEntries::leave_device` out of `SlotRecord::leave_device` and the
 /// list is not recorded.
+/// ```diff
+/// src/gpu_context/slots.rs
+/// -        self.poisoned.leave_device();
+/// ```
 #[test]
 fn a_rebuilt_device_is_asked_for_a_held_list_again() {
     let Some(mut stage) = Stage::open() else {
@@ -857,8 +952,21 @@ fn a_rebuilt_device_is_asked_for_a_held_list_again() {
 
 /// A capture is of the scene as it is: the panic is its caller's, the second time as the first.
 ///
-/// Red-check: give `SlotDraw::Capture` the slot's record and the second capture leaves the list
-/// out.
+/// Red-check: let a capture leave out what it panics on, as a frame does, and it returns pixels.
+/// ```diff
+/// src/gpu_context/draw.rs
+/// -        if let SlotDraw::Frame { .. } = draw {
+/// +        {
+///              self.swap_poisoned(slot, &mut prepared.painter);
+/// @@
+/// -        if let SlotDraw::Frame { .. } = draw {
+/// +        {
+///              self.swap_poisoned(slot, &mut painter);
+///          }
+///          scene_images::take_back(&mut self.slots, &mut painter);
+/// @@
+/// -                && matches!(draw, SlotDraw::Frame { .. })
+/// ```
 #[test]
 fn a_capture_resumes_the_panic_of_a_list() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
@@ -919,6 +1027,11 @@ fn stars(radius: f64) -> DisplayList {
 ///
 /// Red-check: let the panic of `PathCache::cut_tile_mesh` out and the frame is drawn by a second
 /// painter, or fails.
+/// ```diff
+/// src/record/path_cache.rs
+/// -        let cut = self.cut_panic.contain(|| {
+/// +        let cut = Some({
+/// ```
 #[test]
 fn a_fill_whose_tessellation_panics_is_drawn_from_tiles() {
     let Some(mut stage) = Stage::open() else {
@@ -951,7 +1064,12 @@ fn a_fill_whose_tessellation_panics_is_drawn_from_tiles() {
     let scene = builder.build();
     let slot = stage.slot;
     let mut caught = FirstPanic::new();
-    let drawn = caught.contain(|| stage.executor.backend_mut().render_slot(slot, &scene));
+    let drawn = caught.contain(|| {
+        stage
+            .executor
+            .backend_mut()
+            .render_slot(slot, &scene, flui_layer::TrackTime::REST)
+    });
     assert!(drawn.is_none(), "a capture unwinds");
     let payload = caught.into_payload().expect("the panic is held");
     assert_eq!(payload_text(&*payload), Some("injected panic in lyon"));

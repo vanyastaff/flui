@@ -31,6 +31,8 @@ pub mod assembly;
 #[doc(hidden)]
 pub mod availability;
 #[doc(hidden)]
+pub mod control_click;
+#[doc(hidden)]
 pub mod keys;
 #[doc(hidden)]
 pub mod physical_keys;

@@ -222,7 +222,12 @@ impl Step {
             removed: selected.len(),
             inserted: written.len(),
         };
-        if selected.is_empty() || after.anchor != after.caret || replacement != written_there {
+        // A caret that is not after what was typed there, or stands where all was deleted.
+        if selected.is_empty()
+            || after.caret <= selected.start
+            || after.anchor != after.caret
+            || replacement != written_there
+        {
             return None;
         }
         let (head, tail) = old.alike(new);
@@ -254,7 +259,7 @@ impl Step {
     /// deleted one after another. `None` leaves `next`
     /// a step of its own.
     fn join(&mut self, next: &Self) -> Option<()> {
-        if !(self.grows && next.grows) || self.after != next.before {
+        if !(self.grows && next.grows && self.after.selects_as(next.before)) {
             return None;
         }
         let is_space = |text: &str, last: bool| {

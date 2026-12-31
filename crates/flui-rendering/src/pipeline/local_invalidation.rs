@@ -178,8 +178,13 @@ pub(crate) struct LocalDirtyInbox {
     /// One entry per render-tree slot index that has been bound, the
     /// attachment it holds now.
     attachments: RefCell<PagedVec<Option<Attachment>>>,
-    /// The nodes whose attachment holds marks not yet drained, each once.
+    /// The nodes whose attachment holds marks not yet drained, and the ids of `withdrawn` that no
+    /// longer do: a drain skips them.
     pending: RefCell<Vec<RenderId>>,
+    /// How many ids of `pending` were withdrawn since. A subtree of thousands of marked nodes may
+    /// leave between two drains, and a search of the list for each would cost the square of their
+    /// number.
+    withdrawn: Cell<usize>,
     /// The attachments in which a layout left a draft since they were last
     /// taken, each once.
     drafts: RefCell<Vec<(RenderId, AttachmentEpoch)>>,
@@ -212,6 +217,7 @@ impl LocalDirtyInbox {
         Rc::new(Self {
             attachments: RefCell::new(PagedVec::new()),
             pending: RefCell::new(Vec::new()),
+            withdrawn: Cell::new(0),
             drafts: RefCell::new(Vec::new()),
             notifier,
             painting: Cell::new(false),
@@ -268,7 +274,7 @@ impl LocalDirtyInbox {
     }
 
     pub(crate) fn has_pending(&self) -> bool {
-        !self.pending.borrow().is_empty()
+        self.pending.borrow().len() > self.withdrawn.get()
     }
 
     /// Adds each node with a pending layout mark, or with an animation to read that may ask for a
@@ -294,6 +300,7 @@ impl LocalDirtyInbox {
         if pending.is_empty() {
             return;
         }
+        self.withdrawn.set(0);
         let mut attachments = self.attachments.borrow_mut();
         pending.retain(|&id| {
             let Some(attachment) = attachments.get_mut(slot_index(id)).and_then(Option::as_mut)
@@ -325,6 +332,7 @@ impl LocalDirtyInbox {
     /// them, and leaves the pending list empty with its capacity.
     pub(crate) fn drain_into(&self, drained: &mut Vec<DrainedMarks>) {
         let mut pending = self.pending.borrow_mut();
+        self.withdrawn.set(0);
         let mut attachments = self.attachments.borrow_mut();
         drained.extend(pending.drain(..).filter_map(|id| {
             let attachment = attachments.get_mut(slot_index(id))?.as_mut()?;
@@ -396,11 +404,23 @@ impl LocalDirtyInbox {
         };
         attachment.set_flag(ACTIVE, false);
         attachment.set_marks(0);
-        let was_queued = attachment.unqueue();
-        drop(attachments);
-        if was_queued {
-            self.pending.borrow_mut().retain(|queued| *queued != id);
+        if !attachment.unqueue() {
+            return;
         }
+        // The id stays in the list until half of the list is such ids.
+        let mut pending = self.pending.borrow_mut();
+        let withdrawn = self.withdrawn.get() + 1;
+        if 2 * withdrawn < pending.len() {
+            self.withdrawn.set(withdrawn);
+            return;
+        }
+        self.withdrawn.set(0);
+        pending.retain(|&id| {
+            attachments
+                .get(slot_index(id))
+                .and_then(Option::as_ref)
+                .is_some_and(|attachment| attachment.names(id) && attachment.is_queued())
+        });
     }
 }
 
@@ -627,5 +647,62 @@ mod tests {
         entry.set_marks(0);
         assert_eq!(entry.marks(), 0);
         assert!(entry.unqueue() && !entry.is_queued() && entry.is_active());
+    }
+
+    /// The nodes a full drain finds marked.
+    fn drained(inbox: &LocalDirtyInbox) -> Vec<RenderId> {
+        let mut drained = Vec::new();
+        inbox.drain_into(&mut drained);
+        drained.iter().map(|marks| marks.id).collect()
+    }
+
+    /// Nodes that leave with their marks undrained take the marks with them: the inbox asks for no
+    /// frame once none is left, delivers those that stayed once each, and keeps no list of the gone.
+    #[test]
+    fn a_crowd_that_leaves_with_its_marks_leaves_nothing_to_drain() {
+        const NODES: usize = 1_000;
+        let inbox = LocalDirtyInbox::new(SharedNotifier::default());
+        let handles: Vec<_> = (1..=NODES)
+            .map(|raw| inbox.bind(RenderId::new(raw), AttachmentEpoch::FIRST))
+            .collect();
+        for handle in &handles {
+            handle.mark_needs_paint().expect("an attached node");
+        }
+
+        let (stays, leaves) = handles.split_at(100);
+        for (gone, handle) in leaves.iter().enumerate() {
+            handle.withdraw();
+            let left = NODES - gone - 1;
+            let listed = inbox.pending.borrow().len();
+            assert!(
+                listed <= 2 * left,
+                "{listed} ids are listed for {left} marked"
+            );
+        }
+        assert!(inbox.has_pending());
+        // A node back under a new epoch is found by its new mark alone.
+        let back = leaves[0].id;
+        let again = inbox.bind(back, AttachmentEpoch::FIRST.next());
+        again.mark_needs_paint().expect("an attached node");
+        let mut found = drained(&inbox);
+        found.sort_unstable();
+        let mut expected: Vec<_> = stays.iter().map(|handle| handle.id).collect();
+        expected.push(back);
+        expected.sort_unstable();
+        assert_eq!(found, expected);
+
+        for handle in stays {
+            handle.mark_needs_paint().expect("an attached node");
+        }
+        for (gone, handle) in stays.iter().enumerate() {
+            assert!(
+                inbox.has_pending(),
+                "{} are marked still",
+                stays.len() - gone
+            );
+            handle.withdraw();
+        }
+        assert!(!inbox.has_pending());
+        assert_eq!(drained(&inbox), [] as [RenderId; 0]);
     }
 }

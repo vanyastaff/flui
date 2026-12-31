@@ -7,17 +7,13 @@
 //! label, as an application's well shows content a reader can speak, so it is a named button.
 //!
 //! A gesture plays one input a frame on the window's clock, so a tap's release comes a frame
-//! after its press; the press timings below are read from the release on. One test stays on the
-//! widget harness: it reads the build counts of the frame that delivers an input, which the
-//! scenario tester's `Frame::report` does not cover (it reports the frames of the tester's last
-//! move of its clock).
+//! after its press; the press timings below are read from the release on.
 
 use crate::common;
 
 use std::rc::Rc;
 use std::time::Duration;
 
-use common::{lay_out, tight};
 use flui_material::{Checkbox, InkWell, Theme, ThemeData};
 use flui_painting::DrawOp;
 use flui_painting::styling::Color;
@@ -1095,49 +1091,43 @@ pub fn a_control_turned_off_or_on_builds_each_element_once() {
 /// -        if !self.painted.get() && self.is_active() {
 /// +        if true {
 /// ```
-///
-/// Stays on the widget harness: it reads the builds of the frame that delivers each hover, press
-/// and release (`LaidOut::pump_report` after `dispatch_pointer_*`), and the scenario tester's
-/// `Frame::report` reports only the frames of its last move of the clock, not those an input
-/// act plays.
-#[expect(
-    deprecated,
-    reason = "ADR-0400: reads the build report of the frame that delivers a pointer event"
-)]
 pub fn a_well_with_its_painter_attached_follows_its_states_without_rebuilding() {
     let states = WidgetStatesController::default();
-    let mut laid = lay_out(
+    let mut t = Tester::mount_in(
         themed(
             Center::new().child(
                 InkWell::new()
                     .on_tap(|_ctx| {})
                     .states_controller(states.clone())
-                    .child(SizedBox::new(80.0, 40.0)),
+                    .child(labelled(80.0, 40.0)),
             ),
         ),
-        tight(200.0, 100.0),
+        window(200, 100),
     );
-    laid.pump();
-    let frame = Duration::from_millis(16);
+    // The builds of an act: of the frame that delivers it and of the one after.
+    let builds = |t: &mut Tester, act: &dyn Fn(&mut Tester)| {
+        let window = t.measure(|t| {
+            act(t);
+            t.pump();
+        });
+        window.report().expect("the window stands").build.builds_run
+    };
+    let mouse = HeldPointer::mouse();
+    let on_the_well = LogicalPoint::new(100.0, 50.0);
 
-    laid.dispatch_pointer_hover(100.0, 50.0);
-    let hovered = laid.pump_report(frame).build;
+    let hovered = builds(&mut t, &|t| mouse.move_to(t, on_the_well));
     assert!(states.value().contains_state(WidgetState::Hovered));
     assert!(
-        hovered.builds_run >= 1,
-        "the first hover attaches the painter: {hovered:?}"
+        hovered >= 1,
+        "the first hover attaches the painter: {hovered} builds"
     );
 
-    let mut builds = Vec::new();
-    laid.dispatch_pointer_down(100.0, 50.0);
-    builds.push(("press", laid.pump_report(frame).build.builds_run));
-    laid.dispatch_pointer_up(100.0, 50.0);
-    builds.push(("release", laid.pump_report(frame).build.builds_run));
-    laid.dispatch_pointer_hover(5.0, 5.0);
-    builds.push(("leave", laid.pump_report(frame).build.builds_run));
+    let pressed = builds(&mut t, &|t| mouse.press(t, on_the_well));
+    let released = builds(&mut t, &|t| mouse.release(t));
+    let left = builds(&mut t, &|t| mouse.move_to(t, LogicalPoint::new(5.0, 5.0)));
     assert!(!states.value().contains_state(WidgetState::Hovered));
     assert_eq!(
-        builds,
+        [("press", pressed), ("release", released), ("leave", left)],
         [("press", 0), ("release", 0), ("leave", 0)],
         "a state change under an attached painter repaints without a build"
     );
@@ -1146,7 +1136,8 @@ pub fn a_well_with_its_painter_attached_follows_its_states_without_rebuilding() 
     // well rebuilds without its painter.
     let mut rebuilding_frames = 0;
     for _ in 0..120 {
-        if laid.pump_report(frame).build.builds_run > 0 {
+        t.pump();
+        if t.frame().report().build.builds_run > 0 {
             rebuilding_frames += 1;
         }
     }
@@ -1156,12 +1147,12 @@ pub fn a_well_with_its_painter_attached_follows_its_states_without_rebuilding() 
         "coming to rest rebuilds the well once, to detach the painter"
     );
 
-    laid.dispatch_pointer_hover(100.0, 50.0);
-    let again = laid.pump_report(frame).build;
+    let again = builds(&mut t, &|t| mouse.move_to(t, on_the_well));
     assert!(
-        again.builds_run >= 1,
-        "a well at rest attaches its painter again: {again:?}"
+        again >= 1,
+        "a well at rest attaches its painter again: {again} builds"
     );
+    t.finish();
 }
 
 /// A well is hit over its whole box, on its content or beside it: a tap on a part of the well
@@ -1262,6 +1253,10 @@ pub fn each_press_of_a_well_reaches_its_own_handler() {
         }
         t.pump_for(Duration::from_millis(400));
         assert_eq!(log.borrow().as_slice(), expected, "{name}");
+        t.expect_finding(
+            flui_protocol::audit::AuditRule::NoAlternative,
+            "the well alone hears the double tap",
+        );
         t.finish();
     }
 }
@@ -1307,6 +1302,12 @@ pub fn a_well_with_only_another_press_is_enabled() {
             None,
             "a well without a tap handler offers no click"
         );
+        if name != "long press" {
+            t.expect_finding(
+                flui_protocol::audit::AuditRule::NoAlternative,
+                "the press is the well's one way",
+            );
+        }
         t.finish();
     }
 }
@@ -1343,6 +1344,10 @@ pub fn a_press_the_well_does_not_take_reaches_the_detector_around_it() {
         act(&mut t);
         t.pump_for(Duration::from_millis(400));
         assert_eq!(log.borrow().as_slice(), ["outer"], "{name}");
+        t.expect_finding(
+            flui_protocol::audit::AuditRule::NoAlternative,
+            "only the presses are under test",
+        );
         t.finish();
     }
 }
@@ -1402,6 +1407,10 @@ pub fn a_rebuild_changes_the_presses_a_well_answers() {
             "tap"
         ],
         "each press reaches the well exactly while the view gives it a handler"
+    );
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoAlternative,
+        "only the presses are under test",
     );
     t.finish();
 }

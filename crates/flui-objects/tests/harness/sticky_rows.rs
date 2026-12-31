@@ -29,6 +29,7 @@ use flui_rendering::testing::{FrameRun, ParentDataSeed, Probe, TreeNode, box_nod
 use flui_rendering::traits::RenderBox;
 use flui_rendering::view::{ScrollPosition, ViewportOffset};
 
+use super::child_sized_header::CountsPaints;
 use super::sliver_testing::{
     AXES, CROSS, MAIN, at, filler, fixed, frame, hits, physical, sized, viewport,
 };
@@ -720,5 +721,118 @@ pub(super) fn harness_a_stuck_header_that_is_also_pinned_is_shown_at_the_sticky_
             "{list_kind:?}: shown, so hit"
         );
         assert_eq!(kept(&run, list_kind), Some(0), "{list_kind:?}");
+    }
+}
+
+/// [`Extents`] after a change: header 0 took from row 40 the 10 px it grew by.
+#[derive(Debug)]
+struct Traded;
+
+impl ItemExtentDelegate for Traded {
+    fn extent(&self, index: usize, _dimensions: &ItemExtentDimensions) -> f64 {
+        match index {
+            0 => ROW + 10.0,
+            40 => ROW - 10.0,
+            _ => ROW,
+        }
+    }
+
+    fn depends_on_dimensions(&self) -> bool {
+        false
+    }
+
+    fn should_relayout(&self, _old: &dyn ItemExtentDelegate) -> bool {
+        true
+    }
+}
+
+/// In one frame a row of the band above the leading edge shrinks by what the stuck header, which
+/// the band has left, grows. The two moves of the row at the leading edge cancel, and the frame
+/// shows it where it was, not where the first of them put it.
+pub(super) fn harness_a_stuck_header_that_grows_as_a_row_shrinks_leaves_the_rows_in_place() {
+    let axis = AxisDirection::TopToBottom;
+    for list_kind in LISTS {
+        let every: Vec<usize> = (0..70).collect();
+        // Past the limit an authored list asks a row as the walk or the sticky step reaches it.
+        let count = EAGER_EXTENT_LIMIT + 1;
+        let node = list_of(list_kind, axis, ROW, count, Some(headers()), &every);
+        let mut run = mounted(axis, 0.0, [node]);
+        // Every row above is measured on the way, so none stands at an estimate that could move.
+        for pixels in [300.0, 600.0, PAST_THE_BAND] {
+            scroll_to(&mut run, pixels);
+        }
+        for (label, extent) in [("row0", ROW + 10.0), ("row40", ROW - 10.0)] {
+            let row = run.id(label);
+            run.update::<RenderColoredBox>(row, |row| {
+                let _impact = row.set_preferred_size(sized(axis, extent, CROSS));
+            });
+        }
+        if list_kind == List::Authored {
+            let list = run.id("list");
+            run.update::<RenderSliverVariedExtentList>(list, |list| {
+                let _impact = list.set_delegate(Rc::new(Traded));
+            });
+        }
+        run.pump();
+        assert_eq!(pixels(&run), PAST_THE_BAND, "{list_kind:?}");
+        assert_eq!(
+            rect_in_root(&run, "row0"),
+            physical(axis, (0.0, ROW + 10.0), (0.0, CROSS)),
+            "{list_kind:?}: the header at the leading edge"
+        );
+        assert_eq!(
+            rect_in_root(&run, "row51"),
+            physical(axis, (ROW, 2.0 * ROW), (0.0, CROSS)),
+            "{list_kind:?}: the row after the one at the leading edge"
+        );
+    }
+}
+
+/// The header of the section at the leading edge is painted as it comes there and not again while
+/// the rows scroll under it (ADR-0622 §5).
+///
+/// Red-check: show it in the space of the rows.
+/// ```diff
+/// src/sliver/band_parts.rs
+/// -            pass.show_in_own_space(slot);
+/// +            pass.show(slot, None);
+/// ```
+pub(super) fn harness_sticky_row_is_painted_once_while_the_rows_scroll() {
+    for list_kind in LISTS {
+        for axis in AXES {
+            let paints = Rc::new(Cell::new(0));
+            let content = |paints: &Rc<Cell<usize>>| {
+                let header = item(0, box_node(CountsPaints::long(axis, ROW, paints)));
+                let list = list(list_kind, axis, ROW, true, &[]).child(header);
+                let rows = (1..12).map(|index| {
+                    item(
+                        index,
+                        box_node(row_box(axis, index, &Extents { header: ROW })),
+                    )
+                });
+                rows.fold(list, TreeNode::child)
+            };
+            let mut run = mounted(axis, 30.0, [content(&paints)]);
+            assert!(paints.replace(0) > 0, "premise: it was painted");
+            for pixels in [33.0, 41.5, 60.0] {
+                scroll_to(&mut run, pixels);
+                let case = format!("{list_kind:?}, {axis:?}, at {pixels}");
+                assert_eq!(paints.get(), 0, "{case}");
+                let drawn = (run.draw_list().rects().into_iter())
+                    .find_map(|(rect, color)| (color == Color::BLUE).then_some(rect));
+                let edge = physical(axis, (0.0, ROW), (0.0, CROSS));
+                assert_eq!(drawn, Some(edge), "{case}");
+            }
+            // At its own place it is one of the rows again, and leaves it as the first time.
+            for pixels in [0.0, 7.0, 0.0, 41.5] {
+                scroll_to(&mut run, pixels);
+                let fresh = mounted(axis, pixels, [content(&Rc::default())]);
+                assert_eq!(
+                    run.draw_list().rects(),
+                    fresh.draw_list().rects(),
+                    "{list_kind:?}, {axis:?}, back at {pixels}"
+                );
+            }
+        }
     }
 }

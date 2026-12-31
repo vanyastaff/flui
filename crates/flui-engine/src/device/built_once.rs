@@ -229,9 +229,16 @@ mod tests {
     /// However many threads ask at once, one builds and the rest get what it built. The one that
     /// builds holds no lock: what it builds asks the same table for its own parts.
     ///
-    /// Red-check: build in `Interned::get_or_build` under the lock of the places and the build
-    /// never gets its part; build in `BuiltOnce::get_or_build` whatever the place says and four
-    /// threads build.
+    /// Red-check: build in `BuiltOnce::get_or_build` while another thread builds, and
+    /// four threads build.
+    /// ```diff
+    /// src/device/built_once.rs
+    /// -                    Place::Building => {
+    /// +                    Place::Building if false => {
+    /// @@
+    /// -                    Place::Empty => break,
+    /// +                    Place::Empty | Place::Building => break,
+    /// ```
     #[test]
     fn threads_that_ask_for_one_pipeline_get_the_one_that_was_built() {
         let table = Interned::<&str, u32>::default();
@@ -259,8 +266,13 @@ mod tests {
     /// wgpu hands out an invalid pipeline where the device refused it. The thread that built it
     /// gets it, as its frame gets the error, and the next that asks has it built anew.
     ///
-    /// Red-check: keep whatever `build` answered and the second thread to ask gets the refused
-    /// one.
+    /// Red-check: keep whatever `build` answered and the second thread to ask gets the
+    /// refused one.
+    /// ```diff
+    /// src/device/built_once.rs
+    /// -        if frame_errors::raised_on_this_thread() == raised {
+    /// +        if true {
+    /// ```
     #[test]
     fn a_pipeline_the_device_refused_is_not_kept() {
         let (device, queue) = support::noop_device_and_queue();
@@ -279,8 +291,19 @@ mod tests {
     /// A layout or a module the device refuses is another handle at each try, and what is made
     /// from it has a key of its own: a table that kept those keys would grow with every try.
     ///
-    /// Red-check: leave the empty places in `Interned::get_or_build` and there are three; take
-    /// every place that is empty and the thread that waits builds a pipeline nobody finds.
+    /// Red-check: leave the empty places in `Interned::get_or_build` and there are
+    /// three; take every place that is empty and the thread that waits builds a
+    /// pipeline nobody finds.
+    /// ```diff
+    /// src/device/built_once.rs
+    /// -        if answer.1 == Found::Built && place.is_empty() {
+    /// +        if false {
+    /// ```
+    /// ```diff
+    /// src/device/built_once.rs
+    /// -                .extract_if(|_, place| Arc::strong_count(place) == 1 && place.is_empty())
+    /// +                .extract_if(|_, place| place.is_empty())
+    /// ```
     #[test]
     fn a_refused_object_leaves_no_key_behind() {
         let (device, queue) = support::noop_device_and_queue();
@@ -307,8 +330,8 @@ mod tests {
     /// A build that unwinds leaves its place to the next that asks, one that waits for it
     /// included.
     ///
-    /// Red-check: leave the place as it is in `Turn::drop` where nothing was built, and the
-    /// thread that waits does so for good.
+    /// A build that unwound and left its place taken would keep the thread that waits
+    /// for good.
     #[test]
     fn a_build_that_panics_is_built_by_the_next_that_asks() {
         let place = BuiltOnce::default();
@@ -334,7 +357,12 @@ mod tests {
     /// A raster thread that waited for another thread's build has got on, as one that built the
     /// pipeline itself has (ADR-0305 §9).
     ///
-    /// Red-check: leave the beat out of `BuiltOnce::get_or_build` and the wait shows nothing.
+    /// Red-check: leave the beat out of `BuiltOnce::get_or_build` and the wait shows
+    /// nothing.
+    /// ```diff
+    /// src/device/built_once.rs
+    /// -                        crate::pulse::beat();
+    /// ```
     #[test]
     fn a_wait_for_another_threads_build_is_a_beat() {
         let own = Arc::new(Pulse::default());

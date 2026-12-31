@@ -335,7 +335,8 @@ impl PipelineOwner {
         }
         self.scheduler.evict(&membership);
         self.layout_poison.evict(&membership);
-        self.baseline_reads.evict(&membership);
+        // The baselines read inside the batch stay recorded: the boxes keep the geometry those reads
+        // gave them, and one that takes the constraints it had does not read again.
         self.semantics_regions.kept.evict(&membership);
 
         // The owner root has no parent edge, so nothing above cleared it.
@@ -553,6 +554,20 @@ impl PipelineOwner {
             self.mark_needs_layout(root_id);
             self.mark_needs_paint(root_id);
             self.mark_needs_semantics(root_id);
+        }
+
+        // Detach evicted the queue entries of the boxes marked before it, and the walk from the
+        // batch root stops at a box that takes the constraints it had. Each entry was that of a
+        // marked relayout boundary, so marking those queues the same work again. The marks of the
+        // roots asked for the frame.
+        for record in &token.nodes {
+            if self
+                .render_tree
+                .get(record.render_id)
+                .is_some_and(|node| node.needs_layout() && node.is_relayout_boundary())
+            {
+                let _ = self.commit_needs_layout(record.render_id);
+            }
         }
         Ok(())
     }

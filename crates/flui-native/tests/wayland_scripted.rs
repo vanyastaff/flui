@@ -54,7 +54,7 @@ mod cases {
     use flui_native::{HostWindow, Platform as _, WaylandPlatform};
     use flui_platform::PortalParent;
     use flui_platform::capability::{Bell, ForwardToken, WayBack};
-    use flui_platform::input::keyboard::{KeyPress, KeyState};
+    use flui_platform::input::keyboard::{KeyPress, KeyState, Modifiers};
     use flui_platform::input::pointer::{PointerEvent, TouchpadSwipePhase};
     use flui_platform::{
         Attention, Availability, FrameRequest, IconImage, PlatformInput, SettledFrames,
@@ -84,6 +84,10 @@ mod cases {
             (
                 "a_window_opens_within_the_compositors_bounds",
                 a_window_opens_within_the_compositors_bounds as fn(),
+            ),
+            (
+                "a_modifier_reaches_the_pointer_of_a_window_without_the_keyboard",
+                a_modifier_reaches_the_pointer_of_a_window_without_the_keyboard,
             ),
             (
                 "a_theme_cursor_is_drawn_again_when_its_window_changes_scale",
@@ -279,6 +283,10 @@ mod cases {
             (
                 "a_drag_over_a_popup_is_its_windows",
                 popups::a_drag_over_a_popup_is_its_windows,
+            ),
+            (
+                "a_drag_ends_with_its_seat",
+                popups::a_drag_ends_with_its_seat,
             ),
             (
                 "a_popup_is_drawn_at_the_scale_of_its_window",
@@ -1147,6 +1155,21 @@ mod cases {
     /// Red-check: name the last input for both; hand back the token of a
     /// request that was taken back; ask for a token of its own with an
     /// activation that names no input.
+    /// ```diff linux
+    /// src/window/linux/wayland/toplevel.rs
+    /// -!needs_token || self.ask_for_token(TokenPurpose::Attention, None)
+    /// +!needs_token || self.ask_for_token(TokenPurpose::Attention, self.last_input.latest())
+    /// ```
+    /// ```diff linux
+    /// src/window/linux/wayland/activation.rs
+    /// -TokenPurpose::Attention if self.asks_attention => self.attention = Some(token),
+    /// +TokenPurpose::Attention => self.attention = Some(token),
+    /// ```
+    /// ```diff linux
+    /// src/window/linux/wayland/toplevel.rs
+    /// -None => self.ask_attention(true),
+    /// +None => self.ask_for_token(TokenPurpose::Activation, None),
+    /// ```
     fn a_window_asks_for_attention_with_a_token_that_names_no_input() {
         let session = Session::open(
             Offer::default()
@@ -1193,8 +1216,17 @@ mod cases {
     /// with the token the desktop gave for that, once: the application is told to show
     /// it and to activate it, and asks for no token of its own.
     ///
-    /// Red-check: drop `come_forward` from the show or from the activation; spend the
-    /// token without the show.
+    /// Red-check: drop `come_forward` from the show or from the activation.
+    /// ```diff linux
+    /// src/window/linux/wayland/toplevel.rs
+    ///  if !self.visible.replace(shows) && shows {
+    /// -    self.come_forward();
+    /// ```
+    /// ```diff linux
+    /// src/window/linux/wayland/toplevel.rs
+    /// -if self.come_forward() {
+    /// +if false {
+    /// ```
     fn a_window_shown_for_a_choice_comes_forward_with_the_token_of_it() {
         let session = Session::open(
             Offer::default()
@@ -1235,6 +1267,15 @@ mod cases {
             2,
             "once each"
         );
+
+        // The show alone brings a hidden window forward.
+        apply(&session, WindowCommand::Hide);
+        session.heard_until("the toplevel's end", |heard| heard.toplevel.is_none());
+        choose("third");
+        apply(&session, WindowCommand::Show);
+        session.turn_until("the token of the show", |session| {
+            session.compositor.heard().given_tokens == ["chosen", "again", "third"]
+        });
     }
 
     /// An alert is the compositor's bell where it has one, which rings no more
@@ -1292,6 +1333,10 @@ mod cases {
     /// the desktop's session, which the window says.
     ///
     /// Red-check: keep the inhibitor past the close.
+    /// ```diff linux
+    /// src/window/linux/wayland/toplevel.rs
+    /// -failure.contain(|| self.screen_on.let_go());
+    /// ```
     fn a_window_keeps_its_output_from_idling() {
         let lit = |session: &Session| session.window.state().capabilities.keeps_screen_on();
         let session = Session::open(
@@ -1400,6 +1445,44 @@ mod cases {
             session.compositor.heard().buffer,
             Some((1366, 740)),
             "its first frame is the bounded size"
+        );
+    }
+
+    /// The modifiers a compositor tells a window the pointer is over, and the
+    /// keyboard is not in, are those of its clicks: `wl_keyboard.modifiers`
+    /// with no `enter` before it holds until the next one, so Ctrl held over
+    /// a window in the background zooms and picks as it does in front.
+    fn a_modifier_reaches_the_pointer_of_a_window_without_the_keyboard() {
+        const CONTROL: u32 = 1 << 2;
+        let session = Session::open(
+            Offer::default().seat(7),
+            WindowOptions::default().title("in the background"),
+        );
+        session.turn_until("the window's first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        let presses = |session: &Session| -> Vec<Modifiers> {
+            (session.handler.inputs().into_iter())
+                .filter_map(|input| match input {
+                    PlatformInput::Pointer(PointerEvent::Down(press)) => Some(press.modifiers),
+                    _ => None,
+                })
+                .collect()
+        };
+        session
+            .compositor
+            .play(Step::PointerEnter { x: 20.0, y: 20.0 });
+        for (count, depressed) in [(1, CONTROL), (2, 0)] {
+            session.compositor.play(Step::Modifiers(depressed));
+            for down in [true, false] {
+                session.compositor.play(Step::PointerButton { down });
+            }
+            session.turn_until("the press", |session| presses(session).len() >= count);
+        }
+        assert_eq!(
+            presses(&session),
+            [Modifiers::CONTROL, Modifiers::NONE],
+            "Ctrl is held for the first click, and let go before the second"
         );
     }
 

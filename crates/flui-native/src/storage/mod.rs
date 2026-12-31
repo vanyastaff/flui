@@ -30,6 +30,8 @@ use std::path::PathBuf;
 use flui_platform::AppDataDir;
 
 #[cfg(not(target_arch = "wasm32"))]
+mod cache_folder;
+#[cfg(not(target_arch = "wasm32"))]
 mod container;
 #[cfg(not(target_arch = "wasm32"))]
 mod file_store;
@@ -46,6 +48,8 @@ mod memory_store;
 #[cfg(any(windows, apple_host, target_arch = "wasm32", linux_host))]
 mod user_dirs;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use cache_folder::CacheFolder;
 #[cfg(not(target_arch = "wasm32"))]
 pub use file_store::FileStore;
 pub(crate) use headless::HeadlessData;
@@ -133,6 +137,7 @@ fn base_dirs() -> container::BaseDirs {
     container::BaseDirs {
         data: dirs::data_dir(),
         local: dirs::data_local_dir(),
+        cache: dirs::cache_dir(),
     }
 }
 

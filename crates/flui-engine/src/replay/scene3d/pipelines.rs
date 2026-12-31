@@ -1,6 +1,8 @@
 //! The pipelines of 3D scenes and 2D cards for one target `TextureFormat`, by the pass that draws
 //! with them: the shadows, the meshes, the cards and the WBOIT composite.
 
+use std::mem::offset_of;
+
 use smallvec::{SmallVec, smallvec};
 
 use crate::{
@@ -183,13 +185,22 @@ impl MeshPipelines {
             "FLUI Scene3d Material BGL",
             &[
                 sampler(0, wgpu::SamplerBindingType::Filtering),
-                texture(1, FILTERABLE),
+                // The vertex stage asks for its size.
+                wgpu::BindGroupLayoutEntry {
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ..texture(1, FILTERABLE)
+                },
                 texture(2, FILTERABLE),
                 range_map,
                 range_params,
                 texture(5, FILTERABLE),
                 texture(6, FILTERABLE),
                 texture(7, FILTERABLE),
+                // Each map's own: it may be read at the second coordinates, where another way to read holds.
+                sampler(8, wgpu::SamplerBindingType::Filtering),
+                sampler(9, wgpu::SamplerBindingType::Filtering),
+                sampler(10, wgpu::SamplerBindingType::Filtering),
+                sampler(11, wgpu::SamplerBindingType::Filtering),
             ],
         );
         let build = |samples: u32, cull: Option<wgpu::Face>, phase: Phase| {
@@ -266,12 +277,7 @@ pub(super) fn mesh_pipeline(
             label: state.label,
             vertex: Stage::new(&shader, "vs_main"),
             buffers: &[
-                Some(vertices(&wgpu::vertex_attr_array![
-                    0 => Float32x3,
-                    1 => Float32x3,
-                    2 => Float32x4,
-                    3 => Float32x2,
-                ])),
+                Some(vertices(&VERTEX_ATTRIBUTES)),
                 Some(instances(&PBR_INSTANCE_ATTRIBUTES)),
             ],
             fragment: Some((Stage::new(&shader, state.entry_point), state.targets)),
@@ -462,9 +468,39 @@ const WBOIT_BLEND: wgpu::BlendState = wgpu::BlendState {
     },
 };
 
+/// The attributes of a [`GpuVertex3d`] a lit mesh reads: its place, normal, tangent and both texture coordinates at
+/// 0 to 3, and its colour at 14, after those of the instance.
+const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 5] = [
+    attribute(
+        wgpu::VertexFormat::Float32x3,
+        offset_of!(GpuVertex3d, position),
+        0,
+    ),
+    attribute(
+        wgpu::VertexFormat::Snorm16x2,
+        offset_of!(GpuVertex3d, normal),
+        1,
+    ),
+    attribute(
+        wgpu::VertexFormat::Snorm16x4,
+        offset_of!(GpuVertex3d, tangent),
+        2,
+    ),
+    attribute(
+        wgpu::VertexFormat::Float32x4,
+        offset_of!(GpuVertex3d, uvs),
+        3,
+    ),
+    attribute(
+        wgpu::VertexFormat::Unorm16x4,
+        offset_of!(GpuVertex3d, color),
+        14,
+    ),
+];
+
 /// The per-instance attributes of a `MeshInstance`: the model matrix at 4 to
 /// 7, the normal matrix at 8 to 10, base colour, PBR factors and emissive at
-/// 11 to 13. With the four per-vertex attributes that is 14 of the 16 vertex
+/// 11 to 13. With the five per-vertex attributes that is 15 of the 16 vertex
 /// attributes WebGPU and WebGL2 guarantee.
 const PBR_INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 10] = wgpu::vertex_attr_array![
     4 => Float32x4,
@@ -486,6 +522,19 @@ pub(super) const SHADOW_INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::
     6 => Float32x4,
     7 => Float32x4,
 ];
+
+/// What stands at `offset` in a buffer, at `shader_location` in a shader.
+pub(super) const fn attribute(
+    format: wgpu::VertexFormat,
+    offset: usize,
+    shader_location: u32,
+) -> wgpu::VertexAttribute {
+    wgpu::VertexAttribute {
+        format,
+        offset: offset as wgpu::BufferAddress,
+        shader_location,
+    }
+}
 
 /// The buffer of a mesh's vertices, of which a shader reads `attributes`.
 pub(super) fn vertices(attributes: &[wgpu::VertexAttribute]) -> wgpu::VertexBufferLayout<'_> {

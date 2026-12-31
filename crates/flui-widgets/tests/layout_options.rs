@@ -9,6 +9,7 @@
 use std::any::Any;
 
 use crate::common::boxes_under_fixture;
+use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Axis, Matrix4, Offset, Size};
 use flui_objects::{OverflowBoxFit, RenderBaseline, RenderFlow};
 use flui_painting::Alignment;
@@ -21,8 +22,8 @@ use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
 use flui_view::ViewExt;
 use flui_widgets::{
-    Baseline, CustomSingleChildLayout, Flow, IntrinsicWidth, ListBody, OverflowBox, SizedBox,
-    SizedOverflowBox,
+    Baseline, CustomSingleChildLayout, Directionality, Flow, IntrinsicWidth, ListBody, OverflowBox,
+    SizedBox, SizedOverflowBox,
 };
 
 /// Each leaf's window rectangle `(x, y, width, height)`, in tree order, through every
@@ -72,10 +73,10 @@ fn loose(view: impl flui_view::IntoView) -> Constrain {
     Constrain::loose(Size::new(100.0, 100.0)).child(view)
 }
 
-/// `ListBody`'s main axis and `reverse` reach the `RenderListBody`'s axis direction: two
+/// `ListBody`'s main axis and `reverse` reach its flex: two
 /// leaves 20 and 10 long stack from the top, from the bottom of their 30, from the left,
-/// or from the right of their 70 (the reading direction is left to right).
-pub(crate) fn list_body_options_reach_the_render_list_body() {
+/// or from the right of their 70; right-to-left text turns the last two around.
+pub(crate) fn list_body_options_reach_its_flex() {
     let leaves = || {
         vec![
             SizedBox::new(40.0, 20.0).boxed(),
@@ -86,6 +87,10 @@ pub(crate) fn list_body_options_reach_the_render_list_body() {
         |view| Constrain::new(BoxConstraints::new(0.0, 100.0, 0.0, f64::INFINITY)).child(view);
     let horizontal =
         |view| Constrain::new(BoxConstraints::new(0.0, f64::INFINITY, 0.0, 100.0)).child(view);
+    let horizontal_rtl = |view| {
+        Constrain::new(BoxConstraints::new(0.0, f64::INFINITY, 0.0, 100.0))
+            .child(Directionality::new(TextDirection::Rtl, view))
+    };
     assert_rows(vec![
         (
             "vertical",
@@ -112,6 +117,20 @@ pub(crate) fn list_body_options_reach_the_render_list_body() {
                     .reverse(true),
             ),
             vec![(30.0, 0.0, 40.0, 100.0), (0.0, 0.0, 30.0, 100.0)],
+        ),
+        (
+            "horizontal in right-to-left text",
+            horizontal_rtl(ListBody::new(leaves()).main_axis(Axis::Horizontal)),
+            vec![(30.0, 0.0, 40.0, 100.0), (0.0, 0.0, 30.0, 100.0)],
+        ),
+        (
+            "horizontal reversed in right-to-left text",
+            horizontal_rtl(
+                ListBody::new(leaves())
+                    .main_axis(Axis::Horizontal)
+                    .reverse(true),
+            ),
+            vec![(0.0, 0.0, 40.0, 100.0), (40.0, 0.0, 30.0, 100.0)],
         ),
     ]);
 }

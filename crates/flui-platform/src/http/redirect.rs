@@ -2,7 +2,8 @@
 //! more it leaves to the server it reaches.
 
 use super::{
-    HeaderName, HeaderValue, Headers, HttpError, HttpRequest, Method, RequestBody, StatusCode,
+    HeaderName, HeaderValue, Headers, HttpError, HttpRequest, Keep, Method, RequestBody,
+    StatusCode, kept,
 };
 
 /// Whether the header `name` still goes with a request whose redirect left its
@@ -100,8 +101,12 @@ impl HttpRequest {
             self.method = Method::Get;
             self.body = RequestBody::default();
             self.headers.retain(|name| !describes_the_body(name));
+            // What it finds there answers to what it changed.
+            self.keep = Keep::Never;
         }
         if next.origin() != self.url.origin() {
+            self.left_a_header_behind |= (self.headers.iter())
+                .any(|(name, _)| !goes_to_another_origin(name) && !kept::is_of_nobody(name));
             self.headers.retain(goes_to_another_origin);
         }
         self.url = next;

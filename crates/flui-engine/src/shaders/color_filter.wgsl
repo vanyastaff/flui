@@ -23,28 +23,14 @@ fn straightened(premultiplied: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(rgb, premultiplied.a);
 }
 
-fn matrix_channel(straight: vec4<f32>, weights: vec4<f32>, offset: f32) -> f32 {
-    // WGSL permits indeterminate results after overflow, even with a later
-    // clamp. Bound the dot product and guard rescaling instead. Inputs and
-    // coefficients are finite; straight channels are normalized. Cancellation
-    // still has f32 precision and the device's subnormal behavior.
-    let magnitudes = abs(weights);
-    let scale = max(1.0, max(abs(offset), max(max(magnitudes.x, magnitudes.y), max(magnitudes.z, magnitudes.w))));
-    let weighted = dot(weights / scale, straight);
-    if weighted == 0.0 { return clamp(offset, 0.0, 1.0); }
-    let sum = weighted + offset / scale;
-    if sum <= 0.0 { return 0.0; }
-    if sum >= 1.0 / scale { return 1.0; }
-    return sum * scale;
+// A matrix of colours over straight RGBA, held to the unit range. No sum overflows: `columns_of` bounds the
+// numbers of the matrix.
+fn matrix_of(straight: vec4<f32>, m: mat4x4<f32>, offset: vec4<f32>) -> vec4<f32> {
+    return clamp(m * straight + offset, vec4<f32>(0.0), vec4<f32>(1.0));
 }
 
 fn filter_matrix(straight: vec4<f32>, m: mat4x4<f32>, offset: vec4<f32>) -> vec4<f32> {
-    let rows = transpose(m);
-    let value = vec4<f32>(matrix_channel(straight, rows[0], offset.x),
-                          matrix_channel(straight, rows[1], offset.y),
-                          matrix_channel(straight, rows[2], offset.z),
-                          matrix_channel(straight, rows[3], offset.w));
-    return vec4<f32>(value.rgb * value.a, value.a);
+    return premultiplied(matrix_of(straight, m, offset));
 }
 
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
@@ -57,10 +43,14 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(curve, 12.92 * c, c <= vec3<f32>(0.0031308));
 }
 
-fn filter_gamma(straight: vec4<f32>, direction: u32) -> vec4<f32> {
+fn gamma_of(straight: vec4<f32>, direction: u32) -> vec4<f32> {
     var rgb: vec3<f32>;
     if direction == 0u { rgb = srgb_to_linear(straight.rgb); } else { rgb = linear_to_srgb(straight.rgb); }
-    return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * straight.a, straight.a);
+    return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), straight.a);
+}
+
+fn filter_gamma(straight: vec4<f32>, direction: u32) -> vec4<f32> {
+    return premultiplied(gamma_of(straight, direction));
 }
 
 // `source` blended over `destination`, both premultiplied, for layer effects and image draws alike,

@@ -11,6 +11,7 @@
 //! intentional.
 
 use crate::record::batches::{arc_draws, arc_path, stroked_or_blurred_ring};
+use flui_painting::paint::{BlendMode, Paint, Shader};
 
 #[cfg_attr(
     not(feature = "testing"),
@@ -46,6 +47,11 @@ impl super::FramePainter {
             return;
         }
 
+        if self.mix_apart(paint.blend_mode, is_shaded(paint), |painter| {
+            painter.draw_rect(rect, &over(paint));
+        }) {
+            return;
+        }
         let super::RecordBorrows {
             batcher,
             mut target,
@@ -81,6 +87,11 @@ impl super::FramePainter {
         ) {
             return;
         }
+        if self.mix_apart(paint.blend_mode, is_shaded(paint), |painter| {
+            painter.draw_rrect(rrect, &over(paint));
+        }) {
+            return;
+        }
         let super::RecordBorrows {
             batcher,
             mut target,
@@ -107,6 +118,11 @@ impl super::FramePainter {
                 );
             },
         ) {
+            return;
+        }
+        if self.mix_apart(paint.blend_mode, is_shaded(paint), |painter| {
+            painter.draw_rsuperellipse(rsuperellipse, &over(paint));
+        }) {
             return;
         }
         let super::RecordBorrows {
@@ -155,6 +171,11 @@ impl super::FramePainter {
             return;
         }
 
+        if self.mix_apart(paint.blend_mode, is_shaded(paint), |painter| {
+            painter.draw_circle(center, radius, &over(paint));
+        }) {
+            return;
+        }
         let super::RecordBorrows {
             batcher,
             mut target,
@@ -185,6 +206,11 @@ impl super::FramePainter {
             return;
         }
 
+        if self.mix_apart(paint.blend_mode, is_shaded(paint), |painter| {
+            painter.draw_oval(rect, &over(paint));
+        }) {
+            return;
+        }
         let super::RecordBorrows {
             batcher,
             mut target,
@@ -229,6 +255,11 @@ impl super::FramePainter {
             return;
         }
 
+        if self.mix_apart(paint.blend_mode, is_shaded(paint), |painter| {
+            painter.draw_arc(rect, start_angle, sweep_angle, use_center, &over(paint));
+        }) {
+            return;
+        }
         let super::RecordBorrows {
             batcher,
             mut target,
@@ -277,6 +308,11 @@ impl super::FramePainter {
             return;
         }
 
+        if self.mix_apart(paint.blend_mode, is_shaded(paint), |painter| {
+            painter.draw_drrect(outer, inner, &over(paint));
+        }) {
+            return;
+        }
         let super::RecordBorrows {
             batcher,
             mut target,
@@ -324,6 +360,11 @@ impl super::FramePainter {
             return;
         }
 
+        if self.mix_apart(paint.blend_mode, is_shaded(paint), |painter| {
+            painter.draw_line(p1, p2, &over(paint));
+        }) {
+            return;
+        }
         let super::RecordBorrows {
             batcher,
             mut target,
@@ -448,10 +489,9 @@ impl super::FramePainter {
     /// contour at one sample (ADR-0512, ADR-0522), a stroke as the tiles of its
     /// outline (ADR-0520). A path the tiles refuse, one whose paint sets
     /// `Paint::shares_edges` and one with an image are cut into triangles by
-    /// lyon and drawn at four samples. For `SrcOver` blend mode the mesh
-    /// is accumulated in the current `DrawSegment`; for advanced (dst-read)
-    /// blend modes the mesh is isolated into a `DrawItem::AdvancedShape` so
-    /// `flush_advanced_shape` can dst-read the backdrop.
+    /// lyon and drawn at four samples. Under a mode the device does not draw in
+    /// place the path is a layer of its own, mixed with a copy of what is under
+    /// it (`FramePainter::mix_apart`).
     ///
     /// Tessellation quality is governed by the current CTM scale (see
     /// `GpuStateStack::max_scale`).
@@ -493,6 +533,11 @@ impl super::FramePainter {
                 None => {}
             }
         }
+        if self.mix_apart(paint.blend_mode, is_shaded(paint), |painter| {
+            painter.draw_path(path, &over(paint));
+        }) {
+            return;
+        }
         let super::RecordBorrows {
             batcher,
             mut target,
@@ -510,6 +555,11 @@ impl super::FramePainter {
         dst_rect: flui_foundation::geometry::Rect<f64>,
         blend_mode: flui_painting::paint::BlendMode,
     ) {
+        if self.mix_apart(blend_mode, false, |painter| {
+            painter.draw_image(image, dst_rect, BlendMode::SrcOver);
+        }) {
+            return;
+        }
         let super::RecordBorrows {
             mut target,
             state,
@@ -545,6 +595,23 @@ impl super::FramePainter {
         filter: Option<flui_painting::paint::ColorFilter>,
         paint: Option<&flui_painting::paint::Paint>,
     ) {
+        if self.mix_apart(
+            paint.map_or(BlendMode::SrcOver, |paint| paint.blend_mode),
+            false,
+            |painter| {
+                painter.draw_image_region(
+                    image,
+                    src,
+                    dst,
+                    tile,
+                    repeat,
+                    filter,
+                    paint.map(over).as_ref(),
+                );
+            },
+        ) {
+            return;
+        }
         let super::RecordBorrows {
             mut target,
             state,
@@ -572,6 +639,15 @@ impl super::FramePainter {
         dst: flui_foundation::geometry::Rect<f64>,
         paint: Option<&flui_painting::paint::Paint>,
     ) {
+        if self.mix_apart(
+            paint.map_or(BlendMode::SrcOver, |paint| paint.blend_mode),
+            false,
+            |painter| {
+                painter.draw_image_nine_slice_painted(image, centre, dst, paint.map(over).as_ref());
+            },
+        ) {
+            return;
+        }
         let super::RecordBorrows {
             mut target,
             state,
@@ -600,6 +676,22 @@ impl super::FramePainter {
         color_blend: flui_painting::paint::BlendMode,
         paint: Option<&flui_painting::paint::Paint>,
     ) {
+        if self.mix_apart(
+            paint.map_or(BlendMode::SrcOver, |paint| paint.blend_mode),
+            false,
+            |painter| {
+                painter.draw_atlas_painted(
+                    image,
+                    sprites,
+                    transforms,
+                    colors,
+                    color_blend,
+                    paint.map(over).as_ref(),
+                );
+            },
+        ) {
+            return;
+        }
         let super::RecordBorrows {
             mut target,
             state,
@@ -628,6 +720,11 @@ impl super::FramePainter {
         repeat: flui_painting::paint::ImageRepeat,
         blend_mode: flui_painting::paint::BlendMode,
     ) {
+        if self.mix_apart(blend_mode, false, |painter| {
+            painter.draw_image_repeat(image, dst, repeat, BlendMode::SrcOver);
+        }) {
+            return;
+        }
         let super::RecordBorrows {
             mut target,
             state,
@@ -659,6 +756,11 @@ impl super::FramePainter {
         filter: flui_painting::paint::ColorFilter,
         blend_mode: flui_painting::paint::BlendMode,
     ) {
+        if self.mix_apart(blend_mode, false, |painter| {
+            painter.draw_image_filtered(image, dst, filter, BlendMode::SrcOver);
+        }) {
+            return;
+        }
         let super::RecordBorrows {
             mut target,
             state,
@@ -733,6 +835,11 @@ impl super::FramePainter {
         blend_mode: flui_painting::paint::VertexBlendMode,
         paint: &flui_painting::paint::Paint,
     ) {
+        if self.mix_apart(paint.blend_mode, paint.shader.is_some(), |painter| {
+            painter.draw_vertices(mesh, blend_mode, &over(paint));
+        }) {
+            return;
+        }
         let super::RecordBorrows {
             batcher,
             mut target,
@@ -749,6 +856,11 @@ impl super::FramePainter {
         rect: flui_foundation::geometry::Rect<f64>,
         paint: &flui_painting::paint::Paint,
     ) {
+        if self.mix_apart(paint.blend_mode, true, |painter| {
+            painter.draw_mesh_gradient(mesh, rect, &over(paint));
+        }) {
+            return;
+        }
         let super::RecordBorrows {
             mut target, state, ..
         } = self.recording();
@@ -759,6 +871,37 @@ impl super::FramePainter {
             rect,
             paint,
         );
+    }
+
+    /// Draw the lines of `mesh` by `stroke` in `color`.
+    pub(crate) fn draw_line_mesh(
+        &mut self,
+        mesh: &flui_painting::LineMesh,
+        stroke: &flui_painting::LineStroke,
+        color: flui_painting::styling::Color,
+    ) {
+        let super::RecordBorrows {
+            batcher,
+            mut target,
+            state,
+            ..
+        } = self.recording();
+        batcher.draw_line_mesh(&mut target, state, mesh, stroke, color);
+    }
+
+    /// Fill the areas of `mesh` with `color`.
+    pub(crate) fn draw_area_mesh(
+        &mut self,
+        mesh: &flui_painting::AreaMesh,
+        color: flui_painting::styling::Color,
+    ) {
+        let super::RecordBorrows {
+            batcher,
+            mut target,
+            state,
+            ..
+        } = self.recording();
+        batcher.draw_area_mesh(&mut target, state, mesh, color);
     }
 
     /// Draw a registered external texture with explicit per-draw sampling.
@@ -910,4 +1053,14 @@ fn text_shadow_blur(
 /// Whether `paint` strokes the geometry it draws.
 fn is_stroke(paint: &flui_painting::paint::Paint) -> bool {
     paint.style == flui_painting::paint::PaintStyle::Stroke
+}
+
+/// `paint` under `SrcOver`, for what [`FramePainter::mix_apart`](super::FramePainter::mix_apart) records.
+fn over(paint: &Paint) -> Paint {
+    paint.clone().with_blend_mode(BlendMode::SrcOver)
+}
+
+/// Whether an image or a program fills what `paint` draws, not a colour or a gradient.
+fn is_shaded(paint: &Paint) -> bool {
+    matches!(paint.shader, Some(Shader::Image(_) | Shader::Fragment(_)))
 }

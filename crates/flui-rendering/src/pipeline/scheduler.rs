@@ -80,6 +80,10 @@ pub(super) enum PhaseKind {
 // DirtyTracker
 // ============================================================================
 
+/// The most nodes of the layouts between two semantics passes that the pass looks at one by one. With
+/// more, most of what they hold was laid out too.
+pub(super) const MOST_LAID_OUT: usize = 64;
+
 /// The dirty-work scheduling subsystem for the rendering pipeline.
 ///
 /// Owns the two [`DirtySets`] (active work + mid-phase side queue), the three
@@ -99,6 +103,9 @@ pub(super) struct DirtyTracker {
     /// [`DirtyTracker::drain_mid_marks`] moves them back into `dirty` at phase
     /// exit so the outer `while` condition picks them up.
     mid_layout_marks: DirtySets,
+
+    /// What the layouts since the last semantics pass went through.
+    semantics_layouts: SemanticsLayouts,
 
     /// True while `run_layout` is iterating `dirty.needs_layout`.
     is_laying_out: bool,
@@ -141,12 +148,55 @@ pub(super) struct DirtyTracker {
     notifier: SharedNotifier,
 }
 
+/// The layouts a semantics pass has yet to come to.
+#[derive(Debug)]
+struct SemanticsLayouts {
+    /// The nodes they went through.
+    nodes: Vec<RenderId>,
+    /// Where they began, of the nodes nothing else marked.
+    roots: SlotSet<RenderId>,
+    /// `nodes` has all of them.
+    are_known: bool,
+}
+
+impl Default for SemanticsLayouts {
+    fn default() -> Self {
+        Self {
+            nodes: Vec::new(),
+            roots: SlotSet::new(),
+            are_known: true,
+        }
+    }
+}
+
+impl SemanticsLayouts {
+    fn add(&mut self, through: Option<&[RenderId]>) {
+        match through {
+            Some(through) if self.nodes.len() + through.len() <= MOST_LAID_OUT => {
+                self.nodes.extend_from_slice(through);
+            }
+            _ => self.are_known = false,
+        }
+    }
+
+    fn known(&self) -> &[RenderId] {
+        if self.are_known { &self.nodes } else { &[] }
+    }
+
+    fn clear(&mut self) {
+        self.nodes.clear();
+        self.roots.clear();
+        self.are_known = true;
+    }
+}
+
 impl DirtyTracker {
     /// Creates a new `DirtyTracker` sharing `notifier` with the owner.
     pub(super) fn new(notifier: SharedNotifier) -> Self {
         Self {
             dirty: DirtySets::new(),
             mid_layout_marks: DirtySets::new(),
+            semantics_layouts: SemanticsLayouts::default(),
             is_laying_out: false,
             is_painting: false,
             is_assembling_semantics: false,
@@ -629,6 +679,22 @@ impl DirtyTracker {
         }
     }
 
+    /// Marks `root`, whose layout ended, for semantics without waking a frame: `true` for a new
+    /// entry, which the caller has to wake one for. `through` are the nodes the layout went through,
+    /// where it kept count of them and none failed.
+    pub(super) fn commit_layout_for_semantics(
+        &mut self,
+        root: DirtyNode,
+        through: Option<&[RenderId]>,
+    ) -> bool {
+        let is_new = self.commit_marked(root);
+        if is_new {
+            self.semantics_layouts.roots.insert(root.id);
+        }
+        self.semantics_layouts.add(through);
+        is_new
+    }
+
     /// Adds a node to the semantics dirty list of the running phase, without
     /// waking a frame: `true` for a new entry, which the caller has to wake one
     /// for.
@@ -637,12 +703,17 @@ impl DirtyTracker {
         node_id: RenderId,
         depth: usize,
     ) -> bool {
+        self.semantics_layouts.roots.remove(node_id);
+        self.commit_marked(DirtyNode::new(node_id, depth))
+    }
+
+    fn commit_marked(&mut self, node: DirtyNode) -> bool {
         let target = if self.is_assembling_semantics {
             &mut self.mid_layout_marks.needs_semantics
         } else {
             &mut self.dirty.needs_semantics
         };
-        target.push(DirtyNode::new(node_id, depth))
+        target.push(node)
     }
 
     pub(super) fn notify_visual_update(&self) {
@@ -702,6 +773,7 @@ impl DirtyTracker {
         self.forget_layout_walks();
         self.dirty.clear();
         self.mid_layout_marks.clear();
+        self.semantics_layouts.clear();
         self.blocked_layout = None;
     }
 
@@ -921,6 +993,7 @@ impl DirtyTracker {
     #[inline]
     pub(super) fn clear_semantics_queue(&mut self) {
         self.dirty.needs_semantics.clear();
+        self.semantics_layouts.clear();
     }
 
     // =========================================================================
@@ -938,6 +1011,18 @@ impl DirtyTracker {
     #[inline]
     pub(super) fn nodes_needing_paint(&self) -> &[PaintEntry] {
         self.dirty.needs_paint.as_slice()
+    }
+
+    /// The nodes the layouts since the last semantics pass went through; none where they are too
+    /// many to look at each, or not all known.
+    pub(super) fn laid_out_for_semantics(&self) -> &[RenderId] {
+        self.semantics_layouts.known()
+    }
+
+    /// Whether `id` waits for semantics because it was laid out alone, and is among
+    /// [`Self::laid_out_for_semantics`].
+    pub(super) fn is_marked_by_layout_alone(&self, id: RenderId) -> bool {
+        self.semantics_layouts.are_known && self.semantics_layouts.roots.contains(id)
     }
 
     /// Returns the nodes needing semantics update.

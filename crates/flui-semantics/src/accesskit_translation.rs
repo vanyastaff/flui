@@ -907,17 +907,12 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
 
     // The runs are among the children: `publish_view` lists them where they
     // are published, under the text or under the regions that hold them.
-    if let Some((content, identities)) = published_text(data.attrs)
+    if let Some(content) = published_text(data.attrs)
         && let Some(selection) = content.selection()
+        && let Some(anchor) = published_position(content, selection.anchor)
+        && let Some(focus) = published_position(content, selection.focus)
     {
-        let position = |at: crate::TextRunPosition| accesskit::TextPosition {
-            node: NodeId(identities[at.run].as_u64()),
-            character_index: at.character,
-        };
-        node.set_text_selection(accesskit::TextSelection {
-            anchor: position(selection.anchor),
-            focus: position(selection.focus),
-        });
+        node.set_text_selection(accesskit::TextSelection { anchor, focus });
     }
     // A document's selection lies in the runs of the texts beneath it; its
     // own runs, if it had any, would already have set one.
@@ -930,18 +925,26 @@ pub(crate) fn to_node(data: &PublishView<'_>) -> Node {
     node
 }
 
-/// The text runs a node publishes, with their identities: a text field's,
+/// The text runs a node publishes, each with an identity: a text field's,
 /// and a selectable text's (ADR-0214), each only on a node whose role
 /// `accesskit_consumer` resolves text ranges on, and only once the pipeline
 /// has given the runs identities.
 pub(crate) fn published_text(
     attrs: &SemanticsAttributes,
-) -> Option<(&crate::TextContent, &[AccessibilityNodeId])> {
-    let content = attrs.text.as_deref()?;
-    if !supports_text_ranges(attrs) {
-        return None;
-    }
-    Some((content, content.run_identities()?))
+) -> Option<&std::sync::Arc<crate::TextContent>> {
+    let content = attrs.text.as_ref()?;
+    (supports_text_ranges(attrs) && content.run_identities().is_some()).then_some(content)
+}
+
+/// `at` in the published runs of `content`.
+pub(crate) fn published_position(
+    content: &crate::TextContent,
+    at: crate::TextRunPosition,
+) -> Option<accesskit::TextPosition> {
+    Some(accesskit::TextPosition {
+        node: NodeId(content.run_identity(at.run)?.as_u64()),
+        character_index: at.character,
+    })
 }
 
 /// Whether the node publishes as a role `accesskit_consumer` reads text
@@ -970,16 +973,16 @@ pub(crate) fn withholds_text(attrs: &SemanticsAttributes) -> bool {
         && supports_text_ranges(attrs)
 }
 
-/// The `TextRun` nodes of a field, in order. Runs of one visual line link to
-/// each other, so a line boundary is read only where the line ends.
-pub(crate) fn text_run_nodes(attrs: &SemanticsAttributes) -> Vec<(NodeId, Node)> {
-    let Some((content, identities)) = published_text(attrs) else {
-        return Vec::new();
-    };
-    let runs = content.runs();
-    runs.iter()
-        .enumerate()
-        .map(|(index, run)| {
+/// The `TextRun` nodes of a field, in order, but for those that are what they were while the field
+/// published `before`. Runs of one visual line link to each other, so a line boundary is read only
+/// where the line ends.
+pub(crate) fn text_run_nodes<'a>(
+    attrs: &'a SemanticsAttributes,
+    before: Option<&'a crate::TextContent>,
+) -> impl Iterator<Item = (NodeId, Node)> + 'a {
+    published_text(attrs).into_iter().flat_map(move |content| {
+        let id = |index| Some(NodeId(content.run_identity(index)?.as_u64()));
+        content.runs_since(before).filter_map(move |(index, run)| {
             let mut node = Node::new(Role::TextRun);
             node.set_value(run.text());
             node.set_character_lengths(run.character_lengths());
@@ -997,18 +1000,20 @@ pub(crate) fn text_run_nodes(attrs: &SemanticsAttributes) -> Vec<(NodeId, Node)>
                 x1: rect.right(),
                 y1: rect.bottom(),
             });
-            if index > 0 && runs[index - 1].line() == run.line() {
-                node.set_previous_on_line(NodeId(identities[index - 1].as_u64()));
+            // A line never goes on in another block, so a run links to no other's.
+            let on_line = |index: usize| {
+                let other = content.run(index)?;
+                (other.line() == run.line()).then(|| id(index)).flatten()
+            };
+            if let Some(previous) = index.checked_sub(1).and_then(on_line) {
+                node.set_previous_on_line(previous);
             }
-            if runs
-                .get(index + 1)
-                .is_some_and(|next| next.line() == run.line())
-            {
-                node.set_next_on_line(NodeId(identities[index + 1].as_u64()));
+            if let Some(next) = on_line(index + 1) {
+                node.set_next_on_line(next);
             }
-            (NodeId(identities[index].as_u64()), node)
+            Some((id(index)?, node))
         })
-        .collect()
+    })
 }
 /// A node as the adapter is handed it: [`to_node`], except that the root of a
 /// window's tree is a [`Role::Window`] when nothing gave it a role — no
@@ -1470,7 +1475,7 @@ pub(crate) fn translate_tree<'t>(
             let node_id = NodeId(data.id.as_u64());
             let published =
                 to_published_node(&data, node_id == root_node_id, device_pixel_ratio, &anchors);
-            Some(std::iter::once((node_id, published)).chain(text_run_nodes(data.attrs)))
+            Some(std::iter::once((node_id, published)).chain(text_run_nodes(data.attrs, None)))
         })
         .flatten()
         .collect();

@@ -39,6 +39,13 @@ impl PipelineOwner {
         Self::try_new_with_capacity(DEFAULT_DIRTY_CHANNEL_CAPACITY, text)
     }
 
+    /// Writes each layout and each paint of this owner's tree into `track` while a strong handle
+    /// of it lives (ADR-0603 §2). A window has one time line: a later track takes the place of an
+    /// earlier one.
+    pub fn track_work(&mut self, track: &std::rc::Rc<flui_foundation::work_track::WorkTrack>) {
+        self.work_track = std::rc::Rc::downgrade(track);
+    }
+
     /// Creates a new pipeline owner with a custom
     /// dirty-channel capacity, measuring text through `text` (see
     /// [`Self::try_new`]). Use this when the default 256 doesn't match the
@@ -132,6 +139,7 @@ impl PipelineOwner {
             notifier,
             scheduler,
             layout_poison: super::poison::LayoutPoison::default(),
+            work_track: std::rc::Weak::new(),
             paint_poison: super::paint_poison::PaintPoison::default(),
             paint_panics: super::paint_panic::PaintPanicQueue::default(),
             baseline_reads: super::baseline_reads::BaselineReads::default(),
@@ -160,6 +168,7 @@ impl PipelineOwner {
             scene_frame: None,
             staged_scene: None,
             paint_scratch: None,
+            paint_serials: super::paint::PaintSerials::default(),
             orphans: Vec::new(),
             subtree_buffers: crate::storage::SubtreeBuffers::default(),
             removed_nodes: Vec::new(),
@@ -170,6 +179,7 @@ impl PipelineOwner {
             unrecorded_paint: false,
             hit_records_revision: 0,
             tracks_settle_at: None,
+            settled_tracks: super::paint::SettledTracks::default(),
             device_pixel_ratio: std::rc::Rc::new(std::cell::Cell::new(
                 flui_foundation::geometry::DevicePixelRatio::ONE,
             )),

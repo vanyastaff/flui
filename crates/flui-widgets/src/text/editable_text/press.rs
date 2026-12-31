@@ -19,6 +19,19 @@ pub(super) struct SelectionDrag {
     pub(super) motion: ContactMotion,
 }
 
+impl SelectionDrag {
+    /// Whether the contact is the field's once it leaves a tap's reach: it selects, and what is
+    /// around the field gets none of it. A finger that did not tap twice is not: it scrolls the
+    /// page, or the field.
+    pub(super) fn takes_its_contact(&self) -> bool {
+        match self.motion {
+            ContactMotion::Selects { held_at, .. } => !self.touch && held_at.is_none(),
+            ContactMotion::DragsWord { held_at, .. } => held_at.is_none(),
+            ContactMotion::Scrolls { .. } => false,
+        }
+    }
+}
+
 /// What a contact in the field does as it moves.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum ContactMotion {
@@ -29,6 +42,14 @@ pub(super) enum ContactMotion {
     /// out of a tap's reach.
     Selects {
         anchor: (usize, usize),
+        held_at: Option<Offset<f64>>,
+    },
+    /// Goes on by word from the `word` a touch's double tap selected, as a long press of it
+    /// does ([`FieldHandles::word_drag_started`](super::handles::FieldHandles::word_drag_started)).
+    /// While it is within a tap's reach of `held_at`, where it went down, it moves nothing: a
+    /// finger is seldom still between down and up. `None` once it left that reach.
+    DragsWord {
+        word: (usize, usize),
         held_at: Option<Offset<f64>>,
     },
     /// Scrolls a field of many lines. It places the caret when it lifts within

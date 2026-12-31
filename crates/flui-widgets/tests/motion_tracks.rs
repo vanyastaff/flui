@@ -32,8 +32,8 @@ use flui_view::prelude::*;
 use flui_widgets::{
     AnimatedBackdropBlur, AnimatedBlur, AnimatedClipRRect, AnimatedContainer, AnimatedOpacity,
     AnimatedRotation, AnimatedScale, AnimatedSlide, BackdropGroup, Center, ColorMotion, ColoredBox,
-    CustomPaint, GestureDetector, MotionBuilder, MotionScope, RotationPath, Semantics, SizedBox,
-    Stack, TickerMode,
+    CustomPaint, GestureDetector, MotionBuilder, MotionScope, Offstage, RotationPath, Semantics,
+    SizedBox, Stack, TickerMode,
 };
 
 /// The button's side, in logical pixels.
@@ -77,7 +77,7 @@ fn drawn(t: &mut Tester) -> (Option<TransformTrack>, Option<TrackTime>) {
     let tracks = frame
         .read_all::<Mounted<RenderAnimatedTransform<Sliding>>, Option<TransformTrack>>(|slide| {
             RenderObject::<BoxProtocol>::paint_effects(slide, Size::new(SIDE, SIDE))
-                .track
+                .and_then(|effects| effects.track)
                 .as_deref()
                 .copied()
         });
@@ -457,6 +457,43 @@ pub(crate) fn a_run_that_does_not_move_with_the_clock_states_no_track() {
     assert!(slid.is_identity(), "nor does it land: {slid:?}");
 }
 
+/// A node that is out of view when its track is reported at rest takes the track out once it is shown
+/// again. The one beside it settles at the same time, so the report is made once and not for it.
+///
+/// Red-check: who comes back is told nothing
+/// ```diff
+/// /crates/flui-rendering/src/pipeline/owner/cell.rs
+/// -            self.with_mut(PipelineOwner::tell_unheard_tracks);
+/// ```
+pub(crate) fn a_track_that_settled_out_of_view_leaves_the_scene_once_it_is_shown() {
+    const RUN: Duration = Duration::from_millis(300);
+    let fade = |opacity: f64| {
+        AnimatedOpacity::new(opacity)
+            .duration(RUN)
+            .curve(curves::LINEAR)
+            .child(ColoredBox::new(Color::RED).child(SizedBox::new(SIDE, SIDE)))
+    };
+    let view = |opacity: f64, is_hidden: bool| {
+        Stack::new((
+            fade(opacity),
+            Offstage::new().offstage(is_hidden).child(fade(opacity)),
+        ))
+    };
+    let mut t = Tester::mount(view(1.0, false));
+    t.settle();
+    t.replace_root(view(0.5, false));
+    t.pump_for(RUN / 3);
+    assert_eq!(tracks(&mut t), 2, "both fade");
+    t.replace_root(view(0.5, true));
+    t.pump_for(RUN * 2);
+    assert_eq!(tracks(&mut t), 1, "the hidden one was not told");
+
+    t.replace_root(view(0.5, false));
+    t.settle();
+    assert_eq!(tracks(&mut t), 0, "and is, once it is shown");
+    assert_eq!(t.frame().opacities(), [0.5, 0.5]);
+}
+
 /// A fade to nothing draws its child all the way there with no frame from the tree, and the child
 /// leaves the scene once the raster side reports the track at rest; a fade back in shows it again.
 /// Semantics hold what the fade ends at from its start.
@@ -704,9 +741,8 @@ pub(crate) fn a_clip_opens_with_no_frame_of_the_tree() {
 /// out the relay of `MovingColor`, and the curve that is not told stands still.
 /// ```diff
 /// src/animated/animated_container.rs
-/// -                container = container.color(value.value()).color_track(track.clone());
-/// +                let _ = track;
-/// +                container = container.color(value.value());
+/// -            color: (self.color.as_ref()).and_then(|color| color.motion.track()),
+/// +            color: None,
 /// ```
 /// ```diff
 /// src/animated/animated_container.rs

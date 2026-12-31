@@ -37,9 +37,9 @@ mod recompute;
 use std::any::{Any, type_name};
 use std::panic::Location;
 
-use flui_foundation::RenderId;
 use flui_foundation::generation::SlotName;
 use flui_foundation::geometry::{Matrix4, RRect};
+use flui_foundation::{PopupId, RenderId};
 use flui_layer::{SceneBackground, TrackTime};
 use flui_painting::paint::ImageFilter;
 use flui_painting::styling::Color;
@@ -268,6 +268,18 @@ where
     pub fn background(&self) -> Option<SceneBackground> {
         let version = self.tester.connection().host()?.sink().version()?;
         Some(version.background())
+    }
+
+    /// The layers the surface of `popup` shows over its page, in the order the window paints them:
+    /// each as the map from the space the layer holds to the page's own pixels, from the corner of
+    /// the page. Empty where no such layer meets the page.
+    #[must_use]
+    pub fn over_popup(&self, popup: PopupId) -> Vec<Matrix4> {
+        self.tester
+            .connection()
+            .host()
+            .and_then(|host| host.sink().version())
+            .map_or_default(|version| version.over_popup(popup).map(|(_, map)| map).collect())
     }
 
     /// Every draw command of the scene the window presented last, in paint order, each placed in

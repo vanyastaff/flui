@@ -295,6 +295,9 @@ enum Commands {
     /// name=Saved` waits for what follows. Start the app with
     /// `flui run --agent`. Exits 1 when the app refuses the call or a check
     /// it answers does not hold.
+    ///
+    /// `flui drive references` asks no app: it lists, shows, takes and refuses what the tests of the
+    /// project in the working directory would change in its references, the files they hold a result to.
     Drive(commands::drive::DriveArgs),
 
     /// Look into a running app in a window of its own
@@ -467,10 +470,25 @@ enum Commands {
         #[arg(long)]
         goldens: bool,
 
-        /// Take the frame of each golden that differs, or has no picture yet, as its picture, and the
-        /// layout of each screen held to a file as that file
+        /// Write each reference that differs or is missing, as its test draws it: the picture of a golden,
+        /// the layout of a screen, the baseline of a capture
         #[arg(long, conflicts_with_all = ["goldens", "watch"])]
         bless: bool,
+
+        /// Run no test: show each reference that a run found to differ, with its numbers and
+        /// files, and ask whether to accept or refuse it. Under CI or without a terminal, list them
+        /// and exit 1 while any waits. What of the store cannot be read is told, and exits 1 too
+        #[arg(long, conflicts_with_all = [
+            "filter", "unit", "integration", "release", "failed", "jobs", "timeout", "retries",
+            "fail_fast", "shard", "capture", "goldens", "bless", "watch", "junit", "coverage",
+            "harness_args",
+        ])]
+        review: bool,
+
+        /// With `--review`: write what waits to this file as one HTML page, with the pictures before and
+        /// after. The page asks nothing and loads nothing; the review goes on after it
+        #[arg(long, value_name = "FILE", requires = "review")]
+        page: Option<std::path::PathBuf>,
 
         /// Go on after the run: each save runs the tests it reaches, and a save of a source ends the
         /// run it overtakes
@@ -596,8 +614,8 @@ enum Commands {
     ///
     /// Builds the app, starts it and explores it by itself: taps, typing,
     /// scrolling. Prints a score from 0 to 100 and under it the failures with
-    /// the steps that reach them, the steps whose frames ran late with the view
-    /// that took the time, the defects of each screen, and the ways there and
+    /// the steps that reach them, the steps whose frames ran late with what
+    /// took the time, the defects of each screen, and the ways there and
     /// back that leave memory behind each time. Exits 1 when it found a
     /// failure.
     Check {
@@ -1240,6 +1258,8 @@ fn main() {
             capture,
             goldens,
             bless,
+            review,
+            page,
             harness_args,
             failed,
             jobs,
@@ -1251,6 +1271,8 @@ fn main() {
             junit,
             coverage,
         } => commands::test::execute(&commands::test::TestOptions {
+            review,
+            page,
             watch,
             junit,
             coverage,

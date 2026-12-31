@@ -110,7 +110,7 @@ A `RenderBox` declares its child count as an associated type, `type Arity`, draw
 | `Optional` | 0 or 1 | — |
 | `Single` (`Exact<1>`) | exactly 1 | `RenderCustomSingleChildLayoutBox` |
 | `Exact<N>`, `AtLeast<N>`, `Range<MIN, MAX>` | a fixed count, a minimum, a range | — |
-| `Variable` | 0..n | `RenderFlex`, `RenderFlow`, `RenderListBody` |
+| `Variable` | 0..n | `RenderFlex`, `RenderStack`, `RenderFlow` |
 
 ```rust
 impl RenderBox for RenderCustomSingleChildLayoutBox {

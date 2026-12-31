@@ -2040,15 +2040,17 @@ fn scroll_until_cut_in_a_step_takes_back_its_gesture() {
 }
 
 /// The conversation counts a gesture's own timeout and the time its input takes to play in the
-/// reply's deadline, past the reply timeout, as the window may hold the act that long.
+/// reply's deadline, past the reply timeout, as the window may hold the act that long, once the act
+/// went to the window.
 #[test]
 fn a_gestures_reply_deadline_is_its_timeout_and_its_play_past_the_reply_timeout() {
     let limits = Limits::default();
     let service = crate::agent_wire::service(limits, None);
-    let (_host, _agent, _presses) = crate::agent_wire::shown(&service);
+    let (mut host, _agent, _presses) = crate::agent_wire::shown(&service);
     let waker = Waker::from(CountingWaker::new().shared());
     let now = Instant::now();
     let mut session = crate::agent_wire::greeted(&service, now, &waker);
+    crate::agent_wire::leased(&mut session, &mut host, now, &waker);
     let tap = json!({
         "id": 1,
         "method": method::ElementTap::NAME,

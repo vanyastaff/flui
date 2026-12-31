@@ -83,5 +83,5 @@ impl Render for RenderTapRegionScope {
     // A translucent descendant's hit passes the scope as a blocking one does.
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE
         .hit(|_| Hit::CHILD.joining())
-        .targets(|_| Targets::NONE.with_metadata(Some(HitMetadata::new(TapRegionScopeMark))));
+        .targets(|_| Targets::NONE.with_metadata(Some(HitMetadata::constant(&TapRegionScopeMark))));
 }

@@ -7,9 +7,13 @@
 //! assigning distinct two-channel pairs to adjacent smooth edge spans so the
 //! fragment shader's `median(r, g, b)` reconstructs the exact wedge apex.
 
+mod cells;
+#[cfg(test)]
+mod drawn_edge;
 mod texels;
+mod union;
 
-use zeno::{Point, Verb};
+use zeno::{Point, Vector, Verb};
 
 use super::rasterizer::OutlineBuf;
 use super::{GlyphContent, GlyphImage};
@@ -201,34 +205,60 @@ struct FlatSegment {
     extend_end: bool,
 }
 
-pub(super) fn generate_msdf(outline: &OutlineBuf, px_range: f32) -> Option<GlyphImage> {
+impl FlatSegment {
+    /// The segment from its end to its start.
+    fn reversed(self) -> Self {
+        Self {
+            p0: self.p1,
+            p1: self.p0,
+            dir: Point::ZERO - self.dir,
+            extend_start: self.extend_end,
+            extend_end: self.extend_start,
+            ..self
+        }
+    }
+}
+
+/// The field of `outline`, or of the shape that reaches `halo` texels past it with round corners:
+/// such a shape is a distance to the same outline, so it needs no path of its own and no channels
+/// that tell its corners.
+pub(super) fn generate_msdf(outline: &OutlineBuf, px_range: f32, halo: f32) -> Option<GlyphImage> {
     if outline.is_empty() {
         return GlyphImage::try_new(0, 0, 0, 0, GlyphContent::Msdf, Vec::new()).ok();
     }
 
-    let contours = parse_contours(outline);
+    let mut contours = parse_contours(outline);
     if contours.is_empty() {
         return GlyphImage::try_new(0, 0, 0, 0, GlyphContent::Msdf, Vec::new()).ok();
     }
 
+    contours.iter_mut().for_each(color_contour);
     let mut segments = Vec::new();
     let mut min_x = f32::INFINITY;
     let mut min_y = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
     let mut max_y = f32::NEG_INFINITY;
 
-    for mut contour in contours {
-        color_contour(&mut contour);
-        if !flatten_colored_contour(
-            &contour,
-            &mut segments,
-            &mut min_x,
-            &mut min_y,
-            &mut max_x,
-            &mut max_y,
-        ) {
-            return None;
-        }
+    // An outline with more curves than fine chords are allowed for is drawn
+    // from coarse ones.
+    let fits = [CHORD_ERROR, COARSE_CHORD_ERROR]
+        .into_iter()
+        .any(|chord_error| {
+            segments.clear();
+            contours.iter().all(|contour| {
+                flatten_colored_contour(
+                    contour,
+                    chord_error,
+                    &mut segments,
+                    &mut min_x,
+                    &mut min_y,
+                    &mut max_x,
+                    &mut max_y,
+                )
+            })
+        });
+    if !fits {
+        return None;
     }
 
     if segments.is_empty() || !min_x.is_finite() || !max_x.is_finite() {
@@ -237,9 +267,9 @@ pub(super) fn generate_msdf(outline: &OutlineBuf, px_range: f32) -> Option<Glyph
 
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "px_range is a small positive constant around 4.0"
+        reason = "px_range is about 4 and a halo at most a third of an em"
     )]
-    let pad = (px_range.ceil() as i32).max(2);
+    let pad = ((px_range.ceil() + halo.ceil()) as i32).max(2);
     let min_x_f = f64::from(min_x).floor();
     let min_y_f = f64::from(min_y).floor();
     let max_x_f = f64::from(max_x).ceil();
@@ -290,10 +320,37 @@ pub(super) fn generate_msdf(outline: &OutlineBuf, px_range: f32) -> Option<Glyph
             width: width as usize,
             height: height as usize,
             inv_range: 1.0 / px_range.max(1.0),
+            halo,
         },
     );
 
     GlyphImage::try_new(left, top, width, height, GlyphContent::Msdf, data).ok()
+}
+
+/// The coverage of the shape that reaches `halo` pixels past `outline`, which is moved by `offset`
+/// first, with round corners. A pixel is as full as its middle is far within: the shape has no
+/// corner for that to be wrong at. As a stroke of the outline it would have holes, in a counter
+/// smaller than the halo. `None` where it is larger than a field may be.
+pub(super) fn halo_mask(outline: &mut OutlineBuf, halo: f32, offset: Vector) -> Option<GlyphImage> {
+    for point in &mut outline.points {
+        *point = Point::new(point.x + offset.x, point.y + offset.y);
+    }
+    let field = generate_msdf(outline, 1.0, halo)?;
+    let coverage = field
+        .data()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|[.., plain]| *plain);
+    GlyphImage::try_new(
+        field.left(),
+        field.top(),
+        field.width(),
+        field.height(),
+        GlyphContent::Mask,
+        coverage.collect(),
+    )
+    .ok()
 }
 
 fn parse_contours(outline: &OutlineBuf) -> Vec<Vec<RawSegment>> {
@@ -526,6 +583,7 @@ impl FlatContourSink<'_> {
 
 fn flatten_colored_contour(
     contour: &[RawSegment],
+    chord_error: f32,
     out: &mut Vec<FlatSegment>,
     min_x: &mut f32,
     min_y: &mut f32,
@@ -563,7 +621,7 @@ fn flatten_colored_contour(
                 let _ = sink.push_seg(p0, p1, color, start_is_corner, end_is_corner, 1e-5);
             }
             RawSegment::Quad { p0, p1, p2, color } => {
-                let steps = curve_steps_quad(p0, p1, p2);
+                let steps = curve_steps_quad(p0, p1, p2, chord_error);
                 let mut prev = p0;
                 let mut first_pending = start_is_corner;
                 for s in 1..=steps {
@@ -590,7 +648,7 @@ fn flatten_colored_contour(
                 p3,
                 color,
             } => {
-                let steps = curve_steps_cubic(p0, p1, p2, p3);
+                let steps = curve_steps_cubic(p0, p1, p2, p3, chord_error);
                 let mut prev = p0;
                 let mut first_pending = start_is_corner;
                 for s in 1..=steps {
@@ -677,18 +735,26 @@ fn split_cubic(p0: Point, p1: Point, p2: Point, p3: Point, t: f32) -> (CubicHalf
     ((p0, q0, r0, s), (s, r1, q2, p3))
 }
 
-fn curve_steps_quad(p0: Point, p1: Point, p2: Point) -> usize {
+/// How far, in texels, a chord may lie from its curve: what a byte of a field
+/// four texels wide tells apart. A field is drawn many times its size, and
+/// longer chords show as a wave on the outline.
+const CHORD_ERROR: f32 = 0.015;
+
+/// [`CHORD_ERROR`] for an outline whose fine chords pass [`MAX_MSDF_SEGMENTS`].
+const COARSE_CHORD_ERROR: f32 = 0.05;
+
+fn curve_steps_quad(p0: Point, p1: Point, p2: Point, chord_error: f32) -> usize {
     let dev = ((p0.x - 2.0 * p1.x + p2.x).hypot(p0.y - 2.0 * p1.y + p2.y)) * 0.25;
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "clamped positive subdivision count"
     )]
-    let steps = (dev / 0.05).sqrt().ceil() as usize;
-    steps.clamp(2, 24)
+    let steps = (dev / chord_error).sqrt().ceil() as usize;
+    steps.clamp(2, 48)
 }
 
-fn curve_steps_cubic(p0: Point, p1: Point, p2: Point, p3: Point) -> usize {
+fn curve_steps_cubic(p0: Point, p1: Point, p2: Point, p3: Point, chord_error: f32) -> usize {
     let d1 = (p0.x - 2.0 * p1.x + p2.x).hypot(p0.y - 2.0 * p1.y + p2.y);
     let d2 = (p1.x - 2.0 * p2.x + p3.x).hypot(p1.y - 2.0 * p2.y + p3.y);
     let dev = d1.max(d2) * 0.75;
@@ -697,8 +763,8 @@ fn curve_steps_cubic(p0: Point, p1: Point, p2: Point, p3: Point) -> usize {
         clippy::cast_sign_loss,
         reason = "clamped positive subdivision count"
     )]
-    let steps = (dev / 0.05).sqrt().ceil() as usize;
-    steps.clamp(3, 32)
+    let steps = (dev / chord_error).sqrt().ceil() as usize;
+    steps.clamp(3, 64)
 }
 
 #[cfg(test)]
@@ -729,7 +795,7 @@ mod tests {
             ],
         };
 
-        let img = generate_msdf(&outline, 4.0).expect("MSDF generates for square outline");
+        let img = generate_msdf(&outline, 4.0, 0.0).expect("MSDF generates for square outline");
         assert_eq!(img.content(), GlyphContent::Msdf);
 
         // 1. Diagonal `(17.5, 17.5)` (`(1, 1)` outside the `(16.5, 16.5)` right-angle apex):
@@ -786,7 +852,7 @@ mod tests {
             ],
         };
         assert!(
-            generate_msdf(&outline, 4.0).is_none(),
+            generate_msdf(&outline, 4.0, 0.0).is_none(),
             "coordinates outside i32 range must return None rather than saturating to i32::MAX"
         );
         // 2^31 (`2_147_483_648.0_f32`) rounds to `i32::MAX` in `f32`, so checking in
@@ -809,7 +875,7 @@ mod tests {
             ],
         };
         assert!(
-            generate_msdf(&boundary_outline, 4.0).is_none(),
+            generate_msdf(&boundary_outline, 4.0, 0.0).is_none(),
             "2^31 boundary must return None instead of saturating to i32::MAX"
         );
     }

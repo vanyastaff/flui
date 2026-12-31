@@ -162,10 +162,6 @@ impl Window {
 /// The slot lets the painter the panic tore go and builds the next draw's
 /// anew; a painter kept across an unwind is cleared when its next frame
 /// begins (`a_frame_begun_after_an_unwound_scope_starts_with_none_open`).
-///
-/// Red-check: keep the painter a walk unwound in, in place of a new one,
-/// without the clears of `reset_frame_state`, and the next draw's scope
-/// opens inside the old one.
 #[test]
 fn a_panic_inside_a_faulting_lists_scope_costs_the_list_alone() {
     flui_foundation::panic::location::install_hook();
@@ -210,8 +206,22 @@ fn a_panic_at_the_frames_left_out_warning_fails_only_its_frame() {
 /// A panic inside a list's scope and a second one dropping the painter it
 /// tore: the slot's record keeps the first, and the next frame draws.
 ///
-/// Red-check: drop the torn painter outside the frame's containment and the
-/// record holds the cleanup's panic.
+/// Red-check: drop the torn painter outside the frame's containment and the record holds
+/// the cleanup's panic.
+///
+/// ```diff
+/// src/gpu_context/warmup.rs
+/// -        let dropped = caught.contain(|| {
+/// -            drop(painter);
+/// -            #[cfg(test)]
+/// -            assert!(!cleanup_panics, "injected panic dropping a torn painter");
+/// -        });
+/// -        dropped.is_some()
+/// +        drop(painter);
+/// +        #[cfg(test)]
+/// +        assert!(!cleanup_panics, "injected panic dropping a torn painter");
+/// +        true
+/// ```
 #[test]
 fn two_panics_in_a_walk_keep_the_first() {
     let Some(mut window) = Window::open() else {

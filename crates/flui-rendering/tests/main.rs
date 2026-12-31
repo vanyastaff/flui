@@ -45,6 +45,7 @@ mod intrinsics_cache;
 mod layout_cycle_guard;
 #[path = "layout_dirty_root.rs"]
 mod layout_dirty_root;
+mod moved_space;
 mod own_moves;
 mod shown_box;
 #[path = "snapshot_paints.rs"]
@@ -93,6 +94,8 @@ mod boundary_contents;
 
 #[path = "described_scroll_position.rs"]
 mod described_scroll_position;
+#[path = "kept_laid_out.rs"]
+mod kept_laid_out;
 #[path = "kept_semantics.rs"]
 mod kept_semantics;
 #[path = "kept_under_clips.rs"]
@@ -127,6 +130,8 @@ mod sealed_ids;
 mod seam_records;
 #[path = "semantics_assembly.rs"]
 mod semantics_assembly;
+#[path = "settled_tracks.rs"]
+mod settled_tracks;
 #[path = "sliver_direction_matrix.rs"]
 mod sliver_direction_matrix;
 #[path = "sliver_fill_remaining.rs"]
@@ -141,6 +146,8 @@ mod sliver_grid;
 mod sliver_hit_direction_matrix;
 #[path = "sliver_to_box_adapter.rs"]
 mod sliver_to_box_adapter;
+#[path = "strategies.rs"]
+mod strategies;
 #[path = "structural_invalidation.rs"]
 mod structural_invalidation;
 #[path = "subtree_removal.rs"]
@@ -182,6 +189,12 @@ mod frame_reads;
 mod configured_objects;
 mod one_body_layout;
 mod presented_child;
+mod several_children;
+mod taken_over;
 #[path = "tracked_values.rs"]
 mod tracked_values;
+mod transform_extents;
 mod unpainted_marks;
+mod what_a_layout_leaves;
+#[path = "work_track.rs"]
+mod work_track;

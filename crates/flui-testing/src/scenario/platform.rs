@@ -8,28 +8,41 @@
 //! scenario over a [`Connection`](flui_protocol::client::Connection) cannot write them.
 
 use std::panic::Location;
+use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::MotionOverride;
 use flui_foundation::PopupId;
 use flui_foundation::geometry::DevicePixelRatio;
+use flui_interaction::focus::FocusManager;
 use flui_interaction::ids::InputSurface;
+use flui_platform::input::keyboard::KeyEvent;
+use flui_platform::input::pointer::PointerEvent;
+use flui_platform::input::regions::DeviceInputRegion;
 use flui_platform::menu::{MenuBarPicture, MenuEntryId};
 use flui_platform::native_view::NativeViewPlacement;
 use flui_platform::popup::{PopupArea, PopupEvent, PopupShow};
+use flui_platform::text::store::TextStoreStatus;
 use flui_platform::{
-    Cursor, DragDropEvent, InsetCurve, KeyboardPlacement, PlatformInput, PlatformWindow,
-    SoftKeyboard, SystemNotice, SystemPreferences, WindowExecutionState, WindowInsets,
+    BackGestureEvent, Cursor, DisplayId, DragDropEvent, InsetCurve, KeyboardPlacement,
+    PlatformInput, PlatformWindow, SoftKeyboard, SystemNotice, SystemPreferences,
+    WindowExecutionState, WindowInsets,
 };
 use flui_runtime::presentation::{PointerResampling, PointerResamplingError};
+use flui_semantics::SemanticsAnchor;
+use flui_semantics::arguments::WrongArguments;
 use flui_semantics::platform::AccessibilityActionListener;
+use flui_semantics::{ActionOutcome, SemanticsActionInvocation};
 use flui_view::CloseReason;
 use flui_view::navigation::{NavigationIntent, NavigationRefused, OpenUrlRefused};
 
-use super::headless::Headless;
+use super::headless::{Headless, Observed};
 use super::target::Target;
 use super::tester::Tester;
-use crate::host::{HeadlessHost, ScriptedClipboard, ScriptedPrimarySelection};
+use crate::a11y::{A11yTree, ActionRequest, InvokeActionError, NodeId, invoke_semantics_action};
+use crate::host::{
+    FakeHaptics, HeadlessHost, HeadlessOsDrags, ScriptedClipboard, ScriptedPrimarySelection,
+};
 
 /// What the platform reports to a [`Headless`] tester's window, lent by [`Tester::platform`].
 ///
@@ -113,6 +126,19 @@ where
     pub fn set_motion(&mut self, motion: MotionOverride) -> &mut Self {
         self.report("platform.set_motion", |host| {
             host.set_motion_override(motion);
+        })
+    }
+
+    /// A face that comes while the application runs: the one in `bytes` is added to those text is
+    /// shaped with ([`HeadlessHost::register_font`]).
+    ///
+    /// # Panics
+    ///
+    /// Where the bytes hold no face, or when the test has ended.
+    #[track_caller]
+    pub fn register_font(&mut self, bytes: &'static [u8]) -> &mut Self {
+        self.report("platform.register_font", |host| {
+            host.register_font(bytes);
         })
     }
 
@@ -237,6 +263,27 @@ where
         })
     }
 
+    /// One report of a predictive Back under way, as the system sends each while the finger moves;
+    /// whether the window took it. The next frame shows the page where the report puts it.
+    #[track_caller]
+    pub fn back_gesture(&mut self, event: BackGestureEvent) -> bool {
+        self.query("platform.back_gesture", |host| {
+            host.simulate_back_gesture(host.primary_window(), event)
+        })
+    }
+
+    /// The focus manager of the window: which node has the focus, and every move of it as it
+    /// happens. A key reaches it through
+    /// [`Tester::press_keys`] or [`key`](Self::key).
+    #[track_caller]
+    pub fn focus_manager(&mut self) -> Rc<FocusManager> {
+        self.query("platform.focus_manager", |host| {
+            host.ui_runtime()
+                .widgets()
+                .with_build_owner(flui_view::__runtime::BuildOwner::focus_manager)
+        })
+    }
+
     /// Whether the window has told the platform that it takes the next Back, which decides whose
     /// preview a predictive Back shows.
     #[track_caller]
@@ -293,6 +340,22 @@ where
         })
     }
 
+    /// The drags the window handed the operating system, and how the test ends them.
+    #[track_caller]
+    pub fn os_drags(&mut self) -> Rc<HeadlessOsDrags> {
+        self.query("platform.os_drags", |host| {
+            Rc::clone(host.window().os_drags())
+        })
+    }
+
+    /// The actuator the window plays haptics on: every request it was handed, and its answer.
+    #[track_caller]
+    pub fn haptics(&mut self) -> Rc<FakeHaptics> {
+        self.query("platform.haptics", |host| {
+            Rc::clone(host.window().haptic_actuator())
+        })
+    }
+
     /// Whether the window keeps its screen on, as the platform was last told.
     #[track_caller]
     pub fn keeps_screen_on(&mut self) -> bool {
@@ -334,6 +397,48 @@ where
     #[track_caller]
     pub fn deliver(&mut self, input: PlatformInput) -> &mut Self {
         self.report("platform.deliver", |host| host.dispatch(input))
+    }
+
+    /// Hand the window one pointer `event` as it is written: the device, the time and the samples
+    /// of the event are the test's own, for what no path of a
+    /// [`Gesture`](super::gesture::Gesture) reports, such as a coalesced sample or a pan-zoom that
+    /// begins twice. No frame runs, and what the event presses is not let go at the test's end.
+    #[track_caller]
+    pub fn pointer(&mut self, event: PointerEvent) -> &mut Self {
+        self.deliver(PlatformInput::Pointer(event))
+    }
+
+    /// The pointer leaves the window: every region it hovers hears its exit, and the cursor is the
+    /// platform's own again.
+    #[track_caller]
+    pub fn pointer_left(&mut self) -> &mut Self {
+        self.report("platform.pointer_left", |host| host.dispatch_hover_left())
+    }
+
+    /// Every set of input regions the window handed the platform, in device pixels and the order
+    /// they were handed over: one for each change, and none for a frame that changed nothing.
+    #[track_caller]
+    pub fn input_regions(&mut self) -> Vec<Vec<DeviceInputRegion>> {
+        self.query("platform.input_regions", |host| {
+            host.window().input_region_updates()
+        })
+    }
+
+    /// Move the window to `display` at its current scale, or to one the platform cannot name.
+    #[track_caller]
+    pub fn move_to_display(&mut self, display: Option<DisplayId>) -> &mut Self {
+        self.report("platform.move_to_display", |host| {
+            let window = host.primary_window();
+            host.move_to_display(window, display);
+        })
+    }
+
+    /// Hand the window one key event, as its host does, and whether the application took it: the
+    /// platform answers itself a key that nothing took. No frame runs, and a key pressed so is
+    /// not let go at the test's end; [`Tester::press_keys`] is what the user does.
+    #[track_caller]
+    pub fn key(&mut self, event: KeyEvent) -> bool {
+        self.query("platform.key", |host| host.dispatch_key(event))
     }
 
     /// The menus the window has in the system's menu bar; `None` where that shows its standard
@@ -450,6 +555,16 @@ where
         })
     }
 
+    /// What the window last told the platform of the text field that takes input: whether its text is
+    /// secret, whether it holds one line, and what it asks of the keyboard and the input method;
+    /// `None` before any field took input.
+    #[track_caller]
+    pub fn text_field_status(&mut self) -> Option<TextStoreStatus> {
+        self.query("platform.text_field_status", |host| {
+            host.window().ime_field_statuses()?.pop()
+        })
+    }
+
     /// Deliver an external OS drag-and-drop `event` (`Entered`, `Moved`,
     /// `Dropped`, `Left`) to the window.
     #[track_caller]
@@ -483,5 +598,131 @@ where
         };
         self.tester.returned(&step, ());
         outcome
+    }
+}
+
+impl TestPlatform<'_, Observed> {
+    /// The accessibility tree the window last published to the platform's accessibility adapter,
+    /// every update of it folded in: what a screen reader is told, in AccessKit's own terms. A
+    /// [`Node`](flui_protocol::tree::Node) carries what an agent acts on; this is for the rest, such as a live
+    /// region, a placeholder or an invalid state. A frame publishes what it changed, so the tree is
+    /// that of the last frame. A window with no agent collects no semantics and has none to read.
+    #[track_caller]
+    pub fn accessibility_tree(&mut self) -> A11yTree {
+        self.query("platform.accessibility_tree", |host| {
+            host.published_a11y_tree(host.primary_window())
+                .expect("BUG: a window with an agent has published its semantics")
+        })
+    }
+
+    /// The nodes a widget names with `anchor` ([`Semantics::anchor`](flui_widgets::Semantics::anchor)),
+    /// by the identifiers [`accessibility_tree`](Self::accessibility_tree) gives them: how a test
+    /// finds the node that stands for a widget and not for a label. Empty while no addressable
+    /// node declares the anchor.
+    #[track_caller]
+    pub fn accessibility_nodes_named_by(&mut self, anchor: &SemanticsAnchor) -> Vec<NodeId> {
+        self.query("platform.accessibility_nodes_named_by", |host| {
+            let pipeline = host
+                .ui_runtime()
+                .widgets()
+                .pipeline_owner()
+                .expect("BUG: a mounted window has a pipeline");
+            pipeline.with(|owner| {
+                owner.semantics_owner().map_or_default(|semantics| {
+                    semantics
+                        .tree()
+                        .iter()
+                        .filter(|(_, node)| node.config().anchors().contains(anchor))
+                        .filter_map(|(_, node)| node.accessibility_id())
+                        .map(|identity| NodeId(identity.as_u64()))
+                        .collect()
+                })
+            })
+        })
+    }
+
+    /// Look up what `request` asks for, to run it later with
+    /// [`run_accessibility_action`](Self::run_accessibility_action): an action asked for while its
+    /// node offered it, and run once the application has changed, or removed, what it acts on.
+    ///
+    /// # Errors
+    ///
+    /// As [`accessibility_action`](Self::accessibility_action).
+    #[track_caller]
+    pub fn resolve_accessibility_action(
+        &mut self,
+        request: &ActionRequest,
+    ) -> Result<SemanticsActionInvocation, InvokeActionError> {
+        self.query("platform.resolve_accessibility_action", |host| {
+            let pipeline = host
+                .ui_runtime()
+                .widgets()
+                .pipeline_owner()
+                .expect("BUG: a mounted window has a pipeline");
+            pipeline.with(|owner| {
+                let request = owner.decode_semantics_action(request)?;
+                Ok(owner.resolve_semantics_action(request)?)
+            })
+        })
+    }
+
+    /// Run an action [resolved](Self::resolve_accessibility_action) before, on the owner's turn, and
+    /// what came of it. No frame has run when this returns. It is the handler alone: the tap regions
+    /// of the window, which [`accessibility_action`](Self::accessibility_action) tells of a click, hear
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`WrongArguments`]: the request gave the action values it does not take, and nothing was done.
+    #[track_caller]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test holds the invocation between its lookup and its run, which the window's one door does in one step"
+    )]
+    pub fn run_accessibility_action(
+        &mut self,
+        action: SemanticsActionInvocation,
+    ) -> Result<ActionOutcome, WrongArguments> {
+        self.query("platform.run_accessibility_action", |host| {
+            host.enter(|_| action.invoke())
+        })
+    }
+
+    /// Move the screen reader's cursor to `node` of the [tree](Self::accessibility_tree), or off it
+    /// for `None`, as VoiceOver or TalkBack reports it. The subtrees it left and entered hear of it
+    /// at the next frame.
+    #[track_caller]
+    pub fn move_assistive_focus(&mut self, node: Option<NodeId>) {
+        self.query("platform.move_assistive_focus", |host| {
+            host.move_assistive_focus(node);
+        });
+    }
+
+    /// Hand the window one request of assistive technology for a node of its
+    /// [tree](Self::accessibility_tree), and what came of it. The handler has run when this
+    /// returns, and no frame has: a second request can reach the node before the application shows
+    /// what the first did. [`Tester::semantics_action`] finds its element, waits for it and shows
+    /// the frame after; this is for the actions and the refusals that verb has no word for.
+    ///
+    /// # Errors
+    ///
+    /// [`InvokeActionError`]: the request names no node, asks for an action FLUI has no counterpart
+    /// of, or the node does not take it now.
+    #[track_caller]
+    pub fn accessibility_action(
+        &mut self,
+        request: ActionRequest,
+    ) -> Result<ActionOutcome, InvokeActionError> {
+        self.query("platform.accessibility_action", |host| {
+            let presentation = host.primary_window().presentation_id();
+            let pipeline = host
+                .ui_runtime()
+                .widgets()
+                .pipeline_owner()
+                .expect("BUG: a mounted window has a pipeline");
+            host.enter(|ui_runtime| {
+                invoke_semantics_action(ui_runtime, presentation, &pipeline, request)
+            })
+        })
     }
 }

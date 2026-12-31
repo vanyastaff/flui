@@ -1050,6 +1050,11 @@ fn a_window_closed_while_the_bus_is_behind_still_destroys_its_context() {
 /// What a field states while the bus task is behind is told once that has room for it, as
 /// the field stands.
 /// Red-check: drop what has no room, and the input method goes on by the text of before.
+/// ```diff linux
+/// src/text/linux/x11/bus.rs
+/// -                Err(TrySendError::Full(())) => return,
+/// +                Err(TrySendError::Full(())) => requests.clear(),
+/// ```
 #[test]
 fn a_field_that_changes_while_the_bus_is_behind_is_told_of_later() {
     let Some(rig) = Rig::start() else {
@@ -1382,6 +1387,11 @@ fn a_composition_left_for_another_field_resets_the_engine() {
 /// states the field waits and goes with it, in order: that it holds a password too.
 /// Red-check: drop what the bus has no room for, and the input method serves the
 /// password as the text before.
+/// ```diff linux
+/// src/text/linux/x11/bus.rs
+/// -                Err(TrySendError::Full(())) => return,
+/// +                Err(TrySendError::Full(())) => requests.clear(),
+/// ```
 #[test]
 fn an_edit_for_the_field_before_an_unsent_focus_reaches_no_field() {
     let Some(rig) = Rig::start() else {

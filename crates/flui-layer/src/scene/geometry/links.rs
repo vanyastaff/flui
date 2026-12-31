@@ -83,6 +83,10 @@ impl Link<'_> {
 pub(crate) struct Links<'v> {
     steps: SmallVec<[Link<'v>; 16]>,
     resolved: SmallVec<[Matrix4; 2]>,
+    /// The box over the parts of each plane that is drawn in parts, in its space, and how many
+    /// steps stand outside it. The parts cut nothing of what a plane may
+    /// change, so they are no step (ADR-0591 §4).
+    parts: Vec<(usize, Rect<f64>)>,
 }
 
 /// How the edges of a clip's box take to the device grid.
@@ -123,11 +127,19 @@ impl<'v> Links<'v> {
     pub(crate) fn clear(&mut self) {
         self.steps.clear();
         self.resolved.clear();
+        self.parts.clear();
     }
 
     /// The steps, outermost first.
     pub(super) fn steps(&self) -> &[Link<'v>] {
         &self.steps
+    }
+
+    /// The boxes over the parts of the planes that stand right inside the first `outside` steps.
+    pub(super) fn parts_inside(&self, outside: usize) -> impl Iterator<Item = Rect<f64>> + '_ {
+        (self.parts.iter())
+            .filter(move |(at, _)| *at == outside)
+            .map(|&(_, over)| over)
     }
 
     pub(crate) fn push(&mut self, link: Link<'v>) {
@@ -142,9 +154,12 @@ impl<'v> Links<'v> {
 
     /// Whether a step of it has a perspective.
     pub(super) fn has_camera(&self) -> bool {
-        self.steps.iter().any(|link| {
-            matches!(self.map(link), Some(Map::Matrix(layer)) if layer.has_perspective_row())
-        })
+        self.steps.iter().any(|link| self.is_camera(link))
+    }
+
+    /// Whether `link`, a step of it, has a perspective.
+    pub(super) fn is_camera(&self, link: &Link<'v>) -> bool {
+        matches!(self.map(link), Some(Map::Matrix(layer)) if layer.has_perspective_row())
     }
 
     /// Takes `ctm`, the map from the space around `link`, a step of this chain, to the surface, and
@@ -354,6 +369,11 @@ pub(super) fn layer_links<'v>(
         }
         // Drawn on a surface of its own: this one shows nothing of it (ADR-0536 §5).
         Layer::Popup(popup) => out.push(Link::Popup(popup.page())),
+        Layer::Crossing(plane) => {
+            if let Some(over) = plane.over_its_parts() {
+                out.parts.push((out.steps.len(), over));
+            }
+        }
         _ => {}
     }
 }
@@ -377,11 +397,11 @@ mod tests {
     use super::*;
     use crate::{
         AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
-        ClipSuperellipseLayer, ColorFilterLayer, CrossingLayer, DecorationMotionLayer,
-        DecorationTrack, EffectReach, FollowerLayer, GroupComposite, ImageFilterLayer, LayerLink,
-        LeaderLayer, MeshMotionLayer, MeshSurfaceLayer, MeshTrack, OffsetLayer, OpacityLayer,
-        OverPopupsLayer, PictureLayer, PopupLayer, ShaderMaskLayer, Spring, SpringTrack,
-        TrackSample, TrackTime, TransformTrack,
+        ClipSuperellipseLayer, ColorFilterLayer, CrossingLayer, DecorationTrack, EffectReach,
+        FollowerLayer, GroupComposite, ImageFilterLayer, LayerLink, LeaderLayer, MeshMotionLayer,
+        MeshSurfaceLayer, MeshTrack, OffsetLayer, OpacityLayer, OverPopupsLayer, PictureLayer,
+        PictureMotionLayer, PopupLayer, ShaderMaskLayer, Spring, SpringTrack, TrackSample,
+        TrackTime, TransformTrack,
     };
 
     const BOX: Rect<f64> = Rect {
@@ -411,7 +431,7 @@ mod tests {
             Layer::Popup(_) => 16,
             Layer::OverPopups(_) => 17,
             Layer::MeshMotion(_) => 18,
-            Layer::DecorationMotion(_) => 19,
+            Layer::PictureMotion(_) => 19,
             Layer::Crossing(_) => 20,
         }
     }
@@ -561,7 +581,7 @@ mod tests {
             Layer::from(MeshMotionLayer::new(MeshTrack::still(
                 MeshGradient::try_even(2, [Color::RED; 4]).expect("two rows of two"),
             ))),
-            Layer::from(DecorationMotionLayer::new(
+            Layer::from(PictureMotionLayer::decoration(
                 DecorationTrack::still(BoxDecoration::with_color(Color::RED)),
                 BOX,
                 DevicePixelRatio::ONE,

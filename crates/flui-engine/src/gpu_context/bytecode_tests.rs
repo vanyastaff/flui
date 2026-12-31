@@ -68,6 +68,23 @@ impl log::Log for Listener {
 ///
 /// Red-check: move a register in `hlsl::options`, leave the fragment stage out of
 /// `hlsl::vertex` or write a four-sample pipeline as one of one sample, and the texts differ.
+/// ```diff windows
+/// src/device/bytecode/hlsl.rs
+///              bind(binding, constant_buffers);
+/// -            constant_buffers.register += 1;
+/// +            constant_buffers.register += 2;
+/// ```
+/// ```diff windows
+/// src/device/bytecode/hlsl.rs
+/// -        reader.as_ref(),
+/// +        None,
+/// ```
+/// ```diff windows
+/// src/device/bytecode/hlsl.rs
+///              entry_point: Some((kind, stage.entry_point.to_owned())),
+/// -            multisampled,
+/// +            multisampled: false,
+/// ```
 #[test]
 fn every_stage_is_the_text_wgpu_compiles() {
     let listed = Compiler::new("a list", |hlsl| {
@@ -138,7 +155,21 @@ fn pixels_of_every_scene(context: GpuContext) -> (GpuContext, Vec<Vec<u8>>) {
 /// and the launch after compiles nothing: neither the engine nor wgpu.
 ///
 /// Red-check: give `Stages::modules` the vertex stage's code for both, and Direct3D refuses the
-/// pipelines, whose texts wgpu then compiles; leave `save` out, and the second launch compiles.
+/// pipelines, whose texts wgpu then compiles; leave the publish out of `PipelineStore::save`, and
+/// nothing is stored for the second launch.
+/// ```diff windows
+/// src/device/bytecode.rs
+/// -                .zip(self.fragment.as_deref())
+/// +                .zip(self.fragment.as_ref().map(|_| &*self.vertex))
+/// ```
+/// ```diff windows
+/// src/pipelines/store.rs
+/// -        drop(
+/// -            self.storage
+/// -                .publish(&PIPELINE_CACHE, envelope, WriteMode::Replace),
+/// -        );
+/// +        drop(envelope);
+/// ```
 #[test]
 fn a_second_launch_compiles_no_shader_and_draws_the_same() {
     let nothing = Compiler::new("none", |hlsl| {

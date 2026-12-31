@@ -999,7 +999,9 @@ fn a_view_hit_test_reports_a_busy_tree_and_contains_a_render_object_panic() {
     .expect("a seal is free");
     let pipeline = binding.root_pipeline_owner();
     let healthy = pipeline.with_mut(|owner| {
-        let root = owner.set_root_render_object(Box::new(flui_objects::RenderStack::new())
+        let root = owner.set_root_render_object(Box::new(flui_rendering::layout::Mounted::new(
+            flui_objects::RenderStack::new(),
+        ))
             as Box<dyn RenderObject<flui_rendering::protocol::BoxProtocol>>);
         let healthy = owner
             .insert_child_render_object(

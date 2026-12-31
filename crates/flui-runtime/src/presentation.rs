@@ -50,6 +50,7 @@ mod background;
 mod close;
 mod debug_overlays;
 mod embedded_surfaces;
+pub(crate) mod emulated;
 mod frame_demand;
 mod frame_failure;
 mod input;
@@ -457,6 +458,8 @@ pub(crate) struct FailureRetry {
 pub struct PresentationState {
     id: PresentationId,
     pub(super) media_query: Rc<crate::media_query_root::MediaQuerySource>,
+    /// The preferences set for this window in its host's place, over what the host reports.
+    pub(super) emulation: emulated::Emulation,
     /// The platform whose conventions this presentation's tree follows.
     pub(super) platform: flui_platform::TargetPlatform,
     /// Presentation-local projection of the host's accepted interaction policy.
@@ -1028,6 +1031,22 @@ impl PresentationState {
     ) {
         if let Some(agent) = self.agent_side.get() {
             agent.frame_timed_on_gpu(self, epoch, took);
+        }
+    }
+
+    /// Whether a perf span of this window holds a time line (ADR-0603): its sink then keeps each
+    /// frame's raster steps and GPU passes.
+    pub(crate) fn times_frames(&self) -> bool {
+        self.agent_side
+            .get()
+            .is_some_and(|agent| agent.times_frames(self))
+    }
+
+    /// The frame path learned `fact` about a frame of this window: its time line writes it, where
+    /// a perf span holds one.
+    pub(crate) fn tell_time_line(&self, fact: crate::ui_runtime::FrameFact) {
+        if let Some(agent) = self.agent_side.get() {
+            agent.frame_fact(self, fact);
         }
     }
 

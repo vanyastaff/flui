@@ -216,7 +216,8 @@ pub enum PaintKind {
     /// Repaint the boundary's subtree.
     Repaint,
     /// Reuse the boundary's retained output and rebuild only the effect layers
-    /// of the listed nodes, which are the ones that asked.
+    /// of the listed nodes, which are the ones that asked. One that asked again
+    /// after a pass that unwound may be listed twice.
     LayerUpdate(SmallVec<[RenderId; 2]>),
 }
 
@@ -280,9 +281,7 @@ impl PaintQueue {
                 }
                 (PaintKind::LayerUpdate(targets), PaintKind::LayerUpdate(more)) => {
                     for target in more {
-                        if !targets.contains(&target) {
-                            targets.push(target);
-                        }
+                        list_target(targets, target);
                     }
                 }
             }
@@ -398,6 +397,18 @@ impl PaintQueue {
     fn retain(&mut self, keep: impl FnMut(&PaintEntry) -> bool) {
         self.index.retain(&mut self.entries, |e| e.id, keep);
     }
+}
+
+/// Adds `target` to the nodes an update serves. A node asks once until it is served, so one
+/// listed twice is rare, and a search of the list for each of a thousand fading nodes would
+/// cost a million comparisons a frame: the list drops the repeated ones when it is out of room.
+fn list_target(targets: &mut SmallVec<[RenderId; 2]>, target: RenderId) {
+    if targets.len() == targets.capacity() {
+        targets.sort_unstable();
+        targets.dedup();
+        targets.reserve(targets.len());
+    }
+    targets.push(target);
 }
 
 // ============================================================================
@@ -523,6 +534,41 @@ mod room_tests {
         assert_eq!(set.vec.capacity(), 1);
         assert_eq!(set.room_bytes(), NODE + slots_up_to(kept) * SLOT);
         assert!(set.contains(&kept));
+    }
+
+    /// A node that asks again and again is listed a few times, not once for each, and a crowd
+    /// of nodes is listed whole.
+    #[test]
+    fn an_update_lists_each_node_that_asked_in_bounded_room() {
+        let listed = |asks: &mut dyn Iterator<Item = usize>| {
+            let mut queue = PaintQueue::default();
+            let boundary = RenderId::new(9_999);
+            let mut news = 0;
+            for raw in asks {
+                let ask = PaintKind::LayerUpdate(smallvec::smallvec![RenderId::new(raw)]);
+                news += usize::from(queue.enqueue(boundary, 1, ask));
+            }
+            assert_eq!(news, 1, "one entry for the boundary");
+            match queue.as_slice() {
+                [
+                    PaintEntry {
+                        kind: PaintKind::LayerUpdate(targets),
+                        ..
+                    },
+                ] => targets.to_vec(),
+                other => panic!("one update of layers, not {other:?}"),
+            }
+        };
+
+        let mut few = listed(&mut (0..3_000).map(|at| at % 3 + 1));
+        assert!(few.len() <= 8, "three nodes are listed as {}", few.len());
+        few.sort_unstable();
+        few.dedup();
+        assert_eq!(few, [1, 2, 3].map(RenderId::new));
+
+        let mut many = listed(&mut (1..=1_000));
+        many.sort_unstable();
+        assert_eq!(many, (1..=1_000).map(RenderId::new).collect::<Vec<_>>());
     }
 
     #[test]

@@ -48,6 +48,7 @@
 
 mod helpers;
 
+use flui_rendering::layout::Mounted;
 use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
@@ -138,7 +139,7 @@ fn build_intrinsic_bench_tree(child_count: usize) -> PipelineOwner {
     });
 
     let spec = box_node(IntrinsicQueryingDriver)
-        .child(box_node(RenderFlex::row()).children(flex_children));
+        .child(box_node(Mounted::new(RenderFlex::row())).children(flex_children));
 
     let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
     let (root_id, _) = tree::mount(&mut owner, spec);

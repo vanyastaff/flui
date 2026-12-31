@@ -4,6 +4,8 @@
 - **Date:** 2026-12-22
 - **Supersedes:** [ADR-0280](ADR-0280-http-is-a-capability-of-the-host.md) §1 for the type of a
   request's address and body, and §3 for the thread of its own each request had
+- **Superseded-by:** [ADR-0612](ADR-0612-an-answer-a-server-allows-to-keep-is-kept-on-disk-for-the-requests-that-ask-for-it.md) for §4's
+  rule that nothing is answered from a cache; no cookie is kept still
 - **Related:** [ADR-0089](ADR-0089-upstream-types-in-stable-signatures.md) §2 (no upstream URL type
   in the contract), [ADR-0329](ADR-0329-a-public-enum-is-open-unless-its-closure-is-a-decision.md)
 - **Sources:** the [Fetch standard](https://fetch.spec.whatwg.org/#http-redirect-fetch),
@@ -155,7 +157,7 @@ system's.
 - `flui-native`, each host's own client over a loopback server (`http::host_client_tests`: Linux on
   every pull request, Windows and macOS nightly): `an_address_and_a_header_are_sent_as_they_are_written`,
   `a_request_says_what_its_body_is`, `a_body_is_held_to_what_its_head_says`,
-  `a_redirect_is_followed_by_the_clients_rules`, `a_client_keeps_neither_cookies_nor_answers`,
+  `a_redirect_is_followed_by_the_clients_rules`, `a_client_keeps_no_cookie_and_no_answer_unasked`,
   `a_body_travels_compressed_and_arrives_decoded`, `one_server_is_opened_a_few_connections`.
 - Android's client is type-checked; a run on a device is owed, and one of an HTTP/2 answer on Windows
   and macOS, which no test server here speaks (`docs/gaps.md`).

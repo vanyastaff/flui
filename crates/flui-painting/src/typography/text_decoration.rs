@@ -284,157 +284,26 @@ impl TextOverflow {
     }
 }
 
-/// Whether a line that ends at a soft hyphen (U+00AD) shows one. Either way a line may end there.
+/// Which words a line may end inside of, and whether it shows a hyphen there.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 #[derive(flui_foundation::inspect::Inspect)]
 pub enum Hyphens {
-    /// The line ends with the hyphen of its face. It does not end there where the box has no room
-    /// for that.
+    /// A line may end at a soft hyphen (U+00AD), with the hyphen of its face. It does not end there
+    /// where the box has no room for that.
     #[default]
     Manual,
-    /// The line ends with its last letter, and nothing says that the word goes on.
+    /// A line may end at a soft hyphen, with its last letter: nothing says that the word goes on.
     Hidden,
-}
-
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-/// How the width of a text paragraph is measured.
-#[non_exhaustive]
-pub enum TextWidthBasis {
-    /// Width fills the parent's width constraint (multiline text takes the full width).
-    #[default]
-    Parent,
-    /// Width is based on the longest line.
-    LongestLine,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-/// How the `height` line-height multiplier applies to the ascent of the
-/// first line and the descent of the last line of a paragraph.
-#[non_exhaustive]
-pub struct TextHeightBehavior {
-    /// Whether to apply height to the first line ascent.
-    pub apply_height_to_first_ascent: bool,
-    /// Whether to apply height to the last line descent.
-    pub apply_height_to_last_descent: bool,
-}
-
-impl Default for TextHeightBehavior {
-    #[inline]
-    fn default() -> Self {
-        Self {
-            apply_height_to_first_ascent: true,
-            apply_height_to_last_descent: true,
-        }
-    }
-}
-
-impl TextHeightBehavior {
-    /// Creates a new text height behavior.
-    #[inline]
-    #[must_use]
-    pub fn new(apply_to_first_ascent: bool, apply_to_last_descent: bool) -> Self {
-        Self {
-            apply_height_to_first_ascent: apply_to_first_ascent,
-            apply_height_to_last_descent: apply_to_last_descent,
-        }
-    }
-
-    /// Disables height application to all lines.
-    pub const DISABLE_ALL: Self = Self {
-        apply_height_to_first_ascent: false,
-        apply_height_to_last_descent: false,
-    };
-
-    /// Disables height application to first line.
-    pub const DISABLE_FIRST: Self = Self {
-        apply_height_to_first_ascent: false,
-        apply_height_to_last_descent: true,
-    };
-
-    /// Disables height application to last line.
-    pub const DISABLE_LAST: Self = Self {
-        apply_height_to_first_ascent: true,
-        apply_height_to_last_descent: false,
-    };
-}
-
-#[derive(Debug, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-/// How the extra vertical space added by the `height` multiplier is
-/// distributed above and below the text.
-#[non_exhaustive]
-pub enum TextLeadingDistribution {
-    /// Distribute leading according to the font's ascent/descent ratio.
-    #[default]
-    Proportional,
-    /// Leading is distributed evenly.
-    Even,
-}
-
-/// Full decoration description: which lines to draw plus their style,
-/// color, and thickness.
-#[derive(Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[non_exhaustive]
-pub struct TextDecorationConfig {
-    /// The decoration type.
-    pub decoration: TextDecoration,
-    /// The decoration style.
-    pub style: TextDecorationStyle,
-    /// The decoration color.
-    pub color: Option<Color>,
-    /// The decoration thickness.
-    pub thickness: Option<f64>,
-}
-
-impl Default for TextDecorationConfig {
-    #[inline]
-    fn default() -> Self {
-        Self {
-            decoration: TextDecoration::NONE,
-            style: TextDecorationStyle::default(),
-            color: None,
-            thickness: None,
-        }
-    }
-}
-
-impl TextDecorationConfig {
-    /// Creates a config for the given decoration with default style, color, and thickness.
-    #[must_use]
-    #[inline]
-    pub fn new(decoration: TextDecoration) -> Self {
-        Self {
-            decoration,
-            ..Default::default()
-        }
-    }
-
-    /// Sets the decoration style.
-    #[must_use]
-    #[inline]
-    pub fn style(mut self, style: TextDecorationStyle) -> Self {
-        self.style = style;
-        self
-    }
-
-    /// Sets the decoration color.
-    #[must_use]
-    #[inline]
-    pub fn color(mut self, color: Color) -> Self {
-        self.color = Some(color);
-        self
-    }
-
-    /// Sets the decoration thickness.
-    #[must_use]
-    #[inline]
-    pub fn thickness(mut self, thickness: f64) -> Self {
-        self.thickness = Some(thickness);
-        self
-    }
+    /// As [`Manual`](Self::Manual), and a word without a soft hyphen is parted by the rules of its
+    /// language (ADR-0631).
+    ///
+    /// The language is the one of the [`TextStyle`](crate::typography::TextStyle), or else of the
+    /// paragraph, which a widget takes from the locale of the application. The rules are compiled in
+    /// with a feature: `english-hyphenation` for English alone, `hyphenation` for every language there
+    /// are rules of. A word of another language, or without the feature, stays whole, and so do a word
+    /// of fewer than five letters, an address, and a name such as `JavaScript`. A word joiner (U+2060)
+    /// in a word keeps it whole.
+    Auto,
 }

@@ -113,14 +113,14 @@ impl FramePainter {
     }
 
     /// Draw what the layer `input` and `items` hold through `spec`, or give both back to the pool
-    /// where nothing of it shows or the frame cannot record it.
+    /// where nothing of it shows or the frame cannot record it. Answers whether it draws.
     pub(super) fn queue_image_filter(
         &mut self,
         spec: ImageFilterSpec,
         input: Box<DrawSegment>,
         items: Vec<DrawItem>,
         composite_clip: Option<GroupClip>,
-    ) {
+    ) -> bool {
         let passes = spec.into_passes();
         let plan = match self.image_filter_plan(&passes, &input, &items, composite_clip.as_ref()) {
             Ok(plan) => plan,
@@ -130,7 +130,7 @@ impl FramePainter {
                 }
                 self.segment_pool.recycle_draw_items(items);
                 self.segment_pool.park_segment(input);
-                return;
+                return false;
             }
         };
         let content_bounds = match undamaged_geometric_bounds(&input, &items) {
@@ -157,6 +157,7 @@ impl FramePainter {
                 shared: None,
                 stage: None,
             })));
+        true
     }
 
     /// The plan of `passes` over a layer of `input` and `items`, cut to `composite_clip`.

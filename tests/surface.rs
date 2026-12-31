@@ -38,6 +38,19 @@ mod items {
     };
 }
 
+/// What reads HTML, images and links from the clipboard is nameable through the
+/// facade: `ClipboardHandle::read` takes and answers these.
+#[test]
+fn a_rich_clipboard_read_is_named_through_the_facade() {
+    fn formats(ask: &flui::platform::ClipboardAsk) -> usize {
+        ask.formats().len()
+    }
+    let _: fn(&flui::platform::ClipboardPayloadRead) = |_| {};
+    let ask =
+        flui::platform::ClipboardAsk::formats_only(vec![flui::platform::ClipboardFormat::Html]);
+    assert_eq!(formats(&ask), 1);
+}
+
 /// The system capability's plugin is nameable through the facade and keeps the
 /// contract an application registers.
 #[cfg(feature = "system")]
@@ -66,6 +79,21 @@ fn the_video_plugin_is_available_through_the_facade() {
     assert_plugin::<flui::services::video::VideoPlugin>();
 }
 
+/// A map is told where to look through the facade alone.
+#[cfg(feature = "map")]
+#[test]
+fn a_map_is_available_through_the_facade() {
+    use flui::map::{Attribution, GeoPoint, MapCamera, TileSource, Zoom};
+
+    let paris = GeoPoint::try_new(48.86, 2.35).expect("a place");
+    assert_eq!(MapCamera::at(paris, Zoom::new(11.0)).zoom().get(), 11.0);
+    TileSource::try_new(
+        "https://tiles.example.org/{z}/{x}/{y}.png",
+        Attribution::new("© Example"),
+    )
+    .expect("a source");
+}
+
 /// Nothing is presented at an address no runtime issued, so `with_window`
 /// answers `None` and does not run the closure.
 #[cfg(feature = "native")]
@@ -76,6 +104,16 @@ fn with_window_answers_none_where_nothing_is_presented() {
         presentation_id: flui_foundation::PresentationId::new(1),
     };
     assert_eq!(flui::native::with_window(address, |_| ()), None);
+}
+
+/// The capabilities an application asks its HTTP client and its launcher by
+/// are named through the facade alone.
+#[test]
+fn the_client_and_the_launcher_are_asked_for_through_the_facade() {
+    use flui::platform::capability::Capability;
+    fn handle<C: Capability<Handle = H>, H>() {}
+    handle::<flui::platform::http::HttpCapability, flui::platform::http::Http>();
+    handle::<flui::platform::launch::LauncherCapability, flui::platform::launch::Launcher>();
 }
 
 #[cfg(all(feature = "native", any(windows, target_os = "macos")))]

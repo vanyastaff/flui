@@ -315,7 +315,13 @@ mod gpu_tests {
     /// farther on the screen than the other, and a pixel measured to it alone is drawn whole.
     /// Away from its corners it covers what the one side there leaves.
     ///
-    /// Red-check: take `side_coverage` out of `subpixelCoverage` (`include/sdf.wgsl`).
+    /// Red-check: take `side_coverage` out of `subpixelCoverage`
+    /// (`include/sdf.wgsl`).
+    /// ```diff
+    /// src/shaders/include/sdf.wgsl
+    /// -    let grown = min(coverage, shape.side_coverage) * shape.scale;
+    /// +    let grown = coverage * shape.scale;
+    /// ```
     #[test]
     fn a_skewed_or_stretched_box_keeps_the_edge_of_both_sides_at_its_corners() {
         use flui_foundation::geometry::{Matrix4, Offset, RRect, RSuperellipse, Radius};

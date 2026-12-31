@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use flui_foundation::geometry::{Matrix4, Point};
+use flui_foundation::geometry::{Matrix4, Point, Rect};
 
 use crate::track::{TrackTime, TransformTrack};
 
@@ -39,10 +39,14 @@ enum StoredTransform {
     /// Covers 2D translations, scales, rotations and shears inline with zero heap allocation.
     Affine2d { coeffs: [f64; 6], motion: Motion },
     /// General 4x4 3D or perspective matrix.
-    Full {
-        matrix: Arc<Matrix4>,
-        motion: Motion,
-    },
+    Full { held: Arc<Held>, motion: Motion },
+}
+
+/// A matrix that is not one of the plane, and what the layer holds.
+#[derive(Clone, Copy, PartialEq)]
+struct Held {
+    matrix: Matrix4,
+    extent: Option<Rect>,
 }
 
 impl StoredTransform {
@@ -66,7 +70,10 @@ impl StoredTransform {
             }
         } else {
             Self::Full {
-                matrix: Arc::new(transform),
+                held: Arc::new(Held {
+                    matrix: transform,
+                    extent: None,
+                }),
                 motion,
             }
         }
@@ -84,7 +91,7 @@ impl StoredTransform {
                     1.0,
                 ],
             },
-            Self::Full { matrix, .. } => **matrix,
+            Self::Full { held, .. } => held.matrix,
         }
     }
 
@@ -111,7 +118,7 @@ impl StoredTransform {
 /// [`moving`](Self::moving) each state the motion, and the named shapes
 /// ([`identity`](Self::identity), [`translation`](Self::translation),
 /// [`rotation`](Self::rotation), [`scale`](Self::scale)) are at rest.
-/// Equality compares the motion, the track and the matrix under it.
+/// Equality compares the motion, the track, the matrix under it and the box it [holds](Self::holding).
 ///
 /// A layer stated with [`tracked`](Self::tracked) carries the whole motion of its matrix
 /// (ADR-0439 §2): its matrix is the one it comes to rest at, and [`sample`](Self::sample)
@@ -149,13 +156,14 @@ pub struct TransformLayer {
 
 #[expect(
     clippy::missing_fields_in_debug,
-    reason = "Debug shows the matrix and motion that StoredTransform encodes"
+    reason = "Debug shows the matrix, motion and extent that StoredTransform encodes"
 )]
 impl std::fmt::Debug for TransformLayer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TransformLayer")
             .field("transform", &self.transform())
             .field("motion", &self.motion())
+            .field("extent", &self.extent())
             .field("track", &self.track)
             .finish()
     }
@@ -168,6 +176,7 @@ impl PartialEq for TransformLayer {
             && self.track == other.track
             // Not the matrices at rest: a scale that rests at nothing makes every base one.
             && self.base() == other.base()
+            && self.extent() == other.extent()
     }
 }
 
@@ -206,6 +215,36 @@ impl TransformLayer {
         Self {
             stored: StoredTransform::new(base, Motion::Moving),
             track: Some(track.into()),
+        }
+    }
+
+    /// The same, stating the box of what the layer holds, in the space inside its matrix.
+    ///
+    /// The raster side draws what stands under a camera into a texture of its own, as large as the
+    /// camera shows it. With the box that is judged where the box shows, and without it over all the
+    /// window shows of the plane, up to where the plane comes nearest (ADR-0437 §2). What reaches
+    /// past the box is drawn too, at the scale the box asks for: past a near edge it is less sharp than
+    /// it would be alone. A box that is empty, not finite or out of sight is as none.
+    ///
+    /// A change of the box is a change of the layer, so the texture has one scale. A layer whose own
+    /// matrix has no perspective row keeps no box.
+    #[must_use]
+    pub fn holding(mut self, extent: Rect) -> Self {
+        if let StoredTransform::Full { held, .. } = &mut self.stored
+            && held.matrix.has_perspective_row()
+        {
+            Arc::make_mut(held).extent = extent.is_finite().then_some(extent);
+        }
+        self
+    }
+
+    /// The box stated with [`holding`](Self::holding).
+    #[inline]
+    #[must_use]
+    pub fn extent(&self) -> Option<Rect> {
+        match &self.stored {
+            StoredTransform::Affine2d { .. } => None,
+            StoredTransform::Full { held, .. } => held.extent,
         }
     }
 

@@ -3,10 +3,6 @@
 //! frame on the local post-frame lane, outside any build, so its writes land
 //! — every recorded page, in order, through whichever callback is current
 //! when it runs.
-//!
-//! `a_panicking_page_change_does_not_discard_the_later_pages` (the Tester takes no panic out of a
-//! step) and `assistive_page_scroll_settles_on_a_page` (no verb sends a node a semantic action)
-//! keep the widget harness; the `lay_out` entry of `docs/gaps.md` lists both.
 
 use flui_widgets::ScrollView;
 use std::cell::{Cell, RefCell};
@@ -332,9 +328,7 @@ fn a_page_change_mid_drag_keeps_the_drag() {
 
 /// Each recorded page is its own post-frame entry, so a callback that
 /// panics on one page does not take the pages after it with it: the lane
-/// recovers and the next frame delivers the rest, in order. It stays on the widget
-/// harness: a step that unwinds poisons the Tester, which takes no panic out of a step
-/// (the `lay_out` entry of `docs/gaps.md`).
+/// recovers and the next frame delivers the rest, in order.
 #[test]
 fn a_panicking_page_change_does_not_discard_the_later_pages() {
     let controller = PageController::new();
@@ -351,38 +345,39 @@ fn a_panicking_page_change_does_not_discard_the_later_pages() {
             })
         })
     };
-    let mut app = crate::common::lay_out(probe.view(), crate::common::tight(PAGE, PAGE));
+    let mut app = crate::common::in_window(probe.view(), 300, 300);
 
     controller.jump_to_page(1).expect("no build runs");
     controller.jump_to_page(2).expect("no build runs");
-    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.tick()));
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.pump()));
     assert!(panicked.is_err(), "the callback's panic propagates");
-    app.tick();
+    app.pump();
 
     assert_eq!(*delivered.borrow(), [2], "the later page still ran");
     assert_eq!(probe.value(), Ok(2));
+    app.finish_unchecked("the contained panic poisoned the tester");
 }
 
 #[test]
 fn assistive_page_scroll_settles_on_a_page() {
     use flui_testing::a11y::{Action, ActionRequest};
     let controller = PageController::new();
-    let mut app = crate::common::lay_out(page_view(&controller), crate::common::tight(PAGE, PAGE));
-    app.enable_semantics();
-    app.tick();
-    let tree = app.a11y_tree().expect("semantics");
+    let mut app = crate::common::in_window(page_view(&controller), 300, 300);
+    app.pump();
+    let tree = app.platform().accessibility_tree();
     let node = tree
         .nodes()
         .find(|node| node.supports_action(Action::ScrollRight))
         .expect("page scroll action")
         .id();
-    app.invoke_semantics_action(ActionRequest {
-        action: Action::ScrollRight,
-        target_tree: flui_testing::a11y::TreeId::ROOT,
-        target_node: node,
-        data: None,
-    })
-    .expect("scroll");
+    app.platform()
+        .accessibility_action(ActionRequest {
+            action: Action::ScrollRight,
+            target_tree: flui_testing::a11y::TreeId::ROOT,
+            target_node: node,
+            data: None,
+        })
+        .expect("scroll");
     assert!(
         controller.scroll_controller().position().is_scrolling(),
         "assistive motion has an activity"
@@ -396,4 +391,5 @@ fn assistive_page_scroll_settles_on_a_page() {
         "page physics settles the assistive step, at page {page}"
     );
     assert!(!controller.scroll_controller().position().is_scrolling());
+    app.finish();
 }

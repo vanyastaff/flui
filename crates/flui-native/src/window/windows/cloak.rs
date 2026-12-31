@@ -159,6 +159,12 @@ mod tests {
     /// cloak changes, from the first window announced to the last destroyed.
     /// Red-check: subscribe in every `created` (a hook per window), and the
     /// second window's subscription differs from the first's.
+    /// ```diff windows
+    /// src/window/windows/cloak.rs
+    /// -        if self.subscription.get().is_some() {
+    /// -            return;
+    /// -        }
+    /// ```
     #[test]
     fn one_cloak_subscription_serves_every_window_of_the_thread() {
         let watch = CloakWatch::default();

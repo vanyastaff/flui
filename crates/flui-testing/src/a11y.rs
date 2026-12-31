@@ -609,6 +609,7 @@ pub enum InvokeActionError {
 ///
 /// Crate-private: a widget's action handlers are owner-local and run only
 /// inside its UI runtime, so the public entry points are
+/// [`TestPlatform::accessibility_action`](crate::scenario::TestPlatform::accessibility_action),
 /// [`LaidOut::invoke_semantics_action`](crate::widgets::LaidOut::invoke_semantics_action)
 /// and [`Harness::invoke_semantics_action`](crate::widgets::harness::Harness::invoke_semantics_action),
 /// which enter the UI runtime around this.

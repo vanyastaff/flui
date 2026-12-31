@@ -5,22 +5,22 @@
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
-use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Rect, Size};
 use flui_foundation::testing::goals::Goals;
 use flui_foundation::{LayerId, RenderId, SurfaceGeneration, TextDirection};
 use flui_layer::Effect;
 use flui_layer::{
-    BackdropFilterLayer, BackdropGroupKey, BoundaryContent, Chunk, ClipRectLayer, Closures,
-    ColorFilterLayer, ContentToken, ContentVersion, DamageMode, DamageRect, DamageRegion, Entry,
-    EntryAddress, FollowerLayer, FullReason, GroupComposite, ImageFilterLayer, Layer, LayerDiffer,
-    LayerLink, LayerNode, LeaderClip, LeaderLayer, LeaderPart, LeaderParts, OffsetLayer,
-    OpacityLayer, PictureLayer, Placement, RasterBase, Region, SceneNodeId, SceneOp, SceneOwner,
-    SceneVersion, ShaderMaskLayer, StampedNode, StampedTree, SurfaceKey, TransformLayer,
-    close_over, resolve_follower_transform,
+    BackdropFilterLayer, BackdropGroupKey, BoundaryContent, Chunk, ClipPathLayer, ClipRRectLayer,
+    ClipRectLayer, ClipSuperellipseLayer, Closures, ColorFilterLayer, ContentToken, ContentVersion,
+    DamageMode, DamageRect, DamageRegion, Entry, EntryAddress, FollowerLayer, FullReason,
+    GroupComposite, ImageFilterLayer, Layer, LayerDiffer, LayerLink, LayerNode, LeaderClip,
+    LeaderLayer, LeaderPart, LeaderParts, OffsetLayer, OpacityLayer, PictureLayer, Placement,
+    RasterBase, Region, SceneNodeId, SceneOp, SceneOwner, SceneVersion, ShaderMaskLayer,
+    StampedNode, StampedTree, SurfaceKey, TransformLayer, close_over, resolve_follower_transform,
 };
 use flui_painting::paint::{
     BlendMode, BlurStyle, Clip, ColorFilter, ColorMatrix, FilterLength, ImageFilter, ImageSampling,
-    ImageTransform, MaskFilter, TileMode,
+    ImageTransform, MaskFilter, Path, TileMode,
 };
 use flui_painting::styling::Color;
 use flui_painting::typography::TextBox;
@@ -83,6 +83,68 @@ pub(crate) fn covered(damage: &[DamageRect], rect: DamageRect) -> bool {
 }
 
 // scene_patch_damage
+
+/// Lines of a width of the screen damage half of it on every side of where they lie, whatever scales
+/// them: the box a version stores of them says nothing of the screen.
+pub(crate) fn lines_of_a_width_of_the_screen_are_damaged_as_wide_as_they_are() {
+    // One that slants, a flat one, an upright one and a dot.
+    for (points, damaged) in [
+        (
+            vec![[0.0, 20.0], [10.0, 40.0]],
+            covering(97.0, 202.0, 143.0, 213.0),
+        ),
+        (
+            vec![[0.0, 20.0], [10.0, 20.0]],
+            covering(97.0, 202.0, 143.0, 208.0),
+        ),
+        (
+            vec![[5.0, 20.0], [5.0, 60.0]],
+            covering(117.0, 202.0, 123.0, 218.0),
+        ),
+        (vec![[5.0, 20.0]], covering(117.0, 202.0, 123.0, 208.0)),
+    ] {
+        let mesh = flui_painting::LineMesh::builder().line(points).finish();
+        recolored_lines_damage(&mesh.expect("points within reach"), damaged);
+    }
+}
+
+/// Lines 6 pixels wide, drawn anew in another colour, damage `expected`.
+fn recolored_lines_damage(mesh: &flui_painting::LineMesh, expected: DamageRect) {
+    let mut owner = SceneOwner::new();
+    let publish_line = |owner: &mut SceneOwner, color: Color| {
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let version = writer.next_content_version().expect("a version");
+        let mut canvas = Canvas::new();
+        canvas.draw_line_mesh(mesh, flui_painting::LineWidth::Physical(6.0), color);
+        let mut content = BoundaryContent::builder();
+        content.push_effect(
+            Effect::from(TransformLayer::at_rest(
+                Matrix4::translation(100.0, 200.0, 0.0) * Matrix4::scaling(4.0, 0.25, 1.0),
+            )),
+            RenderId::new(1),
+            0,
+        );
+        content.chunk(Arc::new(Chunk::new(
+            RenderId::new(1),
+            1,
+            version,
+            canvas.finish(),
+        )));
+        content.pop_effect();
+        writer.push(publish(root, content.finish()));
+    };
+    publish_line(&mut owner, Color::RED);
+    owner.apply(SURFACE).expect("the lines");
+    publish_line(&mut owner, Color::BLUE);
+    owner.apply(SURFACE).expect("the lines in another colour");
+    let damage = rects(owner.patch_damage());
+    assert!(covered(&damage, expected), "{damage:?} for {expected:?}");
+    assert!(
+        !covered(&damage, covering(80.0, 202.0, 81.0, 213.0)),
+        "{damage:?}"
+    );
+}
 
 /// Moving a boundary damages its subtree where it was and where it is, and
 /// nothing between.
@@ -301,6 +363,43 @@ pub(crate) fn an_unattached_leader_never_shadows_the_attached_one() {
         covered(&damage, covering(300.0, 300.0, 320.0, 320.0)),
         "{damage:?}"
     );
+}
+
+/// A clip layer that does not clip leaves what it holds outside its shape drawn, so a change
+/// there is damaged.
+pub(crate) fn a_layer_that_clips_nothing_keeps_the_damage_outside_it() {
+    let rect = Rect::from_ltrb(10.0, 10.0, 50.0, 50.0);
+    for clip in [
+        Effect::from(ClipRectLayer::new(rect, Clip::None)),
+        Effect::from(ClipRRectLayer::new(
+            RRect::from_rect_circular(rect, 4.0),
+            Clip::None,
+        )),
+        Effect::from(ClipPathLayer::new(Path::rectangle(rect), Clip::None)),
+        Effect::from(ClipSuperellipseLayer::new(
+            RSuperellipse::from_rect_circular(rect, 4.0),
+            Clip::None,
+        )),
+    ] {
+        let mut owner = SceneOwner::new();
+        let mut draw = |clip: Effect| {
+            let mut writer = owner.writer();
+            let version = writer.next_content_version().expect("a version");
+            let root = writer.current().root();
+            let mut content = BoundaryContent::builder();
+            content.push_effect(clip, RenderId::new(1), 0);
+            content.chunk(chunk(2, version, Rect::from_xywh(200.0, 200.0, 20.0, 20.0)));
+            writer.push(publish(root, content.finish()));
+            owner.apply(SURFACE).expect("the scene applies");
+            rects(owner.patch_damage())
+        };
+        draw(clip.clone());
+        let damage = draw(clip);
+        assert!(
+            covered(&damage, covering(200.0, 200.0, 220.0, 220.0)),
+            "{damage:?}"
+        );
+    }
 }
 
 /// Damage that meets one member of a backdrop group takes the rect over
@@ -2755,6 +2854,73 @@ pub(crate) fn shared_chain_reads_damage_as_each_entry_read_alone() {
             shared
                 .iter()
                 .any(|damage| matches!(damage, DamageRegion::Region(_))),
+        );
+    }
+}
+
+/// Two rows move, one in a list that stands and one in a list that moved itself: each is damaged
+/// where it was and where it is, and nowhere between, whichever list is read first.
+pub(crate) fn a_row_is_damaged_where_its_own_list_showed_it() {
+    for standing_first in [true, false] {
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let root = writer.current().root();
+        let [standing, moving] = [(); 2].map(|()| writer.mint_node());
+        let rows = [standing, moving].map(|list| {
+            let row = writer.mint_node();
+            let version = writer.next_content_version().expect("a version");
+            let mut content = BoundaryContent::builder();
+            content.chunk(chunk(1, version, Rect::from_ltrb(0.0, 0.0, 10.0, 10.0)));
+            writer.push(publish(row, content.finish()));
+            let mut content = BoundaryContent::builder();
+            content.slot(row);
+            writer.push(publish(list, content.finish()));
+            row
+        });
+        let mut top = BoundaryContent::builder();
+        top.slot(standing);
+        top.slot(moving);
+        writer.push(publish(root, top.finish()));
+        writer.push(place(moving, 0.0, 300.0));
+        writer.push(place(rows[1], 100.0, 0.0));
+        owner.apply(SURFACE).expect("two lists of one row");
+
+        let mut writer = owner.writer();
+        let mut moves = [place(rows[0], 0.0, 50.0), place(rows[1], 0.0, 0.0)];
+        if !standing_first {
+            moves.reverse();
+        }
+        for op in moves {
+            writer.push(op);
+        }
+        writer.push(place(moving, 400.0, 300.0));
+        owner.apply(SURFACE).expect("both rows move");
+        let damage = rects(owner.patch_damage());
+        for (at, drawn) in [
+            (
+                "the standing list's, before",
+                covering(0.0, 0.0, 10.0, 10.0),
+            ),
+            (
+                "the standing list's, after",
+                covering(0.0, 50.0, 10.0, 60.0),
+            ),
+            (
+                "the moved list's, before",
+                covering(100.0, 300.0, 110.0, 310.0),
+            ),
+            (
+                "the moved list's, after",
+                covering(400.0, 300.0, 410.0, 310.0),
+            ),
+        ] {
+            assert!(covered(&damage, drawn), "{at}: {damage:?}");
+        }
+        // Where the row stood in its list, had the list been where it is now.
+        let never = covering(500.0, 300.0, 510.0, 310.0);
+        assert!(
+            !damage.iter().any(|rect| rect.overlaps(never)),
+            "standing list first {standing_first}: {damage:?}"
         );
     }
 }

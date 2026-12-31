@@ -122,7 +122,7 @@ fn covered_by(over: impl IntoIterator<Item = TreeNode>) -> FrameRun {
     let place = box_node(Mounted::new(place))
         .label("place")
         .child(box_node(RenderColoredBox::red(WINDOW.width, WINDOW.height)));
-    let stack = box_node(RenderStack::new()).child(place);
+    let stack = box_node(Mounted::new(RenderStack::new())).child(place);
     let stack = over.into_iter().fold(stack, TreeNode::child);
     RenderTester::mount(stack).with_size(WINDOW).run_frame()
 }
@@ -200,7 +200,7 @@ pub(super) fn harness_native_view_has_the_presses_nothing_over_it_takes() {
     };
     // A page of controls over the view, one of them across its edge.
     let controls = || {
-        box_node(RenderStack::new())
+        box_node(Mounted::new(RenderStack::new()))
             .child(button(20.0, 10.0).with_stack_parent_data(at(5.0, 5.0)))
             .child(button(30.0, 20.0).with_stack_parent_data(at(20.0, 10.0)))
             .child(button(20.0, 10.0).with_stack_parent_data(at(90.0, 40.0)))
@@ -274,7 +274,7 @@ pub(super) fn harness_native_view_has_no_press_its_ancestors_keep() {
             .child(box_node(RenderColoredBox::red(80.0, 40.0)))
     };
     let mount = |node: TreeNode| {
-        RenderTester::mount(box_node(RenderStack::new()).child(node))
+        RenderTester::mount(box_node(Mounted::new(RenderStack::new())).child(node))
             .with_size(WINDOW)
             .run_frame()
     };

@@ -13,8 +13,8 @@
   `left`/`right` only, so one child cannot name both pairs.
 - **`flui-rendering`**: `HorizontalInsets`, a stack child's horizontal pair, either
   `Physical { left, right }` or `Directional { start, end }`, with `resolve(TextDirection)`.
-- **`flui-objects`**: `RenderStack`/`RenderIndexedStack` gain `with_text_direction` and
-  `set_text_direction`; `RenderViewport`/`RenderShrinkWrappingViewport` gain
+- **`flui-objects`**: `RenderStack` gains `with_text_direction`;
+  `RenderViewport`/`RenderShrinkWrappingViewport` gain
   `set_cross_axis_direction`; `RenderIcon` gains `with_mirrored`/`set_mirrored`.
 
 ### Changed
@@ -26,8 +26,6 @@
 - **`flui-rendering`**: `StackParentData`'s `left` and `right` fields are replaced by
   `horizontal: HorizontalInsets`; `with_left`/`with_right` still set the physical pair, and
   `with_horizontal` sets either pair.
-- **`flui-objects`**: `PositionedSpec::from_parent_data` takes the stack's `TextDirection` as a
-  second argument and resolves directional insets against it.
 - **`flui-widgets`**: `Flex`, `Row`, `Column`, `Wrap` and `ListBody` are render views reading
   `Directionality` themselves; they no longer implement `StatelessView`, and their private
   render-view shims are gone.

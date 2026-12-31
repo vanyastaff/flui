@@ -474,8 +474,13 @@ mod tests {
     /// pipeline or the device is at fault, and the next launch still has the bytecode. The
     /// device here takes no bytecode at all, and no pipeline of three samples.
     ///
-    /// Red-check: call `Bytecode::refuse` whatever the text came to, and nothing is left to save
-    /// after the pipeline of three samples.
+    /// Red-check: call `Bytecode::refuse` whatever the text came to, and nothing
+    /// is left to save after the pipeline of three samples.
+    /// ```diff
+    /// src/device/pipeline_device.rs
+    /// -                    if frame_errors::raised_on_this_thread() == raised {
+    /// +                    if frame_errors::raised_on_this_thread() == raised || true {
+    /// ```
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn bytecode_is_at_fault_only_where_the_device_takes_the_text() {
@@ -498,8 +503,23 @@ mod tests {
     /// of five groups.
     ///
     /// Red-check: make the layout after the scopes are pushed in
-    /// `PipelineDevice::create_from_bytecode`, and it is held though it is no layout; leave
-    /// `let_go` out of `PipelineTable::made`, and its entry stays.
+    /// `PipelineDevice::create_from_bytecode`, and it is held though it is no
+    /// layout.
+    /// ```diff
+    /// src/device/pipeline_device.rs
+    /// -        let layout = self.source.table.made(layout, self.device);
+    ///          let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
+    ///          let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    /// +        let layout = self.source.table.made(layout, self.device);
+    /// ```
+    ///
+    /// Red-check: leave `let_go` out of `PipelineTable::made`, and its entry
+    /// stays.
+    /// ```diff
+    /// src/device/pipeline_table.rs
+    /// -        if refused {
+    /// +        if refused && false {
+    /// ```
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn a_layout_the_device_refuses_is_not_held() {
@@ -525,7 +545,13 @@ mod tests {
     /// Why a pipeline was left to wgpu is logged once the table has the pipeline: a subscriber
     /// that panics costs the event alone.
     ///
-    /// Red-check: log it in `PipelineRequest::create_keeping` and the table has none.
+    /// Red-check: log why in `PipelineRequest::create_keeping` and the table has
+    /// no pipeline.
+    /// ```diff
+    /// src/device/pipeline_device.rs
+    /// +        tracing::warn!(label = self.label, "wgpu may compile the shaders of a pipeline");
+    ///          let why = match bytecode.stages(&layout.groups(), descriptor) {
+    /// ```
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn a_subscriber_hears_of_a_pipeline_the_table_has() {
@@ -599,6 +625,10 @@ mod tests {
     ///
     /// Red-check: leave the beat out of `PipelineRequest::answered`, and the wait
     /// goes on from its start.
+    /// ```diff
+    /// src/device/pipeline_device.rs
+    /// -        crate::pulse::beat();
+    /// ```
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn a_pipeline_a_raster_thread_builds_is_a_beat() {

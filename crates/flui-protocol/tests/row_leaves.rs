@@ -20,6 +20,7 @@ use serde_json::json;
 #[test]
 fn every_row_states_what_it_leaves() {
     let input = Leaves::Plays(Hold::Input);
+    let references = (Leaves::Nothing, Some(Authority::References));
     let stated: BTreeMap<&str, (Leaves, Option<Authority>)> = [
         ("app.launch", (Leaves::Nothing, Some(Authority::Launch))),
         ("clock.set", (Leaves::Touches(Hold::Clock), None)),
@@ -27,6 +28,7 @@ fn every_row_states_what_it_leaves() {
             "dialog.answer_path",
             (Leaves::Nothing, Some(Authority::Files)),
         ),
+        ("audit.text_scale", (Leaves::Plays(Hold::Emulation), None)),
         ("dialog.set_answerer", (Leaves::Touches(Hold::Dialog), None)),
         ("element.double_tap", (input, None)),
         ("element.drag_to", (input, None)),
@@ -38,6 +40,10 @@ fn every_row_states_what_it_leaves() {
         ("element.swipe", (input, None)),
         ("element.tap", (input, None)),
         ("element.type_text", (input, None)),
+        (
+            "emulation.set_preferences",
+            (Leaves::Touches(Hold::Emulation), None),
+        ),
         (
             "events.subscribe",
             (Leaves::Makes(Hold::Subscription), None),
@@ -56,10 +62,14 @@ fn every_row_states_what_it_leaves() {
             "overlay.show_build_status",
             (Leaves::Touches(Hold::Overlay), None),
         ),
+        ("perf.explain", (Leaves::Touches(Hold::Span), None)),
+        ("perf.read", (Leaves::Touches(Hold::Span), None)),
         ("perf.start", (Leaves::Makes(Hold::Span), None)),
         ("perf.stop", (Leaves::Touches(Hold::Span), None)),
         ("recording.start", (Leaves::Makes(Hold::Recording), None)),
         ("recording.stop", (Leaves::Touches(Hold::Recording), None)),
+        ("references.accept", references),
+        ("references.refuse", references),
         ("session.attach", (Leaves::Nothing, Some(Authority::Attach))),
     ]
     .into_iter()
@@ -197,11 +207,15 @@ fn a_call_repeats_only_when_it_changes_nothing_and_passes_or_sets() {
         DialogSetAnswerer,
         json!({ "window": window, "answerer": "client" })
     );
+    let emulated = params!(
+        EmulationSetPreferences,
+        json!({ "window": window, "preferences": {} })
+    );
     let release = params!(InputReleaseActions, json!({ "window": window }));
     let tap = inject(vec![pointer("finger", vec![down(), up()])]);
     let press = inject(vec![pointer("finger", vec![down()])]);
 
-    let cases: [(&str, Outcome, Outcome); 16] = [
+    let cases: [(&str, Outcome, Outcome); 17] = [
         (
             "a read",
             outcome::<method::WindowSnapshot>(&read),
@@ -265,6 +279,11 @@ fn a_call_repeats_only_when_it_changes_nothing_and_passes_or_sets() {
         (
             "an answerer",
             outcome::<method::DialogSetAnswerer>(&answerer),
+            (Change::Sets, false),
+        ),
+        (
+            "an emulated preference",
+            outcome::<method::EmulationSetPreferences>(&emulated),
             (Change::Sets, false),
         ),
         (

@@ -243,10 +243,16 @@ fn every_read_names_its_bound_or_is_fixed_size() {
         // At most sixteen gaps a line, and of each distance `LayoutPart::MAX_TERMS` parts.
         ("layout.explain", FixedSize),
         ("perf.expect", FixedSize),
+        ("perf.explain", FixedSize),
+        ("perf.read", Parameter("max_entries")),
         ("perf.start", FixedSize),
         ("perf.stop", FixedSize),
         ("recording.start", Stream),
         ("recording.stop", FixedSize),
+        // `MAX_LISTED` changes, the rest `after` the last of them, and one change: of a text at
+        // most 200 lines. How little of them a model is sent is the adapter's to ask.
+        ("references.list", FixedSize),
+        ("references.show", FixedSize),
         ("session.capabilities", FixedSize),
         // Bounded by what one connection may hold (ADR-0421 §1), not by the application.
         ("session.holds", FixedSize),

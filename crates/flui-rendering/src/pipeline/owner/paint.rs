@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::{Matrix4, Offset, Size};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
+use flui_foundation::work_track::WorkKind;
 use flui_layer::{Effect, OffsetLayer, SceneWriter, TransformLayer};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -31,11 +32,12 @@ mod retire;
 mod scratch;
 mod settled_tracks;
 mod spilled;
+mod stretches;
 
 use child_blocks::{BlockLook, ChildBlocks};
 pub(super) use child_order::ChildPaintOrder;
 use child_order::PaintedChildren;
-use composer::{FragmentComposer, PaintOutcome};
+use composer::{FragmentComposer, PaintOutcome, PaintVisit, Slotted};
 pub(super) use effect_layers::conjugate;
 use effect_layers::scope_layer;
 use kept_chunks::PaintedSlots;
@@ -46,6 +48,9 @@ use reach::{Cull, FragmentReach, Reach, Walked};
 pub(super) use records::{BoundaryRecord, FrameRecord, Orphan, RecordedFollowers, StagedScene};
 use records::{Placed, Refreshed};
 pub(super) use scratch::PaintScratch;
+pub(in crate::pipeline::owner) use settled_tracks::SettledTracks;
+pub(in crate::pipeline::owner) use stretches::PaintSerials;
+use stretches::{Around, Place, Spot, stands_at};
 
 /// How far past the clips a repaint boundary's reach may lie and the boundary still be
 /// placed, in the content's units (ADR-0490 §6): a viewport's default cache extent
@@ -142,6 +147,10 @@ impl PipelineOwner {
         )
         .entered();
 
+        let track = self.work_track.upgrade();
+        let _pass = track
+            .as_deref()
+            .map(|track| track.open_pass(WorkKind::Paint, "paint pass"));
         self.scheduler.enter_phase(PhaseKind::Paint);
         self.local_dirty.begin_paint();
         // A render object's paint that panics is caught at its node and fills
@@ -254,6 +263,13 @@ impl PipelineOwner {
                         || (!root_is_boundary && dirty_ids.contains(&root_id))
                 }
             };
+            work.reach.stretches.drop_out_of_use(
+                (self.scene_frame.iter().filter_map(|frame| frame.painted_in)).chain(
+                    self.boundary_records
+                        .values()
+                        .filter_map(|record| record.painted_in),
+                ),
+            );
             let mut composer = FragmentComposer::new(writer, work, keep_chunks);
             self.settle_layer_updates(composer.work, patches);
             let inputs = PaintInputs {
@@ -573,7 +589,8 @@ impl PipelineOwner {
         root_is_boundary: bool,
         inputs: &PaintInputs<'_>,
     ) {
-        composer.begin_boundary(None, self.scene_frame.as_ref().map(|frame| &frame.content));
+        let content = self.scene_frame.as_ref().map(|frame| &frame.content);
+        composer.begin_boundary(None, content, self.paint_serials.next());
         let root_layer =
             if self.device_pixel_ratio() == flui_foundation::geometry::DevicePixelRatio::ONE {
                 Effect::from(OffsetLayer::zero())
@@ -606,7 +623,19 @@ impl PipelineOwner {
                 inputs,
             );
         } else {
-            self.paint_subtree(composer, root_id, PaintSite::root(None), inputs);
+            // Past the layer of the frame's own. A root in place of another was laid out, as were its
+            // children.
+            let at = Place {
+                entries: 1,
+                ..Place::default()
+            };
+            let lineage = composer.writer.current().id().lineage();
+            let published = (self.scene_frame.as_ref())
+                .filter(|frame| frame.root == root_id && frame.node.lineage() == lineage)
+                .filter(|_| composer.after_commit())
+                .and_then(|frame| frame.painted_in);
+            let around = Around::content(at, published);
+            self.paint_subtree(composer, root_id, PaintSite::root(None, around), inputs);
         }
         composer.pop_layer();
         composer.finish_frame(self, root_id, root_is_boundary);
@@ -784,6 +813,7 @@ impl PipelineOwner {
         inputs: &PaintInputs<'_>,
     ) -> Walked {
         let PaintSite {
+            around,
             placed_as_before,
             cull,
             ..
@@ -812,12 +842,9 @@ impl PipelineOwner {
             read_anchor,
             inside,
         } = recorded;
-        let PaintSite {
-            origin,
-            space,
-            anchor,
-            ..
-        } = inside;
+        let mut standing = Standing::from(inside);
+        // Where the fragment stood outside each moved space open now.
+        let mut stood: SmallVec<[Standing; 1]> = SmallVec::new();
         composer.note_painted();
         let visit = composer.begin_visit(node_id, !owed.paint && placed_as_before && !read_anchor);
         let children_placed_as_before = placed_as_before && !owed.own && !read_anchor;
@@ -855,65 +882,48 @@ impl PipelineOwner {
         // A parent of one child is itself the subtree a clip hides.
         let leaves_out = children > 1;
         for at in start..end {
-            let Some(op) = composer.take_op(at) else {
-                break;
-            };
-            // A child marker falls through to the loop below, the rest
-            // replay here.
-            let (slots, offset_override) = match op {
-                FragmentOp::Run(list) => {
-                    reach.add(Reach::of_run(list.damage_extent()));
-                    composer.append_run(&visit, list);
-                    continue;
-                }
-                FragmentOp::Measured(_) => {
-                    debug_assert!(false, "BUG: a drawing recorder measures no run");
-                    continue;
-                }
-                // Its painter reads back what it drew, which a measure
-                // cannot answer: the next walk paints it too.
-                FragmentOp::Unmeasured => {
-                    reach.only_a_paint_answers();
-                    continue;
-                }
-                // Ink that does not move with the node is not bounded by where
-                // the node is: the subtree is painted at every place it is put.
-                FragmentOp::Unplaced => {
-                    reach.add(Reach::Unbounded);
-                    continue;
-                }
-                FragmentOp::Push(scope) => {
-                    reach.open_scope(&scope, origin);
-                    painted_children.open_scope(&scope);
-                    // Follower hit-testing: capture the RenderId -> LayerId
-                    // correlation as a near-free byproduct of pushing a
-                    // Layer::Follower — `node_id` is already in scope from
-                    // this fragment-op replay loop, and `push_layer` hands
-                    // back the freshly-minted LayerId.
-                    let is_follower = matches!(scope, FragmentScope::Follower(_));
-                    let layer_id = composer.push_layer(node_id, scope_layer(scope, origin));
-                    if is_follower {
-                        composer.record_follower_correlation(node_id, layer_id, origin);
+            let Standing {
+                origin,
+                space,
+                anchor,
+            } = standing;
+            let Some((slots, spliced)) = composer.children_at(at) else {
+                let held = composer
+                    .child_under_transform(at)
+                    .and_then(|child| self.box_of_child(node_id, render_node, child));
+                let Some(op) = composer.take_op(at) else {
+                    break;
+                };
+                match op {
+                    FragmentOp::PushMove(by) => {
+                        reach.open_move(by);
+                        painted_children.open_transform();
+                        let by_layer = Matrix4::translation(by.dx, by.dy, 0.0);
+                        composer
+                            .push_layer(node_id, Effect::from(TransformLayer::at_rest(by_layer)));
+                        stood.push(standing);
+                        standing = standing.in_moved_space(by);
+                        continue;
                     }
-                    continue;
+                    FragmentOp::Pop if reach.is_in_move() => {
+                        standing = stood.pop().unwrap_or(standing);
+                    }
+                    _ => {}
                 }
-                FragmentOp::PushTransform(transform) => {
-                    reach.open_transform();
-                    painted_children.open_transform();
-                    composer.push_layer(
-                        node_id,
-                        Effect::from(effect_layers::transform_layer(transform, origin)),
-                    );
-                    continue;
-                }
-                FragmentOp::Pop => {
-                    reach.close();
-                    painted_children.close_scope();
-                    composer.pop_layer();
-                    continue;
-                }
-                FragmentOp::Children(slots) => (slots, None),
-                FragmentOp::ChildAt { index, offset } => (index..index + 1, Some(offset)),
+                replay_own(
+                    composer,
+                    op,
+                    origin,
+                    &visit,
+                    &mut reach,
+                    &mut painted_children,
+                    held,
+                );
+                continue;
+            };
+            let offset_override = match spliced {
+                SplicedAt::Offset(offset) => Some(offset),
+                SplicedAt::LaidOut | SplicedAt::OwnSpace => None,
             };
             let mut next = slots.start;
             while next < slots.end {
@@ -956,6 +966,9 @@ impl PipelineOwner {
                     index,
                 );
                 painted_children.paint(index);
+                if repeated {
+                    composer.file_taken_over();
+                }
                 let Some((child_id, child_node)) = self.shown_child(node_id, render_node, index)
                 else {
                     continue;
@@ -966,13 +979,37 @@ impl PipelineOwner {
                 // paints at the origin of a layer of its own that holds both,
                 // so its recording holds neither and is kept when they change.
                 let transform = self.render_tree.child_transform(child_id, child_node);
+                // A repaint boundary is placed as a whole without one, and at the origin there is
+                // nothing to hold.
+                let own_space = (spliced == SplicedAt::OwnSpace
+                    && transform.is_none()
+                    && !child_node.is_repaint_boundary())
+                .then(|| origin + child_node.offset())
+                .filter(|&place| place != Offset::ZERO && place.is_finite());
                 let slot = match transform {
-                    None => ChildSlot {
-                        origin,
-                        offset_override,
-                        space,
-                        anchor,
-                    },
+                    None => {
+                        if let Some(place) = own_space {
+                            reach.open_move(place);
+                            let by_layer = Matrix4::translation(place.dx, place.dy, 0.0);
+                            composer.push_layer(
+                                node_id,
+                                Effect::from(TransformLayer::at_rest(by_layer)),
+                            );
+                        }
+                        let Standing {
+                            origin,
+                            space,
+                            anchor,
+                        } = own_space.map_or(standing, |place| standing.in_moved_space(place));
+                        ChildSlot {
+                            // Exactly the origin of the space, whatever the sum was rounded to.
+                            origin: own_space.map_or(origin, |_| Offset::ZERO),
+                            offset_override: own_space
+                                .map_or(offset_override, |_| Some(Offset::ZERO)),
+                            space,
+                            anchor,
+                        }
+                    }
                     Some(transform) => {
                         let place = origin + offset_override.unwrap_or_else(|| child_node.offset());
                         let matrix = Matrix4::translation(place.dx, place.dy, 0.0) * transform;
@@ -981,7 +1018,12 @@ impl PipelineOwner {
                             continue;
                         }
                         reach.open_transform();
-                        composer.push_layer(node_id, Effect::from(TransformLayer::at_rest(matrix)));
+                        let placed = TransformLayer::at_rest(matrix);
+                        let placed = match child_node.laid_out_size() {
+                            Some(size) => placed.holding(Rect::from_origin_size(Point::ZERO, size)),
+                            None => placed,
+                        };
+                        composer.push_layer(node_id, Effect::from(placed));
                         ChildSlot {
                             origin: Offset::ZERO,
                             space: space + place,
@@ -1001,6 +1043,11 @@ impl PipelineOwner {
                         anchor: slot.anchor,
                         placed_as_before: children_placed_as_before && !repeated,
                         cull,
+                        // What it left before is looked up once: the paint before this one spent its flags.
+                        around: Around {
+                            before: around.before.filter(|_| !repeated),
+                            ..around
+                        },
                     };
                     // Inline children paint in the parent's layer space,
                     // origin baked in, into pictures of their own.
@@ -1011,7 +1058,14 @@ impl PipelineOwner {
                         // parent had several children is not the reach of a
                         // paint made while the child was its only one.
                         composer.work.reach.forget(child_id);
-                        self.paint_subtree(composer, child_id, site, inputs)
+                        // A child painted again leaves a stretch of its own for its own children to lie
+                        // in, forgotten below with it: else they would be taken for the ones of the
+                        // paint before.
+                        if leaves_out || repeated || spliced == SplicedAt::OwnSpace {
+                            self.paint_or_take_over(composer, child_id, child_node, site, inputs)
+                        } else {
+                            self.paint_subtree(composer, child_id, site, inputs)
+                        }
                     }
                 };
                 // A boundary is asked each time. The reach of a child under a transform is in the space
@@ -1019,10 +1073,15 @@ impl PipelineOwner {
                 if let Some(blocks) = &mut blocks
                     && offset_override.is_none()
                     && transform.is_none()
+                    && own_space.is_none()
                     && !child_node.is_repaint_boundary()
                     && composer.work.reach.holds(child_id, false)
                 {
                     blocks.learn(index, painted);
+                }
+                // The content holds two of it: neither is the one a later paint would look for.
+                if repeated {
+                    composer.work.reach.stretches.forget(child_id);
                 }
                 reach.add_child(painted);
                 if transform.is_some() {
@@ -1030,6 +1089,9 @@ impl PipelineOwner {
                     reach.close();
                     // A measure stops at it.
                     reach.only_a_paint_answers();
+                } else if own_space.is_some() {
+                    composer.pop_layer();
+                    reach.close();
                 }
             }
         }
@@ -1039,7 +1101,7 @@ impl PipelineOwner {
         painted_slots.release(&mut composer.work.painted_slots);
         composer.end_fragment(start);
 
-        self.keep_child_order(composer, node_id, painted_children, children);
+        self.keep_child_order(composer, node_id, &mut painted_children, children);
 
         for _ in 0..effect_layers {
             composer.pop_layer();
@@ -1100,15 +1162,22 @@ impl PipelineOwner {
         let PaintSite { origin, cull, .. } = site;
         let mark = composer.mark();
         match self.look(composer, child_id, child_node, site, inputs) {
-            Look::Hidden(walked) => return walked,
+            Look::Hidden(walked) => {
+                composer.work.reach.stretches.forget(child_id);
+                return walked;
+            }
             // A chunk is kept unread by the flags of the node that drew it, and
             // these are spent: every run below is compared.
-            Look::MayShowSpent => site.placed_as_before = false,
+            Look::MayShowSpent => {
+                site.placed_as_before = false;
+                site.around.before = None;
+            }
             Look::MayShow => {}
         }
-        let mut painted = self.paint_subtree(composer, child_id, site, inputs);
+        let mut painted = self.paint_or_take_over(composer, child_id, child_node, site, inputs);
         if painted.shown.is_none() {
             composer.leave_out(mark);
+            composer.work.reach.stretches.forget(child_id);
         } else if painted.reach.hidden_by(cull) {
             // A boundary that draws nothing is slotted where no clip is open, as
             // below a transform, and its reach does not say so: the child stays,
@@ -1116,6 +1185,40 @@ impl PipelineOwner {
             painted.reach = Reach::Pinned;
         }
         composer.work.reach.keep(child_id, origin, painted)
+    }
+
+    /// Paints the child `child_id`, one of several or in a space of its own, at `site`, or takes what it left in the
+    /// content published before over whole where a walk of it would record the same.
+    fn paint_or_take_over(
+        &self,
+        composer: &mut FragmentComposer<'_, '_, '_>,
+        child_id: RenderId,
+        child_node: &crate::storage::RenderNode,
+        site: PaintSite,
+        inputs: &PaintInputs<'_>,
+    ) -> Walked {
+        let PaintSite { around, .. } = site;
+        let spot = Spot::from(site);
+        let left = composer.work.reach.stretches.left_in(around, child_id);
+        if let Some((before, left, Some(stood))) = &left
+            && stood.records_alike(&spot, left.walked.reach, left.len.children > 0)
+            && !child_node.owes_paint_work()
+            && composer.take_over(self, child_id, left, before.at, around.now)
+        {
+            return left.walked;
+        }
+        let begins = (composer.place_now(), composer.open_visit());
+        let site = PaintSite {
+            around: Around {
+                of: Some(child_id),
+                before: left.map(|(before, ..)| before),
+                now: begins.0,
+            },
+            ..site
+        };
+        let walked = self.paint_subtree(composer, child_id, site, inputs);
+        composer.keep_stretch(child_id, spot, begins, around, walked);
+        walked
     }
 
     /// Room for the list of children `node_id` paints, as long as its last one.
@@ -1139,7 +1242,7 @@ impl PipelineOwner {
         &self,
         composer: &mut FragmentComposer<'_, '_, '_>,
         node_id: RenderId,
-        painted: PaintedChildren,
+        painted: &mut PaintedChildren,
         children: usize,
     ) {
         if children == 0 {
@@ -1149,7 +1252,7 @@ impl PipelineOwner {
         // to record a list or to drop the one an earlier pass kept, so
         // the queue the pass keeps between frames does not grow with
         // every parent.
-        if let Some(order) = painted.into_order(children) {
+        if let Some(order) = painted.take_order(children) {
             composer
                 .work
                 .child_paint_orders
@@ -1187,9 +1290,9 @@ impl PipelineOwner {
             composer.work.recorder.0.ops_mut().drain(start..).collect();
         let mut reach = Reach::Nothing;
         for op in fill {
-            if let FragmentOp::Run(list) = op {
-                reach.add(Reach::of_run(list.damage_extent()));
-                composer.append_run(&visit, list);
+            if let FragmentOp::Run(mut list) = op {
+                reach.add(Reach::of_run(list.extent_at_any_scale()));
+                composer.append_run(&visit, &mut list);
             }
         }
         if children > 0 {
@@ -1264,6 +1367,11 @@ impl PipelineOwner {
                 |record| record.placed.placement,
             )
         };
+        // A place in a moved space comes back within its rounding: the scene is not told of that.
+        let placement = committed
+            .map(|record| record.placed.placement)
+            .filter(|&before| stands_at(before, placement))
+            .unwrap_or(placement);
         let region_anchor = anchor.map(|frame| frame.rebased(placement));
         // A boundary reaches a viewport's default cache extent past its ink:
         // the rows a lazy list lays out ahead of a scroll keep their layers,
@@ -1329,13 +1437,15 @@ impl PipelineOwner {
             placement,
             clipped: cull != Cull::Open,
         };
-        composer.slot(child_id, node);
-        let before = committed.filter(|record| record.node == node);
-        if before.is_none_or(|record| record.placed.placement != placement) {
-            composer.place(node, placement);
-        }
-        if before.is_none_or(|record| record.placed != placed) {
-            composer.stage_placed(child_id, placed);
+        let slotted = composer.slot(child_id, node);
+        let before = committed.filter(|record| record.node == node && slotted == Slotted::Once);
+        if slotted != Slotted::StandsElsewhere {
+            if before.is_none_or(|record| record.placed.placement != placement) {
+                composer.place(node, placement);
+            }
+            if before.is_none_or(|record| record.placed != placed) {
+                composer.stage_placed(child_id, placed);
+            }
         }
         Walked {
             shown: Some(reach),
@@ -1371,7 +1481,8 @@ impl PipelineOwner {
         if let Some(record) = kept {
             let patch = patch?;
             let work = &mut *composer.work;
-            work.consumed_updates.extend(patch.consumed.iter().copied());
+            work.consumed_updates
+                .extend_from_slice(&work.patched[patch.consumed.clone()]);
             if patch.layers.is_empty() {
                 return None;
             }
@@ -1407,9 +1518,13 @@ impl PipelineOwner {
         // nodes it painted and its content was dropped (ADR-0490 §7).
         let previous = committed
             .filter(|record| !record.stale && !composer.retaken(id))
-            .map(|record| &record.content);
-        composer.begin_boundary(Some(id), previous);
-        let walked = self.paint_subtree(composer, id, PaintSite::root(region_anchor), inputs);
+            .filter(|_| composer.after_commit());
+        let content = previous.map(|record| &record.content);
+        composer.begin_boundary(Some(id), content, self.paint_serials.next());
+        let painted = previous.and_then(|record| record.painted_in);
+        let around = Around::content(Place::default(), painted);
+        let walked =
+            self.paint_subtree(composer, id, PaintSite::root(region_anchor, around), inputs);
         let build = composer.end_boundary();
         let node = match committed {
             Some(record) => record.node,
@@ -1473,6 +1588,17 @@ impl AnchorFrame {
     }
 }
 
+/// Where a fragment splices the children of one operation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SplicedAt {
+    /// Each at its laid-out place.
+    LaidOut,
+    /// The one child at this offset in place of its own.
+    Offset(Offset),
+    /// The one child at its laid-out place, in a space of its own ([`FragmentOp::ChildInOwnSpace`]).
+    OwnSpace,
+}
+
 /// Where a parent splices one child into its content.
 #[derive(Clone, Copy, Debug)]
 struct ChildSlot {
@@ -1493,6 +1619,71 @@ impl ChildSlot {
     }
 }
 
+/// Replays `op`, recorded by the node of `visit` painted at `origin`, which splices no child: what the
+/// node draws itself, and the scopes it opens and closes. `held` is the box of the child a transform
+/// it opens is for.
+fn replay_own(
+    composer: &mut FragmentComposer<'_, '_, '_>,
+    mut op: FragmentOp,
+    origin: Offset,
+    visit: &PaintVisit,
+    reach: &mut FragmentReach,
+    painted_children: &mut PaintedChildren,
+    held: Option<Rect>,
+) {
+    match &mut op {
+        FragmentOp::Run(list) => {
+            reach.add(Reach::of_run(list.extent_at_any_scale()));
+            composer.append_run(visit, list);
+        }
+        FragmentOp::Measured(_) => {
+            debug_assert!(false, "BUG: a drawing recorder measures no run");
+        }
+        // Its painter reads back what it drew, which a measure
+        // cannot answer: the next walk paints it too.
+        FragmentOp::Unmeasured => reach.only_a_paint_answers(),
+        // Ink that does not move with the node is not bounded by where
+        // the node is: the subtree is painted at every place it is put.
+        FragmentOp::Unplaced => reach.add(Reach::Unbounded),
+        FragmentOp::Push(_) => {
+            let FragmentOp::Push(scope) = op else { return };
+            reach.open_scope(&scope, origin);
+            painted_children.open_scope(&scope);
+            // Follower hit-testing: capture the RenderId -> LayerId
+            // correlation as a near-free byproduct of pushing a
+            // Layer::Follower: `push_layer` hands back the freshly
+            // minted LayerId.
+            let is_follower = matches!(scope, FragmentScope::Follower(_));
+            let layer_id = composer.push_layer(visit.owner, scope_layer(scope, origin));
+            if is_follower {
+                composer.record_follower_correlation(visit.owner, layer_id, origin);
+            }
+        }
+        FragmentOp::PushTransform(transform) => {
+            reach.open_transform();
+            painted_children.open_transform();
+            composer.push_layer(
+                visit.owner,
+                Effect::from(effect_layers::transform_layer(*transform, origin, held)),
+            );
+        }
+        FragmentOp::Pop => {
+            reach.close();
+            painted_children.close_scope();
+            composer.pop_layer();
+        }
+        FragmentOp::PushMove(_) => {
+            debug_assert!(false, "BUG: the walk moves the place it stands at itself");
+        }
+        FragmentOp::Children(_) | FragmentOp::ChildAt { .. } | FragmentOp::ChildInOwnSpace(_) => {
+            debug_assert!(
+                false,
+                "BUG: the walk reads the children of a fragment in place"
+            );
+        }
+    }
+}
+
 /// Where a node is painted in the content being built, and what the content has around it
 /// there.
 #[derive(Clone, Copy, Debug)]
@@ -1501,7 +1692,8 @@ struct PaintSite {
     origin: Offset,
     /// Where the layer space begins in the content, as the paint anchors above read it: the
     /// places of the children painted under a transform around the node, each in a layer space
-    /// of its own, less the own moves around it, which stand for transform layers
+    /// of its own, and the moved spaces it is in, less the own moves around it, which stand for
+    /// transform layers
     /// ([`RenderObject::own_move`](crate::traits::RenderObject::own_move)).
     space: Offset,
     /// The paint-anchor frame in force.
@@ -1511,18 +1703,21 @@ struct PaintSite {
     placed_as_before: bool,
     /// What the clips open around the node leave visible (ADR-0490).
     cull: Cull,
+    /// Where the stretch the node is painted in begins.
+    around: Around,
 }
 
 impl PaintSite {
     /// The site of a content's root: at its origin, where it was, under no clip or transform of the
     /// content.
-    fn root(anchor: Option<AnchorFrame>) -> Self {
+    fn root(anchor: Option<AnchorFrame>, around: Around) -> Self {
         Self {
             origin: Offset::ZERO,
             space: Offset::ZERO,
             anchor,
             placed_as_before: true,
             cull: Cull::Open,
+            around,
         }
     }
 
@@ -1545,6 +1740,45 @@ impl PaintSite {
             });
         }
         inside
+    }
+}
+
+/// Where the parts of a fragment stand in the content: in the space of the innermost scope open
+/// that moves what is in it ([`FragmentOp::PushMove`]).
+#[derive(Clone, Copy, Debug)]
+struct Standing {
+    /// The node's origin in the space.
+    origin: Offset,
+    /// See [`PaintSite::space`].
+    space: Offset,
+    /// The paint-anchor frame of the space.
+    anchor: Option<AnchorFrame>,
+}
+
+impl From<PaintSite> for Standing {
+    fn from(site: PaintSite) -> Self {
+        let PaintSite {
+            origin,
+            space,
+            anchor,
+            ..
+        } = site;
+        Self {
+            origin,
+            space,
+            anchor,
+        }
+    }
+}
+
+impl Standing {
+    /// The same place in a space that has moved by `by`.
+    fn in_moved_space(self, by: Offset) -> Self {
+        Self {
+            origin: self.origin - by,
+            space: self.space + by,
+            anchor: self.anchor.map(|frame| frame.moved(by)),
+        }
     }
 }
 

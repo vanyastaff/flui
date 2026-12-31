@@ -377,7 +377,7 @@ pub(crate) fn popup_page_of<'a>(owner: &SemanticsOwner, node: &NodeRef<'a>) -> O
     std::iter::successors(Some(*node), NodeRef::parent).find(|above| is_popup_page(owner, above))
 }
 
-fn is_popup_page(owner: &SemanticsOwner, node: &NodeRef<'_>) -> bool {
+pub(crate) fn is_popup_page(owner: &SemanticsOwner, node: &NodeRef<'_>) -> bool {
     let tree = owner.tree();
     element_id(node)
         .and_then(|id| crate::AccessibilityNodeId::from_u64(id.as_u64()))

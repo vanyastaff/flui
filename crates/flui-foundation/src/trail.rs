@@ -57,7 +57,7 @@ impl Place {
         let mut before = parts.next().unwrap_or_default();
         parts.any(|part| {
             let held = std::mem::replace(&mut before, part);
-            part == "src" && FRAMEWORK_CRATES.iter().any(|name| is_crate_dir(held, name))
+            part == "src" && is_framework_dir(held)
         })
     }
 
@@ -90,62 +90,73 @@ impl fmt::Display for Place {
     }
 }
 
-/// Whether the directory `dir` holds the crate `name`, with or without its version.
-fn is_crate_dir(dir: &str, name: &str) -> bool {
-    dir.strip_prefix(name).is_some_and(|rest| {
-        rest.is_empty()
-            || rest
-                .strip_prefix('-')
-                .is_some_and(|rest| rest.starts_with(|first: char| first.is_ascii_digit()))
+/// Whether the directory `dir` holds a crate of the framework, with or without its version.
+fn is_framework_dir(dir: &str) -> bool {
+    let Some(own) = dir.strip_prefix("flui-") else {
+        return false;
+    };
+    FRAMEWORK_CRATES.iter().any(|name| {
+        own.strip_prefix(name).is_some_and(|rest| {
+            rest.is_empty()
+                || rest
+                    .strip_prefix('-')
+                    .is_some_and(|rest| rest.starts_with(|first: char| first.is_ascii_digit()))
+        })
     })
 }
 
-/// The framework's crates, by the name of their package: what a [`type_name`](std::any::type_name)
-/// and a path are compared with, so an application named `flui-notes` is an application.
-const FRAMEWORK_CRATES: [&str; 32] = [
-    "flui-animation",
-    "flui-app",
-    "flui-assets",
-    "flui-cli",
-    "flui-cupertino",
-    "flui-devtools",
-    "flui-driver",
-    "flui-embed",
-    "flui-engine",
-    "flui-foundation",
-    "flui-hot-reload",
-    "flui-interaction",
-    "flui-layer",
-    "flui-log",
-    "flui-macros",
-    "flui-material",
-    "flui-native",
-    "flui-objects",
-    "flui-painting",
-    "flui-platform",
-    "flui-protocol",
-    "flui-rendering",
-    "flui-runtime",
-    "flui-scheduler",
-    "flui-sdk",
-    "flui-semantics",
-    "flui-system",
-    "flui-testing",
-    "flui-video",
-    "flui-view",
-    "flui-webview",
-    "flui-widgets",
+/// The framework's crates, by the name of their package after `flui-`: what a
+/// [`type_name`](std::any::type_name) and a path are compared with, so an application named `flui-notes` is an application.
+const FRAMEWORK_CRATES: [&str; 33] = [
+    "animation",
+    "app",
+    "assets",
+    "cli",
+    "cupertino",
+    "devtools",
+    "driver",
+    "embed",
+    "engine",
+    "foundation",
+    "hot-reload",
+    "interaction",
+    "layer",
+    "log",
+    "macros",
+    "map",
+    "material",
+    "native",
+    "objects",
+    "painting",
+    "platform",
+    "protocol",
+    "rendering",
+    "runtime",
+    "scheduler",
+    "sdk",
+    "semantics",
+    "system",
+    "testing",
+    "video",
+    "view",
+    "webview",
+    "widgets",
 ];
 
 /// Whether `name`, a [`type_name`](std::any::type_name), is of a type or a closure written in a
 /// crate of the framework.
 #[must_use]
 pub fn is_framework_type(name: &str) -> bool {
+    // A test build asks it of every callback a widget is given: the names are compared once the prefix
+    // they share is seen.
     let path = name.trim_start_matches(['<', '&']);
-    let krate = path.split("::").next().unwrap_or_default();
+    let Some(own) = path.strip_prefix("flui_") else {
+        return false;
+    };
+    let own = own.split(':').next().unwrap_or_default();
     FRAMEWORK_CRATES
         .iter()
-        .any(|package| package.bytes().map(underscored).eq(krate.bytes()))
+        .any(|name| name.len() == own.len() && name.bytes().map(underscored).eq(own.bytes()))
 }
 
 /// A byte of a package's name as its crate spells it.
@@ -757,7 +768,7 @@ mod tests {
             .lines()
             .filter_map(|line| {
                 let member = line.trim_start().strip_prefix('"')?;
-                let name = member.strip_prefix("crates/")?;
+                let name = member.strip_prefix("crates/flui-")?;
                 name.split('"').next()
             })
             .collect();

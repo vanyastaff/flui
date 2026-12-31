@@ -89,6 +89,13 @@ pub(crate) fn a_script_stands_where_its_font_says() {
             assert!(off < 0.01, "{spans:?}: {found:?}, not {expected:?}");
         }
     }
+    // A whole em is a shift as any other: only one of nothing is none.
+    let raised = lay_out(&[("x", None), ("a", Some(Em(1.0)))], |spec| spec);
+    let raised = runs(&raised.expect("it shapes"));
+    let [(_, line), (_, up)] = raised[..] else {
+        panic!("two runs: {raised:?}")
+    };
+    assert!((line - up - SIZE).abs() < 0.01, "{raised:?}");
 }
 
 /// `font` with the size and the offset its `OS/2` table gives `script` set.
@@ -283,20 +290,27 @@ pub(crate) fn a_paragraph_shifts_what_no_span_does() {
     assert_eq!(ellipsis, note);
 }
 
-/// The font asked is the paragraph's where the phrase names none.
+/// The font asked is the paragraph's where the phrase names none. One that lists a fallback alone is
+/// drawn in the font of a text of no family, and that one is asked.
 pub(crate) fn a_script_asks_the_font_it_is_drawn_in() {
     // It says nothing of scripts, where Roboto, which stands for a text of no family, does.
     const PROBE: &[u8] = include_bytes!("../assets/fonts/probe-mono-100.ttf");
     let root = TextStyle::new().with_font_family("FLUI Probe Mono");
     let script = TextStyle::new().with_baseline_shift(BaselineShift::Superscript);
-    let spans = [(SharedText::from("A"), Some(script))];
-    let spec = ParagraphSpec::new(&spans, SIZE, TextDirection::Ltr).default_style(&root);
-    let layout = context_of(PROBE).shape(&spec).expect("it shapes");
-    let found = runs(&layout);
-    let [(size, _)] = found[..] else {
-        panic!("one run: {found:?}")
-    };
-    assert!((size / SIZE - 2.0 / 3.0).abs() < 0.001, "{size}");
+    let listed = script
+        .clone()
+        .with_font_family_fallback(["FLUI Probe Mono"]);
+    for (script, expected) in [(script, 2.0 / 3.0), (listed, 1331.0 / 2048.0)] {
+        let spans = [(SharedText::from("A"), Some(script))];
+        let spec = ParagraphSpec::new(&spans, SIZE, TextDirection::Ltr).default_style(&root);
+        let layout = context_of(PROBE).shape(&spec).expect("it shapes");
+        let found = runs(&layout);
+        let [(size, _)] = found[..] else {
+            panic!("one run: {found:?}")
+        };
+        let share = size / SIZE;
+        assert!((share - expected).abs() < 0.001, "{share}, not {expected}");
+    }
 }
 
 /// A phrase drawn in the heavier face of its family is placed by the numbers of that one.

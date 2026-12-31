@@ -1,6 +1,7 @@
 //! Layout phase implementation: the body of `FramePass<Layout>::run_layout`.
 
 use flui_foundation::geometry::Size;
+use flui_foundation::work_track::WorkKind;
 use flui_foundation::{RenderId, SlotSet};
 
 use crate::{constraints::BoxConstraints, pipeline::scheduler::PhaseKind};
@@ -42,6 +43,11 @@ impl PipelineOwner {
         // the pass already failed, that failure is the first one: a wake that
         // panics after it is discarded (ADR-0281 §2).
         let has_work = self.scheduler.has_layout_work();
+        // Written before the wake: a subscriber's code is no layout.
+        let track = has_work.then(|| self.work_track.upgrade()).flatten();
+        let pass = track
+            .as_deref()
+            .map(|track| track.open_pass(WorkKind::Layout, "layout pass"));
         let mut paint_queued = false;
         #[expect(
             clippy::disallowed_methods,
@@ -50,6 +56,7 @@ impl PipelineOwner {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.run_layout_batches(&mut paint_queued)
         }));
+        drop(pass);
         if has_work {
             self.layout_buffers.end_pass();
         }
@@ -98,6 +105,10 @@ impl PipelineOwner {
             let pass = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 self.layout_batch(&dirty_nodes, &mut next, paint_queued)
             }));
+
+            // The roots this batch laid out may have moved a line, however the
+            // batch ended. The comparison contains the user code it runs.
+            *paint_queued |= self.mark_readers_of_moved_lines();
 
             // exit_phase clears is_laying_out AND drains
             // mid_layout_marks back into `dirty` so the outer while
@@ -566,6 +577,9 @@ impl PipelineOwner {
                 first.absorb(reports);
                 laid_out
             });
+        if laid_out.is_some() {
+            queued |= self.mark_readers_of_moved_lines();
+        }
         if queued {
             first.contain(|| self.scheduler.notify_visual_update());
         }
@@ -622,7 +636,8 @@ impl PipelineOwner {
         // One `Rc` clone per dirty root; the walk borrows the cell once per
         // measurement, never across a child's layout.
         let text = self.text_handle();
-        let arena = match SubtreeArena::from_tree(
+        let work_track = self.work_track.upgrade();
+        let mut arena = match SubtreeArena::from_tree(
             &mut self.render_tree,
             id,
             &self.layout_poison,
@@ -644,6 +659,7 @@ impl PipelineOwner {
             Ok(arena) => arena,
             Err(error) => return (Err(error), flui_foundation::panic::FirstPanic::new()),
         };
+        arena.track_work(work_track);
 
         // Step 4: recursive walk via the arena, which enters one node per call
         // level and refuses a node already entered up the stack.
@@ -665,6 +681,7 @@ impl PipelineOwner {
         let layout_successes = arena.take_layout_successes();
         let dry_cache_invalidations = arena.take_dry_cache_invalidations();
         let mut laid_out = arena.take_laid_out();
+        let few_laid_out = arena.take_few_laid_out();
         let laid_out_count = arena.take_laid_out_count();
         let acquired_count = arena.take_acquired_count();
         let walk_degraded = arena.degraded();
@@ -765,27 +782,31 @@ impl PipelineOwner {
         // else: the accessibility tree would go on describing where the content
         // used to be.
         //
-        // ONE entry, on the dirty root, not one per laid-out node: each of the
-        // others advanced its layout generation, which the semantics pass compares
-        // before it keeps a subtree. A session with no accessibility client
-        // attached pays one predictable branch.
+        // ONE entry, on the dirty root, not one per laid-out node. The nodes the layout went through are
+        // told beside it where they are few and none failed: each may stand (ADR-0483 §2). Of the others
+        // each advanced its layout generation, which the semantics pass compares before it keeps a
+        // subtree. A session with no accessibility client attached pays one predictable branch.
         if self.semantics_enabled()
             && let Some(node) = self.render_tree.get(id)
         {
-            *queued |= self
-                .scheduler
-                .commit_node_needing_semantics(id, usize::from(node.depth()));
+            let all_stood =
+                layout_failures.is_empty() && !walk_degraded && matches!(walked, Ok(Ok(_)));
+            *queued |= self.scheduler.commit_layout_for_semantics(
+                DirtyNode::new(id, usize::from(node.depth())),
+                few_laid_out.as_deref().filter(|_| all_stood),
+            );
         }
 
-        // A parent that read a line of this root, or of a forwarding box above
-        // it, is cut off from the root's relayout by the boundary at the root.
-        // A line that moved marks that parent, like a degraded parent above.
-        // The comparison asks the boxes for their lines, which is user code,
+        // A parent that read a line of this root, or of a box above it whose
+        // line the root's may be, is cut off from the root's relayout by the
+        // boundary at the root. The caller compares the lines noted here once
+        // its roots are laid out (`mark_readers_of_moved_lines`).
+        // The climb asks the boxes whose line is theirs, which is user code,
         // so it runs after the walk's work is committed. A walk that unwound
         // left the root's own frame unfinished, and the root still needs
-        // layout: the walk that lays it out compares again.
+        // layout: the walk that lays it out climbs again.
         if walked.is_ok() {
-            *queued |= self.mark_readers_of_moved_lines(id);
+            self.note_lines_to_compare(id);
         }
 
         // A poison report reaches a `tracing` subscriber, which is user code.
@@ -839,49 +860,63 @@ impl PipelineOwner {
             })
     }
 
-    /// Marks the parent of each box on `root`'s forwarding chain whose line a
-    /// parent's layout read and that `root`'s walk moved, and returns whether
-    /// a mark queued a new relayout root.
-    ///
-    /// The chain is `root` and the boxes above it that forward their only
-    /// child's baseline: a parent that asked one of them read through to
-    /// `root`. A box with no recorded read costs one lookup. The current line
-    /// is read as the parent reads it; a read that panics is a refusal, and
-    /// its panic is discarded here: the reader's layout asks again, and a
-    /// panic there is the reader's own contained layout failure (ADR-0281 §2).
-    fn mark_readers_of_moved_lines(&mut self, root: RenderId) -> bool {
-        use super::baseline_reads::ReadLine;
-        use super::subtree_arena::distance_to_actual_baseline;
-        use crate::traits::TextBaseline;
+    /// Notes the boxes to compare after a layout of `root`: `root` and the
+    /// boxes above it whose line may be that of the child the climb comes from
+    /// ([`LineOwner`](crate::traits::LineOwner)), of which a parent recorded a
+    /// read. A parent that asked one of them read through to `root`. A box with
+    /// no recorded read costs one lookup.
+    fn note_lines_to_compare(&mut self, root: RenderId) {
+        use crate::traits::{LineOwner, TextBaseline};
 
-        let mut moved = Vec::new();
+        if self.baseline_reads.is_empty() {
+            return;
+        }
         let mut asked = Some(root);
         // Each hop climbs one level, so the tree's depth bounds the climb.
         while let Some(id) = asked {
-            if self.baseline_reads.is_recorded(id) {
-                let lease = self.render_tree.lease();
-                let line_now = |baseline| {
-                    flui_foundation::panic::catch(|| {
-                        ReadLine::of(&distance_to_actual_baseline(&lease, id, baseline))
-                    })
-                    .unwrap_or(ReadLine::Refused)
-                };
-                if self.baseline_reads.take_if_moved(id, line_now) {
-                    moved.push(id);
-                }
-            }
+            self.baseline_reads.compare_later(id);
             asked = self.render_tree.parent(id).filter(|&parent| {
                 self.render_tree.get(parent).is_some_and(|node| {
-                    node.children().first() == Some(&id)
-                        && node.as_box().is_some_and(|entry| {
-                            let object = entry.render_object();
-                            [TextBaseline::Alphabetic, TextBaseline::Ideographic]
-                                .into_iter()
-                                .any(|kind| object.forwards_baseline_to_only_child(kind))
-                        })
+                    node.as_box().is_some_and(|entry| {
+                        let object = entry.render_object();
+                        [TextBaseline::Alphabetic, TextBaseline::Ideographic]
+                            .into_iter()
+                            .any(|kind| match object.line_owner(kind) {
+                                LineOwner::Itself => false,
+                                LineOwner::FirstChild
+                                | LineOwner::Child(_)
+                                | LineOwner::HighestChild => true,
+                            })
+                    })
                 })
             });
         }
+    }
+
+    /// Marks the parent of each noted box whose line moved from what that
+    /// parent's layout read, and returns whether a mark queued a new relayout
+    /// root.
+    ///
+    /// Runs once for the roots of a batch, not once for each: the line of a box
+    /// may be the highest of many children, each a root. The current line
+    /// is read as the parent reads it; a read that panics is a refusal, and
+    /// its panic is discarded here: the reader's layout asks again, and a
+    /// panic there is the reader's own contained layout failure (ADR-0281 §2).
+    fn mark_readers_of_moved_lines(&mut self) -> bool {
+        use super::baseline_reads::ReadLine;
+        use super::subtree_arena::distance_to_actual_baseline;
+
+        if !self.baseline_reads.has_to_compare() {
+            return false;
+        }
+        let mut moved = Vec::new();
+        let lease = self.render_tree.lease();
+        self.baseline_reads.take_moved(&mut moved, |id, baseline| {
+            flui_foundation::panic::catch(|| {
+                ReadLine::of(&distance_to_actual_baseline(&lease, id, baseline))
+            })
+            .unwrap_or(ReadLine::Refused)
+        });
         let mut queued = false;
         for id in moved {
             queued |= self.mark_parent_for_layout(id);

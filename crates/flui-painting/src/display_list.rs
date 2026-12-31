@@ -15,6 +15,7 @@ use smallvec::SmallVec;
 use flui_foundation::geometry::{Matrix4, Rect};
 use flui_foundation::inspect::{Fields, Inspect, Unit};
 
+mod area_mesh;
 mod blur;
 mod border_band;
 mod box_shadow;
@@ -27,9 +28,11 @@ mod glyph_fill;
 mod ink_box;
 #[cfg(debug_assertions)]
 mod inked;
+mod line_mesh;
 mod paragraph;
 mod payload;
 
+pub use area_mesh::{AreaMesh, AreaMeshBuilder, AreaMeshError};
 pub use blur::BlurSigma;
 pub use border_band::BorderBand;
 pub use box_shadow::{BoxShadowSide, EdgePlacement};
@@ -46,10 +49,14 @@ pub(crate) use glyph_fill::{OwnFill, PlacedFills, UNFILLED};
 pub(crate) use ink_box::{InkBox, InkReach};
 #[cfg(debug_assertions)]
 pub(crate) use inked::Inked;
-pub use paragraph::{
-    FontBlob, FontFace, GridPlacement, Letters, ShapedGlyph, ShapedParagraph, ShapedRun,
+pub use line_mesh::{
+    DrawnLines, LineMark, LineMesh, LineMeshBuilder, LineMeshError, LinePattern, LinePatternError,
+    LineStroke, LineWidth, WeakLineMesh, WidthStops, WidthStopsError,
 };
-pub(crate) use paragraph::{GenericFamily, RunData, ShapedFamily, SpanDescription};
+pub use paragraph::{
+    FontBlob, FontFace, GlyphTurn, GridPlacement, Letters, ShapedGlyph, ShapedParagraph, ShapedRun,
+};
+pub(crate) use paragraph::{GenericFamily, GlyphTurns, RunData, ShapedFamily, SpanDescription};
 pub(crate) use paragraph::{INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_RUNS, INLINE_SPANS};
 use payload::StoredPayload;
 pub use payload::{
@@ -162,6 +169,11 @@ pub struct DisplayList {
     /// [`Self::volatile_extent`].
     pub(crate) volatile: Option<DamageExtent>,
 
+    /// What the draws of a width of the screen can change at whatever scale the list is shown, or
+    /// `None` while there is none: all that the clips around them leave open, or the bound of the
+    /// drawing they are in. See [`Self::extent_at_any_scale`].
+    pub(crate) of_screen_width: Option<DamageExtent>,
+
     /// The ops refused at record, which [`Self::refused`] reports.
     pub(crate) refused: RefusedOps,
 }
@@ -215,6 +227,7 @@ impl DisplayList {
             bounds: None,
             damage: None,
             volatile: None,
+            of_screen_width: None,
             refused: RefusedOps::default(),
         }
     }
@@ -230,6 +243,7 @@ impl DisplayList {
         self.bounds = None;
         self.damage = None;
         self.volatile = None;
+        self.of_screen_width = None;
         self.refused = RefusedOps::default();
         self.transforms.clear();
         let mut commands = std::mem::take(&mut self.commands);
@@ -385,6 +399,32 @@ impl DisplayList {
     #[must_use]
     pub fn damage_extent(&self) -> Option<DamageExtent> {
         self.damage
+    }
+
+    /// How many physical pixels past [`Self::damage_extent`] replaying this list can reach once it
+    /// is mapped to the screen, whatever maps it: the lines whose width is one of the screen
+    /// ([`LineWidth::Physical`]). Zero for a list without them, whose extent holds all of its ink but
+    /// the pixel a smooth edge takes.
+    #[must_use]
+    pub fn physical_reach(&self) -> f64 {
+        let reaches = self.payloads.iter().map(|entry| match entry {
+            StoredPayload::Lines(lines) => lines.stroke.width.physical_reach(),
+            _ => 0.0,
+        });
+        reaches.fold(0.0, f64::max)
+    }
+
+    /// [`Self::damage_extent`] for a reader that never maps it to the screen, so that has nowhere to
+    /// add [`Self::physical_reach`]: a draw of a width of the screen can change all that the list's
+    /// clips leave open around it, or the bound of the drawing it is in
+    /// ([`Canvas::draw_within`](crate::Canvas::draw_within)).
+    #[must_use]
+    pub fn extent_at_any_scale(&self) -> Option<DamageExtent> {
+        let mut extent = self.damage;
+        if let Some(widest) = self.of_screen_width {
+            accumulate_damage(&mut extent, widest);
+        }
+        extent
     }
 
     /// The extent of the commands whose pixels this list does not
@@ -585,6 +625,12 @@ impl DisplayList {
             if has_volatile_tex {
                 accumulate_damage(&mut self.volatile, extent);
             }
+            if let DrawOp::LineMesh { lines, .. } = command.op
+                && command.payload(*lines).stroke.width.physical_reach() > 0.0
+                && let Some(widest) = clip.cut(DamageExtent::Unbounded)
+            {
+                accumulate_damage(&mut self.of_screen_width, widest);
+            }
         }
         clip.follow(command);
     }
@@ -630,6 +676,7 @@ impl DisplayList {
         self.bounds = recording.bounds.take();
         self.damage = recording.damage.take();
         self.volatile = recording.volatile.take();
+        self.of_screen_width = recording.of_screen_width.take();
         if self.transforms.capacity() < recording.transforms.len() {
             self.transforms = SmallVec::with_capacity(recording.transforms.len());
         }
@@ -655,16 +702,18 @@ impl DisplayList {
     pub fn append(&mut self, other: &mut Self) {
         let refused = std::mem::take(&mut other.refused);
         self.refused = self.refused.saturating_add(refused);
-        let (bounds, damage, volatile) = (
+        let (bounds, damage, volatile, of_screen_width) = (
             other.bounds.take(),
             other.damage.take(),
             other.volatile.take(),
+            other.of_screen_width.take(),
         );
         if self.commands.is_empty() {
             std::mem::swap(&mut self.transforms, &mut other.transforms);
             std::mem::swap(&mut self.commands, &mut other.commands);
             std::mem::swap(&mut self.payloads, &mut other.payloads);
             (self.bounds, self.damage, self.volatile) = (bounds, damage, volatile);
+            self.of_screen_width = of_screen_width;
         } else if !other.commands.is_empty() {
             let offset = self.transforms.len();
             let payload_offset = self.payloads.len();
@@ -691,6 +740,9 @@ impl DisplayList {
             }
             if let Some(volatile) = volatile {
                 accumulate_damage(&mut self.volatile, volatile);
+            }
+            if let Some(widest) = of_screen_width {
+                accumulate_damage(&mut self.of_screen_width, widest);
             }
         }
     }

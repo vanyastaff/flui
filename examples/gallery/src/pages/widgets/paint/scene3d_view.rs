@@ -6,7 +6,7 @@ use flui::painting::scene3d::{
 };
 use flui::prelude::*;
 use flui::widgets::{
-    AnimatedLerp, Center, ColoredBox, DragSlot, GestureDetector, MotionBuilder, Padding,
+    AnimatedLerp, Center, ColoredBox, DragSlot, GestureDetector, MotionBuilder, Padding, Semantics,
 };
 
 use crate::page::{Page, Story};
@@ -188,6 +188,9 @@ impl ViewState<Face> for FaceState {
     }
 }
 
+/// How far one "Turn left" or "Turn right" turns the cube, in radians.
+const STEP: f64 = std::f64::consts::FRAC_PI_8;
+
 /// The cube of cards, turned by a horizontal drag.
 #[derive(Clone, StatefulView)]
 struct CubeOfCards;
@@ -219,7 +222,17 @@ impl ViewState<CubeOfCards> for CubeOfCardsState {
                 .drag(DragSlot::horizontal().on_update(move |ctx, details| {
                     turn.update(ctx, |turn| *turn += details.delta.dx * 0.01)
                 }))
-                .child(cube),
+                .child(
+                    Semantics::new()
+                        .container(true)
+                        .custom_action("Turn left", move |ctx| {
+                            turn.update(ctx, |turn| *turn -= STEP)
+                        })
+                        .custom_action("Turn right", move |ctx| {
+                            turn.update(ctx, |turn| *turn += STEP)
+                        })
+                        .child(cube),
+                ),
         )
     }
 }

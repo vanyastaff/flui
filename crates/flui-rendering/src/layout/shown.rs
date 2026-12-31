@@ -4,7 +4,7 @@ use std::fmt;
 
 use flui_foundation::geometry::{Matrix4, Offset, PRECISION_ERROR_TOLERANCE, Point, Rect, Size};
 
-use super::{Kept, One, Render, Through};
+use super::{KeepsPlace, Kept, One, Render, RenderConfig, Through};
 use crate::constraints::{SliverConstraints, SliverFrame, SliverGeometry};
 use crate::protocol::{BoxProtocol, MainAxisPosition};
 use crate::traits::PaintTransform;
@@ -13,27 +13,30 @@ use crate::traits::PaintTransform;
 /// its last layout committed.
 #[derive(Debug)]
 #[non_exhaustive]
-pub struct Shown<'a, T> {
+pub struct Shown<'a, T: RenderConfig> {
     /// The configuration.
     pub node: &'a T,
     /// The size of the box, or the absolute paint size of the sliver.
     pub size: Size,
     child: ChildPlace,
     laid: Option<&'a SliverLaid>,
+    left: &'a T::Left,
 }
 
-impl<'a, T> Shown<'a, T> {
+impl<'a, T: RenderConfig> Shown<'a, T> {
     pub(super) const fn new(
         node: &'a T,
         size: Size,
         child: ChildPlace,
         laid: Option<&'a SliverLaid>,
+        left: &'a T::Left,
     ) -> Self {
         Self {
             node,
             size,
             child,
             laid,
+            left,
         }
     }
 }
@@ -61,9 +64,14 @@ impl<T: Render<Children = One<BoxProtocol, Kept>>> Shown<'_, T> {
     pub const fn is_sound(&self) -> bool {
         self.child.is_sound
     }
+}
 
-    /// Whether the child leaves the box on a side by more than a rounding error, or may, since
-    /// where it lies [is not known](Self::is_sound). A box that cuts what leaves it cuts then.
+/// Of a box that keeps where its children lie: `One<BoxProtocol, Kept>`, `Many<BoxProtocol, _, Kept>`.
+impl<T: Render<Children: KeepsPlace>> Shown<'_, T> {
+    /// Whether a child the box shows leaves it on a side by more than a rounding error, or may,
+    /// since where it lies is not known: before the first layout, and from a layout that failed, or
+    /// that rests such a child on a stand-in for a failed descendant, until one that does not. A box
+    /// that cuts what leaves it cuts then.
     #[must_use]
     pub fn overflows(&self) -> bool {
         !self.child.is_sound
@@ -71,6 +79,19 @@ impl<T: Render<Children = One<BoxProtocol, Kept>>> Shown<'_, T> {
                 .child
                 .rect
                 .is_some_and(|child| leaves(self.size, child))
+    }
+}
+
+/// Of a node whose layout leaves something for its hooks: `#[keeps(G)]`.
+impl<T, G: 'static> Shown<'_, T>
+where
+    T: RenderConfig<Left = Option<G>>,
+{
+    /// What the last layout that had an end gave to [`Cx::keep`](super::Cx::keep). `None` before the
+    /// first one, and after one that left nothing.
+    #[must_use]
+    pub const fn kept(&self) -> Option<&G> {
+        self.left.as_ref()
     }
 }
 
@@ -172,8 +193,8 @@ pub trait ChildRecord: fmt::Debug + 'static {
     /// Writes down that a layout began: what it leaves is not known until it ends.
     fn begin(&mut self) {}
 
-    /// Writes down where the layout of a box placed the child.
-    fn commit(&mut self, _place: ChildPlace) {}
+    /// Writes down where the layout of a box of `size` placed the child, or the bounds of them all.
+    fn commit(&mut self, _place: ChildPlace, _size: Size) {}
 
     /// Writes down the layout of a sliver.
     fn commit_sliver(&mut self, _laid: SliverLaid) {}
@@ -194,8 +215,33 @@ impl ChildRecord for ChildPlace {
         self.is_sound = false;
     }
 
-    fn commit(&mut self, place: ChildPlace) {
+    fn commit(&mut self, place: ChildPlace, _: Size) {
         *self = place;
+    }
+}
+
+/// Whether a box holds each child it shows, by a layout that can be relied on. The bounds of the
+/// children are not kept: a box that cuts what leaves it asks nothing else, and there is one for
+/// each stack of a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Holds(bool);
+
+impl ChildRecord for Holds {
+    const EMPTY: Self = Self(false);
+
+    fn place(&self) -> ChildPlace {
+        ChildPlace {
+            is_sound: self.0,
+            ..ChildPlace::UNKNOWN
+        }
+    }
+
+    fn begin(&mut self) {
+        self.0 = false;
+    }
+
+    fn commit(&mut self, place: ChildPlace, size: Size) {
+        self.0 = place.is_sound && !place.rect.is_some_and(|children| leaves(size, children));
     }
 }
 

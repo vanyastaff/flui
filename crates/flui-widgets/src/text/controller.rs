@@ -9,8 +9,8 @@ use std::ops::Range;
 use std::rc::{Rc, Weak};
 
 use flui_painting::text_boundaries::{
-    is_grapheme_boundary, next_grapheme_boundary, next_word_start, previous_grapheme_boundary,
-    previous_word_start,
+    is_grapheme_boundary, is_line_break, next_grapheme_boundary, next_word_start,
+    previous_grapheme_boundary, previous_word_start,
 };
 use flui_painting::typography::{TextAffinity, TextPosition};
 
@@ -51,10 +51,10 @@ pub(super) struct Selection {
     pub(super) anchor: usize,
     /// Where the caret is. The end a further extension moves.
     pub(super) caret: usize,
-    /// Which side of a soft wrap the caret is painted on when both its lines
-    /// share its offset. Upstream only where the layout answered the place (a
-    /// tap past the end of a wrapped line, End, a step between lines): an edit
-    /// or any other move leaves the caret downstream, at the start of the text
+    /// Which text the caret is painted beside where the text before it and the text after it stand
+    /// apart: over a soft wrap, where the text turns, and before a line break. Upstream where the
+    /// layout answered the place (a tap past the end of a wrapped line, End, a step between lines),
+    /// and as [`Self::after_edit`] says. Any other move leaves the caret downstream, at the text
     /// that follows it.
     pub(super) affinity: TextAffinity,
 }
@@ -76,6 +76,8 @@ impl ControllerInner {
         self.since.record(&range, with.len());
         self.text.replace(range, with, &mut self.orphans);
         self.end_edit(caret);
+        let (text, caret) = (self.text.as_str(), self.selection.caret);
+        self.selection = Selection::after_edit(text, caret, !with.is_empty());
     }
 
     /// Leaves a caret at `offset`, moved onto a character's boundary, and no composition.
@@ -121,6 +123,31 @@ impl Selection {
             caret: offset,
             affinity: TextAffinity::Downstream,
         }
+    }
+
+    /// The caret an edit leaves at `offset` of `text`, the value after it: beside what it `wrote`
+    /// up to there, or before a line break, whose own place is the end of the line. After a
+    /// deletion it stands beside the text that follows, at a soft wrap on the lower line.
+    pub(super) fn after_edit(text: &str, offset: usize, wrote: bool) -> Self {
+        let is_after = wrote || text[offset..].starts_with(is_line_break);
+        Self {
+            affinity: if is_after {
+                TextAffinity::Upstream
+            } else {
+                TextAffinity::Downstream
+            },
+            ..Self::collapsed(offset)
+        }
+    }
+
+    /// Whether both have the same ends, whichever text the caret stands beside.
+    pub(super) const fn selects_as(self, other: Self) -> bool {
+        self.anchor == other.anchor && self.caret == other.caret
+    }
+
+    /// Whether this is a caret at `offset`, beside either text.
+    pub(super) const fn is_caret_at(self, offset: usize) -> bool {
+        self.is_collapsed() && self.caret == offset
     }
 
     /// The selected span in ascending order, which is what text operations
@@ -319,9 +346,9 @@ pub(super) struct ComposingState {
 /// # Left and right
 ///
 /// The methods named `left` and `right` step by offset: `left` toward the
-/// text's start, `right` toward its end. `EditableText` maps the Left and
-/// Right keys onto them by the field's line direction, so in a right-to-left
-/// field the Left key calls the `right` methods.
+/// text's start, `right` toward its end. In an `EditableText` the Left and Right
+/// keys name sides of the screen: a caret goes over the text painted there, and
+/// the end of a selection toward the start or the end by how its paragraph reads.
 ///
 /// # Character unit
 ///
@@ -351,11 +378,10 @@ pub(super) struct ComposingState {
 /// straight/curly apostrophe inside a word (`"don't"`) and a letter-digit
 /// run (`"foo123"`) each stay one segment per the standard's own rules,
 /// and a run of plain whitespace is skipped as a whole rather than
-/// becoming its own stop. Clusters-only, not dictionary-based — CJK
-/// (segments per character/script-run, not per linguistic word) and
-/// Thai/Lao/Khmer/Myanmar (no boundary at all without a lexicon) are
-/// known limitations; see `flui-widgets/ARCHITECTURE.md`, "Word and grapheme
-/// movement use ICU4X (UAX #29), not dictionary segmentation".
+/// becoming its own stop. In a script written without spaces a word is what the dictionaries of the
+/// build tell, and one character with its marks where it has none; see
+/// `flui-widgets/ARCHITECTURE.md`, "Word and grapheme movement use ICU4X, with the dictionaries the
+/// application brings".
 ///
 /// Forward and backward are deliberately NOT mirror images of each other,
 /// matching the convention most editors already use: forward always
@@ -450,14 +476,14 @@ impl WeakController {
 }
 
 impl std::fmt::Debug for TextEditingController {
+    /// Names the type and nothing of what was typed, its length and selection included.
+    ///
+    /// A controller does not know that the field it serves is
+    /// [obscured](super::EditableText::obscure_text), and every widget and state that holds one
+    /// prints it, so a password would reach a log through any of them. [`Self::text`] is how a
+    /// caller that means to print the text asks for it.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let guard = self.inner.borrow();
         f.debug_struct("TextEditingController")
-            .field("text", &guard.text)
-            .field("selection", &guard.selection)
-            .field("composing", &guard.composing)
-            // `notifier` is intentionally omitted: its Rc-backed listener list
-            // is noise in debug output and has no stable representation.
             .finish_non_exhaustive()
     }
 }
@@ -651,7 +677,20 @@ impl TextEditingController {
     /// offset — which a pointer-move stream does constantly — does not
     /// rebuild the field on every event.
     pub fn set_selection(&self, anchor: usize, extent: usize) {
-        self.select_to(anchor, TextPosition::downstream(extent));
+        self.app_edit(|guard| {
+            let anchor = clamp_to_grapheme_boundary(guard.text.as_str(), anchor);
+            let next = Selection {
+                anchor,
+                ..guard.caret_at(TextPosition::downstream(extent))
+            };
+            // The offsets it has already say nothing of the text the caret is painted beside.
+            let moved = !guard.selection.selects_as(next);
+            if moved {
+                guard.selection = next;
+            }
+            let unhid = clear_caret_hidden(guard);
+            moved || unhid
+        });
     }
 
     /// [`Self::set_selection`] to a place the field's layout answered, whose
@@ -748,6 +787,7 @@ impl TextEditingController {
             guard.text.replace(range, "", &mut guard.orphans);
             guard.text.insert(at, placeholder);
             guard.end_edit(at + MARK_LEN);
+            guard.selection.affinity = TextAffinity::Upstream;
             true
         });
         Ok(id)
@@ -776,9 +816,17 @@ impl TextEditingController {
                 let end = if end > at { end - MARK_LEN } else { end };
                 clamp_to_grapheme_boundary(text, end)
             };
+            let caret = guard.selection.caret;
+            let after = moved(caret);
+            let affinity = if caret == at || caret == at + MARK_LEN {
+                Selection::after_edit(text, after, false).affinity
+            } else {
+                guard.selection.affinity
+            };
             guard.selection = Selection {
                 anchor: moved(guard.selection.anchor),
-                ..Selection::collapsed(moved(guard.selection.caret))
+                caret: after,
+                affinity,
             };
             guard.composing = None;
             removed = true;
@@ -883,9 +931,9 @@ impl TextEditingController {
     pub(super) fn open_line(&self) {
         self.app_edit(|guard| {
             let range = guard.selection.range();
-            let caret = Selection::collapsed(range.start);
+            let caret = range.start;
             let changed = guard.replace(range, "\n");
-            guard.selection = caret;
+            guard.selection = Selection::after_edit(guard.text.as_str(), caret, false);
             changed
         });
     }
@@ -1043,7 +1091,7 @@ impl TextEditingController {
     /// [`Self::move_caret_left`]'s doc.
     pub fn move_caret_home(&self) {
         self.app_edit(|guard| {
-            let moved = if guard.selection == Selection::collapsed(0) {
+            let moved = if guard.selection.is_caret_at(0) {
                 false
             } else {
                 guard.selection = Selection::collapsed(0);
@@ -1062,7 +1110,7 @@ impl TextEditingController {
     pub fn move_caret_end(&self) {
         self.app_edit(|guard| {
             let end = guard.text.as_str().len();
-            let moved = if guard.selection == Selection::collapsed(end) {
+            let moved = if guard.selection.is_caret_at(end) {
                 false
             } else {
                 guard.selection = Selection::collapsed(end);

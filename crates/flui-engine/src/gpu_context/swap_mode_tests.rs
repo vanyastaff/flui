@@ -48,10 +48,22 @@ pub(super) const EVERY_MODE: &[wgpu::PresentMode] = &[Fifo, Mailbox, Immediate];
 /// to against who paces its surface: the display's rows on a window it paces,
 /// ADR-0356's order on one its compositor paces, whatever was asked.
 ///
-/// Red-check: let `GpuContext::attach_window` or `WindowSlot::attach` drop the
-/// config's swap mode and the `Newest` and `Tearing` rows configure `Fifo`;
-/// let the slot read every surface as display-paced and the compositor row
+/// Red-check: let `WindowSlot::attach` drop the config's swap mode and the `Newest` and
+/// `Tearing` rows configure `Fifo`.
+///
+/// ```diff
+/// src/surface/slot.rs
+/// -        slot.swap = SwapChoice::new(swap_mode);
+/// ```
+///
+/// Red-check: let the slot read every surface as display-paced and the compositor row
 /// configures `Fifo`.
+///
+/// ```diff
+/// src/surface/slot.rs
+/// -            pacing: self.lease.pacing(),
+/// +            pacing: FramePacing::Display,
+/// ```
 #[test]
 fn a_window_attached_through_the_context_resolves_its_swap_mode_against_its_pacing() {
     for (window, mode, expected, may_tear) in [
@@ -108,9 +120,15 @@ fn a_window_attached_through_the_context_resolves_its_swap_mode_against_its_paci
 /// restore and a rebuilt device each keep the fallen mode, though the
 /// surface refuses nothing from then on.
 ///
-/// Red-check: keep the refused modes in the surface's configuration instead
-/// of the slot, so that a release or a rebuild drops them, and the restore
-/// configures `Immediate` again.
+/// Red-check: drop the refused modes with the surface in `WindowSlot::release` and the
+/// restore configures `Immediate` again.
+///
+/// ```diff
+/// src/surface/slot.rs
+///          self.layers = None;
+/// +        self.swap = SwapChoice::new(self.swap.grant(wgpu::PresentMode::Fifo, FramePacing::Display).requested);
+///          self.unconfigure();
+/// ```
 #[test]
 fn a_fallen_mode_survives_resize_latency_change_release_and_rebuild() {
     let (context, factory) = noop_context();
@@ -165,9 +183,22 @@ fn a_fallen_mode_survives_resize_latency_change_release_and_rebuild() {
 /// the failure reaches the device's handler as a `Fifo` configure's does, and
 /// the slot configures `Immediate` again once the surface is restored.
 ///
-/// Red-check: let any error the scope takes refuse the mode and the slot falls
-/// to `Mailbox`; drop the second configure and no failure reaches the
-/// handler.
+/// Red-check: let any error the scope takes refuse the mode and the slot falls to
+/// `Mailbox`.
+///
+/// ```diff
+/// src/surface/configuration.rs
+/// -            Some(error) if refuses_present_mode(&error) => fall(&mut swap, modes, &mut config),
+/// +            Some(_) => fall(&mut swap, modes, &mut config),
+/// ```
+///
+/// Red-check: drop the second configure and no failure reaches the handler.
+///
+/// ```diff
+/// src/surface/configuration.rs
+///              Some(_) => {
+/// -                surface.configure(device, &config);
+/// ```
 #[test]
 fn a_surface_lost_under_immediate_keeps_immediate_after_recovery() {
     for script in [Some(ScriptedConfigure::lost()), None] {
@@ -222,8 +253,14 @@ fn a_surface_lost_under_immediate_keeps_immediate_after_recovery() {
 /// A swap mode that resolves to the mode the surface holds configures
 /// nothing, and the grant still names the new request.
 ///
-/// Red-check: store the request only when the resolved mode changes, and the
-/// grant names `Paced`.
+/// Red-check: store the request only when the resolved mode changes, and the grant names
+/// `Paced`.
+///
+/// ```diff
+/// src/surface/slot.rs
+///          if resolved == configured.chain.config.present_mode {
+/// -            self.swap = swap;
+/// ```
 #[test]
 fn set_swap_mode_that_resolves_to_the_same_mode_still_updates_requested() {
     let (mut context, slot, _shown, refused) = noop_context_with_a_window(|surface| {
@@ -289,9 +326,25 @@ fn a_presented_paced_window() -> super::tests::WindowUnderTest {
 /// in full, since the reconfigured swapchain may hold none of the pixels
 /// shown.
 ///
-/// Red-check: leave the configuration uncommitted and the grant names
-/// `Fifo`; drop the slot's `surface_changed` and the unchanged frame is
-/// skipped.
+/// Red-check: leave the configuration uncommitted and the grant names `Fifo`.
+///
+/// ```diff
+/// src/surface/slot.rs
+///          config.present_mode = resolved;
+///          let reconfigured = self.reconfigure(gpu, config, swap);
+/// -        self.commit(reconfigured);
+/// +        let _ = reconfigured;
+/// ```
+///
+/// Red-check: drop the slot's `surface_changed` from `WindowSlot::commit` and the unchanged
+/// frame is skipped.
+///
+/// ```diff
+/// src/surface/slot.rs
+///              configured.owed_configures.configured();
+///          }
+/// -        self.frame.surface_changed();
+/// ```
 #[test]
 fn set_swap_mode_configures_the_surface_when_the_mode_changes() {
     let (mut context, slot, _shown, _refused) = a_presented_paced_window();
@@ -324,6 +377,12 @@ fn set_swap_mode_configures_the_surface_when_the_mode_changes() {
 /// that it holds no frame of a chain whose presents wait for no refresh.
 ///
 /// Red-check: tell it `Fifo` whatever the surface was configured with.
+///
+/// ```diff
+/// src/surface/swap_chain.rs
+/// -        .presented_in(super::pacing::presented_mode(mode));
+/// +        .presented_in(flui_foundation::PresentedMode::Fifo);
+/// ```
 #[test]
 fn a_window_hears_the_mode_its_new_swap_chain_presents_in() {
     let (mut context, slot, shown, _refused) = a_presented_paced_window();
@@ -346,8 +405,14 @@ fn a_window_hears_the_mode_its_new_swap_chain_presents_in() {
 /// still holds `Fifo`, and the grant still names the request `Fifo` was
 /// resolved for, not one the surface would seem to have refused.
 ///
-/// Red-check: store the request before the configure, and the grant names
-/// `Newest` granted `Fifo`.
+/// Red-check: store the request before the configure, and the grant names `Newest` granted
+/// `Fifo`.
+///
+/// ```diff
+/// src/surface/slot.rs
+///          config.present_mode = resolved;
+/// +        self.swap = swap.clone();
+/// ```
 #[test]
 fn a_swap_mode_change_whose_configure_unwinds_leaves_the_grant_true() {
     let (mut context, slot, _shown, _refused) = a_presented_paced_window();
@@ -393,9 +458,32 @@ fn a_swap_mode_change_whose_configure_unwinds_leaves_the_grant_true() {
 /// device's handler nor the frame, which settles `Presented`, never
 /// `Error::Gpu`, so no streak of faulted frames starts.
 ///
-/// Red-check: configure without the scope and the refusal reaches the
-/// handler; drop the fall from the reconfigure and the frame presents in
-/// `Immediate`.
+/// Red-check: configure without the scope and the refusal reaches the handler.
+///
+/// ```diff
+/// src/surface/configuration.rs
+/// -        let failure = configure_in_scope(device, || surface.configure(device, &config));
+/// +        surface.configure(device, &config);
+/// +        let failure = None::<wgpu::Error>;
+/// ```
+///
+/// Red-check: drop the fall from the reconfigure of an outdated acquisition and the frame
+/// presents in `Immediate`.
+///
+/// ```diff
+/// src/surface/acquire.rs
+/// -        let (config, swap) = configure_falling(
+/// -            self.surface,
+/// -            self.gpu.device,
+/// -            self.chain.config.clone(),
+/// -            self.swap.clone(),
+/// -            &self.chain.modes,
+/// -            #[cfg(all(test, feature = "testing"))]
+/// -            self.doubles.configure_script.as_ref(),
+/// -        );
+/// +        self.surface.configure(self.gpu.device, &self.chain.config);
+/// +        let (config, swap) = (self.chain.config.clone(), self.swap.clone());
+/// ```
 #[test]
 fn a_configure_failure_under_immediate_falls_back_and_does_not_advance_the_fault_streak() {
     let (mut context, slot, _shown, refused) = noop_context_with_a_window(|surface| {

@@ -1,14 +1,15 @@
 //! The kinds of children a render object has.
 
 use std::marker::PhantomData;
-use std::ops::Range;
+use std::ops::{Deref, Range};
 
 use flui_foundation::{Arity, Leaf, Single, Variable};
 
 use super::box_layout::{Kid, Walk};
 use super::hit::Hit;
 use super::hooks::Line;
-use super::shown::{ChildPlace, ChildRecord, SliverLaid};
+use super::shown::{ChildPlace, ChildRecord, Holds, SliverLaid};
+use crate::parent_data::{BoxParentData, ParentData};
 use crate::protocol::{BoxProtocol, Protocol};
 use flui_interaction::pointer::HitTestBehavior;
 
@@ -37,6 +38,10 @@ pub trait Children: sealed::Sealed + 'static {
     #[doc(hidden)]
     const KNOWS_PLACE: bool;
 
+    /// Whether the node keeps something of where its layout placed the children.
+    #[doc(hidden)]
+    const KEEPS_PLACE: bool = Self::KNOWS_PLACE;
+
     /// Where the line of a box is that says nothing of it.
     #[doc(hidden)]
     const LINE: Line;
@@ -55,6 +60,10 @@ pub trait Children: sealed::Sealed + 'static {
 pub trait InBox: Children {
     /// The children as one run of a [`BoxLayout`](super::BoxLayout) is lent them.
     type Kids<'p>;
+
+    /// What the box is told of each child.
+    #[doc(hidden)]
+    type Data: ParentData;
 
     /// Whether the node answers a question with its child's answer to the same one.
     #[doc(hidden)]
@@ -124,6 +133,7 @@ impl Children for Through {
 }
 impl InBox for Through {
     type Kids<'p> = Option<Kid<'p>>;
+    type Data = BoxParentData;
     const PASSES_QUESTIONS_ON: bool = true;
 
     #[expect(private_interfaces, reason = "as in the trait")]
@@ -162,7 +172,8 @@ pub struct One<P, K = Forgotten>(PhantomData<(P, K)>);
 #[non_exhaustive]
 pub enum Forgotten {}
 
-/// The hooks of a box of [`One`] child read where it lies, and those of a sliver [`Through`] its
+/// The hooks of a box of [`One`] child read where it lies, those of a box of [`Many`] whether one of
+/// them leaves it, and those of a sliver [`Through`] its
 /// child what it was laid out in and to.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -189,6 +200,7 @@ where
     Self: Children,
 {
     type Kids<'p> = Option<Kid<'p>>;
+    type Data = BoxParentData;
     const PASSES_QUESTIONS_ON: bool = false;
 
     #[expect(private_interfaces, reason = "as in the trait")]
@@ -232,6 +244,7 @@ impl Children for () {
 impl sealed::Sealed for () {}
 impl InBox for () {
     type Kids<'p> = ();
+    type Data = BoxParentData;
     const PASSES_QUESTIONS_ON: bool = false;
 
     #[expect(private_interfaces, reason = "as in the trait")]
@@ -241,43 +254,113 @@ impl InBox for () {
 /// Any number of children of the protocol `P`, which the node's layout lays out and places.
 ///
 /// They are painted in their order and hit in the reverse of it, whatever order the layout placed
-/// them in. A box of them has no baseline until its [`Hooks::line`](super::Hooks::line) says that of
-/// the first is its own.
+/// them in. A box of them has no baseline until its [`Hooks::line`](super::Hooks::line) says whose is
+/// its own.
+///
+/// `D` is what the parent is told of each child, by a `flui_view::ParentDataView` around it for one:
+/// [`Kid::data`] lends a copy of it, and `D::default()` for a child nothing is said of.
+///
+/// With [`Kept`] the node remembers whether a child it shows leaves it, which its hooks read
+/// ([`Shown::overflows`](super::Shown::overflows)).
+///
+/// ```
+/// use flui_foundation::geometry::{Offset, Size};
+/// use flui_foundation::inspect::Inspect;
+/// use flui_rendering::RenderResult;
+/// use flui_rendering::layout::{BoxLayout, Cx, KidsOf, Many, Render, RenderConfig, Room};
+/// use flui_rendering::parent_data::StackParentData;
+/// use flui_rendering::protocol::BoxProtocol;
+///
+/// /// As large as it may be, with each child as far from its top as the child says.
+/// #[derive(RenderConfig, Inspect)]
+/// struct RenderPinboard {}
+///
+/// impl Render for RenderPinboard {
+///     type Children = Many<BoxProtocol, StackParentData>;
+/// }
+///
+/// impl BoxLayout for RenderPinboard {
+///     fn layout(&self, room: Room, children: KidsOf<'_, Self>, _: &mut Cx<'_, Self>) -> RenderResult<Size> {
+///         for child in children {
+///             let top = child.data().top.unwrap_or(0.0);
+///             child.overlay(room.loosen(), |_| Offset::new(0.0, top))?;
+///         }
+///         Ok(room.fill(Size::ZERO))
+///     }
+/// }
+/// ```
 #[derive(Debug)]
-pub struct Many<P>(PhantomData<P>);
+pub struct Many<P, D = BoxParentData, K = Forgotten>(PhantomData<(P, D, K)>);
 
-impl<P: Protocol> sealed::Sealed for Many<P> {}
-impl<P: Protocol> Children for Many<P> {
+impl<P: Protocol, D: ParentData> sealed::Sealed for Many<P, D, Forgotten> {}
+impl<P: Protocol, D: ParentData> Children for Many<P, D, Forgotten> {
     type Record = ();
     type Arity = Variable;
     const KNOWS_PLACE: bool = false;
     const LINE: Line = Line::None;
 }
 
-impl InBox for Many<BoxProtocol> {
-    type Kids<'p> = Kids<'p>;
+impl<P: Protocol, D: ParentData> sealed::Sealed for Many<P, D, Kept> {}
+impl<P: Protocol, D: ParentData> Children for Many<P, D, Kept> {
+    type Record = Holds;
+    type Arity = Variable;
+    const KNOWS_PLACE: bool = false;
+    const KEEPS_PLACE: bool = true;
+    const LINE: Line = Line::None;
+}
+
+impl<D: ParentData + Clone + Default, K> InBox for Many<BoxProtocol, D, K>
+where
+    Self: Children,
+{
+    type Kids<'p> = Kids<'p, D>;
+    type Data = D;
     const PASSES_QUESTIONS_ON: bool = false;
 
     #[expect(private_interfaces, reason = "as in the trait")]
-    fn lend<'p>(walk: &'p (dyn Walk + 'p), count: usize) -> Kids<'p> {
+    fn lend<'p>(walk: &'p (dyn Walk + 'p), count: usize) -> Kids<'p, D> {
         Kids {
             walk,
             slots: 0..count,
+            _data: PhantomData,
         }
     }
 }
 
 /// The children of a [`Many`], in their order. Each is given once.
 #[derive(Debug)]
-pub struct Kids<'p> {
+pub struct Kids<'p, D = BoxParentData> {
     walk: &'p (dyn Walk + 'p),
     slots: Range<usize>,
+    _data: PhantomData<fn() -> D>,
 }
 
-impl<'p> Iterator for Kids<'p> {
-    type Item = Kid<'p>;
+impl<D> Kids<'_, D> {
+    /// The child `at` places after the next one, to be asked while it stays among them: for a box that
+    /// sizes all its columns before it lays out a cell, without a list of the children.
+    #[must_use]
+    pub fn peek(&self, at: usize) -> Option<Peek<'_, D>> {
+        let slot = self.slots.clone().nth(at)?;
+        Some(Peek(Kid::new(self.walk, slot)))
+    }
+}
 
-    fn next(&mut self) -> Option<Kid<'p>> {
+/// A child that is still among the [`Kids`]: it answers questions, and is laid out once they give it.
+#[derive(Debug)]
+pub struct Peek<'k, D = BoxParentData>(Kid<'k, D>);
+
+impl<'k, D> Deref for Peek<'k, D> {
+    type Target = Kid<'k, D>;
+
+    fn deref(&self) -> &Kid<'k, D> {
+        &self.0
+    }
+}
+
+impl<'p, D> Iterator for Kids<'p, D> {
+    type Item = Kid<'p, D>;
+
+    fn next(&mut self) -> Option<Kid<'p, D>> {
         self.slots.next().map(|slot| Kid::new(self.walk, slot))
     }
 
@@ -286,4 +369,19 @@ impl<'p> Iterator for Kids<'p> {
     }
 }
 
-impl ExactSizeIterator for Kids<'_> {}
+impl<D> DoubleEndedIterator for Kids<'_, D> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.slots.next_back().map(|slot| Kid::new(self.walk, slot))
+    }
+}
+
+impl<D> ExactSizeIterator for Kids<'_, D> {}
+
+/// The kinds of children that keep where the last layout of a box placed them.
+#[diagnostic::on_unimplemented(
+    message = "a box of the children `{Self}` does not keep where they lie",
+    note = "`One<BoxProtocol, Kept>` and `Many<BoxProtocol, _, Kept>` do"
+)]
+pub trait KeepsPlace: InBox {}
+impl KeepsPlace for One<BoxProtocol, Kept> {}
+impl<D: ParentData + Clone + Default> KeepsPlace for Many<BoxProtocol, D, Kept> {}

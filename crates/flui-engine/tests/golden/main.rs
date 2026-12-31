@@ -1388,31 +1388,39 @@ variant_names!(DrawOp, DRAW_OPS, draw_op_tag:
     ClipRect, ClipRRect, ClipRSuperellipse, ClipPath, Line, Rect, RRect, RSuperellipse, Circle,
     Oval, Path, Paragraph, ParagraphShadow, Image, ImageRegion, ImageRepeat, ImageNineSlice,
     ImageFiltered, Texture, NativeView, Shadow, BoxShadow, Arc, DRRect, Border, Points, Vertices,
-    MeshGradient, Color, Paint,
+    MeshGradient, LineMesh, AreaMesh, Color, Paint,
     Atlas, Spatial, SaveLayer, RestoreLayer, Save, Restore,
 );
 
 variant_names!(Layer, LAYERS, layer_tag:
     Picture, ClipRect, ClipRRect, ClipPath, ClipSuperellipse, Offset, Transform, Opacity,
     ColorFilter, ImageFilter, ShaderMask, BackdropFilter, Leader, Follower, AnnotatedRegion,
-    MeshSurface, Popup, OverPopups, MeshMotion, DecorationMotion, Crossing,
+    MeshSurface, Popup, OverPopups, MeshMotion, PictureMotion, Crossing,
 );
 
 /// The variants no golden scene draws: a `Texture` needs a window slot's
 /// registered external texture, a `NativeView` is held against a picture in its place by flui-engine's
 /// `a_view_shows_as_a_picture_would_wherever_it_stands`, a `Border` is held pixel by pixel to the definition of its band by
 /// flui-engine's `each_side_of_a_border_is_drawn_in_its_colour`, a `MeshGradient` to a model of its patches
-/// by `mesh_gradient_readback.rs`, and a `MeshSurface` diverts its subtree into a 3D mesh material and a `Popup` its own onto another surface, over which an `OverPopups` draws
-/// its own again. A `MeshMotion` and a `DecorationMotion` are held tick by tick to a full frame by `track_damage_readback.rs`,
+/// by `mesh_gradient_readback.rs`, a `LineMesh` to the distance of each pixel from its lines by
+/// `line_mesh_readback.rs`, an `AreaMesh` to where each pixel lies by `area_mesh_readback.rs`, and a `MeshSurface` diverts its subtree into a 3D mesh material and a `Popup` its own onto another surface, over which an `OverPopups` draws
+/// its own again. A `MeshMotion` and a `PictureMotion` are held tick by tick to a full frame by `track_damage_readback.rs`,
 /// and a `Crossing` pixel by pixel to the poses of its planes by the root package's
 /// `crossing_planes_readback.rs`.
-const UNCOVERED_DRAW_OPS: &[&str] = &["Texture", "NativeView", "Border", "MeshGradient"];
+const UNCOVERED_DRAW_OPS: &[&str] = &[
+    "Texture",
+    "NativeView",
+    "Border",
+    "MeshGradient",
+    "LineMesh",
+    "AreaMesh",
+];
 const UNCOVERED_LAYERS: &[&str] = &[
     "MeshSurface",
     "Popup",
     "OverPopups",
     "MeshMotion",
-    "DecorationMotion",
+    "PictureMotion",
     "Crossing",
 ];
 

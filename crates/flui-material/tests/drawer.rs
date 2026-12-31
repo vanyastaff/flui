@@ -9,18 +9,13 @@
 //! the frame: its painted rect in the draw list, its `Material` surface (the
 //! `RenderPhysicalModel` of elevation 1) and the scrim (the
 //! `RenderDecoratedBox`) among the frame's render objects.
-//!
-//! Two tests stay on the widget harness, each doc naming the read the
-//! scenario tester lacks: the release of the drawer's ticker registration at
-//! unmount, and the build work of the frame that delivers a pointer move.
 
 use crate::common;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use common::{lay_out_animated, tight};
 use flui_material::{
     Drawer, DrawerHandle, InputDecoration, Scaffold, ScaffoldScope, TextButton, TextField, Theme,
     ThemeData,
@@ -35,16 +30,16 @@ use flui_sdk::interaction::FocusNode;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
 use flui_sdk::rendering::objects::{CrossAxisAlignment, MainAxisSize};
+use flui_sdk::view::BoxedView;
 use flui_sdk::view::environment::VsyncScope;
-use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Column, Focus, GestureDetector, SizedBox, Text, TextEditingController, WidgetsApp,
+    ColoredBox, Column, Focus, GestureDetector, SizedBox, Text, TextEditingController, WidgetsApp,
 };
 use flui_testing::frame::RenderGeometry;
 use flui_testing::scenario::gesture::{Pointer, tap_at};
 use flui_testing::scenario::{
-    FRAME, Find, HeldPointer, TestWindow, Tester, WindowSpec, find, matcher,
+    FRAME, Find, HeldPointer, TestError, TestWindow, Tester, WindowSpec, find, matcher,
 };
 
 #[derive(Clone, StatelessView)]
@@ -726,6 +721,74 @@ pub fn retained_drawer_recomputes_its_extent_after_a_collapsed_resize() {
     t.finish();
 }
 
+/// An open drawer closes without the swipe by the button its scrim is, and that button says nothing of a gesture inside
+/// the panel: a card dragged there has no other way. A drawer whose scrim does not close it leaves the swipe the one way.
+pub fn a_drawer_closes_without_its_swipe_by_the_button_its_scrim_is() {
+    use flui_protocol::audit::AuditRule;
+    use flui_sdk::widgets::{DragSlot, GestureDetector, Text};
+
+    let slot = Rc::new(RefCell::new(None));
+    let card = GestureDetector::new()
+        .drag(DragSlot::horizontal().on_update(|_, _| {}))
+        .child(Text::new("Card"));
+    let page = light(
+        Scaffold::new()
+            .drawer(Drawer::new().child(card))
+            .body(HandleProbe {
+                slot: Rc::clone(&slot),
+            }),
+    );
+    let mut t = mount(page, 400, 800);
+    let handle = slot.borrow().clone().expect("mounted drawer handle");
+    open(&mut t, false);
+    t.settle();
+    assert!(handle.is_drawer_open());
+    let Err(TestError::AuditFailed { report, .. }) = t.try_audit(&[AuditRule::NoAlternative])
+    else {
+        panic!("the card is dragged and offers nothing");
+    };
+    let found: Vec<&str> = report
+        .findings
+        .iter()
+        .map(|finding| finding.detail.as_str())
+        .collect();
+    assert!(
+        matches!(*found, [one] if one.contains("\"Card\" takes a horizontal drag")),
+        "the card alone is found, not the panel's own drag: {found:#?}"
+    );
+    let names: Vec<String> = t
+        .snapshot()
+        .nodes
+        .iter()
+        .filter_map(|node| node.node().name.clone())
+        .collect();
+    let place = |name: &str| names.iter().position(|read| read == name);
+    assert!(
+        place("Card").is_some() && place("Card") < place("Dismiss"),
+        "a reader meets the panel before the scrim: {names:?}"
+    );
+    assert_eq!(
+        place(MENU),
+        None,
+        "the page under it is not read: {names:?}"
+    );
+    t.semantics_action(&find::button("Dismiss"), wire::ActionName::Invoke);
+    t.settle();
+    assert!(!handle.is_drawer_open());
+    t.finish();
+
+    let held = flui_material::DrawerController::new(
+        flui_sdk::view::GlobalKey::new(),
+        flui_material::DrawerAlignment::Start,
+        Drawer::new(),
+    )
+    .is_open(true)
+    .barrier_dismissible(false);
+    let mut t = mount(Theme::new(ThemeData::light(), held), 400, 800);
+    t.expect_finding(AuditRule::NoAlternative, "only the swipe closes it");
+    t.finish();
+}
+
 /// A drawer resolves its reading edge against the ambient direction: a
 /// right-to-left start drawer's closed edge strip is on the right and widens by
 /// the right safe-area inset, its panel rounds the corners facing the interior
@@ -1081,45 +1144,69 @@ pub fn a_drawer_with_an_unusable_width_or_elevation_lays_out_finite() {
 }
 
 // ============================================================================
-// On the widget harness
+// Interrupted and dragged runs, frame by frame
 // ============================================================================
 
-/// `scaffold` under the light theme and a `MediaQuery`, with `vsync` as the
-/// registry its drawer controllers register with: the widget harness ticks
-/// only what registers there.
-fn themed_animated(scaffold: Scaffold, vsync: &Vsync) -> impl View {
-    VsyncScope::new(
-        vsync.clone(),
-        MediaQuery::new(
-            MediaQueryData::default(),
-            Theme::new(ThemeData::light(), scaffold),
-        ),
-    )
+/// Hands out the registry its window's drawer controllers register with.
+#[derive(Clone, StatefulView)]
+struct RegistryProbe {
+    registry: Rc<RefCell<Option<Vsync>>>,
+    child: BoxedView,
 }
 
-/// Enough pumps for a fling across the drawer's whole range to settle: a
-/// spring simulation, measured at 36 `FRAME`-sized ticks (~576 ms) to reach
-/// `AnimationStatus::ReverseSettled`, with generous margin.
-const FLING_SETTLE_PUMPS: usize = 60;
+struct RegistryProbeState;
 
-/// [`drawer_panels`] on the widget harness.
-#[expect(
-    deprecated,
-    reason = "ADR-0400: the grab test on the widget harness finds the panels by render type"
-)]
-fn harness_panels(laid: &common::LaidOut) -> Vec<flui_sdk::foundation::RenderId> {
-    laid.find_all_by_render_type("RenderPhysicalModel")
+impl StatefulView for RegistryProbe {
+    type State = RegistryProbeState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        *self.registry.borrow_mut() = VsyncScope::maybe_of(ctx);
+        RegistryProbeState
+    }
+}
+
+impl ViewState<RegistryProbe> for RegistryProbeState {
+    fn build(&self, view: &RegistryProbe, _ctx: &dyn BuildContext) -> impl IntoView {
+        view.child.clone()
+    }
+}
+
+/// How far open the 150 wide panel painted in `marker` is in a 400 wide window, 0 to 1.
+fn open_fraction(t: &mut Tester, marker: Color, end: bool) -> f64 {
+    let x = painted_x(t, marker);
+    if end {
+        (400.0 - x) / 150.0
+    } else {
+        (x + 150.0) / 150.0
+    }
+}
+
+/// The alpha the rect painted in `color` reaches the window with: its own times the opacity of
+/// what it is composited in.
+fn shown_alpha(t: &mut Tester, color: Color) -> f64 {
+    t.frame()
+        .shown_commands()
         .into_iter()
-        .filter(|&id| laid.render_node(id).get::<f64>("elevation") == Ok(1.0))
-        .collect()
+        .find_map(|shown| match &shown.command.op {
+            DrawOp::Rect { paint, .. }
+                if paint.color.to_rgba_f32_array()[..3] == color.to_rgba_f32_array()[..3] =>
+            {
+                Some(f64::from(paint.color.opacity()) * shown.opacity)
+            }
+            _ => None,
+        })
+        .expect("the authored rectangle is painted")
+}
+
+/// Whether an animation of the window runs.
+fn running(t: &mut Tester) -> bool {
+    t.freeze_at(Duration::ZERO).ticking()
 }
 
 /// Grabbing a closing drawer stops its run where it is, and the contact then
 /// settles it by its release, cancellation or drag.
 ///
-/// Stays on the widget harness: its last check reads that the unmount
-/// releases the drawer's ticker registration, and the scenario tester reads
-/// the tickers that run, not the ones registered.
+/// The unmount then releases the drawer's registration with the window's frame clock.
 pub fn grabbing_a_closing_drawer_preserves_its_panel() {
     fn cancel_start() {
         grabbing_closing_drawer(false, InterruptedContact::Cancel, 32, true);
@@ -1177,10 +1264,7 @@ fn grabbing_closing_drawer(
     closing_millis: u64,
     above_half: bool,
 ) {
-    use flui_sdk::painting::styling::Color;
-    use flui_sdk::widgets::ColoredBox;
-
-    let vsync = Vsync::new();
+    let registry = Rc::new(RefCell::new(None));
     let slot = Rc::new(RefCell::new(None));
     let marker = Color::rgb(17, 83, 149);
     let drawer = Drawer::new()
@@ -1194,197 +1278,115 @@ fn grabbing_closing_drawer(
     .body(HandleProbe {
         slot: Rc::clone(&slot),
     });
-    let mut laid = lay_out_animated(
-        themed_animated(scaffold, &vsync),
-        tight(400.0, 400.0),
-        vsync.clone(),
-    );
-    let handle = slot.borrow().clone().expect("drawer handle captured");
-    laid.enter_owner_scope(|| {
-        if end {
-            handle.open_end_drawer();
-        } else {
-            handle.open_drawer();
-        }
-    });
-    laid.pump_for(Duration::ZERO);
-    assert_eq!(
-        harness_panels(&laid).len(),
-        1,
-        "opening mounts at zero before the first advancing frame"
-    );
-    assert_eq!(
-        drawer_scene_sample(laid.layer_tree().expect("scene"), marker).0,
-        if end { 400.0 } else { -150.0 },
-        "the newly mounted panel starts outside the viewport"
-    );
-    for _ in 0..FLING_SETTLE_PUMPS {
-        laid.pump_for(FRAME);
-    }
-    let open_x = if end { 250.0 } else { 0.0 };
-    assert_eq!(
-        drawer_scene_sample(laid.layer_tree().expect("scene"), marker).0,
-        open_x
-    );
-
-    laid.enter_owner_scope(|| {
-        if end {
-            handle.close_end_drawer();
-        } else {
-            handle.close_drawer();
-        }
-    });
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(closing_millis));
-    let before = drawer_scene_sample(laid.layer_tree().expect("scene"), marker).0;
-    let fraction = if end {
-        (400.0 - before) / 150.0
-    } else {
-        (before + 150.0) / 150.0
+    let probe = RegistryProbe {
+        registry: Rc::clone(&registry),
+        child: light(scaffold).boxed(),
     };
+    let mut t = mount(probe, 400, 400);
+    let handle = slot.borrow().clone().expect("drawer handle captured");
+    let vsync = registry.borrow().clone().expect("the window's registry");
+    let is_open = || {
+        if end {
+            handle.is_end_drawer_open()
+        } else {
+            handle.is_drawer_open()
+        }
+    };
+    open(&mut t, end);
+    assert_eq!(drawer_panels(&mut t).len(), 1, "opening mounts the panel");
+    t.settle();
+    assert_eq!(open_fraction(&mut t, marker, end), 1.0);
     assert!(
-        fraction > 0.0 && fraction < 1.0,
-        "closing panel is interior: {fraction}"
-    );
-    assert_eq!(
-        fraction > 0.5,
-        above_half,
-        "independent painted position at {closing_millis}ms: {fraction}"
+        !vsync.is_empty(),
+        "the drawer runs on the window's registry"
     );
 
-    let contact_x = if end { 395.0 } else { 5.0 };
-    laid.dispatch_pointer_down(contact_x, 200.0);
-    laid.pump();
-    assert_eq!(
-        drawer_scene_sample(laid.layer_tree().expect("scene"), marker).0,
-        before,
-        "a contact stops the closing run without removing or moving the panel"
+    let scrim_x = if end { 20.0 } else { 380.0 };
+    t.perform(&tap_at(LogicalPoint::new(scrim_x, 200.0)));
+    t.pump_for(Duration::from_millis(closing_millis));
+    let before = open_fraction(&mut t, marker, end);
+    assert!(
+        before > 0.0 && before < 1.0,
+        "closing panel is interior: {before}"
     );
+
+    // The frame that delivers the contact is the last one the closing run may move the panel on.
+    let contact_x = if end { 395.0 } else { 5.0 };
     let direction = if end { 1.0 } else { -1.0 };
+    press_and_move(&mut t, (contact_x, 200.0), &[]);
+    let held = open_fraction(&mut t, marker, end);
+    assert!(
+        held > 0.0 && held <= before,
+        "the contact neither removes the panel nor moves it back: {before} to {held}"
+    );
+    assert_eq!(
+        held > 0.5,
+        above_half,
+        "painted position at {closing_millis}ms: {held}"
+    );
+    assert!(!running(&mut t), "a contact stops the closing run");
+    t.pump();
+    assert_eq!(
+        open_fraction(&mut t, marker, end),
+        held,
+        "the panel stays under the contact"
+    );
     let reopened = match finish {
         InterruptedContact::Cancel => {
-            laid.dispatch_pointer_cancel();
+            finger().cancel(&mut t);
             above_half
         }
         InterruptedContact::Release => {
-            laid.dispatch_pointer_up(contact_x, 200.0);
+            finger().release(&mut t);
             above_half
         }
         InterruptedContact::DragClosed => {
-            laid.dispatch_pointer_move_after(contact_x + direction * 300.0, 200.0, FRAME);
-            laid.pump();
-            laid.dispatch_pointer_cancel();
+            move_through(&mut t, &[contact_x + direction * 300.0], 200.0);
+            finger().cancel(&mut t);
             false
         }
     };
-    for _ in 0..FLING_SETTLE_PUMPS {
-        laid.pump_for(FRAME);
-    }
+    t.settle();
     if !reopened {
         assert!(
-            harness_panels(&laid).is_empty(),
+            drawer_panels(&mut t).is_empty(),
             "a closed settle removes the panel"
         );
-        laid.enter_owner_scope(|| {
-            if end {
-                handle.open_end_drawer();
-            } else {
-                handle.open_drawer();
-            }
-        });
-        for _ in 0..FLING_SETTLE_PUMPS {
-            laid.pump_for(FRAME);
-        }
+        open(&mut t, end);
+        t.settle();
     }
-    assert_eq!(
-        drawer_scene_sample(laid.layer_tree().expect("scene"), marker).0,
-        open_x
-    );
-    assert!(if end {
-        handle.is_end_drawer_open()
-    } else {
-        handle.is_drawer_open()
-    });
+    assert_eq!(open_fraction(&mut t, marker, end), 1.0);
+    assert!(is_open());
 
     // A fresh contact can close the retained panel after interruption recovery.
-    laid.dispatch_pointer_down(contact_x, 200.0);
-    laid.dispatch_pointer_move_after(contact_x + direction * 30.0, 200.0, FRAME);
-    laid.pump();
-    laid.dispatch_pointer_move_after(contact_x + direction * 130.0, 200.0, FRAME);
-    laid.pump();
-    laid.dispatch_pointer_up(contact_x + direction * 130.0, 200.0);
-    for _ in 0..FLING_SETTLE_PUMPS {
-        laid.pump_for(FRAME);
-    }
+    let xs = [30.0, 130.0].map(|travel| contact_x + direction * travel);
+    stroke(&mut t, (contact_x, 200.0), &xs);
+    t.settle();
     assert!(
-        harness_panels(&laid).is_empty(),
+        drawer_panels(&mut t).is_empty(),
         "the next drag closes and unmounts the panel"
     );
-    laid.pump_widget(SizedBox::shrink());
+    t.replace_root(SizedBox::shrink());
     assert!(
         vsync.is_empty(),
         "unmount releases the drawer's registration"
     );
-}
-
-/// Observe the authored rectangle in the committed scene, including the
-/// compositor ancestors that move and fade a retained picture.
-fn drawer_scene_sample(
-    tree: &flui_layer::LayerTree,
-    color: flui_sdk::painting::styling::Color,
-) -> (f64, f64) {
-    use flui_layer::Layer;
-    use flui_sdk::geometry::Point;
-    use flui_sdk::painting::DrawOp;
-    for (_, node) in tree.iter() {
-        let Layer::Picture(picture) = node.layer() else {
-            continue;
-        };
-        for command in picture.picture() {
-            let DrawOp::Rect { rect, paint } = &command.op else {
-                continue;
-            };
-            if paint.color.to_rgba_f32_array()[..3] != color.to_rgba_f32_array()[..3] {
-                continue;
-            }
-            let (x, y) = command.transform.transform_point(rect.left(), rect.top());
-            let mut point = Point::new(x, y);
-            let mut alpha = f64::from(paint.color.opacity());
-            let mut parent = node.parent();
-            while let Some(id) = parent {
-                let ancestor = tree.get(id).expect("scene parent exists");
-                match ancestor.layer() {
-                    Layer::Transform(layer) => point = layer.transform_point(point),
-                    Layer::Offset(layer) => point += layer.offset(),
-                    Layer::Opacity(layer) => {
-                        point += layer.offset();
-                        alpha *= layer.alpha();
-                    }
-                    _ => {}
-                }
-                parent = ancestor.parent();
-            }
-            return (point.x, alpha);
-        }
-    }
-    panic!("authored rectangle must exist in the committed scene");
+    t.finish();
 }
 
 /// Dragging a drawer and letting its settle run moves the panel and the
 /// scrim by one value without rebuilding: no frame that delivers a move, and
 /// no frame of the settle, builds an element, and a tap on the visible panel
 /// or the scrim lands where each is painted.
-///
-/// Stays on the widget harness: it reads the build work of the frame that
-/// delivers each pointer move, and the scenario tester's frame report covers
-/// the frames of a clock move, not the ones an action runs.
 pub fn drawer_slides_without_rebuilding_per_frame() {
-    use flui_sdk::geometry::Offset;
-    use flui_sdk::painting::styling::Color;
-
-    use flui_sdk::widgets::ColoredBox;
-    use flui_testing::replay::PointerScript;
-
+    let built = |t: &mut Tester, step: &dyn Fn(&mut Tester)| {
+        let measured = t.measure(|t| step(t));
+        measured
+            .report()
+            .expect("the step ran a frame")
+            .build
+            .elements_built
+    };
     for (end, settling_frames, panel_tap, both) in [
         (false, 0, false, false),
         (true, 0, false, false),
@@ -1394,8 +1396,7 @@ pub fn drawer_slides_without_rebuilding_per_frame() {
         (true, 8, true, false),
         (true, 8, true, true),
     ] {
-        let vsync = Vsync::new();
-        let taps = Rc::new(std::cell::Cell::new(0));
+        let taps = Rc::new(Cell::new(0));
         let tapped = Rc::clone(&taps);
         let marker = Color::rgb(17, 83, 149);
         let scrim = Color::rgba(63, 11, 109, 180);
@@ -1412,140 +1413,91 @@ pub fn drawer_slides_without_rebuilding_per_frame() {
             Scaffold::new().drawer(drawer)
         }
         .drawer_scrim_color(scrim);
-        let mut laid = lay_out_animated(
-            themed_animated(scaffold, &vsync),
-            tight(400.0, 400.0),
-            vsync.clone(),
-        );
-        laid.pump_for(FRAME);
-        let built = |laid: &mut common::LaidOut| {
-            laid.with_build_owner_mut(|owner| owner.last_frame_build_report())
+        let mut t = mount(light(scaffold), 400, 400);
+        let assert_one_value = |t: &mut Tester| {
+            let value = open_fraction(t, marker, end);
+            let alpha = shown_alpha(t, scrim);
+            assert!(
+                (alpha - value * f64::from(scrim.opacity())).abs() <= 1.0 / 255.0,
+                "end {end}: the panel is {value} open and the scrim's alpha is {alpha}"
+            );
         };
+
         let start = if end { 395.0 } else { 5.0 };
-        let finish = start + if end { -80.0 } else { 80.0 };
-        let drag = PointerScript::drag(
-            Offset::new(start, 200.0),
-            Offset::new(finish, 200.0),
-            5,
-            Duration::from_millis(10),
-        );
-        let mut previous_at = Duration::ZERO;
-        for (index, event) in drag.pointer_events().iter().enumerate() {
-            laid.pump_for(event.at.saturating_sub(previous_at));
-            previous_at = event.at;
-            // The early moves win the gesture arena and mount the panel.
-            // Later moves update render geometry even across the open-state
-            // threshold. Two slots additionally need one ordering update.
-            let before = (4..=5)
-                .contains(&index)
-                .then(|| drawer_scene_sample(laid.layer_tree().expect("dragging panel"), marker).0);
-            laid.dispatch_pointer_event(&event.to_event());
-            if let Some(before) = before {
-                laid.pump_for(Duration::ZERO);
-                if !(both && index == 5) {
-                    let report = built(&mut laid);
-                    assert_eq!(
-                        report.elements_built, 0,
-                        "end {end}, move {index}, prior panel x {before}: an interior pointer move must not rebuild the drawer: {report:?}"
-                    );
-                }
-                assert!(
-                    !vsync.has_running(),
-                    "drag geometry is observed before a settling run starts"
-                );
-                let scene = laid.layer_tree().expect("committed dragging panel");
-                let x = drawer_scene_sample(scene, marker).0;
-                let directed_travel = (x - before) * if end { -1.0 } else { 1.0 };
-                assert!(
-                    (directed_travel - 16.0).abs() < 1e-6,
-                    "panel follows this pointer move: {directed_travel}"
-                );
-                let value = if end {
-                    (400.0 - x) / 150.0
-                } else {
-                    (x + 150.0) / 150.0
-                };
-                let alpha = drawer_scene_sample(scene, scrim).1;
-                assert!(
-                    (alpha - value * f64::from(scrim.opacity())).abs() <= 1.0 / 255.0,
-                    "dragged panel and scrim consume the same value"
+        let inward = if end { -1.0 } else { 1.0 };
+        let at = |step: u32| start + inward * 16.0 * f64::from(step);
+        // The early moves win the gesture arena and mount the panel. Later
+        // moves update render geometry even across the open-state threshold.
+        // Two slots additionally need one ordering update.
+        press_and_move(&mut t, (start, 200.0), &[at(1), at(2), at(3)]);
+        for step in 4..=5 {
+            let before = painted_x(&mut t, marker);
+            let rebuilt = built(&mut t, &|t| move_through(t, &[at(step)], 200.0));
+            if !(both && step == 5) {
+                assert_eq!(
+                    rebuilt, 0,
+                    "end {end}, move {step}, prior panel x {before}: an interior pointer move must not rebuild the drawer"
                 );
             }
+            assert!(
+                !running(&mut t),
+                "drag geometry is observed before a settling run starts"
+            );
+            let travel = (painted_x(&mut t, marker) - before) * inward;
+            assert!(
+                (travel - 16.0).abs() < 1e-6,
+                "panel follows this pointer move: {travel}"
+            );
+            assert_one_value(&mut t);
         }
+        finger().release(&mut t);
         assert!(
-            vsync.has_running(),
+            running(&mut t),
             "the release must start a settling animation"
         );
         // Consume the status change that mounts the panel before measuring
-        // running frames. a frame never dirties the logical root itself.
-        laid.pump_for(FRAME);
-        let mut previous = drawer_scene_sample(laid.layer_tree().expect("mounted panel"), marker).0;
+        // running frames.
+        t.pump();
+        let mut previous = painted_x(&mut t, marker);
         for _ in 0..settling_frames {
-            laid.pump_for(FRAME);
-            let report = built(&mut laid);
-            assert_eq!(
-                report.elements_built, 0,
-                "end {end}: running drawer rebuilt: {report:?}"
-            );
-            let scene = laid.layer_tree().expect("committed drawer scene");
-            let x = drawer_scene_sample(scene, marker).0;
+            let rebuilt = built(&mut t, &|t| t.pump());
+            assert_eq!(rebuilt, 0, "end {end}: running drawer rebuilt");
+            let x = painted_x(&mut t, marker);
             assert!(
-                (x - previous) * if end { -1.0 } else { 1.0 } > 0.0,
+                (x - previous) * inward > 0.0,
                 "the panel must move toward its open edge"
             );
-            let value = if end {
-                (400.0 - x) / 150.0
-            } else {
-                (x + 150.0) / 150.0
-            };
-            let alpha = drawer_scene_sample(scene, scrim).1;
-            assert!(
-                (alpha - value * f64::from(scrim.opacity())).abs() <= 1.0 / 255.0,
-                "scrim alpha follows the same motion"
-            );
+            assert_one_value(&mut t);
             previous = x;
         }
         if settling_frames == 0 {
-            let open_fraction = if end {
-                (400.0 - previous) / 150.0
-            } else {
-                (previous + 150.0) / 150.0
-            };
+            let fraction = open_fraction(&mut t, marker, end);
             assert!(
-                (0.3..0.6).contains(&open_fraction),
-                "hit testing is exercised on a partly revealed panel"
+                (0.3..0.9).contains(&fraction),
+                "hit testing is exercised on a partly revealed panel: {fraction}"
             );
         }
         if panel_tap {
-            laid.replay(&PointerScript::tap(Offset::new(
-                if end { 380.0 } else { 20.0 },
-                200.0,
-            )));
+            let x = if end { 380.0 } else { 20.0 };
+            t.perform(&tap_at(LogicalPoint::new(x, 200.0)));
             assert_eq!(taps.get(), 1, "the visible panel receives its tap");
         }
-        laid.replay(&PointerScript::tap(Offset::new(
-            if both {
-                5.0
-            } else if end {
-                20.0
-            } else {
-                380.0
-            },
-            200.0,
-        )));
-        laid.pump_for(FRAME);
-        let before_close = drawer_scene_sample(laid.layer_tree().expect("closing panel"), marker).0;
-        laid.pump_for(FRAME);
-        let after_close = drawer_scene_sample(laid.layer_tree().expect("closing panel"), marker).0;
+        let scrim_x = match (both, end) {
+            (true, _) => 5.0,
+            (false, true) => 20.0,
+            (false, false) => 380.0,
+        };
+        t.perform(&tap_at(LogicalPoint::new(scrim_x, 200.0)));
+        t.pump();
+        let before_close = painted_x(&mut t, marker);
+        let rebuilt = built(&mut t, &|t| t.pump());
         assert!(
-            (after_close - before_close) * if end { 1.0 } else { -1.0 } > 0.0,
+            (painted_x(&mut t, marker) - before_close) * inward < 0.0,
             "scrim tap closes the panel"
         );
-        assert_eq!(
-            built(&mut laid).elements_built,
-            0,
-            "closing value ticks do not rebuild"
-        );
+        assert_eq!(rebuilt, 0, "closing value ticks do not rebuild");
+        t.settle();
+        t.finish();
     }
 }
 

@@ -7,7 +7,7 @@ use flui_layer::TrackTime;
 use flui_rendering::{
     RenderUpdateImpact,
     context::PaintContext,
-    delegates::{CustomPaintContext, CustomPainter},
+    delegates::{CustomPaintContext, CustomPainter, PainterLanguage},
     layout::{RenderConfig, Sampling, Watches},
     pipeline::LocalRenderInvalidationHandle,
 };
@@ -91,9 +91,13 @@ impl PainterPlace {
         self.part.as_ref().map(|part| &part.painter)
     }
 
-    pub(crate) fn paint<A: Arity>(&self, ctx: &mut PaintContext<'_, A>) {
+    pub(crate) fn paint<A: Arity>(
+        &self,
+        ctx: &mut PaintContext<'_, A>,
+        language: &PainterLanguage,
+    ) {
         if let Some(part) = &self.part {
-            CustomPaintContext::paint_with(ctx, part.painter.as_ref(), self.settled);
+            CustomPaintContext::paint_with(ctx, part.painter.as_ref(), self.settled, language);
         }
     }
 
@@ -108,6 +112,7 @@ impl PainterPlace {
 
 impl RenderConfig for PainterPlace {
     type Recall = ();
+    type Left = ();
 
     /// Takes over the painter of `next`, and stops listening to the one it replaces. A comparison
     /// that panics leaves both as they are.

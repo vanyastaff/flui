@@ -25,6 +25,7 @@ use flui_interaction::drag::{
     AllowedActions, DragAndDrop, DragItem, DragObserver, DragOutcome, DragPoint, DragReach,
     DragSession, DragStage, DragTrigger, MoveOutcome,
 };
+use flui_interaction::gesture::PointerGestures;
 use flui_interaction::gesture::SequencedBranch;
 use flui_interaction::{
     events::PointerEvent,
@@ -164,6 +165,8 @@ pub struct Draggable {
     axis: MultiDragAxis,
     reach: Option<DragReach>,
     frame: Option<FeedbackFrame>,
+    /// What it tells an audit in place of all it takes.
+    told_gestures: PointerGestures,
     #[view(site)]
     site: CreationSite,
 }
@@ -212,6 +215,7 @@ impl Draggable {
             axis: MultiDragAxis::Free,
             reach: None,
             frame: None,
+            told_gestures: PointerGestures::ALL,
             site: CreationSite::here(),
         })
     }
@@ -235,6 +239,7 @@ impl Draggable {
             axis: MultiDragAxis::Free,
             reach: None,
             frame: None,
+            told_gestures: PointerGestures::ALL,
             site: CreationSite::here(),
         }
     }
@@ -264,6 +269,12 @@ impl Draggable {
     /// was when the drag ended: see [`FeedbackFrame`].
     pub(crate) fn feedback_frame(mut self, frame: FeedbackFrame) -> Self {
         self.frame = Some(frame);
+        self
+    }
+
+    /// Answer an audit as `told` says, while the drag may have nothing to do.
+    pub(crate) fn told_gestures(mut self, told: PointerGestures) -> Self {
+        self.told_gestures = told;
         self
     }
 
@@ -969,7 +980,9 @@ impl DraggableState {
         let built_for = BuiltFor {
             policy,
             trigger,
-            enclosing_hold: self.enclosing_hold.clone(),
+            // A drag that starts at once hands nothing over.
+            enclosing_hold: (self.enclosing_hold.clone())
+                .filter(|_| trigger == DragTrigger::LongPress),
             own_menu: self.own_menu,
             devices: self.devices,
             axis: self.axis,
@@ -1081,7 +1094,7 @@ impl ViewState<Draggable> for DraggableState {
     }
 
     /// Re-acquires the capabilities and the overlay, and replaces the
-    /// recognizers when the arena, the gesture policy or an enclosing menu's
+    /// recognizers when the arena, the gesture policy or, for a long press, an enclosing menu's
     /// hold changed (ADR-0208).
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
         self.acquire(ctx);
@@ -1142,6 +1155,7 @@ impl ViewState<Draggable> for DraggableState {
                 let source = Rc::downgrade(&self.source);
                 move |_ctx, dispatch| forget_contact(&source, dispatch.local)
             })
+            .told_gestures(view.told_gestures)
             .recognizer(&self.drag_attachment);
         if view.trigger == DragTrigger::LongPress {
             listener = listener.recognizer(&self.hold_attachment);

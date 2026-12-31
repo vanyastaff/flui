@@ -60,7 +60,7 @@ pub fn layout(owner: &PipelineOwner) -> String {
 }
 
 /// The `Semantics` record: each node of the semantics tree the pipeline assembled, from its
-/// root, a line a node, indented by its depth: its role, its names, the states it declares, the
+/// root, a line a node, indented by its depth: everything its configuration publishes, the
 /// actions it offers, its rect and its transform, as `flui_semantics` describes a node. `None`
 /// when the pipeline keeps no semantics, which is not an empty tree.
 #[must_use]
@@ -255,7 +255,7 @@ fn write_spatial(record: &mut Record<'_>, depth: usize, spatial: &SpatialPlaceme
                     depth,
                     format_args!(
                         "mesh {:016x} {:?} base_color: {:?} metallic: {} roughness: {} emissive: {:?} \
-                         normal_scale: {} occlusion: {} {:?} double_sided: {} surface_size: {:?}",
+                         normal_scale: {} occlusion: {} {:?} wrap: {:?} pixelated: {} second_maps: {:?} unlit: {} double_sided: {} surface_size: {:?}",
                         instance.mesh.content_hash(),
                         instance.transform,
                         material.base_color,
@@ -265,6 +265,10 @@ fn write_spatial(record: &mut Record<'_>, depth: usize, spatial: &SpatialPlaceme
                         material.normal_scale,
                         material.occlusion_strength,
                         material.alpha_mode,
+                        material.wrap,
+                        material.pixelated,
+                        material.second_maps,
+                        material.unlit,
                         material.double_sided,
                         material.surface_size
                     ),

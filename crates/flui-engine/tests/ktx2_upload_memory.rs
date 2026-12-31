@@ -139,6 +139,11 @@ fn peak_of_recording(image: Image) -> u64 {
 ///
 /// Red-check: decode every level into a `Vec` in `TextureCache::upload_ktx2_texture` before
 /// the first write, and the peak passes the allowance.
+/// ```diff
+/// src/resources/texture_cache.rs
+///  let first = self.decode_ktx2_level(ktx2, skipped)?;
+/// +        let _later: Vec<_> = (1..levels.len()).map(|mip| self.decode_ktx2_level(ktx2, skipped + mip)).collect();
+/// ```
 #[test]
 fn a_decoding_upload_holds_one_decoded_level_at_a_time() {
     assert!(CountingAllocator::is_installed());

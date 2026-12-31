@@ -35,6 +35,9 @@ gesture at a time (ADR-0410).
 `Tester::set_value` ask an element for an action by name, as assistive technology does, with no
 pointer and no key, and `Tester::audit` (`Settled::audit` on a settled frame) judges the frame
 shown by the rules of `audit.screen` it names: a finding, or a rule that did not run, fails it.
+`Tester::audit_text_scale(&[1.5, 2.0])` lays the window out at each scale and judges it there, each defect told once with the
+smallest scale that shows it, or with none where a smaller one was not judged whole, and `Tester::emulate` shows the window as for a user with larger text, a dark
+appearance, less motion or high contrast (ADR-0605).
 `Tester::mount_in` takes a
 `TestWindow` built to a `scenario::WindowSpec` (size, scale, platform convention, safe area;
 `WindowSpec::phone()` and `desktop()` are documented screens), and a view laid out under other
@@ -339,7 +342,9 @@ process a test started. A process a test leaves behind keeps the desktop and run
 Task Manager's Details tab lists it under the test binary's name, and ending it frees the desktop.
 A window there is never shown and no mouse or keyboard reaches it, while activation, focus,
 messages, hooks, DPI, the monitors, DWM, DXGI presentation, OLE's drop targets and the text
-services work as on the user's desktop. No window there is in the foreground: the system moves
+services work as on the user's desktop. No window there is in the foreground, and
+`SetForegroundWindow` is refused though nobody holds it, so a case about a granted foreground runs
+on the input desktop (`windows_foreground::`). The system moves
 the activation among a process's shown windows when one of them enters a modal loop, so a case
 that counts what ran during an idle modal loop runs in a process with no other shown window
 (`windows_window_commands::native_idle_modal_loops`). A window the activation moves to goes
@@ -366,7 +371,7 @@ and returns, which nextest reports as a pass; `FLUI_REQUIRE_INPUT_DESKTOP=1` mak
 
 | Case | Needs |
 |------|-------|
-| `windows_foreground::an_activation_takes_the_foreground_only_when_it_is_handed_over`, `windows_foreground::a_window_asks_for_attention_from_behind_alone` | the foreground lock between two processes, the shell's flash notice, `SendInput` |
+| `windows_foreground::an_activation_takes_the_foreground_only_when_it_is_handed_over`, `windows_foreground::a_minimized_window_comes_out_once_the_foreground_is_handed_over`, `windows_foreground::a_window_asks_for_attention_from_behind_alone` | the foreground lock between two processes, the shell's flash notice, `SendInput` |
 | the contract rows in `NEED_THE_INPUT_DESKTOP` (`crates/flui-native/tests/contract.rs`) | a window brought to the foreground, then injected touch, pen, mouse or wheel input and the cursor |
 | `a_drag_into_a_window_of_this_process_drops_through_the_loop`, a row of `drag::windows::tests::ole_drag_and_drop_on_real_windows` | the window OLE's `DoDragDrop` loop finds under the pointer: off the input desktop on Windows Server 2025 the loop enters no window under the posted move's position; on its input desktop the drop went through, the system pointer untouched, and on Windows 11 build 26300 it goes through on either desktop |
 | `windows_native_views::win32_a_visual_sets_the_cursor` | the cursor, whose place the system tells to no other desktop (`GetCursorPos`) |
@@ -726,14 +731,14 @@ places apart. A line `@@` starts another place of the same file, broken together
 guards that give one answer fall only together. A comment may hold several diffs, each tried alone.
 The diff of a test that only one system builds says which as it opens, ` ```diff windows ` (or `macos`,
 `linux`): a run elsewhere passes it over, and `weekly.yml` tries it there with `--of-this-system`.
-The function under the comment is a test, or a case that a test of the package runs from its table.
-A `Red-check:` in words alone is refused, but in the packages `IN_WORDS` of
-`tools/red-checks/tests/every_break.rs` lists: their comments are older than the diffs, and a package
-leaves the list with its last one. A break no single file holds is told without the word.
+The function under the comment is a test, a case that a test of the package runs from its table, or
+one that a test binary with a `main` of its own runs under the name of the function.
+A `Red-check:` in words alone is refused. A break that no single file holds, or that only a real
+graphics card shows, is told without the word.
 
 ```bash
 cargo run -p red-checks                      # each break; fails when a test does not notice its own
-cargo run -p red-checks -- flui-assets       # those whose package, file or function has this in its name
+cargo run -p red-checks -- flui-assets       # those whose package, file or function has this, or one of several, in its name
 cargo run -p red-checks -- --list            # name them and run none
 cargo run -p red-checks -- --part 2/3        # the second third of them
 cargo run -p red-checks -- --since main      # those the branch wrote or changed since it left main
@@ -743,9 +748,16 @@ cargo run -p red-checks -- --since main      # those the branch wrote or changed
 
 The breaks are applied in a worktree under `target/red-checks`, with a build directory of its own
 that stays for the next run, so the checkout is never broken. It holds the uncommitted changes of
-tracked files too. Each break builds, incrementally and unoptimized, only the binary that holds its
-test: about six seconds in a small crate, twenty in `flui-interaction`, whose tests build the crates
-over it. The `red-checks` jobs of `weekly.yml` share them all. A pull request runs `every_break_still_finds_its_code_and_its_test`
+tracked files too.
+
+The breaks of a package are built once: where a break stays inside the bodies of functions, the
+broken body stands beside the one that is there, and the environment variable `RED_CHECK` of a run says
+which is on. A test then costs its own time and a second of cargo-nextest's. The others are applied one
+at a time, each with a build of its own of about twenty seconds: a break of a shader, of a constant or a type,
+of a `const fn`, of a function that returns an `impl Trait` and of a macro crate, one that does not compile
+beside the others, and one that went unnoticed, which is judged once more alone before it is told.
+
+The `red-checks` jobs of `weekly.yml` share them all. A pull request runs `every_break_still_finds_its_code_and_its_test`
 alone, which builds nothing: code that moved away from a break fails it, and the same change writes
 what breaks the test now.
 
@@ -1308,6 +1320,8 @@ The constitution requires `///` doc comments on every public item and `//!` over
   refused line, and the step names the file.
 - **Property-based tests** use [`proptest`](https://docs.rs/proptest) for layout algorithms and geometric operations.
   Each says [where its cases have to get](#where-random-cases-have-to-get).
+  A strategy for a type of a crate is in its kit: `flui_rendering::testing::strategy` draws box constraints,
+  behind the feature `strategy`, so the kit alone links no `proptest`.
 - **No mocking frameworks.** Use trait-based test doubles. The headless host is the canonical test surface for platform-dependent code; its type (`HeadlessPlatform`), its window, its doubles (`FakeTextInput`, `FakeAccessibility`) and its `Headless*` controls are named at `flui_native::testing`, which `flui-native`'s `scripted` feature compiles and a crate whose tests drive it turns on in its dev-dependency.
 - **One window double.** A test that needs a window and not a host builds `flui_platform::testing::MockWindow` (the kit does not re-export it): standalone or over a host's window, with builders for what the test sets, recordings for what it reads back, an observer for code it runs at each call, and values it keeps that drop with the window. No test implements `PlatformWindow` itself; a test that needs something the double lacks adds a builder to it.
 
@@ -1327,7 +1341,7 @@ tests/benches/examples via a self dev-dependency; downstream crates opt in with
 | `flui-painting` | [crates/flui-painting/src/testing.rs](../crates/flui-painting/src/testing.rs) | `record`, `command_count`, `bounds` |
 | `flui-foundation` | [crates/flui-foundation/docs/TESTING.md](../crates/flui-foundation/docs/TESTING.md) | `inspect::{Inspect, SnapshotNode}` for structured assertions (no `testing` module) |
 | `flui-testing` | [crates/flui-testing/README.md](../crates/flui-testing/README.md) | `HeadlessHost` (`pump`, `run_script`), `replay::PointerScript`, `a11y::A11yQuery` — a **dev-dependency**, not a `testing` feature |
-| `flui-testing` (widgets) | [crates/flui-testing/ARCHITECTURE.md](../crates/flui-testing/ARCHITECTURE.md) | `scenario::Tester` for a new widget test; `widgets::{lay_out, LaidOut, settle_lazy}` and `widgets::harness::{mount, mount_with_ime}`, shared by `flui-widgets` / `flui-material` / `flui-cupertino`, for the cases the tester cannot reach yet |
+| `flui-testing` (widgets) | [crates/flui-testing/ARCHITECTURE.md](../crates/flui-testing/ARCHITECTURE.md) | `scenario::Tester` for a new widget test; `widgets::{lay_out, LaidOut, settle_lazy}` and `widgets::harness::{mount, mount_with_ime}` for the `flui-widgets` cases the tester cannot reach yet |
 
 | Crate | What it gives you |
 |-------|-------------------|
@@ -1393,7 +1407,10 @@ baseline. `tests/harness/frame_contracts.rs` holds each type's frame under two c
 geometry and the draw commands are finite and the frame after it is idle
 (`every_frame_is_finite_and_the_next_one_is_idle`), a layout depends on its constraints alone
 (`a_layout_depends_on_its_constraints_and_not_on_the_layouts_before_it`), and a hit names only
-boxes under the point (`a_hit_names_only_boxes_under_the_point`). A type a contract cannot hold of
+boxes under the point (`a_hit_names_only_boxes_under_the_point`). The predictions, the finite and idle
+frame and the layout by its constraints alone are asked again of each row under 256 constraints drawn at
+random (`any_constraints::each_row`), which names the smallest that break them; of a type that keeps a place,
+a scrolled viewport for one, the last asks the sizes alone. A type a contract cannot hold of
 is listed beside it with the reason. A new type's row in the table gives it all of them, and its
 hand-written rows hold what the type alone does.
 
@@ -1446,8 +1463,8 @@ let _ = host.pump(Duration::from_millis(16));
 
 `flui_testing::widgets::lay_out` and its `LaidOut` are the widget harness the tester replaces
 (ADR-0400 §1): it mounts the tree in a `HeadlessHost` and adds geometry probes, shared by
-`flui-widgets` (through its `tests/common/mod.rs` re-export), `flui-material` and
-`flui-cupertino`. A new test does not use it; an existing one stays on it only for a read or a verb
+`flui-widgets` (through its `tests/common/mod.rs` re-export) and `flui-testing`'s own tests.
+A new test does not use it; an existing one stays on it only for a read or a verb
 the tester lacks, which the gaps entry lists. Two behaviours of the harness to know before
 writing an assertion on it:
 
@@ -1562,11 +1579,17 @@ reproduces it: the same seed takes the same steps only while the application sta
 `Explore::audits` holds every screen the search comes by to the rules of `audit.screen` and tells each kind of
 defect once in `Exploration::defects`, with its element and the shortest way there. A defect is no failure of the
 application: it ends no search and `assert_clean` does not see it.
+`Explore::at_larger_text` has each different screen audited once more with its text at another size, as a person
+has it who set that in the system, by the rules a layout breaks as its text grows (`AuditRule::LAYOUT`). The step
+that sets the size stands in the way to such a defect, and in that to a panic it causes, so the way is replayed
+and shortened, and a test written of it, as of any other step. The search goes on with the text as it was.
+`flui check`, `flui drive explore` and `app_explore` ask for twice the size.
 
 `Explore::see_each_step` shows a caller the app as each run opens it and after every step the run goes
 on from, with the step's number, its window and whether the app was waited for, for what it measures
-or audits there: `flui check` asks the app after each such step what it cost and what is wrong with
-the screen ([Checking an app in one run](../crates/flui-cli/README.md#checking-an-app-in-one-run)).
+there: `flui check` asks the app after each such step what it cost. It shows the app once more where the search
+audited it, so that what the audit cost is no step's
+([Checking an app in one run](../crates/flui-cli/README.md#checking-an-app-in-one-run)).
 
 `Explore::repeating_for` looks for memory that stays: after the search it goes each way that led back
 to the same screen again and again and reads the app's heap after each round (`app.memory`).
@@ -1629,10 +1652,59 @@ new edit of `RouterHandle` is an `Edit` of the model, and a new rule of what sta
 `Branches`: which stack a tab keeps, which `go`, push or replacement brings it back or replaces it, and that
 a page kept out of sight is the one that was mounted, with no other left beside it.
 
+`crates/flui-widgets/tests/list_model.rs` does it for a mounted lazy list: one that measures its rows, one told their
+heights, two of them in one scroll view, one of even rows and a grid of one column, with sticky headers where the list
+has them, and reversed. The rows have their
+own heights and keys. Scrolls, rows put in, taken out, moved and resized, and a viewport that changes come one
+a frame. At rest the offset lies in its range, the rows in sight follow one another with no gap and reach the
+ends, a scroll moved them by what was asked, a header stood at the top until its section ended, and a row that stayed
+in sight kept its state.
+
+`crates/flui-widgets/tests/gesture_model.rs` holds three `GestureDetector`s, one in another, to what their
+callbacks promise. Two fingers and a mouse press, move, lift and are cancelled, with waits between them, while
+the slots of the detectors change and the detectors leave the tree and come back. Whatever a detector says
+began it says ended before the screen is still again, and a cleared slot is told nothing more. On the still
+screen a plain gesture (a tap, two quick ones, a hold, a stroke along an axis, a tap of two fingers, a pinch) is
+taken by the one detector the model names, but for a tap of two fingers over a double tap or a scale and a pinch
+over a drag, whose taker it leaves open. A new slot of the detector is a field of the model's `Slots`.
+
+`crates/flui-widgets/tests/field_model.rs` holds a mounted `EditableText` to a document that an input method, the
+keyboard, the application and the focus edit in turn. After each step the text store answers the model's text,
+selection and composition. The input method's copy, kept from its own edits and from what the observer is told, is
+that document, and the text the owner got from `on_changed` is the committed one. Of the breaks the input method
+writes the field takes what its lines allow, and keeps every break of the application that no write covered. At the
+end every step is undone and made again. A new edit of `TextStoreEdit` is an `Edit` of the model.
+
+`crates/flui-interaction/tests/focus_model.rs` holds a `FocusManager` to who has the focus, over random trees of nodes
+and scopes. Nodes come, go and move, stop taking the focus and take it again; requests, Tab either way and scopes
+entered move it. The manager's listener hears a chain of moves that ends where the focus is, and what a node's
+listener last read of it is still so. A new way to move the focus is a `Step` of the model.
+
+`crates/flui-widgets/tests/drag_model.rs` holds two `Draggable` cards over three `DropTarget`s, one inside another, to
+who takes what. Two fingers and a mouse carry the cards, a cut or a copy waits for a paste beside them, and cards and
+targets come, go and change what they take. After each step it compares the starts, drops and ends that were told, what
+each target shows and where the feedbacks are. A new way to end a drag is a `Step` of the model.
+
+`crates/flui-widgets/tests/reorder_model.rs` holds a `ReorderableList` down, along and from right to left, and a
+`ReorderableGrid`, to one rule: the gap opens at the place where its middle is nearest the finger, whatever the drag passed
+before. Three pointers drag while the rows are still on their way, and commands and the application move
+rows too. At rest the rows stand in the model's order, and at every step the application was asked for the model's
+moves and no row's state was made twice.
+
+`crates/flui-widgets/tests/selection_model.rs` holds the selection of a `SelectionArea` to two ends, each a text and a
+byte. A mouse, the keys of Linux and macOS and a controller move them over texts of both directions, while the
+application rewords the texts, moves them, puts them in and takes them out. After each step the ends, the copy and what the
+listener was told are the model's, and at rest each text highlights its part of the copy.
+
+`crates/flui-widgets/tests/pages_model.rs` holds a `PageView` to one page. Turns, jumps, keys, drags and flings of its
+controller and its user follow one another before the last is over, while the application gives it another length, none at
+all, another controller and, while it has room, another number of pages. At rest the frame shows the model's page at its place, and the
+controller, the label and the listener name it.
+
 ### A deep run of the models
 
-A pull request draws a model's usual cases: 1 024 for the Router and the tabs, 4 096 for the text
-controller, 3 000 for the composition ledger (`crates/flui-interaction/tests/composition_ledger.rs`). The
+A pull request draws a model's usual cases: 256 for the gestures, the drags, the reorderable list and the pager, 512 for the lazy list, the field and the selection, 1 024 for the Router and the tabs, 4 096 for the text
+controller and the focus tree, 3 000 for the composition ledger (`crates/flui-interaction/tests/composition_ledger.rs`). The
 `models` job of `fuzz.yml` draws 64 times as many every night against main, and a red run keeps the "Fuzzing
 failed on main" issue open. `FLUI_CASES_TIMES` is that factor, read by
 `flui_foundation::testing::goals::cases`, which wraps the usual count in the property's configuration:
@@ -1706,11 +1778,14 @@ pixel is told by. A new draw or effect layer is a `Shape` or an `Under` of the m
 
 ### Accessibility
 
-`laid.enable_semantics()` then `laid.a11y_tree()` (`HeadlessHost::enable_semantics` then
-`published_a11y_tree` on a bare host) gives an `A11yTree` of
-AccessKit nodes, translated by the same `flui_semantics::tree_to_update` a
-platform adapter uses — so a test and a screen reader cannot disagree. Query by
-role rather than by node index.
+`t.platform().accessibility_tree()` (`HeadlessHost::enable_semantics` then `published_a11y_tree` on a
+bare host) gives an `A11yTree` of AccessKit nodes, as the window handed it to the platform's adapter,
+so a test and a screen reader cannot disagree. Query by role or label rather than by node index.
+`t.platform().accessibility_action(request)` asks one of its nodes for an action, a custom one
+included, and answers what came of it; `resolve_accessibility_action` and `run_accessibility_action`
+put time between the two. `move_assistive_focus` moves the reader's cursor. A test of what a user
+does finds its element with `Tester::read` and acts with `Tester::semantics_action`: the tree is for
+what a `Node` has no word for (a live region, a placeholder, an invalid state, a custom action).
 
 Real screen readers read an app in `crates/flui-driver/tests/`: the scenario app's form is filled
 in by ear (`spoken::fill_in_the_form`), the same steps with Orca and with NVDA. Nobody listens:
@@ -1837,6 +1912,10 @@ root, and its diagnosis names the directory (`StepCapture`).
 1. Where the test calls `Tester::recompute`, a retained result that a reassemble computes
    differently fails there, named by its seam and node (`TestError::Stale`), with both captures
    written. No second run is needed.
+   With `FLUI_TEST_RECOMPUTE=1` the end of every headless test does it, and fails its `recompute` check.
+   `weekly.yml` runs the three widget suites that way. A test whose tree parts from its recomputation by what
+   the test does on purpose (a build that panics once, a focus node made at each build) says so with
+   `common::is_not_for_recomputation`.
 2. Otherwise run the test again on a commit where it passes, with every step captured, and compare
    the two roots:
 
@@ -1873,7 +1952,7 @@ none of FLUI's drawing:
 | The semantics tree | `flui drive window snapshot` |
 | The widget, render and layer trees, and the properties of a node | `flui drive inspect widget-tree`, `render-tree`, `layer-tree`, with `--json` for the properties |
 | Where an element stands: how far its content is off the centre, the gaps to its neighbours, and which padding, alignment or spacing did it | `flui drive layout explain`, `Tester::explain` and `Tester::explain_against` in a test; `Tester::expect_centred` and `Tester::expect_even_gaps` fail with it |
-| What moved on a screen since a file was written, equal changes as one line | `t.settle().expect_layout("tests/layouts/name.jsonl")`; `FLUI_BLESS=1` writes the file |
+| What moved on a screen since a file was written, equal changes as one line | `t.settle().expect_layout("tests/layouts/name.jsonl")`; `flui test --review` or `FLUI_BLESS=1` writes the file |
 | The picture | `flui drive window screenshot -o shot.png` |
 | The code that led to a frame | `flui drive app trail` after the act, or an act's own answer, which holds it |
 | A click on the picture | `shown` of the render tree's nodes: of those whose `visible` holds the point, with nothing below them in the tree whose `visible` does, the one of the greatest `order` |
@@ -2028,7 +2107,7 @@ changed. A new attribute of `Paint` or a new kind of draw is a row or a sheet th
 
 An application's test holds a frame the same way. `Tester::settle` or `Tester::freeze_at` gives
 a `Settled`, and `Settled::golden(&goldens, name)` draws that frame's layer tree with the same
-`HeadlessRenderer`, at the window's size in device pixels, and holds it against
+`HeadlessRenderer`, at the window's size in device pixels and at the instant the frame is held at, and holds it against
 `tests/goldens/<name>.png` of the crate under test. `flui::testing::golden::goldens!()` (the
 facade's `golden` feature) opens that directory with the engine's renderer, or with none on a
 host without a usable GPU. The kit cannot name the engine, so the renderer reaches it through
@@ -2040,12 +2119,19 @@ renderer, so a host without a GPU refuses what one with a GPU refuses, and a fai
 step's `TestError::Golden` with its capture, as every verb of the tester raises. The
 facade's own cases are its `golden` target (`tests/golden.rs`, `a_held_frame_holds_its_golden`).
 
+The same target holds the look of the Material and the Cupertino catalog (`tests/material_sheets.rs`,
+`tests/cupertino_sheets.rs`, held by `tests/sheet.rs`): a sheet for each family of controls, in the light
+and the dark theme, with a hovered, a focused, a disabled and a failed form beside the plain ones. A
+change of a default moves its sheet, and a new component joins the sheet of its family.
+`FLUI_SHEETS=<dir>` writes every sheet there on any adapter, to look at.
+
 An author runs them by `flui test` and sets no variable:
 
 ```sh
 flui test --bless     # takes the pictures and layouts that are missing or differ, and prints them
 flui test             # verifies them; on a machine without the named adapter it says which it did not verify
-flui test --goldens   # as above, and an unverified picture fails the run: CI
+flui test --review    # shows each one the last runs found to differ, and takes or refuses it alone
+flui test --goldens   # as `flui test`, and an unverified picture fails the run: CI
 ```
 
 The first bless writes `tests/goldens/goldens.toml` with the adapter it drew on. It takes one that
@@ -2084,7 +2170,7 @@ nothing: under `FLUI_REQUIRE_GOLDENS` it is `CannotVerify` as before, and it is 
 ```sh
 LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_REQUIRE_GOLDENS=1 cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1   # verify, as the test job's "Goldens on lavapipe" step does
 LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_BLESS=1 cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1   # rewrite the references that changed, on the named adapter only
-LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_REQUIRE_GOLDENS=1 cargo nextest run -p flui --features golden --test golden --locked --no-fail-fast --test-threads 1   # the facade's, in the same step
+LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_REQUIRE_GOLDENS=1 cargo nextest run -p flui --features golden,material,cupertino --test golden --locked --no-fail-fast --test-threads 1   # the facade's, in the same step
 LP_NUM_THREADS=1 LP_NATIVE_VECTOR_WIDTH=256 WGPU_BACKEND=vulkan FLUI_REQUIRE_GOLDENS=1 cargo nextest run -p flui-showcase --features golden --test showcase_it --locked --no-fail-fast --test-threads 1   # the README's pictures, in the same step
 ```
 
@@ -2097,12 +2183,64 @@ the two golden targets with `FLUI_REQUIRE_GOLDENS` and uploads the directory in 
 writes a reference only for a test that reached its hold, and leaves a reference equal to the
 frame byte for byte untouched.
 
+A Linux machine without that rasteriser takes the references itself in a root of the CI image's
+release: `debootstrap` Ubuntu 26.04 with its updates, `mesa-vulkan-drivers` in it at the version
+`driver_info` names, then the built target run through `chroot` with the variables above and the crate's
+`tests/goldens` at the path the build knew. An existing golden that passes there under
+`FLUI_REQUIRE_GOLDENS` says that the adapter is the named one.
+
 A rendering change that moves a golden blesses it in the same pull request, and the body says
 which image moved and why. When the CI image moves the rasteriser, every pull request fails as
 `CannotVerify` until one pull request that changes nothing else replaces `[adapter]` in every
 `goldens.toml` (the engine's, the facade's and the showcase's name one adapter) with the
 lines the failed run printed and takes the artifact's `<name>.actual.png` candidates as the
 references, renamed `<name>.png`.
+
+### What differs waits for a review
+
+A hold that differs leaves the bytes a bless would write, with what it was held to and the numbers, in the store
+`target/flui-pending` ([ADR-0610](adr/ADR-0610-what-a-test-run-would-change-waits-in-one-store-and-is-taken-as-it-was-seen.md)).
+`flui test` ends with `2 changes wait: flui test --review`, and that command, which runs no test, asks of each:
+
+- **accept** writes those bytes over the reference: what was shown, and not what another run would draw. The
+  first golden of a crate is still taken by `flui test --bless`, which writes `goldens.toml`;
+- **refuse** drops them, **skip** leaves them, **quit** leaves the rest;
+- a change whose reference or `goldens.toml` is no longer as the test read it is not taken: run the test
+  again. A test that passes again takes its change away by itself;
+- two tests of one file that disagree are two changes, and taking one makes the other out of date.
+
+Under `CI`, without a terminal, with `--non-interactive` or `--json`, the same is listed, nothing is taken, and
+the command exits 1 while something waits. A run drops no change because it did not come to its test: the review
+says who holds each and how old it is, and one whose test is gone is refused. A frame drawn off the named adapter leaves
+nothing, as a bless takes nothing there.
+
+`p` writes what waits as a page in the directory of the store and asks again; `flui test --review --page FILE` writes it to a file
+first. It is one HTML file with the pictures before, after and marked, the lines of a layout and the numbers, that
+runs no script and loads nothing. `flui drive references list`, `show`, `accept` and `refuse` are the same store for a
+script, and `references_list` and `references_show` of `flui mcp --caps pixels` for a model, which takes a change only
+under `--allow references`. Nothing is taken where `CI` is set, whichever of them asks.
+
+A capture of a running application waits there as a golden does. `flui-driver`'s `Window::expect_baseline`, with the
+feature `testing`, holds a stable capture to `<directory>/<name>/<source>-<backend>-<os>.png`: `flui test --bless`
+writes the baselines that are missing or have other pixels, and without it one that differs, or is missing for this
+source, backend and system, fails its test, writes nothing into the repository and waits for the review.
+
+A golden that this machine cannot verify does not fail its test without `--goldens`, so the report says of which test
+it is: `unverified` of `test.case`, and in the file of `--junit` the property `flui.unverified` of the test's case.
+
+`cargo nextest run` and an editor leave their changes in the same store once the project names it in
+`.cargo/config.toml`; without the variable nothing waits:
+
+```toml
+[env]
+FLUI_PENDING_REFERENCES = { value = "<your target directory>/flui-pending", relative = true }
+```
+
+A test that makes a difference on purpose, by `try_golden` or `try_expect_layout`, leaves it to be taken as
+any other does, and the review names the test. Give such a hold a reference in a temporary directory: what is
+outside the workspace, or in cargo's directory, is counted and not shown, and once its directory is gone it goes
+a day after it was left.
+
 
 ## CI Expectations
 
@@ -2222,7 +2360,7 @@ needs. One row per job:
 | `checks` | `cargo fmt --all --check`, `typos`, `taplo fmt --check`, the lychee line, the steps "Changelog fragments", "The MSRV everywhere is the toolchain's", "Every tests/*.rs of an autotests = false crate compiles" and "No two ADRs share a number", `actionlint`, `tools/main-runs.test.sh`, `tools/pull-request-runs.test.sh`, `tools/pull-request-runs.sh --check` (what a pull request starts against its closed list, [tooling](agents/tooling.md#before-the-change)), `zizmor .` | each step runs even when one before it failed; CI installs every tool, so none is skipped |
 | `plan` | — | CI only: a shell step over the pull request's changed files decides the lane |
 | `clippy` | `cargo clippy --workspace --all-targets --locked --features flui-engine/testing,flui-engine/tracy -- -D warnings`, then, in the full lane only, `cargo clippy --workspace --lib --bins --locked -- -D warnings` (what an application builds) and `cargo clippy -p flui-native --locked --no-default-features [--features x11\|wayland\|testing] [--all-targets] -- -D warnings` | the last lints flui-native with default features off, once each for none, `x11`, `wayland` and `testing`, with and without `--all-targets`; from a Windows or macOS checkout add `--target x86_64-unknown-linux-gnu` |
-| `test` | the workspace nextest run above (the job is three parts: `workspace-1` and `workspace-2` split it by `--partition count:N/2`, then run the GPU steps of the readbacks, split the same way, and `native` runs flui-native; the wide lane also leaves out the driver's `x11_desktop::`, `orca::` and `input_methods::` cases); `WAYLAND_DISPLAY='' FLUI_HEADLESS=1 xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' cargo nextest run -p flui-native --locked --all-features --no-fail-fast -E 'not (group(trybuild) \| test(/^wayland_window::/))'`; the same without `xvfb-run` and with `-E 'test(/^wayland_window::/)'` against a Weston; `-E 'test(/^wayland_window::optional::/)'` with `--test-threads 1` under a headless sway (`FLUI_REQUIRE_COMPOSITOR`); with `FLUI_REQUIRE_GPU=1` and `WGPU_BACKEND=vulkan`, then `gl` (full lane only), `cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation --locked --no-fail-fast`, `cargo nextest run -p flui-engine --features testing --test engine_it -E 'test(/^(thin_shape_coverage\|window_present)::/)' --locked --no-fail-fast` (Vulkan only) and `cargo nextest run -p flui --no-default-features --run-ignored all --test facade_it -E 'test(/^(composited_layer_update_readback::\|focus_ring_readback::\|image_paint_readback::\|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast`; then the goldens with `LP_NUM_THREADS=1`, `LP_NATIVE_VECTOR_WIDTH=256`, `WGPU_BACKEND=vulkan` and `FLUI_REQUIRE_GOLDENS=1` on `workspace-1`, `cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1` and `cargo nextest run -p flui --features golden --test golden --locked --no-fail-fast --test-threads 1` ([Engine goldens](#engine-goldens)); then `cargo build --workspace --exclude flui-native --all-targets --locked --features flui/material,flui/cupertino,flui/native,flui/serde,flui/golden` (full lane only) | the GPU steps render on Mesa's lavapipe and llvmpipe, which the job installs, and select their tests from the workspace run's packages and features, so they build nothing (a line of one package here resolves its dependencies with other features); the all-targets build uses the test scope's packages and features, so it links the examples and benches without rebuilding the rest (a target whose `required-features` it leaves off is compiled by `feature-matrix`, not linked) (the facade's default feature set is linted by `feature-matrix`, not built here); the flui-native legs need `xvfb-run`, Weston and sway (Linux) |
+| `test` | the workspace nextest run above (the job is three parts: `workspace-1` and `workspace-2` split it by `--partition count:N/2`, then run the GPU steps of the readbacks, split the same way, and `native` runs flui-native; the wide lane also leaves out the driver's `x11_desktop::`, `orca::` and `input_methods::` cases); `WAYLAND_DISPLAY='' FLUI_HEADLESS=1 xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' cargo nextest run -p flui-native --locked --all-features --no-fail-fast -E 'not (group(trybuild) \| test(/^wayland_window::/))'`; the same without `xvfb-run` and with `-E 'test(/^wayland_window::/)'` against a Weston; `-E 'test(/^wayland_window::optional::/)'` with `--test-threads 1` under a headless sway (`FLUI_REQUIRE_COMPOSITOR`); with `FLUI_REQUIRE_GPU=1` and `WGPU_BACKEND=vulkan`, then `gl` (full lane only), `cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation --locked --no-fail-fast`, `cargo nextest run -p flui-engine --features testing --test engine_it -E 'test(/^window_present::/)' --locked --no-fail-fast`, the same with `-E 'test(/^thin_shape_coverage::/)'` (Vulkan only) and `cargo nextest run -p flui --no-default-features --run-ignored all --test facade_it -E 'test(/^(composited_layer_update_readback::\|focus_ring_readback::\|image_paint_readback::\|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast`; then the goldens with `LP_NUM_THREADS=1`, `LP_NATIVE_VECTOR_WIDTH=256`, `WGPU_BACKEND=vulkan` and `FLUI_REQUIRE_GOLDENS=1` on `workspace-1`, `cargo nextest run -p flui-engine --features testing --test golden --locked --no-fail-fast --test-threads 1` and `cargo nextest run -p flui --features golden --test golden --locked --no-fail-fast --test-threads 1` ([Engine goldens](#engine-goldens)); then `cargo build --workspace --exclude flui-native --all-targets --locked --features flui/material,flui/cupertino,flui/native,flui/serde,flui/golden` (full lane only) | the GPU steps render on Mesa's lavapipe and llvmpipe, which the job installs, and select their tests from the workspace run's packages and features, so they build nothing (a line of one package here resolves its dependencies with other features); the all-targets build uses the test scope's packages and features, so it links the examples and benches without rebuilding the rest (a target whose `required-features` it leaves off is compiled by `feature-matrix`, not linked) (the facade's default feature set is linted by `feature-matrix`, not built here); the flui-native legs need `xvfb-run`, Weston and sway (Linux) |
 | `test-nested` | the nested-cargo nextest line above | generated projects and facade consumers, beside `test` and `test-trybuild`; full lane only |
 | `test-trybuild` | `cargo nextest run --workspace --exclude flui-native --locked --no-fail-fast --features flui/material,flui/cupertino,flui/native -E 'group(trybuild)'`, then `cargo nextest run -p flui-native --test compiler_guards --locked --no-fail-fast` | compile-fail suites in three shards (`facade`, `core`, `view`) on three runners, because every trybuild project builds under Cargo's lock on `target/tests/trybuild` and suites on one runner wait for each other; a shard adds its `--test` list and its binaries' `binary_id` filter from the job's matrix, so it builds only its own test targets with the whole run's features; locally the command above runs every suite |
 | `test-features` | the job's `cargo nextest run` lines | — |
@@ -2258,7 +2396,8 @@ A scheduled `weekly.yml` workflow (Mondays, or manually via
 moves every dependency to its newest compatible version at least 3 days old
 (`.cargo/config.toml`): early warning for upstream semver breakage. It also runs clippy over the
 workspace in the release profile, which no pull request compiles, builds a created project for the
-desktop, tries [the breaks that tests name](#a-break-a-test-names), proves the frame arena with Kani, and checks the workspace on
+desktop, tries [the breaks that tests name](#a-break-a-test-names), holds the end of every widget test to its
+recomputation, proves the frame arena with Kani, and checks the workspace on
 nightly. It is not a merge gate: a red run on main keeps the
 "Weekly run is red" issue open until a green one, the nightly check apart, which is advisory. New RustSec
 advisories have a daily workflow of their own, `advisories.yml`: it runs the

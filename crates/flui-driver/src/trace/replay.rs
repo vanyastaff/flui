@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use flui_protocol::error::Retry;
 use flui_protocol::input_recording::REDACTED;
 use flui_protocol::method::{
-    self, AppBuild, AppTrail, Authority, EventsSubscribe, Method as _, PerfStart, PerfStop,
-    RecordingStart, RecordingStop, SessionHolds, WindowEnvironment,
+    self, AppBuild, AppTrail, Authority, EventsSubscribe, Method as _, PerfExplain, PerfRead,
+    PerfStart, PerfStop, RecordingStart, RecordingStop, SessionHolds, WindowEnvironment,
 };
 use flui_protocol::session::{Qualified, RunMark};
 use flui_protocol::tree::line_of_run;
@@ -79,6 +79,7 @@ fn is_of_the_run(
         ]
         .contains(&name),
         EventsSubscribe::NAME => name == "subscription",
+        PerfExplain::NAME | PerfRead::NAME => true,
         PerfStop::NAME => [
             "frame_time",
             "refresh_period_ms",

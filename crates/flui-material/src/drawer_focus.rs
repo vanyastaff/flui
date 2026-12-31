@@ -33,6 +33,11 @@ impl DrawerFocus {
         }
     }
 
+    /// Whether the focus follows the drawer as an open one.
+    pub(crate) fn is_open(&self) -> bool {
+        self.is_open.get()
+    }
+
     /// Moves the focus into a drawer that opened, and out of one that closed. Listeners of the
     /// focus run here.
     pub(crate) fn follow(&self, is_open: bool) {

@@ -150,6 +150,11 @@ impl Drawing {
 /// and an executor on the next device the application lends draws.
 ///
 /// Red-check: answer `None` of a lent device in `GpuContext::device_request_refusal`.
+/// ```diff
+/// src/gpu_context.rs
+/// -            return Some(DeviceRequestRefusal::HostDevice);
+/// +            return None;
+/// ```
 #[test]
 fn a_lost_device_is_given_up_at_once_and_the_next_one_lent_draws() {
     let first = Application::new();
@@ -200,6 +205,11 @@ fn raise(device: wgpu::Device, queue: wgpu::Queue, on: Arc<AtomicBool>) {
 /// a device of the engine's own would be rebuilt at the third.
 ///
 /// Red-check: allow a lent device rebuilds in `FaultRebuilds::of`.
+/// ```diff
+/// src/executor/verdict.rs
+/// -            Some(DeviceRequestRefusal::HostDevice) => 0,
+/// +            Some(DeviceRequestRefusal::HostDevice) => FAULT_REBUILDS,
+/// ```
 #[test]
 fn a_fault_that_repeats_never_loses_a_lent_device() {
     let application = Application::new();

@@ -93,6 +93,23 @@ mod tests {
 
     /// Red-check: tell the event outside `FirstPanic::contain`, and the subscriber's panic is
     /// the caller's.
+    /// ```diff
+    /// src/error/contained.rs
+    /// -    logged.contain(|| {
+    /// -        tracing::error!(
+    /// -            target: "flui.gpu",
+    /// -            panic = text,
+    /// -            ?panic_location,
+    /// -            "{what}"
+    /// -        );
+    /// -    });
+    /// +    tracing::error!(
+    /// +        target: "flui.gpu",
+    /// +        panic = text,
+    /// +        ?panic_location,
+    /// +        "{what}"
+    /// +    );
+    /// ```
     #[test]
     fn a_subscriber_that_panics_at_the_line_costs_the_line_alone() {
         let caught = catch(|| panic!("a wake fails on purpose")).unwrap_err();
