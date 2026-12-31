@@ -8,7 +8,7 @@ use std::rc::Rc;
 use flui_foundation::ViewKey;
 use flui_foundation::geometry::Radius;
 use flui_objects::{ColumnContent, RenderTable, TrackSize};
-use flui_painting::styling::{BorderSide, BoxDecoration, TableBorder};
+use flui_painting::styling::{BorderSide, DecorationGeometry, TableBorder};
 use flui_painting::typography::TextBaseline;
 use flui_rendering::parent_data::TableCellVerticalAlignment;
 use flui_rendering::protocol::BoxProtocol;
@@ -35,7 +35,7 @@ pub(super) struct Columns {
 pub(super) struct RowOfTable {
     columns: Columns,
     key: Option<Box<dyn ViewKey>>,
-    decoration: Option<BoxDecoration>,
+    decoration: Option<DecorationGeometry>,
     cells: Vec<BoxedView>,
     border: Option<RowBorder>,
     /// The row's place among the rows of the table, the header included, counted from one.
@@ -83,6 +83,9 @@ impl ConfiguredView for RowOfTable {
         _shown: Option<&RenderTable>,
     ) -> RenderTable {
         let border = self.border.as_ref();
+        let direction = Directionality::of_render_object(ctx);
+        let decoration = self.decoration.as_ref();
+        let decoration = decoration.map(|decoration| decoration.resolve_with(|| direction));
         RenderTable::new(Rc::clone(&self.columns.sizes))
             .with_vertical_alignment(self.columns.vertical_alignment)
             .with_text_baseline(self.columns.text_baseline)
@@ -91,8 +94,8 @@ impl ConfiguredView for RowOfTable {
                 border.is_some_and(|border| border.line_above),
                 border.is_some_and(|border| border.line_below),
             )
-            .with_row_decorations(vec![self.decoration.clone()])
-            .with_text_direction(Directionality::of_render_object(ctx))
+            .with_row_decorations(vec![decoration])
+            .with_text_direction(direction)
             .with_shared_content(Some(self.columns.content.clone()))
             .with_row_index(self.row_index)
     }

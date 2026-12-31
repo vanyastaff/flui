@@ -1,0 +1,35 @@
+error[E0599]: no method named `paint` found for struct `BoxDecoration<f64, flui_painting::styling::Logical>` in the current scope
+  --> tests/compile_fail/logical_decoration_paints_nothing.rs:12:13
+   |
+12 |     logical.paint(&mut canvas, rect, DecorationPaintOptions::default());
+   |             ^^^^^ method not found in `BoxDecoration<f64, flui_painting::styling::Logical>`
+   |
+   = note: the method was found for `BoxDecoration`
+
+error[E0308]: arguments to this function are incorrect
+  --> tests/compile_fail/logical_decoration_paints_nothing.rs:13:13
+   |
+13 |     let _ = BoxDecoration::lerp(&logical, &logical, 0.5);
+   |             ^^^^^^^^^^^^^^^^^^^
+   |
+note: expected `&BoxDecoration<_>`, found `&BoxDecoration<f64, Logical>`
+  --> tests/compile_fail/logical_decoration_paints_nothing.rs:13:33
+   |
+13 |     let _ = BoxDecoration::lerp(&logical, &logical, 0.5);
+   |                                 ^^^^^^^^
+   = note: expected reference `&BoxDecoration<_, flui_painting::styling::Physical>`
+              found reference `&BoxDecoration<f64, flui_painting::styling::Logical>`
+note: expected `&BoxDecoration<_>`, found `&BoxDecoration<f64, Logical>`
+  --> tests/compile_fail/logical_decoration_paints_nothing.rs:13:43
+   |
+13 |     let _ = BoxDecoration::lerp(&logical, &logical, 0.5);
+   |                                           ^^^^^^^^
+   = note: expected reference `&BoxDecoration<_, flui_painting::styling::Physical>`
+              found reference `&BoxDecoration<f64, flui_painting::styling::Logical>`
+note: associated function defined here
+  --> src/styling/decoration.rs
+   |
+   | impl<T: NumericUnit> BoxDecoration<T>
+...
+   |     pub fn lerp(a: &Self, b: &Self, t: f64) -> Self {
+   |            ^^^^

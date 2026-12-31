@@ -1,20 +1,22 @@
-//! [`DecoratedBox`] — paints a [`BoxDecoration`] around its child.
+//! [`DecoratedBox`]: paints a [`BoxDecoration`](flui_painting::styling::BoxDecoration) around its child.
 
 use flui_foundation::CreationSite;
 use flui_objects::{DecorationPosition, RenderDecoratedBox};
 use flui_painting::PaintValue;
-use flui_painting::styling::{BoxDecoration, FillAndBorder};
+use flui_painting::styling::{DecorationGeometry, FillAndBorder};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
-/// Paints a [`BoxDecoration`] (color, border, gradient, shadow, …) before or
+use crate::Directionality;
+
+/// Paints a [`BoxDecoration`](flui_painting::styling::BoxDecoration) (color, border, gradient, shadow, …) before or
 /// after painting its child.
 ///
 /// The decoration is painted in the background by default
 /// (behind the child); use [`DecoratedBox::foreground`] to paint over the child.
 #[derive(Clone, Debug)]
 pub struct DecoratedBox {
-    decoration: BoxDecoration,
+    decoration: DecorationGeometry,
     fill_and_border: Option<PaintValue<FillAndBorder>>,
     position: DecorationPosition,
     child: Child,
@@ -24,9 +26,9 @@ pub struct DecoratedBox {
 impl DecoratedBox {
     /// Paint `decoration` behind the child (the common case).
     #[track_caller]
-    pub fn new(decoration: BoxDecoration) -> Self {
+    pub fn new(decoration: impl Into<DecorationGeometry>) -> Self {
         Self {
-            decoration,
+            decoration: decoration.into(),
             fill_and_border: None,
             position: DecorationPosition::Background,
             child: Child::empty(),
@@ -83,10 +85,13 @@ impl ConfiguredView for DecoratedBox {
 
     fn configure(
         &self,
-        _ctx: &RenderObjectContext<'_>,
+        ctx: &RenderObjectContext<'_>,
         _shown: Option<&RenderDecoratedBox>,
     ) -> RenderDecoratedBox {
-        let render = RenderDecoratedBox::new(self.decoration.clone()).with_position(self.position);
+        let decoration = self
+            .decoration
+            .resolve_with(|| Directionality::of_render_object(ctx));
+        let render = RenderDecoratedBox::new(decoration).with_position(self.position);
         match &self.fill_and_border {
             Some(value) => render.with_fill_and_border(value.clone()),
             None => render,
