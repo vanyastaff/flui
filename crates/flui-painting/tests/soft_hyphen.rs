@@ -442,9 +442,9 @@ fn the_narrowest_width_has_room_for_a_box_beside_the_hyphen() {
 ///
 /// Red-check: show the hyphen all the same.
 /// ```diff
-/// src/parley_text/shape/hyphen.rs
-/// -            || (of.breaks.shows_soft_hyphens() && of.text.get(..end)?.ends_with(SOFT_HYPHEN));
-/// +            || of.text.get(..end)?.ends_with(SOFT_HYPHEN);
+/// src/parley_text/breaks.rs
+/// -        !(self.0.as_ref()).is_some_and(|tailoring| tailoring.hides_soft_hyphens)
+/// +        !(self.0.as_ref()).is_some_and(|_| false)
 /// ```
 #[test]
 fn a_hidden_hyphen_shows_nothing_and_takes_no_room() {
@@ -549,7 +549,7 @@ fn a_hidden_hyphen_takes_no_room_above_a_cut_line() {
 /// ```diff
 /// src/parley_text/shape_cache.rs
 /// -            breaks: &self.breaks,
-/// +            breaks: &Breaks::default(),
+/// +            breaks: Box::leak(Box::default()),
 /// ```
 #[test]
 fn a_box_of_another_size_leaves_the_hyphen_hidden() {

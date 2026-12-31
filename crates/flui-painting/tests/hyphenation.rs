@@ -137,7 +137,7 @@ fn a_word_is_parted_by_its_language() {
     let german = ends(&mut hyphenated(TextSpan::new(word), "de-AT"), &mut ctx);
     assert_eq!(german, ["Sil", "ben", "tren", "nung"]);
     let of_span = TextSpan::styled(word, TextStyle::new().with_language(language("de")));
-    assert_eq!(ends(&mut hyphenated(of_span, "en"), &mut ctx), german);
+    assert_eq!(ends(&mut hyphenated(of_span, "ja"), &mut ctx), german);
     // Its two spans are of one language, and so it is one word.
     let of_two = TextSpan::new("Silben")
         .with_child(TextSpan::new("trennung").with_style(TextStyle::new().with_font_size(14.0)));
