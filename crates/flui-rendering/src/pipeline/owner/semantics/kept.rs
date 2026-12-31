@@ -21,6 +21,7 @@ use super::clips::{Clearance, Reach, SemanticsClips, edges_meet};
 use super::collections::Membership;
 use super::laid_out::Arrangement;
 use super::marks::{MarkedPaths, Stood};
+use super::placing::meets;
 use super::regions::{AssemblyRegions, SemanticsSource};
 use super::{
     Inherited, LastPass, SemanticsAssemblyContext, SemanticsChild, SemanticsFragment,
@@ -223,7 +224,7 @@ impl ChildPlace<'_> {
             record.at == self.at()
                 && record.holds_for(self) == Some(Holds::Whole)
                 && (last.marks.is_laid_out(self.id) || record.layout_stands(self.node))
-                && record.is_in(last.arena)
+                && record.is_shown_at(self.at(), last.arena)
         })
     }
 
@@ -533,6 +534,16 @@ impl SubtreeRecord {
     /// Whether `node` was not laid out since.
     fn layout_stands(&self, node: &RenderNode) -> bool {
         self.layout_generation == node.layout_generation() && !node.layout_unsettled()
+    }
+
+    /// Whether every node the record names is in `arena`, and stands there as it does in the subtree at
+    /// `at`. One that was kept moved as a whole since, so the first of them tells of all.
+    fn is_shown_at(&self, at: Offset, arena: &SemanticsTree) -> bool {
+        let is_there = self.nodes.first().is_none_or(|node| {
+            let found = node.find(arena);
+            found.is_some_and(|(id, _)| meets(arena.window_origin(id), at + node.space))
+        });
+        is_there && self.is_in(arena)
     }
 
     /// Whether every node the record names is in `arena`: those a later sibling barred are not.

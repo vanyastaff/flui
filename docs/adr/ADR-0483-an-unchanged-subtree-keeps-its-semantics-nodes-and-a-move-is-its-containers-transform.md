@@ -137,7 +137,7 @@ them. The next ones whose records name the same surroundings are asked only whet
 anything from what they reach, before the move or after it.
 
 A child has a record where its parent has other children. An only child is walked with its parent and
-gets one when either of the two is marked, and keeps it from then on: another mark is likely to
+gets one when either of the two is marked or the parent is laid out, and keeps it from then on: another mark is likely to
 follow, as in an animation, so from its second frame on a slide keeps all it moves with one lookup
 and stops at the node that moved. An only child of more than eight nodes gets none, since its record
 would cost each pass as much as the records of its own children do.
@@ -173,15 +173,15 @@ pass walks everything, and it is emptied when semantics is turned off or the own
 
 A layout goes through every node between what changed and the nearest box whose size does not depend on it,
 and leaves most of them as they were. While the layouts since the last pass went through at most 64 nodes
-(`MOST_LAID_OUT`) and none failed, the pass is told which ones, and a laid-out node is not a marked one: it
-may stand like a node above a mark. It has to form nothing itself, to author no region and to present as many
-children as when a pass last came to it. Each child has to stand where its record was made, under the
-surroundings recorded, and either to have kept its layout or to lead to a change itself. A child that has no
-record, an only one of more than eight nodes, is compared with what its parent noted of it (`Arrangement`).
-A pass notes that of the laid-out nodes it describes, so the first change of a label describes the column
-around it and the next ones do not. A laid-out node that forms something is described again, and what it holds
-is asked in turn. A label that changes in a page of 2 000 rows thus costs the walk 3.8 million instructions
-in place of 11.5.
+each (`MOST_LAID_OUT`) and none failed, the pass is told which ones, and a laid-out node is not a marked one:
+it may stand like a node above a mark. It has to form nothing itself and to author no region, and to be as
+it was when a pass last described it (`Arrangement`): at the same rect, with the same children in the same
+order, each where it stood. The place comes from there and not from the record of the child, since a child
+that was kept while it moved has its old one. Each child has to be under the surroundings its own record names
+and either to have kept its layout or to lead to a change itself. An only child of more than eight nodes has
+no record, so the arrangement holds its surroundings too. A pass notes the arrangement of the laid-out nodes
+it describes, so the first change of a label describes the column around it and the next ones do not. A
+laid-out node that forms something is described again, and what it holds is asked in turn.
 
 One tolerance, 2⁻²⁰ of a logical pixel, decides whether two edges meet, whether a clip leaves
 anything of a rect, and whether a node moved. The walk and the table compare with the same one, so

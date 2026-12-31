@@ -138,6 +138,43 @@ fn children_moved_and_moved_back_are_published_where_they_are() {
     }
 }
 
+/// A page that moves back takes with it what moved in it as far the other way, so what is in it stands
+/// where the last tree has it though the page does not. What the page's record says of it is from
+/// before both moves.
+///
+/// Red-check: take the record's word for where the page stands.
+/// ```diff
+/// src/pipeline/owner/semantics/kept.rs
+/// -                && record.is_shown_at(self.at(), last.arena)
+/// +                && record.is_in(last.arena)
+/// ```
+#[test]
+fn what_moves_against_its_page_is_published_where_it_stands() {
+    let holds = |name| box_node(SemanticsContainer::default()).label(name);
+    let pane = holds("pane").child(leaf("a")).child(leaf("b"));
+    let mut run = page([
+        holds("page").child(holds("frame").child(pane)),
+        leaf("beside"),
+    ]);
+    // The page alone moves in the third step, so what it holds is kept with its record.
+    let steps = [
+        (0.0, Some(0.0)),
+        (0.0, Some(0.0)),
+        (20.0, None),
+        (0.0, Some(20.0)),
+    ];
+    for (page, pane) in steps {
+        for (name, to) in [("page", Some(page)), ("pane", pane)] {
+            let Some(to) = to else { continue };
+            arrange(&mut run, name, |it| {
+                it.child_offset = Some(Offset::new(0.0, to))
+            });
+        }
+        run.pump();
+        assert_eq!(published(&run, "a").1.top(), page + pane.unwrap_or(0.0));
+    }
+}
+
 /// Two children that stand in one place change their order by a layout alone, which leaves each as
 /// it was.
 ///
