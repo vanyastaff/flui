@@ -24,6 +24,8 @@ use objc2_web_kit::{
     WKBackForwardList, WKBackForwardListItem, WKContentWorld, WKNavigation, WKWebViewConfiguration,
 };
 
+use super::words;
+
 #[link(name = "WebKit", kind = "framework")]
 unsafe extern "C" {}
 
@@ -359,6 +361,6 @@ impl WKWebView {
 
 /// The words of an address; empty for none.
 pub(super) fn uri(address: Option<&NSURL>) -> String {
-    let words = address.and_then(NSURL::absoluteString);
-    words.map_or_else(String::new, |words| words.to_string())
+    let said = address.and_then(NSURL::absoluteString);
+    said.map_or_else(String::new, |uri| words::address(uri.to_string()))
 }
