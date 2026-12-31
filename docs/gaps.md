@@ -1135,7 +1135,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 ### Text Parley still breaks or places at each width
 
-> **Environments:** all · **Who it hurts:** Apps that show long pages of Thai, Lao, Khmer or Burmese, or of paragraphs that mix sizes, in a window being resized · **Parity:** none (text layout has no row)
+> **Environments:** all · **Who it hurts:** Apps that show long pages of paragraphs that mix sizes, in a window being resized · **Parity:** none (text layout has no row)
 
 - The lines of a paragraph at a new width are added up from its shaping ([ADR-0491](adr/ADR-0491-the-lines-of-a-paragraph-at-a-width-are-added-up-from-its-shaping-and-placed-when-something-reads-them.md)), out of view with nothing placed. Parley still breaks the texts §1 makes no table for at each width that moves their lines: spans of several sizes, glyph clusters that several advances add up to. So it does a line that ends at a soft hyphen, or after a hyphen the face kerns with the letter past it (§2).
 - HarfBuzz says of each cluster whether an edge before it changes anything, and `parley_engine` keeps that flag (`ShapedCluster::is_safe_to_break_before`), but no public call of `parley` 0.14.0 gives it. With it a text no longer has to be broken a word a line, and at each place inside a word, to see that its clusters keep their widths (`LineEnds::set_apart`).

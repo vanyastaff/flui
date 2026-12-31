@@ -52,7 +52,8 @@ larger one.
 ### §2. One source of dictionaries
 
 `text_boundaries::Dictionaries` answers ICU4X for the dictionaries of this build and refuses the others as unknown.
-Parley is given it for every text with a character a dictionary is asked for, and so are the word and the line segmenter of `text_boundaries`. Parley then never
+Parley is given it for every text with a character a dictionary is asked for, and so are the word and the line
+segmenter of `text_boundaries`. Parley then never
 reads dictionaries of its own, which any crate of an application may turn on, so FLUI knows where its lines may end:
 a paragraph of Thai has a table of its line ends as any other (ADR-0491).
 
