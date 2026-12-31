@@ -8,5 +8,6 @@
 
 ### Changed
 
-- **`flui-engine`**: a dashed line parallel to an axis, a line there in a gradient and the dashed stroke of a rounded
-  rectangle cover whole device pixels, as solid ones do, and their dashes are stretched with them, by less than two pixels.
+- **`flui-engine`**: a dashed line parallel to an axis, a line there in a gradient, under a blend mode or a mask filter,
+  and the dashed stroke of a rounded rectangle cover whole device pixels, as a plain line and a solid stroke do. Each
+  end or edge moves by less than a pixel, and the dashes are stretched with the line.

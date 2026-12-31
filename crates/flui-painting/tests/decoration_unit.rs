@@ -2329,6 +2329,14 @@ pub(crate) fn a_long_broken_side_is_drawn_in_parts() {
         assert!(is_last || (dots - dots.round()).abs() < 1e-6, "{dots}");
     }
     assert_eq!((at, ops.len()), (0.0, 25));
+    // A list has no longest length, and its picture has: past some hundreds of parts a side is whole.
+    for height in [1e9, 1e300] {
+        let ops = commands_in(Rect::from_ltrb(0.0, 0.0, 50.0, height), &decoration);
+        let [DrawOp::Line { paint, .. }] = &ops[..] else {
+            panic!("one line, not {} operations", ops.len())
+        };
+        assert!(paint.dash_pattern.is_none());
+    }
 }
 
 /// Dashes of sides that lie on one another would be drawn over each other: the band is whole. A

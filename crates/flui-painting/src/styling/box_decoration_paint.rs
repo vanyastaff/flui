@@ -9,7 +9,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
-    paint::{Clip, ClipOp, Paint, Path, PathFillType, Shader},
+    paint::{Clip, ClipOp, Paint, Path, PathOp, Shader},
     styling::{
         Border, BorderRadius, BoxDecoration, Color, FillAndBorder, Gradient, ResolvedBorder,
     },
@@ -528,10 +528,16 @@ fn paint_circle_border(
         // As the band below, it stands where its fill does: a ring is fitted to the grid, and a path
         // is not.
         if edges == EdgePlacement::AsRecorded {
-            let mut ring = Path::with_fill_type(PathFillType::EvenOdd);
-            ring.add_oval(border.outer_edge(&shape).rect);
-            ring.add_oval(border.inner_edge(&shape).rect);
-            canvas.draw_path(&ring, &shaded(shader));
+            let outer = Path::from_rrect(border.outer_edge(&shape));
+            let hole = border.inner_edge(&shape);
+            let ring = if hole.rect.width() > 0.0 && hole.rect.height() > 0.0 {
+                outer.op(&Path::from_rrect(hole), PathOp::Difference)
+            } else {
+                Some(outer)
+            };
+            if let Some(ring) = ring {
+                canvas.draw_path(&ring, &shaded(shader));
+            }
         } else {
             paint_ring(canvas, &shape, border, &shaded(shader));
         }

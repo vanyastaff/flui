@@ -254,11 +254,20 @@ fn a_gradient_stands_where_the_colours_do() {
     let circle = bordered(of(BorderStyle::Solid), 0.0)
         .set_color(Some(Color::rgb(0, 0, 90)))
         .set_shape(BoxShape::Circle);
+    // The hole of a circle bordered on one side alone is no oval.
+    let right = Some(side(10.0, BorderStyle::Solid));
+    let crescent = circle
+        .clone()
+        .set_border(Some(Border::new(None, right, None, None)));
     let square = bordered(of(BorderStyle::Dashed), 0.0);
     let rect = Rect::from_ltrb(4.1, 4.3, 44.7, 38.9);
     for scale in [1.25, 1.5] {
         for origin in [0.0, 0.3, 0.75] {
-            for (case, plain) in [("circle", &circle), ("square", &square)] {
+            for (case, plain) in [
+                ("circle", &circle),
+                ("crescent", &crescent),
+                ("square", &square),
+            ] {
                 let shaded = plain.clone().set_border_gradient(Some(white()));
                 let plain = decorated(&renderer, (scale, origin), rect, plain);
                 let shaded = decorated(&renderer, (scale, origin), rect, &shaded);

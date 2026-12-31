@@ -74,12 +74,21 @@ impl DrawBatcher {
         if dashes.is_none() && paint.stroke_cap == StrokeCap::Round {
             return None;
         }
+        // The dashes have the ends of their own; a whole line has those of its ink.
         let cap = paint.stroke_cap;
-        let mut paint = paint.clone().with_stroke_cap(StrokeCap::Butt);
+        let mut paint = paint.clone();
+        if dashes.is_some() {
+            paint.stroke_cap = StrokeCap::Butt;
+        }
         let ink = Self::axis_parallel_ink(p1, p2, &paint)?;
         let placed = state.fit_edges(ink).ok()?.local();
         let centre = placed.center();
+        let past = match paint.stroke_cap {
+            StrokeCap::Square => placed.width().min(placed.height()) / 2.0,
+            _ => 0.0,
+        };
         let turned = |from: f64, to: f64, low: f64, high: f64| {
+            let (low, high) = (low + past, high - past);
             if from <= to { (low, high) } else { (high, low) }
         };
         let (from, to, length) = if p1.y == p2.y {

@@ -254,8 +254,9 @@ impl SideLines {
     }
 
     /// The part of the box side `index` stays in, where the curve of its one round corner goes past
-    /// the end it has in the square one: a vertical side beside a corner nearly as high as the box.
-    fn end_a_curve_passes(&self, index: usize) -> Option<Rect<f64>> {
+    /// the end it has in the square one, and how far past: a vertical side beside a corner nearly as
+    /// high as the box.
+    fn end_a_curve_passes(&self, index: usize) -> Option<(Rect<f64>, f64)> {
         let (from, to) = (self.corners[index], self.corners[(index + 1) % 4]);
         let (first, last) = self.straight(index);
         let (round, end) = match (from.is_round(), to.is_round()) {
@@ -264,15 +265,17 @@ impl SideLines {
             _ => return None,
         };
         let is_horizontal = index.is_multiple_of(2);
-        if is_horizontal || round.radius.y <= (end.y - round.tip.y).abs() {
+        let past = round.radius.y - (end.y - round.tip.y).abs();
+        if is_horizontal || past <= 0.0 {
             return None;
         }
         let Rect { min, max } = self.outer.rect;
-        Some(if end.y > round.tip.y {
+        let part = if end.y > round.tip.y {
             Rect::from_ltrb(min.x, min.y, max.x, end.y)
         } else {
             Rect::from_ltrb(min.x, end.y, max.x, max.y)
-        })
+        };
+        Some((part, past))
     }
 
     /// The ends of side `index`, were both its corners square: a horizontal side has the corner, and a
@@ -320,15 +323,22 @@ impl SideLines {
         let ends = [end(from, before), end(to, after)];
         if from.is_round() || to.is_round() {
             let path = self.along(index);
-            let length = path.measure().total_length();
-            let paint = broken(stroke, style, length, ends);
-            let part = self.end_a_curve_passes(index);
-            if let Some(part) = part {
+            let cut = self.end_a_curve_passes(index);
+            // What the cut hides is no part of the line the dashes are fitted to.
+            let hidden = cut.map_or(0.0, |(_, past)| past);
+            let length = path.measure().total_length() - hidden;
+            let mut paint = broken(stroke, style, length, ends);
+            if to.is_round()
+                && let Some(dashes) = &mut paint.dash_pattern
+            {
+                dashes.phase = (dashes.phase - hidden).rem_euclid(dashes.cycle_length());
+            }
+            if let Some((part, _)) = cut {
                 canvas.save();
                 canvas.clip_rect(part);
             }
             canvas.draw_path(&path, &paint);
-            if part.is_some() {
+            if cut.is_some() {
                 canvas.restore();
             }
         } else {
@@ -341,35 +351,46 @@ impl SideLines {
 
 /// Draws the line from `first` to `last`, parallel to an axis, that [`broken`] gave `paint` for: in
 /// parts of whole dashes and gaps where it has many, since a renderer lays out no more than some
-/// thousands of dashes in one line and draws one with more solid.
+/// thousands of dashes in one line and draws one with more solid. One of more parts than
+/// [`MOST_PARTS`] is drawn whole, so that a list of any length records no more than those.
 pub(super) fn draw_broken_line(
     canvas: &mut Canvas,
     first: Point<f64>,
     last: Point<f64>,
     paint: &Paint,
 ) {
-    const DASHES_OF_A_PART: f64 = 2048.0;
     let length = (last.x - first.x).abs() + (last.y - first.y).abs();
     let part = paint
         .dash_pattern
         .as_ref()
         .map_or(length, |dashes| dashes.cycle_length() * DASHES_OF_A_PART);
-    let at = |distance: f64| {
-        let share = distance / length;
-        Point::new(
+    let parts = (length / part).ceil();
+    if parts > f64::from(MOST_PARTS) {
+        let mut whole = paint.clone().with_stroke_cap(StrokeCap::Butt);
+        whole.dash_pattern = None;
+        canvas.draw_line(first, last, &whole);
+        return;
+    }
+    let mut from = first;
+    for index in 1..MOST_PARTS {
+        let share = f64::from(index) * part / length;
+        // Not a number for a line of no length, which is one part.
+        if f64::from(index) >= parts || share.is_nan() || share >= 1.0 {
+            break;
+        }
+        let to = Point::new(
             first.x + (last.x - first.x) * share,
             first.y + (last.y - first.y) * share,
-        )
-    };
-    let (mut from, mut done) = (first, 0.0);
-    while length - done > part {
-        done += part;
-        let to = at(done);
+        );
         canvas.draw_line(from, to, paint);
         from = to;
     }
     canvas.draw_line(from, last, paint);
 }
+
+/// The dashes, each with its gap, of one part of a long line, and the most parts of one.
+const DASHES_OF_A_PART: f64 = 2048.0;
+const MOST_PARTS: u32 = 256;
 
 /// Along each side of a box, clockwise from the top, and out of the box there.
 const DIRECTIONS: [((f64, f64), (f64, f64)); 4] = [
