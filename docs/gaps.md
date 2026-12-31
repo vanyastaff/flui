@@ -1130,11 +1130,19 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 > **Environments:** all · **Who it hurts:** Apps that show long pages of paragraphs that mix sizes, in a window being resized · **Parity:** none (text layout has no row)
 
-- The lines of a paragraph at a new width are added up from its shaping ([ADR-0491](adr/ADR-0491-the-lines-of-a-paragraph-at-a-width-are-added-up-from-its-shaping-and-placed-when-something-reads-them.md)), out of view with nothing placed. Parley still breaks the texts §1 makes no table for at each width that moves their lines: spans of several sizes, glyph clusters that several advances add up to. So it does a line that ends at a soft hyphen, or after a hyphen the face kerns with the letter past it (§2).
+- The lines of a paragraph at a new width are added up from its shaping ([ADR-0491](adr/ADR-0491-the-lines-of-a-paragraph-at-a-width-are-added-up-from-its-shaping-and-placed-when-something-reads-them.md)), out of view with nothing placed. Parley still breaks the texts §1 makes no table for at each width that moves their lines: spans of several sizes, glyph clusters that several advances add up to. So it does a line that ends with a hyphen of its own (a soft one, or under `Hyphens::Auto`), or after a hyphen the face kerns with the letter past it (§2).
 - HarfBuzz says of each cluster whether an edge before it changes anything, and `parley_engine` keeps that flag (`ShapedCluster::is_safe_to_break_before`), but no public call of `parley` 0.14.0 gives it. With it a text no longer has to be broken a word a line, and at each place inside a word, to see that its clusters keep their widths (`LineEnds::set_apart`).
 - A block of a long text with a span background or a decoration has its lines placed by each measure of it (`LongTextPainter::paint`), where a paragraph answers with a box (`ParagraphLayout::room_beside_glyphs`).
 - A paragraph in view is placed by a new `BreakLines` at each width that moves its lines, and each starts a `Reshaper` that reads the face again; no public call takes one to reuse.
 - The entry closes when a page of 1 000 wrapped Thai paragraphs, or of paragraphs with a larger word in each, is resized with as few allocations as the same page of plain English, as `perf_a_page_dragged_wider_allocates_as_plain_words_do` holds it for Chinese and for links.
+
+### A word parted at a line end keeps the letters it was shaped with
+
+> **Environments:** all · **Who it hurts:** Apps that hyphenate Hungarian, Czech, Polish or Portuguese, and typographers of long columns · **Parity:** none (text layout has no row)
+
+- `Hyphens::Auto` ([ADR-0631](adr/ADR-0631-a-word-is-parted-by-the-patterns-of-its-language-and-korean-breaks-between-words-where-a-text-asks.md)) changes no letter beside a break: Hungarian `asszony` is not parted as `asz-szony`, and a hyphen written in a word of Czech, Polish or Portuguese is not repeated on the next line.
+- Nothing limits the hyphens in a row, the letters on each side of one, or a hyphen that ends a page (`hyphenate-limit-*` of CSS), and a balanced text may part a word to even its lines.
+- The entry closes when a line may end and start with letters the text does not hold there, and a text says how many lines in a row may end with a hyphen.
 
 ### A registered family the tables name moves with the next order
 
