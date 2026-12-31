@@ -417,7 +417,14 @@ One scope for the whole suite:
 --features flui/material,flui/cupertino,flui/native,flui/serde,flui/golden`, run as the stages
 below. Text-size tests measure on Parley because the default build does
 (ADR-0416 §1); no feature selects another measurement.
-Two choices in it:
+Three choices in it:
+
+- **Unoptimized, but for a few crates.** The job compiles every crate of the workspace on each run, so
+  it builds them at opt-level 0, and the random models then run several times longer than they build.
+  `.cargo/ci-tests.toml` names the crates they spend their time in and builds those at 1. It is a file of
+  its own because a package's table beats `CARGO_PROFILE_DEV_OPT_LEVEL`: in `Cargo.toml` it would also
+  reach `tools/red-checks` and the counts of `perf/baseline`, which ask for 0. A local run of the job's
+  build passes it: `CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --config .cargo/ci-tests.toml …`.
 
 - **One feature slice.** The facade turns no catalog on by default, so both
   (`material`, `cupertino`) are named and join the workspace run through

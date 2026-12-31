@@ -670,8 +670,10 @@ jobs:
     # so this job compiles them on every run: on 4 cores the test scope's
     # workspace crates took 534 s at the dev profile's opt-level 1 and 117 s
     # at 0. The tests themselves run slower at 0, and the slowest one sets
-    # the floor (.config/nextest.toml). Locally the dev profile stays at
-    # opt-level 1, which incremental builds amortize.
+    # the floor (.config/nextest.toml), so the crates its longest tests spend
+    # their time in are optimized all the same: `.cargo/ci-tests.toml`, which
+    # the first step that builds the workspace gives to Cargo. Locally the dev
+    # profile stays at opt-level 1, which incremental builds amortize.
     #
     # TEST_FEATURES: the facade turns no catalog on by default, so both are
     # named rather than left to whichever member enables one through feature
@@ -865,6 +867,8 @@ jobs:
           LANE: ${{ needs.plan.outputs.lane }}
         run: |
           set -euo pipefail
+          # For every build of this job from here on, the later steps' and the tests' own.
+          cat .cargo/ci-tests.toml >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
           left_out='group(nested-cargo) | group(trybuild) | binary(perf)'
           left_out="$left_out | $GPU_SUITES | $GPU_VULKAN_ONLY | $GOLDENS"
           if [ "$LANE" != full ]; then

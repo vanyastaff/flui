@@ -105,7 +105,10 @@ jobs:
         run: cargo update
 
       - name: cargo build (every target, with the tests' features)
-        run: cargo build --workspace --exclude flui-native --all-targets --features "$TEST_FEATURES"
+        # The crates ci.yml's `test` job optimizes, for every build of this job.
+        run: |
+          cat .cargo/ci-tests.toml >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+          cargo build --workspace --exclude flui-native --all-targets --features "$TEST_FEATURES"
 
       # Apart: its features differ from the tests' and would build the rest again for them.
       - name: cargo build -p flui-native
