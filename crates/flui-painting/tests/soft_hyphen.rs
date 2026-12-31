@@ -548,8 +548,8 @@ fn a_hidden_hyphen_takes_no_room_above_a_cut_line() {
 /// Red-check: count the hyphen once the box beside it has changed.
 /// ```diff
 /// src/parley_text/shape_cache.rs
-/// -            breaks: &self.breaks,
-/// +            breaks: Box::leak(Box::default()),
+/// -            breaks: &breaks,
+/// +            breaks: &Breaks::default(),
 /// ```
 #[test]
 fn a_box_of_another_size_leaves_the_hyphen_hidden() {
