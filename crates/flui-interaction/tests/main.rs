@@ -44,6 +44,7 @@ mod lock_gate;
 #[path = "text_store_host.rs"]
 mod text_store_host;
 
+mod arena_and_recognizer_regressions;
 mod arena_ownership;
 mod arena_velocity_invariants;
 mod blocked_completion;
