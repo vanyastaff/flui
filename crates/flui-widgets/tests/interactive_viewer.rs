@@ -1,45 +1,29 @@
 //! `InteractiveViewer` as a leaf of the nested scroll channel (ADR-0209)
 //! and its paths besides the gesture: wheel and keys, assistive actions, the
 //! double tap, degenerate geometry and a rebuild from its own callback.
-//!
-//! The contacts, the wheel and the keys are played through the scenario tester. These stay on
-//! the frame loop of the old harness, each for what it asks that no step of the tester gives:
-//!
-//! - `viewer_release_failure_still_ends_the_sequence` catches the panic of a participant at
-//!   the release and runs the frames after it, where a step of the tester raises it and ends
-//!   the test;
-//! - `keys_typed_in_a_field_inside_the_viewer_stay_in_the_field` mounts with the text input
-//!   harness and gives the field the focus by its node;
-//! - `viewer_assistive_actions_zoom_and_pan` asks for increment, decrement, a numeric value
-//!   and the scroll actions, and reads the node's numeric value, none of which the tester's
-//!   protocol names;
-//! - `a_trackpad_smart_zoom_zooms_about_the_cursor_and_back_out_at_the_maximum` sends a smart
-//!   zoom, which the tester's trackpad does not have;
-//! - `viewer_degenerate_geometry_and_bounds_publish_finite_transforms` sends native zoom
-//!   events with factors at the limits of a float, built by hand.
 
 use std::cell::RefCell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::Vsync;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, Point};
+use flui_foundation::panic::payload_text;
 use flui_painting::styling::Color;
 use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
 use flui_platform::input::pointer::{
     PanZoomEvent, PanZoomPhase, PanZoomTransform, PointerEvent, PointerId, PointerKind,
-    PointerPosition, PointerSource,
+    PointerPosition, PointerSource, SmartZoomEvent,
 };
 use flui_platform::{EventTime, input::keyboard::Modifiers};
+use flui_protocol::audit::AuditRule;
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{ActionSequence, PointerDevice};
 use flui_testing::a11y::{Action, ActionData, ActionRequest, TreeId};
-use flui_testing::replay::{PointerScript, TrackpadScript};
 use flui_testing::scenario::gesture::{Gesture, Keys, Pointer, Wheel};
 use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
 use flui_testing::widgets::SharedSignal;
-use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, View, ViewExt};
 use flui_widgets::{
@@ -48,13 +32,13 @@ use flui_widgets::{
     SingleChildScrollView, SizedBox, Text, Transform, TransformationController, WheelScaleGate,
 };
 
-use crate::common::{LaidOut, lay_out, tight, viewer_alternatives};
-use crate::nested_scroll::{
-    ALL_DEVICES, Device, Probe, Seen, at, drag, line, mounted, replay_contained, seq, settle, show,
-    slow,
-};
+use crate::common::{in_window, loosely, viewer_alternatives};
+use crate::nested_scroll::{ALL_DEVICES, Device, Probe, Seen, at, line, seq, show};
 
 const PAGE: f64 = 300.0;
+
+/// Why a rule of the screen is broken on purpose.
+const BARE: &str = "the subject stands alone, without what an application puts around it";
 
 /// Names `viewer` for assistive technology: the viewer's zoom range sits above
 /// its focus, so a `Semantics::label` around it names the slider node.
@@ -91,7 +75,7 @@ fn photo_pager(
 }
 
 fn page_of(pager: &PageController) -> f64 {
-    pager.page().expect("a laid-out pager has a page")
+    pager.page().expect("a t-out pager has a page")
 }
 
 /// The scene zoomed twice about the viewport's centre.
@@ -485,39 +469,36 @@ pub(crate) fn one_release_flings_a_viewer_and_its_page_on_an_axis_each() {
 /// once for every participant, and the failure resumes once.
 pub(crate) fn viewer_release_failure_still_ends_the_sequence() {
     for device in ALL_DEVICES {
-        let (transform, near, far, vsync) = (
-            TransformationController::new(),
-            Probe::new(),
-            Probe::new(),
-            Vsync::new(),
-        );
+        let (transform, near, far) = (TransformationController::new(), Probe::new(), Probe::new());
         near.set_observe(|seen| {
             if matches!(seen, Seen::Released(_)) {
                 panic!("a participant fails at the release");
             }
         });
         let viewer = photo(&transform).boundary_margin(EdgeInsets::all(400.0));
-        let mut laid = mounted(
-            VsyncScope::new(
-                vsync.clone(),
-                NestedScroll::new(
-                    far.connection(),
-                    NestedScroll::new(near.connection(), viewer),
-                ),
-            )
-            .boxed(),
-            vsync,
-        );
-        let failures = replay_contained(
-            &mut laid,
-            &drag(
-                device,
-                &line(at(250.0, 150.0), at(130.0, 150.0), 6),
-                Duration::from_millis(8),
-                Duration::ZERO,
+        let mut t = show(
+            PAGE,
+            PAGE,
+            NestedScroll::new(
+                far.connection(),
+                NestedScroll::new(near.connection(), viewer),
             ),
         );
-        settle(&mut laid);
+        let contact = HeldPointer::named("flick", device.pointer());
+        let path: Vec<_> = line(at(250.0, 150.0), at(10.0, 150.0), 6)
+            .into_iter()
+            .map(seq::point)
+            .collect();
+        contact.press(&mut t, path[0]);
+        let released = catch_unwind(AssertUnwindSafe(|| contact.flick(&mut t, &path[1..])));
+        let failures: Vec<String> = released
+            .err()
+            .and_then(|payload| payload_text(payload.as_ref()).map(str::to_owned))
+            .into_iter()
+            .collect();
+        for _ in 0..120 {
+            t.pump_for(Duration::from_millis(16));
+        }
         assert_eq!(
             failures,
             vec!["a participant fails at the release".to_owned()],
@@ -535,6 +516,7 @@ pub(crate) fn viewer_release_failure_still_ends_the_sequence() {
             -400.0,
             "{device:?}: and the photo's inertia still runs to its boundary"
         );
+        t.finish_unchecked("the contained panic poisoned the tester");
     }
 }
 
@@ -664,7 +646,7 @@ pub(crate) fn keys_typed_in_a_field_inside_the_viewer_stay_in_the_field() {
 
     let transform = TransformationController::new();
     let field = FocusNode::with_debug_label("field");
-    let harness = crate::common::harness::mount_with_ime(
+    let mut t = in_window(
         InteractiveViewer::new(
             viewer_alternatives(),
             SizedBox::new(300.0, 50.0).child(EditableText::new(
@@ -674,11 +656,13 @@ pub(crate) fn keys_typed_in_a_field_inside_the_viewer_stay_in_the_field() {
         )
         .controller(transform.clone())
         .boundary_margin(EdgeInsets::all(100.0)),
+        800,
+        600,
     );
     let _ = field.request_focus();
+    t.pump();
     assert!(field.has_primary_focus(), "the field has the focus");
     let before = transform.value();
-    let manager = harness.focus_manager();
     for (key, code, modifiers) in [
         (Key::character("+"), Code::Equal, Modifiers::SHIFT),
         (Key::character("="), Code::Equal, Modifiers::NONE),
@@ -697,7 +681,7 @@ pub(crate) fn keys_typed_in_a_field_inside_the_viewer_stay_in_the_field() {
         for state in [KeyState::Down(KeyPress::First), KeyState::Up] {
             let event = KeyEvent::new(state, key.clone(), code, EventTime::from_nanos(0))
                 .with_modifiers(modifiers);
-            let _ = manager.dispatch_key_event(&event);
+            let _ = t.platform().key(event);
         }
         assert_eq!(
             transform.value(),
@@ -706,73 +690,79 @@ pub(crate) fn keys_typed_in_a_field_inside_the_viewer_stay_in_the_field() {
         );
     }
     assert!(field.has_primary_focus(), "and the field keeps the focus");
+    t.expect_finding(AuditRule::Unnamed, BARE);
+    t.finish();
 }
 
-fn viewer_node(laid: &LaidOut) -> flui_testing::a11y::NodeId {
-    let tree = laid.a11y_tree().expect("semantics are on");
+fn viewer_node(t: &mut Tester) -> flui_testing::a11y::NodeId {
+    let tree = t.platform().accessibility_tree();
     tree.nodes()
         .find(|node| node.supports_action(Action::Increment))
         .expect("the viewer publishes its zoom")
         .id()
 }
 
-fn request(laid: &LaidOut, action: Action, data: Option<ActionData>) {
-    laid.invoke_semantics_action(ActionRequest {
-        action,
-        target_tree: TreeId::ROOT,
-        target_node: viewer_node(laid),
-        data,
-    })
-    .expect("the viewer routes its action");
+fn request(t: &mut Tester, action: Action, data: Option<ActionData>) {
+    let target_node = viewer_node(t);
+    t.platform()
+        .accessibility_action(ActionRequest {
+            action,
+            target_tree: TreeId::ROOT,
+            target_node,
+            data,
+        })
+        .expect("the viewer routes its action");
 }
 
 /// Assistive technology zooms the viewer by increment, decrement and an
 /// exact value within the scale bounds, and pans it with the scroll actions.
 pub(crate) fn viewer_assistive_actions_zoom_and_pan() {
     let transform = TransformationController::new();
-    let mut laid = lay_out(
-        InteractiveViewer::new(viewer_alternatives(), scene(SizedBox::new(300.0, 300.0)))
-            .controller(transform.clone())
-            .min_scale(0.5)
-            .max_scale(3.0)
-            .boundary_margin(EdgeInsets::all(f64::INFINITY)),
-        tight(300.0, 300.0),
+    let mut t = in_window(
+        scene(
+            InteractiveViewer::new(viewer_alternatives(), SizedBox::new(300.0, 300.0))
+                .controller(transform.clone())
+                .min_scale(0.5)
+                .max_scale(3.0)
+                .boundary_margin(EdgeInsets::all(f64::INFINITY)),
+        ),
+        300,
+        300,
     );
-    laid.enable_semantics();
-    laid.pump();
-    let numeric = |laid: &LaidOut| {
-        let tree = laid.a11y_tree().expect("semantics are on");
-        let node = viewer_node(laid);
+    t.pump();
+    let numeric = |t: &mut Tester| {
+        let node = viewer_node(t);
+        let tree = t.platform().accessibility_tree();
         tree.nodes()
             .find(|candidate| candidate.id() == node)
             .and_then(|node| node.raw().numeric_value())
     };
-    assert_eq!(numeric(&laid), Some(1.0), "the scale is the node's value");
-    request(&laid, Action::Increment, None);
-    laid.pump();
+    assert_eq!(numeric(&mut t), Some(1.0), "the scale is the node's value");
+    request(&mut t, Action::Increment, None);
+    t.pump();
     assert_eq!(scale_of(&transform), 2.0, "increment zooms in one step");
     assert_planar(&transform, "increment");
-    assert_eq!(numeric(&laid), Some(2.0));
-    request(&laid, Action::Increment, None);
-    laid.pump();
+    assert_eq!(numeric(&mut t), Some(2.0));
+    request(&mut t, Action::Increment, None);
+    t.pump();
     assert_eq!(scale_of(&transform), 3.0, "clamped to the maximum");
-    request(&laid, Action::Decrement, None);
-    laid.pump();
+    request(&mut t, Action::Decrement, None);
+    t.pump();
     assert_eq!(scale_of(&transform), 1.5, "decrement zooms out one step");
     request(
-        &laid,
+        &mut t,
         Action::SetValue,
         Some(ActionData::NumericValue(0.75)),
     );
-    laid.pump();
+    t.pump();
     assert!(
         (scale_of(&transform) - 0.75).abs() < 1e-12,
         "a set value is the scale, at {}",
         scale_of(&transform)
     );
     let before = transform.value().translation_component();
-    request(&laid, Action::ScrollRight, None);
-    laid.pump();
+    request(&mut t, Action::ScrollRight, None);
+    t.pump();
     let after = transform.value().translation_component();
     assert!(
         after.0 < before.0,
@@ -780,16 +770,20 @@ pub(crate) fn viewer_assistive_actions_zoom_and_pan() {
     );
     assert_eq!(after.1, before.1, "on its own axis");
 
+    t.finish();
+
     // The viewer names the keys that zoom it, and one that may not scale offers no zoom at all.
     for (scales, keys) in [(true, Some("Plus -")), (false, None)] {
-        let mut laid = lay_out(
-            InteractiveViewer::new(viewer_alternatives(), scene(SizedBox::new(300.0, 300.0)))
-                .scale_enabled(scales),
-            tight(300.0, 300.0),
+        let mut t = in_window(
+            scene(
+                InteractiveViewer::new(viewer_alternatives(), SizedBox::new(300.0, 300.0))
+                    .scale_enabled(scales),
+            ),
+            300,
+            300,
         );
-        laid.enable_semantics();
-        laid.pump();
-        let tree = laid.a11y_tree().expect("semantics are on");
+        t.pump();
+        let tree = t.platform().accessibility_tree();
         let zooms = tree.nodes().any(|node| {
             node.supports_action(accesskit::Action::Increment)
                 || node.supports_action(accesskit::Action::SetValue)
@@ -803,6 +797,13 @@ pub(crate) fn viewer_assistive_actions_zoom_and_pan() {
             (scales, keys),
             "scales: {scales}"
         );
+        if !scales {
+            t.expect_finding(
+                AuditRule::NoAlternative,
+                "the menu under test holds zoom commands alone",
+            );
+        }
+        t.finish();
     }
 }
 
@@ -867,26 +868,51 @@ pub(crate) fn viewer_double_tap_zooms_about_the_tap_and_back_out_at_the_maximum(
     }
 }
 
+/// A trackpad, as the platform names the source of its gestures.
+fn trackpad() -> PointerSource {
+    PointerSource::new(
+        PointerId::try_from(9_u64).expect("a nonzero pointer"),
+        PointerKind::Trackpad,
+    )
+}
+
+/// Two fingers part along the horizontal through the viewport's centre, from 40 px to 120 px.
+fn spread() -> ActionSequence {
+    let finger = |side: f64| {
+        let point = |reach: f64| LogicalPoint::new(150.0 + side * reach, 150.0);
+        let path: Vec<LogicalPoint> = (1..=8)
+            .map(|step| point(20.0 + 5.0 * f64::from(step)))
+            .collect();
+        Pointer::touch(point(20.0)).down().through(&path).up()
+    };
+    Gesture::new()
+        .pointer(finger(-1.0))
+        .pointer(finger(1.0))
+        .build()
+}
+
 /// A trackpad's smart zoom zooms as a double tap does: one step in about the
 /// cursor, and back out to the minimum at the maximum.
 pub(crate) fn a_trackpad_smart_zoom_zooms_about_the_cursor_and_back_out_at_the_maximum() {
     let tapped = at(90.0, 120.0);
-    let smart_zoom = TrackpadScript::new("smart zoom", tapped)
-        .smart_zoom()
-        .build()
-        .expect("one discrete event");
+    let smart_zoom = PointerEvent::SmartZoom(SmartZoomEvent::new(
+        trackpad(),
+        EventTime::from_nanos(70),
+        PointerPosition::try_new(Point::new(tapped.dx, tapped.dy)).expect("a finite position"),
+    ));
     let transform = TransformationController::new();
-    let mut laid = lay_out(two_step_viewer(&transform), tight(300.0, 300.0));
-    laid.replay(&smart_zoom);
-    laid.pump_for(Duration::from_millis(400));
+    let mut t = in_window(two_step_viewer(&transform), 300, 300);
+    t.platform().pointer(smart_zoom.clone());
+    t.pump_for(Duration::from_millis(400));
     assert_zoomed_about(&transform, tapped, "trackpad smart zoom");
-    laid.replay(&smart_zoom);
-    laid.pump_for(Duration::from_millis(400));
+    t.platform().pointer(smart_zoom);
+    t.pump_for(Duration::from_millis(400));
     assert_eq!(
         scale_of(&transform),
         1.0,
         "trackpad smart zoom: back out at the maximum"
     );
+    t.finish();
 }
 
 /// Degenerate inputs publish no non-finite transform: a zero-size child
@@ -895,32 +921,38 @@ pub(crate) fn a_trackpad_smart_zoom_zooms_about_the_cursor_and_back_out_at_the_m
 pub(crate) fn viewer_degenerate_geometry_and_bounds_publish_finite_transforms() {
     // A zero-size child.
     let transform = TransformationController::new();
-    let mut laid = lay_out(
-        InteractiveViewer::new(viewer_alternatives(), SizedBox::new(0.0, 0.0))
-            .controller(transform.clone())
-            .boundary_margin(EdgeInsets::all(100.0)),
-        crate::common::loose(300.0),
+    let mut t = loosely(
+        scene(
+            InteractiveViewer::new(viewer_alternatives(), SizedBox::new(0.0, 0.0))
+                .controller(transform.clone())
+                .boundary_margin(EdgeInsets::all(100.0)),
+        ),
+        300.0,
     );
-    laid.enable_semantics();
-    laid.pump();
-    laid.replay(&slow(Device::Touch, at(0.0, 0.0), at(40.0, 40.0)));
-    request(&laid, Action::Increment, None);
-    laid.pump();
+    t.pump();
+    t.perform(&seq::slow(Device::Touch, at(0.0, 0.0), at(40.0, 40.0)));
+    request(&mut t, Action::Increment, None);
+    t.pump();
     assert_eq!(transform.value(), Matrix4::IDENTITY, "nothing to move");
     assert_finite(&transform, "zero-size child");
+    t.expect_finding(AuditRule::Unreachable, "the child has no size on purpose");
+    t.finish();
 
     // Equal bounds: a pinch and a native zoom keep the scale, a pan works.
     let transform = TransformationController::new();
-    let mut laid = lay_out(
-        InteractiveViewer::new(viewer_alternatives(), scene(SizedBox::new(300.0, 300.0)))
-            .controller(transform.clone())
-            .min_scale(1.0)
-            .max_scale(1.0)
-            .boundary_margin(EdgeInsets::all(100.0)),
-        tight(300.0, 300.0),
+    let mut t = in_window(
+        scene(
+            InteractiveViewer::new(viewer_alternatives(), SizedBox::new(300.0, 300.0))
+                .controller(transform.clone())
+                .min_scale(1.0)
+                .max_scale(1.0)
+                .boundary_margin(EdgeInsets::all(100.0)),
+        ),
+        300,
+        300,
     );
-    laid.replay(&PointerScript::pinch(at(150.0, 150.0), 40.0, 120.0, 8));
-    settle(&mut laid);
+    t.perform(&spread());
+    t.settle();
     assert_eq!(
         scale_of(&transform),
         1.0,
@@ -928,29 +960,30 @@ pub(crate) fn viewer_degenerate_geometry_and_bounds_publish_finite_transforms() 
     );
     let native = |phase| {
         PointerEvent::PanZoom(PanZoomEvent::new(
-            PointerSource::new(
-                PointerId::try_from(9_u64).expect("a nonzero pointer"),
-                PointerKind::Trackpad,
-            ),
+            trackpad(),
             EventTime::from_nanos(70),
             PointerPosition::try_new(Point::new(150.0, 150.0)).expect("a finite position"),
             phase,
         ))
     };
-    laid.dispatch_pointer_event(&native(PanZoomPhase::Start));
-    laid.dispatch_pointer_event(&native(PanZoomPhase::Update(
+    t.platform().pointer(native(PanZoomPhase::Start));
+    t.platform().pointer(native(PanZoomPhase::Update(
         PanZoomTransform::try_new(1e300, 0.0).expect("a finite scale"),
     )));
-    laid.dispatch_pointer_event(&native(PanZoomPhase::End));
-    settle(&mut laid);
+    t.platform().pointer(native(PanZoomPhase::End));
+    t.settle();
     assert_eq!(
         scale_of(&transform),
         1.0,
         "a huge native zoom comes back too"
     );
     assert_finite(&transform, "equal bounds");
-    laid.replay(&slow(Device::Touch, at(200.0, 150.0), at(150.0, 150.0)));
-    settle(&mut laid);
+    t.perform(&seq::slow(
+        Device::Touch,
+        at(200.0, 150.0),
+        at(150.0, 150.0),
+    ));
+    t.settle();
     assert!(
         translation_x(&transform) < 0.0,
         "a pan still moves the fixed-scale scene"
@@ -966,20 +999,23 @@ pub(crate) fn viewer_degenerate_geometry_and_bounds_publish_finite_transforms() 
         (f64::MIN_POSITIVE, 1.0),
     ] {
         let transform = TransformationController::new();
-        let mut laid = lay_out(
-            InteractiveViewer::new(viewer_alternatives(), scene(SizedBox::new(300.0, 300.0)))
-                .controller(transform.clone())
-                .min_scale(0.5)
-                .max_scale(4.0),
-            tight(300.0, 300.0),
+        let mut t = in_window(
+            scene(
+                InteractiveViewer::new(viewer_alternatives(), SizedBox::new(300.0, 300.0))
+                    .controller(transform.clone())
+                    .min_scale(0.5)
+                    .max_scale(4.0),
+            ),
+            300,
+            300,
         );
         for _ in 0..2 {
-            laid.dispatch_pointer_event(&native(PanZoomPhase::Start));
-            laid.dispatch_pointer_event(&native(PanZoomPhase::Update(
+            t.platform().pointer(native(PanZoomPhase::Start));
+            t.platform().pointer(native(PanZoomPhase::Update(
                 PanZoomTransform::try_new(factor, 0.0).expect("a finite scale"),
             )));
-            laid.dispatch_pointer_event(&native(PanZoomPhase::End));
-            settle(&mut laid);
+            t.platform().pointer(native(PanZoomPhase::End));
+            t.settle();
         }
         assert_finite(&transform, &format!("factor {factor}"));
         assert_eq!(
@@ -987,7 +1023,9 @@ pub(crate) fn viewer_degenerate_geometry_and_bounds_publish_finite_transforms() 
             bound,
             "factor {factor}: clamped to the bound the boundary admits"
         );
+        t.finish();
     }
+    t.finish();
 }
 
 /// The viewer under a parent whose state its own update callback changes.
@@ -1354,7 +1392,7 @@ pub(crate) fn viewer_contact_gives_it_the_keys() {
 /// node even after the scene is panned away from the viewport.
 pub(crate) fn viewer_preserves_surrounding_semantics_label_when_panned_away() {
     let transform = TransformationController::new();
-    let mut laid = lay_out(
+    let mut t = in_window(
         flui_widgets::Semantics::new().label("Photo canvas").child(
             InteractiveViewer::new(viewer_alternatives(), scene(SizedBox::new(300.0, 300.0)))
                 .controller(transform.clone())
@@ -1362,15 +1400,15 @@ pub(crate) fn viewer_preserves_surrounding_semantics_label_when_panned_away() {
                 .max_scale(3.0)
                 .boundary_margin(EdgeInsets::all(f64::INFINITY)),
         ),
-        tight(300.0, 300.0),
+        300,
+        300,
     );
-    laid.enable_semantics();
-    laid.pump();
+    t.pump();
     // Pan the content completely away from the viewport.
     transform.set_value(Matrix4::translation(1000.0, 1000.0, 0.0));
-    laid.pump();
-    let tree = laid.a11y_tree().expect("semantics are on");
-    let node_id = viewer_node(&laid);
+    t.pump();
+    let tree = t.platform().accessibility_tree();
+    let node_id = viewer_node(&mut t);
     let node = tree
         .nodes()
         .find(|candidate| candidate.id() == node_id)
@@ -1380,6 +1418,7 @@ pub(crate) fn viewer_preserves_surrounding_semantics_label_when_panned_away() {
         Some("Photo canvas"),
         "surrounding Semantics::label stays on the zoom range node when panned away"
     );
+    t.finish();
 }
 
 /// A held contact that pans builds nothing: the render object follows the controller, and the node
@@ -1395,24 +1434,21 @@ pub(crate) fn viewer_preserves_surrounding_semantics_label_when_panned_away() {
 /// ```
 pub(crate) fn a_pan_builds_nothing() {
     let controller = TransformationController::with_value(Matrix4::scaling(2.0, 2.0, 1.0));
-    let mut laid = lay_out(scene(photo(&controller)), tight(PAGE, PAGE));
-    laid.dispatch_pointer_down(200.0, 200.0);
-    laid.pump_for(Duration::ZERO);
+    let mut t = in_window(scene(photo(&controller)), 300, 300);
+    let contact = HeldPointer::touch();
+    contact.press(&mut t, LogicalPoint::new(200.0, 200.0));
     let mut built = Vec::new();
     for step in 1..=6 {
-        laid.dispatch_pointer_move_after(
-            200.0 - 15.0 * f64::from(step),
-            200.0,
-            Duration::from_millis(10),
+        contact.move_to(
+            &mut t,
+            LogicalPoint::new(200.0 - 15.0 * f64::from(step), 200.0),
         );
-        laid.pump_for(Duration::ZERO);
-        built.push(
-            laid.with_build_owner_mut(|owner| owner.last_frame_build_report().elements_built),
-        );
+        built.push(t.frame().report().build.elements_built);
     }
     let (x, _, _) = controller.value().translation_component();
     assert!(x < -30.0, "the contact pans: {x}");
     assert_eq!(built[3..], [0, 0, 0]);
+    t.finish();
 }
 
 /// A key that moves the focus to what is out of sight in a viewer pans to it, by as little as
@@ -1443,6 +1479,7 @@ pub(crate) fn a_viewer_pans_to_what_takes_the_focus() {
     assert_eq!(left(&mut t, "far"), PAGE - 80.0);
     t.press_keys(&["Shift+Tab"]);
     assert_eq!(left(&mut t, "near"), 0.0);
+    t.finish();
 }
 
 /// What the application writes while a gesture holds the scene past its bounds stands: the next

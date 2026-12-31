@@ -282,8 +282,8 @@ impl LayerDispatcher<'_> {
                 blend_mode,
                 matrix,
             } => {
-                // The blend, then the matrix over its result: two stages the
-                // compositor fuses into one layer-filter pass.
+                // The blend, then the matrix over its result: one stage of the
+                // quad that shows the layer.
                 self.painter.save_layer_with_filter_stages(
                     None,
                     smallvec::smallvec![
@@ -352,8 +352,8 @@ impl LayerDispatcher<'_> {
             [] => {
                 self.painter.save_layer(None, &Paint::fill(Color::WHITE));
             }
-            // One or more color matrices fuse into the compositor's layer-filter
-            // pass without an extra filter transient.
+            // The quad that shows the layer applies color matrices, without
+            // a filter transient.
             _ if passes
                 .iter()
                 .all(|pass| matches!(pass, ImageFilterPass::ColorMatrix(_))) =>

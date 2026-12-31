@@ -170,11 +170,16 @@ jobs:
       # compiler guards (group `trybuild`) run on Linux in ci.yml. On macOS a
       # bare test process cannot own an AppKit run loop: `FLUI_HEADLESS`
       # routes the platform to the headless one, the backend's own unit tests
-      # still run, and the window-loop tests keep their macOS `ignore`.
+      # still run, and the window-loop tests keep their macOS `ignore`. The
+      # system's report of a test that aborts is a window over the middle of the
+      # screen, where the steps below press.
       - name: cargo nextest run -p flui-native (default, then all features)
         env:
           FLUI_HEADLESS: ${{ matrix.os == 'macos-latest' && '1' || '' }}
         run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            defaults write com.apple.CrashReporter DialogType none
+          fi
           status=0
           for features in "" --all-features; do
             echo "::group::cargo nextest run -p flui-native $features"
