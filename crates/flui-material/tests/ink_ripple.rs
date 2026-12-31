@@ -729,7 +729,7 @@ pub fn a_hover_fades_with_no_frame_of_the_tree() {
 ///
 /// Red-check: a wave that has grown is told so while it fades
 /// ```diff
-/// crates/flui-rendering/src/pipeline/owner/paint/settled_tracks.rs
+/// /crates/flui-rendering/src/pipeline/owner/paint/settled_tracks.rs
 /// -            if rests && !was_shown() && !hears_later() {
 /// +            if rests && !was_shown() {
 /// ```
