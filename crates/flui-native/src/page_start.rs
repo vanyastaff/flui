@@ -1,7 +1,7 @@
 //! What a page hears of the application's start, as events on its `window`:
 //! `flui-first-frame` once a frame has been drawn, and `flui-start-failed`,
 //! whose `detail.reason` is `browser` where the browser gives the application
-//! no GPU context and `crash` where `main` returned an error. The script
+//! no GPU context and `crash` where `Application::run` returned an error. The script
 //! `flui build web` writes (`flui.js`) shows the
 //! page loading until the first and the reason at the second; a page of the
 //! application's own may listen for either.

@@ -47,6 +47,8 @@ addEventListener('flui-start-failed', (event) => {
         // Over the application's own root, in a page without `flui.css` too.
         Object.assign(failed.style, { position: 'fixed', inset: '0', zIndex: '1' });
         document.body.append(failed);
+        // An error the application outlived.
+        addEventListener('flui-first-frame', () => failed.remove(), { once: true });
     });
 }, { once: true });
 
@@ -61,13 +63,17 @@ function fail(reason, error) {
     dispatchEvent(new CustomEvent('flui-start-failed', { cancelable: true, detail: { reason, error } }));
 }
 
-// The first frame is drawn in a task of its own, after `main` has returned: a
-// trap there reaches the page as an error nobody caught.
-function trapped(error) {
-    if (typeof WebAssembly !== 'undefined' && error instanceof WebAssembly.RuntimeError) fail('crash', error);
+// The first frame is drawn in a task of its own, after `main` has returned: what
+// ends the application there reaches the page as an error nobody caught. A stack
+// that overflows and an import that throws are no `RuntimeError`, so an error is
+// the application's by the files it passed through.
+const OURS = new URL('.', import.meta.url).href;
+function uncaught(error) {
+    const trap = typeof WebAssembly !== 'undefined' && error instanceof WebAssembly.RuntimeError;
+    if (trap || error?.stack?.includes(OURS) || error?.stack?.includes('wasm:')) fail('crash', error);
 }
-addEventListener('error', (event) => trapped(event.error));
-addEventListener('unhandledrejection', (event) => trapped(event.reason));
+addEventListener('error', (event) => uncaught(event.error));
+addEventListener('unhandledrejection', (event) => uncaught(event.reason));
 
 // The compiled application, fetched under the address the page preloads.
 async function compiled() {
@@ -77,7 +83,8 @@ async function compiled() {
     if (!response.ok || type.startsWith('text/html')) {
         throw new Error(`${response.url}: ${response.status} ${type}`);
     }
-    return type.startsWith('application/wasm')
+    // Streaming takes the type alone, with no parameter.
+    return type.toLowerCase() === 'application/wasm'
         ? WebAssembly.compileStreaming(response)
         : WebAssembly.compile(await response.arrayBuffer());
 }

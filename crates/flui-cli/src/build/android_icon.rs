@@ -46,25 +46,14 @@ fn picture_file(density: &str) -> String {
 /// remove one.
 pub(crate) fn sync(project: &Path, icon: Option<&AppIcon>) -> BuildResult<Vec<PathBuf>> {
     let directory = resources::directory(project);
-    let pictures = || PICTURES.map(|(density, _)| directory.join(picture_file(density)));
-    // A picture carries no header; those of a build lie beside the files that have one.
-    if !resources::is_generated(&directory.join(VALUES))?
-        && let Some(own) = pictures().into_iter().find(|picture| picture.exists())
-    {
-        return match icon {
-            None => Ok(Vec::new()),
-            Some(_) => Err(resources::not_generated(&own)),
-        };
-    }
     let Some(icon) = icon else {
-        for picture in pictures() {
-            resources::remove(&picture)?;
-        }
-        for file in [ADAPTIVE, VALUES] {
-            let file = directory.join(file);
-            if resources::is_generated(&file)? {
-                resources::remove(&file)?;
-            }
+        let pictures = PICTURES.map(|(density, _)| picture_file(density));
+        for file in [ADAPTIVE, VALUES]
+            .into_iter()
+            .map(str::to_owned)
+            .chain(pictures)
+        {
+            resources::remove(&directory.join(file))?;
         }
         return Ok(Vec::new());
     };
@@ -87,12 +76,12 @@ pub(crate) fn sync(project: &Path, icon: Option<&AppIcon>) -> BuildResult<Vec<Pa
     ));
     for (file, text) in [(VALUES, values), (ADAPTIVE, adaptive)] {
         let path = directory.join(file);
-        resources::write_xml(&path, &text)?;
+        resources::write(&path, text.as_bytes())?;
         written.push(path);
     }
     for (density, side) in PICTURES {
         let path = directory.join(picture_file(density));
-        resources::write(&path, &icon.scaled(side))?;
+        resources::write(&path, &icon.scaled_with_comment(side, resources::GENERATED))?;
         written.push(path);
     }
     Ok(written)
@@ -141,21 +130,41 @@ mod tests {
         }
     }
 
-    /// A file of these names that the application made is never taken away, nor written over.
+    /// A file of these names that the application made is never taken away, nor written over, where a build
+    /// left the others too.
     #[test]
     fn a_file_of_the_applications_own_stays() {
         let icon = app_icon::sample();
-        for file in [VALUES.to_owned(), ADAPTIVE.to_owned(), picture_file("hdpi")] {
-            let project = tempfile::tempdir().expect("a project");
-            let own = resources::directory(project.path()).join(&file);
-            resources::write(&own, b"<resources />").expect("a file");
-            sync(project.path(), None).expect("nothing to remove");
-            sync(project.path(), Some(&icon)).expect_err("not the build's file");
-            assert_eq!(
-                std::fs::read(&own).expect("it is there"),
-                b"<resources />",
-                "{file}"
-            );
+        for built_before in [false, true] {
+            for file in [VALUES.to_owned(), ADAPTIVE.to_owned(), picture_file("hdpi")] {
+                let project = tempfile::tempdir().expect("a project");
+                if built_before {
+                    sync(project.path(), Some(&icon)).expect("written");
+                }
+                let own = resources::directory(project.path()).join(&file);
+                std::fs::create_dir_all(own.parent().expect("a directory")).expect("made");
+                std::fs::write(&own, b"<resources />").expect("a file");
+                sync(project.path(), Some(&icon)).expect_err("not the build's file");
+                sync(project.path(), None).expect("nothing of the application's to remove");
+                assert_eq!(
+                    std::fs::read(&own).expect("it is there"),
+                    b"<resources />",
+                    "{file}"
+                );
+            }
+        }
+    }
+
+    /// A build that finds some of its files gone writes them again.
+    #[test]
+    fn a_file_taken_away_comes_back() {
+        let icon = app_icon::sample();
+        let project = tempfile::tempdir().expect("a project");
+        let written = sync(project.path(), Some(&icon)).expect("written");
+        for file in &written {
+            std::fs::remove_file(file).expect("taken away");
+            sync(project.path(), Some(&icon)).expect("written again");
+            assert!(file.exists(), "{}", file.display());
         }
     }
 }

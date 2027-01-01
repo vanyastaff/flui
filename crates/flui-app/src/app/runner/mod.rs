@@ -593,11 +593,8 @@ where
         let started = run_android(root, config, opening, android_app);
         #[cfg(target_os = "ios")]
         let started = run_ios(root, config, opening);
-        // The page shows itself loading until the first frame, which a start that failed never draws.
         #[cfg(target_arch = "wasm32")]
-        let started = run_web(root, config, opening).inspect_err(|_| {
-            flui_native::page_start::announce(flui_native::page_start::PageStart::Ended)
-        });
+        let started = run_web(root, config, opening);
         started.inspect_err(|_| discard_capabilities())
     }
 }

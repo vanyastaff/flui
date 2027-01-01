@@ -91,6 +91,15 @@ impl AppIcon {
     /// lies inside, taken in linear light so that thin light strokes keep
     /// their weight.
     pub(crate) fn scaled(&self, side: IconSide) -> Vec<u8> {
+        self.scaled_with(side, None)
+    }
+
+    /// [`scaled`](Self::scaled), with `comment` in the text of the PNG.
+    pub(crate) fn scaled_with_comment(&self, side: IconSide, comment: &str) -> Vec<u8> {
+        self.scaled_with(side, Some(comment))
+    }
+
+    fn scaled_with(&self, side: IconSide, comment: Option<&str>) -> Vec<u8> {
         let linear: [f32; 256] = std::array::from_fn(|sample| {
             to_linear(f32::from(u8::try_from(sample).expect("BUG: below 256")) / 255.0)
         });
@@ -113,7 +122,7 @@ impl AppIcon {
                 scaled.extend(mean.map(to_sample));
             }
         }
-        png::of_opaque_pixels(side.0, &scaled)
+        png::of_opaque_pixels(side.0, &scaled, comment)
     }
 
     /// The colour around the picture: the mean light of its outermost pixels,
@@ -220,7 +229,7 @@ fn to_sample(linear: f32) -> u8 {
 pub(crate) fn sample() -> AppIcon {
     let rgb = [0x12, 0x5b, 0xd6].repeat(to_usize(SIDE) * to_usize(SIDE));
     AppIcon {
-        png: png::of_opaque_pixels(SIDE, &rgb),
+        png: png::of_opaque_pixels(SIDE, &rgb, None),
         rgb,
     }
 }

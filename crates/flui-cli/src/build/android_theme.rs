@@ -40,11 +40,12 @@ pub(crate) fn sync(project: &Path) -> BuildResult<Vec<PathBuf>> {
         .into_iter()
         .map(|(directory, parent)| {
             let path = resources.join(directory).join("flui_theme.xml");
-            android_resources::write_xml(
+            android_resources::write(
                 &path,
-                &android_resources::xml(&format!(
+                android_resources::xml(&format!(
                     "<resources>\n    <style name=\"{name}\" parent=\"{parent}\" />\n</resources>\n"
-                )),
+                ))
+                .as_bytes(),
             )?;
             Ok(path)
         })

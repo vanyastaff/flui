@@ -621,6 +621,32 @@ fn a_page_loads_until_its_first_frame_and_says_why_it_cannot_start() {
             false,
             CRASH,
         ),
+        // A stack that overflows is no `RuntimeError`.
+        (
+            runs("requestAnimationFrame(function deeper() { deeper(); });"),
+            Some(EMPTY),
+            "",
+            false,
+            CRASH,
+        ),
+        // Another script of the page fails on its own account.
+        (
+            runs(""),
+            Some(EMPTY),
+            "setTimeout(() => missing(), 50);",
+            true,
+            "",
+        ),
+        // The application went on past an error nobody caught.
+        (
+            runs(&format!(
+                "requestAnimationFrame(() => {{ setTimeout(() => {{ {draws} }}, 50); missing(); }});"
+            )),
+            Some(EMPTY),
+            "",
+            false,
+            "",
+        ),
         // A frame after the first is the application's own affair.
         (
             runs(&format!(
@@ -641,28 +667,30 @@ fn a_page_loads_until_its_first_frame_and_says_why_it_cannot_start() {
     ];
     for (module, application, script, loading, says) in cases {
         let site = tempfile::tempdir().expect("a temporary directory");
+        std::fs::create_dir(site.path().join("pkg")).expect("the bundle");
         let write = |name: &str, text: &str| {
             std::fs::write(site.path().join(name), text).expect("a file of the page");
         };
         write(
             "index.html",
-            "<!doctype html><head><link rel=\"stylesheet\" href=\"flui.css\"></head><body>\
-             <script src=\"own.js\"></script><script type=\"module\" src=\"flui.js\"></script></body>",
+            "<!doctype html><head><link rel=\"stylesheet\" href=\"pkg/flui.css\"></head><body>\
+             <script src=\"own.js\"></script><script type=\"module\" src=\"pkg/flui.js\"></script></body>",
         );
         write("own.js", script);
         write(
-            "flui.js",
+            "pkg/flui.js",
             include_str!("../../flui-cli/templates/web/flui.js"),
         );
         write(
-            "flui.css",
+            "pkg/flui.css",
             include_str!("../../flui-cli/templates/web/flui.css"),
         );
         if let Some(application) = application {
-            std::fs::write(site.path().join("app_bg.wasm"), application).expect("the application");
+            std::fs::write(site.path().join("pkg/app_bg.wasm"), application)
+                .expect("the application");
         }
         if let Some(module) = &module {
-            write("app.js", module);
+            write("pkg/app.js", module);
         }
         let page = match ChromePage::open(site.path(), (400, 800)) {
             Ok(page) => page,

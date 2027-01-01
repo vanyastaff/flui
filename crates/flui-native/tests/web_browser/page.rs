@@ -550,10 +550,11 @@ async fn a_page_hears_how_the_start_went() {
     hear_starts();
     announce(PageStart::FirstFrame);
     announce(PageStart::NoGraphics);
+    announce(PageStart::Ended);
     assert_eq!(starts_heard(), "", "nothing runs inside the caller");
     wait(0).await;
     assert_eq!(
         starts_heard(),
-        "flui-first-frame flui-start-failed:browser:taken"
+        "flui-first-frame flui-start-failed:browser:taken flui-start-failed:crash:taken"
     );
 }

@@ -71,13 +71,14 @@ impl WebBuilder {
                 "explicit static-library delivery is supported only on iOS",
             ));
         }
-        // An icon no package can take, and a page the project still keeps from
+        // An icon no package can take, a manifest no browser reads, and a page the project still keeps from
         // before the page was generated, stop the build before anything
         // compiles.
         let page = web_platform_page(ctx)?;
         let project = page.project.as_deref().unwrap_or(&self.workspace_root);
         page_source(project, page)?;
         icon_of(project, page)?;
+        manifest_of(&project.join("platforms").join("web"), "", page)?;
         let dir = &ctx.workspace_root;
         let target = cargo::select_target(dir, &ctx.target).await?;
         let mut args = vec!["build".to_string(), "--target".into(), WASM_TARGET.into()];
