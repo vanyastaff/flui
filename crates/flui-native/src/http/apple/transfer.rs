@@ -47,17 +47,17 @@ pub(super) enum Disposition {
 
 /// What a task's metrics tell.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct Measured {
+pub(super) struct TransferMetrics {
     /// The task's connection carried other tasks beside it.
     pub(super) multiplexed: bool,
     /// How far the task's response got.
-    pub(super) reached: Reached,
+    pub(super) reached: ResponseStage,
 }
 
 /// How far a task's response got, from what its delegate heard: it only
 /// rises.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Reached {
+pub(super) enum ResponseStage {
     /// Nothing the delegate heard shows a byte of a response.
     #[default]
     Nothing,
@@ -107,7 +107,7 @@ struct TransferState {
     /// said so.
     multiplexed: bool,
     /// How far the task's response got.
-    reached: Reached,
+    reached: ResponseStage,
     /// The task's metrics came, read or not.
     measured: bool,
     /// The task ended.
@@ -133,7 +133,7 @@ impl TransferState {
     /// Settles an end that awaits the metrics once they came, or once
     /// something else told of a response.
     fn settle_awaited(&mut self) {
-        if !self.measured && self.reached == Reached::Nothing {
+        if !self.measured && self.reached == ResponseStage::Nothing {
             return;
         }
         self.end = self.end.take().map(|end| match end {
@@ -142,8 +142,8 @@ impl TransferState {
                 inside_response,
                 ..
             } => End::Settled(Err(match self.reached {
-                Reached::Nothing => without_response,
-                Reached::Response => inside_response,
+                ResponseStage::Nothing => without_response,
+                ResponseStage::Response => inside_response,
             })),
             settled @ End::Settled(_) => settled,
         });
@@ -243,7 +243,7 @@ impl Transfer {
         };
         let mut state = self.lock();
         state.head = Some(head);
-        state.reached = Reached::Response;
+        state.reached = ResponseStage::Response;
         drop(state);
         self.changed.notify_all();
         disposition
@@ -295,7 +295,7 @@ impl Transfer {
     /// The delegate heard how the task went; `read` reads its metrics.
     /// Metrics that failed to read tell nothing, and lower no reach. A
     /// failure that awaited them is settled by what they saw.
-    pub(super) fn measured(&self, read: impl FnOnce() -> Measured) {
+    pub(super) fn measured(&self, read: impl FnOnce() -> TransferMetrics) {
         let measured = contain_os_entry("a URL session task's metrics", read).unwrap_or_default();
         {
             let mut state = self.lock();
@@ -317,15 +317,17 @@ impl Transfer {
     /// failed, for a response that got that far; `None` is a task that
     /// completed. Where the task's metrics are still to come and could change
     /// the reason, the end awaits them.
-    pub(super) fn completed(&self, read_failure: impl Fn(Reached) -> Option<HttpError>) {
+    pub(super) fn completed(&self, read_failure: impl Fn(ResponseStage) -> Option<HttpError>) {
         let (reached, open) = {
             let state = self.lock();
-            let open = !state.measured && state.reached == Reached::Nothing;
+            let open = !state.measured && state.reached == ResponseStage::Nothing;
             (state.reached, open)
         };
         let read = contain_os_entry("a URL session task's end", || {
             let failure = read_failure(reached);
-            let inside_response = open.then(|| read_failure(Reached::Response)).flatten();
+            let inside_response = open
+                .then(|| read_failure(ResponseStage::Response))
+                .flatten();
             (failure, inside_response)
         });
         let end = match read {
@@ -496,9 +498,9 @@ mod tests {
         assert!(answered.is_ok());
         assert_eq!(told.take(), [Upload::Started, Upload::Finished]);
 
-        transfer.measured(|| Measured {
+        transfer.measured(|| TransferMetrics {
             multiplexed: true,
-            reached: Reached::Response,
+            reached: ResponseStage::Response,
         });
         assert!(transfer.is_multiplexed());
         delegate_method(|| transfer.measured(|| panic!("reading the metrics failed")));
@@ -513,20 +515,20 @@ mod tests {
     fn a_failure_is_read_for_how_far_the_response_got() {
         /// What the delegate hears.
         type Heard = dyn Fn(&Transfer);
-        fn started() -> Measured {
-            Measured {
+        fn started() -> TransferMetrics {
+            TransferMetrics {
                 multiplexed: false,
-                reached: Reached::Response,
+                reached: ResponseStage::Response,
             }
         }
-        fn unseen() -> Measured {
-            Measured::default()
+        fn unseen() -> TransferMetrics {
+            TransferMetrics::default()
         }
-        fn lost(reached: Reached) -> HttpError {
+        fn lost(reached: ResponseStage) -> HttpError {
             let detail = "the connection was lost".to_owned();
             match reached {
-                Reached::Nothing => HttpError::Connect { detail },
-                Reached::Response => HttpError::Protocol { detail },
+                ResponseStage::Nothing => HttpError::Connect { detail },
+                ResponseStage::Response => HttpError::Protocol { detail },
             }
         }
         let nothing: &Heard = &|_| ();
@@ -544,56 +546,61 @@ mod tests {
             let _ = transfer.responded(|| Ok(head()));
             transfer.measured(unseen);
         };
-        let cases: [(&str, &Heard, &Heard, Reached); 9] = [
+        let cases: [(&str, &Heard, &Heard, ResponseStage); 9] = [
             (
                 "metrics saw the response start",
                 saw_a_response,
                 nothing,
-                Reached::Response,
+                ResponseStage::Response,
             ),
             (
                 "metrics that failed to read",
                 failed_to_read,
                 nothing,
-                Reached::Nothing,
+                ResponseStage::Nothing,
             ),
             (
                 "a head handed over, no metrics",
                 head_came,
                 nothing,
-                Reached::Response,
+                ResponseStage::Response,
             ),
             (
                 "a head the contract refused",
                 head_refused,
                 nothing,
-                Reached::Response,
+                ResponseStage::Response,
             ),
             (
                 "metrics that saw nothing after a head",
                 head_then_nothing,
                 nothing,
-                Reached::Response,
+                ResponseStage::Response,
             ),
             (
                 "metrics after the end saw the response start",
                 nothing,
                 saw_a_response,
-                Reached::Response,
+                ResponseStage::Response,
             ),
             (
                 "metrics after the end saw nothing",
                 nothing,
                 saw_nothing,
-                Reached::Nothing,
+                ResponseStage::Nothing,
             ),
             (
                 "metrics after the end failed to read",
                 nothing,
                 failed_to_read,
-                Reached::Nothing,
+                ResponseStage::Nothing,
             ),
-            ("no metrics at all", nothing, nothing, Reached::Nothing),
+            (
+                "no metrics at all",
+                nothing,
+                nothing,
+                ResponseStage::Nothing,
+            ),
         ];
         for (case, before, after, expected) in cases {
             let transfer = Transfer::default();
@@ -611,8 +618,8 @@ mod tests {
     fn an_end_the_metrics_cannot_change_does_not_wait_for_them() {
         let read_differently = |reached| {
             Some(match reached {
-                Reached::Nothing => HttpError::Timeout,
-                Reached::Response => HttpError::Cancelled,
+                ResponseStage::Nothing => HttpError::Timeout,
+                ResponseStage::Response => HttpError::Cancelled,
             })
         };
         let known = |transfer: &Transfer| transfer.lock().ended();
@@ -633,9 +640,9 @@ mod tests {
 
         let transfer = Transfer::default();
         transfer.completed(|reached| {
-            transfer.measured(|| Measured {
-                reached: Reached::Response,
-                ..Measured::default()
+            transfer.measured(|| TransferMetrics {
+                reached: ResponseStage::Response,
+                ..TransferMetrics::default()
             });
             read_differently(reached)
         });

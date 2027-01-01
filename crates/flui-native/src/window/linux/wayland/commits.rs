@@ -18,8 +18,8 @@ use web_time::Instant;
 
 use super::frame::Callbacks;
 use super::presented::CommitFeedbacks;
-use crate::owner::frame_hold::{Begun, FrameHold, HOLD_GRACE};
-use crate::owner::frame_lead::{Asked, ChainState, FrameLead};
+use crate::owner::frame_hold::{FrameHold, FrameStart, HOLD_GRACE};
+use crate::owner::frame_lead::{ChainState, FrameLead, StartQuery};
 use crate::owner::frame_pace::FramePace;
 use crate::owner::frame_turns::{FrameTurns, Turn};
 
@@ -178,7 +178,7 @@ impl Commits {
         for (ticket, needed) in self.turns.frames_took() {
             self.lead.took(ticket, needed);
         }
-        let asked = Asked {
+        let asked = StartQuery {
             chain: self.chain(),
             refreshed: self.display.map(|display| display.refreshed),
             left: None,
@@ -236,13 +236,13 @@ impl Commits {
 
     /// The window starts the frame it asked for at `now`: a callback out past its grace is
     /// given up, so the next one waits longer ([`Callbacks::deliver`]).
-    pub(crate) fn start_frame(&mut self, saves: bool, now: Instant) -> Begun {
+    pub(crate) fn start_frame(&mut self, saves: bool, now: Instant) -> FrameStart {
         let overrun = self.callbacks.deliver(now);
         let period = self.display.and_then(|display| display.period);
         let pace = period.map(|period| FramePace::of(period, saves));
         let start = self.lead.start_frame(overrun, pace);
         self.turns.on_frame_started(start, now);
-        Begun {
+        FrameStart {
             overrun,
             start,
             pace,

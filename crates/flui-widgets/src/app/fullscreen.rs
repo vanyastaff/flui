@@ -85,7 +85,7 @@ impl Fullscreen {
 }
 
 /// What the window's states are read against.
-struct Watched {
+struct WatchedStates {
     writer: WriterSource,
     hold: RefCell<Option<FullscreenHold>>,
     /// The leaving was told, or the hold has not left.
@@ -93,7 +93,7 @@ struct Watched {
     on_leave: RefCell<Option<EventCallback>>,
 }
 
-impl Watched {
+impl WatchedStates {
     fn state_came(&self) {
         let has_left = self
             .hold
@@ -118,7 +118,7 @@ pub struct FullscreenState {
     /// The user had left fullscreen as the page was covered: uncovered, it does
     /// not enter again.
     was_left: Cell<bool>,
-    watched: Rc<Watched>,
+    watched: Rc<WatchedStates>,
     _states: Option<WindowSubscription>,
 }
 
@@ -171,7 +171,7 @@ impl StatefulView for Fullscreen {
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         let window = ctx.window();
-        let watched = Rc::new(Watched {
+        let watched = Rc::new(WatchedStates {
             writer: ctx.writer_source(),
             hold: RefCell::new(None),
             told: Cell::new(false),

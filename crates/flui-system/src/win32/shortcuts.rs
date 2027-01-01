@@ -231,12 +231,12 @@ impl HotkeyWindow {
 }
 
 /// Unregisters a binding's hot keys when dropped.
-struct Registered {
+struct HotKeyRegistration {
     hotkeys: Rc<HotkeyWindow>,
     ids: Vec<i32>,
 }
 
-impl Drop for Registered {
+impl Drop for HotKeyRegistration {
     fn drop(&mut self) {
         for id in self.ids.drain(..) {
             self.hotkeys.unregister(id);
@@ -259,7 +259,7 @@ impl ShortcutBackend for WindowsShortcuts {
     fn bind(&self, shortcuts: Vec<Shortcut>, feed: ShortcutFeed) -> ShortcutHold {
         match self.hotkeys.bind(shortcuts, &feed) {
             Ok((ids, bound)) => {
-                let hold = Registered {
+                let hold = HotKeyRegistration {
                     hotkeys: Rc::clone(&self.hotkeys),
                     ids,
                 };

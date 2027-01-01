@@ -67,7 +67,7 @@ const MAX_FIELDS: usize = 32;
 /// Upper bound on threads with an in-flight `event_enabled` handoff on one layer.
 const MAX_PREPARED_THREADS: usize = 16;
 
-type PreparedEntry = (ThreadId, Identifier, Vec<(Field, Recorded)>);
+type PreparedEntry = (ThreadId, Identifier, Vec<(Field, RecordedValue)>);
 
 /// Redacts private fields before `inner` can observe them.
 ///
@@ -116,7 +116,7 @@ impl fmt::Debug for PreRendered {
 
 /// One field's value, owned so it can outlive the borrowed visit and be
 /// replayed into the synthesized value set with its original `Visit` callback.
-enum Recorded {
+enum RecordedValue {
     I64(i64),
     I128(i128),
     U64(u64),
@@ -130,7 +130,7 @@ enum Recorded {
     Debugged(DebugValue<PreRendered>),
 }
 
-impl Recorded {
+impl RecordedValue {
     fn redacted() -> Self {
         Self::Debugged(tracing::field::debug(PreRendered(Cow::Borrowed(
             REDACTED_VALUE,
@@ -227,7 +227,7 @@ impl Visit for PrivacyScan {
 /// with each private value replaced by the placeholder.
 struct ClassifyingVisitor {
     origin: EventOrigin,
-    entries: Vec<(Field, Recorded)>,
+    entries: Vec<(Field, RecordedValue)>,
 }
 
 impl ClassifyingVisitor {
@@ -238,19 +238,19 @@ impl ClassifyingVisitor {
         }
     }
 
-    fn scalar(&mut self, field: &Field, value: Recorded) {
+    fn scalar(&mut self, field: &Field, value: RecordedValue) {
         let recorded = match FieldPrivacy::classify(field.name(), FieldKind::Scalar, self.origin) {
             FieldPrivacy::Public => value,
-            FieldPrivacy::Private => Recorded::redacted(),
+            FieldPrivacy::Private => RecordedValue::redacted(),
         };
         self.entries.push((field.clone(), recorded));
     }
 
     /// `render` is deferred so a redacted value is never even formatted.
-    fn dynamic(&mut self, field: &Field, render: impl FnOnce() -> Recorded) {
+    fn dynamic(&mut self, field: &Field, render: impl FnOnce() -> RecordedValue) {
         let recorded = match FieldPrivacy::classify(field.name(), FieldKind::Dynamic, self.origin) {
             FieldPrivacy::Public => render(),
-            FieldPrivacy::Private => Recorded::redacted(),
+            FieldPrivacy::Private => RecordedValue::redacted(),
         };
         self.entries.push((field.clone(), recorded));
     }
@@ -258,38 +258,38 @@ impl ClassifyingVisitor {
 
 impl Visit for ClassifyingVisitor {
     fn record_i64(&mut self, field: &Field, value: i64) {
-        self.scalar(field, Recorded::I64(value));
+        self.scalar(field, RecordedValue::I64(value));
     }
 
     fn record_i128(&mut self, field: &Field, value: i128) {
-        self.scalar(field, Recorded::I128(value));
+        self.scalar(field, RecordedValue::I128(value));
     }
 
     fn record_u64(&mut self, field: &Field, value: u64) {
-        self.scalar(field, Recorded::U64(value));
+        self.scalar(field, RecordedValue::U64(value));
     }
 
     fn record_u128(&mut self, field: &Field, value: u128) {
-        self.scalar(field, Recorded::U128(value));
+        self.scalar(field, RecordedValue::U128(value));
     }
 
     fn record_f64(&mut self, field: &Field, value: f64) {
-        self.scalar(field, Recorded::F64(value));
+        self.scalar(field, RecordedValue::F64(value));
     }
 
     fn record_bool(&mut self, field: &Field, value: bool) {
-        self.scalar(field, Recorded::Bool(value));
+        self.scalar(field, RecordedValue::Bool(value));
     }
 
     fn record_str(&mut self, field: &Field, value: &str) {
-        self.dynamic(field, || Recorded::Str(value.to_owned()));
+        self.dynamic(field, || RecordedValue::Str(value.to_owned()));
     }
 
     // `record_error` and `record_bytes` funnel here through `Visit`'s default
     // methods, so every free-form representation lands in the dynamic bucket.
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
         self.dynamic(field, || {
-            Recorded::Debugged(tracing::field::debug(PreRendered(Cow::Owned(format!(
+            RecordedValue::Debugged(tracing::field::debug(PreRendered(Cow::Owned(format!(
                 "{value:?}"
             )))))
         });
@@ -303,7 +303,7 @@ impl Visit for ClassifyingVisitor {
 /// callback.
 fn with_value_set<R>(
     metadata: &'static Metadata<'static>,
-    entries: &[(Field, Recorded)],
+    entries: &[(Field, RecordedValue)],
     then: impl FnOnce(&tracing::field::ValueSet<'_>) -> R,
 ) -> R {
     let (pad_field, _) = entries
@@ -320,7 +320,7 @@ fn with_value_set<R>(
     then(&metadata.fields().value_set(&pairs))
 }
 
-fn classify_event(event: &Event<'_>) -> Option<Vec<(Field, Recorded)>> {
+fn classify_event(event: &Event<'_>) -> Option<Vec<(Field, RecordedValue)>> {
     // `is_log` matches on the bridge's callsite identity, so a first-party
     // event cannot impersonate its way to a different message default.
     let origin = if event.is_log() {
@@ -338,7 +338,7 @@ fn classify_event(event: &Event<'_>) -> Option<Vec<(Field, Recorded)>> {
 
 fn dispatch_redacted_event<S, R>(
     event: &Event<'_>,
-    entries: &[(Field, Recorded)],
+    entries: &[(Field, RecordedValue)],
     context: Context<'_, S>,
     call: impl FnOnce(&Event<'_>, Context<'_, S>) -> R,
 ) -> R

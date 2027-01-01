@@ -59,7 +59,7 @@ impl DrawBatcher {
         if target.segment.recording_result().is_err() {
             return;
         }
-        let place = Placed {
+        let place = MeshBoxPlacement {
             rect,
             fitted: state.fit_rect_bounds(rect),
         };
@@ -128,13 +128,13 @@ impl DrawBatcher {
 
 /// Where the box of a mesh lands.
 #[derive(Clone, Copy)]
-struct Placed {
+struct MeshBoxPlacement {
     rect: Rect<f64>,
     /// `rect` on the pixels its sides are drawn on (ADR-0425 §4).
     fitted: Rect<f64>,
 }
 
-impl Placed {
+impl MeshBoxPlacement {
     /// The place of `point`, which is in units of the box: over the fitted box, and what lies outside
     /// as far from the fitted side as it is from the side, so the fit moves nothing by more than it
     /// moves a side.
@@ -202,7 +202,7 @@ struct Grid {
 impl Grid {
     /// The points of `mesh` where `place` puts them, from the corner of `bounds`, at `scale` device pixels for a
     /// unit of the draw.
-    fn of(mesh: &MeshGradient, place: Placed, bounds: Rect<f64>, scale: f64) -> Self {
+    fn of(mesh: &MeshGradient, place: MeshBoxPlacement, bounds: Rect<f64>, scale: f64) -> Self {
         let columns = mesh.columns();
         let points = (mesh.points().iter().enumerate()).map(|(index, point)| {
             let MeshHandles {
@@ -679,7 +679,7 @@ mod tests {
     /// maps, and which way its sides run round.
     fn sides_out(mesh: &MeshGradient, linear: glam::DMat2) -> (Vec<[DVec2; 4]>, f32) {
         let rect = Rect::from_ltrb(0.0, 0.0, 100.0, 100.0);
-        let mut grid = Grid::of(mesh, Placed { rect, fitted: rect }, rect, 1.0);
+        let mut grid = Grid::of(mesh, MeshBoxPlacement { rect, fitted: rect }, rect, 1.0);
         let facing = grid.move_sides_out(linear);
         let out = grid.points.iter().map(|point| {
             let MeshHandles {
@@ -777,7 +777,7 @@ mod tests {
         let second = mesh.points()[1].at;
         let mesh = mesh.with_point_at(2, 0, second);
         let rect = Rect::from_ltrb(0.0, 0.0, 90.0, 100.0);
-        let grid = Grid::of(&mesh, Placed { rect, fitted: rect }, rect, 1.0);
+        let grid = Grid::of(&mesh, MeshBoxPlacement { rect, fitted: rect }, rect, 1.0);
         let ways = [0, 1, 2, 3].map(|column| grid.points[column].ways[0]);
         for (is, wanted) in zip(ways, [30.0, 0.0, 60.0, 0.0]) {
             assert!((is - wanted).abs() < 1e-9, "{ways:?}");
@@ -856,7 +856,7 @@ mod tests {
                 (handles.top, handles.bottom) = (handles.top + down, handles.bottom + down);
                 Some(handles)
             });
-            let grid = Grid::of(&bowed, Placed { rect, fitted: rect }, rect, 1.0);
+            let grid = Grid::of(&bowed, MeshBoxPlacement { rect, fitted: rect }, rect, 1.0);
             grid.steps(1.0, GradientColorSpace::Srgb)
         };
         // The curve stands three quarters of the way of its handles from its chord: 30 of 40.

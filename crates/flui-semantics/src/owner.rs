@@ -631,7 +631,7 @@ fn reads_text_as_number(config: &crate::SemanticsConfiguration) -> bool {
 /// the adapter can have offered, so the most a request may ask of the current
 /// node.
 #[derive(Clone, Copy)]
-enum Delivered<'a> {
+enum DeliveredNode<'a> {
     /// No update is on record (none published yet, or a reconnect forgot
     /// what the adapter holds): a request is checked against the current
     /// tree alone.
@@ -640,7 +640,7 @@ enum Delivered<'a> {
     Node(&'a accesskit::Node, Option<&'a OfferRecord>),
 }
 
-impl Delivered<'_> {
+impl DeliveredNode<'_> {
     /// Whether the delivered node offered what a request for `action` asks.
     fn offers(self, action: SemanticsAction) -> bool {
         match self {
@@ -1155,13 +1155,13 @@ impl SemanticsOwner {
 
     /// What the last delivered update showed of `node_id`, or `None` when an
     /// update is on record and did not carry the node.
-    fn delivered(&self, node_id: AccessibilityNodeId) -> Option<Delivered<'_>> {
+    fn delivered(&self, node_id: AccessibilityNodeId) -> Option<DeliveredNode<'_>> {
         let Some(state) = self.published.as_ref() else {
-            return Some(Delivered::Unknown);
+            return Some(DeliveredNode::Unknown);
         };
         let id = accesskit::NodeId(node_id.as_u64());
         let node = state.nodes.get(&id)?;
-        Some(Delivered::Node(node, state.offers.get(&id)))
+        Some(DeliveredNode::Node(node, state.offers.get(&id)))
     }
 
     /// The rooted node that publishes under `node_id`.
@@ -1940,7 +1940,7 @@ impl SemanticsOwner {
             let delivered_disabled = current
                 .accessibility_id()
                 .and_then(|aid| self.delivered(aid))
-                .is_some_and(Delivered::is_disabled);
+                .is_some_and(DeliveredNode::is_disabled);
             if published.states.enabled == Some(false) || delivered_disabled {
                 return true;
             }

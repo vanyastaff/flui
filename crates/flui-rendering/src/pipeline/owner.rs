@@ -180,7 +180,7 @@ pub struct PipelineOwner {
     child_edit_marks: tree_edit::ChildEditMarks,
 
     /// The root render object of this pipeline, resolved when it was set (ADR-0565 §2).
-    root_id: Option<crate::storage::Held>,
+    root_id: Option<crate::storage::ResolvedId>,
 
     /// The visual-update callback
     /// ([`VisualUpdateNotifier`](crate::pipeline::notifier::VisualUpdateNotifier)), shared through

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use super::files::{self, LocaleToml};
 use super::hash::Fnv;
 use super::plural::{self, Category, Rule};
-use super::profile::{self, Compiled, CompiledKey, Kind, Select};
+use super::profile::{self, CompiledKey, CompiledMessage, Kind, Select};
 use super::syntax;
 use super::tables::{self, FORMAT, Tables};
 
@@ -78,13 +78,23 @@ fn text_of(file: &ReadFile, tag: &str) -> Result<String, String> {
     String::from_utf8(file.bytes.clone()).map_err(|_| at_file(file, tag, "the file is not UTF-8"))
 }
 
-fn compile_message(file: &ReadFile, tag: &str, key: &str, text: &str) -> Result<Compiled, String> {
+fn compile_message(
+    file: &ReadFile,
+    tag: &str,
+    key: &str,
+    text: &str,
+) -> Result<CompiledMessage, String> {
     let parsed = syntax::parse(text).map_err(|refusal| at_message(file, tag, key, refusal))?;
     profile::compile(&parsed).map_err(|reason| at_message(file, tag, key, reason))
 }
 
 /// The coverage of `message`'s plural and ordinal selectors by `tag`'s row.
-fn check_plural(file: &ReadFile, tag: &str, key: &str, message: &Compiled) -> Result<(), String> {
+fn check_plural(
+    file: &ReadFile,
+    tag: &str,
+    key: &str,
+    message: &CompiledMessage,
+) -> Result<(), String> {
     let row = plural::row(tag);
     for (position, selector) in message.selectors.iter().enumerate() {
         let rule = match selector.select {
@@ -123,7 +133,7 @@ fn parameters(
     file: &ReadFile,
     tag: &str,
     key: &str,
-    message: &Compiled,
+    message: &CompiledMessage,
 ) -> Result<Vec<(String, Kind)>, String> {
     let kind_of = |name: &str| {
         message
@@ -167,7 +177,7 @@ fn check_arguments(
     file: &ReadFile,
     tag: &str,
     key: &str,
-    message: &Compiled,
+    message: &CompiledMessage,
     parameters: &[(String, Kind)],
 ) -> Result<(), String> {
     for (name, kind) in &message.arguments {

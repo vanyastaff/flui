@@ -16,7 +16,7 @@ use super::state::{
     Inbox, Loading, PageEngine, PageFacts, PageMessage, PageState, Refusals, WebContent,
 };
 use crate::capability::{Capability, CompletionSource};
-use crate::held_engine::{Made, OwedTurn};
+use crate::held_engine::{EngineObject, OwedTurn};
 use crate::http::HttpUrl;
 use crate::launch::{ExternalUri, Launcher, Scheme};
 use crate::native_view::{
@@ -356,7 +356,7 @@ struct Showing {
 }
 
 /// The page an engine made.
-type MadePage = Made<dyn EnginePage>;
+type MadePage = EngineObject<dyn EnginePage>;
 
 struct State {
     passage: Passage,
@@ -552,7 +552,7 @@ impl State {
 }
 
 /// What a turn of the owner owes.
-struct Owed {
+struct PendingTurn {
     gone: Vec<Rc<MadePage>>,
     target: Option<(Rc<MadePage>, PageTarget)>,
     elsewhere: Option<HttpUrl>,
@@ -583,7 +583,7 @@ impl Core {
                 state.has_changed = true;
                 (page, state.passage.hand_over().clone())
             });
-            Owed {
+            PendingTurn {
                 gone: std::mem::take(&mut state.gone),
                 target,
                 elsewhere: state.elsewhere.take(),
@@ -667,7 +667,7 @@ impl Core {
             PageEngine::Refused(why) => Err(why.into()),
             PageEngine::Lost(why) => Err(NativeViewError::Platform(why.as_ref().to_owned())),
             PageEngine::Unguarded => Err(unguarded()),
-            PageEngine::None | PageEngine::Making | PageEngine::Live => Ok(Box::new(Placed {
+            PageEngine::None | PageEngine::Making | PageEngine::Live => Ok(Box::new(PlacedPage {
                 core: Rc::clone(self),
                 number,
             })),
@@ -687,7 +687,7 @@ impl Core {
         });
         match made {
             Ok(Some(page)) => {
-                let page = Made::new(page, serial);
+                let page = EngineObject::new(page, serial);
                 let mut state = self.state.borrow_mut();
                 // It may have been refused or lost before it came.
                 if state.is_of(serial) {
@@ -917,12 +917,12 @@ impl Core {
 }
 
 /// The page in one view of a window's.
-struct Placed {
+struct PlacedPage {
     core: Rc<Core>,
     number: u64,
 }
 
-impl MountedNativeView for Placed {
+impl MountedNativeView for PlacedPage {
     fn resized(&mut self, size: Size<f64>, scale: f64) {
         (self.core).in_view(self.number, |page| page.resized(size, scale));
     }
@@ -944,7 +944,7 @@ impl MountedNativeView for Placed {
     }
 }
 
-impl Drop for Placed {
+impl Drop for PlacedPage {
     fn drop(&mut self) {
         self.core.vacate(self.number);
     }

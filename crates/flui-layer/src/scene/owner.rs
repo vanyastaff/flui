@@ -14,7 +14,7 @@ use flui_foundation::{IdMint, RenderId, SurfaceGeneration};
 use flui_painting::DisplayList;
 use smallvec::SmallVec;
 
-use self::patch::{Built, Patch, Scratch};
+use self::patch::{BuiltPatch, Patch, Scratch};
 pub use self::reclaim::{AppliedPatch, ReleasedContents, SpareStorage};
 use self::reclaim::{KEPT_CHUNK_ROOM, LAYER_SPARES_READ, RETIRING, SPARE_CHUNKS, SPARE_CONTENTS};
 use self::slots::{SlotState, Slots};
@@ -773,7 +773,7 @@ impl SceneOwner {
                 return Err(error);
             }
         };
-        let Built {
+        let BuiltPatch {
             mut next,
             cost,
             depth_updates,

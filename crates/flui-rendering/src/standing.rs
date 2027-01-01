@@ -35,7 +35,7 @@ use flui_foundation::{RenderId, SlotSet};
 use flui_layer::{SceneVersion, TrackTime};
 use rustc_hash::FxHashMap;
 
-use crate::audit::backdrop::{Drawn, drawn_by_each};
+use crate::audit::backdrop::{OwnDrawing, drawn_by_each};
 use crate::pipeline::PipelineOwner;
 use crate::storage::RenderNode;
 
@@ -175,7 +175,7 @@ impl PipelineOwner {
             .scene_frame_node()
             .and_then(|frame| drawn_by_each(version, frame))
             .ok_or(of)?;
-        let shown = Shown::read(self, &drawn);
+        let shown = FrameDrawing::read(self, &drawn);
         for id in [Some(of), to].into_iter().flatten() {
             if !shown.shows(id) {
                 return Err(id);
@@ -241,7 +241,7 @@ impl PipelineOwner {
             return Some(Vec::new());
         }
         let drawn = drawn_by_each(version, frame)?;
-        let shown = Shown::read(self, &drawn);
+        let shown = FrameDrawing::read(self, &drawn);
         let is_off = |placed: &RelativePlacement| {
             let text = drawn.get(&placed.content);
             let (Some(letters_below), Some(scale)) =
@@ -365,15 +365,15 @@ struct Neighbours {
 }
 
 /// A frame as it is shown, with what each render object draws.
-struct Shown<'d> {
+struct FrameDrawing<'d> {
     /// Every object of the frame, each before those below it.
     order: Vec<RenderId>,
     nodes: FxHashMap<RenderId, ShownNode>,
-    drawn: &'d FxHashMap<RenderId, Drawn>,
+    drawn: &'d FxHashMap<RenderId, OwnDrawing>,
 }
 
-impl<'d> Shown<'d> {
-    fn read(owner: &PipelineOwner, drawn: &'d FxHashMap<RenderId, Drawn>) -> Self {
+impl<'d> FrameDrawing<'d> {
+    fn read(owner: &PipelineOwner, drawn: &'d FxHashMap<RenderId, OwnDrawing>) -> Self {
         let presented = owner.presented_nodes(TrackTime::REST);
         let mut nodes: FxHashMap<RenderId, ShownNode> = FxHashMap::default();
         for node in &presented {
@@ -429,7 +429,7 @@ impl<'d> Shown<'d> {
                     content: all.content.union(&next.content),
                     holds_content: id,
                 });
-            let is_text = drawn.get(&id).is_some_and(Drawn::is_text);
+            let is_text = drawn.get(&id).is_some_and(OwnDrawing::is_text);
             let is_frame = !is_text
                 && node
                     .own

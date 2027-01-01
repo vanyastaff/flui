@@ -672,7 +672,7 @@ fn shrinking_loads_nothing() {
 /// new source's step is not asked).
 /// ```diff
 /// src/image/resolve.rs
-/// -self.refused = Refused::default();
+/// -self.refused = RefusedSizes::default();
 /// ```
 #[test]
 fn a_failed_upgrade_keeps_the_pixels_and_is_not_asked_again() {
@@ -1602,7 +1602,7 @@ fn grow_fill_wider_and_shorter(case: &str, image: impl Fn() -> Image, asked: &As
 /// image of 50 by 50 holding 100 by 107 grows to 150 by 50 (it asks 337 by 107) and to 50 by 150
 /// (100 by 300) in turn, and each failure is kept beside the other.
 ///
-/// Red-check: keep only the last refused size in `Refused::record` (each turn asks again).
+/// Red-check: keep only the last refused size in `RefusedSizes::record` (each turn asks again).
 /// ```diff
 /// src/image/resolve.rs
 /// -self.0.retain(|&kept| !covers(size, kept));

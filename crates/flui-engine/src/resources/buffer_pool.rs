@@ -33,7 +33,7 @@ use wgpu::{Buffer, BufferDescriptor, BufferUsages, Device};
 use flui_foundation::MemoryHolderKind;
 
 use crate::resources::memory::{
-    DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder,
+    DrawTick, DroppedBytes, EvictionResult, HolderReport, MemoryClass, MemoryHolder,
 };
 
 /// Floor for bucket capacity. Requests below this round up to it, so tiny
@@ -499,11 +499,11 @@ impl MemoryHolder for BufferPool {
             .filter(|tick| *tick < now)
     }
 
-    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> EvictionResult {
         if class != MemoryClass::Transient {
-            return Evicted::default();
+            return EvictionResult::default();
         }
-        Evicted {
+        EvictionResult {
             bytes: self.evict(before, need),
         }
     }

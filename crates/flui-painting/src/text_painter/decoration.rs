@@ -22,7 +22,7 @@ use crate::typography::{
 
 /// A decoration as a stretch draws it, what it is drawn with resolved.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Drawn {
+pub(super) struct DrawnDecoration {
     lines: TextDecorationLines,
     style: TextDecorationStyle,
     skip_ink: TextDecorationSkipInk,
@@ -48,7 +48,7 @@ pub(super) struct Fills<'a> {
     pub(super) at: Offset<f64>,
 }
 
-impl Drawn {
+impl DrawnDecoration {
     /// `decoration` drawn along the glyphs of span `span`, painted as `fills` says; `None` when it
     /// draws nothing whatever the paragraph is painted with (no line, or a transparent colour).
     ///
@@ -83,8 +83,8 @@ impl Drawn {
 /// A stretch with what is drawn along it: where its underline and its overline run, broken where
 /// a glyph crosses them (ADR-0552).
 #[derive(Clone, Debug)]
-pub(super) struct Ruled {
-    stretch: DecoratedStretch<Drawn>,
+pub(super) struct RuledStretch {
+    stretch: DecoratedStretch<DrawnDecoration>,
     under: Runs,
     over: Runs,
 }
@@ -92,16 +92,16 @@ pub(super) struct Ruled {
 /// Where a line runs, each from its left end to its right one, from the left.
 type Runs = SmallVec<[[f64; 2]; 1]>;
 
-impl Ruled {
+impl RuledStretch {
     /// The stretches of `layout` that `decorate` gives a decoration, ruled.
     pub(super) fn along(
         layout: &ParagraphLayout,
-        decorate: &dyn Fn(ClusterSite) -> Option<Drawn>,
+        decorate: &dyn Fn(ClusterSite) -> Option<DrawnDecoration>,
     ) -> Vec<Self> {
         let stretches = layout.decorated_stretches(decorate);
         // The lines that leave the glyphs free, each with the stretch it is of and the ink found
         // in its way.
-        let mut crossed: Vec<Crossed> = Vec::new();
+        let mut crossed: Vec<CrossedLine> = Vec::new();
         for (index, stretch) in stretches.iter().enumerate() {
             if stretch.value.skip_ink == TextDecorationSkipInk::None {
                 continue;
@@ -111,13 +111,13 @@ impl Ruled {
                 (TextDecorationLines::OVERLINE, Kind::Over),
             ] {
                 if stretch.value.lines.contains(lines) {
-                    crossed.push(Crossed::by(stretch, index, kind));
+                    crossed.push(CrossedLine::by(stretch, index, kind));
                 }
             }
         }
         for every_script in [false, true] {
-            let asks = |line: &&mut Crossed| line.every_script == every_script;
-            let mut asking: Vec<&mut Crossed> = crossed.iter_mut().filter(asks).collect();
+            let asks = |line: &&mut CrossedLine| line.every_script == every_script;
+            let mut asking: Vec<&mut CrossedLine> = crossed.iter_mut().filter(asks).collect();
             if asking.is_empty() {
                 continue;
             }
@@ -179,7 +179,7 @@ impl Ruled {
                 .iter()
                 .take_while(|(range, _)| range.start < text.end)
                 .find(|(range, _)| !range.is_empty())?;
-            Drawn::of(*decoration, site.span, fills, root)
+            DrawnDecoration::of(*decoration, site.span, fills, root)
         })
     }
 
@@ -190,7 +190,7 @@ impl Ruled {
 }
 
 /// A line glyphs may cross, and the ink of those that do.
-struct Crossed {
+struct CrossedLine {
     stretch: usize,
     kind: Kind,
     band: LineBand,
@@ -202,8 +202,8 @@ struct Crossed {
     ink: Vec<[f64; 2]>,
 }
 
-impl Crossed {
-    fn by(stretch: &DecoratedStretch<Drawn>, index: usize, kind: Kind) -> Self {
+impl CrossedLine {
+    fn by(stretch: &DecoratedStretch<DrawnDecoration>, index: usize, kind: Kind) -> Self {
         let placement = kind.of(&stretch.metrics);
         let line = kind.scaled(placement, stretch.value.scale);
         let LinePlacement { top, thickness } = line;
@@ -335,7 +335,7 @@ const MIN_PATTERN_RESOLUTION: f64 = 16.0;
 /// its top-left at `offset`.
 pub(super) fn draw(
     canvas: &mut Canvas,
-    ruled: &[Ruled],
+    ruled: &[RuledStretch],
     fills: &Fills<'_>,
     offset: Offset<f64>,
     pass: Pass,
@@ -400,7 +400,7 @@ struct Along {
 
 fn draw_line(
     canvas: &mut Canvas,
-    ruled: &Ruled,
+    ruled: &RuledStretch,
     fills: &Fills<'_>,
     kind: Kind,
     offset: Offset<f64>,

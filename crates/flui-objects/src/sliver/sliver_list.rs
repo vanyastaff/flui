@@ -47,12 +47,12 @@ use flui_rendering::{
 };
 
 use super::announced_set::AnnouncedSet;
-use super::answer_settlement::{AnswerSettlement, Settled};
+use super::answer_settlement::{AnswerSettlement, BandSettlement};
 use super::band_parts::{BandParts, add_correction};
 use super::item_effect::{ItemEffect, ItemEffects, ItemsLaidOut};
 use super::key_slots::KeySlots;
 use super::pinned::{PinnedChildren, PinnedPlace};
-use super::placement::{Placed, Placement, PlacementTrack};
+use super::placement::{PlacedChild, Placement, PlacementTrack};
 use super::sticky_rows::{StickyRows, replace_sticky_rows, sticky_obstruction_before};
 use super::virtualized_band::{
     BandExtents, WalkedBand, constraints_to_scroll_window, stored_extent, walk_virtualizer_band,
@@ -126,7 +126,7 @@ pub struct RenderSliverList {
     /// Animates the children of an animated list into their new positions.
     placement: PlacementTrack,
     /// The children the last pass positioned. Kept to reuse the allocation.
-    placed: Vec<Placed>,
+    placed: Vec<PlacedChild>,
     /// The pinned residents outside the band (`set_pinned`).
     pinned: PinnedChildren<usize>,
     /// The items the last layout keeps built, and the absent ones it wants.
@@ -381,7 +381,8 @@ impl RenderSliverList {
         let constraints = *ctx.constraints();
         let window = constraints_to_scroll_window(&constraints);
         self.settlement.begin(&self.virtualizer, window.offset);
-        if let Settled::Alone(correction) = self.settlement.settle(&self.virtualizer, window.offset)
+        if let BandSettlement::Alone(correction) =
+            self.settlement.settle(&self.virtualizer, window.offset)
         {
             return Ok((SliverGeometry::scroll_offset_correction(correction), pass));
         }

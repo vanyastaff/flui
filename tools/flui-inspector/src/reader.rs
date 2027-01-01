@@ -11,10 +11,10 @@ use flui::view::background::Background;
 use flui::view::{SignalError, SignalWriteExt, WriterSource};
 use tokio::sync::watch;
 
-use crate::desk::{Desk, Said, Status};
+use crate::desk::{AppReply, Desk, Status};
 use crate::facts::Facts;
-use crate::look::{Chosen, SceneNow};
-use crate::subject::{Code, ReadError, Reading, Seen, Sight, Subject};
+use crate::look::{ChosenItem, SceneNow};
+use crate::subject::{Code, ReadError, Reading, Sight, Subject, WindowSight};
 use crate::timeline::{ChosenFrame, Strip, Timeline};
 use crate::tree::{Cure, Refusal};
 use crate::work::Sheet;
@@ -105,9 +105,9 @@ impl Reader {
         let mut asked: Option<Sight> = None;
         // The frame that is on the desk; `None` while a reading is owed, since there was none yet
         // or the last one failed.
-        let mut seen: Option<Seen> = None;
+        let mut seen: Option<WindowSight> = None;
         // The node or the frame that what the app said on the desk is of.
-        let mut described: Option<Chosen> = None;
+        let mut described: Option<ChosenItem> = None;
         // When the app is asked again what led to that frame, which it was too busy to say.
         let mut is_due = None;
         // When the app may be read again.
@@ -156,7 +156,7 @@ impl Reader {
             // holds it for so long only.
             // A turn that only reads the time line asks nothing else.
             let asks_of_it =
-                !is_described || (reads_window && !matches!(chosen, Some(Chosen::Frame(_))));
+                !is_described || (reads_window && !matches!(chosen, Some(ChosenItem::Frame(_))));
             let records = work_is_owed.then_some(records);
             let has_its_frame =
                 asked == Some(sight) && seen.is_some_and(|seen| seen.has_its_frame(told));
@@ -209,11 +209,13 @@ impl Reader {
                             };
                     }
                     match &told {
-                        Told::Nothing => {}
-                        Told::OfFrame(_, Err(refusal)) if refusal.cure == Some(Cure::AMoment) => {
+                        ReportedItem::Nothing => {}
+                        ReportedItem::OfFrame(_, Err(refusal))
+                            if refusal.cure == Some(Cure::AMoment) =>
+                        {
                             is_due = Some(now + RETRY);
                         }
-                        Told::OfFrame(..) | Told::OfNode(_) => is_due = None,
+                        ReportedItem::OfFrame(..) | ReportedItem::OfNode(_) => is_due = None,
                     }
                     described = chosen;
                     self.show(reading, told)?;
@@ -282,8 +284,8 @@ impl Reader {
             desk.strip.set(ctx, Some(strip))?;
             // A frame of another window or run is none of this strip.
             let is_gone = desk.look.chosen.peek(ctx, |chosen| match chosen {
-                Some(Chosen::Frame(chosen)) => chosen.stage != stage,
-                Some(Chosen::Node(_)) | None => false,
+                Some(ChosenItem::Frame(chosen)) => chosen.stage != stage,
+                Some(ChosenItem::Node(_)) | None => false,
             })?;
             if is_gone {
                 desk.look.chosen.set(ctx, None)?;
@@ -295,7 +297,7 @@ impl Reader {
 
     /// Puts what was read on the desk. What was told of a node or a frame says nothing of whether
     /// the window can be read, so what stands in the way of that stays.
-    fn show(&self, reading: Option<Reading>, told: Told) -> Result<(), SignalError> {
+    fn show(&self, reading: Option<Reading>, told: ReportedItem) -> Result<(), SignalError> {
         self.writer.write(|ctx| {
             if let Some(reading) = reading {
                 if let Some(scene) = reading.scene {
@@ -305,12 +307,12 @@ impl Reader {
                 self.desk.status.set_if_changed(ctx, Status::Reading)?;
             }
             let said = match told {
-                Told::OfNode(facts) => Said::OfNode(facts.into()),
-                Told::OfFrame(frame, code) => {
+                ReportedItem::OfNode(facts) => AppReply::OfNode(facts.into()),
+                ReportedItem::OfFrame(frame, code) => {
                     let code = code.map(Rc::new).map_err(|refusal| refusal.why);
-                    Said::OfFrame(frame, code)
+                    AppReply::OfFrame(frame, code)
                 }
-                Told::Nothing => return Ok(()),
+                ReportedItem::Nothing => return Ok(()),
             };
             self.desk.said.set(ctx, said)
         })
@@ -345,7 +347,7 @@ impl Reader {
 #[derive(Debug)]
 struct Choice {
     sight: Sight,
-    chosen: Option<Chosen>,
+    chosen: Option<ChosenItem>,
     live: bool,
     /// Whether the app is to record the time line of the window.
     records: bool,
@@ -353,7 +355,7 @@ struct Choice {
 
 /// What the app told of the one that was chosen.
 #[derive(Debug)]
-enum Told {
+enum ReportedItem {
     /// What a node says about itself; empty where nothing is chosen.
     OfNode(Vec<Facts>),
     /// The code that led to a frame, or why the app does not say.
@@ -364,23 +366,29 @@ enum Told {
 
 /// What one turn of the reading brought: the window, what the app told of the chosen one, and the
 /// time line it records.
-type Turn = (Option<Reading>, Told, Option<Result<Sheet, Refusal>>);
+type Turn = (
+    Option<Reading>,
+    ReportedItem,
+    Option<Result<Sheet, Refusal>>,
+);
 
 /// The window `sight` names, if it is to be read, then what the app tells of `chosen`, if it
 /// `asks_of_it`, and then the time line it `records`, if that is asked or called off.
 fn read(
     subject: &mut Subject,
     sight: Option<Sight>,
-    chosen: Option<&Chosen>,
+    chosen: Option<&ChosenItem>,
     asks_of_it: bool,
     records: Option<bool>,
 ) -> Result<Turn, ReadError> {
     let reading = sight.map(|sight| subject.read(sight)).transpose()?;
     let told = match chosen {
-        _ if !asks_of_it => Told::Nothing,
-        None => Told::OfNode(Vec::new()),
-        Some(Chosen::Node(node)) => Told::OfNode(subject.read_facts(node)?),
-        Some(Chosen::Frame(frame)) => Told::OfFrame(frame.clone(), subject.read_code(frame)?),
+        _ if !asks_of_it => ReportedItem::Nothing,
+        None => ReportedItem::OfNode(Vec::new()),
+        Some(ChosenItem::Node(node)) => ReportedItem::OfNode(subject.read_facts(node)?),
+        Some(ChosenItem::Frame(frame)) => {
+            ReportedItem::OfFrame(frame.clone(), subject.read_code(frame)?)
+        }
     };
     let recorded = match records {
         Some(wanted) => subject.record(wanted)?,

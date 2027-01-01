@@ -10,7 +10,7 @@ use parley::style::{LineHeight, StyleProperty, VerticalAlign};
 use skrifa::raw::TableProvider;
 use smallvec::SmallVec;
 
-use super::Unpainted;
+use super::NoBrush;
 use super::family::{families_of, generic_of};
 use super::style_properties::adjusted_weight;
 use crate::text_layout::font_resolve::Family;
@@ -25,7 +25,7 @@ struct Script {
 
 /// Where a span stands that is not on its line's baseline.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Shifted {
+pub(super) struct SpanShift {
     /// The size it is drawn at.
     size: f32,
     /// How far its baseline is above the line's.
@@ -118,7 +118,7 @@ pub(super) fn asked_face(
     })
 }
 
-impl Shifted {
+impl SpanShift {
     /// Where a span `size` large, styled `style` in a paragraph styled `default` stands, their
     /// weights moved by `adjustment`; `None` for one on the baseline.
     pub(super) fn of(
@@ -151,7 +151,7 @@ impl Shifted {
 
     /// What sets the text of `range` so. Its box is of no height, so a script is inside the one its
     /// line has without it.
-    pub(super) fn properties(self) -> [StyleProperty<'static, Unpainted>; 3] {
+    pub(super) fn properties(self) -> [StyleProperty<'static, NoBrush>; 3] {
         [
             StyleProperty::FontSize(self.size),
             StyleProperty::LineHeight(LineHeight::Absolute(0.0)),

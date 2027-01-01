@@ -23,7 +23,7 @@ use x11rb::protocol::xproto::{
 use x11rb::wrapper::ConnectionExt as _;
 use x11rb::x11_utils::X11Error;
 
-use super::super::connection::{Replied, checked};
+use super::super::connection::{ReplyOutcome, checked};
 use super::representation::{Body, Representation};
 use super::{Phase, Selections};
 use crate::host::{MAX_TEXT, MAX_TRANSFERS, TRANSFER_TIMEOUT};
@@ -91,11 +91,11 @@ pub(super) enum NotHeard {
 impl NotHeard {
     /// What selecting on the requestor's window came to, as [`checked`]
     /// tells it: `Ok` when the thread hears it.
-    pub(super) fn of(selected: Replied<Result<(), X11Error>>) -> Result<(), Self> {
+    pub(super) fn of(selected: ReplyOutcome<Result<(), X11Error>>) -> Result<(), Self> {
         match selected {
-            Replied::Reply(Ok(())) => Ok(()),
-            Replied::Reply(Err(error)) => Err(Self::by(&error)),
-            Replied::Late | Replied::Stopping => Err(Self::Refused),
+            ReplyOutcome::Reply(Ok(())) => Ok(()),
+            ReplyOutcome::Reply(Err(error)) => Err(Self::by(&error)),
+            ReplyOutcome::Late | ReplyOutcome::Stopping => Err(Self::Refused),
         }
     }
 
@@ -316,7 +316,7 @@ impl Selections {
             &ChangeWindowAttributesAux::new().event_mask(mask),
         )?;
         let selected = checked(&self.connection, cookie)?;
-        if !matches!(selected, Replied::Reply(_)) {
+        if !matches!(selected, ReplyOutcome::Reply(_)) {
             self.select(requestor, self.needs(requestor))?;
         }
         Ok(NotHeard::of(selected))

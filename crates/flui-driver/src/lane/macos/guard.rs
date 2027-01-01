@@ -275,7 +275,7 @@ fn watch(ready: &Sender<Start>, report: Sender<&'static str>, stop: &AtomicBool)
         ));
         return;
     };
-    let installed = Installed::new(&tap);
+    let installed = InstalledTap::new(&tap);
     let Some(installed) = installed else {
         let _ = ready.send(Start::Failed(
             "the event tap's run-loop source could not be added".to_owned(),
@@ -304,13 +304,13 @@ fn watch(ready: &Sender<Start>, report: Sender<&'static str>, stop: &AtomicBool)
 
 /// The tap's run-loop source on the watching thread's run loop, and the tap: removed and
 /// invalidated when the thread ends, before the state the callback reads goes.
-struct Installed<'a> {
+struct InstalledTap<'a> {
     tap: &'a CFMachPort,
     source: CFRetained<CFRunLoopSource>,
     run_loop: CFRetained<CFRunLoop>,
 }
 
-impl<'a> Installed<'a> {
+impl<'a> InstalledTap<'a> {
     fn new(tap: &'a CFMachPort) -> Option<Self> {
         let source = CFMachPort::new_run_loop_source(None, Some(tap), 0)?;
         let run_loop = CFRunLoop::current()?;
@@ -325,7 +325,7 @@ impl<'a> Installed<'a> {
     }
 }
 
-impl Drop for Installed<'_> {
+impl Drop for InstalledTap<'_> {
     fn drop(&mut self) {
         CGEvent::tap_enable(self.tap, false);
         // SAFETY: the default mode, a constant Core Foundation exports.

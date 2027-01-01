@@ -9,7 +9,7 @@ use super::handle::RouterError;
 use super::placement::Inside;
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterShared};
-use super::run::Shown;
+use super::run::PageContents;
 use crate::navigator::awaited_result::AwaitedResult;
 use crate::navigator::maybe_pop::{PopAnswer, PopRequest};
 use crate::navigator::page_stack::PageStack;
@@ -46,7 +46,7 @@ impl<R: Routable> RouterShared<R> {
 
     /// Whether an entry lies below the topmost one that `shown` stands for,
     /// or would, for a parked one, once its branch is shown.
-    fn has_below(&self, shown: Shown) -> bool {
+    fn has_below(&self, shown: PageContents) -> bool {
         let (stack, parked) = (self.stack.borrow(), self.parked.borrow());
         if let Some(place) = stack.iter().rposition(|it| shown.stands_for(it)) {
             return place > 0;
@@ -58,7 +58,7 @@ impl<R: Routable> RouterShared<R> {
         // The branch comes back where the branched run starts: on the stack, or
         // in a branch parked in its turn, of a run around it.
         while below == Some(0) {
-            let run = Shown::Shell(branch.branched);
+            let run = PageContents::Shell(branch.branched);
             let starts =
                 |entries: &[RouterEntry<R>]| entries.iter().position(|it| run.stands_for(it));
             below = starts(&stack);
@@ -78,7 +78,7 @@ impl<R: Routable> RouterShared<R> {
     /// entry it stands for, innermost first; none for a page of an entry.
     fn outlets_inside(&self, route: RouteId) -> SmallVec<[NavigatorHandle; 3]> {
         let shown = self.pages.borrow().get(&route).copied();
-        let Some(Shown::Shell(run)) = shown else {
+        let Some(PageContents::Shell(run)) = shown else {
             return SmallVec::new();
         };
         let Some((_, top)) = self.ends_of(route) else {
@@ -217,7 +217,7 @@ impl<R: Routable> RouterShared<R> {
 
     /// Resolve the actual `(NavigatorHandle, RouteId)` to remove when `route`
     /// on `navigator` is dismissed: if removing `route`'s entries empties one
-    /// or more enclosing `#[nest]` runs placed as a `Shown::Shell` page on an
+    /// or more enclosing `#[nest]` runs placed as a `PageContents::Shell` page on an
     /// outer navigator, escalate to the outermost emptied shell page so no
     /// empty shell remains and `Outlet`'s `Addressing::is_last_page` does not
     /// falsely refuse removal when another entry exists outside the run.
@@ -259,11 +259,10 @@ impl<R: Routable> RouterShared<R> {
             None => self.navigator().ok(),
             Some(parent_run) => self.outlet_of(parent_run),
         };
-        let shell_route = self
-            .pages
-            .borrow()
-            .iter()
-            .find_map(|(&id, &shown)| (shown == Shown::Shell(emptied_run)).then_some(id));
+        let shell_route =
+            self.pages.borrow().iter().find_map(|(&id, &shown)| {
+                (shown == PageContents::Shell(emptied_run)).then_some(id)
+            });
         match (host_nav, shell_route) {
             (Some(nav), Some(shell)) => (nav, shell),
             _ => fallback(),
@@ -301,7 +300,10 @@ impl<R: Routable> PageStack for RouterShared<R> {
     }
 
     fn is_top_page(&self, route: RouteId) -> bool {
-        let entry = matches!(self.pages.borrow().get(&route), Some(Shown::Entry(_)));
+        let entry = matches!(
+            self.pages.borrow().get(&route),
+            Some(PageContents::Entry(_))
+        );
         entry
             && self
                 .places_of(route)

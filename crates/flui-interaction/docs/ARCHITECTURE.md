@@ -827,7 +827,7 @@ contact identities with `IdMint`.
   then one `Up` or `Cancel`, and `Tap` after an `Up` when the contact never left its slop
   (every reading of a move, coalesced history included) and no other arena member held it on
   its down. A terminal is heard after the motion it owes and before its own dispatch.
-- **One end.** `Removed::end` commits the end on the record before any callback, so a
+- **One end.** `RemovedRoute::end` commits the end on the record before any callback, so a
   contact ended twice or ended from inside its own `Down` delivery is told once; an end
   committed while the `Down` is in flight is told, as `Cancel`, after the callback that ended
   it returns, and only to the members that heard the `Down`. A close tells its contacts after

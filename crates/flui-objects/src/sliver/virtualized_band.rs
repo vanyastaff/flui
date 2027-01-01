@@ -22,7 +22,7 @@ use std::ops::Range;
 
 use super::item_extent::{ExtentAnswers, ItemExtentDimensions, asked_extent};
 use super::key_slots::KeySlots;
-use super::placement::Placed;
+use super::placement::PlacedChild;
 use super::sliver_grid::{MAX_UNBOUNDED_WINDOW_CHILDREN, UNBOUNDED_SENTINEL_WINDOW};
 
 use flui_foundation::Variable;
@@ -738,7 +738,7 @@ pub(super) fn walk_virtualizer_band(
     ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
     extents: &BandExtents<'_>,
     on_absent: &mut impl FnMut(usize) -> ChildLayout,
-    placed: &mut Vec<Placed>,
+    placed: &mut Vec<PlacedChild>,
 ) -> flui_rendering::RenderResult<WalkedBand> {
     // ── 1. Sync virtualizer count ──────────────────────────────────────────
     virtualizer.set_count(*item_count);
@@ -995,7 +995,7 @@ pub(super) fn walk_virtualizer_band(
         let item_extent = stored_extent(virtualizer, logical_i);
         let paint_offset = child_paint_offset(constraints, &geometry, layout_offset, item_extent);
         ctx.position_child(slot, paint_offset);
-        placed.push(Placed {
+        placed.push(PlacedChild {
             slot,
             logical: logical_i,
             main: layout_offset,

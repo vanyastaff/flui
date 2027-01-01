@@ -23,7 +23,7 @@ mod commit;
 pub mod location;
 mod os_boundary;
 pub use commit::{Obligation, Outbox, commit, commit_into};
-use location::Located;
+use location::LocationSlot;
 pub use location::PanicLocation;
 pub use os_boundary::{AfterPanic, ContainedIvars, contain_os_entry, os_entry};
 
@@ -74,7 +74,7 @@ pub fn discard_payload(payload: Box<dyn Any + Send>) {
         if let Err(next) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(payload)))
         {
             // Discarded: the claim only ends the records of the destructor's raises.
-            let _: Located = location::claim(mark, &*next);
+            let _: LocationSlot = location::claim(mark, &*next);
             pending = Some(next);
         }
     }
@@ -92,7 +92,7 @@ pub fn drop_contained<T>(value: T) {
     if let Err(payload) =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(value)))
     {
-        let _: Located = location::claim(mark, &*payload);
+        let _: LocationSlot = location::claim(mark, &*payload);
         discard_payload(payload);
     }
 }
@@ -109,7 +109,7 @@ pub fn drop_contained<T>(value: T) {
 /// ([`held_location`](Self::held_location), ADR-0537).
 #[derive(Default)]
 #[must_use = "call .resume() or .into_caught() so a held panic is not silently dropped"]
-pub struct FirstPanic(Option<Box<dyn Any + Send>>, Located);
+pub struct FirstPanic(Option<Box<dyn Any + Send>>, LocationSlot);
 
 impl std::fmt::Debug for FirstPanic {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -123,7 +123,7 @@ impl std::fmt::Debug for FirstPanic {
 impl FirstPanic {
     /// A collector holding no panic.
     pub const fn new() -> Self {
-        Self(None, Located::none())
+        Self(None, LocationSlot::none())
     }
 
     /// Run `body` with a single collector and resume any held panic before
@@ -154,7 +154,7 @@ impl FirstPanic {
 
     /// Hold `payload` and where it was raised unless an earlier panic is
     /// held; discard it otherwise.
-    fn hold(&mut self, payload: Box<dyn Any + Send>, located: Located) {
+    fn hold(&mut self, payload: Box<dyn Any + Send>, located: LocationSlot) {
         if self.0.is_none() {
             self.0 = Some(payload);
             self.1 = located;
@@ -174,7 +174,7 @@ impl FirstPanic {
     /// Hold `payload` unless an earlier panic is held; discard it otherwise.
     /// A bare payload comes without where it was raised.
     pub fn record(&mut self, payload: Box<dyn Any + Send>) {
-        self.hold(payload, Located::none());
+        self.hold(payload, LocationSlot::none());
     }
 
     /// Hold `later`'s panic, with where it was raised, unless an earlier one
@@ -284,7 +284,7 @@ pub fn catch<R>(run: impl FnOnce() -> R) -> Result<R, CaughtPanic> {
 #[must_use = "dropping a caught panic discards it"]
 pub struct CaughtPanic {
     payload: Box<dyn Any + Send>,
-    located: Located,
+    located: LocationSlot,
 }
 
 impl CaughtPanic {
@@ -316,7 +316,7 @@ impl CaughtPanic {
         payload
     }
 
-    fn into_parts(mut self) -> (Box<dyn Any + Send>, Located) {
+    fn into_parts(mut self) -> (Box<dyn Any + Send>, LocationSlot) {
         // A box of `()` allocates nothing; it is what `self` drops instead.
         let payload = std::mem::replace(&mut self.payload, Box::new(()));
         (payload, self.located.take())
@@ -360,7 +360,7 @@ pub struct PanicRecovery {
     incoming: bool,
     first: Option<CapturedFailure>,
     /// Where the first failure was raised, when its catch could tell.
-    first_location: Located,
+    first_location: LocationSlot,
     blocking_class: Option<FailureClass>,
     /// The text of each panic caught after the first, whose payload is
     /// dropped unreported; [`Self::finish_reporting`] hands it on.
@@ -425,7 +425,7 @@ pub enum FailureClass {
 #[doc(hidden)]
 pub struct RecoveryFailure {
     captured: Option<CapturedFailure>,
-    location: Located,
+    location: LocationSlot,
     blocking_class: Option<FailureClass>,
 }
 
@@ -556,7 +556,7 @@ impl PanicRecovery {
         Self {
             incoming: std::thread::panicking(),
             first: None,
-            first_location: Located::none(),
+            first_location: LocationSlot::none(),
             blocking_class: None,
             competing: Vec::new(),
         }
@@ -636,7 +636,7 @@ impl PanicRecovery {
             && let Err(payload) =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| report(&competing)))
         {
-            let _: Located = location::claim(mark, &*payload);
+            let _: LocationSlot = location::claim(mark, &*payload);
             discard_payload(payload);
         }
         self.finish();
@@ -691,7 +691,7 @@ impl RecoveryScope<'_> {
     pub fn capture_classified(&mut self, class: FailureClass, payload: Box<dyn Any + Send>) {
         self.capture_owned(
             CapturedFailure::Authoritative { payload, class },
-            Located::none(),
+            LocationSlot::none(),
         );
     }
 
@@ -711,7 +711,7 @@ impl RecoveryScope<'_> {
         self.capture_owned(captured, located);
     }
 
-    fn capture_owned(&mut self, captured: CapturedFailure, located: Located) {
+    fn capture_owned(&mut self, captured: CapturedFailure, located: LocationSlot) {
         let class = captured.class();
         if class != FailureClass::Delivery && self.owner.blocking_class.is_none() {
             self.owner.blocking_class = Some(class);

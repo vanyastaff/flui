@@ -808,7 +808,7 @@ struct Offer {
 
 /// A request for one representation.
 #[derive(Debug)]
-struct Wanted {
+struct RepresentationRequest {
     id: DataTransferId,
     target: xproto::Atom,
     kind: Kind,
@@ -823,14 +823,14 @@ struct Wanted {
 #[derive(Debug)]
 struct Fetch {
     requestor: xproto::Window,
-    wanted: Wanted,
+    wanted: RepresentationRequest,
     /// The bytes of an `INCR` transfer, once announced.
     incremental: Option<Vec<u8>>,
     deadline: Instant,
 }
 
 /// What a fetch's read of its property came to.
-enum Read {
+enum PropertyRead {
     /// The whole payload, or an `INCR` transfer's last (empty) chunk.
     Done(Vec<u8>),
     /// The owner goes `INCR`, announcing this many bytes.
@@ -852,7 +852,7 @@ struct State {
     /// The fetches converting, at most [`MAX_TRANSFERS`].
     fetches: Vec<Fetch>,
     /// Requests waiting for a fetch to end.
-    waiting: VecDeque<Wanted>,
+    waiting: VecDeque<RepresentationRequest>,
     /// What the server answered for each atom a source offered, at most
     /// [`MAX_NAMES`]: its name, or `None` for one it cannot name or names
     /// past [`MAX_NAME_LEN`], so a source repeating it costs no lookup.
@@ -1007,7 +1007,10 @@ impl State {
         for fetch in stale {
             after.end(wire, fetch, Err(TransferError::SourceGone));
         }
-        let (stale, kept): (VecDeque<Wanted>, VecDeque<Wanted>) = std::mem::take(&mut self.waiting)
+        let (stale, kept): (
+            VecDeque<RepresentationRequest>,
+            VecDeque<RepresentationRequest>,
+        ) = std::mem::take(&mut self.waiting)
             .into_iter()
             .partition(|wanted| wanted.id == id);
         self.waiting = kept;
@@ -1806,7 +1809,7 @@ impl X11Drag {
     }
 
     /// The fetch converting into `requestor` read `read`, or failed.
-    fn fetched(&self, requestor: xproto::Window, read: Result<Read, TransferError>) {
+    fn fetched(&self, requestor: xproto::Window, read: Result<PropertyRead, TransferError>) {
         let mut after = After::default();
         {
             let mut state = self.state.borrow_mut();
@@ -1816,7 +1819,7 @@ impl X11Drag {
             let limit = fetch.wanted.limit;
             let outcome = match read {
                 Err(error) => Some(Err(error)),
-                Ok(Read::Incremental(announced)) => {
+                Ok(PropertyRead::Incremental(announced)) => {
                     if let Some(error) = too_large(announced, limit) {
                         Some(Err(error))
                     } else {
@@ -1827,7 +1830,7 @@ impl X11Drag {
                         None
                     }
                 }
-                Ok(Read::Chunk(chunk)) => {
+                Ok(PropertyRead::Chunk(chunk)) => {
                     let bytes = fetch
                         .incremental
                         .as_mut()
@@ -1840,7 +1843,7 @@ impl X11Drag {
                         None
                     }
                 }
-                Ok(Read::Done(bytes)) => {
+                Ok(PropertyRead::Done(bytes)) => {
                     let bytes = fetch.incremental.take().unwrap_or(bytes);
                     // Measured before it is made, which can take more than
                     // the bytes read.
@@ -1910,7 +1913,7 @@ impl X11Drag {
         requestor: xproto::Window,
         held: Option<usize>,
         limit: u64,
-    ) -> Result<Read, TransferError> {
+    ) -> Result<PropertyRead, TransferError> {
         let first = held.is_none();
         let held = held.unwrap_or_default();
         let xcb = self.connection.xcb();
@@ -1940,7 +1943,7 @@ impl X11Drag {
                 .value32()
                 .and_then(|mut words| words.next())
                 .ok_or(TransferError::SourceGone)?;
-            return Ok(Read::Incremental(
+            return Ok(PropertyRead::Incremental(
                 usize::try_from(announced).unwrap_or(usize::MAX),
             ));
         }
@@ -1955,9 +1958,9 @@ impl X11Drag {
         }
         let bytes = reply.value;
         Ok(if first || bytes.is_empty() {
-            Read::Done(bytes)
+            PropertyRead::Done(bytes)
         } else {
-            Read::Chunk(bytes)
+            PropertyRead::Chunk(bytes)
         })
     }
 }
@@ -2161,7 +2164,7 @@ impl DragTransport for X11Drag {
                 TransferRequest::ready(Err(TransferError::Busy))
             } else {
                 let (request, completer) = TransferRequest::pending();
-                state.waiting.push_back(Wanted {
+                state.waiting.push_back(RepresentationRequest {
                     id,
                     target,
                     kind,

@@ -154,7 +154,7 @@ impl LinkedCrates {
         // depth.
         let mut ancestors: Vec<&Package> = Vec::new();
         for line in listing.lines().filter(|line| !line.trim().is_empty()) {
-            let (depth, listed) = Listed::parse(line).ok_or_else(|| {
+            let (depth, listed) = ListingLine::parse(line).ok_or_else(|| {
                 format!(
                     "the line `{line}` is not \
                      `<depth>|<name> v<version>[ (proc-macro)][ (<source>)]|<features>`"
@@ -218,7 +218,7 @@ impl LinkedCrates {
 /// `<name> v<version>[ (proc-macro)][ (<source>)]|<feature>,…`, which
 /// `cargo tree` ends in ` (*)` when it repeats a crate.
 #[derive(Debug, Clone, Copy)]
-struct Listed<'a> {
+struct ListingLine<'a> {
     name: &'a str,
     version: &'a str,
     /// What cargo prints of where the crate comes from; nothing for a crate
@@ -227,7 +227,7 @@ struct Listed<'a> {
     features: &'a str,
 }
 
-impl<'a> Listed<'a> {
+impl<'a> ListingLine<'a> {
     /// The line's depth in the tree and what it lists.
     fn parse(line: &'a str) -> Option<(usize, Self)> {
         // No package name holds a `|`, though one may start with a digit,

@@ -9,7 +9,7 @@ use std::time::Duration;
 use flui_foundation::FrameStamp;
 use web_time::Instant;
 
-use super::frame_hold::Begun;
+use super::frame_hold::FrameStart;
 use super::frame_lead::ChainState;
 use super::frame_turns::{Awaits, FrameTurns};
 
@@ -68,7 +68,7 @@ impl CountedRoom {
 
     /// A frame of the window has `begun` at `now`: with room or, as an overrun,
     /// without, and then what its present lacks stays unpaid.
-    pub(crate) fn on_frame_started(&mut self, begun: Begun, now: Instant) {
+    pub(crate) fn on_frame_started(&mut self, begun: FrameStart, now: Instant) {
         self.turns.on_frame_started(begun.start, now);
         let needed = self.on_their_way().saturating_add(1);
         if begun.overrun && self.taken < needed {
@@ -205,7 +205,7 @@ mod tests {
     use flui_foundation::GpuFrameTime;
 
     use super::super::frame_hold::{FrameHold, RoomWait};
-    use super::super::frame_lead::{Asked, Start, Ticket};
+    use super::super::frame_lead::{Start, StartQuery, Ticket};
     use super::super::frame_pace::FramePace;
     use super::*;
 
@@ -563,7 +563,7 @@ mod tests {
     }
 
     /// A frame that starts with room, on a display whose pace is not known.
-    const BEGUN: Begun = Begun {
+    const BEGUN: FrameStart = FrameStart {
         overrun: false,
         start: None,
         pace: None,
@@ -571,7 +571,7 @@ mod tests {
     };
 
     /// One that went ahead without.
-    const BEGUN_WITHOUT_ROOM: Begun = Begun {
+    const BEGUN_WITHOUT_ROOM: FrameStart = FrameStart {
         overrun: true,
         start: None,
         pace: None,
@@ -579,8 +579,8 @@ mod tests {
     };
 
     /// One that is to be seen at the refresh `due`.
-    fn begun(due: Option<Instant>) -> Begun {
-        Begun {
+    fn begun(due: Option<Instant>) -> FrameStart {
+        FrameStart {
             overrun: false,
             start: Some(Start {
                 ticket: Ticket {
@@ -839,7 +839,7 @@ mod tests {
             let (now, signal) = (self.at(), &self.signal);
             let refreshed = self.now - self.now % Self::REFRESH;
             let at = |ms| self.started + Duration::from_millis(ms);
-            let asked = Asked {
+            let asked = StartQuery {
                 chain: (self.room).state_for_frame(self.depth, || takes(signal)),
                 refreshed: Some(at(refreshed)),
                 left: Some(at(refreshed)),

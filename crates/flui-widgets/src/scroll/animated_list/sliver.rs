@@ -20,7 +20,7 @@ use flui_rendering::delegates::SliverGridDelegate;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView, StatelessView};
 use flui_view::{BoxedView, IntoView, RebuildHandle, ViewExt, ViewState};
 
-use super::roster::{Entry, ItemBuilder, Items, Shown, Source, merge};
+use super::roster::{BuilderEntry, Entry, ItemBuilder, Items, Source, merge};
 use crate::motion::{Animate, Effects, Transition, Trigger};
 use crate::scroll::sliver_list::wrap_in_repaint_boundary;
 use crate::scroll::{SliverGrid, SliverList};
@@ -468,7 +468,7 @@ where
 
         // One snapshot per build: the closures the sliver keeps read these,
         // never the roster.
-        let (keys, shown): (Vec<K>, Vec<Rc<Shown<T>>>) = self
+        let (keys, shown): (Vec<K>, Vec<Rc<BuilderEntry<T>>>) = self
             .roster
             .borrow()
             .iter()
@@ -547,7 +547,7 @@ struct ItemView {
 }
 
 impl ItemView {
-    fn build<T, K>(&self, key: &K, shown: &Shown<T>) -> BoxedView
+    fn build<T, K>(&self, key: &K, shown: &BuilderEntry<T>) -> BoxedView
     where
         K: Clone + Eq + Hash + fmt::Debug + 'static,
     {

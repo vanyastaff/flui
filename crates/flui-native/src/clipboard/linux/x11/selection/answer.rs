@@ -83,8 +83,8 @@ impl Selections {
             let verdict = match self.convert(name, target) {
                 // A pair that names no property has nowhere to be answered.
                 _ if property == NONE => Verdict::Refused,
-                Converted::Now(verdict) => verdict,
-                Converted::Long(long) => {
+                TargetConversion::Now(verdict) => verdict,
+                TargetConversion::Long(long) => {
                     let heard = match heard {
                         Some(heard) => heard,
                         None => *heard.insert(self.hear_transfers(event.requestor)?),
@@ -127,8 +127,8 @@ impl Selections {
     }
 
     /// What `target` of selection `name` converts to.
-    fn convert(&mut self, name: Name, target: xproto::Atom) -> Converted {
-        const REFUSED: Converted = Converted::Now(Verdict::Refused);
+    fn convert(&mut self, name: Name, target: xproto::Atom) -> TargetConversion {
+        const REFUSED: TargetConversion = TargetConversion::Now(Verdict::Refused);
         let chunk = self.chunk;
         let (_, _, atoms, selection) = self.split(name);
         let Some(owned) = &selection.owned else {
@@ -147,25 +147,25 @@ impl Selections {
             if name == Name::Clipboard {
                 targets.push(atoms.save_targets);
             }
-            return Converted::Now(Verdict::Targets(targets));
+            return TargetConversion::Now(Verdict::Targets(targets));
         }
         if target == atoms.timestamp {
-            return Converted::Now(Verdict::Timestamp(owned.time));
+            return TargetConversion::Now(Verdict::Timestamp(owned.time));
         }
         if target == atoms.concealed_hint && concealed {
-            return Converted::Now(Verdict::ConcealedHint);
+            return TargetConversion::Now(Verdict::ConcealedHint);
         }
         if target == atoms.save_targets && name == Name::Clipboard {
-            return Converted::Now(Verdict::SavesTargets);
+            return TargetConversion::Now(Verdict::SavesTargets);
         }
         match &owned.content {
             Content::Offered(_) => atoms
                 .form_of(target)
-                .map_or(REFUSED, |form| Converted::Now(Verdict::Asked(form))),
+                .map_or(REFUSED, |form| TargetConversion::Now(Verdict::Asked(form))),
             Content::Text(encodings) => match encodings.converted(atoms, target) {
                 None => REFUSED,
-                Some(whole) if whole.len <= chunk => Converted::Now(Verdict::Whole(whole)),
-                Some(long) => Converted::Long(long),
+                Some(whole) if whole.len <= chunk => TargetConversion::Now(Verdict::Whole(whole)),
+                Some(long) => TargetConversion::Long(long),
             },
         }
     }
@@ -407,7 +407,7 @@ impl Selections {
 }
 
 /// What a target converts to, before its requestor is heard.
-enum Converted {
+enum TargetConversion {
     /// Decided.
     Now(Verdict),
     /// A representation longer than one request: it goes `INCR` once the

@@ -20,7 +20,7 @@ use super::{
     kept_chunks::ChunkIndex,
     layer_updates::LayerPatch,
     reach::ReachCache,
-    records::{BoundaryRecord, Orphan, Placed, Refreshed},
+    records::{BoundaryRecord, Orphan, RefreshOutcome, SlotPlacement},
     retire::Retiring,
     spilled::SpilledPool,
     stretches::PaintSerial,
@@ -102,8 +102,8 @@ impl PaintScratch {
     /// into.
     pub(super) fn recycle_staged(
         &mut self,
-        mut records: FxHashMap<RenderId, Option<Refreshed>>,
-        mut placed: FxHashMap<RenderId, Placed>,
+        mut records: FxHashMap<RenderId, Option<RefreshOutcome>>,
+        mut placed: FxHashMap<RenderId, SlotPlacement>,
         mut stale: Vec<RenderId>,
         mut orphans: Vec<Orphan>,
     ) {
@@ -273,8 +273,8 @@ pub(super) struct ComposerScratch {
     pub(super) republished: FxHashSet<SceneNodeId>,
     pub(super) retiring: Retiring,
     /// A staged patch's maps, handed back by `scene_applied`.
-    pub(super) records: FxHashMap<RenderId, Option<Refreshed>>,
-    pub(super) placed: FxHashMap<RenderId, Placed>,
+    pub(super) records: FxHashMap<RenderId, Option<RefreshOutcome>>,
+    pub(super) placed: FxHashMap<RenderId, SlotPlacement>,
     pub(super) stale: Vec<RenderId>,
     /// The orphan list the owner held before the last applied patch
     /// replaced it, emptied, for the next pass to collect into.

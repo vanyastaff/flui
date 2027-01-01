@@ -22,7 +22,7 @@ use crate::{
     frame::RedrawOwed,
     frame::protocol::FrameProtocol,
     surface::configuration::{
-        Configured, HeldChain, ModeOffer, Settling, SurfaceOffer, configure_falling,
+        HeldChain, ModeOffer, Settling, SurfaceOffer, SurfaceSettings, configure_falling,
         configure_in_scope, derive_surface_config,
     },
     surface::factory::PendingSurface,
@@ -76,7 +76,7 @@ pub(crate) struct SlotDevice<'a> {
 }
 
 /// What a configure of a slot's surface came to, for the slot to commit.
-struct Reconfigured {
+struct ReconfigureOutcome {
     config: wgpu::SurfaceConfiguration,
     swap: SwapChoice,
     /// The surface that took it, where it is a new one on a layer of the window
@@ -111,7 +111,7 @@ pub(crate) struct WindowSlot {
     size: Option<(u32, u32)>,
     /// The held surface's configuration; `None` while the slot has no size
     /// or no surface.
-    configured: Option<Configured>,
+    configured: Option<SurfaceSettings>,
     color: ColorRequest,
     /// The order of the display's stripes, for text to take; `None` for grayscale text.
     subpixels: Option<SubpixelOrder>,
@@ -206,7 +206,7 @@ impl WindowSlot {
         let mut slot = Self::unconfigured(surface, request);
         let extent = (config.width, config.height);
         slot.size = Some(extent);
-        slot.configured = Some(Configured {
+        slot.configured = Some(SurfaceSettings {
             chain: HeldChain::new(
                 config,
                 ModeOffer {
@@ -305,7 +305,7 @@ impl WindowSlot {
     /// Give the window's frames `size` device pixels, both sides positive and
     /// within the device's limit.
     ///
-    /// On layers most sizes of a drag configure nothing: [`Configured::chain_on_resize`]
+    /// On layers most sizes of a drag configure nothing: [`SurfaceSettings::chain_on_resize`]
     /// (ADR-0500).
     ///
     /// # Errors
@@ -375,8 +375,8 @@ impl WindowSlot {
         gpu: &SlotDevice<'_>,
         config: wgpu::SurfaceConfiguration,
         swap: SwapChoice,
-    ) -> Reconfigured {
-        let unchanged = |config, swap| Reconfigured {
+    ) -> ReconfigureOutcome {
+        let unchanged = |config, swap| ReconfigureOutcome {
             config,
             swap,
             surface: None,
@@ -409,7 +409,7 @@ impl WindowSlot {
             #[cfg(all(test, feature = "testing"))]
             self.doubles.configure_script.as_ref(),
         );
-        Reconfigured {
+        ReconfigureOutcome {
             config,
             swap,
             surface: added,
@@ -419,8 +419,8 @@ impl WindowSlot {
     /// Hold what a configure came to; the next frame repaints in full, since a
     /// reconfigured swapchain is a new one, which has made no present and may hold
     /// none of the pixels shown.
-    fn commit(&mut self, reconfigured: Reconfigured) {
-        let Reconfigured {
+    fn commit(&mut self, reconfigured: ReconfigureOutcome) {
+        let ReconfigureOutcome {
             config,
             swap,
             surface,
@@ -703,7 +703,7 @@ impl WindowSlot {
         let unmixed = self
             .configured
             .as_ref()
-            .is_some_and(Configured::shows_channels_unmixed);
+            .is_some_and(SurfaceSettings::shows_channels_unmixed);
         self.subpixels.filter(|_| unmixed)
     }
 
@@ -807,7 +807,7 @@ impl WindowSlot {
     /// `None` while the slot has nothing to present into.
     pub(crate) fn target_format(&self) -> Option<(wgpu::TextureFormat, (u32, u32))> {
         self.lease.surface()?;
-        self.configured.as_ref().map(Configured::target)
+        self.configured.as_ref().map(SurfaceSettings::target)
     }
 
     /// The formats the next frame draws in and presents to; `None` while the
@@ -933,7 +933,7 @@ impl WindowSlot {
         };
         self.present_through(added);
         self.swap = swap;
-        self.configured = Some(Configured {
+        self.configured = Some(SurfaceSettings {
             chain: HeldChain::new(config, modes),
             extent: (width, height),
             settling: Settling::over(),
@@ -964,7 +964,7 @@ impl WindowSlot {
     fn needs_intermediate(&self) -> bool {
         self.configured
             .as_ref()
-            .is_some_and(Configured::needs_intermediate)
+            .is_some_and(SurfaceSettings::needs_intermediate)
     }
 
     /// The damage each present since the last call was handed, in order.

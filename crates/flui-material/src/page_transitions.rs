@@ -108,7 +108,7 @@ impl PageTransition {
             Self::Cupertino => Rc::new(ParallaxPageTransition::new()),
             Self::SharedAxis(axis) => Rc::new(SharedAxisTransition(*axis)),
             Self::FadeThrough => Rc::new(FadeThrough),
-            Self::None => Rc::new(Cut),
+            Self::None => Rc::new(InstantCut),
             Self::Custom(builder) => Rc::clone(builder),
         }
     }
@@ -399,9 +399,9 @@ impl PageTransitionBuilder for FadeThrough {
 }
 
 /// An instant cut.
-struct Cut;
+struct InstantCut;
 
-impl PageTransitionBuilder for Cut {
+impl PageTransitionBuilder for InstantCut {
     fn duration(&self) -> Duration {
         Duration::ZERO
     }

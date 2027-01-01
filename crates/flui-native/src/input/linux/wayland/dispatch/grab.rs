@@ -267,7 +267,7 @@ pub(super) fn let_go_of_pointer(shared: &Shared, pointer: &WlPointer) {
 /// oneshot constraint does not come back. A constraint the window no longer
 /// holds says nothing.
 fn constraint_said(shared: &Shared, id: WindowId, object: &ObjectId, active: bool) {
-    enum Said {
+    enum GrabStep {
         Carried(Option<WlPointer>),
         Ended(Hold),
     }
@@ -280,13 +280,13 @@ fn constraint_said(shared: &Shared, id: WindowId, object: &ObjectId, active: boo
             .filter(|hold| hold.constrains_by(object))?;
         if active {
             hold.active = true;
-            Some(Said::Carried(hold.locked_pointer().cloned()))
+            Some(GrabStep::Carried(hold.locked_pointer().cloned()))
         } else {
-            window.hold.take().map(Said::Ended)
+            window.hold.take().map(GrabStep::Ended)
         }
     })();
     match said {
-        Some(Said::Carried(locked)) => {
+        Some(GrabStep::Carried(locked)) => {
             if let Some(locked) = locked {
                 let mut objects = shared.objects.borrow_mut();
                 if let Some(held) = objects.pointer_mut(&locked) {
@@ -298,7 +298,7 @@ fn constraint_said(shared: &Shared, id: WindowId, object: &ObjectId, active: boo
             }
             shared.record(Wire::Grab(id));
         }
-        Some(Said::Ended(hold)) => end_hold(shared, id, hold),
+        Some(GrabStep::Ended(hold)) => end_hold(shared, id, hold),
         None => {}
     }
 }

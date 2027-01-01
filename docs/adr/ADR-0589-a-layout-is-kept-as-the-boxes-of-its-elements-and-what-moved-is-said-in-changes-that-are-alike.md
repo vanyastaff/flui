@@ -94,7 +94,7 @@ matched for that, so a difference cannot be matched away, and forty rows each a 
 
 ### §3. A test holds a settled frame to a file
 
-`Settled<Headless>::expect_layout(path)`, with a `try_` form that fails with `TestError::Layout`. The file is a line of
+`StillFrame<Headless>::expect_layout(path)`, with a `try_` form that fails with `TestError::Layout`. The file is a line of
 JSON for each element, written and read by serde. `FLUI_BLESS` writes it, and leaves one that is equal as it is; a
 missing file fails. The policy and the log of a run are those of a golden picture
 (`flui_foundation::testing::references`), so `flui test --bless` writes layouts too and lists them. The receiver is `golden`'s, whose host shapes text with embedded fonts, so a file has no

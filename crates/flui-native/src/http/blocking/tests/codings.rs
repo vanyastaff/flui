@@ -164,7 +164,7 @@ fn a_gzip_body_of_nothing_without_end_is_cut_off() {
 /// ```diff
 /// src/http/blocking/body.rs
 /// +        wire.left = length;
-///          if offered == Offered::BySystem && describe_by_system(headers) {
+///          if offered == CodingOffer::BySystem && describe_by_system(headers) {
 /// ```
 #[test]
 fn a_system_that_decodes_hands_on_what_it_does_not() {
@@ -282,7 +282,7 @@ fn a_gzip_body_is_every_member_of_it() {
 /// broken).
 /// ```diff
 /// src/http/blocking/body.rs
-/// -        if offered == Offered::Gzip && coding_of(headers) == Coding::Gzip {
+/// -        if offered == CodingOffer::Gzip && coding_of(headers) == Coding::Gzip {
 /// +        if coding_of(headers) == Coding::Gzip {
 /// ```
 #[test]

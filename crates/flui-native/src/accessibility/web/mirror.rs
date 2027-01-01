@@ -49,7 +49,7 @@ pub(crate) enum Op {
 /// Why an update was not applied; the mirror is unchanged and the
 /// composition root is asked for the whole tree again.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum Refused {
+pub(crate) enum MirrorError {
     #[error("the first update has no tree information")]
     NoTree,
     #[error("the update is for another tree than the root one")]
@@ -112,16 +112,16 @@ impl Mirror {
     /// Apply `update` and answer what the DOM must do.
     ///
     /// # Errors
-    /// [`Refused`] when the update cannot stand on what is mirrored; nothing
+    /// [`MirrorError`] when the update cannot stand on what is mirrored; nothing
     /// changes then.
-    pub(crate) fn apply(&mut self, update: TreeUpdate) -> Result<Vec<Op>, Refused> {
+    pub(crate) fn apply(&mut self, update: TreeUpdate) -> Result<Vec<Op>, MirrorError> {
         if update.tree_id != TreeId::ROOT {
-            return Err(Refused::Subtree);
+            return Err(MirrorError::Subtree);
         }
         let root = match (&update.tree, self.root) {
             (Some(tree), _) => tree.root,
             (None, Some(root)) => root,
-            (None, None) => return Err(Refused::NoTree),
+            (None, None) => return Err(MirrorError::NoTree),
         };
         self.check(&update, root)?;
 
@@ -424,15 +424,15 @@ impl Mirror {
 
     /// Every child named by the update, and the root, is either sent or
     /// already mirrored.
-    fn check(&self, update: &TreeUpdate, root: NodeId) -> Result<(), Refused> {
+    fn check(&self, update: &TreeUpdate, root: NodeId) -> Result<(), MirrorError> {
         let sent: FxHashSet<NodeId> = update.nodes.iter().map(|(id, _)| *id).collect();
         let known = |id: &NodeId| sent.contains(id) || self.nodes.contains_key(id);
         if !known(&root) {
-            return Err(Refused::UnknownNode(root));
+            return Err(MirrorError::UnknownNode(root));
         }
         for (_, node) in &update.nodes {
             if let Some(child) = node.children().iter().find(|child| !known(child)) {
-                return Err(Refused::UnknownNode(*child));
+                return Err(MirrorError::UnknownNode(*child));
             }
         }
         Ok(())
@@ -528,7 +528,7 @@ mod tests {
         Action, Node, NodeId, Rect, Role, TextPosition, TextSelection, TreeId, TreeInfo, TreeUpdate,
     };
 
-    use super::{ElementIds, Mirror, Op, Refused};
+    use super::{ElementIds, Mirror, MirrorError, Op};
 
     const ROOT: NodeId = NodeId(1);
     const BUTTON: NodeId = NodeId(2);
@@ -824,11 +824,11 @@ mod tests {
         let mut mirror = Mirror::new(ElementIds::new("t"));
         assert_eq!(
             mirror.apply(partial(vec![(ROOT, root(&[]))], ROOT)),
-            Err(Refused::NoTree)
+            Err(MirrorError::NoTree)
         );
         assert_eq!(
             mirror.apply(full(vec![(ROOT, root(&[BUTTON]))], ROOT)),
-            Err(Refused::UnknownNode(BUTTON))
+            Err(MirrorError::UnknownNode(BUTTON))
         );
         assert!(mirror.is_empty(), "a refused update mirrors nothing");
         assert_eq!(mirror.node(ROOT), None, "nor keeps a node of it");
@@ -837,7 +837,7 @@ mod tests {
             .expect("a tree that stands alone");
         let mut subtree = partial(vec![], ROOT);
         subtree.tree_id = TreeId(accesskit::Uuid::from_u128(7));
-        assert_eq!(mirror.apply(subtree), Err(Refused::Subtree));
+        assert_eq!(mirror.apply(subtree), Err(MirrorError::Subtree));
     }
 
     #[test]

@@ -209,7 +209,7 @@ fn boundary_at(places: &Places) -> Stage {
 /// the one of the frame before.
 /// ```diff
 /// src/pipeline/owner/paint.rs
-/// -        let before = committed.filter(|record| record.node == node && slotted == Slotted::Once);
+/// -        let before = committed.filter(|record| record.node == node && slotted == SlotOutcome::Once);
 /// +        let before = committed.filter(|record| record.node == node);
 /// ```
 ///

@@ -1,6 +1,6 @@
 //! Coordinated admission of independently owned property motion.
 
-use super::{Admission, AnimatedValue, Change, Prepared, Terminal};
+use super::{Admission, AnimatedValue, Change, PreparedRetarget, Terminal};
 use crate::turn::Turn;
 use crate::{AnimationError, MotionSpec, MotionValue};
 use flui_foundation::panic::{PanicRecovery, RecoveryScope};
@@ -17,7 +17,7 @@ struct Retarget<'a, T: MotionValue + 'static> {
     owner: &'a mut AnimatedValue<T>,
     target: Terminal<Rc<T>>,
     motion: Terminal<MotionSpec>,
-    prepared: Option<Terminal<Prepared<T>>>,
+    prepared: Option<Terminal<PreparedRetarget<T>>>,
     admission: Option<Terminal<Admission<T>>>,
 }
 

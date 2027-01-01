@@ -76,7 +76,7 @@ so a tail from the letter beside a link is left free too.
   cut to the run, and a wave is cut along its curve. The pattern counts from the start of the stretch,
   so it goes on past a tail in step.
 
-`Ruled` holds a stretch with its runs, and `SpanDecor` keeps it beside the styles it was made of: a
+`RuledStretch` holds a stretch with its runs, and `SpanDecor` keeps it beside the styles it was made of: a
 second paint reads no outline, and a change of the text's colour reads them again. The decorations
 over byte ranges (ADR-0310 §5) are found at each paint, as their stretches are.
 

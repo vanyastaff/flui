@@ -94,7 +94,7 @@ impl DisplaySize {
     /// [`decode_size`](Self::decode_size) answers, raised on each axis to the
     /// pixels `held` when the source has the size they were decoded from,
     /// so an answer that keeps the request also covers the pixels shown.
-    pub(super) fn request(self, held: Option<Held>) -> ImageRequest {
+    pub(super) fn request(self, held: Option<HeldSize>) -> ImageRequest {
         match self {
             Self::Full => ImageRequest::full(),
             Self::Laid { .. } => ImageRequest::new(move |source| {
@@ -112,7 +112,7 @@ impl DisplaySize {
 
 /// Pixels shown of a source, which an upgrade's request keeps at least.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Held {
+pub(super) struct HeldSize {
     /// The size of the source the pixels were decoded from.
     pub(super) source: (u32, u32),
     /// The pixels' own size.
@@ -129,7 +129,7 @@ mod tests {
     use flui_painting::{Alignment, BoxFit, ImagePlacement};
     use flui_rendering::constraints::BoxConstraints;
 
-    use super::{DisplaySize, Held};
+    use super::{DisplaySize, HeldSize};
 
     const SOURCE: (u32, u32) = (400, 300);
 
@@ -281,7 +281,7 @@ mod tests {
             ("the same source", SOURCE, pixels),
             ("a source of another size", (800, 600), (100, 75)),
         ] {
-            let request = size.request(Some(Held {
+            let request = size.request(Some(HeldSize {
                 source: held_source,
                 pixels,
             }));

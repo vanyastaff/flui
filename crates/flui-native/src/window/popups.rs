@@ -34,7 +34,7 @@ pub(crate) struct Popups<N> {
     #[cfg(any(windows, target_os = "macos"))]
     pressed_outside: RefCell<Vec<PopupId>>,
     /// In the order they opened.
-    shown: RefCell<Vec<Shown<N>>>,
+    shown: RefCell<Vec<ShownPopup<N>>>,
 }
 
 impl<N> Default for Popups<N> {
@@ -49,12 +49,12 @@ impl<N> Default for Popups<N> {
 }
 
 /// One popup the window system has.
-struct Shown<N> {
+struct ShownPopup<N> {
     id: PopupId,
     native: N,
     /// The room around the page, in device pixels.
     shadow: i32,
-    placed: Placed,
+    placed: PopupPosition,
     /// The size of `placed` and the scale, as the renderer was told of them.
     told: Option<(Size<i32>, DevicePixelRatio)>,
 }
@@ -93,14 +93,14 @@ impl<N: Clone> Popups<N> {
 
 /// Where a popup is on the desktop, in device pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Placed {
+pub(crate) struct PopupPosition {
     /// Its surface, the room for the shadow counted in.
     pub(crate) surface: Bounds<i32>,
     /// The page on that surface.
     pub(crate) page: Bounds<i32>,
 }
 
-impl Placed {
+impl PopupPosition {
     /// `page` of a window at `scale` whose content starts at the desktop's `content`, with
     /// `shadow` around it. `None` for one with no place, or past the numbers of a window system.
     fn of(
@@ -165,10 +165,10 @@ pub(crate) trait PopupHost {
     /// The popup of `show`, on the screen at `placed` and heard by the input, and whether it
     /// stays: one that may not take the input goes again. `None` for one the window system does
     /// not make.
-    fn open_popup(&self, show: &PopupShow, placed: Placed) -> Option<(Self::Native, bool)>;
+    fn open_popup(&self, show: &PopupShow, placed: PopupPosition) -> Option<(Self::Native, bool)>;
 
     /// Bring `popup` to `placed`; `false` for a place the window system has none of.
-    fn move_popup(&self, popup: &Self::Native, placed: Placed) -> bool;
+    fn move_popup(&self, popup: &Self::Native, placed: PopupPosition) -> bool;
 
     /// Why the window system or the user took `popup` away since the last turn.
     fn taken_away(&self, popup: &Self::Native) -> Option<PopupDismissal>;
@@ -316,19 +316,20 @@ fn show<H: PopupHost>(host: &H, failure: &mut FirstPanic) {
             .find(|shown| shown.id == asked.id)
             .map(|shown| (shown.native.clone(), shown.shadow, shown.placed));
         let stays = match held {
-            Some((native, shadow, before)) => match Placed::of(&asked.page, content, scale, shadow)
-            {
-                Some(placed) if placed == before => true,
-                Some(placed) => {
-                    let moved = host.move_popup(&native, placed);
-                    let mut shown = host.popups().shown.borrow_mut();
-                    if let Some(shown) = shown.iter_mut().find(|shown| shown.id == asked.id) {
-                        shown.placed = placed;
+            Some((native, shadow, before)) => {
+                match PopupPosition::of(&asked.page, content, scale, shadow) {
+                    Some(placed) if placed == before => true,
+                    Some(placed) => {
+                        let moved = host.move_popup(&native, placed);
+                        let mut shown = host.popups().shown.borrow_mut();
+                        if let Some(shown) = shown.iter_mut().find(|shown| shown.id == asked.id) {
+                            shown.placed = placed;
+                        }
+                        moved
                     }
-                    moved
+                    None => false,
                 }
-                None => false,
-            },
+            }
             None => open(host, asked, content, scale, failure),
         };
         if !stays {
@@ -349,8 +350,12 @@ fn open<H: PopupHost>(
     scale: DevicePixelRatio,
     failure: &mut FirstPanic,
 ) -> bool {
-    let placed = shadow(host, scale)
-        .and_then(|shadow| Some((shadow, Placed::of(&show.page, content, scale, shadow)?)));
+    let placed = shadow(host, scale).and_then(|shadow| {
+        Some((
+            shadow,
+            PopupPosition::of(&show.page, content, scale, shadow)?,
+        ))
+    });
     let Some((shadow, placed)) = placed else {
         return false;
     };
@@ -360,7 +365,7 @@ fn open<H: PopupHost>(
     let Some((native, stays)) = opened else {
         return false;
     };
-    host.popups().shown.borrow_mut().push(Shown {
+    host.popups().shown.borrow_mut().push(ShownPopup {
         id: show.id,
         native,
         shadow,
@@ -375,7 +380,7 @@ fn tell_surfaces<H: PopupHost>(host: &H, scale: DevicePixelRatio, failure: &mut 
         // One at a time: what hears of one may close the window, and the rest with it.
         let news = {
             let mut shown = host.popups().shown.borrow_mut();
-            let fresh = |shown: &Shown<H::Native>| Some((shown.placed.surface.size, scale));
+            let fresh = |shown: &ShownPopup<H::Native>| Some((shown.placed.surface.size, scale));
             let news = (shown.iter_mut()).find(|shown| shown.told != fresh(shown));
             news.map(|shown| {
                 shown.told = fresh(shown);

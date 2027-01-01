@@ -64,7 +64,7 @@ pub(crate) struct BuildBanner {
     shown: RefCell<Option<Report>>,
     /// The banner last laid out for the shown report, with the surface and the bounds it kept
     /// clear of: a frame for the same surface draws it again as it is. A report clears it.
-    laid: RefCell<Option<Laid>>,
+    laid: RefCell<Option<LaidOutBanner>>,
 }
 
 /// A build state this build of the runtime does not know, which [`BuildBanner::report`]
@@ -87,7 +87,7 @@ enum Report {
 
 /// A banner laid out, and what it was laid out for.
 #[derive(Debug)]
-struct Laid {
+struct LaidOutBanner {
     surface: Extent,
     avoid: Option<Rect<f64>>,
     banner: Option<Banner>,
@@ -151,7 +151,7 @@ impl BuildBanner {
             Report::Failed { header, lines } => Banner::panel(surface, avoid, header, lines),
         };
         // The layout replaced is strings: its drop runs no code of the application's.
-        drop(laid.replace(Laid {
+        drop(laid.replace(LaidOutBanner {
             surface,
             avoid,
             banner: banner.clone(),

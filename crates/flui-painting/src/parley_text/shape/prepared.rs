@@ -23,7 +23,7 @@ use super::breaking::{allocated, break_width, line_limit, placing_alignment};
 use super::display::FaceTraits;
 use super::label::{EdgeSpace, EdgeSpaces, Label, Letter};
 use super::shifted::{asked_face, shift_of};
-use super::{KeptLines, Moved, ParagraphLayout, ParagraphSpec, ShapedSpan};
+use super::{KeptLines, ParagraphLayout, ParagraphSpec, RewidthOutcome, ShapedSpan};
 use crate::parley_text::line_ends::hangs;
 use crate::parley_text::shape_cache::{Shaping, shapes_alike};
 use crate::parley_text::stable_widths::StableWidths;
@@ -192,7 +192,7 @@ impl PreparedStyles {
         };
         if advance > width {
             let moved = layout.move_to_box(paragraph.min_width, paragraph.max_width, None);
-            if moved != Moved::Lines {
+            if moved != RewidthOutcome::Lines {
                 return None;
             }
         }

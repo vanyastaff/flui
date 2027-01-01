@@ -51,7 +51,7 @@ pub(crate) struct LazyChildren<K: LazyKey> {
     /// The keys taken from the demand, ascending.
     wanted: Vec<K>,
     /// The keys the builder answered `None` for in this service.
-    declined: Declined<K>,
+    declined: DeclinedKeys<K>,
     /// How many children this service built.
     built: usize,
     /// The keys this service took and did not build, ascending: given back to the demand.
@@ -139,7 +139,7 @@ impl<K: LazyKey> LazyChildren<K> {
             spare: Vec::new(),
             stale: false,
             wanted: Vec::new(),
-            declined: Declined::NONE,
+            declined: DeclinedKeys::NONE,
             built: 0,
             unbuilt: Vec::new(),
             held: Vec::new(),
@@ -708,14 +708,14 @@ impl<K: LazyKey> LazyChildren<K> {
 
 /// The keys a builder has no child for.
 #[derive(Debug)]
-struct Declined<K> {
+struct DeclinedKeys<K> {
     /// In the order the builder was asked, until [`LazyChildren::outcome`] sorts them.
     keys: Vec<K>,
     /// The least of them, when the source ends there: no key from it on has a child.
     end: Option<K>,
 }
 
-impl<K: LazyKey> Declined<K> {
+impl<K: LazyKey> DeclinedKeys<K> {
     const NONE: Self = Self {
         keys: Vec::new(),
         end: None,

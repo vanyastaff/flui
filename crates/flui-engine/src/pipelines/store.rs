@@ -31,7 +31,7 @@ use flui_platform::{Storage, StorageError, StorageName, WriteMode};
 use std::hash::Hasher as _;
 
 #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
-use crate::device::bytecode::{Bytecode, Compiler, Malformed};
+use crate::device::bytecode::{Bytecode, Compiler, MalformedPayload};
 use crate::device::pipeline_device::KeptCode;
 
 /// The [`Storage`] name the engine keeps the compiled code of its pipelines under:
@@ -223,7 +223,7 @@ impl KeptAs {
 /// every clone names the same code.
 #[derive(Clone)]
 pub(crate) struct PipelineStore {
-    kept: Kept,
+    kept: CacheBackend,
     storage: Arc<dyn Storage>,
     /// Whether the code of an earlier run was taken.
     #[cfg(test)]
@@ -231,7 +231,7 @@ pub(crate) struct PipelineStore {
 }
 
 #[derive(Clone)]
-enum Kept {
+enum CacheBackend {
     Driver(DriverCache),
     #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
     Bytecode(Bytecode),
@@ -309,13 +309,13 @@ impl PipelineStore {
                 });
                 let cache = DriverCache::seeded(device, key, verified, &*storage).await;
                 let seeded = cache.retained.lock().is_some();
-                (Kept::Driver(cache), seeded)
+                (CacheBackend::Driver(cache), seeded)
             }
             #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
             KeptAs::Bytecode(compiler) => {
                 let earlier = payload.and_then(|payload| {
                     Bytecode::from_payload(compiler.clone(), &payload)
-                        .inspect_err(|Malformed| {
+                        .inspect_err(|MalformedPayload| {
                             tracing::info!("the stored bytecode is malformed; starting cold");
                             empty(&*storage);
                         })
@@ -323,7 +323,7 @@ impl PipelineStore {
                 });
                 let seeded = earlier.is_some();
                 let bytecode = earlier.unwrap_or_else(|| Bytecode::empty(compiler));
-                (Kept::Bytecode(bytecode), seeded)
+                (CacheBackend::Bytecode(bytecode), seeded)
             }
         };
         tracing::debug!(seeded, "compiled code is kept between runs");
@@ -340,7 +340,7 @@ impl PipelineStore {
     /// launch starts cold.
     #[cfg(test)]
     pub(crate) fn invalidate(&self) {
-        if let Kept::Driver(driver) = &self.kept {
+        if let CacheBackend::Driver(driver) = &self.kept {
             let dropped = driver.retained.lock().take();
             drop(dropped);
         }
@@ -350,11 +350,11 @@ impl PipelineStore {
     /// The store with its bytecode compiled by `compiler` from now on.
     #[cfg(all(test, feature = "testing", windows))]
     pub(crate) fn compiled_by(self, compiler: Compiler) -> Self {
-        let Kept::Bytecode(bytecode) = self.kept else {
+        let CacheBackend::Bytecode(bytecode) = self.kept else {
             panic!("the device keeps no bytecode");
         };
         Self {
-            kept: Kept::Bytecode(bytecode.compiled_by(compiler)),
+            kept: CacheBackend::Bytecode(bytecode.compiled_by(compiler)),
             ..self
         }
     }
@@ -373,8 +373,8 @@ impl PipelineStore {
         let kept_as = KeptAs::of(device, adapter)?;
         let retained = match (&kept_as, &self.kept) {
             #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
-            (KeptAs::Bytecode(_), Kept::Bytecode(_)) => return Some(self),
-            (KeptAs::DriversData { adapter }, Kept::Driver(lost)) => lost
+            (KeptAs::Bytecode(_), CacheBackend::Bytecode(_)) => return Some(self),
+            (KeptAs::DriversData { adapter }, CacheBackend::Driver(lost)) => lost
                 .retained
                 .lock()
                 .clone()
@@ -394,9 +394,9 @@ impl PipelineStore {
     /// The code every pipeline of the context is created with.
     pub(crate) fn code(&self) -> KeptCode {
         match &self.kept {
-            Kept::Driver(driver) => KeptCode::Driver(driver.cache.clone()),
+            CacheBackend::Driver(driver) => KeptCode::Driver(driver.cache.clone()),
             #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
-            Kept::Bytecode(bytecode) => KeptCode::Bytecode(bytecode.clone()),
+            CacheBackend::Bytecode(bytecode) => KeptCode::Bytecode(bytecode.clone()),
         }
     }
 
@@ -414,7 +414,7 @@ impl PipelineStore {
     /// Runs the storage's code, which may panic.
     pub(crate) fn save(&self) {
         let envelope = match &self.kept {
-            Kept::Driver(driver) => driver.cache.get_data().and_then(|data| {
+            CacheBackend::Driver(driver) => driver.cache.get_data().and_then(|data| {
                 let envelope = encode(&driver.key, &data);
                 if envelope.is_none() {
                     tracing::warn!(len = data.len(), "the pipeline cache is too large to save");
@@ -429,7 +429,7 @@ impl PipelineStore {
                 envelope
             }),
             #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
-            Kept::Bytecode(bytecode) => bytecode
+            CacheBackend::Bytecode(bytecode) => bytecode
                 .unsaved_payload()
                 .and_then(|payload| encode(bytecode.compiler_name(), &payload)),
         };
@@ -456,7 +456,7 @@ impl PipelineStore {
         crate::pulse::beat();
         if let Some(caught) = caught.into_caught() {
             #[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
-            if let Kept::Bytecode(bytecode) = &store.kept {
+            if let CacheBackend::Bytecode(bytecode) = &store.kept {
                 bytecode.save_again();
             }
             crate::error::log_contained(caught, "the storage panicked saving the pipeline cache");
@@ -800,8 +800,8 @@ mod tests {
     /// compiles again.
     /// ```diff
     /// src/pipelines/store.rs
-    /// -            (KeptAs::Bytecode(_), Kept::Bytecode(_)) => return Some(self),
-    /// +            (KeptAs::Bytecode(_), Kept::Bytecode(_)) => None,
+    /// -            (KeptAs::Bytecode(_), CacheBackend::Bytecode(_)) => return Some(self),
+    /// +            (KeptAs::Bytecode(_), CacheBackend::Bytecode(_)) => None,
     /// ```
     ///
     /// Red-check: drop the `empty` after `Bytecode::from_payload` and the
@@ -819,7 +819,7 @@ mod tests {
     fn bytecode_is_saved_and_found_by_the_next_context_and_by_a_rebuilt_device() {
         use std::sync::Arc;
 
-        use super::{Kept, PIPELINE_CACHE, PipelineStore};
+        use super::{CacheBackend, PIPELINE_CACHE, PipelineStore};
         use crate::{
             device::bytecode::{Compiler, hlsl::Hlsl},
             tests::support::noop_device_and_queue_with,
@@ -836,7 +836,7 @@ mod tests {
             profile: "ps_5_1".to_owned(),
         };
         let compile = |store: &PipelineStore| {
-            let Kept::Bytecode(bytecode) = &store.kept else {
+            let CacheBackend::Bytecode(bytecode) = &store.kept else {
                 panic!("a Direct3D 12 device keeps bytecode");
             };
             bytecode.compiles(&stage)
@@ -906,7 +906,7 @@ mod tests {
             WriteMode, testing::MemoryStorage,
         };
 
-        use super::{Kept, PIPELINE_CACHE, PipelineStore};
+        use super::{CacheBackend, PIPELINE_CACHE, PipelineStore};
         use crate::{
             device::{bytecode::hlsl::Hlsl, domain::DeviceDomain},
             tests::support::noop_device_and_queue_with,
@@ -945,7 +945,7 @@ mod tests {
         let broken = BrokenOnce(storage.clone(), AtomicBool::new(false));
         let store = PipelineStore::cold(&device, &direct3d, Arc::new(broken))
             .expect("a Direct3D 12 device keeps something");
-        let Kept::Bytecode(bytecode) = &store.kept else {
+        let CacheBackend::Bytecode(bytecode) = &store.kept else {
             panic!("a Direct3D 12 device keeps bytecode");
         };
         assert!(bytecode.compiles(&Hlsl {

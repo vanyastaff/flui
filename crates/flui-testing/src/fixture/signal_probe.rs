@@ -38,7 +38,7 @@ pub struct ProbeSignals {
 /// What the probe has seen: the signal and its writer source once mounted, and every
 /// value it read.
 #[derive(Default)]
-struct Seen {
+struct ProbeReadings {
     count: RefCell<Option<(Signal<u32>, WriterSource)>>,
     reads: RefCell<Vec<u32>>,
     writer: RefCell<Option<WriterSource>>,
@@ -51,7 +51,7 @@ type Builder = Rc<dyn Fn(ProbeSignals) -> BoxedView>;
 #[derive(Clone)]
 pub struct SignalProbe {
     builder: Builder,
-    seen: Rc<Seen>,
+    seen: Rc<ProbeReadings>,
 }
 
 impl std::fmt::Debug for SignalProbe {
@@ -71,7 +71,7 @@ impl SignalProbe {
     {
         Self {
             builder: Rc::new(move |signals| builder(signals).into_view().boxed()),
-            seen: Rc::new(Seen::default()),
+            seen: Rc::new(ProbeReadings::default()),
         }
     }
 

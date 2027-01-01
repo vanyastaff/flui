@@ -906,14 +906,14 @@ pub struct AnchoredDragState<K> {
     offset: Rc<ProxyAnimation<Offset>>,
     /// What `apply_view` resolved from the view and the ambient scopes, for
     /// `build` to read.
-    placed: Option<Placed>,
+    placed: Option<DragPlacement>,
 }
 
 /// How the drag sits in its surroundings: the reading direction its axis was
 /// placed under, the scrollable's axis direction and the node it is in the
 /// chains with.
 #[derive(Clone)]
-struct Placed {
+struct DragPlacement {
     axis: Axis,
     rtl: bool,
     axis_direction: AxisDirection,
@@ -1232,7 +1232,7 @@ impl<K: Copy + Eq + 'static> ViewState<AnchoredDrag<K>> for AnchoredDragState<K>
                 rtl,
             }));
         }
-        self.placed = Some(Placed {
+        self.placed = Some(DragPlacement {
             axis,
             rtl,
             axis_direction,
@@ -1244,7 +1244,7 @@ impl<K: Copy + Eq + 'static> ViewState<AnchoredDrag<K>> for AnchoredDragState<K>
         let controller = &view.controller;
         let anchors = controller.anchors();
         let axis = view.axis;
-        let Placed {
+        let DragPlacement {
             rtl,
             axis_direction,
             node,
@@ -1267,7 +1267,7 @@ impl<K: Copy + Eq + 'static> ViewState<AnchoredDrag<K>> for AnchoredDragState<K>
                 anchor.clone(),
                 NestedScrollScope::new(
                     Rc::clone(&node),
-                    Dragged {
+                    DraggedChild {
                         offset: Rc::clone(&offset),
                         child: Child::some(child.clone()),
                     },
@@ -1347,18 +1347,18 @@ pub(crate) fn anchor_keys(axis: Axis, rtl: bool) -> (NamedKey, NamedKey) {
 
 /// The child of the drag, shown where the scroll offset puts it.
 #[derive(Clone)]
-struct Dragged {
+struct DraggedChild {
     offset: Rc<dyn Animation<Offset>>,
     child: Child,
 }
 
-impl fmt::Debug for Dragged {
+impl fmt::Debug for DraggedChild {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Dragged").finish_non_exhaustive()
+        f.debug_struct("DraggedChild").finish_non_exhaustive()
     }
 }
 
-impl ConfiguredView for Dragged {
+impl ConfiguredView for DraggedChild {
     type Protocol = BoxProtocol;
     type Render = RenderAnimatedTransform<Shifting>;
 
@@ -1373,7 +1373,7 @@ impl ConfiguredView for Dragged {
     flui_view::single_child_view_children!();
 }
 
-impl_render_view!(Dragged);
+impl_render_view!(DraggedChild);
 
 #[cfg(test)]
 mod tests {

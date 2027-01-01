@@ -31,11 +31,11 @@ use super::guard::{Guard, GuardFn, Navigation, NavigationCause};
 use super::handle::{RouterError, RouterHandle};
 use super::level::{LevelHost, RootLevel, RouteValue};
 use super::opening::{OpenedEntry, Opening, OpeningRoute};
-use super::parked::Parked;
+use super::parked::ParkedEntries;
 use super::placement::{EntryPage, Follows, OWN_TYPE, PagesInside, StartedRuns, entry_page};
 use super::restore::Restore;
 use super::routable::Routable;
-use super::run::{EntryKey, EntryRoute, Keys, RunKey, RunPath, RunRecord, Shown};
+use super::run::{EntryKey, EntryRoute, Keys, PageContents, RunKey, RunPath, RunRecord};
 use super::stack_core::StackCore;
 use crate::SizedBox;
 use crate::navigator::awaited_result::AwaitedResult;
@@ -728,7 +728,10 @@ impl<R: Routable> RouterState<R> {
             std::mem::replace(&mut self.opening, Opening::unrestored(Vec::new()));
         if routes.0.is_empty() {
             let id = self.navigator.seed_page(blank_route());
-            self.shared.pages.borrow_mut().insert(id, Shown::Blank);
+            self.shared
+                .pages
+                .borrow_mut()
+                .insert(id, PageContents::Blank);
             return;
         }
         let mut opened: Vec<OpenedEntry<R>> = Vec::with_capacity(routes.0.len());
@@ -909,10 +912,12 @@ impl<R> RouterEntry<R> {
     /// What the navigator at `depth` shows for this entry: the shell of the
     /// run that starts there, or the entry itself. The outer navigator is at
     /// depth 0, and the one of an `Outlet` at its run's depth.
-    pub(super) fn page_at(&self, depth: usize) -> Shown {
+    pub(super) fn page_at(&self, depth: usize) -> PageContents {
         self.runs
             .get(depth)
-            .map_or(Shown::Entry(self.key), |&run| Shown::Shell(run))
+            .map_or(PageContents::Entry(self.key), |&run| {
+                PageContents::Shell(run)
+            })
     }
 
     /// How many runs hold both this entry and `other`: those of the levels
@@ -965,9 +970,9 @@ pub(super) struct RouterShared<R: Routable> {
     /// every `Outlet`'s: the only record of it. A page leaves it when its
     /// navigator pops or removes it, or when the edit that replaces it
     /// commits.
-    pub(super) pages: RefCell<FxHashMap<RouteId, Shown>>,
+    pub(super) pages: RefCell<FxHashMap<RouteId, PageContents>>,
     /// The entries of the branches a branched run of the stack does not show.
-    pub(super) parked: RefCell<Vec<Parked<R>>>,
+    pub(super) parked: RefCell<Vec<ParkedEntries<R>>>,
     /// The runs the stack and the parked entries hold, each with the `Outlet`
     /// registered for it.
     pub(super) runs: RefCell<FxHashMap<RunKey, RunRecord>>,
@@ -1797,7 +1802,7 @@ impl Drop for SuppressNavBlocker<'_> {
 /// The keys (and revisions) of `stack`, bottom to top, then those of `parked`.
 fn all_keys<'a, R>(
     stack: &'a [RouterEntry<R>],
-    parked: &'a [Parked<R>],
+    parked: &'a [ParkedEntries<R>],
 ) -> impl Iterator<Item = (EntryKey, u64)> + 'a {
     let parked = parked.iter().flat_map(|run| &run.entries);
     stack

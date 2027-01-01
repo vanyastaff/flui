@@ -104,7 +104,7 @@ impl LaidRows for Virtualizer {
 
 /// The point of the rows the viewport showed when a change began.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Shown {
+enum VisiblePoint {
     /// The viewport's leading edge at or above the rows' start: no change moves it.
     Start,
     /// The leading edge of `row`, the first row visible, which lay at `at`. The offsets in
@@ -123,7 +123,7 @@ enum Shown {
     PastEnd { total: f64 },
 }
 
-impl Shown {
+impl VisiblePoint {
     /// The point `rows` show at scroll offset `offset`.
     fn at(rows: &impl LaidRows, offset: f64) -> Self {
         // An offset that is not a number names no row either.
@@ -215,7 +215,7 @@ enum Phase {
     Settled,
     /// A layout took `shown` before it changed anything, and none has returned since; the
     /// latest of them ran at `offset`.
-    Changing { shown: Shown, offset: f64 },
+    Changing { shown: VisiblePoint, offset: f64 },
     /// A layout failed, and the next one ran at an offset that names another row than the one
     /// kept: the point is taken once that layout has applied what changed.
     Unmeasured,
@@ -223,7 +223,7 @@ enum Phase {
 
 /// What one layout does before it walks the band.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Settled {
+pub(super) enum BandSettlement {
     /// Return this correction alone, positioning nothing.
     Alone(f64),
     /// Walk the band.
@@ -299,7 +299,7 @@ impl AnswerSettlement {
     pub(super) fn begin(&mut self, rows: &impl LaidRows, offset: f64) {
         self.phase = match self.phase {
             Phase::Settled => Phase::Changing {
-                shown: Shown::at(rows, offset),
+                shown: VisiblePoint::at(rows, offset),
                 offset,
             },
             Phase::Changing {
@@ -385,20 +385,20 @@ impl AnswerSettlement {
     /// alone what the changes since [`begin`](Self::begin) moved the point, or walk when they
     /// moved nothing. A layout that follows a failed one at an offset the kept point does not
     /// span takes its point here, on `rows`, and walks.
-    pub(super) fn settle(&mut self, rows: &impl LaidRows, offset: f64) -> Settled {
+    pub(super) fn settle(&mut self, rows: &impl LaidRows, offset: f64) -> BandSettlement {
         if self.phase == Phase::Unmeasured {
             self.phase = Phase::Changing {
-                shown: Shown::at(rows, offset),
+                shown: VisiblePoint::at(rows, offset),
                 offset,
             };
-            return Settled::Walk;
+            return BandSettlement::Walk;
         }
         let moved = self.moved(rows);
         if moved == 0.0 {
-            return Settled::Walk;
+            return BandSettlement::Walk;
         }
         self.phase = Phase::Settled;
-        Settled::Alone(moved)
+        BandSettlement::Alone(moved)
     }
 
     /// How far `rows`, as laid out now, moved the point since it was taken; zero without a

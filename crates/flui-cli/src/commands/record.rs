@@ -16,7 +16,7 @@ use flui_protocol::{record::RecordLayer, record::RecordParams};
 
 use crate::agent::named_window::NamedWindow;
 use crate::agent::observe_app_events;
-use crate::agent::record::{Ending, RecordFailure, Recorded, Recording};
+use crate::agent::record::{Ending, FinishedRecording, RecordFailure, Recording};
 use crate::error::{CliError, CliResult};
 use crate::ui;
 use flui_driver::trace::native::{FullBound, NativeFiles, WrittenStream};
@@ -95,7 +95,7 @@ pub(crate) fn execute(args: RecordArgs) -> CliResult<()> {
         }
     }
     match outcome {
-        Ok(Recorded { summary, ending }) => {
+        Ok(FinishedRecording { summary, ending }) => {
             ui::emit(
                 "record.end",
                 &serde_json::json!({

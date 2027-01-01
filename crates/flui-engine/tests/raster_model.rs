@@ -867,7 +867,7 @@ fn cases() -> impl Strategy<Value = Case> {
 ///
 /// Red-check: each of these fails it with a case of two to eleven acts.
 ///
-/// Take a frame in `Taken::from` while a restore is on its way.
+/// Take a frame in `InboxBatch::from` while a restore is on its way.
 /// ```diff
 /// src/executor/turn.rs
 /// -        let frame = if !restoring && has_room {

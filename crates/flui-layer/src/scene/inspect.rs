@@ -46,7 +46,7 @@ impl Inspect for Chunk {
 
 /// What a [`SceneLayer`] names in one version.
 #[derive(Clone, Copy)]
-struct Named<'v> {
+struct NamedResources<'v> {
     node: SceneNodeId,
     record: &'v NodeRecord,
     entry: Option<usize>,
@@ -68,7 +68,7 @@ fn link_of(node: SceneNodeId, entry: Option<usize>) -> InspectId {
 
 impl SceneVersion {
     /// What `id` names here: a live node of this lineage, or an effect or chunk of its content.
-    fn named(&self, id: InspectId) -> Option<Named<'_>> {
+    fn named(&self, id: InspectId) -> Option<NamedResources<'_>> {
         let Link::Layer(layer) = id.link() else {
             return None;
         };
@@ -89,7 +89,7 @@ impl SceneVersion {
                 }
             }
         };
-        Some(Named {
+        Some(NamedResources {
             node,
             record,
             entry,
@@ -125,7 +125,7 @@ impl InspectTree for SceneVersion {
     }
 
     fn node(&self, id: InspectId) -> Option<NodeView<'_, dyn Inspect>> {
-        let Named { record, entry, .. } = self.named(id)?;
+        let NamedResources { record, entry, .. } = self.named(id)?;
         let layer = match id.link() {
             Link::Layer(layer) => Some(layer),
             _ => None,
@@ -171,7 +171,7 @@ impl InspectTree for SceneVersion {
 
     fn children(&self, id: InspectId) -> impl Iterator<Item = InspectId> + '_ {
         self.named(id).into_iter().flat_map(
-            move |Named {
+            move |NamedResources {
                       node,
                       record,
                       entry,

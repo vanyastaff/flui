@@ -96,7 +96,7 @@ impl DropTracker {
 #[derive(Default)]
 struct TrackerState {
     /// Innermost first, as of the last move.
-    entered: Vec<Entered>,
+    entered: Vec<EnteredTarget>,
     /// The receiver that accepted the last move, and the action it answered.
     accepting: Option<Accepting>,
     /// Autoscroll frames are due: the drag moved, or a receiver still scrolls.
@@ -147,7 +147,7 @@ enum Arrival {
     Announced,
 }
 
-struct Entered {
+struct EnteredTarget {
     key: LocalPayloadTarget,
     receiver: Rc<dyn DropReceiver>,
     lane: InteractionDispatchHandle,
@@ -165,7 +165,7 @@ struct Entered {
     spring: Option<Spring>,
 }
 
-impl Entered {
+impl EnteredTarget {
     /// `drag_entered` has returned.
     fn is_announced(&self) -> bool {
         self.arrival == Arrival::Announced
@@ -203,13 +203,13 @@ struct Accepting {
     receiver: Rc<dyn DropReceiver>,
     action: TransferActions,
     /// Full bitmask of actions (`answer.accept & view.allowed()`) the receiver
-    /// agreed to accept, validated when the OS delivers `Dropped` (ADR-0211 §16).
+    /// agreed to accept, validated when the OS delivers `DropDisposition` (ADR-0211 §16).
     accepted_mask: TransferActions,
 }
 
 /// What a finished tracker did with a drop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Dropped {
+pub(crate) enum DropDisposition {
     /// A receiver took the drop.
     Delivered,
     /// No receiver had accepted the last move, or the drop carried no action.
@@ -218,7 +218,7 @@ pub(crate) enum Dropped {
 
 /// What a tick changed that the drag's owner must pass on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Ticked {
+pub(crate) struct TickChanges {
     /// A receiver scrolled its content under the drag: what is under the
     /// pointer may have changed though the pointer did not move.
     pub(crate) scrolled: bool,
@@ -433,7 +433,7 @@ impl DropTracker {
                         .checked_add(1)
                         .expect("BUG: fewer than 2^64 receiver entries per drag");
                     let enter_seq = state.next_enter_seq;
-                    state.entered.push(Entered {
+                    state.entered.push(EnteredTarget {
                         key: step.key.clone(),
                         receiver: Rc::clone(&step.receiver),
                         lane: step.lane.clone(),
@@ -653,7 +653,11 @@ impl DropTracker {
     /// receiver that accepted the last move takes it, if it is still
     /// registered; every other receiver that was entered, a declined one
     /// included, gets its one leave. Idempotent.
-    pub(crate) fn finish(&self, view: &DragView<'_>, drop: Option<TransferActions>) -> Dropped {
+    pub(crate) fn finish(
+        &self,
+        view: &DragView<'_>,
+        drop: Option<TransferActions>,
+    ) -> DropDisposition {
         let mut failure = ClosePanic::new();
         let (recipient, others) = {
             let mut state = self.state.borrow_mut();
@@ -661,7 +665,7 @@ impl DropTracker {
                 if drop.is_some() {
                     self.record.requests.drop_unmet();
                 }
-                return Dropped::NoRecipient;
+                return DropDisposition::NoRecipient;
             }
             state.ended = true;
             state.autoscroll = None;
@@ -691,7 +695,7 @@ impl DropTracker {
             }
             failure.retire(other);
         }
-        let mut dropped = Dropped::NoRecipient;
+        let mut dropped = DropDisposition::NoRecipient;
         if let Some((entered, action)) = recipient {
             self.record.requests.drop_reaches(entered.key.id());
             let taken = failure.invoke(|| {
@@ -700,7 +704,7 @@ impl DropTracker {
             });
             self.record.requests.drop_told(taken.is_none());
             failure.retire(entered);
-            dropped = Dropped::Delivered;
+            dropped = DropDisposition::Delivered;
         } else if drop.is_some() {
             self.record.requests.drop_unmet();
         }
@@ -711,13 +715,13 @@ impl DropTracker {
     /// Advance the hover to `now`: receivers whose registration went away
     /// leave, the spring-loading of every receiver hovered past its delay
     /// runs once per hover, and one autoscroll frame runs.
-    pub(crate) fn tick(&self, view: &DragView<'_>, now: EventTime) -> Ticked {
+    pub(crate) fn tick(&self, view: &DragView<'_>, now: EventTime) -> TickChanges {
         let mut failure = ClosePanic::new();
         self.leave_unregistered(view, &mut failure);
         self.spring_load(view, now, &mut failure);
         let scrolled = self.autoscroll_frame(view, now, &mut failure);
         failure.finish();
-        Ticked { scrolled }
+        TickChanges { scrolled }
     }
 
     /// Whether `hits` names the exact same entered receivers at the same local
@@ -728,7 +732,7 @@ impl DropTracker {
         if state.ended {
             return false;
         }
-        let active: Vec<&Entered> = state
+        let active: Vec<&EnteredTarget> = state
             .entered
             .iter()
             .filter(|entered| !entered.left_during_enter)
@@ -789,9 +793,10 @@ impl DropTracker {
             if state.ended {
                 return;
             }
-            let (kept, gone): (Vec<Entered>, Vec<Entered>) = std::mem::take(&mut state.entered)
-                .into_iter()
-                .partition(Entered::is_registered);
+            let (kept, gone): (Vec<EnteredTarget>, Vec<EnteredTarget>) =
+                std::mem::take(&mut state.entered)
+                    .into_iter()
+                    .partition(EnteredTarget::is_registered);
             state.entered = kept;
             let lost = state.accepting.as_ref().is_some_and(|accepting| {
                 gone.iter()
@@ -1047,7 +1052,7 @@ mod tests {
             // inner move declined!
             assert_eq!(
                 tracker.finish(&view, Some(TransferActions::COPY)),
-                Dropped::NoRecipient,
+                DropDisposition::NoRecipient,
                 "outer DropTracker::update must not overwrite state.accepting from a newer re-entrant move"
             );
 
@@ -1099,7 +1104,7 @@ mod tests {
             );
             assert_eq!(
                 tracker2.finish(&view, Some(TransferActions::COPY)),
-                Dropped::NoRecipient
+                DropDisposition::NoRecipient
             );
         });
     }
@@ -1167,7 +1172,7 @@ mod tests {
             );
             assert_eq!(
                 tracker.finish(&view, Some(TransferActions::MOVE)),
-                Dropped::NoRecipient,
+                DropDisposition::NoRecipient,
                 "receiver only accepted COPY, so MOVE must be rejected"
             );
             assert!(

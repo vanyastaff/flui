@@ -34,12 +34,12 @@ impl NotWritten {
 
 /// A shader read and checked by naga, from which the HLSL of each of its stages is written.
 #[derive(Debug)]
-pub(crate) struct Parsed {
+pub(crate) struct ParsedShader {
     module: Module,
     info: ModuleInfo,
 }
 
-impl Parsed {
+impl ParsedShader {
     /// Reads `wgsl`. What the device can do is not asked here: a shader it refuses fails as a
     /// pipeline, and wgpu is then given the text and says why.
     pub(crate) fn read(wgsl: &str) -> Result<Self, NotWritten> {
@@ -70,7 +70,7 @@ pub(crate) struct Hlsl {
 /// A stage of a pipeline and what naga read of its shader.
 #[derive(Clone, Copy)]
 pub(crate) struct ParsedStage<'a> {
-    pub(crate) parsed: &'a Parsed,
+    pub(crate) parsed: &'a ParsedShader,
     pub(crate) stage: Stage<'a>,
 }
 

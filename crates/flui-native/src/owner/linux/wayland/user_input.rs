@@ -41,13 +41,13 @@ pub(crate) struct Inputs<Seat, Surface> {
     grabs: Vec<(UserInput<Seat, Surface>, u32)>,
     /// The grab a drag session started under, and whether it ended in a
     /// way no drag under it survives. See [`Self::watch`].
-    watched: Option<Watched<Seat>>,
+    watched: Option<DragGrab<Seat>>,
 }
 
 /// The grab a drag session started under, by its seat and the serial of
 /// its press.
 #[derive(Debug)]
-struct Watched<Seat> {
+struct DragGrab<Seat> {
     seat: Seat,
     serial: u32,
     /// Its last button went up over its surface, or its seat went.
@@ -153,7 +153,7 @@ impl<Seat: Clone + PartialEq, Surface: PartialEq> Inputs<Seat, Surface> {
     /// here [`Self::watched_ended`] says whether it ended in a way no
     /// drag under it survives.
     pub(crate) fn watch(&mut self, seat: Seat, serial: u32) {
-        self.watched = Some(Watched {
+        self.watched = Some(DragGrab {
             seat,
             serial,
             ended: false,

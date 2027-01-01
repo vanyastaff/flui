@@ -30,7 +30,7 @@ use interprocess::local_socket::traits::Stream as _;
 use serde_json::{Value, json};
 
 use super::super::Disconnect;
-use super::account::Composed;
+use super::account::ServedApplication;
 use super::{AppAccount, DriverAgent, Launch, Limits};
 use crate::hold::hold_for;
 
@@ -143,7 +143,7 @@ fn driver_agent_journaling(
     });
     let agent = DriverAgent::new(
         launch,
-        AppAccount::new(Composed {
+        AppAccount::new(ServedApplication {
             app: AppDescription::new("counter", "headless").with_pid(7),
             config: None,
         }),
@@ -660,7 +660,7 @@ fn an_app_with_no_source_of_random_numbers_serves_no_agent() {
 fn an_application_composed_after_a_restart_is_the_one_the_agent_answers_for() {
     let address = Address::new();
     let earlier = crate::AppConfig::new().title("Ledger");
-    let account = AppAccount::new(Composed::of(&earlier));
+    let account = AppAccount::new(ServedApplication::of(&earlier));
     let agent = DriverAgent::new(address.launch(), account.clone(), Arc::default(), false);
     let mut owner = Owner::new(agent);
     let at = address.address;

@@ -21,8 +21,8 @@ use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
 use super::frame_timing::{RefreshTiming, refresh_timing};
 use super::proc::{REQUEST_FRAME, WindowContext, WindowPost};
 use crate::owner::frame_asked::FrameAsked;
-use crate::owner::frame_hold::{Begun, FrameHold, RoomWait};
-use crate::owner::frame_lead::{Asked, ChainState};
+use crate::owner::frame_hold::{FrameHold, FrameStart, RoomWait};
+use crate::owner::frame_lead::{ChainState, StartQuery};
 use crate::owner::frame_pace::FramePace;
 use crate::owner::frame_timing::frame_request_of;
 use crate::owner::windows::WindowIdentity;
@@ -96,7 +96,7 @@ pub(crate) struct FrameRoom {
     chain: Arc<SwapChainRoom>,
     wait: RefCell<RoomWait>,
     /// How the frame started that the window is about to be asked for.
-    started: Cell<Option<Begun>>,
+    started: Cell<Option<FrameStart>>,
 }
 
 impl FrameRoom {
@@ -126,7 +126,7 @@ impl FrameRoom {
         if presents {
             return self.chain.holds(&mut wait, wanted, now);
         }
-        let asked = Asked {
+        let asked = StartQuery {
             chain: ChainState::Unawaited,
             refreshed: None,
             left: None,
@@ -149,7 +149,7 @@ impl FrameRoom {
 /// The request of a frame that starts now as `begun` says, where that knows its refresh; with the
 /// compositor's last and next one, where the desktop window manager reports them, and the event
 /// clock's reading otherwise.
-fn frame_request(begun: Option<Begun>) -> FrameRequest {
+fn frame_request(begun: Option<FrameStart>) -> FrameRequest {
     let otherwise = || {
         compositor_refresh().map_or_else(crate::frame_request_now, |timing| {
             crate::frame_request_timed(timing.since_refresh, Some(timing.until_refresh))

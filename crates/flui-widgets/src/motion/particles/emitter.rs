@@ -242,7 +242,7 @@ impl Core {
         }
         self.idle.set(false);
         self.last.set(0.0);
-        if let Err(error) = self.clock.animate_with(Elapsed {
+        if let Err(error) = self.clock.animate_with(EmitterClock {
             idle: Rc::clone(&self.idle),
         }) {
             tracing::warn!(%error, "particle emitter could not start its clock");
@@ -258,11 +258,11 @@ impl Core {
 
 /// The emitter's clock: its value is the seconds it has run, until the emitter goes idle.
 #[derive(Debug)]
-struct Elapsed {
+struct EmitterClock {
     idle: Rc<Cell<bool>>,
 }
 
-impl Simulation for Elapsed {
+impl Simulation for EmitterClock {
     fn x(&self, time: f64) -> f64 {
         time
     }

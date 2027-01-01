@@ -342,12 +342,12 @@ pub enum ParticleConfigError {
 
 /// A closed range a particle's value is drawn from, uniformly.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Spread {
+pub(super) struct ValueRange {
     pub(super) min: f64,
     pub(super) max: f64,
 }
 
-impl Spread {
+impl ValueRange {
     const fn fixed(value: f64) -> Self {
         Self {
             min: value,
@@ -402,12 +402,12 @@ pub struct ParticleConfig {
     pub(super) rate: f64,
     pub(super) duration: EmitterDuration,
     pub(super) capacity: usize,
-    pub(super) lifetime: Spread,
-    pub(super) speed: Spread,
-    pub(super) direction: Spread,
-    pub(super) size: Spread,
-    pub(super) rotation: Spread,
-    pub(super) spin: Spread,
+    pub(super) lifetime: ValueRange,
+    pub(super) speed: ValueRange,
+    pub(super) direction: ValueRange,
+    pub(super) size: ValueRange,
+    pub(super) rotation: ValueRange,
+    pub(super) spin: ValueRange,
     pub(super) gravity: Offset<f64>,
     pub(super) drag: f64,
     pub(super) color: (Color, Color),
@@ -428,12 +428,12 @@ impl ParticleConfig {
                 rate: 1.0,
                 duration: EmitterDuration::Forever,
                 capacity: DEFAULT_CAPACITY,
-                lifetime: Spread::fixed(1.0),
-                speed: Spread::fixed(0.0),
-                direction: Spread::fixed(0.0),
-                size: Spread::fixed(8.0),
-                rotation: Spread::fixed(0.0),
-                spin: Spread::fixed(0.0),
+                lifetime: ValueRange::fixed(1.0),
+                speed: ValueRange::fixed(0.0),
+                direction: ValueRange::fixed(0.0),
+                size: ValueRange::fixed(8.0),
+                rotation: ValueRange::fixed(0.0),
+                spin: ValueRange::fixed(0.0),
                 gravity: Offset::new(0.0, 0.0),
                 drag: 0.0,
                 color: (Color::WHITE, Color::WHITE),
@@ -574,38 +574,38 @@ impl ParticleConfigBuilder {
 
     /// Each particle lives between `min` and `max` seconds; `min` must be positive.
     pub fn lifetime(mut self, min: f64, max: f64) -> Self {
-        self.config.lifetime = Spread::new(min, max);
+        self.config.lifetime = ValueRange::new(min, max);
         self
     }
 
     /// The starting speed, in logical pixels a second, at least zero.
     pub fn speed(mut self, min: f64, max: f64) -> Self {
-        self.config.speed = Spread::new(min, max);
+        self.config.speed = ValueRange::new(min, max);
         self
     }
 
     /// The starting direction, in radians clockwise from the positive x axis (`π/2` is
     /// down).
     pub fn direction(mut self, min: f64, max: f64) -> Self {
-        self.config.direction = Spread::new(min, max);
+        self.config.direction = ValueRange::new(min, max);
         self
     }
 
     /// The starting size, the sprite's side in logical pixels, at least zero.
     pub fn size(mut self, min: f64, max: f64) -> Self {
-        self.config.size = Spread::new(min, max);
+        self.config.size = ValueRange::new(min, max);
         self
     }
 
     /// The starting rotation, in radians.
     pub fn rotation(mut self, min: f64, max: f64) -> Self {
-        self.config.rotation = Spread::new(min, max);
+        self.config.rotation = ValueRange::new(min, max);
         self
     }
 
     /// The angular velocity, in radians a second.
     pub fn spin(mut self, min: f64, max: f64) -> Self {
-        self.config.spin = Spread::new(min, max);
+        self.config.spin = ValueRange::new(min, max);
         self
     }
 

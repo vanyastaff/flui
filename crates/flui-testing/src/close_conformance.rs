@@ -156,9 +156,9 @@ const RULES: &[(&str, Rule)] = &[
     ),
 ];
 
-/// What a [`Guarded`] view saw of its window's close.
+/// What a [`GuardedView`] view saw of its window's close.
 #[derive(Clone, Default)]
-struct Seen {
+struct CloseObservations {
     /// The guard the view acquired.
     guard: Rc<RefCell<Option<CloseGuard>>>,
     /// The holds the view took, kept beyond the view's own life.
@@ -169,7 +169,7 @@ struct Seen {
     window: Rc<RefCell<Option<WindowHandle>>>,
 }
 
-impl Seen {
+impl CloseObservations {
     fn guard(&self) -> CloseGuard {
         self.guard
             .borrow()
@@ -196,9 +196,9 @@ impl Seen {
 /// Acquires its window's close guard, takes a hold over the close when `hold`
 /// is set, and counts the window's Detached deliveries.
 #[derive(Clone, StatefulView)]
-struct Guarded {
+struct GuardedView {
     hold: bool,
-    seen: Seen,
+    seen: CloseObservations,
 }
 
 struct GuardedState {
@@ -206,25 +206,25 @@ struct GuardedState {
 }
 
 /// A root that holds its window's close, and what it saw.
-fn holding() -> (BoxedView, Seen) {
+fn holding() -> (BoxedView, CloseObservations) {
     guarded(true)
 }
 
 /// A root that lets its window close, and what it saw.
-fn free() -> (BoxedView, Seen) {
+fn free() -> (BoxedView, CloseObservations) {
     guarded(false)
 }
 
-fn guarded(hold: bool) -> (BoxedView, Seen) {
-    let seen = Seen::default();
-    let root = Guarded {
+fn guarded(hold: bool) -> (BoxedView, CloseObservations) {
+    let seen = CloseObservations::default();
+    let root = GuardedView {
         hold,
         seen: seen.clone(),
     };
     (root.boxed(), seen)
 }
 
-impl StatefulView for Guarded {
+impl StatefulView for GuardedView {
     type State = GuardedState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
@@ -245,8 +245,8 @@ impl StatefulView for Guarded {
     }
 }
 
-impl ViewState<Guarded> for GuardedState {
-    fn build(&self, _view: &Guarded, _ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<GuardedView> for GuardedState {
+    fn build(&self, _view: &GuardedView, _ctx: &dyn BuildContext) -> impl IntoView {
         flui_widgets::SizedBox::new(10.0, 10.0)
     }
 }
@@ -299,8 +299,8 @@ impl ViewState<FailsAsItDetaches> for FailsAsItDetachesState {
 /// The application of [`two_held_windows`].
 struct TwoHeld {
     app: Box<dyn ClosingApp>,
-    first: Seen,
-    second: Seen,
+    first: CloseObservations,
+    second: CloseObservations,
     /// How many times the first window's observer failed.
     failed: Rc<Cell<usize>>,
 }
@@ -397,16 +397,16 @@ fn each_window_holds_its_own_close(host: &dyn CloseHost) {
 
 /// Shows `first` until it is told to show `second`, each mounted anew.
 #[derive(Clone, StatefulView)]
-struct Swapped {
-    first: Seen,
-    second: Seen,
+struct SwappingView {
+    first: CloseObservations,
+    second: CloseObservations,
     shows_second: Rc<Cell<bool>>,
     rebuild: Rc<RefCell<Option<RebuildHandle>>>,
 }
 
 struct SwappedState;
 
-impl StatefulView for Swapped {
+impl StatefulView for SwappingView {
     type State = SwappedState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
@@ -415,18 +415,18 @@ impl StatefulView for Swapped {
     }
 }
 
-impl ViewState<Swapped> for SwappedState {
-    fn build(&self, view: &Swapped, _ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<SwappingView> for SwappedState {
+    fn build(&self, view: &SwappingView, _ctx: &dyn BuildContext) -> impl IntoView {
         if view.shows_second.get() {
             // Under another parent, so it takes no state from the first.
             flui_widgets::Center::new()
-                .child(Guarded {
+                .child(GuardedView {
                     hold: false,
                     seen: view.second.clone(),
                 })
                 .boxed()
         } else {
-            Guarded {
+            GuardedView {
                 hold: true,
                 seen: view.first.clone(),
             }
@@ -439,9 +439,9 @@ impl ViewState<Swapped> for SwappedState {
 /// the content is replaced still refuses the close, and the new content finds
 /// the same recorded close.
 fn a_guard_survives_its_contents_replacement(host: &dyn CloseHost) {
-    let root = Swapped {
-        first: Seen::default(),
-        second: Seen::default(),
+    let root = SwappingView {
+        first: CloseObservations::default(),
+        second: CloseObservations::default(),
         shows_second: Rc::default(),
         rebuild: Rc::default(),
     };

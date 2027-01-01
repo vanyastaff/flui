@@ -15,7 +15,7 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb9e5Ufloat;
 const TEXEL_BYTES: u32 = 4;
 const FACES: u32 = 6;
 
-struct Uploaded {
+struct UploadedEnvironment {
     view: wgpu::TextureView,
     bytes: u64,
     last_used_frame: u64,
@@ -24,7 +24,7 @@ struct Uploaded {
 /// The uploaded maps by the id of each.
 #[derive(Default)]
 pub(super) struct EnvironmentMaps {
-    maps: FxHashMap<NonZeroU64, Uploaded>,
+    maps: FxHashMap<NonZeroU64, UploadedEnvironment>,
     bytes: u64,
     /// The maps dropped since the last report, which work already submitted may
     /// still read.
@@ -47,7 +47,7 @@ impl EnvironmentMaps {
             let size = map.texels().len() as u64 * u64::from(TEXEL_BYTES);
             *creations = creations.saturating_add(1);
             *bytes = bytes.saturating_add(size);
-            Uploaded {
+            UploadedEnvironment {
                 view: upload(device, queue, map.face_size(), map.texels()),
                 bytes: size,
                 last_used_frame: frame,

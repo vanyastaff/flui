@@ -46,7 +46,7 @@ pub(crate) const HOST_CLASS: &str = "dev.flui.platform.FluiHost";
 
 /// What the Activity's class loader found.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Found {
+pub(crate) struct ClassLookup {
     /// The class of the running Activity.
     pub(crate) activity: String,
     /// Whether that Activity is a `FluiActivity`, or a subclass of it.
@@ -68,7 +68,7 @@ pub(crate) struct Found {
 /// Activity is not a `FluiActivity`, and [`PlatformError::SecondActivity`]
 /// when the Activity does not own `FluiHost`'s queues (ADR-0366): it forwards
 /// what it was opened with to the one that runs FLUI and finishes.
-pub(crate) fn check(found: &Found) -> Result<(), PlatformError> {
+pub(crate) fn check(found: &ClassLookup) -> Result<(), PlatformError> {
     let Some(packaged) = found.protocol else {
         return Err(PlatformError::Init {
             message: format!(
@@ -100,7 +100,7 @@ pub(crate) fn check(found: &Found) -> Result<(), PlatformError> {
     Ok(())
 }
 
-/// Read [`Found`] through the Activity's class loader and [`check`] it. On
+/// Read [`ClassLookup`] through the Activity's class loader and [`check`] it. On
 /// whatever thread starts the platform, attached to the VM for the call.
 ///
 /// # Errors
@@ -136,7 +136,7 @@ pub(crate) fn hands_over(app: &android_activity::AndroidApp) -> bool {
 fn read(
     env: &mut jni::Env<'_>,
     activity: &jni::objects::JObject<'_>,
-) -> jni::errors::Result<Found> {
+) -> jni::errors::Result<ClassLookup> {
     use crate::android_sdk::android::content::Context;
     use jni::{jni_sig, jni_str};
 
@@ -146,7 +146,7 @@ fn read(
         .as_cast::<Context<'_>>(activity)?
         .get_class_loader(env)?;
     let Some(host) = load_class(env, &loader, HOST_CLASS)? else {
-        return Ok(Found {
+        return Ok(ClassLookup {
             activity: activity_name,
             is_flui_activity: false,
             protocol: None,
@@ -172,7 +172,7 @@ fn read(
                 &[jni::JValue::Object(activity)],
             )?
             .z()?;
-    Ok(Found {
+    Ok(ClassLookup {
         activity: activity_name,
         is_flui_activity,
         protocol: Some(protocol),
@@ -856,12 +856,13 @@ pub(crate) fn java_source(binary_name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ACTIVITY_CLASS, Found, HOST_CLASS, HostEntry, PROTOCOL, TRIM_MEMORY, check, java_source,
+        ACTIVITY_CLASS, ClassLookup, HOST_CLASS, HostEntry, PROTOCOL, TRIM_MEMORY, check,
+        java_source,
     };
     use crate::PlatformError;
 
-    fn found(protocol: Option<i32>, is_flui_activity: bool) -> Found {
-        Found {
+    fn found(protocol: Option<i32>, is_flui_activity: bool) -> ClassLookup {
+        ClassLookup {
             activity: "com.example.MainActivity".to_owned(),
             is_flui_activity,
             protocol,
@@ -924,7 +925,7 @@ mod tests {
 
         // A second instance, created while another Activity of the process
         // runs FLUI, starts no second platform.
-        let second = Found {
+        let second = ClassLookup {
             owns_queues: false,
             ..found(Some(PROTOCOL), true)
         };

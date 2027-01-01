@@ -47,7 +47,7 @@ const KINDS: usize = 16;
 
 /// A run already in its place.
 #[derive(Clone, Copy, Debug)]
-struct Placed {
+struct OrderedRun {
     ink: PixelBox,
     /// The place it is drawn at.
     place: usize,
@@ -79,7 +79,7 @@ struct Latest {
 /// What is placed already, with the boxes a later draw is compared with.
 #[derive(Debug, Default)]
 struct PlacedBoxes {
-    placed: Vec<Placed>,
+    placed: Vec<OrderedRun>,
     blocks: Vec<Block>,
 }
 
@@ -94,7 +94,7 @@ impl PlacedBoxes {
         self.placed.len()
     }
 
-    fn place(&mut self, run: Placed) {
+    fn place(&mut self, run: OrderedRun) {
         if self.placed.len().is_multiple_of(BLOCK) {
             self.blocks.push(Block {
                 ink: PixelBox::EMPTY,
@@ -203,7 +203,7 @@ impl RunOrder {
                     extend(&mut segment.runs, last.place, index, ink);
                     last.ink = joined;
                     let place = last.place;
-                    self.boxes.place(Placed { ink, place });
+                    self.boxes.place(OrderedRun { ink, place });
                     continue;
                 }
                 if self.boxes.apart_since(last.since, last.place, last.ink) {
@@ -225,7 +225,7 @@ impl RunOrder {
                     };
                     segment.runs.swap(kept, index);
                     for ink in [before, ink] {
-                        self.boxes.place(Placed { ink, place: kept });
+                        self.boxes.place(OrderedRun { ink, place: kept });
                     }
                     kept += 1;
                     continue;
@@ -239,7 +239,7 @@ impl RunOrder {
                 ink,
             });
             segment.runs.swap(kept, index);
-            self.boxes.place(Placed { ink, place: kept });
+            self.boxes.place(OrderedRun { ink, place: kept });
             kept += 1;
         }
         if moved {

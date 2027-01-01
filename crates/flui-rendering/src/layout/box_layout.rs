@@ -254,7 +254,7 @@ impl Laid<'_> {
     /// Shows the child with its top left corner at `at`, in the coordinates of the box.
     pub fn place(self, at: Offset) {
         let rect = Rect::from_origin_size(Point::new(at.dx, at.dy), self.size);
-        let shown = Placed {
+        let shown = RunPlacement {
             rect,
             is_sound: self.is_sound(),
         };
@@ -264,7 +264,7 @@ impl Laid<'_> {
 
 /// Where a run puts a child, or the children it puts, in the bounds of them all.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Placed {
+pub(super) struct RunPlacement {
     pub(super) rect: Rect,
     /// Whether the size is what each child takes, by [`Laid::is_sound`].
     pub(super) is_sound: bool,
@@ -304,7 +304,7 @@ pub(super) trait Walk: std::fmt::Debug {
     fn device_pixel_ratio(&self) -> DevicePixelRatio;
 
     /// Shows child `slot`, which `run` laid out, in `shown`.
-    fn place(&self, slot: usize, run: Run, shown: Placed);
+    fn place(&self, slot: usize, run: Run, shown: RunPlacement);
 }
 
 /// The run whose result is shown.
@@ -312,7 +312,7 @@ pub(super) struct Commit<'a> {
     /// Borrowed for one call at a time: the layout of a child has a context of its own.
     walk: RefCell<&'a mut (dyn ErasedBoxLayoutContext + 'a)>,
     /// Where the run placed the children: the first, and the bounds of them all from the second on.
-    placed: Cell<Option<Placed>>,
+    placed: Cell<Option<RunPlacement>>,
     /// The kind of the box, for the error that blames it.
     kind: &'static str,
 }
@@ -333,7 +333,7 @@ impl<'a> Commit<'a> {
     }
 
     /// Where the run placed the children; `None` where it hid each.
-    pub(super) fn placed(&self) -> Option<Placed> {
+    pub(super) fn placed(&self) -> Option<RunPlacement> {
         self.placed.get()
     }
 }
@@ -402,12 +402,12 @@ impl Walk for Commit<'_> {
         self.walk.borrow().device_pixel_ratio()
     }
 
-    fn place(&self, slot: usize, _: Run, shown: Placed) {
+    fn place(&self, slot: usize, _: Run, shown: RunPlacement) {
         let at = shown.rect.origin();
         let at = Offset::new(at.x, at.y);
         self.walk.borrow_mut().position_child(slot, at);
         self.placed.set(Some(match self.placed.get() {
-            Some(before) => Placed {
+            Some(before) => RunPlacement {
                 rect: before.rect.union(&shown.rect),
                 is_sound: before.is_sound && shown.is_sound,
             },
@@ -586,7 +586,7 @@ impl Walk for Question<'_> {
         read_ratio(self.text)
     }
 
-    fn place(&self, slot: usize, run: Run, shown: Placed) {
+    fn place(&self, slot: usize, run: Run, shown: RunPlacement) {
         if self
             .reader
             .is_some_and(|reader| !matches!(reader, Reader::Of(read) if read != slot))

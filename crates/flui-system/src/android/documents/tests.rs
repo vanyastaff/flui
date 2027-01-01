@@ -12,7 +12,7 @@ use flui_platform::capability::{
 use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
 
 use super::{
-    AndroidDialogs, Described, LetGo, MAX_INTENT_TYPES, MAX_PICKS, NotOpened, OPEN_KEY,
+    AndroidDialogs, DocumentFacts, LetGo, MAX_INTENT_TYPES, MAX_PICKS, NotOpened, OPEN_KEY,
     PickerIntent, READ_CHUNK, SAVE_KEY, create_intent, open_refusal, open_types, read_bounded,
     read_picks, request_refusal, write_save,
 };
@@ -192,21 +192,21 @@ fn the_picks_are_held_to_the_filters_and_the_limit_before_any_is_read() {
     let png = || Document::new("a.png", "image/png", b"12345");
     let text = || Document::new("b.txt", "text/plain", b"678");
     let nameless = || Document {
-        described: Described {
+        described: DocumentFacts {
             name: None,
             ..png().described
         },
         ..png()
     };
     let understated = || Document {
-        described: Described {
+        described: DocumentFacts {
             size: Some(1),
             ..png().described
         },
         ..png()
     };
     let undeclared = || Document {
-        described: Described {
+        described: DocumentFacts {
             size: None,
             ..text().described
         },
@@ -335,7 +335,7 @@ fn a_save_writes_the_document_the_user_chose_and_deletes_one_it_could_not_write(
     );
 
     let unnamed = Document {
-        described: Described::default(),
+        described: DocumentFacts::default(),
         ..created()
     };
     let (mut documents, _) = steps_of(vec![unnamed]);

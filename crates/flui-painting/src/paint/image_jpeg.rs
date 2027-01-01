@@ -8,13 +8,13 @@ use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
 
 use super::ImageDecodeError;
-use super::image_decode::Decoded;
+use super::image_decode::DecodedSource;
 use super::image_orientation::Turn;
 
 /// The JPEG `bytes` hold, bounded by `limit` before any pixel is decoded, or `None` for
 /// one whose components are neither `YCbCr` nor grey, which decodes through `image`:
 /// `zune-jpeg` 0.5 writes four-component images into RGBA rows at the RGB stride.
-pub(super) fn decode(bytes: &[u8], limit: u64) -> Option<Result<Decoded, ImageDecodeError>> {
+pub(super) fn decode(bytes: &[u8], limit: u64) -> Option<Result<DecodedSource, ImageDecodeError>> {
     // The leniency `image` decodes a JPEG with, and no bound on a side: `limit` is the
     // bound.
     let options = DecoderOptions::default()
@@ -37,7 +37,7 @@ pub(super) fn decode(bytes: &[u8], limit: u64) -> Option<Result<Decoded, ImageDe
 fn decode_rgba(
     mut decoder: JpegDecoder<ZCursor<&[u8]>>,
     limit: u64,
-) -> Result<Decoded, ImageDecodeError> {
+) -> Result<DecodedSource, ImageDecodeError> {
     let (width, height) = decoder
         .info()
         .map(|info| (u32::from(info.width), u32::from(info.height)))
@@ -62,7 +62,7 @@ fn decode_rgba(
     }
     let image = image::RgbaImage::from_raw(width, height, rgba)
         .ok_or_else(|| ImageDecodeError::Malformed("a JPEG of another size".to_owned()))?;
-    Ok(Decoded {
+    Ok(DecodedSource {
         image: image::DynamicImage::ImageRgba8(image),
         translucent: false,
         profile: decoder.icc_profile(),

@@ -88,7 +88,7 @@ pub(super) fn review(project: &Project, page: Option<&Path>) -> CliResult<()> {
 fn left_undone(
     waiting: usize,
     unreadable: usize,
-    unattended: Option<ui::Unattended>,
+    unattended: Option<ui::NoPromptReason>,
 ) -> Option<String> {
     let untaken = unattended
         .filter(|_| waiting > 0)
@@ -583,7 +583,7 @@ mod tests {
     /// What cannot be read is no change: it is counted by its own words, whether anyone is asked or not.
     #[test]
     fn a_slot_that_cannot_be_read_fails_a_review_that_asks_too() {
-        let ci = Some(ui::Unattended::Ci);
+        let ci = Some(ui::NoPromptReason::Ci);
         assert_eq!(left_undone(3, 0, None), None);
         assert_eq!(left_undone(0, 0, ci), None);
         let unread = Some("2 slots of the store cannot be read".to_owned());

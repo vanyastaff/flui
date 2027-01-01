@@ -20,11 +20,11 @@ use super::DamageMode;
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct DamageBaseline {
     mode: DamageMode,
-    shown: Option<Shown>,
+    shown: Option<ShownVersion>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Shown {
+struct ShownVersion {
     version: SceneVersionId,
     surface: SurfaceKey,
 }
@@ -101,7 +101,7 @@ impl DamageBaseline {
     /// The image of `version`, drawn on `surface`, is on
     /// screen.
     pub fn set_shown(&mut self, version: SceneVersionId, surface: SurfaceKey) {
-        self.shown = Some(Shown { version, surface });
+        self.shown = Some(ShownVersion { version, surface });
     }
 
     /// The raster side lost what it held: a device or surface reset.

@@ -39,7 +39,7 @@ impl Generation {
 /// What the handle asks of the thread.
 pub(super) enum Command {
     /// Own the clipboard with this write, and answer whether it owned.
-    Write(ClipboardWrite, Owed<()>),
+    Write(ClipboardWrite, PendingReply<()>),
     /// Own the primary selection with the application's offer, whose text
     /// the owner thread answers.
     Offer(Generation),
@@ -61,9 +61,9 @@ pub(super) enum Command {
 /// resolver to settle; a command that drops untaken (sent to a thread that
 /// has ended, or left in its queue as it ends) answers
 /// [`ClipboardError::Gone`], so no exit leaves it without a typed answer.
-pub(super) struct Owed<V: 'static>(Option<Resolver<Result<V, ClipboardError>>>);
+pub(super) struct PendingReply<V: 'static>(Option<Resolver<Result<V, ClipboardError>>>);
 
-impl<V: 'static> Owed<V> {
+impl<V: 'static> PendingReply<V> {
     /// The answer `resolver` owes.
     pub(super) fn new(resolver: Resolver<Result<V, ClipboardError>>) -> Self {
         Self(Some(resolver))
@@ -77,7 +77,7 @@ impl<V: 'static> Owed<V> {
     }
 }
 
-impl<V: 'static> Drop for Owed<V> {
+impl<V: 'static> Drop for PendingReply<V> {
     fn drop(&mut self) {
         if let Some(resolver) = self.0.take() {
             // A retired owner has nobody left to answer.
@@ -88,7 +88,7 @@ impl<V: 'static> Drop for Owed<V> {
 
 /// The answer a conditional clear owes its handle: taken to settle, or
 /// [`ExpiredClear::Failed`] with [`ClipboardError::Gone`] when the command
-/// drops untaken, as [`Owed`] does for a read or write.
+/// drops untaken, as [`PendingReply`] does for a read or write.
 pub(super) struct OwedClear(Option<Resolver<ExpiredClear>>);
 
 impl OwedClear {
@@ -117,9 +117,9 @@ impl Drop for OwedClear {
 /// Who reads a selection, answered with what the read found.
 pub(super) enum Reader {
     /// A plain-text read.
-    Text(Owed<Option<Arc<str>>>),
+    Text(PendingReply<Option<Arc<str>>>),
     /// A read by format, which takes no more bytes than its ask says.
-    Payload(Owed<Option<TransferPayload>>, ClipboardAsk),
+    Payload(PendingReply<Option<TransferPayload>>, ClipboardAsk),
 }
 
 /// What a read asks the selection for: readers that want the same share one
@@ -133,11 +133,11 @@ pub(super) enum Want {
 }
 
 /// What a read found: `Ok(None)` when the selection holds nothing asked for.
-pub(super) type Found = Result<Option<Held>, ClipboardError>;
+pub(super) type Found = Result<Option<SelectionReply>, ClipboardError>;
 
 /// What a selection held of what a read asked for.
 #[derive(Debug, Clone)]
-pub(super) enum Held {
+pub(super) enum SelectionReply {
     /// Its text, one copy for every reader.
     Text(Arc<str>),
     /// Another format, already within the limit of the ask it answers.
@@ -160,17 +160,17 @@ impl Reader {
         match self {
             Self::Text(answer) => {
                 let text = found.map(|held| match held {
-                    Some(Held::Text(text)) => Some(text),
-                    Some(Held::Payload(_)) | None => None,
+                    Some(SelectionReply::Text(text)) => Some(text),
+                    Some(SelectionReply::Payload(_)) | None => None,
                 });
                 let _ = answer.take().resolve(text);
             }
             Self::Payload(answer, ask) => {
                 let payload = match found {
-                    Ok(Some(Held::Text(text))) => {
+                    Ok(Some(SelectionReply::Text(text))) => {
                         text_read_as_payload(Ok(Some(text)), ask.limits())
                     }
-                    Ok(Some(Held::Payload(payload))) => Ok(Some(payload)),
+                    Ok(Some(SelectionReply::Payload(payload))) => Ok(Some(payload)),
                     Ok(None) => Ok(None),
                     Err(error) => Err(error),
                 };

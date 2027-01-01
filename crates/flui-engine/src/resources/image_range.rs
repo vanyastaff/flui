@@ -15,7 +15,7 @@ use flui_painting::paint::{GainMap, GainMapChannels, GainMapPixels, ImageRange};
 use wgpu::util::DeviceExt as _;
 
 use super::mipmap::PendingMipmaps;
-use super::texture_cache::{Mean, Reduction, Stored, first_level, level_sides};
+use super::texture_cache::{Mean, Reduction, TexelStorage, first_level, level_sides};
 
 /// The texels `image_range()` in `include/image_sample.wgsl` reads, in order:
 /// `[mode, headroom_base, headroom_alternate, 0]`, then `gain_min`, `gain_max`,
@@ -297,8 +297,8 @@ fn upload_map(
 ) -> (wgpu::TextureView, usize, Option<PendingMipmaps>) {
     let pixels = gain_map.pixels();
     let (format, stored) = match pixels.channels() {
-        GainMapChannels::Three => (wgpu::TextureFormat::Rgba8Unorm, Stored::Rgba8),
-        _ => (wgpu::TextureFormat::R8Unorm, Stored::R8),
+        GainMapChannels::Three => (wgpu::TextureFormat::Rgba8Unorm, TexelStorage::Rgba8),
+        _ => (wgpu::TextureFormat::R8Unorm, TexelStorage::R8),
     };
     let HeldMap {
         level,

@@ -595,13 +595,13 @@ impl SliverParts {
 pub(crate) struct InlineParts {
     /// `None` until a pass places children: a page holds a text object for each of its texts,
     /// and nearly all of them embed none.
-    placed: Option<Box<Placed>>,
+    placed: Option<Box<PlacedChildren>>,
 }
 
 /// Whether the last committed pass placed each child; empty when none has committed since the
 /// last one began.
 #[derive(Debug, Clone, Default)]
-struct Placed(Vec<bool>);
+struct PlacedChildren(Vec<bool>);
 
 const _: () = assert!(std::mem::size_of::<InlineParts>() == std::mem::size_of::<usize>());
 

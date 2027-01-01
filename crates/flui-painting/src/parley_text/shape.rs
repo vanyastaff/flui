@@ -64,13 +64,13 @@ pub(super) use label::Label;
 pub(crate) use line_ink::LineBand;
 pub(crate) use prepared::PreparedStyles;
 use shaper::one_break_per_crlf;
-pub(crate) use shaper::{Dropped, Purpose};
+pub(crate) use shaper::{Purpose, ReusableShaping};
 use shown::ShownLine;
 pub(super) use shown::Shows;
 pub use spec::ParagraphSpec;
 use spec::set_one_line_box;
-use widths::Counted;
-pub(crate) use widths::Moved;
+use widths::CountedLines;
+pub(crate) use widths::RewidthOutcome;
 
 /// A shaped, line-broken paragraph.
 ///
@@ -111,7 +111,7 @@ pub struct ParagraphLayout {
     /// The widths that break the lines it has now.
     stable_widths: StableWidths,
     /// The lines, where they were counted and the shaping's layout has others.
-    counted: Option<Box<Counted>>,
+    counted: Option<Box<CountedLines>>,
     /// Whether something has read where the lines stand. A flag and not a `OnceLock<()>`, which is a
     /// pointer wide where `std` has no futex, macOS among them.
     read: AtomicBool,
@@ -450,7 +450,7 @@ impl fmt::Debug for ParagraphLayout {
 /// glyph, so it is given to a painting (`GlyphFills`) and never to the shaper, which
 /// splits the runs of a line at each brush.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Unpainted;
+pub(crate) struct NoBrush;
 
 /// The buffers of a layout nothing reads any more, to shape another text into.
 pub(crate) struct ShapingBuffers(Arc<Shaping>);

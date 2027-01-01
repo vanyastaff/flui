@@ -59,7 +59,7 @@ pub(super) type Outcome = Result<Answer, ErrorObject>;
 /// What happened to the connections that the model has to hear.
 #[derive(Debug, Default)]
 pub(super) struct News {
-    pub(super) lost: Option<Lost>,
+    pub(super) lost: Option<SessionLoss>,
     /// The directory of the trace a new connection has.
     pub(super) kept_in: Option<PathBuf>,
     /// Why a trace ended before the calls it was of.
@@ -72,7 +72,7 @@ impl News {
     /// Adds what happened `later`, a loss never made smaller.
     pub(super) fn add(&mut self, later: Self) {
         if later.let_go {
-            self.lost.take_if(|lost| *lost == Lost::Connection);
+            self.lost.take_if(|lost| *lost == SessionLoss::Connection);
         }
         self.lost = self.lost.max(later.lost);
         if later.trace_failed.is_some() {
@@ -86,7 +86,7 @@ impl News {
 
 /// What went between two calls, the greater loss last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Lost {
+pub(super) enum SessionLoss {
     /// A connection, with what it held in the app.
     Connection,
     /// The app: another run of it answers now.
@@ -576,7 +576,9 @@ impl<H: Host> Session<H> {
         for role in ROLES {
             self.close(role);
         }
-        self.news.lost.take_if(|lost| *lost == Lost::Connection);
+        self.news
+            .lost
+            .take_if(|lost| *lost == SessionLoss::Connection);
         self.host.end_launched();
         let answer = serde_json::to_value(CloseReply::default())
             .map(|value| Answer {
@@ -764,7 +766,7 @@ impl<H: Host> Session<H> {
     /// Lets the connection of `role` go, which broke, and keeps that a result has to say so.
     fn lose(&mut self, role: ClientRole) {
         self.close(role);
-        self.news.lost = self.news.lost.max(Some(Lost::Connection));
+        self.news.lost = self.news.lost.max(Some(SessionLoss::Connection));
     }
 
     /// Whether the connection of `role` is open, letting one that broke go.
@@ -865,7 +867,7 @@ impl<H: Host> Session<H> {
                         for role in ROLES {
                             self.close(role);
                         }
-                        self.news.lost = Some(Lost::App);
+                        self.news.lost = Some(SessionLoss::App);
                     }
                     return Ok((connection, trace));
                 }

@@ -53,7 +53,7 @@ use super::geometry::{DeviceRects, sampled_geometry, window_display};
 use super::mode::NativeMode;
 use super::record::WindowRecord;
 use super::set::{WindowSet, restore_rectangle};
-use super::standing::{Keyboard, Standing, Told};
+use super::standing::{InputNotice, Keyboard, Standing};
 use super::visibility::Visibility;
 
 use crate::input::view_routes::Route;
@@ -321,7 +321,7 @@ pub(crate) struct WindowContext {
     /// class's.
     pub(crate) icon: std::cell::RefCell<Option<super::icon::ShownIcon>>,
     /// The grab the window holds; `None` whenever it lost the focus.
-    pub(crate) pointer_hold: Cell<Option<super::cursor::Held>>,
+    pub(crate) pointer_hold: Cell<Option<super::cursor::PointerHold>>,
     /// Whether the window is kept below the others, a level Win32 has no
     /// style for: `WM_WINDOWPOSCHANGING` keeps it at the bottom.
     pub(crate) kept_below: Cell<bool>,
@@ -436,7 +436,7 @@ impl WindowContext {
     /// it: the desktop's clip before anything that can run user code. The hooks
     /// go before the rest of that end, whose callbacks may bring the window
     /// back to the front and tell them so.
-    fn stand(&self, hwnd: HWND, told: Told) {
+    fn stand(&self, hwnd: HWND, told: InputNotice) {
         // SAFETY: a plain query with no arguments.
         let front = unsafe { GetForegroundWindow() };
         // None is in front on a desktop that takes no input, and for a moment
@@ -1609,7 +1609,7 @@ impl WindowProc {
                     let client = super::chrome::app_title_bar_client(
                         edges(proposed_rect),
                         defaulted,
-                        maximized.then(|| super::chrome::Maximized {
+                        maximized.then(|| super::chrome::MaximizedFrame {
                             frame_overhang: frame_thickness(hwnd),
                             auto_hide,
                         }),
@@ -1700,7 +1700,7 @@ impl WindowProc {
                 WM_ACTIVATE => {
                     let active = (wparam.0 & 0xFFFF) as u32 != WA_INACTIVE;
                     if let Some(ctx) = ctx {
-                        ctx.stand(hwnd, Told::Active(active));
+                        ctx.stand(hwnd, InputNotice::Active(active));
                         ctx.keep_the_views_keyboard(hwnd);
                     }
                     let answer = DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -1713,21 +1713,21 @@ impl WindowProc {
                 // The default procedure draws the title as it says.
                 WM_NCACTIVATE => {
                     if let Some(ctx) = ctx {
-                        ctx.stand(hwnd, Told::Title);
+                        ctx.stand(hwnd, InputNotice::Title);
                     }
                     DefWindowProcW(hwnd, msg, wparam, lparam)
                 }
 
                 WM_SETFOCUS => {
                     if let Some(ctx) = ctx {
-                        ctx.stand(hwnd, Told::Focus(true));
+                        ctx.stand(hwnd, InputNotice::Focus(true));
                     }
                     LRESULT(0)
                 }
 
                 WM_KILLFOCUS => {
                     if let Some(ctx) = ctx {
-                        ctx.stand(hwnd, Told::Focus(false));
+                        ctx.stand(hwnd, InputNotice::Focus(false));
                     }
                     LRESULT(0)
                 }

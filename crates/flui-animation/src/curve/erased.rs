@@ -82,11 +82,11 @@ impl<C: Curve> Curve for FlippedCurve<C> {
 ///
 /// [`CurvedAnimation`]: crate::CurvedAnimation
 #[derive(Clone)]
-pub struct SharedCurve(Erased);
+pub struct SharedCurve(CurveSource);
 
 /// What an [`SharedCurve`] holds: a built-in curve's value, or an opaque curve.
 #[derive(Clone)]
-enum Erased {
+enum CurveSource {
     Builtin(BuiltinCurve),
     Custom(Rc<dyn Curve>),
 }
@@ -96,8 +96,8 @@ impl PartialEq for SharedCurve {
     /// doc.
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
-            (Erased::Builtin(a), Erased::Builtin(b)) => a == b,
-            (Erased::Custom(a), Erased::Custom(b)) => Rc::ptr_eq(a, b),
+            (CurveSource::Builtin(a), CurveSource::Builtin(b)) => a == b,
+            (CurveSource::Custom(a), CurveSource::Custom(b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
     }
@@ -133,8 +133,8 @@ impl SharedCurve {
             return shared.clone();
         }
         Self(match curve.builtin() {
-            Some(builtin) => Erased::Builtin(builtin),
-            None => Erased::Custom(Rc::new(curve)),
+            Some(builtin) => CurveSource::Builtin(builtin),
+            None => CurveSource::Custom(Rc::new(curve)),
         })
     }
 
@@ -152,12 +152,12 @@ impl SharedCurve {
     pub fn as_cubic(&self) -> Option<super::Cubic> {
         const STRAIGHT: super::Cubic = super::Cubic::new(0.0, 0.0, 1.0, 1.0);
         match &self.0 {
-            Erased::Builtin(curve) => match curve.value() {
+            CurveSource::Builtin(curve) => match curve.value() {
                 Builtin::Linear => Some(STRAIGHT),
                 Builtin::Cubic(cubic) => Some(*cubic),
                 _ => None,
             },
-            Erased::Custom(_) => None,
+            CurveSource::Custom(_) => None,
         }
     }
 }
@@ -165,22 +165,22 @@ impl SharedCurve {
 impl Curve for SharedCurve {
     fn transform(&self, t: f64) -> f64 {
         match &self.0 {
-            Erased::Builtin(curve) => curve.transform(t),
-            Erased::Custom(curve) => curve.transform(t),
+            CurveSource::Builtin(curve) => curve.transform(t),
+            CurveSource::Custom(curve) => curve.transform(t),
         }
     }
 
     fn slope(&self, t: f64) -> f64 {
         match &self.0 {
-            Erased::Builtin(curve) => curve.slope(t),
-            Erased::Custom(curve) => curve.slope(t),
+            CurveSource::Builtin(curve) => curve.slope(t),
+            CurveSource::Custom(curve) => curve.slope(t),
         }
     }
 
     fn builtin(&self) -> Option<BuiltinCurve> {
         match &self.0 {
-            Erased::Builtin(curve) => Some(curve.clone()),
-            Erased::Custom(_) => None,
+            CurveSource::Builtin(curve) => Some(curve.clone()),
+            CurveSource::Custom(_) => None,
         }
     }
 }
@@ -188,9 +188,9 @@ impl Curve for SharedCurve {
 impl fmt::Debug for SharedCurve {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.0 {
-            Erased::Builtin(curve) => f.debug_tuple("SharedCurve").field(curve).finish(),
+            CurveSource::Builtin(curve) => f.debug_tuple("SharedCurve").field(curve).finish(),
             // `Curve` does not require `Debug`.
-            Erased::Custom(_) => f.debug_struct("SharedCurve").finish_non_exhaustive(),
+            CurveSource::Custom(_) => f.debug_struct("SharedCurve").finish_non_exhaustive(),
         }
     }
 }

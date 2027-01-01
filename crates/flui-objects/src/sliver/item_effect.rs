@@ -19,7 +19,7 @@ use flui_rendering::constraints::{
 use flui_rendering::context::SliverLayoutContext;
 use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 
-use super::placement::{Placed, PlacementTrack};
+use super::placement::{PlacedChild, PlacementTrack};
 
 use crate::dynamic_type::same_concrete_type;
 use crate::shown::PartsBuilder;
@@ -217,7 +217,7 @@ impl ItemEffects {
     /// Shows `item`, which the layout has positioned.
     pub(super) fn show(
         &self,
-        item: &Placed,
+        item: &PlacedChild,
         items: &ItemsLaidOut<'_>,
         ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
         pass: &mut PartsBuilder,
@@ -243,7 +243,7 @@ impl ItemEffects {
 
 impl ItemsLaidOut<'_> {
     /// Where `item` lies, and `transform` taken about its centre.
-    fn under(&self, item: &Placed, transform: Matrix4) -> (Offset, Matrix4) {
+    fn under(&self, item: &PlacedChild, transform: Matrix4) -> (Offset, Matrix4) {
         let (main, cross) = self.placement.map_or((item.main, item.cross), |placement| {
             placement.shown_at(item)
         });

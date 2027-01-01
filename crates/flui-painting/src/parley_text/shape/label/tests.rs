@@ -6,7 +6,7 @@ use flui_foundation::geometry::{Offset, Size};
 
 use crate::display_list::{InkBox, RunData, ShapedParagraph};
 use crate::parley_text::shape::{
-    ClusterSite, Dropped, Moved, ParagraphLayout, ParagraphSpec, Purpose,
+    ClusterSite, ParagraphLayout, ParagraphSpec, Purpose, ReusableShaping, RewidthOutcome,
 };
 use crate::styling::Color;
 use crate::text_layout::{FontCollection, TextContext};
@@ -239,12 +239,12 @@ fn moved(
     spec: &ParagraphSpec<'_>,
 ) -> ParagraphLayout {
     match text.move_to_box(spec.min_width, spec.max_width, spec.max_height) {
-        Moved::Nothing | Moved::Lines => {
+        RewidthOutcome::Nothing | RewidthOutcome::Lines => {
             text.place_read_lines();
             text
         }
-        Moved::Unknown => context
-            .relayout(spec, Some(Dropped::Shaping(text)), Purpose::Commit)
+        RewidthOutcome::Unknown => context
+            .relayout(spec, Some(ReusableShaping::Shaping(text)), Purpose::Commit)
             .expect("the fixture lays out"),
     }
 }
@@ -378,18 +378,18 @@ fn a_text_counted_on_two_lines_is_no_label() {
     let [mut first, mut text] = [(); 2].map(|()| wide(&mut context, TEXT, 400.0, measure));
     assert_eq!(
         first.move_to_box(0.0, Some(80.0), None),
-        Moved::Unknown,
+        RewidthOutcome::Unknown,
         "the first width moves its lines by Parley"
     );
     assert_ne!(
         text.move_to_box(0.0, Some(80.0), None),
-        Moved::Unknown,
+        RewidthOutcome::Unknown,
         "the next is counted"
     );
     assert_eq!(text.metrics().line_count, 2);
     context.shape_cache.drop_kept();
     drop(first);
-    let before = Some(Dropped::Shaping(text));
+    let before = Some(ReusableShaping::Shaping(text));
     let style = TextStyle::new().with_font_family("Roboto");
     let spans = [(TEXT.into(), Some(style))];
     let text = context
@@ -412,16 +412,24 @@ fn a_text_counted_on_one_line_is_a_label() {
     let mut context = TextContext::new(&fonts());
     let mut laid_out = |text: Option<ParagraphLayout>, width, purpose| {
         context
-            .relayout(&at_the_right(width), text.map(Dropped::Shaping), purpose)
+            .relayout(
+                &at_the_right(width),
+                text.map(ReusableShaping::Shaping),
+                purpose,
+            )
             .expect("the fixture lays out")
     };
     let mut text = laid_out(None, 400.0, Purpose::Measure);
     let first = text.move_to_box(300.0, Some(300.0), None);
-    assert_eq!(first, Moved::Unknown, "Parley moves its lines first");
+    assert_eq!(
+        first,
+        RewidthOutcome::Unknown,
+        "Parley moves its lines first"
+    );
     let mut text = laid_out(Some(text), 300.0, Purpose::Measure);
     assert_ne!(
         text.move_to_box(250.0, Some(250.0), None),
-        Moved::Unknown,
+        RewidthOutcome::Unknown,
         "its lines are counted"
     );
     assert!(laid_out(Some(text), 200.0, Purpose::Commit).is_label());

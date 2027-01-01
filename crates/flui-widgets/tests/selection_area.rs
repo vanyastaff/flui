@@ -1141,8 +1141,8 @@ pub(crate) fn a_selection_highlights_the_parts_it_covers() {
 /// had at selection time (the edited texts keep `6..10` and `0..11`).
 /// ```diff
 /// src/text/selection_area/order.rs
-/// -                None => (text.text.len(), Bound::Edge),
-/// +                None => (text.text.len(), Bound::At(text.text.len())),
+/// -                None => (text.text.len(), CoverBound::Edge),
+/// +                None => (text.text.len(), CoverBound::At(text.text.len())),
 /// ```
 #[test]
 pub(crate) fn an_edited_text_keeps_its_highlight_current() {

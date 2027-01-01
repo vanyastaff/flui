@@ -342,7 +342,7 @@ impl Beside {
 }
 
 /// What a link lets through of a cell's samples.
-enum Passed {
+enum CellCoverage {
     All,
     None,
     /// Its contours part them.
@@ -370,7 +370,7 @@ impl Cutter<'_> {
         let samples = cell.samples();
         let first = self.out.parting.len();
         for at in links {
-            if matches!(self.part(samples, at)?, Passed::None) {
+            if matches!(self.part(samples, at)?, CellCoverage::None) {
                 return Ok(());
             }
         }
@@ -425,7 +425,7 @@ impl Cutter<'_> {
     /// What the link of [`MaskTiles::parting`] at `at`, which parts a cell,
     /// lets through of `samples`, those of a cell in it. A link that parts
     /// them too is added there with the edges near them.
-    fn part(&mut self, samples: SampleBox, at: usize) -> Result<Passed> {
+    fn part(&mut self, samples: SampleBox, at: usize) -> Result<CellCoverage> {
         let Parting {
             link,
             winding,
@@ -468,7 +468,7 @@ impl Cutter<'_> {
                 winding: beside.winding,
                 edges,
             });
-            return Ok(Passed::Some);
+            return Ok(CellCoverage::Some);
         }
         // No edge parts the samples, so the contours wind around all of them
         // as they do around the top ones.
@@ -477,9 +477,9 @@ impl Cutter<'_> {
         });
         near.truncate(first);
         Ok(if self.clip.links()[link].passes(winding) {
-            Passed::All
+            CellCoverage::All
         } else {
-            Passed::None
+            CellCoverage::None
         })
     }
 

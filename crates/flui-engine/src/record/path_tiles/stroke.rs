@@ -18,7 +18,7 @@ use self::expand::{Expander, Style};
 use super::{FARTHEST, TileRefusal, TileScale};
 use crate::record::tessellator::{
     LyonPathEvents, MITER_LIMIT_SLACK,
-    dash::{Cut, DashCut},
+    dash::{DashCut, DashPieces},
 };
 
 /// The most points a stroke or its outline may have and their room be kept for
@@ -142,7 +142,7 @@ impl StrokeOutliner {
                 scale.flat() as f32,
             )
             .map_err(|_stalled| TileRefusal::OutOfRange)?;
-        if let Cut::Solid(reason) = cut {
+        if let DashPieces::Solid(reason) = cut {
             self.lost_its_dashes = true;
             tracing::debug!(
                 ?reason,

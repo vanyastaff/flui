@@ -15,11 +15,11 @@ use smallvec::SmallVec;
 use crate::storage::{RenderNode, RenderTree};
 
 use super::collections::Membership;
-use super::kept::{ChildPlace, Shared, SubtreeRecord, translation_of};
+use super::kept::{ChildPlace, SharedSurroundings, SubtreeRecord, translation_of};
 use super::regions::AssemblyRegions;
 use super::{
-    BuiltSemanticsNode, Contribution, Inherited, LastPass, SemanticsChild, SemanticsFragment, Walk,
-    build_semantics_fragments, present_child, presents_children,
+    BuiltSemanticsNode, Contribution, InheritedSemantics, LastPass, SemanticsChild,
+    SemanticsFragment, Walk, build_semantics_fragments, present_child, presents_children,
 };
 
 /// The most nodes above a mark [`MarkedPaths::find`] keeps room for: each pass goes over the table
@@ -116,7 +116,7 @@ pub(super) struct InPlace<'f> {
 
 /// A node that contributes what it did though something below it was walked.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Stood {
+pub(super) struct StandingNode {
     pub(super) id: RenderId,
     /// Where it stands in the window.
     pub(super) at: Offset,
@@ -130,7 +130,7 @@ pub(super) struct Standing<'f> {
     pub(super) in_place: FrameVec<'f, InPlace<'f>>,
     /// The nodes that contribute what they did though something below them was walked, with where
     /// each stands: their records go on.
-    pub(super) nodes: FrameVec<'f, Stood>,
+    pub(super) nodes: FrameVec<'f, StandingNode>,
 }
 
 impl<'f> Standing<'f> {
@@ -165,7 +165,7 @@ pub(super) fn walk_marked_children<'f>(
     last: LastPass<'_>,
     id: RenderId,
     node: &RenderNode,
-    handed_down: &Inherited,
+    handed_down: &InheritedSemantics,
     regions: &mut AssemblyRegions<'f>,
 ) -> MarkedChildren<'f> {
     // Marks under one that presents no child change nothing about it.
@@ -215,7 +215,7 @@ pub(super) fn walk_marked_children<'f>(
         stand &= match &contribution {
             Some(Contribution::AsBefore) => true,
             Some(Contribution::Fragments(fragments)) if recorded => {
-                let shared = Shared::with(None, &above, child.is_only_offset, record);
+                let shared = SharedSurroundings::with(None, &above, child.is_only_offset, record);
                 let place = ChildPlace {
                     id: child_id,
                     node: child.node,
@@ -262,7 +262,7 @@ pub(super) fn walk_marked_children<'f>(
         }
     }
     regions.staged.extend(records);
-    regions.standing.nodes.push(Stood {
+    regions.standing.nodes.push(StandingNode {
         id,
         at: translation_of(handed_down.transform),
         layout_generation: node.layout_generation(),

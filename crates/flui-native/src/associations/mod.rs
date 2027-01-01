@@ -80,7 +80,7 @@ const RESERVED: [&str; 7] = [
 /// What a key of the merged classes view holds, as far as registration
 /// reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Found {
+pub(crate) enum RegistryValue {
     /// No key has the name.
     Absent,
     /// The key carries [`MARKER`]: the application id it names, the command
@@ -130,7 +130,7 @@ pub(crate) struct Entry {
 /// machine's classes and the writes reach the user's alone.
 pub(crate) trait Classes {
     /// What the key `name` holds.
-    fn find(&self, name: &str) -> std::io::Result<Found>;
+    fn find(&self, name: &str) -> std::io::Result<RegistryValue>;
     /// Set `entries` in the user's key `name`, in their order. Under
     /// [`Claim::New`] the key is created, and a key that exists by then is
     /// left as it is ([`Wrote::Taken`]); a key the write created is deleted
@@ -141,7 +141,7 @@ pub(crate) trait Classes {
     /// gone already is not an error.
     fn delete(&mut self, name: &str) -> std::io::Result<()>;
     /// The user's keys whose [`MARKER`] is `app_id`.
-    fn marked_by(&self, app_id: &str) -> std::io::Result<Vec<Marked>>;
+    fn marked_by(&self, app_id: &str) -> std::io::Result<Vec<MarkedKey>>;
     /// Name `prog_id` under the user's `<extension_key>\OpenWithProgids`,
     /// creating the keys it needs, and say whether the value is new; a value
     /// that is there already is left as it is.
@@ -156,7 +156,7 @@ pub(crate) trait Classes {
 
 /// A user's key marked with an application's id.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Marked {
+pub(crate) struct MarkedKey {
     /// The key's name, as spelled when it was created.
     pub(crate) name: String,
     /// The extension a ProgID names under [`FILE_TYPE`]; `None` for a
@@ -345,7 +345,7 @@ enum Step {
     /// The key is this application's but of the other kind (a scheme's key
     /// where a ProgID is declared, or the reverse, or a ProgID of another
     /// extension): it is removed, its offer withdrawn, and written anew.
-    Replace(Marked),
+    Replace(MarkedKey),
     Current,
     Refuse(Refusal),
 }
@@ -353,16 +353,21 @@ enum Step {
 /// What registration does with the key `key` that holds `found`, for a
 /// scheme (`file_type` is `None`) or the file type of the extension
 /// `file_type`.
-fn step(key: &str, found: Found, application: &Application<'_>, file_type: Option<&str>) -> Step {
+fn step(
+    key: &str,
+    found: RegistryValue,
+    application: &Application<'_>,
+    file_type: Option<&str>,
+) -> Step {
     match found {
-        Found::Absent => Step::Write(Claim::New),
-        Found::Marked {
+        RegistryValue::Absent => Step::Write(Claim::New),
+        RegistryValue::Marked {
             app_id,
             command,
             file_type: found_type,
         } if app_id == application.app_id => {
             if found_type.as_deref() != file_type {
-                Step::Replace(Marked {
+                Step::Replace(MarkedKey {
                     name: key.to_owned(),
                     file_type: found_type,
                 })
@@ -372,11 +377,11 @@ fn step(key: &str, found: Found, application: &Application<'_>, file_type: Optio
                 Step::Write(Claim::Own)
             }
         }
-        Found::Marked { app_id, .. } => Step::Refuse(Refusal::OtherApplication {
+        RegistryValue::Marked { app_id, .. } => Step::Refuse(Refusal::OtherApplication {
             key: key.to_owned(),
             owner: app_id,
         }),
-        Found::Unmarked => Step::Refuse(Refusal::Foreign(key.to_owned())),
+        RegistryValue::Unmarked => Step::Refuse(Refusal::Foreign(key.to_owned())),
     }
 }
 
@@ -428,7 +433,7 @@ fn register_key(
         Step::Replace(marked) => {
             // Removed whole, so no value of the other kind stays behind
             // (`URL Protocol`, `FluiFileType`, an offer), then created anew.
-            let mut replaced = Removed::default();
+            let mut replaced = RemovalReport::default();
             let removal = remove(classes, &marked, &mut replaced);
             *withdrawn += replaced.withdrawn;
             if let Err(error) = removal {
@@ -556,7 +561,7 @@ pub(crate) fn register_in(
 
 /// What deleting marked keys deleted.
 #[derive(Debug, Default, Clone, Copy)]
-struct Removed {
+struct RemovalReport {
     keys: usize,
     /// The `OpenWithProgids` values withdrawn, counted as each goes: the
     /// shell hears of a withdrawal whose key then fails to go too.
@@ -568,8 +573,8 @@ struct Removed {
 /// next attempt.
 fn remove(
     classes: &mut impl Classes,
-    marked: &Marked,
-    removed: &mut Removed,
+    marked: &MarkedKey,
+    removed: &mut RemovalReport,
 ) -> std::io::Result<()> {
     // An extension the marker does not hold as written names no key this
     // application offered itself under.
@@ -585,8 +590,12 @@ fn remove(
 /// Delete the keys marked with `app_id` that `declared` does not name: a
 /// scheme or a file type an earlier version declared stops opening this
 /// application.
-fn remove_undeclared(classes: &mut impl Classes, app_id: &str, declared: &[String]) -> Removed {
-    let mut removed = Removed::default();
+fn remove_undeclared(
+    classes: &mut impl Classes,
+    app_id: &str,
+    declared: &[String],
+) -> RemovalReport {
+    let mut removed = RemovalReport::default();
     let marked = match classes.marked_by(app_id) {
         Ok(marked) => marked,
         Err(error) => {
@@ -620,7 +629,7 @@ fn remove_undeclared(classes: &mut impl Classes, app_id: &str, declared: &[Strin
 /// listed, or one could not be deleted.
 pub(crate) fn unregister_in(classes: &mut impl Classes, app_id: &str) -> std::io::Result<usize> {
     let keys = classes.marked_by(app_id)?;
-    let mut removed = Removed::default();
+    let mut removed = RemovalReport::default();
     let mut first = None;
     for key in &keys {
         if let Err(error) = remove(classes, key, &mut removed) {
@@ -710,9 +719,9 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{
-        Application, Claim, Classes, Entry, FILE_TYPE, FileType, Found, MARKER, Marked, Refusal,
-        RegistrationReport, Wrote, file_type_entries, file_type_key, register_in, scheme_entries,
-        scheme_key, unregister_in,
+        Application, Claim, Classes, Entry, FILE_TYPE, FileType, MARKER, MarkedKey, Refusal,
+        RegistrationReport, RegistryValue, Wrote, file_type_entries, file_type_key, register_in,
+        scheme_entries, scheme_key, unregister_in,
     };
 
     /// The user's classes and the machine's, as maps of key to values, whose
@@ -752,20 +761,20 @@ mod tests {
     }
 
     impl Classes for Map {
-        fn find(&self, name: &str) -> std::io::Result<Found> {
+        fn find(&self, name: &str) -> std::io::Result<RegistryValue> {
             let entries = Self::spelled(&self.user, name)
                 .map(|key| &self.user[&key])
                 .or_else(|| Self::spelled(&self.machine, name).map(|key| &self.machine[&key]));
             let Some(entries) = entries else {
-                return Ok(Found::Absent);
+                return Ok(RegistryValue::Absent);
             };
             Ok(match Self::value(entries, "", MARKER) {
-                Some(app_id) => Found::Marked {
+                Some(app_id) => RegistryValue::Marked {
                     app_id,
                     command: Self::value(entries, "shell\\open\\command", ""),
                     file_type: Self::value(entries, "", FILE_TYPE),
                 },
-                None => Found::Unmarked,
+                None => RegistryValue::Unmarked,
             })
         }
 
@@ -806,12 +815,12 @@ mod tests {
             Ok(())
         }
 
-        fn marked_by(&self, app_id: &str) -> std::io::Result<Vec<Marked>> {
+        fn marked_by(&self, app_id: &str) -> std::io::Result<Vec<MarkedKey>> {
             Ok(self
                 .user
                 .iter()
                 .filter(|(_, entries)| Self::value(entries, "", MARKER).as_deref() == Some(app_id))
-                .map(|(name, entries)| Marked {
+                .map(|(name, entries)| MarkedKey {
                     name: name.clone(),
                     file_type: Self::value(entries, "", FILE_TYPE),
                 })
@@ -942,7 +951,7 @@ mod tests {
         );
         assert_eq!(
             classes.find("notes").expect("found"),
-            Found::Marked {
+            RegistryValue::Marked {
                 app_id: "com.example.notes".to_owned(),
                 command: Some(NOTES.command()),
                 file_type: None,
@@ -1045,7 +1054,7 @@ mod tests {
         assert!(
             matches!(
                 classes.find("notes").expect("found"),
-                Found::Marked { ref app_id, .. } if app_id == "com.example.notes"
+                RegistryValue::Marked { ref app_id, .. } if app_id == "com.example.notes"
             ),
             "the stopped rewrite leaves the application's marker"
         );
@@ -1054,7 +1063,7 @@ mod tests {
         assert_eq!(registered.written, 1);
         assert_eq!(
             classes.find("notes").expect("found"),
-            Found::Marked {
+            RegistryValue::Marked {
                 app_id: "com.example.notes".to_owned(),
                 command: Some(moved.command()),
                 file_type: None,

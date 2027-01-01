@@ -202,7 +202,7 @@ struct Session {
 /// The capture new registries on this thread report to, and the number its
 /// next source takes: only this thread numbers sources, so the counter needs
 /// no lock. `None` before the first capture and once every number is taken.
-struct Installed {
+struct InstalledCapture {
     session: Weak<Session>,
     next_source: Option<u32>,
 }
@@ -211,8 +211,8 @@ thread_local! {
     /// The capture new registries on this thread report to. Exists only in
     /// debug builds with `native-capture`; no behavior reads it.
     #[cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local, reason = "Const initializer; Android std macro false positive: https://github.com/rust-lang/rust-clippy/issues/13422"))]
-    static INSTALLED: RefCell<Installed> = const {
-        RefCell::new(Installed {
+    static INSTALLED: RefCell<InstalledCapture> = const {
+        RefCell::new(InstalledCapture {
             session: Weak::new(),
             next_source: None,
         })
@@ -264,7 +264,7 @@ pub fn capture_wanting(
         wanted,
     });
     INSTALLED.with(|installed| {
-        *installed.borrow_mut() = Installed {
+        *installed.borrow_mut() = InstalledCapture {
             session: Arc::downgrade(&session),
             next_source: Some(0),
         };

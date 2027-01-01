@@ -66,12 +66,12 @@ pub(super) struct CachedPointerRoute {
 /// [`drain`](PointerSequences::drain) or an [`admit`](PointerSequences::admit) that replaced
 /// it. The route is reached only through [`end`](Self::end), which commits how the contact
 /// ended on its tap record before any callback runs (ADR-0424 §3).
-#[must_use = "a removed route is reached only through `Removed::end`"]
-pub(super) struct Removed {
+#[must_use = "a removed route is reached only through `RemovedRoute::end`"]
+pub(super) struct RemovedRoute {
     route: CachedPointerRoute,
 }
 
-impl Removed {
+impl RemovedRoute {
     /// Commits `end` on the contact's tap record and answers the route with what the
     /// caller owes the regions: the terminal, or nothing when no region heard the contact,
     /// the record had already ended, or a delivery of its `Down` on the stack owes it.
@@ -502,31 +502,35 @@ impl PointerSequences {
     /// Admit `route` for `pointer`, answering the route the pointer already had: a contact a
     /// callback earlier in this down's arm admitted for the same pointer.
     #[must_use]
-    pub(super) fn admit(&self, pointer: PointerId, route: CachedPointerRoute) -> Option<Removed> {
+    pub(super) fn admit(
+        &self,
+        pointer: PointerId,
+        route: CachedPointerRoute,
+    ) -> Option<RemovedRoute> {
         let replaced = self.routes.borrow_mut().insert(pointer, route);
-        replaced.map(|route| Removed { route })
+        replaced.map(|route| RemovedRoute { route })
     }
 
     /// Remove a contact, ending its capture before any callback can observe it.
     #[must_use]
-    pub(super) fn detach(&self, pointer: PointerId) -> Option<Removed> {
+    pub(super) fn detach(&self, pointer: PointerId) -> Option<RemovedRoute> {
         let cached = self.routes.borrow_mut().remove(&pointer);
         if let Some(cached) = cached.as_ref() {
             cached.capture.end();
         }
-        cached.map(|route| Removed { route })
+        cached.map(|route| RemovedRoute { route })
     }
 
     /// Yield every admitted contact, in pointer order, and forget refusals.
     /// The maps are empty before the caller runs any callback or destructor.
     #[must_use]
-    pub(super) fn drain(&self) -> Vec<(PointerId, Removed)> {
+    pub(super) fn drain(&self) -> Vec<(PointerId, RemovedRoute)> {
         self.refused.take();
         let mut routes: Vec<_> = self
             .routes
             .take()
             .into_iter()
-            .map(|(pointer, route)| (pointer, Removed { route }))
+            .map(|(pointer, route)| (pointer, RemovedRoute { route }))
             .collect();
         routes.sort_short_by_key(|(pointer, _)| *pointer);
         routes

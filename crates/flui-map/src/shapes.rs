@@ -402,7 +402,7 @@ impl MapShape {
 #[derive(Default)]
 pub(crate) struct Over {
     shapes: RefCell<Rc<[MapShape]>>,
-    seen: Cell<Option<Seen>>,
+    seen: Cell<Option<PictureValidity>>,
     /// Another picture of them is wanted.
     pub(crate) changed: Rc<ChangeNotifier>,
     unpainted: Cell<bool>,
@@ -410,7 +410,7 @@ pub(crate) struct Over {
 
 /// What a picture of the shapes is good for.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Seen {
+struct PictureValidity {
     /// The place that is the corner of the picture.
     corner: World,
     /// The parts of the row of worlds that may come into view before the corner is another, in eighths.
@@ -445,7 +445,7 @@ impl Over {
         ratio: f64,
     ) -> bool {
         const PARTS: f64 = 8.0;
-        let seen = Seen {
+        let seen = PictureValidity {
             corner,
             west: (west * PARTS).floor() as i64,
             east: (east * PARTS).ceil() as i64,

@@ -102,7 +102,7 @@ use smallvec::SmallVec;
 use crate::owner::BuildAdmission;
 
 mod ledger;
-use ledger::{Ledger, Marked, SourceValue};
+use ledger::{Ledger, MarkOutcome, SourceValue};
 
 mod model;
 pub use model::{FieldWriteExt, ModelWrite, ModelWriteExt};
@@ -784,11 +784,11 @@ impl Reactive {
         let mut inner = self.inner.borrow_mut();
         self.check(&inner, source).ok()?;
         match inner.ledger.mark(source.index(), fields) {
-            Marked::Pending { fresh } => {
+            MarkOutcome::Pending { fresh } => {
                 self.flags.marked.set(true);
                 Some(fresh)
             }
-            Marked::Unread => None,
+            MarkOutcome::Unread => None,
         }
     }
 
@@ -1251,15 +1251,15 @@ impl Reactive {
             };
             let marked = inner.ledger.mark(slot.index(), fields);
             let admission = match marked {
-                Marked::Pending { .. } => {
+                MarkOutcome::Pending { .. } => {
                     self.flags.marked.set(true);
                     inner.admission.clone()
                 }
-                Marked::Unread => None,
+                MarkOutcome::Unread => None,
             };
             (marked, admission, inner.ledger.readers(slot.index()))
         };
-        if let (Marked::Pending { fresh }, Some(admission)) = (marked, &admission) {
+        if let (MarkOutcome::Pending { fresh }, Some(admission)) = (marked, &admission) {
             admission.admitted(fresh);
         }
         self.ran(site, TrailStep::Write { readers });
@@ -1267,7 +1267,7 @@ impl Reactive {
             target: "flui.signals",
             slot = ?slot,
             readers,
-            pending = matches!(marked, Marked::Pending { .. }),
+            pending = matches!(marked, MarkOutcome::Pending { .. }),
             "signal written"
         );
     }

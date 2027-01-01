@@ -2907,7 +2907,7 @@ fn a_surface_whose_resize_panics_gets_one_retry() {
         tainted,
     };
     let stale = Some(flui_engine::executor::FrameStatus::SurfaceStale);
-    let settle = |placed: &mut super::Placed,
+    let settle = |placed: &mut super::PlacedExecutor,
                   epoch: u64,
                   settled: Option<flui_engine::executor::FrameStatus>,
                   tainted: bool,

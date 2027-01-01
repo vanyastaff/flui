@@ -350,7 +350,7 @@ fn take<T: InspectTree + ?Sized>(
 }
 
 /// What an object says of itself, owned: the part of a [`SnapshotNode`] that needs no tree.
-pub(crate) struct Described {
+pub(crate) struct ObjectDescription {
     /// Its kind's type arguments.
     pub(crate) kind_args: Vec<&'static str>,
     /// What `facts` wrote, up to its panic when it raised one, and then [`INSPECT_FAILED`] with
@@ -373,7 +373,7 @@ pub(crate) fn describe<N: Inspect + ?Sized>(
     level: Level,
     numbering: &mut Numbering,
     facts: impl FnOnce(&mut Fields<'_>),
-) -> Described {
+) -> ObjectDescription {
     let mut kind_args = Vec::new();
     object.kind_args(&mut |arg| kind_args.push(arg));
     let mut sink = OwnedSink {
@@ -397,7 +397,7 @@ pub(crate) fn describe<N: Inspect + ?Sized>(
     record_failure(&fields_failure, &mut fields);
     // Dropping the collectors discards the payloads under containment.
     drop((facts_failure, fields_failure));
-    Described {
+    ObjectDescription {
         kind_args,
         facts,
         fields,

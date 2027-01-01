@@ -351,7 +351,7 @@ impl LineMeshBuilder {
         if self.refused.is_some() {
             return None;
         }
-        let mut added = Added {
+        let mut added = LineAddition {
             before: self.points.len(),
             around: self.around,
             is_kept: false,
@@ -386,14 +386,14 @@ impl LineMeshBuilder {
 
 /// The points one line is adding. It takes them back as it drops, by a panic of the caller's
 /// iterator too, unless they are kept.
-struct Added<'lines> {
+struct LineAddition<'lines> {
     lines: &'lines mut LineMeshBuilder,
     before: usize,
     around: Option<[f32; 4]>,
     is_kept: bool,
 }
 
-impl Drop for Added<'_> {
+impl Drop for LineAddition<'_> {
     fn drop(&mut self) {
         if !self.is_kept {
             self.lines.points.truncate(self.before);

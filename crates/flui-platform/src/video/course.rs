@@ -67,7 +67,7 @@ impl Holds {
 
 /// What the engine is to be told, a seek before an order.
 #[derive(Debug, Default)]
-pub(super) struct Owed {
+pub(super) struct PendingOrders {
     pub(super) seek: Option<(SeekId, Duration, SeekTo)>,
     pub(super) order: Option<VideoOrder>,
 }
@@ -89,7 +89,7 @@ pub(super) struct Course {
     failure: Option<VideoFailure>,
     /// The last order there was.
     order: VideoOrder,
-    owed: Owed,
+    owed: PendingOrders,
     seeking: Option<Seeking>,
     /// The place asked for that no engine has shown yet.
     begins_at: Option<Duration>,
@@ -119,7 +119,7 @@ impl Course {
             has_ended: false,
             failure: None,
             order: Self::order_of(rules, wish, false, OrderId::default()),
-            owed: Owed::default(),
+            owed: PendingOrders::default(),
             seeking: None,
             begins_at: None,
             last_seek: SeekId::default(),
@@ -177,7 +177,7 @@ impl Course {
     }
 
     /// What the engine is to be told now.
-    pub(super) fn take_owed(&mut self) -> Owed {
+    pub(super) fn take_owed(&mut self) -> PendingOrders {
         std::mem::take(&mut self.owed)
     }
 
@@ -303,7 +303,7 @@ impl Course {
     pub(super) fn engine_comes(&mut self, now: Instant) -> (VideoOrder, Duration) {
         self.has_engine = true;
         self.update_order(false);
-        self.owed = Owed::default();
+        self.owed = PendingOrders::default();
         let is_live = self.facts.length == EngineFact::Is(Length::Live);
         let from = match self.begins_at {
             Some(asked) => asked,
@@ -323,7 +323,7 @@ impl Course {
         }
         self.set_position(at, now);
         self.has_engine = false;
-        self.owed = Owed::default();
+        self.owed = PendingOrders::default();
         self.holds.put(Hold::Opening, true);
         self.holds.put(Hold::Buffering, false);
     }

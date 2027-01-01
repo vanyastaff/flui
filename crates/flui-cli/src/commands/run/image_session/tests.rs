@@ -269,8 +269,8 @@ fn a_file_outside_the_library_sources_or_one_cargo_reads_is_a_dependency_change(
             .chain(
                 [fixture.root.join("dep/src/lib.rs")].map(|path| super::canonical_or_given(&path)),
             )
-            .map(|path| super::placement::Changed::Dependency { path })
-            .collect::<Vec<super::placement::Changed>>()
+            .map(|path| super::placement::NonSourceChange::Dependency { path })
+            .collect::<Vec<super::placement::NonSourceChange>>()
     };
     let mut paths = read_by_cargo.to_vec();
     paths.extend([
@@ -320,7 +320,7 @@ fn a_file_the_image_read_is_a_read_change() {
     let notes = super::canonical_or_given(&fixture.app().join("src/notes.txt"));
     assert_eq!(
         session.changes(&[notes.clone(), fixture.app().join("src/scratch.txt")]),
-        [super::placement::Changed::Read { path: notes }]
+        [super::placement::NonSourceChange::Read { path: notes }]
     );
 }
 
@@ -466,7 +466,7 @@ fn a_dylib_past_the_export_table_runs_the_static_build_until_the_dependencies_ch
         matches!(
             session.fallback,
             Some(super::Fallback {
-                why: super::Unserved::Dylib(_),
+                why: super::ImageUnavailable::Dylib(_),
                 ..
             })
         ),
@@ -723,7 +723,7 @@ fn the_cause_of_a_fallback_restart_reaches_the_report() {
         ProcessFallback, ReloadReason, RestartFailureKind, UnappliedSetting, ViewsBehind,
     };
 
-    use crate::agent::reload_outcome::Settled;
+    use crate::agent::reload_outcome::ReloadDisposition;
     use crate::commands::run::{Cause, report_reload};
 
     let edit = ReloadReason::Bodies {
@@ -744,7 +744,7 @@ fn the_cause_of_a_fallback_restart_reaches_the_report() {
     ] {
         let mut restarts = Vec::new();
         let reload = super::settled_reload(
-            Settled::RestartProcess(fallback.clone()),
+            ReloadDisposition::RestartProcess(fallback.clone()),
             Vec::new(),
             Some(edit.clone()),
             |why| {
@@ -768,7 +768,7 @@ fn the_cause_of_a_fallback_restart_reaches_the_report() {
     }
 
     let applied = super::settled_reload(
-        Settled::Applied(ReloadReply::reassembled(ViewsBehind::new())),
+        ReloadDisposition::Applied(ReloadReply::reassembled(ViewsBehind::new())),
         Vec::new(),
         Some(edit),
         |_| panic!("an applied image restarts nothing"),

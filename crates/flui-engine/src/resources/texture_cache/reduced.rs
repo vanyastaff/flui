@@ -22,7 +22,7 @@ pub(crate) fn level_sides(size: [u32; 2], level: u32) -> [u32; 2] {
 
 /// How the texels of an image are stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Stored {
+pub(crate) enum TexelStorage {
     /// `RGBA`, a byte a channel.
     Rgba8,
     /// `RGBA`, half a float a channel.
@@ -31,7 +31,7 @@ pub(crate) enum Stored {
     R8,
 }
 
-impl Stored {
+impl TexelStorage {
     pub(crate) const fn bytes(self) -> usize {
         match self {
             Self::Rgba8 => 4,
@@ -103,7 +103,7 @@ impl Span {
 /// processor does several channels at a time, and the columns of that sum once.
 pub(crate) struct Reduction<'a> {
     texels: &'a [u8],
-    stored: Stored,
+    stored: TexelStorage,
     mean: Mean,
     size: [u32; 2],
     sides: [u32; 2],
@@ -116,7 +116,7 @@ impl<'a> Reduction<'a> {
     /// Of an image of `size` texels to `sides`, no longer than its own.
     pub(crate) fn new(
         texels: &'a [u8],
-        (stored, mean): (Stored, Mean),
+        (stored, mean): (TexelStorage, Mean),
         size: [u32; 2],
         sides: [u32; 2],
     ) -> Self {
@@ -156,12 +156,12 @@ impl<'a> Reduction<'a> {
         for span in &self.columns {
             let mean = self.mean_of(span.sum(&self.rows).map(|channel| channel * share));
             match self.stored {
-                Stored::Rgba8 => band.extend(mean.map(code)),
-                Stored::Rgba16Float => band.extend(
+                TexelStorage::Rgba8 => band.extend(mean.map(code)),
+                TexelStorage::Rgba16Float => band.extend(
                     mean.map(|channel| half_float::encode(channel).to_le_bytes())
                         .as_flattened(),
                 ),
-                Stored::R8 => band.push(code(mean[0])),
+                TexelStorage::R8 => band.push(code(mean[0])),
             }
         }
     }
@@ -169,9 +169,9 @@ impl<'a> Reduction<'a> {
     /// What [`Self::add`] counts a channel of one as.
     fn whole(&self) -> f64 {
         match (self.stored, self.mean) {
-            (Stored::Rgba16Float, _) => 1.0,
-            (Stored::Rgba8, Mean::Premultiplied | Mean::Straight) => 255.0 * 255.0,
-            (Stored::Rgba8, Mean::Plain) | (Stored::R8, _) => 255.0,
+            (TexelStorage::Rgba16Float, _) => 1.0,
+            (TexelStorage::Rgba8, Mean::Premultiplied | Mean::Straight) => 255.0 * 255.0,
+            (TexelStorage::Rgba8, Mean::Plain) | (TexelStorage::R8, _) => 255.0,
         }
     }
 
@@ -190,13 +190,13 @@ impl<'a> Reduction<'a> {
         let texels = &self.texels[row * row_bytes..][..row_bytes];
         let rows = self.rows.as_mut_slice();
         match (self.stored, self.mean) {
-            (Stored::Rgba8, Mean::Plain) => {
+            (TexelStorage::Rgba8, Mean::Plain) => {
                 add_row(texels, share, rows, |texel: &[u8; 4]| texel.map(f32::from));
             }
-            (Stored::Rgba8, _) => add_row(texels, share, rows, weighed_codes),
-            (Stored::Rgba16Float, Mean::Plain) => add_row(texels, share, rows, plain_halves),
-            (Stored::Rgba16Float, _) => add_row(texels, share, rows, weighed_halves),
-            (Stored::R8, _) => add_row(texels, share, rows, |&[red]: &[u8; 1]| {
+            (TexelStorage::Rgba8, _) => add_row(texels, share, rows, weighed_codes),
+            (TexelStorage::Rgba16Float, Mean::Plain) => add_row(texels, share, rows, plain_halves),
+            (TexelStorage::Rgba16Float, _) => add_row(texels, share, rows, weighed_halves),
+            (TexelStorage::R8, _) => add_row(texels, share, rows, |&[red]: &[u8; 1]| {
                 [f32::from(red), 0.0, 0.0, 0.0]
             }),
         }
@@ -244,7 +244,12 @@ fn add_row<const BYTES: usize>(
 mod tests {
     use super::*;
 
-    fn reduced(texels: &[u8], how: (Stored, Mean), size: [u32; 2], sides: [u32; 2]) -> Vec<u8> {
+    fn reduced(
+        texels: &[u8],
+        how: (TexelStorage, Mean),
+        size: [u32; 2],
+        sides: [u32; 2],
+    ) -> Vec<u8> {
         let mut reduction = Reduction::new(texels, how, size, sides);
         let mut rows = Vec::new();
         for row in 0..sides[1] {
@@ -316,8 +321,13 @@ mod tests {
                 }
                 sum
             };
-            let premultiplied = reduced(&texels, (Stored::Rgba8, Mean::Premultiplied), size, sides);
-            let straight = reduced(&texels, (Stored::Rgba8, Mean::Straight), size, sides);
+            let premultiplied = reduced(
+                &texels,
+                (TexelStorage::Rgba8, Mean::Premultiplied),
+                size,
+                sides,
+            );
+            let straight = reduced(&texels, (TexelStorage::Rgba8, Mean::Straight), size, sides);
             for y in 0..sides[1] {
                 for x in 0..sides[0] {
                     let [red, green, blue, alpha] = mean(x, y);
@@ -345,7 +355,7 @@ mod tests {
         let count = 35;
         let opaque = [201, 17, 255, 255].repeat(count);
         for mean in [Mean::Plain, Mean::Premultiplied, Mean::Straight] {
-            let kept = reduced(&opaque, (Stored::Rgba8, mean), size, sides);
+            let kept = reduced(&opaque, (TexelStorage::Rgba8, mean), size, sides);
             assert_eq!(kept, [201, 17, 255, 255].repeat(6), "{mean:?}");
         }
         let halves = [1.5_f32, 0.25, 2.0, 0.5]
@@ -354,17 +364,22 @@ mod tests {
         for mean in [Mean::Plain, Mean::Straight] {
             let kept = reduced(
                 &halves.repeat(count),
-                (Stored::Rgba16Float, mean),
+                (TexelStorage::Rgba16Float, mean),
                 size,
                 sides,
             );
             assert_eq!(kept, halves.repeat(6), "{mean:?}");
         }
-        let kept = reduced(&[93; 35], (Stored::R8, Mean::Plain), size, sides);
+        let kept = reduced(&[93; 35], (TexelStorage::R8, Mean::Plain), size, sides);
         assert_eq!(kept, [93; 6]);
 
         let holed = [[201, 17, 255, 255], [0, 0, 0, 0]].concat().repeat(8);
-        let kept = reduced(&holed, (Stored::Rgba8, Mean::Straight), [4, 4], [2, 2]);
+        let kept = reduced(
+            &holed,
+            (TexelStorage::Rgba8, Mean::Straight),
+            [4, 4],
+            [2, 2],
+        );
         assert_eq!(kept, [201, 17, 255, 128].repeat(4));
     }
 

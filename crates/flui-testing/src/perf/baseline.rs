@@ -227,7 +227,10 @@ impl Baselines {
             self.hold_measured(small.0, small.1, small.2),
             self.hold_measured(large.0, large.1, large.2),
         ];
-        assert_flat(&Scaled::new(small, &held[0]), &Scaled::new(large, &held[1]));
+        assert_flat(
+            &ScalingSide::new(small, &held[0]),
+            &ScalingSide::new(large, &held[1]),
+        );
         held
     }
 
@@ -391,14 +394,14 @@ impl Baselines {
 /// One tree's side of a [`Baselines::hold_scaling`]: what its window did and
 /// cost.
 #[derive(Debug, Clone)]
-struct Scaled<'a> {
+struct ScalingSide<'a> {
     scenario: &'a str,
     work: Counts,
     heap: HeapCounts,
     instructions: Option<u64>,
 }
 
-impl<'a> Scaled<'a> {
+impl<'a> ScalingSide<'a> {
     fn new((scenario, work, cost): (&'a str, &[(&str, u64)], &Cost), held: &BaselineHold) -> Self {
         Self {
             scenario,
@@ -415,7 +418,7 @@ impl<'a> Scaled<'a> {
 /// Asserts that the large tree's window did and costs what the small one's
 /// does: the same work counters, the same heap counts, and, when both counted
 /// instructions, at most [`SCALING_ALLOWANCE_PERCENT`] more of them.
-fn assert_flat(small: &Scaled<'_>, large: &Scaled<'_>) {
+fn assert_flat(small: &ScalingSide<'_>, large: &ScalingSide<'_>) {
     // Every work counter is compared for equality, a name that reads as a
     // cost included: on a flat change neither tree may do more or less.
     let differing: Vec<String> = small
@@ -959,7 +962,7 @@ mod tests {
     /// instructions counted it compares the heap alone.
     #[test]
     fn a_scaling_hold_fails_a_large_tree_that_costs_more() {
-        let side = |scenario, allocations, instructions| Scaled {
+        let side = |scenario, allocations, instructions| ScalingSide {
             scenario,
             work: counts(&[("nodes_laid_out", 40)]),
             heap: HeapCounts {
@@ -987,7 +990,7 @@ mod tests {
     /// to equality as well.
     #[test]
     fn a_scaling_hold_fails_two_trees_that_did_other_work() {
-        let side = |scenario, work: &[(&str, u64)]| Scaled {
+        let side = |scenario, work: &[(&str, u64)]| ScalingSide {
             scenario,
             work: counts(work),
             heap: HeapCounts::default(),

@@ -177,13 +177,17 @@ where
 #[cfg(feature = "testing")]
 #[must_use]
 pub fn unscaled_capture(valid: Arc<AtomicBool>) -> CapturedTextSizing {
-    struct Unscaled;
-    impl NativeTextSize for Unscaled {
+    struct UnscaledTextSize;
+    impl NativeTextSize for UnscaledTextSize {
         fn query(&self, request: TextSizeRequest) -> Result<TextSize, TextSizingCaptureError> {
             Ok(request.size)
         }
     }
-    CapturedTextSizing::new(Arc::new(Unscaled), valid, std::thread::current().id())
+    CapturedTextSizing::new(
+        Arc::new(UnscaledTextSize),
+        valid,
+        std::thread::current().id(),
+    )
 }
 
 #[cfg(test)]

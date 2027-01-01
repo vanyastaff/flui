@@ -369,19 +369,19 @@ impl std::fmt::Debug for LoadServices {
 }
 
 /// The bytes of one source, read on the IO lane.
-type Fetch = Pin<Box<dyn Future<Output = Result<Encoded>> + Send>>;
+type Fetch = Pin<Box<dyn Future<Output = Result<EncodedSource>> + Send>>;
 
 /// The encoded bytes a load decodes: read for it, or shared with the source
 /// that holds them, so bytes in memory are never copied to be decoded.
 /// Cloning shares them, so an entry keeps the bytes its upgrade decodes
 /// without a copy.
 #[derive(Clone)]
-enum Encoded {
+enum EncodedSource {
     Read(Arc<Vec<u8>>),
     Held(Arc<[u8]>),
 }
 
-impl Encoded {
+impl EncodedSource {
     /// Bytes read from a source, their allocation shrunk to their length: the
     /// budget charges an entry's kept bytes by length, and a source may hand
     /// over a buffer with spare capacity.
@@ -405,7 +405,7 @@ struct Entry {
     decoded: DecodedImage,
     /// `None` once the decode holds the whole source, after memory pressure
     /// dropped them, and for a source in memory, whose key holds its bytes.
-    encoded: Option<Encoded>,
+    encoded: Option<EncodedSource>,
 }
 
 /// What a load needs of the entry it upgrades.
@@ -415,16 +415,16 @@ struct Upgrade {
     /// so every request the entry covered stays covered.
     floor: SizeFloor,
     /// The entry's encoded bytes, decoded without a fetch; `None` fetches.
-    encoded: Option<Encoded>,
+    encoded: Option<EncodedSource>,
 }
 
 /// A source's size in pixels and the decoded size a load keeps at least.
 type SizeFloor = Option<((u32, u32), (u32, u32))>;
 
 /// A decode and the bytes it was decoded from.
-struct Decoded {
+struct DecodeResult {
     image: DecodedImage,
-    encoded: Encoded,
+    encoded: EncodedSource,
 }
 
 /// The size in pixels of `image`.
@@ -602,7 +602,7 @@ impl State {
 
     /// Takes the encoded bytes every entry keeps: an entry below its source
     /// then fetches again to grow.
-    fn drop_encoded(&mut self, retired: &mut Vec<Encoded>) {
+    fn drop_encoded(&mut self, retired: &mut Vec<EncodedSource>) {
         for (_, entry) in &mut self.entries {
             if let Some(encoded) = entry.encoded.take() {
                 self.bytes = self.bytes.saturating_sub(encoded.as_bytes().len());
@@ -1153,7 +1153,7 @@ impl DecodedImages {
         &self,
         source: &ImageSource,
         ticket: &Arc<LoadTicket>,
-        outcome: Option<Result<Decoded>>,
+        outcome: Option<Result<DecodeResult>>,
     ) {
         let mut retired = Vec::new();
         let (pending, answer) = {
@@ -1243,11 +1243,11 @@ impl DecodedImages {
         &self,
         state: &mut State,
         key: &SourceKey,
-        decoded: Decoded,
+        decoded: DecodeResult,
         keeps_bytes: bool,
         retired: &mut Vec<Entry>,
     ) -> DecodedImage {
-        let Decoded { image, encoded } = decoded;
+        let DecodeResult { image, encoded } = decoded;
         if let Some(entry) = state.entries.get(key)
             && (entry.decoded.source_size != image.source_size
                 || !image.covers(pixel_size(&entry.decoded)))
@@ -1460,10 +1460,10 @@ impl DecodedImages {
         self: &Arc<Self>,
         source: &ImageSource,
         ticket: &Arc<LoadTicket>,
-        bytes: Encoded,
+        bytes: EncodedSource,
         lanes: &Lanes,
         floor: SizeFloor,
-    ) -> Option<Result<Decoded>> {
+    ) -> Option<Result<DecodeResult>> {
         if ticket.is_cancelled() {
             return None;
         }
@@ -1493,7 +1493,7 @@ impl DecodedImages {
                 .map_err(ImageLoadErrorKind::Decode)
             });
             Some(match decoded {
-                Some(decoded) => decoded.map(|image| Decoded {
+                Some(decoded) => decoded.map(|image| DecodeResult {
                     image,
                     encoded: bytes,
                 }),
@@ -1556,22 +1556,22 @@ fn fetch(source: &ImageSource) -> Fetch {
                 bundle
                     .load(&key, MAX_ENCODED_IMAGE_BYTES)
                     .await
-                    .map(Encoded::read)
+                    .map(EncodedSource::read)
                     .map_err(ImageLoadErrorKind::from_asset)
             })
         }
         (SourceKey::Network { url, .. }, Reader::Http(http, keep)) => {
             let read = fetch_over_http(Arc::clone(url), http.clone(), *keep);
-            Box::pin(async move { read.await.map(Encoded::read) })
+            Box::pin(async move { read.await.map(EncodedSource::read) })
         }
         (SourceKey::Memory(image), Reader::Local) => {
-            Box::pin(std::future::ready(Ok(Encoded::Held(image.shared()))))
+            Box::pin(std::future::ready(Ok(EncodedSource::Held(image.shared()))))
         }
         (SourceKey::File(path), Reader::Local) => {
             let read = read_bounded(path.to_path_buf(), MAX_ENCODED_IMAGE_BYTES);
             Box::pin(async move {
                 read.await
-                    .map(Encoded::read)
+                    .map(EncodedSource::read)
                     .map_err(ImageLoadErrorKind::from_file)
             })
         }
@@ -1609,7 +1609,7 @@ async fn fetch_over_http(url: Arc<str>, http: Http, keep: Keep) -> Result<Vec<u8
 /// fails this load with [`ImageLoadErrorKind::Panicked`] instead of
 /// unwinding through the lane or the request that polls it. The fetch is
 /// dropped, under containment too, as soon as it ends.
-fn contained(fetch: Fetch) -> impl Future<Output = Result<Encoded>> {
+fn contained(fetch: Fetch) -> impl Future<Output = Result<EncodedSource>> {
     let mut fetch = Some(fetch);
     std::future::poll_fn(move |ctx| {
         let running = fetch
@@ -1663,7 +1663,7 @@ struct Completion {
 
 impl Completion {
     /// Hands `outcome` to the load's waiters; `None` closes them.
-    fn settle(mut self, outcome: Option<Result<Decoded>>) {
+    fn settle(mut self, outcome: Option<Result<DecodeResult>>) {
         self.settled = true;
         self.images.complete(&self.source, &self.ticket, outcome);
     }

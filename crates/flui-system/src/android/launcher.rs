@@ -25,7 +25,7 @@ use std::path::Path;
 use flui_platform::launch::{LaunchError, LaunchResult, LauncherCapability, runs_when_opened};
 use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
 
-use super::opened::Held;
+use super::opened::PathContents;
 use super::{StartAnswer, TOO_MANY_OFFERED, UNNAMED_FAILURE};
 use crate::off_owner::NotRun;
 
@@ -60,14 +60,14 @@ pub(crate) fn installs_when_viewed(name: &Path) -> bool {
 /// [`LaunchError::NotADocument`] for anything but a regular file, and for
 /// one whose final name runs or installs when opened; `NotOnThisPlatform`
 /// for a folder, which no Android activity opens at a path.
-pub(crate) fn judge(held: Held, final_name: &Path) -> Result<(), LaunchError> {
+pub(crate) fn judge(held: PathContents, final_name: &Path) -> Result<(), LaunchError> {
     match held {
-        Held::Folder => Err(not_on_android()),
-        Held::Other | Held::Unlinked => Err(LaunchError::NotADocument),
-        Held::File if runs_when_opened(final_name) || installs_when_viewed(final_name) => {
+        PathContents::Folder => Err(not_on_android()),
+        PathContents::Other | PathContents::Unlinked => Err(LaunchError::NotADocument),
+        PathContents::File if runs_when_opened(final_name) || installs_when_viewed(final_name) => {
             Err(LaunchError::NotADocument)
         }
-        Held::File => Ok(()),
+        PathContents::File => Ok(()),
     }
 }
 
@@ -237,7 +237,7 @@ mod tests {
     use flui_platform::{SystemFailure, UnsupportedReason};
 
     use super::super::StartAnswer;
-    use super::{Held, installs_when_viewed, judge, not_run, open_error, start_result};
+    use super::{PathContents, installs_when_viewed, judge, not_run, open_error, start_result};
     use crate::off_owner::NotRun;
 
     fn refused(error: &LaunchError) -> Option<UnsupportedReason> {
@@ -249,38 +249,50 @@ mod tests {
     #[test]
     fn only_a_regular_file_that_neither_runs_nor_installs_is_a_document() {
         for (held, name, expected) in [
-            (Held::File, "/data/user/0/app/files/report.pdf", Ok(())),
-            (Held::File, "/data/user/0/app/files/Report.PDF", Ok(())),
-            (Held::File, "/data/user/0/app/files/no-extension", Ok(())),
             (
-                Held::File,
+                PathContents::File,
+                "/data/user/0/app/files/report.pdf",
+                Ok(()),
+            ),
+            (
+                PathContents::File,
+                "/data/user/0/app/files/Report.PDF",
+                Ok(()),
+            ),
+            (
+                PathContents::File,
+                "/data/user/0/app/files/no-extension",
+                Ok(()),
+            ),
+            (
+                PathContents::File,
                 "/data/user/0/app/files/setup.apk",
                 Err(LaunchError::NotADocument),
             ),
             (
-                Held::File,
+                PathContents::File,
                 "/data/user/0/app/files/Bundle.XAPK",
                 Err(LaunchError::NotADocument),
             ),
             (
-                Held::File,
+                PathContents::File,
                 "/data/user/0/app/files/run.py",
                 Err(LaunchError::NotADocument),
             ),
             (
-                Held::Other,
+                PathContents::Other,
                 "/data/user/0/app/files/pipe.pdf",
                 Err(LaunchError::NotADocument),
             ),
             (
-                Held::Unlinked,
+                PathContents::Unlinked,
                 "/data/user/0/app/files/run.py (deleted)",
                 Err(LaunchError::NotADocument),
             ),
         ] {
             assert_eq!(judge(held, Path::new(name)), expected, "{held:?} {name}");
         }
-        let folder = judge(Held::Folder, Path::new("/data/user/0/app/files"))
+        let folder = judge(PathContents::Folder, Path::new("/data/user/0/app/files"))
             .expect_err("no activity opens a folder at a path");
         assert_eq!(refused(&folder), Some(UnsupportedReason::NotOnThisPlatform));
         assert!(installs_when_viewed(Path::new("a.apks")));

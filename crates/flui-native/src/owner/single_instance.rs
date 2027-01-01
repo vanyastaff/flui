@@ -22,7 +22,7 @@ pub(crate) use inbox::hand_on_forwarded;
 #[cfg(all(any(linux_host, windows), feature = "single-instance"))]
 pub(crate) use inbox::{HOLD, Inbox, OwnerWake};
 #[cfg(all(linux_host, feature = "single-instance"))]
-pub(crate) use inbox::{Posted, Refused};
+pub(crate) use inbox::{LaunchRefusal, PostedLaunch};
 
 #[cfg(any(all(windows, feature = "single-instance"), test))]
 pub(crate) mod frame;
@@ -69,14 +69,14 @@ mod inbox {
 
     /// Why a launch was refused when it was posted.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(crate) enum Refused {
+    pub(crate) enum LaunchRefusal {
         /// [`MAX_WAITING`] launches wait already.
         Full,
         /// The owner's loop has ended.
         Ending,
     }
 
-    impl Refused {
+    impl LaunchRefusal {
         /// The refusal as the launching process hears it.
         pub(crate) const fn reason(self) -> &'static str {
             match self {
@@ -92,7 +92,7 @@ mod inbox {
     /// What the caller of [`Inbox::post`] waits on: the owner's claim of
     /// the launch, which carries the owner's answer to come, and when the
     /// launch reached the instance, from which its hold is measured.
-    pub(crate) struct Posted {
+    pub(crate) struct PostedLaunch {
         claimed: oneshot::Receiver<oneshot::Receiver<RefusedLinks>>,
         reached: Instant,
     }
@@ -216,11 +216,15 @@ mod inbox {
         ///
         /// # Errors
         ///
-        /// [`Refused::Full`] past [`MAX_WAITING`], [`Refused::Ending`] once
+        /// [`LaunchRefusal::Full`] past [`MAX_WAITING`], [`LaunchRefusal::Ending`] once
         /// the owner's loop has ended: the launching process hears the
         /// refusal and runs as an instance of its own, so the launch is not
         /// lost.
-        pub(crate) fn post(&self, launch: T, reached: Instant) -> Result<Posted, Refused> {
+        pub(crate) fn post(
+            &self,
+            launch: T,
+            reached: Instant,
+        ) -> Result<PostedLaunch, LaunchRefusal> {
             let (claim, claimed) = oneshot::channel();
             let refused = {
                 let mut queue = self.queue.lock();
@@ -236,10 +240,10 @@ mod inbox {
             if let Some(refused) = refused {
                 drop(refused);
                 tracing::warn!("the owner is not taking forwarded launches; one is refused");
-                return Err(Refused::Full);
+                return Err(LaunchRefusal::Full);
             }
             if self.wake() {
-                return Ok(Posted { claimed, reached });
+                return Ok(PostedLaunch { claimed, reached });
             }
             // The owner's loop ended: what waits is never taken, and each
             // waiting caller hears it as its sender drops.
@@ -248,7 +252,7 @@ mod inbox {
                 launches = dropped,
                 "the running instance is ending; its waiting launches are refused"
             );
-            Err(Refused::Ending)
+            Err(LaunchRefusal::Ending)
         }
 
         /// The oldest waiting launch, with the answer its caller now waits
@@ -306,9 +310,12 @@ mod inbox {
         ///
         /// Why the launch was refused: the owner ended before taking it, held
         /// it past the hold, or could not deliver it.
-        pub(crate) async fn answer(&self, posted: Posted) -> Result<RefusedLinks, &'static str> {
+        pub(crate) async fn answer(
+            &self,
+            posted: PostedLaunch,
+        ) -> Result<RefusedLinks, &'static str> {
             const ENDED: &str = "the running instance ended before it took the launch";
-            let Posted {
+            let PostedLaunch {
                 mut claimed,
                 reached,
             } = posted;
@@ -389,7 +396,7 @@ mod inbox {
 
         use crate::RefusedLinks;
 
-        use super::{Delivery, Inbox, MAX_WAITING, OwnerWake, Posted, Refused};
+        use super::{Delivery, Inbox, LaunchRefusal, MAX_WAITING, OwnerWake, PostedLaunch};
 
         /// A runtime whose timer measures an inbox's hold.
         fn timers() -> tokio::runtime::Runtime {
@@ -419,12 +426,12 @@ mod inbox {
         fn launches_waiting_for_the_owner_are_bounded() {
             let runtime = timers();
             let inbox = Inbox::new(Duration::from_secs(15), runtime.handle().clone());
-            let posted: Vec<Posted> = (0..MAX_WAITING)
+            let posted: Vec<PostedLaunch> = (0..MAX_WAITING)
                 .map(|at| inbox.post(at, Instant::now()).expect("room to wait"))
                 .collect();
             assert_eq!(
                 inbox.post(MAX_WAITING, Instant::now()).err(),
-                Some(Refused::Full),
+                Some(LaunchRefusal::Full),
                 "past the bound"
             );
             let taken: Vec<(usize, Delivery)> = std::iter::from_fn(|| inbox.take_next()).collect();
@@ -596,7 +603,10 @@ mod inbox {
             assert_eq!(owner.wakes.load(Ordering::SeqCst), 2, "woken for the next");
 
             owner.ended.store(true, Ordering::SeqCst);
-            assert_eq!(inbox.post(3, Instant::now()).err(), Some(Refused::Ending));
+            assert_eq!(
+                inbox.post(3, Instant::now()).err(),
+                Some(LaunchRefusal::Ending)
+            );
             assert_eq!(
                 inbox.waiting(),
                 0,

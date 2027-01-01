@@ -10,7 +10,7 @@ use std::sync::{
 use flui_foundation::{FrameEpoch, GpuPassTime};
 
 #[cfg(feature = "testing")]
-use super::{ENTRY_BYTES, PASS_PAIRS, Stamped};
+use super::{ENTRY_BYTES, PASS_PAIRS, TimestampedFrame};
 use super::{
     MAP_DONE, MAP_DROPPED, MAP_FAILED, MAP_PENDING, MapCallbackGuard, RING, Use, duration_of,
     kept_pair,
@@ -94,8 +94,8 @@ fn resolved(passes: &[(u64, u64)]) -> [u8; ENTRY_BYTES as usize] {
 }
 
 #[cfg(feature = "testing")]
-fn stamped(epoch: u64, generation: u64, passes: u32) -> Stamped {
-    Stamped {
+fn stamped(epoch: u64, generation: u64, passes: u32) -> TimestampedFrame {
+    TimestampedFrame {
         epoch: FrameEpoch::from_raw(epoch),
         generation,
         passes,
@@ -114,7 +114,7 @@ fn stamped(epoch: u64, generation: u64, passes: u32) -> Stamped {
 #[test]
 fn a_pass_without_a_time_leaves_the_list_incomplete() {
     let submitted_at = web_time::Instant::now();
-    let list = |stamped: Stamped, passes: &[(&'static str, u64, u64)]| {
+    let list = |stamped: TimestampedFrame, passes: &[(&'static str, u64, u64)]| {
         super::pass_times(stamped, submitted_at, passes.iter().copied(), 1.0)
     };
     let labels = |times: &flui_foundation::GpuPassTimes| -> Vec<&'static str> {
@@ -132,7 +132,7 @@ fn a_pass_without_a_time_leaves_the_list_incomplete() {
     assert!(!unstamped.is_complete);
     assert_eq!(labels(&unstamped), ["first"]);
 
-    let crowded = Stamped {
+    let crowded = TimestampedFrame {
         overflowed: true,
         ..stamped(3, 0, 1)
     };
@@ -318,7 +318,7 @@ fn a_stamp_left_by_an_earlier_frame_is_not_this_frames() {
 
     // A faulted frame publishes nothing, and its stamps are still the ones
     // the next frame is told from.
-    let faulted = Stamped {
+    let faulted = TimestampedFrame {
         faulted: true,
         ..stamped(1, 0, 1)
     };
@@ -380,7 +380,7 @@ fn an_entry_forgets_stamps_that_nobody_read() {
     }
     for (offered, known) in [(true, 0), (false, every)] {
         ring.entries[0].last = super::LastStamps::unwritten();
-        ring.entries[0].in_use = Use::Encoded(Stamped {
+        ring.entries[0].in_use = Use::Encoded(TimestampedFrame {
             offered,
             ..stamped(1, 0, 1)
         });

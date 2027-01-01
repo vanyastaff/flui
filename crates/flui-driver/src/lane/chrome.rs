@@ -48,9 +48,9 @@ use flui_protocol::session::{Isolation, Placement};
 use serde_json::{Value, json};
 
 use self::devices::{Command, Devices, Release};
-use self::devtools::{COMMAND_TIMEOUT, Failure, PageLines, Posted, Session, returned};
+use self::devtools::{COMMAND_TIMEOUT, Failure, PageLines, PendingCommand, Session, returned};
 use self::page::PageServer;
-use crate::browser::{self, Started};
+use crate::browser::{self, StartingBrowser};
 use crate::coordinates::WindowGeometry;
 
 use crate::error::{Error, Result};
@@ -209,7 +209,7 @@ impl ChromeLane {
             }
             for (method, posted) in posted {
                 posted
-                    .and_then(Posted::answer)
+                    .and_then(PendingCommand::answer)
                     .map_err(|failure| (failure, method))?;
             }
         }
@@ -232,7 +232,7 @@ impl ChromeLane {
                 })
                 .collect();
             for (release, posted) in batch.iter().zip(posted) {
-                match posted.and_then(Posted::answer) {
+                match posted.and_then(PendingCommand::answer) {
                     Ok(_) => self.devices.let_go(release),
                     Err(Failure::Refused(_)) if release.is_refused_when_idle() => {
                         self.devices.let_go(release);
@@ -446,7 +446,7 @@ pub(crate) fn launch(
     let chrome = browser::installed().ok_or_else(|| {
         unavailable("no Chrome on this host; set FLUI_CHROME to its executable".to_owned())
     })?;
-    let Started {
+    let StartingBrowser {
         browser,
         commands,
         messages,

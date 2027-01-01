@@ -402,7 +402,7 @@ fn a_state_that_changes_the_padding_rebuilds_the_button() {
 /// -                discard_payload(payload);
 /// -            }
 /// -            rebuild();
-/// -            return Followed::Resolved;
+/// -            return ListenerOutcome::Resolved;
 /// -        };
 /// +        let (resolved, settled) = self.resolve_current(controller);
 /// ```

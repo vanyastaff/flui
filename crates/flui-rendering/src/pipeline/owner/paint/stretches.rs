@@ -28,7 +28,7 @@ use flui_foundation::{PagedSlab, RenderId, SlotSet};
 use rustc_hash::FxHashMap;
 
 use super::super::eviction::evict_records;
-use super::reach::{Cull, Reach, Walked};
+use super::reach::{Cull, Reach, WalkReport};
 use super::{AnchorFrame, PaintSite};
 
 /// A place in what a paint makes of a boundary: how much of each of its lists stands before it.
@@ -212,7 +212,7 @@ pub(super) struct Stretch {
     pub(super) start: Place,
     pub(super) len: Place,
     /// What the walk learned of the child.
-    pub(super) walked: Walked,
+    pub(super) walked: WalkReport,
     /// The paint that put it where it is, by a walk of the child or a copy.
     pub(super) left_by: PaintSerial,
     /// The paint that last walked the child, which put the stretches inside it where they are.
@@ -221,7 +221,7 @@ pub(super) struct Stretch {
 
 /// A [`Stretch`] as kept.
 #[derive(Clone, Copy, Debug)]
-struct Kept {
+struct KeptStretch {
     stretch: Stretch,
     /// The origin of its spot.
     origin: Offset,
@@ -231,7 +231,7 @@ struct Kept {
 }
 
 // One for each child in a content that has siblings there or a space of its own.
-const _: () = assert!(size_of::<Kept>() == 168);
+const _: () = assert!(size_of::<KeptStretch>() == 168);
 
 /// Fewer stretches than these are not worth a search for the ones out of use.
 const FEWEST_DROPPED: usize = 64;
@@ -246,7 +246,7 @@ const FEWEST_DROPPED: usize = 64;
 #[derive(Debug, Default)]
 pub(super) struct Stretches {
     at: FxHashMap<RenderId, u32>,
-    kept: PagedSlab<Kept>,
+    kept: PagedSlab<KeptStretch>,
     /// What the spots of the stretches share, each with the number of stretches that name it.
     surroundings: PagedSlab<(Surroundings, u32)>,
     /// The surroundings of the stretch kept last, which the next one mostly has too.
@@ -286,13 +286,13 @@ impl Stretches {
         Some((before, stretch, spot))
     }
 
-    fn of(&self, child: RenderId) -> Option<&Kept> {
+    fn of(&self, child: RenderId) -> Option<&KeptStretch> {
         self.at.get(&child).map(|&at| &self.kept[at as usize])
     }
 
     /// Keeps `stretch` of `child`, painted at `spot`, in place of the one before.
     pub(super) fn keep(&mut self, child: RenderId, stretch: Stretch, spot: Spot) {
-        let kept = Kept {
+        let kept = KeptStretch {
             stretch,
             origin: spot.origin,
             surroundings: Some(self.share(spot.surroundings)),

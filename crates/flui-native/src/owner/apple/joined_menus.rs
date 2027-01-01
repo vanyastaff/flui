@@ -13,7 +13,7 @@ use flui_platform::menu::{
 };
 
 use super::key_route::Chord;
-use super::standard_menus::{Beside, Column, Named, Row};
+use super::standard_menus::{Beside, Column, MenuRole, Row};
 
 /// One row of a menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,7 +107,7 @@ impl BarOwner {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct JoinedColumn {
     pub(crate) title: Arc<str>,
-    pub(crate) named: Option<Named>,
+    pub(crate) named: Option<MenuRole>,
     pub(crate) rows: Vec<JoinedRow>,
 }
 

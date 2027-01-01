@@ -35,7 +35,7 @@ use std::ops::Deref;
 #[cfg_attr(feature = "serde", derive(serde::Serialize), serde(transparent))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema), schemars(inline))]
 pub struct Preorder<T> {
-    nodes: Vec<Placed<T>>,
+    nodes: Vec<PlacedNode<T>>,
 }
 
 /// A node and where it stands in its tree.
@@ -43,7 +43,7 @@ pub struct Preorder<T> {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(rename = "{T}InTree"))]
-struct Placed<T> {
+struct PlacedNode<T> {
     /// How many levels the node is below the root of its tree, which is at 0. Its parent is the last
     /// node before it that is a level higher.
     depth: u32,
@@ -175,7 +175,7 @@ impl<'t, T> IntoIterator for &'t Preorder<T> {
 #[cfg(feature = "serde")]
 impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for Preorder<T> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let mut nodes = <Vec<Placed<T>>>::deserialize(deserializer)?;
+        let mut nodes = <Vec<PlacedNode<T>>>::deserialize(deserializer)?;
         let mut open: Vec<usize> = Vec::new();
         for at in 0..nodes.len() {
             let depth = usize::try_from(nodes[at].depth).unwrap_or(usize::MAX);
@@ -218,7 +218,7 @@ impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for Preorder<T> {
 /// ```
 #[derive(Debug, Clone)]
 pub struct PreorderWriter<T> {
-    nodes: Vec<Placed<T>>,
+    nodes: Vec<PlacedNode<T>>,
     /// The nodes the walk is inside, the innermost last.
     open: Vec<usize>,
 }
@@ -236,7 +236,7 @@ impl<T> PreorderWriter<T> {
     /// Writes `node` below the innermost open one, or as a root where none is open, and opens it.
     pub fn open(&mut self, node: T) {
         self.open.push(self.nodes.len());
-        self.nodes.push(Placed {
+        self.nodes.push(PlacedNode {
             depth: depth_of(self.open.len() - 1),
             end: 0,
             node,
@@ -255,7 +255,7 @@ impl<T> PreorderWriter<T> {
     pub fn write(&mut self, trees: Preorder<T>) {
         let (first, depth) = (self.nodes.len(), depth_of(self.open.len()));
         self.nodes
-            .extend(trees.nodes.into_iter().map(|placed| Placed {
+            .extend(trees.nodes.into_iter().map(|placed| PlacedNode {
                 depth: placed.depth.saturating_add(depth),
                 end: placed.end + first,
                 node: placed.node,
@@ -291,7 +291,7 @@ fn depth_of(levels: usize) -> u32 {
 
 /// A node in its tree: it reads as the node, and says what is around it.
 pub struct Place<'t, T> {
-    nodes: &'t [Placed<T>],
+    nodes: &'t [PlacedNode<T>],
     at: usize,
 }
 
@@ -338,7 +338,7 @@ impl<'t, T> Place<'t, T> {
         let depth = self.nodes[self.at].depth;
         let nodes = self.nodes[self.at..end]
             .iter()
-            .map(|placed| Placed {
+            .map(|placed| PlacedNode {
                 depth: placed.depth - depth,
                 end: placed.end - self.at,
                 node: placed.node.clone(),
@@ -374,7 +374,7 @@ impl<T: fmt::Debug> fmt::Debug for Place<'_, T> {
 /// Nodes one after the other in the order they are read: [`Preorder::iter`], [`Place::subtree`].
 #[derive(Debug)]
 pub struct Places<'t, T> {
-    nodes: &'t [Placed<T>],
+    nodes: &'t [PlacedNode<T>],
     next: usize,
     end: usize,
 }
@@ -407,7 +407,7 @@ impl<T> Clone for Places<'_, T> {
 /// Nodes with one parent, or the roots: [`Place::children`], [`Preorder::roots`].
 #[derive(Debug)]
 pub struct Siblings<'t, T> {
-    nodes: &'t [Placed<T>],
+    nodes: &'t [PlacedNode<T>],
     next: usize,
     end: usize,
 }

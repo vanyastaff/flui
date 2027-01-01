@@ -780,8 +780,8 @@ fn lists_that_are_whole_again_are_drawn_by_one_frame() {
 /// Red-check: hold the payload of a place that is held already and each frame is told of.
 /// ```diff
 /// src/gpu_context/poisoned.rs
-/// -            Poisoned::Again(_) => Some(unwound),
-/// +            Poisoned::Again(_) => record.left_out_panic.hold(unwound),
+/// -            PoisonOutcome::Again(_) => Some(unwound),
+/// +            PoisonOutcome::Again(_) => record.left_out_panic.hold(unwound),
 /// ```
 #[test]
 fn a_list_that_panics_in_every_version_is_reported_once() {

@@ -39,14 +39,14 @@ pub(super) trait Shrink: Clone {
 
 /// What a search for a shorter list may take.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Allowed {
+pub(super) struct ShrinkBudget {
     /// Lists run.
     pub(super) runs: u32,
     /// When no further list is begun, by the wall clock.
     pub(super) until: Option<Instant>,
 }
 
-impl From<u32> for Allowed {
+impl From<u32> for ShrinkBudget {
     fn from(runs: u32) -> Self {
         Self { runs, until: None }
     }
@@ -83,7 +83,7 @@ pub(super) struct Shrunk<T, E> {
 pub(super) fn shrink<T: Shrink, E>(
     list: Vec<T>,
     guess: Option<Vec<T>>,
-    allowed: impl Into<Allowed>,
+    allowed: impl Into<ShrinkBudget>,
     fails: impl FnMut(&[T]) -> Result<Option<Failing>, Stop<E>>,
 ) -> Shrunk<T, E> {
     let allowed = allowed.into();
@@ -120,7 +120,7 @@ struct Search<T, F> {
     /// The steps of it that did nothing, by their places.
     idle: Vec<usize>,
     /// What is still allowed.
-    left: Allowed,
+    left: ShrinkBudget,
     fails: F,
 }
 

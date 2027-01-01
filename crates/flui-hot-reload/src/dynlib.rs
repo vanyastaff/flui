@@ -128,12 +128,12 @@ pub(crate) fn file_revision(path: &Path) -> Option<std::time::SystemTime> {
 /// a rebuild with the same bytes lands under the same name and revision.
 #[derive(Debug)]
 pub(crate) struct LoadRefusal {
-    refused: Option<Refused>,
+    refused: Option<RefusedLibrary>,
     retry: std::time::Duration,
 }
 
 #[derive(Debug)]
-struct Refused {
+struct RefusedLibrary {
     path: PathBuf,
     revision: Option<std::time::SystemTime>,
     at: std::time::Instant,
@@ -192,7 +192,7 @@ impl LoadRefusal {
             Err(error) => {
                 // The refusal is recorded before the subscriber runs, so a
                 // subscriber that panics leaves this revision refused.
-                self.refused = Some(Refused {
+                self.refused = Some(RefusedLibrary {
                     path: path.to_path_buf(),
                     revision,
                     at,

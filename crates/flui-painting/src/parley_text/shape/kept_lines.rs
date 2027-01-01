@@ -5,7 +5,7 @@ use parley::Layout;
 use super::cutting::CutLine;
 use super::line_boxes::{self, LineBoxes};
 use super::shown::standing;
-use super::{Hyphenated, ParagraphLayout, Unpainted};
+use super::{Hyphenated, NoBrush, ParagraphLayout};
 use crate::parley_text::line_ends::Lines;
 
 /// What a paragraph's kept lines measure, read when they are broken and placed:
@@ -32,7 +32,7 @@ impl KeptLines {
     /// The first `count` lines of `layout`, the last of them cut as `cuts` says, which reach
     /// `reach`; a paragraph without a line stands `line_height` tall.
     pub(super) fn of(
-        layout: &Layout<Unpainted>,
+        layout: &Layout<NoBrush>,
         count: usize,
         cuts: &[CutLine],
         reach: f32,
@@ -65,7 +65,7 @@ impl KeptLines {
     /// its lines high, asked for there alone.
     pub(super) fn at_the_foot_of_the_text(
         self,
-        layout: &Layout<Unpainted>,
+        layout: &Layout<NoBrush>,
         cuts: &[CutLine],
         boxes: impl FnOnce() -> Option<LineBoxes>,
     ) -> Self {
@@ -112,7 +112,7 @@ impl KeptLines {
     /// hard breaks, and are not stretched.
     pub(super) fn justified(
         self,
-        layout: &Layout<Unpainted>,
+        layout: &Layout<NoBrush>,
         of: Hyphenated<'_>,
         cuts: &[CutLine],
     ) -> Self {

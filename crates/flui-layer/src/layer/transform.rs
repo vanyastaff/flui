@@ -43,14 +43,14 @@ enum StoredTransform {
     },
     /// General 4x4 3D or perspective matrix.
     Full {
-        held: Arc<Held>,
+        held: Arc<FullTransform>,
         motion: TransformMotion,
     },
 }
 
 /// A matrix that is not one of the plane, and what the layer holds.
 #[derive(Clone, Copy, PartialEq)]
-struct Held {
+struct FullTransform {
     matrix: Matrix4,
     extent: Option<Rect>,
 }
@@ -76,7 +76,7 @@ impl StoredTransform {
             }
         } else {
             Self::Full {
-                held: Arc::new(Held {
+                held: Arc::new(FullTransform {
                     matrix: transform,
                     extent: None,
                 }),

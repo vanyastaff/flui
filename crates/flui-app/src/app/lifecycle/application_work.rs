@@ -25,24 +25,24 @@ use super::CancellationSignal;
 /// closes it on purpose, and the loop's root reaches it at the loop's exit.
 #[derive(Debug)]
 pub(super) struct ApplicationWork {
-    shared: Arc<Shared>,
+    shared: Arc<WorkState>,
 }
 
 /// A spawner's reference to the node it spawns under.
 #[derive(Clone, Debug)]
 pub(super) struct WorkRef {
-    shared: Arc<Shared>,
+    shared: Arc<WorkState>,
 }
 
 /// A job's hold on the node, taken as the job starts and released as it
 /// returns; the node counts the job running in between.
 #[derive(Debug)]
 pub(super) struct Running {
-    shared: Arc<Shared>,
+    shared: Arc<WorkState>,
 }
 
 #[derive(Debug)]
-struct Shared {
+struct WorkState {
     /// A child of the loop's root, so the loop's exit cancels it too.
     token: CancellationToken,
     state: CrossThreadMutex<State>,
@@ -61,7 +61,7 @@ impl ApplicationWork {
     /// A node under the loop's `root`.
     pub(super) fn child_of(root: &CancellationToken) -> Self {
         Self {
-            shared: Arc::new(Shared {
+            shared: Arc::new(WorkState {
                 token: root.child_token(),
                 state: CrossThreadMutex::new(State::default()),
                 idle: CrossThreadCondvar::new(),

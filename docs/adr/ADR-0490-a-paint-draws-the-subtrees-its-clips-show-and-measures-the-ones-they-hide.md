@@ -131,7 +131,7 @@ enum Reach {
 
 A run adds the damage extent of its display list. A recorder lends a painter the canvas of a
 `RecordingCanvas` (`flui-painting`), which answers with the list whether it would be the same, moved,
-had it been started elsewhere (`Recorded::moves_with_start`). A run whose painter set the canvas
+had it been started elsewhere (`RecordedFragment::moves_with_start`). A run whose painter set the canvas
 transform outright, read where the canvas or its bounds are, read back its commands or started a
 recording of its own adds `Unbounded`, drawn or not: its ink may not move with the node, so no reach is
 kept for it. What it set or read inside a drawing it bounded does not count (§4). A clip the painter opened around the run still bounds it. No method of the `Canvas` the
@@ -258,7 +258,7 @@ differ:
   where its lines stand in no layout, or a text's shadow, which is known to cast nothing only once it
   is built (`Canvas::draw_or_measure_in_doubt`). The measure stops there, whatever clip is open, and the child is
   painted, then and in every later walk, since a paint tells of such a read too
-  (`Recorded::drawn_blind`).
+  (`RecordedFragment::drawn_blind`).
 - **The operations are replayed into the reach alone** (`FragmentReach`, which the paint walk
   shares): no run, layer or slot goes to the composer.
 - **A drawing its painter bounded is not run**, nor are the loans of text made that it would have asked for.
@@ -393,7 +393,7 @@ around it, or draws under a transform), one whose reach is past what §3 keeps. 
 repaint boundary, at a run its painter read back and at a scope the scene reads; it reads on past a
 transform, since a clip of the subtree's own around it may still bound the whole, and past a child
 only a paint bounds, since the paint then reads what was learned of the others. The walk answers a
-`Walked`, and one slot a child (`ReachCache`) keeps what of it holds for the next walk:
+`WalkReport`, and one slot a child (`ReachCache`) keeps what of it holds for the next walk:
 
 ```rust
 struct Walked {

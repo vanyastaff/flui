@@ -67,7 +67,7 @@ use jni::objects::JObject;
 use jni::{Env, jni_sig, jni_str};
 
 use crate::accessibility::bridge::BridgeShared;
-use crate::accessibility::provided_tree::{Provided, ProvidedAdapter, ProvidedTree};
+use crate::accessibility::provided_tree::{AdapterWithHandlers, ProvidedAdapter, ProvidedTree};
 use crate::android_sdk::android::content::Context;
 use crate::android_sdk::android::view::View;
 use crate::android_sdk::android::view::accessibility::{
@@ -111,7 +111,7 @@ impl NodeProvider {
 
     /// Run `f` with the adapter, or answer `None` when a call on this thread
     /// is already inside it. Java main thread.
-    fn with<R>(&self, f: impl FnOnce(&mut Provided<Adapter>) -> R) -> Option<R> {
+    fn with<R>(&self, f: impl FnOnce(&mut AdapterWithHandlers<Adapter>) -> R) -> Option<R> {
         let answer = self.tree()?.with(f);
         if answer.is_err() {
             tracing::warn!(
@@ -128,7 +128,7 @@ impl NodeProvider {
         &self,
         env: &mut Env<'_>,
         host: &JObject<'_>,
-        f: impl FnOnce(&mut Provided<Adapter>) -> (Option<QueuedEvents>, R),
+        f: impl FnOnce(&mut AdapterWithHandlers<Adapter>) -> (Option<QueuedEvents>, R),
     ) -> Option<R> {
         let (events, answer) = self.with(f)?;
         raise(env, host, events);

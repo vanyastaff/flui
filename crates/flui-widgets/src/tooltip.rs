@@ -36,7 +36,7 @@ use crate::observe::ObservedLeader;
 use crate::overlay::Overlay;
 use crate::{Container, Focus, Listener, MouseRegion, RawGestureDetector, Semantics, Text};
 pub(crate) use tip::Tips;
-use tip::{Said, Site, Tip};
+use tip::{Site, Tip, TipText};
 
 /// Draws a tip that says the words it is given.
 type TooltipLook = Rc<dyn Fn(&str, &dyn BuildContext) -> BoxedView>;
@@ -127,8 +127,8 @@ impl RawTooltip {
         self
     }
 
-    fn said(&self, ctx: &dyn BuildContext) -> Said {
-        Said {
+    fn said(&self, ctx: &dyn BuildContext) -> TipText {
+        TipText {
             message: Rc::clone(&self.message),
             look: Rc::clone(&self.look),
             // A tip needs one, and a view that shows none may stand where there is none.

@@ -62,7 +62,7 @@ pub(crate) const MAX_OWED: usize = 16;
 pub(crate) struct ClipboardExpiries {
     native: Rc<dyn NativeClipboard>,
     clock: RefCell<Rc<dyn MonotonicClock>>,
-    owed: RefCell<Vec<Owed>>,
+    owed: RefCell<Vec<PendingClear>>,
     /// How many expiring writes the handles made: a lock's clear is
     /// [`ExpiredEntry::Any`], valid only while no later one was made.
     expiring_writes: Cell<u64>,
@@ -73,7 +73,7 @@ pub(crate) struct ClipboardExpiries {
 
 /// One clear owed: what it clears, when, how many attempts missed, and where
 /// its answer settles.
-struct Owed {
+struct PendingClear {
     which: Which,
     due: Due,
     misses: u32,
@@ -165,7 +165,7 @@ impl ClipboardExpiries {
         let due = self.now() + expiry.get();
         let given_up = {
             let mut owed = self.owed.borrow_mut();
-            owed.push(Owed {
+            owed.push(PendingClear {
                 which: Which::Entry(entry),
                 due: Due::At(due),
                 misses: 0,
@@ -218,7 +218,7 @@ impl ClipboardExpiries {
             return;
         };
         let writes = self.expiring_writes.get();
-        self.ask_each(vec![Owed {
+        self.ask_each(vec![PendingClear {
             which: Which::Any { writes },
             due: Due::At(self.now()),
             misses: 0,
@@ -227,7 +227,7 @@ impl ClipboardExpiries {
     }
 
     /// The owed clears whose time `due` says has come, out of the list.
-    fn take(&self, due: impl Fn(Due) -> bool) -> Vec<Owed> {
+    fn take(&self, due: impl Fn(Due) -> bool) -> Vec<PendingClear> {
         let mut owed = self.owed.borrow_mut();
         let (taken, later) = std::mem::take(&mut *owed)
             .into_iter()
@@ -238,7 +238,7 @@ impl ClipboardExpiries {
 
     /// Ask the host for each of `owed`, every one asked though the host
     /// panics at one; the first panic resumes once all were asked.
-    fn ask_each(self: &Rc<Self>, owed: Vec<Owed>) {
+    fn ask_each(self: &Rc<Self>, owed: Vec<PendingClear>) {
         let mut first = FirstPanic::new();
         for owed in owed {
             first.contain(|| self.ask(owed));
@@ -265,8 +265,8 @@ impl ClipboardExpiries {
     /// Ask the host to clear what `owed` names if it is still there, with
     /// nothing borrowed: the host's answer may come at once. A lock's clear
     /// made stale by a later expiring write is dropped.
-    fn ask(self: &Rc<Self>, owed: Owed) {
-        let Owed {
+    fn ask(self: &Rc<Self>, owed: PendingClear) {
+        let PendingClear {
             which,
             misses,
             completions,
@@ -304,7 +304,7 @@ impl ClipboardExpiries {
         if cleared == ExpiredClear::Unseen && !self.is_stale(which) {
             // Owed until the application can see the clipboard, which no
             // time decides.
-            self.owed.borrow_mut().push(Owed {
+            self.owed.borrow_mut().push(PendingClear {
                 which,
                 due: Due::InFront,
                 misses,
@@ -333,7 +333,7 @@ impl ClipboardExpiries {
             return;
         }
         let due = self.now() + CLEAR_RETRY.delay(misses);
-        self.owed.borrow_mut().push(Owed {
+        self.owed.borrow_mut().push(PendingClear {
             which,
             due: Due::At(due),
             misses: misses + 1,

@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use parley::{Alignment, AlignmentOptions, Layout};
 
 use super::hyphen::{Hyphenated, fit_hyphens};
-use super::{ParagraphSpec, Unpainted};
+use super::{NoBrush, ParagraphSpec};
 use crate::parley_text::line_ends::lines_reach;
 use crate::parley_text::shape_cache::Shaping;
 use crate::parley_text::stable_widths::StableWidths;
@@ -59,7 +59,7 @@ pub(in crate::parley_text) fn longest_line(width: f32, above: usize) -> f32 {
 /// The shaped clusters are reused: this repeats line breaking, not shaping. Parley aligns the
 /// lines when the breaker finishes, so the alignment is set first.
 pub(super) fn break_above(
-    layout: &mut Layout<Unpainted>,
+    layout: &mut Layout<NoBrush>,
     of: Hyphenated<'_>,
     width: f32,
     above: usize,
@@ -97,7 +97,7 @@ pub(super) fn allocated(min_width: f32, box_width: f32, reach: f32, wraps: bool)
 }
 
 /// The lines a shaping broken for a box keeps.
-pub(super) struct Kept {
+pub(super) struct WrappedLines {
     pub(super) count: usize,
     /// Whether there are more.
     pub(super) dropped: bool,
@@ -109,7 +109,7 @@ pub(super) struct Kept {
     pub(super) stable_widths: StableWidths,
 }
 
-impl Kept {
+impl WrappedLines {
     /// The lines `paragraph` keeps of `shaped` in a box `width` wide: broken `at` that width or, for
     /// balanced ones, at a narrower one, as they are in a box of any of `stable_widths`.
     pub(super) fn of(

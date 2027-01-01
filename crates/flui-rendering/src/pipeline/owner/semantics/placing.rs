@@ -12,7 +12,7 @@ use super::super::subtree_arena::ensure_stack;
 use super::clips::NEGLIGIBLE;
 use super::marks::InPlace;
 use super::regions::{RegionIdentities, RegionSource, ReplacedNodes, SemanticsSource};
-use super::{Assembled, AssembledTree, BuiltSemanticsNode, SemanticsChild};
+use super::{AssembledSemantics, AssembledTree, BuiltSemanticsNode, SemanticsChild};
 
 /// Where an assembled node goes in the tree.
 #[derive(Debug, Clone, Copy, Default)]
@@ -27,7 +27,7 @@ pub(super) struct Placement {
 
 /// What placing found of the last tree in the new one.
 #[derive(Default)]
-pub(super) struct Placed {
+pub(super) struct PlacementFindings {
     /// The subtrees kept in each node in place, in the same order.
     kept_in_place: SmallVec<[Vec<SemanticsId>; 1]>,
     /// The subtrees kept in a new tree.
@@ -38,11 +38,11 @@ pub(super) struct Placed {
 ///
 /// `last` is the tree of the last pass, which still holds every node it had.
 pub(super) fn place(
-    assembled: &mut Assembled<'_>,
+    assembled: &mut AssembledSemantics<'_>,
     last: &SemanticsTree,
     regions: &RegionIdentities,
-) -> Placed {
-    let mut placed = Placed::default();
+) -> PlacementFindings {
+    let mut placed = PlacementFindings::default();
     // Where the space of each node in place lies in the window, for those placed after it: one
     // below another comes before it.
     let mut windows = FxHashMap::default();
@@ -202,8 +202,8 @@ fn identity_of(source: SemanticsSource, regions: &RegionIdentities) -> Accessibi
 /// it. Returns the nodes that left, whose handlers are the caller's to drop.
 pub(super) fn replace_tree(
     owner: &mut SemanticsOwner,
-    assembled: Assembled<'_>,
-    placed: Placed,
+    assembled: AssembledSemantics<'_>,
+    placed: PlacementFindings,
     regions: &RegionIdentities,
     hit_rects: &mut FxHashMap<RegionSource, Vec<Rect<f64>>>,
 ) -> ReplacedNodes {

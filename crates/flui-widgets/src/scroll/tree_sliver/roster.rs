@@ -26,7 +26,7 @@ use std::rc::Rc;
 use flui_foundation::IdMint;
 use flui_objects::{ItemExtentDimensions, RosterEdit, RosterId, RosterRevision, TreeRowDelegate};
 
-use super::retired::Retired;
+use super::retired::RetiredModelValues;
 
 /// How many of a roster's latest edits its log keeps. A render object that applied a revision
 /// older than the log reaches forgets every extent it was told, and finds the
@@ -187,7 +187,7 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Roster<N> {
     ///
     /// A `Clone` that panics leaves the rows as they were, and the copies made so far kept by
     /// `retired`.
-    pub(super) fn unshare(&mut self, retired: &Retired) {
+    pub(super) fn unshare(&mut self, retired: &RetiredModelValues) {
         if let Some(current) = self.current.take() {
             // The last holder of a revision drops the nodes of its index.
             retired.keep(current);
@@ -215,7 +215,7 @@ impl<N: Clone + Eq + Hash + fmt::Debug + 'static> Roster<N> {
         &mut self,
         removed: Range<usize>,
         inserted: Vec<Row<N>>,
-        retired: &Retired,
+        retired: &RetiredModelValues,
     ) -> Vec<Row<N>> {
         let edit = RosterEdit::new(removed.start, removed.len(), inserted.len());
         if edit.removed == 0 && edit.inserted == 0 {
