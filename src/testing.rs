@@ -3,22 +3,22 @@
 //! Enable `flui/testing` in a consumer's development dependency. The optional
 //! test driver is absent from ordinary application dependency graphs.
 //!
-//! [`scenario::Tester`] mounts an application as `run_app` does, on a manual
+//! [`Tester`] mounts an application as `run_app` does, on a manual
 //! clock, and drives it the way the driver and an agent do (ADR-0400):
-//! [`scenario::find`] builds the `Find`s it looks with, over the window's
+//! [`find`] builds the [`Find`]s it looks with, over the window's
 //! semantics tree, an action goes through the window's own input path, a
-//! read runs no frame, and [`scenario::Tester::expect`] waits while the
-//! application works for a [`scenario::matcher`] to hold. [`scenario::gesture`]
-//! builds multi-pointer, keyed and timed input that `Tester::perform` sends, and [`frame`]
+//! read runs no frame, and [`Tester::expect`] waits while the
+//! application works for a [`matcher`] to hold. [`gesture`]
+//! builds multi-pointer, keyed and timed input that [`Tester::perform`] sends, and [`frame`]
 //! reads the presented frame in process, through types: a render object's
 //! geometry or field, the draw commands under an element, the layer outline.
-//! A `scenario::WindowSpec` fixes the window a test mounts in, and a
+//! A [`WindowSpec`] fixes the window a test mounts in, and a
 //! [`fixture::Constrain`] written around a view lays it out under constraints
 //! other than the window's.
 //!
 //! ```
 //! use flui::prelude::*;
-//! use flui::testing::scenario::{Tester, find, matcher::exists};
+//! use flui::testing::{Tester, find, matcher::exists};
 //!
 //! let mut t = Tester::mount(Center::new().child(Text::new("Hello")));
 //! t.expect(&find::text("Hello"), exists());
@@ -27,27 +27,24 @@
 //! A test of the application itself, with its plugins, its windows and its end, attaches the same
 //! tester to an `app::AppRun`.
 //!
-//! The [`Tester`] and [`find`] at this module's root are the tester ADR-0400
-//! replaces, deprecated until their users move.
+//! The `scenario` module re-exports the same items for existing imports.
 
 pub use flui_platform::testing::{CommitBarrier, CopyHold, MemoryStorage, ReadHold, WriteHold};
 pub use flui_testing::drop_ledger::{DropLedger, DropSentinel};
-pub use flui_testing::find;
 pub use flui_testing::fixture;
 pub use flui_testing::frame;
 pub use flui_testing::host::{DestructorPanicSeen, HostClock, PaintPanicSeen};
 pub use flui_testing::perf::Cost;
 pub use flui_testing::scenario;
-pub use flui_testing::scenarios;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: the old tester stays until its users move"
-)]
-pub use flui_testing::tester::{
-    Expectation, InspectField, InspectHandle, InspectNode, InspectReading, InspectValue, Locator,
-    LogicalPoint, LogicalRect, Match, Node, Pick, Place, Preorder, Role, StateFilter, TestError,
-    TestWindow, Tester, TextMatch, Tree,
+pub use flui_testing::scenario::{
+    ActionName, Advanced, ArgumentValue, ArgumentValues, AuditRule, Checks, CommandCall,
+    Connection, DevicePixelRatio, Diagnosis, Direction, Emulated, FRAME, Find, Gesture, Headless,
+    HeldPointer, InspectLevel, InspectNode, InspectReading, InspectValue, Locator, Matcher,
+    MissingName, Motion, Observed, Pick, Role, ScriptedActivity, ScriptedAnswer, Settled,
+    SettledAt, StepCapture, Target, TestError, TestPlatform, TestReport, TestWindow, Tester,
+    TextMatch, TypeMode, Unobserved, VirtualClock, WindowSpec, find, gesture, matcher, tree,
 };
+pub use flui_testing::scenarios;
 
 /// A whole [`Application`](crate::Application) under test (ADR-0400 §1): run as
 /// `Application::run` runs it, on a platform with no display and a clock the test moves.
@@ -58,7 +55,7 @@ pub use flui_testing::tester::{
 /// use flui::Application;
 /// use flui::prelude::*;
 /// use flui::testing::app::AppRun;
-/// use flui::testing::scenario::{Tester, find, matcher::exists};
+/// use flui::testing::{Tester, find, matcher::exists};
 ///
 /// let run = AppRun::start(Application::new(), Center::new().child(Text::new("Hello")));
 /// let mut t = Tester::attach_any(run);
@@ -94,7 +91,7 @@ pub mod rendering {
 ///
 /// ```no_run
 /// use flui::prelude::*;
-/// use flui::testing::scenario::Tester;
+/// use flui::testing::Tester;
 ///
 /// let goldens = flui::testing::golden::goldens!();
 /// let mut t = Tester::mount(Center::new().child(Text::new("Hello")));
@@ -173,7 +170,7 @@ pub mod golden {
     /// ```no_run
     /// use flui::prelude::*;
     /// use flui::testing::golden;
-    /// use flui::testing::scenario::{TestWindow, Tester, WindowSpec};
+    /// use flui::testing::{TestWindow, Tester, WindowSpec};
     ///
     /// let renderer = golden::window_renderer().expect("this machine draws");
     /// let window = TestWindow::new(WindowSpec::new(160, 100)).drawn_by(renderer);

@@ -128,13 +128,11 @@ Its frame driver is `HeadlessHost`, which pumps a
   `the_runner_keeps_the_close_rules` in `flui-app` run each rule. What only one
   host can show (its clock, the window system a window plays) stays in that
   host's own tests.
-- **A phone's trip is delivered in a phone's order.** The deprecated
-  `tester::Tester::background` (the scenario tester has no phone trip yet;
-  [gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet))
+- **A phone's trip is delivered in a phone's order.** `TestPlatform::background`
   reports focus lost, execution suspended, hidden, then the session's
   `Ending` (the session-ended notice, then the documents' write) with the
   window kept open, as Android's `onPause`/`onStop` and a UIKit scene entering
-  the background do (ADR-0350 §2); `Tester::foreground` reports shown, running,
+  the background do (ADR-0350 §2); `TestPlatform::foreground` reports shown, running,
   focused. Only a window that names Android or iOS takes the trip, once
   before each return, so a test reaches no state a phone does not
   (`TestError::NotAPhone`, `InBackground`, `InForeground`); the session end's
@@ -222,37 +220,12 @@ Its frame driver is `HeadlessHost`, which pumps a
   `flui-runtime` is not an embedder API, and a public path to `UiRuntime` here
   would open the UI runtime's frame entry points (ADR-0083 §2) to every crate
   that tests with this one.
-- **An application's test goes through the agent.** `tester::Tester` (`src/tester.rs`,
-  deprecated for `scenario::Tester` below)
-  holds a `HeadlessHost`, its window's `AgentWindow` and its driver `WindowLease`, and
-  nothing else: it finds with `element.locate`, checks with
-  `element.actionability` and delivers input with `input.inject`, so it
-  hit-tests and walks no tree itself and proves what the driver would. The
-  one exception is `Tester::draw_commands`, which reads the scene the
-  headless host received, because the agent's protocol carries no drawing;
-  it locates through the agent and selects the picture layers whose render
-  object `inspect.render_tree` lists under the element. A node an inspection cut
-  is inspected a level deep and each child it did not list read from there,
-  and the read starts again when a frame submits a scene between those
-  reads, unless two in a row find the same render objects. It refuses a
-  render object with more children than one inspection lists rather than
-  return part of its drawing
-  (`draw_commands_read_one_element_and_none_of_its_sibling`,
-  `draw_commands_read_a_subtree_past_one_inspection_whole`,
-  `draw_commands_refuse_a_render_object_with_more_children_than_one_inspection`).
-  Each read first runs the frames due now at zero duration, so its answer comes
-  from the tree that work committed. An expectation pumps a frame only while
-  `time_to_next_frame` is zero (a scheduled frame or pending work); with
-  nothing due now the application is idle and the expectation fails at once,
-  so a timer of the application, however close, never elapses inside an
-  expectation. Tests: `an_expectation_does_not_fire_a_timer_due_within_a_frame`,
-  `an_expectation_does_not_pass_on_the_tree_a_ready_completion_replaced`.
-  `flui::testing` re-exports `scenario`, the deprecated `Tester` and
-  `find`, the protocol's locator and node types and `rendering`, and none of
-  this crate's other harnesses.
 - **A test is one `Tester` over a connection.** `scenario::Tester<C>`
   (`src/scenario/`, ADR-0400) holds no host: each verb aimed through the agent is a protocol
   method sent through `Connection::call`, and the connection sets the depth.
+  `flui::testing` re-exports `scenario`'s public API at its root (and keeps `scenario`
+  re-exported), the protocol's locator and node types, and `rendering`, and none of
+  this crate's other harnesses.
   `Headless` (`Headless<Observed>`) is the in-process connection: a `HeadlessHost` with its agent,
   the window's `AgentWindow` and its driver `WindowLease`. A call is answered by an
   owner turn (`HeadlessHost::owner_turn`, `UiRuntime::drain_owner_inbox` and

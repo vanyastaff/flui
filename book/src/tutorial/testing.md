@@ -63,8 +63,8 @@ hidden above it:
 #         ))
 #     }
 # }
-use flui::testing::scenario::matcher::{exists, value};
-use flui::testing::scenario::{TestWindow, Tester, WindowSpec, find};
+use flui::testing::matcher::{exists, value};
+use flui::testing::{TestWindow, Tester, WindowSpec, find};
 
 // In an application this is the body of a `#[test] fn adds_a_note()`.
 let mut t = Tester::mount_in(NotesScreen, TestWindow::new(WindowSpec::new(360, 640)));

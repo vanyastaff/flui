@@ -9,7 +9,7 @@ This page documents the test, lint, format, and benchmark commands enforced for 
 An application can use the framework's test support without depending on its
 implementation crates. Add `features = ["testing"]` to the `flui` entry in
 `[dev-dependencies]`, using the same source/version as the normal dependency.
-Write the test with `flui::testing::scenario::{Tester, find, matcher}` (ADR-0400):
+Write the test with `flui::testing::{Tester, find, matcher}` (ADR-0400):
 `Tester::mount` mounts the view as `run_app` does, `find` builds the `Find`s over the `Locator`s
 the driver and an agent use (`Find<One>` for a verb aimed at one element, `Find<Many>` for a
 count), a read is a turn that runs no frame, an act goes through the window's own input path and
@@ -20,11 +20,11 @@ nothing was left behind, unless a failure is already on its way to the caller. I
 `Tester::frame` reads the frame through types (`flui::testing::frame`: a render object's geometry
 or a field it copies out at an element, the element's draw commands, the layer outline), which a
 scenario over another connection does not compile with; `Tester::perform` plays a
-`scenario::gesture::Gesture` (several pointers, keys, a press held for a stated time, a `Wheel`
+`gesture::Gesture` (several pointers, keys, a press held for a stated time, a `Wheel`
 that names each scroll's precision and phase, a `Trackpad`'s pinch, rotation and pan;
 `gesture::tap_at` is a tap at a point no element names) on the window's own input path,
 through the agent, whose driver lease keeps what the gesture leaves held for the next step, and a
-`scenario::HeldPointer` holds one contact across steps (`press`, `move_to`, `sweep`, `flick`,
+`HeldPointer` holds one contact across steps (`press`, `move_to`, `sweep`, `flick`,
 `release`, `cancel`) for an assertion between a press and its release; and
 `Tester::mount_unobserved` mounts with no agent, for a perf scenario that `Tester::measure`s its
 frames, where `perform` plays the gesture as host input and refuses one
@@ -39,10 +39,10 @@ shown by the rules of `audit.screen` it names: a finding, or a rule that did not
 smallest scale that shows it, or with none where a smaller one was not judged whole, and `Tester::emulate` shows the window as for a user with larger text, a dark
 appearance, less motion or high contrast (ADR-0605).
 `Tester::mount_in` takes a
-`TestWindow` built to a `scenario::WindowSpec` (size, scale, platform convention, safe area;
+`TestWindow` built to a `WindowSpec` (size, scale, platform convention, safe area;
 `WindowSpec::phone()` and `desktop()` are documented screens), and a view laid out under other
 constraints than the window's is written inside a `flui::testing::fixture::Constrain`. A
-scenario meant for every target is a function generic over `scenario::Connection`, and
+scenario meant for every target is a function generic over `Connection`, and
 `flui::testing::scenarios! { root: counter, window: WindowSpec::phone(), [increments] }` lists
 such scenarios once: a headless `#[test]` of each, named after it, and an `each` that visits them
 over another connection, a running application's among them:
@@ -50,9 +50,6 @@ over another connection, a running application's among them:
 that is not the spec's (`TestError::WindowMismatch`), and its `finish` checks what that connection
 can check, on a device the release of held input alone. `flui-driver`'s own list
 (`crates/flui-driver/tests/device.rs`) runs headless, in the app's window and through the X server.
-The
-`flui::testing::{Tester, find}` at the module's root are the tester this replaces, deprecated
-until their users move ([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
 `flui::testing::rendering::{RenderTester,
 BoxQueryRun}` tests a render object of one's own. The framework's own harnesses
 (`flui_testing::widgets::lay_out`, `HeadlessHost`, gesture replay and the
@@ -81,7 +78,7 @@ the same bug found by a whole-demo snapshot names a demo.
 | **Frame** | A **whole headless frame** on a virtual clock: build → layout → paint → composite, gestures, animation, async tasks | `flui_testing::host::HeadlessHost` | dev-dependency |
 | Runtime | A `UiRuntime`'s own frame transaction, multi-presentation routing and failure containment, submitting to a scripted sink | `flui_runtime::ui_runtime::UiRuntime::for_test` with `flui_runtime::testing::ScriptedSink` and the window double `flui_platform::testing::MockWindow`; what no public path answers, `UiRuntime::probe` (the UI runtime tests live in `crates/flui-runtime/src/ui_runtime/`) | `flui-runtime/testing` |
 | Owner | The order of accepted work, and what the owner asks of its host: frames, closes, the end of a turn, the installation of a window | `flui_runtime::owner::OwnerHost` with `flui_runtime::testing::ScriptedHost`, which records each call and runs the closure given for it; a window is installed with `ScriptedHost::install`. No test writes its own `OwnerEffects` (ADR-0635) | `flui-runtime/testing` |
-| **Widget** | A mounted widget tree read by render-object type, with input aimed through the window's agent, every frame the UI runtime's own `UiRuntime::pump` on a manual clock | `flui_testing::scenario::Tester` (`flui::testing::scenario`); `flui_testing::widgets::{lay_out, LaidOut}` and `flui_testing::host::HeadlessHost` only for a case the tester cannot reach yet ([gaps](gaps.md#accepted-adr-sections-not-built-yet)) | dev-dependency |
+| **Widget** | A mounted widget tree read by render-object type, with input aimed through the window's agent, every frame the UI runtime's own `UiRuntime::pump` on a manual clock | `flui_testing::scenario::Tester` (`flui::testing::Tester`); `flui_testing::widgets::{lay_out, LaidOut}` and `flui_testing::host::HeadlessHost` only for a case the tester cannot reach yet ([gaps](gaps.md#accepted-adr-sections-not-built-yet)) | dev-dependency |
 | **Application** | A whole `Application` with its plugins, windows, links and end, through the desktop runner on the headless platform and a virtual clock | `flui_app::testing::AppRun` (`flui::testing::app::AppRun`) under `scenario::Tester::attach_any` | `flui-app/testing` |
 | Seam records | A frame as the record of each seam, the seam two frames part at, and the frame a reassemble computes whole compared with the settled one (ADR-0406) | `flui_testing::frame::{FrameCapture, Seam}` (`write` and `try_read` for a directory), `Tester::recompute`; a stale view or render object to plant: `flui_view::testing::stale`, `flui_rendering::testing::stale` | dev-dependency |
 | Accessibility | The assembled semantics tree, queried by role | `flui_testing::a11y::{A11yTree, A11yQuery}` | dev-dependency |
@@ -101,8 +98,7 @@ Two structural rules hold across the stack:
   replaces `lay_out`, `LaidOut`, `Harness` and a public `HeadlessHost` with it: they carry no
   `#[deprecated]` yet, since the tester cannot reach every case they do, and a test stays on
   them only for such a case, which [gaps](gaps.md#accepted-adr-sections-not-built-yet) lists
-  (`LaidOut`'s render-type finders and `pump_report`, and the older `tester::Tester`, are
-  deprecated).
+  (`LaidOut`'s render-type finders and `pump_report` are deprecated).
   A crate below it exposes its own kit behind a
   feature named `testing`, never `test-support` or `test-utils`.
 - **A test's frames are the UI runtime's.** A tree mounts through `Tester::mount` (or, for a case
@@ -2043,7 +2039,7 @@ line, with no layer above it mounted, from the records of the seams that layer r
 (or a human, working the same way) can discover the public API, build a UI, inspect it two ways,
 drive an interaction through it, and assert the result, using only `flui::…`, the surface a
 consumer of the published crate has. It is `flui`'s own `tests/`, not `flui-testing`'s, for that
-reason. Every step runs on `flui::testing::scenario::Tester`; the render-tree reads of steps 2
+reason. Every step runs on `flui::testing::Tester`; the render-tree reads of steps 2
 and 5, in its `render_tree` module, are `Tester::frame`'s typed reads, which exist in process
 only; over a connection the agent's `inspect.render_tree` lists the same tree.
 
@@ -2053,7 +2049,7 @@ Material in place of its `RawButton`.
 
 | Step | What it does | API |
 |------|--------------|-----|
-| 1. Mount | Mount the tree as `run_app` does | `scenario::Tester::mount` |
+| 1. Mount | Mount the tree as `run_app` does | `Tester::mount` |
 | 2. Inspect structure | Read the render tree, check a known node is there | `Tester::frame` and `Frame::render_all::<Mounted<RenderPhysicalModel>>`, the agent's `inspect.render_tree` |
 | 3. Inspect semantics | Find the button by role and label | `Tester::read(&find::button("Increment"))` |
 | 4. Drive | Tap it through the window's input path, after the actionability checks | `Tester::tap` |

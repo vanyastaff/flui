@@ -2029,3 +2029,169 @@ fn an_unobserved_tester_aims_at_the_render_object_a_read_picks() {
     );
     t.finish();
 }
+
+/// Paints its whole size in one colour and always repaints on update.
+#[derive(Debug)]
+struct RepaintingSwatch(Color);
+
+impl CustomPainter for RepaintingSwatch {
+    fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+        let size = ctx.size();
+        ctx.canvas().draw_rect(
+            Rect::from_origin_size(Point::ZERO, size),
+            &Paint::fill(self.0),
+        );
+    }
+
+    fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
+        true
+    }
+}
+
+/// `draw_commands` reads the scene the window submitted last: a change from
+/// outside the tree repaints the swatch on the next frame, and the read sees
+/// the new colour.
+#[test]
+fn draw_commands_read_the_last_submitted_scene() {
+    let changed = Rc::new(flui_foundation::ChangeNotifier::new());
+    let shade = Rc::new(Cell::new(0_u8));
+    let read = Rc::clone(&shade);
+    let mut t = Tester::mount(flui_widgets::AnimatedBuilder::new(
+        Rc::clone(&changed) as Rc<dyn flui_foundation::Listenable>,
+        move || {
+            Center::new().child(group(
+                "swatch",
+                CustomPaint::new()
+                    .size(Size::new(24.0, 16.0))
+                    .painter(RepaintingSwatch(Color::rgb(read.get(), 0, 0))),
+            ))
+        },
+    ));
+    let rectangles = |t: &mut Tester| -> Vec<(Rect, Color)> {
+        t.frame()
+            .draw_commands(&find::id("swatch"))
+            .expect("the group is a render object's")
+            .iter()
+            .filter_map(|command| match &command.op {
+                DrawOp::Rect { rect, paint } => Some((*rect, paint.color)),
+                _ => None,
+            })
+            .collect()
+    };
+    let swatch = Rect::from_origin_size(Point::ZERO, Size::new(24.0, 16.0));
+    assert_eq!(rectangles(&mut t), [(swatch, Color::rgb(0, 0, 0))]);
+    shade.set(100);
+    changed.notify_listeners();
+    t.pump();
+    assert_eq!(rectangles(&mut t), [(swatch, Color::rgb(100, 0, 0))]);
+    t.finish();
+}
+
+/// `draw_commands` lists the commands in paint order and places each in the
+/// window, across repaint boundaries: a row of a boundary, a plain painter
+/// and a boundary reads left to right, each swatch at its slot in the row.
+///
+/// Fails if the read walks the scene's layers in insertion order, where a
+/// boundary's content comes after its parent's and sibling boundaries come
+/// reversed, or leaves out the offsets of the layers above a command.
+#[test]
+fn draw_commands_follow_paint_order_across_repaint_boundaries() {
+    let swatch = |shade: u8| {
+        CustomPaint::new()
+            .size(Size::new(10.0, 10.0))
+            .painter(RepaintingSwatch(Color::rgb(shade, 0, 0)))
+    };
+    let mut t = Tester::mount(Center::new().child(group(
+        "row",
+        Row::new(vec![
+            RepaintBoundary::new().child(swatch(1)).into_view().boxed(),
+            swatch(2).into_view().boxed(),
+            RepaintBoundary::new().child(swatch(3)).into_view().boxed(),
+        ]),
+    )));
+    let painted: Vec<(Rect, Color, Matrix4)> = t
+        .frame()
+        .draw_commands(&find::id("row"))
+        .expect("the group is a render object's")
+        .iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::Rect { rect, paint } => Some((*rect, paint.color, command.transform)),
+            _ => None,
+        })
+        .collect();
+    let local = Rect::from_origin_size(Point::ZERO, Size::new(10.0, 10.0));
+    // The row fills the window's width and centres its 10 px height.
+    let top = (600.0 - 10.0) / 2.0;
+    assert_eq!(
+        painted,
+        [
+            (
+                local,
+                Color::rgb(1, 0, 0),
+                Matrix4::translation(0.0, top, 0.0)
+            ),
+            (
+                local,
+                Color::rgb(2, 0, 0),
+                Matrix4::translation(10.0, top, 0.0)
+            ),
+            (
+                local,
+                Color::rgb(3, 0, 0),
+                Matrix4::translation(20.0, top, 0.0)
+            ),
+        ]
+    );
+    t.finish();
+}
+
+/// A painter's region of its own semantics, with a stable identifier.
+#[derive(Debug)]
+struct RegionPainter;
+
+impl CustomPainter for RegionPainter {
+    fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+        let size = ctx.size();
+        ctx.canvas().draw_rect(
+            Rect::from_origin_size(Point::ZERO, size),
+            &Paint::fill(Color::rgb(1, 0, 0)),
+        );
+    }
+
+    fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
+        false
+    }
+
+    fn semantics_regions(&self, size: Size) -> Vec<flui_semantics::SemanticsRegion> {
+        let mut config = flui_semantics::SemanticsConfiguration::new();
+        config.set_label("dot");
+        config.set_identifier("dot");
+        vec![flui_semantics::SemanticsRegion::new(
+            flui_semantics::SemanticsRegionKey(1),
+            Rect::from_origin_size(Point::ZERO, size),
+            config,
+        )]
+    }
+}
+
+/// `draw_commands` refuses a painter's authored region, which no render
+/// object forms: its drawing is the painter's, located by the painter.
+///
+/// Fails if the read decodes the region's identity as a render object's.
+#[test]
+fn draw_commands_refuse_an_authored_region() {
+    let mut t = Tester::mount(
+        Center::new().child(
+            CustomPaint::new()
+                .size(Size::new(10.0, 10.0))
+                .painter(RegionPainter),
+        ),
+    );
+    let refused = t.frame().draw_commands(&find::id("dot"));
+    assert!(
+        matches!(refused, Err(TestError::NoRenderObject { .. })),
+        "{refused:?}"
+    );
+    drop(refused);
+    t.finish();
+}

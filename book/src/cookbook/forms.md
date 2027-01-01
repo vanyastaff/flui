@@ -67,7 +67,7 @@ impl ViewState<SignUp> for SignUpState {
         .autovalidate_mode(AutovalidateMode::OnUserInteractionIfError)
     }
 }
-# use flui::testing::scenario::{Tester, find, matcher::{exists, gone}};
+# use flui::testing::{Tester, find, matcher::{exists, gone}};
 # // Submitting the empty form shows the first error and saves nothing.
 # let mut t = Tester::mount(SignUp);
 # t.tap(&find::button("Sign up"));

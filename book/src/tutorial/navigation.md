@@ -85,7 +85,7 @@ impl StatelessView for NotePage {
         ))
     }
 }
-# use flui::testing::scenario::{Tester, find, matcher::{exists, gone}};
+# use flui::testing::{Tester, find, matcher::{exists, gone}};
 # let mut t = Tester::mount(app());
 # t.tap(&find::button("Open Talk outline"));
 # t.expect(&find::text("Talk outline"), exists());

@@ -119,6 +119,8 @@ mod scenario_inspect;
 mod scenario_layout;
 #[path = "scenario_layout_pin.rs"]
 mod scenario_layout_pin;
+#[path = "scenario_lifecycle.rs"]
+mod scenario_lifecycle;
 #[path = "scenario_macro.rs"]
 mod scenario_macro;
 #[path = "scenario_tree.rs"]
@@ -135,12 +137,6 @@ mod self_rescheduling_local_post_frame;
 mod settled_ticking;
 #[path = "settledness.rs"]
 mod settledness;
-#[path = "tester.rs"]
-#[expect(
-    deprecated,
-    reason = "the deprecated tester's own suite, until ADR-0400 moves its cases to `scenario::Tester`"
-)]
-mod tester;
 #[path = "tester_scenario.rs"]
 mod tester_scenario;
 #[path = "tester_verbs.rs"]

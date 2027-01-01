@@ -58,7 +58,6 @@ mod tester;
 mod testing;
 pub mod tree;
 pub(crate) mod window;
-pub(crate) use headless::Windows;
 pub(crate) use tester::Step;
 
 pub use capture::{MissingName, StepCapture};

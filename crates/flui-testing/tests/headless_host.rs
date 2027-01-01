@@ -1752,3 +1752,86 @@ fn each_frame_states_its_cadence_on_the_host_clock() {
         "a display that states no refresh period ticks at the runtime's default"
     );
 }
+
+/// A window that is not seen asks for no wake even while an animation runs in
+/// it: the host's loop waits for input alone until the window is seen again,
+/// when its frames come back. The hidden lifecycle disables frames, and no
+/// host fact of an unseen window may arm a wake of its own.
+#[test]
+fn an_unseen_window_asks_for_no_wake_until_it_is_seen() {
+    let mut host = HeadlessHost::new(HeadlessWindow::new(40, 40));
+    host.attach(&crate::ticking::Ticking)
+        .expect("the animation mounts");
+    let _ = host.pump(Duration::from_millis(16));
+    assert!(
+        host.time_to_next_frame().is_some(),
+        "a seen window keeps its animation's frames"
+    );
+    host.set_window_visible(false);
+    let _ = host.pump(Duration::from_millis(16));
+    assert_eq!(
+        host.time_to_next_frame(),
+        None,
+        "unseen, the loop waits for input alone"
+    );
+    assert!(host.pump_next_frame().is_none(), "and pumps nothing");
+    host.set_window_visible(true);
+    assert!(
+        host.time_to_next_frame().is_some(),
+        "seen again, the animation asks for its frames"
+    );
+}
+
+/// A window opened beside the focused one takes the focus, as a native host
+/// reports it once the window is installed: the first window steps down to
+/// `Inactive`.
+#[test]
+fn opening_a_second_window_makes_the_first_inactive() {
+    #[derive(Clone)]
+    struct LifecycleLog {
+        states: Rc<RefCell<Vec<AppLifecycleState>>>,
+    }
+
+    struct LifecycleLogState {
+        _observation: flui_view::LifecycleSubscription,
+    }
+
+    impl StatefulView for LifecycleLog {
+        type State = LifecycleLogState;
+
+        fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+            let states = Rc::clone(&self.states);
+            let (_, observation) = ctx
+                .lifecycle_handle()
+                .expect("a hosted window has a lifecycle")
+                .subscribe(move |state| states.borrow_mut().push(state))
+                .expect("the window is open");
+            LifecycleLogState {
+                _observation: observation,
+            }
+        }
+    }
+
+    impl View for LifecycleLog {
+        fn create_element(self: Rc<Self>) -> flui_view::element::ElementKind {
+            flui_view::element::ElementKind::stateful(self)
+        }
+    }
+
+    impl ViewState<LifecycleLog> for LifecycleLogState {
+        fn build(&self, _view: &LifecycleLog, _ctx: &dyn BuildContext) -> impl IntoView {
+            flui_widgets::SizedBox::new(40.0, 40.0)
+        }
+    }
+
+    let states = Rc::new(RefCell::new(Vec::new()));
+    let view = LifecycleLog {
+        states: Rc::clone(&states),
+    };
+    let mut host = HeadlessHost::new(HeadlessWindow::new(100, 100));
+    host.attach(&view).expect("the view mounts");
+    let _ = host.pump(Duration::ZERO);
+    states.borrow_mut().clear();
+    host.open_window(HeadlessWindow::new(100, 100));
+    assert_eq!(*states.borrow(), [AppLifecycleState::Inactive]);
+}
