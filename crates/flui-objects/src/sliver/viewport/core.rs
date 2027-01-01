@@ -22,7 +22,7 @@ use flui_rendering::{
     constraints::{
         AxisDirection,
         AxisDirection::{BottomToTop, LeftToRight, RightToLeft, TopToBottom},
-        GrowthDirection, MovesAlong, SliverConstraints, SliverGeometry,
+        GrowthDirection, SliverConstraints, SliverGeometry,
     },
     context::{BoxHitTestContext, BoxLayoutContext, PaintContext},
     parent_data::BoxParentData,
@@ -30,6 +30,7 @@ use flui_rendering::{
     view::{CacheExtentStyle, ScrollDirection, SliverPaintOrder, ViewportOffset},
 };
 
+use super::super::kept_place::FloatsBefore;
 use super::subscribed_offset::SubscribedOffset;
 use super::way::{CacheExtents, WayAhead};
 
@@ -474,6 +475,9 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
         let mut max_paint_offset = layout_offset + overlap;
         let mut preceding_scroll_extent = 0.0;
         let mut preceding_obstruction = 0.0;
+        // Content pulled past its start leaves pinned headers, and what they stand before, where they are.
+        let mut starts_viewport = starts_viewport;
+        let mut floats = FloatsBefore::default();
 
         for index in ChildIndexWalk::new(child_start, child_end, reversed) {
             let sliver_scroll_offset = if scroll_offset <= 0.0 {
@@ -508,7 +512,7 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
                 f64::INFINITY
             };
             let mut constraints = constraints.with_edge(edge_distance, preceding_obstruction);
-            constraints.starts_viewport = starts_viewport && preceding_scroll_extent == 0.0;
+            constraints.starts_viewport = starts_viewport;
 
             let geometry = if let Some(geometry) = settled_geometry(ctx, index, constraints) {
                 geometry
@@ -546,18 +550,11 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
 
             max_paint_offset =
                 max_paint_offset.max(effective_layout_offset + geometry.paint_extent);
-            // A floating header over what is pinned takes that along as it leaves, at a pace of its own.
-            let is_under_a_float = sliver_scroll_offset > 0.0
-                && constraints.overlap > preceding_obstruction + 0.5
-                && geometry.max_scroll_obstruction_extent > 0.0;
-            let pushed = if is_under_a_float {
-                MovesAlong::outside(0.0, f64::INFINITY)
-            } else {
-                MovesAlong::FREELY
-            };
+            let carried = floats.carry(&constraints, &geometry);
             scroll_offset -= geometry.scroll_extent;
             preceding_scroll_extent += geometry.scroll_extent;
             preceding_obstruction += geometry.pinned_extent;
+            starts_viewport &= geometry.pinned_extent > 0.0 || geometry.scroll_extent == 0.0;
             layout_offset += geometry.layout_extent;
 
             if geometry.cache_extent != 0.0 {
@@ -567,7 +564,7 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
 
             self.layout.record_child(growth_direction, &geometry);
             self.way
-                .meet(geometry.moves_along.and(pushed), growth_direction);
+                .meet(geometry.moves_along.and(carried), growth_direction);
         }
 
         Ok(0.0)

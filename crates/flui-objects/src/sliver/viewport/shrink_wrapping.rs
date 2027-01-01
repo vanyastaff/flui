@@ -278,6 +278,7 @@ impl<O: ViewportOffset + 'static> RenderShrinkWrappingViewport<O> {
         corrected_offset: f64,
         cache: CacheExtents,
     ) -> RenderResult<f64> {
+        self.core.way.start_over();
         let layout = &mut self.core.layout;
         layout.staged_positions.clear();
         layout.max_scroll_extent = 0.0;

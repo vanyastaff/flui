@@ -15,8 +15,12 @@ use flui_rendering::constraints::{GrowthDirection, MovesAlong};
 fn step_after(travel: f64, pace: f64) -> f64 {
     const MOST: f64 = 120.0;
     const LEAST_ADDED: f64 = 30.0;
+    /// The rows a frame builds say how long the longest frame of a run is.
+    const MOST_BUILT: f64 = 160.0;
     let [travel, pace] = [travel, pace].map(|by| by.clamp(0.0, MOST));
-    (travel.max(pace) * 1.5).max(travel + LEAST_ADDED)
+    (travel.max(pace) * 1.5)
+        .max(travel + LEAST_ADDED)
+        .min(MOST_BUILT)
 }
 
 /// The refresh of a 60 Hz display, for a path with no frame before it.
@@ -127,6 +131,11 @@ impl WayAhead {
             before: reserve(had_before, step_back, -back),
             after: reserve(had_after, step_on, on),
         }
+    }
+
+    /// The layout under way starts over at a corrected offset: what it met before is at another place.
+    pub(super) const fn start_over(&mut self) {
+        self.moves = MovesAlong::FREELY;
     }
 
     /// Takes note of how far a sliver that the layout under way has laid out moves along, in the

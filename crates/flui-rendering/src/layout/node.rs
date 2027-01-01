@@ -886,7 +886,7 @@ impl<T: Render<Children: InSliver>> RenderObject<SliverProtocol> for Mounted<T> 
         }
         if let Some(hook) = T::HOOKS.moves_along {
             geometry.moves_along =
-                (geometry.moves_along).and(hook(self.configuration(), &constraints));
+                (geometry.moves_along).and(hook(self.configuration(), &constraints, &geometry));
         }
         // The walk refuses a geometry that does not hold together, and the node then has no layout.
         if T::Children::KEEPS_LAYOUT && geometry.validation_error().is_none() {

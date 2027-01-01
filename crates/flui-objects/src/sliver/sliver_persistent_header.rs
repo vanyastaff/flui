@@ -235,15 +235,23 @@ impl PersistentHeaderCore {
         }
     }
 
-    /// By how much a scroll makes the header shorter.
-    fn shrinks(&self) -> f64 {
-        self.max_extent - self.min_extent
+    /// Over how much of the scroll past the edge the header changes: until it is as short as it gets, and
+    /// one that a delegate builds until the whole of it is scrolled, since that is what it is told of.
+    fn changes(&self) -> f64 {
+        if self.shrink_cell.is_some() && self.max_extent > self.min_extent {
+            self.max_extent
+        } else {
+            self.max_extent - self.min_extent
+        }
     }
 
-    /// How far the header moves along that grows where the content is pulled past its start.
-    fn moves_unless_stretching(&self, constraints: &SliverConstraints) -> MovesAlong {
-        if self.stretch_configuration.is_some() && constraints.starts_viewport {
-            kept_place::moves_outside(constraints, f64::NEG_INFINITY, constraints.edge_distance)
+    /// How far the header moves along where the content is pulled past its start: one that stretches
+    /// there is another in each frame.
+    fn moves_unless_pulled(&self, constraints: &SliverConstraints) -> MovesAlong {
+        if self.stretch_configuration.is_some() {
+            kept_place::moves_from_the_start(constraints)
+        } else if self.stays.is_some() {
+            kept_place::moves_unless_pulled(constraints)
         } else {
             MovesAlong::FREELY
         }
@@ -631,8 +639,8 @@ impl RenderSliver for RenderSliverScrollingPersistentHeader {
             child_extent,
         );
         self.core.stays = kept_place::scrolling(&constraints);
-        let moves = kept_place::moves_unless_shrinking(&constraints, self.core.shrinks());
-        Ok(geometry.with_moves_along(moves.and(self.core.moves_unless_stretching(&constraints))))
+        let moves = kept_place::moves_unless_changing(&constraints, self.core.changes());
+        Ok(geometry.with_moves_along(moves.and(self.core.moves_unless_pulled(&constraints))))
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
@@ -732,8 +740,8 @@ impl RenderSliver for RenderSliverPinnedPersistentHeader {
 
         position_persistent_header_child(ctx, &constraints, &geometry, 0.0, child_extent);
         self.core.stays = Some(kept_place::pinned(&constraints));
-        let moves = kept_place::moves_unless_shrinking(&constraints, self.core.shrinks());
-        Ok(geometry.with_moves_along(moves.and(self.core.moves_unless_stretching(&constraints))))
+        let moves = kept_place::moves_unless_changing(&constraints, self.core.changes());
+        Ok(geometry.with_moves_along(moves.and(self.core.moves_unless_pulled(&constraints))))
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
@@ -1107,7 +1115,11 @@ impl<M: FloatingHeaderMode> RenderSliver for RenderSliverFloatingExtentHeader<M>
         } else {
             kept_place::floating_from_the_start(&constraints, &step)
         });
-        let moves = kept_place::float_moves(&constraints, &step, self.core.shrinks());
+        let moves = kept_place::float_moves(
+            &constraints,
+            &step.hidden_up_to(self.core.max_extent),
+            self.core.changes(),
+        );
         if let Some(direction) = self.floating.take_owed_settle() {
             self.maybe_start_snap_animation(direction);
         }
@@ -1119,7 +1131,7 @@ impl<M: FloatingHeaderMode> RenderSliver for RenderSliverFloatingExtentHeader<M>
             child_position,
             child_extent,
         );
-        Ok(geometry.with_moves_along(moves.and(self.core.moves_unless_stretching(&constraints))))
+        Ok(geometry.with_moves_along(moves.and(self.core.moves_unless_pulled(&constraints))))
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {

@@ -1,7 +1,7 @@
 //! Over which stretch of a scroll a header keeps its place in the window (ADR-0639 §4).
 
 use flui_layer::StaysWithin;
-use flui_rendering::constraints::{GrowthDirection, MovesAlong, SliverConstraints};
+use flui_rendering::constraints::{GrowthDirection, MovesAlong, SliverConstraints, SliverGeometry};
 
 use super::floating_header_state::FloatStep;
 
@@ -15,10 +15,41 @@ pub(super) fn distance_to_hold(constraints: &SliverConstraints) -> f64 {
     }
 }
 
-/// Whether a header laid out under `constraints` stands at the start of its viewport, where content
+/// Whether a header laid out under `constraints` stands at the start of its viewport, with pinned ones
+/// alone before it, where content
 /// pulled past that start leaves it behind.
 fn stays_when_pulled(constraints: &SliverConstraints) -> bool {
-    constraints.starts_viewport && constraints.edge_distance <= 0.0 || constraints.overlap < 0.0
+    constraints.starts_viewport || constraints.overlap < 0.0
+}
+
+/// How far the content of the viewport scrolls until it is at its start; negative once it is past that.
+fn distance_to_start(constraints: &SliverConstraints) -> f64 {
+    constraints.edge_distance - constraints.preceding_scroll_extent
+}
+
+/// How far a header laid out under `constraints` moves along that is another one in each frame in
+/// which the content is pulled past its start.
+pub(super) fn moves_from_the_start(constraints: &SliverConstraints) -> MovesAlong {
+    if stays_when_pulled(constraints) {
+        moves_outside(
+            constraints,
+            f64::NEG_INFINITY,
+            distance_to_start(constraints),
+        )
+    } else {
+        MovesAlong::FREELY
+    }
+}
+
+/// How far a header laid out under `constraints` moves along that holds where the content is pulled
+/// past its start, and holds at the edge. Where it goes with the content in between, past an inset or
+/// under a header that shrinks, one stretch does not tell both.
+pub(super) fn moves_unless_pulled(constraints: &SliverConstraints) -> MovesAlong {
+    if distance_to_hold(constraints) > distance_to_start(constraints) {
+        moves_from_the_start(constraints)
+    } else {
+        MovesAlong::FREELY
+    }
 }
 
 /// A header laid out under `constraints` that stays at the leading edge once it came there.
@@ -34,7 +65,7 @@ pub(super) fn pinned(constraints: &SliverConstraints) -> StaysWithin {
 /// A header laid out under `constraints` that goes with the content, and stays where the content is
 /// pulled past the start from under it; `None` for one that is not at that start.
 pub(super) fn scrolling(constraints: &SliverConstraints) -> Option<StaysWithin> {
-    let within = StaysWithin::new(f64::NEG_INFINITY, constraints.edge_distance);
+    let within = StaysWithin::new(f64::NEG_INFINITY, distance_to_start(constraints));
     stays_when_pulled(constraints).then(|| {
         let within = if constraints.overlap < 0.0 {
             within
@@ -94,7 +125,9 @@ pub(super) fn floating_from_the_start(
 /// of the scroll from `from` to `to`. What is farther than a run goes in the time it states is no
 /// limit: told, it would be another geometry in each frame.
 pub(super) fn moves_outside(constraints: &SliverConstraints, from: f64, to: f64) -> MovesAlong {
-    let far = constraints.viewport_main_axis_extent * 4.0;
+    /// A run at 8000 px/s goes less in the quarter of a second its path is long.
+    const RUN: f64 = 2000.0;
+    let far = RUN.max(constraints.viewport_main_axis_extent);
     if from > far || to < -far {
         MovesAlong::FREELY
     } else {
@@ -102,31 +135,29 @@ pub(super) fn moves_outside(constraints: &SliverConstraints, from: f64, to: f64)
     }
 }
 
-/// How far a header laid out under `constraints` moves along that shrinks by `shrinks` once its own
-/// place is scrolled past the edge.
-pub(super) fn moves_unless_shrinking(constraints: &SliverConstraints, shrinks: f64) -> MovesAlong {
+/// How far a header laid out under `constraints` moves along that changes while it is scrolled by up to
+/// `changes` past the edge.
+pub(super) fn moves_unless_changing(constraints: &SliverConstraints, changes: f64) -> MovesAlong {
     let begins = constraints.edge_distance;
-    moves_outside(constraints, begins, begins + shrinks)
+    moves_outside(constraints, begins, begins + changes)
 }
 
-/// As [`moves_unless_shrinking`], for one that comes back as `float` says.
+/// As [`moves_unless_changing`], for one that comes back as `float` says.
 pub(super) fn float_moves(
     constraints: &SliverConstraints,
     float: &FloatStep,
-    shrinks: f64,
+    changes: f64,
 ) -> MovesAlong {
-    let moves = moves_unless_shrinking(constraints, shrinks);
     if constraints.scroll_offset <= 0.0 {
-        return moves;
+        return moves_unless_changing(constraints, changes);
     }
     let hidden = float.effective;
-    let moves = if float.is_shown_from_its_place() || hidden < shrinks {
-        moves.and(moves_outside(constraints, -hidden, shrinks - hidden))
-    } else {
-        moves
-    };
-    if float.is_shown_from_its_place() || constraints.overlap <= 0.0 && !constraints.starts_viewport
-    {
+    let as_hidden = moves_outside(constraints, -hidden, changes - hidden);
+    if float.is_shown_from_its_place() {
+        return as_hidden;
+    }
+    let moves = moves_unless_changing(constraints, changes).and(as_hidden);
+    if constraints.overlap <= 0.0 && !constraints.starts_viewport {
         moves
     } else {
         // Back at its place it is held there, below what is pinned or where the content is pulled from
@@ -136,6 +167,59 @@ pub(super) fn float_moves(
             f64::NEG_INFINITY,
             constraints.edge_distance,
         ))
+    }
+}
+
+/// How far a group laid out under `constraints` moves along that ends `extent` after its start and
+/// pins `pinned` of it until then: its end pushes that off.
+pub(super) fn moves_until_pushed(
+    constraints: &SliverConstraints,
+    extent: f64,
+    pinned: f64,
+) -> MovesAlong {
+    if pinned > 0.0 {
+        let ends = constraints.edge_distance + extent;
+        let pushes = ends - constraints.preceding_obstruction - pinned;
+        moves_outside(constraints, pushes, ends)
+    } else {
+        MovesAlong::FREELY
+    }
+}
+
+/// The floating headers of a walk over slivers. One takes what is pinned below it along as it leaves
+/// and comes back, which the pinned one cannot tell.
+#[derive(Default)]
+pub(super) struct FloatsBefore {
+    /// Whether one of them is shown in part.
+    is_moving: bool,
+}
+
+impl FloatsBefore {
+    /// How far the next sliver of the walk moves along for its place below the floating ones, laid out
+    /// under `constraints` with `geometry`.
+    pub(super) fn carry(
+        &mut self,
+        constraints: &SliverConstraints,
+        geometry: &SliverGeometry,
+    ) -> MovesAlong {
+        if !geometry.visible {
+            return MovesAlong::FREELY;
+        }
+        let is_carried = geometry.max_scroll_obstruction_extent > 0.0
+            && constraints.overlap > constraints.preceding_obstruction + 0.5;
+        let moves = if !is_carried {
+            MovesAlong::FREELY
+        } else if self.is_moving {
+            MovesAlong::NOT
+        } else {
+            MovesAlong::outside(0.0, f64::INFINITY)
+        };
+        let in_its_place = (geometry.scroll_extent - constraints.scroll_offset).max(0.0);
+        self.is_moving |= constraints.scroll_offset > 0.0
+            && geometry.paint_extent > in_its_place
+            && geometry.paint_extent < geometry.max_paint_extent
+            && geometry.pinned_extent < geometry.paint_extent;
+        moves
     }
 }
 

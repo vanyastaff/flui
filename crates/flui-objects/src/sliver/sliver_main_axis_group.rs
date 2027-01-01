@@ -26,7 +26,7 @@ use flui_rendering::{
     traits::{PinnedBefore, RenderSliver},
 };
 
-use super::kept_place;
+use super::kept_place::{self, FloatsBefore};
 
 /// Inline capacity for per-child scratch offsets in [`RenderSliverMainAxisGroup`]:
 /// groups of up to eight slivers lay out without touching the heap.
@@ -151,6 +151,7 @@ impl RenderSliver for RenderSliverMainAxisGroup {
             smallvec![0.0_f64; child_count];
         let mut child_overflows = false;
         let mut moves = MovesAlong::FREELY;
+        let mut floats = FloatsBefore::default();
         let mut pinned_extent = 0.0_f64;
         let mut child_clip_corrections: SmallVec<[f64; INLINE_GROUP_CHILDREN]> =
             smallvec![0.0_f64; child_count];
@@ -200,7 +201,8 @@ impl RenderSliver for RenderSliverMainAxisGroup {
             }
 
             child_overflows |= child_geometry.has_visual_overflow;
-            moves = moves.and(child_geometry.moves_along);
+            moves = (moves.and(child_geometry.moves_along))
+                .and(floats.carry(&child_constraints, &child_geometry));
             pinned_extent += child_geometry.pinned_extent;
             let child_paint_offset = layout_offset + child_geometry.paint_origin;
             child_paint_offsets[index] = if child_geometry.visible || child_scroll_offset > 0.0 {
@@ -235,12 +237,11 @@ impl RenderSliver for RenderSliverMainAxisGroup {
         // Pull pinned children (and any child painting past the group's
         // remaining scroll extent) back inside the group's bounds.
         let remaining_extent = (scroll_offset - constraints.scroll_offset).max(0.0);
-        // The end of the group pushes its pinned children off: there they are at another place in it.
-        if max_scroll_obstruction_extent > 0.0 {
-            let ends = constraints.edge_distance + scroll_offset;
-            let pushes = ends - constraints.preceding_obstruction - max_scroll_obstruction_extent;
-            moves = moves.and(kept_place::moves_outside(&constraints, pushes, ends));
-        }
+        moves = moves.and(kept_place::moves_until_pushed(
+            &constraints,
+            scroll_offset,
+            max_scroll_obstruction_extent,
+        ));
         if paint_offset > remaining_extent {
             let pinned_children_overflow =
                 max_scroll_obstruction_extent > remaining_extent - constraints.overlap;

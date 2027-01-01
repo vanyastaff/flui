@@ -13,7 +13,7 @@ use super::{
     Children, Hit, Leaves, Pose, Presented, Render, RenderConfig, Room, Shown, SubtreeAnchor,
     Targets,
 };
-use crate::constraints::{MovesAlong, SliverConstraints};
+use crate::constraints::{MovesAlong, SliverConstraints, SliverGeometry};
 use crate::context::PaintContext;
 use crate::input_regions::InputRegionSink;
 use crate::traits::{PaintClip, PaintEffects, TextBaseline};
@@ -81,6 +81,9 @@ type Paint<T> =
 
 /// Where the line of a box is, by [`Hooks::line`].
 type LineOf<T> = fn(&T, TextBaseline) -> Line;
+
+/// How far a move of the content shows what a sliver does to its child of that geometry right.
+type MovesAlongOf<T> = fn(&T, &SliverConstraints, &SliverGeometry) -> MovesAlong;
 
 /// Where the line of a box is in what its layout left, by [`Hooks::kept_line`].
 type KeptLine<T> = fn(&<<T as RenderConfig>::Left as Leaves>::Value, TextBaseline) -> Option<f64>;
@@ -171,7 +174,7 @@ pub struct Hooks<T: Render> {
     pub(super) present: Option<Present<T>>,
     pub(super) transform: Option<TransformOf<T>>,
     pub(super) same_room: Option<fn(&T, Room, Room) -> bool>,
-    pub(super) moves_along: Option<fn(&T, &SliverConstraints) -> MovesAlong>,
+    pub(super) moves_along: Option<MovesAlongOf<T>>,
     pub(super) fills_without_child: bool,
     pub(super) hit: Option<fn(&T) -> Hit>,
     pub(super) hit_shape: Option<fn(&Shown<'_, T>, Offset) -> bool>,
@@ -565,9 +568,10 @@ impl<T: Render> Hooks<T> {
     /// How far a move of the content shows what the node itself does to its child right: a clip that
     /// stays at the edge of the viewport does not move along once it is there
     /// ([`SliverGeometry::moves_along`](crate::constraints::SliverGeometry::moves_along)). For a sliver; a
-    /// box has no scroll offset and is not asked. Without the hook it moves as its child does.
+    /// box has no scroll offset and is not asked. The geometry is the one of the child. Without the hook it
+    /// moves as its child does.
     #[must_use]
-    pub const fn moves_along(mut self, hook: fn(&T, &SliverConstraints) -> MovesAlong) -> Self {
+    pub const fn moves_along(mut self, hook: MovesAlongOf<T>) -> Self {
         self.moves_along = Some(hook);
         self
     }

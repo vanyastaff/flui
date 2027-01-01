@@ -200,7 +200,7 @@ impl RenderSliverPadding {
         cc.cross_axis_extent = (parent.cross_axis_extent - cross).max(0.0);
         cc.preceding_scroll_extent = parent.preceding_scroll_extent + before;
         cc.edge_distance = parent.edge_distance + before;
-        cc.starts_viewport = parent.starts_viewport && before <= 0.0;
+
         cc
     }
 

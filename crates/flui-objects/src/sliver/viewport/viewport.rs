@@ -402,6 +402,7 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
         corrected_offset: f64,
         cache: CacheExtents,
     ) -> RenderResult<f64> {
+        self.core.way.start_over();
         let layout = &mut self.core.layout;
         layout.staged_positions.clear();
         layout.min_scroll_extent = 0.0;

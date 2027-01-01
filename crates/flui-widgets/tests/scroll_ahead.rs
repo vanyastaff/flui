@@ -7,15 +7,18 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{MotionOverride, SharedCurve, curves};
-use flui_foundation::geometry::{Offset, Point};
+use flui_foundation::geometry::{Offset, Point, Radius};
 use flui_foundation::{ValueListenable, ValueNotifier};
 use flui_layer::TrackTime;
-use flui_painting::{DrawOp, styling::Color};
+use flui_painting::{
+    DrawOp,
+    styling::{BorderRadius, Color},
+};
 use flui_platform::input::pointer::{
     PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerMove,
     PointerPosition, PointerPress, PointerRelease, PointerRole, PointerSample, PointerSource,
@@ -28,11 +31,13 @@ use flui_view::BuildContext;
 use flui_view::element::SliverPersistentHeaderDelegate;
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    BouncingScrollPhysics, Column, CustomScrollView, GestureDetector, ItemExtentDelegate,
-    ItemExtentDimensions, ListView, ListWheelController, ListWheelScrollView, NestedScroll,
-    NestedScrollConnection, PinnedHeaderSliver, ScrollController, Scrollbar, SingleChildScrollView,
-    SliverList, SliverMainAxisGroup, SliverPadding, SliverPersistentHeader, SliverVariedExtentList,
-    StickyRows, ValueListenableBuilder,
+    BouncingScrollPhysics, Column, CustomScrollView, FloatingHeaderSnapMode, GestureDetector,
+    ItemExtentDelegate, ItemExtentDimensions, ListView, ListWheelController, ListWheelScrollView,
+    NestedScroll, NestedScrollConnection, PinnedHeaderSliver, ScrollController, Scrollbar,
+    SingleChildScrollView, SliverClipRRect, SliverCrossAxisGroup, SliverCrossAxisItem,
+    SliverFillRemainingWithScrollable, SliverFloatingHeader, SliverList, SliverMainAxisGroup,
+    SliverPadding, SliverPersistentHeader, SliverVariedExtentList, StickyRows,
+    ValueListenableBuilder,
 };
 
 const WIDTH: f64 = 400.0;
@@ -236,19 +241,29 @@ impl App {
         self.send(PointerEvent::Scroll(event.with_precision(precision)));
     }
 
-    /// A finger leaves the list coasting down its rows.
-    fn fling(&mut self) {
+    /// A finger that came down at `from` moves by `by` in each of `steps` frames.
+    fn hold(&mut self, from: f64, steps: u32, by: f64) {
         let kind = PointerKind::Touch;
-        self.down(kind, 500.0);
-        for step in 1..=4 {
+        self.down(kind, from);
+        for step in 1..=steps {
             self.pump(1);
             self.send(PointerEvent::Move(PointerMove::new(
                 Self::pointer(kind),
                 PointerButtons::only(PointerButton::PRIMARY),
-                self.sample(500.0 - 60.0 * f64::from(step)),
+                self.sample(from + by * f64::from(step)),
             )));
         }
-        self.up(kind, 260.0);
+    }
+
+    /// As [`hold`](Self::hold), and the finger is lifted in its motion.
+    fn drag(&mut self, from: f64, steps: u32, by: f64) {
+        self.hold(from, steps, by);
+        self.up(PointerKind::Touch, from + by * f64::from(steps));
+    }
+
+    /// A finger leaves the list coasting down its rows.
+    fn fling(&mut self) {
+        self.drag(500.0, 4, -60.0);
     }
 
     fn animate(&mut self) {
@@ -326,6 +341,24 @@ fn stops_short(name: &str, list: List<'_>, go: &dyn Fn(&mut App), warm: usize, s
         );
     }
     assert_eq!(app.offset_shown(), stops_at, "{name}");
+}
+
+/// Holds that the list stands while the application that shows it makes no frame, `warm` frames into
+/// what `go` starts, and goes on with the next one.
+fn waits(name: &str, list: List<'_>, go: &dyn Fn(&mut App), warm: usize) {
+    let mut app = App::showing(list, go, warm);
+    let stood = app.picture(app.shown_at()).content;
+    app.busy(BUSY);
+    assert_eq!(app.picture(app.shown_at()).content, stood, "{name}");
+    app.pump(1);
+    assert_ne!(app.picture(app.shown_at()).content, stood, "{name}");
+}
+
+/// A finger pulls the content past its start and lets it go there, with no speed of its own.
+fn pull(app: &mut App) {
+    app.hold(100.0, 6, 60.0);
+    app.pump(20);
+    app.up(PointerKind::Touch, 460.0);
 }
 
 /// A coast, an animation and a wheel's easing of a list under a header go on.
@@ -749,21 +782,6 @@ pub(crate) fn headers_on_both_sides_of_the_center_part_while_the_application_is_
 /// ```
 #[test]
 pub(crate) fn content_springs_back_under_its_header_while_the_application_is_busy() {
-    let pull = |app: &mut App| {
-        let kind = PointerKind::Touch;
-        app.down(kind, 100.0);
-        for step in 1..=6 {
-            app.pump(1);
-            app.send(PointerEvent::Move(PointerMove::new(
-                App::pointer(kind),
-                PointerButtons::only(PointerButton::PRIMARY),
-                app.sample(100.0 + 60.0 * f64::from(step)),
-            )));
-        }
-        // Held still, it is let go with no speed.
-        app.pump(20);
-        app.up(kind, 460.0);
-    };
     for (name, floats, pins) in [
         ("passing", false, false),
         ("pinned", false, true),
@@ -778,6 +796,19 @@ pub(crate) fn content_springs_back_under_its_header_while_the_application_is_bus
                 .boxed()
         };
         goes_on_alone(name, list, &pull, 2, 6);
+        // One more stands below a pinned one.
+        let list: List<'_> = &|controller, _| {
+            let header = SliverPersistentHeader::new(Plain(name));
+            CustomScrollView::new((
+                SliverPersistentHeader::new(Plain("first")).pinned(true),
+                header.floating(floats).pinned(pins),
+                rows("a", 60),
+            ))
+            .physics(Rc::new(BouncingScrollPhysics::new()))
+            .controller(controller.clone())
+            .boxed()
+        };
+        goes_on_alone(&format!("{name} below another"), list, &pull, 2, 6);
     }
 }
 
@@ -803,7 +834,7 @@ pub(crate) fn content_stops_where_a_header_changes_while_the_application_is_busy
     let on = |app: &mut App| app.run(0.0, 400.0, 400);
     stops_short("a header that shrinks", shrinking, &on, 6, 200.0);
     let back = |app: &mut App| app.run(700.0, 200.0, 400);
-    stops_short("the same on the way back", shrinking, &back, 6, 300.0);
+    stops_short("the same on the way back", shrinking, &back, 6, 350.0);
     // The end of the first group is 290 from the start, and its header is pushed 50 before that.
     let pushed: List<'_> = &|controller, _| {
         let group = |named| {
@@ -815,6 +846,86 @@ pub(crate) fn content_stops_where_a_header_changes_while_the_application_is_busy
             .boxed()
     };
     stops_short("a header pushed off", pushed, &on, 6, 240.0);
+}
+
+/// A pinned header that a floating one carries waits for a frame, as do rows that give way to one that
+/// comes back.
+///
+/// Red-check: let what is pinned stay where it is laid out.
+/// ```diff
+/// /crates/flui-objects/src/sliver/kept_place.rs
+/// -            MovesAlong::NOT
+/// +            MovesAlong::FREELY
+/// ```
+#[test]
+pub(crate) fn what_a_floating_header_carries_waits_for_the_application() {
+    // A finger sends the list back to its start, and the bar is shown in part.
+    let back = |app: &mut App| {
+        app.jump_to(1500.0);
+        app.pump(2);
+        app.drag(100.0, 4, 20.0);
+    };
+    let bar = || {
+        let bar = SizedBox::new(WIDTH, 150.0).child(Text::new("floating"));
+        SliverFloatingHeader::new(bar)
+    };
+    let pinned: List<'_> = &|controller, _| {
+        let header = SliverPersistentHeader::new(Plain("pinned")).pinned(true);
+        CustomScrollView::new((bar(), header, rows("a", 60)))
+            .controller(controller.clone())
+            .boxed()
+    };
+    waits("a pinned header", pinned, &back, 1);
+    let gives_way: List<'_> = &|controller, _| {
+        let bar = bar().snap_mode(FloatingHeaderSnapMode::Scroll);
+        CustomScrollView::new((bar, rows("a", 60)))
+            .controller(controller.clone())
+            .boxed()
+    };
+    waits("rows that give way", gives_way, &back, 1);
+}
+
+/// What lies behind the edge holds up nothing, and a sliver that takes what is left of the window is
+/// laid out again as it does.
+#[test]
+pub(crate) fn only_what_changes_in_the_window_waits_for_the_application() {
+    let clipped: List<'_> = &|controller, _| {
+        let card = SliverClipRRect::new(BorderRadius::all(Radius::circular(12.0)), rows("card", 5));
+        CustomScrollView::new((card, rows("a", 100)))
+            .controller(controller.clone())
+            .boxed()
+    };
+    let past_it = |app: &mut App| app.run(400.0, 1200.0, 400);
+    goes_on_alone("past a clip", clipped, &past_it, 8, 11);
+    let fills: List<'_> = &|controller, _| {
+        let rest = ColoredBox::new(Color::RED);
+        CustomScrollView::new((
+            rows("a", 5),
+            SliverFillRemainingWithScrollable::new().child(rest),
+        ))
+        .controller(controller.clone())
+        .boxed()
+    };
+    let on = |app: &mut App| app.run(0.0, 150.0, 400);
+    waits("a sliver that fills the window", fills, &on, 6);
+}
+
+/// The end of side by side tracks pushes a header that one of them pins.
+#[test]
+pub(crate) fn a_header_beside_a_list_stops_where_their_end_pushes_it() {
+    let list: List<'_> = &|controller, _| {
+        let header = SliverPersistentHeader::new(Plain("beside")).pinned(true);
+        let tracks = SliverCrossAxisGroup::new((
+            SliverCrossAxisItem::flex(NonZeroU32::MIN, header),
+            SliverCrossAxisItem::flex(NonZeroU32::MIN, rows("a", 7)),
+        ));
+        CustomScrollView::new((tracks, rows("b", 60)))
+            .controller(controller.clone())
+            .boxed()
+    };
+    let on = |app: &mut App| app.run(0.0, 400.0, 400);
+    // The end is 280 from the start, and the header is 50 long.
+    stops_short("a header beside a list", list, &on, 6, 230.0);
 }
 
 /// Content laid out whole, and a list that takes the extent of its rows, go on too.

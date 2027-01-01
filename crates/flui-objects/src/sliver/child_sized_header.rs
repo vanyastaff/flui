@@ -670,7 +670,12 @@ impl RenderSliver for RenderSliverFloatingHeader {
         ctx.position_child(0, offset);
         let float = step.hidden_up_to(extent);
         self.stays = kept_place::floating(&constraints, &float);
-        let moves = kept_place::float_moves(&constraints, &float, 0.0);
+        // What follows gives way to one that comes back, so it goes twice as far as the content.
+        let changes = match self.snap_mode {
+            FloatingHeaderSnapMode::Overlay => 0.0,
+            FloatingHeaderSnapMode::Scroll => extent,
+        };
+        let moves = kept_place::float_moves(&constraints, &float, changes);
         if self.measured {
             self.frame.commit(HeaderLayout {
                 min_extent: 0.0,
@@ -825,7 +830,7 @@ impl RenderSliverResizingHeader {
                 scrolled_under: scrolled_under(&constraints),
             });
         }
-        let moves = kept_place::moves_unless_shrinking(&constraints, max_extent - min_extent);
+        let moves = kept_place::moves_unless_changing(&constraints, max_extent - min_extent);
         Ok((geometry.with_moves_along(moves), pass))
     }
 }

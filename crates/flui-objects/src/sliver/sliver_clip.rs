@@ -356,14 +356,20 @@ impl<S: SliverClipGeometry> Render for RenderSliverClip<S> {
         .visits(|shown, _| shown.node.clip_behavior == Clip::None || shape(shown).is_some())
         // Its edge stays at the one of the viewport, or at a header over it, while the content moves
         // on: rows that come back in from there are past it.
-        .moves_along(|clip, constraints| {
+        .moves_along(|clip, constraints, child| {
             if clip.clip_behavior == Clip::None
                 || clip.overlap_behavior == ClipOverlapBehavior::None
             {
                 MovesAlong::FREELY
             } else {
                 let begins = kept_place::distance_to_hold(constraints);
-                kept_place::moves_outside(constraints, begins, f64::INFINITY)
+                // What the child pins stays in the clip past the end of it.
+                let ends = if child.pinned_extent > 0.0 {
+                    f64::INFINITY
+                } else {
+                    constraints.edge_distance + child.scroll_extent
+                };
+                kept_place::moves_outside(constraints, begins, ends)
             }
         })
         .inspect(|shown, out| {

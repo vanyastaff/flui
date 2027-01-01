@@ -89,8 +89,8 @@ pub struct SliverConstraints {
     /// How much of the leading edge the pinned slivers before this one hold once they are there.
     pub preceding_obstruction: f64,
 
-    /// Whether nothing precedes the sliver in its viewport, before a `center` either, so that content
-    /// pulled past its start reaches it as a negative [`overlap`](Self::overlap).
+    /// Whether nothing but pinned slivers precedes this one in its viewport, before a `center` either, so
+    /// that content pulled past its start reaches it as a negative [`overlap`](Self::overlap).
     pub starts_viewport: bool,
 }
 
