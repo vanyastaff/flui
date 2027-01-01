@@ -513,11 +513,14 @@ impl DrawBatcher {
 
     /// Release the scratch containers.
     pub(crate) fn reclaim_scratch(&mut self) {
+        self.scratch_positions = Vec::new();
+        self.scratch_indices = Vec::new();
         self.fill_copies = Vec::new();
         self.spatial_dedup.clear();
         self.spatial_dedup.shrink_to_fit();
         self.isolated_state.clear();
         self.isolated_state.shrink_to_fit();
+        self.path_cache.release_scratch();
     }
 
     // ===== Segment accumulation primitives =====
@@ -881,5 +884,24 @@ mod tests {
                 "all 1000 paths must remain cached without eviction"
             );
         }
+    }
+
+    /// Reclaiming scratch drops temporary tessellation buffers so peak frame
+    /// allocations are not retained across idle frames.
+    #[test]
+    fn reclaim_scratch_releases_temporary_tessellation_buffers() {
+        let mut batcher = DrawBatcher::new();
+        batcher.scratch_positions.reserve(1024);
+        batcher.scratch_indices.reserve(2048);
+        batcher.fill_copies.reserve(64);
+        assert!(batcher.scratch_positions.capacity() >= 1024);
+        assert!(batcher.scratch_indices.capacity() >= 2048);
+        assert!(batcher.fill_copies.capacity() >= 64);
+
+        batcher.reclaim_scratch();
+
+        assert_eq!(batcher.scratch_positions.capacity(), 0);
+        assert_eq!(batcher.scratch_indices.capacity(), 0);
+        assert_eq!(batcher.fill_copies.capacity(), 0);
     }
 }
