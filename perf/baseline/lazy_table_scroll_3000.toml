@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [lazy_table_scroll_3000]
-allocated_bytes = 3167606
-allocations = 20303
+allocated_bytes = 3157202
+allocations = 20301
 builds_run = 2019
 damage_full = 0
 damage_rects = 2
@@ -22,7 +22,7 @@ nodes_laid_out = 1556
 nodes_measured = 1196
 nodes_painted = 1988
 paragraphs_shaped = 104
-reallocations = 129
+reallocations = 127
 render_objects_created = 1196
 scene_depth_updates = 0
 scene_nodes_visited = 50
