@@ -149,9 +149,15 @@ fn fs_gauss(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         return sum;
     }
     var sum = read_extended(at) * u.centre;
-    for (var i = 0; i < ALL_TAPS; i++) {
+    for (var i = 0; i < NEAR_TAPS; i++) {
         let tap = u.taps[i];
         sum += (read_extended(at - u.direction * tap.x) + read_extended(at + u.direction * tap.x)) * tap.y;
+    }
+    if u.far != 0u {
+        for (var i = NEAR_TAPS; i < ALL_TAPS; i++) {
+            let tap = u.taps[i];
+            sum += (read_extended(at - u.direction * tap.x) + read_extended(at + u.direction * tap.x)) * tap.y;
+        }
     }
     return sum;
 }
