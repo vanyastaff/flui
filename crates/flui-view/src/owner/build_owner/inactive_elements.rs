@@ -164,7 +164,6 @@ impl BuildOwner {
     ///
     /// Returns the first panic of what the elements held or of a subscriber told
     /// of the sweep, for the caller to resume once its own work is done.
-    #[must_use]
     pub(in crate::owner) fn unmount_inactive_elements(
         &mut self,
         tree: &mut ElementTree,

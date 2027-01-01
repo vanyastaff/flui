@@ -1458,13 +1458,9 @@ impl LoopInput for X11Input {
                 return true;
             }
             Event::FocusOut(focus) => {
-                // A grab of the keyboard (a window manager's switcher)
-                // moves no focus, but the focus may move while one is on, a
-                // menu's here included; a focus that moved takes the window's
-                // hold of the pointer with it.
-                if focus.mode != NotifyMode::GRAB {
-                    self.let_go_of(focus.event);
-                }
+                // Any focus-out (including a WM switcher's NotifyGrab) takes the
+                // window's pointer hold with it so overlays can receive clicks.
+                self.let_go_of(focus.event);
                 if matches!(focus.mode, NotifyMode::NORMAL | NotifyMode::WHILE_GRABBED) {
                     deliver(self.focus_out(focus.event));
                 }
@@ -1485,6 +1481,15 @@ impl LoopInput for X11Input {
             }
             Event::XinputRawMotion(raw) => self.raw_motion(raw),
             _ => match copied_event(event) {
+                Some(on)
+                    if matches!(
+                        event,
+                        Event::XinputLeave(leave) if leave.mode == xinput::NotifyMode::GRAB
+                    ) =>
+                {
+                    self.let_go_of(on.window);
+                    self.pointer_event(on)
+                }
                 Some(on) if self.held_in_place(on.window, &on.event) => Vec::new(),
                 Some(on) => {
                     if matches!(

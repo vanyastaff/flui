@@ -108,6 +108,7 @@ pub fn drop_contained<T>(value: T) {
 /// It keeps where the held panic was raised when its own catch saw it
 /// ([`held_location`](Self::held_location), ADR-0537).
 #[derive(Default)]
+#[must_use = "call .resume() or .into_caught() so a held panic is not silently dropped"]
 pub struct FirstPanic(Option<Box<dyn Any + Send>>, Located);
 
 impl std::fmt::Debug for FirstPanic {
@@ -121,9 +122,17 @@ impl std::fmt::Debug for FirstPanic {
 
 impl FirstPanic {
     /// A collector holding no panic.
-    #[must_use]
     pub const fn new() -> Self {
         Self(None, Located::none())
+    }
+
+    /// Run `body` with a single collector and resume any held panic before
+    /// returning.
+    pub fn scope<R>(body: impl FnOnce(&mut Self) -> R) -> R {
+        let mut first = Self::new();
+        let value = body(&mut first);
+        first.resume();
+        value
     }
 
     /// Run `run`, holding its panic if it has one and none is held yet.

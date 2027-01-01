@@ -977,6 +977,13 @@ impl InputWindows {
                 WM_MOUSELEAVE => {
                     if let Some(ctx) = ctx {
                         ctx.set_hovered(false);
+                        let time = ctx.message_clock.message_time();
+                        let events = raw::mouse_leave_input(&ctx.registry, raw::SURFACE, time);
+                        for event in events {
+                            if ctx.registry.borrow().delivers(&event) {
+                                ctx.delivery.dispatch_input(event);
+                            }
+                        }
                     }
                     LRESULT(0)
                 }
@@ -1495,6 +1502,9 @@ impl InputWindow {
         // The touchpad first: its manipulation ends through the registry.
         self.cancel_touchpad(hwnd);
         self.key_presses.borrow_mut().keyboard_left(|()| true);
+        *self.pressed_as.borrow_mut() = crate::input::keys::PressedAs::default();
+        *self.keys_taken_by_input_method.borrow_mut() = raw::HeldKeys::default();
+        self.pending_high_surrogate.set(None);
         self.print_screen_down.set(false);
         let time = EventTime::from_nanos(self.message_clock.message_time());
         let cancels =

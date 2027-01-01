@@ -307,12 +307,18 @@ mod clip {
                 Some(payload) => match TransferUri::list_of(payload, PathStyle::Posix) {
                     Some(uris) => {
                         let before = parts.uris.len();
-                        parts
-                            .uris
-                            .extend(uris.into_iter().filter_map(|uri| match uri {
-                                TransferUri::Uri(uri) if !uri.starts_with("file:") => Some(uri),
+                        parts.uris.extend(uris.into_iter().filter_map(|uri| {
+                            match uri {
+                                TransferUri::Uri(uri)
+                                    if !uri.get(..5).is_some_and(|scheme| {
+                                        scheme.eq_ignore_ascii_case("file:")
+                                    }) =>
+                                {
+                                    Some(uri)
+                                }
                                 _ => None,
-                            }));
+                            }
+                        }));
                         parts.uris.len() > before
                     }
                     None => false,

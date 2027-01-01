@@ -452,7 +452,7 @@ impl X11Drag {
             // The time a session takes the selection at, as ICCCM asks.
             self.saw(time);
         }
-        let Some((window, source, visit, button, keyboard)) =
+        let Some((window, source, visit, button, keyboard, dragging, dropped)) =
             self.session.borrow().as_ref().map(|session| {
                 (
                     session.window,
@@ -460,6 +460,8 @@ impl X11Drag {
                     session.over.as_ref().map(|over| over.visit),
                     session.button,
                     session.keyboard.is_some(),
+                    matches!(session.phase, Phase::Dragging),
+                    matches!(session.phase, Phase::Dropped { .. }),
                 )
             })
         else {
@@ -467,20 +469,22 @@ impl X11Drag {
         };
         match event {
             // Under a menu that holds the pointer the server reports each where
-            // the pointer is, a popup of the application included.
-            Event::XinputMotion(motion) => {
+            // the pointer is, a popup of the application included. Once dropped
+            // (awaiting XdndFinished), stop intercepting pointer events so the
+            // application remains responsive.
+            Event::XinputMotion(motion) if dragging => {
                 self.moved(root_of(motion.root_x, motion.root_y), motion.time);
                 true
             }
-            Event::XinputButtonPress(_) => true,
-            Event::XinputButtonRelease(release) => {
+            Event::XinputButtonPress(_) if dragging => true,
+            Event::XinputButtonRelease(release) if dragging => {
                 // Another button, or a wheel's notch, goes by.
                 if release.detail == button {
                     self.released(release.time);
                 }
                 true
             }
-            Event::XinputKeyPress(key) if key.event == window => {
+            Event::XinputKeyPress(key) if key.event == window && !dropped => {
                 let escape = u8::try_from(key.detail).is_ok_and(|keycode| {
                     self.session
                         .borrow()

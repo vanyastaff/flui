@@ -193,6 +193,50 @@ pub struct RawSensors {
     pub contact_size: Option<(f64, f64)>,
 }
 
+impl RawSensors {
+    /// Clamp finite driver-reported sensor ranges (`pressure`,
+    /// `tangential_pressure`, `TiltDegrees`) and wrap `twist_degrees` into
+    /// `[0, 360)`, dropping non-finite readings so benign digitizer calibration
+    /// overshoot never triggers a `DecodeFault` cancellation.
+    #[must_use]
+    pub fn normalize_driver_readings(self) -> Self {
+        Self {
+            pressure: self
+                .pressure
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(0.0, 1.0)),
+            tangential_pressure: self
+                .tangential_pressure
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(-1.0, 1.0)),
+            angles: self.angles.and_then(|angles| match angles {
+                PenAngles::TiltDegrees { x, y } => {
+                    (x.is_finite() && y.is_finite()).then(|| PenAngles::TiltDegrees {
+                        x: x.clamp(-90.0, 90.0),
+                        y: y.clamp(-90.0, 90.0),
+                    })
+                }
+                PenAngles::Spherical { altitude, azimuth } => {
+                    let altitude = altitude
+                        .filter(|v| v.is_finite())
+                        .map(|v| v.clamp(0.0, std::f64::consts::FRAC_PI_2));
+                    let azimuth = azimuth.filter(|v| v.is_finite());
+                    (altitude.is_some() || azimuth.is_some())
+                        .then_some(PenAngles::Spherical { altitude, azimuth })
+                }
+            }),
+            twist_degrees: self.twist_degrees.filter(|v| v.is_finite()).map(|v| {
+                let wrapped = v.rem_euclid(360.0);
+                if wrapped >= 360.0 { 0.0 } else { wrapped }
+            }),
+            contact_size: self
+                .contact_size
+                .filter(|(w, h)| w.is_finite() && h.is_finite())
+                .map(|(w, h)| (w.max(0.0), h.max(0.0))),
+        }
+    }
+}
+
 /// One reading of a trackpad gesture component.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GestureReading {

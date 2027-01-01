@@ -214,6 +214,12 @@ pub(crate) trait ViewTouches {
         phase: crate::input::apple::ios_keys::PressPhase,
         mtm: MainThreadMarker,
     ) -> Option<(isize, KeyEvent)>;
+
+    /// Cancel all open contacts, trackpad gestures, and transient press state
+    /// when the scene loses focus or moves to the background.
+    fn focus_lost(&mut self) -> Vec<PlatformInput> {
+        Vec::new()
+    }
 }
 
 /// The system preference source the UIKit loop keeps, on the main thread

@@ -48,3 +48,44 @@ fn a_store_call_that_unwinds_still_ends() {
     assert!(!queue.is_entered());
     assert_eq!(queue.next(), Some(1), "the next host operation drains it");
 }
+
+#[test]
+fn enter_and_drain_drains_queued_ops_on_return_and_on_unwind() {
+    use std::cell::RefCell;
+
+    let queue = HostQueue::<u32>::new();
+    let drained = RefCell::new(Vec::new());
+    let result = queue.enter_and_drain(
+        || {
+            assert_eq!(queue.defer(10), None);
+            assert_eq!(queue.defer(20), None);
+            42
+        },
+        || {
+            while let Some(op) = queue.next() {
+                drained.borrow_mut().push(op);
+            }
+        },
+    );
+    assert_eq!(result, 42);
+    assert!(!queue.is_entered());
+    assert_eq!(*drained.borrow(), vec![10, 20]);
+
+    let unwound_drained = RefCell::new(Vec::new());
+    let panicked = flui_foundation::panic::catch(|| {
+        queue.enter_and_drain(
+            || {
+                assert_eq!(queue.defer(30), None);
+                panic!("body panic");
+            },
+            || {
+                while let Some(op) = queue.next() {
+                    unwound_drained.borrow_mut().push(op);
+                }
+            },
+        );
+    });
+    assert!(panicked.is_err());
+    assert!(!queue.is_entered());
+    assert_eq!(*unwound_drained.borrow(), vec![30]);
+}

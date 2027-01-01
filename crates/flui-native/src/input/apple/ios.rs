@@ -109,6 +109,10 @@ impl ViewTouches for TouchInputState {
     ) -> Option<(isize, KeyEvent)> {
         TouchInputState::press(self, press, phase, mtm)
     }
+
+    fn focus_lost(&mut self) -> Vec<PlatformInput> {
+        TouchInputState::focus_lost(self)
+    }
 }
 
 /// The primary Pencil: its hover and its contact share one native contact.
@@ -160,6 +164,23 @@ impl Default for TouchInputState {
             batch: MoveBatch::new(),
             pressed_as: crate::input::keys::PressedAs::default(),
         }
+    }
+}
+
+impl TouchInputState {
+    /// Cancel all open contacts, trackpad gestures, and transient press state
+    /// when the scene loses focus or moves to the background.
+    pub(crate) fn focus_lost(&mut self) -> Vec<PlatformInput> {
+        let time = EventTime::from_nanos(crate::input::event_timestamp_ns());
+        let surface = NativeSurface::default();
+        self.pencil_touch = None;
+        self.cursor_button = None;
+        self.indirect = IndirectGestures::default();
+        self.wheel = IndirectGestures::default();
+        self.pressed_as = crate::input::keys::PressedAs::default();
+        let _ = self.scrolling.cancel_surface(surface);
+        self.contacts
+            .cancel_surface(surface, time, NativeCancel::FocusLost)
     }
 }
 
