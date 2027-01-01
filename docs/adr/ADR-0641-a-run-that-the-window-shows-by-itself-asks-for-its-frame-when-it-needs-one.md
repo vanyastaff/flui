@@ -77,11 +77,11 @@ click during an easing is for a row (ADR-0639 §7), and a tree that has not laid
 ### Consequences
 
 - Good, because a coast of any scroll view that nobody listens to takes the UI thread a fifth to a third of the time at
-  120 Hz: 2.4, 4.1 and 5.8 ms for the whole of it where it took 11.9, 15.8 and 19.3 ms, let go at 1000, 4000 and
-  8000 px/s, in 61, 66 and 69 frames where it took 415, 498 and 540. At 60 Hz it is 1.9, 3.4 and 5.0 ms for 6.4, 9.2 and
-  11.6 ms.
-- Bad, because a frame that comes after a sleep builds what came due in it: the longest of a coast takes 96, 165 and
-  191 µs at 120 Hz for 83, 121 and 156 µs, and at 60 Hz as long as before within a tenth.
+  120 Hz: 2.4, 4.3 and 6.0 ms for the whole of it where it took 12.5, 16.6 and 20.1 ms, let go at 1000, 4000 and
+  8000 px/s, in 61, 65 and 69 frames where it took 415, 498 and 540. At 60 Hz it is 2.0, 3.6 and 5.1 ms for 6.7, 9.5 and
+  12.0 ms.
+- Bad, because a frame that comes after a sleep builds what came due in it: the longest of a coast takes 97, 153 and
+  198 µs at 120 Hz for 88, 128 and 161 µs, and 94, 173 and 211 µs at 60 Hz for 81, 142 and 213 µs.
 - Good, because the same answer serves any run whose motion the window draws.
 - Bad, because a position that two viewports read keeps the track of the one laid out last, so the other may reach its last
   row in a sleep. FLUI attaches one.
