@@ -647,9 +647,8 @@ impl ViewState<BackGestureDetector> for BackGestureDetectorState {
         // `on_drag_update`/`on_drag_end` — plain closures with no
         // `BuildContext` of their own — reading a direction that is at most
         // one frame stale.
-        self.runtime
-            .direction
-            .set(Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr));
+        let direction = Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr);
+        self.runtime.direction.set(direction);
 
         let down_runtime = super::lifecycle::Terminal::new(Rc::clone(&self.runtime));
 
@@ -664,16 +663,16 @@ impl ViewState<BackGestureDetector> for BackGestureDetectorState {
             .into_inner()
             .unwrap_or_else(|| SizedBox::shrink().boxed());
 
-        Stack::new(vec![
-            child,
-            Positioned::new(listener)
-                .left(0.0)
-                .top(0.0)
-                .bottom(0.0)
-                .width(BACK_GESTURE_WIDTH)
-                .boxed(),
-        ])
-        .fit(StackFit::Passthrough)
+        let strip = match direction {
+            TextDirection::Ltr => Positioned::new(listener).left(0.0),
+            TextDirection::Rtl => Positioned::new(listener).right(0.0),
+        }
+        .top(0.0)
+        .bottom(0.0)
+        .width(BACK_GESTURE_WIDTH)
+        .boxed();
+
+        Stack::new(vec![child, strip]).fit(StackFit::Passthrough)
     }
 
     fn dispose(&mut self) {

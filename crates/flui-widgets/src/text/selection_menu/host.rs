@@ -403,7 +403,7 @@ impl MenuHost {
 }
 
 fn same_menu(a: &Rc<dyn SelectionMenu>, b: &Rc<dyn SelectionMenu>) -> bool {
-    std::ptr::addr_eq(Rc::as_ptr(a), Rc::as_ptr(b))
+    std::ptr::addr_eq(Rc::as_ptr(a), Rc::as_ptr(b)) || a.same_look(b.as_ref())
 }
 
 /// `semantics` with assistive technology's `ShowContextMenu` opening the

@@ -562,16 +562,17 @@ impl Shared {
         *self.announcer.borrow_mut() = ctx.announcer();
         *self.pipeline.borrow_mut() = ctx.pipeline_owner().map(|owner| owner.downgrade());
         let vsync = VsyncScope::maybe_of(ctx);
-        let rebound = {
+        let publication = {
             let mut clock = self.clock.borrow_mut();
             let mut drags = self.drags.borrow_mut();
-            VsyncUpdate::run(|update| {
+            VsyncUpdate::prepare(|update| {
                 update.rebind_controller(&mut clock, vsync.as_ref());
                 for drag in drags.iter_mut() {
                     update.rebind_controller(&mut drag.lift, vsync.as_ref());
                 }
             })
         };
+        let rebound = publication.publish();
         // Logged once the cells are released: a subscriber is app code.
         if let Err(error) = rebound {
             tracing::error!(%error, "a reorderable list lost its frame registry");

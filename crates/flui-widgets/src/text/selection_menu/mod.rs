@@ -56,7 +56,16 @@ use flui_rendering::constraints::BoxConstraints;
 /// FLUI decides what the menu holds and when it shows; the look lays the
 /// items out. [`WidgetsApp`](crate::WidgetsApp) installs a plain one; a design
 /// package sets its own on a [`DefaultSelectionControls`].
-pub trait SelectionMenu: 'static {
+pub trait SelectionMenu: std::any::Any {
+    /// Whether `self` and `other` represent the same menu look so rebuilding
+    /// an ancestor with a freshly boxed `Rc` of the same menu does not retire
+    /// and close an open popup or toolbar.
+    ///
+    /// Defaults to type identity; stateful menu types whose look depends on
+    /// fields can override this.
+    fn same_look(&self, other: &dyn SelectionMenu) -> bool {
+        self.type_id() == other.type_id()
+    }
     /// The toolbar a touch shows over a selection, offering `items`.
     ///
     /// FLUI places it above the selection, or below it where there is no

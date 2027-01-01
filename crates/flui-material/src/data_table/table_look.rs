@@ -634,7 +634,7 @@ fn row_checkbox_cell(
     margin_end: f64,
     direction: TextDirection,
     label: String,
-    overlay: Option<RowColorProperty>,
+    _overlay: Option<RowColorProperty>,
 ) -> BoxedView {
     let mut checkbox = Checkbox::new(selected);
     if let Some(handler) = on_select_changed.clone() {
@@ -650,12 +650,14 @@ fn row_checkbox_cell(
 
     let wrapped = match on_select_changed {
         // Merged, or a cell that is a node of its own takes the padding's tap for an action.
+        // Use GestureDetector rather than a second focusable InkWell so the inner Checkbox
+        // remains the single keyboard Tab stop for this cell.
         Some(handler) => MergeSemantics::new()
-            .child(wrap_selectable(
-                content,
-                move |ctx| handler(ctx, !selected),
-                overlay,
-            ))
+            .child(
+                flui_sdk::widgets::GestureDetector::new()
+                    .on_tap(move |ctx| handler(ctx, !selected))
+                    .child(content),
+            )
             .boxed(),
         None => content,
     };

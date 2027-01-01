@@ -254,21 +254,29 @@ impl std::fmt::Debug for SnackBarController {
 /// One queued (or currently showing) snack bar plus its once-only completion
 /// slot. See [`SnackBarClosedReason`]'s "Completion reason" section.
 struct QueuedEntry {
+    id: u64,
     snack_bar: SnackBar,
     hovered_presenters: Cell<usize>,
     reason: Cell<Option<SnackBarClosedReason>>,
     on_closed: ClosedCallbackSlot,
 }
 
+static NEXT_SNACK_BAR_ENTRY_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 /// Exact queued entry addressed by a mounted presenter; neither weak handle
 /// keeps a messenger or a retired entry alive.
 #[derive(Clone)]
 pub(crate) struct SnackBarHoverTarget {
+    id: u64,
     messenger: Weak<MessengerCore>,
     entry: Weak<QueuedEntry>,
 }
 
 impl SnackBarHoverTarget {
+    pub(crate) fn entry_id(&self) -> u64 {
+        self.id
+    }
+
     pub(crate) fn is_same(&self, other: &Self) -> bool {
         Weak::ptr_eq(&self.messenger, &other.messenger) && Weak::ptr_eq(&self.entry, &other.entry)
     }
@@ -928,11 +936,22 @@ impl ScaffoldMessengerHandle {
                 entry.snack_bar.clone(),
                 self.shared.entry_controller.clone(),
                 SnackBarHoverTarget {
+                    id: entry.id,
                     messenger: Rc::downgrade(&self.shared),
                     entry: Rc::downgrade(entry),
                 },
             )
         })
+    }
+
+    pub(crate) fn current_entry_id(&self) -> Option<u64> {
+        self.shared.queue.borrow().front().map(|entry| entry.id)
+    }
+
+    pub(crate) fn hide_entry_if_current(&self, entry_id: u64, reason: SnackBarClosedReason) {
+        if self.current_entry_id() == Some(entry_id) {
+            self.hide_current_snack_bar_because(reason);
+        }
     }
 
     /// Shows `snack_bar` across every registered [`crate::Scaffold`]. If one
@@ -943,7 +962,9 @@ impl ScaffoldMessengerHandle {
     /// `ENTRY_TRANSITION_DURATION` (no `snackBarAnimationStyle` override).
     pub fn show_snack_bar(&self, snack_bar: SnackBar) -> SnackBarController {
         let on_closed = Rc::new(RefCell::new(None));
+        let id = NEXT_SNACK_BAR_ENTRY_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let entry = Rc::new(QueuedEntry {
+            id,
             snack_bar,
             hovered_presenters: Cell::new(0),
             reason: Cell::new(None),

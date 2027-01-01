@@ -137,29 +137,31 @@ fn toolbar_button(
         TextDirection::Ltr => padding,
         TextDirection::Rtl => (padding.1, padding.0),
     };
-    InkWell::new()
-        .description(Description::container(SemanticsRole::Button))
-        .on_tap(move |ctx| tap(ctx))
-        .overlay_color(WidgetStateProperty::resolve_with(move |states| {
-            pressed_hovered_overlay(states, ink)
-        }))
-        .child(
-            ConstrainedBox::new(BoxConstraints::new(
-                MIN_TARGET,
-                f64::INFINITY,
-                MIN_TARGET,
-                f64::INFINITY,
-            ))
+    flui_sdk::widgets::ExcludeFocus::new(
+        InkWell::new()
+            .description(Description::container(SemanticsRole::Button))
+            .on_tap(move |ctx| tap(ctx))
+            .overlay_color(WidgetStateProperty::resolve_with(move |states| {
+                pressed_hovered_overlay(states, ink)
+            }))
             .child(
-                Padding::new(EdgeInsets::new(0.0, right, 0.0, left)).child(
-                    Align::new(align)
-                        .width_factor(1.0)
-                        .height_factor(1.0)
-                        .child(child),
+                ConstrainedBox::new(BoxConstraints::new(
+                    MIN_TARGET,
+                    f64::INFINITY,
+                    MIN_TARGET,
+                    f64::INFINITY,
+                ))
+                .child(
+                    Padding::new(EdgeInsets::new(0.0, right, 0.0, left)).child(
+                        Align::new(align)
+                            .width_factor(1.0)
+                            .height_factor(1.0)
+                            .child(child),
+                    ),
                 ),
             ),
-        )
-        .boxed()
+    )
+    .boxed()
 }
 
 impl SelectionMenu for MaterialSelectionMenu {

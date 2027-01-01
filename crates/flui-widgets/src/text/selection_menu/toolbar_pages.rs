@@ -300,6 +300,9 @@ impl ViewState<ToolbarPages> for ToolbarPagesState {
     fn build(&self, view: &ToolbarPages, ctx: &dyn BuildContext) -> impl IntoView {
         let fades =
             !view.transition.is_zero() && MediaQuery::motion_of(ctx) != Some(MotionPolicy::Reduce);
+        if !fades && self.pager.shown.get() != self.pager.wanted.get() {
+            self.pager.settle_on(self.pager.wanted.get());
+        }
         self.pager.fades.set(fades);
         let button = |step: ToolbarPageStep, label: &str| {
             let states = match step {
@@ -367,6 +370,9 @@ impl ViewState<ToolbarPages> for ToolbarPagesState {
     fn did_update_view(&mut self, old_view: &ToolbarPages, new_view: &ToolbarPages) {
         if old_view.transition != new_view.transition {
             self.pager.fade.set_duration(new_view.transition);
+            if new_view.transition.is_zero() {
+                self.pager.settle_on(self.pager.wanted.get());
+            }
         }
         if old_view.items.len() != new_view.items.len() {
             self.pager.settle_on(0);

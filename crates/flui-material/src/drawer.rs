@@ -746,6 +746,9 @@ impl DrawerControllerCore {
         if self.controller.is_animating() {
             return;
         }
+        if self.controller.value() >= 1.0 && self.reported_open.get() {
+            return;
+        }
         if self.controller.value() < 0.5 {
             self.close();
         } else {
@@ -912,6 +915,7 @@ impl ViewState<DrawerController> for DrawerControllerState {
     }
 
     fn dispose(&mut self) {
+        self.core.focus.follow(false);
         self.core.replace_callback(None);
         self.controller.dispose();
     }
