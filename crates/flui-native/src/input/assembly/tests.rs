@@ -1738,6 +1738,7 @@ fn normalize_driver_readings_clamps_out_of_range_and_wraps_tiny_negative_twist()
         tangential_pressure: Some(-1.5),
         angles: Some(PenAngles::TiltDegrees { x: 95.0, y: -95.0 }),
         twist_degrees: Some(-1e-16),
+        hover_distance: Some(1.4_f32),
         contact_size: Some((-2.0, 5.0)),
     };
     let normalized = raw.normalize_driver_readings();
@@ -1748,6 +1749,7 @@ fn normalize_driver_readings_clamps_out_of_range_and_wraps_tiny_negative_twist()
         Some(PenAngles::TiltDegrees { x: 90.0, y: -90.0 })
     );
     assert_eq!(normalized.twist_degrees, Some(0.0));
+    assert_eq!(normalized.hover_distance, Some(1.0_f32));
     assert_eq!(normalized.contact_size, Some((0.0, 5.0)));
 
     let spherical = RawSensors {
@@ -1774,6 +1776,7 @@ fn normalize_driver_readings_clamps_out_of_range_and_wraps_tiny_negative_twist()
             y: 10.0,
         }),
         twist_degrees: Some(f64::NAN),
+        hover_distance: Some(f32::NEG_INFINITY),
         contact_size: Some((f64::NAN, 1.0)),
     };
     let normalized = non_finite.normalize_driver_readings();
@@ -1781,5 +1784,38 @@ fn normalize_driver_readings_clamps_out_of_range_and_wraps_tiny_negative_twist()
     assert_eq!(normalized.tangential_pressure, None);
     assert_eq!(normalized.angles, None);
     assert_eq!(normalized.twist_degrees, None);
+    assert_eq!(normalized.hover_distance, None);
     assert_eq!(normalized.contact_size, None);
+}
+
+#[test]
+fn hover_distance_sensor_decodes_to_sample() {
+    use crate::input::assembly::RawSensors;
+    use flui_platform::input::pointer::{HoverDistance, PenTool};
+
+    let mut reg = ContactRegistry::new(NativeClock::epoch_only());
+    let reading = NativeReading::new(
+        NativeContact(7),
+        PointerKind::Pen { tool: PenTool::Tip },
+        ReadingAction::Move,
+        at_ms(1),
+    )
+    .with_primary(true)
+    .at_logical(12.0, 24.0)
+    .with_sensors(RawSensors {
+        hover_distance: Some(0.45_f32),
+        ..RawSensors::default()
+    });
+    let events = decode(&mut reg, &reading).expect("valid hover distance");
+    let mv = events
+        .iter()
+        .find_map(|input| match input {
+            PlatformInput::Pointer(PointerEvent::Move(mv)) => Some(mv),
+            _ => None,
+        })
+        .expect("move event");
+    assert_eq!(
+        mv.current().hover_distance.map(HoverDistance::get),
+        Some(0.45_f32)
+    );
 }

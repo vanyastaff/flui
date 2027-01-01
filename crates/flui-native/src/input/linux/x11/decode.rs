@@ -205,6 +205,16 @@ pub enum AxisLabel {
     TiltX,
     /// `Abs Tilt Y`.
     TiltY,
+    /// `Abs Distance` (stylus hover height).
+    Distance,
+    /// `Abs Wheel` (stylus airbrush / tangential wheel).
+    Wheel,
+    /// `Abs Rotation` / `Abs Z` (stylus barrel rotation).
+    Rotation,
+    /// `Abs MT Touch Major`.
+    TouchMajor,
+    /// `Abs MT Touch Minor`.
+    TouchMinor,
     /// Anything else.
     Other,
 }
@@ -830,14 +840,11 @@ impl X11Pointers {
         }
     }
 
-    /// The pen's sensors in `event`, from the source's valuators.
+    /// The pen or touch sensors in `event`, from the source's valuators.
     fn sensors(&self, event: &XiEvent) -> RawSensors {
         let Some(known) = self.devices.get(&event.source) else {
             return RawSensors::default();
         };
-        if !matches!(known.role, DeviceRole::Pen(_)) {
-            return RawSensors::default();
-        }
         let value = |label| {
             let axis = known.axes.iter().find(|axis| axis.label == label)?;
             let (_, value) = event
@@ -846,20 +853,74 @@ impl X11Pointers {
                 .find(|(number, _)| *number == axis.number)?;
             Some((*axis, *value))
         };
-        let pressure = value(AxisLabel::Pressure).and_then(|(axis, value)| {
-            let span = axis.max - axis.min;
-            (span.is_finite() && span > 0.0 && value.is_finite())
-                .then(|| ((value - axis.min) / span).clamp(0.0, 1.0))
-        });
-        let tilt = |label| value(label).and_then(|(axis, value)| tilt_degrees(axis, value));
-        let angles = match (tilt(AxisLabel::TiltX), tilt(AxisLabel::TiltY)) {
-            (Some(x), Some(y)) => Some(PenAngles::TiltDegrees { x, y }),
-            _ => None,
+        let normalized_unit = |label| {
+            value(label).and_then(|(axis, value)| {
+                let span = axis.max - axis.min;
+                (span.is_finite() && span > 0.0 && value.is_finite())
+                    .then(|| ((value - axis.min) / span).clamp(0.0, 1.0))
+            })
         };
-        RawSensors {
-            pressure,
-            angles,
-            ..RawSensors::default()
+        match known.role {
+            DeviceRole::Pen(_) => {
+                let pressure = normalized_unit(AxisLabel::Pressure);
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "the f32 sensor representation"
+                )]
+                let hover_distance = normalized_unit(AxisLabel::Distance).map(|v| v as f32);
+                let tangential_pressure = value(AxisLabel::Wheel).and_then(|(axis, value)| {
+                    let span = axis.max - axis.min;
+                    (span.is_finite() && span > 0.0 && value.is_finite())
+                        .then(|| (((value - axis.min) / span) * 2.0 - 1.0).clamp(-1.0, 1.0))
+                });
+                let twist_degrees = value(AxisLabel::Rotation).and_then(|(axis, value)| {
+                    let span = axis.max - axis.min;
+                    if span.is_finite() && span > 0.0 && value.is_finite() {
+                        let deg = ((value - axis.min) / span) * 360.0;
+                        let wrapped = deg.rem_euclid(360.0);
+                        Some(if wrapped >= 360.0 { 0.0 } else { wrapped })
+                    } else {
+                        None
+                    }
+                });
+                let tilt = |label| value(label).and_then(|(axis, value)| tilt_degrees(axis, value));
+                let angles = match (tilt(AxisLabel::TiltX), tilt(AxisLabel::TiltY)) {
+                    (Some(x), Some(y)) => Some(PenAngles::TiltDegrees { x, y }),
+                    _ => None,
+                };
+                RawSensors {
+                    pressure,
+                    tangential_pressure,
+                    angles,
+                    twist_degrees,
+                    hover_distance,
+                    contact_size: None,
+                }
+            }
+            DeviceRole::Touchscreen => {
+                let pressure = normalized_unit(AxisLabel::Pressure);
+                let contact_size =
+                    match (value(AxisLabel::TouchMajor), value(AxisLabel::TouchMinor)) {
+                        (Some((_, major)), Some((_, minor)))
+                            if major.is_finite()
+                                && minor.is_finite()
+                                && major >= 0.0
+                                && minor >= 0.0 =>
+                        {
+                            Some((major, minor))
+                        }
+                        (Some((_, major)), None) if major.is_finite() && major >= 0.0 => {
+                            Some((major, major))
+                        }
+                        _ => None,
+                    };
+                RawSensors {
+                    pressure,
+                    contact_size,
+                    ..RawSensors::default()
+                }
+            }
+            DeviceRole::Cursor => RawSensors::default(),
         }
     }
 

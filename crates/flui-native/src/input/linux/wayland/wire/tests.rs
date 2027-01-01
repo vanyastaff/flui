@@ -1448,3 +1448,50 @@ fn tool_sensors_reset_on_proximity_out_and_surface_gone() {
         "re-entering proximity after SurfaceGone must not carry stale pressure"
     );
 }
+
+#[test]
+fn tablet_tool_distance_decodes_and_clamps_overshoot() {
+    let mut assembly = seated();
+    let eraser = |event| SeatEvent::Tool {
+        device: PEN,
+        kind: ERASER,
+        event,
+    };
+    let mut send = |ms: u32, event| {
+        assembly.assemble(SeatWire {
+            time: at(ms),
+            event,
+        })
+    };
+    let _ = send(10, eraser(ToolWire::ProximityIn { surface: WINDOW }));
+    let _ = send(10, eraser(ToolWire::Motion { x: 10.0, y: 20.0 }));
+    let _ = send(10, eraser(ToolWire::Distance(32_768)));
+    let mid = send(10, eraser(ToolWire::Frame));
+    let mid_dist = mid
+        .iter()
+        .find_map(|r| match r {
+            Routed::To(_, PlatformInput::Pointer(PointerEvent::Move(m))) => m
+                .current()
+                .hover_distance
+                .map(flui_platform::input::pointer::HoverDistance::get),
+            _ => None,
+        })
+        .expect("hover move with distance");
+    assert!((mid_dist - (32_768.0 / 65_535.0)).abs() < 1e-4);
+
+    // Overshoot past 65_535 clamps to 1.0 instead of cancelling the pen contact.
+    let _ = send(12, eraser(ToolWire::Motion { x: 12.0, y: 20.0 }));
+    let _ = send(12, eraser(ToolWire::Distance(99_999)));
+    let clamped = send(12, eraser(ToolWire::Frame));
+    let max_dist = clamped
+        .iter()
+        .find_map(|r| match r {
+            Routed::To(_, PlatformInput::Pointer(PointerEvent::Move(m))) => m
+                .current()
+                .hover_distance
+                .map(flui_platform::input::pointer::HoverDistance::get),
+            _ => None,
+        })
+        .expect("clamped hover move");
+    assert_eq!(max_dist, 1.0_f32);
+}

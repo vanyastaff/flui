@@ -912,6 +912,7 @@ impl Dispatch<ZwpTabletToolV2, ()> for WaylandState {
             zwp_tablet_tool_v2::Event::Up => ToolWire::Up,
             zwp_tablet_tool_v2::Event::Motion { x, y } => ToolWire::Motion { x, y },
             zwp_tablet_tool_v2::Event::Pressure { pressure } => ToolWire::Pressure(pressure),
+            zwp_tablet_tool_v2::Event::Distance { distance } => ToolWire::Distance(distance),
             zwp_tablet_tool_v2::Event::Tilt { tilt_x, tilt_y } => ToolWire::Tilt {
                 x: tilt_x,
                 y: tilt_y,

@@ -205,9 +205,11 @@ mod mapping {
         0.0 - amount
     }
 
-    /// Android's scroll axes for the turn, before any factor is known.
+    /// Android's scroll axes for the turn, before any factor is known:
+    /// `AXIS_HSCROLL` is positive right (offset) while `AXIS_VSCROLL` is
+    /// positive up (content).
     fn android((x, y): (f64, f64)) -> Option<ScrollDelta> {
-        AxisPolicy::AuthoredLines.delta(moving_the_content(x) as f32, moving_the_content(y) as f32)
+        AxisPolicy::AuthoredLines.delta(x as f32, moving_the_content(y) as f32)
     }
 
     /// AppKit's `scrollingDeltaX`/`Y` for the turn, from a notched wheel.

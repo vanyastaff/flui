@@ -560,6 +560,32 @@ fn readings_follow_the_device_and_its_ranges() {
         .pressure,
         Some(1.0)
     );
+    // `AXIS_DISTANCE` normalizes against the device's MotionRange (e.g. 0..10).
+    let hovering = Axes {
+        distance: 4.0,
+        ..zero
+    };
+    assert_eq!(
+        native_sensors(
+            pen,
+            Some(DeviceCapabilities::new(0, [axis::DISTANCE]).with_distance_range(0.0, 10.0),),
+            &hovering
+        )
+        .hover_distance,
+        Some(0.4_f32)
+    );
+    assert_eq!(
+        native_sensors(
+            pen,
+            Some(DeviceCapabilities::new(0, [axis::DISTANCE]).with_distance_range(0.0, 10.0),),
+            &Axes {
+                distance: 15.0,
+                ..zero
+            }
+        )
+        .hover_distance,
+        Some(1.0_f32)
+    );
     assert_ne!(native_device(1), native_device(-1));
 }
 
