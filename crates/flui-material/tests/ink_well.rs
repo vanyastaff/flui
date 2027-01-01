@@ -666,9 +666,9 @@ fn canonical_ids(nodes: &mut Preorder<Node>) {
 /// `states`.
 #[derive(Clone, StatefulView)]
 struct ToggledWell {
-    enabled: flui_testing::widgets::SharedSignal<bool>,
-    generation: flui_testing::widgets::SharedSignal<u32>,
-    first: flui_testing::widgets::SharedSignal<bool>,
+    enabled: flui_testing::fixture::SharedSignal<bool>,
+    generation: flui_testing::fixture::SharedSignal<u32>,
+    first: flui_testing::fixture::SharedSignal<bool>,
     states: [WidgetStatesController; 2],
 }
 
@@ -720,9 +720,9 @@ impl ViewState<ToggledWell> for ToggledWellState {
 /// ```
 #[test]
 fn a_replaced_controller_keeps_no_disabled() {
-    let enabled = flui_testing::widgets::SharedSignal::new(false);
-    let generation = flui_testing::widgets::SharedSignal::new(0_u32);
-    let first = flui_testing::widgets::SharedSignal::new(true);
+    let enabled = flui_testing::fixture::SharedSignal::new(false);
+    let generation = flui_testing::fixture::SharedSignal::new(0_u32);
+    let first = flui_testing::fixture::SharedSignal::new(true);
     let [states, second] = [
         WidgetStatesController::default(),
         WidgetStatesController::default(),
@@ -773,9 +773,9 @@ fn a_replaced_controller_keeps_no_disabled() {
 /// ```
 #[test]
 fn the_press_hold_survives_a_rebuild_and_a_disable_ends_it() {
-    let enabled = flui_testing::widgets::SharedSignal::new(true);
-    let generation = flui_testing::widgets::SharedSignal::new(0_u32);
-    let first = flui_testing::widgets::SharedSignal::new(true);
+    let enabled = flui_testing::fixture::SharedSignal::new(true);
+    let generation = flui_testing::fixture::SharedSignal::new(0_u32);
+    let first = flui_testing::fixture::SharedSignal::new(true);
     let [states, second] = [
         WidgetStatesController::default(),
         WidgetStatesController::default(),
@@ -883,8 +883,8 @@ fn the_press_hold_survives_a_rebuild_and_a_disable_ends_it() {
 /// ```
 #[test]
 fn a_rebuilt_well_calls_its_new_handler_and_releases_it_when_unmounted() {
-    let generation = flui_testing::widgets::SharedSignal::new(0_u32);
-    let shown = flui_testing::widgets::SharedSignal::new(true);
+    let generation = flui_testing::fixture::SharedSignal::new(0_u32);
+    let shown = flui_testing::fixture::SharedSignal::new(true);
     let calls = Rc::new(std::cell::RefCell::new(Vec::<u32>::new()));
     let guard = Rc::new(());
     let mut t = Tester::mount_in(
@@ -921,8 +921,8 @@ fn a_rebuilt_well_calls_its_new_handler_and_releases_it_when_unmounted() {
 /// `false`. Each handler holds a clone of `guard`.
 #[derive(Clone, StatefulView)]
 struct RebuiltWell {
-    generation: flui_testing::widgets::SharedSignal<u32>,
-    shown: flui_testing::widgets::SharedSignal<bool>,
+    generation: flui_testing::fixture::SharedSignal<u32>,
+    shown: flui_testing::fixture::SharedSignal<bool>,
     calls: Rc<std::cell::RefCell<Vec<u32>>>,
     guard: Rc<()>,
 }
@@ -967,7 +967,7 @@ type SwitchedBuild = fn(bool) -> BoxedView;
 /// A control a test turns off and on, rebuilt from `build`.
 #[derive(Clone, StatefulView)]
 struct SwitchedControl {
-    enabled: flui_testing::widgets::SharedSignal<bool>,
+    enabled: flui_testing::fixture::SharedSignal<bool>,
     build: SwitchedBuild,
 }
 
@@ -1067,7 +1067,7 @@ fn a_control_turned_off_or_on_builds_each_element_once() {
         }),
     ];
     for (name, build) in cases {
-        let enabled = flui_testing::widgets::SharedSignal::new(true);
+        let enabled = flui_testing::fixture::SharedSignal::new(true);
         let mut t = Tester::mount_in(
             Theme::new(
                 ThemeData::light(),
@@ -1387,7 +1387,7 @@ fn double_tap(t: &mut Tester) {
 #[test]
 fn a_rebuild_changes_the_presses_a_well_answers() {
     let log: TapLog = Rc::default();
-    let presses = flui_testing::widgets::SharedSignal::new(Presses {
+    let presses = flui_testing::fixture::SharedSignal::new(Presses {
         tap: true,
         secondary_tap: false,
     });
@@ -1445,7 +1445,7 @@ struct Presses {
 /// secondary taps the well leaves to it.
 #[derive(Clone, StatefulView)]
 struct PressesProbe {
-    presses: flui_testing::widgets::SharedSignal<Presses>,
+    presses: flui_testing::fixture::SharedSignal<Presses>,
     log: TapLog,
 }
 

@@ -22,8 +22,8 @@ use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::locator::Locator;
 use flui_protocol::wire::Role;
 use flui_rendering::layout::Mounted;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::scenario::{Find, HeldPointer, TestWindow, Tester, WindowSpec, find};
-use flui_testing::widgets::SharedSignal;
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 use flui_widgets::{

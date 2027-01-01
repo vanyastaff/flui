@@ -1,4 +1,4 @@
-//! [`SharedSignal`] — a value a test and the view that reads it both hold.
+//! [`SharedSignal`]: a value a test and the view that reads it both hold.
 //!
 //! A test builds its views around a model it also drives from outside:
 //! the test sets an input, pumps, and asserts what the view rebuilt from. The
@@ -104,9 +104,8 @@ impl<T: Clone + 'static> SharedSignal<T> {
         self.peek(T::clone)
     }
 
-    /// it, this changes the seed; after, it writes the signal, schedules the
-    /// readers and keeps the value as the seed of a later `bind`.
-    /// the readers.
+    /// Update the value: before `bind`, this changes the seed; after `bind`, it writes the signal,
+    /// schedules the readers, and keeps the value as the seed of a later `bind`.
     pub fn update<R>(&self, mut f: impl FnMut(&mut T) -> R) -> R {
         let bound = self.shared.bound.borrow();
         match bound.as_ref() {

@@ -14,12 +14,12 @@ use flui_protocol::client::{Connection as _, EndChecks};
 use flui_protocol::input::{ActionSequence, GestureOptions};
 use flui_rendering::delegates::{CustomPaintContext, CustomPainter};
 use flui_testing::drop_ledger::DropSentinel;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::log_capture::{CapturedLog, capture};
 use flui_testing::scenario::gesture::{Gesture, Keys};
 use flui_testing::scenario::{
     Headless, Target, TestError, TestReport, TestWindow, Tester, find, matcher,
 };
-use flui_testing::widgets::SharedSignal;
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
 use flui_widgets::{Center, Column, CustomPaint, SizedBox, Text};

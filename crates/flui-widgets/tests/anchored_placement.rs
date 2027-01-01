@@ -9,8 +9,8 @@
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{EdgeInsets, Rect, Size};
 use flui_platform::{KeyboardPlacement, SoftKeyboard, WindowInsets};
+use flui_testing::fixture::SharedSignal;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
-use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_widgets::{
     AnchoredLayout, CustomSingleChildLayout, NoFit, PlacementArea, PlacementMemory, PlacementSide,

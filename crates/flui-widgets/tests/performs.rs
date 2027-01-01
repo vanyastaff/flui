@@ -8,9 +8,9 @@ use flui_foundation::ChangeNotifier;
 use flui_protocol::arguments::ActionForm;
 use flui_protocol::wire::ActionName;
 use flui_semantics::SemanticsRole;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::log_capture;
 use flui_testing::scenario::{ArgumentValues, TestError, Tester, find, matcher};
-use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_widgets::{
     Action, ActionOutcome, Actions, Column, Intent, Press, RawButton, Semantics, SizedBox, Text,

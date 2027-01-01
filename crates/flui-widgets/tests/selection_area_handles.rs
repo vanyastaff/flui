@@ -798,7 +798,7 @@ pub(crate) fn shown_handles_rebuild_with_a_new_direction() {
 /// ```
 #[test]
 pub(crate) fn shown_handles_follow_the_direction_of_their_runs_laid_out_anew() {
-    use flui_testing::widgets::SharedSignal;
+    use flui_testing::fixture::SharedSignal;
     use flui_view::prelude::*;
 
     /// A text read from a signal, built again when the signal is written.
