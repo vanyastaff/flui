@@ -252,7 +252,7 @@ impl<P: Copy + PartialEq + fmt::Debug + 'static> SceneController<P> {
     }
 
     /// `run` moves the scene from now on. The one before has ended.
-    pub(super) fn runs(&self, run: Weak<dyn Running>) {
+    pub(super) fn set_active_run(&self, run: Weak<dyn Running>) {
         self.inner.running.replace(Some(run));
     }
 
@@ -369,7 +369,7 @@ impl<P: Copy + PartialEq + fmt::Debug + 'static> SceneController<P> {
         );
         self.inner.movers.set(self.inner.movers.get() + 1);
         if ahead.is_some() {
-            self.leads_to(ahead);
+            self.set_run_target(ahead);
         }
         SceneMove {
             inner: Rc::clone(&self.inner),
@@ -378,7 +378,7 @@ impl<P: Copy + PartialEq + fmt::Debug + 'static> SceneController<P> {
     }
 
     /// The run under way ends at `ahead`.
-    pub(super) fn leads_to(&self, ahead: Option<P>) {
+    pub(super) fn set_run_target(&self, ahead: Option<P>) {
         self.inner.ahead.set(ahead);
         self.inner.owed.set(true);
     }

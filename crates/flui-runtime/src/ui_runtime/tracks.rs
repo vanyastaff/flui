@@ -48,7 +48,7 @@ impl UiRuntime {
         match sink.draw_tracks(at) {
             TracksDrawn::OnCadence => (false, false),
             TracksDrawn::InFrame { redraw, moving } => {
-                presentation.tracks_stand_at(at, redraw != TracksRedraw::NotDrawn);
+                presentation.hold_tracks_at(at, redraw != TracksRedraw::NotDrawn);
                 (redraw == TracksRedraw::Presented, moving)
             }
         }

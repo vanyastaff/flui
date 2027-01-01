@@ -55,7 +55,7 @@ impl DragRecord {
     }
 
     /// The drag enters `receiver` under `key`: it does not answer for one it replaced there.
-    fn meets(&self, key: &LocalPayloadTarget, receiver: &Rc<dyn DropReceiver>) {
+    fn enter_receiver(&self, key: &LocalPayloadTarget, receiver: &Rc<dyn DropReceiver>) {
         let receiver = Rc::downgrade(receiver);
         let mut met = self.met.borrow_mut();
         match met.iter_mut().find(|(ticket, _)| ticket == key) {
@@ -451,7 +451,7 @@ impl DropTracker {
             };
             match call {
                 CallKind::Enter(enter_seq) => {
-                    self.record.meets(&step.key, &step.receiver);
+                    self.record.enter_receiver(&step.key, &step.receiver);
                     let answer = failure.invoke(|| {
                         step.receiver
                             .drag_entered(&self.seen_by(view, &step.key), step.point)

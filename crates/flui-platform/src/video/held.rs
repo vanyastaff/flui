@@ -164,7 +164,7 @@ impl HeldVideo {
     /// waits for a press ([`Hold::NeedsPress`](super::Hold::NeedsPress)).
     pub fn play(&self) {
         self.command(|state, now| {
-            state.forgets_its_losses();
+            state.clear_losses();
             state.course.play(now);
         });
     }
@@ -203,9 +203,9 @@ impl HeldVideo {
     pub fn load(&self, source: VideoSource) {
         self.command(|state, now| {
             state.source = source;
-            state.forgets_its_losses();
+            state.clear_losses();
             let events = state.gives_its_engine_up(VideoEngineState::None, now);
-            state.course.starts_over(now);
+            state.course.replace_film(now);
             events
         });
     }
@@ -488,12 +488,12 @@ impl State {
         let is_seen = seen.is_some();
         if shows != self.shows {
             self.shows = shows;
-            self.goes_to_another_view();
+            self.move_to_another_view();
         }
-        self.course.is_seen(is_seen);
+        self.course.set_seen(is_seen);
     }
 
-    fn goes_to_another_view(&mut self) {
+    fn move_to_another_view(&mut self) {
         self.view += 1;
         self.places += 1;
     }
@@ -519,11 +519,11 @@ impl State {
             && self.able().all(|showing| showing.sight == Sight::Away)
     }
 
-    fn forgets_its_losses(&mut self) {
+    fn clear_losses(&mut self) {
         self.losses = Losses::default();
         if matches!(self.engine, VideoEngineState::Lost(_)) {
             self.engine = VideoEngineState::None;
-            self.goes_to_another_view();
+            self.move_to_another_view();
         }
     }
 
@@ -540,7 +540,7 @@ impl State {
         self.engine = then;
         self.has_picture = false;
         self.course.engine_goes(now);
-        self.goes_to_another_view();
+        self.move_to_another_view();
         self.placing.take().map(|placing| placing.events)
     }
 
@@ -604,7 +604,7 @@ impl Core {
     }
 
     fn turn(self: &Rc<Self>) {
-        self.owed_turn.begins();
+        self.owed_turn.begin_turn();
         self.settle();
         let has_changed = std::mem::take(&mut self.state.borrow_mut().has_changed);
         if has_changed {
@@ -793,7 +793,7 @@ impl Core {
                 return;
             }
             state.has_picture = true;
-            state.course.has_opened();
+            state.course.on_opened();
             state.placing.as_ref().map(|placing| placing.events.clone())
         };
         if let Some(events) = events {
@@ -806,7 +806,7 @@ impl Core {
     pub(super) fn failed(self: &Rc<Self>, serial: u64, failure: VideoFailure) {
         let words = NativeViewError::Platform(failure.to_string());
         self.ends(serial, &words, |state, now| {
-            state.course.has_failed(failure);
+            state.course.on_failed(failure);
             state.gives_its_engine_up(VideoEngineState::None, now)
         });
     }

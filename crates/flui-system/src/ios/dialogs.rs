@@ -154,7 +154,7 @@ mod uikit {
             }
 
             #[unsafe(method(documentPickerWasCancelled:))]
-            fn was_cancelled(&self, _picker: &UIDocumentPickerViewController) {
+            fn document_picker_was_cancelled(&self, _picker: &UIDocumentPickerViewController) {
                 Self::cancelled(self);
             }
         }

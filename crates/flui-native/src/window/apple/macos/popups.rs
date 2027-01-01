@@ -62,7 +62,7 @@ impl MacOSWindow {
     }
 
     /// Something of the window changed, which its popups follow.
-    pub(super) fn popups_follow(&self) {
+    pub(super) fn schedule_popup_update(&self) {
         if self.popups.all.is_shown() {
             self.owe_popups();
         }

@@ -1160,7 +1160,7 @@ impl WindowsWindow {
         let had_app_title_bar =
             super::proc::with_window_context(self.hwnd, "restyle_frame", |ctx| {
                 let had = ctx.frame.replace(frame);
-                ctx.extends_frame(self.hwnd);
+                ctx.extend_frame(self.hwnd);
                 matches!(had, WindowFrame::AppTitleBar(_))
             })
             .unwrap_or(false);
@@ -1440,7 +1440,7 @@ impl crate::host_window::HostWindow for WindowsWindow {
 
     fn set_uncovered_color(&self, color: flui_painting::styling::OpaqueColor) {
         super::proc::with_window_context(self.hwnd, "set_uncovered_color", |ctx| {
-            ctx.frames_clear_to(self.hwnd, color);
+            ctx.set_clear_color(self.hwnd, color);
         });
     }
 
@@ -2290,7 +2290,7 @@ impl flui_platform::SurfaceTarget for Win32Surface {
         // Last: what runs above may be a subscriber's code, whose panic makes no
         // present, and one counted and not made holds a later frame back for its
         // whole grace.
-        self.room.presents(frame);
+        self.room.on_present(frame);
     }
 
     /// A frame drawn before its window takes the size (ADR-0523 §2).

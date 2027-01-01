@@ -77,10 +77,10 @@ impl WindowPresents {
     /// The window drew `frame`, which the renderer has yet to present.
     pub(crate) fn sent(&mut self, frame: FrameStamp) {
         self.turns.sent(frame);
-        self.draws(Some(frame));
+        self.on_draw(Some(frame));
     }
 
-    fn draws(&mut self, frame: Option<FrameStamp>) {
+    fn on_draw(&mut self, frame: Option<FrameStamp>) {
         self.drawn += 1;
         self.last_drawn = frame;
         self.unheld_from = self.next_after.take().or(self.unheld_from);
@@ -96,9 +96,9 @@ impl WindowPresents {
         monotonic: Duration,
     ) {
         if !frame.is_some_and(|frame| self.has_drawn(frame)) {
-            self.draws(frame);
+            self.on_draw(frame);
         }
-        self.turns.presents(frame, now);
+        self.turns.on_present(frame, now);
         self.presented = frame.or(self.presented);
         if let Some(made) = made {
             self.in_flight.presenting(made, frame, monotonic);
@@ -131,8 +131,8 @@ impl WindowPresents {
     /// to the refresh, and numbers them its own way, still finds each on time. The renderer
     /// spaces those of a chain that waits for none itself. The longer interval of an energy saver
     /// is not kept here, as no host keeps it where it hears of no present (ADR-0518).
-    pub(crate) fn frame_starts(&mut self, begun: Begun, now: Instant) {
-        self.turns.frame_starts(begun.start, now);
+    pub(crate) fn on_frame_started(&mut self, begun: Begun, now: Instant) {
+        self.turns.on_frame_started(begun.start, now);
         let refresh = begun.pace.map_or(UNKNOWN_REFRESH, FramePace::refresh);
         self.next_after = Some(now + refresh * 9 / 10);
     }
@@ -197,7 +197,7 @@ impl WindowPresents {
             && !self.has_drawn(frame)
         {
             // Drawn on the window's thread, it was not sent.
-            self.draws(Some(frame));
+            self.on_draw(Some(frame));
         }
         if let SettledFrames::Unchanged(frame) = settled {
             self.unchanged = Some(frame);
@@ -432,7 +432,7 @@ mod tests {
             (2, Some(FramePace::of(ms(5), true)), ms(9) / 2),
             (3, None, UNKNOWN_REFRESH * 9 / 10),
         ] {
-            window.frame_starts(RoomWait::default().starts(pace, start), start);
+            window.on_frame_started(RoomWait::default().start_frame(pace, start), start);
             window.presenting(Some(frame(epoch)), Some(epoch - 1), start, ms(1));
             let held = FrameHold::Until(start + next);
             assert_eq!(hold(&mut window, true, ms(1)), held, "{pace:?}");
@@ -441,7 +441,7 @@ mod tests {
         }
 
         let later = start + ms(20);
-        window.frame_starts(RoomWait::default().starts(None, later), later);
+        window.on_frame_started(RoomWait::default().start_frame(None, later), later);
         assert_eq!(hold(&mut window, true, ms(21)), FrameHold::Free, "a rest");
         window.sent(frame(4));
         assert_ne!(hold(&mut window, true, ms(21)), FrameHold::Free, "it drew");
@@ -473,8 +473,8 @@ mod tests {
 
         let mut window = Window::of(FrameLatency::Low);
         assert!(window.starts(ms(0)));
-        let begun = window.wait.starts(None, window.start);
-        window.presents.frame_starts(begun, window.start);
+        let begun = window.wait.start_frame(None, window.start);
+        window.presents.on_frame_started(begun, window.start);
         window.presents.sent(frame(2));
         assert!(!window.ticks(ms(1)), "a frame is on its way");
         window.presents_frame(2);
@@ -496,8 +496,8 @@ mod tests {
 
         // A chain of two has room beside the frame, whose next may still be asked for.
         let mut deep = Window::of(FrameLatency::Balanced);
-        let begun = deep.wait.starts(None, deep.start);
-        deep.presents.frame_starts(begun, deep.start);
+        let begun = deep.wait.start_frame(None, deep.start);
+        deep.presents.on_frame_started(begun, deep.start);
         deep.presents.sent(frame(2));
         deep.presents_frame(2);
         deep.presents.turns.window_rests();

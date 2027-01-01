@@ -165,7 +165,7 @@ impl PresentationState {
     /// The window's frame at `at` ran, on a host whose frames move the tracks: they stand there
     /// until the next one if the frame submitted a scene or the one before was `redrawn`, and
     /// where they stood otherwise.
-    pub(crate) fn tracks_stand_at(&self, at: TrackTime, redrawn: bool) {
+    pub(crate) fn hold_tracks_at(&self, at: TrackTime, redrawn: bool) {
         if redrawn || matches!(self.tracks_shown.get(), TracksShown::On(_)) {
             self.tracks_shown.set(TracksShown::At(at));
         }

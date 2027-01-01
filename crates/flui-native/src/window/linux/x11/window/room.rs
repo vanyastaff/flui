@@ -17,7 +17,7 @@ impl X11Window {
     ///
     /// None waits for the swap chain where the server tells nothing of the window's
     /// presents, and then the time since the last one alone holds it
-    /// ([`WindowPresents::frame_starts`](crate::window::linux::x11::window_presents::WindowPresents::frame_starts)),
+    /// ([`WindowPresents::on_frame_started`](crate::window::linux::x11::window_presents::WindowPresents::on_frame_started)),
     /// nor for a window that shows nothing, whose frame presents nothing, nor for
     /// the frame a window manager waits for as it resizes the window, which gets a chain
     /// of the new size.

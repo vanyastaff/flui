@@ -146,8 +146,8 @@ impl PresentEvents {
     }
 
     /// A frame of the window has `begun` at `now`.
-    pub(super) fn frame_starts(&self, begun: Begun, now: Instant) {
-        self.presents.lock().frame_starts(begun, now);
+    pub(super) fn on_frame_started(&self, begun: Begun, now: Instant) {
+        self.presents.lock().on_frame_started(begun, now);
     }
 
     /// The window's thread is done with the frame it started.

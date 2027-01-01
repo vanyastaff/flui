@@ -420,7 +420,7 @@ pub(crate) fn execute(asked: &CheckArgs) -> CliResult<()> {
         &BuildOf::Run,
     )?;
     if let Some(earlier) = &earlier {
-        earlier.is_of(app.package(), app.name())?;
+        earlier.check_same_app(app.package(), app.name())?;
     }
     let spinner = ui::spinner();
     spinner.start("Checking");

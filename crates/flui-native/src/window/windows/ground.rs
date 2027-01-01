@@ -28,7 +28,7 @@ impl WindowContext {
     }
 
     /// The frames of `hwnd`, this context's window, clear to `color` from now on.
-    pub(super) fn frames_clear_to(&self, hwnd: HWND, color: OpaqueColor) {
+    pub(super) fn set_clear_color(&self, hwnd: HWND, color: OpaqueColor) {
         self.frames_ground.set(Some(color));
         self.ground_changed(hwnd);
     }
@@ -36,12 +36,12 @@ impl WindowContext {
     /// The ground of `hwnd`, this context's window, is to be another one: its colour changed, or
     /// the window has a backdrop from now on or none.
     pub(super) fn ground_changed(&self, hwnd: HWND) {
-        self.extends_frame(hwnd);
+        self.extend_frame(hwnd);
         // SAFETY: the window's own device context, given back here. A window that is not shown has
         // an empty one, and is asked to erase itself as it is shown.
         unsafe {
             let surface = GetDC(Some(hwnd));
-            self.lays_ground(hwnd, surface);
+            self.paint_background(hwnd, surface);
             ReleaseDC(Some(hwnd), surface);
         }
         self.recolor_native_views();
@@ -49,13 +49,13 @@ impl WindowContext {
 
     /// Lays the ground of `hwnd`, this context's window, on `surface` as far as that is to be
     /// drawn.
-    pub(super) fn lays_ground(&self, hwnd: HWND, surface: HDC) {
+    pub(super) fn paint_background(&self, hwnd: HWND, surface: HDC) {
         lay(surface, (!self.has_backdrop(hwnd)).then(|| self.ground()));
     }
 
     /// The system's frame reaches under the content of `hwnd`, this context's window, as far as its
     /// backdrop and its title bar need now.
-    pub(super) fn extends_frame(&self, hwnd: HWND) {
+    pub(super) fn extend_frame(&self, hwnd: HWND) {
         let has_system_title_bar = self.frame.get().has_system_title_bar();
         super::backdrop::extend_frame(hwnd, self.has_backdrop(hwnd), has_system_title_bar);
     }
@@ -268,7 +268,7 @@ mod tests {
     /// ```diff windows
     /// src/window/windows/proc.rs
     ///                          let surface = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
-    /// -                        ctx.lays_ground(hwnd, surface);
+    /// -                        ctx.paint_background(hwnd, surface);
     /// ```
     /// ```diff windows
     /// src/window/windows/window.rs

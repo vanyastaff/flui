@@ -109,7 +109,7 @@ impl Earlier {
     }
 
     /// Refuses a report of another application than the target `app` of `package`.
-    pub(super) fn is_of(&self, package: &str, app: &str) -> CliResult<()> {
+    pub(super) fn check_same_app(&self, package: &str, app: &str) -> CliResult<()> {
         if self.package == package && self.app == app {
             return Ok(());
         }
@@ -933,9 +933,9 @@ SINCE THE EARLIER CHECK, WHICH SCORED 60
         keep.write(&report, &then.exploration).expect("it is kept");
         let read = Earlier::read(&file).expect("the report");
         assert_eq!(read.score.total, 60);
-        assert!(read.is_of("shop", "shop").is_ok());
-        assert!(read.is_of("shop", "counter").is_err());
-        assert!(read.is_of("market", "shop").is_err());
+        assert!(read.check_same_app("shop", "shop").is_ok());
+        assert!(read.check_same_app("shop", "counter").is_err());
+        assert!(read.check_same_app("market", "shop").is_err());
 
         let mut early = checked(&[], Vec::new()).exploration;
         early.cut_short = Some("the app is gone".to_owned());

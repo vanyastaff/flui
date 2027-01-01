@@ -41,7 +41,7 @@ impl PageOrigin {
     /// Whether the document is another origin's, as a JavaScript expression that is evaluated in
     /// it: no page can put another value in its `location`.
     #[must_use]
-    pub fn is_foreign(&self) -> String {
+    pub fn foreign_origin_script(&self) -> String {
         format!("location.origin !== {}", Value::from(&*self.0))
     }
 }
@@ -59,7 +59,7 @@ pub fn preload(origin: &PageOrigin, values: &[(&str, &str)]) -> String {
     format!(
         "() => {{ if ({foreign} || globalThis.parent !== globalThis) {{ return; }} \
          globalThis[{global}] = {object}; }}",
-        foreign = origin.is_foreign(),
+        foreign = origin.foreign_origin_script(),
         global = Value::from(PAGE_LAUNCH_GLOBAL),
         object = Value::Object(object),
     )

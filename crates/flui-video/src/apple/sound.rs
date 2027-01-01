@@ -53,9 +53,9 @@ impl Wish {
     }
 
     /// The video plays and is heard so, or does not play.
-    pub(super) fn is(&self, heard: Option<Heard>) {
+    pub(super) fn set_heard(&self, heard: Option<Heard>) {
         if self.wish.replace(heard) != heard {
-            self.sound.follows();
+            self.sound.update_session();
         }
     }
 
@@ -77,13 +77,13 @@ impl Wish {
 impl Drop for Wish {
     fn drop(&mut self) {
         (self.sound.wishes.borrow_mut()).retain(|wish| !Rc::ptr_eq(wish, &self.wish));
-        self.sound.follows();
+        self.sound.update_session();
     }
 }
 
 impl Sound {
     /// Has the session do what the videos want together: one that is heard alone counts for all.
-    fn follows(&self) {
+    fn update_session(&self) {
         let wishes = self.wishes.borrow();
         let is_any = |heard| wishes.iter().any(|wish| wish.get() == Some(heard));
         let heard = if is_any(Heard::Alone) {

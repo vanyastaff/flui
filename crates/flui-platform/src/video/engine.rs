@@ -213,7 +213,7 @@ impl VideoEnd {
     /// The film plays, by `order`, the last one there was.
     pub fn running(&self, order: OrderId, clock: EngineClock) {
         self.with(|core, serial| {
-            core.report(serial, |course, now| course.is_running(order, clock, now));
+            core.report(serial, |course, now| course.on_running(order, clock, now));
         });
     }
 
@@ -221,7 +221,7 @@ impl VideoEnd {
     pub fn stopped(&self, order: OrderId, why: Stop, clock: EngineClock) {
         self.with(|core, serial| {
             core.report(serial, |course, now| {
-                course.has_stopped(order, why, clock, now);
+                course.on_stopped(order, why, clock, now);
             });
         });
     }
@@ -236,19 +236,23 @@ impl VideoEnd {
     /// The clock went another way than its course: a round, a jump, another speed. Told after
     /// [`EngineVideo::look`] too.
     pub fn course(&self, clock: EngineClock) {
-        self.with(|core, serial| core.report(serial, |course, now| course.follows(clock, now)));
+        self.with(|core, serial| {
+            core.report(serial, |course, now| course.sync_to_clock(clock, now))
+        });
     }
 
     /// The seek is at an end, and the film where `clock` says, which may be elsewhere than asked.
     pub fn sought(&self, seek: SeekId, clock: EngineClock) {
         self.with(|core, serial| {
-            core.report(serial, |course, now| course.has_sought(seek, clock, now));
+            core.report(serial, |course, now| {
+                course.on_seek_finished(seek, clock, now)
+            });
         });
     }
 
     /// What the film is, whole.
     pub fn facts(&self, facts: VideoFacts) {
-        self.with(|core, serial| core.report(serial, |course, _| course.is_told(facts)));
+        self.with(|core, serial| core.report(serial, |course, _| course.set_facts(facts)));
     }
 
     /// The film cannot be played, and will not by itself.

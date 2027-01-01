@@ -95,7 +95,7 @@ impl ScriptedPlayer {
     }
 
     /// The next call of a film of its panics, or the next film it opens.
-    pub fn panics_next(&self) {
+    pub fn panic_next(&self) {
         self.shared.panics.set(true);
     }
 
@@ -154,7 +154,7 @@ impl VideoEngine for ScriptedPlayer {
             facts.has_volume = Told::Is(true);
             video.0.end.facts(facts);
             video.0.end.ready();
-            video.0.obeys(order);
+            video.0.apply_order(order);
         }
         Ok(Box::new(Player(video)))
     }
@@ -214,22 +214,22 @@ impl ScriptedVideo {
     }
 
     /// The system lets the film come to where the clock is: one that is past its end tells so.
-    pub fn runs(&self) {
-        self.0.comes_to_its_end();
+    pub fn reach_clock(&self) {
+        self.0.finish_past_end();
     }
 
     /// The system stops the film for `why`, whatever it was told to do.
-    pub fn stops(&self, why: Stop) {
-        self.0.stops(why);
+    pub fn stop(&self, why: Stop) {
+        self.0.stop(why);
     }
 
     /// The system starts the film, as by a key of the keyboard.
-    pub fn starts(&self) {
-        self.0.starts();
+    pub fn start(&self) {
+        self.0.start();
     }
 
     /// The film's clock jumps to `at`, and nobody is told before it is [asked](EngineVideo::look).
-    pub fn drifts_to(&self, at: Duration) {
+    pub fn drift_to(&self, at: Duration) {
         let mut clock = self.0.reads();
         clock.at = at;
         self.0.clock.set((clock, self.0.player.clock.now()));
@@ -264,41 +264,41 @@ impl Film {
         }
     }
 
-    fn sets(&self, at: Duration, speed: f64) -> EngineClock {
+    fn set_clock(&self, at: Duration, speed: f64) -> EngineClock {
         let clock = EngineClock::runs(at.min(ScriptedPlayer::LENGTH), speed);
         self.clock.set((clock, self.player.clock.now()));
         clock
     }
 
-    fn starts(&self) {
-        let clock = self.sets(self.reads().at, self.order.get().speed.get());
+    fn start(&self) {
+        let clock = self.set_clock(self.reads().at, self.order.get().speed.get());
         self.end.running(self.id(), clock);
     }
 
-    fn stops(&self, why: Stop) {
-        let clock = self.sets(self.reads().at, 0.0);
+    fn stop(&self, why: Stop) {
+        let clock = self.set_clock(self.reads().at, 0.0);
         self.end.stopped(self.id(), why, clock);
     }
 
-    fn obeys(&self, order: &VideoOrder) {
+    fn apply_order(&self, order: &VideoOrder) {
         if order.plays {
-            self.starts();
+            self.start();
         } else {
-            self.stops(Stop::Asked);
+            self.stop(Stop::Asked);
         }
     }
 
-    fn comes_to_its_end(&self) {
+    fn finish_past_end(&self) {
         let clock = self.reads();
         if clock.at < ScriptedPlayer::LENGTH || clock.speed <= 0.0 {
             return;
         }
         if self.order.get().goes_round {
             let past = clock.at.as_secs_f64() % ScriptedPlayer::LENGTH.as_secs_f64();
-            let clock = self.sets(Duration::from_secs_f64(past), clock.speed);
+            let clock = self.set_clock(Duration::from_secs_f64(past), clock.speed);
             self.end.course(clock);
         } else {
-            self.stops(Stop::Ended);
+            self.stop(Stop::Ended);
         }
     }
 }
@@ -320,14 +320,14 @@ impl EngineVideo for Player {
         let film = self.called(VideoCall::Order(*order));
         film.order.set(*order);
         if !film.is_by_hand() {
-            film.obeys(order);
+            film.apply_order(order);
         }
     }
 
     fn seek(&self, seek: SeekId, to: Duration, how: SeekTo) {
         let film = self.called(VideoCall::Seek(seek, to, how));
         if !film.is_by_hand() {
-            let clock = film.sets(to, film.reads().speed);
+            let clock = film.set_clock(to, film.reads().speed);
             film.end.sought(seek, clock);
         }
     }
@@ -335,7 +335,7 @@ impl EngineVideo for Player {
     fn look(&self) {
         let film = self.called(VideoCall::Look);
         if !film.is_by_hand() {
-            film.comes_to_its_end();
+            film.finish_past_end();
             film.end.course(film.reads());
         }
     }

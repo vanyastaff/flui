@@ -209,7 +209,7 @@ fn a_page_goes_where_it_was_named_and_a_pressed_link_to_the_browser() {
         let scene = Scene::new();
         let rules = WebPageRules::new().allows(&url("https://docs.rs/"));
         let (page, _view, engine) = scene.shown(rules);
-        let is_here = is_gone(engine.goes(address, by));
+        let is_here = is_gone(engine.navigate(address, by));
         scene.turns();
         let in_the_browser = scene.opened_in_the_browser();
         let went = match (is_here, in_the_browser.len()) {
@@ -238,7 +238,7 @@ fn a_page_opens_the_browser_once_a_second_at_most() {
     let (page, _view, engine) = scene.shown(WebPageRules::new());
     for step in [0, 400, 400, 300] {
         scene.clock.advance(Duration::from_millis(step));
-        assert_eq!(engine.link(OTHER), MayGo::Stay);
+        assert_eq!(engine.press_link(OTHER), MayGo::Stay);
         scene.turns();
     }
     assert_eq!(scene.opened_in_the_browser(), [OTHER, OTHER]);
@@ -285,7 +285,7 @@ fn a_redirect_of_the_applications_own_load_names_its_origin() {
         let by = GoingBy::Link {
             pressed: is_pressed,
         };
-        assert_eq!(engine.goes(GUIDE, by), MayGo::Stay);
+        assert_eq!(engine.navigate(GUIDE, by), MayGo::Stay);
         scene.turns();
         assert_eq!(scene.opened_in_the_browser().len(), in_the_browser);
         assert_eq!(page.state().loading, Loading::Idle, "nothing failed");
@@ -329,7 +329,7 @@ fn a_page_is_heard_where_it_is_named_and_within_bounds() {
         "https://flui.rs/help?a#b",
         "https://flui.rs:443",
     ] {
-        engine.says(origin, "hi");
+        engine.post_message(origin, "hi");
         let said = page.take_message().expect(origin);
         let is_so = (&*said.origin, &*said.text) == ("https://flui.rs", "hi");
         assert!(is_so, "one word for an origin on every system: {said:?}");
@@ -341,20 +341,20 @@ fn a_page_is_heard_where_it_is_named_and_within_bounds() {
         "https://flui.rs.other.example",
         OTHER,
     ] {
-        engine.says(origin, "hi");
+        engine.post_message(origin, "hi");
         assert_eq!(page.take_message(), None, "{origin}");
     }
     assert_eq!(page.state().dropped, 0, "what is not heard is not counted");
 
-    engine.says("https://flui.rs", &"a".repeat(PageMessage::MAX_LEN));
-    engine.says("https://flui.rs", &"a".repeat(PageMessage::MAX_LEN + 1));
+    engine.post_message("https://flui.rs", &"a".repeat(PageMessage::MAX_LEN));
+    engine.post_message("https://flui.rs", &"a".repeat(PageMessage::MAX_LEN + 1));
     assert_eq!((page.state().waiting, page.state().dropped), (1, 1));
     for _ in 0..PageMessage::MAX_WAITING {
-        engine.says("https://flui.rs", "more");
+        engine.post_message("https://flui.rs", "more");
     }
     assert_eq!((page.state().waiting, page.state().dropped), (64, 2));
 
-    let channel = |address| match engine.goes(address, GoingBy::Other) {
+    let channel = |address| match engine.navigate(address, GoingBy::Other) {
         MayGo::Go(_, channel) => Some(channel),
         MayGo::Stay => None,
     };
@@ -381,7 +381,7 @@ fn a_text_is_shown_once_and_has_no_origin() {
     let engine = scene.engine.page();
     let again = (engine.end()).may_go(GoingTo::Text, GoingBy::Other);
     assert_eq!(again, MayGo::Stay);
-    engine.says("null", "hi");
+    engine.post_message("null", "hi");
     assert_eq!(page.take_message(), None);
 
     let _ = engine.take_calls();
@@ -448,7 +448,7 @@ fn an_engine_is_given_what_was_asked_for_last() {
         "it is not there yet"
     );
     assert_eq!(page.state().engine, PageEngine::Making);
-    engine.made();
+    engine.finish_opening();
     assert_eq!(engine.take_calls(), [], "nothing inside the engine's call");
     scene.turns();
     assert_eq!(engine.take_calls(), [PageCall::Go(at(OTHER))]);
@@ -483,14 +483,14 @@ fn what_an_engine_asks_late_goes_only_where_it_is_asked_for_still() {
     let is_idle = || (page.state().loading, page.state().refusals.count) == (Loading::Idle, 0);
 
     stops();
-    assert_eq!(engine.begins(HELP, GoingBy::Other), MayGo::Stay);
+    assert_eq!(engine.begin_navigation(HELP, GoingBy::Other), MayGo::Stay);
     scene.turns();
     assert!(is_idle(), "{:?}", page.state());
 
     // It is asked for once more, and stopped on its way.
     page.step(PageStep::Reload);
     scene.turns();
-    let MayGo::Go(asked_for, _) = engine.begins(HELP, GoingBy::Other) else {
+    let MayGo::Go(asked_for, _) = engine.begin_navigation(HELP, GoingBy::Other) else {
         panic!("the application asks for it");
     };
     stops();
@@ -516,7 +516,7 @@ fn what_an_engine_asks_late_goes_only_where_it_is_asked_for_still() {
     page.show(at(GUIDE)).expect("no text");
     scene.turns();
     assert!(!asks(GoingBy::Other), "a page's own again");
-    let MayGo::Go(asked_for, _) = engine.begins(GUIDE, GoingBy::Other) else {
+    let MayGo::Go(asked_for, _) = engine.begin_navigation(GUIDE, GoingBy::Other) else {
         panic!("the application asks for it");
     };
     let sent_on = GoingTo::Address(OTHER);
@@ -530,7 +530,7 @@ fn what_an_engine_asks_late_goes_only_where_it_is_asked_for_still() {
     // Given up for something else, and asked about after that.
     page.step(PageStep::Stop);
     shows("four");
-    assert_eq!(engine.begins(HELP, GoingBy::Other), MayGo::Stay);
+    assert_eq!(engine.begin_navigation(HELP, GoingBy::Other), MayGo::Stay);
 }
 
 /// Red-check: follow every report, and the end of the first address is the second one's.
@@ -546,7 +546,7 @@ fn what_an_engine_asks_late_goes_only_where_it_is_asked_for_still() {
 fn what_an_engine_says_of_a_replaced_navigation_changes_nothing() {
     let scene = Scene::new();
     let (page, _view, engine) = scene.shown(WebPageRules::new());
-    let go = |address| match engine.begins(address, GoingBy::Other) {
+    let go = |address| match engine.begin_navigation(address, GoingBy::Other) {
         MayGo::Go(navigation, _) => navigation,
         MayGo::Stay => panic!("{address}"),
     };
@@ -666,7 +666,7 @@ fn a_page_lost_in_sight_waits_for_the_application_and_one_at_rest_for_its_showin
     assert_eq!(engine.take_calls(), [PageCall::Dropped]);
     // It is gone, whatever it says.
     engine.end().made();
-    assert_eq!(engine.link(GUIDE), MayGo::Stay);
+    assert_eq!(engine.press_link(GUIDE), MayGo::Stay);
 
     page.step(PageStep::Reload);
     let View {
@@ -690,7 +690,7 @@ fn a_page_lost_in_sight_waits_for_the_application_and_one_at_rest_for_its_showin
     } = view;
     drop(mounted);
     let engine = scene.engine.page();
-    assert!(is_gone(engine.link(GUIDE)));
+    assert!(is_gone(engine.press_link(GUIDE)));
     engine.end().lost("the system took it");
     let _view = Scene::mounted(showing);
     scene.turns();
@@ -713,7 +713,7 @@ fn a_page_lost_in_sight_waits_for_the_application_and_one_at_rest_for_its_showin
 fn an_engine_that_panics_is_lost_and_another_one_made() {
     let scene = Scene::new();
     let (page, view, _) = scene.shown(WebPageRules::new());
-    scene.engine.panics_next();
+    scene.engine.panic_next();
     page.step(PageStep::Back);
     assert!(matches!(page.state().engine, PageEngine::Lost(_)));
     page.show(at(GUIDE)).expect("no text");
@@ -724,7 +724,7 @@ fn an_engine_that_panics_is_lost_and_another_one_made() {
     // In the call that mounts it.
     let scene = Scene::new();
     let page = scene.open(at(HELP), WebPageRules::new());
-    scene.engine.panics_next();
+    scene.engine.panic_next();
     assert!(Scene::try_mounted(page.showing()).is_err());
 }
 
@@ -859,7 +859,7 @@ fn a_change_is_told_once_at_the_owners_turn() {
     let heard = Rc::clone(&told);
     let _following = page.follow(move |_| heard.set(heard.get() + 1));
     for _ in 0..10 {
-        assert!(is_gone(engine.link(GUIDE)));
+        assert!(is_gone(engine.press_link(GUIDE)));
     }
     assert_eq!(told.get(), 0);
     scene.owner.turn();
@@ -873,7 +873,7 @@ fn a_long_refused_address_is_cut() {
     let scene = Scene::new();
     let (page, _view, engine) = scene.shown(WebPageRules::new());
     let long = format!("ab:{}", "ж".repeat(5000));
-    assert_eq!(engine.goes(&long, GoingBy::Other), MayGo::Stay);
+    assert_eq!(engine.navigate(&long, GoingBy::Other), MayGo::Stay);
     let last = page.state().refusals.last.expect("one was refused");
     assert_eq!(last.len(), 2047);
 }

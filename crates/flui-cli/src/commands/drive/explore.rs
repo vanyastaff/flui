@@ -268,7 +268,7 @@ impl Tests {
                     file.display()
                 ))
             })?;
-            can_be_written(&file)?;
+            check_writable(&file)?;
             Ok((file, name))
         };
         (1..=failures)
@@ -301,7 +301,7 @@ impl Tests {
 }
 
 /// Finds out that `file` can be written, by writing it. Nothing of that is left, nor a directory made for it.
-fn can_be_written(file: &Path) -> CliResult<()> {
+fn check_writable(file: &Path) -> CliResult<()> {
     let made: Vec<&Path> = file
         .ancestors()
         .skip(1)

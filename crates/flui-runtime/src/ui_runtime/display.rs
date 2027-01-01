@@ -133,7 +133,7 @@ impl UiRuntime {
         // through the barrier a pixel-ratio change uses.
         self.reread_gesture_geometry_for(id);
         self.request_redraw_for(presentation);
-        presentation.pace.moves_to(display);
+        presentation.pace.set_display(display);
         Self::restate_track_interval(presentation);
     }
 

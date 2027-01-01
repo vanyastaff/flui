@@ -52,7 +52,7 @@ pub(super) struct Navigations(VecDeque<Going>);
 
 impl Navigations {
     /// Edge's navigation `edge`, or what its server sent it on to, is `page` now.
-    pub(super) fn goes_on(&mut self, edge: u64, page: NavigationId) {
+    pub(super) fn record_navigation(&mut self, edge: u64, page: NavigationId) {
         self.0.retain(|going| going.edge != edge);
         if self.0.len() == MAX_KEPT {
             self.0.pop_front();
@@ -70,14 +70,14 @@ impl Navigations {
     }
 
     /// The document of `edge` came: its number.
-    pub(super) fn comes(&mut self, edge: u64) -> Option<NavigationId> {
+    pub(super) fn commit(&mut self, edge: u64) -> Option<NavigationId> {
         let going = self.0.iter_mut().find(|going| going.edge == edge)?;
         going.has_come = true;
         Some(going.page)
     }
 
     /// `edge` is over: its number, and whether its document had come.
-    pub(super) fn ends(&mut self, edge: u64) -> Option<(NavigationId, bool)> {
+    pub(super) fn finish(&mut self, edge: u64) -> Option<(NavigationId, bool)> {
         let at = self.0.iter().position(|going| going.edge == edge)?;
         self.0.remove(at).map(|going| (going.page, going.has_come))
     }

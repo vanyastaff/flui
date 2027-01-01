@@ -172,7 +172,7 @@ impl PresentsInFlight {
     /// swap chain, which shows `frame`, at the monotonic clock's `now`.
     pub(crate) fn presenting(&mut self, made: u64, frame: Option<FrameStamp>, now: Duration) {
         if let Some(chain) = &mut self.chain {
-            chain.makes(made.saturating_add(1));
+            chain.on_present_started(made.saturating_add(1));
         }
         if self.numbering == Numbering::Foreign {
             return;
@@ -229,7 +229,7 @@ impl PresentsInFlight {
         if let Some(chain) = &mut self.chain
             && let Some(place) = place_of(completion.serial, chain.made())
         {
-            chain.done(place);
+            chain.on_present_finished(place);
         }
         if completion.serial == FIRST {
             let before = std::mem::replace(&mut self.numbering, Numbering::PerChain);
@@ -462,7 +462,7 @@ mod tests {
     /// -(self.chain).filter(|_| self.numbering == Numbering::PerChain)
     /// +(self.chain).filter(|_| self.numbering == Numbering::PerChain).map(|_| {
     /// +    let mut all = ChainPresents::new(FrameLatency::Low);
-    /// +    all.makes(self.presents.len() as u64);
+    /// +    all.on_present_started(self.presents.len() as u64);
     /// +    all
     /// +})
     /// ```

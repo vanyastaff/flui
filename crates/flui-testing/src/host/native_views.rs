@@ -246,8 +246,8 @@ impl ScriptedNativeView {
     }
 
     /// The user leaves the view by the keyboard past `side`.
-    pub fn leaves(&self, side: FocusSide) {
-        self.events().leaves(side);
+    pub fn leave(&self, side: FocusSide) {
+        self.events().left(side);
     }
 
     fn events(&self) -> NativeViewEvents {

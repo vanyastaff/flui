@@ -406,9 +406,9 @@ fn an_interval_the_host_told_stands_before_the_display_period() {
 /// request, and it submits none.
 /// ```diff
 /// src/ui_runtime/display.rs
-/// -        presentation.pace.moves_to(display);
+/// -        presentation.pace.set_display(display);
 /// -        Self::restate_track_interval(presentation);
-/// +        presentation.pace.moves_to(display);
+/// +        presentation.pace.set_display(display);
 /// @@
 /// -            Self::sample_pointers_each(presentation, interval_of(presentation));
 /// -        }
