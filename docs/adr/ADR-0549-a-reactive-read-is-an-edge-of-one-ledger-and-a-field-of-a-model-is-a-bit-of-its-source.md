@@ -481,6 +481,13 @@ failed call looked up, and the build that wake causes creates the state again
 - Both clear `in_half` through `touched` and empty it. `touched` keeps its room and holds at
   most the edges of one reader.
 
+**The half of a reader with no edge** (`Half::first`), as the first build of every element is,
+needs none of this: each edge it holds is one it added, in the order of its reads. A read adds its
+fields to the edge, whose `seen` is the source's `marks` at the edge's first read; nothing is
+pushed onto `touched`, `in_half` and `cursor` stay as they are, and the end does nothing, completed
+or not. An edge whose source was released inside such a half stays a tombstone until the reader's
+next build or its unmount (`a_first_build_records_one_edge_a_source_and_what_it_read_before_a_mark`).
+
 Dropping an edge takes it off its source's list, lowers `Source::readers`, and empties
 `Source::read` when that reaches zero.
 

@@ -144,8 +144,9 @@ impl RenderView for EditableTextRenderView {
         *self.press_probe.borrow_mut() = ctx.press_probe();
         // The ambient reading direction is the line's base direction, as it
         // is for `Text` without one; a dependency, so a flip relays out.
-        let mut editable = self.build_render_object(crate::Directionality::of_render_object(ctx));
-        let _ = editable.set_language(crate::Directionality::language_of_render_object(ctx));
+        let (direction, language) = crate::Directionality::reading_of_render_object(ctx);
+        let mut editable = self.build_render_object(direction);
+        let _ = editable.set_language(language);
         editable
     }
 
@@ -157,8 +158,9 @@ impl RenderView for EditableTextRenderView {
         *self.press_probe.borrow_mut() = ctx.press_probe();
         let mut impact =
             render_object.set_text(self.text.as_str(), &self.placeholders, &self.text_style);
-        impact |= render_object.set_text_direction(crate::Directionality::of_render_object(ctx));
-        impact |= render_object.set_language(crate::Directionality::language_of_render_object(ctx));
+        let (direction, language) = crate::Directionality::reading_of_render_object(ctx);
+        impact |= render_object.set_text_direction(direction);
+        impact |= render_object.set_language(language);
         impact |= render_object.set_text_align(self.text_align);
         impact |= render_object.set_text_sizing(self.text_sizing.clone());
         impact |= render_object.set_font_weight_adjustment(self.font_weight_adjustment);

@@ -900,14 +900,14 @@ impl Reactive {
                 return;
             }
             let found_open = unmount && inner.ledger.unmount(element);
-            let owned = inner.ledger.owned_by(element);
-            if owned.is_empty() {
+            if !inner.ledger.owns_any(element) {
                 drop(inner);
                 if found_open {
                     report_half_left_open("an element unmounted");
                 }
                 return;
             }
+            let owned = inner.ledger.owned_by(element);
             // An element that owns no slot releases no value, so no destructor
             // can ask for a new owned slot while it is retiring.
             inner.retiring.push(element);

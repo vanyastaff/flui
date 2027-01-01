@@ -170,6 +170,17 @@ impl RenderTree {
         self.contains(id).then_some(Held(id))
     }
 
+    /// Marks the node `id` as a member of the pipeline's open teardown, or as none.
+    pub(crate) fn set_in_teardown(&mut self, id: RenderId, member: bool) {
+        self.nodes.set_in_teardown(id, member);
+    }
+
+    /// Whether the node `id` and its parent are both members of the teardown.
+    #[must_use]
+    pub(crate) fn in_teardown_with_parent(&self, id: RenderId) -> bool {
+        self.nodes.in_teardown_with_parent(id)
+    }
+
     /// The id `name` names in this tree: its slot holds a node at that count (ADR-0565 §4).
     #[must_use]
     pub(crate) fn named(&self, name: SlotName) -> Option<RenderId> {

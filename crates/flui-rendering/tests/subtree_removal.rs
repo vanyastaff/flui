@@ -570,14 +570,21 @@ fn a_teardown_that_unwinds_closes_and_one_inside_another_does_not_open() {
     cell.with(|owner| assert!(owner.render_tree().contains(leaf), "nothing removed"));
     assert_eq!(cell.with_mut(|owner| owner.remove_render_object(leaf)), 1);
     let [other, other_inner, _] = row_of_three(&cell, top, &log);
-    cell.with_teardown(&[other_inner], || {});
+    cell.with_teardown(&[other_inner], || {
+        assert_eq!(
+            cell.with_mut(|owner| owner.remove_render_object(inner)),
+            1,
+            "a member of the first is none of the second, and nor is its parent"
+        );
+    });
     cell.with(|owner| {
         let tree = owner.render_tree();
         assert_eq!(tree.children(top), [row, other]);
-        assert_eq!(tree.children(row), [inner], "a member of the first");
+        assert_eq!(tree.children(row), [], "a member of the first");
         assert_eq!(tree.children(other), [], "the member of the second");
     });
 
+    let [row, inner, _] = row_of_three(&cell, top, &log);
     cell.with_teardown(&[row, inner], || {
         cell.with_teardown(&[inner], || {
             assert_eq!(
@@ -721,4 +728,130 @@ fn a_render_object_whose_kind_panics_is_freed_with_the_rest() {
         told,
         [("render object", Some("its destructor fails".to_owned()))]
     );
+}
+
+/// `top → [row → [cell]]` in a cell, with what each destructor logs.
+fn cell_with_a_row() -> (PipelineCell, RenderId, RenderId, DropLog) {
+    let log = DropLog::default();
+    let cell = PipelineCell::new(PipelineOwner::new(
+        flui_rendering::TextContextHandle::standalone(),
+    ));
+    let (top, row) = cell.with_mut(|owner| {
+        let top = owner.insert(object("top", &log));
+        owner.set_root_id(Some(top));
+        let row = owner
+            .insert_child_render_object(top, object("row", &log))
+            .expect("live parent");
+        owner
+            .insert_child_render_object(row, object("cell", &log))
+            .expect("live parent");
+        (top, row)
+    });
+    (cell, top, row, log)
+}
+
+/// `PipelineCell::release_render_object` lends the object with no borrow of the owner held and
+/// removes its subtree after, whether the object is of the type asked for or not.
+#[test]
+fn a_released_render_object_is_lent_once_and_leaves_with_its_subtree() {
+    use std::any::TypeId;
+
+    for (asked, wanted) in [
+        (TypeId::of::<Dropped>(), vec![Some("row")]),
+        (TypeId::of::<u8>(), vec![]),
+    ] {
+        let (cell, top, row, _log) = cell_with_a_row();
+        let mut lent = Vec::new();
+        let removed = cell.release_render_object(row, asked, &mut |object| {
+            lent.push(object.downcast_ref::<Dropped>().map(|row| row.label));
+            assert_eq!(cell.with(|owner| owner.render_tree().len()), 3);
+        });
+        assert_eq!(lent, wanted);
+        assert_eq!(removed, 2);
+        cell.with(|owner| {
+            assert_eq!(
+                owner.render_tree().len(),
+                1,
+                "the row and its child are gone"
+            );
+            assert_eq!(owner.render_tree().children(top), []);
+        });
+    }
+}
+
+/// A borrower that panics gives the object back: the row stays, and the next release lends it.
+#[test]
+fn a_render_object_whose_release_panics_stays_in_the_tree() {
+    use std::any::TypeId;
+
+    let (cell, _top, row, log) = cell_with_a_row();
+    let caught = flui_foundation::panic::catch(|| {
+        cell.release_render_object(row, TypeId::of::<Dropped>(), &mut |_| {
+            panic!("the release panics")
+        })
+    });
+    assert!(caught.is_err());
+    assert_eq!(cell.with(|owner| owner.render_tree().len()), 3);
+    assert!(log.borrow().is_empty(), "nothing was dropped");
+    let mut lent = 0;
+    assert_eq!(
+        cell.release_render_object(row, TypeId::of::<Dropped>(), &mut |_| lent += 1),
+        2
+    );
+    assert_eq!(lent, 1);
+}
+
+/// Panics when it is asked whether it bounds repaints, and logs its attach and its detach.
+#[derive(Debug)]
+struct NoBoundaryAnswer(DropLog);
+
+impl flui_foundation::inspect::Inspect for NoBoundaryAnswer {
+    fn kind(&self) -> &'static str {
+        "NoBoundaryAnswer"
+    }
+
+    fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
+}
+
+impl flui_rendering::traits::RenderBox for NoBoundaryAnswer {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn is_repaint_boundary(&self) -> bool {
+        panic!("the boundary answer panics")
+    }
+
+    fn attach(&mut self, _: flui_rendering::pipeline::LocalRenderInvalidationHandle) {
+        self.0.borrow_mut().push("attach");
+    }
+
+    fn detach(&mut self) {
+        self.0.borrow_mut().push("detach");
+    }
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::BoxLayoutContext<'_, Self::Arity, Self::ParentData>,
+    ) -> flui_rendering::RenderResult<flui_foundation::geometry::Size> {
+        Ok(ctx.constraints().biggest())
+    }
+}
+
+/// A node whose boundary answer panics while it is inserted leaves the tree without having been
+/// attached, so it is not detached either.
+#[test]
+fn a_node_whose_boundary_answer_panics_is_never_attached() {
+    let log = DropLog::default();
+    let (cell, top, _) = parent_of_rows(0, &log);
+    let inserted = flui_foundation::panic::catch(|| {
+        cell.with_mut(|owner| {
+            owner.insert_child_render_object::<flui_rendering::protocol::BoxProtocol>(
+                top,
+                Box::new(NoBoundaryAnswer(Rc::clone(&log))),
+            )
+        })
+    });
+    assert!(inserted.is_err());
+    assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+    cell.with(|owner| assert_eq!(owner.render_tree().children(top), []));
 }

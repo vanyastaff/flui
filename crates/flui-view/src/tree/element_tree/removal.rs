@@ -300,13 +300,15 @@ impl ElementTree {
         // leaves the tree before its rebuild ever runs.
         failure.contain(|| Self::release_reads(id, owner));
         failure.contain(|| self.nodes[index].element_mut().unmount(owner));
-        failure.contain(|| self.run_unmount_hooks(index, id, owner));
+        // Few elements have one, so the others enter no containment for it.
+        if owner.unmount_hooks.has_any(id) {
+            failure.contain(|| self.run_unmount_hooks(index, id, owner));
+        }
         if announce {
-            // ADR-0040: `Element::unmount` ran and the slot is about to free.
-            failure.contain(|| {
-                crate::owner::emit_observation(owner.tree_observer, |o| {
-                    o.element_unmounted(&flui_foundation::observe::ElementUnmounted::new(id));
-                });
+            // ADR-0040: `Element::unmount` ran and the slot is about to free. An observer that
+            // panics is contained and detached there.
+            crate::owner::emit_observation(owner.tree_observer, |o| {
+                o.element_unmounted(&flui_foundation::observe::ElementUnmounted::new(id));
             });
         }
 

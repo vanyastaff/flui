@@ -408,7 +408,7 @@ impl PipelineOwner {
   `RenderTree::held`, which resolves, and one read, `id`. The three entries that keep an id
   past the call are typed by it, so none of them stores an id the tree does not hold:
   - `with_teardown`: a foreign or stale member is dropped at `begin_teardown` and evicts
-    nothing, where a `SlotSet<RenderId>` would replace the member of its slot.
+    nothing, where a set of `RenderId` by slot would replace the member of its slot.
   - `set_root_id(Some(id))`: an id the tree does not hold leaves the root slot, the layout
     premise, `semantics_root_vacated` and the hit records' revision as they are, as a mark of a
     stale id leaves the queues, and the call answers `false`. It answers `true` when the slot
@@ -421,11 +421,11 @@ impl PipelineOwner {
 
   A `Held` says the id resolved when it was taken, not that it still does: the root slot is
   cleared when its node is removed (`owner/tree_edit.rs:371-373`), and a batch and a teardown
-  end with their call. **A question put to kept state resolves first, then asks.** A
-  `SlotSet<Held>` answers `contains` for a `Held` alone, so `teardown_takes(id)`
-  (`owner/teardown.rs:62-69`) is `tree.held(id)` and `tree.held(parent)`, each asked of the
-  set, and an id or a parent that no longer resolves is not taken: a parent that has left the
-  tree removes nothing with it. An argument compared with the batch's parent or the root slot
+  end with their call. **A question put to kept state resolves first, then asks.** A member of the
+  open teardown is marked in its slot, which is cleared when its node leaves, so
+  `teardown_takes(id)` (`NodeSlab::in_teardown_with_parent`) resolves the id and its parent and
+  reads the two marks, and an id or a parent that no longer resolves is not taken: a parent that
+  has left the tree removes nothing with it. An argument compared with the batch's parent or the root slot
   is resolved to a `Held` first (`begin_removal_batch`, `set_root_id`), and an id a walk or
   the tree's own links produced is compared through `Held::id`, as the six passes compare the
   root. No second way to make a `Held` exists for a query.

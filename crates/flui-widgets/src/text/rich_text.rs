@@ -7,7 +7,7 @@ use flui_foundation::{CreationSite, TextDirection};
 use flui_objects::RenderParagraph;
 use flui_painting::styling::Color;
 use flui_painting::typography::{
-    Hyphens, TextAlign, TextIndent, TextOverflow, TextWrap, WordBreak,
+    Hyphens, TextAlign, TextIndent, TextLanguage, TextOverflow, TextWrap, WordBreak,
 };
 use flui_painting::{PaintValue, TextSizing};
 use flui_rendering::RenderUpdateImpact;
@@ -180,11 +180,16 @@ impl RichText {
         self
     }
 
-    /// The authored direction, else the ambient one, read with a dependency
-    /// only when none is authored.
-    fn resolved_direction(&self, ctx: &flui_view::RenderObjectContext<'_>) -> TextDirection {
-        self.direction
-            .unwrap_or_else(|| Directionality::of_render_object(ctx))
+    /// The direction and the language: the direction authored, else the ambient one, read with a
+    /// dependency only when none is authored.
+    fn resolved_reading(
+        &self,
+        ctx: &flui_view::RenderObjectContext<'_>,
+    ) -> (TextDirection, Option<TextLanguage>) {
+        match self.direction {
+            Some(authored) => (authored, Directionality::language_of_render_object(ctx)),
+            None => Directionality::reading_of_render_object(ctx),
+        }
     }
 
     /// Everything the paragraph takes from this view but its text and
@@ -208,11 +213,10 @@ impl RenderView for RichText {
     type RenderObject = RenderParagraph;
 
     fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> RenderParagraph {
+        let (direction, language) = self.resolved_reading(ctx);
         // Configured in place: each builder method moves the paragraph.
-        let mut paragraph =
-            RenderParagraph::new(self.content.span.clone(), self.resolved_direction(ctx));
-        let _: RenderUpdateImpact =
-            paragraph.set_language(Directionality::language_of_render_object(ctx));
+        let mut paragraph = RenderParagraph::new(self.content.span.clone(), direction);
+        let _: RenderUpdateImpact = paragraph.set_language(language);
         let _: RenderUpdateImpact = self.configure(&mut paragraph);
         paragraph
     }
@@ -222,9 +226,10 @@ impl RenderView for RichText {
         ctx: &RenderObjectContext<'_>,
         paragraph: &mut RenderParagraph,
     ) -> RenderUpdateImpact {
+        let (direction, language) = self.resolved_reading(ctx);
         paragraph.set_text(self.content.span.clone())
-            | paragraph.set_text_direction(self.resolved_direction(ctx))
-            | paragraph.set_language(Directionality::language_of_render_object(ctx))
+            | paragraph.set_text_direction(direction)
+            | paragraph.set_language(language)
             | self.configure(paragraph)
     }
 

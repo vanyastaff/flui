@@ -85,6 +85,10 @@ struct Slot {
     /// stale and nothing else, as does a new occupant that finds its predecessor's place here. A
     /// `u16`, so the header stays in the padding before `state`.
     index_in_parent: Cell<u16>,
+    /// Whether the occupant is a member of the open teardown, written by
+    /// [`NodeSlab::set_in_teardown`] and cleared with the slot. It lives here so that asking about
+    /// a node and its parent reads the two slots a resolve reads anyway, and searches no list.
+    in_teardown: Cell<bool>,
     state: UnsafeCell<SlotState>,
 }
 
@@ -96,6 +100,7 @@ impl Slot {
             in_flight: Cell::new(false),
             parent: Cell::new(None),
             index_in_parent: Cell::new(0),
+            in_teardown: Cell::new(false),
             state: UnsafeCell::new(SlotState::Occupied(node)),
         }
     }
@@ -297,6 +302,7 @@ impl NodeSlab {
         slot.occupant = 0;
         slot.parent.set(None);
         slot.in_flight.set(false);
+        slot.in_teardown.set(false);
         if let Some(release) = release {
             self.ledger.commit(release);
             self.free_head = Some(link);
@@ -340,6 +346,25 @@ impl NodeSlab {
         if let Some(header) = self.resolve(id) {
             header.index_in_parent.set(index);
         }
+    }
+
+    /// Marks the occupant as a member of the open teardown, or as none. A stale id writes nothing.
+    pub(super) fn set_in_teardown(&mut self, id: RenderId, member: bool) {
+        if let Some(header) = self.resolve(id) {
+            header.in_teardown.set(member);
+        }
+    }
+
+    /// Whether the occupant and its parent are both marked; `false` for a stale id or parent.
+    pub(super) fn in_teardown_with_parent(&self, id: RenderId) -> bool {
+        self.resolve(id).is_some_and(|header| {
+            header.in_teardown.get()
+                && header
+                    .parent
+                    .get()
+                    .and_then(|parent| self.resolve(parent))
+                    .is_some_and(|parent| parent.in_teardown.get())
+        })
     }
 
     /// Ages the slot the next insert takes to the last count an id can carry, so a test reaches

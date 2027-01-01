@@ -197,9 +197,10 @@ struct Half {
     /// Whether some edge was first read in this half away from `cursor`: the completed end then
     /// links the reader's list again.
     relink: bool,
-    /// Whether the reader had no edge when the half began and the half added none: a completed
-    /// end with nothing in `touched` then has no list to walk.
-    empty: bool,
+    /// Whether the reader had no edge when the half began, as in the first build of an element.
+    /// Every edge it holds is then one this half added, in the order of its reads: nothing was
+    /// held before for `touched` to keep, and the end has nothing to drop, give back or link.
+    first: bool,
 }
 
 /// What an edge held before the build of the half in progress first read it.
@@ -259,7 +260,9 @@ pub(super) struct Ledger {
     elements: Vec<ElementLists>,
     /// The sources marked since the last fan-out, in the order first marked.
     dirty: Vec<SourceAt>,
-    touched: Vec<Touched>,
+    /// Inline for the few sources most readers name, so that the first rebuild of a graph, which is
+    /// its first half that needs it, asks nothing of the heap.
+    touched: smallvec::SmallVec<[Touched; 8]>,
     half: Option<Half>,
     /// The walks of a reader's list that set hints, and the relinks of one, counted for the unit
     /// tests that hold a build in the order of its last to neither.
@@ -278,7 +281,7 @@ impl Default for Ledger {
             free: EdgeAt::END,
             elements: Vec::new(),
             dirty: Vec::new(),
-            touched: Vec::new(),
+            touched: smallvec::SmallVec::new(),
             half: None,
             #[cfg(test)]
             walks: 0,
@@ -404,6 +407,11 @@ impl Ledger {
         owned
     }
 
+    /// Whether `owner` owns a source, which most elements do not.
+    pub(super) fn owns_any(&self, owner: ElementId) -> bool {
+        self.first_owned(owner) != SourceAt::FREE
+    }
+
     /// The source `owner` publishes through: its one owned source with no value.
     #[cfg(any(test, feature = "testing"))]
     pub(super) fn published_by(&self, owner: ElementId) -> Option<u32> {
@@ -482,9 +490,9 @@ impl Ledger {
             found: EdgeAt::END,
             cursor,
             absent: EdgeAt::END,
-            last: None,
+            last: (cursor == EdgeAt::END).then_some(EdgeAt::END),
             relink: false,
-            empty: cursor == EdgeAt::END,
+            first: cursor == EdgeAt::END,
         });
         found_open
     }
@@ -504,14 +512,14 @@ impl Ledger {
     /// Completed: one walk of the reader's list keeps what the build read, drops what it no
     /// longer reads and frees the tombstones, and links the list again in the order of the reads
     /// when a first read was away from the cursor. Unwound: each edge the half read gets back
-    /// what it held, added to what the build wrote; nothing is reset and nothing dropped.
+    /// what it held, added to what the build wrote; nothing is reset and nothing dropped. The
+    /// half of a reader that had no edge ends with the edges it added, completed or not.
     #[inline]
     pub(super) fn end(&mut self, completed: bool) {
         let Some(half) = self.half.take() else {
             return;
         };
-        if half.empty && self.touched.is_empty() {
-            // A reader with no edge read nothing: no list to walk.
+        if half.first {
             return;
         }
         self.end_reads(half, completed);
@@ -616,12 +624,12 @@ impl Ledger {
     /// A read of the source at `index` by `reader`: a signal or a model, read in a build. A read
     /// with no half open, or by another element than the half's reader, records nothing.
     pub(super) fn read(&mut self, reader: ElementId, index: u32, fields: FieldSet) {
-        if self.half.is_none_or(|half| half.reader != reader) {
-            return;
-        }
-        let source = SourceAt::new(index);
-        let found = self.find_or_add(source);
-        self.note_read(found, source, fields, ReadBy::Build { lookup: false });
+        self.record(
+            reader,
+            SourceAt::new(index),
+            fields,
+            ReadBy::Build { lookup: false },
+        );
     }
 
     /// A lookup of a publishing element by `reader`. `None`: no provider answered. `hook`: a
@@ -633,25 +641,35 @@ impl Ledger {
         fields: FieldSet,
         hook: bool,
     ) {
-        if self.half.is_none_or(|half| half.reader != reader) {
-            return;
-        }
-        let source = index.map_or(SourceAt::ABSENT, SourceAt::new);
-        let found = self.find_or_add(source);
         let by = if hook {
             ReadBy::Hook
         } else {
             ReadBy::Build { lookup: true }
         };
-        self.note_read(found, source, fields, by);
+        self.record(
+            reader,
+            index.map_or(SourceAt::ABSENT, SourceAt::new),
+            fields,
+            by,
+        );
+    }
+
+    /// Records a read of `source` in the half in progress, which is taken out once and put back
+    /// once. Nothing when no half is open or its reader is another element.
+    fn record(&mut self, reader: ElementId, source: SourceAt, fields: FieldSet, by: ReadBy) {
+        let Some(mut half) = self.half.filter(|half| half.reader == reader) else {
+            return;
+        };
+        let found = self.find_or_add(&mut half, source);
+        self.note_read(&mut half, found, source, fields, by);
+        self.half = Some(half);
     }
 
     /// The edge of the half's reader and `source`: at the cursor, at the edge just read, at the
     /// source's hint, or new. A hint that misses is tried again after one walk of the reader's
     /// list, which sets the hint of every source it names; a miss after the walk proves that
     /// the reader has no edge to the source.
-    fn find_or_add(&mut self, source: SourceAt) -> (EdgeAt, bool) {
-        let mut half = self.half.expect("BUG: a read records only inside a half");
+    fn find_or_add(&mut self, half: &mut Half, source: SourceAt) -> (EdgeAt, bool) {
         let reader = half.reader;
         while let Some(position) = half.cursor.position() {
             if self.edges[position].source != SourceAt::RELEASED {
@@ -663,20 +681,18 @@ impl Ledger {
             Some(half.cursor)
         } else if self.names(half.found, reader, source) {
             Some(half.found)
-        } else if let Some(at) = self.hinted(&half, reader, source) {
+        } else if let Some(at) = self.hinted(half, reader, source) {
             Some(at)
         } else if half.last.is_none() {
-            self.walk_hints(&mut half);
-            self.hinted(&half, reader, source)
+            self.walk_hints(half);
+            self.hinted(half, reader, source)
         } else {
             None
         };
-        let found = match found {
+        match found {
             Some(at) => (at, false),
-            None => (self.add_edge(&mut half, source), true),
-        };
-        self.half = Some(half);
-        found
+            None => (self.add_edge(half, source), true),
+        }
     }
 
     /// Whether the edge at `at` is the edge of `reader` and `source`.
@@ -760,13 +776,13 @@ impl Ledger {
             None => self.set_first_edge(reader, at),
         }
         half.last = Some(at);
-        half.empty = false;
         at
     }
 
     /// Writes what the read at `at` recorded. `new`: the read added the edge.
     fn note_read(
         &mut self,
+        half: &mut Half,
         (at, new): (EdgeAt, bool),
         source: SourceAt,
         fields: FieldSet,
@@ -774,11 +790,13 @@ impl Ledger {
     ) {
         let position = at.position().expect("BUG: a read finds or adds an edge");
         let marks = source.index().map_or(0, |index| self.sources[index].marks);
-        let mut half = self.half.expect("BUG: a read records only inside a half");
         let edge = &mut self.edges[position];
         match by {
             ReadBy::Build { lookup } => {
-                if edge.in_half {
+                if edge.in_half || half.first {
+                    if new {
+                        edge.seen = marks;
+                    }
                     edge.build |= fields;
                     if lookup {
                         edge.looked.set(Lookups::BUILD, true);
@@ -823,7 +841,6 @@ impl Ledger {
             None => half.absent = at,
         }
         half.found = at;
-        self.half = Some(half);
     }
 
     // ----------------------------------------------------------------- writes
@@ -1330,6 +1347,47 @@ mod tests {
         assert_eq!(list(&ledger, first), [1, 0]);
         assert_eq!(list(&ledger, second), [2, 1]);
         assert_eq!(ledger.readers_of(1), [first, second]);
+    }
+
+    /// The half of a reader that held no edge keeps no record of what it held, so what it meets
+    /// must come out right by the edges alone: a source read twice, one marked before and one
+    /// after its read, and one released between two reads.
+    ///
+    /// Red-check: treat its edges as those of a later half, and they stay in a half that ended.
+    /// ```diff
+    /// src/reactive/ledger.rs
+    /// -if edge.in_half || half.first {
+    /// +if edge.in_half {
+    /// ```
+    #[test]
+    fn a_first_build_records_one_edge_a_source_and_what_it_read_before_a_mark() {
+        for completed in [true, false] {
+            let mut ledger = with_sources(4);
+            let (reader, earlier) = (element(1), element(2));
+            build(&mut ledger, earlier, &[0]);
+            ledger.mark(0, FieldSet::ALL);
+            ledger.begin(reader);
+            ledger.read(reader, 0, FieldSet::ALL);
+            ledger.read(reader, 1, FieldSet::ALL);
+            ledger.read(reader, 2, FieldSet::ALL);
+            ledger.read(reader, 0, FieldSet::ALL);
+            ledger.release(2);
+            ledger.read(reader, 3, FieldSet::ALL);
+            ledger.end(completed);
+            assert_eq!(list(&ledger, reader), [0, 1, 3], "completed: {completed}");
+            assert_eq!(ledger.readers_of(0), [earlier, reader]);
+            assert_eq!(
+                woken(&mut ledger),
+                [earlier],
+                "the reader read after the mark"
+            );
+            ledger.mark(1, FieldSet::ALL);
+            assert_eq!(woken(&mut ledger), [reader]);
+            // The next build drops what it no longer reads, the released source's edge with it.
+            build(&mut ledger, reader, &[3, 0]);
+            assert_eq!(list(&ledger, reader), [3, 0]);
+            assert_eq!(ledger.readers_of(1), []);
+        }
     }
 
     #[test]

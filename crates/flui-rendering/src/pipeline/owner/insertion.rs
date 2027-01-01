@@ -117,7 +117,8 @@ impl PipelineOwner {
                 if !wake.is_held() {
                     return id;
                 }
-                let mut removed = self.take_removed_render_object(id);
+                let mut removed = self.start_removal();
+                self.remove_into(id, &mut removed);
                 // A hook that panics on the way out panics second.
                 removed.failure = wake;
                 removed
@@ -204,8 +205,11 @@ impl PipelineOwner {
         woke: bool,
     ) -> Result<InsertedRenderObject, RemovedNodes> {
         let mut refused = FirstPanic::new();
-        refused.contain(|| self.bootstrap_repaint_boundary_flag(id));
-        refused.contain(|| self.attach_inserted_node(id));
+        // A node whose boundary answer panics is never attached: it leaves the tree below.
+        refused.contain(|| {
+            self.bootstrap_repaint_boundary_flag(id);
+            self.attach_inserted_node(id);
+        });
         let mut wake = FirstPanic::new();
         if woke {
             wake.contain(|| self.scheduler.notify_visual_update());
@@ -213,7 +217,8 @@ impl PipelineOwner {
         if !refused.is_held() {
             return Ok(InsertedRenderObject { id, wake });
         }
-        let mut removed = self.take_removed_render_object(id);
+        let mut removed = self.start_removal();
+        self.remove_into(id, &mut removed);
         // A hook that panics on the way out panics second.
         removed.failure = refused;
         Err(removed)
@@ -286,16 +291,10 @@ impl PipelineOwner {
         // Every insertion path comes through here once per node it inserts.
         #[cfg(any(test, feature = "testing"))]
         self.probes.render_object_created();
-        let Some(epoch) = self
-            .render_tree
-            .get(id)
-            .and_then(RenderNode::next_attachment_epoch)
-        else {
-            return;
-        };
-        let handle = self.local_dirty.bind(id, epoch);
-        if let Some(node) = self.render_tree.get_mut(id) {
-            let _ = node.attach(handle);
+        if let Some(node) = self.render_tree.get_mut(id)
+            && let Some(epoch) = node.next_attachment_epoch()
+        {
+            let _ = node.attach(self.local_dirty.bind(id, epoch));
         }
     }
 }
