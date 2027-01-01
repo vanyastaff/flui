@@ -335,12 +335,11 @@ impl LetterShaper {
             .and_then(|language| language.as_str().parse::<harfrust::Language>().ok());
 
         // An instance shares what the shaper reads of its file with the others of it.
-        let opened = match opened {
-            Some(opened) => opened.clone(),
-            None => {
-                let (data, _) = label.font.data.clone().into_raw_parts();
-                harfrust::Font::new(data, label.font.index)?
-            }
+        let opened = if let Some(opened) = opened {
+            opened.clone()
+        } else {
+            let (data, _) = label.font.data.clone().into_raw_parts();
+            harfrust::Font::new(data, label.font.index)?
         };
         let coords = label.coords.iter();
         let font = opened
@@ -387,16 +386,14 @@ impl LetterShaper {
         let scale = self.size / f32::from(self.font.units_per_em());
         let glyphs = buffer.glyph_infos().iter().zip(buffer.glyph_positions());
         let mut characters = text.chars();
-        // The character the next glyph is to be of: each glyph is of one alone.
-        let mut next = 0;
+        // Each glyph is of one character alone, the next of the text.
         let mut letters = Vec::with_capacity(buffer.len());
-        for (glyph, place) in glyphs {
+        for (next, (glyph, place)) in (0..).zip(glyphs) {
             let character = characters.next()?;
             let at_its_pen = place.x_offset == 0 && place.y_offset == 0;
             if glyph.cluster != next || glyph.glyph_id == 0 || !at_its_pen {
                 return None;
             }
-            next += 1;
             #[expect(
                 clippy::cast_precision_loss,
                 reason = "an advance in font units, as Parley scales it"

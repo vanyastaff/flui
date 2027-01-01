@@ -49,8 +49,9 @@ mod tests {
             let copied_before = once.clone();
             assert_eq!(once.get_or_init(|| width), width);
             let asked_again = || unreachable!("{width} is known");
-            assert_eq!(once.clone().get_or_init(asked_again), width);
+            let copy = once.clone();
             assert_eq!(once.get_or_init(asked_again), width);
+            assert_eq!(copy.get_or_init(asked_again), width);
             assert_eq!(OnceWidth::known(width).get_or_init(asked_again), width);
             assert_eq!(copied_before.get_or_init(|| 3.0), 3.0);
         }
