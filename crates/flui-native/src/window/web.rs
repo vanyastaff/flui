@@ -591,6 +591,10 @@ impl WebWindow {
         // page's stylesheet cannot hand the gestures back to the browser.
         let _ = canvas.style().set_property("touch-action", "none");
 
+        // The focus the application shows is a widget's. The browser's own
+        // ring would stand around the whole canvas at the first key press.
+        let _ = canvas.style().set_property("outline", "none");
+
         // Set page title
         document.set_title(title);
 

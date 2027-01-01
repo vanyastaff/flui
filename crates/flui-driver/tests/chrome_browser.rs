@@ -568,3 +568,99 @@ fn a_started_chrome_listens_on_nothing_and_leaves_nothing() {
         (!goes_on).then_some(())
     });
 }
+
+/// The page `flui build web` writes, over a module that stands in for the
+/// application's: it shows itself loading until the first frame, and what it
+/// says when the application cannot start names the cause, unless a script of
+/// the page takes that over.
+#[test]
+fn a_page_loads_until_its_first_frame_and_says_why_it_cannot_start() {
+    // The module; what the page's own script does; what the page shows of
+    // the loader, and what of the message.
+    let waits = "export default async () => {};";
+    let cases = [
+        (Some(waits), "", true, ""),
+        (
+            Some("export default async () => dispatchEvent(new Event('flui-first-frame'));"),
+            "",
+            false,
+            "",
+        ),
+        (None, "", false, "This page did not load."),
+        (
+            Some("export default async () => { throw new Error('failed to fetch Wasm: 404'); };"),
+            "",
+            false,
+            "This page did not load.",
+        ),
+        (
+            Some("export default async () => { throw new WebAssembly.CompileError('no'); };"),
+            "",
+            false,
+            "This browser cannot show this page.",
+        ),
+        (
+            Some("export default async () => { throw new WebAssembly.RuntimeError('trap'); };"),
+            "",
+            false,
+            "This page stopped while it was starting.",
+        ),
+        (
+            Some("export default async () => { throw 'what main answered'; };"),
+            "",
+            false,
+            "This page stopped while it was starting.",
+        ),
+        (
+            None,
+            "addEventListener('flui-start-failed', (event) => event.preventDefault());",
+            false,
+            "",
+        ),
+    ];
+    for (module, script, loading, says) in cases {
+        let site = tempfile::tempdir().expect("a temporary directory");
+        let write = |name: &str, text: &str| {
+            std::fs::write(site.path().join(name), text).expect("a file of the page");
+        };
+        write(
+            "index.html",
+            "<!doctype html><head><link rel=\"stylesheet\" href=\"flui.css\"></head><body>\
+             <script src=\"own.js\"></script><script type=\"module\" src=\"flui.js\"></script></body>",
+        );
+        write("own.js", script);
+        write(
+            "flui.js",
+            include_str!("../../flui-cli/templates/web/flui.js"),
+        );
+        write(
+            "flui.css",
+            include_str!("../../flui-cli/templates/web/flui.css"),
+        );
+        if let Some(module) = module {
+            write("app.js", module);
+        }
+        let page = match ChromePage::open(site.path(), (400, 800)) {
+            Ok(page) => page,
+            Err(error) if error.is_cannot_verify() => {
+                return not_run(Capability::Chrome, "page-start", error.to_string());
+            }
+            Err(error) => panic!("the page did not open: {error}"),
+        };
+        // The module settles in tasks after the page's load.
+        let shown = page
+            .call(
+                "async () => {
+                    await new Promise((done) => setTimeout(done, 200));
+                    const failed = document.querySelector('.flui-failed[role=alert]');
+                    return [
+                        document.querySelector('.flui-loading[role=progressbar]') !== null,
+                        failed?.querySelector('p').textContent ?? '',
+                        failed === null || failed.querySelector('button') !== null,
+                    ];
+                }",
+            )
+            .expect("the page tells what it shows");
+        assert_eq!(shown, json!([loading, says, true]), "{module:?} {script}");
+    }
+}

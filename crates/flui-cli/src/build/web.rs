@@ -13,6 +13,7 @@
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
+use crate::build::app_icon::AppIcon;
 use crate::build::error::{BuildError, BuildResult};
 use crate::build::platform::{BuildArtifacts, BuilderContext, FinalArtifacts};
 use crate::build::toolchain::{cargo, process};
@@ -70,13 +71,13 @@ impl WebBuilder {
                 "explicit static-library delivery is supported only on iOS",
             ));
         }
-        // A page the project still keeps from before the page was generated
-        // stops the build before anything compiles.
+        // An icon no package can take, and a page the project still keeps from
+        // before the page was generated, stop the build before anything
+        // compiles.
         let page = web_platform_page(ctx)?;
-        page_source(
-            page.project.as_deref().unwrap_or(&self.workspace_root),
-            page,
-        )?;
+        let project = page.project.as_deref().unwrap_or(&self.workspace_root);
+        page_source(project, page)?;
+        icon_of(project, page)?;
         let dir = &ctx.workspace_root;
         let target = cargo::select_target(dir, &ctx.target).await?;
         let mut args = vec!["build".to_string(), "--target".into(), WASM_TARGET.into()];
@@ -100,8 +101,9 @@ impl WebBuilder {
     /// `wasm-bindgen`, its bootstrap module and its stylesheet sealed into
     /// `<output>/pkg/<hash>/`; beside `pkg` the page (generated, or
     /// the project's template, [`page_source`]), which names the bundle;
-    /// the project's `platforms/web/manifest.json` and icons
-    /// copied, or a manifest made from `flui.toml` where the project keeps
+    /// the icons made of `[app] icon` and those the project keeps, and its
+    /// `platforms/web/manifest.json`, given the icons where it names none
+    /// (`web_page::manifest_with_icons`), or a manifest made from `flui.toml` where the project keeps
     /// none. The output directory is the deliverable.
     pub(crate) async fn build_platform(
         &self,
@@ -124,8 +126,11 @@ impl WebBuilder {
                 .arg(wasm),
         )
         .await?;
-        std::fs::write(staging.join(web_page::BOOTSTRAP), web_page::bootstrap())?;
-        std::fs::write(staging.join(web_page::STYLESHEET), web_page::stylesheet())?;
+        std::fs::write(
+            staging.join(web_page::BOOTSTRAP),
+            web_page::BOOTSTRAP_SCRIPT,
+        )?;
+        std::fs::write(staging.join(web_page::STYLESHEET), web_page::STYLES)?;
 
         let page = web_platform_page(ctx)?;
         // The application's name: `flui.toml`'s, else the package compiled.
@@ -142,6 +147,7 @@ impl WebBuilder {
         // The project's own files are where its `flui.toml` is.
         let project = page.project.as_deref().unwrap_or(&self.workspace_root);
         let source = page_source(project, page)?;
+        let icon = icon_of(project, page)?;
         // Sealed once every file of the bundle is written, and before the
         // page that names it.
         let bundle = web_bundle::seal(dist, &staging)?;
@@ -157,18 +163,29 @@ impl WebBuilder {
         std::fs::write(&index, html)?;
 
         let web_dir = project.join("platforms").join("web");
-        let manifest = web_dir.join(web_page::MANIFEST);
-        if manifest.is_file() {
-            std::fs::copy(&manifest, dist.join(web_page::MANIFEST))?;
-        } else {
-            std::fs::write(
-                dist.join(web_page::MANIFEST),
-                web_page::manifest(&name, page),
-            )?;
+        let kept = web_dir.join(web_page::MANIFEST);
+        let manifest = match std::fs::read_to_string(&kept) {
+            Ok(kept_manifest) if icon.is_some() => web_page::manifest_with_icons(&kept_manifest)
+                .map_err(|error| {
+                    BuildError::invalid_config(kept.display().to_string(), error.to_string())
+                })?,
+            Ok(kept_manifest) => kept_manifest,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                web_page::manifest(&name, page)
+            }
+            Err(error) => return Err(error.into()),
+        };
+        std::fs::write(dist.join(web_page::MANIFEST), manifest)?;
+        let dist_icons = dist.join(web_page::ICONS_DIR);
+        if let Some(icon) = &icon {
+            std::fs::create_dir_all(&dist_icons)?;
+            for side in web_page::icon_sides() {
+                std::fs::write(dist.join(web_page::icon_file(side)), icon.scaled(side))?;
+            }
         }
-        let icons = web_dir.join("icons");
+        // After the ones made: an icon the project keeps under the same name wins.
+        let icons = web_dir.join(web_page::ICONS_DIR);
         if icons.is_dir() {
-            let dist_icons = dist.join("icons");
             std::fs::create_dir_all(&dist_icons)?;
             for entry in std::fs::read_dir(&icons)? {
                 let entry = entry?;
@@ -205,6 +222,17 @@ fn web_platform_page(ctx: &BuilderContext) -> BuildResult<&web_page::WebPage> {
             reason: "expected the web platform".to_string(),
         }),
     }
+}
+
+/// The application's icon, where `page` names one.
+///
+/// # Errors
+/// As [`AppIcon::read`].
+fn icon_of(project: &Path, page: &web_page::WebPage) -> BuildResult<Option<AppIcon>> {
+    page.icon
+        .as_deref()
+        .map(|named| AppIcon::read(project, named))
+        .transpose()
 }
 
 /// The page that scaffolds wrote before the build generated it, which a
