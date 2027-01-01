@@ -70,7 +70,7 @@ pub(super) use shown::Shows;
 pub use spec::ParagraphSpec;
 use spec::set_one_line_box;
 use widths::CountedLines;
-pub(crate) use widths::RewidthOutcome;
+pub(crate) use widths::ReflowOutcome;
 
 /// A shaped, line-broken paragraph.
 ///

@@ -64,7 +64,7 @@ use clips::{
 use collections::reconcile_collections;
 #[cfg(any(test, feature = "testing"))]
 use full_walk_check::walk_the_whole_tree;
-use kept::{ChildPlace, KeptNode, KeptSubtrees, SharedSurroundings, SubtreeRecord};
+use kept::{ChildPlace, KeptNode, KeptSubtrees, SiblingSurroundings, SubtreeRecord};
 use laid_out::Arrangement;
 use marks::{InPlace, MarkedChildren, MarkedPaths, walk_marked_children};
 use placing::{Placement, place, replace_tree};
@@ -1128,7 +1128,7 @@ fn build_semantics_fragments_impl<'f>(
         let branches = node.children().len() > 1;
         let keeps_each =
             branches || is_laid_out || walk.last.is_some_and(|last| last.marks.is_marked(id));
-        let mut shared: Option<SharedSurroundings> = None;
+        let mut shared: Option<SiblingSurroundings> = None;
         let mut runs = (may_keep && among.peek().is_none())
             .then(|| RunsWalk::over(walk, id, node))
             .flatten();
@@ -1194,7 +1194,7 @@ fn build_semantics_fragments_impl<'f>(
                     || walk.last.is_some_and(|last| last.marks.is_marked(child_id)));
             shared = keeps_this
                 .then(|| {
-                    SharedSurroundings::with(shared.take(), &above, child.is_only_offset, record)
+                    SiblingSurroundings::with(shared.take(), &above, child.is_only_offset, record)
                 })
                 .flatten();
             let place = keeps_this.then_some(ChildPlace {
@@ -1243,7 +1243,7 @@ fn build_semantics_fragments_impl<'f>(
                         if shared.is_none() {
                             shared = record.as_ref().map(|record| {
                                 let surroundings = Rc::clone(record.surroundings());
-                                SharedSurroundings::new(surroundings, &above, child.is_only_offset)
+                                SiblingSurroundings::new(surroundings, &above, child.is_only_offset)
                             });
                         }
                         regions

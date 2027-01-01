@@ -19,7 +19,7 @@ use flui_rendering::{
     traits::{PaintTransform, RenderBox, TextBaseline, TransformMotion},
 };
 
-use order::{Keep, Part, Plane, PlaneCut, from_the_farthest};
+use order::{Keep, Part, Plane, PlaneClip, from_the_farthest};
 
 /// What the back of a plane in a [`RenderSpace3d`] shows once it is turned towards the viewer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -182,7 +182,7 @@ impl RenderSpace3d {
         })
     }
 
-    fn clip(&self, cut: &PlaneCut) -> ClipPathLayer {
+    fn clip(&self, cut: &PlaneClip) -> ClipPathLayer {
         let middle = (self.size.width / 2.0, self.size.height / 2.0);
         let mut path = Path::new();
         let mut add = |corners: Vec<(f64, f64)>| {
@@ -198,7 +198,7 @@ impl RenderSpace3d {
         };
         cut.shapes().for_each(&mut add);
         if cut.keep() == Keep::Outside {
-            PlaneCut::whole().shapes().for_each(&mut add);
+            PlaneClip::whole().shapes().for_each(&mut add);
             path.set_fill_type(PathFillType::EvenOdd);
         }
         let edge = if cut.keep() == Keep::SmoothlyInside {

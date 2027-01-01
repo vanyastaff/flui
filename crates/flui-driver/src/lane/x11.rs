@@ -63,7 +63,7 @@ mod lane {
     use super::guard::X11Guard;
     use super::held::{self, HeldButtons, HeldInput, KeyInput, Keymap, Keystroke};
     use super::keys::{self, NO_SYMBOL};
-    use super::safety::{self, Desk, Landing, LaneHolds, Refusal};
+    use super::safety::{self, Desk, HeldInputs, Landing, Refusal};
     use super::server::{Fake, Server, lane_error};
     use crate::coordinates::{DevicePoint, WindowGeometry};
     use crate::error::{Error, Result};
@@ -220,7 +220,7 @@ mod lane {
         /// The safety rules over the server as it is now, for an event landing at `landing`.
         fn checked(&mut self, landing: Option<DevicePoint>) -> Result<()> {
             let (window, _) = self.target()?;
-            let held = LaneHolds {
+            let held = HeldInputs {
                 buttons: self.buttons.bits(),
                 keys: self.keys.keys(),
             };

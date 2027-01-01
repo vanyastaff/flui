@@ -180,7 +180,7 @@ struct Turn {
 }
 
 /// What the locator names under the scrollable, showing.
-struct ScrollSighting {
+struct VisibleScrollTarget {
     element: ElementRef,
     /// The middle of its bounds.
     middle: LogicalPoint,
@@ -414,7 +414,7 @@ impl ScrollSearch {
         &self,
         ctx: &mut AttemptContext<'_>,
         scrollable: ElementRef,
-        shown: &ScrollSighting,
+        shown: &VisibleScrollTarget,
         bounds: LogicalRect,
     ) -> Result<Option<Turn>, AgentError> {
         let going = self.named.or(self.ways.going.map(|way| way.direction));
@@ -456,7 +456,7 @@ impl ScrollSearch {
         &self,
         ctx: &mut AttemptContext<'_>,
         content: &Content,
-    ) -> Result<Option<ScrollSighting>, AgentError> {
+    ) -> Result<Option<VisibleScrollTarget>, AgentError> {
         let mut every = self.until.clone();
         every.pick = Pick::Strict;
         let mut params = LocateParams::new(every);
@@ -497,7 +497,7 @@ impl ScrollSearch {
         let Some(rect) = facts.rect.filter(|_| facts.visible) else {
             return Ok(None);
         };
-        Ok(Some(ScrollSighting {
+        Ok(Some(VisibleScrollTarget {
             element,
             middle: LogicalPoint::new(rect.x + rect.width / 2.0, rect.y + rect.height / 2.0),
             is_covered,

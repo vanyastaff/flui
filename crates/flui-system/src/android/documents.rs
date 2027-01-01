@@ -237,7 +237,7 @@ pub(crate) fn create_intent(
 
 /// What a document's provider says of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct DocumentFacts {
+pub(crate) struct DocumentMetadata {
     /// The name it shows (`OpenableColumns.DISPLAY_NAME`), when it shows
     /// one within the length the library copies.
     pub(crate) name: Option<String>,
@@ -316,7 +316,7 @@ pub(crate) trait PickedDocuments: Send + 'static {
     fn len(&self) -> usize;
 
     /// What the provider says of document `index`.
-    fn describe(&mut self, index: usize) -> DocumentFacts;
+    fn describe(&mut self, index: usize) -> DocumentMetadata;
 
     /// The first `at_most` bytes of document `index`, or all of it when it
     /// holds fewer, read by [`read_bounded`] under `let_go`.
@@ -374,7 +374,7 @@ pub(crate) fn read_picks(
     }
     let described = (0..count)
         .map(|index| documents.describe(index))
-        .collect::<Vec<DocumentFacts>>();
+        .collect::<Vec<DocumentMetadata>>();
     let names = described
         .iter()
         .map(|document| document.name.as_deref())

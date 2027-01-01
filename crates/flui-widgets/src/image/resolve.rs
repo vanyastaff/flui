@@ -109,7 +109,7 @@ use flui_view::prelude::LifecycleContextExt as _;
 use flui_view::{RebuildHandle, RebuildReason};
 
 use super::cache_key::ImageCacheKey;
-use super::display_size::{DisplaySize, HeldSize};
+use super::display_size::{DisplaySize, RetainedSize};
 use super::provider::{ImageProvider, ImageProviderError, ImageServices};
 
 /// What a load answers, polled on the owner thread.
@@ -154,7 +154,7 @@ impl Future for ContainedAnswer {
 
 /// Pixels on show, and the source generation they were answered for.
 #[derive(Debug)]
-struct ShownPixels {
+struct DisplayedPixels {
     decoded: DecodedImage,
     generation: u64,
 }
@@ -180,7 +180,7 @@ enum Due {
         /// shown and is published.
         ask: (u32, u32),
         /// The pixels shown, which the request keeps on each axis.
-        held: HeldSize,
+        held: RetainedSize,
     },
 }
 
@@ -244,7 +244,7 @@ struct Resolution {
     /// The pixels on show, of this generation or, while a gapless image
     /// waits for its new source, of an older one. `None` is the empty-box
     /// placeholder.
-    shown: Option<ShownPixels>,
+    shown: Option<DisplayedPixels>,
     loading: Option<Loading>,
     /// Whether the first load of this generation failed: nothing more is
     /// asked of it.
@@ -310,7 +310,7 @@ impl Resolution {
         }
         Some(Due::Upgrade {
             ask: per_axis_max(held, need),
-            held: HeldSize {
+            held: RetainedSize {
                 source: shown.source_size,
                 pixels: held,
             },
@@ -350,7 +350,7 @@ impl Resolution {
         if !shows {
             return PublishOutcome::dropped(decoded);
         }
-        let replaced = self.shown.replace(ShownPixels {
+        let replaced = self.shown.replace(DisplayedPixels {
             decoded,
             generation,
         });
@@ -375,7 +375,7 @@ impl Resolution {
 
     /// Opens the next generation, keeping the pixels shown only when
     /// `keep_shown`; returns the pixels it stopped showing.
-    fn next_generation(&mut self, keep_shown: bool) -> Option<ShownPixels> {
+    fn next_generation(&mut self, keep_shown: bool) -> Option<DisplayedPixels> {
         self.generation += 1;
         self.loading = None;
         self.first_failed = false;

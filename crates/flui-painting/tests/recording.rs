@@ -2706,7 +2706,7 @@ pub(crate) fn a_balanced_recording_is_silent_at_the_default_filter() {
 #[test]
 pub(crate) fn a_texture_reads_by_the_order_it_was_met() {
     use flui_foundation::inspect::{Fields, Inspect};
-    use flui_foundation::testing::seam::{Kept, Names, Record};
+    use flui_foundation::testing::seam::{Names, NodeDetails, Record};
     use flui_painting::paint::TextureId;
 
     struct Shown(TextureId);
@@ -2723,7 +2723,7 @@ pub(crate) fn a_texture_reads_by_the_order_it_was_met() {
         let shown = ids.map(|id| Shown(TextureId::new(id)));
         let mut record = Record::new();
         for texture in &shown {
-            record.node(0, texture, Kept::kind().fields(Names::All));
+            record.node(0, texture, NodeDetails::kind().fields(Names::All));
         }
         record.finish()
     };

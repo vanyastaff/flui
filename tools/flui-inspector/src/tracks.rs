@@ -188,8 +188,8 @@ impl Tracks {
             levels.collect()
         };
         let frames = segments.iter().enumerate();
-        let mut frames: FxHashMap<u64, DrawTime> = frames
-            .filter_map(|(place, segment)| Some((segment.frame?, DrawTime::At(place))))
+        let mut frames: FxHashMap<u64, FrameDrawTime> = frames
+            .filter_map(|(place, segment)| Some((segment.frame?, FrameDrawTime::At(place))))
             .collect();
         let answered = inputs.map(|input| {
             let answer = match input.frame {
@@ -336,13 +336,13 @@ impl Tracks {
 
 /// When a frame was drawn: read off its segment once, for all the inputs that it answers.
 #[derive(Clone, Copy)]
-enum DrawTime {
+enum FrameDrawTime {
     /// It is the one of the segment at this place.
     At(usize),
     Told(usize, f64),
 }
 
-impl DrawTime {
+impl FrameDrawTime {
     /// The place of its segment, and when it was drawn as far as is known.
     fn told(&mut self, segments: &[Arc<Segment>]) -> (usize, f64) {
         match *self {

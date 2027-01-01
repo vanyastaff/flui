@@ -12,8 +12,8 @@ use flui_testing::scenario::gesture::Pointer;
 use flui_testing::scenario::{Gesture, HeldPointer, TestWindow, Tester, WindowSpec, find};
 use flui_view::prelude::*;
 use flui_widgets::scene::{
-    DoubleTap, SceneController, SceneGestures, SceneInput, SceneReading, SceneRoute, SceneRules,
-    SceneStep, SceneStretch, TakenStep,
+    AppliedStep, DoubleTap, SceneController, SceneGestures, SceneInput, SceneReading, SceneRoute,
+    SceneRules, SceneStep, SceneStretch,
 };
 use flui_widgets::{
     Alternative, AnimatedBuilder, ControlPlacement, ControlSpec, GestureAlternatives,
@@ -32,14 +32,14 @@ struct Strip {
 impl SceneRules for Strip {
     type Place = f64;
 
-    fn after(&self, from: f64, step: SceneStep, _view: Size<f64>) -> Option<TakenStep<f64>> {
+    fn after(&self, from: f64, step: SceneStep, _view: Size<f64>) -> Option<AppliedStep<f64>> {
         let pan = match step {
             SceneStep::Pan(by) | SceneStep::Pinch { pan: by, .. } => by.dx,
             SceneStep::Wheel { .. } => 0.0,
             SceneStep::Notch { .. } | SceneStep::Reading { .. } => return None,
         };
         let place = (from + pan).clamp(0.0, self.end);
-        Some(TakenStep {
+        Some(AppliedStep {
             place,
             pan: Offset::new(place - from, 0.0),
             log_scale: 0.0,

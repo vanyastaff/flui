@@ -201,12 +201,12 @@ impl Stages {
 
 /// The bytecode kept of the engine's shaders. A clone names the same.
 #[derive(Clone, Debug)]
-pub(crate) struct Bytecode(Arc<KeptStage>);
+pub(crate) struct Bytecode(Arc<StageBytecodeCache>);
 
 /// A stage is in one of the two tables, and stays there: `left` where an earlier run compiled
 /// it, `compiled` where this one did.
 #[derive(Debug)]
-struct KeptStage {
+struct StageBytecodeCache {
     compiler: Compiler,
     left: CrossThreadMutex<FxHashMap<Key, StoredBytecode>>,
     /// Each compiled by one thread while the others wait; one the compiler refused is not tried
@@ -276,7 +276,7 @@ impl Bytecode {
     }
 
     fn with(compiler: Compiler, left: FxHashMap<Key, StoredBytecode>) -> Self {
-        Self(Arc::new(KeptStage {
+        Self(Arc::new(StageBytecodeCache {
             compiler,
             left: CrossThreadMutex::new(left),
             compiled: InternTable::default(),

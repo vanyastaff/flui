@@ -87,12 +87,12 @@ impl TestLog {
 /// The references that `log`, that of a test's process, says the test could not verify, from `directory`
 /// where they are in it.
 pub(super) fn unverified(log: &str, directory: &Path) -> Vec<PathBuf> {
-    Told::of(log, directory).unverified
+    GoldenSummary::of(log, directory).unverified
 }
 
 /// What the goldens of a run came to.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
-struct Told {
+struct GoldenSummary {
     matching: usize,
     /// Drawn on another adapter than their references, and like them.
     alike: usize,
@@ -147,8 +147,8 @@ impl Goldens {
         let waiting = self.waiting(project);
         let log = std::fs::read_to_string(self.log.path())
             .map_err(|error| CliError::command_failed(format!("the goldens: {error}"), None))?;
-        let told = Told::of(&log, project.directory());
-        if told != Told::default() {
+        let told = GoldenSummary::of(&log, project.directory());
+        if told != GoldenSummary::default() {
             told.say();
         } else if passed && self.policy != GoldenPolicy::Verified {
             let _ = ui::warning(
@@ -189,7 +189,7 @@ impl Goldens {
     }
 }
 
-impl Told {
+impl GoldenSummary {
     /// What the lines of `log` say. A test that was run again says so again, and its last word
     /// holds.
     fn of(log: &str, directory: &Path) -> Self {
@@ -267,10 +267,10 @@ mod tests {
                    alike\t/app/tests/goldens/f.png\n\
                    unchanged\t/app/tests/goldens/b.png\n\
                    differs\t/app/tests/goldens/e.png\n";
-        let told = Told::of(log, Path::new("/app"));
+        let told = GoldenSummary::of(log, Path::new("/app"));
         assert_eq!(
             told,
-            Told {
+            GoldenSummary {
                 matching: 2,
                 alike: 1,
                 blessed: vec!["tests/goldens/c.png".into()],

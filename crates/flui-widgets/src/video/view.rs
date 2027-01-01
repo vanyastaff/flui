@@ -12,7 +12,7 @@ use flui_view::prelude::*;
 use flui_view::{WindowHandle, WriterSource, impl_render_view};
 
 use super::Video;
-use super::picture::{Place, PlaceContents};
+use super::picture::{Place, VideoPlaceState};
 use crate::{
     ExcludeFocus, KeepScreenOn, ObservedVisibility, Semantics, SizedBox, TickerMode,
     VisibilityObserver,
@@ -108,7 +108,7 @@ pub struct VideoViewState {
     window: Option<WindowHandle>,
     /// None where there is no player, or no window.
     place: Option<Rc<Place>>,
-    shown: Signal<PlaceContents>,
+    shown: Signal<VideoPlaceState>,
     writer: WriterSource,
 }
 
@@ -144,7 +144,7 @@ impl StatefulView for VideoView {
             stands: SubtreeAnchor::new(),
             window: ctx.window(),
             place: None,
-            shown: ctx.signal(PlaceContents::default()),
+            shown: ctx.signal(VideoPlaceState::default()),
             writer: ctx.writer_source(),
         };
         state.begin(&self.video);
@@ -199,7 +199,7 @@ impl ViewState<VideoView> for VideoViewState {
 #[derive(Clone, Debug)]
 struct PicturePlace {
     stands: SubtreeAnchor,
-    shown: PlaceContents,
+    shown: VideoPlaceState,
     fit: BoxFit,
     alignment: Alignment,
     child: Child,

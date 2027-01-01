@@ -20,7 +20,7 @@ use std::time::SystemTime;
 use flui_platform::http::{AnswerTimes, HeaderName, HeaderValue, Headers, KeptHead};
 use sha2::{Digest as _, Sha256};
 
-use super::{BodyDigest, CachedAnswer, LONGEST, UNFINISHED};
+use super::{BodyDigest, CachedResponse, LONGEST, UNFINISHED};
 
 const MARK: [u8; 8] = *b"FLUIANS1";
 
@@ -32,14 +32,14 @@ const DIGEST: usize = 32;
 /// Where the body starts.
 const BODY: usize = MARK.len() + 8 + DIGEST;
 
-pub(super) struct OpenedAnswer {
-    pub(super) found: CachedAnswer,
+pub(super) struct OpenedResponse {
+    pub(super) found: CachedResponse,
     /// When it was used, or renewed.
     pub(super) used: SystemTime,
 }
 
 /// The answer in the file at `path`; `None` where the file holds none that is whole.
-pub(super) fn read(path: &Path) -> io::Result<Option<OpenedAnswer>> {
+pub(super) fn read(path: &Path) -> io::Result<Option<OpenedResponse>> {
     let mut file = File::open(path)?;
     let about = file.metadata()?;
     let longest = BODY + LONGEST + HEADS;
@@ -62,8 +62,8 @@ pub(super) fn read(path: &Path) -> io::Result<Option<OpenedAnswer>> {
     } = contents;
     bytes.truncate(body_ends);
     bytes.drain(..BODY);
-    Ok(Some(OpenedAnswer {
-        found: CachedAnswer {
+    Ok(Some(OpenedResponse {
+        found: CachedResponse {
             head,
             digest,
             body: bytes,

@@ -26,7 +26,7 @@ pub(super) struct Placement {
 
 /// What placing found of the last tree in the new one.
 #[derive(Default)]
-pub(super) struct PlacementFindings {
+pub(super) struct PlacementDiff {
     /// The subtrees kept in each node in place, in the same order.
     kept_in_place: SmallVec<[Vec<SemanticsId>; 1]>,
     /// The subtrees kept in a new tree.
@@ -40,8 +40,8 @@ pub(super) fn place(
     assembled: &mut AssembledSemantics<'_>,
     last: &SemanticsTree,
     regions: &RegionIdentities,
-) -> PlacementFindings {
-    let mut placed = PlacementFindings::default();
+) -> PlacementDiff {
+    let mut placed = PlacementDiff::default();
     // Where the space of each node in place lies in the window, for those placed after it: one
     // below another comes before it.
     let mut windows = FxHashMap::default();
@@ -202,7 +202,7 @@ fn identity_of(source: SemanticsSource, regions: &RegionIdentities) -> Accessibi
 pub(super) fn replace_tree(
     owner: &mut SemanticsOwner,
     assembled: AssembledSemantics<'_>,
-    placed: PlacementFindings,
+    placed: PlacementDiff,
     regions: &RegionIdentities,
     hit_rects: &mut FxHashMap<RegionSource, Vec<Rect<f64>>>,
 ) -> ReplacedNodes {

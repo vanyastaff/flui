@@ -199,7 +199,7 @@ impl Keep {
 
 /// A kind of defect more elements show at once than did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(super) struct DefectGrowth {
+pub(super) struct DefectIncrease {
     /// The kind, as this check found it.
     pub(super) kind: Defect,
     /// The most elements that showed it at once in the earlier check.
@@ -233,7 +233,7 @@ pub(super) struct Against {
     /// Those it had and this one did not come upon.
     pub(super) unseen_defects: Vec<Defect>,
     /// The kinds both had that more elements show at once now.
-    pub(super) spread_defects: Vec<DefectGrowth>,
+    pub(super) spread_defects: Vec<DefectIncrease>,
     /// Why no defect of a screen is compared: a check audited none.
     pub(super) unaudited: Option<&'static str>,
     /// Why none that only larger text shows is, though one of the checks looked for them.
@@ -383,7 +383,7 @@ impl Against {
             match then_defects.iter().find(|had| is_known_by(kind, had)) {
                 None => new_defects.push(kind.clone()),
                 Some(had) if at_one_size(had, kind) && had.elements < kind.elements => {
-                    spread_defects.push(DefectGrowth {
+                    spread_defects.push(DefectIncrease {
                         kind: kind.clone(),
                         then: had.elements,
                     });
@@ -517,7 +517,7 @@ impl Against {
             .spread_defects
             .iter()
             .map(|spread| {
-                let DefectGrowth { kind, then } = spread;
+                let DefectIncrease { kind, then } = spread;
                 let now = counted(kind.elements.into(), "element", "elements");
                 format!(
                     "{}: {} ({now} at once, {then} then)",

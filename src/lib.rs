@@ -411,7 +411,7 @@ pub mod platform {
         DisplayBounds, DisplayColor, DisplayDescription, DisplayId, DisplayParts, DisplayRevision,
         DisplayRevisionExhausted, DisplaySnapshot, Distance, DragDropEvent, DurationScale,
         DxgiFrameStatistics, DxgiShown, DxgiStatistics, DynamicRange, EmptyPointerFrame,
-        EngineFact, Environment, ExpiryClearing, FlingSpeeds, FramePacing, FramePresented,
+        EngineValue, Environment, ExpiryClearing, FlingSpeeds, FramePacing, FramePresented,
         FrameRateHint, FrameRequest, GestureGeometry, GestureParts, GesturePreferences,
         HapticFeedback, Headroom, HostNotice, HourCycle, IconImage, IconImageError, ImeEvent,
         InputLatency, InsetCurve, InsetMotion, InvalidAppDataDir, InvalidControlsOffset,

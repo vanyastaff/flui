@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use flui_platform::EngineFact;
+use flui_platform::EngineValue;
 use flui_platform::Unsupported;
 use flui_platform::UnsupportedReason::NotYetOnThisHost;
 use flui_platform::video::{
@@ -269,17 +269,17 @@ impl Film {
         let mut facts = VideoFacts::new();
         let length = element.duration();
         facts.length = if length == f64::INFINITY {
-            EngineFact::Is(Length::Live)
+            EngineValue::Is(Length::Live)
         } else {
             let whole = Duration::try_from_secs_f64(length);
-            whole.map_or(EngineFact::NotYet, |whole| {
-                EngineFact::Is(Length::Whole(whole))
+            whole.map_or(EngineValue::NotYet, |whole| {
+                EngineValue::Is(Length::Whole(whole))
             })
         };
         let (width, height) = (element.video_width(), element.video_height());
-        facts.size = EngineFact::Is((f64::from(width), f64::from(height)).into());
-        facts.buffered = self.buffered().map_or(EngineFact::NotYet, EngineFact::Is);
-        facts.has_volume = EngineFact::Is(self.has_volume);
+        facts.size = EngineValue::Is((f64::from(width), f64::from(height)).into());
+        facts.buffered = self.buffered().map_or(EngineValue::NotYet, EngineValue::Is);
+        facts.has_volume = EngineValue::Is(self.has_volume);
         self.end.facts(facts);
     }
 

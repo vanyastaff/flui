@@ -9,7 +9,7 @@ use web_time::Instant;
 use super::engine::{EngineClock, OrderId, SeekId, Stop, VideoOrder};
 use super::rules::{AudioMixing, SeekTo, Speed, VideoRules, Volume};
 use super::state::{Hold, Length, Playing, Position, VideoFacts, VideoFailure};
-use crate::EngineFact;
+use crate::EngineValue;
 
 /// How far the engine's clock may be from the place that was told before another is told: less
 /// than a picture of a film, which has 24 a second.
@@ -304,7 +304,7 @@ impl Course {
         self.has_engine = true;
         self.update_order(false);
         self.owed = PendingOrders::default();
-        let is_live = self.facts.length == EngineFact::Is(Length::Live);
+        let is_live = self.facts.length == EngineValue::Is(Length::Live);
         let from = match self.begins_at {
             Some(asked) => asked,
             // Where a live one stood may be gone: it begins at its edge.
@@ -417,7 +417,7 @@ impl Course {
                 && size.height > 0.0
         };
         if facts.size.ok().is_some_and(|size| !is_a_size(size)) {
-            facts.size = EngineFact::Never;
+            facts.size = EngineValue::Never;
         }
         self.facts = facts;
         self.position = self.position.ends_at(self.end());

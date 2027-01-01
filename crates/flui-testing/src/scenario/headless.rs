@@ -49,7 +49,7 @@ pub struct ObservedWindow {
     lease: Option<WindowLease>,
     /// The window the lease drives: a clone keeps its semantics collected while it lives.
     _window: AgentWindow,
-    /// Kept alive so the window keeps its agent: dropping it detaches.
+    /// WindowHandles alive so the window keeps its agent: dropping it detaches.
     agent: Option<HeadlessDevAgent>,
 }
 
@@ -899,7 +899,7 @@ mod tests {
 
     /// What [`WindowKeeper`] took from the window it is built in.
     #[derive(Default)]
-    struct Kept {
+    struct WindowHandles {
         window: Option<flui_view::WindowHandle>,
         background: Option<flui_view::background::Background>,
     }
@@ -907,7 +907,7 @@ mod tests {
     /// Keeps the handle of the window it is built in and the application's background work,
     /// so the test closes that window and queues work as the application would.
     #[derive(Clone, flui_view::StatefulView)]
-    struct WindowKeeper(Rc<RefCell<Kept>>);
+    struct WindowKeeper(Rc<RefCell<WindowHandles>>);
 
     struct WindowKept;
 
@@ -938,9 +938,9 @@ mod tests {
     /// A mounted [`WindowKeeper`] whose window the application closed while a second window
     /// keeps the runtime running, and what it kept.
     fn closed_while_another_stays_open(
-        before_close: impl FnOnce(&mut crate::host::HeadlessHost, &Kept),
-    ) -> (Headless<super::ObservedWindow>, Rc<RefCell<Kept>>) {
-        let kept = Rc::new(RefCell::new(Kept::default()));
+        before_close: impl FnOnce(&mut crate::host::HeadlessHost, &WindowHandles),
+    ) -> (Headless<super::ObservedWindow>, Rc<RefCell<WindowHandles>>) {
+        let kept = Rc::new(RefCell::new(WindowHandles::default()));
         let mut connection =
             Headless::mount(WindowKeeper(Rc::clone(&kept)), &TestWindow::default());
         let host = connection

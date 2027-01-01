@@ -1,4 +1,4 @@
-//! [`EngineFact`]: a fact an engine of the system tells, or never does.
+//! [`EngineValue`]: a fact an engine of the system tells, or never does.
 
 /// A fact an engine of the system tells of what it shows: of a web page, of a video.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -6,7 +6,7 @@
     clippy::exhaustive_enums,
     reason = "a fact is told, will be, or never is"
 )]
-pub enum EngineFact<T> {
+pub enum EngineValue<T> {
     /// Not yet.
     #[default]
     NotYet,
@@ -16,7 +16,7 @@ pub enum EngineFact<T> {
     Is(T),
 }
 
-impl<T> EngineFact<T> {
+impl<T> EngineValue<T> {
     /// The fact, if it was told.
     pub fn ok(self) -> Option<T> {
         match self {
@@ -26,11 +26,11 @@ impl<T> EngineFact<T> {
     }
 
     /// The fact by reference.
-    pub const fn as_ref(&self) -> EngineFact<&T> {
+    pub const fn as_ref(&self) -> EngineValue<&T> {
         match self {
-            Self::NotYet => EngineFact::NotYet,
-            Self::Never => EngineFact::Never,
-            Self::Is(fact) => EngineFact::Is(fact),
+            Self::NotYet => EngineValue::NotYet,
+            Self::Never => EngineValue::Never,
+            Self::Is(fact) => EngineValue::Is(fact),
         }
     }
 }

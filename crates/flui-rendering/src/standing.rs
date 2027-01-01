@@ -35,7 +35,7 @@ use flui_foundation::{RenderId, SlotSet};
 use flui_layer::{SceneVersion, TrackTime};
 use rustc_hash::FxHashMap;
 
-use crate::audit::backdrop::{OwnDrawing, drawn_by_each};
+use crate::audit::backdrop::{PaintedBounds, drawn_by_each};
 use crate::pipeline::PipelineOwner;
 use crate::storage::RenderNode;
 
@@ -369,11 +369,11 @@ struct FrameDrawing<'d> {
     /// Every object of the frame, each before those below it.
     order: Vec<RenderId>,
     nodes: FxHashMap<RenderId, ShownNode>,
-    drawn: &'d FxHashMap<RenderId, OwnDrawing>,
+    drawn: &'d FxHashMap<RenderId, PaintedBounds>,
 }
 
 impl<'d> FrameDrawing<'d> {
-    fn read(owner: &PipelineOwner, drawn: &'d FxHashMap<RenderId, OwnDrawing>) -> Self {
+    fn read(owner: &PipelineOwner, drawn: &'d FxHashMap<RenderId, PaintedBounds>) -> Self {
         let presented = owner.presented_nodes(TrackTime::REST);
         let mut nodes: FxHashMap<RenderId, ShownNode> = FxHashMap::default();
         for node in &presented {
@@ -429,7 +429,7 @@ impl<'d> FrameDrawing<'d> {
                     content: all.content.union(&next.content),
                     holds_content: id,
                 });
-            let is_text = drawn.get(&id).is_some_and(OwnDrawing::is_text);
+            let is_text = drawn.get(&id).is_some_and(PaintedBounds::is_text);
             let is_frame = !is_text
                 && node
                     .own

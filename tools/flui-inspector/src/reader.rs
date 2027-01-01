@@ -14,7 +14,7 @@ use tokio::sync::watch;
 use crate::desk::{AppReply, Desk, Status};
 use crate::facts::Facts;
 use crate::look::{ChosenItem, SceneNow};
-use crate::subject::{Code, ReadError, Reading, Sight, Subject, WindowSight};
+use crate::subject::{Code, ReadError, Reading, Sight, Subject, WindowCoverage};
 use crate::timeline::{ChosenFrame, Strip, Timeline};
 use crate::tree::{Cure, Refusal};
 use crate::work::Sheet;
@@ -105,7 +105,7 @@ impl Reader {
         let mut asked: Option<Sight> = None;
         // The frame that is on the desk; `None` while a reading is owed, since there was none yet
         // or the last one failed.
-        let mut seen: Option<WindowSight> = None;
+        let mut seen: Option<WindowCoverage> = None;
         // The node or the frame that what the app said on the desk is of.
         let mut described: Option<ChosenItem> = None;
         // When the app is asked again what led to that frame, which it was too busy to say.

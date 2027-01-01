@@ -265,7 +265,7 @@ pub(crate) enum Acceptance {
 }
 
 /// The answer of one user callout.
-enum CalloutReply<R> {
+enum CalloutOutcome<R> {
     Answered(R),
     /// The link is closed or its connection is gone.
     Absent,
@@ -915,12 +915,12 @@ impl ScrollSequence {
             };
             let step = self.step(cause, offer, &plane, focal, device_pixel_ratio);
             let taken = match self.call(index, failure, |connection| connection.pre_scroll(&step)) {
-                CalloutReply::Answered(taken) => {
+                CalloutOutcome::Answered(taken) => {
                     let taken = clamp_consumed(taken, offer, "pre_scroll");
                     root_taken(&plane, taken, offer, remaining, focal)
                 }
-                CalloutReply::Panicked => remaining,
-                CalloutReply::Absent => Vec2::ZERO,
+                CalloutOutcome::Panicked => remaining,
+                CalloutOutcome::Absent => Vec2::ZERO,
             };
             remaining = rest_of(remaining - taken, total);
         }
@@ -971,11 +971,11 @@ impl ScrollSequence {
                     match self.call(index, failure, |connection| {
                         connection.post_scroll(&step, below)
                     }) {
-                        CalloutReply::Answered(taken) => {
+                        CalloutOutcome::Answered(taken) => {
                             clamp_consumed(taken, local, "post_scroll")
                         }
-                        CalloutReply::Panicked => local,
-                        CalloutReply::Absent => Vec2::ZERO,
+                        CalloutOutcome::Panicked => local,
+                        CalloutOutcome::Absent => Vec2::ZERO,
                     }
                 }
                 Participant::Scrollable(_) => {
@@ -1053,7 +1053,7 @@ impl ScrollSequence {
                 match &self.links[index].participant {
                     Participant::Connection(_) => {
                         let step = self.fling_step(local, &plane, focal, dpr);
-                        if let CalloutReply::Answered(FlingHandoff::Accepted) =
+                        if let CalloutOutcome::Answered(FlingHandoff::Accepted) =
                             self.call(index, failure, |connection| connection.post_fling(&step))
                         {
                             break;
@@ -1204,20 +1204,20 @@ impl ScrollSequence {
         index: usize,
         failure: &mut FirstPanic,
         callout: impl FnOnce(&dyn NestedScrollConnection) -> R,
-    ) -> CalloutReply<R> {
+    ) -> CalloutOutcome<R> {
         let link = &self.links[index];
         if link.closed.get() {
-            return CalloutReply::Absent;
+            return CalloutOutcome::Absent;
         }
         let Participant::Connection(connection) = &link.participant else {
-            return CalloutReply::Absent;
+            return CalloutOutcome::Absent;
         };
         let Some(connection) = connection.upgrade() else {
-            return CalloutReply::Absent;
+            return CalloutOutcome::Absent;
         };
         let answer = failure.contain(|| callout(&*connection));
         let called = if let Some(answer) = answer {
-            CalloutReply::Answered(answer)
+            CalloutOutcome::Answered(answer)
         } else {
             link.closed.set(true);
             tracing::error!(
@@ -1230,7 +1230,7 @@ impl ScrollSequence {
                     connection.sequence_ended(self.id, ScrollEndReason::Cancelled);
                 });
             }
-            CalloutReply::Panicked
+            CalloutOutcome::Panicked
         };
         failure.retire(connection);
         called

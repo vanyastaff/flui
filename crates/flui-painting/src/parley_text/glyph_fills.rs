@@ -182,7 +182,7 @@ struct CollectedFills {
 }
 
 /// A fill a span sets, as it and the spans under it have it.
-struct SpanOverride<'t> {
+struct FillOverride<'t> {
     fill: &'t TextFill,
     /// Where the text it was set for starts.
     start: usize,
@@ -197,9 +197,9 @@ impl CollectedFills {
         &mut self,
         span: &TextSpan,
         sets: Option<&TextFill>,
-        inherited: Option<&SpanOverride<'_>>,
+        inherited: Option<&FillOverride<'_>>,
     ) {
-        let own = sets.map(|fill| SpanOverride {
+        let own = sets.map(|fill| FillOverride {
             fill,
             start: self.bytes,
             place: Cell::new(None),
@@ -226,7 +226,7 @@ impl CollectedFills {
 
     /// The fill of the next span, which has `set`: the paragraph's where that is drawn in the
     /// same colour.
-    fn place(&mut self, set: &SpanOverride<'_>) -> Option<OwnFill> {
+    fn place(&mut self, set: &FillOverride<'_>) -> Option<OwnFill> {
         let color = match set.fill {
             TextFill::Color(color) => *color,
             TextFill::Gradient(gradient) => {

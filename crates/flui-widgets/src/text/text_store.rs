@@ -318,7 +318,7 @@ pub(super) struct EditableTextStore {
     /// controller's listeners and
     /// `on_changed`, in commit order: delivered in [`Self::settle`], once
     /// the lock is released.
-    owed: RefCell<Vec<SessionDebt>>,
+    owed: RefCell<Vec<PendingSessionWork>>,
     /// The contents a session was the last to hold: their `Drop` is application
     /// code, so it runs in [`Self::settle`] too, after the owner heard.
     orphans: RefCell<Orphans>,
@@ -365,7 +365,7 @@ impl Drop for EditableTextStore {
         let mut calls = OwnerCalls::new();
         calls.retire(commands);
         calls.retire(observer);
-        for SessionDebt {
+        for PendingSessionWork {
             controller,
             written,
         } in owed
@@ -733,7 +733,7 @@ impl EditableTextStore {
                 // Every content the session held is one of `original`'s, so this is where its
                 // last holder can let go, also of a session that is dropped.
                 self.orphans.borrow_mut().let_go(original.text);
-                self.owed.borrow_mut().push(SessionDebt {
+                self.owed.borrow_mut().push(PendingSessionWork {
                     controller,
                     written,
                 });
@@ -849,7 +849,7 @@ impl EditableTextStore {
     fn settle(&self, calls: &mut OwnerCalls) {
         let owed = std::mem::take(&mut *self.owed.borrow_mut());
         let orphans = std::mem::take(&mut *self.orphans.borrow_mut());
-        for SessionDebt {
+        for PendingSessionWork {
             controller,
             written,
         } in owed
@@ -959,7 +959,7 @@ impl EditableTextStore {
 /// What one writing session leaves for the time its lock is released: the
 /// controller it opened on, which it may be the last to hold, and what it
 /// wrote there, unless it was dropped.
-struct SessionDebt {
+struct PendingSessionWork {
     controller: TextEditingController,
     written: Option<WrittenSession>,
 }

@@ -109,7 +109,7 @@ mod lane {
     use super::guard::WindowsGuard;
     use super::held::{HeldButtons, HeldKeys, KeyInput, Keystroke};
     use super::keys::{self, KeyName, VirtualKey};
-    use super::safety::{self, Desk, Landing, LaneHolds, Refusal};
+    use super::safety::{self, Desk, HeldInputs, Landing, Refusal};
     use super::win32::{self, DeviceUnits, Hwnd, PointerDevice as SyntheticDevice};
     use super::{capture, screen, send_input, uia};
     use crate::coordinates::{DevicePoint, WindowGeometry};
@@ -303,8 +303,8 @@ mod lane {
         }
 
         /// What the lane holds, as the safety rules read it.
-        fn held(&self) -> LaneHolds {
-            LaneHolds {
+        fn held(&self) -> HeldInputs {
+            HeldInputs {
                 buttons: self.buttons.bits(),
                 keys: self.keys.held().to_vec(),
             }

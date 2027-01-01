@@ -439,7 +439,7 @@ pub(super) fn layout_changed<S: HotKeySystem>(
 ) {
     /// What a binding gave up: the places of the keys that moved, and
     /// which of its shortcuts were bound before.
-    struct MovedKeys {
+    struct ReboundKeys {
         binding: Rc<Binding>,
         places: Vec<usize>,
         was_bound: Vec<bool>,
@@ -468,16 +468,16 @@ pub(super) fn layout_changed<S: HotKeySystem>(
                 }
             }
             drop(keys);
-            MovedKeys {
+            ReboundKeys {
                 binding,
                 places,
                 was_bound,
             }
         })
-        .collect::<Vec<MovedKeys>>();
+        .collect::<Vec<ReboundKeys>>();
     drop(layout);
 
-    for MovedKeys {
+    for ReboundKeys {
         binding,
         places,
         was_bound,

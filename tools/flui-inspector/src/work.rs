@@ -274,7 +274,7 @@ impl MarkTarget {
 
 /// What a chart says of one bar.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct BarReport {
+pub(crate) struct BarDetail {
     /// What was timed, and what it was about.
     pub(crate) what: String,
     /// How long it took, or how much was held.
@@ -518,7 +518,7 @@ impl Sheet {
     }
 
     /// What `mark` is; `None` once it is kept no longer.
-    pub(crate) fn told_of(&self, mark: Mark) -> Option<BarReport> {
+    pub(crate) fn told_of(&self, mark: Mark) -> Option<BarDetail> {
         let what = self.named_by(mark)?;
         if let MarkTarget::Input { seq } = what {
             return Some(self.told_of_input(self.tracks.input(seq)?));
@@ -532,7 +532,7 @@ impl Sheet {
         match what {
             MarkTarget::Bar { bar, .. } => {
                 let bar = segment.bars.get(bar)?;
-                Some(BarReport {
+                Some(BarDetail {
                     what: match (bar.kind, segment.frame) {
                         (WorkKind::Phase, Some(frame)) => format!("frame {frame}"),
                         (WorkKind::Phase, None) => "frame".to_owned(),
@@ -555,7 +555,7 @@ impl Sheet {
                     Lane::Raster => "raster",
                     _ => Track::Engine(lane).name(),
                 };
-                Some(BarReport {
+                Some(BarDetail {
                     what: format!("{row} {}", step.name),
                     value: told_time(step.spent_us as f64),
                     of,
@@ -576,7 +576,7 @@ impl Sheet {
                     }
                     _ => String::new(),
                 };
-                Some(BarReport {
+                Some(BarDetail {
                     what: Track::Memory(memory).name().to_owned(),
                     value: bytes(held),
                     of: format!("after {of}{change}"),
@@ -588,7 +588,7 @@ impl Sheet {
     }
 
     /// What `answered` was, and how long it waited for its picture.
-    fn told_of_input(&self, answered: &AnsweredInput) -> BarReport {
+    fn told_of_input(&self, answered: &AnsweredInput) -> BarDetail {
         let AnsweredInput { input, answer } = answered;
         let (value, of) = match *answer {
             Answer::Nothing => ("no picture since".to_owned(), String::new()),
@@ -610,7 +610,7 @@ impl Sheet {
                 )
             }
         };
-        BarReport {
+        BarDetail {
             what: format!(
                 "{} of the {}",
                 input.kind.name().replace('_', " "),

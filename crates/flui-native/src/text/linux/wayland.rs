@@ -583,20 +583,20 @@ impl SeatText for SeatTexts {
 /// A delivered event and the client it goes to.
 enum RoutedEvent {
     Enter(Rc<TextInputClient>, Rc<SeatWire>),
-    Leave(LeavingInput),
+    Leave(DepartingTextInput),
     Event(Rc<TextInputClient>, Rc<SeatWire>, TextEvent),
 }
 
 /// A seat's text input leaving a window: the window's client, the text
 /// input that left, and another seat's still in the window, which the
 /// client serves next when the one that left was the one it served.
-struct LeavingInput {
+struct DepartingTextInput {
     client: Rc<TextInputClient>,
     wire: Rc<SeatWire>,
     next: Option<Rc<SeatWire>>,
 }
 
-impl LeavingInput {
+impl DepartingTextInput {
     /// Tell the client, with no cell borrowed.
     fn deliver(self) {
         // The client reaches the field's store, application code: a panic
@@ -614,7 +614,7 @@ impl LeavingInput {
 impl TextObjects {
     /// `wire` left window `window`, no longer holding it: what the window's
     /// client hears.
-    fn leaving(&self, window: WindowId, wire: Rc<SeatWire>) -> Option<LeavingInput> {
+    fn leaving(&self, window: WindowId, wire: Rc<SeatWire>) -> Option<DepartingTextInput> {
         let client = self.window(window)?.client()?;
         let next = self
             .inputs
@@ -623,7 +623,7 @@ impl TextObjects {
                 held.window == Some(window) && !held.retired && !Rc::ptr_eq(&held.wire, &wire)
             })
             .map(|held| Rc::clone(&held.wire));
-        Some(LeavingInput { client, wire, next })
+        Some(DepartingTextInput { client, wire, next })
     }
 }
 

@@ -64,7 +64,7 @@ impl Name {
 
 /// An answer that was found: its head and its whole body.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct CachedAnswer {
+pub(super) struct CachedResponse {
     pub(super) head: KeptHead,
     pub(super) body: Vec<u8>,
     pub(super) digest: BodyDigest,
@@ -149,7 +149,7 @@ impl KeptAnswers {
     }
 
     /// What is kept under `name`; a file that is not whole is removed.
-    pub(super) fn look(&self, name: Name) -> Option<CachedAnswer> {
+    pub(super) fn look(&self, name: Name) -> Option<CachedResponse> {
         let path = name.in_folder(self.folder()?);
         let opened = match file::read(&path) {
             Ok(Some(opened)) => opened,

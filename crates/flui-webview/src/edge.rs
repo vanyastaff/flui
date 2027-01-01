@@ -24,7 +24,7 @@ use flui_platform::web_page::{
     EngineEnd, EnginePage, GoingBy, GoingTo, NavigationDecision, NavigationEnd, PageChannel,
     PageFacts, PageStep, PageTarget, WebContent, WebPageCapability, WebPageEngine,
 };
-use flui_platform::{EngineFact, Unsupported, UnsupportedReason};
+use flui_platform::{EngineValue, Unsupported, UnsupportedReason};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_MOUSE_EVENT_KIND, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS,
     COREWEBVIEW2_MOVE_FOCUS_REASON_NEXT, COREWEBVIEW2_MOVE_FOCUS_REASON_PREVIOUS,
@@ -662,11 +662,11 @@ impl Page {
         let mut facts = PageFacts::new();
         if self.has_shown.get() && !self.shows_an_error.get() {
             let address = HttpUrl::try_new(&source);
-            facts.shown = EngineFact::Is(address.map_or(WebContent::Text, WebContent::Address));
-            facts.title = EngineFact::Is(navigation::title(&title, &source).into());
+            facts.shown = EngineValue::Is(address.map_or(WebContent::Text, WebContent::Address));
+            facts.title = EngineValue::Is(navigation::title(&title, &source).into());
         }
-        facts.can_go_back = EngineFact::Is(back);
-        facts.can_go_forward = EngineFact::Is(forward);
+        facts.can_go_back = EngineValue::Is(back);
+        facts.can_go_forward = EngineValue::Is(forward);
         Ok(facts)
     }
 

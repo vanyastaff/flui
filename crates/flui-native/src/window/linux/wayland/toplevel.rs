@@ -41,7 +41,7 @@ use web_time::Instant;
 
 use export::{Exports, PendingExport};
 use popups::Popups;
-use record::{CompositorFacts, Stage, ToplevelRecord};
+use record::{CompositorState, Stage, ToplevelRecord};
 use role::{RoleMaker, Roles, ShownToplevels};
 use surface::{PresentedTo, SurfaceHandle, WaylandDisplay, WaylandRedraw, WaylandSurface};
 
@@ -119,7 +119,7 @@ struct AppliedState {
     /// The window geometry last sent, once the window drew a frame of its
     /// own: from then on it is kept current.
     geometry: Option<client_frame::Rect>,
-    told: CompositorFacts,
+    told: CompositorState,
 }
 
 impl AppliedState {
@@ -559,7 +559,7 @@ impl WaylandWindow {
             decoration_answered: false,
             limits_header: 0.0,
             geometry: None,
-            told: CompositorFacts::default(),
+            told: CompositorState::default(),
         };
         let surface = Arc::new(SurfaceHandle(surface));
         let window = Rc::new(Self {

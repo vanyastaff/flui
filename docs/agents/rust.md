@@ -55,6 +55,9 @@ are named by `name()`, a `SlotName`.
   (`did_commit_navigation`).
 - **A type's name is a noun** that reads without its module's path: `FrameRequestOutcome`, not a
   participle alone (`Settled`, `Placed`). A wrapper over any `T` may keep one (`Pooled<T>`).
+  Nor does a vague noun repair one: `Facts`, `Findings`, `Look`, `Sighting` and a metaphor (`Debt`,
+  `Loan`) say no more than the participle did. The word is the one the field uses: `Metadata`,
+  `State`, `Summary`, `Pending…`, `Cached…`.
 - **Panics.** A production `expect` or `panic!` says `BUG: <invariant>` or names its `try_` twin, and a
   debug check of a caller's contract says what the caller did; libraries return `thiserror` types,
   applications use `anyhow` ([policy](../PANIC-POLICY.md)).

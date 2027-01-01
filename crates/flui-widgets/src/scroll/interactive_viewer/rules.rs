@@ -6,7 +6,7 @@ use flui_painting::Alignment;
 
 use super::boundary::{contain_transform, gesture_transform, uniform_scale, wheel_transform};
 use crate::scroll::scene_gestures::{
-    DoubleTap, SceneReading, SceneRules, SceneStep, SceneStretch, TakenStep,
+    AppliedStep, DoubleTap, SceneReading, SceneRules, SceneStep, SceneStretch,
 };
 use crate::{Messages, WidgetsMessages, ZoomIntent};
 
@@ -42,7 +42,7 @@ impl MatrixRules {
         factor: f64,
         turn: f64,
         view: Size<f64>,
-    ) -> Option<TakenStep<Matrix4>> {
+    ) -> Option<AppliedStep<Matrix4>> {
         let (viewport, boundary) = self.rects(view);
         gesture_transform(
             from,
@@ -60,8 +60,8 @@ impl MatrixRules {
 }
 
 /// What a step that is no pan took.
-fn scaled(from: Matrix4, place: Matrix4) -> TakenStep<Matrix4> {
-    TakenStep {
+fn scaled(from: Matrix4, place: Matrix4) -> AppliedStep<Matrix4> {
+    AppliedStep {
         place,
         pan: Offset::ZERO,
         log_scale: (uniform_scale(&place) / uniform_scale(&from)).ln(),
@@ -71,7 +71,12 @@ fn scaled(from: Matrix4, place: Matrix4) -> TakenStep<Matrix4> {
 impl SceneRules for MatrixRules {
     type Place = Matrix4;
 
-    fn after(&self, from: Matrix4, step: SceneStep, view: Size<f64>) -> Option<TakenStep<Matrix4>> {
+    fn after(
+        &self,
+        from: Matrix4,
+        step: SceneStep,
+        view: Size<f64>,
+    ) -> Option<AppliedStep<Matrix4>> {
         let (viewport, boundary) = self.rects(view);
         match step {
             SceneStep::Pan(wanted) => {
@@ -82,7 +87,7 @@ impl SceneRules for MatrixRules {
                 )?;
                 let (fx, fy, _) = from.translation_component();
                 let (x, y, _) = place.translation_component();
-                Some(TakenStep {
+                Some(AppliedStep {
                     place,
                     pan: Offset::new(toward(x - fx, wanted.dx), toward(y - fy, wanted.dy)),
                     log_scale: 0.0,

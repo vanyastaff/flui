@@ -48,13 +48,13 @@ type Placed = (i32, i32, i32, i32);
 /// looks. The user data of each of them, so it is `Send + Sync`.
 #[derive(Default)]
 pub(crate) struct PopupRecord {
-    told: CrossThreadMutex<ConfigureFacts>,
+    told: CrossThreadMutex<PopupConfigure>,
     /// The surface was taken back: its handles answer no more.
     gone: AtomicBool,
 }
 
 #[derive(Default)]
-struct ConfigureFacts {
+struct PopupConfigure {
     /// The popup's rectangle, waiting for its `xdg_surface.configure`.
     placed: Option<Placed>,
     /// The request the next configure answers.

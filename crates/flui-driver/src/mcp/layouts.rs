@@ -40,9 +40,9 @@ const LOOK: Duration = Duration::from_millis(20);
 #[derive(Debug, Default)]
 pub(super) struct Layouts {
     /// Those of answers, and those from before the reloads but the last; the oldest first.
-    kept: VecDeque<KeptLayout>,
+    kept: VecDeque<CachedLayout>,
     /// Those from before the last reload, one for each window that could be read.
-    before_the_reload: Option<Vec<KeptLayout>>,
+    before_the_reload: Option<Vec<CachedLayout>>,
     /// How many there were at that reload.
     at_the_reload: u64,
     /// How many were ever kept: the number of the last.
@@ -50,12 +50,12 @@ pub(super) struct Layouts {
 }
 
 #[derive(Debug)]
-struct KeptLayout {
+struct CachedLayout {
     number: u64,
     layout: LayoutRead,
 }
 
-impl KeptLayout {
+impl CachedLayout {
     /// The name an answer gives it.
     fn name(&self) -> String {
         format!("l{}", self.number)
@@ -136,16 +136,16 @@ impl Layouts {
         reading.layout = self.keep(now);
         if reading.from.is_none() {
             // Named once now is kept, which may have pushed the oldest out.
-            let mut names = self.of(params.window).map(KeptLayout::name);
+            let mut names = self.of(params.window).map(CachedLayout::name);
             reading.earlier = names.find(|name| *name != reading.layout);
         }
         Ok(reading)
     }
 
     /// The layouts of `window`, the last first.
-    fn of(&self, window: WindowId) -> impl Iterator<Item = &KeptLayout> {
+    fn of(&self, window: WindowId) -> impl Iterator<Item = &CachedLayout> {
         let before = self.before_the_reload.iter().flatten();
-        let mut all: Vec<&KeptLayout> = (self.kept.iter().chain(before))
+        let mut all: Vec<&CachedLayout> = (self.kept.iter().chain(before))
             .filter(|kept| kept.layout.window == window)
             .collect();
         all.sort_unstable_by_key(|kept| std::cmp::Reverse(kept.number));
@@ -154,7 +154,7 @@ impl Layouts {
 
     /// The layout `params` names, or else the one from before the last reload; where that was not read, or
     /// there was none, the last answer's since.
-    fn compared_with(&self, params: &LayoutShiftsParams) -> Result<Option<&KeptLayout>> {
+    fn compared_with(&self, params: &LayoutShiftsParams) -> Result<Option<&CachedLayout>> {
         let window = params.window;
         let Some(name) = &params.from else {
             let before =
@@ -168,7 +168,7 @@ impl Layouts {
         };
         let named = self.of(window).find(|kept| kept.name() == *name);
         named.map(Some).ok_or_else(|| {
-            let names: Vec<String> = self.of(window).map(KeptLayout::name).collect();
+            let names: Vec<String> = self.of(window).map(CachedLayout::name).collect();
             Error::invalid_argument(if names.is_empty() {
                 format!("no layout of {window} is kept yet: leave `from` out")
             } else {
@@ -196,20 +196,20 @@ impl Layouts {
     }
 
     /// Whether `kept` is one from before the last reload.
-    fn is_before(&self, kept: &KeptLayout) -> bool {
+    fn is_before(&self, kept: &CachedLayout) -> bool {
         let mut before = self.before_the_reload.iter().flatten();
         before.any(|before| before.number == kept.number)
     }
 
-    fn numbered(&mut self, layout: LayoutRead) -> KeptLayout {
+    fn numbered(&mut self, layout: LayoutRead) -> CachedLayout {
         self.count += 1;
-        KeptLayout {
+        CachedLayout {
             number: self.count,
             layout,
         }
     }
 
-    fn push(&mut self, kept: KeptLayout) {
+    fn push(&mut self, kept: CachedLayout) {
         let place = self
             .kept
             .partition_point(|other| other.number < kept.number);

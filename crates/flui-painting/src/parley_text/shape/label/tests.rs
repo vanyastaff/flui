@@ -6,7 +6,7 @@ use flui_foundation::geometry::{Offset, Size};
 
 use crate::display_list::{InkBox, RunData, ShapedParagraph};
 use crate::parley_text::shape::{
-    ClusterSite, ParagraphLayout, ParagraphSpec, Purpose, ReusableShaping, RewidthOutcome,
+    ClusterSite, ParagraphLayout, ParagraphSpec, Purpose, ReflowOutcome, ReusableShaping,
 };
 use crate::styling::Color;
 use crate::text_layout::{FontCollection, TextContext};
@@ -239,11 +239,11 @@ fn moved(
     spec: &ParagraphSpec<'_>,
 ) -> ParagraphLayout {
     match text.move_to_box(spec.min_width, spec.max_width, spec.max_height) {
-        RewidthOutcome::Nothing | RewidthOutcome::Lines => {
+        ReflowOutcome::Nothing | ReflowOutcome::Lines => {
             text.place_read_lines();
             text
         }
-        RewidthOutcome::Unknown => context
+        ReflowOutcome::Unknown => context
             .relayout(spec, Some(ReusableShaping::Shaping(text)), Purpose::Commit)
             .expect("the fixture lays out"),
     }
@@ -378,12 +378,12 @@ fn a_text_counted_on_two_lines_is_no_label() {
     let [mut first, mut text] = [(); 2].map(|()| wide(&mut context, TEXT, 400.0, measure));
     assert_eq!(
         first.move_to_box(0.0, Some(80.0), None),
-        RewidthOutcome::Unknown,
+        ReflowOutcome::Unknown,
         "the first width moves its lines by Parley"
     );
     assert_ne!(
         text.move_to_box(0.0, Some(80.0), None),
-        RewidthOutcome::Unknown,
+        ReflowOutcome::Unknown,
         "the next is counted"
     );
     assert_eq!(text.metrics().line_count, 2);
@@ -423,13 +423,13 @@ fn a_text_counted_on_one_line_is_a_label() {
     let first = text.move_to_box(300.0, Some(300.0), None);
     assert_eq!(
         first,
-        RewidthOutcome::Unknown,
+        ReflowOutcome::Unknown,
         "Parley moves its lines first"
     );
     let mut text = laid_out(Some(text), 300.0, Purpose::Measure);
     assert_ne!(
         text.move_to_box(250.0, Some(250.0), None),
-        RewidthOutcome::Unknown,
+        ReflowOutcome::Unknown,
         "its lines are counted"
     );
     assert!(laid_out(Some(text), 200.0, Purpose::Commit).is_label());

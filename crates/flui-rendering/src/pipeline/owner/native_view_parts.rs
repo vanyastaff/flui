@@ -40,7 +40,7 @@ impl PipelineOwner {
     /// centre and the middles of its edges, so a round button is its rectangle: the press beside
     /// its curve is FLUI's, which finds nothing there, and never the other way round.
     pub(super) fn native_view_parts(&self, place: &ViewsPlace) -> Vec<Rect> {
-        let mut cut = ViewCut {
+        let mut cut = NativeViewClip {
             view: place.node,
             parts: vec![place.rect],
             asked: 0,
@@ -61,7 +61,7 @@ impl PipelineOwner {
 
     /// Cuts out of the place what is painted after the view: at each ancestor, the children painted
     /// after the one the view is in.
-    fn cut_what_lies_over(&self, place: &ViewsPlace, cut: &mut ViewCut) -> Option<()> {
+    fn cut_what_lies_over(&self, place: &ViewsPlace, cut: &mut NativeViewClip) -> Option<()> {
         let &(root, _) = place.path.first()?;
         let mut placement = self.root_placement(root)?;
         let below = place.path.iter().skip(1).map(|&(ancestor, _)| ancestor);
@@ -100,7 +100,7 @@ impl PipelineOwner {
         slot: usize,
         placement: PresentedPlacement,
         within: Option<&BoxHit>,
-        cut: &mut ViewCut,
+        cut: &mut NativeViewClip,
     ) {
         ensure_stack(|| {
             let _ = self.cut_child_impl(parent, slot, placement, within, cut);
@@ -113,7 +113,7 @@ impl PipelineOwner {
         id: RenderId,
         placed: PresentedPlacement,
         within: Option<&BoxHit>,
-        cut: &mut ViewCut,
+        cut: &mut NativeViewClip,
     ) {
         for inner in self.painted_slots(id) {
             self.cut_child(id, inner, placed, within, cut);
@@ -126,7 +126,7 @@ impl PipelineOwner {
         slot: usize,
         placement: PresentedPlacement,
         within: Option<&BoxHit>,
-        cut: &mut ViewCut,
+        cut: &mut NativeViewClip,
     ) -> Option<()> {
         let parent = self.render_tree.get(parent_id)?;
         let id = *parent.children().get(slot)?;
@@ -138,7 +138,7 @@ impl PipelineOwner {
         let placed =
             self.child_placement((parent_id, parent), slot, (id, node), placement, None)?;
         let reaches =
-            |cut: &ViewCut, seen: &Rect| cut.parts.iter().any(|part| overlaps(part, seen));
+            |cut: &NativeViewClip, seen: &Rect| cut.parts.iter().any(|part| overlaps(part, seen));
         if !reaches(cut, &placed.clip) {
             return None;
         }
@@ -229,14 +229,14 @@ struct BoxHit {
 }
 
 /// A view's place as it is cut.
-struct ViewCut {
+struct NativeViewClip {
     view: RenderId,
     /// What is left of it. No two overlap.
     parts: Vec<Rect>,
     asked: u32,
 }
 
-impl ViewCut {
+impl NativeViewClip {
     fn is_left(&self, point: Point) -> bool {
         self.parts.iter().any(|part| part.contains(point))
     }

@@ -15,7 +15,7 @@ use flui_driver::lane::x11::held::{
 use flui_driver::lane::x11::image::{self, PixmapFormat};
 use flui_driver::lane::x11::keys::{self, Keysym, Modifier, TextStroke};
 use flui_driver::lane::x11::safety::{
-    self, Desk, Keycode, Landing, LaneHolds, Refusal, STICKY_KEYS, check_event,
+    self, Desk, HeldInputs, Keycode, Landing, Refusal, STICKY_KEYS, check_event,
 };
 use flui_driver::lane::{DeliveryCount, release_outcome};
 use flui_driver::protocol::error::ErrorCode;
@@ -190,7 +190,7 @@ fn code(refusal: Refusal) -> Option<ErrorCode> {
 
 #[test]
 fn each_safety_rule_refuses_with_its_code() {
-    let held = LaneHolds::default();
+    let held = HeldInputs::default();
     assert_eq!(
         check_event(&Desk::quiet(), Some(&on_target()), &held),
         Ok(())
@@ -244,7 +244,7 @@ fn each_safety_rule_refuses_with_its_code() {
         assert_eq!(code(refused.clone()), Some(expected), "{refused:?}");
     }
     // What the lane holds itself is no one else's.
-    let mine = LaneHolds {
+    let mine = HeldInputs {
         buttons: 0b1,
         keys: vec![Keycode(50)],
     };

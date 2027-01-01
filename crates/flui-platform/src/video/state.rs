@@ -7,7 +7,7 @@ use flui_foundation::geometry::Size;
 use web_time::Instant;
 
 use super::rules::{Speed, Volume};
-use crate::{EngineFact, Unsupported};
+use crate::{EngineValue, Unsupported};
 
 /// What a video does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -213,15 +213,15 @@ pub enum VideoFailureKind {
 #[non_exhaustive]
 pub struct VideoFacts {
     /// How long it is.
-    pub length: EngineFact<Length>,
+    pub length: EngineValue<Length>,
     /// The size of its picture as it is to be shown, in the pixels of the film: turned as the film
     /// says, and as wide as its pixels are. Nothing for one that is a sound alone.
-    pub size: EngineFact<Size<f64>>,
+    pub size: EngineValue<Size<f64>>,
     /// How far from its beginning what the engine has of it goes without a gap, from where it is.
-    pub buffered: EngineFact<Duration>,
+    pub buffered: EngineValue<Duration>,
     /// Whether the application sets its volume. A browser on a phone may leave that to the keys of
     /// the phone alone.
-    pub has_volume: EngineFact<bool>,
+    pub has_volume: EngineValue<bool>,
 }
 
 impl VideoFacts {

@@ -129,6 +129,7 @@ pub mod assets;
 mod backoff;
 pub mod capability;
 mod display;
+mod engine_value;
 mod environment;
 pub mod executor;
 pub mod file;
@@ -155,7 +156,6 @@ mod target_platform;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod text;
-mod told;
 pub mod transfer;
 mod unsupported;
 pub mod video;
@@ -183,6 +183,7 @@ pub use display::{
     InvalidDisplayBounds, InvalidHeadroom, InvalidRefreshPeriod, RefreshPeriod, SubpixelOrder,
     SurfaceColorSpace, WindowDisplay,
 };
+pub use engine_value::EngineValue;
 pub use environment::{Environment, OsRelease};
 pub use haptics::feedback::HapticFeedback;
 pub use input::event::{
@@ -224,7 +225,6 @@ pub use system_navigation::{
 pub use target_platform::TargetPlatform;
 pub use text::ime::ImeEvent;
 pub use text::input::PlatformTextInput;
-pub use told::EngineFact;
 pub use transfer::clipboard::{
     ClipboardAsk, ClipboardEntryId, ClipboardError, ClipboardExpiry, ClipboardExpiryError,
     ClipboardFormat, ClipboardPayloadRead, ClipboardRead, ClipboardWrite, ClipboardWritten,

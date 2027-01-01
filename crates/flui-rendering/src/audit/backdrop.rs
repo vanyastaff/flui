@@ -131,7 +131,7 @@ pub(super) fn painted_texts(
 /// where a clip leaves a part of it. A shadow and a blurred shape are no part of it: they run out
 /// past the thing they are cast by. Neither is what is drawn in no colour.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub(crate) struct OwnDrawing {
+pub(crate) struct PaintedBounds {
     /// The box of its shapes and pictures.
     shapes: Option<Rect<f64>>,
     /// The box of its lines of text, as wide as the letters on them.
@@ -148,7 +148,7 @@ pub(crate) struct OwnDrawing {
     pub(crate) upright: Option<f64>,
 }
 
-impl OwnDrawing {
+impl PaintedBounds {
     /// Whether it draws text.
     pub(crate) fn is_text(&self) -> bool {
         self.lines.is_some()
@@ -166,7 +166,7 @@ impl OwnDrawing {
 pub(crate) fn drawn_by_each(
     version: &SceneVersion,
     frame: SceneNodeId,
-) -> Option<FxHashMap<RenderId, OwnDrawing>> {
+) -> Option<FxHashMap<RenderId, PaintedBounds>> {
     let mut walk = Walk::over(version, frame)?;
     walk.reads = Reads::Drawings;
     walk.run(frame, Scope::window());
@@ -470,7 +470,7 @@ struct Walk<'v> {
     paints: Vec<PaintReport>,
     texts: Vec<PaintedText>,
     /// What each render object draws.
-    drawn: FxHashMap<RenderId, OwnDrawing>,
+    drawn: FxHashMap<RenderId, PaintedBounds>,
     /// Whose commands are read.
     owner: Option<RenderId>,
     /// What it is walked for.
@@ -516,11 +516,11 @@ impl Walk<'_> {
     }
 
     /// What `owner` draws so far, in its place among those that draw something.
-    fn drawn_by(&mut self, owner: RenderId) -> &mut OwnDrawing {
+    fn drawn_by(&mut self, owner: RenderId) -> &mut PaintedBounds {
         let place = self.drawn.len();
-        self.drawn.entry(owner).or_insert_with(|| OwnDrawing {
+        self.drawn.entry(owner).or_insert_with(|| PaintedBounds {
             place,
-            ..OwnDrawing::default()
+            ..PaintedBounds::default()
         })
     }
 

@@ -331,9 +331,9 @@ fn attach_child_bumps_generation_and_captures_attachment_before_callbacks() {
     }
 
     // Case C2: `adopt_node` and `FocusAttachment::reparent` on an already-attached node
-    // (`adopt_node_internal` -> `AdoptionDebt::settle`) must capture the pre-callback generation so a
-    // reentrant `adopt_node` inside `AdoptionDebt::settle` invalidates the outer handle and leaves the
-    // reentrant handle exclusively live.
+    // (`adopt_node_internal` -> `PendingAdoption::settle`) must capture the pre-callback generation
+    // so a reentrant `adopt_node` inside `PendingAdoption::settle` invalidates the outer handle and
+    // leaves the reentrant handle exclusively live.
     for use_reparent in [false, true] {
         let manager = FocusManager::new();
         let scope_a = FocusScopeNode::with_debug_label("scope_a");
