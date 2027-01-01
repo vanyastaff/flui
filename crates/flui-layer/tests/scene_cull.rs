@@ -370,6 +370,153 @@ pub(crate) fn a_region_cull_reaches_what_its_rects_reach() {
     }
 }
 
+/// Checks that each chunk and child boundary of `held` outside an effect, however deep, can land where
+/// `cull` asks, asked about alone, unless it draws nothing. Marks `deeper` at a boundary inside.
+fn assert_all_lands<'v>(
+    version: &'v SceneVersion,
+    cull: &impl Fn() -> SubtreeCull<'v>,
+    held: SceneNodeId,
+    deeper: &Goal,
+    name: &str,
+) {
+    let entries = version.node(held).expect("a node").content().entries();
+    for (position, entry) in entries.iter().enumerate() {
+        if entry.parent().is_some() {
+            continue;
+        }
+        let at = address(held, position);
+        let nothing = match entry {
+            Entry::Chunk { chunk, .. } => chunk.draws_nothing(),
+            Entry::Slot { node, .. } => version.node(*node).expect("a child").draws_nothing(),
+            Entry::Effect { .. } => continue,
+        };
+        if nothing {
+            continue;
+        }
+        assert_eq!(cull().missed(at), 0, "{name}: {at:?}");
+        if let Entry::Slot { node, .. } = entry {
+            deeper.reach();
+            assert_all_lands(version, cull, *node, deeper, name);
+        }
+    }
+}
+
+/// Where a cull says that all of a child boundary lands in what it asks about, each part of it does,
+/// so a walk that asks about none of them enters what one that asks enters. A clip that cuts the
+/// boundary, and an edge of it outside, have the cull say no.
+pub(crate) fn a_boundary_a_cull_holds_lands_whole() {
+    let goals = Goals::new();
+    let deeper = goals.must("a boundary inside a held one was asked about");
+    let of_region = goals.must("a region held a boundary in one of its rects");
+    let cut = goals.must("a boundary that meets the rect was not held");
+    for case in 0..4_000_u64 {
+        let seed = 0x2545_F491_4F6C_DD1D ^ (case + 1).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let mut rng = Rng(seed);
+        let owner = random_scene(&mut rng);
+        let version = owner.current();
+        let near = Rect::from_xywh(0.0, 0.0, 200.0 + rng.coord(600), 200.0 + rng.coord(400));
+        let mut region = Region::new(
+            DamageRect::try_enclosing(near, SURFACE.size)
+                .expect("finite")
+                .expect("on the surface"),
+        );
+        if rng.below(2) == 0 {
+            let far = Rect::from_xywh(near.right() + 20.0, near.bottom() + 20.0, 9.0, 9.0);
+            if let Ok(Some(far)) = DamageRect::try_enclosing(far, SURFACE.size) {
+                region.insert(far);
+            }
+        }
+        let name = format!("case {case} (seed {seed:#x})");
+        let mut cull = version.region_cull(&region);
+        let root = version.root();
+        walk(version, &mut cull, root, &mut |cull, at, entry, missed| {
+            let Entry::Slot { node: child, .. } = entry else {
+                return;
+            };
+            if missed > 0 {
+                return;
+            }
+            if cull.holds(*child) {
+                of_region.reach_if(region.rects().len() > 1);
+                let alone = || version.region_cull(&region);
+                assert_all_lands(version, &alone, *child, &deeper, &format!("{name}, {at:?}"));
+            } else {
+                cut.reach();
+            }
+        });
+    }
+}
+
+/// The rows of a list under the clip of its viewport, each a boundary: the list is not held, since the
+/// clip cuts it, a row the clip leaves whole is, and the row it cuts is not.
+pub(crate) fn a_clip_that_cuts_a_list_keeps_it_from_being_held() {
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let (root, list) = (writer.current().root(), writer.mint_node());
+    let rows = [(); 4].map(|()| writer.mint_node());
+    let version = writer.next_content_version().expect("a version");
+    let mut content = BoundaryContent::builder();
+    for (index, &row) in (0_u32..).zip(&rows) {
+        let mut own = BoundaryContent::builder();
+        own.chunk(chunk(
+            10 + index,
+            version,
+            Rect::from_xywh(0.0, 0.0, 50.0, 20.0),
+        ));
+        writer.push(publish(row, own.finish()));
+        writer.push(place(row, 0.0, f64::from(index) * 20.0));
+        content.slot(row);
+    }
+    writer.push(publish(list, content.finish()));
+    writer.push(place(list, 0.0, 0.0));
+    let mut content = BoundaryContent::builder();
+    let viewport = ClipRectLayer::new(Rect::from_xywh(0.0, 0.0, 50.0, 50.0), Clip::HardEdge);
+    content.push_effect(EffectLayer::from(viewport), RenderId::new(1), 0);
+    content.slot(list);
+    content.pop_effect();
+    writer.push(publish(root, content.finish()));
+    owner.apply(SURFACE).expect("a list applies");
+    let version = owner.current();
+
+    let mut cull = version.subtree_cull(Rect::from_xywh(0.0, 0.0, 400.0, 400.0));
+    let mut answers = Vec::new();
+    walk(version, &mut cull, root, &mut |cull, _, entry, missed| {
+        if let Entry::Slot { node, .. } = entry {
+            answers.push((missed, cull.holds(*node)));
+        }
+    });
+    assert_eq!(
+        answers,
+        [(0, false), (0, true), (0, true), (0, false), (1, false)],
+        "the list, two whole rows, the row the clip cuts and the one below it"
+    );
+}
+
+/// A walk that stood under a clip and goes on to a child beside it, without asking about its slot,
+/// reads the child outside the clip.
+pub(crate) fn a_child_beside_a_clip_is_not_cut_by_it() {
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let (root, child) = (writer.current().root(), writer.mint_node());
+    let version = writer.next_content_version().expect("a version");
+    let mut own = BoundaryContent::builder();
+    own.chunk(chunk(2, version, Rect::from_xywh(40.0, 40.0, 10.0, 10.0)));
+    writer.push(publish(child, own.finish()));
+    writer.push(place(child, 0.0, 0.0));
+    let mut content = BoundaryContent::builder();
+    let clip = ClipRectLayer::new(Rect::from_xywh(0.0, 0.0, 5.0, 5.0), Clip::HardEdge);
+    content.push_effect(EffectLayer::from(clip), RenderId::new(1), 0);
+    content.chunk(chunk(1, version, Rect::from_xywh(0.0, 0.0, 10.0, 10.0)));
+    content.pop_effect();
+    content.slot(child);
+    writer.push(publish(root, content.finish()));
+    owner.apply(SURFACE).expect("a clip and a child apply");
+
+    let mut cull = (owner.current()).subtree_cull(Rect::from_xywh(0.0, 0.0, 400.0, 400.0));
+    assert_eq!(cull.missed(address(root, 1)), 0, "the chunk in the clip");
+    assert_eq!(cull.missed(address(child, 0)), 0, "the chunk beside it");
+}
+
 /// A chunk lands through its node's placement; an address that names no chunk
 /// meets no rect, one that names no entry of the version is not stepped over,
 /// and an entry of a node nothing slots is stepped over alone.

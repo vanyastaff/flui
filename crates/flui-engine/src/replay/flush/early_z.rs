@@ -31,6 +31,7 @@ use super::{
     scissor_texels,
 };
 
+use crate::record::pixel_shift::is_identity;
 use crate::{
     device::samples::{OCCLUDER_DEPTH, Samples},
     pipelines::runs::EarlyZPipeline,
@@ -178,8 +179,8 @@ impl EarlyZState {
 fn is_strictly_opaque_rect(inst: &RectInstance) -> bool {
     inst.color[3] >= 1.0
         && inst.stroke_width == 0.0
-        && inst.corner_radii == [0.0; 4]
-        && inst.transform == [1.0, 0.0, 0.0, 1.0]
+        && inst.corner_radii.iter().all(|&radius| radius == 0.0)
+        && is_identity(inst.transform)
         && inst.transform_translate[0] == 0.0
         && inst.transform_translate[1] == 0.0
         && inst.clip_id == 0
@@ -194,7 +195,7 @@ fn is_strictly_opaque_rect(inst: &RectInstance) -> bool {
 /// Whether the compact rounded shader draws `inst`: axis-aligned, its
 /// bounds and band in device pixels, anti-aliased, a rounded box.
 fn is_compact_rounded_rect(inst: &RectInstance) -> bool {
-    inst.transform == [1.0, 0.0, 0.0, 1.0]
+    is_identity(inst.transform)
         && inst.transform_translate[0] == 0.0
         && inst.transform_translate[1] == 0.0
         && inst.shape_flags == 0
@@ -796,6 +797,46 @@ mod tests {
             clip_id: 0,
             shape_flags: 0,
             stroke_width: 0.0,
+        }
+    }
+
+    /// A box hides what is under all of its bounds only where it is upright, opaque, square, filled
+    /// and on whole pixels: each of these taken from it alone takes that away.
+    #[test]
+    fn a_box_hides_its_bounds_only_while_it_covers_them() {
+        let whole = upright_box([2.0, 3.0, 40.0, 50.0], [0.0; 4]);
+        assert!(is_strictly_opaque_rect(&whole));
+        let rounded = [0, 1, 2, 3].map(|corner| {
+            let mut radii = [0.0; 4];
+            radii[corner] = 4.0;
+            upright_box(whole.bounds, radii)
+        });
+        let placed = |transform| RectInstance { transform, ..whole };
+        let others = [
+            placed([2.0, 0.0, 0.0, 1.0]),
+            placed([1.0, 0.5, 0.0, 1.0]),
+            placed([1.0, 0.0, 0.5, 1.0]),
+            placed([1.0, 0.0, 0.0, 2.0]),
+            RectInstance {
+                color: [0.5, 0.5, 0.5, 0.9],
+                ..whole
+            },
+            RectInstance {
+                stroke_width: 1.0,
+                ..whole
+            },
+            RectInstance {
+                transform_translate: [0.5, 0.0],
+                ..whole
+            },
+            RectInstance {
+                transform_translate: [0.0, 0.5],
+                ..whole
+            },
+            upright_box([2.5, 3.0, 40.0, 50.0], [0.0; 4]),
+        ];
+        for other in rounded.iter().chain(&others) {
+            assert!(!is_strictly_opaque_rect(other), "{other:?}");
         }
     }
 

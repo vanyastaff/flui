@@ -1753,10 +1753,12 @@ fn warm_frame_creates_no_textures_or_bind_groups() {
 
 /// A warm full-frame walk of a scene deeper than eight boundaries allocates
 /// nothing because `FramePainter` reuses `SubtreeCullScratch` and its walk
-/// stack across frames (ADR-0463 §6).
+/// stack across frames (ADR-0463 §6). Every boundary lands whole on the
+/// surface, so the cull is asked about the first and then about the clip in
+/// the last, and stands in all of them from there.
 ///
 /// Red-check: construct a one-shot `version.subtree_cull(rect)` inside
-/// `walk_scene_with_scratch`, and the 12-boundary scene spills `SmallVec<8>`
+/// `walk_scene_with_scratch`, and the 24-boundary scene spills `SmallVec<8>`
 /// onto the heap on every warm walk.
 /// ```diff
 /// src/layers/walk.rs
@@ -1777,10 +1779,17 @@ fn a_warm_walk_deeper_than_eight_boundaries_allocates_nothing() {
         RenderId, SurfaceGeneration,
         geometry::{Offset, Rect},
     };
-    use flui_layer::{BoundaryContent, Chunk, Placement, SceneOp, SceneOwner, SurfaceKey};
-    use flui_painting::{Canvas, paint::Paint, styling::Color};
+    use flui_layer::{
+        BoundaryContent, Chunk, ClipRectLayer, EffectLayer, Placement, SceneOp, SceneOwner,
+        SurfaceKey,
+    };
+    use flui_painting::{
+        Canvas,
+        paint::{Clip, Paint},
+        styling::Color,
+    };
 
-    const BOUNDARY_DEPTH: usize = 12;
+    const BOUNDARY_DEPTH: usize = 24;
 
     let Some(adapter) = adapter_or_skip() else {
         return;
@@ -1816,7 +1825,7 @@ fn a_warm_walk_deeper_than_eight_boundaries_allocates_nothing() {
         (256, 256),
     );
 
-    // Build a chain of 12 nested boundaries (past the inline depth of 8),
+    // Build a chain of 24 nested boundaries (past the inline depth of 8),
     // publishing each child before the parent slot that references it.
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
@@ -1831,12 +1840,15 @@ fn a_warm_walk_deeper_than_eight_boundaries_allocates_nothing() {
         &Paint::fill(Color::rgb(40, 120, 200)),
     );
     let mut leaf = BoundaryContent::builder();
+    let clip = ClipRectLayer::new(Rect::from_xywh(0.0, 0.0, 12.0, 12.0), Clip::HardEdge);
+    leaf.push_effect(EffectLayer::from(clip), RenderId::new(1), 1);
     leaf.chunk(Arc::new(Chunk::new(
         RenderId::new(1),
         0,
         version,
         canvas.finish(),
     )));
+    leaf.pop_effect();
     writer.push(SceneOp::Publish {
         node: *nodes.last().expect("leaf node"),
         content: Arc::new(leaf.finish()),

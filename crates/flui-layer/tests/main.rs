@@ -149,6 +149,37 @@ fn a_cull_steps_over_only_what_cannot_land_in_its_rect() {
     scene_cull::a_cull_steps_over_only_what_cannot_land_in_its_rect();
 }
 
+/// Every part of a boundary a cull holds lands where it asks (ADR-0304 §9).
+#[test]
+fn a_boundary_a_cull_holds_lands_whole() {
+    scene_cull::a_boundary_a_cull_holds_lands_whole();
+}
+
+/// A cull holds no boundary that a clip around it cuts (ADR-0304 §9).
+///
+/// Red-check: hold a boundary by what a clip left of it.
+/// ```diff
+/// src/scene/cull.rs
+/// -    let held = reach == drawn && self.any_rect(|rect| contains(rect, reach));
+/// +    let held = self.any_rect(|rect| contains(rect, reach));
+/// ```
+#[test]
+fn a_clip_that_cuts_a_list_keeps_it_from_being_held() {
+    scene_cull::a_clip_that_cuts_a_list_keeps_it_from_being_held();
+}
+
+/// A walk may go from under an effect to a child beside it without asking about the child's slot.
+///
+/// Red-check: enter the child from the space the walk stands in.
+/// ```diff
+/// src/scene/cull.rs
+/// -self.leave_to(under);
+/// ```
+#[test]
+fn a_child_beside_a_clip_is_not_cut_by_it() {
+    scene_cull::a_child_beside_a_clip_is_not_cut_by_it();
+}
+
 /// A cull asked in walk order answers each entry as one asked about that entry
 /// alone (ADR-0304 §9).
 #[test]

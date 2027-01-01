@@ -16,6 +16,9 @@ pub(crate) enum WalkVisit {
         next: usize,
         /// Where they end: the node's last, or the last under the layer the walk starts at.
         end: usize,
+        /// Whether all the node draws lands in the rect the walk asks about, so that it asks about
+        /// no entry outside an effect.
+        held: bool,
         open: SmallVec<[EntryIndex; 8]>,
     },
     /// A node's exit, after its entries.

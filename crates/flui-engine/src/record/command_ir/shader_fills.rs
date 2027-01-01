@@ -558,7 +558,7 @@ impl DrawSegment {
         clip: &ClipChain,
         ink: Option<PixelBox>,
     ) {
-        if self.budget.error().is_some() {
+        if self.budget.has_failed() {
             return;
         }
         let mut rest = range.clone();
@@ -621,7 +621,7 @@ fn append_mesh<V: Copy>(
     let base = base as u32;
     held_vertices.extend(budget, vertices);
     held_indices.extend(budget, indices.iter().map(|&index| index + base));
-    if budget.error().is_some() {
+    if budget.has_failed() {
         return None;
     }
     Some(start as u32..end as u32)
