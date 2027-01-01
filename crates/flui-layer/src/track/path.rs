@@ -92,7 +92,7 @@ impl PathTrack {
             return 0.0;
         }
         let since = at.0 - self.start.0;
-        let before = usize::try_from(since / self.step.get()).unwrap_or(usize::MAX);
+        let before = usize::try_from(since / self.step).unwrap_or(usize::MAX);
         let last = self.samples[self.samples.len() - 1].value;
         let Some([a, b]) = before
             .checked_add(2)
@@ -105,7 +105,7 @@ impl PathTrack {
             reason = "a part of one step, in nanoseconds, is exact in an f64"
         )]
         let (part, step) = (
-            (since % self.step.get()) as f64 / self.step.get() as f64,
+            (since % self.step) as f64 / self.step.get() as f64,
             self.step.get() as f64 * 1e-9,
         );
         let rest = 1.0 - part;

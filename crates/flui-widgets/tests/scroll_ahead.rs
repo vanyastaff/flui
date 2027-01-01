@@ -15,6 +15,7 @@ use flui_animation::{MotionOverride, SharedCurve, curves};
 use flui_foundation::geometry::{Offset, Point};
 use flui_layer::TrackTime;
 use flui_painting::{DrawOp, styling::Color};
+use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
 use flui_platform::input::pointer::{
     PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerMove,
     PointerPosition, PointerPress, PointerRelease, PointerRole, PointerSample, PointerSource,
@@ -62,8 +63,12 @@ fn orders(controller: &ScrollController, taps: &Rc<Cell<u32>>) -> impl View + Cl
     let header = PinnedHeaderSliver::new(
         SizedBox::new(WIDTH, 50.0).child(ColoredBox::new(Color::RED).child(Text::new("Orders"))),
     );
-    Scrollbar::new(CustomScrollView::new((header, list)).controller(controller.clone()))
-        .thumb_visibility(true)
+    Scrollbar::new(
+        CustomScrollView::new((header, list))
+            .autofocus(true)
+            .controller(controller.clone()),
+    )
+    .thumb_visibility(true)
 }
 
 /// Builds a list that scrolls by the controller and counts the taps on its rows.
@@ -240,6 +245,13 @@ impl App {
         self.up(kind, 260.0);
     }
 
+    fn page_down(&mut self) {
+        let down = KeyState::Down(KeyPress::First);
+        let time = EventTime::from_nanos(self.now().as_nanos());
+        let event = KeyEvent::new(down, Key::Named(NamedKey::PageDown), Code::PageDown, time);
+        self.host.dispatch_key(event);
+    }
+
     fn animate(&mut self) {
         self.controller
             .animate_to(
@@ -287,6 +299,13 @@ fn goes_on_alone(name: &str, list: List<'_>, go: &dyn Fn(&mut App), warm: usize,
 }
 
 /// A coast, an animation and a wheel's easing of a list under a header go on.
+///
+/// Red-check: state no path, and every tick shows the last frame.
+/// ```diff
+/// src/scroll/scroll_owner.rs
+/// -        path_of(&self.fling)
+/// +        path_of(&self.fling).filter(|_| false)
+/// ```
 #[test]
 pub(crate) fn a_run_goes_on_while_the_application_is_busy() {
     let wheel = |app: &mut App| app.wheel(ScrollPrecision::Notched, 400.0);
@@ -295,6 +314,7 @@ pub(crate) fn a_run_goes_on_while_the_application_is_busy() {
     goes_on_alone("an animation", list, &App::animate, 8, 11);
     // The easing of a wheel lasts 150 ms.
     goes_on_alone("a wheel", list, &wheel, 2, 6);
+    goes_on_alone("a key", list, &App::page_down, 1, 4);
 }
 
 /// The headers of sections take each other's place as the sections pass.
@@ -347,6 +367,13 @@ pub(crate) fn a_long_freeze_leaves_the_window_full_of_rows() {
 
 /// A list under a connection of the application's, which may take a part of each step, goes nowhere
 /// without it.
+///
+/// Red-check: ask nobody.
+/// ```diff
+/// src/scroll/scroll_owner.rs
+/// -            || self.node.is_under_user_connection()
+/// +            || false
+/// ```
 #[test]
 pub(crate) fn a_list_under_a_connection_waits_for_the_application() {
     struct Listens;
@@ -362,6 +389,13 @@ pub(crate) fn a_list_under_a_connection_waits_for_the_application() {
 
 /// A finger that comes down while the application is busy stops the list where the window shows it
 /// when the application wakes, not where its last frame left it, and the list stays there.
+///
+/// Red-check: take no run for late, and the press brings the list back.
+/// ```diff
+/// src/scroll/run_path.rs
+/// -    (shown >= late_from).then(|| {
+/// +    (shown >= late_from && false).then(|| {
+/// ```
 #[test]
 pub(crate) fn a_press_in_a_freeze_stops_the_list_where_it_is_shown() {
     let mut app = App::running(&App::fling, 8);
