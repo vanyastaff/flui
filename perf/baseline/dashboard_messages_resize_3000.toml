@@ -2,7 +2,7 @@
 # counts, not timings.
 
 [dashboard_messages_resize_3000]
-allocated_bytes = 138815627
+allocated_bytes = 138816851
 allocations = 244331
 builds_run = 600
 damage_full = 1
@@ -18,7 +18,7 @@ layout_passes = 60
 layout_roots = 60
 nodes_laid_out = 1083467
 nodes_measured = 1078468
-nodes_painted = 5932
+nodes_painted = 6318
 paragraphs_shaped = 0
 reallocations = 31759
 render_objects_created = 0

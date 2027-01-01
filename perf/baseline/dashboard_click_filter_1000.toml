@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [dashboard_click_filter_1000]
-allocated_bytes = 1393528
-allocations = 1348
+allocated_bytes = 1391752
+allocations = 1345
 builds_run = 102
 damage_full = 0
 damage_rects = 1
@@ -20,7 +20,7 @@ layout_passes = 1
 layout_roots = 1
 nodes_laid_out = 36
 nodes_measured = 0
-nodes_painted = 95
+nodes_painted = 115
 paragraphs_shaped = 1
 reallocations = 117
 render_objects_created = 0

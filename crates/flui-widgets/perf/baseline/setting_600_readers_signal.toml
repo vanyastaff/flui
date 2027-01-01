@@ -2,8 +2,8 @@
 # counts, not timings.
 
 [setting_600_readers_signal]
-allocated_bytes = 249920
-allocations = 2441
+allocated_bytes = 269120
+allocations = 2417
 builds_run = 4800
 damage_full = 0
 damage_rects = 0

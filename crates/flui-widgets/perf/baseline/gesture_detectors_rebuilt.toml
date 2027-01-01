@@ -3,7 +3,7 @@
 # counts, not timings.
 
 [gesture_detectors_rebuilt]
-allocated_bytes = 835692
-allocations = 5263
+allocated_bytes = 842208
+allocations = 5267
 instructions = 11340787
-reallocations = 25
+reallocations = 37

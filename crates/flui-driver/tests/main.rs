@@ -83,6 +83,7 @@ mod perf_explain;
 mod pixels;
 mod policy;
 mod press_arguments;
+mod spare;
 #[rustfmt::skip]
 mod press_arguments_generated;
 mod private_desktop;
