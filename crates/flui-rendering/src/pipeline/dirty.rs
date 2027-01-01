@@ -247,6 +247,10 @@ pub struct PaintEntry {
 pub struct PaintQueue {
     entries: Vec<PaintEntry>,
     index: SlotIndex<RenderId>,
+    /// The render objects whose marks queued the entries, each at least once: where in a queued
+    /// boundary something changed, so that its paint need not look for it (ADR-0642 §1). One that
+    /// left the tree since stays until the queue is cleared.
+    marked: Vec<RenderId>,
 }
 
 impl PaintQueue {
@@ -290,6 +294,18 @@ impl PaintQueue {
         self.index.insert(id, self.entries.len());
         self.entries.push(PaintEntry { id, depth, kind });
         true
+    }
+
+    /// Lists `id` among the render objects whose marks queued the entries.
+    pub fn list_mark(&mut self, id: RenderId) {
+        self.marked.push(id);
+    }
+
+    /// The render objects whose marks queued the entries, in the order they were marked, one that
+    /// was marked again after a pass that unwound twice.
+    #[inline]
+    pub fn marked(&self) -> &[RenderId] {
+        &self.marked
     }
 
     /// Whether `id` is queued at all.
@@ -349,6 +365,7 @@ impl PaintQueue {
     /// still queued (see [`DirtySet::release_room`]).
     pub fn release_room(&mut self) {
         self.entries.shrink_to_fit();
+        self.marked.shrink_to_fit();
         self.index.shrink();
     }
 
@@ -357,6 +374,7 @@ impl PaintQueue {
     pub fn room_bytes(&self) -> usize {
         self.entries.capacity() * std::mem::size_of::<PaintEntry>()
             + self.index.capacity() * std::mem::size_of::<u32>()
+            + self.marked.capacity() * std::mem::size_of::<RenderId>()
     }
 
     /// Clears the queue, retaining capacity. Costs the entries it held.
@@ -364,6 +382,7 @@ impl PaintQueue {
     pub fn clear(&mut self) {
         self.index.remove_all(self.entries.iter().map(|e| e.id));
         self.entries.clear();
+        self.marked.clear();
     }
 
     /// Moves every entry of `other` into `self`, clearing `other`.
@@ -373,20 +392,16 @@ impl PaintQueue {
     /// same boundary with different kinds, and dropping the incoming one would
     /// lose a repaint that arrived mid-paint.
     pub fn append(&mut self, other: &mut Self) {
+        self.marked.append(&mut other.marked);
         other.index.remove_all(other.entries.iter().map(|e| e.id));
         for entry in other.entries.drain(..) {
             self.enqueue(entry.id, entry.depth, entry.kind);
         }
     }
 
-    /// The kind queued for `id`, cloned — a test-only read.
-    ///
-    /// Production code never asks: the paint pass reads the whole slice once
-    /// and derives its dispositions from it, so a per-id accessor would be a
-    /// second way to answer a question that already has one.
-    #[cfg(test)]
-    pub(crate) fn kind_for_test(&self, id: RenderId) -> Option<PaintKind> {
-        self.position(id).map(|i| self.entries[i].kind.clone())
+    /// Why `id` is queued, `None` where it is not.
+    pub fn kind(&self, id: RenderId) -> Option<&PaintKind> {
+        self.position(id).map(|at| &self.entries[at].kind)
     }
 
     #[inline]

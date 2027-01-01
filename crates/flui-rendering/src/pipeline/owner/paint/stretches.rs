@@ -42,6 +42,15 @@ pub(super) struct Place {
 }
 
 impl Place {
+    /// Where the root render object paints into the frame, where it is no boundary: past the layer of
+    /// the frame's own.
+    pub(super) const IN_FRAME: Self = Self {
+        entries: 1,
+        effect_slots: 0,
+        followers: 0,
+        children: 0,
+    };
+
     /// The place after `entries` entries, `effect_slots` effect slots, `followers` followers and
     /// `children` child slots.
     pub(super) fn after(
@@ -153,6 +162,27 @@ impl From<PaintSite> for Spot {
 }
 
 impl Spot {
+    /// The site to paint the child at again, in the part of a content that `around` names. `None`
+    /// where what is around it is not told by the spot: a track moves the space, or the paint anchor
+    /// is outside the content, which may have moved since.
+    pub(super) fn site(self, around: Around) -> Option<PaintSite> {
+        let Surroundings {
+            space,
+            anchor,
+            cull,
+            is_scrolled,
+        } = self.surroundings;
+        (!is_scrolled && anchor.is_none_or(|anchor| anchor.local)).then_some(PaintSite {
+            origin: self.origin,
+            space,
+            anchor,
+            placed_as_before: true,
+            cull,
+            scrolled: None,
+            around,
+        })
+    }
+
     /// Whether a track moves the space then or `now`, each paint another one.
     pub(super) fn is_scrolled(&self, now: &Self) -> bool {
         self.surroundings.is_scrolled || now.surroundings.is_scrolled
@@ -287,11 +317,50 @@ impl Stretches {
             at: before.at.past(stretch.start),
             walked_in: stretch.walked_in,
         };
-        let spot = kept.surroundings.map(|at| Spot {
+        let spot = self.spot(kept);
+        Some((before, stretch, spot))
+    }
+
+    /// The stretch of `child` in the content that the paint `painted_in` left, with where it lies
+    /// there and where the child was painted: `None` while it is unsettled, or lies in no content of
+    /// that paint.
+    pub(super) fn standing(
+        &self,
+        child: RenderId,
+        painted_in: PaintSerial,
+    ) -> Option<(Before, Stretch, Spot)> {
+        let kept = self.of(child)?;
+        let spot = self.spot(kept)?;
+        let stretch = kept.stretch;
+        let (mut at, mut inner) = (stretch.start, stretch);
+        while let Some(around) = inner.within {
+            let outer = self.of(around)?.stretch;
+            if outer.walked_in != inner.left_by {
+                return None;
+            }
+            at = outer.start.past(at);
+            inner = outer;
+        }
+        let before = Before {
+            at,
+            walked_in: stretch.walked_in,
+        };
+        (inner.left_by == painted_in).then_some((before, stretch, spot))
+    }
+
+    /// Where the child of `kept` was painted, `None` while its stretch is unsettled.
+    fn spot(&self, kept: &KeptStretch) -> Option<Spot> {
+        kept.surroundings.map(|at| Spot {
             origin: kept.origin,
             surroundings: self.surroundings[at as usize].0,
-        });
-        Some((before, stretch, spot))
+        })
+    }
+
+    /// Notes that the paint `by` walked `child` again where it stands, and left as much there.
+    pub(super) fn walked_again(&mut self, child: RenderId, by: PaintSerial) {
+        if let Some(&at) = self.at.get(&child) {
+            self.kept[at as usize].stretch.walked_in = by;
+        }
     }
 
     fn of(&self, child: RenderId) -> Option<&KeptStretch> {

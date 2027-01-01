@@ -749,7 +749,7 @@ fn a_repaint_builds_into_the_content_the_owner_reclaimed() {
         let taken = stocked - owner.spares_len();
         assert!(
             matches!(
-                built.entries(),
+                built.entries().iter().collect::<Vec<_>>()[..],
                 [flui_layer::Entry::Chunk { chunk, .. }] if Arc::ptr_eq(chunk, &run)
             ),
             "held {held}: the content holds the one run built into it"
@@ -1003,7 +1003,7 @@ fn a_content_built_into_a_spare_holds_only_what_was_built() {
     );
     assert!(
         matches!(
-            built.entries(),
+            built.entries().iter().collect::<Vec<_>>()[..],
             [
                 flui_layer::Entry::Effect { .. },
                 flui_layer::Entry::Chunk { chunk, .. },

@@ -1203,6 +1203,21 @@ stretches inside such a child go at the start of a later pass, once twice as man
 `hidden_blocks::a_row_that_changed_while_it_was_not_painted_is_looked_at_when_it_is` moves an anchor.
 `flui-layer`'s `tests/splice.rs` holds the copy to a recording of the same entries.
 
+### A render object that changed alone is painted alone
+
+**Rule ([ADR-0642](../../docs/adr/ADR-0642-a-render-object-that-changed-is-painted-alone-and-its-chunks-are-replaced-in-place.md)):**
+before a queued boundary is walked, `PipelineOwner::paint_in_place` (`pipeline/owner/paint/in_place.rs`) looks at the
+render objects marked in it. For each it walks the innermost settled stretch over the highest one that changed itself,
+at the spot the stretch names, into a content of its own. Where that holds what stood there but for its chunks, and
+the walk reports the same reach, the boundary is published with those chunks replaced (`SceneWriter::with_chunks`)
+and the marks above are cleared. Otherwise every part of the boundary is marked again and the boundary is walked.
+
+**What breaks it:** a mark that is set and not listed (`PaintQueue::list_mark`; `RenderScheduler` is the only caller),
+which leaves a change out of a boundary another change was painted in place for. And a fact a paint depends on that
+is in no `Spot`, as for a stretch taken over.
+
+**Tests:** `tests/painted_in_place.rs`; `random_edits::a_retained_scene_is_a_fresh_one_after_random_edits`.
+
 ### What a node scrolls is painted in a space that moves
 
 **Rule ([ADR-0622](../../docs/adr/ADR-0622-a-viewport-paints-what-it-scrolls-in-a-space-that-moves-so-a-scroll-changes-one-layer.md)):**

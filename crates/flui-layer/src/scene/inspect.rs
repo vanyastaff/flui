@@ -141,7 +141,7 @@ impl InspectTree for SceneVersion {
             });
         };
         let content = record.content();
-        Some(match &content.entries()[position] {
+        Some(match content.entries().get(position)? {
             Entry::Effect { owner, .. } => {
                 let layer_of_effect = content
                     .effect_layer(EntryIndex::at(position))

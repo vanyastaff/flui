@@ -263,6 +263,13 @@ update (an index that names no effect, or names one twice) hands the
 layers it was given to the owner, which drops them with what the next apply or completion releases,
 or when the next patch opens if neither comes first, as it does a discarded content.
 
+`SceneWriter::with_chunks`, the repaint of a few render objects that moved nothing
+([ADR-0642](../../docs/adr/ADR-0642-a-render-object-that-changed-is-painted-alone-and-its-chunks-are-replaced-in-place.md)),
+shares the stream too and keeps the redrawn chunks beside it, sorted by entry. `BoundaryContent::entries` is a view
+over both (`src/scene/content/entries.rs`), so nothing reads `stream.entries` for a chunk but the code that builds a
+stream. Every index of the stream is of the chunk a redrawn one replaced; `Chunk::is_indexed_as` is what makes that
+true, and a fact added to an index goes there. Damage pairs the redrawn entries (`BoundaryContent::changed_chunks`).
+
 `SceneOwner::apply` builds the patch on a copy of the version and keeps it only when every
 operation is valid: an id of another lineage, an unknown or stale id, a retired node a slot still
 names, a node named twice, a slot naming its own ancestor or the root, and a depth past `u32`

@@ -653,10 +653,12 @@ impl RenderFlagsCell {
         self.take(RenderFlags::LAID_OUT_SINCE_PAINT)
     }
 
-    /// Records that the render object itself was marked for paint.
+    /// Records that the render object itself was marked for paint, and answers whether it was before.
     #[inline]
-    pub fn mark_paint_changed(&self) {
-        self.set(RenderFlags::PAINT_CHANGED);
+    pub fn mark_paint_changed(&self) -> bool {
+        let bits = self.bits.get();
+        self.bits.set(bits | RenderFlags::PAINT_CHANGED);
+        bits.contains(RenderFlags::PAINT_CHANGED)
     }
 
     /// Clears the paint-changed flag and answers whether it was set.

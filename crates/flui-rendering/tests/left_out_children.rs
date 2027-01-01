@@ -436,9 +436,14 @@ pub(crate) fn what_a_row_recorded_for_no_scene_drops_with_the_pipeline_free() {
         PIPELINE.set(Some(cell.downgrade()));
         let mut scene = SceneHost::new();
         let marked = labels.get(row.marked).expect("it is labelled");
+        let window = labels.get("window").expect("it is labelled");
         for expected in row.drops {
             let before = [0, 1].map(|i| drops[i].load(Ordering::Relaxed));
-            cell.with_mut(|owner| owner.mark_needs_paint(marked));
+            cell.with_mut(|owner| {
+                owner.mark_needs_paint(marked);
+                // Else what changed is painted alone, and not the row over it.
+                owner.mark_needs_paint(window);
+            });
             let (painted, _) = scene.drive_cell(&cell, |writer| cell.run_frame(writer));
             assert!(painted.expect("the frame succeeds"), "{name}");
             scene.shown();

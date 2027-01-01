@@ -471,10 +471,10 @@ impl RenderNode {
     }
 
     /// Sets the `PAINT_CHANGED` flag: the node itself, not a descendant, was
-    /// marked for paint.
+    /// marked for paint. Answers whether it was set.
     #[inline]
-    pub(crate) fn mark_paint_changed(&self) {
-        with_entry!(self, entry => entry.state().flags().mark_paint_changed());
+    pub(crate) fn mark_paint_changed(&self) -> bool {
+        with_entry!(self, entry => entry.state().flags().mark_paint_changed())
     }
 
     /// Clears the `PAINT_CHANGED` flag and answers whether it was set:
@@ -483,6 +483,16 @@ impl RenderNode {
     #[inline]
     pub(crate) fn take_paint_changed(&self) -> bool {
         with_entry!(self, entry => entry.state().flags().take_paint_changed())
+    }
+
+    /// Whether the node itself changed since the paint walk last reached it: a layout of it, a paint
+    /// mark of it, a composited-layer update of it. A mark of a node below it alone is none.
+    pub(crate) fn owes_change_of_its_own(&self) -> bool {
+        use crate::storage::RenderFlags;
+        let own = RenderFlags::LAID_OUT_SINCE_PAINT
+            | RenderFlags::PAINT_CHANGED
+            | RenderFlags::NEEDS_COMPOSITED_LAYER_UPDATE;
+        with_entry!(self, entry => entry.state().flags().load().intersects(own))
     }
 
     /// Returns true if this is a repaint boundary.

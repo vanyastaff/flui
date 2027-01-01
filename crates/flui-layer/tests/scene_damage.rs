@@ -12,11 +12,12 @@ use flui_layer::EffectLayer;
 use flui_layer::{
     BackdropFilterLayer, BackdropGroupKey, BoundaryContent, Chunk, ClipPathLayer, ClipRRectLayer,
     ClipRectLayer, ClipSuperellipseLayer, Closures, ColorFilterLayer, ContentToken, ContentVersion,
-    DamageBaseline, DamageMode, DamageRect, DamageRegion, Entry, EntryAddress, FollowerLayer,
-    FullReason, GroupComposite, ImageFilterLayer, Layer, LayerDiffer, LayerLink, LayerNode,
-    LeaderClip, LeaderLayer, LeaderPart, LeaderParts, OffsetLayer, OpacityLayer, PictureLayer,
-    Placement, Region, SceneNodeId, SceneOp, SceneOwner, SceneVersion, ShaderMaskLayer,
-    StampedNode, StampedTree, SurfaceKey, TransformLayer, close_over, resolve_follower_transform,
+    DamageBaseline, DamageMode, DamageRect, DamageRegion, Entry, EntryAddress, EntryIndex,
+    FollowerLayer, FullReason, GroupComposite, ImageFilterLayer, Layer, LayerDiffer, LayerLink,
+    LayerNode, LeaderClip, LeaderLayer, LeaderPart, LeaderParts, OffsetLayer, OpacityLayer,
+    PictureLayer, Placement, Region, SceneNodeId, SceneOp, SceneOwner, SceneVersion,
+    ShaderMaskLayer, StampedNode, StampedTree, SurfaceKey, TransformLayer, close_over,
+    resolve_follower_transform,
 };
 use flui_painting::paint::{
     BlendMode, BlurStyle, Clip, ColorFilter, ColorMatrix, FilterLength, ImageFilter, ImageSampling,
@@ -2527,6 +2528,23 @@ fn reshape(
     }
 }
 
+/// The chunks of `after` that are newer than the ones `before`, of the same entries, holds.
+fn redrawn(before: &BoundaryContent, after: &BoundaryContent) -> Vec<(EntryIndex, Arc<Chunk>)> {
+    assert_eq!(before.entries().len(), after.entries().len());
+    (before.entries().iter().zip(after.entries()))
+        .enumerate()
+        .filter_map(|(at, entries)| match entries {
+            (Entry::Chunk { chunk: old, .. }, Entry::Chunk { chunk, .. })
+                if old.version() != chunk.version() =>
+            {
+                let at = EntryIndex::try_from(at).expect("a small content");
+                Some((at, Arc::clone(chunk)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// One random patch of one to three marks, moves, effect changes, added or
 /// dropped chunks, swaps and leader moves, and of a model that reshapes its
 /// tree, moved, added and retired boundaries; returns its operation count.
@@ -2539,13 +2557,17 @@ pub(crate) fn mutate(
     let mut writer = owner.writer();
     let mut ops = Vec::new();
     let mut republish = Vec::new();
+    // Whether the chunks of a boundary are all that changed in it.
+    let mut only_chunks: FxHashMap<usize, bool> = FxHashMap::default();
     let count = model.ids.len();
     for _ in 0..=rng.below(3) {
         let node = rng.below(count);
         if model.gone[node] {
             continue;
         }
-        match rng.below(if model.reshapes { 10 } else { 6 }) {
+        let asked = republish.len();
+        let kind = rng.below(if model.reshapes { 10 } else { 6 });
+        match kind {
             0 => {
                 let paths = chunk_paths(&model.items[node]);
                 if paths.is_empty() {
@@ -2651,12 +2673,29 @@ pub(crate) fn mutate(
                 republish.push(leader);
             }
         }
+        for &changed in &republish[asked..] {
+            *only_chunks.entry(changed).or_insert(true) &= kind == 0;
+        }
     }
     republish.retain(|&node| !model.gone[node]);
     republish.sort_unstable();
     republish.dedup();
     for node in republish {
-        ops.push(publish(model.ids[node], model.content(node)));
+        let content = Arc::new(model.content(node));
+        // A repaint of a few render objects publishes their chunks in the content before.
+        let before = writer.current().node(model.ids[node]);
+        let content = match before {
+            Some(before) if only_chunks[&node] && rng.chance(70) => {
+                let before = Arc::clone(before.content());
+                let drawn = redrawn(&before, &content);
+                writer.with_chunks(&before, drawn).expect("its own chunks")
+            }
+            _ => content,
+        };
+        ops.push(SceneOp::Publish {
+            node: model.ids[node],
+            content,
+        });
     }
     let total = ops.len();
     for op in ops {

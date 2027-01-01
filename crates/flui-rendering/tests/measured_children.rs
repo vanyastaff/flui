@@ -588,7 +588,7 @@ pub(crate) fn a_box_around_a_boundary_that_leaves_the_scene_keeps_its_ink() {
         ],
     );
     stage.set_sunk(1, FAR);
-    stage.owner.mark_needs_paint(stage.strips[0]);
+    stage.owner.mark_needs_paint(stage.window);
     let without = [strip_at(0, 0.0), lines[0], lines[1], strip_at(2, 0.0)];
     assert_eq!(stage.frame(), without);
     let mut first = mount();

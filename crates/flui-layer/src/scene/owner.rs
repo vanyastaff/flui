@@ -986,12 +986,54 @@ impl SceneWriter<'_> {
         content: &BoundaryContent,
         replaced: impl IntoIterator<Item = (EntryIndex, EffectLayer)>,
     ) -> Result<Arc<BoundaryContent>, EntryIndex> {
+        let mut fresh = self.spare_over(content);
+        let target =
+            Arc::get_mut(&mut fresh).expect("BUG: a spare content is held by its pool alone");
+        match content.effects_into(target, replaced) {
+            Ok(()) => Ok(fresh),
+            // The layers it was handed are user values: they drop with the
+            // painter's other discarded contents.
+            Err(index) => {
+                self.owner.discarded.push(fresh);
+                Err(index)
+            }
+        }
+    }
+
+    /// `content` with the chunks at the given entries replaced: how a repaint that changed a few
+    /// render objects and moved nothing republishes a boundary. A fresh chunk is of the render
+    /// object and the ordinal of the one it replaces. It costs the chunks replaced, and every other
+    /// entry, layer and index is shared; one that reaches elsewhere costs the entries of the
+    /// boundary.
+    ///
+    /// # Errors
+    ///
+    /// The first index that names no chunk of `content`.
+    pub fn with_chunks(
+        &mut self,
+        content: &BoundaryContent,
+        replaced: impl IntoIterator<Item = (EntryIndex, Arc<Chunk>)>,
+    ) -> Result<Arc<BoundaryContent>, EntryIndex> {
+        let mut fresh = self.spare_over(content);
+        let target =
+            Arc::get_mut(&mut fresh).expect("BUG: a spare content is held by its pool alone");
+        match content.chunks_into(target, replaced) {
+            Ok(()) => Ok(fresh),
+            Err(index) => {
+                self.owner.discarded.push(fresh);
+                Err(index)
+            }
+        }
+    }
+
+    /// An emptied content to write an update of `content` into.
+    ///
+    /// A spare that kept only layer room, so the copy reuses its vectors and no stream a repaint's
+    /// builder would write into is let go: of the newest few, the tightest that fits, so a small
+    /// boundary leaves a large one the room it needs next; else the newest, whose vectors grow. Only
+    /// when none is held, one that kept a stream.
+    fn spare_over(&mut self, content: &BoundaryContent) -> Arc<BoundaryContent> {
         let owner = &mut *self.owner;
-        // A spare that kept only layer room, so the copy reuses its vectors and
-        // no stream a repaint's builder would write into is let go: of the
-        // newest few, the tightest that fits, so a small boundary leaves a large
-        // one the room it needs next; else the newest, whose vectors grow. Only
-        // when none is held, one that kept a stream.
         let held = owner.spare_layers.len();
         let fitting = (held.saturating_sub(LAYER_SPARES_READ)..held)
             .rev()
@@ -1002,18 +1044,7 @@ impl SceneWriter<'_> {
             Some(at) => Some(owner.spare_layers.swap_remove(at)),
             None => owner.spare_streams.pop(),
         };
-        let mut fresh = spare.unwrap_or_else(|| Arc::new(content.blank()));
-        let target =
-            Arc::get_mut(&mut fresh).expect("BUG: a spare content is held by its pool alone");
-        match content.effects_into(target, replaced) {
-            Ok(()) => Ok(fresh),
-            // The layers it was handed are user values: they drop with the
-            // painter's other discarded contents.
-            Err(index) => {
-                owner.discarded.push(fresh);
-                Err(index)
-            }
-        }
+        spare.unwrap_or_else(|| Arc::new(content.blank()))
     }
 
     /// A builder for a boundary's new content, started over a content the

@@ -34,6 +34,8 @@
   §1 (resolution reads the retained scene and finds the common ancestor by stored depth; the rule
   is unchanged)
 - **Related:**
+  [ADR-0642](ADR-0642-a-render-object-that-changed-is-painted-alone-and-its-chunks-are-replaced-in-place.md)
+  (the repaint of §2 that walks only what changed);
   [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md) (the
   executor that holds each presentation's rastered version and contains a raster panic);
   [ADR-0306](ADR-0306-display-list-commands-hold-local-geometry-under-interned-transforms.md) (the
@@ -273,6 +275,11 @@ once for all of them. The records no lookup answers with, as those inside a chil
 go at the start of a pass once there may be as many of them as of the rest, so a page scrolled through
 keeps those of about what shows.
 
+A boundary in which a few render objects changed and nothing moved is not walked at all: the stretch
+over each is painted again into a content of its own and its chunks take the place of the ones before
+them, over the same stream
+([ADR-0642](ADR-0642-a-render-object-that-changed-is-painted-alone-and-its-chunks-are-replaced-in-place.md)).
+
 A place is the same within 2⁻²⁰ of a pixel of the one the stretch was recorded at. Clips are the same within that
 distance, or when they show all the child reached both when it was painted and now: a viewport's clip
 moves over the rows it scrolls ([ADR-0622](ADR-0622-a-viewport-paints-what-it-scrolls-in-a-space-that-moves-so-a-scroll-changes-one-layer.md) §4).
@@ -318,6 +325,10 @@ impl SceneWriter<'_> {
     // apply or completion releases, or when the next patch opens
     pub fn with_effects(&mut self, content: &BoundaryContent,
         replaced: impl IntoIterator<Item = (EntryIndex, Layer)>)
+        -> Result<Arc<BoundaryContent>, EntryIndex>;
+    // a repaint of a few render objects: `content`'s stream shared, the chunks there replaced (ADR-0642)
+    pub fn with_chunks(&mut self, content: &BoundaryContent,
+        replaced: impl IntoIterator<Item = (EntryIndex, Arc<Chunk>)>)
         -> Result<Arc<BoundaryContent>, EntryIndex>;
 }
 ```

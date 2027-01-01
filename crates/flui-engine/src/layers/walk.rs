@@ -225,10 +225,12 @@ pub(crate) fn walk_scene_with_scratch<V: SceneVisitor>(
                     continue;
                 };
                 let content = node.content();
-                let entries = &content.entries()[..end];
+                let entries = content.entries();
                 let mut position = next;
                 let mut descended = false;
-                while let Some(entry) = entries.get(position) {
+                while position < end
+                    && let Some(entry) = entries.get(position)
+                {
                     let at = address(id, position);
                     // The entries are in paint order and an effect's scope is
                     // contiguous: an entry whose parent is not the innermost

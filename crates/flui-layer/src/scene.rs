@@ -26,7 +26,8 @@ mod watched;
 
 pub use background::SceneBackground;
 pub use content::{
-    BoundaryContent, Chunk, ContentBuilder, ContentExtent, ContentMark, Entry, EntryIndex,
+    BoundaryContent, Chunk, ContentBuilder, ContentEntries, ContentEntriesIter, ContentExtent,
+    ContentMark, Entry, EntryIndex,
 };
 pub use cull::{SubtreeCull, SubtreeCullScratch};
 pub use footprint::RedrawScratch;
