@@ -3,7 +3,7 @@
 # counts, not timings.
 
 [app_start]
-allocated_bytes = 1111177
+allocated_bytes = 1103273
 allocations = 4589
 elements = 529
 instructions = 7787136

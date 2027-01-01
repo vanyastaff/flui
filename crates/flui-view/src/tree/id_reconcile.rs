@@ -599,7 +599,7 @@ fn claim_old_for_new(
 /// its `parent` edge left dangling at a freed slot.
 ///
 /// Two cases, branched on the top node's keyed-ness, peeked via
-/// `registered_global_key_hash` BEFORE touching anything:
+/// `registered_global_key` BEFORE touching anything:
 /// - **Keyed top** → soft-removes via `remove` into the inactive queue and
 ///   returns immediately, leaving the subtree intact in the slab.
 ///   [`BuildOwner::finalize_tree`](crate::owner::BuildOwner::finalize_tree) later

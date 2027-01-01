@@ -248,21 +248,9 @@ impl Laid<'_> {
 
     /// Shows the child with its top left corner at `at`, in the coordinates of the box.
     pub fn place(self, at: Offset) {
-        self.show(at, None);
-    }
-
-    /// The same for a child aligned in `area`, a part of the box in its coordinates. A box that
-    /// keeps where its child lies ([`Kept`](super::Kept)) keeps the area too, for its hooks to read
-    /// by [`Shown::child_area`](super::Shown::child_area).
-    pub fn place_in(self, area: Rect, at: Offset) {
-        self.show(at, Some(area));
-    }
-
-    fn show(self, at: Offset, area: Option<Rect>) {
         let rect = Rect::from_origin_size(Point::new(at.dx, at.dy), self.size);
         let shown = Placed {
             rect,
-            area,
             is_sound: self.is_sound(),
         };
         self.walk.place(self.slot as usize, self.run, shown);
@@ -273,8 +261,6 @@ impl Laid<'_> {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Placed {
     pub(super) rect: Rect,
-    /// The area it was aligned in.
-    pub(super) area: Option<Rect>,
     /// Whether the size is what each child takes, by [`Laid::is_sound`].
     pub(super) is_sound: bool,
 }
@@ -418,7 +404,6 @@ impl Walk for Commit<'_> {
         self.placed.set(Some(match self.placed.get() {
             Some(before) => Placed {
                 rect: before.rect.union(&shown.rect),
-                area: before.area,
                 is_sound: before.is_sound && shown.is_sound,
             },
             None => shown,

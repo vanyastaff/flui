@@ -168,7 +168,8 @@ fn exhausted_wrapper_retires_while_keyed_descendant_stays_inactive_and_finalizes
 
     let key = ValueKey::new("k-exhausted");
     owner.register_global_key(&key, keyed);
-    tree.get_mut(keyed).expect("keyed").registered_global_key = Some(Box::new(Box::new(key)));
+    let index = tree.resolve_index(keyed).expect("keyed");
+    tree.nodes.set_global_key(index, Box::new(key));
 
     tree.remove_subtree(
         wrapper,

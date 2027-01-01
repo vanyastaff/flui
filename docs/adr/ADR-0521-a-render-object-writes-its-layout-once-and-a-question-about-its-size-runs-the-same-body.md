@@ -216,10 +216,9 @@ on its children does, and so does a viewport that answers with what it last meas
   `IndexedStack`, so that its geometry is there once it is. Every question skips it.
 - **Where the child lies is for the hooks of a type that says so.** `One<BoxProtocol, Kept>` keeps the
   rectangle of the last layout that ended well; `Shown` lends it with a word on whether it can be relied
-  on, and a box that cuts what leaves it cuts while it cannot. `place_in(self, area, at)` keeps the
-  area the child is aligned in beside its rectangle, for a hook that bounds the hits of the child by
-  it: like the rectangle, it is of the last layout that ended well, and it does not go through the
-  memory, which no hook sees (§4). `One<P>` keeps nothing, and reading the
+  on, and a box that cuts what leaves it cuts while it cannot. A box that bounds
+  the hits of its child by the area it is aligned in computes that area from its size, as
+  `RenderContainer` does, or leaves it with `#[keeps(..)]` (§4). `One<P>` keeps nothing, and reading the
   place there does not compile. `Many<P, D, Kept>` keeps one bit, whether the box holds every child it
   shows: a box that cuts what leaves it asks nothing else of them. A child the body dropped has no part in
   it, and neither has a failure below that child.

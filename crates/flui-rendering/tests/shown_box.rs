@@ -36,6 +36,7 @@ use flui_rendering::{RenderError, RenderResult};
 /// 40 by 20 and filled, with its child at (5, 5), shown through `through`. It is hit in its left
 /// half alone, and its child in the area it is aligned in, 10 by 10.
 #[derive(Debug, RenderConfig)]
+#[keeps(Rect)]
 struct Shows {
     #[affects(paint)]
     through: Option<Matrix4>,
@@ -76,7 +77,7 @@ impl Render for Shows {
         .hit_self(|_, at| at.dx < 20.0)
         .hit_child(|shown, at| {
             shown
-                .child_area()
+                .kept()
                 .is_some_and(|area| at.dx < area.right() && at.dy < area.bottom())
         });
 }
@@ -86,13 +87,11 @@ impl BoxLayout for Shows {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        cx: &mut Cx<'_, Self>,
     ) -> RenderResult<Size> {
         if let Some(child) = child {
-            let area = Rect::from_ltwh(5.0, 5.0, 10.0, 10.0);
-            child
-                .layout(room.loosen())?
-                .place_in(area, Offset::new(5.0, 5.0));
+            cx.keep(Rect::from_ltwh(5.0, 5.0, 10.0, 10.0));
+            child.layout(room.loosen())?.place(Offset::new(5.0, 5.0));
         }
         Ok(Size::new(40.0, 20.0))
     }

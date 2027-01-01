@@ -12,7 +12,9 @@ use std::ops::{Index, IndexMut};
 use flui_foundation::generation::{
     ArenaSeal, SEALED_SLOT_BITS, SealRefused, SealedGenSlots, SealedRelease, SlotName,
 };
-use flui_foundation::{ElementId, PagedVec, markers};
+use flui_foundation::{ElementId, PagedVec, ViewKey, markers};
+
+use rustc_hash::FxHashMap;
 
 use super::ElementNode;
 
@@ -31,13 +33,21 @@ enum SlotState {
 struct Slot {
     /// The occupant's count, 0 while vacant or retired.
     occupant: u32,
+    /// Whether [`ElementSlab::global_keys`] holds a key of the occupant: what every removal asks,
+    /// and few elements have one. In the padding before `state`.
+    has_global_key: bool,
     state: SlotState,
 }
+
+/// Every element takes a slot, so what few of them have lies beside the slots.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Slot>() == 88);
 
 impl Slot {
     fn occupied_by(id: ElementId, node: ElementNode) -> Self {
         Self {
             occupant: id.name().count().get(),
+            has_global_key: false,
             state: SlotState::Occupied(node),
         }
     }
@@ -53,6 +63,10 @@ fn holds(slot: &Slot, ledger: &Ledger, id: ElementId) -> bool {
 /// `slots` is declared before `ledger` so nodes drop while the seal is still leased.
 pub(super) struct ElementSlab {
     slots: PagedVec<Slot>,
+    /// The `GlobalKey` each element that has one is registered under, by its slot. By value and not
+    /// by hash: the registry resolves a key by identity (`ViewKey::key_eq`), so a hash alone could
+    /// unregister another element's key.
+    global_keys: FxHashMap<usize, Box<dyn ViewKey>>,
     ledger: Ledger,
     free_head: Option<u32>,
     len: usize,
@@ -63,6 +77,7 @@ impl ElementSlab {
     pub(super) fn try_new() -> Result<Self, SealRefused> {
         Ok(Self {
             slots: PagedVec::new(),
+            global_keys: FxHashMap::default(),
             ledger: Ledger::lease()?,
             free_head: None,
             len: 0,
@@ -112,6 +127,30 @@ impl ElementSlab {
             SlotState::Occupied(node) => Some(node),
             SlotState::Vacant { .. } | SlotState::Retired => None,
         }
+    }
+
+    /// The `GlobalKey` the element of the live slot `index` is registered under.
+    #[inline]
+    pub(super) fn global_key(&self, index: usize) -> Option<&dyn ViewKey> {
+        if !self.slots.get(index)?.has_global_key {
+            return None;
+        }
+        self.global_keys.get(&index).map(|key| &**key)
+    }
+
+    /// Notes that the element of the live slot `index` is registered under `key`.
+    pub(super) fn set_global_key(&mut self, index: usize, key: Box<dyn ViewKey>) {
+        let replaced = self.global_keys.insert(index, key);
+        self.slots[index].has_global_key = true;
+        drop(replaced);
+    }
+
+    /// Takes the key of the live slot `index`, to be unregistered.
+    pub(super) fn take_global_key(&mut self, index: usize) -> Option<Box<dyn ViewKey>> {
+        if !std::mem::take(&mut self.slots.get_mut(index)?.has_global_key) {
+            return None;
+        }
+        self.global_keys.remove(&index)
     }
 
     /// Inserts `node` into the first free slot or a fresh slot and returns its
@@ -174,6 +213,10 @@ impl ElementSlab {
             SlotState::Retired
         };
         let slot = &mut self.slots[index];
+        debug_assert!(
+            !slot.has_global_key,
+            "BUG: an element leaves once its key is unregistered"
+        );
         slot.occupant = 0;
         let old = std::mem::replace(&mut slot.state, next_state);
         self.len -= 1;

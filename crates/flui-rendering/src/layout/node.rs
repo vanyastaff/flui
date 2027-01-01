@@ -568,7 +568,6 @@ impl<T: BoxLayout> RenderObject<BoxProtocol> for Mounted<T> {
         {
             let place = ChildPlace {
                 rect: placed.map(|placed| placed.rect),
-                area: placed.and_then(|placed| placed.area),
                 // Over a stand-in for a failed descendant a child is shown where it was placed, and
                 // what it really takes is not known. One that is not shown decides nothing.
                 is_sound: placed.is_none_or(|placed| placed.is_sound),

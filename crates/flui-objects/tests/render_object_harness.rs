@@ -5111,8 +5111,8 @@ fn harness_container_singular_transform_paints_and_hits_nothing() {
 /// Fails where the container hands its child the parent's point unmoved, so the far corner no
 /// longer hits; where the child's entry on the path is not moved by the inset, so the child reads
 /// the pointer in the container's frame; where a hit child leaves the container off the path; or
-/// where an aligned child that answers past its box is reached in the padding around its content
-/// box. The parity rows compare child ids with the stack the container collapses, so they see none
+/// where an aligned child that answers past its box is reached in the padding or the border around
+/// its content box. The parity rows compare child ids with the stack the container collapses, so they see none
 /// of these but the first.
 #[test]
 fn harness_container_hits_its_child_across_its_inset_box() {
@@ -5190,6 +5190,49 @@ fn harness_container_hits_its_child_across_its_inset_box() {
             !aligned.hit(x, y).contains(&slop),
             "in the padding at ({x}, {y})"
         );
+    }
+
+    // A border bounds the content by the width it was laid out at, of one device pixel: at a ratio
+    // of 1.5 it ends at 2 + 2/3.
+    let mut bordered = RenderTester::mount(
+        box_node(Mounted::new(
+            RenderContainer::new()
+                .with_margin(EdgeInsets::all(2.0))
+                .with_decoration(BoxDecoration::new().set_border(Some(
+                    flui_painting::styling::Border::all(BorderSide::new(
+                        Color::BLUE,
+                        1.0,
+                        BorderStyle::Solid,
+                    )),
+                )))
+                .with_alignment(Alignment::CENTER),
+        ))
+        .child(
+            box_node(Mounted::new(RenderHitSlop::new(EdgeInsets::all(60.0), 0.0)))
+                .label("slop")
+                .child(box_node(RenderColoredBox::blue(20.0, 20.0))),
+        ),
+    )
+    .with_size(Size::new(100.0, 100.0))
+    .run_frame();
+    let slop = bordered.id("slop");
+    for (ratio, first) in [(1.0, 3.1), (1.5, 2.8)] {
+        bordered
+            .owner_mut()
+            .set_device_pixel_ratio(device_pixel_ratio(ratio));
+        bordered.pump();
+        for at in [first, 100.0 - first] {
+            assert!(
+                bordered.hit(at, 50.0).contains(&slop),
+                "inside the border at {at}, ratio {ratio}"
+            );
+        }
+        for at in [first - 0.2, 100.2 - first] {
+            assert!(
+                !bordered.hit(at, 50.0).contains(&slop),
+                "in the border at {at}, ratio {ratio}"
+            );
+        }
     }
 }
 
