@@ -7,7 +7,7 @@
 //! ```
 //!
 //! An iOS bundle carries it as an asset catalog, which App Store Connect asks
-//! of every upload (`apple_icon`); an Android launcher and a web page get it at
+//! of every upload (`apple_assets`); an Android launcher and a web page get it at
 //! theirs (`android_icon`, `web_page`); a Linux desktop shows it at the sizes the
 //! desktop entry's theme names (`linux_desktop`). The size is the one the App
 //! Store shows, the largest any platform asks for, so each smaller one is

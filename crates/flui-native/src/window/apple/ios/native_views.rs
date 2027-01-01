@@ -25,6 +25,7 @@ use flui_platform::native_view::{
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly, Message as _};
 use objc2_core_foundation::{CGAffineTransform, CGPoint, CGRect, CGSize};
+use objc2_foundation::ns_string;
 use objc2_ui_kit::{NSObjectUIAccessibility as _, UIColor, UIView, UIViewAutoresizing, UIWindow};
 
 use super::{FluiView, SurfaceAdmission, WindowMetrics};
@@ -48,9 +49,11 @@ fn rect(area: Bounds<f64>) -> CGRect {
 /// it: the frames let it through where a native view stands, so `content` has none of its own.
 pub(super) fn create_root(content: &FluiView, main: MainThreadMarker) -> Retained<UIView> {
     let root = UIView::initWithFrame(UIView::alloc(main), content.frame());
-    // Until the first frame the window shows this colour, which is that of the empty launch
-    // screen the bundle declares, light or dark: the launch screen seems to stay.
-    root.setBackgroundColor(Some(&UIColor::systemBackgroundColor()));
+    // Until the first frame the window shows this colour, which is that of the launch screen the
+    // bundle declares, light or dark: the launch screen seems to stay. `flui build` puts
+    // `[app] launch_color` into the bundle under this name (`apple_assets`).
+    let launch = UIColor::colorNamed(ns_string!("FluiLaunchColor"));
+    root.setBackgroundColor(Some(&launch.unwrap_or_else(UIColor::systemBackgroundColor)));
     content.setFrame(root.bounds());
     content.setAutoresizingMask(FILL);
     root.addSubview(content);
