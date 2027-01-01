@@ -13,6 +13,8 @@ use crate::typography::{
     TextIndent, TextLanguage, TextOverflow, TextStyle, TextWrap, WordBreak,
 };
 
+mod paragraphs;
+
 const ROBOTO: &[u8] = include_bytes!("../../../../assets/fonts/Roboto-Regular.ttf");
 
 fn fonts() -> FontCollection {
@@ -205,7 +207,8 @@ fn a_kern_past_a_space_is_kept() {
 /// What a style does not tell of a paragraph in it is Parley's, on a page that knows the style.
 #[test]
 fn what_a_style_does_not_tell_is_parleys() {
-    let texts: [(&str, Ask, &str); 10] = [
+    let long = "one more and another, ".repeat(100) + "last";
+    let texts: [(&str, Ask, &str); 11] = [
         (
             "cut",
             |spec| spec.overflow(TextOverflow::Ellipsis),
@@ -232,14 +235,19 @@ fn what_a_style_does_not_tell_is_parleys() {
             "a — b",
         ),
         (
-            "broken by its box",
-            |spec| spec.max_width(60.0),
+            "broken inside a word",
+            |spec| spec.max_width(40.0),
             "Delivered late",
+        ),
+        (
+            "ended where its next line shapes the space again",
+            |spec| spec.max_width(26.0),
+            "T T T",
         ),
         ("of two scripts", |spec| spec, "Name имя"),
         ("with a mark", |spec| spec, "e\u{301}"),
         ("with a space at its end", |spec| spec, "Name "),
-        ("long", |spec| spec, LONG),
+        ("long", |spec| spec, &long),
     ];
     let mut page = Page::new(roboto(), |spec| spec);
     page.teach(["Name", "Known"]);
@@ -251,10 +259,49 @@ fn what_a_style_does_not_tell_is_parleys() {
     }
 }
 
-/// Longer than a label is.
-const LONG: &str = "one more and another, a text of more bytes than a label is of, a text of more bytes than a label is of, \
-                    a text of more bytes than a label is of, a text of more bytes than a label is of, \
-                    a text of more bytes than a label is of, a text of more bytes than a label is of";
+/// A style whose letters move the pen back tells nothing by any text, and is not asked for ever.
+#[test]
+fn a_style_no_text_tells_of_is_given_up() {
+    let mut page = Page::new(roboto().with_letter_spacing(-12.0), |spec| spec);
+    for text in ["Name", "Known", "Third", "Fourth", "Fifth"] {
+        assert!(!page.check(text), "{text:?}");
+    }
+    let styles = &page.context.prepared.styles;
+    assert!(
+        styles
+            .iter()
+            .all(|style| matches!(style.taught, super::Taught::Nothing))
+    );
+}
+
+/// Letters set closer than `i` is wide move the pen back after it and not after `W`: a text of the one tells
+/// nothing of the style, and one of the other does, as long as it is among the first four.
+#[test]
+fn a_style_is_learnt_from_the_first_text_that_tells_of_it() {
+    for (untold, is_learnt) in [(1, true), (3, true), (4, false)] {
+        let mut page = Page::new(roboto().with_letter_spacing(-6.0), |spec| spec);
+        for text in &["iii", "iiii", "iiiii", "iiiiii"][..untold] {
+            assert!(!page.check(text), "{text}");
+        }
+        assert!(!page.check("WWW"), "the one that tells");
+        if untold == 1 {
+            page.check("WW");
+        }
+        assert_eq!(page.check("WMW"), is_learnt, "after {untold}");
+    }
+}
+
+/// A character the face of the style lacks is drawn from the next one, which the letters alone do not tell.
+#[test]
+fn a_character_the_face_lacks_is_parleys() {
+    let style = TextStyle::new()
+        .with_font_family("FLUI Probe Edge")
+        .with_font_family_fallback(vec!["Roboto".into()]);
+    let mut page = Page::new(style, |spec| spec);
+    page.teach(["Bo", "Ao"]);
+    assert!(page.check("Bo Ao"), "premise");
+    assert!(!page.check("Bo x"));
+}
 
 /// Styles that tell nothing of their next label: each is Parley's.
 #[test]

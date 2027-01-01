@@ -4,6 +4,8 @@
 - **Date:** 2027-01-01
 - **Supersedes:** [ADR-0533](ADR-0533-a-text-on-one-line-is-kept-as-its-glyphs-until-a-narrower-box-asks-of-it.md)
   §1 only (that a `Label` is always copied from a layout Parley has built)
+- **Superseded-by:** [ADR-0638](ADR-0638-a-paragraph-in-a-style-set-before-ends-its-own-lines.md) for §3 only (that a text
+  whose line leaves its box, one with a ligature and one over 256 bytes are Parley's)
 - **Related:** [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md)
   (Parley shapes), [ADR-0505](ADR-0505-a-glyph-is-looked-for-in-every-family-its-style-lists.md)
   (each character is looked for in every family listed)

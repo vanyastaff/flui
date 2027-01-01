@@ -40,7 +40,7 @@ impl KeptText {
     /// leaves as they are.
     pub(super) fn held(&mut self, spec: &ParagraphSpec<'_>) -> Held {
         let (rules, within) = (LineRules::of(spec), BoxSides::of(spec));
-        // The first whose lines stand in the box, then the first a box can break: a label is
+        // The first whose lines stand in the box, then the first a box can break: a label Parley set is
         // shaped again for that.
         let mut start: Option<(usize, bool)> = None;
         for (at, layout) in self.layouts.iter_mut().enumerate() {
@@ -51,7 +51,7 @@ impl KeptText {
                 return Held::Paragraph(layout.found());
             }
             let stands = layout.stands_at(spec.max_width);
-            if !stands && layout.is_label() {
+            if !stands && layout.breaks_by_a_shaping() {
                 continue;
             }
             if start.is_none_or(|(_, before)| stands && !before) {
