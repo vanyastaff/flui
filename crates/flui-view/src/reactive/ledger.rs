@@ -260,7 +260,9 @@ pub(super) struct Ledger {
     elements: Vec<ElementLists>,
     /// The sources marked since the last fan-out, in the order first marked.
     dirty: Vec<SourceAt>,
-    touched: Vec<Touched>,
+    /// Inline for the few sources most readers name, so that the first rebuild of a graph, which is
+    /// its first half that needs it, asks nothing of the heap.
+    touched: smallvec::SmallVec<[Touched; 8]>,
     half: Option<Half>,
     /// The walks of a reader's list that set hints, and the relinks of one, counted for the unit
     /// tests that hold a build in the order of its last to neither.
@@ -279,7 +281,7 @@ impl Default for Ledger {
             free: EdgeAt::END,
             elements: Vec::new(),
             dirty: Vec::new(),
-            touched: Vec::new(),
+            touched: smallvec::SmallVec::new(),
             half: None,
             #[cfg(test)]
             walks: 0,
