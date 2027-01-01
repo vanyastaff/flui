@@ -13,7 +13,6 @@ use std::{
     rc::Rc,
 };
 
-use flui_foundation::testing::try_eventually;
 use flui_runtime::{sink::SubmitVerdict, testing::ScriptedSink, ui_runtime::UiRuntime};
 
 use super::super::host::OwnerHostClearGuard;
@@ -1415,7 +1414,6 @@ fn deadlines_survive_a_sibling_install_and_close() {
 
 #[cfg(all(feature = "testing", not(target_os = "ios")))]
 use super::super::raster_host::tests::LoopRasterHost;
-use crate::hold::hold_for;
 
 /// A window whose frames are off wakes the loop for none of its raster work:
 /// the surface it is owed is served only by its own frame, so the loop's
@@ -1596,7 +1594,7 @@ fn the_loop_wakes_for_no_floor_of_a_window_the_raster_thread_settled() {
     };
     // The first window's frame settles on the thread, whose wake returns.
     frame_now(settled_window, &settled_frame);
-    let woken = try_eventually(THREAD_WAIT, || {
+    let woken = flui_foundation::testing::try_eventually(THREAD_WAIT, || {
         (wakes.load(Ordering::SeqCst) > 0).then_some(())
     })
     .is_ok();
@@ -1628,7 +1626,7 @@ fn the_loop_wakes_for_no_floor_of_a_window_the_raster_thread_settled() {
     // window's comes first, with no step crossed during the reads: the loop
     // reporting the earlier floor then tells the waived one from the kept.
     let loop_wake = || super::super::host::APP_RUNTIME.with(|slot| slot.borrow().next_wake());
-    let read = try_eventually(THREAD_WAIT, || {
+    let read = flui_foundation::testing::try_eventually(THREAD_WAIT, || {
         let (settled_floor, drawn_floor) = (floor_of(settled_window), floor_of(drawn_window));
         let earliest = loop_wake();
         let unmoved =
@@ -2124,7 +2122,7 @@ fn a_desktop_window_is_told_when_no_frame_of_it_is_on_its_way_to_a_present() {
     // Once the thread settled it, the window's next wake, which has no work
     // of its own, tells the host.
     let told = || target.frames_settled().len() - before;
-    let _in_time = try_eventually(THREAD_WAIT, || {
+    let _in_time = flui_foundation::testing::try_eventually(THREAD_WAIT, || {
         if told() != told_while_rendering {
             return Some(());
         }
@@ -2716,7 +2714,7 @@ fn a_resize_step_returns_with_its_frame_drawn() {
         let release = std::thread::spawn({
             let released = Arc::clone(&released);
             move || {
-                hold_for(Duration::from_millis(20));
+                crate::hold::hold_for(Duration::from_millis(20));
                 released.store(true, Ordering::SeqCst);
                 held.release();
             }

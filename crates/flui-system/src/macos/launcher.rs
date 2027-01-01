@@ -538,11 +538,15 @@ mod tests {
         );
 
         let (held, opened, held_before) = open_for_judging(&document).expect("document opens");
-        let ancestors_before = snapshot_ancestors(&document).expect("ancestors");
-        assert_eq!(
-            verify_opened_at_path(&held, opened, &held_before, &ancestors_before, &document),
-            Ok(())
-        );
+        // The folders above are shared with every process, and one that makes a temporary file
+        // between the two reads moves a stamp: then both are taken again.
+        let ancestors_before =
+            flui_testing::eventually("an untouched document", Duration::from_secs(10), || {
+                let before = snapshot_ancestors(&document).expect("ancestors");
+                verify_opened_at_path(&held, opened, &held_before, &before, &document)
+                    .is_ok()
+                    .then_some(before)
+            });
 
         // Adding a hard link mutates `nlink`/`ctime` even while `document` still names the inode.
         let hard = folder.path().join("hard.txt");
