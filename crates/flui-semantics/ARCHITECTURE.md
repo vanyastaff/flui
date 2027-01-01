@@ -974,11 +974,10 @@ parent (no role, label or text, or the `Generic` or `Presentation` role) takes i
 it, so no agent or OS automation locator selects it (the web mirror still writes `data-flui-id`).
 `read_wire` lists a `TreeDiagnostic::UnpublishedIdentifier` for each identifier and node it is
 lifted into, at most 4 nodes per identifier (a row template names its first rows) and 256 in all,
-and the deprecated `flui_testing::tester::TestError::UnpublishedIdentifier` (the scenario
-tester does not raise it yet) gives the form that is found (a role on
-the node, or the identifier on the control). The kit raises it when a locator matches nothing and
-names a lifted identifier: its own, or a scope's that no published node carries. It only explains
-a failure, so `to_be_gone` still passes on a lifted identifier. Past the cap a
+and `flui_testing::scenario::TestError::UnpublishedIdentifier` gives the form that is found (a
+role on the node, or the identifier on the control). The kit raises it when a locator matches
+nothing and names a lifted identifier: its own, or a scope's that no published node carries. It
+only explains a failure, so `matcher::gone()` still passes on a lifted identifier. Past the cap a
 lookup falls back to `NotFound`.
 
 **Why.** An identifier that annotated or split nodes would change the tree, and so what a screen

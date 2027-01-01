@@ -81,7 +81,7 @@ pub use flui_protocol::client::{Advanced, Connection, FRAME, VirtualClock};
 /// What a verb of [`Tester`] takes beside an element: where a swipe goes, and what typing does with
 /// the text a field holds.
 pub use flui_protocol::input::{Direction, TypeMode};
-pub use flui_protocol::inspect::{InspectLevel, InspectValue};
+pub use flui_protocol::inspect::{InspectLevel, InspectNode, InspectReading, InspectValue};
 /// What a [`Find`] is made of where no function of [`find`] says it.
 pub use flui_protocol::locator::{Locator, Pick, TextMatch};
 /// The motion preference [`Emulated::motion`] takes.

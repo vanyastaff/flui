@@ -485,3 +485,9 @@ impl Default for TestWindow {
         Self::new(WindowSpec::default())
     }
 }
+
+impl From<WindowSpec> for TestWindow {
+    fn from(spec: WindowSpec) -> Self {
+        Self::new(spec)
+    }
+}
