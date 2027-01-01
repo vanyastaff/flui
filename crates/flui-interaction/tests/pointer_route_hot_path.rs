@@ -1016,3 +1016,96 @@ fn metadata_is_one_value_with_its_clones() {
     assert!(!constant.ptr_eq(&HitMetadata::constant(&RIGHT)));
     assert!(!HitMetadata::constant(&First).ptr_eq(&HitMetadata::constant(&Second)));
 }
+
+#[test]
+fn ephemeral_hit_test_dispatch_allocates_no_heap_after_setup() {
+    use flui_interaction::pointer::HitTestResult;
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let deliveries = Rc::new(Cell::new(0_u32));
+    let event = make_move_event(Offset::ZERO, PointerKind::Mouse).expect("valid sample");
+
+    lane.enter(|| {
+        let mut result = HitTestResult::new();
+        for index in 0..4 {
+            let deliveries = Rc::clone(&deliveries);
+            let target = handle
+                .register_pointer(move |_| deliveries.set(deliveries.get() + 1))
+                .expect("register target");
+            result.add(HitTestEntry::new(RenderId::new(index + 1)).pointer_target(target));
+        }
+
+        // Warm once.
+        result.dispatch(&event);
+        assert_eq!(deliveries.get(), 4);
+
+        reset_allocations();
+        result.dispatch(&event);
+        assert_eq!(
+            allocations(),
+            0,
+            "ephemeral HitTestResult::dispatch with <= 8 pointer targets must allocate 0 heap blocks"
+        );
+        assert_eq!(deliveries.get(), 8);
+    });
+}
+
+#[test]
+fn hover_interleaved_flush_allocates_no_heap_after_setup() {
+    use flui_interaction::binding::GestureBinding;
+    use flui_interaction::ids::RegionId;
+    use flui_interaction::pointer::{HitTestResult, MouseRegionCallbacks, MouseTrackerAnnotation};
+
+    let lane = InteractionLane::try_new().expect("lane");
+    let handle = lane.dispatch_handle();
+    let binding = GestureBinding::new();
+    let pointer_hits = Rc::new(Cell::new(0_u32));
+    let hover_hits = Rc::new(Cell::new(0_u32));
+
+    let mut path = HitTestResult::new();
+    lane.enter(|| {
+        let p_cb = Rc::clone(&pointer_hits);
+        let p_target = handle
+            .register_pointer(move |_| p_cb.set(p_cb.get() + 1))
+            .expect("pointer target");
+        let h_cb = Rc::clone(&hover_hits);
+        let m_target = handle
+            .register_mouse_region(MouseRegionCallbacks {
+                on_hover: Some(Rc::new(move |_, _| h_cb.set(h_cb.get() + 1))),
+                ..MouseRegionCallbacks::default()
+            })
+            .expect("mouse target");
+        path.add(HitTestEntry::new(RenderId::new(1)).pointer_target(p_target));
+        path.add(
+            HitTestEntry::new(RenderId::new(2))
+                .mouse_annotation(MouseTrackerAnnotation::new(RegionId::new(1), m_target)),
+        );
+    });
+
+    let mut hover = make_move_event(Offset::new(10.0, 10.0), PointerKind::Mouse).expect("sample");
+    if let PointerEvent::Move(update) = &mut hover {
+        update.buttons = flui_platform::input::pointer::PointerButtons::NONE;
+    }
+
+    lane.enter(|| {
+        // Warm once (also enters the mouse region and warms MoveCoalescer map).
+        binding.handle_pointer_event(&hover, |_| path.clone());
+        binding.flush_pending_moves();
+        assert_eq!(pointer_hits.get(), 1);
+        assert_eq!(hover_hits.get(), 1);
+
+        // Queue a second hover move and measure ONLY flush_pending_moves (which runs
+        // dispatch_hover_interleaved).
+        binding.handle_pointer_event(&hover, |_| path.clone());
+        reset_allocations();
+        binding.flush_pending_moves();
+        assert_eq!(
+            allocations(),
+            0,
+            "dispatch_hover_interleaved via flush_pending_moves with <= 8 targets must allocate 0 heap blocks"
+        );
+        assert_eq!(pointer_hits.get(), 2);
+        assert_eq!(hover_hits.get(), 2);
+    });
+}
