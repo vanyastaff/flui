@@ -256,7 +256,7 @@ fn backdrop_frame_work(
     renderer: &crate::headless::HeadlessRenderer,
     filter: Option<flui_painting::paint::ImageFilter>,
 ) -> crate::device::encoder::GpuWork {
-    use flui_layer::{BackdropFilterLayer, Effect};
+    use flui_layer::{BackdropFilterLayer, EffectLayer};
     use flui_painting::paint::BlendMode;
 
     let mut owner = SceneOwner::new();
@@ -278,7 +278,7 @@ fn backdrop_frame_work(
         )));
         if let Some(filter) = filter {
             content.push_effect(
-                Effect::from(BackdropFilterLayer::new(
+                EffectLayer::from(BackdropFilterLayer::new(
                     filter,
                     BlendMode::SrcOver,
                     Rect::from_ltrb(20.0, 20.0, 60.0, 60.0),

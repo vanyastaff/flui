@@ -82,7 +82,7 @@ pub fn semantics(owner: &PipelineOwner) -> Option<String> {
 /// ```text
 /// frame
 ///   slot 1
-/// boundary 1 RenderView
+/// boundary 1 RenderRoot
 ///   Opacity  alpha=0.5  blend=SrcOver  offset=0,0
 ///     chunk 3
 ///       DrawCommand { transform: …, op: Rect { … }, payload: None }

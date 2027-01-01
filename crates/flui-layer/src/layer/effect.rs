@@ -1,4 +1,4 @@
-//! [`Effect`]: a layer a retained scene's content may open, which is every
+//! [`EffectLayer`]: a layer a retained scene's content may open, which is every
 //! layer but a picture. [`EffectReach`]: what it does with the ink inside it.
 
 use flui_foundation::geometry::Offset;
@@ -21,20 +21,20 @@ use super::{
 /// have to answer.
 ///
 /// ```rust
-/// use flui_layer::{Effect, Layer, OpacityLayer, PictureLayer};
+/// use flui_layer::{EffectLayer, Layer, OpacityLayer, PictureLayer};
 ///
-/// let opacity = Effect::from(OpacityLayer::new(0.5));
+/// let opacity = EffectLayer::from(OpacityLayer::new(0.5));
 /// assert_eq!(opacity.as_layer().kind_name(), "Opacity");
 ///
 /// let picture = Layer::from(PictureLayer::default());
-/// assert!(Effect::try_from(picture).is_err());
+/// assert!(EffectLayer::try_from(picture).is_err());
 /// ```
 #[derive(Debug, Clone)]
-pub struct Effect(Layer);
+pub struct EffectLayer(Layer);
 
-const _: () = assert!(std::mem::size_of::<Effect>() <= 64);
+const _: () = assert!(std::mem::size_of::<EffectLayer>() <= 64);
 
-impl Effect {
+impl EffectLayer {
     /// The layer it opens.
     #[must_use]
     pub fn as_layer(&self) -> &Layer {
@@ -164,14 +164,14 @@ fn places_its_input(filter: &ImageFilter) -> bool {
     }
 }
 
-impl From<Effect> for Layer {
-    fn from(effect: Effect) -> Self {
+impl From<EffectLayer> for Layer {
+    fn from(effect: EffectLayer) -> Self {
         effect.0
     }
 }
 
 /// A picture is no effect: the error hands it back.
-impl TryFrom<Layer> for Effect {
+impl TryFrom<Layer> for EffectLayer {
     type Error = PictureLayer;
 
     fn try_from(layer: Layer) -> Result<Self, Self::Error> {
@@ -204,7 +204,7 @@ impl TryFrom<Layer> for Effect {
 macro_rules! effect_from_impls {
     ($($ty:ty),* $(,)?) => {
         $(
-            impl From<$ty> for Effect {
+            impl From<$ty> for EffectLayer {
                 fn from(layer: $ty) -> Self {
                     Self(Layer::from(layer))
                 }

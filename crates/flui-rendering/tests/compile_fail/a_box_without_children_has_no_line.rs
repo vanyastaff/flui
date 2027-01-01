@@ -2,7 +2,9 @@
 
 use flui_foundation::geometry::Size;
 use flui_foundation::inspect::Inspect;
-use flui_rendering::layout::{BoxLayout, Cx, Hooks, Line, Mounted, Render, RenderConfig, Room};
+use flui_rendering::layout::{
+    BoxLayout, Hooks, LayoutContext, Line, Mounted, Render, RenderConfig, Room,
+};
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::{RenderObject, RenderResult};
 
@@ -15,7 +17,7 @@ impl Render for Ruled {
 }
 
 impl BoxLayout for Ruled {
-    fn layout(&self, room: Room, (): (), _: &mut Cx<'_, Self>) -> RenderResult<Size> {
+    fn layout(&self, room: Room, (): (), _: &mut LayoutContext<'_, Self>) -> RenderResult<Size> {
         Ok(room.fill(Size::ZERO))
     }
 }

@@ -7,9 +7,9 @@ use flui_foundation::geometry::{Corners, Edges, Matrix4, Rect, Size};
 use flui_foundation::{IdMint, PopupId, RenderId};
 use flui_layer::{
     BoundaryContent, Chunk, ClipMotion, ClipRRectLayer, ClipRectLayer, ClipTrack, ContentBuilder,
-    CubicBezier, CubicBezierTrack, DamageRegion, Effect, FollowerLayer, LayerLink, LeaderLayer,
-    MotionTrack, OverPopupsLayer, PopupLayer, SceneBackground, SceneNodeId, SceneOp, SceneOwner,
-    SceneWriter, TrackTime, TransformLayer, TransformTrack,
+    CubicBezier, CubicBezierTrack, DamageRegion, EffectLayer, FollowerLayer, LayerLink,
+    LeaderLayer, MotionTrack, OverPopupsLayer, PopupLayer, SceneBackground, SceneNodeId, SceneOp,
+    SceneOwner, SceneWriter, TrackTime, TransformLayer, TransformTrack,
 };
 use flui_painting::Canvas;
 use flui_painting::paint::{Clip, FilterQuality, TextureId};
@@ -23,7 +23,7 @@ fn recorded(writer: &mut SceneWriter<'_>) -> Arc<Chunk> {
     chunk(1, writer.next_content_version().expect("a version"), AREA)
 }
 
-fn popup_layer(popup: PopupId, width: f64) -> Effect {
+fn popup_layer(popup: PopupId, width: f64) -> EffectLayer {
     PopupLayer::new(popup, Rect::from_xywh(0.0, 0.0, width, 10.0)).into()
 }
 
@@ -35,7 +35,7 @@ fn two_popups() -> (PopupId, PopupId) {
 
 fn under(
     content: &mut ContentBuilder,
-    effect: impl Into<Effect>,
+    effect: impl Into<EffectLayer>,
     fill: impl FnOnce(&mut ContentBuilder),
 ) {
     content.push_effect(effect, RenderId::new(2), 0);
@@ -345,7 +345,7 @@ fn a_page_follows_what_moves_it_from_the_window() {
             .expect("a curve track")
             .into()
     };
-    let slides = Effect::from(TransformLayer::tracked(
+    let slides = EffectLayer::from(TransformLayer::tracked(
         Matrix4::IDENTITY,
         TransformTrack::translation(slide(), slide()),
     ));
@@ -353,7 +353,7 @@ fn a_page_follows_what_moves_it_from_the_window() {
         AREA,
         ClipMotion::new(Edges::all(slide()), Corners::all(slide())),
     );
-    let rounds = Effect::from(ClipRRectLayer::new(corners, Clip::AntiAlias));
+    let rounds = EffectLayer::from(ClipRRectLayer::new(corners, Clip::AntiAlias));
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();
@@ -364,7 +364,7 @@ fn a_page_follows_what_moves_it_from_the_window() {
     writer.push(publish(leader, leading.finish()));
     let recording = recorded(&mut writer);
     // Where the track is: in the window, on the menu's page, on the submenu's, or nowhere.
-    let content = |follows: bool, tracked: &Effect, track: [bool; 3]| {
+    let content = |follows: bool, tracked: &EffectLayer, track: [bool; 3]| {
         let mut content = BoundaryContent::builder();
         content.slot(leader);
         let [window, on_menu, on_submenu] = track;

@@ -1,4 +1,4 @@
-//! RenderView - the root of the render tree.
+//! RenderRoot - the root of the render tree.
 
 use flui_foundation::Variable;
 use flui_foundation::geometry::{Matrix4, Offset, Size};
@@ -20,9 +20,9 @@ use crate::traits::HitTestOutcome;
 /// claims no hit of its own. It is a repaint and a relayout boundary.
 #[derive(Debug, Default)]
 #[non_exhaustive]
-pub struct RenderView;
+pub struct RenderRoot;
 
-impl RenderView {
+impl RenderRoot {
     /// Creates the root render object.
     #[must_use]
     pub fn new() -> Self {
@@ -30,15 +30,15 @@ impl RenderView {
     }
 }
 
-impl Inspect for RenderView {
+impl Inspect for RenderRoot {
     fn kind(&self) -> &'static str {
-        "RenderView"
+        "RenderRoot"
     }
 
     fn inspect(&self, _out: &mut Fields<'_>) {}
 }
 
-impl RenderObject<BoxProtocol> for RenderView {
+impl RenderObject<BoxProtocol> for RenderRoot {
     fn perform_layout_raw(
         &mut self,
         ctx: &mut <BoxProtocol as Protocol>::ErasedLayoutContext<'_>,
@@ -53,7 +53,7 @@ impl RenderObject<BoxProtocol> for RenderView {
             // geometry and paint bound. A typed error keeps the failure
             // diagnosable in release builds.
             tracing::error!(?constraints, "root constraints must be bounded");
-            return Err(RenderError::unbounded_constraint("RenderView"));
+            return Err(RenderError::unbounded_constraint("RenderRoot"));
         }
         let child_constraints = BoxConstraints::tight(size);
         for i in 0..layout_ctx.child_count() {

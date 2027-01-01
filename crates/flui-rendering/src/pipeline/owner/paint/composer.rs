@@ -8,8 +8,8 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::Offset;
 use flui_foundation::panic::drop_contained;
 use flui_layer::{
-    BoundaryContent, ContentBuilder, ContentMark, Effect, Entry, EntryIndex, Lineage, Placement,
-    SceneNodeId, SceneOp, SceneWriter,
+    BoundaryContent, ContentBuilder, ContentMark, EffectLayer, Entry, EntryIndex, Lineage,
+    Placement, SceneNodeId, SceneOp, SceneWriter,
 };
 use flui_painting::DisplayList;
 use rustc_hash::FxHashSet;
@@ -961,7 +961,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
     }
 
     /// Pushes `layer`, an effect `owner` painted, and opens it.
-    pub(super) fn push_layer(&mut self, owner: RenderId, layer: Effect) -> EntryIndex {
+    pub(super) fn push_layer(&mut self, owner: RenderId, layer: EffectLayer) -> EntryIndex {
         self.seal_picture();
         let build = self
             .work

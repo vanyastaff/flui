@@ -62,8 +62,8 @@ pub use crate::frame::protocol::RasterCounters;
 pub use backend::RasterBackend;
 pub(crate) use command::GpuFrameTime;
 pub use command::{
-    ExecutorFailure, ExecutorHealth, FontReset, FrameOutcome, FrameStatus, LIFECYCLE_CAPACITY,
-    LateFrameFault, PresentOutcome, RasterCommand, RasterSendError, RedrawOwed, SendOutcome,
+    ExecutorFailure, ExecutorHealth, FontReset, FrameStatus, LIFECYCLE_CAPACITY, LateFrameFault,
+    PresentOutcome, RasterCommand, RasterOutcome, RasterSendError, RedrawOwed, SendOutcome,
     SlotChange, SlotConfig, SlotTarget, SlotVisibility, WEDGED_AFTER,
 };
 pub use inbox::{SlotFailure, SlotPhase, SlotStatus};

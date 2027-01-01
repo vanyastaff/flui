@@ -4,7 +4,7 @@
 //! what no such update changes: the class of the widest, and the step of a filter's reach. A
 //! patch that would change either is refused, and the boundary is painted.
 
-use flui_layer::{Effect, EffectReach};
+use flui_layer::{EffectLayer, EffectReach};
 use flui_painting::paint::ReachStep;
 
 use super::reach::Cull;
@@ -24,7 +24,7 @@ pub(super) enum OwnReach {
 
 impl OwnReach {
     /// Of the layers a node's own effects are drawn as.
-    pub(super) fn of(layers: &[Effect]) -> Self {
+    pub(super) fn of(layers: &[EffectLayer]) -> Self {
         layers.iter().fold(Self::Ink, |widest, layer| {
             widest.widened(match layer.as_layer().effect_reach() {
                 EffectReach::Ink => Self::Ink,

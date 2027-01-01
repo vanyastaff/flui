@@ -3,11 +3,11 @@
 //! A [`Ctm`] holds the matrix a draw is mapped by and its [`Grid`], the frame content edges
 //! fit in. The two change together: [`Ctm::concat`] is the only writer of either, so no
 //! caller can move the matrix and leave the grid behind. The grid is derived from the motion
-//! each matrix states ([`Motion`]): a matrix at rest is part of the rest frame, and a moving
-//! translation is carried in whole device pixels, so the number an edge fits from has the same
-//! bits in every frame of the motion.
+//! each matrix states ([`TransformMotion`]): a matrix at rest is part of the rest frame, and a
+//! moving translation is carried in whole device pixels, so the number an edge fits from has the
+//! same bits in every frame of the motion.
 
-use flui_layer::Motion;
+use flui_layer::TransformMotion;
 
 use crate::record::pixel_shift::split_translation;
 
@@ -183,13 +183,13 @@ impl Ctm {
     /// - moving, any other matrix turns the grid off and is drawn as it is.
     ///
     /// Under an `Off` grid every matrix is drawn as it is.
-    pub(crate) fn concat(&mut self, matrix: &glam::DMat4, motion: Motion) {
+    pub(crate) fn concat(&mut self, matrix: &glam::DMat4, motion: TransformMotion) {
         let Grid::Direct { rest, carry } = self.grid else {
             self.draw *= *matrix;
             return;
         };
         match motion {
-            Motion::AtRest => {
+            TransformMotion::AtRest => {
                 self.draw *= *matrix;
                 self.grid = match ScaleOffset::of(matrix) {
                     Some(inner) => Grid::Direct {
@@ -199,7 +199,7 @@ impl Ctm {
                     None => Grid::Off,
                 };
             }
-            Motion::Moving => {
+            TransformMotion::Moving => {
                 if let Some(translation) = ScaleOffset::translation_of(matrix) {
                     let step = [
                         fit(rest.scale[0] * translation[0]),
@@ -300,7 +300,7 @@ impl Ctm {
 
 #[cfg(test)]
 mod tests {
-    use super::{Ctm, GridKind, Motion, ON_THE_LATTICE, PixelFrame, TIE_REACH, fit};
+    use super::{Ctm, GridKind, ON_THE_LATTICE, PixelFrame, TIE_REACH, TransformMotion, fit};
 
     fn translation(x: f64, y: f64) -> glam::DMat4 {
         glam::DMat4::from_translation(glam::dvec3(x, y, 0.0))
@@ -321,8 +321,8 @@ mod tests {
     fn a_grid_follows_the_rest_frame() {
         // At rest, a translation plus a positive scale under Direct: `rest ∘ m`, carry kept.
         let mut ctm = Ctm::IDENTITY;
-        ctm.concat(&scale(1.5, 1.5), Motion::AtRest);
-        ctm.concat(&translation(2.25, 0.5), Motion::AtRest);
+        ctm.concat(&scale(1.5, 1.5), TransformMotion::AtRest);
+        ctm.concat(&translation(2.25, 0.5), TransformMotion::AtRest);
         let placed = frame(&ctm);
         assert_eq!(
             placed.scale(),
@@ -344,7 +344,7 @@ mod tests {
         let mut rotated = ctm;
         rotated.concat(
             &glam::DMat4::from_rotation_z(std::f64::consts::FRAC_PI_4),
-            Motion::AtRest,
+            TransformMotion::AtRest,
         );
         assert_eq!(
             rotated.grid_kind(),
@@ -352,7 +352,7 @@ mod tests {
             "at rest: a rotation turns it off"
         );
         let mut reflected = ctm;
-        reflected.concat(&scale(-1.0, 1.0), Motion::AtRest);
+        reflected.concat(&scale(-1.0, 1.0), TransformMotion::AtRest);
         assert_eq!(
             reflected.grid_kind(),
             GridKind::Off,
@@ -361,14 +361,14 @@ mod tests {
         let mut projected = ctm;
         let mut perspective = glam::DMat4::IDENTITY;
         perspective.x_axis.w = 0.001;
-        projected.concat(&perspective, Motion::AtRest);
+        projected.concat(&perspective, TransformMotion::AtRest);
         assert_eq!(
             projected.grid_kind(),
             GridKind::Off,
             "at rest: a projection"
         );
         let mut not_finite = ctm;
-        not_finite.concat(&translation(f64::NAN, 0.0), Motion::AtRest);
+        not_finite.concat(&translation(f64::NAN, 0.0), TransformMotion::AtRest);
         assert_eq!(
             not_finite.grid_kind(),
             GridKind::Off,
@@ -378,7 +378,7 @@ mod tests {
         // Moving, a pure translation under Direct: rest kept, carry plus fit(scale × t), which
         // the drawing matrix takes in place of the fractional translation.
         let mut moving = ctm;
-        moving.concat(&translation(0.4, -1.1), Motion::Moving);
+        moving.concat(&translation(0.4, -1.1), TransformMotion::Moving);
         let carried = frame(&moving);
         assert_eq!(
             carried.fraction(),
@@ -404,7 +404,7 @@ mod tests {
 
         // At rest under a carry: `rest ∘ m`, the carry kept.
         let mut inside = moving;
-        inside.concat(&translation(1.0, 0.0), Motion::AtRest);
+        inside.concat(&translation(1.0, 0.0), TransformMotion::AtRest);
         assert_eq!(frame(&inside).whole(), [5.0, -2.0], "at rest under a carry");
         assert_eq!(
             frame(&inside).fraction(),
@@ -414,7 +414,7 @@ mod tests {
 
         // Moving, any other matrix under Direct: Off until `Carried` is built, drawn as it is.
         let mut moving_scale = ctm;
-        moving_scale.concat(&scale(1.1, 1.1), Motion::Moving);
+        moving_scale.concat(&scale(1.1, 1.1), TransformMotion::Moving);
         assert_eq!(
             moving_scale.grid_kind(),
             GridKind::Off,
@@ -424,14 +424,14 @@ mod tests {
 
         // Under Off: every push stays Off, and a moving translation is the matrix as it is.
         let mut off = rotated;
-        off.concat(&translation(0.4, 0.0), Motion::Moving);
+        off.concat(&translation(0.4, 0.0), TransformMotion::Moving);
         assert_eq!(
             off.grid_kind(),
             GridKind::Off,
             "under Off: a moving translation"
         );
         assert_eq!(*off.draw(), *rotated.draw() * translation(0.4, 0.0));
-        off.concat(&translation(1.0, 0.0), Motion::AtRest);
+        off.concat(&translation(1.0, 0.0), TransformMotion::AtRest);
         assert_eq!(
             off.grid_kind(),
             GridKind::Off,
@@ -441,7 +441,7 @@ mod tests {
         // A save keeps the whole value and a restore brings it back.
         let saved = ctm;
         let mut scoped = ctm;
-        scoped.concat(&translation(7.7, 0.0), Motion::Moving);
+        scoped.concat(&translation(7.7, 0.0), TransformMotion::Moving);
         scoped = saved;
         assert_eq!(
             frame(&scoped),
@@ -464,8 +464,11 @@ mod tests {
         for far in [ON_THE_LATTICE, -1e30, f64::MAX] {
             for angle in [0.0, 0.5] {
                 let mut ctm = Ctm::IDENTITY;
-                ctm.concat(&glam::DMat4::from_rotation_z(angle), Motion::AtRest);
-                ctm.concat(&translation(far, 0.0), Motion::AtRest);
+                ctm.concat(
+                    &glam::DMat4::from_rotation_z(angle),
+                    TransformMotion::AtRest,
+                );
+                ctm.concat(&translation(far, 0.0), TransformMotion::AtRest);
                 let placed = ctm.draw().w_axis.x;
                 assert!(placed.is_finite(), "{far}: a finite place to settle");
                 assert_eq!(
@@ -484,9 +487,9 @@ mod tests {
         for edge in [100.498, 40.4979, 33.4977, 12.5, 7.3] {
             for ratio in [1.0, 1.25, 2.625] {
                 let mut above = Ctm::IDENTITY;
-                above.concat(&scale(ratio, ratio), Motion::AtRest);
+                above.concat(&scale(ratio, ratio), TransformMotion::AtRest);
                 let mut below = above;
-                below.concat(&translation(0.0, edge / ratio), Motion::AtRest);
+                below.concat(&translation(0.0, edge / ratio), TransformMotion::AtRest);
                 assert_eq!(
                     frame(&above.settled()).fit(1, edge / ratio),
                     frame(&below.settled()).fit(1, 0.0),

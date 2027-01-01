@@ -8,7 +8,7 @@ use flui_foundation::geometry::Offset;
 use flui_objects::RenderTransform;
 use flui_painting::{Alignment, AlignmentGeometry};
 use flui_rendering::protocol::BoxProtocol;
-use flui_rendering::traits::Motion;
+use flui_rendering::traits::TransformMotion;
 use flui_view::{Child, ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 use crate::Directionality;
@@ -33,7 +33,7 @@ pub struct Transform {
     alignment: Option<AlignmentGeometry>,
     origin: Option<Offset>,
     transform_hit_tests: bool,
-    motion: Motion,
+    motion: TransformMotion,
     child: Child,
     site: CreationSite,
 }
@@ -47,7 +47,7 @@ impl Transform {
             alignment: None,
             origin: None,
             transform_hit_tests: true,
-            motion: Motion::AtRest,
+            motion: TransformMotion::AtRest,
             child: Child::empty(),
             site: CreationSite::here(),
         }
@@ -94,15 +94,15 @@ impl Transform {
         self
     }
 
-    /// States whether a run or a gesture is changing the matrix; [`Motion::AtRest`] by default
-    /// (ADR-0425 §2).
+    /// States whether a run or a gesture is changing the matrix; [`TransformMotion::AtRest`] by
+    /// default (ADR-0425 §2).
     ///
     /// A widget rebuilt per tick of an animation states
-    /// `Motion::when(animation.is_animating())` from the animation its builder listens to, so the
-    /// frame after the run ends reads at rest. A moving translation is carried as a layer, which
-    /// each later frame patches instead of repainting the subtree.
+    /// `TransformMotion::when(animation.is_animating())` from the animation its builder listens to,
+    /// so the frame after the run ends reads at rest. A moving translation is carried as a layer,
+    /// which each later frame patches instead of repainting the subtree.
     #[must_use]
-    pub const fn motion(mut self, motion: Motion) -> Self {
+    pub const fn motion(mut self, motion: TransformMotion) -> Self {
         self.motion = motion;
         self
     }

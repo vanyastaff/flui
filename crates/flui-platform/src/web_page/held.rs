@@ -10,7 +10,7 @@ use flui_foundation::{ChangeNotifier, MonotonicClock, Subscription, SystemClock}
 
 use super::engine::{EngineEnd, EnginePage, NavigationEnd, PageStep, WebPageEngine};
 use super::rules::{
-    GoingBy, GoingTo, MayGo, NavigationId, PageTarget, Passage, Verdict, WebPageRules,
+    GoingBy, GoingTo, NavigationDecision, NavigationId, PageTarget, Passage, Verdict, WebPageRules,
 };
 use super::state::{
     Inbox, Loading, PageEngine, PageFacts, PageMessage, PageState, Refusals, Shown,
@@ -795,18 +795,25 @@ impl Core {
         self.owe_a_turn();
     }
 
-    pub(super) fn may_go(self: &Rc<Self>, serial: u64, to: GoingTo<'_>, by: GoingBy) -> MayGo {
+    pub(super) fn may_go(
+        self: &Rc<Self>,
+        serial: u64,
+        to: GoingTo<'_>,
+        by: GoingBy,
+    ) -> NavigationDecision {
         let now = (self.browser.as_ref()).map(|_| self.pages.clock.now());
         {
             let mut state = self.state.borrow_mut();
             if !state.is_of(serial) {
-                return MayGo::Stay;
+                return NavigationDecision::Stay;
             }
             let verdict = state.passage.ask(to, by, now);
             // What becomes of the navigation the engine is on, which it will say did not come.
             let loading = match verdict {
-                Verdict::Go(navigation, channel) => return MayGo::Go(navigation, channel),
-                Verdict::GivenUp | Verdict::StaysAsItIs => return MayGo::Stay,
+                Verdict::Go(navigation, channel) => {
+                    return NavigationDecision::Go(navigation, channel);
+                }
+                Verdict::GivenUp | Verdict::StaysAsItIs => return NavigationDecision::Stay,
                 Verdict::Elsewhere(address) => {
                     state.elsewhere = Some(address);
                     Loading::Idle
@@ -832,7 +839,7 @@ impl Core {
             state.has_changed = true;
         }
         self.owe_a_turn();
-        MayGo::Stay
+        NavigationDecision::Stay
     }
 
     pub(super) fn began(self: &Rc<Self>, serial: u64, navigation: NavigationId) {

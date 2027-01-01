@@ -33,11 +33,13 @@ pub use flui_macros::RenderConfig;
 /// written type: under an alias such a field does not compile, for want of a `PartialEq`.
 ///
 /// `#[remembers(M)]` on the struct names the [`Memory`](super::Memory) its node keeps from frame to frame,
-/// which a layout reads and answers through its [`Cx`](super::Cx). That of a part is not kept.
+/// which a layout reads and answers through its [`LayoutContext`](super::LayoutContext). That of a
+/// part is not kept.
 ///
 /// `#[keeps(G)]` on the struct names what a layout leaves for the hooks beside where the children lie:
-/// the edges of rows it draws lines along. The body gives it to [`Cx::keep`](super::Cx::keep), and a
-/// hook reads it by [`Shown::kept`](super::Shown::kept). That of a part is not kept either.
+/// the edges of rows it draws lines along. The body gives it to
+/// [`LayoutContext::keep`](super::LayoutContext::keep), and a hook reads it by
+/// [`Shown::kept`](super::Shown::kept). That of a part is not kept either.
 ///
 /// A part listens and reads its animations as a whole does, and its [`Render`](super::Render), if it
 /// has one, is not asked: the hooks of the whole say what of the part they use.

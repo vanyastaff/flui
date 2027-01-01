@@ -692,11 +692,11 @@ fn rejected_shrink_wrapping_viewport_text_preserves_metrics() {
 
 #[test]
 fn rejected_root_text_preserves_the_published_view_size() {
-    use flui_rendering::view::RenderView;
+    use flui_rendering::view::RenderRoot;
 
     let (mut owner, labels) = mount(
         &ui_runtime_text(),
-        box_node(RenderView::new()).child(paragraph("measured")),
+        box_node(RenderRoot::new()).child(paragraph("measured")),
     );
     let root = owner.root_id().expect("mounted view");
     let paragraph = labels.get("paragraph").expect("labelled paragraph");

@@ -9,7 +9,7 @@ use flui_platform::input::capabilities::InputCapabilities;
 use flui_platform::native_view::NativeViewEvent;
 use flui_platform::popup::{PopupDismissal, PopupEvent};
 use flui_platform::{
-    Availability, CloseDecision, DispatchEventResult, EventTime, FrameOutcome, FrameRequest,
+    Availability, CloseDecision, DispatchEventResult, EventTime, FrameRequest, FrameRequestOutcome,
     ImeEvent, PlatformInput, SurfaceChange, WindowHandler,
 };
 
@@ -78,7 +78,7 @@ fn state_frame_and_surface_wait_for_their_routes() {
     routes.state_changed();
     assert_eq!(
         routes.frame_requested(FrameRequest::new(EventTime::from_nanos(1))),
-        FrameOutcome::Declined
+        FrameRequestOutcome::Declined
     );
     routes.frame_requested(FrameRequest::new(EventTime::from_nanos(2)));
     routes.surface_changed(SurfaceChange::Release);
@@ -91,7 +91,7 @@ fn state_frame_and_surface_wait_for_their_routes() {
 
     let frames = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&frames);
-    let answer = Rc::new(Cell::new(FrameOutcome::Produced));
+    let answer = Rc::new(Cell::new(FrameRequestOutcome::Produced));
     let answering = Rc::clone(&answer);
     routes.route_frame_requested(move |request| {
         log.borrow_mut().push(request.vsync);
@@ -105,9 +105,9 @@ fn state_frame_and_surface_wait_for_their_routes() {
     // A routed request is answered by its route: a route that ran no frame
     // says so, and the window does not answer `Produced` in its place.
     for outcome in [
-        FrameOutcome::Produced,
-        FrameOutcome::Declined,
-        FrameOutcome::Failed,
+        FrameRequestOutcome::Produced,
+        FrameRequestOutcome::Declined,
+        FrameRequestOutcome::Failed,
     ] {
         answer.set(outcome);
         assert_eq!(
@@ -227,7 +227,7 @@ fn a_failed_frame_is_answered_and_not_terminal() {
     routes.route_frame_requested(|_| panic!("the frame fails"));
     assert_eq!(
         routes.frame_requested(FrameRequest::new(EventTime::from_nanos(1))),
-        FrameOutcome::Failed
+        FrameRequestOutcome::Failed
     );
     assert!(
         super::super::terminal::take_terminal().is_none(),
@@ -667,7 +667,7 @@ fn a_failed_frame_is_answered_when_its_diagnostic_panics() {
         tracing::subscriber::with_default(PanicsOnEvent(std::sync::Arc::clone(&events)), || {
             routes.frame_requested(FrameRequest::new(EventTime::from_nanos(1)))
         });
-    assert_eq!(answer, FrameOutcome::Failed);
+    assert_eq!(answer, FrameRequestOutcome::Failed);
     assert_eq!(
         events.load(std::sync::atomic::Ordering::SeqCst),
         1,
@@ -783,14 +783,14 @@ fn reentrant_input_state_surface_and_frame_drain_before_returning() {
         if is_first {
             assert_eq!(
                 routes_for_frame.frame_requested(FrameRequest::new(EventTime::from_nanos(20))),
-                FrameOutcome::Declined
+                FrameRequestOutcome::Declined
             );
         }
-        FrameOutcome::Produced
+        FrameRequestOutcome::Produced
     });
     assert_eq!(
         routes.frame_requested(FrameRequest::new(EventTime::from_nanos(10))),
-        FrameOutcome::Produced
+        FrameRequestOutcome::Produced
     );
     assert_eq!(
         *frames.borrow(),

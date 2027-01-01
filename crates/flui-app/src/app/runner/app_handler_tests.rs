@@ -608,7 +608,10 @@ mod handler_containment {
                 let outcome = handler.frame_requested(flui_platform::FrameRequest::new(
                     flui_platform::EventTime::from_nanos(1),
                 ));
-                assert!(matches!(outcome, flui_platform::FrameOutcome::Failed));
+                assert!(matches!(
+                    outcome,
+                    flui_platform::FrameRequestOutcome::Failed
+                ));
             },
             || {
                 assert!(

@@ -317,7 +317,7 @@ fn the_placement_is_of_the_presented_frame() {
 /// src/painter/native_views.rs
 /// -                ctm.concat(&glam::DMat4::from_cols_array(&map.m), motion);
 /// +                let _ = motion;
-/// +                ctm.concat(&glam::DMat4::from_cols_array(&map.m), Motion::AtRest);
+/// +                ctm.concat(&glam::DMat4::from_cols_array(&map.m), TransformMotion::AtRest);
 /// ```
 #[test]
 fn the_placement_is_on_the_pixels_of_the_hole() {

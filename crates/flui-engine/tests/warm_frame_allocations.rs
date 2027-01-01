@@ -210,7 +210,7 @@ fn warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing() {
     use flui_foundation::geometry::{Matrix4, Rect};
     use flui_foundation::{RenderId, SurfaceGeneration};
     use flui_layer::{
-        ClipRectLayer, Effect, OpacityLayer, SceneOp, SceneOwner, SurfaceKey, TransformLayer,
+        ClipRectLayer, EffectLayer, OpacityLayer, SceneOp, SceneOwner, SurfaceKey, TransformLayer,
     };
     use flui_painting::{
         Canvas, DisplayList,
@@ -301,16 +301,20 @@ fn warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing() {
             let mut writer = owner.writer();
             let mut builder = writer.content_builder();
             builder.push_effect(
-                Effect::from(ClipRectLayer::new(
+                EffectLayer::from(ClipRectLayer::new(
                     Rect::from_xywh(0.0, 0.0, 400.0, 400.0),
                     Clip::HardEdge,
                 )),
                 RenderId::new(10),
                 0,
             );
-            builder.push_effect(Effect::from(OpacityLayer::new(0.95)), RenderId::new(11), 0);
             builder.push_effect(
-                Effect::from(TransformLayer::at_rest(Matrix4::translation(4.0, 4.0, 0.0))),
+                EffectLayer::from(OpacityLayer::new(0.95)),
+                RenderId::new(11),
+                0,
+            );
+            builder.push_effect(
+                EffectLayer::from(TransformLayer::at_rest(Matrix4::translation(4.0, 4.0, 0.0))),
                 RenderId::new(12),
                 0,
             );
@@ -580,7 +584,7 @@ fn a_track_tick_allocates_nothing() {
 
     use flui_engine::{
         RasterExecutor,
-        executor::{FrameOutcome, RasterCommand, SendOutcome, SlotConfig, SlotTarget},
+        executor::{RasterCommand, RasterOutcome, SendOutcome, SlotConfig, SlotTarget},
         testing::ScriptedSlots,
     };
     use flui_foundation::{
@@ -641,7 +645,7 @@ fn a_track_tick_allocates_nothing() {
         .send(RasterCommand::Frame { slot, snapshot })
         .expect("the frame is accepted");
     let _ = executor.step();
-    let mut settled: Vec<FrameOutcome> = Vec::new();
+    let mut settled: Vec<RasterOutcome> = Vec::new();
     assert_eq!(sender.drain_outcomes(slot, &mut settled), 1);
     backend.reserve_renders(TICKS + 8);
     // One tick outside the count, so anything a first tick sets up is set up.

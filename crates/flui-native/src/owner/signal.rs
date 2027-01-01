@@ -18,8 +18,8 @@ pub(crate) type WindowWake = Arc<dyn Fn() + Send + Sync>;
 use super::call_point::{Called, HandlerSlot, call, retire};
 use super::panic_boundary::contain_owner_callback;
 use crate::{
-    HostWindow, OpenWindowError, OpenedWindow, PendingWindow, PlatformError, ProxySendError,
-    WindowRequest, platform::Platform,
+    HostWindow, MainWindowReceipt, OpenWindowError, OpenedWindow, PendingWindow, PlatformError,
+    ProxySendError, platform::Platform,
 };
 use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{
@@ -292,7 +292,7 @@ type OpenWindowResult = Result<OpenedWindow, OpenWindowError>;
 /// [`PendingWindow`] waits on. Dropped unresolved, the slot answers
 /// [`OpenWindowError::OwnerGone`].
 struct QueuedOpen {
-    request: WindowRequest,
+    request: MainWindowReceipt,
     slot: ClaimSlot<OpenWindowResult>,
 }
 
@@ -409,8 +409,8 @@ impl OwnerSignal {
     )]
     fn enqueue_open(
         &self,
-        request: WindowRequest,
-    ) -> Result<PendingWindow, ProxySendError<WindowRequest>> {
+        request: MainWindowReceipt,
+    ) -> Result<PendingWindow, ProxySendError<MainWindowReceipt>> {
         if !self.state.lock().opens_windows {
             return Err(ProxySendError::Unsupported { rejected: request });
         }
@@ -825,7 +825,7 @@ impl Drop for RegisteredOwnerWake {
 fn open_requested_in(
     slot: &OwnerTurnSlot,
     platform: &dyn Platform,
-    request: WindowRequest,
+    request: MainWindowReceipt,
 ) -> OpenWindowResult {
     let owner_id = slot.owner_id()?;
     let (options, handler) = request.build_on_owner()?;
@@ -998,8 +998,8 @@ impl SignalTransport {
 impl super::ProxyTransport for SignalTransport {
     fn open_window(
         &self,
-        request: WindowRequest,
-    ) -> Result<PendingWindow, ProxySendError<WindowRequest>> {
+        request: MainWindowReceipt,
+    ) -> Result<PendingWindow, ProxySendError<MainWindowReceipt>> {
         match self.signal.upgrade() {
             Some(signal) => signal.enqueue_open(request),
             None => Err(ProxySendError::OwnerGone { rejected: request }),

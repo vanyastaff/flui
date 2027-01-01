@@ -16,8 +16,8 @@ use flui_platform::native_view::{
     FocusSide, NativeViewError, NativeViewEvents, NativeViewMounting,
 };
 use flui_platform::web_page::{
-    EngineEnd, EnginePage, GoingBy, GoingTo, MayGo, NavigationEnd, NavigationId, PageFacts,
-    PageMessage, PageStep, PageTarget, WebPageEngine,
+    EngineEnd, EnginePage, GoingBy, GoingTo, NavigationDecision, NavigationEnd, NavigationId,
+    PageFacts, PageMessage, PageStep, PageTarget, WebPageEngine,
 };
 use js_sys::{Array, Function, JsString, Object, Reflect};
 use wasm_bindgen::closure::Closure;
@@ -88,7 +88,7 @@ impl Page {
             PageTarget::Text(_) => GoingTo::Text,
             _ => return,
         };
-        let MayGo::Go(navigation, _) = self.end.may_go(asked, GoingBy::Other) else {
+        let NavigationDecision::Go(navigation, _) = self.end.may_go(asked, GoingBy::Other) else {
             return;
         };
         self.end.began(navigation);

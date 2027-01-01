@@ -18,7 +18,8 @@
 //! [`RenderSliver`](crate::traits::RenderSliver).
 //!
 //! A box whose layout depends on the frames before it, or starts a motion, names what it remembers with
-//! `#[remembers(..)]` and leaves both in the [`Cx`] of its body, for the end of the layout ([`Decides`]).
+//! `#[remembers(..)]` and leaves both in the [`LayoutContext`] of its body, for the end of the
+//! layout ([`Decides`]).
 //!
 //! ```
 //! use flui_foundation::geometry::Size;
@@ -73,7 +74,7 @@ pub use config::RenderConfig;
 pub use hit::{Hit, Targets};
 pub use hooks::{Boundary, Hooks, Line, Runs};
 pub(crate) use memory::Rerun;
-pub use memory::{Cx, Decides, Gathers, Memory, Verdict};
+pub use memory::{Decides, Gathers, LayoutContext, Memory, Verdict};
 #[doc(hidden)]
 pub use memory::{DueDraft, Leaves, Recall, Remembered, Settled};
 pub use mounted::{Mounted, Render};

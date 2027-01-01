@@ -3,7 +3,7 @@
 use flui_foundation::geometry::Size;
 use flui_foundation::inspect::Inspect;
 use flui_rendering::RenderResult;
-use flui_rendering::layout::{BoxLayout, Cx, KidsOf, One, Render, RenderConfig, Room};
+use flui_rendering::layout::{BoxLayout, KidsOf, LayoutContext, One, Render, RenderConfig, Room};
 use flui_rendering::protocol::BoxProtocol;
 
 #[derive(RenderConfig, Inspect)]
@@ -14,7 +14,12 @@ impl Render for RenderForgetful {
 }
 
 impl BoxLayout for RenderForgetful {
-    fn layout(&self, room: Room, _: KidsOf<'_, Self>, cx: &mut Cx<'_, Self>) -> RenderResult<Size> {
+    fn layout(
+        &self,
+        room: Room,
+        _: KidsOf<'_, Self>,
+        cx: &mut LayoutContext<'_, Self>,
+    ) -> RenderResult<Size> {
         cx.keep(1.0);
         Ok(room.clamp(Size::ZERO))
     }

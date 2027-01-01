@@ -245,12 +245,12 @@ pub use window::geometry::{
     InvalidGeometry, MAX_SURFACE_EXTENT, NormalGeometry, WindowExtent, WindowGeometry,
     WindowPosition,
 };
-pub use window::handler::{CloseDecision, FrameOutcome, SurfaceChange, WindowHandler};
+pub use window::handler::{CloseDecision, FrameRequestOutcome, SurfaceChange, WindowHandler};
 pub use window::icon::{IconImage, IconImageError, WindowIcon, WindowIconError};
 pub use window::insets::{
     InsetCurve, InsetMotion, InvalidInsets, KeyboardPlacement, SoftKeyboard, WindowInsets,
 };
-pub use window::layers::{LayerSurface, SurfaceLayers};
+pub use window::layers::{CompositionSurface, SurfaceLayers};
 pub use window::options::{
     InputLatency, InvalidWindowOption, OpeningGeometry, WindowExecutionState, WindowId,
     WindowIdMint, WindowMaterial, WindowOption, WindowOptions, WindowReveal,

@@ -25,7 +25,9 @@ mod view;
 mod watched;
 
 pub use background::SceneBackground;
-pub use content::{BoundaryContent, Bounds, Chunk, ContentBuilder, ContentMark, Entry, EntryIndex};
+pub use content::{
+    BoundaryContent, Chunk, ContentBuilder, ContentExtent, ContentMark, Entry, EntryIndex,
+};
 pub use cull::{SubtreeCull, SubtreeCullScratch};
 pub use footprint::RedrawScratch;
 // Its one reader outside `geometry` is the reference differ, which is test support.

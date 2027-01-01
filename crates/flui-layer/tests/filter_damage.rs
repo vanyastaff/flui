@@ -5,7 +5,7 @@ use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Rect};
 use flui_layer::{
     BoundaryContent, ClipRectLayer, Closure, ColorFilterLayer, ContentBuilder, ContentVersion,
-    DamageRect, DamageRegion, Effect, GroupComposite, ImageFilterLayer, Layer, OpacityLayer,
+    DamageRect, DamageRegion, EffectLayer, GroupComposite, ImageFilterLayer, Layer, OpacityLayer,
     SceneNodeId, SceneOwner, TransformLayer, read_closure,
 };
 use flui_painting::paint::{
@@ -19,12 +19,12 @@ use crate::scene_damage::{SURFACE, chunk, covered, covering, place, publish, sho
 
 const BOX: Rect<f64> = Rect::from_ltrb(100.0, 100.0, 140.0, 120.0);
 
-fn image(filter: ImageFilter) -> Effect {
-    Effect::from(ImageFilterLayer::new(filter))
+fn image(filter: ImageFilter) -> EffectLayer {
+    EffectLayer::from(ImageFilterLayer::new(filter))
 }
 
-fn clip(rect: Rect<f64>) -> Effect {
-    Effect::from(ClipRectLayer::new(rect, Clip::HardEdge))
+fn clip(rect: Rect<f64>) -> EffectLayer {
+    EffectLayer::from(ClipRectLayer::new(rect, Clip::HardEdge))
 }
 
 fn tiled_blur(edges: TileMode) -> ImageFilter {
@@ -36,7 +36,7 @@ fn tiled_blur(edges: TileMode) -> ImageFilter {
 fn under(
     writer: &mut flui_layer::SceneWriter<'_>,
     content: &mut ContentBuilder,
-    (owner, effects): (u32, &[Effect]),
+    (owner, effects): (u32, &[EffectLayer]),
     rect: Rect<f64>,
 ) {
     let version = writer.next_content_version().expect("a version");
@@ -51,7 +51,11 @@ fn under(
 
 /// A boundary of `effects` over [`BOX`], slotted under `map` in the root's content, and a second one
 /// of a bare `beside`.
-fn scene(map: Matrix4, effects: &[Effect], beside: Rect<f64>) -> (SceneOwner, [SceneNodeId; 2]) {
+fn scene(
+    map: Matrix4,
+    effects: &[EffectLayer],
+    beside: Rect<f64>,
+) -> (SceneOwner, [SceneNodeId; 2]) {
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
     let root = writer.current().root();
@@ -63,7 +67,7 @@ fn scene(map: Matrix4, effects: &[Effect], beside: Rect<f64>) -> (SceneOwner, [S
     }
     let mut top = BoundaryContent::builder();
     top.push_effect(
-        Effect::from(TransformLayer::at_rest(map)),
+        EffectLayer::from(TransformLayer::at_rest(map)),
         RenderId::new(9),
         0,
     );
@@ -79,7 +83,7 @@ fn scene(map: Matrix4, effects: &[Effect], beside: Rect<f64>) -> (SceneOwner, [S
 fn repainted(
     owner: &mut SceneOwner,
     node: SceneNodeId,
-    effects: &[Effect],
+    effects: &[EffectLayer],
     rect: Rect<f64>,
 ) -> DamageRegion {
     let mut writer = owner.writer();
@@ -279,7 +283,7 @@ fn a_tiled_blurs_footprint_is_what_its_clips_allow() {
 }
 
 /// The effects whose output only a clip bounds.
-fn filling() -> Vec<Effect> {
+fn filling() -> Vec<EffectLayer> {
     let mut opaque = *ColorMatrix::identity().values();
     opaque[19] = 0.2;
     let tint = ColorFilter::Mode {
@@ -287,9 +291,9 @@ fn filling() -> Vec<Effect> {
         blend_mode: BlendMode::Src,
     };
     let mut filling = vec![
-        Effect::from(ColorFilterLayer::new(tint)),
+        EffectLayer::from(ColorFilterLayer::new(tint)),
         image(ImageFilter::Matrix(ColorMatrix::new(opaque))),
-        Effect::from(OpacityLayer::group(
+        EffectLayer::from(OpacityLayer::group(
             GroupComposite::new(1.0, BlendMode::DstIn),
             Offset::ZERO,
         )),
@@ -305,7 +309,7 @@ fn filling() -> Vec<Effect> {
 }
 
 /// A repaint beside `effect` under a clip damages the pixels it draws alone.
-fn a_repaint_beside_stays_its_own(effects: &[Effect]) {
+fn a_repaint_beside_stays_its_own(effects: &[EffectLayer]) {
     let shut = Rect::from_ltrb(50.0, 60.0, 250.0, 300.0);
     let beside = Rect::from_ltrb(400.0, 400.0, 420.0, 410.0);
     for effect in effects {
@@ -387,7 +391,7 @@ fn a_repaint_inside_a_mask_damages_the_masks_box_alone() {
     // Past the box on the left.
     let content = Rect::from_ltrb(20.0, 100.0, 90.0, 140.0);
     let shape = Rect::from_ltrb(60.0, 80.0, 120.0, 200.0);
-    let group = |composite| Effect::from(OpacityLayer::group(composite, Offset::ZERO));
+    let group = |composite| EffectLayer::from(OpacityLayer::group(composite, Offset::ZERO));
     let mask = [
         clip(within),
         group(GroupComposite::IDENTITY.isolated()),

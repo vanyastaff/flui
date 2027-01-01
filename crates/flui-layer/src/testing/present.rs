@@ -15,7 +15,7 @@ use crate::{DamageRegion, SceneVersion, TextureUpdates};
 pub struct WindowFrame<'a> {
     /// The scene to draw.
     pub version: &'a SceneVersion,
-    /// What to draw over the image kept, as [`RasterBase`](crate::RasterBase) composed it.
+    /// What to draw over the image kept, as [`DamageBaseline`](crate::DamageBaseline) composed it.
     pub damage: DamageRegion,
     /// The external textures with a new image and the ones retired since the frame before.
     pub textures: &'a TextureUpdates,

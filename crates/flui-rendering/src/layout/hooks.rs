@@ -445,10 +445,11 @@ impl<T: Render> Hooks<T> {
     }
 
     /// How far below the top of the box the line of text of a kind is, read from what the layout gave to
-    /// [`Cx::keep`](super::Cx::keep), for a box that knows its line once it is laid out: the one that the
-    /// cells of a table's first row share. A question about the line runs the body and reads what it
-    /// leaves. In place of [`line`](Self::line): a type with both does not compile. Of a type without
-    /// `#[keeps(..)]` the hook is never called, and the box has no line.
+    /// [`LayoutContext::keep`](super::LayoutContext::keep), for a box that knows its line once it
+    /// is laid out: the one that the cells of a table's first row share. A question about the line
+    /// runs the body and reads what it leaves. In place of [`line`](Self::line): a type with both
+    /// does not compile. Of a type without `#[keeps(..)]` the hook is never called, and the box has
+    /// no line.
     ///
     /// A question places no child laid by [`Kid::overlay`](super::Kid::overlay), so the line does not follow
     /// from what the body learns there.
@@ -604,7 +605,7 @@ impl<T: Render> Hooks<T> {
 
     /// Whether the child is asked at a position in the node's own coordinates, for a box whose child
     /// is hit in a part of it: inside the frame it is drawn in, or inside the area it is aligned in,
-    /// computed from its size or [kept](super::Cx::keep) by the layout. It narrows what
+    /// computed from its size or [kept](super::LayoutContext::keep) by the layout. It narrows what
     /// [`hit`](Self::hit) says of the child.
     /// Where it answers `false` the node itself may still be hit. Without the hook, the child is
     /// asked wherever the node is.
@@ -705,7 +706,7 @@ impl<T: Render> Hooks<T> {
     /// and none over another. It may leave out children after some of them, and place the last child
     /// anywhere. A hit test then finds the child under a position by a search (ADR-0440). `None` says that
     /// the last layout did not: a box that learns it from its children keeps the answer
-    /// ([`Cx::keep`](super::Cx::keep)).
+    /// ([`LayoutContext::keep`](super::LayoutContext::keep)).
     ///
     /// The hook answers for the last layout, as [`in_sequence`](Self::in_sequence) does. Beside
     /// [`only_drawn`](Self::only_drawn) each child is asked in turn.

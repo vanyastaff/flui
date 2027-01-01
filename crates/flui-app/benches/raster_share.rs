@@ -84,13 +84,15 @@ mod grid {
     use flui_engine::{
         Error as EngineError, GpuContext, RasterExecutor, RasterSender,
         executor::{
-            FrameOutcome, FrameStatus, RasterCommand, SendOutcome, SlotChange, SlotConfig, SlotId,
+            FrameStatus, RasterCommand, RasterOutcome, SendOutcome, SlotChange, SlotConfig, SlotId,
             SlotTarget,
         },
     };
     use flui_foundation::geometry::{DeviceSize, Size};
     use flui_foundation::{FrameEpoch, FrameStamp, PresentationAddress, SurfaceGeneration};
-    use flui_layer::{DamageMode, DamageRegion, FullReason, RasterBase, SceneSnapshot, SurfaceKey};
+    use flui_layer::{
+        DamageBaseline, DamageMode, DamageRegion, FullReason, SceneSnapshot, SurfaceKey,
+    };
     use flui_native::{Platform as _, X11Platform};
     use flui_painting::FontCollection;
     use flui_painting::styling::Color;
@@ -747,10 +749,10 @@ mod grid {
         sender: RasterSender,
         slot: SlotId,
         generation: SurfaceGeneration,
-        base: RasterBase,
+        base: DamageBaseline,
         target: Arc<TimedTarget>,
         counts: Arc<CrossThreadMutex<Option<FrameCounts>>>,
-        settlements: Vec<FrameOutcome>,
+        settlements: Vec<RasterOutcome>,
         /// The slot's own sequence: each mount's UI runtime numbers its frames
         /// from the start, and a slot's stamps only grow.
         epoch: FrameEpoch,
@@ -803,7 +805,7 @@ mod grid {
                 sender,
                 slot,
                 generation,
-                base: RasterBase::new(DamageMode::default()),
+                base: DamageBaseline::new(DamageMode::default()),
                 target,
                 counts,
                 settlements: Vec::new(),
@@ -876,7 +878,7 @@ mod grid {
             let [presented_at] = pre_presents[..] else {
                 panic!("a frame presents once, not {} times", pre_presents.len());
             };
-            self.base.shown(shown, key);
+            self.base.set_shown(shown, key);
             self.last = Some(Split {
                 owner: Duration::ZERO,
                 raster,

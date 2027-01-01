@@ -506,7 +506,7 @@ pub enum FrameStatus {
 /// the frame that superseded it settles it too.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct FrameOutcome {
+pub struct RasterOutcome {
     /// The presentation the frame was stamped for.
     pub address: PresentationAddress,
     /// The frame's epoch.

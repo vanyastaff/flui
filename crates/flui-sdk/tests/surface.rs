@@ -926,7 +926,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_rendering::pipeline::TakenPaintPanics;",
         "pub use flui_rendering::pipeline::TextContextHandle;",
         "pub use flui_rendering::protocol::BoxProtocol;",
-        "pub use flui_rendering::traits::{Motion, PaintTransform};",
+        "pub use flui_rendering::traits::{PaintTransform, TransformMotion};",
         "pub use flui_rendering::view::ScrollDirection;",
         "pub use flui_rendering::{RenderError, RenderResult, RenderUpdateImpact};",
         "pub use flui_scheduler::AsyncDriver;",

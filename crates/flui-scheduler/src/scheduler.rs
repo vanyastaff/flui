@@ -1325,7 +1325,7 @@ impl UpdateScheduler {
     /// subsequent plain load on the SAME thread already executes — not
     /// merely a hypothetical one. Any single race instance touches four
     /// accesses: this method's swap and load, plus the lifecycle edge's
-    /// (`handle_app_lifecycle_state_change`) `frames_enabled` swap and
+    /// (`handle_app_lifecycle_state_changed`) `frames_enabled` swap and
     /// `request_frame_anew`'s `frame_scheduled` swap. `SeqCst` marks all four,
     /// which puts every access on one global total order and rules that
     /// outcome out. `frames_run` reads `frames_withheld` too, which the
@@ -1474,7 +1474,7 @@ impl UpdateScheduler {
     /// let scheduler = UpdateScheduler::new();
     ///
     /// // Platform notifies app is going to background
-    /// scheduler.handle_app_lifecycle_state_change(AppLifecycleState::Hidden);
+    /// scheduler.handle_app_lifecycle_state_changed(AppLifecycleState::Hidden);
     ///
     /// // Check if we should render
     /// if !scheduler.lifecycle_state().is_visible() {
@@ -1482,7 +1482,7 @@ impl UpdateScheduler {
     /// }
     /// ```
     #[tracing::instrument(skip(self))]
-    pub fn handle_app_lifecycle_state_change(&self, new_state: AppLifecycleState) {
+    pub fn handle_app_lifecycle_state_changed(&self, new_state: AppLifecycleState) {
         let old_state = self.inner.binding.lifecycle_state.replace(new_state);
 
         // Auto-toggle frames_enabled. Resumed/Inactive keep rendering active
@@ -1544,7 +1544,7 @@ impl UpdateScheduler {
     /// let subscription = scheduler.listen_lifecycle_state(|state| {
     ///     println!("App lifecycle changed to: {state}");
     /// });
-    /// scheduler.handle_app_lifecycle_state_change(AppLifecycleState::Inactive);
+    /// scheduler.handle_app_lifecycle_state_changed(AppLifecycleState::Inactive);
     /// // Dropping the subscription detaches the listener.
     /// drop(subscription);
     /// ```
@@ -1599,7 +1599,7 @@ impl UpdateScheduler {
     /// The demand honors `frames_enabled`: a scheduler whose owner disabled
     /// frames (the lifecycle hid the app) is not forced awake, and a future
     /// registered there resolves only once frames come back; see
-    /// [`handle_app_lifecycle_state_change`](Self::handle_app_lifecycle_state_change).
+    /// [`handle_app_lifecycle_state_changed`](Self::handle_app_lifecycle_state_changed).
     ///
     /// Two further consequences worth knowing before calling this:
     ///
@@ -1925,8 +1925,8 @@ mod tests {
         let _waiter = scheduler.end_of_frame();
         assert_eq!(hook_fires.load(Ordering::Relaxed), 1);
 
-        scheduler.handle_app_lifecycle_state_change(AppLifecycleState::Hidden);
-        scheduler.handle_app_lifecycle_state_change(AppLifecycleState::Resumed);
+        scheduler.handle_app_lifecycle_state_changed(AppLifecycleState::Hidden);
+        scheduler.handle_app_lifecycle_state_changed(AppLifecycleState::Resumed);
         assert_eq!(
             hook_fires.load(Ordering::Relaxed),
             2,
@@ -2009,12 +2009,12 @@ mod tests {
         // Go to Hidden first: frames_enabled false->false transition here
         // (Resumed -> Hidden) does not schedule (frames are being disabled,
         // not enabled), and consumes no wake.
-        scheduler.handle_app_lifecycle_state_change(AppLifecycleState::Hidden);
+        scheduler.handle_app_lifecycle_state_changed(AppLifecycleState::Hidden);
         assert_eq!(wakes.load(Ordering::Relaxed), 0);
         assert!(!scheduler.is_frame_scheduled());
 
         // Hidden -> Resumed is the disabled->enabled edge: exactly one wake.
-        scheduler.handle_app_lifecycle_state_change(AppLifecycleState::Resumed);
+        scheduler.handle_app_lifecycle_state_changed(AppLifecycleState::Resumed);
         assert_eq!(
             wakes.load(Ordering::Relaxed),
             1,

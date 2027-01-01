@@ -8,7 +8,9 @@ use flui_foundation::geometry::Size;
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_painting::Alignment;
 use flui_rendering::RenderResult;
-use flui_rendering::layout::{BoxLayout, Cx, Kid, KidsOf, One, Render, RenderConfig, Room};
+use flui_rendering::layout::{
+    BoxLayout, Kid, KidsOf, LayoutContext, One, Render, RenderConfig, Room,
+};
 use flui_rendering::protocol::BoxProtocol;
 
 use super::shifted_box::aligned_offset;
@@ -103,7 +105,7 @@ impl BoxLayout for RenderAlign {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         align(
             room,

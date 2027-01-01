@@ -24,8 +24,8 @@ use flui_platform::Told;
 use flui_platform::http::HttpUrl;
 use flui_platform::native_view::{FocusSide, NativeViewEvents, NativeViewMounting};
 use flui_platform::web_page::{
-    EngineEnd, EnginePage, GoingBy, GoingTo, MayGo, NavigationEnd, NavigationId, PageFacts,
-    PageStep, PageTarget, Shown, WebPageEngine,
+    EngineEnd, EnginePage, GoingBy, GoingTo, NavigationDecision, NavigationEnd, NavigationId,
+    PageFacts, PageStep, PageTarget, Shown, WebPageEngine,
 };
 use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol as _;
@@ -207,7 +207,7 @@ impl Page {
 
     /// Whether another navigation than the one on its way may go `to`.
     fn asks(&self, to: GoingTo<'_>, by: GoingBy) -> bool {
-        let MayGo::Go(number, _) = self.end.may_go(to, by) else {
+        let NavigationDecision::Go(number, _) = self.end.may_go(to, by) else {
             return false;
         };
         let uri = match to {
@@ -223,7 +223,7 @@ impl Page {
         let asked = self
             .end
             .may_go(GoingTo::Address(uri), GoingBy::Redirect(from));
-        if let MayGo::Go(number, _) = asked {
+        if let NavigationDecision::Go(number, _) = asked {
             (self.going.borrow_mut()).record_navigation(this, number, uri.to_owned());
             self.end.began(number);
             true
@@ -259,8 +259,8 @@ impl Page {
     /// The number of a navigation that began before it was asked about, if it may go on.
     fn ask_late(&self, uri: &str, by: GoingBy) -> Option<NavigationId> {
         match self.end.may_go(GoingTo::Address(uri), by) {
-            MayGo::Go(number, _) => Some(number),
-            MayGo::Stay => None,
+            NavigationDecision::Go(number, _) => Some(number),
+            NavigationDecision::Stay => None,
         }
     }
 
@@ -330,7 +330,7 @@ impl Page {
             by => by,
         };
         let may_go = self.end.may_go(GoingTo::Address(&uri), by);
-        let (MayGo::Go(..), Ok(address)) = (may_go, HttpUrl::try_new(&uri)) else {
+        let (NavigationDecision::Go(..), Ok(address)) = (may_go, HttpUrl::try_new(&uri)) else {
             return;
         };
         // What was typed into a form is not told.
@@ -425,7 +425,7 @@ impl Page {
             return;
         }
         self.orders.borrow_mut().take_back();
-        if let MayGo::Go(page, _) = self.end.may_go(asked, GoingBy::Other) {
+        if let NavigationDecision::Go(page, _) = self.end.may_go(asked, GoingBy::Other) {
             self.end.began(page);
             let why = NavigationEnd::Failed("WebKit takes no such address");
             self.end.ended(page, why);

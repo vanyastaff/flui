@@ -737,7 +737,7 @@ pub(super) fn dispatch_platform_frame(
     dispatcher: PresentationDispatcher,
     binding: super::frame_driver::FrameBinding,
     request: flui_platform::FrameRequest,
-) -> flui_platform::FrameOutcome {
+) -> flui_platform::FrameRequestOutcome {
     use flui_runtime::owner::Delivery;
 
     // What the raster host has for the window rides its next frame request:
@@ -777,7 +777,7 @@ pub(super) fn dispatch_platform_frame(
         raster_host.await_frames(dispatcher.address, RESIZE_STEP_BOUND);
     }
     match delivered {
-        Ok(Delivery::Driven | Delivery::Queued) => flui_platform::FrameOutcome::Produced,
+        Ok(Delivery::Driven | Delivery::Queued) => flui_platform::FrameRequestOutcome::Produced,
         Err(
             gone @ (DispatchError::StaleRuntime
             | DispatchError::StalePresentation
@@ -789,7 +789,7 @@ pub(super) fn dispatch_platform_frame(
                 ?gone,
                 "a frame request found its presentation gone"
             );
-            flui_platform::FrameOutcome::Declined
+            flui_platform::FrameRequestOutcome::Declined
         }
         Err(DispatchError::WrongThread) => {
             panic!("BUG: a window asked for a frame off the thread that opened it")

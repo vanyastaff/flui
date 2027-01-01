@@ -111,7 +111,7 @@ struct Boundary<'a> {
     paint: &'a dyn Fn(&mut Canvas),
 }
 
-/// A root stamped as the paint pass stamps a `RenderView`, over the given
+/// A root stamped as the paint pass stamps a `RenderRoot`, over the given
 /// boundaries and, when set, a backdrop filter drawn after them.
 fn scene(
     root: &ContentToken,

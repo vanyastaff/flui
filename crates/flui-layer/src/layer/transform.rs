@@ -16,7 +16,7 @@ use crate::track::{TrackTime, TransformTrack};
     clippy::exhaustive_enums,
     reason = "ADR-0425 §2: the engine handles both and a third state would be a third snapping rule"
 )]
-pub enum Motion {
+pub enum TransformMotion {
     /// The transform holds its value: content snaps to the device grid through it.
     #[default]
     AtRest,
@@ -24,7 +24,7 @@ pub enum Motion {
     Moving,
 }
 
-impl Motion {
+impl TransformMotion {
     /// [`Moving`](Self::Moving) when `moving`, [`AtRest`](Self::AtRest) otherwise.
     #[inline]
     #[must_use]
@@ -37,9 +37,15 @@ impl Motion {
 enum StoredTransform {
     /// 2D affine matrix `[m0, m1, m4, m5, m12, m13]` with Z and W identity.
     /// Covers 2D translations, scales, rotations and shears inline with zero heap allocation.
-    Affine2d { coeffs: [f64; 6], motion: Motion },
+    Affine2d {
+        coeffs: [f64; 6],
+        motion: TransformMotion,
+    },
     /// General 4x4 3D or perspective matrix.
-    Full { held: Arc<Held>, motion: Motion },
+    Full {
+        held: Arc<Held>,
+        motion: TransformMotion,
+    },
 }
 
 /// A matrix that is not one of the plane, and what the layer holds.
@@ -51,7 +57,7 @@ struct Held {
 
 impl StoredTransform {
     #[inline]
-    fn new(transform: Matrix4, motion: Motion) -> Self {
+    fn new(transform: Matrix4, motion: TransformMotion) -> Self {
         let m = &transform.m;
         if m[2] == 0.0
             && m[3] == 0.0
@@ -96,7 +102,7 @@ impl StoredTransform {
     }
 
     #[inline]
-    const fn motion(&self) -> Motion {
+    const fn motion(&self) -> TransformMotion {
         match self {
             Self::Affine2d { motion, .. } | Self::Full { motion, .. } => *motion,
         }
@@ -104,7 +110,7 @@ impl StoredTransform {
 }
 
 /// Layer that applies a full matrix transformation to its children, with the
-/// [`Motion`] its driver states.
+/// [`TransformMotion`] its driver states.
 ///
 /// Unlike `OffsetLayer` which only supports translation, `TransformLayer`
 /// supports the full range of affine and perspective transformations:
@@ -134,17 +140,17 @@ impl StoredTransform {
 /// ```rust
 /// use std::f64::consts::PI;
 ///
-/// use flui_layer::{Motion, TransformLayer};
+/// use flui_layer::{TransformMotion, TransformLayer};
 /// use flui_foundation::geometry::Matrix4;
 ///
 /// // A rotation that holds its value (45 degrees).
 /// let layer = TransformLayer::rotation(PI / 4.0);
-/// assert_eq!(layer.motion(), Motion::AtRest);
+/// assert_eq!(layer.motion(), TransformMotion::AtRest);
 ///
 /// // A translation a running animation drives.
 /// let matrix = Matrix4::translation(100.0, 50.0, 0.0);
 /// let layer = TransformLayer::moving(matrix);
-/// assert_eq!(layer.motion(), Motion::Moving);
+/// assert_eq!(layer.motion(), TransformMotion::Moving);
 /// ```
 #[derive(Clone)]
 pub struct TransformLayer {
@@ -189,7 +195,7 @@ impl TransformLayer {
     #[must_use]
     pub fn at_rest(transform: Matrix4) -> Self {
         Self {
-            stored: StoredTransform::new(transform, Motion::AtRest),
+            stored: StoredTransform::new(transform, TransformMotion::AtRest),
             track: None,
         }
     }
@@ -199,7 +205,7 @@ impl TransformLayer {
     #[must_use]
     pub fn moving(transform: Matrix4) -> Self {
         Self {
-            stored: StoredTransform::new(transform, Motion::Moving),
+            stored: StoredTransform::new(transform, TransformMotion::Moving),
             track: None,
         }
     }
@@ -213,7 +219,7 @@ impl TransformLayer {
     #[must_use]
     pub fn tracked(base: Matrix4, track: impl Into<Arc<TransformTrack>>) -> Self {
         Self {
-            stored: StoredTransform::new(base, Motion::Moving),
+            stored: StoredTransform::new(base, TransformMotion::Moving),
             track: Some(track.into()),
         }
     }
@@ -261,13 +267,13 @@ impl TransformLayer {
     /// A tracked layer is moving until its track settles and at rest on its resting matrix
     /// from then on; any other layer answers what it states, at every time. No allocation.
     #[must_use]
-    pub fn sample(&self, at: TrackTime) -> (Matrix4, Motion) {
+    pub fn sample(&self, at: TrackTime) -> (Matrix4, TransformMotion) {
         let base = self.stored.matrix();
         match &self.track {
             None => (base, self.motion()),
             Some(track) => (
                 track.matrix_at(at) * base,
-                Motion::when(!track.is_settled(at)),
+                TransformMotion::when(!track.is_settled(at)),
             ),
         }
     }
@@ -315,7 +321,7 @@ impl TransformLayer {
     /// Whether a run or a gesture is changing the matrix.
     #[inline]
     #[must_use]
-    pub const fn motion(&self) -> Motion {
+    pub const fn motion(&self) -> TransformMotion {
         self.stored.motion()
     }
 

@@ -217,7 +217,7 @@ where
 /// use flui_foundation::geometry::Size;
 /// use flui_foundation::inspect::Inspect;
 /// use flui_rendering::RenderResult;
-/// use flui_rendering::layout::{BoxLayout, Cx, Render, RenderConfig, Room};
+/// use flui_rendering::layout::{BoxLayout, LayoutContext, Render, RenderConfig, Room};
 ///
 /// /// As wide as it may be, and one pixel high.
 /// #[derive(RenderConfig, Inspect)]
@@ -228,7 +228,12 @@ where
 /// }
 ///
 /// impl BoxLayout for RenderRule {
-///     fn layout(&self, room: Room, (): (), _: &mut Cx<'_, Self>) -> RenderResult<Size> {
+///     fn layout(
+///         &self,
+///         room: Room,
+///         (): (),
+///         _: &mut LayoutContext<'_, Self>,
+///     ) -> RenderResult<Size> {
 ///         Ok(Size::new(room.fill(Size::ZERO).width, 1.0))
 ///     }
 /// }
@@ -267,7 +272,9 @@ impl InBox for () {
 /// use flui_foundation::geometry::{Offset, Size};
 /// use flui_foundation::inspect::Inspect;
 /// use flui_rendering::RenderResult;
-/// use flui_rendering::layout::{BoxLayout, Cx, KidsOf, Many, Render, RenderConfig, Room};
+/// use flui_rendering::layout::{
+///     BoxLayout, KidsOf, LayoutContext, Many, Render, RenderConfig, Room,
+/// };
 /// use flui_rendering::parent_data::StackParentData;
 /// use flui_rendering::protocol::BoxProtocol;
 ///
@@ -280,7 +287,12 @@ impl InBox for () {
 /// }
 ///
 /// impl BoxLayout for RenderPinboard {
-///     fn layout(&self, room: Room, children: KidsOf<'_, Self>, _: &mut Cx<'_, Self>) -> RenderResult<Size> {
+///     fn layout(
+///         &self,
+///         room: Room,
+///         children: KidsOf<'_, Self>,
+///         _: &mut LayoutContext<'_, Self>,
+///     ) -> RenderResult<Size> {
 ///         for child in children {
 ///             let top = child.data().top.unwrap_or(0.0);
 ///             child.overlay(room.loosen(), |_| Offset::new(0.0, top))?;

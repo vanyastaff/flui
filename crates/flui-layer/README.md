@@ -37,7 +37,7 @@ append-only tree whose ids a caller keeps. `Scene::new` converts the tree into a
 | Link | `LeaderLayer`, `FollowerLayer` |
 | Annotation | `AnnotatedRegionLayer` |
 
-A retained scene's content opens every layer but a picture as an `Effect`
+A retained scene's content opens every layer but a picture as an `EffectLayer`
 (`ContentBuilder::push_effect`); what it draws is a chunk of recorded commands.
 
 `Layer::local_translation()` is the one place the set of translating variants is written down;

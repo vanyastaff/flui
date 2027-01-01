@@ -178,13 +178,13 @@ fn runtime_frame_wake_reaches_its_window_after_sibling_installation() {
             crate::app::runner::window_routes::WindowRoutes::of(&*a_window).route_frame_requested(
                 move |_| {
                     a_seen.fetch_add(1, Ordering::SeqCst);
-                    flui_platform::FrameOutcome::Produced
+                    flui_platform::FrameRequestOutcome::Produced
                 },
             );
             crate::app::runner::window_routes::WindowRoutes::of(&*b_window).route_frame_requested(
                 move |_| {
                     b_seen.fetch_add(1, Ordering::SeqCst);
-                    flui_platform::FrameOutcome::Produced
+                    flui_platform::FrameRequestOutcome::Produced
                 },
             );
             let displaced_a =
@@ -264,7 +264,7 @@ fn loop_frame_wake_reaches_all_open_windows_and_survives_closing_a_sibling() {
             crate::app::runner::window_routes::WindowRoutes::of(&*a_raw).route_frame_requested(
                 move |_| {
                     a_seen.fetch_add(1, Ordering::SeqCst);
-                    flui_platform::FrameOutcome::Produced
+                    flui_platform::FrameRequestOutcome::Produced
                 },
             );
             let a_window: Rc<dyn flui_platform::PlatformWindow> = Rc::new(
@@ -278,7 +278,7 @@ fn loop_frame_wake_reaches_all_open_windows_and_survives_closing_a_sibling() {
             crate::app::runner::window_routes::WindowRoutes::of(&*b_window).route_frame_requested(
                 move |_| {
                     b_seen.fetch_add(1, Ordering::SeqCst);
-                    flui_platform::FrameOutcome::Produced
+                    flui_platform::FrameRequestOutcome::Produced
                 },
             );
 

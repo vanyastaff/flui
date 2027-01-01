@@ -131,7 +131,7 @@ pub enum GoingBy {
 /// What an engine does with a navigation it asked about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(clippy::exhaustive_enums, reason = "an engine matches it whole")]
-pub enum MayGo {
+pub enum NavigationDecision {
     /// It goes on, and is this one in every report.
     Go(NavigationId, PageChannel),
     /// It goes nowhere.

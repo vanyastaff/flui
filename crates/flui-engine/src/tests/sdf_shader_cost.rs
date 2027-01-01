@@ -28,7 +28,7 @@ use flui_painting::{
 
 use crate::{
     executor::{
-        FrameOutcome, FrameStatus, RasterCommand, RasterExecutor, RasterSender, SendOutcome,
+        FrameStatus, RasterCommand, RasterExecutor, RasterOutcome, RasterSender, SendOutcome,
         SlotConfig, SlotTarget,
     },
     gpu_context::GpuContext,
@@ -225,7 +225,7 @@ fn measure_scene_gpu_times(
     };
 
     let total_epochs = spec.warmup + spec.samples as u64 + 1;
-    let mut outcomes: Vec<FrameOutcome> = Vec::new();
+    let mut outcomes: Vec<RasterOutcome> = Vec::new();
     let mut raw_times: Vec<GpuFrameTime> = Vec::new();
     for epoch in 1..=total_epochs {
         sender

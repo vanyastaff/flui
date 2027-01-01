@@ -31,8 +31,8 @@ use flui_platform::menu::{MenuBarEvent, MenuEntryId};
 use flui_platform::native_view::NativeViewEvent;
 use flui_platform::popup::{PopupEvent, PopupSurfaceChange};
 use flui_platform::{
-    CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, SurfaceChange,
-    WindowHandler,
+    CloseDecision, DispatchEventResult, FrameRequest, FrameRequestOutcome, PlatformInput,
+    SurfaceChange, WindowHandler,
 };
 
 use super::call_point::{Called, Failure, HandlerSlot, call};
@@ -924,12 +924,12 @@ impl WindowDelivery {
                 // (ADR-0258 §4).
                 if matches!(
                     called,
-                    Called::Returned(FrameOutcome::Produced | FrameOutcome::Failed)
+                    Called::Returned(FrameRequestOutcome::Produced | FrameRequestOutcome::Failed)
                         | Called::Panicked(_)
                 ) {
                     self.frames_run.raise();
                 }
-                called.or_resume(FrameOutcome::Declined);
+                called.or_resume(FrameRequestOutcome::Declined);
             }
             Delivery::StateChanged => call(&self.handler(), |handler| {
                 handler.state_changed();

@@ -160,7 +160,7 @@ impl AppHandle {
     /// [`AppControlError::Capacity`] while too many show requests are waiting
     /// for their reply, and [`AppControlError::WakeFailed`] when the owner
     /// could not be woken to ask.
-    pub fn request_show_main_window(&self) -> Result<WindowRequest, AppControlError> {
+    pub fn request_show_main_window(&self) -> Result<MainWindowReceipt, AppControlError> {
         self.ingress.request_show()
     }
     /// Ask to quit the application.
@@ -310,10 +310,10 @@ impl AppHandle {
 /// Dropping the receipt abandons observation, without cancelling admitted work.
 #[derive(Debug)]
 #[must_use = "observe window installation success or failure"]
-pub struct WindowRequest {
+pub struct MainWindowReceipt {
     reply: ClaimHandle<Result<PresentationAddress, AppWindowError>>,
 }
-impl WindowRequest {
+impl MainWindowReceipt {
     /// Take a completed result without blocking the owner thread.
     pub fn try_result(&mut self) -> Option<Result<PresentationAddress, AppWindowError>> {
         let mut ctx = Context::from_waker(std::task::Waker::noop());
@@ -323,7 +323,7 @@ impl WindowRequest {
         }
     }
 }
-impl Future for WindowRequest {
+impl Future for MainWindowReceipt {
     type Output = Result<PresentationAddress, AppWindowError>;
     fn poll(mut self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
         match Pin::new(&mut self.reply).poll(ctx) {
@@ -430,7 +430,7 @@ impl Ingress {
             ingress: Arc::clone(self),
         }
     }
-    fn request_show(&self) -> Result<WindowRequest, AppControlError> {
+    fn request_show(&self) -> Result<MainWindowReceipt, AppControlError> {
         let (reply, receiver) = claim_slot(Arc::new(|| {}));
         let mut state = self.state.lock();
         if state.phase != Phase::Accepting {
@@ -451,7 +451,7 @@ impl Ingress {
             state.intent = true;
             state.replies.push(reply);
         }
-        Ok(WindowRequest { reply: receiver })
+        Ok(MainWindowReceipt { reply: receiver })
     }
     /// Show the main window for the platform's reopen or for opened URLs
     /// that found no window. A reopen made while a quit is asked, consulted

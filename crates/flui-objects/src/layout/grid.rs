@@ -44,7 +44,8 @@ use flui_foundation::{ShortSort as _, TextDirection};
 use flui_painting::paint::Clip;
 use flui_painting::{Alignment, AlignmentDirectional, AlignmentGeometry};
 use flui_rendering::layout::{
-    BoxLayout, Cx, End, Hooks, Kept, KidsOf, Limit, Line, Many, Render, RenderConfig, Room, Runs,
+    BoxLayout, End, Hooks, Kept, KidsOf, LayoutContext, Limit, Line, Many, Render, RenderConfig,
+    Room, Runs,
 };
 use flui_rendering::parent_data::ParentData;
 use flui_rendering::protocol::BoxProtocol;
@@ -660,7 +661,7 @@ impl BoxLayout for RenderGrid {
         &self,
         room: Room,
         children: KidsOf<'_, Self>,
-        cx: &mut Cx<'_, Self>,
+        cx: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let specs: SmallVec<[GridParentData; INLINE_CELLS]> = (0..children.len())
             .filter_map(|child| children.peek(child))

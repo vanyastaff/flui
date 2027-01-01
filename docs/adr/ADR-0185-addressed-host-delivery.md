@@ -26,7 +26,7 @@ checks the original owner generation and current admission before publishing the
 service. Refused futures retire outside the app borrow. The completion channel
 is registered before the executor can synchronously run accepted work.
 
-`WindowRequest` observes installation of a shown main window. A window beyond
+`MainWindowReceipt` observes installation of a shown main window. A window beyond
 the first is opened through `Windows` (ADR-0446): `Windows::open` answers
 admission, and the returned `OpenWindow`'s state settles after native creation,
 publication, initialization and the first frame that builds its root, including

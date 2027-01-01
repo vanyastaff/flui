@@ -935,8 +935,8 @@ fn lift_elevation(t: &mut Tester) -> f64 {
 /// The motions the transforms of a lifted row state halfway through the 150 ms lift and once
 /// it has settled (ADR-0425 §2), for `transform_motion`'s table.
 pub(crate) fn lift_motions() -> (
-    Vec<flui_rendering::traits::Motion>,
-    Vec<flui_rendering::traits::Motion>,
+    Vec<flui_rendering::traits::TransformMotion>,
+    Vec<flui_rendering::traits::TransformMotion>,
 ) {
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
     shelf.log.with_feedback.set(true);

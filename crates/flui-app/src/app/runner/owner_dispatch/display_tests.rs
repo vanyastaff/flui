@@ -99,7 +99,7 @@ struct Win {
     /// Redraws the window was asked for.
     redraws: Arc<AtomicUsize>,
     /// While set, the window's frame route panics: the window answers the
-    /// frame `FrameOutcome::Failed`.
+    /// frame `FrameRequestOutcome::Failed`.
     fail_redraw: Arc<AtomicBool>,
 }
 
@@ -145,7 +145,7 @@ fn install_window(
         move |_| {
             assert!(!failing.load(Ordering::SeqCst), "injected frame failure");
             counter.fetch_add(1, Ordering::SeqCst);
-            flui_platform::FrameOutcome::Produced
+            flui_platform::FrameRequestOutcome::Produced
         },
     );
     let runtime = build_ui_runtime(Rc::clone(&window), 1.0).expect("runtime");
@@ -284,7 +284,7 @@ fn snapshot_is_committed_before_observers_run() {
                 APP_RUNTIME.with(|slot| slot.borrow().installed_host.displays().snapshot());
             log.borrow_mut()
                 .push(accepted.map(|snapshot| snapshot.revision().get()));
-            flui_platform::FrameOutcome::Produced
+            flui_platform::FrameRequestOutcome::Produced
         },
     );
     let before = Rig::accepted().expect("seed").revision().get();
@@ -360,7 +360,7 @@ fn foreign_thread_invalidation_wakes_the_owner() {
     crate::app::runner::window_routes::WindowRoutes::of(&win.native).route_frame_requested(
         move |_| {
             log.borrow_mut().push(std::thread::current().id());
-            flui_platform::FrameOutcome::Produced
+            flui_platform::FrameRequestOutcome::Produced
         },
     );
 

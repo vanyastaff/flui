@@ -55,11 +55,11 @@ impl FrameClockSource for flui_foundation::ManualClock {
 /// frame: nothing reached `present()`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[must_use]
-pub struct FrameOutcome {
+pub struct PumpOutcome {
     presented: bool,
 }
 
-impl FrameOutcome {
+impl PumpOutcome {
     pub(crate) const fn new(presented: bool) -> Self {
         Self { presented }
     }

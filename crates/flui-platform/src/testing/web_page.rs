@@ -11,8 +11,8 @@ use flui_foundation::geometry::{Point, Size};
 use crate::http::HttpUrl;
 use crate::native_view::{FocusSide, NativeViewEvents, NativeViewMessage, NativeViewMounting};
 use crate::web_page::{
-    EngineEnd, EnginePage, GoingBy, GoingTo, MayGo, NavigationEnd, NavigationId, PageFacts,
-    PageStep, PageTarget, Shown, WebPageEngine,
+    EngineEnd, EnginePage, GoingBy, GoingTo, NavigationDecision, NavigationEnd, NavigationId,
+    PageFacts, PageStep, PageTarget, Shown, WebPageEngine,
 };
 use crate::{Told, Unsupported};
 
@@ -186,15 +186,15 @@ impl ScriptedPage {
     }
 
     /// The user presses a link to `address`.
-    pub fn press_link(&self, address: &str) -> MayGo {
+    pub fn press_link(&self, address: &str) -> NavigationDecision {
         self.navigate(address, GoingBy::Link { pressed: true })
     }
 
     /// The main frame goes to `address`, and on to where its server sends it, and is there, if it
     /// may. The answer is that of the last question.
-    pub fn navigate(&self, address: &str, by: GoingBy) -> MayGo {
+    pub fn navigate(&self, address: &str, by: GoingBy) -> NavigationDecision {
         let answer = self.begin_navigation(address, by);
-        let MayGo::Go(navigation, _) = answer else {
+        let NavigationDecision::Go(navigation, _) = answer else {
             return answer;
         };
         let redirects = self.0.engine.redirects.borrow().clone();
@@ -205,7 +205,7 @@ impl ScriptedPage {
         };
         let to = GoingTo::Address(next);
         let answer = self.0.end.may_go(to, GoingBy::Redirect(navigation));
-        if let MayGo::Go(navigation, _) = answer {
+        if let NavigationDecision::Go(navigation, _) = answer {
             self.finish_navigation(navigation, next);
         } else {
             // An engine says of what was held back that it did not come.
@@ -217,9 +217,9 @@ impl ScriptedPage {
 
     /// The main frame asks for `address` and, if it may go there, is on its way.
     #[must_use]
-    pub fn begin_navigation(&self, address: &str, by: GoingBy) -> MayGo {
+    pub fn begin_navigation(&self, address: &str, by: GoingBy) -> NavigationDecision {
         let answer = self.0.end.may_go(GoingTo::Address(address), by);
-        if let MayGo::Go(navigation, _) = answer {
+        if let NavigationDecision::Go(navigation, _) = answer {
             self.0.end.began(navigation);
         }
         answer
@@ -279,7 +279,7 @@ impl ScriptedPage {
             Shown::Address(address) => GoingTo::Address(address.as_str()),
             Shown::Text => GoingTo::Text,
         };
-        if let MayGo::Go(navigation, _) = self.0.end.may_go(to, by) {
+        if let NavigationDecision::Go(navigation, _) = self.0.end.may_go(to, by) {
             self.0.end.began(navigation);
             self.0.at.set(at);
             self.report_shown(navigation);
@@ -305,7 +305,7 @@ impl EnginePage for Made {
             }
             PageTarget::Text(_) => {
                 let answer = self.0.0.end.may_go(GoingTo::Text, GoingBy::Other);
-                if let MayGo::Go(navigation, _) = answer {
+                if let NavigationDecision::Go(navigation, _) = answer {
                     self.0.0.end.began(navigation);
                     self.0.push_history(navigation, Shown::Text);
                 }

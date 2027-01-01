@@ -247,7 +247,7 @@ pub enum TracksRedraw {
 /// the next publication covers this frame's changes too. A sink that keeps an
 /// image applies the damage only to an image of the publication's `base` or a
 /// later version of the same lineage on a surface of the same size, and draws
-/// in full otherwise: `flui_layer::RasterBase` holds that rule.
+/// in full otherwise: `flui_layer::DamageBaseline` holds that rule.
 pub trait FrameSink {
     /// Physical surface size in pixels, as layout's root constraints input.
     fn surface_size(&mut self) -> (u32, u32);

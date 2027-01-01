@@ -371,7 +371,7 @@ fn text_store_host_of(
 }
 
 /// The control handle of the window presented at `address`, for the thread
-/// that runs the application: the address a [`WindowRequest`](crate::WindowRequest)
+/// that runs the application: the address a [`MainWindowReceipt`](crate::MainWindowReceipt)
 /// delivers names the new window, and this turns it into the handle its
 /// widgets get from `LifecycleContext::window`.
 ///
@@ -856,7 +856,7 @@ mod tests {
                     })
                     .unwrap_or(false);
                 saw_marker_window_cb.store(matches_marker, Ordering::SeqCst);
-                flui_platform::FrameOutcome::Produced
+                flui_platform::FrameRequestOutcome::Produced
             },
         );
 
