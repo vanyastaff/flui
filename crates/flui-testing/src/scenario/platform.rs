@@ -712,7 +712,7 @@ where
     }
 
     /// Whether the window says that closing it would lose work, as
-    /// [`HeadlessWindow::marks_unsaved_work`](crate::HeadlessWindow::marks_unsaved_work)
+    /// [`HeadlessWindow::marks_unsaved_work`](crate::host::HeadlessWindow::marks_unsaved_work)
     /// answers.
     #[track_caller]
     pub fn marks_unsaved_work(&mut self) -> bool {
