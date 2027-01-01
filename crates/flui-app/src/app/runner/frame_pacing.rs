@@ -769,9 +769,9 @@ mod desktop_pacing_tests {
     /// deadline still armed.
     /// ```diff
     /// src/app/runner/frame_pacing.rs
-    /// -            Found::Abandoned(now.saturating_duration_since(delivered_at))
+    /// -            WakeQuery::Abandoned(now.saturating_duration_since(delivered_at))
     /// +            tracing::trace!(target: "flui.pace", "abandoned");
-    /// +            Found::Abandoned(now.saturating_duration_since(delivered_at))
+    /// +            WakeQuery::Abandoned(now.saturating_duration_since(delivered_at))
     /// @@
     /// -        tracing::trace!(
     /// -            target: "flui.pace",
