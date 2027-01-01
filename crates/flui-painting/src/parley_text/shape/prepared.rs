@@ -2,8 +2,8 @@
 //!
 //! Of all that Parley finds out for a short text on one line, only the letters are the text's own. The
 //! face, its size, the line's box and the features the letters are shaped with are the style's, and a
-//! page shows hundreds of texts in each of a few styles. So the first label of a style is Parley's, and
-//! what it says of the style is kept: the next ones are shaped by the same shaper with the same settings,
+//! page shows hundreds of texts in each of a few styles. So the first two labels of a style are Parley's, and
+//! what the second says of the style is kept: the next ones are shaped by the same shaper with the same settings,
 //! each as a whole, and take the rest as it was.
 //!
 //! What the style does not tell goes to Parley: a text another face may have to draw, one of two scripts
@@ -42,6 +42,8 @@ const NARROW_LETTER: f32 = 0.3;
 pub(crate) struct PreparedStyles {
     generation: u64,
     styles: Vec<PreparedStyle>,
+    /// How many times a style has been asked for.
+    asked: u64,
     /// What the letters are shaped in.
     buffer: Buffer,
     /// How many labels were set here.
@@ -52,8 +54,28 @@ pub(crate) struct PreparedStyles {
 /// A style, and what its labels share.
 struct PreparedStyle {
     key: StyleKey,
-    /// `None` for a style whose texts are all Parley's.
-    settings: Option<Box<Settings>>,
+    taught: Taught,
+    /// When a label of it was last asked for, by [`PreparedStyles::asked`].
+    asked: u64,
+}
+
+/// What the labels of a style have told of it.
+enum Taught {
+    /// One was set in it. A text whose size moves with each frame has a style of its own in each, which
+    /// no other label is set in.
+    Once,
+    /// All its texts are Parley's.
+    Nothing,
+    Settings(Box<Settings>),
+}
+
+impl PreparedStyle {
+    fn settings(&self) -> Option<&Settings> {
+        match &self.taught {
+            Taught::Settings(settings) => Some(settings),
+            Taught::Once | Taught::Nothing => None,
+        }
+    }
 }
 
 /// What a text is shaped from beside its letters.
@@ -94,6 +116,7 @@ impl PreparedStyles {
         Self {
             generation: 0,
             styles: Vec::new(),
+            asked: 0,
             buffer: Buffer::new(),
             #[cfg(test)]
             set: 0,
@@ -112,9 +135,8 @@ impl PreparedStyles {
     /// not known or a label is not all it needs.
     pub(super) fn set(&mut self, paragraph: &ParagraphSpec<'_>) -> Option<ParagraphLayout> {
         let (text, script) = plain_text(paragraph)?;
-        let settings = find(&mut self.styles, paragraph, script)?
-            .settings
-            .as_deref()?;
+        let at = self.find(paragraph, script)?;
+        let settings = self.styles[at].settings()?;
         // The width lines are broken at, which no line of a text that does not wrap is.
         let width = break_width(paragraph.shaped_width());
         if NARROW_LETTER * settings.label.size * characters(text) > width {
@@ -163,7 +185,8 @@ impl PreparedStyles {
         })
     }
 
-    /// Keeps the style of `paragraph`, which Parley set as `layout`, a label, unless it is known.
+    /// Keeps the style of `paragraph`, which Parley set as `layout`, a label, unless that is known: the second label of it is what
+    /// tells.
     pub(super) fn learn(
         &mut self,
         fonts: &mut FontContext,
@@ -176,13 +199,23 @@ impl PreparedStyles {
             return;
         };
         // Letters that are joined say nothing of a style that the next text may not.
-        if label.count() != text.chars().count()
-            || find(&mut self.styles, paragraph, script).is_some()
-        {
+        if label.count() != text.chars().count() {
             return;
         }
-        let key = StyleKey::of(paragraph, script);
-        let letters = LetterShaper::of(fonts, host_han, &key, label, self.opened(label));
+        let Some(at) = self.find(paragraph, script) else {
+            self.make_room();
+            self.styles.push(PreparedStyle {
+                key: StyleKey::of(paragraph, script),
+                taught: Taught::Once,
+                asked: self.asked,
+            });
+            return;
+        };
+        let style = &self.styles[at];
+        if !matches!(style.taught, Taught::Once) {
+            return;
+        }
+        let letters = LetterShaper::of(fonts, host_han, &style.key, label, self.opened(label));
         let settings = letters
             .filter(|letters| {
                 let again = letters.shape(text, &mut self.buffer);
@@ -198,36 +231,45 @@ impl PreparedStyles {
                     set_closer: layout.shaping.set_closer,
                 })
             });
-        self.styles.truncate(MOST_STYLES - 1);
-        self.styles.push(PreparedStyle { key, settings });
+        self.styles[at].taught = settings.map_or(Taught::Nothing, Taught::Settings);
     }
 
     /// The file `label` is drawn from, where another style has it open.
     fn opened(&self, label: &Label) -> Option<&harfrust::Font> {
         self.styles
             .iter()
-            .filter_map(|style| style.settings.as_deref())
+            .filter_map(PreparedStyle::settings)
             .find(|known| {
                 let (known, font) = (&known.label.font, &label.font);
                 known.data.id() == font.data.id() && known.index == font.index
             })
             .map(|known| &known.letters.font)
     }
-}
 
-/// The style of `paragraph`, where it is among `styles`. It moves ahead of the one before it, so that the
-/// last of them is one that is seldom asked for.
-fn find<'s>(
-    styles: &'s mut [PreparedStyle],
-    paragraph: &ParagraphSpec<'_>,
-    script: harfrust::Script,
-) -> Option<&'s PreparedStyle> {
-    let at = styles
-        .iter()
-        .position(|style| style.key.is_of(paragraph, script))?;
-    let ahead = at.saturating_sub(1);
-    styles.swap(at, ahead);
-    styles.get(ahead)
+    /// Where the style of `paragraph` is. It moves ahead of the one before it, so that those asked for
+    /// often are found first.
+    fn find(&mut self, paragraph: &ParagraphSpec<'_>, script: harfrust::Script) -> Option<usize> {
+        self.asked += 1;
+        let at = self
+            .styles
+            .iter()
+            .position(|style| style.key.is_of(paragraph, script))?;
+        self.styles[at].asked = self.asked;
+        let ahead = at.saturating_sub(1);
+        self.styles.swap(at, ahead);
+        Some(ahead)
+    }
+
+    /// Lets go of the style that was asked for the longest ago, where there is none to spare.
+    fn make_room(&mut self) {
+        if self.styles.len() < MOST_STYLES {
+            return;
+        }
+        let styles = self.styles.iter().enumerate();
+        if let Some((oldest, _)) = styles.min_by_key(|(_, style)| style.asked) {
+            self.styles.swap_remove(oldest);
+        }
+    }
 }
 
 impl StyleKey {

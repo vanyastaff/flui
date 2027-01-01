@@ -1,14 +1,16 @@
 //! A label in a style another was set in against the same text set by Parley: each answers what the
 //! other does, bit for bit.
 
+use std::sync::LazyLock;
+
 use flui_foundation::TextDirection;
 
 use crate::parley_text::shape::label::tests::answers;
-use crate::parley_text::shape::{ParagraphLayout, ParagraphSpec, Purpose};
+use crate::parley_text::shape::{Dropped, ParagraphLayout, ParagraphSpec, Purpose};
 use crate::text_layout::{FontCollection, TextContext};
 use crate::typography::{
     BaselineShift, FontFeature, FontStyle, FontWeight, Hyphens, OpenTypeTag, SharedText, TextAlign,
-    TextIndent, TextOverflow, TextStyle, TextWrap, WordBreak,
+    TextIndent, TextLanguage, TextOverflow, TextStyle, TextWrap, WordBreak,
 };
 
 const ROBOTO: &[u8] = include_bytes!("../../../../assets/fonts/Roboto-Regular.ttf");
@@ -75,6 +77,13 @@ impl Page {
         assert!(!parley.is_label());
         assert_eq!(answers(&layout), answers(&parley), "{text:?}");
         in_a_known_style
+    }
+
+    /// Sets two texts in the style of this page, which Parley sets and the style is learnt from.
+    fn teach(&mut self, texts: [&str; 2]) {
+        for text in texts {
+            assert!(!self.check(text), "{text:?} is one of the first");
+        }
     }
 }
 
@@ -149,8 +158,8 @@ fn a_label_in_a_known_style_answers_as_parleys_does() {
     for (name, style) in styles() {
         let mut page = Page::new(style, |spec| spec);
         // The first text of each script is Parley's, and what its style is learnt from.
-        for first in ["Name", "Имя", "Ναι"] {
-            assert!(!page.check(first), "{name}: {first} is the first");
+        for texts in [["Name", "Known"], ["Имя", "Дом"], ["Ναι", "Μία"]] {
+            page.teach(texts);
         }
         for text in TEXTS {
             assert!(page.check(text), "{name}: {text:?} is set by Parley");
@@ -163,8 +172,8 @@ fn a_label_in_a_known_style_answers_as_parleys_does() {
 #[test]
 fn every_character_taken_for_plain_is_plain_to_parley() {
     let mut page = Page::new(roboto(), |spec| spec);
-    for first in ["Name", "Имя", "Ναι"] {
-        page.check(first);
+    for texts in [["Name", "Known"], ["Имя", "Дом"], ["Ναι", "Μία"]] {
+        page.teach(texts);
     }
     let mut set = 0;
     let plain =
@@ -189,94 +198,90 @@ fn every_character_taken_for_plain_is_plain_to_parley() {
 fn a_kern_past_a_space_is_kept() {
     let style = TextStyle::new().with_font_family("FLUI Probe Edge");
     let mut page = Page::new(style, |spec| spec);
-    let taught = page.check("Bo");
-    let known = page.check("Bo Ao");
-    assert!(!taught && known);
+    page.teach(["Bo", "Ao"]);
+    assert!(page.check("Bo Ao"));
 }
 
-/// What of a paragraph a style does not tell, each in a page where the style is known: it is Parley's.
+/// What a style does not tell of a paragraph in it is Parley's, on a page that knows the style.
 #[test]
 fn what_a_style_does_not_tell_is_parleys() {
-    let pages: [(&str, TextStyle, Ask, &str, &str); 12] = [
+    let texts: [(&str, Ask, &str); 10] = [
         (
             "cut",
-            roboto(),
             |spec| spec.overflow(TextOverflow::Ellipsis),
-            "Name",
             "Delivered",
         ),
         (
             "justified",
-            roboto(),
             |spec| spec.text_align(TextAlign::Justify),
-            "Name",
             "Delivered",
         ),
         (
             "standing in",
-            roboto(),
             |spec| spec.indent(TextIndent::FirstLine(2.0)),
-            "Name",
             "Delivered",
         ),
         (
             "hyphenated",
-            roboto(),
             |spec| spec.hyphens(Hyphens::Auto),
-            "Name",
             "Delivered",
         ),
         (
             "kept whole",
-            roboto(),
             |spec| spec.word_break(WordBreak::KeepAll),
-            "Name",
             "a — b",
         ),
         (
             "broken by its box",
-            roboto(),
             |spec| spec.max_width(60.0),
-            "Name",
             "Delivered late",
         ),
+        ("of two scripts", |spec| spec, "Name имя"),
+        ("with a mark", |spec| spec, "e\u{301}"),
+        ("with a space at its end", |spec| spec, "Name "),
+        ("long", |spec| spec, LONG),
+    ];
+    let mut page = Page::new(roboto(), |spec| spec);
+    page.teach(["Name", "Known"]);
+    for (number, (name, ask, text)) in texts.into_iter().enumerate() {
+        page.ask = ask;
+        assert!(!page.check(text), "{name}");
+        page.ask = |spec| spec;
+        assert!(page.check(&format!("Known {number}")), "premise: {name}");
+    }
+}
+
+/// Longer than a label is.
+const LONG: &str = "one more and another, a text of more bytes than a label is of, a text of more bytes than a label is of, \
+                    a text of more bytes than a label is of, a text of more bytes than a label is of, \
+                    a text of more bytes than a label is of, a text of more bytes than a label is of";
+
+/// Styles that tell nothing of their next label: each is Parley's.
+#[test]
+fn some_styles_stay_parleys() {
+    let styles = [
         (
             "words set apart",
             roboto().with_word_spacing(3.0),
-            |spec| spec,
-            "Name",
-            "Two words",
+            ["Name", "Two words", "Three more words"],
         ),
         (
             "raised",
             roboto().with_baseline_shift(BaselineShift::Superscript),
-            |spec| spec,
-            "2",
-            "3",
-        ),
-        ("of two scripts", roboto(), |spec| spec, "Name", "Name имя"),
-        ("with a mark", roboto(), |spec| spec, "Name", "e\u{301}"),
-        (
-            "with a space at its end",
-            roboto(),
-            |spec| spec,
-            "Name",
-            "Name ",
+            ["2", "3", "4"],
         ),
         (
-            // Roboto has no such face: the family before it has neither letter.
+            // The family before Roboto has none of the letters.
             "of a face after the first",
             TextStyle::new()
                 .with_font_family("FLUI Probe Edge")
                 .with_font_family_fallback(vec!["Roboto".into()]),
-            |spec| spec,
-            "Name",
-            "Other",
+            ["Name", "Other", "Thing"],
         ),
     ];
-    for (name, style, ask, first, text) in pages {
-        let mut page = Page::new(style, ask);
-        assert!(!page.check(first), "{name}");
+    for (name, style, [first, second, text]) in styles {
+        let mut page = Page::new(style, |spec| spec);
+        page.teach([first, second]);
         assert!(!page.check(text), "{name}");
     }
 }
@@ -311,25 +316,79 @@ fn a_label_in_a_known_style_stands_in_its_box() {
     ];
     for (index, ask) in asks.into_iter().enumerate() {
         let mut page = Page::new(roboto(), ask);
-        assert!(!page.check("Name"), "{index}");
+        page.teach(["Name", "Known"]);
         for text in ["Delivered", "Two words", "1"] {
             assert!(page.check(text), "{index}: {text}");
         }
     }
 }
 
+/// A label set in a known style breaks in a narrower box as one Parley set does, and is the same
+/// label in a wide one: from what its painter holds, and from what the context keeps of a text set
+/// before.
+#[test]
+fn a_label_in_a_known_style_moves_to_other_boxes() {
+    const TEXT: &str = "Delivered late at night";
+    let asks: [Ask; 4] = [
+        |spec| spec.max_width(400.0),
+        |spec| spec.max_width(60.0),
+        |spec| spec.max_width(60.0).overflow(TextOverflow::Ellipsis),
+        |spec| spec.max_width(300.0),
+    ];
+    let mut page = Page::new(roboto(), |spec| spec);
+    page.teach(["Name", "Known"]);
+    for (index, ask) in asks.into_iter().enumerate() {
+        page.ask = |spec| spec;
+        let (held, _) = page.set(TEXT);
+        let spans = [(SharedText::from(TEXT), page.style.clone())];
+        let spec = ask(ParagraphSpec::new(&spans, 16.0, TextDirection::Ltr));
+        let moved = page
+            .context
+            .relayout(&spec, Some(Dropped::Shaping(held)), Purpose::Commit)
+            .expect("the fixture lays out");
+        let parley = TextContext::new(page.context.fonts())
+            .relayout(&spec, None, Purpose::Measure)
+            .expect("the fixture lays out");
+        assert_eq!(answers(&moved), answers(&parley), "{index}");
+        page.ask = ask;
+        page.check(TEXT);
+    }
+}
+
 /// A style is known by all that shapes its letters, and by the fonts they were looked for in.
 #[test]
 fn another_style_is_learnt_anew() {
+    static SPACED: LazyLock<TextStyle> =
+        LazyLock::new(|| TextStyle::new().with_letter_spacing(2.0));
+
     let mut page = Page::new(roboto(), |spec| spec);
-    page.check("Name");
-    assert!(page.check("Delivered"));
+    page.teach(["Name", "Known"]);
     for (name, style) in styles().into_iter().skip(1) {
         page.style = Some(style);
-        assert!(!page.check("Name of it"), "{name}");
+        page.teach(["Name of it", "Other"]);
+        assert!(page.check("Third"), "{name}");
     }
     page.style = Some(roboto());
     assert!(page.check("Shipped"), "the first is still known");
+
+    let asks: [(&str, Ask); 5] = [
+        ("size", |mut spec| {
+            spec.font_size = 21.0;
+            spec
+        }),
+        ("weight", |spec| spec.font_weight_adjustment(300)),
+        ("line height", |spec| spec.line_height(40.0)),
+        ("language", |spec| spec.language(language("tr"))),
+        ("default style", |spec| spec.default_style(&*SPACED)),
+    ];
+    for (name, ask) in asks {
+        page.ask = ask;
+        for text in ["Taught once", "Taught twice"] {
+            assert!(!page.check(text), "the paragraph's {name}");
+        }
+        assert!(page.check("Known then"), "{name}");
+    }
+    page.ask = |spec| spec;
 
     let color = crate::styling::Color::rgb(255, 0, 0);
     page.style = Some(roboto().with_color(color));
@@ -339,33 +398,58 @@ fn another_style_is_learnt_anew() {
         .fonts()
         .register_font(ROBOTO)
         .expect("a bundled face loads");
-    assert!(!page.check("Late"), "other fonts may have other letters");
+    page.teach(["Late", "Later"]);
+    assert!(page.check("Latest"));
     page.context
         .reclaim(flui_foundation::memory::MemoryPressureLevel::Critical);
-    assert!(!page.check("Later"), "a reclaim lets go of the faces");
-    assert!(page.check("Latest"));
+    page.teach(["Last", "Lasting"]);
 }
 
-/// However many styles a page has, the context keeps a few.
+fn language(tag: &str) -> TextLanguage {
+    tag.parse().expect("a language tag")
+}
+
+/// Letters are shaped in the language of their style: Roboto keeps the dot of a Turkish `fi`, and has
+/// another `ş` in Romanian.
 #[test]
-fn the_styles_kept_are_bounded() {
+fn the_letters_are_those_of_their_language() {
+    let set = |tag: &str| {
+        let mut page = Page::new(roboto().with_language(language(tag)), |spec| spec);
+        page.teach(["Name", "Known"]);
+        let text = "ş Ţ";
+        assert!(page.check(text), "{tag}");
+        answers(&page.set(text).0)
+    };
+    assert_ne!(set("ro"), set("en"), "premise: the face has forms for one");
+}
+
+/// However many styles a page has, the context keeps those it asked for lately: a page that alternates
+/// between two new ones learns both.
+#[test]
+fn the_styles_kept_are_those_asked_for_lately() {
+    let sized = |size: usize| Some(roboto().with_font_size(10.0 + size as f64));
     let mut page = Page::new(roboto(), |spec| spec);
     for size in 0..3 * super::MOST_STYLES {
-        page.style = Some(roboto().with_font_size(10.0 + size as f64));
-        page.set("Name");
+        page.style = sized(size);
+        page.teach(["Name", "Known"]);
     }
     assert_eq!(page.context.prepared.styles.len(), super::MOST_STYLES);
+    for (text, known) in [("One", false), ("Two", false), ("Three", true)] {
+        for size in [200, 201] {
+            page.style = sized(size);
+            assert_eq!(page.check(text), known, "{text} at {size}");
+        }
+    }
 }
 
-/// A style whose letters come out otherwise than Parley's is not one of those kept with settings.
 #[test]
-fn a_style_is_kept_by_what_its_first_label_says() {
+fn a_variable_face_is_shaped_at_its_weight() {
     let mut page = Page::new(
         TextStyle::new()
             .with_font_family("FLUI Probe Variable")
             .with_font_weight(FontWeight::W700),
         |spec| spec,
     );
-    page.check("A");
-    assert!(page.check("AAA"), "on its place on the axis of weights");
+    page.teach(["A", "AA"]);
+    assert!(page.check("AAA"));
 }

@@ -395,3 +395,25 @@ fn a_text_counted_on_one_line_is_a_label() {
     );
     assert!(laid_out(Some(text), 200.0, Purpose::Commit).is_label());
 }
+
+/// Letters are the label's own only where each is, and none is more or less.
+#[test]
+fn letters_that_differ_from_a_labels_are_told_apart() {
+    let spans = [(SharedText::from("ab"), None)];
+    let layout = TextContext::new(&fonts())
+        .relayout(&on_the_left(&spans, 400.0), None, Purpose::Commit)
+        .expect("the fixture lays out");
+    let label = layout.shaping.label().expect("a text on one line");
+    assert!(label.has_the_letters(&label.letters));
+    assert!(!label.has_the_letters(&label.letters[..1]));
+    let changes: [fn(&mut super::Letter); 3] = [
+        |letter| letter.glyph += 1,
+        |letter| letter.advance = letter.advance.next_up(),
+        |letter| letter.len += 1,
+    ];
+    for (index, change) in changes.into_iter().enumerate() {
+        let mut letters = label.letters.clone();
+        change(&mut letters[1]);
+        assert!(!label.has_the_letters(&letters), "{index}");
+    }
+}

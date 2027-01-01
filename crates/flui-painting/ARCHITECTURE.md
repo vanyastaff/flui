@@ -324,12 +324,12 @@ painting and the queries read of either. It answers for each box the line fits; 
 the text shaped again into a layout, which it keeps from then on. "Delivered" takes 432 bytes beside its
 painter. `a_label_answers_as_its_lines_do` holds the two forms equal to the bit.
 
-The next label in a style the context has set one in is not Parley's (`parley_text/shape/prepared.rs`,
+The third label in a style on a context, and each after it, is not Parley's (`parley_text/shape/prepared.rs`,
 [ADR-0637](../../docs/adr/ADR-0637-a-label-in-a-style-set-before-has-its-letters-shaped-alone.md)). `PreparedStyles`
 keeps the face, the line's box and what Parley gives `harfrust` for the style, and the text goes to `harfrust`
 whole, in place of a builder, an analysis and a breaking: a quarter of the cost. What the style does not tell
 (a character another face may draw, two scripts, a line that leaves its box) goes to Parley as before, and a
-style whose first label does not come out the same to the bit is left to Parley whole. A font registered or a
+style whose second label does not come out the same to the bit is left to Parley whole. A font registered or a
 `reclaim` lets go of the styles.
 
 Any other shaping holds the heap it fills. Parley builds a layout in buffers that grow by doubling, and

@@ -138,8 +138,9 @@ pub(crate) fn a_further_style_of_a_face_is_kept_in_little() {
             });
             heap.live_bytes
         };
-        let first = lay_out(&mut context);
-        first - lay_out(&mut context)
+        lay_out(&mut context);
+        let second = lay_out(&mut context);
+        second - lay_out(&mut context)
     };
     for size in [21.0, 22.0, 23.0] {
         let bytes = learnt(size);

@@ -43,8 +43,8 @@ in its style, with no answer changed?
 
 Chosen option: 1, because it takes three quarters of a label's cost and shapes every text whole.
 
-§1. **The first label of a style is Parley's.** `PreparedStyles` (`parley_text/shape/prepared.rs`), one in
-each `TextContext`, keeps of it what the style alone decides: the face with its variation, size and
+§1. **The first two labels of a style are Parley's.** `PreparedStyles` (`parley_text/shape/prepared.rs`), one in
+each `TextContext`, keeps of the second what the style alone decides: the face with its variation, size and
 metrics, the line's box, the features, the language, the spacing with what synthetic bold adds to it, and
 `harfrust`'s plan. A style is known by all a paragraph is shaped from beside its text, and by the script.
 
@@ -66,9 +66,11 @@ covers no part of Unicode alone: otherwise another character may be of another f
 text off its baseline are Parley's.
 
 §4. **A style proves itself.** The text it is learnt from is shaped once more with the settings taken, and
-where a letter, an advance or the width differs by a bit, every text of the style is Parley's.
+where a letter, an advance or the width differs by a bit, every text of the style is Parley's. That is a net
+under the tests below and no proof: a setting that this one text does not show passes it.
 
-§5. **It lives as long as the fonts do.** A context keeps the 32 styles asked for lately. A new generation of
+§5. **It lives as long as the fonts do.** A context keeps the 32 styles asked for lately, and of a style met
+once its name alone: a text whose size moves has another style in each frame. A new generation of
 the font collection, or a `reclaim`, lets go of all of them.
 
 ### Consequences
@@ -78,7 +80,9 @@ the font collection, or a `reclaim`, lets go of all of them.
 - Good, because a text measured against a fast answer and a slow one gives the same: nothing of the
   layout depends on which it had.
 - Bad, because the settings Parley gives its shaper are written here a second time. A Parley upgrade that
-  changes them makes §4 refuse the styles, so the page is slow and not wrong, and the tests below fail.
+  changes them is found by the tests below, which an upgrade runs, and by §4 where the text shows it.
+- Bad, because a page with more than 32 styles in turn has each label looked for among them and laid out by
+  Parley as before.
 - Bad, because `harfrust` is a dependency of `flui-painting` of its own, whose version follows Parley's.
 - Neutral, because text that wraps, and text in Arabic, Indic or East Asian scripts, costs what it did.
 
@@ -89,7 +93,11 @@ the font collection, or a `reclaim`, lets go of all of them.
 - `every_character_taken_for_plain_is_plain_to_parley`: each character of `script_of`, alone, twice, and
   between letters and figures.
 - `what_a_style_does_not_tell_is_parleys`: a text for each rule of §3, which Parley sets.
-- `another_style_is_learnt_anew` and `the_styles_kept_are_bounded` for §5.
+- `some_styles_stay_parleys` for the styles §3 leaves out, and `letters_that_differ_from_a_labels_are_told_apart`
+  for §4.
+- `a_label_in_a_known_style_moves_to_other_boxes`: a narrower box breaks it, and a wide one has it whole.
+- `the_letters_are_those_of_their_language`, `another_style_is_learnt_anew`: what a style is known by.
+- `another_style_is_learnt_anew` and `the_styles_kept_are_those_asked_for_lately` for §5.
 - `dashboard_startup_1000` and `dashboard_page_overview_1000` hold the instructions.
 
 ## Pros and cons of the options

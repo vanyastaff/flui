@@ -37,6 +37,8 @@
 - **Superseded-by:** [ADR-0565](ADR-0565-a-render-id-carries-its-owners-seal-above-its-count-and-resolves-in-no-other-owner.md) §3,
   for §3's "`PipelineOwner::new` and `new_with_capacity` take the handle" only: `try_new` and
   `try_new_with_capacity` take it, and the two named there exist in a testing build.
+- **Superseded-by:** [ADR-0637](ADR-0637-a-label-in-a-style-set-before-has-its-letters-shaped-alone.md) for §1 only
+  (that every paragraph has a builder of its own: a label in a style set before has none)
 - **Related:** [ADR-0065](ADR-0065-painting-owns-shaping-text-crosses-the-display-list-shaped.md)
   (painting owns shaping; painted as measured), [ADR-0066](ADR-0066-display-list-command-representation.md)
   (the closed `DrawOp` vocabulary), [ADR-0067](ADR-0067-engine-owned-glyph-atlas.md) (the engine's
