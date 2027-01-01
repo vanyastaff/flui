@@ -2094,15 +2094,15 @@ FLUI_NATIVE_WINDOW_CONTRACT_CHILD=a_captured_native_mouse_session_replays_to_wha
   cargo test -p flui-native --test platform_it --features native-capture -- --exact contract::test_window_lifecycle_contract --nocapture
 ```
 
-`native_recording_contracts` replays every golden through the shared decoders
+The `native_recording` tests replay every golden through the shared decoders
 on every host, so Linux CI checks the Win32 translation without Windows. A
 session whose window loses the foreground, or whose cursor another input
 moves, prints `CANNOT_VERIFY` and records nothing. A precision touchpad has no
 injector: its DirectManipulation viewport calls are journaled, but the golden
 that certifies them has to come from a `native-capture` run on that hardware,
 and keyboard and OLE drag-and-drop input have no native recording rows yet.
-On an Android device, the case
-`pulled_device_recordings_replay_to_what_they_delivered` of `native_recording::native_recording_contracts`
+On an Android device,
+`native_recording::pulled_device_recordings_replay_to_what_they_delivered`
 requires each recording pulled into `FLUI_DEVICE_RECORDING_DIR` to replay to
 the delivered events exactly and holds it against its golden by event grammar,
 since the device resamples moves by its frame timing.

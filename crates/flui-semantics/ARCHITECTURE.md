@@ -762,7 +762,8 @@ rows past the viewport. Whether such a row is shown is the actionability `visibl
 alone reads `common_filter` with its clip rule and narrows the rect by every ancestor that clips
 its children, so a tap on it fails with `not_actionable` (`visible`). Test: `tests/actionability.rs`
 `a_reader_stops_past_a_scroll_views_edge_and_an_agent_reads_every_row`; `flui-testing`
-`a_row_past_a_lists_viewport_is_found_and_a_tap_on_it_is_not_visible`.
+`scenario_window::is_visible_checks_any_match_without_advancing_clock` and
+`tester_verbs::a_scroll_brings_the_element_it_names_into_view`.
 
 **One tree per publication.** Every read runs over an `accesskit_consumer` tree, and building one
 translates and copies each node of the window. The owner keeps the tree the last read built

@@ -585,12 +585,32 @@ fn a_quit_whose_consultation_panics_still_lets_the_turn_write() {
 
     panics.set(false);
     t.platform().request_quit();
-    t.pump();
-    t.pump();
+    // WaitUntil pumps only due frames; when the owed turns close the window,
+    // the agent answers `Gone` without a second manual pump.
+    let _ = t.try_wait_settled();
     assert!(
         t.is_closed(),
         "the next quit was asked again and went ahead"
     );
+}
+
+/// Hiding a focused window steps the application through `Inactive` to `Hidden`,
+/// and showing it again steps back through `Inactive` to `Resumed` (ADR-0345).
+#[test]
+fn hiding_the_window_hides_the_application_and_showing_it_resumes() {
+    use flui_view::AppLifecycleState::{Hidden, Inactive, Resumed};
+
+    let (view, opened) = notebook(false);
+    let mut t = Tester::mount(view);
+    opened.borrow_mut().lifecycle.clear();
+
+    t.platform().set_window_visible(false);
+    assert_eq!(opened.borrow().lifecycle, [Inactive, Hidden]);
+    opened.borrow_mut().lifecycle.clear();
+
+    t.platform().set_window_visible(true);
+    assert_eq!(opened.borrow().lifecycle, [Inactive, Resumed]);
+    t.finish();
 }
 
 /// A phone's trip to the background with a write still in flight answers
