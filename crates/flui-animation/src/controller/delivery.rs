@@ -39,6 +39,36 @@ impl AnimationController {
 
     fn enqueue_and_drain(&self, delivery: ControllerDelivery, recovery: &mut RecoveryScope<'_>) {
         let mut inner = self.inner.borrow_mut();
+        if !inner.delivering && inner.pending_delivery.is_empty() {
+            inner.delivering = true;
+            drop(inner);
+            let _delivering = DeliveringGuard(&self.inner);
+            match delivery {
+                ControllerDelivery::RetireRegistry(registry) => {
+                    recovery.retire_classified(FailureClass::Delivery, registry);
+                }
+                ControllerDelivery::RetireOwned(action) => {
+                    if recovery.has_failure() {
+                        recovery.retire(action);
+                    } else {
+                        recovery.run_classified(FailureClass::Unknown, |recovery| {
+                            action.into_inner()(recovery);
+                        });
+                    }
+                }
+                other => {
+                    self.inner.borrow_mut().pending_delivery.push_back(other);
+                }
+            }
+            let needs_drain = {
+                let inner = self.inner.borrow();
+                !inner.pending_delivery.is_empty() || (inner.ownership_unheard && !inner.disposed)
+            };
+            if needs_drain {
+                self.drain_delivery_unguarded(recovery);
+            }
+            return;
+        }
         inner.pending_delivery.push_back(delivery);
         let drain = !inner.delivering;
         inner.delivering = true;
@@ -70,9 +100,11 @@ impl AnimationController {
                 .pending_delivery
                 .push_back(ControllerDelivery::Run(Terminal::new(delivery)));
         }
-        inner
-            .pending_delivery
-            .push_back(ControllerDelivery::Retire(retired));
+        if !retired.is_empty() {
+            inner
+                .pending_delivery
+                .push_back(ControllerDelivery::Retire(retired));
+        }
         if inner.settle_pending {
             inner.settle_pending = false;
             let generation = inner.run_generation;
@@ -104,7 +136,14 @@ impl AnimationController {
                 self.notify_value_listeners(retirement);
             }
             if drain {
-                self.drain_delivery(retirement);
+                let needs_drain = {
+                    let inner = self.inner.borrow();
+                    !inner.pending_delivery.is_empty()
+                        || (inner.ownership_unheard && !inner.disposed)
+                };
+                if needs_drain {
+                    self.drain_delivery_unguarded(retirement);
+                }
             }
         });
     }
@@ -133,6 +172,10 @@ impl AnimationController {
     /// The outermost caller drains accepted work; reentry only appends to it.
     fn drain_delivery(&self, retirement: &mut RecoveryScope<'_>) {
         let _delivering = DeliveringGuard(&self.inner);
+        self.drain_delivery_unguarded(retirement);
+    }
+
+    fn drain_delivery_unguarded(&self, retirement: &mut RecoveryScope<'_>) {
         let mut settled = false;
         loop {
             let delivery = {
