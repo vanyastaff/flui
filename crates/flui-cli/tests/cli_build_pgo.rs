@@ -5,9 +5,10 @@
 
 use std::path::Path;
 
-use assert_cmd::cargo::cargo_bin_cmd;
 use serde_json::Value;
 use tempfile::TempDir;
+
+use crate::harness::{flui, ndjson_events, write_file};
 
 /// The framework, with a feature the kit for tests turns on and the application does not.
 const FRAMEWORK: &str = r#"#[inline(never)]
@@ -86,9 +87,7 @@ fn application(tests: &str) -> TempDir {
         ("app/src/main.rs", PROGRAM),
         ("app/tests/it.rs", tests),
     ] {
-        let path = root.path().join(path);
-        std::fs::create_dir_all(path.parent().expect("a directory")).expect("its directory");
-        std::fs::write(path, content).expect("a file");
+        write_file(root.path().join(path), content);
     }
     root
 }
@@ -123,7 +122,7 @@ impl Built {
 /// `flui --json build` with `args` in the directory `app` of `root`, whose compiler tells of each
 /// function it finds nothing about in a profile.
 fn build(root: &Path, args: &[&str]) -> Built {
-    let output = cargo_bin_cmd!("flui")
+    let output = flui()
         .current_dir(root.join("app"))
         .args(["--json", "build"])
         .args(args)
@@ -135,10 +134,7 @@ fn build(root: &Path, args: &[&str]) -> Built {
         .expect("flui runs");
     Built {
         code: output.status.code(),
-        events: String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap_or_else(|_| panic!("an event: {line}")))
-            .collect(),
+        events: ndjson_events(&output.stdout),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     }
 }

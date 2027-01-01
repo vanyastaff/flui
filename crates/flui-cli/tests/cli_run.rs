@@ -3,28 +3,26 @@
 //! Each fixture builds into its own target directory, never an inherited
 //! `CARGO_TARGET_DIR`: several fixtures are packages named `app`, and in a
 //! shared target dir parallel tests would race to replace one `app` binary.
-use assert_cmd::cargo::cargo_bin_cmd;
 #[cfg(unix)]
 use flui_foundation::testing::{eventually, try_eventually};
 use std::path::Path;
 use tempfile::TempDir;
 
+use crate::harness::{flui, flui_process, ndjson_events, write_file};
+
 fn package(dir: &Path, name: &str, extra: &str) {
-    std::fs::create_dir_all(dir.join("src")).expect("source directory");
-    std::fs::write(
+    write_file(
         dir.join("Cargo.toml"),
         format!("[package]\nname = {name:?}\nversion = \"0.1.0\"\nedition = \"2024\"\n{extra}"),
-    )
-    .expect("manifest");
-    std::fs::write(
+    );
+    write_file(
         dir.join("src/main.rs"),
         "fn main() { println!(\"FLUI_ADMISSION_MARKER\"); eprintln!(\"FLUI_STDERR_MARKER\"); }\n",
-    )
-    .expect("main");
+    );
 }
 
 fn run(dir: &Path) -> assert_cmd::Command {
-    let mut command = cargo_bin_cmd!("flui");
+    let mut command = flui();
     command
         .current_dir(dir)
         .env("CARGO_NET_OFFLINE", "true")
@@ -144,15 +142,13 @@ fn main() {
         )
         .expect("build-tool fixture");
     }
-    let platform = sdk.join("platforms").join("android-99");
-    std::fs::create_dir_all(&platform).expect("platform fixture");
-    std::fs::write(platform.join("android.jar"), b"").expect("android.jar fixture");
+    write_file(sdk.join("platforms/android-99/android.jar"), b"");
     let path = std::env::join_paths(std::iter::once(tools).chain(std::env::split_paths(
         &std::env::var_os("PATH").expect("PATH"),
     )))
     .expect("fixture PATH");
     let browser_started = root.join("browser-started");
-    let mut cli = cargo_bin_cmd!("flui");
+    let mut cli = flui();
     cli.current_dir(&app)
         .env("PATH", path)
         .env("FLUI_FIXTURE_BROWSER_STARTED", &browser_started)
@@ -261,13 +257,7 @@ fn json_mode_streams_the_app_lifecycle_as_ndjson() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let events: Vec<serde_json::Value> = stdout
-        .lines()
-        .map(|line| {
-            serde_json::from_str(line).unwrap_or_else(|e| panic!("not JSON: {line:?}: {e}"))
-        })
-        .collect();
+    let events = ndjson_events(&output.stdout);
     let names: Vec<&str> = events
         .iter()
         .map(|e| e["event"].as_str().expect("event field"))
@@ -380,7 +370,7 @@ fn a_terminated_run_stops_its_app() {
     )
     .expect("an app that stays up");
 
-    let cli = std::process::Command::new(assert_cmd::cargo::cargo_bin!("flui"))
+    let cli = flui_process()
         .current_dir(&app)
         .env("CARGO_NET_OFFLINE", "true")
         .env("CARGO_TARGET_DIR", app.join("target"))
@@ -524,7 +514,7 @@ fn serve_agent() {
     let stop = app.join("stop");
     std::fs::write(app.join("src/main.rs"), app_main("FLUI_APP_FIRST")).expect("first build");
 
-    let mut cli = std::process::Command::new(assert_cmd::cargo::cargo_bin!("flui"));
+    let mut cli = flui_process();
     cli.current_dir(&app)
         .env("CARGO_NET_OFFLINE", "true")
         .env("CARGO_TARGET_DIR", app.join("target"))
@@ -753,7 +743,7 @@ fn a_workspace_application_refuses_a_floor_flui_cannot_honour() {
         (root.join("host"), None),
         (root.join("host"), Some("--no-hot-reload")),
     ] {
-        let output = cargo_bin_cmd!("flui")
+        let output = flui()
             .current_dir(&dir)
             .env("CARGO_NET_OFFLINE", "true")
             .env("CARGO_TARGET_DIR", root.join("target"))
@@ -803,12 +793,10 @@ fn a_desktop_run_that_opens_links_needs_one_instance() {
     );
     std::fs::write(root.join("facade/src/lib.rs"), "").expect("facade identity");
     let app = root.join("app");
-    std::fs::create_dir_all(&app).expect("application directory");
-    std::fs::write(
+    write_file(
         app.join("flui.toml"),
         "[app]\nname = \"app\"\nversion = \"0.1.0\"\nid = \"com.example.app\"\n",
-    )
-    .expect("application config");
+    );
     let mut failures = Vec::new();
     for (features, runs) in [("", false), (", features = [\"single-instance\"]", true)] {
         package(
@@ -866,7 +854,7 @@ fn a_run_of_the_release_profile_is_a_release_run() {
     );
     std::fs::write(app.join("src/main.rs"), "use flui as _;\n\nfn main() {}\n")
         .expect("main naming the facade");
-    let output = cargo_bin_cmd!("flui")
+    let output = flui()
         .current_dir(&app)
         .env("CARGO_NET_OFFLINE", "true")
         .env("CARGO_TARGET_DIR", app.join("target"))
@@ -979,7 +967,7 @@ fn the_rustc_wrapper_fails_without_a_compiler_to_run() {
         ("no compiler", Vec::new()),
         ("a missing compiler", vec![tmp.path().join("no-rustc")]),
     ] {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_flui"))
+        let output = flui_process()
             .env("FLUI_RUN_RECORD_IMAGE_COMPILE", &record)
             .args(&args)
             .output()

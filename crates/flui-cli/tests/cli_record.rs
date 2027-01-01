@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::peer::{Peer, TOKEN};
+use crate::harness::flui_process;
 
 /// The methods the app of a recording serves.
 const SERVED: &[&str] = &["recording.start", "recording.stop"];
@@ -60,7 +61,7 @@ fn stopped(peer: &mut Peer<UnixStream>, rows: &[Value], summary: &Value) {
 }
 
 fn flui_record(dir: &Path, args: &[&str]) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_flui"))
+    flui_process()
         .current_dir(dir)
         .env("FLUI_AGENT_ENDPOINT", dir.join("agent.sock"))
         .env("FLUI_AGENT_TOKEN", TOKEN)

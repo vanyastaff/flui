@@ -14,6 +14,7 @@ use tempfile::TempDir;
 use super::cli_live_agent::{
     CounterTarget, Edits, connect, count, counter_project, flui, launch, on_the_desktop,
 };
+use crate::harness::{flui_process, ndjson_events, write_file};
 
 /// `flui drive explore` of `project`, built into `target_dir`.
 fn explore(project: &Path, target_dir: &Path, args: &[&str]) -> Output {
@@ -93,10 +94,7 @@ fn a_counter_that_fails_at_three_is_found() {
     let found = explore(&project, target.dir(), &["--json", "-o", "tests/three.rs"]);
     let said = String::from_utf8_lossy(&found.stderr);
     assert_eq!(found.status.code(), Some(1), "{said}");
-    let events: Vec<Value> = String::from_utf8_lossy(&found.stdout)
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("each line of the output is an event"))
-        .collect();
+    let events = ndjson_events(&found.stdout);
     let event = |name: &str| {
         let found = events.iter().find(|event| event["event"] == name);
         found.unwrap_or_else(|| panic!("no {name} among {events:?}"))
@@ -149,11 +147,7 @@ fn a_counter_that_fails_at_three_is_found() {
 /// and `flui.toml` end in what is given.
 fn a_shop(main: &str, manifest: &str, config: &str) -> TempDir {
     let workspace = TempDir::new().expect("a directory");
-    let write = |path: &str, text: &str| {
-        let path = workspace.path().join(path);
-        std::fs::create_dir_all(path.parent().expect("a directory")).expect("the directory");
-        std::fs::write(path, text).expect("a file of the workspace");
-    };
+    let write = |path: &str, text: &str| write_file(workspace.path().join(path), text);
     let member = |name: &str, rest: &str| {
         format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n{rest}")
     };
@@ -193,7 +187,7 @@ fn a_shop(main: &str, manifest: &str, config: &str) -> TempDir {
 
 /// `flui drive explore` in the root of `workspace`, which builds into its `target`.
 fn explore_the_workspace(workspace: &TempDir) -> Command {
-    let mut command = Command::new(assert_cmd::cargo::cargo_bin!("flui"));
+    let mut command = flui_process();
     command
         .current_dir(workspace.path())
         .env("CARGO_NET_OFFLINE", "true")
@@ -259,8 +253,7 @@ fn main() {
         .canonicalize()
         .expect("its path")
         .join("shop");
-    std::fs::create_dir(shop.join("examples")).expect("a directory");
-    std::fs::write(shop.join("examples/till.rs"), MAIN).expect("an example");
+    write_file(shop.join("examples/till.rs"), MAIN);
     let kept_in = format!("keep the test in {}", shop.join("tests").display());
 
     let said = start_and_interrupt(&workspace, &shop, &["--package", "shop", "-o", "basket.rs"]);
@@ -449,9 +442,8 @@ fn main() {
         let answered = explore().output().expect("run flui");
         let said = String::from_utf8_lossy(&answered.stdout);
         assert!(!answered.status.success(), "{code}: {said}");
-        let refusal = said
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).expect("an event"))
+        let refusal = ndjson_events(&answered.stdout)
+            .into_iter()
             .find_map(|mut event| event.get_mut("error").map(Value::take))
             .unwrap_or_else(|| panic!("{code}: no refusal in {said}"));
         assert_eq!(refusal["code"], "platform", "{refusal}");

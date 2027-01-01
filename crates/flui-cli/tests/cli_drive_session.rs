@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::peer::{Peer, TOKEN};
+use crate::harness::flui_process;
 
 /// How long a test waits for another process.
 const WAIT: Duration = Duration::from_secs(20);
@@ -126,7 +127,7 @@ fn drive(dir: &Path, args: &[&str]) -> Child {
 
 /// The command `drive` starts, for a test that starts it otherwise.
 pub(super) fn command(dir: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_flui"));
+    let mut command = flui_process();
     command
         .current_dir(dir)
         .env_remove("FLUI_AGENT_ENDPOINT")
