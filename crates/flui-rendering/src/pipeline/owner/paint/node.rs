@@ -3,8 +3,11 @@
 //! ([`PipelineOwner::record_node`]). The walk that paints a subtree and the one that
 //! only measures it take every node through both, so the two agree on what it draws.
 
+use std::rc::Rc;
+
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Offset, Point, Rect};
+use flui_foundation::work_track::{OpenWork, SubjectKey, WorkKind, WorkTrack};
 
 use super::super::{PaintPanicSite, PipelineOwner};
 use super::caught::PassPaint;
@@ -14,6 +17,7 @@ use super::own_reach::OwnReach;
 use super::reach::Reach;
 use super::{PaintInputs, PaintSite};
 use crate::constraints::SliverGeometry;
+use crate::context::FragmentOp;
 use crate::storage::RenderNode;
 
 /// What a walk does with a node it reached.
@@ -250,6 +254,11 @@ impl PipelineOwner {
         recorded_for: RecordedFor,
     ) -> Option<RecordedFragment> {
         let children = render_node.children().len();
+        // Most nodes of a page place their children and draw nothing: their picture is known before
+        // a call, so none is made.
+        if render_node.only_holds_children() {
+            return Some(self.hold_children(composer, render_node, site, recorded_for));
+        }
         // Record the node's fragment. paint_raw sees ONLY the recorder and
         // the node's text source (sans-IO): no tree access, no layer access,
         // no recursion.
@@ -304,15 +313,8 @@ impl PipelineOwner {
             crate::pipeline::RatioLender::new(self.device_pixel_ratio.get(), &self.ratio_readers),
         )
         .source(node_id);
-        // A paint that only measures is no work of the frame, and writes no event (ADR-0603 §2).
-        let work_track = (recorded_for != RecordedFor::Measure)
-            .then(|| self.work_track.upgrade())
-            .flatten();
-        let work = work_track.as_deref().map(|track| {
-            use flui_foundation::work_track::{SubjectKey, WorkKind};
-            let subject = track.subject(SubjectKey::Kind(kind), kind, None);
-            track.open(WorkKind::Paint, subject)
-        });
+        let work_track = self.paint_track(recorded_for);
+        let work = open_paint_work(work_track.as_deref(), kind);
         let painted = flui_foundation::panic::catch(|| {
             let inside = site.inside(render_node);
             let anchor = inside.anchor.map(|frame| frame.at(inside.origin));
@@ -379,6 +381,39 @@ impl PipelineOwner {
         })
     }
 
+    /// The fragment of a node that draws nothing itself: its children, where the layout put them.
+    fn hold_children(
+        &self,
+        composer: &mut FragmentComposer<'_, '_, '_>,
+        render_node: &RenderNode,
+        site: PaintSite,
+        recorded_for: RecordedFor,
+    ) -> RecordedFragment {
+        let track = self.paint_track(recorded_for);
+        drop(open_paint_work(track.as_deref(), render_node.kind()));
+        let ops = composer.work.recorder.0.ops_mut();
+        let start = ops.len();
+        let children = render_node.children().len();
+        if children > 0 {
+            ops.push(FragmentOp::Children(0..children));
+        }
+        RecordedFragment {
+            start,
+            end: ops.len(),
+            own: OwnReach::Ink,
+            read_anchor: false,
+            inside: site,
+        }
+    }
+
+    /// Where the paint of a node writes its event. A paint that only measures is no work of the frame,
+    /// and writes none (ADR-0603 §2).
+    fn paint_track(&self, recorded_for: RecordedFor) -> Option<Rc<WorkTrack>> {
+        (recorded_for != RecordedFor::Measure)
+            .then(|| self.work_track.upgrade())
+            .flatten()
+    }
+
     /// Where `parent` shows the child in a slot, painted at the offset given with it or at its own:
     /// its box in the space of `parent`.
     pub(super) fn box_of_child(
@@ -435,6 +470,13 @@ impl PipelineOwner {
             _ => Sight::InView(child_id, child),
         }
     }
+}
+
+/// Opens the event of the paint of one `kind`, which is written when it drops.
+fn open_paint_work<'t>(track: Option<&'t WorkTrack>, kind: &'static str) -> Option<OpenWork<'t>> {
+    let track = track?;
+    let subject = track.subject(SubjectKey::Kind(kind), kind, None);
+    Some(track.open(WorkKind::Paint, subject))
 }
 
 /// Whether a sliver is laid out where its viewport does not show it, in the cache past an edge.

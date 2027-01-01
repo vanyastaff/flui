@@ -53,6 +53,17 @@ const fn draws_with_effects<T: Render>() -> bool {
         || matches!(T::HOOKS.cut, Cut::Layer(_))
 }
 
+/// Whether the picture of a type is that of its children, each where the layout put it, and nothing else:
+/// it names no hook that draws, cuts, moves or hides any of it.
+const fn only_holds_children<T: Render>() -> bool {
+    !draws_with_effects::<T>()
+        && T::HOOKS.paint.is_none()
+        && matches!(T::HOOKS.cut, Cut::Nothing)
+        && T::HOOKS.offstage.is_none()
+        && T::HOOKS.popup.is_none()
+        && !matches!(T::HOOKS.boundary, Some(Boundary::PaintAnchor))
+}
+
 impl<T: Render> Mounted<T> {
     fn shown(&self, size: Size) -> LaidOutNode<'_, T> {
         LaidOutNode::new(
@@ -375,6 +386,10 @@ macro_rules! answers_of_both_protocols {
                 effects.get_or_insert_with(|| PaintEffects::NONE).clip = Some(clip);
             }
             effects
+        }
+
+        fn only_holds_children(&self) -> bool {
+            !self.is_awaiting_layout() && const { only_holds_children::<T>() }
         }
 
         fn draws_itself(&self) -> bool {
