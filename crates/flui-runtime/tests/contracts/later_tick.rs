@@ -37,7 +37,7 @@ struct Running {
     /// How many times the host was woken for a frame.
     wakes: Arc<AtomicUsize>,
     _owner: DrivenController,
-    _running: AnimationRunFuture,
+    _under_way: AnimationRunFuture,
 }
 
 impl Running {
@@ -69,7 +69,7 @@ impl Running {
             demand,
             wakes,
             _owner: owner,
-            _running: running,
+            _under_way: running,
         };
         app.wait();
         app
@@ -117,7 +117,8 @@ fn a_host_sleeps_until_the_time_a_run_wants_its_tick_at() {
     assert!(!app.runtime.has_pending_work());
     assert!(!app.pump_wakes(), "the sleep goes on");
 
-    app.host.advance(WAITS - DEFAULT_REFRESH_PERIOD);
+    app.host
+        .advance(WAITS.saturating_sub(DEFAULT_REFRESH_PERIOD));
     assert_eq!(app.runtime.turn_due(&mut causes), TurnDue::Nothing);
     app.host.advance(DEFAULT_REFRESH_PERIOD);
     assert_eq!(

@@ -15,6 +15,7 @@ type Demands = SmallVec<[Rc<dyn TickDemand>; 2]>;
 ///
 /// The order is that of need: of two controllers the greater answer serves both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum NextTick {
     /// Nothing runs.
     Never,

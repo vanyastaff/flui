@@ -1066,7 +1066,7 @@ impl ScrollPosition {
     /// or leaked past a controller swap.
     #[must_use]
     pub fn has_listeners(&self) -> bool {
-        self.len() != 0
+        !self.is_empty()
     }
 
     /// The number of listeners currently registered on this position's
