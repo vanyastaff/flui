@@ -2536,7 +2536,7 @@ fn tappable(taps: &Rc<Cell<u32>>, color: Color, height: f64) -> GestureDetector 
 /// The opacity of each child of the one cross-fade, first then second.
 fn faded(t: &mut Tester) -> Vec<f64> {
     t.frame()
-        .read_all::<Mounted<RenderOpacity>, f64>(|node| node.configuration().opacity())
+        .read_all::<Mounted<RenderAnimatedOpacity>, f64>(|node| node.configuration().opacity())
         .into_iter()
         .map(|(_, opacity)| opacity)
         .collect()
@@ -2590,6 +2590,54 @@ pub(crate) fn cross_fade_fades_resizes_and_routes_pointers_to_the_shown_child() 
         [1, 0],
         "only the shown child is hit"
     );
+    t.finish();
+}
+
+#[test]
+pub(crate) fn cross_fade_does_not_rebuild_children_during_fade_ticks() {
+    #[derive(Clone, flui_view::StatelessView)]
+    struct CountingChild {
+        builds: Rc<Cell<usize>>,
+        color: Color,
+    }
+    impl flui_view::StatelessView for CountingChild {
+        fn build(&self, _ctx: &dyn flui_view::BuildContext) -> impl flui_view::IntoView {
+            self.builds.set(self.builds.get() + 1);
+            flui_widgets::ColoredBox::new(self.color).child(flui_widgets::SizedBox::new(40.0, 40.0))
+        }
+    }
+
+    let first_builds = Rc::new(Cell::new(0usize));
+    let second_builds = Rc::new(Cell::new(0usize));
+    let tree = |shown| {
+        cross_fade(
+            CountingChild {
+                builds: Rc::clone(&first_builds),
+                color: Color::rgb(255, 0, 0),
+            },
+            CountingChild {
+                builds: Rc::clone(&second_builds),
+                color: Color::rgb(0, 0, 255),
+            },
+            shown,
+            linear_run(),
+        )
+    };
+
+    let mut t = Tester::mount(tree(CrossFadeState::ShowFirst));
+    t.replace_root(tree(CrossFadeState::ShowSecond));
+    t.pump(); // anchor frame
+
+    let builds_before = (first_builds.get(), second_builds.get());
+    for _ in 0..8 {
+        t.pump_for(RUN / 10);
+    }
+    assert_eq!(
+        (first_builds.get(), second_builds.get()),
+        builds_before,
+        "AnimatedCrossFade must drive opacity through FadeTransition without rebuilding children per tick"
+    );
+    t.pump_for(RUN);
     t.finish();
 }
 

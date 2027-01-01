@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use flui_animation::{AnimatedValueView, Animation, MotionSpec};
+use flui_animation::{Animation, MotionSpec, ReverseAnimation};
 use flui_foundation::CreationSite;
 use flui_painting::Alignment;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
@@ -11,9 +11,7 @@ use flui_view::{BoxedView, IntoView, ViewExt, ViewState};
 
 use crate::animated::AnimatedSize;
 use crate::animated::implicitly_animated::{ImplicitMotion, MotionBuilder};
-use crate::{
-    AnimatedBuilder, ExcludeFocus, ExcludeSemantics, IgnorePointer, Opacity, Positioned, Stack,
-};
+use crate::{ExcludeFocus, ExcludeSemantics, FadeTransition, IgnorePointer, Positioned, Stack};
 
 /// Which of an [`AnimatedCrossFade`]'s two children is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -116,7 +114,8 @@ pub struct AnimatedCrossFadeState {
     /// motion the fade refused reaches neither.
     motion: MotionSpec,
     progress: ImplicitMotion<f64>,
-    stream: Rc<AnimatedValueView<f64>>,
+    first_opacity: Rc<dyn Animation<f64>>,
+    second_opacity: Rc<dyn Animation<f64>>,
 }
 
 impl StatefulView for AnimatedCrossFade {
@@ -129,12 +128,15 @@ impl StatefulView for AnimatedCrossFade {
             0.0,
             &self.motion,
         );
-        let stream = Rc::new(progress.stream());
+        let second_opacity: Rc<dyn Animation<f64>> = Rc::new(progress.stream());
+        let first_opacity: Rc<dyn Animation<f64>> =
+            Rc::new(ReverseAnimation::new(Rc::clone(&second_opacity)));
         AnimatedCrossFadeState {
             shown: self.shown,
             motion: self.motion.clone(),
             progress,
-            stream,
+            first_opacity,
+            second_opacity,
         }
     }
 }
@@ -149,17 +151,19 @@ impl ViewState<AnimatedCrossFade> for AnimatedCrossFadeState {
     }
 
     fn build(&self, view: &AnimatedCrossFade, _ctx: &dyn BuildContext) -> impl IntoView {
-        let stream = Rc::clone(&self.stream);
-        let first = view.first.clone();
-        let second = view.second.clone();
         let second_shown = self.shown == CrossFadeState::ShowSecond;
-        let fading = AnimatedBuilder::new(self.stream.clone(), move || {
-            let t = stream.value().clamp(0.0, 1.0);
-            Stack::new(vec![
-                layer(first.clone(), 1.0 - t, !second_shown),
-                layer(second.clone(), t, second_shown),
-            ])
-        });
+        let fading = Stack::new(vec![
+            layer(
+                view.first.clone(),
+                Rc::clone(&self.first_opacity),
+                !second_shown,
+            ),
+            layer(
+                view.second.clone(),
+                Rc::clone(&self.second_opacity),
+                second_shown,
+            ),
+        ]);
         AnimatedSize::new()
             .motion(self.motion.clone())
             .alignment(view.alignment)
@@ -188,12 +192,13 @@ impl ViewState<AnimatedCrossFade> for AnimatedCrossFadeState {
 
 /// One child at `opacity`. The shown child sizes the stack; the other is
 /// stretched over it and kept out of hit testing, semantics and focus. The wrapper
-/// types never change, so each child keeps its element across a switch.
-fn layer(child: BoxedView, opacity: f64, shown: bool) -> BoxedView {
+/// types never change, so each child keeps its element across a switch, and
+/// [`FadeTransition`] updates the compositor layer without rebuilding widgets.
+fn layer(child: BoxedView, opacity: Rc<dyn Animation<f64>>, shown: bool) -> BoxedView {
     let focusable = ExcludeFocus::new(child).excluding(!shown);
     let faded = ExcludeSemantics::new()
         .excluding(!shown)
-        .child(Opacity::new(opacity).child(focusable));
+        .child(FadeTransition::new(opacity).child(focusable));
     let routed = IgnorePointer::new().ignoring(!shown).child(faded);
     if shown {
         Positioned::new(routed).into_view().boxed()

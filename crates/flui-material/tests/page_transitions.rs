@@ -669,18 +669,42 @@ fn a_theme_keeps_one_transition_per_platform_and_compares_by_content() {
 /// The motion each transform of the last frame states with its layer. A transform painted as
 /// an offset states none.
 fn stated_motions(t: &mut Tester) -> Vec<flui_sdk::rendering::TransformMotion> {
-    t.frame()
-        .read_all::<Mounted<flui_objects::RenderTransform>, Option<flui_sdk::rendering::TransformMotion>>(|node| {
-            flui_rendering::RenderObject::<flui_rendering::protocol::BoxProtocol>::paint_effects(
-                node,
-                flui_sdk::geometry::Size::new(WIDTH, HEIGHT),
+    fn read_motion<R>(node: &Mounted<R>) -> Option<flui_sdk::rendering::TransformMotion>
+    where
+        R: flui_rendering::layout::Render,
+        Mounted<R>: flui_rendering::RenderObject<flui_rendering::protocol::BoxProtocol>,
+    {
+        flui_rendering::RenderObject::<flui_rendering::protocol::BoxProtocol>::paint_effects(
+            node,
+            flui_sdk::geometry::Size::new(WIDTH, HEIGHT),
+        )
+        .and_then(|effects| effects.transform)
+        .map(|transform| transform.motion())
+    }
+
+    let mut frame = t.frame();
+    let mut motions = Vec::new();
+    motions.extend(
+        frame
+            .read_all::<Mounted<flui_objects::RenderTransform>, _>(read_motion)
+            .into_iter()
+            .filter_map(|(_, motion)| motion),
+    );
+    motions.extend(
+        frame
+            .read_all::<Mounted<flui_objects::RenderAnimatedTransform<flui_objects::Scaling>>, _>(
+                read_motion,
             )
-            .and_then(|effects| effects.transform)
-            .map(|transform| transform.motion())
-        })
-        .into_iter()
-        .filter_map(|(_, motion)| motion)
-        .collect()
+            .into_iter()
+            .filter_map(|(_, motion)| motion),
+    );
+    motions.extend(
+        frame
+            .read_all::<Mounted<flui_objects::RenderAnimatedMatrix>, _>(read_motion)
+            .into_iter()
+            .filter_map(|(_, motion)| motion),
+    );
+    motions
 }
 
 /// The shared-axis page states its transforms `Moving` while the push runs, the page it covers
@@ -744,5 +768,61 @@ fn a_rebuilt_transform_comes_to_rest_with_its_run() {
             stated_motions(&mut t)
         );
         t.finish();
+    }
+}
+
+#[test]
+fn horizontal_shared_axis_and_fade_forwards_mirror_under_rtl() {
+    use flui_sdk::platform::Locale;
+
+    for transition in [
+        PageTransition::SharedAxis(SharedAxis::Horizontal),
+        PageTransition::FadeForwards,
+    ] {
+        let mut mid_x = [0.0_f64; 2];
+        for (slot, tag) in ["en", "ar"].into_iter().enumerate() {
+            let (platform, theme) = running(transition.clone());
+            let nav = Nav::default();
+            let pages = {
+                let nav = nav.clone();
+                move |screen: &Screen, ctx: &dyn BuildContext| {
+                    let color = match screen {
+                        Screen::Home => {
+                            *nav.router.borrow_mut() = Router::<Screen>::of(ctx).ok();
+                            return SizedBox::shrink().into_view().boxed();
+                        }
+                        Screen::Covered => COVERED,
+                        Screen::Page => PAGE,
+                    };
+                    ColoredBox::new(color)
+                        .child(SizedBox::expand())
+                        .into_view()
+                        .boxed()
+                }
+            };
+            let locale = Locale::from_language_tag(tag).expect("valid locale");
+            let mut t = Tester::mount(PlatformConvention::new(
+                platform,
+                MaterialApp::router(Router::new(Screen::Home, pages))
+                    .theme(theme)
+                    .supported_locales(vec![locale.clone()])
+                    .locale(locale),
+            ));
+            nav.push(Screen::Covered);
+            t.settle();
+            nav.push(Screen::Page);
+            t.pump_for(Duration::ZERO);
+            t.pump_for(ms(120));
+            let sample = painted(&mut t);
+            mid_x[slot] = sample.left;
+            t.settle();
+            t.finish();
+        }
+        assert!(
+            mid_x[0] > 0.0 && mid_x[1] < 0.0,
+            "{transition:?}: LTR must enter from right (x > 0) and RTL from left (x < 0), got LTR={}, RTL={}",
+            mid_x[0],
+            mid_x[1]
+        );
     }
 }
