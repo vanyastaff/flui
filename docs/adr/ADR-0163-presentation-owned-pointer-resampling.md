@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-07)
 - **Date:** 2026-10-07
-- **Revised:** 2026-12-31: widget confirmation scenario runs directly in `crates/flui-widgets/tests/listener.rs`; 2027-01-01: Validation names `crates/flui-testing/tests/runtime_input_lifecycle.rs` directly.
+- **Revised:** 2026-12-31: widget confirmation scenario runs directly in `crates/flui-widgets/tests/listener.rs`; 2027-01-01: Validation names `crates/flui-testing/tests/runtime_input_lifecycle.rs` directly, and the frame-aligned lookback scales with the configured display period (`resample_lookback_for(period)`, clamped to `[10 ms, 38 ms]`).
 - **Amended:** 2026-10-11 — current clock ownership uses the UI runtime vocabulary of ADR-0171.
 - **Related:** [ADR-0027](ADR-0027-owner-affine-ui-realms.md),
   [ADR-0037](ADR-0037-presentation-ownership-domains.md),
@@ -52,11 +52,13 @@ diagnostics and delivery run after it is released. Unrepresentable mappings use 
 existing arrival fallback, and zero remains a valid hardware timestamp.
 
 `UiRuntime::pump` publishes the one frame Instant read from its
-`FrameClockSource`. The frame-aligned path samples at that Instant minus the
-38 ms lookback and supplies an explicit next-sample window using the binding's
-configured positive period. It does not independently read the wall clock to
-choose this window. A manual host supplies the same clock to frame production
-and input admission, so advancing that clock advances both timelines.
+`FrameClockSource`. The frame-aligned path samples at that Instant minus
+`resample_lookback_for(period)` (two display periods plus a 5 ms driver margin,
+clamped to `[10 ms, 38 ms]`, preserving 38 ms at 60 Hz) and supplies an
+explicit next-sample window using the binding's configured positive period. It
+does not independently read the wall clock to choose this window. A manual host
+supplies the same clock to frame production and input admission, so advancing
+that clock advances both timelines.
 
 Interpolation uses the last measured point and the next buffered measured
 point. The synthesized sample carries its interpolated time and position;
