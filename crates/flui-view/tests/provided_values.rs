@@ -847,6 +847,53 @@ fn chain_steps(nearer: &[(usize, Step)]) -> Vec<Step> {
     steps
 }
 
+/// A scope folds its own table once enough readers asked it (`SCANS_BEFORE_FOLD`): the readers
+/// after that resolve as the ones before, through nearer, farther and silenced providers.
+///
+/// Red-check: fold the nearer layer before the farther, and a farther provider shadows it.
+/// ```diff
+/// src/tree/element_tree/inherited_scope.rs
+/// -for scanned in chain.iter().rev() {
+/// +for scanned in chain.iter() {
+/// ```
+pub(crate) fn a_scope_that_many_readers_ask_answers_the_last_as_the_first() {
+    const CROWD: usize = 100;
+    let steps = [
+        Step::palette(1),
+        Step::density(7),
+        Step::palette(2),
+        Step::FILLER,
+        Step::SILENT,
+        Step::density(8),
+        Step::FILLER,
+        Step::palette(3),
+        Step::FILLER,
+        Step::palette(4),
+    ];
+    for (name, publisher) in PUBLISHERS {
+        let probes = probes(steps.len());
+        let crowd = Seen::default();
+        let mut view = Leaf.boxed();
+        for (step, (palette, density)) in steps.iter().zip(&probes).rev() {
+            let mut children: Vec<_> = (0..CROWD).map(|_| reader::<Density>(&crowd)).collect();
+            children.extend([reader::<Palette>(palette), reader::<Density>(density), view]);
+            let published = if step.silent {
+                Published::default()
+            } else {
+                Published {
+                    palette: step.palette,
+                    density: step.density,
+                    filler: Some(0),
+                    ..Published::default()
+                }
+            };
+            view = publisher(published, Group(children).boxed());
+        }
+        let _frames = Frames::mount(&view);
+        expect_chain(&[], &steps, &probes, name);
+    }
+}
+
 pub(crate) fn a_provider_any_number_of_providers_up_is_found_and_the_nearest_shadows_it() {
     // Each case mounts its first chain, then updates to each next one in
     // place, element for element, and checks every reader after each.

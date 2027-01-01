@@ -147,9 +147,13 @@ impl RebuildReasons {
 
     /// Iterate over causes in stable diagnostic order.
     pub fn iter(self) -> impl Iterator<Item = RebuildReason> {
-        RebuildReason::ALL
-            .into_iter()
-            .filter(move |reason| self.0 & reason.bit() != 0)
+        // One step for each reason held, not for each that exists: nearly every set holds one.
+        let mut left = self.0;
+        std::iter::from_fn(move || {
+            let reason = *RebuildReason::ALL.get(left.trailing_zeros() as usize)?;
+            left &= left - 1;
+            Some(reason)
+        })
     }
 }
 

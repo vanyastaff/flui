@@ -1,7 +1,7 @@
 //! The inherited scope of a node: which element publishes each type to it.
 
 use std::any::TypeId;
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
 use flui_foundation::ElementId;
@@ -20,6 +20,11 @@ type Table = FxHashMap<TypeId, ElementId>;
 /// `2 * STRIDE` layers and then asks one table.
 const STRIDE: usize = 4;
 
+/// How many lookups a layer answers by a scan before it folds its own chain: the rows of a list
+/// ask the layer they share thousands of times, a control of a few texts asks its own fewer than
+/// this. Folding copies one table, which the next few dozen lookups give back.
+const SCANS_BEFORE_FOLD: u8 = 64;
+
 /// The providers in scope at a node: published type → providing element.
 ///
 /// Shared down the tree: an element that publishes nothing holds its parent's
@@ -33,7 +38,8 @@ const STRIDE: usize = 4;
 /// every layer `STRIDE` to `2 * STRIDE - 1` below it reads that one table. A
 /// control whose own providers nest fewer than `STRIDE` deep therefore reads
 /// a table its ancestors already hold and copies none, however many providers
-/// sit above it.
+/// sit above it. The one exception is a layer that answered
+/// [`SCANS_BEFORE_FOLD`] lookups: it folds its own chain and scans no more.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct InheritedScope(Option<Rc<Layer>>);
 
@@ -47,11 +53,13 @@ struct Layer {
     /// included. A layer is a live element, so the count stays below the
     /// element count and its `+ 1` cannot overflow.
     depth: usize,
-    /// Everything this layer and those above it publish, folded once and
-    /// read by every layer whose [`base_depth`] is this one's. Only a layer
-    /// at a multiple of [`STRIDE`] is ever folded, and it is folded when the
-    /// first such layer mounts.
+    /// Everything this layer and those above it publish, folded once. A layer
+    /// at a multiple of [`STRIDE`] is folded when the first layer whose
+    /// [`base_depth`] is its own mounts, which then reads it; any other after
+    /// [`SCANS_BEFORE_FOLD`] lookups, for its own.
     folded: OnceCell<Box<Table>>,
+    /// The lookups this layer answered by a scan.
+    scans: Cell<u8>,
 }
 
 /// The depth of the layer whose table a layer at `depth` reads: the largest
@@ -65,10 +73,19 @@ impl InheritedScope {
     /// No provider in scope.
     pub(crate) const EMPTY: Self = Self(None);
 
-    /// The provider of `type_id` in scope, if any: fewer than `2 * STRIDE`
-    /// layers scanned, then one table asked.
+    /// The provider of `type_id` in scope, if any: one table asked where the
+    /// nearest layer is folded, else fewer than `2 * STRIDE` layers scanned
+    /// and then one table asked.
     pub(super) fn get(&self, type_id: TypeId) -> Option<ElementId> {
         let nearest = self.0.as_deref()?;
+        if let Some(table) = nearest.folded.get() {
+            return table.get(&type_id).copied();
+        }
+        let scans = nearest.scans.get();
+        if scans == SCANS_BEFORE_FOLD {
+            return nearest.folded().get(&type_id).copied();
+        }
+        nearest.scans.set(scans + 1);
         let base = base_depth(nearest.depth);
         let mut layer = nearest;
         loop {
@@ -96,8 +113,7 @@ impl Layer {
 
     /// This layer's chain folded into one table, made on the first call: the
     /// table at its own base, cloned, and the fewer than `2 * STRIDE` layers
-    /// below that base. A layer is folded no sooner than a layer below it
-    /// reads it, and that one's mount folded the base first (see
+    /// below that base. The mount of each layer folded its base first (see
     /// [`compute_inherited_scope`]), so a fold never recurses.
     fn folded(&self) -> &Table {
         self.folded.get_or_init(|| {
@@ -165,6 +181,7 @@ pub(super) fn compute_inherited_scope(
         above,
         depth,
         folded: OnceCell::new(),
+        scans: Cell::new(0),
     })))
 }
 

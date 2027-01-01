@@ -3989,10 +3989,10 @@ pub(crate) fn a_field_highlights_its_selection_with_the_inherited_style() {
 /// direction, and the right-to-left caret stays at the left edge.
 /// ```diff
 /// src/text/editable_text/field_view.rs
-/// -let mut editable = self.build_render_object(crate::Directionality::of_render_object(ctx));
+/// -let mut editable = self.build_render_object(direction);
 /// +let mut editable = self.build_render_object(TextDirection::Ltr);
 /// @@
-/// -impact |= render_object.set_text_direction(crate::Directionality::of_render_object(ctx));
+/// -impact |= render_object.set_text_direction(direction);
 /// +impact |= render_object.set_text_direction(TextDirection::Ltr);
 /// ```
 pub(crate) fn a_field_lays_its_line_out_in_the_ambient_direction() {

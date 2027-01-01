@@ -124,6 +124,25 @@ impl Directionality {
             .or_else(|| Localizations::language_of_render_object(ctx))
     }
 
+    /// [`of_render_object`](Self::of_render_object) and
+    /// [`language_of_render_object`](Self::language_of_render_object) in one lookup, for a text that
+    /// takes both: every text of a page asks, and a lookup is the larger part of what it costs.
+    #[must_use]
+    pub(crate) fn reading_of_render_object(
+        ctx: &flui_view::RenderObjectContext<'_>,
+    ) -> (TextDirection, Option<TextLanguage>) {
+        let (direction, language) = ctx
+            .depend_on_fields::<Self, _>(|reading| {
+                (
+                    *reading.get(Reading::FIELD_DIRECTION),
+                    *reading.get(Reading::FIELD_LANGUAGE),
+                )
+            })
+            .unwrap_or((TextDirection::Ltr, None));
+        let language = language.or_else(|| Localizations::language_of_render_object(ctx));
+        (direction, language)
+    }
+
     /// `alignment` resolved to a physical one for a render view's configuration:
     /// an absolute alignment as it is, a directional one against
     /// [`of_render_object`](Self::of_render_object), which only then takes the

@@ -103,6 +103,11 @@ impl UnmountHooks {
         first.into_caught()
     }
 
+    /// Whether `element` has a hook registered.
+    pub(crate) fn has_any(&self, element: ElementId) -> bool {
+        self.inner.borrow().hooks.contains_key(&element)
+    }
+
     /// Take `element`'s oldest registered hook out of the table.
     fn take_next(&self, element: ElementId) -> Option<Box<dyn FnOnce()>> {
         let mut inner = self.inner.borrow_mut();
