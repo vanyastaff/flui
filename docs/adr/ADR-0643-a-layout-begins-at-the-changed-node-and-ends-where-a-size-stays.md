@@ -89,9 +89,9 @@ boundary. A wider part that would hold another changed one is not tried, and the
 
 ### Consequences
 
-- Good, because a number that changes in one row of a column costs 35 µs at 200 rows and some 45 at
-  3000, in place of 139 and 1600 µs: one render object is laid out and one painted. The rest grows with
-  nothing the frame counts.
+- Good, because a number that changes in one row of a column costs 33 µs at 200 rows and 32 at
+  3000, in place of 130 and 1565 µs: one render object is laid out and one painted. No part of it grows with
+  the rows.
 - Good, because a render object and its author are asked nothing.
 - Good, because nothing is kept per node but three bits, written by the read itself.
 - Bad, because the bits of a line and of an answer stay for the life of the box: below a box asked once,
