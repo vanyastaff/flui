@@ -252,6 +252,9 @@ pub(super) struct FragmentComposer<'w, 'o, 's> {
     keep_chunks: bool,
     /// The id the next paint of a render object takes.
     next_visit: u64,
+    /// Work-track handle upgraded once per paint pass so `record_node` avoids
+    /// `Weak::upgrade` on every painted render object.
+    pub(super) work_track: Option<std::rc::Rc<flui_foundation::work_track::WorkTrack>>,
 }
 
 impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
@@ -259,6 +262,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         writer: &'w mut SceneWriter<'o>,
         work: &'s mut ComposerScratch,
         keep_chunks: bool,
+        work_track: Option<std::rc::Rc<flui_foundation::work_track::WorkTrack>>,
     ) -> Self {
         work.clear();
         work.reach.begin_pass();
@@ -277,6 +281,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             counts: PaintCounts::default(),
             keep_chunks,
             next_visit: 1,
+            work_track,
         }
     }
 

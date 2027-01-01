@@ -87,15 +87,15 @@ impl PipelineOwner {
             composer.work.visited.insert(node_id);
         }
 
-        let is_repaint_boundary = render_node.is_repaint_boundary();
+        let is_repaint_boundary = render_node.is_repaint_boundary_flag();
 
-        // Boundary status has two readers, and they must not disagree: paint, here, asks the
-        // trait; the scheduler's marks and `laid_out`'s read the flag, set once at insert. An
+        // Boundary status has two readers, and they must not disagree: paint, here, reads the
+        // flag set once at insert; in debug builds we assert it matches the trait answer. An
         // object whose answer varied would paint a boundary layer and store a capture that no
         // mark reaches, and the next frame would graft it over new geometry (issue #995).
         debug_assert_eq!(
+            render_node.is_repaint_boundary(),
             is_repaint_boundary,
-            render_node.is_repaint_boundary_flag(),
             "BUG: repaint-boundary flag and trait answer disagree for {node_id:?} -- \
              the flag is insert-time configuration and is not re-synced, so a \
              render object whose is_repaint_boundary() varies at runtime silently \
@@ -313,8 +313,11 @@ impl PipelineOwner {
             crate::pipeline::RatioLender::new(self.device_pixel_ratio.get(), &self.ratio_readers),
         )
         .source(node_id);
-        let work_track = self.paint_track(recorded_for);
-        let work = open_paint_work(work_track.as_deref(), kind);
+        let work = if recorded_for == RecordedFor::Measure {
+            None
+        } else {
+            open_paint_work(composer.work_track.as_deref(), kind)
+        };
         let painted = flui_foundation::panic::catch(|| {
             let inside = site.inside(render_node);
             let anchor = inside.anchor.map(|frame| frame.at(inside.origin));

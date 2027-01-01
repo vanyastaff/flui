@@ -345,9 +345,7 @@ impl DirtyTracker {
             // we can release before stepping to the parent in the next
             // iteration.
             let step = {
-                // Read before `node` borrows the tree mutably.
-                let parent = tree.parent(current);
-                let Some(node) = tree.get_mut(current) else {
+                let Some((node, parent)) = tree.get_mut_with_parent(current) else {
                     // Stale reference (e.g. node removed mid-frame). Stop.
                     return false;
                 };
@@ -477,7 +475,7 @@ impl DirtyTracker {
         }
         let mut current = id;
         loop {
-            let Some(node) = tree.get(current) else {
+            let Some((node, parent)) = tree.get_with_parent(current) else {
                 return false;
             };
 
@@ -489,7 +487,6 @@ impl DirtyTracker {
                 return false;
             }
             node.mark_paint_flag();
-            let parent = tree.parent(current);
             let owns_retained_layer =
                 node.is_repaint_boundary_flag() && node.was_repaint_boundary();
 
@@ -942,7 +939,9 @@ impl DirtyTracker {
                 DirtyNode::new(entry.id, usize::from(node.depth()))
             })
         }));
-        batch.sort_unstable_by_key(|entry| entry.depth);
+        if batch.len() > 1 {
+            batch.sort_unstable_by_key(|entry| entry.depth);
+        }
         self.layout_drained_total += batch.len() as u64;
         batch
     }

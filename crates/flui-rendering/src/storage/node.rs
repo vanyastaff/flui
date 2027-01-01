@@ -954,7 +954,18 @@ impl RenderNode {
     /// holds it to (ADR-0440).
     #[inline]
     pub(crate) fn hit_test_stays_in_size(&self) -> bool {
-        with_entry!(self, entry => entry.render_object().hit_test_stays_in_size())
+        with_entry!(self, entry => {
+            let flag = entry
+                .state()
+                .flags()
+                .contains(crate::storage::flags::RenderFlags::HIT_TEST_STAYS_IN_SIZE);
+            debug_assert_eq!(
+                flag,
+                entry.render_object().hit_test_stays_in_size(),
+                "BUG: HIT_TEST_STAYS_IN_SIZE flag disagreed with RenderObject::hit_test_stays_in_size()"
+            );
+            flag
+        })
     }
 
     /// Records whether every child of this node that the layout did not leave out was laid out by the layout
