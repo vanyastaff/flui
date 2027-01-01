@@ -24,7 +24,7 @@
 | TP7 | `flui-material`: поверхности, чернила, списки, поля, тема, прогресс | сделана | `crates/flui-material/tests` без `lay_out`, `LaidOut`, `HeadlessHost` |
 | TP8 | `flui-material`: навигация, диалоги, приложение, каркас | сделана | `crates/flui-material/tests/{drawer,open_container,page_transitions}.rs` на `scenario::Tester` |
 | TP9 | `flui-widgets`: раскладка | сделано | все файлы раскладки на `scenario::Tester`; обрезку читает `Frame::clip_rects`, зависимых `Frame::inherited_dependents` |
-| TP10 | `flui-widgets`: текст и редактирование | частично | `text.rs`, `toolbar_items.rs`, `text_field_widget.rs`, `selection_area_controller.rs` на `scenario::Tester`; нет: остаток `editable_text*.rs`, `selection_area*.rs`, `selection_menu.rs` |
+| TP10 | `flui-widgets`: текст и редактирование | частично | `text.rs`, `toolbar_items.rs`, `text_field_widget.rs`, `selection_area_controller.rs`, `selection_menu.rs` на `scenario::Tester`; нет: остаток `editable_text*.rs`, `selection_area*.rs` |
 | TP11 | `flui-widgets`: прокрутка и сливеры | сделано | `lazy_grid.rs`, `scrollbar.rs`, `scroll.rs`, `page_view*.rs`, `nested_scroll*.rs`, `refresh_indicator.rs`, `reorderable_grid.rs`, `interactive_viewer.rs`, `carousel.rs`, `snap_step.rs`, `list_wheel.rs`, `collapsing_header.rs`, `sliver_persistent_header.rs`, `animated_list.rs` |
 | TP12 | `flui-widgets`: жесты и ввод | частично | `hit_slop.rs`, `absorb_pointer.rs`, `gesture_detector.rs`, `gesture_detector_advanced.rs`, `raw_button.rs`, `first_click.rs`, `pointer_vocabulary.rs`, `drag_and_drop.rs`, `listener.rs`, `touchpad_pan.rs`, `swipe_actions.rs`, `system_gesture_exclusion.rs`, `tap_region.rs`, `anchored_drag.rs`, `reorderable.rs`, `gesture_alternatives.rs`, `context_menu_area.rs`, `dismissible.rs` без одного теста; нет: остаток, названный ниже |
 | TP13 | `flui-widgets`: навигация и анимация | сделано | `motion.rs`, `animated_icon.rs`, `symbol_effect.rs`, `particles.rs`, `page_indicator.rs`, `page_transitions.rs`, `transitions.rs`, `binding_animation.rs`, `frame_partitions.rs`, `implicit_animations.rs`, `animated_size.rs`, навигация (`navigator*.rs`, `router.rs`, `hero*.rs`, `page_route.rs`, `modal_route.rs`, `overlay.rs`, `transition_route.rs`, `back_gesture.rs`), `activity_indicator.rs` на `scenario::Tester` |
@@ -111,17 +111,15 @@ https://github.com/vanyastaff/flui/blob/0afed8f2c168909e9a0a9becab176b2778480a87
 
 - **Проверка в каждом:** nextest `-p flui-widgets`; счётчик использований падает на число
   области. Рукописные `pump` и `const FRAME` удаляются вместе с файлом.
-- **TP10, остались на старой форме:** четыре теста `text.rs` (рост фрагмента при масштабе
-  текста, счёт зависимых от `Directionality`, курсор над ссылкой, действие фокуса
-  вспомогательной технологии); шесть тестов `editable_text_handles.rs` (паника слушателя во
+- **TP10, остались на старой форме:** один тест `text.rs` (рост фрагмента при масштабе
+  текста через внутренние размеры); шесть тестов `editable_text_handles.rs` (паника слушателя во
   время ввода, лупа: виды слоёв, тактильная отдача, выделение текста в дереве доступности);
   `editable_text_platform_selection.rs`, `editable_text_clipboard.rs` и 42 теста
   `editable_text.rs` (хост ввода и текстовое хранилище в `TestWindow`, события IME, буфер
   обмена и первичное выделение, чтение внутренних
   размеров, предки картинки в дереве слоёв); остатки `selection_area_input.rs`,
-  `selection_area_handles.rs`, `selection_area_menu.rs`, `selection_menu.rs`
-  (буфер обмена, действия узла `ShowContextMenu` и `Click`, хуки сбоя,
-  паника шага, преобразования слоёв, `SignalProbe`)
+  `selection_area_handles.rs`, `selection_area_menu.rs`
+  (хуки сбоя, паника шага, преобразования слоёв, `SignalProbe`)
   и весь `selection_area.rs` (дерево AccessKit, текст узла, `SetTextSelection`, первичное
   выделение).
 - **TP12, остались на старой форме:** `dismissal_updates_follow_owner_lifetime` в `dismissible.rs`

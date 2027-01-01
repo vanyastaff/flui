@@ -2,10 +2,8 @@
 //! through `RenderParagraph` (a non-empty box), and that it composes as a leaf
 //! inside other widgets.
 //!
-//! The tests run on the scenario tester, except those that need a read it does
-//! not give: a paragraph's intrinsics, the window's cursor and an assistive
-//! technology's focus request. Those stay
-//! on the `lay_out` harness, and each says which read it waits for.
+//! The tests run on the scenario tester, except one that needs a paragraph's
+//! intrinsics, which stays on the `lay_out` harness.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -823,65 +821,6 @@ fn linked_paragraph(opened: &Rc<RefCell<Vec<String>>>) -> flui_widgets::LinkedTe
     .on_link(move |_ctx, link| opened.borrow_mut().push(link.to_string()))
 }
 
-/// The window rectangles of the paragraph's glyphs for the plain-text bytes
-/// `range`, one per line, as the paragraph laid them out last.
-fn glyph_boxes(
-    laid: &crate::common::LaidOut,
-    paragraph: flui_foundation::RenderId,
-    range: std::ops::Range<usize>,
-) -> Vec<flui_foundation::geometry::Rect<f64>> {
-    use flui_objects::RenderParagraph;
-
-    let boxes = laid.pipeline_owner().with(|owner| {
-        // The one concrete render object a text mounts, reached through
-        // the storage layer's erasure.
-        let render = owner
-            .render_tree()
-            .get(paragraph)
-            .and_then(|node| node.as_box())
-            .and_then(|node| node.render_object().downcast_ref::<RenderParagraph>())
-            .expect("a mounted paragraph");
-        render.painter().boxes_for_selection(range.start, range.end)
-    });
-    let origin = laid.absolute_offset(paragraph);
-    boxes
-        .into_iter()
-        .map(|text_box| {
-            let rect = text_box.rect;
-            flui_foundation::geometry::Rect::from_ltwh(
-                origin.dx + rect.left(),
-                origin.dy + rect.top(),
-                rect.width(),
-                rect.height(),
-            )
-        })
-        .collect()
-}
-
-/// The window position of the middle of the paragraph's glyphs for the
-/// plain-text bytes `range`, as the paragraph laid them out last.
-fn glyph_center(
-    laid: &crate::common::LaidOut,
-    paragraph: flui_foundation::RenderId,
-    range: std::ops::Range<usize>,
-) -> (f64, f64) {
-    let center = glyph_boxes(laid, paragraph, range)
-        .into_iter()
-        .reduce(|bounds, rect| bounds.union(&rect))
-        .expect("the range has glyphs")
-        .center();
-    (center.x, center.y)
-}
-
-fn scale_text(laid: &mut crate::common::LaidOut, scale: f64) {
-    laid.set_system_preferences(
-        flui_platform::SystemPreferences::default()
-            .with_text_scale(scale)
-            .expect("supported scale"),
-    );
-    laid.tick();
-}
-
 /// An icon theme's shadows paint under the glyph, and its opacity scales the
 /// icon colour's alpha: half of an explicit colour's, half of the default
 /// black's, none when out of range or not finite (ADR-0309 §1, §5).
@@ -1019,24 +958,43 @@ pub(crate) fn a_link_shows_a_pointing_hand_and_a_span_its_own_cursor() {
     use flui_platform::{Cursor, CursorIcon};
 
     let opened = Rc::new(RefCell::new(Vec::new()));
-    let mut laid = lay_out(linked_paragraph(&opened), loose(10_000.0));
-    scale_text(&mut laid, 1.5);
-    let paragraph = laid.find_by_render_type("RenderParagraph");
-    for (range, expected) in [
-        (LINK, CursorIcon::Pointer),
-        (PLAIN, CursorIcon::Default),
-        (HELP, CursorIcon::Help),
-        (LINK, CursorIcon::Pointer),
-    ] {
-        let (x, y) = glyph_center(&laid, paragraph, range.clone());
-        laid.dispatch_pointer_hover(x, y);
+    let mut t = Tester::mount(loose_space(10_000.0, linked_paragraph(&opened)));
+    scale_system_text(&mut t, 1.5);
+    let mouse = HeldPointer::mouse();
+    type Boxes = fn(&RenderParagraph) -> Vec<Rect<f64>>;
+    let probes: [(Boxes, &str, CursorIcon); 4] = [
+        (
+            selection::<{ LINK.start }, { LINK.end }>,
+            "link",
+            CursorIcon::Pointer,
+        ),
+        (
+            selection::<{ PLAIN.start }, { PLAIN.end }>,
+            "plain",
+            CursorIcon::Default,
+        ),
+        (
+            selection::<{ HELP.start }, { HELP.end }>,
+            "help",
+            CursorIcon::Help,
+        ),
+        (
+            selection::<{ LINK.start }, { LINK.end }>,
+            "link again",
+            CursorIcon::Pointer,
+        ),
+    ];
+    for (boxes, label, expected) in probes {
+        let point = glyph_middle(&mut t, 0, boxes);
+        mouse.move_to(&mut t, point);
         assert_eq!(
-            laid.cursor(),
+            t.platform().cursor(),
             Cursor::Icon(expected),
-            "hovering bytes {range:?}"
+            "hovering {label}"
         );
     }
     assert!(opened.borrow().is_empty(), "hovering opens nothing");
+    t.finish();
 }
 
 /// A paragraph with a handled link publishes the link as a link node that
@@ -1156,13 +1114,6 @@ fn links_between_buttons(
             .on_pressed(move |_ctx| after.set(after.get() + 1))
             .boxed(),
     ])
-}
-
-/// Press `key` as the platform delivers it; then a frame.
-fn press_key(laid: &mut crate::common::LaidOut, pressed: flui_platform::input::keyboard::Key) {
-    let manager = laid.focus_manager();
-    laid.enter_owner_scope(|| crate::keyboard_focus::to_manager::press(&manager, &pressed));
-    laid.pump();
 }
 
 /// Tab stops on each link of a paragraph in reading order between the
@@ -1339,30 +1290,31 @@ pub(crate) fn a_focused_link_rings_each_line_of_its_glyphs() {
 /// ```
 #[test]
 pub(crate) fn assistive_technology_focuses_a_link() {
-    use flui_platform::input::keyboard::{Key, NamedKey};
     use flui_testing::a11y::{Action, ActionRequest, Role, TreeId};
 
     let opened = Rc::new(RefCell::new(Vec::new()));
     let after = Rc::new(std::cell::Cell::new(0));
-    let mut laid = lay_out(links_between_buttons(&opened, &after, 400.0), loose(400.0));
-    laid.enable_semantics();
-    laid.pump();
-    let tree = laid.a11y_tree().expect("semantics enabled");
+    let mut t = Tester::mount(loose_space(
+        400.0,
+        links_between_buttons(&opened, &after, 400.0),
+    ));
+    let tree = t.platform().accessibility_tree();
     let second = tree
         .find_by_role_and_label(Role::Link, "second link")
         .unwrap_or_else(|error| panic!("{error}\n{}", tree.describe()));
     assert!(second.supports_action(Action::Focus), "{}", tree.describe());
     let node = second.id();
 
-    laid.invoke_semantics_action(ActionRequest {
-        action: Action::Focus,
-        target_tree: TreeId::ROOT,
-        target_node: node,
-        data: None,
-    })
-    .expect("a focus request on a link node resolves");
-    laid.pump();
-    let tree = laid.a11y_tree().expect("semantics enabled");
+    t.platform()
+        .accessibility_action(ActionRequest {
+            action: Action::Focus,
+            target_tree: TreeId::ROOT,
+            target_node: node,
+            data: None,
+        })
+        .expect("a focus request on a link node resolves");
+    t.pump();
+    let tree = t.platform().accessibility_tree();
     let focused = tree
         .focus()
         .map(|focused| focused.label().map(str::to_owned));
@@ -1372,12 +1324,13 @@ pub(crate) fn assistive_technology_focuses_a_link() {
         "the link node holds the focus:\n{}",
         tree.describe()
     );
-    press_key(&mut laid, Key::Named(NamedKey::Enter));
+    t.press_keys(&["Enter"]);
     assert_eq!(
         *opened.borrow(),
         ["app://second"],
         "Enter opens the focused link"
     );
+    t.finish();
 }
 
 /// The words between the two links of

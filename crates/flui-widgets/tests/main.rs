@@ -347,10 +347,6 @@ mod selection_area_keys;
 mod selection_area_menu;
 #[path = "selection_area_nested.rs"]
 mod selection_area_nested;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "selection_menu.rs"]
 mod selection_menu;
 #[path = "selection_model.rs"]
