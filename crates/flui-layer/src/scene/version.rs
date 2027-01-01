@@ -624,9 +624,11 @@ impl SceneVersion {
     /// other, and allocates nothing.
     #[must_use]
     pub fn tracks_settle_at(&self) -> Option<TrackTime> {
+        let geometry = Geometry::new(&self.0);
         self.0
             .holders
             .of(Feature::Track)
+            .filter(|&key| geometry.is_attached(key))
             .filter_map(|key| self.0.record(key)?.content().tracks_settle_at())
             .max()
     }
@@ -636,7 +638,9 @@ impl SceneVersion {
     /// allocates nothing.
     #[must_use]
     pub fn tracks_rest_at(&self) -> Option<TrackTime> {
+        let geometry = Geometry::new(&self.0);
         (self.0.holders.of(Feature::Track))
+            .filter(|&key| geometry.is_attached(key))
             .filter_map(|key| Some(self.0.record(key)?.content()))
             .flat_map(|content| content.tracked_layers())
             .filter_map(|(_, layer)| layer.track_settles_at())

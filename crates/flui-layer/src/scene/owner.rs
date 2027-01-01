@@ -1068,19 +1068,32 @@ impl SceneWriter<'_> {
             discarded,
             ..
         } = &mut *self.owner;
-        builder.truncate_handing(mark, |mut chunk| {
-            let Some(held) = Arc::get_mut(&mut chunk) else {
-                return;
-            };
-            if held.commands().holds_callers_value() {
-                let mut content = BoundaryContent::builder();
-                content.chunk(chunk);
-                discarded.push(content.finish_shared());
-            } else if spare.len() < SPARE_CHUNKS && held.room() <= KEPT_CHUNK_ROOM {
-                held.empty();
-                spare.push(chunk);
+        let mut deferred: Option<ContentBuilder> = None;
+        builder.truncate_handing(mark, |item| match item {
+            super::content::Truncated::Chunk(mut chunk) => {
+                let Some(held) = Arc::get_mut(&mut chunk) else {
+                    return;
+                };
+                if held.commands().holds_callers_value() {
+                    deferred
+                        .get_or_insert_with(BoundaryContent::builder)
+                        .chunk(chunk);
+                } else if spare.len() < SPARE_CHUNKS && held.room() <= KEPT_CHUNK_ROOM {
+                    held.empty();
+                    spare.push(chunk);
+                }
+            }
+            super::content::Truncated::Effect(effect) => {
+                if effect.as_layer().holds_callers_value() {
+                    let content = deferred.get_or_insert_with(BoundaryContent::builder);
+                    content.push_effect(effect, RenderId::new(1), 0);
+                    content.pop_effect();
+                }
             }
         });
+        if let Some(content) = deferred {
+            discarded.push(content.finish_shared());
+        }
     }
 
     /// Hands the owner a content the painter recorded and gives up: one of a

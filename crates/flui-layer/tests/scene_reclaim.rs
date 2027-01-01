@@ -1506,3 +1506,52 @@ fn a_moved_effect_beside_thousands_of_runs_allocates_nothing() {
         }
     }
 }
+
+/// Truncating an `AnnotatedRegionLayer` out of a builder via `SceneWriter::truncate`
+/// must defer dropping its caller-provided `AnnotationValue` until the owner
+/// releases discarded contents outside the writer borrow.
+#[test]
+fn truncating_an_annotated_region_defers_dropping_its_value() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug)]
+    struct CountDrop(Arc<AtomicUsize>);
+    impl Drop for CountDrop {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let drops = Arc::new(AtomicUsize::new(0));
+    let mut owner = SceneOwner::new();
+    {
+        let mut writer = owner.writer();
+        let mut builder = writer.content_builder();
+        let mark = builder.mark();
+        let region = flui_layer::AnnotatedRegionLayer::new(
+            Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
+            Arc::new(CountDrop(Arc::clone(&drops))),
+        );
+        builder.push_effect(region, RenderId::new(1), 0);
+        builder.pop_effect();
+
+        writer.truncate(&mut builder, mark);
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            0,
+            "user Drop must not run synchronously inside SceneWriter::truncate"
+        );
+    }
+    let applied = owner.apply(SURFACE).expect("empty patch applies");
+    assert_eq!(
+        drops.load(Ordering::SeqCst),
+        0,
+        "discarded annotated region is still held by ReleasedContents"
+    );
+    drop(applied);
+    assert_eq!(
+        drops.load(Ordering::SeqCst),
+        1,
+        "user Drop runs once ReleasedContents is dropped outside the owner borrow"
+    );
+}

@@ -217,6 +217,32 @@ impl Layer {
         }
     }
 
+    /// Whether dropping this layer may run caller-provided `Drop` code.
+    pub(crate) fn holds_callers_value(&self) -> bool {
+        match self {
+            Layer::AnnotatedRegion(_) | Layer::Picture(_) => true,
+            Layer::Offset(_)
+            | Layer::Transform(_)
+            | Layer::Opacity(_)
+            | Layer::ClipRect(_)
+            | Layer::ClipRRect(_)
+            | Layer::ClipPath(_)
+            | Layer::ClipSuperellipse(_)
+            | Layer::ColorFilter(_)
+            | Layer::Crossing(_)
+            | Layer::MeshMotion(_)
+            | Layer::PictureMotion(_)
+            | Layer::ImageFilter(_)
+            | Layer::ShaderMask(_)
+            | Layer::BackdropFilter(_)
+            | Layer::Leader(_)
+            | Layer::Follower(_)
+            | Layer::MeshSurface(_)
+            | Layer::Popup(_)
+            | Layer::OverPopups(_) => false,
+        }
+    }
+
     /// The translation this layer applies to its children's coordinate
     /// system.
     ///
