@@ -531,6 +531,9 @@ fn calls(t: &mut Tester) -> Vec<String> {
 fn an_opened_call_is_open_when_a_person_comes_back() {
     let (mut app, mut t) = recording();
     some_frames(&mut app, &mut t);
+    // What is still recorded moves a pass to another row, before the tap on it lands.
+    t.tap(&find::id("record"));
+    t.pump_for(Duration::from_millis(600));
     t.tap(&find::id("table-Call tree"));
     t.pump_for(Duration::from_millis(100));
     let painted = |calls: &[String]| {
