@@ -195,7 +195,7 @@ struct Item {
 }
 
 /// A tree, as a list of its blocks and as an owner holds it.
-struct Kept {
+struct BlockTree {
     rng: Lcg,
     items: Vec<Item>,
     labels: Vec<&'static str>,
@@ -207,7 +207,7 @@ struct Kept {
 /// What an owner has of a tree: each block with its size and place, then what the scene shows.
 type Stands = (Vec<(usize, Size, Offset)>, Vec<Rect<f64>>);
 
-impl Kept {
+impl BlockTree {
     fn random(seed: u64, labels: Vec<&'static str>) -> Self {
         let mut kept = Self {
             rng: Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)),
@@ -375,7 +375,7 @@ fn every_block_stands_where_a_whole_layout_puts_it_after_random_edits() {
     let goals = Goals::new();
     let ended_below = goals.must_times(200, "a layout ended below the root");
     for seed in 0..600 {
-        let mut kept = Kept::random(seed, labels.clone());
+        let mut kept = BlockTree::random(seed, labels.clone());
         for _ in 0..10 {
             let before = kept.owner.counters();
             kept.settle();
@@ -397,8 +397,8 @@ fn every_block_stands_where_a_whole_layout_puts_it_after_random_edits() {
 }
 
 /// Mounts `blocks`, each with its parent, and runs the first frames.
-fn mounted(blocks: &[(Lays, Option<usize>)]) -> Kept {
-    let mut kept = Kept {
+fn mounted(blocks: &[(Lays, Option<usize>)]) -> BlockTree {
+    let mut kept = BlockTree {
         rng: Lcg(1),
         items: Vec::new(),
         labels: labels(blocks.len()),
@@ -427,7 +427,7 @@ fn mounted(blocks: &[(Lays, Option<usize>)]) -> Kept {
 
 /// Gives `item` a size and a line of its own, runs a frame, and answers how many blocks it laid out
 /// and painted.
-fn resized(kept: &mut Kept, items: &[usize], own: Size, line: f64) -> (u64, u64) {
+fn resized(kept: &mut BlockTree, items: &[usize], own: Size, line: f64) -> (u64, u64) {
     for &item in items {
         (kept.items[item].block.own, kept.items[item].block.line) = (own, line);
         let (block, live) = (kept.items[item].block, kept.live(item));

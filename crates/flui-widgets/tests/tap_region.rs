@@ -255,24 +255,24 @@ fn a_region_on_a_branch_that_is_not_shown_hears_no_outside_tap() {
 /// Holds its child under a global key, so the child moves with it when the holder changes
 /// parents.
 #[derive(Clone, StatefulView)]
-struct Held {
+struct KeyedChild {
     #[view(key)]
-    key: GlobalKey<HeldState>,
+    key: GlobalKey<KeyedChildState>,
     child: Rc<dyn Fn() -> BoxedView>,
 }
 
-struct HeldState;
+struct KeyedChildState;
 
-impl StatefulView for Held {
-    type State = HeldState;
+impl StatefulView for KeyedChild {
+    type State = KeyedChildState;
 
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        HeldState
+        KeyedChildState
     }
 }
 
-impl ViewState<Held> for HeldState {
-    fn build(&self, view: &Held, _ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<KeyedChild> for KeyedChildState {
+    fn build(&self, view: &KeyedChild, _ctx: &dyn BuildContext) -> impl IntoView {
         (view.child)()
     }
 }
@@ -285,7 +285,7 @@ impl ViewState<Held> for HeldState {
 #[test]
 fn a_region_attached_again_is_live_again() {
     let log = Log::default();
-    let held = Held {
+    let held = KeyedChild {
         key: GlobalKey::new(),
         child: {
             let log = Rc::clone(&log);

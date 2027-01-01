@@ -156,7 +156,7 @@ mod libei {
 
     /// What the server heard, in order.
     #[derive(Debug, Clone, PartialEq)]
-    enum Heard {
+    enum ServerEvent {
         Motion(f32, f32),
         Button(u32, bool),
         Scroll(f32, f32),
@@ -168,7 +168,7 @@ mod libei {
     /// Serve one client on `listener`: a seat with an absolute pointer, buttons, scroll and text,
     /// a device of what the client binds covering 1280 by 1024 logical pixels, resumed; every
     /// event it sends is posted, until it leaves or `within` runs out.
-    fn serve(listener: &UnixListener, heard: &mpsc::Sender<Heard>, within: Duration) {
+    fn serve(listener: &UnixListener, heard: &mpsc::Sender<ServerEvent>, within: Duration) {
         let deadline = Instant::now() + within;
         // Accepted within the deadline, so a lane that never connects fails the test, never hangs
         // it.
@@ -252,19 +252,21 @@ mod libei {
                         None
                     }
                     EisRequest::PointerMotionAbsolute(motion) => {
-                        Some(Heard::Motion(motion.dx_absolute, motion.dy_absolute))
+                        Some(ServerEvent::Motion(motion.dx_absolute, motion.dy_absolute))
                     }
-                    EisRequest::Button(button) => Some(Heard::Button(
+                    EisRequest::Button(button) => Some(ServerEvent::Button(
                         button.button,
                         button.state == eis::button::ButtonState::Press,
                     )),
-                    EisRequest::ScrollDelta(scroll) => Some(Heard::Scroll(scroll.dx, scroll.dy)),
-                    EisRequest::TextKeysym(key) => Some(Heard::Keysym(
+                    EisRequest::ScrollDelta(scroll) => {
+                        Some(ServerEvent::Scroll(scroll.dx, scroll.dy))
+                    }
+                    EisRequest::TextKeysym(key) => Some(ServerEvent::Keysym(
                         key.keysym,
                         key.state == eis::keyboard::KeyState::Press,
                     )),
-                    EisRequest::TextUtf8(text) => Some(Heard::Text(text.text)),
-                    EisRequest::Frame(_) => Some(Heard::Frame),
+                    EisRequest::TextUtf8(text) => Some(ServerEvent::Text(text.text)),
+                    EisRequest::Frame(_) => Some(ServerEvent::Frame),
                     EisRequest::Disconnect => return,
                     _ => None,
                 };
@@ -328,25 +330,25 @@ mod libei {
         lane::send_guarded(&mut wayland, &events).expect("the events went out");
         drop(wayland);
         server.join().expect("the server served");
-        let heard: Vec<Heard> = heard
+        let heard: Vec<ServerEvent> = heard
             .try_iter()
-            .filter(|heard| *heard != Heard::Frame)
+            .filter(|heard| *heard != ServerEvent::Frame)
             .collect();
         assert_eq!(
             heard,
             vec![
-                Heard::Motion(100.0, 50.0),
-                Heard::Motion(300.0, 200.0),
-                Heard::Scroll(0.0, 40.0),
-                Heard::Motion(100.0, 50.0),
-                Heard::Button(0x110, true),
-                Heard::Keysym(0x61, true),
-                Heard::Keysym(0x61, false),
-                Heard::Keysym(0xFFE1, true),
-                Heard::Text("hé".to_owned()),
+                ServerEvent::Motion(100.0, 50.0),
+                ServerEvent::Motion(300.0, 200.0),
+                ServerEvent::Scroll(0.0, 40.0),
+                ServerEvent::Motion(100.0, 50.0),
+                ServerEvent::Button(0x110, true),
+                ServerEvent::Keysym(0x61, true),
+                ServerEvent::Keysym(0x61, false),
+                ServerEvent::Keysym(0xFFE1, true),
+                ServerEvent::Text("hé".to_owned()),
                 // Released on the way out: the key held, then the button.
-                Heard::Keysym(0xFFE1, false),
-                Heard::Button(0x110, false),
+                ServerEvent::Keysym(0xFFE1, false),
+                ServerEvent::Button(0x110, false),
             ]
         );
     }

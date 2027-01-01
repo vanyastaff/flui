@@ -719,12 +719,12 @@ fn time_on_processor() -> Duration {
 
 /// The frames a window drew: how many, and when the last one was.
 #[derive(Default)]
-struct Drawn {
+struct FrameTally {
     frames: Cell<u32>,
     last: Cell<Option<Instant>>,
 }
 
-impl Drawn {
+impl FrameTally {
     /// A handler that counts into `drawn`.
     fn handler(drawn: &Rc<Self>) -> Rc<RecordingWindowHandler> {
         let handler = RecordingWindowHandler::new();
@@ -760,12 +760,12 @@ impl Drawn {
 /// +let chain = self.in_flight.chain();
 /// ```
 fn a_frame_starts_once_the_swap_chain_has_room_for_it() {
-    let window = Rc::new(Drawn::default());
-    let fixture = X11Fixture::open_with("room", Drawn::handler(&window));
-    let others = Rc::new(Drawn::default());
+    let window = Rc::new(FrameTally::default());
+    let fixture = X11Fixture::open_with("room", FrameTally::handler(&window));
+    let others = Rc::new(FrameTally::default());
     let other = fixture
         .platform
-        .open_window(WindowOptions::default(), Drawn::handler(&others))
+        .open_window(WindowOptions::default(), FrameTally::handler(&others))
         .expect("an X11 window opens");
     let driver = StandInDriver::new(fixture.xid);
     let target = fixture.window.surface_target();

@@ -207,7 +207,7 @@ fn the_energy_saver_is_what_the_receiver_heard() {
 
     /// A `POWERBROADCAST_SETTING` with the whole of its `DWORD`.
     #[repr(C)]
-    struct Told {
+    struct PowerSetting {
         setting: GUID,
         length: u32,
         mode: u32,
@@ -218,7 +218,7 @@ fn the_energy_saver_is_what_the_receiver_heard() {
     let receiver = Receiver::try_new([source.broadcasts()], Rc::default()).expect("a receiver");
     owner.run_posted();
     let tells = |setting, mode, length| {
-        let told = Told {
+        let told = PowerSetting {
             setting,
             length,
             mode,

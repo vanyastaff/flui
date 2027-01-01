@@ -16,9 +16,9 @@ use ureq::unversioned::transport::NextTimeout;
 
 use super::super::blocking::{Connection, Stack, Upload};
 use super::{Agents, NAME_KEPT, Names, failure};
-use crate::testing::http_server::{Seen, Server, response};
+use crate::testing::http_server::{ReceivedRequest, Server, response};
 
-fn answer(seen: &Seen) -> Vec<u8> {
+fn answer(seen: &ReceivedRequest) -> Vec<u8> {
     match seen.target() {
         // Headers, then a body that never ends.
         "/stream" => b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\npartial".to_vec(),
@@ -197,13 +197,13 @@ fn a_request_carries_its_parts_and_any_status_answers() {
 /// A system that answers every name with one address, and counts the
 /// questions.
 #[derive(Debug, Default)]
-struct Asked {
+struct CountingResolver {
     times: AtomicUsize,
     /// The name server is gone.
     unanswered: AtomicBool,
 }
 
-impl Resolver for Asked {
+impl Resolver for CountingResolver {
     fn resolve(
         &self,
         _uri: &Uri,
@@ -259,7 +259,7 @@ impl Resolver for Asked {
 /// ```
 #[test]
 fn an_agent_asks_for_a_name_once_a_minute() {
-    let names = Names::<Asked>::default();
+    let names = Names::<CountingResolver>::default();
     let limited = NextTimeout {
         after: Duration::from_secs(5).into(),
         ..NextTimeout::default()

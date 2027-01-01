@@ -58,12 +58,12 @@ pub(in crate::drag::windows) struct Conduct {
 #[derive(Default)]
 pub(in crate::drag::windows) struct Source {
     conduct: Conduct,
-    asked: CrossThreadMutex<Asked>,
+    asked: CrossThreadMutex<SourceCalls>,
     changed: CrossThreadCondvar,
 }
 
 #[derive(Default)]
-struct Asked {
+struct SourceCalls {
     /// Whether [`Source::release`] was called.
     released: bool,
     /// What it was asked, in order.

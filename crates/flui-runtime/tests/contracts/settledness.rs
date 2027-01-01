@@ -55,7 +55,7 @@ impl DevAgentHook for Windows {
 
 /// What a host keeps while its runtime runs: the agent's hooks, and the window, which a
 /// presentation holds only weakly.
-struct Held(
+struct HostParts(
     #[expect(dead_code, reason = "kept alive, never read")] DevAgentHost,
     #[expect(dead_code, reason = "kept alive, never read")] Rc<dyn PlatformWindow>,
 );
@@ -96,7 +96,7 @@ impl std::ops::Deref for Leased {
     }
 }
 
-fn mounted_runtime(clock: &ManualClock, composes: bool) -> (UiRuntime, Held, Leased) {
+fn mounted_runtime(clock: &ManualClock, composes: bool) -> (UiRuntime, HostParts, Leased) {
     mounted_runtime_waking(clock, composes, Arc::new(|| {}))
 }
 
@@ -105,7 +105,7 @@ fn mounted_runtime_waking(
     clock: &ManualClock,
     composes: bool,
     wake: Arc<dyn Fn() + Send + Sync>,
-) -> (UiRuntime, Held, Leased) {
+) -> (UiRuntime, HostParts, Leased) {
     mounted_runtime_built(clock, wake, move |services| {
         if composes {
             services.composes_host_half()
@@ -120,7 +120,7 @@ fn mounted_runtime_built(
     clock: &ManualClock,
     wake: Arc<dyn Fn() + Send + Sync>,
     configure: impl for<'a> FnOnce(RuntimeHostServices<'a>) -> RuntimeHostServices<'a>,
-) -> (UiRuntime, Held, Leased) {
+) -> (UiRuntime, HostParts, Leased) {
     let fonts = flui_painting::FontCollection::new();
     let services = configure(RuntimeHostServices::new(
         wake,
@@ -146,19 +146,19 @@ fn mounted_runtime_built(
         .vend(&runtime, runtime.presentation_id())
         .expect("a serving hook is vended the window");
     let window = Leased::open(&runtime, window);
-    (runtime, Held(agent, platform_window), window)
+    (runtime, HostParts(agent, platform_window), window)
 }
 
 /// [`mounted_runtime`], run until its half lists nothing.
-fn idle_runtime(clock: &ManualClock, composes: bool) -> (UiRuntime, Held, Leased) {
+fn idle_runtime(clock: &ManualClock, composes: bool) -> (UiRuntime, HostParts, Leased) {
     run_until_idle(clock, mounted_runtime(clock, composes))
 }
 
 /// Runs `mounted`'s turns at each wake until its half lists nothing.
 fn run_until_idle(
     clock: &ManualClock,
-    mounted: (UiRuntime, Held, Leased),
-) -> (UiRuntime, Held, Leased) {
+    mounted: (UiRuntime, HostParts, Leased),
+) -> (UiRuntime, HostParts, Leased) {
     let (mut runtime, held, window) = mounted;
     // Run turns at each wake until nothing is listed, as a host's loop does.
     let mut half = UnsettledCauses::new(clock.now());

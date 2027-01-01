@@ -796,7 +796,7 @@ impl Mounted {
 
 /// What the pages of an application tell of themselves.
 #[derive(Default)]
-struct Seen {
+struct PageLog {
     /// Those mounted, by a number that grows from one to the next.
     mounted: RefCell<BTreeMap<usize, Mounted>>,
     count: Cell<usize>,
@@ -810,13 +810,13 @@ struct Seen {
 #[derive(Clone, StatefulView)]
 #[view(always_rebuild)]
 struct Content {
-    seen: Rc<Seen>,
+    seen: Rc<PageLog>,
     kind: Kind,
     route: Place,
 }
 
 struct ContentState {
-    seen: Rc<Seen>,
+    seen: Rc<PageLog>,
     number: usize,
     holds: Rc<Cell<bool>>,
 }
@@ -894,26 +894,26 @@ type Open = Rc<RefCell<Vec<Id>>>;
 /// The popup `id`, which is in `open` while it is mounted.
 fn popup(open: &Open, id: Id) -> PopupRoute<()> {
     let open = Rc::clone(open);
-    PopupRoute::new(move |_ctx, _animation, _secondary| Shown(Rc::clone(&open), id).boxed())
+    PopupRoute::new(move |_ctx, _animation, _secondary| OpenPage(Rc::clone(&open), id).boxed())
 }
 
 #[derive(Clone, StatefulView)]
 #[view(always_rebuild)]
-struct Shown(Open, Id);
+struct OpenPage(Open, Id);
 
-impl StatefulView for Shown {
-    type State = ShownState;
+impl StatefulView for OpenPage {
+    type State = OpenPageState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> ShownState {
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> OpenPageState {
         self.0.borrow_mut().push(self.1);
-        ShownState(Rc::clone(&self.0), self.1)
+        OpenPageState(Rc::clone(&self.0), self.1)
     }
 }
 
-struct ShownState(Open, Id);
+struct OpenPageState(Open, Id);
 
-impl ViewState<Shown> for ShownState {
-    fn build(&self, _view: &Shown, _ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<OpenPage> for OpenPageState {
+    fn build(&self, _view: &OpenPage, _ctx: &dyn BuildContext) -> impl IntoView {
         SizedBox::new(10.0, 10.0)
     }
 
@@ -923,7 +923,7 @@ impl ViewState<Shown> for ShownState {
 }
 
 fn application(
-    seen: &Rc<Seen>,
+    seen: &Rc<PageLog>,
     opens: Restore<Place>,
     rules: Rc<RefCell<Rules>>,
 ) -> impl View + use<> {
@@ -948,7 +948,7 @@ fn application(
 /// A mounted application, and which of the model's entries and runs its pages were found to be.
 struct App {
     t: Tester,
-    seen: Rc<Seen>,
+    seen: Rc<PageLog>,
     router: RouterHandle<Place>,
     known: BTreeMap<Id, usize>,
     /// The handle and the page of what was found, those of what left since included.
@@ -964,7 +964,7 @@ struct App {
 impl App {
     /// `None` where the guard allows nothing to open, and no page is there to find the Router from.
     fn open(opens: Restore<Place>, model: &Model) -> Option<Self> {
-        let seen = Rc::new(Seen::default());
+        let seen = Rc::new(PageLog::default());
         let mut t = Tester::mount(application(&seen, opens, Rc::clone(&model.rules)));
         t.pump_for(FRAME * 10);
         let router = seen.router.borrow().clone();

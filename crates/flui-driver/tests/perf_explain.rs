@@ -153,7 +153,7 @@ fn a_list_whose_row_is_slow_to_build_names_the_row_first() {
 
 /// What a scripted app holds, and what it was asked.
 #[derive(Default)]
-struct Told {
+struct ScriptedPerf {
     /// Whether a span with a time line runs.
     has_span: bool,
     work: Vec<WorkEntry>,
@@ -169,7 +169,7 @@ struct Told {
     reads: Vec<(TimelineJournal, Option<u64>)>,
 }
 
-impl Told {
+impl ScriptedPerf {
     /// One more run of the owners, which began `at_us`, was presented as a frame where it is `presented`, and
     /// whose engine took 1.5 ms to raster and 0.5 ms on the GPU.
     fn segment(&mut self, at_us: u64, work: &[(WorkKind, u64, f64)], presented: bool) {
@@ -248,14 +248,14 @@ impl Told {
     }
 }
 
-/// An app whose journals are a [`Told`], and the driver of it.
+/// An app whose journals are a [`ScriptedPerf`], and the driver of it.
 struct Scripted {
-    told: Arc<CrossThreadMutex<Told>>,
+    told: Arc<CrossThreadMutex<ScriptedPerf>>,
     driver: Driver,
     _agent: ScriptedAgent,
 }
 
-fn script(told: &Arc<CrossThreadMutex<Told>>) -> ScriptedAgent {
+fn script(told: &Arc<CrossThreadMutex<ScriptedPerf>>) -> ScriptedAgent {
     let told = Arc::clone(told);
     let methods = ["window.list", "perf.start", "perf.read", "perf.stop"];
     let script = move |method: &str, params: &Value| {
@@ -265,7 +265,7 @@ fn script(told: &Arc<CrossThreadMutex<Told>>) -> ScriptedAgent {
     ScriptedAgent::start(&methods, Box::new(script)).expect("it binds its endpoint")
 }
 
-fn answer(told: &mut Told, method: &str, params: &Value) -> Reply {
+fn answer(told: &mut ScriptedPerf, method: &str, params: &Value) -> Reply {
     match method {
         "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
         "perf.start" if told.has_span => refuse("the client has a span on the window"),
@@ -280,9 +280,9 @@ fn answer(told: &mut Told, method: &str, params: &Value) -> Reply {
         }
         "perf.stop" => {
             let reads = std::mem::take(&mut told.reads);
-            *told = Told {
+            *told = ScriptedPerf {
                 reads,
-                ..Told::default()
+                ..ScriptedPerf::default()
             };
             Reply::Error(ErrorObject::new(
                 ErrorCode::NotSupported,
@@ -299,8 +299,8 @@ fn refuse(why: &str) -> Reply {
 
 impl Scripted {
     /// An app in a span with a time line that tells `told`.
-    fn telling(told: Told) -> Self {
-        let told = Arc::new(CrossThreadMutex::new(Told {
+    fn telling(told: ScriptedPerf) -> Self {
+        let told = Arc::new(CrossThreadMutex::new(ScriptedPerf {
             has_span: true,
             ..told
         }));
@@ -339,8 +339,8 @@ fn asked() -> PerfExplainParams {
 }
 
 /// Three frames, and a run between them that presented nothing: a list of rows, the second frame the slowest.
-fn three_frames() -> Told {
-    let mut told = Told::default();
+fn three_frames() -> ScriptedPerf {
+    let mut told = ScriptedPerf::default();
     told.name("frame", None);
     told.name("app::list::Row", Some("src/list.rs:41:9"));
     told.name("app::Home", Some("src/lib.rs:12:5"));
@@ -541,7 +541,7 @@ fn the_steps_of_the_engine_are_named_where_it_took_the_longest() {
 #[test]
 fn the_budget_is_the_one_asked_for_or_the_displays() {
     let past = |stage: Option<StageTimes>| stage.expect("a stage").past_budget;
-    let told = |period_us| Told {
+    let told = |period_us| ScriptedPerf {
         period_us,
         ..three_frames()
     };
@@ -649,7 +649,7 @@ fn what_the_numbers_are_not_good_for_is_said() {
     says(&quiet, "3 frames are few");
 
     says(
-        &cautions(Told {
+        &cautions(ScriptedPerf {
             dropped: 7,
             ..three_frames()
         }),
@@ -824,7 +824,7 @@ fn a_type_deep_in_modules_keeps_its_own_name() {
 /// Ten seconds of a screen that is busy in each of its frames, under names as long as an app can make them.
 #[test]
 fn ten_busy_seconds_are_explained_in_few_bytes() {
-    let mut told = Told::default();
+    let mut told = ScriptedPerf::default();
     told.name("frame", None);
     for subject in 2..=60 {
         let module = format!("a_module_of_the_application_{subject}::").repeat(12);

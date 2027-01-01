@@ -34,7 +34,7 @@ const FIELD: &str = "Recipients";
 
 /// What the chips of a test share with it.
 #[derive(Default)]
-struct Kept {
+struct ChipLog {
     /// How many children have been given a state.
     states: Cell<u32>,
     /// How often a content was asked for its child.
@@ -47,7 +47,7 @@ struct Kept {
 /// A person a message is sent to: a name, and a button that takes the person out.
 struct Person {
     name: &'static str,
-    kept: Rc<Kept>,
+    kept: Rc<ChipLog>,
     _alive: Rc<()>,
 }
 
@@ -87,7 +87,7 @@ impl PlaceholderContent for Person {
 #[derive(Clone, StatefulView)]
 struct Tag {
     name: &'static str,
-    kept: Rc<Kept>,
+    kept: Rc<ChipLog>,
 }
 
 struct TagState(u32);
@@ -111,7 +111,7 @@ impl ViewState<Tag> for TagState {
 /// A controller, and what its chips share with the test.
 struct Party {
     controller: TextEditingController,
-    kept: Rc<Kept>,
+    kept: Rc<ChipLog>,
     alive: Rc<()>,
 }
 
@@ -281,7 +281,7 @@ fn a_chip_removes_itself_through_its_handle() {
 /// there only while the field takes edits.
 struct Contact {
     name: &'static str,
-    kept: Rc<Kept>,
+    kept: Rc<ChipLog>,
     opened: Rc<Cell<u32>>,
     node: Rc<FocusNode>,
 }
@@ -698,7 +698,7 @@ fn a_narrower_field_stays_at_the_chip_that_holds_the_focus() {
 /// side of the chip it is nearer to, and a double tap selects the chip.
 #[test]
 fn a_press_on_a_label_of_a_chip_is_the_fields() {
-    struct Label(Rc<Kept>);
+    struct Label(Rc<ChipLog>);
     impl PlaceholderContent for Label {
         fn build(&self, _placeholder: PlaceholderHandle) -> BoxedView {
             let kept = Rc::clone(&self.0);

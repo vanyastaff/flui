@@ -1406,12 +1406,12 @@ mod tests {
     }
 
     /// Unbinds its binding when dropped.
-    struct Held {
+    struct BindingGuard {
         runtime: Runtime,
         binding: Rc<super::Binding>,
     }
 
-    impl Drop for Held {
+    impl Drop for BindingGuard {
         fn drop(&mut self) {
             unbind(&self.runtime.table, &*self.runtime.keys, &self.binding);
         }
@@ -1420,7 +1420,7 @@ mod tests {
     impl ShortcutBackend for Runtime {
         fn bind(&self, shortcuts: Vec<Shortcut>, feed: ShortcutFeed) -> ShortcutHold {
             match bind(&self.table, &*self.keys, &self.numbers, shortcuts, &feed) {
-                Some(binding) => ShortcutHold::new(Held {
+                Some(binding) => ShortcutHold::new(BindingGuard {
                     runtime: self.clone(),
                     binding,
                 }),

@@ -22,7 +22,7 @@ use crate::testing::{FakeWindow, RefusedCalls, ScriptedAcquire, ScriptedConfigur
 
 /// What a slot asked of its window's layers.
 #[derive(Debug)]
-enum Asked {
+enum LayerCall {
     /// A layer, with what lives as long as the surface made on it.
     Added(Weak<FakeWindow>),
     /// A layer, which the window system refused.
@@ -35,7 +35,7 @@ enum Asked {
 /// so a dropped surface is one whose window is gone.
 struct FakeLayers {
     instance: wgpu::Instance,
-    asked: mpsc::Sender<Asked>,
+    asked: mpsc::Sender<LayerCall>,
     /// The layers added, by the identity of their surfaces.
     added: Vec<(u64, Weak<FakeWindow>)>,
     refuses_to_add: bool,
@@ -45,7 +45,7 @@ struct FakeLayers {
 }
 
 impl FakeLayers {
-    fn new(instance: wgpu::Instance, asked: mpsc::Sender<Asked>) -> Self {
+    fn new(instance: wgpu::Instance, asked: mpsc::Sender<LayerCall>) -> Self {
         Self {
             instance,
             asked,
@@ -67,12 +67,12 @@ fn identity(surface: &HeldSurface) -> u64 {
 impl LayerSource for FakeLayers {
     fn add(&mut self) -> Option<HeldSurface> {
         if self.refuses_to_add {
-            let _ = self.asked.send(Asked::Refused);
+            let _ = self.asked.send(LayerCall::Refused);
             return None;
         }
         let window = Arc::new(FakeWindow::new(100));
         let layer = Arc::downgrade(&window);
-        let _ = self.asked.send(Asked::Added(Weak::clone(&layer)));
+        let _ = self.asked.send(LayerCall::Added(Weak::clone(&layer)));
         let surface = self
             .instance
             .create_surface(window)
@@ -92,7 +92,7 @@ impl LayerSource for FakeLayers {
         if let Some(host) = &self.host {
             assert_eq!(host.about_to_show().len(), 1, "the host hears of it first");
         }
-        let _ = self.asked.send(Asked::Shown(Weak::clone(layer)));
+        let _ = self.asked.send(LayerCall::Shown(Weak::clone(layer)));
         !self.refuses_to_show
     }
 }
@@ -104,7 +104,7 @@ struct LayeredWindow {
     slot: SlotId,
     refused: RefusedCalls,
     host: Arc<FakeWindow>,
-    asked: mpsc::Receiver<Asked>,
+    asked: mpsc::Receiver<LayerCall>,
     scene: Scene,
 }
 
@@ -194,7 +194,7 @@ impl LayeredWindow {
     /// The one layer added since the last question, not shown yet.
     fn added(&self) -> Weak<FakeWindow> {
         let layer = match self.asked.try_recv() {
-            Ok(Asked::Added(layer)) => layer,
+            Ok(LayerCall::Added(layer)) => layer,
             other => panic!("one layer added, not {other:?}"),
         };
         self.asks_nothing();
@@ -204,7 +204,7 @@ impl LayeredWindow {
     /// The one thing asked since the last question is to show `layer`.
     fn shows(&self, layer: &Weak<FakeWindow>) {
         match self.asked.try_recv() {
-            Ok(Asked::Shown(shown)) => assert!(Weak::ptr_eq(&shown, layer), "another layer"),
+            Ok(LayerCall::Shown(shown)) => assert!(Weak::ptr_eq(&shown, layer), "another layer"),
             other => panic!("a layer shown, not {other:?}"),
         }
         self.asks_nothing();
@@ -226,7 +226,7 @@ impl LayeredWindow {
 
     fn is_refused_a_layer(&self) {
         let asked = self.asked.try_recv();
-        assert!(matches!(asked, Ok(Asked::Refused)), "{asked:?}");
+        assert!(matches!(asked, Ok(LayerCall::Refused)), "{asked:?}");
         self.asks_nothing();
     }
 
@@ -494,8 +494,8 @@ fn a_window_that_keeps_its_size_gets_a_swap_chain_of_that_size() {
     assert_eq!(window.presented_chain(), (320, 128));
 
     window.presents();
-    let asked: Vec<Asked> = window.asked.try_iter().collect();
-    let [Asked::Added(added), Asked::Shown(shown)] = &*asked else {
+    let asked: Vec<LayerCall> = window.asked.try_iter().collect();
+    let [LayerCall::Added(added), LayerCall::Shown(shown)] = &*asked else {
         panic!("a layer added and shown, not {asked:?}");
     };
     assert!(Weak::ptr_eq(added, shown));
@@ -690,8 +690,8 @@ fn a_host_hears_of_a_frame_right_before_it_is_seen() {
     layers.replaced(lease.replace(layer));
     let held = lease.surface().expect("the surface just added");
     assert!(layers.presented(held, context.gpu().device, &*host));
-    assert!(matches!(asked.try_recv(), Ok(Asked::Added(_))));
-    assert!(matches!(asked.try_recv(), Ok(Asked::Shown(_))));
+    assert!(matches!(asked.try_recv(), Ok(LayerCall::Added(_))));
+    assert!(matches!(asked.try_recv(), Ok(LayerCall::Shown(_))));
 }
 
 /// Where the window system gives no layer, the swap chain changes its size in

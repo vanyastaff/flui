@@ -45,15 +45,15 @@ mod apple {
     };
 
     /// The system's control for a date, which goes with this.
-    pub(super) struct Shown(Retained<DatePicker>);
+    pub(super) struct PlatformControl(Retained<DatePicker>);
 
-    impl Drop for Shown {
+    impl Drop for PlatformControl {
         fn drop(&mut self) {
             self.0.removeFromSuperview();
         }
     }
 
-    impl MountedNativeView for Shown {
+    impl MountedNativeView for PlatformControl {
         fn focus(&mut self, _from: FocusSide) {
             #[cfg(target_os = "macos")]
             if let Some(window) = self.0.window() {
@@ -64,7 +64,9 @@ mod apple {
         }
     }
 
-    pub(super) fn picker(mounting: &NativeViewMounting) -> Result<Shown, NativeViewError> {
+    pub(super) fn picker(
+        mounting: &NativeViewMounting,
+    ) -> Result<PlatformControl, NativeViewError> {
         let container = mounting.container.get::<Retained<View>>().ok_or_else(|| {
             NativeViewError::Platform("the window holds no view of the system's".to_owned())
         })?;
@@ -76,7 +78,7 @@ mod apple {
         picker.setAutoresizingMask(Resizing::FlexibleWidth | Resizing::FlexibleHeight);
         container.addSubview(&picker);
         mounting.events.ready();
-        Ok(Shown(picker))
+        Ok(PlatformControl(picker))
     }
 }
 
@@ -88,19 +90,19 @@ mod web {
     use wasm_bindgen::prelude::*;
 
     /// The browser's field of many lines, which the container takes along.
-    pub(super) struct Shown(web_sys::HtmlElement);
+    pub(super) struct PlatformControl(web_sys::HtmlElement);
 
-    impl MountedNativeView for Shown {
+    impl MountedNativeView for PlatformControl {
         fn focus(&mut self, _from: FocusSide) {
             let _ = self.0.focus();
         }
     }
 
-    pub(super) fn field(mounting: &NativeViewMounting) -> Result<Shown, NativeViewError> {
+    pub(super) fn field(mounting: &NativeViewMounting) -> Result<PlatformControl, NativeViewError> {
         put(mounting).map_err(|error| NativeViewError::Platform(format!("{error:?}")))
     }
 
-    fn put(mounting: &NativeViewMounting) -> Result<Shown, JsValue> {
+    fn put(mounting: &NativeViewMounting) -> Result<PlatformControl, JsValue> {
         let container = mounting.container.get::<web_sys::HtmlElement>();
         let container = container.ok_or("the window holds no element")?;
         let document = container.owner_document().ok_or("out of the page")?;
@@ -110,7 +112,7 @@ mod web {
         field.set_attribute("style", style)?;
         container.append_child(&field)?;
         mounting.events.ready();
-        Ok(Shown(field))
+        Ok(PlatformControl(field))
     }
 }
 

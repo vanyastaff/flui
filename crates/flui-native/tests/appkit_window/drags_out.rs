@@ -25,7 +25,7 @@ use objc2_app_kit::{NSApplication, NSEventType, NSPasteboard, NSPasteboardNameDr
 use objc2_foundation::{NSPoint, NSString};
 
 use super::cases::{ns_view_of, run_until};
-use super::popups::{Shown, mouse};
+use super::popups::{PopupWindow, mouse};
 
 /// What the source heard of the end of its drag.
 type Ends = Rc<RefCell<Vec<OsDragEnd>>>;
@@ -66,7 +66,7 @@ fn request() -> (OsDragRequest, Rc<Cell<usize>>, Ends) {
 }
 
 pub(super) fn a_drag_out_of_a_window_starts_from_its_press_and_ends_once() {
-    let shown = Shown::open();
+    let shown = PopupWindow::open();
     let window = &shown.0.ns_window;
     let view = ns_view_of(&*shown.0.window);
     let source = shown.0.window.drag_source().expect("a window drags out");

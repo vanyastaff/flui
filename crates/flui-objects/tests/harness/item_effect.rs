@@ -311,9 +311,9 @@ fn harness_item_effect_scales_an_item_at_the_viewport_edge() {
 
 /// Keeps every progress it is asked about.
 #[derive(Clone, Debug, Default)]
-struct Asked(Rc<RefCell<Vec<(f64, f64)>>>);
+struct ProgressLog(Rc<RefCell<Vec<(f64, f64)>>>);
 
-impl ItemEffect for Asked {
+impl ItemEffect for ProgressLog {
     fn appearance(&self, progress: ItemProgress) -> ItemAppearance {
         let progress = (progress.leading, progress.trailing);
         self.0.borrow_mut().push(progress);
@@ -330,7 +330,7 @@ impl ItemEffect for Asked {
 #[test]
 fn harness_item_effect_reads_the_place_of_an_item_in_the_viewport() {
     let asked = |run: &dyn Fn(TreeNode) -> TreeNode, kind: Kind, axis: AxisDirection| {
-        let effect = Asked::default();
+        let effect = ProgressLog::default();
         let shared: Rc<dyn ItemEffect> = Rc::new(effect.clone());
         let sliver = with_items(kind, axis, kind.node(Some(&shared)));
         let _run = RenderTester::mount(run(sliver))
@@ -592,7 +592,7 @@ fn harness_item_effect_that_shows_the_same_lays_nothing_out() {
             RenderUpdateImpact::LAYOUT,
             "{kind:?}"
         );
-        let asked: Rc<dyn ItemEffect> = Rc::new(Asked::default());
+        let asked: Rc<dyn ItemEffect> = Rc::new(ProgressLog::default());
         assert_eq!(
             kind.set(&mut run, Some(&asked)),
             RenderUpdateImpact::LAYOUT,

@@ -245,7 +245,7 @@ impl ViewState<ShelfList> for ShelfListState {
                 let name = rows[item.index()].clone();
                 // One is twice as high as the others.
                 let height = if name == "tall" { 2.0 * height } else { height };
-                let text = Kept(name, Rc::clone(&selecting));
+                let text = CountedText(name, Rc::clone(&selecting));
                 if !selecting.selectable.get() {
                     return SizedBox::new(width, height).child(text).into_view().boxed();
                 }
@@ -308,21 +308,21 @@ impl ViewState<ShelfList> for ShelfListState {
 
 /// A row's text, which counts the times its state is made.
 #[derive(Clone, StatefulView)]
-struct Kept(String, Rc<Log>);
+struct CountedText(String, Rc<Log>);
 
-struct KeptState;
+struct CountedTextState;
 
-impl StatefulView for Kept {
-    type State = KeptState;
+impl StatefulView for CountedText {
+    type State = CountedTextState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> KeptState {
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> CountedTextState {
         self.1.made.set(self.1.made.get() + 1);
-        KeptState
+        CountedTextState
     }
 }
 
-impl ViewState<Kept> for KeptState {
-    fn build(&self, view: &Kept, _ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<CountedText> for CountedTextState {
+    fn build(&self, view: &CountedText, _ctx: &dyn BuildContext) -> impl IntoView {
         Text::new(view.0.clone())
     }
 }

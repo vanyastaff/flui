@@ -611,7 +611,7 @@ impl FallbackWake {
         period: std::time::Duration,
     ) -> Option<web_time::Instant> {
         /// What the query found.
-        enum Found {
+        enum WakeQuery {
             Nothing,
             WakeAt(web_time::Instant),
             /// The deadline was abandoned after going unanswered this long.
@@ -619,21 +619,21 @@ impl FallbackWake {
         }
         let found = self.update(|state| {
             let Some(deadline) = state.deadline else {
-                return Found::Nothing;
+                return WakeQuery::Nothing;
             };
             if deadline > now {
-                return Found::WakeAt(deadline);
+                return WakeQuery::WakeAt(deadline);
             }
             let Some(delivered_at) = state.delivered_at else {
                 state.delivered_at = Some(now);
-                return Found::WakeAt(now);
+                return WakeQuery::WakeAt(now);
             };
             // Reported already: the platform has a period to answer it, and
             // the loop waits for that period, not for `now` over and over.
             if let Some(expiry) = delivered_at.checked_add(period)
                 && expiry > now
             {
-                return Found::WakeAt(expiry);
+                return WakeQuery::WakeAt(expiry);
             }
             // The wake this deadline asked for is not coming (a hidden
             // surface withholds redraws). Abandon it rather than re-arming
@@ -642,12 +642,12 @@ impl FallbackWake {
             // the ui_runtime's own redraw echo, so an ordinary wake produces.
             state.deadline = None;
             state.delivered_at = None;
-            Found::Abandoned(now.saturating_duration_since(delivered_at))
+            WakeQuery::Abandoned(now.saturating_duration_since(delivered_at))
         });
         let unanswered = match found {
-            Found::Nothing => return None,
-            Found::WakeAt(wake) => return Some(wake),
-            Found::Abandoned(unanswered) => unanswered,
+            WakeQuery::Nothing => return None,
+            WakeQuery::WakeAt(wake) => return Some(wake),
+            WakeQuery::Abandoned(unanswered) => unanswered,
         };
         // Stored before the event: a subscriber is code this type does not
         // own, and what it reads of the deadline is already the abandonment.
@@ -769,9 +769,9 @@ mod desktop_pacing_tests {
     /// deadline still armed.
     /// ```diff
     /// src/app/runner/frame_pacing.rs
-    /// -            Found::Abandoned(now.saturating_duration_since(delivered_at))
+    /// -            WakeQuery::Abandoned(now.saturating_duration_since(delivered_at))
     /// +            tracing::trace!(target: "flui.pace", "abandoned");
-    /// +            Found::Abandoned(now.saturating_duration_since(delivered_at))
+    /// +            WakeQuery::Abandoned(now.saturating_duration_since(delivered_at))
     /// @@
     /// -        tracing::trace!(
     /// -            target: "flui.pace",

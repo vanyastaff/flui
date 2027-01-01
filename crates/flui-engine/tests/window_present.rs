@@ -33,7 +33,7 @@ use flui_platform::{DisplayConnection, SurfaceTarget};
 use x11::{BLANK, Picture, UNWOUND, Window};
 
 /// A window the engine presents to, and the headless renderer its frames are compared with.
-struct Shown {
+struct PresentedWindow {
     executor: RasterExecutor<GpuContext>,
     sender: RasterSender,
     slot: SlotId,
@@ -44,7 +44,7 @@ struct Shown {
     window: Arc<Window>,
 }
 
-impl Shown {
+impl PresentedWindow {
     /// A window of `size` with a slot of the same size. `None` where the test may end without Xvfb
     /// or an adapter.
     fn open(size: (u16, u16)) -> Option<Self> {
@@ -119,7 +119,8 @@ impl Shown {
         settled.remove(0)
     }
 
-    /// [`Shown::frame`] of `scene`, whose host panics once it is drawn and before it is presented.
+    /// [`PresentedWindow::frame`] of `scene`, whose host panics once it is drawn and before it is
+    /// presented.
     fn frame_its_host_unwinds(&mut self, scene: Scene) -> RasterOutcome {
         self.window.unwind_next_present();
         let settled = self.frame(scene, FIRST);
@@ -196,7 +197,7 @@ fn scene(size: (u16, u16), step: u8) -> Scene {
 #[test]
 fn a_window_shows_each_frame_it_presents_after_it_is_told_of_it() {
     let size = (96, 64);
-    let Some(mut shown) = Shown::open(size) else {
+    let Some(mut shown) = PresentedWindow::open(size) else {
         return;
     };
     shown.window.listen();
@@ -232,7 +233,7 @@ fn a_window_shows_each_frame_it_presents_after_it_is_told_of_it() {
 #[test]
 fn a_resized_window_shows_its_next_frame_at_the_new_size() {
     let mut size = (96, 64);
-    let Some(mut shown) = Shown::open(size) else {
+    let Some(mut shown) = PresentedWindow::open(size) else {
         return;
     };
     for next in [(150, 90), (64, 72)] {
@@ -256,7 +257,7 @@ fn a_resized_window_shows_its_next_frame_at_the_new_size() {
 #[test]
 fn a_presented_frame_is_timed_on_the_gpu() {
     let size = (96, 64);
-    let Some(mut shown) = Shown::open(size) else {
+    let Some(mut shown) = PresentedWindow::open(size) else {
         return;
     };
     let started = Instant::now();
@@ -304,7 +305,7 @@ fn too_deep(size: (u16, u16)) -> Scene {
 #[test]
 fn a_window_is_presented_to_after_any_number_of_frames_that_failed() {
     let mut size = (96, 64);
-    let Some(mut shown) = Shown::open(size) else {
+    let Some(mut shown) = PresentedWindow::open(size) else {
         return;
     };
     for next in [size, (150, 90), (64, 72)] {

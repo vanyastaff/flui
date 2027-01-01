@@ -114,12 +114,12 @@ impl View for KeyedHolder {
 
 /// Contributes parent data that cannot be made while `fails` is set.
 #[derive(Clone)]
-struct Placed {
+struct FallibleParentData {
     fails: Rc<Cell<bool>>,
     child: BoxedView,
 }
 
-impl ParentDataView for Placed {
+impl ParentDataView for FallibleParentData {
     type ParentData = BoxParentData;
 
     fn child(&self) -> &BoxedView {
@@ -136,7 +136,7 @@ impl ParentDataView for Placed {
     }
 }
 
-flui_view::impl_parent_data_view!(Placed);
+flui_view::impl_parent_data_view!(FallibleParentData);
 
 /// A component whose state cannot start, or take a new view, while `fails` is
 /// set, and which panics when dropped while `armed` is.
@@ -911,7 +911,7 @@ flui_view::impl_stateful_render_view!(FollowsShade);
 fn a_state_whose_first_build_failed_follows_what_it_read_as_it_started() {
     let fails = Rc::new(Cell::new(true));
     let follows = FollowsShade::new(Start::Reads);
-    let placed = Placed {
+    let placed = FallibleParentData {
         fails: Rc::clone(&fails),
         child: follows.clone().boxed(),
     }
@@ -999,7 +999,7 @@ fn is_created_again(child: BoxedView, held: &Cell<usize>) {
     let mut trees = Trees::new();
     trees.declare(vec![row(vec![
         Row::default().boxed(),
-        Placed {
+        FallibleParentData {
             fails: Rc::clone(&fails),
             child,
         }
@@ -1071,7 +1071,7 @@ fn a_retaken_child_that_fails_under_its_new_parent_leaves_nothing_behind() {
         trees.build();
         let moved = trees.children(trees.children(trees.root)[from])[0];
 
-        let placed = Placed {
+        let placed = FallibleParentData {
             fails: Rc::clone(&fails),
             child,
         };
@@ -1109,7 +1109,7 @@ fn an_error_view_that_fails_after_it_mounted_leaves_the_parent_queued() {
     let log = BuildLog::default();
     let mut trees = Trees::new();
     trees.declare(vec![
-        Placed {
+        FallibleParentData {
             fails: Rc::clone(&fails),
             child: FailsToStart {
                 fails: Rc::clone(&fails),

@@ -32,7 +32,7 @@ use flui_widgets::{
 };
 
 use crate::common::SignalProbe;
-use crate::common::paragraphs::{Shown, paragraphs};
+use crate::common::paragraphs::{ParagraphSnapshot, paragraphs};
 use crate::editable_text_handles::{magnifiers, touch_and_rest};
 use flui_testing::scenario::HeldPointer;
 
@@ -147,7 +147,7 @@ impl Scene {
         Self::build(area, None, |page| page)
     }
 
-    fn paragraph(&mut self) -> Shown {
+    fn paragraph(&mut self) -> ParagraphSnapshot {
         paragraphs(&mut self.t).remove(0)
     }
 

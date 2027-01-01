@@ -351,7 +351,7 @@ mod tests {
 
     /// What a box was shown with.
     #[derive(Clone, Debug, PartialEq, Eq)]
-    struct Shown {
+    struct BoxArguments {
         owner: Owner,
         text: String,
         caption: String,
@@ -362,7 +362,7 @@ mod tests {
     /// recording what it was shown with.
     struct AnsweringBox {
         button: MESSAGEBOX_RESULT,
-        shown: CrossThreadMutex<Vec<Shown>>,
+        shown: CrossThreadMutex<Vec<BoxArguments>>,
     }
 
     impl AnsweringBox {
@@ -373,7 +373,7 @@ mod tests {
             })
         }
 
-        fn shown(&self) -> Vec<Shown> {
+        fn shown(&self) -> Vec<BoxArguments> {
             self.shown.lock().clone()
         }
     }
@@ -387,7 +387,7 @@ mod tests {
             style: MESSAGEBOX_STYLE,
             _: &Dismisser,
         ) -> Result<MESSAGEBOX_RESULT, i32> {
-            self.shown.lock().push(Shown {
+            self.shown.lock().push(BoxArguments {
                 owner,
                 text: text.to_owned(),
                 caption: caption.to_owned(),
@@ -474,14 +474,14 @@ mod tests {
         assert_eq!(
             system.shown(),
             [
-                Shown {
+                BoxArguments {
                     owner: owned_by,
                     text: "Delete the note?\n\nIt cannot be brought back.".to_owned(),
                     // Not a null caption, which the system shows as "Error".
                     caption: String::new(),
                     style: MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND,
                 },
-                Shown {
+                BoxArguments {
                     owner: owned_by,
                     text: "Saved".to_owned(),
                     caption: "Notes".to_owned(),

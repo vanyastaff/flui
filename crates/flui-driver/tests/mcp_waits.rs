@@ -43,12 +43,12 @@ fn tapped() -> Reply {
 }
 
 /// An app that answers each request once it is told with what, having said that it was asked for it.
-struct Held {
+struct GatedApp {
     asked: Receiver<String>,
     answers: Sender<Reply>,
 }
 
-impl Held {
+impl GatedApp {
     fn app() -> (ScriptedAgent, Self) {
         let (asks, asked) = mpsc::channel();
         let (answers, told) = mpsc::channel();
@@ -108,7 +108,7 @@ fn says_the_app_is_another(result: &Value) -> bool {
 /// takes no seat from a person who drives it.
 #[test]
 fn a_wait_holds_up_no_call_after_it() {
-    let (waits, held) = Held::app();
+    let (waits, held) = GatedApp::app();
     let mut client = Client::start(
         Grant::default(),
         vec![waits, app(|_, _| tapped()), app(|_, _| satisfied())],
@@ -134,7 +134,7 @@ fn a_wait_holds_up_no_call_after_it() {
 /// is only connected to.
 #[test]
 fn a_wait_is_asked_for_in_its_turn() {
-    let (acts, act) = Held::app();
+    let (acts, act) = GatedApp::app();
     let (asks, asked) = mpsc::channel();
     let (shows, shown) = mpsc::channel::<()>();
     let methods: Vec<&str> = METHODS.iter().map(|row| row.name).collect();
@@ -181,8 +181,8 @@ fn a_wait_is_asked_for_in_its_turn() {
 /// ```
 #[test]
 fn a_call_after_a_wait_is_made_once_the_app_queued_the_wait() {
-    let (waits, wait_is) = Held::app();
-    let (acts, act) = Held::app();
+    let (waits, wait_is) = GatedApp::app();
+    let (acts, act) = GatedApp::app();
     waits.queue_nothing();
     let mut client = Client::start(Grant::default(), vec![waits, acts]);
     let waited = client.send("tools/call", &wait());
@@ -202,7 +202,7 @@ fn a_call_after_a_wait_is_made_once_the_app_queued_the_wait() {
 #[test]
 fn a_wait_too_many_lets_the_others_by() {
     let (mut agents, asked): (Vec<_>, Vec<_>) = (0..5).map(|_| never()).unzip();
-    let (first_waits, held) = Held::app();
+    let (first_waits, held) = GatedApp::app();
     agents[0] = first_waits;
     agents.insert(3, app(|_, _| tapped()));
     let mut client = Client::start(Grant::default(), agents);
@@ -230,7 +230,7 @@ fn a_wait_too_many_lets_the_others_by() {
 fn a_wait_an_app_has_no_room_for_is_a_call_like_the_others() {
     let full = ErrorObject::new(ErrorCode::Busy, "it serves as many as it takes");
     let full = ScriptedAgent::start_refusing(full).expect("it binds its endpoint");
-    let (reads, held) = Held::app();
+    let (reads, held) = GatedApp::app();
     let mut client = Client::start(Grant::default(), vec![reads, full, app(|_, _| tapped())]);
     let log = json!({ "name": "window_log", "arguments": {} });
     let read = client.send("tools/call", &log);
@@ -254,7 +254,7 @@ fn a_wait_an_app_has_no_room_for_is_a_call_like_the_others() {
 fn a_wait_goes_over_the_connection_that_acts_where_it_is_the_only_one() {
     let full = ErrorObject::new(ErrorCode::Busy, "it serves as many as it takes");
     let full = ScriptedAgent::start_refusing(full).expect("it binds its endpoint");
-    let (acts, held) = Held::app();
+    let (acts, held) = GatedApp::app();
     let mut client = Client::start(Grant::default(), vec![acts, full]);
     let tap = client.send("tools/call", &tap());
     held.is_asked("element.tap");
@@ -275,7 +275,7 @@ fn a_wait_goes_over_the_connection_that_acts_where_it_is_the_only_one() {
 fn a_wait_that_lost_the_connection_that_acts_takes_no_seat() {
     let full = ErrorObject::new(ErrorCode::Busy, "it serves as many as it takes");
     let full = ScriptedAgent::start_refusing(full).expect("it binds its endpoint");
-    let (acts, held) = Held::app();
+    let (acts, held) = GatedApp::app();
     let mut client = Client::start(Grant::default(), vec![acts, full, app(|_, _| satisfied())]);
     let tap = client.send("tools/call", &tap());
     held.is_asked("element.tap");
@@ -360,7 +360,8 @@ fn a_wait_that_finds_another_run_leaves_no_connection_to_the_one_before() {
 /// them: they may be what makes it false.
 #[test]
 fn a_wait_made_anew_is_made_before_the_calls_after_it() {
-    let ((waits, wait_ends), (acts, act), (again, anew)) = (Held::app(), Held::app(), Held::app());
+    let ((waits, wait_ends), (acts, act), (again, anew)) =
+        (GatedApp::app(), GatedApp::app(), GatedApp::app());
     let mut client = Client::start(Grant::default(), vec![waits, acts, again]);
     let wait = client.send("tools/call", &with_token(wait(), json!("wait")));
     wait_ends.is_asked("wait.until");
@@ -389,7 +390,7 @@ fn a_wait_made_anew_is_made_before_the_calls_after_it() {
 /// A server whose client leaves withdraws the waits, and answers one that ends soon.
 #[test]
 fn a_wait_does_not_keep_the_server() {
-    let ((waits, held), (never, asked)) = (Held::app(), never());
+    let ((waits, held), (never, asked)) = (GatedApp::app(), never());
     let mut client = Client::start(Grant::default(), vec![waits, never]);
     let id = client.send("tools/call", &wait());
     client.send("tools/call", &wait());
@@ -436,7 +437,7 @@ fn a_wait_does_not_make_the_other_connections_idle() {
         }
         _ => tapped(),
     });
-    let (waits, held) = Held::app();
+    let (waits, held) = GatedApp::app();
     let grant = Grant {
         idle_timeout: Some(idle_timeout),
         ..Grant::default()
@@ -459,7 +460,7 @@ fn a_wait_does_not_make_the_other_connections_idle() {
 /// and no faster than it reads.
 #[test]
 fn a_client_is_told_that_a_call_goes_on() {
-    let (acts, act) = Held::app();
+    let (acts, act) = GatedApp::app();
     let mut client = Client::start_on_a_full_pipe(Grant::default(), vec![acts, never().0]);
     let first = client.send("tools/call", &with_token(tap(), json!("act")));
     client.send("tools/call", &with_token(wait(), json!(7)));

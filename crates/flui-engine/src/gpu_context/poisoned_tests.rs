@@ -159,7 +159,7 @@ pub(super) fn textured(owner: usize, textures: &[TextureId]) -> DisplayList {
 
 /// What a frame came to.
 #[derive(Debug)]
-struct Drawn {
+struct FrameOutcome {
     status: FrameStatus,
     counters: Option<RasterCounters>,
     /// What the panic of the slot's failure said.
@@ -170,7 +170,7 @@ struct Drawn {
     owed: bool,
 }
 
-impl Drawn {
+impl FrameOutcome {
     /// The kinds of what the frame left out: how many entries, and why the first.
     fn without(&self) -> (u64, Option<LayerFault>) {
         let counters = self.counters.as_ref().expect("a shown frame counts");
@@ -237,7 +237,7 @@ impl Stage {
     }
 
     /// Makes `pieces` the scene, over a black ground, and draws a frame of what changed.
-    fn show(&mut self, pieces: &[Piece]) -> Drawn {
+    fn show(&mut self, pieces: &[Piece]) -> FrameOutcome {
         let ground = filled(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), Color::BLACK);
         let ground = self.list(900, ground);
         let surface = SurfaceKey::new((SIDE, SIDE), self.generation);
@@ -250,11 +250,11 @@ impl Stage {
     }
 
     /// Draws the scene once more, whole.
-    fn again(&mut self) -> Drawn {
+    fn again(&mut self) -> FrameOutcome {
         self.draw(DamageRegion::Full(FullReason::FirstFrame))
     }
 
-    fn draw(&mut self, damage: DamageRegion) -> Drawn {
+    fn draw(&mut self, damage: DamageRegion) -> FrameOutcome {
         let (slot, version) = (self.slot, self.scene.current().clone());
         let drawn = version.id();
         let stamp = FrameStamp::new(self.address, FrameEpoch::ZERO, self.generation);
@@ -270,7 +270,7 @@ impl Stage {
         if outcome.status == FrameStatus::Presented {
             let _released = self.scene.completed(Some(drawn));
         }
-        Drawn {
+        FrameOutcome {
             status: outcome.status,
             counters: outcome.counters,
             failed: match self.sender.take_failure(slot) {
@@ -486,7 +486,7 @@ fn a_panic_beside_a_held_list_is_the_frames() {
 /// ```
 #[test]
 fn a_held_list_is_tried_when_what_it_is_recorded_from_changes() {
-    type Change = fn(&mut Stage, &Piece) -> Drawn;
+    type Change = fn(&mut Stage, &Piece) -> FrameOutcome;
     const LATER: TextureId = TextureId::new(77_001);
 
     let changes: [(&str, Change, usize); 11] = [

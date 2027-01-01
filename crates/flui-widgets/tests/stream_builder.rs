@@ -37,7 +37,7 @@ type Event = Option<Result<Payload, Boom>>;
 
 /// What a build observed, flattened so the test can assert without `Clone`.
 #[derive(Debug, PartialEq, Clone, Copy)]
-struct Seen {
+struct BuildSnapshot {
     state: ConnectionState,
     data: Option<i32>,
     error: Option<&'static str>,
@@ -112,9 +112,9 @@ impl Sender {
 }
 
 /// Records every snapshot the builder was handed, by reference.
-fn recording_builder(log: Rc<RefCell<Vec<Seen>>>) -> SnapshotBuilder<Payload, Boom> {
+fn recording_builder(log: Rc<RefCell<Vec<BuildSnapshot>>>) -> SnapshotBuilder<Payload, Boom> {
     Rc::new(move |_ctx, snapshot| {
-        log.borrow_mut().push(Seen {
+        log.borrow_mut().push(BuildSnapshot {
             state: snapshot.connection_state(),
             data: snapshot.data().map(|payload| payload.0),
             error: snapshot.error().map(|boom| boom.0),
@@ -123,20 +123,20 @@ fn recording_builder(log: Rc<RefCell<Vec<Seen>>>) -> SnapshotBuilder<Payload, Bo
     })
 }
 
-fn last(log: &Rc<RefCell<Vec<Seen>>>) -> Seen {
+fn last(log: &Rc<RefCell<Vec<BuildSnapshot>>>) -> BuildSnapshot {
     *log.borrow().last().expect("at least one build")
 }
 
-fn active(data: Option<i32>, error: Option<&'static str>) -> Seen {
-    Seen {
+fn active(data: Option<i32>, error: Option<&'static str>) -> BuildSnapshot {
+    BuildSnapshot {
         state: ConnectionState::Active,
         data,
         error,
     }
 }
 
-fn waiting(data: Option<i32>, error: Option<&'static str>) -> Seen {
-    Seen {
+fn waiting(data: Option<i32>, error: Option<&'static str>) -> BuildSnapshot {
+    BuildSnapshot {
         state: ConnectionState::Waiting,
         data,
         error,
@@ -181,7 +181,7 @@ pub(crate) fn stream_builder_data_error_data_then_done() {
     t.pump();
     assert_eq!(
         last(&log),
-        Seen {
+        BuildSnapshot {
             state: ConnectionState::Done,
             data: Some(2),
             error: None

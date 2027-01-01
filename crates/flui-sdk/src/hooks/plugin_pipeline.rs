@@ -462,9 +462,9 @@ mod tests {
         use flui_rendering::delegates::SingleChildLayoutDelegate;
 
         #[derive(Debug)]
-        struct Held;
+        struct HeldPlugin;
 
-        impl SingleChildLayoutDelegate for Held {
+        impl SingleChildLayoutDelegate for HeldPlugin {
             fn should_relayout(&self, _: &dyn SingleChildLayoutDelegate) -> bool {
                 false
             }
@@ -475,7 +475,7 @@ mod tests {
         };
         let mut pipeline = PluginPipeline::mount(root, TextContextHandle::standalone())
             .expect("a test mounts one plugin pipeline");
-        let held: Rc<dyn SingleChildLayoutDelegate> = Rc::new(Held);
+        let held: Rc<dyn SingleChildLayoutDelegate> = Rc::new(HeldPlugin);
         let node = RenderCustomSingleChildLayoutBox::new(Rc::clone(&held));
         let cell = pipeline.pipeline_owner.clone();
         let shown = cell.with_mut(|owner| {

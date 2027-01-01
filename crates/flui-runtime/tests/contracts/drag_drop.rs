@@ -52,7 +52,7 @@ const MOVE: TransferActions = TransferActions::MOVE;
 
 /// What a test receiver saw of each drag it was asked about.
 #[derive(Default)]
-struct Seen {
+struct ReceiverLog {
     events: RefCell<Vec<String>>,
     scopes: RefCell<Vec<DragScope>>,
     values: RefCell<Vec<Option<i32>>>,
@@ -60,7 +60,7 @@ struct Seen {
 }
 
 struct Receiver {
-    seen: Rc<Seen>,
+    seen: Rc<ReceiverLog>,
     answer: Cell<Option<TransferActions>>,
     fetch_text: bool,
 }
@@ -193,15 +193,18 @@ impl flui_view::ViewState<Removable> for RemovableState {
     }
 }
 
-fn receiver(answer: Option<TransferActions>, fetch_text: bool) -> (Rc<Seen>, ReceiverAnchor) {
-    let seen = Rc::new(Seen::default());
+fn receiver(
+    answer: Option<TransferActions>,
+    fetch_text: bool,
+) -> (Rc<ReceiverLog>, ReceiverAnchor) {
+    let seen = Rc::new(ReceiverLog::default());
     let anchor = receiver_into(&seen, answer, fetch_text);
     (seen, anchor)
 }
 
 /// A receiver that records into `seen`, so several receivers share one order.
 fn receiver_into(
-    seen: &Rc<Seen>,
+    seen: &Rc<ReceiverLog>,
     answer: Option<TransferActions>,
     fetch_text: bool,
 ) -> ReceiverAnchor {
@@ -648,7 +651,7 @@ fn a_drop_still_being_taken_ends_with_the_last_window() {
 }
 
 /// A move of the first window's item, hovering the second window, whose receiver accepts it.
-fn hovering_the_second_window() -> (World, Rc<Seen>, Rc<DragSession>) {
+fn hovering_the_second_window() -> (World, Rc<ReceiverLog>, Rc<DragSession>) {
     let (_unused, first) = receiver(None, false);
     let (seen, second) = receiver(Some(MOVE), false);
     let world = world(&first, &second, OsDragStart::OnLeavingWindow);
@@ -1017,14 +1020,14 @@ fn a_window_that_cannot_start_the_session_keeps_the_drag_in_its_window() {
     );
 }
 
-fn events(seen: &Seen) -> Vec<String> {
+fn events(seen: &ReceiverLog) -> Vec<String> {
     seen.events.borrow().clone()
 }
 
 #[test]
 fn a_drag_crosses_into_a_sibling_window_on_its_capture() {
     // Both receivers record into one log, so the order across windows shows.
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(ReceiverLog::default());
     let first = receiver_into(&seen, Some(MOVE), false);
     let second = receiver_into(&seen, Some(MOVE), false);
     let world = side_by_side(&first, &second);

@@ -11,13 +11,13 @@ use flui_platform::http::HttpUrl;
 
 /// A request as the server read it.
 #[derive(Clone, Debug)]
-pub(crate) struct Seen {
+pub(crate) struct ReceivedRequest {
     /// The request line and the headers, one character for each byte.
     pub(crate) head: String,
     pub(crate) body: Vec<u8>,
 }
 
-impl Seen {
+impl ReceivedRequest {
     pub(crate) fn method(&self) -> &str {
         self.head.split(' ').next().unwrap_or_default()
     }
@@ -50,11 +50,13 @@ pub(crate) struct Server {
 #[derive(Default)]
 struct Log {
     accepted: AtomicUsize,
-    seen: CrossThreadMutex<Vec<Seen>>,
+    seen: CrossThreadMutex<Vec<ReceivedRequest>>,
 }
 
 impl Server {
-    pub(crate) fn start(respond: impl Fn(&Seen) -> Vec<u8> + Send + Sync + 'static) -> Self {
+    pub(crate) fn start(
+        respond: impl Fn(&ReceivedRequest) -> Vec<u8> + Send + Sync + 'static,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port binds");
         let address = listener
             .local_addr()
@@ -83,12 +85,12 @@ impl Server {
     }
 
     /// The requests it read, in order.
-    pub(crate) fn seen(&self) -> Vec<Seen> {
+    pub(crate) fn seen(&self) -> Vec<ReceivedRequest> {
         self.log.seen.lock().clone()
     }
 }
 
-fn serve(stream: TcpStream, respond: &(impl Fn(&Seen) -> Vec<u8> + ?Sized), log: &Log) {
+fn serve(stream: TcpStream, respond: &(impl Fn(&ReceivedRequest) -> Vec<u8> + ?Sized), log: &Log) {
     let Ok(mut writer) = stream.try_clone() else {
         return;
     };
@@ -100,7 +102,7 @@ fn serve(stream: TcpStream, respond: &(impl Fn(&Seen) -> Vec<u8> + ?Sized), log:
                 return;
             }
         }
-        let mut seen = Seen {
+        let mut seen = ReceivedRequest {
             head: head.into_iter().map(char::from).collect(),
             body: Vec::new(),
         };

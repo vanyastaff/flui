@@ -45,7 +45,7 @@ impl Answer {
 /// What a frame left of the context, and how the next frame of its slot
 /// ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Left {
+struct FrameAftermath {
     answer: Answer,
     /// Whether the frame left counters for the executor.
     reported: bool,
@@ -126,7 +126,7 @@ const KEPT: usize = 1;
 
 /// Runs `draw` on a rig whose slot keeps recordings of its scene and has an
 /// image waiting, after `arm` set up its exit.
-fn exit(draw: Draw, arm: fn(&mut Rig, Path)) -> Left {
+fn exit(draw: Draw, arm: fn(&mut Rig, Path)) -> FrameAftermath {
     let mut rig = Rig::new();
     rig.scene = super::tests::one_chunk_scene();
     let path = draw.path();
@@ -171,7 +171,7 @@ fn exit(draw: Draw, arm: fn(&mut Rig, Path)) -> Left {
     let memory = rig.context.memory();
     let holders_charged = memory.pinned + memory.cache + memory.transient > 0;
     let (next, counters) = draw.run(&mut rig);
-    Left {
+    FrameAftermath {
         answer,
         reported,
         atlas_frames_closed,
@@ -232,11 +232,11 @@ fn every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path() {
     const UPLOADS: &str = "injected panic after a slot's uploads";
     const SETUP: &str = "injected panic between the painter's checkout and its frame";
     type Arm = fn(&mut Rig, Path);
-    let rows: [(&str, Arm, Left); 10] = [
+    let rows: [(&str, Arm, FrameAftermath); 10] = [
         (
             "presented",
             |_, _| {},
-            Left {
+            FrameAftermath {
                 answer: Answer::Presented,
                 reported: true,
                 atlas_frames_closed: Some(1),
@@ -251,7 +251,7 @@ fn every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path() {
         (
             "failed at its submission",
             |rig, _| rig.context.fail_next_frame(),
-            Left {
+            FrameAftermath {
                 answer: Answer::Failed("Timeout"),
                 reported: false,
                 atlas_frames_closed: Some(1),
@@ -266,7 +266,7 @@ fn every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path() {
         (
             "refused by the device",
             |rig, _| rig.context.fault_next_frame(GpuFault::Validation),
-            Left {
+            FrameAftermath {
                 answer: Answer::Refused(GpuFault::Validation),
                 reported: false,
                 atlas_frames_closed: None,
@@ -281,7 +281,7 @@ fn every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path() {
         (
             "panicked at its submission",
             |rig, _| rig.context.panic_in_next_frame(),
-            Left {
+            FrameAftermath {
                 answer: Answer::Panicked(FRAME.to_owned()),
                 reported: false,
                 atlas_frames_closed: None,
@@ -299,7 +299,7 @@ fn every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path() {
                 rig.context.panic_in_next_frame();
                 rig.context.panic_in_next_cleanup();
             },
-            Left {
+            FrameAftermath {
                 answer: Answer::Panicked(FRAME.to_owned()),
                 reported: false,
                 atlas_frames_closed: None,
@@ -317,7 +317,7 @@ fn every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path() {
                 rig.context.fault_next_frame(GpuFault::Validation);
                 rig.context.panic_in_next_cleanup();
             },
-            Left {
+            FrameAftermath {
                 answer: Answer::Panicked(CLEANUP.to_owned()),
                 reported: false,
                 atlas_frames_closed: None,
@@ -332,7 +332,7 @@ fn every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path() {
         (
             "panicked after its uploads",
             |rig, _| rig.context.panic_after_next_uploads(),
-            Left {
+            FrameAftermath {
                 answer: Answer::Panicked(UPLOADS.to_owned()),
                 reported: false,
                 atlas_frames_closed: Some(0),
@@ -347,7 +347,7 @@ fn every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path() {
         (
             "panicked between the painter's checkout and its frame",
             |rig, _| rig.context.panic_in_next_draw_setup(),
-            Left {
+            FrameAftermath {
                 answer: Answer::Panicked(SETUP.to_owned()),
                 reported: false,
                 atlas_frames_closed: None,
@@ -362,7 +362,7 @@ fn every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path() {
         (
             "on a lost device",
             |rig, _| rig.context.lose_device(),
-            Left {
+            FrameAftermath {
                 answer: Answer::Failed("DeviceLost"),
                 reported: false,
                 atlas_frames_closed: Some(0),
@@ -380,7 +380,7 @@ fn every_exit_of_a_slot_frame_leaves_the_same_state_on_each_path() {
                 let slot = rig.slot(path);
                 assert!(rig.context.detach(slot), "the slot was attached");
             },
-            Left {
+            FrameAftermath {
                 answer: Answer::Failed("InvalidRenderTarget"),
                 reported: false,
                 atlas_frames_closed: Some(0),

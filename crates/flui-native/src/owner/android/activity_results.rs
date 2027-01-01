@@ -984,13 +984,13 @@ mod tests {
 
     /// A request a test took: its token, its ticket while the test keeps
     /// it, and its completion.
-    struct Asked {
+    struct TestRequest {
         token: ResultToken,
         ticket: Option<ResultTicket>,
         completion: Completion<ResultOutcome>,
     }
 
-    impl Asked {
+    impl TestRequest {
         fn of(request: ResultRequest) -> Self {
             let (ticket, completion) = request.into_parts();
             Self {
@@ -1030,8 +1030,8 @@ mod tests {
     /// The router a test drives.
     type Router = ResultRouter<Held>;
 
-    fn launch(router: &mut Router, owner: &Owner, key: RequestKey) -> Asked {
-        Asked::of(
+    fn launch(router: &mut Router, owner: &Owner, key: RequestKey) -> TestRequest {
+        TestRequest::of(
             router
                 .open_launch(&owner.source, &id_of(key), key, Instant::now())
                 .expect("admitted"),
@@ -1039,11 +1039,11 @@ mod tests {
     }
 
     /// A reattachment under `key` while earlier requests are still to come.
-    fn reattach(router: &mut Router, owner: &Owner, key: RequestKey) -> (Asked, Delivery) {
+    fn reattach(router: &mut Router, owner: &Owner, key: RequestKey) -> (TestRequest, Delivery) {
         let (request, delivery) = router
             .open_reattach(&owner.source, &id_of(key), key, PLENTY)
             .expect("admitted");
-        (Asked::of(request), delivery)
+        (TestRequest::of(request), delivery)
     }
 
     fn parts(key: RequestKey) -> (Box<str>, Box<str>) {
@@ -1149,7 +1149,7 @@ mod tests {
         let mut full = launch(&mut router, &owner, PICK);
         let mut lost = launch(&mut router, &owner, PICK);
         let mut cancelled = launch(&mut router, &owner, SHARE);
-        let mut stuck = Asked::of(
+        let mut stuck = TestRequest::of(
             router
                 .open_launch(&owner.source, &id_of(SHARE), SHARE, start)
                 .expect("admitted"),
@@ -1256,7 +1256,7 @@ mod tests {
         router.sweep();
         assert_eq!(router.held_len(), 0, "dropped unread, released");
 
-        let taken: Vec<Asked> = (0..MAX_OPEN_REQUESTS)
+        let taken: Vec<TestRequest> = (0..MAX_OPEN_REQUESTS)
             .map(|_| {
                 let asked = launch(&mut router, &owner, OTHER_PICK);
                 router.handed(asked.token());
@@ -1268,7 +1268,7 @@ mod tests {
             Ok(()),
             "launches Java took are not counted here"
         );
-        let posted: Vec<Asked> = (0..MAX_OPEN_REQUESTS)
+        let posted: Vec<TestRequest> = (0..MAX_OPEN_REQUESTS)
             .map(|_| launch(&mut router, &owner, OTHER_PICK))
             .collect();
         assert_eq!(
@@ -1349,7 +1349,7 @@ mod tests {
     fn every_earlier_record_ends_a_waiting_reattachment() {
         let owner = Owner::new();
         let mut router = bound_router(2);
-        let mut waiting: Vec<Asked> = (0..4)
+        let mut waiting: Vec<TestRequest> = (0..4)
             .map(|_| {
                 let (asked, delivery) = reattach(&mut router, &owner, PICK);
                 delivery.deliver();

@@ -29,7 +29,7 @@ use objc2_app_kit::{NSDragOperation, NSPasteboard, NSPasteboardWriting, NSView, 
 use objc2_foundation::{NSArray, NSObject, NSPoint, NSString, NSURL};
 
 use super::cases::{AppKitFixture, ns_view_of, run_until};
-use super::popups::{Shown, on_page, panel_of, view_of};
+use super::popups::{PopupWindow, on_page, panel_of, view_of};
 
 struct DragIvars {
     window: RefCell<Retained<NSWindow>>,
@@ -183,7 +183,7 @@ fn read(
 }
 
 pub(super) fn a_drop_is_answered_by_the_target_and_read_after_it() {
-    let shown = Shown::open();
+    let shown = PopupWindow::open();
     let fixture = &shown.0;
     let window = &fixture.ns_window;
     let view = ns_view_of(&*fixture.window);
@@ -268,7 +268,7 @@ pub(super) fn a_drop_is_answered_by_the_target_and_read_after_it() {
 
 /// A drag over a menu past the window's edge is the window's, where the menu's page is.
 pub(super) fn a_drag_over_a_menu_is_its_windows() {
-    let shown = Shown::open();
+    let shown = PopupWindow::open();
     let fixture = &shown.0;
     let window = &fixture.ns_window;
     let content = ns_view_of(&*fixture.window);

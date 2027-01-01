@@ -16,7 +16,7 @@ use flui_view::testing::lazy_page::LazyPage;
 use flui_view::testing::lazy_window::{LazyWindow, lazy_window};
 use flui_view::{BoxedView, ErrorView, GlobalKey, RenderObjectContext, RenderView, View, ViewExt};
 
-use crate::lazy_rows::{Component, Leases, Row, RowKey, Shown, datum_at, numbered, rows};
+use crate::lazy_rows::{Component, Leases, Row, RowKey, WidthBox, datum_at, numbered, rows};
 
 /// A sliver of `count` rows that commits `window`.
 fn sliver(window: LazyWindow, count: usize, builder: ItemBuilder<usize>) -> BoxedView {
@@ -48,7 +48,7 @@ fn assert_stamped(page: &LazyPage, place: usize) {
 #[test]
 fn a_render_object_created_under_a_resident_is_stamped_with_the_hosts_answer() {
     let builder: ItemBuilder<usize> = Rc::new(|index| {
-        let shown = Shown { datum: index }.boxed();
+        let shown = WidthBox { datum: index }.boxed();
         Some(match index % 3 {
             0 => shown,
             1 => Component::over(shown).boxed(),
@@ -135,7 +135,7 @@ fn a_subtree_grafted_under_a_resident_takes_the_residents_slot() {
     let key = GlobalKey::new();
     let whole = || LazyWindow::new(0..4);
     let wrapped = |row: BoxedView| Component::over(row).boxed();
-    let plain = || Shown { datum: 2 }.boxed();
+    let plain = || WidthBox { datum: 2 }.boxed();
     let mut page = LazyPage::new(vec![
         sliver(whole(), 4, numbered_but(0, global_row(&key, 70))),
         sliver(whole(), 4, numbered_but(2, wrapped(plain()))),

@@ -300,9 +300,9 @@ fn a_menu_opens_and_is_judged_at_twice_the_text() {
 
 /// What the media query tells the views, as text.
 #[derive(Clone, StatelessView)]
-struct Told;
+struct ScaleText;
 
-impl StatelessView for Told {
+impl StatelessView for ScaleText {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         Text::new(format!(
             "{} {:?} {:?} {:?}",
@@ -326,7 +326,7 @@ fn an_emulated_preference_is_what_the_views_are_told() {
         t.expect(&find::text(told), exists());
     }
 
-    let mut t = mounted(Told);
+    let mut t = mounted(ScaleText);
     shows(&mut t, None, "1 Light false Full");
     let dark = EmulatedSettings::new()
         .text_scale(1.3)
@@ -349,7 +349,7 @@ fn an_emulated_preference_is_what_the_views_are_told() {
 #[test]
 fn a_scale_the_protocol_refuses_is_an_error_of_the_call() {
     let nine = [1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8];
-    let mut t = mounted(Told);
+    let mut t = mounted(ScaleText);
     let refused = [
         ("no number", t.try_audit_text_scale(&[f64::NAN]).map(drop)),
         ("none at all", t.try_audit_text_scale(&[0.0]).map(drop)),

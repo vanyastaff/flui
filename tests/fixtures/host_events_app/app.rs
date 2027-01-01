@@ -49,7 +49,7 @@ struct EventsPage;
 
 /// What the page heard, one signal for each line.
 #[derive(Clone, Copy)]
-struct Heard {
+struct EventLog {
     states: Signal<Vec<String>>,
     notices: Signal<Vec<String>>,
     presses: Signal<Vec<String>>,
@@ -58,7 +58,7 @@ struct Heard {
 }
 
 struct EventsState {
-    heard: Heard,
+    heard: EventLog,
     writer: WriterSource,
     clipboard: Option<ClipboardHandle>,
     /// Held for the life of the page: dropping either ends its line.
@@ -69,7 +69,7 @@ impl StatefulView for EventsPage {
     type State = EventsState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        let heard = Heard {
+        let heard = EventLog {
             states: ctx.signal(Vec::new()),
             notices: ctx.signal(Vec::new()),
             presses: ctx.signal(Vec::new()),
@@ -164,7 +164,7 @@ impl EventsState {
 /// application is in.
 fn subscribe(
     lifecycle: &LifecycleHandle,
-    heard: Heard,
+    heard: EventLog,
     writer: &WriterSource,
 ) -> (LifecycleSubscription, HostNoticeSubscription) {
     let note = |signal: Signal<Vec<String>>| {
@@ -209,7 +209,7 @@ fn typed(key: &Key) -> String {
 }
 
 /// Where the scenario presses: it journals what each press was made with.
-fn target(heard: Heard) -> Listener {
+fn target(heard: EventLog) -> Listener {
     Listener::new()
         .on_pointer_down(move |ctx, event| {
             let PointerEvent::Down(press) = event.global else {

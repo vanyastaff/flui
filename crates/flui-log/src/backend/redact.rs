@@ -522,7 +522,7 @@ mod tests {
     /// callback the value arrived through — the oracle for "scalars stay
     /// typed" and "redaction replaces the value, not the callback".
     #[derive(Debug, Clone, PartialEq)]
-    enum Seen {
+    enum RecordedField {
         I64(i64),
         I128(i128),
         U64(u64),
@@ -534,41 +534,49 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct SeenVisitor(Vec<(String, Seen)>);
+    struct SeenVisitor(Vec<(String, RecordedField)>);
 
     impl Visit for SeenVisitor {
         fn record_i64(&mut self, field: &Field, value: i64) {
-            self.0.push((field.name().to_owned(), Seen::I64(value)));
+            self.0
+                .push((field.name().to_owned(), RecordedField::I64(value)));
         }
         fn record_i128(&mut self, field: &Field, value: i128) {
-            self.0.push((field.name().to_owned(), Seen::I128(value)));
+            self.0
+                .push((field.name().to_owned(), RecordedField::I128(value)));
         }
         fn record_u64(&mut self, field: &Field, value: u64) {
-            self.0.push((field.name().to_owned(), Seen::U64(value)));
+            self.0
+                .push((field.name().to_owned(), RecordedField::U64(value)));
         }
         fn record_u128(&mut self, field: &Field, value: u128) {
-            self.0.push((field.name().to_owned(), Seen::U128(value)));
+            self.0
+                .push((field.name().to_owned(), RecordedField::U128(value)));
         }
         fn record_f64(&mut self, field: &Field, value: f64) {
-            self.0.push((field.name().to_owned(), Seen::F64(value)));
+            self.0
+                .push((field.name().to_owned(), RecordedField::F64(value)));
         }
         fn record_bool(&mut self, field: &Field, value: bool) {
-            self.0.push((field.name().to_owned(), Seen::Bool(value)));
+            self.0
+                .push((field.name().to_owned(), RecordedField::Bool(value)));
         }
         fn record_str(&mut self, field: &Field, value: &str) {
-            self.0
-                .push((field.name().to_owned(), Seen::Str(value.to_owned())));
+            self.0.push((
+                field.name().to_owned(),
+                RecordedField::Str(value.to_owned()),
+            ));
         }
         fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
             self.0.push((
                 field.name().to_owned(),
-                Seen::Debugged(format!("{value:?}")),
+                RecordedField::Debugged(format!("{value:?}")),
             ));
         }
     }
 
     /// The `(name, value)` pairs one payload delivered to the sink.
-    type SeenFields = Vec<(String, Seen)>;
+    type SeenFields = Vec<(String, RecordedField)>;
 
     #[derive(Debug, Clone, PartialEq)]
     struct CapturedEvent {
@@ -627,7 +635,7 @@ mod tests {
         capture
     }
 
-    fn field<'event>(event: &'event CapturedEvent, name: &str) -> &'event Seen {
+    fn field<'event>(event: &'event CapturedEvent, name: &str) -> &'event RecordedField {
         &event
             .fields
             .iter()
@@ -636,10 +644,10 @@ mod tests {
             .1
     }
 
-    /// `Seen::Debugged("<private>")` without repeating the literal in every
+    /// `RecordedField::Debugged("<private>")` without repeating the literal in every
     /// assertion.
-    fn redacted() -> Seen {
-        Seen::Debugged(REDACTED_VALUE.to_owned())
+    fn redacted() -> RecordedField {
+        RecordedField::Debugged(REDACTED_VALUE.to_owned())
     }
 
     #[test]
@@ -663,7 +671,7 @@ mod tests {
         assert_eq!(*field(&events[0], "path"), redacted());
         assert_eq!(
             *field(&events[0], "message"),
-            Seen::Debugged("asset loaded".to_owned()),
+            RecordedField::Debugged("asset loaded".to_owned()),
             "the message is the format-string analogue and stays published"
         );
     }
@@ -678,12 +686,12 @@ mod tests {
         let event = &events[0];
         assert_eq!(
             *field(event, "phase.public"),
-            Seen::Str("commit".to_owned()),
+            RecordedField::Str("commit".to_owned()),
             "an opted-in string must arrive through record_str, unchanged"
         );
         assert_eq!(
             *field(event, "detail.public"),
-            Seen::Debugged("(1, 2)".to_owned()),
+            RecordedField::Debugged("(1, 2)".to_owned()),
             "an opted-in debug value must keep its record_debug rendering"
         );
     }
@@ -721,7 +729,7 @@ mod tests {
         );
         assert_eq!(
             *field(event, "log.target"),
-            Seen::Str("third_party_dep".to_owned()),
+            RecordedField::Str("third_party_dep".to_owned()),
             "the normalization fields must keep passing so the logcat tag survives"
         );
     }
@@ -747,7 +755,7 @@ mod tests {
         assert_eq!(events.len(), 1, "exactly one event: {events:?}");
         assert_eq!(
             *field(&events[0], "state.public"),
-            Seen::Debugged("rendered".to_owned())
+            RecordedField::Debugged("rendered".to_owned())
         );
         assert_eq!(
             renders.get(),
@@ -768,7 +776,7 @@ mod tests {
         assert_eq!(*field(&events[0], "path"), redacted());
         assert_eq!(
             *field(&events[0], "state.public"),
-            Seen::Debugged("rendered".to_owned())
+            RecordedField::Debugged("rendered".to_owned())
         );
         assert_eq!(
             renders.get(),

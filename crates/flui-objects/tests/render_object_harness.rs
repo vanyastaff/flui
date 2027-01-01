@@ -5794,9 +5794,9 @@ fn harness_animated_blur_states_its_sample_and_its_track() {
 
 /// The value `of` makes of a number.
 #[derive(Clone, Debug)]
-struct Made<V>(fn(f64) -> V);
+struct MappedNumber<V>(fn(f64) -> V);
 
-impl<V: Clone + 'static> flui_animation::Animatable for Made<V> {
+impl<V: Clone + 'static> flui_animation::Animatable for MappedNumber<V> {
     type Value = V;
 
     fn transform(&self, t: f64) -> V {
@@ -5855,7 +5855,7 @@ fn harness_animated_clip_states_its_sample_and_its_track() {
             .bounds(flui_animation::ValueRange::try_new(-100.0, 100.0).expect("a range"))
             .build();
         controller.set_value(10.0).expect("no build is running");
-        let value = Made(|by| InsetClip {
+        let value = MappedNumber(|by| InsetClip {
             insets: EdgeInsets::new(0.0, 0.0, by, 0.0),
             radii: Corners::all(by),
         });
@@ -20897,8 +20897,8 @@ fn a_custom_paint_is_hit_by_its_painters_around_its_child() {
 #[test]
 fn a_painter_is_asked_for_its_listenable_once() {
     #[derive(Debug)]
-    struct Asked(Rc<Cell<usize>>);
-    impl CustomPainter for Asked {
+    struct CallCounter(Rc<Cell<usize>>);
+    impl CustomPainter for CallCounter {
         fn paint(&self, _: &mut CustomPaintContext<'_>) {}
         fn should_repaint(&self, _: &dyn CustomPainter) -> bool {
             false
@@ -20909,7 +20909,7 @@ fn a_painter_is_asked_for_its_listenable_once() {
         }
     }
     let asked = Rc::new(Cell::new(0));
-    let painter: Rc<dyn CustomPainter> = Rc::new(Asked(Rc::clone(&asked)));
+    let painter: Rc<dyn CustomPainter> = Rc::new(CallCounter(Rc::clone(&asked)));
     let node = custom_paint(Some(Rc::clone(&painter)), None, Size::new(20.0, 20.0));
     let mut run = RenderTester::mount(box_node(node)).run_frame();
     let root = run.root();
@@ -20919,7 +20919,7 @@ fn a_painter_is_asked_for_its_listenable_once() {
     show_painters(
         &mut run,
         root,
-        Some(Rc::new(Asked(Rc::clone(&asked)))),
+        Some(Rc::new(CallCounter(Rc::clone(&asked)))),
         None,
     );
     assert_eq!(asked.get(), 2, "another");

@@ -834,7 +834,7 @@ fn full_frame(
     capture: &mut RetainedCapture,
     version: &SceneVersion,
     reason: flui_layer::FullReason,
-) -> Drawn {
+) -> FrameReadback {
     apply(capture, DamageRegion::Full(reason));
     capture
         .render_scene(&Scene::from_version(version.clone()))
@@ -945,14 +945,14 @@ fn paint_span(canvas: &mut Canvas, text: flui_painting::typography::TextSpan, at
 }
 
 /// What one frame did, recorded and drew.
-struct Drawn {
+struct FrameReadback {
     counters: crate::frame::protocol::RasterCounters,
     ir: Vec<u8>,
     pixels: Vec<u8>,
 }
 
-fn drawn(capture: &RetainedCapture) -> Drawn {
-    Drawn {
+fn drawn(capture: &RetainedCapture) -> FrameReadback {
+    FrameReadback {
         counters: capture.counters(),
         ir: capture
             .last_ir()

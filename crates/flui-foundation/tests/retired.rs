@@ -70,9 +70,9 @@ fn a_mark_of_an_earlier_pass_moves_nothing_of_it() {
     );
 }
 
-struct Told(&'static str, Rc<RefCell<Vec<&'static str>>>);
+struct DropLogger(&'static str, Rc<RefCell<Vec<&'static str>>>);
 
-impl Drop for Told {
+impl Drop for DropLogger {
     fn drop(&mut self) {
         self.1.borrow_mut().push(self.0);
         assert!(self.0 != "panics", "the destructor fails");
@@ -84,7 +84,7 @@ fn a_dropped_queue_destroys_each_value_past_a_panic_which_goes_on_at_the_end() {
     let log = Rc::default();
     let mut retired = RetiredStack::new();
     for name in ["oldest", "panics", "panics", "newest"] {
-        retired.push(Told(name, Rc::clone(&log)));
+        retired.push(DropLogger(name, Rc::clone(&log)));
     }
     let dropped = flui_foundation::panic::catch(|| drop(retired));
     assert!(dropped.is_err());

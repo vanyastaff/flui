@@ -2709,10 +2709,10 @@ pub(crate) fn a_texture_reads_by_the_order_it_was_met() {
     use flui_foundation::testing::seam::{Names, NodeDetails, Record};
     use flui_painting::paint::TextureId;
 
-    struct Shown(TextureId);
-    impl Inspect for Shown {
+    struct TextureDraw(TextureId);
+    impl Inspect for TextureDraw {
         fn kind(&self) -> &'static str {
-            "Shown"
+            "TextureDraw"
         }
         fn inspect(&self, out: &mut Fields<'_>) {
             out.field("texture", &self.0);
@@ -2720,7 +2720,7 @@ pub(crate) fn a_texture_reads_by_the_order_it_was_met() {
     }
 
     let frame = |ids: [u64; 3]| {
-        let shown = ids.map(|id| Shown(TextureId::new(id)));
+        let shown = ids.map(|id| TextureDraw(TextureId::new(id)));
         let mut record = Record::new();
         for texture in &shown {
             record.node(0, texture, NodeDetails::kind().fields(Names::All));
@@ -2730,7 +2730,7 @@ pub(crate) fn a_texture_reads_by_the_order_it_was_met() {
     let minted_by_one = frame([900, 900, 17]);
     assert_eq!(
         minted_by_one,
-        "Shown  texture=Texture#1\nShown  texture=Texture#1\nShown  texture=Texture#2\n",
+        "TextureDraw  texture=Texture#1\nTextureDraw  texture=Texture#1\nTextureDraw  texture=Texture#2\n",
     );
     assert_eq!(frame([5, 5, 6]), minted_by_one, "another registry's ids");
 

@@ -22,7 +22,7 @@ type Answer = fn(&AppRoute) -> Guard<AppRoute>;
 
 /// An application on `stack` whose guard admits everything until the flag is
 /// set, and then answers `answer`.
-fn rechecked(stack: &[AppRoute], answer: Answer) -> (App, Rc<Seen>, Rc<Cell<bool>>) {
+fn rechecked(stack: &[AppRoute], answer: Answer) -> (App, Rc<PageLog>, Rc<Cell<bool>>) {
     let signed_out = Rc::new(Cell::new(false));
     let reads = Rc::clone(&signed_out);
     let (app, seen) = running(stack.to_vec(), move |navigation| {
@@ -70,7 +70,7 @@ fn a_recheck_of_an_admitted_stack_moves_nothing() {
     assert!(seen.built.borrow().is_empty());
 
     // With no guard there is nothing to ask.
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(PageLog::default());
     let pages = Rc::clone(&seen);
     let unguarded = Router::new(Home, move |_: &AppRoute, ctx: &dyn BuildContext| {
         *pages.app.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
@@ -226,7 +226,7 @@ fn a_recheck_takes_the_pages_that_left_off_the_screen() {
     let mode = Rc::new(Cell::new(0));
     let reads = Rc::clone(&mode);
     let mounted = Rc::new(());
-    let (seen, held) = (Rc::new(Seen::default()), Rc::clone(&mounted));
+    let (seen, held) = (Rc::new(PageLog::default()), Rc::clone(&mounted));
     let sees = Rc::clone(&seen);
     let view = Router::new(Admin, move |_: &AppRoute, ctx: &dyn BuildContext| {
         *sees.app.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
@@ -291,7 +291,7 @@ fn a_runs_handle_rechecks_the_whole_stack() {
 #[test]
 fn a_recheck_cut_takes_the_popup_of_the_page_that_leaves() {
     let page: Rc<RefCell<Option<PageHandle>>> = Rc::default();
-    let (seen, pages) = (Rc::new(Seen::default()), Rc::clone(&page));
+    let (seen, pages) = (Rc::new(PageLog::default()), Rc::clone(&page));
     let (sees, protects) = (Rc::clone(&seen), Rc::new(Cell::new(false)));
     let reads = Rc::clone(&protects);
     let view = Router::new(Home, move |route: &AppRoute, ctx: &dyn BuildContext| {
@@ -334,7 +334,7 @@ fn a_recheck_cut_takes_the_popup_of_the_page_that_leaves() {
 fn a_recheck_cut_takes_the_popup_of_the_page_it_comes_down_to() {
     for by_pop in [true, false] {
         let page: Rc<RefCell<Option<PageHandle>>> = Rc::default();
-        let (seen, pages) = (Rc::new(Seen::default()), Rc::clone(&page));
+        let (seen, pages) = (Rc::new(PageLog::default()), Rc::clone(&page));
         let (sees, protects) = (Rc::clone(&seen), Rc::new(Cell::new(false)));
         let reads = Rc::clone(&protects);
         let view = Router::new(Home, move |route: &AppRoute, ctx: &dyn BuildContext| {
@@ -375,14 +375,14 @@ fn a_recheck_cut_takes_the_popup_of_the_page_it_comes_down_to() {
 /// and the pages it built. The page of `scoped` panics as it pops.
 struct Scoped {
     app: App,
-    seen: Rc<Seen>,
+    seen: Rc<PageLog>,
     signed_out: Rc<Cell<bool>>,
     pages: Rc<RefCell<Vec<(AppRoute, PageHandle)>>>,
 }
 
 impl Scoped {
     fn open(scoped: Option<AppRoute>, answer: Answer) -> Self {
-        let (seen, signed_out) = (Rc::new(Seen::default()), Rc::new(Cell::new(false)));
+        let (seen, signed_out) = (Rc::new(PageLog::default()), Rc::new(Cell::new(false)));
         let pages: Rc<RefCell<Vec<(AppRoute, PageHandle)>>> = Rc::default();
         let (sees, reads, built) = (Rc::clone(&seen), Rc::clone(&signed_out), Rc::clone(&pages));
         let view = Router::new(Home, move |route: &AppRoute, ctx: &dyn BuildContext| {

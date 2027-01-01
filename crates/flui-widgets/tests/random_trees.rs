@@ -314,7 +314,7 @@ impl World {
             Carried { key, id, world }.boxed()
         } else {
             let key = ValueKey::new(item.id);
-            Placed { key, world }.boxed()
+            NumberedItem { key, world }.boxed()
         }
     }
 
@@ -334,7 +334,7 @@ impl World {
 
 /// An item told from its siblings by its number.
 #[derive(Clone, StatefulView)]
-struct Placed {
+struct NumberedItem {
     #[view(key)]
     key: ValueKey<usize>,
     world: Rc<World>,
@@ -373,15 +373,15 @@ impl ShownState {
     }
 }
 
-impl StatefulView for Placed {
+impl StatefulView for NumberedItem {
     type State = ShownState;
     fn create_state(&self, ctx: &dyn LifecycleContext) -> ShownState {
         self.world.state(*self.key.value(), ctx)
     }
 }
 
-impl ViewState<Placed> for ShownState {
-    fn build(&self, _view: &Placed, ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<NumberedItem> for ShownState {
+    fn build(&self, _view: &NumberedItem, ctx: &dyn BuildContext) -> impl IntoView {
         self.show(ctx)
     }
 }
@@ -700,12 +700,12 @@ impl Model {
 }
 
 /// Prints how a window came to the panic that unwinds.
-struct Told<'a> {
+struct FailurePrinter<'a> {
     seed: u64,
     model: &'a RefCell<Model>,
 }
 
-impl Drop for Told<'_> {
+impl Drop for FailurePrinter<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
             let model = self.model.borrow();
@@ -775,7 +775,7 @@ fn check_lives(
 
 fn check(seed: u64, reached: &Reached) {
     let model = RefCell::new(Model::new(seed));
-    let _told = Told {
+    let _told = FailurePrinter {
         seed,
         model: &model,
     };

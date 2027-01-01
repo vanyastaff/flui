@@ -278,26 +278,26 @@ impl ViewState<Awaiting> for AwaitingState {
 
 /// A widget that shows the number a test sets.
 #[derive(Clone, StatefulView)]
-struct Shown {
+struct NumberText {
     number: SharedSignal<u32>,
 }
 
-struct ShownState {
+struct NumberTextState {
     number: Signal<u32>,
 }
 
-impl StatefulView for Shown {
-    type State = ShownState;
+impl StatefulView for NumberText {
+    type State = NumberTextState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        ShownState {
+        NumberTextState {
             number: self.number.bind(ctx),
         }
     }
 }
 
-impl ViewState<Shown> for ShownState {
-    fn build(&self, _view: &Shown, ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<NumberText> for NumberTextState {
+    fn build(&self, _view: &NumberText, ctx: &dyn BuildContext) -> impl IntoView {
         SizedBox::square(f64::from(self.number.get(ctx)))
     }
 }
@@ -454,7 +454,7 @@ fn written_rows() -> Vec<Row> {
                 let number = SharedSignal::new(10);
                 let mut served = Served::mounted(
                     HeadlessWindow::new(40, 40),
-                    &Shown {
+                    &NumberText {
                         number: number.clone(),
                     },
                 );
@@ -605,7 +605,7 @@ fn covered_with_a_change() -> Served {
     let number = SharedSignal::new(10);
     let mut served = Served::mounted(
         HeadlessWindow::new(40, 40).with_occlusion_reports(),
-        &Shown {
+        &NumberText {
             number: number.clone(),
         },
     );
@@ -830,7 +830,7 @@ fn a_wait_on_the_virtual_clock_reaches_each_deadline_exactly() {
 fn a_redraw_while_a_retry_is_armed_wakes_at_the_retry() {
     let number = SharedSignal::new(10);
     let mut host = HeadlessHost::new(HeadlessWindow::new(40, 40));
-    host.attach(&Shown {
+    host.attach(&NumberText {
         number: number.clone(),
     })
     .expect("a fresh host has no root");
@@ -920,7 +920,7 @@ fn a_pump_answers_its_settled_waits_behind_the_frame_s_failure() {
         let number = SharedSignal::new(10);
         let mut served = Served::mounted(
             HeadlessWindow::new(40, 40),
-            &Shown {
+            &NumberText {
                 number: number.clone(),
             },
         );
@@ -1069,7 +1069,7 @@ fn a_hidden_window_is_named_for_no_frame_whether_or_not_another_window_animates(
     let number = SharedSignal::new(10);
     let spinning = SharedSignal::new(true);
     let (mut served, _, [hidden_id, animating_id]) = two_windows(
-        &Shown {
+        &NumberText {
             number: number.clone(),
         },
         &Spinning {
@@ -1159,7 +1159,7 @@ fn a_woken_task_is_listed_for_the_application_whatever_a_window_holds() {
                 let awaiting = Awaiting::new(parked);
                 let resolved = Rc::clone(&awaiting.resolved);
                 let (mut served, _, _) = two_windows(
-                    &Shown {
+                    &NumberText {
                         number: number.clone(),
                     },
                     &awaiting,
@@ -1269,7 +1269,7 @@ fn the_list_names_exactly_what_each_state_holds() {
                 let number = SharedSignal::new(10);
                 let mut served = Served::mounted(
                     HeadlessWindow::new(40, 40),
-                    &Shown {
+                    &NumberText {
                         number: number.clone(),
                     },
                 );
@@ -1422,7 +1422,7 @@ fn a_frame_s_demand_names_the_window_whose_work_it_is() {
         let number = SharedSignal::new(10);
         let (mut served, _, ids) = two_windows(
             &still(),
-            &Shown {
+            &NumberText {
                 number: number.clone(),
             },
         );
@@ -1588,7 +1588,7 @@ fn a_runtime_that_sees_no_window_lists_its_deadlines_alone() {
         &Column::new((
             Sleeper::new(Duration::from_secs(60)),
             Ticking,
-            Shown {
+            NumberText {
                 number: number.clone(),
             },
         )),
@@ -1923,7 +1923,7 @@ fn a_retry_holds_only_its_own_window_s_causes() {
     let number = SharedSignal::new(10);
     let spinning = SharedSignal::new(false);
     let (mut served, animating, [retrying_id, animating_id]) = two_windows(
-        &Shown {
+        &NumberText {
             number: number.clone(),
         },
         &Spinning {

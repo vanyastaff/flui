@@ -44,9 +44,9 @@ fn released(id: u64) -> HandlerCall {
 pub(super) const AT: Point<f64> = Point::new(300.0, 250.0);
 
 /// A window of 400 by 300 on the screen, with room around it.
-pub(super) struct Shown(pub(super) AppKitFixture);
+pub(super) struct PopupWindow(pub(super) AppKitFixture);
 
-impl Shown {
+impl PopupWindow {
     pub(super) fn open() -> Self {
         let fixture = open_with(|platform| {
             let displays = platform.display_snapshot().expect("a display snapshot");
@@ -206,7 +206,7 @@ pub(super) fn on_page(view: &NSView, surface: &PopupSurface, x: f64, y: f64) -> 
 }
 
 pub(super) fn a_menu_goes_past_the_edge_in_a_panel_that_is_never_key() {
-    let shown = Shown::open();
+    let shown = PopupWindow::open();
     let window = &shown.0.ns_window;
     let state = shown.0.window.state();
     let PopupArea::Screen(areas) = &state.popup_area else {
@@ -233,7 +233,7 @@ pub(super) fn a_menu_goes_past_the_edge_in_a_panel_that_is_never_key() {
 
 /// A press on the page is the popup's input, from the corner of its page.
 pub(super) fn a_press_on_a_menu_is_its_input() {
-    let shown = Shown::open();
+    let shown = PopupWindow::open();
     let surface = shown.show(7);
     let view = view_of(&surface);
     let panel = panel_of(&view);
@@ -273,7 +273,7 @@ pub(super) fn a_press_outside_takes_a_menu_away() {
         // SAFETY: the notice carries no object and no user info.
         unsafe { NSNotificationCenter::defaultCenter().postNotificationName_object(name, None) };
     };
-    let shown = Shown::open();
+    let shown = PopupWindow::open();
     let window = &shown.0.ns_window;
     // SAFETY: AppKit's immutable notification-name constant.
     let left = unsafe { NSApplicationDidResignActiveNotification };
@@ -322,7 +322,7 @@ pub(super) fn a_press_outside_takes_a_menu_away() {
 }
 
 pub(super) fn a_press_held_on_a_menu_ends_with_it() {
-    let shown = Shown::open();
+    let shown = PopupWindow::open();
     let surface = shown.show(7);
     let view = view_of(&surface);
     let panel = panel_of(&view);
@@ -355,7 +355,7 @@ pub(super) fn a_press_held_on_a_menu_ends_with_it() {
 }
 
 pub(super) fn a_menu_moves_and_hides_with_its_window() {
-    let shown = Shown::open();
+    let shown = PopupWindow::open();
     let window = &shown.0.ns_window;
     let surface = shown.show(1);
     let view = view_of(&surface);
@@ -404,7 +404,7 @@ pub(super) fn a_menu_moves_and_hides_with_its_window() {
 /// of its window whatever the display under the panel says.
 #[expect(unsafe_code, reason = "the layer behind a view of the harness")]
 pub(super) fn a_menu_is_moved_and_keeps_the_scale_of_its_window() {
-    let shown = Shown::open();
+    let shown = PopupWindow::open();
     let first = shown.show(1);
     let view = view_of(&first);
     let to = Point::new(250.0, 200.0);
@@ -431,7 +431,7 @@ pub(super) fn a_menu_is_moved_and_keeps_the_scale_of_its_window() {
 /// A renderer that did not let go of the surface keeps the view, off the screen, and the target
 /// names it no more.
 pub(super) fn a_kept_menu_outlives_its_window() {
-    let shown = Shown::open();
+    let shown = PopupWindow::open();
     let surface = shown.show(1);
     let view = objc2::rc::Weak::from_retained(&view_of(&surface));
     surface.target.keep_past_close();

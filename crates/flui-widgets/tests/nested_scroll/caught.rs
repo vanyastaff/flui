@@ -17,7 +17,8 @@ use flui_widgets::{
 use flui_testing::scenario::{HeldPointer, Tester};
 
 use super::{
-    DEVICES, Device, Probe, SAMPLE, Seen, at, framed, line, list, remainder_preset, seq, show,
+    DEVICES, Device, Probe, SAMPLE, ScrollEvent, at, framed, line, list, remainder_preset, seq,
+    show,
 };
 
 /// A 200-pixel list at the top of a bouncing outer list, `middle` between
@@ -105,7 +106,7 @@ fn posts(probe: &Probe) -> usize {
     probe
         .seen()
         .iter()
-        .filter(|seen| matches!(seen, Seen::Post(_)))
+        .filter(|seen| matches!(seen, ScrollEvent::Post(_)))
         .count()
 }
 

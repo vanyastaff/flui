@@ -434,7 +434,7 @@ fn a_query_edit_reaches_the_shell_of_the_branch_shown() {
 struct Keyed {
     #[view(key)]
     key: flui_view::GlobalKey<()>,
-    seen: Rc<Seen>,
+    seen: Rc<PageLog>,
 }
 
 impl StatelessView for Keyed {
@@ -447,7 +447,7 @@ impl StatelessView for Keyed {
 /// branches it showed.
 #[test]
 fn branches_moved_under_another_run_leave_their_pages() {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(PageLog::default());
     seen.keeps.set(true);
     let on_second = Rc::new(Cell::new(false));
     let rebuild = Rc::new(ValueNotifier::new(0_u32));

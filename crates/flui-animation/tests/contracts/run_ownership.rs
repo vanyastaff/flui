@@ -22,13 +22,13 @@ fn controller() -> (DrivenController, AnimationController) {
 
 /// What a value listener of `source` last read of its run ownership, and how
 /// many times it was called. Starts from the answer at subscription.
-struct Heard {
+struct OwnershipListener {
     animating: Rc<Cell<bool>>,
     calls: Rc<Cell<usize>>,
     _subscription: Subscription,
 }
 
-impl Heard {
+impl OwnershipListener {
     fn on<A: Animation<f64> + Clone + 'static>(source: &A) -> Self {
         let animating = Rc::new(Cell::new(source.is_animating()));
         let calls = Rc::new(Cell::new(0));
@@ -82,7 +82,7 @@ impl Simulation for Settled {
 #[test]
 fn forward_starts_a_run() {
     let (_owner, c) = controller();
-    let heard = Heard::on(&c);
+    let heard = OwnershipListener::on(&c);
     c.forward().unwrap();
     heard.agrees_with(&c, "forward", 1);
     assert!(c.is_animating());
@@ -92,7 +92,7 @@ fn forward_starts_a_run() {
 fn reverse_starts_a_run() {
     let (_owner, c) = controller();
     c.set_value(1.0).unwrap();
-    let heard = Heard::on(&c);
+    let heard = OwnershipListener::on(&c);
     c.reverse().unwrap();
     heard.agrees_with(&c, "reverse", 1);
     assert!(c.is_animating());
@@ -101,7 +101,7 @@ fn reverse_starts_a_run() {
 #[test]
 fn animate_to_starts_a_run() {
     let (_owner, c) = controller();
-    let heard = Heard::on(&c);
+    let heard = OwnershipListener::on(&c);
     c.animate_to(0.5, None).unwrap();
     heard.agrees_with(&c, "animate_to", 1);
     assert!(c.is_animating());
@@ -111,7 +111,7 @@ fn animate_to_starts_a_run() {
 fn animate_back_starts_a_run() {
     let (_owner, c) = controller();
     c.set_value(1.0).unwrap();
-    let heard = Heard::on(&c);
+    let heard = OwnershipListener::on(&c);
     c.animate_back(0.5, None).unwrap();
     heard.agrees_with(&c, "animate_back", 1);
     assert!(c.is_animating());
@@ -120,7 +120,7 @@ fn animate_back_starts_a_run() {
 #[test]
 fn repeat_starts_a_run() {
     let (_owner, c) = controller();
-    let heard = Heard::on(&c);
+    let heard = OwnershipListener::on(&c);
     c.repeat(RepeatSpec::new(RepeatMode::Restart)).unwrap();
     heard.agrees_with(&c, "repeat", 1);
     assert!(c.is_animating());
@@ -129,7 +129,7 @@ fn repeat_starts_a_run() {
 #[test]
 fn fling_starts_a_run() {
     let (_owner, c) = controller();
-    let heard = Heard::on(&c);
+    let heard = OwnershipListener::on(&c);
     c.fling(1.0).unwrap();
     heard.agrees_with(&c, "fling", 1);
     assert!(c.is_animating());
@@ -138,7 +138,7 @@ fn fling_starts_a_run() {
 #[test]
 fn animate_with_starts_a_run_that_holds_its_value() {
     let (_owner, c) = controller();
-    let heard = Heard::on(&c);
+    let heard = OwnershipListener::on(&c);
     c.animate_with(Settled(0.0)).unwrap();
     heard.agrees_with(&c, "animate_with", 1);
     c.tick_at(Duration::from_millis(16));
@@ -151,7 +151,7 @@ fn stop_ends_a_run() {
     let (_owner, c) = controller();
     c.forward().unwrap();
     c.tick_at(Duration::from_millis(16));
-    let heard = Heard::on(&c);
+    let heard = OwnershipListener::on(&c);
     c.stop().unwrap();
     heard.agrees_with(&c, "stop", 1);
     assert!(!c.is_animating());
@@ -161,7 +161,7 @@ fn stop_ends_a_run() {
 fn set_value_at_the_current_value_ends_a_run() {
     let (_owner, c) = controller();
     c.forward().unwrap();
-    let heard = Heard::on(&c);
+    let heard = OwnershipListener::on(&c);
     c.set_value(c.value()).unwrap();
     heard.agrees_with(&c, "set_value", 1);
     assert!(!c.is_animating());
@@ -171,7 +171,7 @@ fn set_value_at_the_current_value_ends_a_run() {
 fn reset_ends_a_run() {
     let (_owner, c) = controller();
     c.forward().unwrap();
-    let heard = Heard::on(&c);
+    let heard = OwnershipListener::on(&c);
     c.reset().unwrap();
     heard.agrees_with(&c, "reset", 1);
     assert!(!c.is_animating());
@@ -181,7 +181,7 @@ fn reset_ends_a_run() {
 fn the_last_tick_ends_a_run() {
     let (_owner, c) = controller();
     c.forward().unwrap();
-    let heard = Heard::on(&c);
+    let heard = OwnershipListener::on(&c);
     c.tick_at(Duration::from_millis(16));
     heard.agrees_with(&c, "a tick inside the run", 1);
     c.tick_at(Duration::from_millis(200));
@@ -194,7 +194,7 @@ fn a_switch_over_a_stopped_controller_is_heard_at_rest() {
     let (_owner, c) = controller();
     c.forward().unwrap();
     let switch = AnimationSwitch::new(Rc::new(c.clone()), None);
-    let heard = Heard::on(&switch);
+    let heard = OwnershipListener::on(&switch);
     c.stop().unwrap();
     heard.agrees_with(&switch, "stop of the switch's current controller", 1);
     assert!(!switch.is_animating());
@@ -204,7 +204,7 @@ fn a_switch_over_a_stopped_controller_is_heard_at_rest() {
 fn a_disposal_mid_run_calls_no_listener() {
     let (mut owner, c) = controller();
     c.forward().unwrap();
-    let heard = Heard::on(&c);
+    let heard = OwnershipListener::on(&c);
     owner.dispose();
     assert_eq!(heard.calls.get(), 0, "a disposal called a value listener");
     assert!(!c.is_animating());
@@ -214,7 +214,7 @@ fn a_disposal_mid_run_calls_no_listener() {
 fn a_run_that_displaces_a_run_is_silent() {
     let (_owner, c) = controller();
     c.forward().unwrap();
-    let heard = Heard::on(&c);
+    let heard = OwnershipListener::on(&c);
     c.animate_to(0.5, None).unwrap();
     assert!(c.is_animating());
     assert_eq!(heard.calls.get(), 0, "a run that displaced a run notified");
@@ -237,7 +237,7 @@ fn a_restart_from_a_status_listener_without_a_clock_is_heard() {
             }
         }
     }));
-    let heard = Heard::on(&c);
+    let heard = OwnershipListener::on(&c);
     c.forward().unwrap();
     assert!(
         restarted.get(),
@@ -256,7 +256,7 @@ fn a_restart_from_a_status_listener_without_a_clock_is_heard() {
 fn a_listener_that_panics_at_the_start_leaves_the_run() {
     let (_owner, c) = controller();
     let failing = c.listen(Rc::new(|| std::panic::panic_any("start listener failure")));
-    let heard = Heard::on(&c);
+    let heard = OwnershipListener::on(&c);
     let failure = flui_foundation::panic::catch(|| c.forward().map(drop))
         .expect_err("the listener's failure resumes from the command");
     assert_eq!(

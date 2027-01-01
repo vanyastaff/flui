@@ -65,7 +65,7 @@ pub(crate) struct Wanted {
 
 /// What the peer's data source or data device heard.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Heard {
+pub(crate) enum PeerEvent {
     /// The drag started.
     Started,
     /// The pointer entered the surface.
@@ -96,9 +96,9 @@ pub(crate) enum Heard {
 pub(crate) struct Peer {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
-    heard: mpsc::Receiver<Heard>,
+    heard: mpsc::Receiver<PeerEvent>,
     /// Everything heard so far, in order.
-    log: std::cell::RefCell<Vec<Heard>>,
+    log: std::cell::RefCell<Vec<PeerEvent>>,
 }
 
 impl Peer {
@@ -124,7 +124,7 @@ impl Peer {
     }
 
     /// Everything the peer heard so far, in order.
-    pub(crate) fn heard(&self) -> Vec<Heard> {
+    pub(crate) fn heard(&self) -> Vec<PeerEvent> {
         let mut log = self.log.borrow_mut();
         log.extend(self.heard.try_iter());
         log.clone()
@@ -142,7 +142,7 @@ impl Drop for Peer {
 
 struct State {
     role: Role,
-    tell: mpsc::Sender<Heard>,
+    tell: mpsc::Sender<PeerEvent>,
     compositor: WlCompositor,
     shm: WlShm,
     manager: WlDataDeviceManager,
@@ -168,7 +168,7 @@ struct State {
     clippy::disallowed_methods,
     reason = "a test's peer reads the whole registry of the compositor the harness started"
 )]
-fn run(role: &Role, stop: &AtomicBool, tell: &mpsc::Sender<Heard>, shown: &mpsc::Sender<()>) {
+fn run(role: &Role, stop: &AtomicBool, tell: &mpsc::Sender<PeerEvent>, shown: &mpsc::Sender<()>) {
     let connection = Connection::connect_to_env().expect("the harness's compositor answers");
     let (globals, mut queue) =
         registry_queue_init::<State>(&connection).expect("the registry answers");
@@ -343,7 +343,7 @@ impl Dispatch<WlPointer, ()> for State {
         queue: &QueueHandle<Self>,
     ) {
         if let wl_pointer::Event::Enter { .. } = event {
-            let _ = state.tell.send(Heard::Pointed);
+            let _ = state.tell.send(PeerEvent::Pointed);
             return;
         }
         let wl_pointer::Event::Button {
@@ -367,7 +367,7 @@ impl Dispatch<WlPointer, ()> for State {
             .as_ref()
             .expect("the device is made at start")
             .start_drag(Some(&source), &state.surface, None, serial);
-        let _ = state.tell.send(Heard::Started);
+        let _ = state.tell.send(PeerEvent::Started);
     }
 }
 
@@ -398,16 +398,16 @@ impl Dispatch<WlDataDevice, ()> for State {
                 offer.set_actions(wanted.action, wanted.action);
                 offer.accept(serial, accepted);
                 state.over = Some(offer);
-                let _ = state.tell.send(Heard::Entered(types));
+                let _ = state.tell.send(PeerEvent::Entered(types));
             }
             wl_data_device::Event::Leave => {
                 if let Some(offer) = state.over.take() {
                     offer.destroy();
                 }
-                let _ = state.tell.send(Heard::Left);
+                let _ = state.tell.send(PeerEvent::Left);
             }
             wl_data_device::Event::Drop => {
-                let _ = state.tell.send(Heard::Dropped);
+                let _ = state.tell.send(PeerEvent::Dropped);
                 let (Some(offer), Some(mime)) = (state.over.take(), wanted.mime.clone()) else {
                     return;
                 };
@@ -423,7 +423,7 @@ impl Dispatch<WlDataDevice, ()> for State {
                 let bytes = read_all(&reader);
                 offer.finish();
                 offer.destroy();
-                let _ = state.tell.send(Heard::Received(bytes));
+                let _ = state.tell.send(PeerEvent::Received(bytes));
             }
             _ => {}
         }
@@ -484,10 +484,10 @@ impl Dispatch<WlDataSource, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         let heard = match event {
-            wl_data_source::Event::Target { mime_type } => Heard::Target(mime_type),
+            wl_data_source::Event::Target { mime_type } => PeerEvent::Target(mime_type),
             wl_data_source::Event::Action {
                 dnd_action: WEnum::Value(action),
-            } => Heard::Action(action),
+            } => PeerEvent::Action(action),
             wl_data_source::Event::Send { mime_type, fd } => {
                 let answer = match &state.role {
                     Role::Source(offered) => offered
@@ -508,16 +508,16 @@ impl Dispatch<WlDataSource, ()> for State {
                     }
                     None => state.held.push(fd),
                 }
-                Heard::Send(mime_type)
+                PeerEvent::Send(mime_type)
             }
-            wl_data_source::Event::DndDropPerformed => Heard::DropPerformed,
+            wl_data_source::Event::DndDropPerformed => PeerEvent::DropPerformed,
             wl_data_source::Event::DndFinished => {
                 source.destroy();
-                Heard::Finished
+                PeerEvent::Finished
             }
             wl_data_source::Event::Cancelled => {
                 source.destroy();
-                Heard::Cancelled
+                PeerEvent::Cancelled
             }
             _ => return,
         };

@@ -349,7 +349,7 @@ mod cases {
         /// The announcements the client hears while `act` runs and for a
         /// moment after, as their politeness (1 polite, 2 assertive) and
         /// text, and the path of each node that took the focus.
-        fn hear(&self, act: impl FnOnce()) -> Heard {
+        fn hear(&self, act: impl FnOnce()) -> ClientEvents {
             block_on(async {
                 let rule = zbus::MatchRule::builder()
                     .msg_type(zbus::message::Type::Signal)
@@ -360,7 +360,7 @@ mod cases {
                     .await
                     .expect("a match rule");
                 act();
-                let mut heard = Heard::default();
+                let mut heard = ClientEvents::default();
                 let deadline = Instant::now() + Duration::from_millis(500);
                 while let Some(Some(Ok(message))) = futures_lite::future::or(
                     async { Some(futures_lite::StreamExt::next(&mut stream).await) },
@@ -396,12 +396,12 @@ mod cases {
 
     /// What the client heard while a case acted.
     #[derive(Debug, Default)]
-    struct Heard {
+    struct ClientEvents {
         announcements: Vec<(i32, String)>,
         focused: Vec<String>,
     }
 
-    impl Heard {
+    impl ClientEvents {
         /// The announcements whose text carries `nonce`.
         fn marked(&self, nonce: &str) -> Vec<(i32, String)> {
             self.announcements
@@ -665,7 +665,7 @@ mod cases {
 
     /// One node as the client reads it.
     #[derive(Debug, PartialEq)]
-    struct Read {
+    struct ReadNode {
         role: Role,
         name: String,
         description: String,
@@ -677,7 +677,7 @@ mod cases {
         actions: Vec<String>,
     }
 
-    async fn read(node: &AccessibleProxy<'_>) -> Read {
+    async fn read(node: &AccessibleProxy<'_>) -> ReadNode {
         let interfaces = node.get_interfaces().await.expect("interfaces");
         let proxies = node.proxies().await.expect("the node's interfaces");
         let text = if interfaces.contains(Interface::Text) {
@@ -710,7 +710,7 @@ mod cases {
         } else {
             Vec::new()
         };
-        Read {
+        ReadNode {
             role: node.get_role().await.expect("the role"),
             name: node.name().await.expect("the name"),
             description: node.description().await.expect("the description"),
@@ -779,7 +779,7 @@ mod cases {
             }
             nodes
         });
-        let read = |role, name: &str, description: &str| Read {
+        let read = |role, name: &str, description: &str| ReadNode {
             role,
             name: name.into(),
             description: description.into(),
@@ -789,7 +789,7 @@ mod cases {
         };
         let expected = [
             (
-                Read {
+                ReadNode {
                     text: Some("ada@example.com".into()),
                     ..read(Role::Entry, "Email", "Where receipts go")
                 },
@@ -797,7 +797,7 @@ mod cases {
                 &[][..],
             ),
             (
-                Read {
+                ReadNode {
                     actions: vec!["click".into()],
                     ..read(Role::CheckBox, "Subscribe", "")
                 },
@@ -805,7 +805,7 @@ mod cases {
                 &[],
             ),
             (
-                Read {
+                ReadNode {
                     actions: vec!["click".into()],
                     ..read(Role::Button, "Delete", "Removes the account")
                 },
@@ -813,7 +813,7 @@ mod cases {
                 &[State::Enabled, State::Sensitive],
             ),
             (
-                Read {
+                ReadNode {
                     value: Some((30.0, 0.0, 100.0)),
                     ..read(Role::Slider, "Volume", "")
                 },
@@ -875,7 +875,7 @@ mod cases {
         });
         assert_eq!(
             nodes,
-            [Read {
+            [ReadNode {
                 role: Role::Button,
                 name: "Save".into(),
                 description: "Writes the file".into(),

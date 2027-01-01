@@ -13,12 +13,12 @@ type ShowText = Rc<dyn Fn(&dyn BuildContext) -> String>;
 
 /// Shows what `show` makes of the context, and counts its builds.
 #[derive(Clone, StatelessView)]
-struct Shown {
+struct CountingText {
     show: ShowText,
     builds: Calls,
 }
 
-impl Shown {
+impl CountingText {
     fn new(show: impl Fn(&dyn BuildContext) -> String + 'static) -> Self {
         Self {
             show: Rc::new(show),
@@ -27,7 +27,7 @@ impl Shown {
     }
 }
 
-impl StatelessView for Shown {
+impl StatelessView for CountingText {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         self.builds.set(self.builds.get() + 1);
         Text::new((self.show)(ctx))
@@ -48,7 +48,7 @@ fn readers_are_rebuilt_only_when_the_result_changed() {
     let (mut window, signals, writer) = window();
     let invalid = signals.signal(3_u32);
     let can_save = signals.computed(move |s| invalid.get(s) == 0);
-    let button = Shown::new(move |ctx| format!("can save: {}", can_save.get(ctx)));
+    let button = CountingText::new(move |ctx| format!("can save: {}", can_save.get(ctx)));
     window.replace_root(Column::new((button.clone(),)));
     window.pump();
     assert_eq!(button.builds.get(), 1);
@@ -74,7 +74,7 @@ fn a_value_read_in_a_callback_still_wakes_its_elements() {
     let (mut window, signals, writer) = window();
     let count = signals.signal(1_u32);
     let double = signals.computed(move |s| count.get(s) * 2);
-    let shown = Shown::new(move |ctx| double.get(ctx).to_string());
+    let shown = CountingText::new(move |ctx| double.get(ctx).to_string());
     window.replace_root(shown.clone());
     window.pump();
 
@@ -98,7 +98,7 @@ fn a_value_no_element_reads_any_more_is_not_worked_out() {
         counted.set(counted.get() + 1);
         source.get(s)
     });
-    window.replace_root(Shown::new(move |ctx| value.get(ctx).to_string()));
+    window.replace_root(CountingText::new(move |ctx| value.get(ctx).to_string()));
     window.pump();
     window.replace_root(SizedBox::square(1.0));
     window.pump();
@@ -122,7 +122,7 @@ fn a_value_that_fails_shows_the_error_view_until_its_source_is_good_again() {
         counted.set(counted.get() + 1);
         12 / divisor.get(s)
     });
-    let shown = Shown::new(move |ctx| share.get(ctx).to_string());
+    let shown = CountingText::new(move |ctx| share.get(ctx).to_string());
     window.replace_root(shown.clone());
     window.pump();
 
@@ -146,10 +146,10 @@ fn a_value_that_fails_shows_the_error_view_until_its_source_is_good_again() {
 // ============================================================================
 
 /// A hundred rows over one selection, each with its builds counted.
-fn rows(selected: SelectedKey<u32>) -> Vec<Shown> {
+fn rows(selected: SelectedKey<u32>) -> Vec<CountingText> {
     (0..100)
         .map(|row| {
-            Shown::new(move |ctx| {
+            CountingText::new(move |ctx| {
                 if selected.is(ctx, &row) {
                     "selected"
                 } else {
@@ -197,7 +197,7 @@ fn a_change_of_the_selection_rebuilds_the_two_rows_and_few_others() {
 fn who_reads_the_selected_key_itself_is_rebuilt_at_every_change() {
     let (mut window, signals, writer) = window();
     let selected = signals.selected_key(None::<u32>);
-    let title = Shown::new(move |ctx| format!("{:?}", selected.get(ctx)));
+    let title = CountingText::new(move |ctx| format!("{:?}", selected.get(ctx)));
     window.replace_root(title.clone());
     window.pump();
 
@@ -260,7 +260,7 @@ fn an_element_whose_first_read_failed_shows_the_value_once_it_is_good() {
     let (mut window, signals, writer) = window();
     let divisor = signals.signal(0_u32);
     let share = signals.computed(move |s| 12 / divisor.get(s));
-    let shown = Shown::new(move |ctx| share.get(ctx).to_string());
+    let shown = CountingText::new(move |ctx| share.get(ctx).to_string());
     window.replace_root(shown.clone());
     window.pump();
     assert_eq!(shown.builds.get(), 1);

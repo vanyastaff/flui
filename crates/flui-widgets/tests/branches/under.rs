@@ -27,7 +27,7 @@ enum SiteTab {
 /// under it, and that one is there once the tabs leave.
 #[test]
 fn a_go_that_puts_another_page_under_the_tabs_keeps_their_pages() {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(PageLog::default());
     let router: Rc<RefCell<Option<RouterHandle<Site>>>> = Rc::default();
     let home = FocusNode::new();
     let page = {

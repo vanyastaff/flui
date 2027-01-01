@@ -293,7 +293,7 @@ fn a_checkbox_shows_focus_with_its_halo_not_a_ring() {
 
 /// How a test's well is made.
 #[derive(Clone, Copy, Debug)]
-enum Made {
+enum WellKind {
     /// [`InkWell`].
     Well,
     /// The public wrappers a well was composed from before it mounted one
@@ -355,16 +355,16 @@ impl StatelessView for WrapperWell {
     }
 }
 
-fn well(made: Made, on_tap: Option<OnTap>, child: impl IntoView) -> BoxedView {
+fn well(made: WellKind, on_tap: Option<OnTap>, child: impl IntoView) -> BoxedView {
     match made {
-        Made::Well => {
+        WellKind::Well => {
             let mut well = InkWell::new().child(child);
             if let Some(on_tap) = on_tap {
                 well = well.on_tap(move |ctx| on_tap(ctx));
             }
             well.boxed()
         }
-        Made::Wrappers => WrapperWell {
+        WellKind::Wrappers => WrapperWell {
             on_tap,
             child: child.into_view().boxed(),
         }
@@ -400,7 +400,7 @@ fn ink_well_a11y_tree_matches_wrappers() {
 
     for enabled in [true, false] {
         for focused in [false, true] {
-            let tree = |made: Made| {
+            let tree = |made: WellKind| {
                 let log = TapLog::default();
                 let on_tap = enabled.then(|| logging(&log, "tap"));
                 let mut t = Tester::mount_in(
@@ -428,8 +428,8 @@ fn ink_well_a11y_tree_matches_wrappers() {
                 shown
             };
             assert_eq!(
-                tree(Made::Well),
-                tree(Made::Wrappers),
+                tree(WellKind::Well),
+                tree(WellKind::Wrappers),
                 "enabled={enabled} focused={focused}: the well's tree is the wrappers' tree"
             );
         }
@@ -488,7 +488,7 @@ fn ink_well_contests_like_gesture_detector() {
         Contact::LongPress,
         Contact::Cancel,
     ] {
-        let scrolled = |made: Made| {
+        let scrolled = |made: WellKind| {
             let log = TapLog::default();
             let scene = SizedBox::new(300.0, 200.0).child(SingleChildScrollView::new().child(
                 Column::new((
@@ -514,7 +514,7 @@ fn ink_well_contests_like_gesture_detector() {
             t.finish();
             (taps, moved)
         };
-        let (on_node, wrapped) = (scrolled(Made::Well), scrolled(Made::Wrappers));
+        let (on_node, wrapped) = (scrolled(WellKind::Well), scrolled(WellKind::Wrappers));
         assert_eq!(on_node, wrapped, "{made_contact:?} in a scrollable");
         match made_contact {
             Contact::Tap => assert_eq!(on_node, (vec!["tap"], false)),
@@ -523,7 +523,7 @@ fn ink_well_contests_like_gesture_detector() {
             Contact::LongPress => {}
         }
         for (place, y) in [("inner", 60.0), ("outer", 20.0)] {
-            let nested = |made: Made| {
+            let nested = |made: WellKind| {
                 let log = TapLog::default();
                 let inner = well(
                     made,
@@ -547,10 +547,10 @@ fn ink_well_contests_like_gesture_detector() {
                 t.finish();
                 taps
             };
-            let on_node = nested(Made::Well);
+            let on_node = nested(WellKind::Well);
             assert_eq!(
                 on_node,
-                nested(Made::Wrappers),
+                nested(WellKind::Wrappers),
                 "{made_contact:?} over the {place} well"
             );
             if matches!(made_contact, Contact::Tap) {

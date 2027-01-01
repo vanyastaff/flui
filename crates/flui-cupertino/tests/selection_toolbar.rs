@@ -96,7 +96,7 @@ fn app(
 
 /// What the toolbar drew, in the window's logical coordinates.
 #[derive(Debug)]
-struct Drawn {
+struct ToolbarShapes {
     /// The rounded rects in the bar's colour, with their corner radius.
     bars: Vec<(Rect, f64)>,
     /// The corners of each path filled in the bar's colour.
@@ -118,12 +118,12 @@ fn corners(path: &Path, map: impl Fn(Point<f64>) -> Point<f64>) -> Vec<Point<f64
         .collect()
 }
 
-fn drawn(t: &mut Tester, bar: Color, divider: Color, ratio: f64) -> Drawn {
+fn drawn(t: &mut Tester, bar: Color, divider: Color, ratio: f64) -> ToolbarShapes {
     let commands = t
         .frame()
         .draw_commands(&find::role(Role::Toolbar))
         .expect("a long press shows the toolbar");
-    let mut drawn = Drawn {
+    let mut drawn = ToolbarShapes {
         bars: Vec::new(),
         arrows: Vec::new(),
         shadows: Vec::new(),

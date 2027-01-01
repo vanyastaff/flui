@@ -1302,7 +1302,7 @@ fn the_thread_ends_in_time_while_another_client_holds_the_server() {
     use super::connection::REPLY_TIMEOUT;
 
     #[derive(Debug, Clone, Copy)]
-    enum Held {
+    enum OwnerPhase {
         /// The thread waits on nothing as the grab starts.
         Idle,
         /// The thread waits on the server's reply as the grab starts.
@@ -1318,9 +1318,9 @@ fn the_thread_ends_in_time_while_another_client_holds_the_server() {
     let margin = Duration::from_secs(1);
     let rows = [
         // The close's 300 ms, and the margin.
-        (Held::Idle, Duration::from_millis(300) + margin),
-        (Held::MidReply, REPLY_TIMEOUT + margin),
-        (Held::MidWrite, REPLY_TIMEOUT + margin),
+        (OwnerPhase::Idle, Duration::from_millis(300) + margin),
+        (OwnerPhase::MidReply, REPLY_TIMEOUT + margin),
+        (OwnerPhase::MidWrite, REPLY_TIMEOUT + margin),
     ];
     for (held, bound) in rows {
         let owner = clipboard_on(&private.display);
@@ -1330,7 +1330,7 @@ fn the_thread_ends_in_time_while_another_client_holds_the_server() {
         let large = "x".repeat(250_000);
         write_unobserved(&owner, ClipboardWrite::text(large.clone()));
         assert_eq!(Answers::new().read(&owner).as_deref(), Some(large.as_str()));
-        let selection = if matches!(held, Held::MidWrite) {
+        let selection = if matches!(held, OwnerPhase::MidWrite) {
             "CLIPBOARD"
         } else {
             "PRIMARY"
@@ -1353,8 +1353,8 @@ fn the_thread_ends_in_time_while_another_client_holds_the_server() {
                 .expect("the server answers");
         };
         match held {
-            Held::Idle => hold(),
-            Held::MidReply | Held::MidWrite => {
+            OwnerPhase::Idle => hold(),
+            OwnerPhase::MidReply | OwnerPhase::MidWrite => {
                 // The request reaches the thread while it is held in a
                 // command, and the server is held before the thread checks
                 // the request's window or writes its answer.

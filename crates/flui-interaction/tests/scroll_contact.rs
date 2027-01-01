@@ -23,7 +23,7 @@ use flui_platform::{
 
 /// What a recording handler saw of a contact.
 #[derive(Debug, Clone, PartialEq)]
-enum Seen {
+enum ContactEvent {
     Down(Point<f64>),
     Move(Point<f64>),
     Up(Point<f64>),
@@ -58,7 +58,7 @@ fn pan(phase: ScrollPhase, dy: f64, nanos: u64) -> PointerEvent {
 struct Rig {
     lane: InteractionLane,
     binding: GestureBinding,
-    seen: Rc<RefCell<Vec<Seen>>>,
+    seen: Rc<RefCell<Vec<ContactEvent>>>,
     scrolled: Rc<RefCell<Vec<f64>>>,
     path: HitTestResult,
 }
@@ -76,10 +76,12 @@ fn rig(declared: bool) -> Rig {
         let feed: PointerTarget = handle
             .register_pointer(move |dispatch| {
                 let entry = match dispatch.global {
-                    PointerEvent::Down(down) => Seen::Down(down.sample.position.get()),
-                    PointerEvent::Move(motion) => Seen::Move(motion.current().position.get()),
-                    PointerEvent::Up(up) => Seen::Up(up.sample.position.get()),
-                    PointerEvent::Cancel(_) => Seen::Cancel,
+                    PointerEvent::Down(down) => ContactEvent::Down(down.sample.position.get()),
+                    PointerEvent::Move(motion) => {
+                        ContactEvent::Move(motion.current().position.get())
+                    }
+                    PointerEvent::Up(up) => ContactEvent::Up(up.sample.position.get()),
+                    PointerEvent::Cancel(_) => ContactEvent::Cancel,
                     _ => return,
                 };
                 log.borrow_mut().push(entry);
@@ -131,9 +133,9 @@ fn a_touchpad_pan_drives_a_declared_feed() {
     assert_eq!(
         *rig.seen.borrow(),
         vec![
-            Seen::Down(Point::new(50.0, 60.0)),
-            Seen::Move(Point::new(50.0, 45.0)),
-            Seen::Up(Point::new(50.0, 45.0)),
+            ContactEvent::Down(Point::new(50.0, 60.0)),
+            ContactEvent::Move(Point::new(50.0, 45.0)),
+            ContactEvent::Up(Point::new(50.0, 45.0)),
         ]
     );
     assert!(
@@ -186,9 +188,9 @@ fn a_cancelled_pan_cancels_its_contact() {
     assert_eq!(
         *rig.seen.borrow(),
         vec![
-            Seen::Down(Point::new(50.0, 60.0)),
-            Seen::Move(Point::new(50.0, 50.0)),
-            Seen::Cancel,
+            ContactEvent::Down(Point::new(50.0, 60.0)),
+            ContactEvent::Move(Point::new(50.0, 50.0)),
+            ContactEvent::Cancel,
         ]
     );
 }
@@ -202,10 +204,10 @@ fn a_second_began_cancels_the_contact_it_replaces() {
     assert_eq!(
         *rig.seen.borrow(),
         vec![
-            Seen::Down(Point::new(50.0, 60.0)),
-            Seen::Move(Point::new(50.0, 50.0)),
-            Seen::Cancel,
-            Seen::Down(Point::new(50.0, 60.0)),
+            ContactEvent::Down(Point::new(50.0, 60.0)),
+            ContactEvent::Move(Point::new(50.0, 50.0)),
+            ContactEvent::Cancel,
+            ContactEvent::Down(Point::new(50.0, 60.0)),
         ]
     );
 }

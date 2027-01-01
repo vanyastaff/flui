@@ -275,13 +275,13 @@ mod tests {
 
     /// What the bridge told its adapter of the window's focus and bounds.
     #[derive(Default)]
-    struct Told {
+    struct AdapterUpdates {
         focus: Vec<bool>,
         bounds: Vec<(accesskit::Rect, accesskit::Rect)>,
     }
 
     /// An adapter that records what it is told.
-    struct ToldLog(Arc<CrossThreadMutex<Told>>);
+    struct ToldLog(Arc<CrossThreadMutex<AdapterUpdates>>);
 
     impl AtSpiAdapter for ToldLog {
         fn publish(&mut self, _: OfferedUpdate<'_>) {}
@@ -302,7 +302,7 @@ mod tests {
         use crate::host::WindowAccessibility as _;
         use flui_foundation::geometry::{Point, Size};
 
-        let told = Arc::new(CrossThreadMutex::new(Told::default()));
+        let told = Arc::new(CrossThreadMutex::new(AdapterUpdates::default()));
         let log = Arc::clone(&told);
         let bridge = UnixAccessibility::over(move |_| Box::new(ToldLog(log)));
         let bounds = |x, y, width, height| Bounds::new(Point::new(x, y), Size::new(width, height));
@@ -342,7 +342,7 @@ mod tests {
     fn the_bridge_tells_the_adapter_the_windows_focus() {
         use crate::host::WindowAccessibility as _;
 
-        let told = Arc::new(CrossThreadMutex::new(Told::default()));
+        let told = Arc::new(CrossThreadMutex::new(AdapterUpdates::default()));
         let log = Arc::clone(&told);
         let bridge = UnixAccessibility::over(move |_| Box::new(ToldLog(log)));
         bridge.focus_changed(true);

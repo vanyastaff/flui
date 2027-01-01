@@ -33,8 +33,8 @@ extern "C" {
 }
 
 /// Takes the fake address away when the test ends, whatever it asserted.
-struct Placed;
-impl Drop for Placed {
+struct FakeAddress;
+impl Drop for FakeAddress {
     fn drop(&mut self) {
         unplace_page();
     }
@@ -49,7 +49,7 @@ async fn web_the_page_address_is_the_link_it_launched_with() {
     let _probe = Probe;
     let href = "https://notes.example.com:8443/note/3?from=mail#top";
     place_page(href, "https://notes.example.com:8443");
-    let _placed = Placed;
+    let _placed = FakeAddress;
 
     let running = Running::start();
     settle().await;

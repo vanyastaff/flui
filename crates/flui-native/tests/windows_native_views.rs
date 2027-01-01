@@ -113,7 +113,7 @@ const LEFT: usize = 1;
 
 /// What a view of the test's is told, and what it answers.
 #[derive(Default)]
-struct Told {
+struct ViewCalls {
     messages: RefCell<Vec<NativeViewMessage>>,
     answer: Cell<Option<isize>>,
     origins: RefCell<Vec<Point<f64>>>,
@@ -127,7 +127,7 @@ struct Told {
     events: RefCell<Option<NativeViewEvents>>,
 }
 
-impl Told {
+impl ViewCalls {
     /// The messages since the last call.
     fn heard(&self) -> Vec<u32> {
         (self.messages.take().iter())
@@ -136,7 +136,7 @@ impl Told {
     }
 }
 
-struct Visual(Rc<Told>);
+struct Visual(Rc<ViewCalls>);
 
 impl MountedNativeView for Visual {
     fn moved(&mut self, origin: Point<f64>) {
@@ -183,13 +183,13 @@ fn pump() {
 }
 
 /// A window, and the frames it is told of.
-struct Shown {
+struct ViewWindow {
     window: Opened,
     ids: IdMint<NativeViewId>,
     _platform: WindowsPlatform,
 }
 
-impl Shown {
+impl ViewWindow {
     fn open() -> Self {
         let platform = WindowsPlatform::try_new().expect("native Windows platform");
         let options = WindowOptions::default()
@@ -267,8 +267,11 @@ impl Shown {
         pump();
     }
 
-    fn mount(&self) -> (NativeViewId, Rc<Told>) {
-        let (view, told) = (self.ids.next().expect("one is made"), Rc::<Told>::default());
+    fn mount(&self) -> (NativeViewId, Rc<ViewCalls>) {
+        let (view, told) = (
+            self.ids.next().expect("one is made"),
+            Rc::<ViewCalls>::default(),
+        );
         let given = Rc::clone(&told);
         let source = NativeViewSource::new(move |mounting| {
             let native =
@@ -381,7 +384,7 @@ impl Shown {
 
 /// The surface shows what is under it only while it is one of the window's visuals.
 fn a_visual_is_made_and_goes_with_the_frame_without_it() {
-    let shown = Shown::open();
+    let shown = ViewWindow::open();
     let target = shown.window.surface_target();
     assert_eq!(target.native_view_layer(), None, "no view is held");
     let (view, told) = shown.mount();
@@ -414,7 +417,7 @@ fn a_visual_is_made_and_goes_with_the_frame_without_it() {
 /// +        let news: PointerNews = None?;
 /// ```
 fn the_mouse_over_a_visual_is_the_views() {
-    let shown = Shown::open();
+    let shown = ViewWindow::open();
     let (view, told) = shown.mount();
     shown.frame(Some((view, Point::new(20.0, 30.0))));
     shown.presses(view, Rect::from_ltrb(20.0, 30.0, 260.0, 110.0));
@@ -444,7 +447,7 @@ fn the_mouse_over_a_visual_is_the_views() {
 
 /// A visual has no window that would tell its source, which opens menus beside it.
 fn a_visual_hears_where_it_is() {
-    let shown = Shown::open();
+    let shown = ViewWindow::open();
     let (view, told) = shown.mount();
     shown.frame(Some((view, Point::new(20.0, 30.0))));
     assert_eq!(told.origins.take(), [Point::new(20.0, 30.0)]);
@@ -458,7 +461,7 @@ fn a_visual_hears_where_it_is() {
 }
 
 fn a_press_stays_where_it_began() {
-    let shown = Shown::open();
+    let shown = ViewWindow::open();
     let (view, told) = shown.mount();
     shown.frame(Some((view, Point::new(20.0, 30.0))));
     shown.presses(view, Rect::from_ltrb(20.0, 30.0, 260.0, 110.0));
@@ -498,7 +501,7 @@ fn captured() -> HWND {
 }
 
 fn a_view_that_comes_under_a_press_of_the_pages_leaves_it_there() {
-    let shown = Shown::open();
+    let shown = ViewWindow::open();
     let _ = shown.page_heard();
     let there = (40.0, 70.0);
     shown.mouse(WM_LBUTTONDOWN, LEFT, there);
@@ -525,7 +528,7 @@ fn a_view_that_comes_under_a_press_of_the_pages_leaves_it_there() {
 /// +            is_down: true,
 /// ```
 fn a_press_whose_release_went_elsewhere_ends_with_the_next_move() {
-    let shown = Shown::open();
+    let shown = ViewWindow::open();
     let (view, told) = shown.mount();
     shown.frame(Some((view, Point::new(20.0, 30.0))));
     shown.presses(view, Rect::from_ltrb(20.0, 30.0, 260.0, 110.0));
@@ -557,7 +560,7 @@ fn a_press_whose_release_went_elsewhere_ends_with_the_next_move() {
 }
 
 fn a_view_that_goes_under_a_press_leaves_the_mouse_to_the_window() {
-    let shown = Shown::open();
+    let shown = ViewWindow::open();
     let (view, told) = shown.mount();
     shown.frame(Some((view, Point::new(20.0, 30.0))));
     shown.presses(view, Rect::from_ltrb(20.0, 30.0, 260.0, 110.0));
@@ -578,7 +581,7 @@ fn a_view_that_goes_under_a_press_leaves_the_mouse_to_the_window() {
 }
 
 fn a_panic_of_a_visuals_code_takes_it_down_alone() {
-    let shown = Shown::open();
+    let shown = ViewWindow::open();
     let (view, told) = shown.mount();
     shown.frame(Some((view, Point::new(20.0, 30.0))));
     shown.presses(view, Rect::from_ltrb(20.0, 30.0, 260.0, 110.0));
@@ -595,7 +598,7 @@ fn a_panic_of_a_visuals_code_takes_it_down_alone() {
 }
 
 fn a_wheel_and_a_contact_over_a_visual_are_the_views() {
-    let shown = Shown::open();
+    let shown = ViewWindow::open();
     let (view, told) = shown.mount();
     shown.frame(Some((view, Point::new(20.0, 30.0))));
     shown.presses(view, Rect::from_ltrb(20.0, 30.0, 260.0, 110.0));
@@ -645,7 +648,7 @@ fn a_wheel_and_a_contact_over_a_visual_are_the_views() {
 /// -        }
 /// ```
 fn a_wheel_over_a_menu_above_a_visual_is_the_menus() {
-    let shown = Shown::open();
+    let shown = ViewWindow::open();
     let (view, told) = shown.mount();
     shown.frame(Some((view, Point::new(20.0, 30.0))));
     shown.presses(view, Rect::from_ltrb(20.0, 30.0, 260.0, 110.0));
@@ -709,7 +712,7 @@ fn win32_a_visual_sets_the_cursor() {
     if !crate::input_desktop_for("a native view that sets the cursor") {
         return;
     }
-    let shown = Shown::open();
+    let shown = ViewWindow::open();
     let (view, told) = shown.mount();
     // Wherever the cursor of this desktop stands.
     shown.presses(view, Rect::from_ltrb(-9000.0, -9000.0, 9000.0, 9000.0));
@@ -741,7 +744,7 @@ fn win32_a_visual_sets_the_cursor() {
 /// -            let _ = unsafe { SetFocus(Some(view)) };
 /// ```
 fn the_keyboard_comes_back_from_a_visual() {
-    let shown = Shown::open();
+    let shown = ViewWindow::open();
     let (view, told) = shown.mount();
     // SAFETY: a plain query of this thread's focus.
     let focused = || unsafe { GetFocus() };
@@ -802,7 +805,7 @@ fn the_keyboard_comes_back_from_a_visual() {
 }
 
 fn a_closing_win32_window_takes_its_visuals_down() {
-    let shown = Shown::open();
+    let shown = ViewWindow::open();
     let (_, told) = shown.mount();
     let was_gone = Rc::new(Cell::new(false));
     let (gone, view) = (Rc::clone(&was_gone), Rc::clone(&told));
