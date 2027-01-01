@@ -24,7 +24,10 @@ use flui_widgets::__test_access::{Navigator, NavigatorHandle, NavigatorObserver,
 use flui_widgets::{Center, SizedBox};
 use flui_widgets::{Hero, HeroController, PageRoute};
 
-use crate::common::harness::{Harness, mount};
+use crate::common::{in_window, mounted_views};
+use flui_protocol::geometry::LogicalPoint;
+use flui_testing::scenario::Tester;
+use flui_testing::scenario::gesture::tap_at;
 
 const TRANSITION: Duration = Duration::from_millis(300);
 
@@ -57,8 +60,8 @@ impl StatelessView for Root {
     }
 }
 
-fn mount_navigator(navigator: &NavigatorHandle) -> Harness {
-    mount(Root {
+fn mount_navigator(navigator: &NavigatorHandle) -> Tester {
+    Tester::mount(Root {
         navigator: navigator.clone(),
     })
 }
@@ -84,15 +87,15 @@ fn hero_page(tag_name: &'static str, w: f64, h: f64) -> PageRoute<i32> {
 /// post-frame callback measures and launches.
 fn fly(
     navigator: &NavigatorHandle,
-    harness: &mut Harness,
+    t: &mut Tester,
     source: PageRoute<i32>,
     destination: PageRoute<i32>,
 ) -> TransitionHandle {
-    let _source = harness.enter_owner_scope(|| navigator.push(source));
-    harness.tick();
+    let _source = navigator.push(source);
+    t.pump_for(Duration::ZERO);
     let transition = destination.transition_handle();
-    let _destination = harness.enter_owner_scope(|| navigator.push(destination));
-    harness.tick();
+    let _destination = navigator.push(destination);
+    t.pump_for(Duration::ZERO);
     transition
 }
 
@@ -135,18 +138,20 @@ fn fly(
 pub(crate) fn a_push_flight_interrupted_by_a_pop_diverts_in_place() {
     let navigator = seeded_navigator();
     let controller = install(&navigator);
-    let mut harness = mount_navigator(&navigator);
+    let mut t = mount_navigator(&navigator);
 
-    let _a = harness.enter_owner_scope(|| navigator.push(hero_page("shared", 30.0, 20.0)));
-    harness.tick();
+    let _a = navigator.push(hero_page("shared", 30.0, 20.0));
+    t.pump_for(Duration::ZERO);
     let b = hero_page("shared", 60.0, 45.0);
     let b_transition = b.transition_handle();
-    let _b = harness.enter_owner_scope(|| navigator.push(b));
-    harness.tick();
+    let _b = navigator.push(b);
+    t.pump_for(Duration::ZERO);
 
     // The push flight is airborne, parked mid-entrance so the pop genuinely reverses.
-    harness
-        .enter_owner_scope(|| b_transition.controller().expect("installed").set_value(0.5))
+    b_transition
+        .controller()
+        .expect("installed")
+        .set_value(0.5)
         .expect("no build is running");
     let push_flight = controller.flights().get(&tag("shared")).expect("airborne");
     let push_entry = push_flight.entry_id();
@@ -154,8 +159,8 @@ pub(crate) fn a_push_flight_interrupted_by_a_pop_diverts_in_place() {
     let push_end = push_flight.target_rect();
 
     // Go back: B pops while its hero is still in flight.
-    assert!(harness.enter_owner_scope(|| navigator.pop()));
-    harness.tick();
+    assert!(navigator.pop());
+    t.pump_for(Duration::ZERO);
 
     assert_eq!(controller.flights().len(), 1, "still exactly one flight");
     let pop_flight = controller
@@ -187,6 +192,7 @@ pub(crate) fn a_push_flight_interrupted_by_a_pop_diverts_in_place() {
         (push_begin.width(), push_begin.height()),
         "and ends where the push began"
     );
+    t.finish();
 }
 
 struct AsymmetricHeroPath {
@@ -213,10 +219,10 @@ pub(crate) fn a_nonlinear_hero_pop_retraces_the_airborne_push() {
     for source_bend in [None, Some(-120.0)] {
         let navigator = seeded_navigator();
         let controller = install(&navigator);
-        let mut harness = mount_navigator(&navigator);
+        let mut t = mount_navigator(&navigator);
         let transition = fly(
             &navigator,
-            &mut harness,
+            &mut t,
             hero_page_with("shared", 30.0, 20.0, move |hero| {
                 let hero = hero.curve(curves::LINEAR);
                 match source_bend {
@@ -239,20 +245,16 @@ pub(crate) fn a_nonlinear_hero_pop_retraces_the_airborne_push() {
         let push = controller.flights().get(&tag("shared")).expect("airborne");
         let entry = push.entry_id();
         let samples = [0.2, 0.4, 0.7].map(|t| {
-            harness
-                .enter_owner_scope(|| route_animation.set_value(t))
-                .expect("no build is running");
+            route_animation.set_value(t).expect("no build is running");
             (t, push.shuttle_rect())
         });
 
-        assert!(harness.enter_owner_scope(|| navigator.pop()));
-        harness.tick();
+        assert!(navigator.pop());
+        t.pump_for(Duration::ZERO);
         let pop = controller.flights().get(&tag("shared")).expect("returning");
         assert_eq!(pop.entry_id(), entry, "the same shuttle returns");
         for (t, expected) in samples.into_iter().rev() {
-            harness
-                .enter_owner_scope(|| route_animation.set_value(t))
-                .expect("no build is running");
+            route_animation.set_value(t).expect("no build is running");
             assert_rect_close(pop.shuttle_rect(), expected, "pop retraces the push path");
         }
         if source_bend.is_some() {
@@ -264,12 +266,10 @@ pub(crate) fn a_nonlinear_hero_pop_retraces_the_airborne_push() {
                     })
             });
             let next_transition = next_page.transition_handle();
-            let _next = harness.enter_owner_scope(|| navigator.push(next_page));
-            harness.tick();
+            let _next = navigator.push(next_page);
+            t.pump_for(Duration::ZERO);
             let next_animation = next_transition.controller().expect("installed");
-            harness
-                .enter_owner_scope(|| next_animation.set_value(0.5))
-                .expect("no build is running");
+            next_animation.set_value(0.5).expect("no build is running");
             let redirected = controller
                 .flights()
                 .get(&tag("shared"))
@@ -295,16 +295,13 @@ pub(crate) fn a_nonlinear_hero_pop_retraces_the_airborne_push() {
                 expected,
                 "a new destination selects its own forward path",
             );
-            harness
-                .enter_owner_scope(|| next_animation.set_value(1.0))
-                .expect("no build is running");
+            next_animation.set_value(1.0).expect("no build is running");
         } else {
-            harness
-                .enter_owner_scope(|| route_animation.set_value(0.0))
-                .expect("no build is running");
+            route_animation.set_value(0.0).expect("no build is running");
         }
-        harness.tick();
+        t.pump_for(Duration::ZERO);
         assert_eq!(controller.flights().len(), 0, "the flight lands");
+        t.finish();
     }
 }
 
@@ -323,10 +320,10 @@ pub(crate) fn a_nonlinear_hero_pop_retraces_the_airborne_push() {
 pub(crate) fn removing_the_observer_mid_flight_ends_the_flight() {
     let navigator = seeded_navigator();
     let controller = install(&navigator);
-    let mut harness = mount_navigator(&navigator);
+    let mut t = mount_navigator(&navigator);
     let _transition = fly(
         &navigator,
-        &mut harness,
+        &mut t,
         hero_page("shared", 30.0, 20.0),
         hero_page("shared", 60.0, 45.0),
     );
@@ -340,8 +337,8 @@ pub(crate) fn removing_the_observer_mid_flight_ends_the_flight() {
     assert_eq!(navigator.overlay().entry_ids().last().copied(), shuttle);
 
     let observer: Rc<dyn NavigatorObserver> = controller.clone();
-    harness.enter_owner_scope(|| navigator.remove_observer(&observer));
-    harness.tick();
+    navigator.remove_observer(&observer);
+    t.pump_for(Duration::ZERO);
 
     assert!(
         controller.navigator().is_none(),
@@ -355,14 +352,15 @@ pub(crate) fn removing_the_observer_mid_flight_ends_the_flight() {
         "the shuttle's overlay entry left the overlay"
     );
     assert!(!left.contains(&shuttle.expect("the shuttle has an entry")));
-    harness.tick();
-    harness.tick();
+    t.pump_for(Duration::ZERO);
+    t.pump_for(Duration::ZERO);
     assert_eq!(
         navigator.overlay().entry_ids(),
         left,
         "and nothing brings it back"
     );
     assert_eq!(navigator.route_ids().len(), routes, "the routes stay");
+    t.finish();
 }
 
 // ============================================================================
@@ -422,21 +420,23 @@ fn assert_rect_close(actual: Rect, expected: Rect, what: &str) {
 pub(crate) fn a_push_eases_on_the_destination_hero_curve() {
     let navigator = seeded_navigator();
     let controller = install(&navigator);
-    let mut harness = mount_navigator(&navigator);
+    let mut t = mount_navigator(&navigator);
     let configure_calls = Rc::new(Cell::new(0));
     let configure_calls_for_page = Rc::clone(&configure_calls);
 
     let transition = fly(
         &navigator,
-        &mut harness,
+        &mut t,
         hero_page("shared", 30.0, 20.0),
         hero_page_with("shared", 60.0, 45.0, move |hero| {
             configure_calls_for_page.set(configure_calls_for_page.get() + 1);
             hero.curve(Interval::linear(0.9, 1.0))
         }),
     );
-    harness
-        .enter_owner_scope(|| transition.controller().expect("installed").set_value(0.5))
+    transition
+        .controller()
+        .expect("installed")
+        .set_value(0.5)
         .expect("no build is running");
     assert!(
         configure_calls.get() > 0,
@@ -449,6 +449,7 @@ pub(crate) fn a_push_eases_on_the_destination_hero_curve() {
         flight.begin_rect(),
         "below the destination hero's threshold curve, the shuttle has not moved",
     );
+    t.finish();
 }
 
 struct LocalRectMapping {
@@ -487,17 +488,9 @@ pub(crate) fn cancelling_a_hero_mapping_does_not_refreeze_the_previous_page() {
 
     let frame = Duration::from_millis(16);
     for phase in ["factory", "transform", "drop"] {
-        let vsync = flui_animation::Vsync::new();
         let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
         navigator.seed_initial(hero_page("shared", 30.0, 20.0));
-        let mut laid = crate::common::lay_out_animated(
-            flui_view::environment::VsyncScope::new(
-                vsync.clone(),
-                Navigator::new(navigator.clone()),
-            ),
-            crate::common::tight(400.0, 400.0),
-            vsync,
-        );
+        let mut t = in_window(Navigator::new(navigator.clone()), 400, 400);
         let armed = Rc::new(Cell::new(false));
         let cancelled = Rc::new(Cell::new(false));
         let taps = Rc::new(Cell::new(0));
@@ -543,34 +536,34 @@ pub(crate) fn cancelling_a_hero_mapping_does_not_refreeze_the_previous_page() {
             }
         })
         .transition_duration(TRANSITION);
-        let _push = laid.enter_owner_scope(|| navigator.push(page));
-        laid.pump_for(frame);
-        laid.pump_for(frame);
-        let post_frame = laid.post_frame_handle();
-        let _divert = laid.enter_owner_scope(|| {
+        let _push = navigator.push(page);
+        t.pump_for(frame);
+        t.pump_for(frame);
+        let post_frame = t.platform().post_frame_handle();
+        let _divert = {
             post_frame
                 .schedule(move |_| armed.set(true))
                 .expect("the mounted presentation accepts the callback");
             navigator.push(hero_page("shared", 90.0, 75.0))
-        });
-        laid.pump_for(frame);
+        };
+        t.pump_for(frame);
         assert!(cancelled.get(), "the {phase} callout cancelled the divert");
-        laid.pump_for(frame);
-        assert!(laid.enter_owner_scope(|| navigator.pop()));
+        t.pump_for(frame);
+        assert!(navigator.pop());
         for _ in 0..24 {
-            laid.pump_for(frame);
+            t.pump_for(frame);
         }
-        laid.dispatch_pointer_down(200.0, 200.0);
-        laid.dispatch_pointer_up(200.0, 200.0);
-        laid.pump_for(frame);
+        t.perform(&tap_at(LogicalPoint::new(200.0, 200.0)));
+        t.pump_for(frame);
         assert_eq!(taps.get(), 1, "{phase}: the restored page accepts taps");
+        t.finish();
     }
 }
 
 fn rect_mapping_reentry(phase: &'static str) {
     let navigator = seeded_navigator();
     let controller = install(&navigator);
-    let mut harness = mount_navigator(&navigator);
+    let mut t = mount_navigator(&navigator);
     let armed = Rc::new(Cell::new(false));
     let busy = Rc::new(Cell::new(false));
     let nested = Rc::new(Cell::new(None));
@@ -591,7 +584,7 @@ fn rect_mapping_reentry(phase: &'static str) {
     };
     let transition = fly(
         &navigator,
-        &mut harness,
+        &mut t,
         hero_page("shared", 30.0, 20.0),
         hero_page_with("shared", 60.0, 45.0, move |hero| {
             let hook = Rc::clone(&hook);
@@ -608,8 +601,10 @@ fn rect_mapping_reentry(phase: &'static str) {
                 })
         }),
     );
-    harness
-        .enter_owner_scope(|| transition.controller().expect("installed").set_value(0.5))
+    transition
+        .controller()
+        .expect("installed")
+        .set_value(0.5)
         .expect("no build is running");
     let flight = controller.flights().get(&tag("shared")).expect("airborne");
     armed.set(true);
@@ -627,15 +622,18 @@ fn rect_mapping_reentry(phase: &'static str) {
         "custom mapping drives the shuttle",
     );
     armed.set(false);
-    harness
-        .enter_owner_scope(|| transition.controller().expect("installed").set_value(1.0))
+    transition
+        .controller()
+        .expect("installed")
+        .set_value(1.0)
         .expect("no build is running");
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     assert_eq!(
         controller.flights().len(),
         0,
         "the flight still lands after reentry"
     );
+    t.finish();
 }
 
 #[test]
@@ -675,14 +673,14 @@ impl Drop for FailingRectMapping {
 fn rect_mapping_failure(phase: &'static str) {
     let navigator = seeded_navigator();
     let controller = install(&navigator);
-    let mut harness = mount_navigator(&navigator);
+    let mut t = mount_navigator(&navigator);
     let armed = Rc::new(Cell::new(false));
     let drops = Rc::new(Cell::new(0));
     let factory_armed = Rc::clone(&armed);
     let factory_drops = Rc::clone(&drops);
     let transition = fly(
         &navigator,
-        &mut harness,
+        &mut t,
         hero_page("shared", 30.0, 20.0),
         hero_page_with("shared", 60.0, 45.0, move |hero| {
             let armed = Rc::clone(&factory_armed);
@@ -699,8 +697,10 @@ fn rect_mapping_failure(phase: &'static str) {
                 })
         }),
     );
-    harness
-        .enter_owner_scope(|| transition.controller().expect("installed").set_value(0.5))
+    transition
+        .controller()
+        .expect("installed")
+        .set_value(0.5)
         .expect("no build is running");
     let flight = controller.flights().get(&tag("shared")).expect("airborne");
     let before = drops.get();
@@ -731,11 +731,14 @@ fn rect_mapping_failure(phase: &'static str) {
         "the next read recovers through the same flight",
     );
     assert!(drops.get() > before, "healthy mapping destruction resumes");
-    harness
-        .enter_owner_scope(|| transition.controller().expect("installed").set_value(1.0))
+    transition
+        .controller()
+        .expect("installed")
+        .set_value(1.0)
         .expect("no build is running");
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     assert_eq!(controller.flights().len(), 0, "the recovered flight lands");
+    t.finish();
 }
 
 #[test]
@@ -753,25 +756,28 @@ fn hero_rect_mapping_failures_preserve_recovery() {
 pub(crate) fn a_shrinking_flight_with_overshoot_keeps_a_non_negative_size() {
     let navigator = seeded_navigator();
     let controller = install(&navigator);
-    let mut harness = mount_navigator(&navigator);
+    let mut t = mount_navigator(&navigator);
     let transition = fly(
         &navigator,
-        &mut harness,
+        &mut t,
         hero_page("shared", 100.0, 80.0),
         hero_page_with("shared", 0.0, 0.0, |hero| hero.curve(curves::EASE_OUT_BACK)),
     );
     let flight = controller.flights().get(&tag("shared")).expect("airborne");
     for step in 0..=20 {
-        let t = f64::from(step) / 20.0;
-        harness
-            .enter_owner_scope(|| transition.controller().expect("installed").set_value(t))
+        let progress = f64::from(step) / 20.0;
+        transition
+            .controller()
+            .expect("installed")
+            .set_value(progress)
             .expect("no build is running");
         let rect = flight.shuttle_rect();
         assert!(
             rect.width() >= 0.0 && rect.height() >= 0.0,
-            "t = {t}: shuttle rect {rect:?}"
+            "progress {progress}: shuttle rect {rect:?}"
         );
     }
+    t.finish();
 }
 
 // ============================================================================
@@ -796,11 +802,11 @@ impl flui_animation::Animatable for SampledHeroPath {
 fn exercise_hero_geometry_sample(sample: Rect, accepted: Option<Rect>) {
     let navigator = seeded_navigator();
     let controller = install(&navigator);
-    let mut harness = mount_navigator(&navigator);
+    let mut t = mount_navigator(&navigator);
     let replacement = Rc::new(Cell::new(None));
     let transition = fly(
         &navigator,
-        &mut harness,
+        &mut t,
         hero_page("shared", 30.0, 20.0),
         hero_page_with("shared", 60.0, 45.0, {
             let replacement = Rc::clone(&replacement);
@@ -816,16 +822,20 @@ fn exercise_hero_geometry_sample(sample: Rect, accepted: Option<Rect>) {
     );
     let flight = controller.flights().get(&tag("shared")).expect("airborne");
     let entry = flight.entry_id();
-    harness
-        .enter_owner_scope(|| transition.controller().expect("installed").set_value(0.5))
+    transition
+        .controller()
+        .expect("installed")
+        .set_value(0.5)
         .expect("no build is running");
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     let previous = flight.shuttle_rect();
     assert!(previous.is_finite() && previous.width() > 0.0 && previous.height() > 0.0);
 
     replacement.set(Some(sample));
-    harness
-        .enter_owner_scope(|| transition.controller().expect("installed").set_value(0.75))
+    transition
+        .controller()
+        .expect("installed")
+        .set_value(0.75)
         .expect("no build is running");
     let sampled = flight.shuttle_rect();
     assert!(
@@ -842,7 +852,7 @@ fn exercise_hero_geometry_sample(sample: Rect, accepted: Option<Rect>) {
         "invalid mapping preserves the last accepted geometry",
     );
     // The same producer is used by the actual overlay's Positioned shuttle.
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     assert_eq!(
         flight.entry_id(),
         entry,
@@ -857,16 +867,19 @@ fn exercise_hero_geometry_sample(sample: Rect, accepted: Option<Rect>) {
         flight.begin_rect().lerp(flight.target_rect(), 0.75),
         "the next finite mapping recovers on the same flight",
     );
-    harness
-        .enter_owner_scope(|| transition.controller().expect("installed").set_value(1.0))
+    transition
+        .controller()
+        .expect("installed")
+        .set_value(1.0)
         .expect("no build is running");
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     assert_eq!(controller.flights().len(), 0, "the recovered flight lands");
     assert_rect_close(
         flight.shuttle_rect(),
         flight.target_rect(),
         "landing retains the final accepted geometry",
     );
+    t.finish();
 }
 
 #[test]
@@ -942,7 +955,7 @@ impl Drop for ReentrantHeroPath {
 fn exercise_hero_geometry_authority(phase: &'static str, cancel: bool) {
     let navigator = seeded_navigator();
     let controller = install(&navigator);
-    let mut harness = mount_navigator(&navigator);
+    let mut t = mount_navigator(&navigator);
     let armed = Rc::new(Cell::new(false));
     let replacement = Rc::new(Cell::new(None));
     let nested = Rc::new(Cell::new(None));
@@ -974,7 +987,7 @@ fn exercise_hero_geometry_authority(phase: &'static str, cancel: bool) {
     };
     let transition = fly(
         &navigator,
-        &mut harness,
+        &mut t,
         hero_page("shared", 30.0, 20.0),
         hero_page_with("shared", 60.0, 45.0, {
             let replacement = Rc::clone(&replacement);
@@ -997,17 +1010,19 @@ fn exercise_hero_geometry_authority(phase: &'static str, cancel: bool) {
             }
         }),
     );
-    harness
-        .enter_owner_scope(|| transition.controller().expect("installed").set_value(0.5))
+    transition
+        .controller()
+        .expect("installed")
+        .set_value(0.5)
         .expect("no build is running");
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     let flight = controller.flights().get(&tag("shared")).expect("airborne");
     let previous = flight.shuttle_rect();
     if cancel {
         replacement.set(Some(newer));
     }
     armed.set(true);
-    let outer = harness.enter_owner_scope(|| flight.shuttle_rect());
+    let outer = flight.shuttle_rect();
     assert!(!armed.get(), "the actual mapping callback ran");
     if cancel {
         assert_eq!(
@@ -1025,20 +1040,21 @@ fn exercise_hero_geometry_authority(phase: &'static str, cancel: bool) {
             previous,
             "a retained ended flight keeps its last accepted geometry",
         );
-        harness.enter_owner_scope(|| controller.did_attach(navigator.clone()));
+        controller.did_attach(navigator.clone());
         let page = hero_page("shared", 90.0, 75.0);
         let next = page.transition_handle();
-        let _route = harness.enter_owner_scope(|| navigator.push(page));
-        harness.tick();
+        let _route = navigator.push(page);
+        t.pump_for(Duration::ZERO);
         let recovered = controller
             .flights()
             .get(&tag("shared"))
             .expect("the next flight is admitted");
         assert!(recovered.shuttle_rect().is_finite());
-        harness
-            .enter_owner_scope(|| next.controller().expect("installed").set_value(1.0))
+        next.controller()
+            .expect("installed")
+            .set_value(1.0)
             .expect("no build is running");
-        harness.tick();
+        t.pump_for(Duration::ZERO);
         assert_eq!(
             controller.flights().len(),
             0,
@@ -1060,12 +1076,15 @@ fn exercise_hero_geometry_authority(phase: &'static str, cancel: bool) {
             newer,
             "the next read retains the accepted geometry",
         );
-        harness
-            .enter_owner_scope(|| transition.controller().expect("installed").set_value(1.0))
+        transition
+            .controller()
+            .expect("installed")
+            .set_value(1.0)
             .expect("no build is running");
-        harness.tick();
+        t.pump_for(Duration::ZERO);
         assert_eq!(controller.flights().len(), 0, "the recovered flight lands");
     }
+    t.finish();
 }
 
 #[test]
@@ -1169,7 +1188,7 @@ fn missing_destination_fade_case(
 ) {
     let navigator = seeded_navigator();
     let controller = install(&navigator);
-    let mut harness = mount_navigator(&navigator);
+    let mut t = mount_navigator(&navigator);
     let visible = Rc::new(Cell::new(true));
     let rebuild = Rc::new(RefCell::new(None));
     let armed = Rc::new(Cell::new(false));
@@ -1188,7 +1207,7 @@ fn missing_destination_fade_case(
         MissingDestinationPath::Push => (
             fly(
                 &navigator,
-                &mut harness,
+                &mut t,
                 hero_page("shared", 30.0, 20.0),
                 disappearing,
             ),
@@ -1197,7 +1216,7 @@ fn missing_destination_fade_case(
         MissingDestinationPath::Pop | MissingDestinationPath::PushToPop => {
             let transition = fly(
                 &navigator,
-                &mut harness,
+                &mut t,
                 disappearing,
                 hero_page_with("shared", 30.0, 20.0, move |hero| hero.curve(curve.clone())),
             );
@@ -1206,17 +1225,19 @@ fn missing_destination_fade_case(
                 .get(&tag("shared"))
                 .expect("push flight")
                 .entry_id();
-            let t = if matches!(path, MissingDestinationPath::Pop) {
+            let progress = if matches!(path, MissingDestinationPath::Pop) {
                 1.0
             } else {
                 0.7
             };
-            harness
-                .enter_owner_scope(|| transition.controller().expect("installed").set_value(t))
+            transition
+                .controller()
+                .expect("installed")
+                .set_value(progress)
                 .expect("no build is running");
-            harness.tick();
-            assert!(harness.enter_owner_scope(|| navigator.pop()));
-            harness.tick();
+            t.pump_for(Duration::ZERO);
+            assert!(navigator.pop());
+            t.pump_for(Duration::ZERO);
             if matches!(path, MissingDestinationPath::PushToPop) {
                 assert_eq!(
                     controller
@@ -1233,28 +1254,32 @@ fn missing_destination_fade_case(
         MissingDestinationPath::PopToPush => {
             let previous = fly(
                 &navigator,
-                &mut harness,
+                &mut t,
                 hero_page("shared", 30.0, 20.0),
                 hero_page("shared", 40.0, 30.0),
             );
-            harness
-                .enter_owner_scope(|| previous.controller().expect("installed").set_value(0.7))
+            previous
+                .controller()
+                .expect("installed")
+                .set_value(0.7)
                 .expect("no build is running");
-            harness.tick();
+            t.pump_for(Duration::ZERO);
             let entry = controller
                 .flights()
                 .get(&tag("shared"))
                 .expect("push flight")
                 .entry_id();
-            assert!(harness.enter_owner_scope(|| navigator.pop()));
-            harness.tick();
-            harness
-                .enter_owner_scope(|| previous.controller().expect("installed").set_value(0.4))
+            assert!(navigator.pop());
+            t.pump_for(Duration::ZERO);
+            previous
+                .controller()
+                .expect("installed")
+                .set_value(0.4)
                 .expect("no build is running");
-            harness.tick();
+            t.pump_for(Duration::ZERO);
             let transition = disappearing.transition_handle();
-            let _next = harness.enter_owner_scope(|| navigator.push(disappearing));
-            harness.tick();
+            let _next = navigator.push(disappearing);
+            t.pump_for(Duration::ZERO);
             assert_eq!(
                 controller
                     .flights()
@@ -1268,14 +1293,14 @@ fn missing_destination_fade_case(
         }
     };
     let flight = controller.flights().get(&tag("shared")).expect("airborne");
-    harness
-        .enter_owner_scope(|| transition.controller().expect("installed").set_value(0.5))
+    transition
+        .controller()
+        .expect("installed")
+        .set_value(0.5)
         .expect("no build is running");
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     assert_eq!(flight.opacity(), 1.0);
-    let mounted_heroes = harness
-        .elements_of_type(std::any::TypeId::of::<Hero>())
-        .len();
+    let mounted_heroes = mounted_views::<Hero>(&mut t);
     armed.set(sample.is_some());
     visible.set(false);
     let handle = rebuild
@@ -1284,22 +1309,18 @@ fn missing_destination_fade_case(
         .expect("mounted destination")
         .clone();
     handle.schedule(flui_view::RebuildReason::StateChange);
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     assert_eq!(
-        harness
-            .elements_of_type(std::any::TypeId::of::<Hero>())
-            .len(),
+        mounted_views::<Hero>(&mut t),
         mounted_heroes - 1,
         "{path:?}: the destination Hero actually unmounted"
     );
-    harness.enter_owner_scope(|| {
-        transition
-            .controller()
-            .expect("installed")
-            .set_value(if pop { 0.4 } else { 0.6 })
-            .expect("no build is running");
-    });
-    harness.tick();
+    transition
+        .controller()
+        .expect("installed")
+        .set_value(if pop { 0.4 } else { 0.6 })
+        .expect("no build is running");
+    t.pump_for(Duration::ZERO);
     assert!(
         flight.opacity().is_finite() && (0.0..=1.0).contains(&flight.opacity()),
         "fade publishes valid opacity"
@@ -1315,14 +1336,12 @@ fn missing_destination_fade_case(
         "a missing destination still fades in its existing flight"
     );
     armed.set(false);
-    harness.enter_owner_scope(|| {
-        transition
-            .controller()
-            .expect("installed")
-            .set_value(if pop { 0.25 } else { 0.75 })
-            .expect("no build is running");
-    });
-    harness.tick();
+    transition
+        .controller()
+        .expect("installed")
+        .set_value(if pop { 0.25 } else { 0.75 })
+        .expect("no build is running");
+    t.pump_for(Duration::ZERO);
     assert!(
         flight.opacity() > 0.0 && flight.opacity() < opacity,
         "fade advances with route time after the spatial curve recovers"
@@ -1330,49 +1349,43 @@ fn missing_destination_fade_case(
     if redirect {
         visible.set(true);
         handle.schedule(flui_view::RebuildReason::StateChange);
-        harness.tick();
+        t.pump_for(Duration::ZERO);
         let next = hero_page("shared", 90.0, 70.0);
         let next_transition = next.transition_handle();
         let entry = flight.entry_id();
-        let _next = harness.enter_owner_scope(|| navigator.push(next));
-        harness.tick();
+        let _next = navigator.push(next);
+        t.pump_for(Duration::ZERO);
         let redirected = controller
             .flights()
             .get(&tag("shared"))
             .expect("redirected");
         assert_eq!(redirected.entry_id(), entry, "the fading shuttle is reused");
-        harness.enter_owner_scope(|| {
-            next_transition
-                .controller()
-                .expect("installed")
-                .set_value(0.5)
-                .expect("no build is running");
-        });
-        harness.tick();
+        next_transition
+            .controller()
+            .expect("installed")
+            .set_value(0.5)
+            .expect("no build is running");
+        t.pump_for(Duration::ZERO);
         assert_eq!(
             redirected.opacity(),
             1.0,
             "a visible new destination restores opacity"
         );
-        harness.enter_owner_scope(|| {
-            next_transition
-                .controller()
-                .expect("installed")
-                .set_value(1.0)
-                .expect("no build is running");
-        });
-        harness.tick();
+        next_transition
+            .controller()
+            .expect("installed")
+            .set_value(1.0)
+            .expect("no build is running");
+        t.pump_for(Duration::ZERO);
         assert_eq!(controller.flights().len(), 0, "the redirected flight lands");
         return;
     }
-    harness.enter_owner_scope(|| {
-        transition
-            .controller()
-            .expect("installed")
-            .set_value(if pop { 0.0 } else { 1.0 })
-            .expect("no build is running");
-    });
-    harness.tick();
+    transition
+        .controller()
+        .expect("installed")
+        .set_value(if pop { 0.0 } else { 1.0 })
+        .expect("no build is running");
+    t.pump_for(Duration::ZERO);
     assert_eq!(
         controller.flights().len(),
         0,
@@ -1383,6 +1396,7 @@ fn missing_destination_fade_case(
         0.0,
         "retained readers observe the completed fade"
     );
+    t.finish();
 }
 
 fn missing_destination_fade_paths(sample: Option<f64>) {

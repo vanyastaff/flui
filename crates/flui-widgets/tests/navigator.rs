@@ -16,8 +16,8 @@
 use flui_animation::__runtime::VsyncDriver;
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
-use flui_foundation::ElementId;
 use flui_view::BuildContext;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
@@ -28,7 +28,8 @@ use flui_widgets::__test_access::{NavigatorProbe as _, OverlayProbe as _};
 use flui_widgets::SizedBox;
 use flui_widgets::{Route, RouteContentBuilder, RouteSettings};
 
-use crate::common::harness::{Harness, mount};
+use crate::common::mounted_kind;
+use flui_testing::scenario::Tester;
 
 // ============================================================================
 // PROBES
@@ -58,7 +59,7 @@ fn page(built: &Built, name: &'static str) -> SimpleRoute<i32> {
     .named(name)
 }
 
-/// A root that can build the navigator or drop it — `swap_root` goes through
+/// A root that can build the navigator or drop it: `replace_root` goes through
 /// `ElementTree::update`, whose dispatch is keyed by `TypeId`, so the root type
 /// must not change between frames.
 #[derive(Clone)]
@@ -84,25 +85,16 @@ impl StatelessView for Host {
 }
 
 /// Mount a navigator seeded with one route named `"/"`.
-fn navigator_with(built: &Built) -> (NavigatorHandle, Harness) {
+fn navigator_with(built: &Built) -> (NavigatorHandle, Tester) {
     let handle = NavigatorHandle::new(flui_foundation::BuildPhase::default());
     handle.seed_initial(page(built, "/"));
-    let harness = mount(Navigator::new(handle.clone()));
-    (handle, harness)
+    let t = Tester::mount(Navigator::new(handle.clone()));
+    (handle, t)
 }
 
-/// The overlay's layer elements, bottom → top. `Navigator → Overlay → Stack → …`.
-fn layers(harness: &mut Harness) -> Vec<ElementId> {
-    let root = harness.root();
-    // `Navigator::build` wraps its `Overlay` in a `HeroControllerScope`
-    // (a `.none`) and a `CapturedThemes` boundary, so the overlay sits two
-    // levels below the navigator's element.
-    let scope = harness.only_child(root);
-    let boundary = harness.only_child(scope);
-    let overlay = harness.only_child(boundary);
-    let anchor = harness.only_child(overlay);
-    let stack = harness.only_child(anchor);
-    harness.children_of(stack)
+/// How many layers the navigator's overlay holds.
+fn layers(t: &mut Tester) -> usize {
+    mounted_kind(t, "OverlayEntryView")
 }
 
 // ============================================================================
@@ -122,16 +114,17 @@ fn layers(harness: &mut Harness) -> Vec<ElementId> {
 #[test]
 pub(crate) fn navigator_push_builds_new_route_and_rearranges_overlay() {
     let built = Built::default();
-    let (handle, mut harness) = navigator_with(&built);
+    let (handle, mut t) = navigator_with(&built);
 
     built.clear();
     handle.push(page(&built, "second"));
-    harness.tick();
+    t.pump_for(Duration::ZERO);
 
     assert!(built.contains("second"), "the pushed route built");
-    assert_eq!(layers(&mut harness).len(), 2);
+    assert_eq!(layers(&mut t), 2);
     assert_eq!(handle.overlay().len(), 2, "the overlay holds both entries");
     assert_eq!(handle.route_ids().len(), 2);
+    t.finish();
 }
 
 /// `pop(result)` removes the top route, completes its future, and drops its
@@ -147,18 +140,19 @@ pub(crate) fn navigator_push_builds_new_route_and_rearranges_overlay() {
 #[test]
 pub(crate) fn navigator_pop_removes_top_route_and_completes_result() {
     let built = Built::default();
-    let (handle, mut harness) = navigator_with(&built);
+    let (handle, mut t) = navigator_with(&built);
     let result = handle.push(page(&built, "second"));
-    harness.tick();
-    assert_eq!(layers(&mut harness).len(), 2);
+    t.pump_for(Duration::ZERO);
+    assert_eq!(layers(&mut t), 2);
 
     assert!(handle.pop_with(42_i32));
-    harness.tick();
+    t.pump_for(Duration::ZERO);
 
     assert_eq!(result.try_take(), Some(Some(42)), "the future resolved");
     assert_eq!(handle.route_ids().len(), 1);
     assert_eq!(handle.overlay().len(), 1);
-    assert_eq!(layers(&mut harness).len(), 1, "the top layer is gone");
+    assert_eq!(layers(&mut t), 1, "the top layer is gone");
+    t.finish();
 }
 
 /// Pushing from *inside* a route's build must be possible without deadlock, and
@@ -190,15 +184,16 @@ pub(crate) fn navigator_of_then_push_from_a_route_build_does_not_deadlock() {
     }
 
     let handle_clone = handle.clone();
-    let mut harness = mount(Navigator::new(handle.clone()));
+    let mut t = Tester::mount(Navigator::new(handle.clone()));
     assert_eq!(pushed.get(), 1);
 
     // Now push from outside the build, as a real callback would.
     handle_clone.push(SimpleRoute::<i32>::new(|_ctx| {
         SizedBox::new(1.0, 1.0).into_view().boxed()
     }));
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     assert_eq!(handle.route_ids().len(), 2);
+    t.finish();
 }
 
 // ============================================================================
@@ -234,7 +229,7 @@ pub(crate) fn pop_scope_vetoes_maybe_pop_but_not_programmatic_pop() {
     let blocking = Rc::new(Cell::new(true));
 
     let built = Built::default();
-    let (handle, mut harness) = navigator_with(&built);
+    let (handle, mut t) = navigator_with(&built);
 
     let outcomes_for_scope = Rc::clone(&outcomes);
     let blocking_for_page = Rc::clone(&blocking);
@@ -245,7 +240,7 @@ pub(crate) fn pop_scope_vetoes_maybe_pop_but_not_programmatic_pop() {
             .on_pop_invoked(move |_ctx, pop| outcomes.borrow_mut().push(pop.outcome()));
         scope.into_view().boxed()
     }));
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     assert_eq!(handle.route_ids().len(), 2);
 
     // Vetoed: handled, refused, route stays.
@@ -263,13 +258,14 @@ pub(crate) fn pop_scope_vetoes_maybe_pop_but_not_programmatic_pop() {
 
     // A programmatic pop is not blocked; the scope hears `true`.
     assert!(handle.pop());
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     assert_eq!(handle.route_ids().len(), 1, "pop() ignores can_pop");
     assert_eq!(
         outcomes.borrow_mut().as_slice(),
         [PopOutcome::Refused, PopOutcome::Popped],
         "the scope heard the successful pop"
     );
+    t.finish();
 }
 
 // ============================================================================
@@ -278,7 +274,6 @@ pub(crate) fn pop_scope_vetoes_maybe_pop_but_not_programmatic_pop() {
 
 pub(crate) mod local_history {
     use std::cell::Cell;
-    use std::time::Duration;
 
     use super::*;
     use flui_widgets::__test_access::{LocalHistoryEntry, LocalHistoryHandle};
@@ -377,13 +372,13 @@ pub(crate) mod local_history {
     #[test]
     pub(crate) fn an_entry_pops_before_the_route_and_observers_stay_silent() {
         let built = Built::default();
-        let (handle, mut harness) = navigator_with(&built);
+        let (handle, mut t) = navigator_with(&built);
         let pops = Rc::new(PopCounter::default());
         handle.add_observer(Rc::clone(&pops) as Rc<dyn NavigatorObserver>);
 
         let sink = Rc::new(RefCell::new(None));
         let route_result = handle.push(page_with_handle(&sink, Duration::ZERO));
-        harness.tick();
+        t.pump_for(Duration::ZERO);
         let local = sink
             .borrow_mut()
             .clone()
@@ -396,7 +391,7 @@ pub(crate) mod local_history {
         }));
 
         assert!(handle.maybe_pop(), "the entry pop is handled");
-        harness.tick();
+        t.pump_for(Duration::ZERO);
         assert_eq!(handle.route_ids().len(), 2, "the route stays");
         assert_eq!(removed.get(), 1, "on_remove fired once");
         assert_eq!(
@@ -407,7 +402,7 @@ pub(crate) mod local_history {
         assert_eq!(pops.0.get(), 0, "observers hear nothing for an entry pop");
 
         assert!(handle.maybe_pop(), "the second pop takes the route");
-        harness.tick();
+        t.pump_for(Duration::ZERO);
         assert_eq!(handle.route_ids().len(), 1);
         assert_eq!(pops.0.get(), 1, "now the observers hear it");
         assert_eq!(removed.get(), 1, "no second on_remove");
@@ -496,8 +491,8 @@ pub(crate) mod local_history {
     #[test]
     pub(crate) fn local_history_removal_writes_after_the_flush() {
         let built = Built::default();
-        let (handle, mut harness) = navigator_with(&built);
-        let (pops, acquired) = push_page_that_pops(&handle, &mut harness);
+        let (handle, mut t) = navigator_with(&built);
+        let (pops, acquired) = push_page_that_pops(&handle, &mut t);
         let Acquired {
             count,
             writer,
@@ -512,7 +507,7 @@ pub(crate) mod local_history {
         writer
             .write(|ctx| count.set(ctx, 1))
             .expect("a write from the test");
-        harness.tick();
+        t.pump_for(Duration::ZERO);
         assert_eq!(pops.get(), 0, "the page popped inside its build");
         assert_eq!(handle.route_ids().len(), 2, "the entry absorbed the pop");
         assert_eq!(
@@ -547,7 +542,7 @@ pub(crate) mod local_history {
     /// what it acquired.
     fn push_page_that_pops(
         handle: &NavigatorHandle,
-        harness: &mut Harness,
+        t: &mut Tester,
     ) -> (Rc<std::cell::Cell<u32>>, Acquired) {
         let pops = Rc::new(std::cell::Cell::new(0));
         let acquired = Rc::new(std::cell::RefCell::new(None));
@@ -560,7 +555,7 @@ pub(crate) mod local_history {
             PageRoute::<i32>::new(move |_ctx, _p, _s| page.clone().into_view().boxed())
                 .transition_duration(Duration::ZERO),
         );
-        harness.tick();
+        t.pump_for(Duration::ZERO);
         let acquired = acquired
             .borrow()
             .clone()
@@ -584,8 +579,8 @@ pub(crate) mod local_history {
     #[test]
     pub(crate) fn a_panicking_removal_does_not_lose_the_next() {
         let built = Built::default();
-        let (handle, mut harness) = navigator_with(&built);
-        let (pops, acquired) = push_page_that_pops(&handle, &mut harness);
+        let (handle, mut t) = navigator_with(&built);
+        let (pops, acquired) = push_page_that_pops(&handle, &mut t);
         let Acquired {
             count,
             writer,
@@ -602,7 +597,7 @@ pub(crate) mod local_history {
         writer
             .write(|ctx| count.set(ctx, 1))
             .expect("a write from the test");
-        let frame = flui_foundation::panic::catch(|| harness.tick());
+        let frame = flui_foundation::panic::catch(|| t.pump_for(Duration::ZERO));
         if let Err(payload) = frame {
             assert_eq!(
                 payload.text(),
@@ -613,7 +608,7 @@ pub(crate) mod local_history {
         assert_eq!(pops.get(), 0, "both pops ran inside the build");
         // The post-frame drain stops at the panic and keeps the uninvoked
         // tail, in order, for the next frame.
-        harness.tick();
+        t.pump_for(Duration::ZERO);
         assert_eq!(
             *written.borrow(),
             [Ok(())],
@@ -624,7 +619,7 @@ pub(crate) mod local_history {
         // The next operation after containment.
         let _next = local.add(writing_entry(&written, &writer, count, 7));
         assert!(handle.maybe_pop(), "the new entry absorbs the pop");
-        harness.tick();
+        t.pump_for(Duration::ZERO);
         assert_eq!(*written.borrow(), [Ok(()), Ok(())]);
         assert_eq!(writer.write(|ctx| count.peek(ctx, |n| *n)), Ok(7));
         assert_eq!(
@@ -694,8 +689,8 @@ pub(crate) mod local_history {
             mounted,
             pop_in_build: Rc::clone(&pop_in_build),
         };
-        let mut harness = mount(stage(true));
-        let (_pops, acquired) = push_page_that_pops(&handle, &mut harness);
+        let mut t = Tester::mount(stage(true));
+        let (_pops, acquired) = push_page_that_pops(&handle, &mut t);
         let Acquired {
             count,
             writer,
@@ -714,13 +709,13 @@ pub(crate) mod local_history {
                 .push(removal_writer.write(|ctx| count.set(ctx, 5)));
         }));
 
-        harness.swap_root(stage(false));
-        harness.tick();
+        t.replace_root(stage(false));
+        t.pump_for(Duration::ZERO);
         assert!(!handle.is_mounted(), "the navigator unmounted");
 
         pop_in_build.set(true);
-        harness.swap_root(stage(false));
-        harness.tick();
+        t.replace_root(stage(false));
+        t.pump_for(Duration::ZERO);
         assert!(!pop_in_build.get(), "the stage popped inside its build");
         assert!(
             written.borrow().is_empty(),
@@ -728,6 +723,7 @@ pub(crate) mod local_history {
             written.borrow()
         );
         assert_eq!(drops.get(), 1, "its captures are dropped once");
+        t.finish();
     }
 
     /// A handle that outlives its navigator keeps the stack, and no pop will
@@ -742,14 +738,15 @@ pub(crate) mod local_history {
             mounted,
             pop_in_build: Rc::default(),
         };
-        let mut harness = mount(stage(true));
+        let mut t = Tester::mount(stage(true));
         let result = handle.push(page(&built, "/awaited"));
-        harness.tick();
+        t.pump_for(Duration::ZERO);
         assert_eq!(result.try_take(), None, "the page is shown");
 
-        harness.swap_root(stage(false));
-        harness.tick();
+        t.replace_root(stage(false));
+        t.pump_for(Duration::ZERO);
         assert_eq!(result.try_take(), Some(None), "completed with no value");
+        t.finish();
     }
 }
 
@@ -813,7 +810,7 @@ pub(crate) fn a_panicking_route_hook_leaves_the_navigator_usable() {
     let built = Built::default();
     let handle = NavigatorHandle::new(flui_foundation::BuildPhase::default());
     handle.seed_initial(page(&built, "/"));
-    let mut harness = mount(Host {
+    let mut t = Tester::mount(Host {
         show: true,
         handle: handle.clone(),
     });
@@ -822,7 +819,7 @@ pub(crate) fn a_panicking_route_hook_leaves_the_navigator_usable() {
         settings: RouteSettings::named("panics"),
         builder: Rc::new(|_ctx| SizedBox::new(1.0, 1.0).into_view().boxed()),
     });
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     let depth_before = handle.route_ids().len();
 
     // The panic crosses the flush. Caught here so the test can go on to prove the
@@ -835,7 +832,7 @@ pub(crate) fn a_panicking_route_hook_leaves_the_navigator_usable() {
     // The claim: the navigator still works. Under the defect this push panics on
     // `assert!(!self.flushing)` instead.
     handle.push(page(&built, "after"));
-    harness.tick();
+    t.pump_for(Duration::ZERO);
     assert_eq!(
         handle.route_ids().len(),
         depth_before + 1,
@@ -843,6 +840,7 @@ pub(crate) fn a_panicking_route_hook_leaves_the_navigator_usable() {
          by the guard on the way out"
     );
     assert!(built.contains("after"), "and its content built");
+    t.finish();
 }
 
 // ============================================================================
@@ -864,7 +862,6 @@ pub(crate) fn a_panicking_route_hook_leaves_the_navigator_usable() {
 #[test]
 pub(crate) fn closing_mid_transition_releases_the_route_overlay_and_hero() {
     use std::cell::Cell;
-    use std::time::Duration;
 
     use flui_animation::Animation as _;
     use flui_foundation::ValueKey;
@@ -876,8 +873,6 @@ pub(crate) fn closing_mid_transition_releases_the_route_overlay_and_hero() {
     };
     use flui_widgets::Center;
     use flui_widgets::{Hero, HeroController, PageRoute};
-
-    use crate::common::{lay_out_animated, tight};
 
     const TRANSITION: Duration = Duration::from_millis(300);
     const FRAME: Duration = Duration::from_millis(16);
@@ -907,18 +902,23 @@ pub(crate) fn closing_mid_transition_releases_the_route_overlay_and_hero() {
     navigator.seed_initial(hero_page(None));
     let controller = HeroController::new();
     navigator.add_observer(Rc::clone(&controller) as Rc<dyn NavigatorObserver>);
-    let mut laid = lay_out_animated(
-        VsyncScope::new(vsync.clone(), Navigator::new(navigator.clone())),
-        tight(400.0, 400.0),
+    let mut t = Tester::mount(SizedBox::shrink());
+    let _clocked = t
+        .platform()
+        .vsync()
+        .attach_child(&vsync)
+        .expect("a scope of the window");
+    t.replace_root(VsyncScope::new(
         vsync.clone(),
-    );
+        Navigator::new(navigator.clone()),
+    ));
 
     let page = Rc::new(());
     let route = hero_page(Some(Rc::clone(&page)));
     let transition = route.transition_handle();
-    let _push = laid.enter_owner_scope(|| navigator.push(route));
-    laid.pump_for(FRAME);
-    laid.pump_for(FRAME);
+    let _push = navigator.push(route);
+    t.pump_for(FRAME);
+    t.pump_for(FRAME);
 
     let top = navigator.current().expect("the page is pushed");
     let entry = navigator
@@ -945,9 +945,12 @@ pub(crate) fn closing_mid_transition_releases_the_route_overlay_and_hero() {
     assert!(vsync.has_running(), "precondition: its transition ticks");
     drop(transition);
 
-    laid.request_close(CloseReason::User);
+    assert!(
+        t.platform().request_close(CloseReason::User),
+        "the window closes"
+    );
     let requests_at_close = frame_requests.get();
-    drop(laid);
+    t.finish();
 
     assert_eq!(controller.flights().len(), 0, "the close ended the flight");
     assert!(

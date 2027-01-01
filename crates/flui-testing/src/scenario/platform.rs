@@ -30,6 +30,7 @@ use flui_platform::{
     SystemPreferences, TargetPlatform, WindowExecutionState, WindowInsets,
 };
 use flui_runtime::presentation::{PointerResampling, PointerResamplingError};
+use flui_scheduler::PostFrameHandle;
 use flui_semantics::SemanticsAnchor;
 use flui_semantics::arguments::WrongArguments;
 use flui_semantics::platform::AccessibilityActionListener;
@@ -444,6 +445,15 @@ where
     #[track_caller]
     pub fn vsync(&mut self) -> Vsync {
         self.query("platform.vsync", |host| host.ui_runtime().vsync())
+    }
+
+    /// The window's post-frame queue, where a widget's state schedules what must run once the frame
+    /// has its geometry: a test puts a callback of its own there beside the widgets'.
+    #[track_caller]
+    pub fn post_frame_handle(&mut self) -> PostFrameHandle {
+        self.query("platform.post_frame_handle", |host| {
+            host.post_frame_handle()
+        })
     }
 
     /// The signals of the window's tree: a test makes one here, hands it to the widgets, and reads

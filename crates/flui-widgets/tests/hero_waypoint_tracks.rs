@@ -3,11 +3,9 @@
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 
-use crate::common::{LaidOut, lay_out_animated, tight};
-use flui_animation::Vsync;
 use flui_foundation::geometry::Rect;
 use flui_painting::styling::Color;
-use flui_view::environment::VsyncScope;
+use flui_testing::scenario::Tester;
 use flui_widgets::__test_access::{Navigator, NavigatorHandle};
 use flui_widgets::prelude::*;
 
@@ -109,68 +107,28 @@ fn waypoint_rect_at(points: [Rect; 4], progress: f64) -> Rect {
     Rect::from_ltwh(values[0], values[1], values[2], values[3])
 }
 
-fn painted_hero_bounds(laid: &LaidOut, color: Color) -> Vec<Rect> {
-    use flui_foundation::geometry::Matrix4;
-    use flui_layer::Layer;
+/// What the window shows of each rectangle filled with `color`, none of it faded.
+fn painted_hero_bounds(t: &mut Tester, color: Color) -> Vec<Rect> {
     use flui_painting::DrawOp;
-    use flui_painting::paint::Clip;
-    let tree = laid.layer_tree().expect("mounted scene");
-    let mut painted = Vec::new();
-    for (id, node) in tree.iter() {
-        let Layer::Picture(picture) = node.layer() else {
-            continue;
-        };
-        for command in picture.picture() {
-            let DrawOp::Rect { rect, paint } = &command.op else {
-                continue;
-            };
-            if paint.color != color {
-                continue;
+    let shown = t.frame().shown_commands();
+    shown
+        .iter()
+        .filter_map(|shown| match &shown.command.op {
+            DrawOp::Rect { rect, paint } if paint.color == color => {
+                assert_eq!(shown.opacity, 1.0, "the selected Hero is fully visible");
+                let placed = shown.command.transform.transform_rect(rect);
+                shown
+                    .clip
+                    .map_or(Some(placed), |clip| placed.intersect(&clip))
             }
-            let mut visible = Some(command.transform.transform_rect(rect));
-            let mut parent = tree.parent(id);
-            while let Some(id) = parent {
-                let layer = tree.layer(id).expect("live scene ancestor");
-                let transform = match layer {
-                    Layer::Offset(offset) => Some(Matrix4::translation(
-                        offset.offset().dx,
-                        offset.offset().dy,
-                        0.0,
-                    )),
-                    Layer::Transform(transform) => Some(transform.transform()),
-                    Layer::Opacity(opacity) => Some(Matrix4::translation(
-                        opacity.offset().dx,
-                        opacity.offset().dy,
-                        0.0,
-                    )),
-                    _ => None,
-                };
-                if let Some(transform) = transform {
-                    visible = visible.map(|rect| transform.transform_rect(&rect));
-                }
-                if let Layer::ClipRect(clip) = layer
-                    && clip.clip_behavior() != Clip::None
-                {
-                    visible = visible.and_then(|rect| rect.intersect(&clip.clip_rect()));
-                }
-                if let Layer::Opacity(opacity) = layer {
-                    assert_eq!(opacity.alpha(), 1.0, "the selected Hero is fully visible");
-                }
-                parent = tree.parent(id);
-            }
-            if let Some(rect) = visible
-                && rect.width() > 0.0
-                && rect.height() > 0.0
-            {
-                painted.push(rect);
-            }
-        }
-    }
-    painted
+            _ => None,
+        })
+        .filter(|rect| rect.width() > 0.0 && rect.height() > 0.0)
+        .collect()
 }
 
-fn assert_hero_paint(laid: &LaidOut, color: Color, expected: Rect) {
-    let painted = painted_hero_bounds(laid, color);
+fn assert_hero_paint(t: &mut Tester, color: Color, expected: Rect) {
+    let painted = painted_hero_bounds(t, color);
     assert_eq!(painted.len(), 1, "one visible authored shuttle");
     let actual = painted[0];
     for (got, wanted) in [
@@ -194,7 +152,6 @@ pub(crate) fn authored_cubic_hero_geometry_is_painted_and_retraced() {
     for airborne_reverse in [true, false] {
         let source_samples = Rc::new(Cell::new(0));
         let destination_samples = Rc::new(Cell::new(0));
-        let vsync = Vsync::new();
         let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
         navigator.seed_initial(authored_hero_page(
             30.0,
@@ -203,46 +160,42 @@ pub(crate) fn authored_cubic_hero_geometry_is_painted_and_retraced() {
             -120.0,
             &source_samples,
         ));
-        let mut laid = lay_out_animated(
-            VsyncScope::new(vsync.clone(), Navigator::new(navigator.clone())),
-            tight(800.0, 600.0),
-            vsync,
-        );
-        assert_hero_paint(&laid, Color::RED, source);
+        let mut t = Tester::mount(Navigator::new(navigator.clone()));
+        assert_hero_paint(&mut t, Color::RED, source);
         let page = authored_hero_page(60.0, 45.0, Color::GREEN, 80.0, &destination_samples);
-        let _push = laid.enter_owner_scope(|| navigator.push(page));
-        laid.tick();
+        let _push = navigator.push(page);
+        t.pump_for(Duration::ZERO);
         for (progress, millis) in [(0.1, 100), (0.2, 100), (0.4, 200), (0.65, 250), (0.8, 150)] {
-            laid.pump_for(Duration::from_millis(millis));
-            assert_hero_paint(&laid, Color::BLUE, waypoint_rect_at(forward, progress));
+            t.pump_for(Duration::from_millis(millis));
+            assert_hero_paint(&mut t, Color::BLUE, waypoint_rect_at(forward, progress));
         }
         assert!(destination_samples.get() > 0);
         assert_eq!(source_samples.get(), 0, "push chooses destination's path");
         if !airborne_reverse {
-            laid.pump_for(Duration::from_millis(200));
-            assert_eq!(painted_hero_bounds(&laid, Color::BLUE), []);
-            assert_hero_paint(&laid, Color::GREEN, destination);
+            t.pump_for(Duration::from_millis(200));
+            assert_eq!(painted_hero_bounds(&mut t, Color::BLUE), []);
+            assert_hero_paint(&mut t, Color::GREEN, destination);
         }
-        assert!(laid.enter_owner_scope(|| navigator.pop()));
-        laid.tick();
+        assert!(navigator.pop());
+        t.pump_for(Duration::ZERO);
         for (progress, millis) in [
             (0.65, if airborne_reverse { 150 } else { 350 }),
             (0.4, 250),
             (0.2, 200),
             (0.1, 100),
         ] {
-            laid.pump_for(Duration::from_millis(millis));
+            t.pump_for(Duration::from_millis(millis));
             let expected = if airborne_reverse {
                 waypoint_rect_at(forward, progress)
             } else {
                 waypoint_rect_at(hero_waypoints(destination, source, -120.0), 1.0 - progress)
             };
-            assert_hero_paint(&laid, Color::BLUE, expected);
+            assert_hero_paint(&mut t, Color::BLUE, expected);
         }
         assert_eq!(source_samples.get() > 0, !airborne_reverse);
-        laid.pump_for(Duration::from_millis(100));
-        assert_eq!(painted_hero_bounds(&laid, Color::BLUE), []);
-        assert_hero_paint(&laid, Color::RED, source);
+        t.pump_for(Duration::from_millis(100));
+        assert_eq!(painted_hero_bounds(&mut t, Color::BLUE), []);
+        assert_hero_paint(&mut t, Color::RED, source);
         assert_eq!(
             navigator.route_ids().len(),
             1,
@@ -250,15 +203,16 @@ pub(crate) fn authored_cubic_hero_geometry_is_painted_and_retraced() {
         );
         let samples = (source_samples.get(), destination_samples.get());
         for _ in 0..3 {
-            laid.pump_for(Duration::from_millis(16));
+            t.pump_for(Duration::from_millis(16));
         }
-        assert_eq!(painted_hero_bounds(&laid, Color::BLUE), []);
-        assert_hero_paint(&laid, Color::RED, source);
+        assert_eq!(painted_hero_bounds(&mut t, Color::BLUE), []);
+        assert_hero_paint(&mut t, Color::RED, source);
         assert_eq!(
             (source_samples.get(), destination_samples.get()),
             samples,
             "landed mappings are no longer sampled"
         );
+        t.finish();
     }
 }
 
@@ -352,7 +306,6 @@ fn authored_easing_flight(spring: bool) {
     };
     let source_samples = Rc::new(Cell::new(0));
     let destination_samples = Rc::new(Cell::new(0));
-    let vsync = Vsync::new();
     let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
     navigator.seed_initial(authored_eased_hero_page(
         30.0,
@@ -362,13 +315,9 @@ fn authored_easing_flight(spring: bool) {
         SharedCurve::new(flui_animation::curves::LINEAR),
         &source_samples,
     ));
-    let mut laid = lay_out_animated(
-        VsyncScope::new(vsync.clone(), Navigator::new(navigator.clone())),
-        tight(800.0, 600.0),
-        vsync.clone(),
-    );
-    assert_hero_paint(&laid, Color::RED, source);
-    let _push = laid.enter_owner_scope(|| {
+    let mut t = Tester::mount(Navigator::new(navigator.clone()));
+    assert_hero_paint(&mut t, Color::RED, source);
+    let _push = {
         navigator.push(authored_eased_hero_page(
             60.0,
             45.0,
@@ -377,15 +326,15 @@ fn authored_easing_flight(spring: bool) {
             curve,
             &destination_samples,
         ))
-    });
-    laid.tick();
+    };
+    t.pump_for(Duration::ZERO);
     let mut elapsed = Duration::ZERO;
     for millis in checkpoints {
         let at = Duration::from_millis(millis);
-        laid.pump_for(at.checked_sub(elapsed).expect("increasing checkpoints"));
+        t.pump_for(at.checked_sub(elapsed).expect("increasing checkpoints"));
         elapsed = at;
         assert_hero_paint(
-            &laid,
+            &mut t,
             Color::BLUE,
             independent_eased_rect(source, destination, expected_progress(elapsed)),
         );
@@ -398,14 +347,14 @@ fn authored_easing_flight(spring: bool) {
             "the painted spring actually overshot"
         );
     }
-    assert!(laid.enter_owner_scope(|| navigator.pop()));
-    laid.tick();
+    assert!(navigator.pop());
+    t.pump_for(Duration::ZERO);
     for millis in checkpoints[..2].iter().rev() {
         let at = Duration::from_millis(*millis);
-        laid.pump_for(elapsed.checked_sub(at).expect("decreasing checkpoints"));
+        t.pump_for(elapsed.checked_sub(at).expect("decreasing checkpoints"));
         elapsed = at;
         assert_hero_paint(
-            &laid,
+            &mut t,
             Color::BLUE,
             independent_eased_rect(source, destination, expected_progress(elapsed)),
         );
@@ -415,16 +364,20 @@ fn authored_easing_flight(spring: bool) {
         0,
         "airborne reversal keeps the selected easing"
     );
-    laid.pump_for(elapsed);
-    assert_eq!(painted_hero_bounds(&laid, Color::BLUE), []);
-    assert_hero_paint(&laid, Color::RED, source);
+    t.pump_for(elapsed);
+    assert_eq!(painted_hero_bounds(&mut t, Color::BLUE), []);
+    assert_hero_paint(&mut t, Color::RED, source);
     assert_eq!(navigator.route_ids().len(), 1);
-    laid.pump_widget(SizedBox::shrink());
-    assert!(vsync.is_empty(), "unmount withdraws the route's owners");
+    t.replace_root(SizedBox::shrink());
+    assert!(
+        t.platform().vsync().is_empty(),
+        "unmount withdraws the route's owners"
+    );
     let samples = (source_samples.get(), destination_samples.get());
-    laid.pump_for(Duration::from_millis(100));
+    t.pump_for(Duration::from_millis(100));
     assert_eq!((source_samples.get(), destination_samples.get()), samples);
-    assert_eq!(painted_hero_bounds(&laid, Color::BLUE), []);
+    assert_eq!(painted_hero_bounds(&mut t, Color::BLUE), []);
+    t.finish();
 }
 
 #[test]
