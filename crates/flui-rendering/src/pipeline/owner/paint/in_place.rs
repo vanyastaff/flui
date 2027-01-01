@@ -4,7 +4,7 @@
 //! A mark for paint names a render object, and the queue names the boundary it is drawn in. A
 //! walk of the boundary comes to each child on the way to the marked one and copies what it left,
 //! so one dot that changed its colour costs what stands beside it. Here only the innermost
-//! [`Stretch`](super::stretches::Stretch) that holds the changed render object is walked, at the
+//! [`Stretch`] that holds the changed render object is walked, at the
 //! spot it was last painted at, into a content of its own. Where that holds entry for entry what
 //! the stretch held, but for its chunks, the boundary's content is published again with those
 //! chunks replaced and everything else shared.
