@@ -387,11 +387,8 @@ fn a_frame_of_ten_thousand_distinct_paths_reports_what_it_held_past_the_budget()
 ///
 /// ```diff
 /// src/painter/chunk_scope.rs
-///      ) -> ChunkStart {
-///          use crate::record::cache::{
-///              Admission, AmbientKey, CachePolicy, CaptureWindow, Kept, RasterKey,
-///          };
-/// +        self.hold_budget();
+/// +self.hold_budget();
+///  let kept = match self.recording_cache.kept(&key, shown, origin) {
 /// ```
 #[test]
 fn a_replayed_chunk_holds_no_budget() {
