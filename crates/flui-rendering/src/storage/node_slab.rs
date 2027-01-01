@@ -349,6 +349,15 @@ impl NodeSlab {
         })
     }
 
+    pub(super) fn values_mut(&mut self) -> impl Iterator<Item = &mut RenderNode> + '_ {
+        self.slots
+            .iter_mut()
+            .filter_map(|slot| match slot.state.get_mut() {
+                SlotState::Occupied(node) => Some(node),
+                SlotState::Vacant { .. } | SlotState::Retired => None,
+            })
+    }
+
     /// The occupant's parent as the slot header holds it, or `None` for a stale id.
     pub(super) fn parent(&self, id: RenderId) -> Option<RenderId> {
         self.resolve(id)?.parent.get()

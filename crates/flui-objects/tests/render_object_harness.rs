@@ -2196,9 +2196,12 @@ fn harness_texture_fills_its_box_and_repaints_on_another_texture() {
     use flui_painting::paint::{FilterQuality, TextureId};
 
     let id = TextureId::new(7);
-    let run = RenderTester::mount(box_node(RenderTexture::new(id, FilterQuality::Low)))
-        .with_constraints(loose(120.0))
-        .run_frame();
+    let run = RenderTester::mount(box_node(Mounted::new(RenderTexture::new(
+        id,
+        FilterQuality::Low,
+    ))))
+    .with_constraints(loose(120.0))
+    .run_frame();
     assert_eq!(run.box_geometry(run.root()), Size::new(120.0, 120.0));
     assert!(
         run.draw_list()
@@ -2209,21 +2212,27 @@ fn harness_texture_fills_its_box_and_repaints_on_another_texture() {
     );
     assert!(run.hit(60.0, 60.0).contains(&run.root()));
 
-    let unbounded = RenderTester::mount(box_node(RenderTexture::new(id, FilterQuality::Low)))
-        .with_constraints(BoxConstraints::new(10.0, f64::INFINITY, 20.0, 30.0))
-        .run_layout();
+    let unbounded = RenderTester::mount(box_node(Mounted::new(RenderTexture::new(
+        id,
+        FilterQuality::Low,
+    ))))
+    .with_constraints(BoxConstraints::new(10.0, f64::INFINITY, 20.0, 30.0))
+    .run_layout();
     assert_eq!(
         unbounded.box_geometry(unbounded.root()),
         Size::new(10.0, 30.0)
     );
 
-    let mut texture = RenderTexture::new(id, FilterQuality::Low);
+    let mut texture = Mounted::new(RenderTexture::new(id, FilterQuality::Low));
     assert_eq!(
-        texture.set_texture(id),
+        texture.update(&mut RenderTexture::new(id, FilterQuality::Low)),
         flui_rendering::RenderUpdateImpact::NONE
     );
     assert_eq!(
-        texture.set_texture(TextureId::new(8)),
+        texture.update(&mut RenderTexture::new(
+            TextureId::new(8),
+            FilterQuality::Low
+        )),
         flui_rendering::RenderUpdateImpact::PAINT
     );
 }

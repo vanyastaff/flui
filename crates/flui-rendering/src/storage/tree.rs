@@ -869,6 +869,13 @@ impl RenderTree {
     pub fn iter(&self) -> impl Iterator<Item = (RenderId, &RenderNode)> + '_ {
         self.nodes.iter()
     }
+
+    /// Drops empty layout-cache allocations across all live nodes.
+    pub(crate) fn release_empty_layout_caches(&mut self) {
+        for node in self.nodes.values_mut() {
+            node.release_empty_layout_cache();
+        }
+    }
 }
 
 // RenderTree is deliberately `!Send + !Sync`.

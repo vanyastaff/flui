@@ -480,10 +480,10 @@ fn textured(ids: [u64; 3]) -> TreeNode {
             box_node(Mounted::new(RenderConstrainedBox::new(
                 BoxConstraints::tight(Size::new(8.0, 8.0)),
             )))
-            .child(box_node(RenderTexture::new(
+            .child(box_node(Mounted::new(RenderTexture::new(
                 TextureId::new(id),
                 FilterQuality::None,
-            ))),
+            )))),
         )
     })
 }
