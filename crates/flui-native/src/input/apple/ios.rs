@@ -478,44 +478,6 @@ impl TouchInputState {
         if contact == PENCIL && matches!(phase, TouchPhase::Up | TouchPhase::Cancel) {
             self.pencil_touch = None;
         }
-        // An indirect press carries the full `UIEvent.buttonMask` (iOS 13.4+);
-        // a finger or a Pencil is the primary button.
-        let (pressed, reported_buttons) = if contact == CURSOR {
-            let mask = event.map_or(0, |event| event.buttonMask().0);
-            let live = crate::input::apple::indirect::buttons(mask);
-            match phase {
-                TouchPhase::Down => {
-                    let button = crate::input::apple::indirect::button(mask);
-                    let buttons = if live.is_empty() {
-                        PointerButtons::only(button)
-                    } else {
-                        live
-                    };
-                    self.cursor_buttons = buttons;
-                    (button, Some(buttons))
-                }
-                TouchPhase::Move => {
-                    if !live.is_empty() {
-                        self.cursor_buttons = live;
-                    }
-                    (PointerButton::PRIMARY, Some(self.cursor_buttons))
-                }
-                TouchPhase::Up | TouchPhase::Cancel => {
-                    let prev = self.cursor_buttons;
-                    let released = prev.iter().next().unwrap_or(PointerButton::PRIMARY);
-                    self.cursor_buttons = PointerButtons::NONE;
-                    (released, Some(PointerButtons::NONE))
-                }
-            }
-        } else {
-            (PointerButton::PRIMARY, None)
-        };
-        let action = match phase {
-            TouchPhase::Down => ReadingAction::Press(pressed),
-            TouchPhase::Move => ReadingAction::Move,
-            TouchPhase::Up => ReadingAction::Release(pressed),
-            TouchPhase::Cancel => ReadingAction::Cancel(NativeCancel::Platform),
-        };
         let view = touch.view();
         let has_force = matches!(kind, PointerKind::Pen { .. })
             || view.as_ref().is_some_and(|view| {
@@ -524,15 +486,171 @@ impl TouchInputState {
         let modifiers = event.map_or(Modifiers::NONE, |event| {
             modifiers_of_flags(event.modifierFlags())
         });
-        let read = |sample: &UITouch, action| {
+        let read_with_buttons = |sample: &UITouch, action, buttons: Option<PointerButtons>| {
             let mut reading =
                 touch_reading(sample, contact, kind, action, view.as_deref(), has_force)
                     .with_modifiers(modifiers);
-            if let Some(buttons) = reported_buttons {
+            if let Some(buttons) = buttons {
                 reading = reading.with_buttons(buttons);
             }
             reading
         };
+        if contact == CURSOR {
+            let mask = event.map_or(0, |event| event.buttonMask().0);
+            let live = crate::input::apple::indirect::buttons(mask);
+            let mut events = Vec::new();
+            match phase {
+                TouchPhase::Cancel => {
+                    self.cursor_buttons = PointerButtons::NONE;
+                    events.extend(self.assemble(&read_with_buttons(
+                        touch,
+                        ReadingAction::Cancel(NativeCancel::Platform),
+                        Some(PointerButtons::NONE),
+                    )));
+                }
+                TouchPhase::Down => {
+                    let target = if live.is_empty() {
+                        self.cursor_buttons
+                            .with(crate::input::apple::indirect::button(mask))
+                    } else {
+                        live
+                    };
+                    let (added, removed) =
+                        crate::input::apple::indirect::diff_buttons(self.cursor_buttons, target);
+                    if added.is_empty() && removed.is_empty() {
+                        let fallback = crate::input::apple::indirect::button(mask);
+                        self.cursor_buttons = self.cursor_buttons.with(fallback);
+                        events.extend(self.assemble(&read_with_buttons(
+                            touch,
+                            ReadingAction::Press(fallback),
+                            Some(self.cursor_buttons),
+                        )));
+                    } else {
+                        for btn in added {
+                            self.cursor_buttons = self.cursor_buttons.with(btn);
+                            events.extend(self.assemble(&read_with_buttons(
+                                touch,
+                                ReadingAction::Press(btn),
+                                Some(self.cursor_buttons),
+                            )));
+                        }
+                        for btn in removed {
+                            self.cursor_buttons = self.cursor_buttons.without(btn);
+                            events.extend(self.assemble(&read_with_buttons(
+                                touch,
+                                ReadingAction::Release(btn),
+                                Some(self.cursor_buttons),
+                            )));
+                        }
+                    }
+                }
+                TouchPhase::Move => {
+                    if !live.is_empty() && live != self.cursor_buttons {
+                        let (added, removed) =
+                            crate::input::apple::indirect::diff_buttons(self.cursor_buttons, live);
+                        for btn in added {
+                            self.cursor_buttons = self.cursor_buttons.with(btn);
+                            events.extend(self.assemble(&read_with_buttons(
+                                touch,
+                                ReadingAction::Press(btn),
+                                Some(self.cursor_buttons),
+                            )));
+                        }
+                        for btn in removed {
+                            self.cursor_buttons = self.cursor_buttons.without(btn);
+                            events.extend(self.assemble(&read_with_buttons(
+                                touch,
+                                ReadingAction::Release(btn),
+                                Some(self.cursor_buttons),
+                            )));
+                        }
+                    }
+                    let reading =
+                        read_with_buttons(touch, ReadingAction::Move, Some(self.cursor_buttons));
+                    if let Some(event) = event {
+                        let coalesced = event
+                            .coalescedTouchesForTouch(touch)
+                            .map_or_default(|samples| samples.to_vec());
+                        let predicted = event
+                            .predictedTouchesForTouch(touch)
+                            .map_or_default(|samples| samples.to_vec());
+                        events.extend(crate::input::apple::samples::assemble_move(
+                            &mut self.contacts,
+                            &mut self.batch,
+                            &reading,
+                            coalesced.iter().map(|sample| {
+                                read_with_buttons(
+                                    sample,
+                                    ReadingAction::Move,
+                                    Some(self.cursor_buttons),
+                                )
+                            }),
+                            predicted.iter().map(|sample| {
+                                read_with_buttons(
+                                    sample,
+                                    ReadingAction::Move,
+                                    Some(self.cursor_buttons),
+                                )
+                            }),
+                        ));
+                    } else {
+                        events.extend(self.assemble(&reading));
+                    }
+                }
+                TouchPhase::Up => {
+                    // If UIKit still reports the releasing button in `buttonMask`,
+                    // release all held buttons on the ending touch.
+                    let target = if live == self.cursor_buttons {
+                        PointerButtons::NONE
+                    } else {
+                        live
+                    };
+                    let (_, removed) =
+                        crate::input::apple::indirect::diff_buttons(self.cursor_buttons, target);
+                    if removed.is_empty() {
+                        self.cursor_buttons = PointerButtons::NONE;
+                        events.extend(self.assemble(&read_with_buttons(
+                            touch,
+                            ReadingAction::Release(PointerButton::PRIMARY),
+                            Some(PointerButtons::NONE),
+                        )));
+                    } else {
+                        for btn in removed {
+                            self.cursor_buttons = self.cursor_buttons.without(btn);
+                            events.extend(self.assemble(&read_with_buttons(
+                                touch,
+                                ReadingAction::Release(btn),
+                                Some(self.cursor_buttons),
+                            )));
+                        }
+                    }
+                }
+            }
+            if matches!(phase, TouchPhase::Up | TouchPhase::Cancel)
+                && self.cursor_buttons.is_empty()
+                && let Some(view) = &view
+            {
+                let (at, size) = (touch.locationInView(Some(view)), view.bounds().size);
+                if crate::input::apple::indirect::is_outside(
+                    (at.x, at.y),
+                    (size.width, size.height),
+                ) {
+                    events.extend(self.assemble(&read_with_buttons(
+                        touch,
+                        ReadingAction::Leave,
+                        None,
+                    )));
+                }
+            }
+            return events;
+        }
+        let action = match phase {
+            TouchPhase::Down => ReadingAction::Press(PointerButton::PRIMARY),
+            TouchPhase::Move => ReadingAction::Move,
+            TouchPhase::Up => ReadingAction::Release(PointerButton::PRIMARY),
+            TouchPhase::Cancel => ReadingAction::Cancel(NativeCancel::Platform),
+        };
+        let read = |sample: &UITouch, action| read_with_buttons(sample, action, None);
         let reading = read(touch, action);
         // A move carries the samples UIKit coalesced into it (a Pencil
         // reports at 240 Hz, the display takes fewer) and the ones it
@@ -557,19 +675,7 @@ impl TouchInputState {
             )
             .into_vec();
         }
-        let mut events = self.assemble(&reading);
-        // UIKit ends the cursor's hover as a button goes down, and begins it
-        // again only over the view: a button let go elsewhere leaves none.
-        if contact == CURSOR
-            && matches!(phase, TouchPhase::Up | TouchPhase::Cancel)
-            && let Some(view) = &view
-        {
-            let (at, size) = (touch.locationInView(Some(view)), view.bounds().size);
-            if crate::input::apple::indirect::is_outside((at.x, at.y), (size.width, size.height)) {
-                events.extend(self.assemble(&read(touch, ReadingAction::Leave)));
-            }
-        }
-        events
+        self.assemble(&reading)
     }
 
     fn assemble(&mut self, reading: &NativeReading) -> Vec<PlatformInput> {

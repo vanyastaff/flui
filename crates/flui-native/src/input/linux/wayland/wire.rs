@@ -1393,7 +1393,8 @@ impl SeatAssembly {
                     reason = "16-bit tablet distance normalized to [0, 1]"
                 )]
                 {
-                    state.sensors.hover_distance = Some((f64::from(distance) / 65_535.0) as f32);
+                    state.sensors.hover_distance =
+                        Some((f64::from(distance.min(65_535)) / 65_535.0) as f32);
                 }
                 frame.moved = true;
             }
@@ -1449,7 +1450,7 @@ impl SeatAssembly {
                 .on(surface)
                 .from_device(device)
                 .with_modifiers(self.modifiers_of(device))
-                .with_sensors(sensors)
+                .with_sensors(sensors.normalize_driver_readings())
         };
         // Each press with the serial it was reported by.
         let mut readings: SmallVec<[(NativeReading, Option<u32>); 6]> = SmallVec::new();

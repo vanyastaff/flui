@@ -614,6 +614,9 @@ pub(crate) mod motion {
         pub source: u32,
         /// One bit per axis id.
         pub axes: u64,
+        /// `(min, max)` motion range bits of `AXIS_DISTANCE` when reported by
+        /// the device. Stored as IEEE-754 bits so `DeviceCapabilities` keeps `Eq`.
+        distance_range_bits: Option<(u32, u32)>,
     }
 
     impl DeviceCapabilities {
@@ -626,6 +629,24 @@ pub(crate) mod motion {
                     .into_iter()
                     .filter(|axis| *axis < 64)
                     .fold(0, |bits, axis| bits | (1_u64 << axis)),
+                distance_range_bits: None,
+            }
+        }
+
+        /// Record the `(min, max)` motion range of `AXIS_DISTANCE` so raw
+        /// hover distances normalize to `[0, 1]`.
+        #[must_use]
+        pub const fn with_distance_range(mut self, min: f32, max: f32) -> Self {
+            self.distance_range_bits = Some((min.to_bits(), max.to_bits()));
+            self
+        }
+
+        /// The `(min, max)` motion range of `AXIS_DISTANCE`, if recorded.
+        #[must_use]
+        pub const fn distance_range(self) -> Option<(f32, f32)> {
+            match self.distance_range_bits {
+                Some((min, max)) => Some((f32::from_bits(min), f32::from_bits(max))),
+                None => None,
             }
         }
 
@@ -1624,8 +1645,11 @@ pub(crate) mod motion {
                     .then(|| f64::from(axes.orientation)),
             );
             if capabilities.has(axis::DISTANCE) {
-                let distance = axes.distance;
-                sensors.hover_distance = distance.is_finite().then(|| distance.clamp(0.0, 1.0));
+                let (min, max) = capabilities.distance_range().unwrap_or((0.0, 1.0));
+                let span = max - min;
+                sensors.hover_distance =
+                    (span.is_finite() && span > 0.0 && axes.distance.is_finite())
+                        .then(|| ((axes.distance - min) / span).clamp(0.0, 1.0));
             }
         }
         sensors
@@ -1934,6 +1958,7 @@ fn motion_device(
                 });
             }
             let mut reported = Vec::with_capacity(axis::SENSORS.len());
+            let mut distance_range = None;
             for axis in axis::SENSORS {
                 let range = device.get_motion_range(
                     env,
@@ -1942,11 +1967,20 @@ fn motion_device(
                 )?;
                 if !range.is_null() {
                     reported.push(axis);
+                    if axis == axis::DISTANCE {
+                        let min = range.get_min(env)?;
+                        let max = range.get_max(env)?;
+                        distance_range = Some((min, max));
+                    }
                 }
+            }
+            let mut capabilities = DeviceCapabilities::new(source, reported);
+            if let Some((min, max)) = distance_range {
+                capabilities = capabilities.with_distance_range(min, max);
             }
             Ok(DeviceReading::Present {
                 cached: CachedDevice {
-                    capabilities: DeviceCapabilities::new(source, reported),
+                    capabilities,
                     object: Arc::new(
                         env.new_global_ref(AsRef::<jni::objects::JObject<'_>>::as_ref(&device))?,
                     ),

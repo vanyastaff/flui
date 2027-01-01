@@ -95,6 +95,35 @@ pub(crate) fn buttons(mask: isize) -> flui_platform::input::pointer::PointerButt
     held
 }
 
+/// Compute the exact buttons added and removed between `held` and `live`
+/// in deterministic order so `ContactRegistry` receives matching `Press` and
+/// `Release` transitions for chorded indirect mouse buttons.
+pub(crate) fn diff_buttons(
+    held: flui_platform::input::pointer::PointerButtons,
+    live: flui_platform::input::pointer::PointerButtons,
+) -> (
+    smallvec::SmallVec<[flui_platform::input::pointer::PointerButton; 3]>,
+    smallvec::SmallVec<[flui_platform::input::pointer::PointerButton; 3]>,
+) {
+    use flui_platform::input::pointer::PointerButton;
+    let mut added = smallvec::SmallVec::new();
+    let mut removed = smallvec::SmallVec::new();
+    for button in [
+        PointerButton::PRIMARY,
+        PointerButton::SECONDARY,
+        PointerButton::AUXILIARY,
+    ] {
+        let was = held.contains(button);
+        let now = live.contains(button);
+        if now && !was {
+            added.push(button);
+        } else if was && !now {
+            removed.push(button);
+        }
+    }
+    (added, removed)
+}
+
 /// Whether `point` is off a view of `size`, whose origin is its corner: the
 /// cursor is over something else, or past the window's edge.
 pub(crate) fn is_outside((x, y): (f64, f64), (width, height): (f64, f64)) -> bool {
@@ -168,6 +197,22 @@ mod tests {
         assert!(chord.contains(PointerButton::PRIMARY));
         assert!(chord.contains(PointerButton::SECONDARY));
         assert!(!chord.contains(PointerButton::AUXILIARY));
+
+        // Chorded transition diff: primary down -> secondary added -> primary
+        // released while secondary stays held -> secondary released.
+        use flui_platform::input::pointer::PointerButtons;
+        let (added, removed) = super::diff_buttons(PointerButtons::NONE, super::buttons(0b01));
+        assert_eq!(added.as_slice(), &[PointerButton::PRIMARY]);
+        assert!(removed.is_empty());
+        let (added, removed) = super::diff_buttons(super::buttons(0b01), super::buttons(0b11));
+        assert_eq!(added.as_slice(), &[PointerButton::SECONDARY]);
+        assert!(removed.is_empty());
+        let (added, removed) = super::diff_buttons(super::buttons(0b11), super::buttons(0b10));
+        assert!(added.is_empty());
+        assert_eq!(removed.as_slice(), &[PointerButton::PRIMARY]);
+        let (added, removed) = super::diff_buttons(super::buttons(0b10), PointerButtons::NONE);
+        assert!(added.is_empty());
+        assert_eq!(removed.as_slice(), &[PointerButton::SECONDARY]);
         assert_eq!(
             button(0b11),
             PointerButton::PRIMARY,

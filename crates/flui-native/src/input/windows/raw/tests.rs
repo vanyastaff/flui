@@ -403,7 +403,7 @@ mod native_pointer_contracts {
         assert_eq!(absent.sample.contact_size, None);
     }
 
-    fn invalid_native_sensor_is_refused() {
+    fn driver_sensor_overshoot_clamps_and_hover_pen_flags_decode() {
         // Digitizer calibration overshoot (e.g. 1025/1024) is clamped by
         // `RawSensors::normalize_driver_readings` instead of cancelling contact.
         let (_, clamped) = sampled(pen(POINTER_PEN_INFO {
@@ -707,7 +707,7 @@ mod native_pointer_contracts {
             native_pen_masks_preserve_sensor_presence,
             native_pen_position_keeps_himetric_precision,
             native_touch_contact_and_pressure_are_measured,
-            invalid_native_sensor_is_refused,
+            driver_sensor_overshoot_clamps_and_hover_pen_flags_decode,
             native_terminal_identity_survives_callback_readmission,
             enter_after_native_down_is_not_another_button_press,
             native_enter_before_down_preserves_first_contact_admission,

@@ -105,7 +105,8 @@ struct LabelAtoms {
     tilt_y: xproto::Atom,
     distance: xproto::Atom,
     wheel: xproto::Atom,
-    rotation: xproto::Atom,
+    rotary_z: xproto::Atom,
+    abs_z: xproto::Atom,
     touch_major: xproto::Atom,
     touch_minor: xproto::Atom,
 }
@@ -124,7 +125,7 @@ impl LabelAtoms {
             AxisLabel::Distance
         } else if atom == self.wheel {
             AxisLabel::Wheel
-        } else if atom == self.rotation {
+        } else if atom == self.rotary_z || atom == self.abs_z {
             AxisLabel::Rotation
         } else if atom == self.touch_major {
             AxisLabel::TouchMajor
@@ -482,7 +483,8 @@ impl X11Input {
             tilt_y: atom(b"Abs Tilt Y"),
             distance: atom(b"Abs Distance"),
             wheel: atom(b"Abs Wheel"),
-            rotation: atom(b"Abs Rotation"),
+            rotary_z: atom(b"Abs Rotary Z"),
+            abs_z: atom(b"Abs Z"),
             touch_major: atom(b"Abs MT Touch Major"),
             touch_minor: atom(b"Abs MT Touch Minor"),
         };
