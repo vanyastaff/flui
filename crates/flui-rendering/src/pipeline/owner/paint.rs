@@ -1740,7 +1740,7 @@ struct PaintSite {
     placed_as_before: bool,
     /// What the clips open around the node leave visible (ADR-0490).
     cull: Cull,
-    /// Which track of [`ComposerScratch::scrolls`] moves the space, counted from one.
+    /// Which track of `ComposerScratch::scrolls` moves the space, counted from one.
     scrolled: Option<NonZeroUsize>,
     /// Where the stretch the node is painted in begins.
     around: Around,
