@@ -126,15 +126,21 @@ impl<'frame> LayerDispatcher<'frame> {
     where
         F: FnOnce(&mut FramePainter),
     {
-        if transform.is_identity() {
+        if let Some(active) = &self.active_transform
+            && std::ptr::eq(active.source, transform)
+        {
+            draw_fn(self.painter);
+            return;
+        }
+
+        if flui_painting::DisplayList::is_identity_transform(transform) {
             self.flush_active_transform();
             draw_fn(self.painter);
             return;
         }
 
         if let Some(active) = &self.active_transform
-            && (std::ptr::eq(active.source, transform)
-                || self.same_value(&active.matrix, transform))
+            && self.same_value(&active.matrix, transform)
         {
             draw_fn(self.painter);
             return;

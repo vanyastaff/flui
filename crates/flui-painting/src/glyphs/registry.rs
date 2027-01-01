@@ -29,8 +29,19 @@ pub struct RunKey {
 impl RunKey {
     /// Whether the face draws colour glyphs from vectors, which place their
     /// paint at the key's subpixel offset: a bitmap strike does not.
-    pub(crate) const fn has_vector_color(self) -> bool {
+    #[inline]
+    #[must_use]
+    pub const fn has_vector_color(self) -> bool {
         self.has_colr || self.has_svg
+    }
+
+    /// Whether this run's face carries any colour glyph table (`COLR`, `SVG `, or bitmaps).
+    ///
+    /// When `false`, no glyph in the run is a colour glyph.
+    #[inline]
+    #[must_use]
+    pub const fn has_color(self) -> bool {
+        self.has_colr || self.has_svg || self.has_bitmaps
     }
 
     /// The registered face key for this run.
@@ -284,14 +295,23 @@ impl FontRegistry {
     pub fn prepare_run(&mut self, run: &ShapedRun<'_>) -> Result<RunKey, RegisterFaceError> {
         let face = run.face();
         let key = face.key();
-        if !self.contains_face(key) {
-            self.register_face(key, face.blob().bytes().clone())?;
-        }
         let key = self.first_of(key);
-        let (has_colr, has_svg, has_bitmaps) =
-            self.faces.get(&key).map_or((false, false, false), |f| {
-                (f.has_colr(), f.has_svg(), f.has_bitmaps())
-            });
+        let (key, has_colr, has_svg, has_bitmaps) = if let Some(registered) = self.faces.get(&key) {
+            (
+                key,
+                registered.has_colr(),
+                registered.has_svg(),
+                registered.has_bitmaps(),
+            )
+        } else {
+            self.register_face(key, face.blob().bytes().clone())?;
+            let key = self.first_of(key);
+            let (has_colr, has_svg, has_bitmaps) =
+                self.faces.get(&key).map_or((false, false, false), |f| {
+                    (f.has_colr(), f.has_svg(), f.has_bitmaps())
+                });
+            (key, has_colr, has_svg, has_bitmaps)
+        };
         Ok(RunKey {
             face: key,
             variation: self.intern_variation(run.coords()),

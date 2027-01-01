@@ -937,7 +937,6 @@ impl TextureCache {
         key: TextureKey,
         ledger: Option<&mut crate::resources::memory::MemoryLedger>,
     ) -> Result<&'a CachedTexture, TextureLoadError> {
-        let image = &key.image.clone_handle();
         let entry = match key.entry(self.features, self.max_side) {
             Cow::Owned(entry) => Some(entry),
             Cow::Borrowed(_) => None,
@@ -954,6 +953,7 @@ impl TextureCache {
             entry.record_use(self.now);
             return Ok(entry);
         }
+        let image = &key.image.clone_handle();
 
         match image.content() {
             // A `KTX2` image carries no range (`Image::try_with_range` refuses
