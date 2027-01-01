@@ -648,7 +648,11 @@ impl ThreePointCubic {
 }
 
 impl Curve for ThreePointCubic {
-    builtin_value!(ThreePointCubic(self));
+    fn builtin(&self) -> Option<super::BuiltinCurve> {
+        Some(super::BuiltinCurve::new(super::Builtin::ThreePointCubic(
+            Box::new(*self),
+        )))
+    }
 
     fn slope(&self, t: f64) -> f64 {
         if let Some(settled) = settled_slope(t) {

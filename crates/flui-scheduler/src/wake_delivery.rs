@@ -1,7 +1,6 @@
 //! Durable delivery of coalesced frame demand without holding a lock over a hook.
 
 use flui_foundation::sync::CrossThreadMutex;
-use rustc_hash::FxHashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::thread::ThreadId;
@@ -11,8 +10,11 @@ use flui_foundation::panic::FirstPanic;
 #[derive(Default)]
 struct State {
     pending: bool,
-    token: Option<Arc<()>>,
-    active: FxHashMap<ThreadId, bool>,
+    /// Monotonic delivery generation replacing heap-allocated `Arc<()>` tokens.
+    token: u64,
+    /// Active deliveries per thread (typically 1-2 entries; reuses capacity
+    /// across frames without hashing or per-frame allocations).
+    active: Vec<(ThreadId, bool)>,
     failure_signal: Option<Weak<FailureSignal>>,
 }
 
@@ -66,7 +68,7 @@ impl WakeDelivery {
             if fresh() {
                 state.pending = true;
                 if !state.active.is_empty() {
-                    state.token = Some(Arc::new(()));
+                    state.token = state.token.wrapping_add(1);
                 }
             }
             if !state.pending {
@@ -78,13 +80,13 @@ impl WakeDelivery {
             let Some(hook) = read_hook() else {
                 return;
             };
-            if let Some(reentered) = state.active.get_mut(&thread) {
+            if let Some((_, reentered)) = state.active.iter_mut().find(|(id, _)| *id == thread) {
                 *reentered = true;
                 drop(state);
                 return;
             }
-            let token = Arc::clone(state.token.get_or_insert_with(|| Arc::new(())));
-            state.active.insert(thread, false);
+            let token = state.token;
+            state.active.push((thread, false));
             let failure_signal = state.failure_signal.as_ref().and_then(Weak::upgrade);
             (token, hook, failure_signal)
         };
@@ -106,39 +108,25 @@ impl WakeDelivery {
             }
             let compensation = {
                 let mut state = self.state.lock();
-                if succeeded
-                    && state
-                        .token
-                        .as_ref()
-                        .is_some_and(|current| Arc::ptr_eq(current, &token))
-                {
+                if succeeded && state.token == token {
                     state.pending = false;
                 }
-                let reentered = state
+                let pos = state
                     .active
-                    .get_mut(&thread)
+                    .iter()
+                    .position(|(id, _)| *id == thread)
                     .expect("BUG: active delivery owns its thread entry");
-                let retry = *reentered && compensation_hook.is_none();
-                *reentered = false;
+                let retry = state.active[pos].1 && compensation_hook.is_none();
+                state.active[pos].1 = false;
                 let next = if retry && state.pending {
                     // Hook installation is itself a retry opportunity. Select
                     // its current callback rather than repeat a displaced one.
-                    read_hook().map(|hook| {
-                        (
-                            Arc::clone(
-                                state
-                                    .token
-                                    .as_ref()
-                                    .expect("BUG: active delivery has a receipt"),
-                            ),
-                            hook,
-                        )
-                    })
+                    read_hook().map(|hook| (state.token, hook))
                 } else {
                     None
                 };
                 if next.is_none() {
-                    state.active.remove(&thread);
+                    state.active.swap_remove(pos);
                 }
                 next
             };
