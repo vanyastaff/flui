@@ -96,7 +96,10 @@ fn a_parents_layout_event_spans_its_childrens() {
     let mut run = mounted();
     let track = track(&mut run);
     let leaf = run.id("leaf");
-    run.update::<Leaf>(leaf, |_| {});
+    // The layout of a leaf whose size stays ends at it: each asks for its own.
+    for id in [run.root(), run.id("inner"), leaf] {
+        run.owner_mut().mark_needs_layout(id);
+    }
     run.pump();
 
     let layouts = segment(&track, WorkKind::Layout);

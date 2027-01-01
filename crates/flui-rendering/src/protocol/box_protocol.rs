@@ -305,6 +305,8 @@ pub(crate) struct ErasedChildState {
     /// Whether the parent shows this child, which paint, hit testing and semantics read as the
     /// child's placed generation beside the parent's own (`RenderState::was_placed_by`).
     pub(crate) standing: ChildStanding,
+    /// Whether this pass laid the child out more than once (`RenderFlags::SIZED_AGAIN`).
+    pub(crate) is_sized_again: bool,
     /// Parent data, created on demand by the typed bridge.
     pub(crate) parent_data: Option<Box<dyn ParentData>>,
 }
@@ -322,6 +324,7 @@ impl ErasedChildState {
             size: None,
             offset: Offset::ZERO,
             standing: ChildStanding::Unmentioned,
+            is_sized_again: false,
             parent_data: None,
         }
     }
@@ -384,6 +387,7 @@ impl ErasedLayoutContext<BoxProtocol> for DriverBoxLayoutContext<'_> {
         let size = (self.layout_child)(child_id, constraints)?;
         if let Some(slot) = self.children.get_mut(index) {
             slot.standing = ChildStanding::Shown;
+            slot.is_sized_again |= slot.size.is_some();
             slot.size = Some(size);
         }
         Ok(size)

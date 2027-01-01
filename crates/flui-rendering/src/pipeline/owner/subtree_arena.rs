@@ -120,6 +120,9 @@ trait WalkedChild {
     fn offset(&self) -> Offset;
     fn standing(&self) -> ChildStanding;
 
+    /// Whether this pass laid the child out more than once.
+    fn is_sized_again(&self) -> bool;
+
     /// What the parent decided about the transform the child is placed under. Only a sliver
     /// places a child under one.
     fn transform(&self) -> StagedTransform {
@@ -143,6 +146,10 @@ impl WalkedChild for crate::protocol::ErasedChildState {
     fn standing(&self) -> ChildStanding {
         self.standing
     }
+
+    fn is_sized_again(&self) -> bool {
+        self.is_sized_again
+    }
 }
 
 impl WalkedChild for crate::protocol::ErasedSliverChildState {
@@ -160,6 +167,10 @@ impl WalkedChild for crate::protocol::ErasedSliverChildState {
 
     fn standing(&self) -> ChildStanding {
         self.standing
+    }
+
+    fn is_sized_again(&self) -> bool {
+        self.is_sized_again
     }
 
     fn transform(&self) -> StagedTransform {
@@ -274,6 +285,7 @@ impl<'a, 'tree, T: WalkedChild> LentChildren<'a, 'tree, T> {
             match state.standing() {
                 ChildStanding::Shown => {
                     node.set_placed_by(frame.id(), generation);
+                    node.record_sized_again(state.is_sized_again());
                     children_stay_in_size &= node.hit_test_stays_in_size();
                 }
                 ChildStanding::Unmentioned => children_stay_in_size = false,
@@ -876,6 +888,7 @@ fn line_below(
             return Ok(None);
         };
         let node = entered.node();
+        node.note_line_read();
         let Some(entry) = node.as_box() else {
             return Ok(None);
         };

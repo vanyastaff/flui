@@ -397,6 +397,51 @@ impl RenderNode {
         with_entry!(self, entry => entry.state().mark_needs_layout());
     }
 
+    /// Whether the last layout of this node committed and holds no stand-in, no failure to try again
+    /// and no builder still to be built: one a later layout may leave as it is.
+    pub(crate) fn holds_healthy_layout(&self) -> bool {
+        use crate::storage::flags::RenderFlags;
+        const IN_DOUBT: RenderFlags = RenderFlags::GEOMETRY_DEGRADED
+            .union(RenderFlags::LAYOUT_UNSETTLED)
+            .union(RenderFlags::LAYOUT_UNCOMMITTED)
+            .union(RenderFlags::LAYOUT_PROVISIONAL)
+            .union(RenderFlags::HOLDS_UNBUILT);
+        with_entry!(self, entry => {
+            let state = entry.state();
+            state.geometry().is_some()
+                && state.constraints().is_some()
+                && !state.flags().load().intersects(IN_DOUBT)
+        })
+    }
+
+    /// Whether a layout above may rest on more of this node than the size it holds
+    /// (`RenderFlags::LINE_READ`, `RenderFlags::SIZED_AGAIN`).
+    pub(crate) fn tells_parent_more_than_size(&self) -> bool {
+        use crate::storage::flags::RenderFlags;
+        with_entry!(self, entry => entry.state().flags().load().intersects(
+            RenderFlags::LINE_READ | RenderFlags::SIZED_AGAIN
+        ))
+    }
+
+    /// Records that a layout read a line through this node (`RenderFlags::LINE_READ`).
+    #[inline]
+    pub(crate) fn note_line_read(&self) {
+        use crate::storage::flags::RenderFlags;
+        with_entry!(self, entry => entry.state().flags().set(RenderFlags::LINE_READ));
+    }
+
+    /// Records whether the layout that commits laid this node out more than once
+    /// (`RenderFlags::SIZED_AGAIN`).
+    #[inline]
+    pub(crate) fn record_sized_again(&self, again: bool) {
+        use crate::storage::flags::RenderFlags;
+        with_entry!(self, entry => if again {
+            entry.state().flags().set(RenderFlags::SIZED_AGAIN);
+        } else {
+            entry.state().flags().remove(RenderFlags::SIZED_AGAIN);
+        });
+    }
+
     /// Clears this node's layout calculation cache (memoized intrinsics /
     /// dry layout / dry baselines), returning whether anything WAS cached.
     ///

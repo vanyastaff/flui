@@ -45,6 +45,23 @@ pub(super) struct ChangedPart {
     marked: RenderId,
 }
 
+impl ChangedPart {
+    /// Whether one paint serves both.
+    fn is_same_part(&self, other: &Self) -> bool {
+        self.child == other.child
+    }
+}
+
+/// What a paint of a part came to.
+enum PartPaint {
+    /// What changed is the chunks it added to the pass's `chunk_patches`.
+    Stands,
+    /// The same, but for how far it reaches or what the walks above it read of it.
+    ReachesElsewhere,
+    /// What it holds besides its chunks changed, or may have.
+    Differs,
+}
+
 /// What a paint of a part learned of it.
 #[derive(Debug)]
 pub(super) struct PaintedPart {
@@ -158,6 +175,9 @@ const PARTS_SHARE: usize = 8;
 /// one part, and the limit of the parts is asked once it is known which.
 const MARKS_A_PART: usize = 4;
 
+/// How many parts, each around the one before it, are tried for one change.
+const MOST_WIDENED: usize = 8;
+
 /// A part of as many entries is painted in place however little of the content is beside it. One of
 /// more entries than that and than half of the content is left to the walk of the boundary: it spares
 /// less than half of it, and costs a copy of the part where it does not take the place of the one
@@ -261,55 +281,121 @@ impl PipelineOwner {
         &self,
         composer: &mut FragmentComposer<'_, '_, '_>,
         published: Published<'_>,
-        parts: &[ChangedPart],
+        parts: &mut [ChangedPart],
         inputs: &PaintInputs<'_>,
     ) -> Option<Range<usize>> {
         // Asked of each before one is painted: what is not worth a try costs none.
-        let distinct = || parts.chunk_by(|one, two| one.child == two.child);
-        if !distinct().all(|same| {
+        if !parts.chunk_by(ChangedPart::is_same_part).all(|same| {
             (published.standing_part(&composer.work.reach.stretches, same[0].child)).is_some()
         }) {
             return None;
         }
         let chunks = composer.work.chunk_patches.len();
-        let mut end = 0;
-        let mut stand = true;
+        let mut start = 0;
         // One walk of a part serves each change in it.
-        for same in distinct() {
-            end += same.len();
-            stand = self
-                .paint_part(composer, published, &same[0], inputs)
-                .is_some();
-            if !stand {
-                break;
+        while let Some(part) = parts.get(start) {
+            let end = start + parts[start..].partition_point(|other| other.child == part.child);
+            if !self.paint_part_in_reach(composer, published, parts, start..end, inputs) {
+                composer.work.chunk_patches.truncate(chunks);
+                // Those after it stand as they were marked.
+                self.mark_parts_again(composer, &parts[..end]);
+                return None;
+            }
+            start = end;
+        }
+        for part in &*parts {
+            if let Some(drawn) = composer.work.drawn_parts.remove(&part.child) {
+                composer.discard_part(drawn);
+            }
+            self.clear_marks_over(part);
+        }
+        #[cfg(any(test, feature = "testing"))]
+        for _ in parts.chunk_by(ChangedPart::is_same_part) {
+            self.probes.part_painted_in_place();
+        }
+        Some(chunks..composer.work.chunk_patches.len())
+    }
+
+    /// Paints the part `same` of `parts` names, or, where that reaches elsewhere than it did, the
+    /// one around it, which may reach as far all the same: a text that grew in a row with a
+    /// background. Each takes over the one before it, so that only what lies between is painted
+    /// too. Says whether one stands for a walk of the boundary.
+    fn paint_part_in_reach(
+        &self,
+        composer: &mut FragmentComposer<'_, '_, '_>,
+        published: Published<'_>,
+        parts: &mut [ChangedPart],
+        same: Range<usize>,
+        inputs: &PaintInputs<'_>,
+    ) -> bool {
+        for _ in 0..MOST_WIDENED {
+            let chunks = composer.work.chunk_patches.len();
+            let part = parts[same.start];
+            match self.paint_part(composer, published, &part, inputs) {
+                PartPaint::Stands => return true,
+                PartPaint::Differs => return false,
+                PartPaint::ReachesElsewhere => {}
+            }
+            let Some(wider) = self.part_around(composer, published, &part) else {
+                return false;
+            };
+            let holds_another = (parts.iter().enumerate())
+                .any(|(at, other)| !same.contains(&at) && self.is_in(other.child, wider));
+            if holds_another {
+                return false;
+            }
+            composer.work.chunk_patches.truncate(chunks);
+            self.mark_parts_again(composer, &parts[same.clone()]);
+            for part in &mut parts[same.clone()] {
+                part.child = wider;
             }
         }
-        if stand {
-            for part in parts {
-                if let Some(drawn) = composer.work.drawn_parts.remove(&part.child) {
-                    composer.discard_part(drawn);
-                }
-                self.clear_marks_over(part);
+        false
+    }
+
+    /// The child whose stretch is the next one around that of `part`, if it is worth a paint.
+    fn part_around(
+        &self,
+        composer: &FragmentComposer<'_, '_, '_>,
+        published: Published<'_>,
+        part: &ChangedPart,
+    ) -> Option<RenderId> {
+        let stretches = &composer.work.reach.stretches;
+        let mut at = self.render_tree.parent(part.child)?;
+        while at != part.boundary {
+            if stretches.standing(at, published.painted_in).is_some() {
+                return published.standing_part(stretches, at).map(|_| at);
             }
-            #[cfg(any(test, feature = "testing"))]
-            for _ in distinct() {
-                self.probes.part_painted_in_place();
-            }
-            return Some(chunks..composer.work.chunk_patches.len());
+            at = self.render_tree.parent(at)?;
         }
-        composer.work.chunk_patches.truncate(chunks);
-        for part in &parts[..end] {
+        None
+    }
+
+    /// Whether `id` is `root` or below it.
+    fn is_in(&self, id: RenderId, root: RenderId) -> bool {
+        let mut at = Some(id);
+        while let Some(id) = at {
+            if id == root {
+                return true;
+            }
+            at = self.render_tree.parent(id);
+        }
+        false
+    }
+
+    /// [`Self::mark_part_again`] of each of `parts`, all painted, once it is noted which changes their
+    /// paints came to.
+    fn mark_parts_again(&self, composer: &mut FragmentComposer<'_, '_, '_>, parts: &[ChangedPart]) {
+        for part in parts {
             let is_reached = (self.render_tree.get(part.marked))
                 .is_none_or(|node| !node.owes_change_of_its_own());
             if let Some(drawn) = composer.work.drawn_parts.get_mut(&part.child) {
                 drawn.reached_every_change &= is_reached;
             }
         }
-        // Those after it stand as they were marked.
-        for part in &parts[..end] {
+        for part in parts {
             self.mark_part_again(composer, part);
         }
-        None
     }
 
     /// Takes the part of `child` that this pass painted for a patch that did not come to be into
@@ -440,17 +526,23 @@ impl PipelineOwner {
     }
 
     /// Paints `part` of the content `published` holds, and adds to the pass's `chunk_patches` each chunk
-    /// that is not the one before it. `None` where what it holds besides its chunks changed, or may have.
+    /// that is not the one before it.
     fn paint_part(
         &self,
         composer: &mut FragmentComposer<'_, '_, '_>,
         published: Published<'_>,
         part: &ChangedPart,
         inputs: &PaintInputs<'_>,
-    ) -> Option<()> {
-        let (stretch, spot, site) =
-            published.standing_part(&composer.work.reach.stretches, part.child)?;
-        let from = site.around.before?.at;
+    ) -> PartPaint {
+        let Some((stretch, spot, site)) =
+            published.standing_part(&composer.work.reach.stretches, part.child)
+        else {
+            return PartPaint::Differs;
+        };
+        let Some(before) = site.around.before else {
+            return PartPaint::Differs;
+        };
+        let from = before.at;
         let served = composer.serve_mark();
         let serial = self.paint_serials.next();
         let id = published.effect_slots.is_some().then_some(part.boundary);
@@ -464,15 +556,18 @@ impl PipelineOwner {
             serial,
         };
         let same = composer.end_part(self, published, from, stretch.len, served, drawn);
-        if !same || walked != stretch.walked {
-            return None;
+        if !same {
+            return PartPaint::Differs;
+        }
+        if walked != stretch.walked {
+            return PartPaint::ReachesElsewhere;
         }
         composer
             .work
             .reach
             .stretches
             .walked_again(part.child, serial);
-        Some(())
+        PartPaint::Stands
     }
 
     /// Lets the walk of the whole boundary find what a paint of `part` found: its flags are spent, and

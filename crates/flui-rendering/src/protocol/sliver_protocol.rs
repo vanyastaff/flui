@@ -320,6 +320,10 @@ pub(crate) struct ErasedSliverChildState {
     /// Whether the parent shows this child: see the box
     /// protocol's `ErasedChildState::standing`, which this mirrors.
     pub(crate) standing: ChildStanding,
+    /// Whether this pass asked the child, a box, for its size.
+    pub(crate) is_sized: bool,
+    /// Whether it did more than once (`RenderFlags::SIZED_AGAIN`).
+    pub(crate) is_sized_again: bool,
     /// Parent data, created on demand by the typed bridge.
     pub(crate) parent_data: Option<Box<dyn ParentData>>,
     /// The constraints of the last committed layout, set when `layout_child`
@@ -337,6 +341,8 @@ impl ErasedSliverChildState {
             offset: Offset::ZERO,
             transform: StagedTransform::Kept,
             standing: ChildStanding::Unmentioned,
+            is_sized: false,
+            is_sized_again: false,
             parent_data: None,
             served_constraints: None,
         }
@@ -485,6 +491,8 @@ impl ErasedSliverLayoutContext for DriverSliverLayoutContext<'_> {
         let size = (self.layout_box_child)(child_id, constraints)?;
         if let Some(slot) = self.children.get_mut(index) {
             slot.standing = ChildStanding::Shown;
+            slot.is_sized_again |= slot.is_sized;
+            slot.is_sized = true;
         }
         Ok(size)
     }

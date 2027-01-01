@@ -261,9 +261,9 @@ fn a_lazy_row_whose_place_changed_is_described_again() {
     assert_eq!(place(&run, "second"), None, "one row is one member");
     assert_eq!(
         walked(&run),
-        (6, 3),
+        (6, 2),
         "the root, the list, the row, the padding and the two nodes it may hand its place to; \
-         the row's leaves and the leaf beside the list are kept"
+         the row's leaves are kept, and the leaf beside the list is not looked at"
     );
 
     // Unmarked under the same host at the same place, the padding is kept with them.

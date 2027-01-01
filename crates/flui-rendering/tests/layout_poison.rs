@@ -668,7 +668,8 @@ pub(crate) fn a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero() 
         "a failed layout attempt must not touch the last committed geometry",
     );
     assert!(run.owner().is_layout_poisoned(leaf));
-    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    // Tried alone first (ADR-0643), then in the layout of its parent, where it counts.
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
     assert!(node(&run, parent).geometry_degraded());
     assert_eq!(run.box_geometry(parent), Size::new(10.0, 10.0));
 
@@ -684,7 +685,7 @@ pub(crate) fn a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero() 
     run.pump();
     assert_eq!(
         calls.load(Ordering::Relaxed),
-        2,
+        3,
         "the poisoned leaf must not be re-attempted",
     );
     assert_eq!(

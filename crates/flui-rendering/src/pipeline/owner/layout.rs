@@ -88,6 +88,7 @@ impl PipelineOwner {
             let dirty_nodes = self
                 .scheduler
                 .take_layout_batch_shallow_first(&self.render_tree);
+            let mut origins = self.scheduler.take_layout_origins();
             if !dirty_nodes.is_empty() {
                 self.counters.layout_passes += 1;
             }
@@ -103,6 +104,7 @@ impl PipelineOwner {
                 reason = "ADR-0287: a layout pass's panic puts unfinished entries back first"
             )]
             let pass = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.lay_out_from_origins(&mut origins, &dirty_nodes, paint_queued);
                 self.layout_batch(&dirty_nodes, &mut next, paint_queued)
             }));
 
@@ -270,7 +272,7 @@ impl PipelineOwner {
             )
             .entered();
             let (laid_out, reports) =
-                self.layout_relayout_root(dirty_node.id, constraints, paint_queued);
+                self.layout_relayout_root(dirty_node.id, constraints, paint_queued, false);
             match laid_out {
                 Ok(_) => {
                     self.layout_poison.note_success(dirty_node.id);
@@ -572,7 +574,7 @@ impl PipelineOwner {
         let mut queued = false;
         let mut first = flui_foundation::panic::FirstPanic::new();
         let laid_out = first
-            .contain(|| self.layout_relayout_root(id, constraints, &mut queued))
+            .contain(|| self.layout_relayout_root(id, constraints, &mut queued, false))
             .map(|(laid_out, reports)| {
                 first.absorb(reports);
                 laid_out
@@ -606,12 +608,15 @@ impl PipelineOwner {
     /// walk itself goes on from here, after everything the walk finished is
     /// committed and the reports have run.
     ///
+    /// `is_tried` says that the walk of the boundary over `id` follows where this one fails.
+    ///
     /// [`FirstPanic`]: flui_foundation::panic::FirstPanic
-    fn layout_relayout_root(
+    pub(super) fn layout_relayout_root(
         &mut self,
         id: RenderId,
         constraints: BoxConstraints,
         queued: &mut bool,
+        is_tried: bool,
     ) -> (
         crate::error::RenderResult<Size>,
         flui_foundation::panic::FirstPanic,
@@ -731,7 +736,11 @@ impl PipelineOwner {
                 .map(|&(_, failed, _, _)| failed)
                 .collect::<SlotSet<RenderId>>(),
         );
-        let poison_reports = self.layout_poison.note_failures(&layout_failures);
+        // A failure the walk of the boundary comes to next is counted there, once for the frame.
+        let counted: Vec<_> = (layout_failures.iter().copied())
+            .filter(|&(parent, ..)| !(is_tried && self.is_laid_out_again(parent, id)))
+            .collect();
+        let poison_reports = self.layout_poison.note_failures(&counted);
         for &(parent, failed, _, _) in &poison_reports {
             if let Some(node) = self.render_tree.get(failed) {
                 node.clear_needs_layout();
@@ -826,6 +835,21 @@ impl PipelineOwner {
                 std::panic::resume_unwind(payload)
             }
         }
+    }
+
+    /// Whether a later layout of `root` comes to `id`, which is in it, with every node on the way.
+    fn is_laid_out_again(&self, id: RenderId, root: RenderId) -> bool {
+        let mut at = Some(id);
+        while let Some(id) = at
+            && let Some(node) = self.render_tree.get(id)
+            && node.needs_layout()
+        {
+            if id == root {
+                return true;
+            }
+            at = self.render_tree.parent(id);
+        }
+        false
     }
 
     /// Marks the layout of `root`'s parent when the geometry that parent last
