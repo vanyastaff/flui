@@ -208,7 +208,7 @@ impl PipelineOwner {
             if node.is_popup_boundary() && !walk.starts_from(id) {
                 return false;
             }
-            if node.hit_test_stays_in_size() {
+            if node.hit_test_stays_in_size_flag() {
                 if matches!(self.follower_places.get(id), Some(FollowerPlace::Hidden)) {
                     #[cfg(any(test, feature = "testing"))]
                     self.probes.hit_test_node_visited();

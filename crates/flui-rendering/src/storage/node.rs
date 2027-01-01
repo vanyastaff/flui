@@ -949,6 +949,16 @@ impl RenderNode {
         with_entry!(self, entry => entry.state().was_placed_by(parent, parent_generation))
     }
 
+    /// Reads the cached `HIT_TEST_STAYS_IN_SIZE` storage flag without calling
+    /// into the render object (safe to invoke outside panic containment).
+    #[inline]
+    pub(crate) fn hit_test_stays_in_size_flag(&self) -> bool {
+        with_entry!(self, entry => entry
+            .state()
+            .flags()
+            .contains(crate::storage::flags::RenderFlags::HIT_TEST_STAYS_IN_SIZE))
+    }
+
     /// Whether this node's render object is hit only inside its own laid-out
     /// size (`RenderObject::hit_test_stays_in_size`), which the hit-test walk
     /// holds it to (ADR-0440).
