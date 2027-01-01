@@ -1509,7 +1509,12 @@ impl Default for BoundaryContent {
 
 /// Whether `layer` is an opacity group that shows none of its children.
 fn is_faded_out_layer(layer: &Layer) -> bool {
-    matches!(layer, Layer::Opacity(opacity) if opacity.composite().shown_alpha() == 0.0)
+    if let Layer::Opacity(opacity) = layer
+        && opacity.composite().shown_alpha() == 0.0
+    {
+        return true;
+    }
+    false
 }
 
 /// An entry payload dropped by [`ContentBuilder::truncate_handing`].
