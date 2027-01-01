@@ -15,8 +15,8 @@ use flui_foundation::{Leaf, RenderId, Variable};
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::HitTestResult;
 use flui_layer::{
-    BoundaryContent, ContentVersion, Entry, Layer, Motion, MotionTrack, Spring, SpringTrack,
-    TrackTime, TransformTrack,
+    BoundaryContent, ContentVersion, Entry, Layer, MotionTrack, Spring, SpringTrack, TrackTime,
+    TransformMotion, TransformTrack,
 };
 use flui_objects::{
     RenderPaintAnchor, RenderRepaintBoundary, RenderSliverToBoxAdapter, RenderViewport,
@@ -390,7 +390,7 @@ impl Rig {
             .flat_map(|content| content.effect_layers())
             .filter_map(|(_, layer)| match layer {
                 Layer::Transform(layer) => {
-                    Some((layer.transform(), layer.motion() == Motion::AtRest))
+                    Some((layer.transform(), layer.motion() == TransformMotion::AtRest))
                 }
                 _ => None,
             })

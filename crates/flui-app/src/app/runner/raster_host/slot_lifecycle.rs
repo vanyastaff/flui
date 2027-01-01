@@ -24,7 +24,7 @@ use flui_engine::{
 };
 use flui_foundation::PresentationAddress;
 use flui_foundation::panic::FirstPanic;
-use flui_layer::RasterBase;
+use flui_layer::DamageBaseline;
 use flui_platform::{DisplayColor, PlatformWindow, SurfaceTarget};
 
 impl RasterHost {
@@ -309,7 +309,7 @@ impl RasterHost {
             textures: carried,
             ticks: ticks_before,
         } = self.carried.remove(&address).unwrap_or_default();
-        let mut base = RasterBase::default();
+        let mut base = DamageBaseline::default();
         base.set_mode(damage_mode());
         #[cfg(not(target_arch = "wasm32"))]
         let link_target = Arc::clone(&surface_target);

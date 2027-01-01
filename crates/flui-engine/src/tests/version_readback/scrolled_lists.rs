@@ -29,7 +29,7 @@ impl ScrolledList {
     /// stated.
     fn at_ratio(visible: usize, rows: usize, ratio: f64) -> Self {
         use flui_foundation::geometry::Matrix4;
-        use flui_layer::{ClipRectLayer, Effect, TransformLayer};
+        use flui_layer::{ClipRectLayer, EffectLayer, TransformLayer};
         use flui_painting::paint::Clip;
 
         let height = visible as f64 * ROW_HEIGHT;
@@ -77,12 +77,12 @@ impl ScrolledList {
         });
         let mut top = BoundaryContent::builder();
         top.push_effect(
-            Effect::from(TransformLayer::at_rest(Matrix4::scaling(ratio, ratio, 1.0))),
+            EffectLayer::from(TransformLayer::at_rest(Matrix4::scaling(ratio, ratio, 1.0))),
             RenderId::new(2),
             0,
         );
         top.push_effect(
-            Effect::from(ClipRectLayer::new(
+            EffectLayer::from(ClipRectLayer::new(
                 Rect::from_xywh(0.0, CLIP_TOP, f64::from(LIST_WIDTH), height),
                 Clip::HardEdge,
             )),

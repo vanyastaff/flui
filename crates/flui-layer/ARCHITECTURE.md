@@ -13,7 +13,7 @@ Citations below name symbols, not line numbers.
 |---|---|---|
 | `Layer` and its container behaviour | [`src/layer.rs`](src/layer.rs) `enum Layer` | Closed enum, 19 variants; no `Box<dyn Layer>` (decision 1). |
 | `PictureLayer` | [`src/layer/picture.rs`](src/layer/picture.rs) | `Arc<DisplayList>`; the leaf of hand-authored `LayerTree` scenes (`SceneBuilder`, `Scene::new`, hot-reload scene plugins, and `testing` oracles; production paint writes `Chunk`s into `BoundaryContent`). |
-| `Effect` | [`src/layer/effect.rs`](src/layer/effect.rs) | Every layer but a picture: what `ContentBuilder::push_effect` takes, so an effect of a content never draws; what a content draws is a `Chunk`. |
+| `EffectLayer` | [`src/layer/effect.rs`](src/layer/effect.rs) | Every layer but a picture: what `ContentBuilder::push_effect` takes, so an effect of a content never draws; what a content draws is a `Chunk`. |
 | `OffsetLayer` (and the `offset` field on `ImageFilterLayer`, `TransformLayer`, `OpacityLayer`) | `offset.rs`, and an `offset` field on `image_filter.rs`, `opacity.rs`, `leader.rs` | Translation is a per-variant field; the shared query is `Layer::local_translation` (decision 3). |
 | `ClipRectLayer`, `ClipRRectLayer`, `ClipSuperellipseLayer`, `ClipPathLayer` | `clip_rect.rs`, `clip_rrect.rs`, `clip_superellipse.rs`, `clip_path.rs` | `Clip::None` is accepted by all four and lowered as "no clip" by the engine. |
 | `ColorFilterLayer`, `ImageFilterLayer`, `ShaderMaskLayer`, `BackdropFilterLayer` | `color_filter.rs`, `image_filter.rs`, `shader_mask.rs`, `backdrop_filter.rs` | |
@@ -53,7 +53,7 @@ the parts of a text range behind `Arc`, `Opacity` at 40 B with its optional trac
 `Transform` at 64 B storing 2D affine matrices inline in `[f64; 6]` and general 3D matrices behind
 `Arc<Matrix4>`) sit inline, so a sealed picture run, a boundary offset, a clip to a rectangle or a card, an
 opacity or a filter update or a 2D transform tick allocates nothing; the seven larger path clip, mask,
-backdrop, follower, annotation, surface and popup payloads sit behind `Arc` so `Layer` and `Effect` fit
+backdrop, follower, annotation, surface and popup payloads sit behind `Arc` so `Layer` and `EffectLayer` fit
 in one 64 B cache line on 64-bit targets and clone without heap allocation. Pinned by compile-time
 assertions and `layer::tests::layer_fits_in_one_cache_line_without_allocating_for_2d_transforms`.
 
@@ -513,7 +513,7 @@ overlay, by `flui-runtime`:
 
 An external texture is not a layer: `RenderTexture` (`flui-objects`) records a `DrawOp::Texture`
 into its picture (ADR-0233), the version indexes each chunk's texture draws, and a texture frame
-damages those users (`RasterBase::damage_for`, the one place a host asks for a frame's damage), while the host hands each frame's
+damages those users (`DamageBaseline::damage_for`, the one place a host asks for a frame's damage), while the host hands each frame's
 `TextureRegistry` updates to the backend before it renders. A frame is an `Image` or an
 `ExternalSurface` the producer lends (`external_surface.rs`, ADR-0444): the registry begins its
 `SurfaceAccess` when it takes the surface, each holder keeps a clone, and the producer's `ended`

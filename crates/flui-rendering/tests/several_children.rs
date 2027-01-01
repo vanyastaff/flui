@@ -13,7 +13,7 @@ use flui_rendering::context::{
     BoxDryBaselineContext, BoxDryLayoutContext, BoxIntrinsicsContext, BoxLayoutContext,
 };
 use flui_rendering::layout::{
-    BoxLayout, Cx, Hooks, Kept, KidsOf, Line, Many, Mounted, Render, RenderConfig, Room,
+    BoxLayout, Hooks, Kept, KidsOf, LayoutContext, Line, Many, Mounted, Render, RenderConfig, Room,
 };
 use flui_rendering::parent_data::{BoxParentData, StackParentData};
 use flui_rendering::protocol::BoxProtocol;
@@ -161,7 +161,7 @@ impl BoxLayout for Rack {
         &self,
         room: Room,
         children: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let inside = if self.tight {
             [Axis::Horizontal, Axis::Vertical]
@@ -527,7 +527,7 @@ impl BoxLayout for Layers {
         &self,
         _: Room,
         children: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let side = Size::new(SIDE, SIDE);
         for child in children {

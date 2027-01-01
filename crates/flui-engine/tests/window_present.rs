@@ -14,8 +14,8 @@ use std::{rc::Rc, sync::Arc, time::Instant};
 use flui_engine::{
     Error, GpuContext, HeadlessRenderer, RasterExecutor, RasterSender,
     executor::{
-        FrameOutcome, FrameStatus, RasterCommand, SendOutcome, SlotChange, SlotConfig, SlotFailure,
-        SlotId, SlotTarget,
+        FrameStatus, RasterCommand, RasterOutcome, SendOutcome, SlotChange, SlotConfig,
+        SlotFailure, SlotId, SlotTarget,
     },
 };
 use flui_foundation::testing::capability::Capability;
@@ -103,7 +103,7 @@ impl Shown {
     }
 
     /// Hand `scene` to the slot and run the executor's turn: what became of the frame.
-    fn frame(&mut self, scene: Scene, damage: DamageRegion) -> FrameOutcome {
+    fn frame(&mut self, scene: Scene, damage: DamageRegion) -> RasterOutcome {
         self.epoch = self.epoch.next();
         let stamp = FrameStamp::new(address(), self.epoch, self.generation);
         let snapshot = SceneSnapshot::new(stamp, damage, scene);
@@ -120,7 +120,7 @@ impl Shown {
     }
 
     /// [`Shown::frame`] of `scene`, whose host panics once it is drawn and before it is presented.
-    fn frame_its_host_unwinds(&mut self, scene: Scene) -> FrameOutcome {
+    fn frame_its_host_unwinds(&mut self, scene: Scene) -> RasterOutcome {
         self.window.unwind_next_present();
         let settled = self.frame(scene, FIRST);
         let failure = self.sender.take_failure(self.slot);

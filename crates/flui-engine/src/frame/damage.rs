@@ -5,8 +5,8 @@
 //! area: the consuming half of ADR-0061 (the partial frame's scissor and the
 //! self-heal of `FrameProtocol`). The producer is the retained scene: each
 //! publication carries the footprint of its patches since the version on screen,
-//! held to that base by `flui_layer::RasterBase` (ADR-0304 §5, §7), and reaches the tracker through
-//! the raster executor's slot when the frame renders. A frame that is hidden or
+//! held to that base by `flui_layer::DamageBaseline` (ADR-0304 §5, §7), and reaches the tracker
+//! through the raster executor's slot when the frame renders. A frame that is hidden or
 //! stale never reaches the tracker: its slot owes the next frame a full repaint instead.
 //!
 //! The tracker is the one owner of the raster side's debt (ADR-0460 §3): the

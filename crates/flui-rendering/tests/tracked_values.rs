@@ -20,14 +20,14 @@ use flui_rendering::RenderResult;
 use flui_rendering::RenderUpdateImpact as Impact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::layout::{
-    BoxLayout, Cx, Hooks, InMotion, KidsOf, Mounted, One, Reading, Render, RenderConfig, Room,
-    Sampling, Through, Tracked,
+    BoxLayout, Hooks, InMotion, KidsOf, LayoutContext, Mounted, One, Reading, Render, RenderConfig,
+    Room, Sampling, Through, Tracked,
 };
 use flui_rendering::pipeline::{NotedLayouts, PipelineCell, PipelineOwner};
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::testing::inspect::opacity_alphas_at;
 use flui_rendering::testing::{Probe, RenderTester, SceneHost, box_node};
-use flui_rendering::traits::{Motion, PaintEffects, PaintOpacity, RenderObject};
+use flui_rendering::traits::{PaintEffects, PaintOpacity, RenderObject, TransformMotion};
 
 /// An animation moved by hand, which counts who reads it and who listens.
 #[derive(Clone, Debug)]
@@ -302,7 +302,7 @@ impl BoxLayout for Bar {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let size = room.clamp(Size::new(*self.width.value(), 10.0));
         if let Some(child) = child {
@@ -802,8 +802,8 @@ impl Render for Carried {
 /// Red-check: read every value as one at rest.
 /// ```diff
 /// src/layout/tracked.rs
-/// -        let motion = Motion::when(source.is_animating());
-/// +        let motion = Motion::when(source.is_animating() && false);
+/// -        let motion = TransformMotion::when(source.is_animating());
+/// +        let motion = TransformMotion::when(source.is_animating() && false);
 /// ```
 #[test]
 fn a_run_and_its_value_are_one_reading() {
@@ -824,17 +824,26 @@ fn a_run_and_its_value_are_one_reading() {
     };
     let of = |value, motion| InMotion { value, motion };
     let moved = Impact::SEMANTICS;
-    assert_eq!(read(&mut node), (moved, false, of(0.5, Motion::Moving)));
+    assert_eq!(
+        read(&mut node),
+        (moved, false, of(0.5, TransformMotion::Moving))
+    );
     assert_eq!(read(&mut node).0, Impact::NONE);
 
     along.0.animating.set(false);
-    assert_eq!(read(&mut node), (moved, false, of(0.5, Motion::AtRest)));
+    assert_eq!(
+        read(&mut node),
+        (moved, false, of(0.5, TransformMotion::AtRest))
+    );
 
     along.0.animating.set(true);
     let _ = read(&mut node);
     along.0.value.set(f64::NAN);
     along.0.animating.set(false);
-    assert_eq!(read(&mut node), (moved, false, of(0.5, Motion::AtRest)));
+    assert_eq!(
+        read(&mut node),
+        (moved, false, of(0.5, TransformMotion::AtRest))
+    );
 
     along.0.value.set(0.7);
     along.0.animating.set(true);
@@ -842,9 +851,12 @@ fn a_run_and_its_value_are_one_reading() {
         fails.set(true);
         assert_eq!(
             read(&mut node),
-            (Impact::NONE, true, of(0.5, Motion::AtRest))
+            (Impact::NONE, true, of(0.5, TransformMotion::AtRest))
         );
         fails.set(false);
     }
-    assert_eq!(read(&mut node), (moved, false, of(0.7, Motion::Moving)));
+    assert_eq!(
+        read(&mut node),
+        (moved, false, of(0.7, TransformMotion::Moving))
+    );
 }

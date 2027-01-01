@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use flui_native::{OwnerPlatform, WindowOpen};
 use flui_platform::{
-    CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput, SurfaceChange,
-    WindowHandler, WindowOptions,
+    CloseDecision, DispatchEventResult, FrameRequest, FrameRequestOutcome, PlatformInput,
+    SurfaceChange, WindowHandler, WindowOptions,
 };
 
 struct Counting {
@@ -22,8 +22,8 @@ impl WindowHandler for Counting {
 
     fn state_changed(&self) {}
 
-    fn frame_requested(&self, _request: FrameRequest) -> FrameOutcome {
-        FrameOutcome::Declined
+    fn frame_requested(&self, _request: FrameRequest) -> FrameRequestOutcome {
+        FrameRequestOutcome::Declined
     }
 
     fn close_requested(&self) -> CloseDecision {
@@ -55,9 +55,20 @@ impl WindowHandler for Counting {
         None
     }
 
-fn popup_input(&self, _: flui_foundation::PopupId, _: flui_platform::PlatformInput) -> flui_platform::DispatchEventResult { flui_platform::DispatchEventResult::default() }
+    fn popup_input(
+        &self,
+        _: flui_foundation::PopupId,
+        _: flui_platform::PlatformInput,
+    ) -> flui_platform::DispatchEventResult {
+        flui_platform::DispatchEventResult::default()
+    }
     fn popup(&self, _: flui_foundation::PopupId, _: flui_platform::popup::PopupEvent) {}
-    fn popup_surface_changed(&self, _: flui_foundation::PopupId, _: flui_platform::popup::PopupSurfaceChange) {}
+    fn popup_surface_changed(
+        &self,
+        _: flui_foundation::PopupId,
+        _: flui_platform::popup::PopupSurfaceChange,
+    ) {
+    }
 }
 
 fn open(owner: &OwnerPlatform) -> Option<WindowOpen> {

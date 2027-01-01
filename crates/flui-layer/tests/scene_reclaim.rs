@@ -10,12 +10,12 @@ use flui_foundation::SurfaceGeneration;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_foundation::{RenderId, TextDirection};
-use flui_layer::Effect;
+use flui_layer::EffectLayer;
 use flui_layer::{
-    AnnotatedRegionLayer, AnnotationScratch, Applied, BoundaryContent, Bounds, Chunk,
-    ContentBuilder, ContentVersion, EntryIndex, LayerLink, LeaderLayer, Placement,
-    ReleasedContents, ResyncReason, SceneNodeId, SceneOp, SceneOwner, SceneVersion, SceneWriter,
-    SurfaceKey, TransformLayer,
+    AnnotatedRegionLayer, AnnotationScratch, Applied, BoundaryContent, Chunk, ContentBuilder,
+    ContentExtent, ContentVersion, EntryIndex, LayerLink, LeaderLayer, Placement, ReleasedContents,
+    ResyncReason, SceneNodeId, SceneOp, SceneOwner, SceneVersion, SceneWriter, SurfaceKey,
+    TransformLayer,
 };
 use flui_painting::glyphs::FontBytes;
 use flui_painting::styling::Color;
@@ -45,8 +45,8 @@ fn chunk(owner: usize, version: ContentVersion) -> Arc<Chunk> {
     ))
 }
 
-fn translate(dx: f64) -> Effect {
-    Effect::from(TransformLayer::at_rest(Matrix4::translation(dx, 0.0, 0.0)))
+fn translate(dx: f64) -> EffectLayer {
+    EffectLayer::from(TransformLayer::at_rest(Matrix4::translation(dx, 0.0, 0.0)))
 }
 
 /// A scene of `NODES` boundaries, each one transform over one chunk, slotted
@@ -212,8 +212,8 @@ impl Drop for Dropped {
     }
 }
 
-fn annotation(flag: &Arc<AtomicBool>) -> Effect {
-    Effect::from(AnnotatedRegionLayer::new(
+fn annotation(flag: &Arc<AtomicBool>) -> EffectLayer {
+    EffectLayer::from(AnnotatedRegionLayer::new(
         Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
         Arc::new(Dropped(Arc::clone(flag))),
     ))
@@ -562,14 +562,14 @@ fn a_repaint_records_into_the_chunks_the_owner_reclaimed() {
         let (third, left, _) = repaint_root(&mut owner, 30.0);
         assert_eq!(
             third.bounds(),
-            Bounds::Finite(Rect::from_xywh(0.0, 0.0, 30.0, 10.0)),
+            ContentExtent::Finite(Rect::from_xywh(0.0, 0.0, 30.0, 10.0)),
             "held {held}: the chunk holds the new run"
         );
         if let Some(kept) = kept {
             assert_ne!(Arc::as_ptr(&third), first_at, "a held chunk is not reused");
             assert_eq!(
                 kept.bounds(),
-                Bounds::Finite(Rect::from_xywh(0.0, 0.0, 10.0, 10.0)),
+                ContentExtent::Finite(Rect::from_xywh(0.0, 0.0, 10.0, 10.0)),
                 "a held chunk keeps what it recorded"
             );
         } else {
@@ -631,7 +631,7 @@ fn a_run_left_out_of_a_content_is_written_as_the_next_run() {
             (
                 RenderId::new(2),
                 3,
-                Bounds::Finite(Rect::from_xywh(0.0, 0.0, 30.0, 10.0))
+                ContentExtent::Finite(Rect::from_xywh(0.0, 0.0, 30.0, 10.0))
             ),
             "{case}: the chunk holds the next run"
         );
@@ -655,7 +655,7 @@ fn a_run_left_out_of_a_content_is_written_as_the_next_run() {
         if let Some(kept) = kept {
             assert_eq!(
                 kept.bounds(),
-                Bounds::Finite(Rect::from_xywh(0.0, 0.0, 10.0, 10.0)),
+                ContentExtent::Finite(Rect::from_xywh(0.0, 0.0, 10.0, 10.0)),
                 "{case}: a held chunk keeps what it recorded"
             );
         }
@@ -707,7 +707,7 @@ fn a_reclaimed_chunk_is_written_as_the_next_run_and_kept_up_to_its_room() {
         );
         assert_eq!(
             third.bounds(),
-            Bounds::Finite(Rect::from_xywh(0.0, 0.0, 30.0, 10.0)),
+            ContentExtent::Finite(Rect::from_xywh(0.0, 0.0, 30.0, 10.0)),
             "{rects} rects: the chunk holds the new run"
         );
         assert_eq!(
@@ -765,7 +765,7 @@ fn a_repaint_builds_into_the_content_the_owner_reclaimed() {
             };
             assert_eq!(
                 old.bounds(),
-                Bounds::Finite(Rect::from_xywh(0.0, 0.0, 10.0, 10.0)),
+                ContentExtent::Finite(Rect::from_xywh(0.0, 0.0, 10.0, 10.0)),
                 "a held content keeps what it was built with"
             );
         } else {
@@ -879,7 +879,7 @@ fn a_steady_frame_builds_its_contents_without_allocating() {
 }
 
 /// Adds `layers` as siblings over nothing, and names the entry of the first.
-fn push_siblings(builder: &mut ContentBuilder, layers: Vec<Effect>) -> EntryIndex {
+fn push_siblings(builder: &mut ContentBuilder, layers: Vec<EffectLayer>) -> EntryIndex {
     let mut first = None;
     for (ordinal, layer) in layers.into_iter().enumerate() {
         let ordinal = u32::try_from(ordinal).expect("a few effects");
@@ -890,9 +890,9 @@ fn push_siblings(builder: &mut ContentBuilder, layers: Vec<Effect>) -> EntryInde
     first.expect("one effect at least")
 }
 
-fn leaders(count: usize) -> Vec<Effect> {
+fn leaders(count: usize) -> Vec<EffectLayer> {
     (0..count)
-        .map(|_| Effect::from(LeaderLayer::new(LayerLink::new(), Size::new(10.0, 10.0))))
+        .map(|_| EffectLayer::from(LeaderLayer::new(LayerLink::new(), Size::new(10.0, 10.0))))
         .collect()
 }
 
@@ -1123,7 +1123,7 @@ fn a_version_finds_a_region_past_many_runs_without_allocating() {
         content.chunk(chunk(run + 1, version));
     }
     content.push_effect(
-        Effect::from(AnnotatedRegionLayer::new(
+        EffectLayer::from(AnnotatedRegionLayer::new(
             Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
             Arc::new(7_u32),
         )),
@@ -1180,7 +1180,7 @@ fn a_kept_scratch_finds_a_region_under_many_effects_without_allocating() {
         inner.push_effect(translate(0.0), RenderId::new(at + 1), 0);
     }
     inner.push_effect(
-        Effect::from(AnnotatedRegionLayer::new(
+        EffectLayer::from(AnnotatedRegionLayer::new(
             Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
             Arc::new(7_u32),
         )),
@@ -1274,7 +1274,7 @@ fn a_probe_reads_only_the_way_to_a_region() {
         // Only the first child holds the region.
         if index == 0 {
             content.push_effect(
-                Effect::from(AnnotatedRegionLayer::new(
+                EffectLayer::from(AnnotatedRegionLayer::new(
                     Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
                     Arc::new(7_u32),
                 )),
@@ -1314,7 +1314,7 @@ fn a_probe_reads_only_the_way_to_a_region() {
 }
 
 /// Steady 2D `TransformLayer` updates (`at_rest`, `moving`, `try_inverse`),
-/// untracked `OpacityLayer` construction, and `Effect::clone` across inline and
+/// untracked `OpacityLayer` construction, and `EffectLayer::clone` across inline and
 /// `Arc`-shared variants allocate nothing on the heap.
 #[test]
 fn steady_2d_transform_and_effect_clones_allocate_nothing() {
@@ -1322,7 +1322,7 @@ fn steady_2d_transform_and_effect_clones_allocate_nothing() {
         CountingAllocator::is_installed(),
         "the layer contracts count allocations"
     );
-    let shared_region = Effect::from(AnnotatedRegionLayer::new(
+    let shared_region = EffectLayer::from(AnnotatedRegionLayer::new(
         Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
         Arc::new(42_u32),
     ));
@@ -1330,10 +1330,10 @@ fn steady_2d_transform_and_effect_clones_allocate_nothing() {
         let slide = TransformLayer::moving(Matrix4::translation(18.5, -4.0, 0.0));
         let spin = TransformLayer::at_rest(Matrix4::rotation_z(0.5));
         let inv = spin.try_inverse().expect("rotation is invertible");
-        let slide_effect = Effect::from(slide);
+        let slide_effect = EffectLayer::from(slide);
         let cloned_slide = slide_effect.clone();
         std::hint::black_box((&slide_effect, &cloned_slide));
-        let fade = Effect::from(flui_layer::OpacityLayer::new(0.65));
+        let fade = EffectLayer::from(flui_layer::OpacityLayer::new(0.65));
         let cloned_fade = fade.clone();
         std::hint::black_box(&fade);
         let alpha = match cloned_fade.as_layer() {
@@ -1355,7 +1355,7 @@ fn steady_2d_transform_and_effect_clones_allocate_nothing() {
     assert_eq!(
         (heap.allocations, heap.reallocations),
         (0, 0),
-        "2D TransformLayer construction, try_inverse, OpacityLayer::new, and Effect::clone must allocate nothing: {heap:?}"
+        "2D TransformLayer construction, try_inverse, OpacityLayer::new, and EffectLayer::clone must allocate nothing: {heap:?}"
     );
 }
 

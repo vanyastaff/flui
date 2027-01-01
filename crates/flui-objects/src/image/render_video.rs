@@ -7,7 +7,8 @@ use flui_interaction::pointer::HitTestBehavior;
 use flui_painting::paint::Clip;
 use flui_painting::{Alignment, BoxFit};
 use flui_rendering::layout::{
-    BoxLayout, Cx, Hit, Hooks, KidsOf, Limit, One, Render, RenderConfig, Room, SubtreeAnchor,
+    BoxLayout, Hit, Hooks, KidsOf, LayoutContext, Limit, One, Render, RenderConfig, Room,
+    SubtreeAnchor,
 };
 use flui_rendering::protocol::BoxProtocol;
 use flui_rendering::{RenderResult, RenderUpdateImpact};
@@ -168,7 +169,7 @@ impl BoxLayout for RenderVideo {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let size = room.clamp_keeping_ratio(self.own_size(room));
         if let Some(child) = child {

@@ -1362,7 +1362,7 @@ impl FramePainter {
     /// of the 16 floats.
     ///
     /// Captured by ordered effect recording to map local bounds before sampling /
-    /// compositing. The layer walk pushes the `RenderView` root `scale(dpr)`
+    /// compositing. The layer walk pushes the `RenderRoot` root `scale(dpr)`
     /// (and every intervening `TransformLayer`/`OffsetLayer`) onto this CTM via
     /// `push_transform`/`push_offset`, so reading it here is the same source of
     /// truth the display-list backdrop path ("Path B") receives as its

@@ -11,7 +11,7 @@ use flui_foundation::PresentationId;
 use flui_protocol::error::{ErrorCode, ErrorObject};
 use flui_protocol::session::ClientRole;
 use flui_protocol::tree::WindowId;
-use flui_runtime::pump::FrameOutcome;
+use flui_runtime::pump::PumpOutcome;
 use flui_runtime::settledness::{HostHalf, Unsettled};
 use flui_runtime::ui_runtime::UiRuntime;
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, WindowLease};
@@ -335,7 +335,7 @@ impl HeadlessHost {
     /// # Panics
     ///
     /// As [`pump`](Self::pump) does.
-    pub fn pump_next_frame(&mut self) -> Option<FrameOutcome> {
+    pub fn pump_next_frame(&mut self) -> Option<PumpOutcome> {
         let wait = self.time_to_next_frame()?;
         Some(self.pump(wait))
     }

@@ -87,7 +87,7 @@ Option 1.
    in `HostInput::Frame`, so a recording keeps what the platform said; no step of the frame reads
    them, and `FrameClock` keeps no refresh grid of its own.
 4. **The lifecycle alone enables frames.** `frames_enabled` is written only by
-   `handle_app_lifecycle_state_change`, which requests a frame on the disabled→enabled edge; there
+   `handle_app_lifecycle_state_changed`, which requests a frame on the disabled→enabled edge; there
    is no public setter. `ensure_visual_update` honours it, `request_frame` does not.
 
 ### Consequences

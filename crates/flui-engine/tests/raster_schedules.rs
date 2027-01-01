@@ -13,8 +13,9 @@ use flui_engine::{
     Error, ExecutorHandle, PendingSurface, RasterExecutor, RasterSender,
     device::DeviceHealth,
     executor::{
-        ExecutorFailure, ExecutorHealth, FrameOutcome, FrameStatus, RasterCommand, RasterSendError,
-        SendOutcome, SlotChange, SlotConfig, SlotFailure, SlotId, SlotPhase, SlotTarget,
+        ExecutorFailure, ExecutorHealth, FrameStatus, RasterCommand, RasterOutcome,
+        RasterSendError, SendOutcome, SlotChange, SlotConfig, SlotFailure, SlotId, SlotPhase,
+        SlotTarget,
     },
     surface::SurfaceState,
     testing::{
@@ -87,7 +88,7 @@ pub(super) struct Owner {
 pub(super) struct Window {
     pub(super) at: Attached,
     owed: VecDeque<FrameEpoch>,
-    settled: Vec<FrameOutcome>,
+    settled: Vec<RasterOutcome>,
 }
 
 impl Owner {
@@ -561,7 +562,7 @@ fn a_frame_is_drawn_at_the_size_it_was_laid_out_for() {
         let shown = (window.settled.iter())
             .filter(|frame| frame.status == FrameStatus::Presented)
             .count();
-        let is_stale = |frame: &FrameOutcome| frame.status == FrameStatus::SurfaceStale;
+        let is_stale = |frame: &RasterOutcome| frame.status == FrameStatus::SurfaceStale;
         stale.reach_if(window.settled.iter().any(is_stale));
         in_time.reach_if(!before.is_empty());
         assert_eq!(after.len(), 1, "{calls:?}");

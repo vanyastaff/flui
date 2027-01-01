@@ -204,7 +204,7 @@ impl<'a> SceneNode<'a> {
 #[non_exhaustive]
 pub struct SubtreeBounds {
     /// In the node's own space, a blur's reach in it.
-    pub bounds: super::content::Bounds,
+    pub bounds: super::content::ContentExtent,
     /// The device pixels its filters and moving translations add to it on the surface, past what
     /// `bounds` holds of a filter's lengths.
     pub kernel: f64,

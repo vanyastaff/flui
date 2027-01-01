@@ -33,7 +33,7 @@ How a GPU error inside a frame reaches the frame's result, at `d6fd241781`:
 | An error the engine does return is classified twice: `Error::recoverability` (public, three classes) and `executor::draw::classify` (seven statuses). They disagree: `SurfaceValidation` is `Unrecoverable` in the first and `SurfaceStale`, which the runtime retries, in the second; `GpuUnavailable` and `GpuProgress` are `Fatal` and `DeviceLost`. `recoverability` has one production caller, `classify`'s fallback arm | `error.rs:508-560`, `executor/draw.rs:105-118` |
 | A full repaint is owed on the scene side by `ExecutorSlot::full_redraw` until a frame is shown, and on the raster side twice: `FrameProtocol::force_full_next_frame` (armed when a frame begins, withdrawn when it commits) and the `DamageTracker`'s `full_repaint: bool`, which loses the `FullReason` | `executor.rs:167,1280,1463`, `frame/protocol.rs:460,537,600`, `frame/damage.rs:76` |
 | A lent frame maps `Drawn` back to the `PresentOutcome` that `draw` mapped it from | `executor.rs:362-372`, `executor/draw.rs:72-81` |
-| A contained panic settles `FrameStatus::Retry`, as a timeout does; `FrameOutcome::panicked` and the slot's held failure tell the owner which frame panicked, and the host forgets its base for it | `executor.rs:1302-1305`, `flui-app/src/app/runner/raster_host/frame_submit.rs:335-376` |
+| A contained panic settles `FrameStatus::Retry`, as a timeout does; `RasterOutcome::panicked` and the slot's held failure tell the owner which frame panicked, and the host forgets its base for it | `executor.rs:1302-1305`, `flui-app/src/app/runner/raster_host/frame_submit.rs:335-376` |
 | A lost device is marked by the device-lost callback and rebuilt on a backoff (ADR-0267); wgpu never sends device loss to scopes or to the uncaptured handler | `gpu_context/rebuild.rs:137-152`; `wgpu-core/src/error.rs:100` |
 | A failed frame reaches the runtime as `SubmitVerdict::Failed` or `Retry`, which carry nothing more, and `Failed` makes no `FrameFailureReport` | `flui-app/src/app/runner/raster_host/frame_submit.rs:536-566`, `flui-runtime/src/ui_runtime/settlement.rs:648,717` |
 
@@ -208,7 +208,7 @@ it back. An offscreen slot and a headless capture return `Err(Error::Gpu { .. })
   ADR-0463 §3's unregistered-texture bounds and a fault answered late on browser WebGPU take it when
   they are built. `FrameProtocol::force_full_next_frame`,
   the in-flight mark and `DamageTracker::reset` go; one value, moved, replaces the three.
-- The host's `RasterBase` is not a debt: it records what the screen shows, the base the next
+- The host's `DamageBaseline` is not a debt: it records what the screen shows, the base the next
   frame is diffed against.
 
 ### Consequences

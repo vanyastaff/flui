@@ -154,7 +154,7 @@ fn schedule_post_frame_panic(ui_runtime: &HeadlessHost) {
 /// post-frame lane the unwind went through still runs a callback. A frame is
 /// requested first, so the frame latch the unwind left behind must let it
 /// through.
-fn assert_progress_after_unwind(ui_runtime: &mut HeadlessHost) -> flui_runtime::pump::FrameOutcome {
+fn assert_progress_after_unwind(ui_runtime: &mut HeadlessHost) -> flui_runtime::pump::PumpOutcome {
     let ran = Arc::new(AtomicBool::new(false));
     let ran_in_callback = Arc::clone(&ran);
     ui_runtime

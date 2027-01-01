@@ -10,8 +10,8 @@ use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::DispatchEventResult;
 use flui_platform::input::capabilities::InputCapabilities;
 use flui_platform::{
-    CloseDecision, Cursor, FrameOutcome, FrameRequest, PlatformInput, SurfaceChange, WindowHandler,
-    WindowId,
+    CloseDecision, Cursor, FrameRequest, FrameRequestOutcome, PlatformInput, SurfaceChange,
+    WindowHandler, WindowId,
 };
 
 use super::X11Input;
@@ -35,8 +35,8 @@ impl WindowHandler for ResetsTheCursor {
 
     fn state_changed(&self) {}
 
-    fn frame_requested(&self, _request: FrameRequest) -> FrameOutcome {
-        FrameOutcome::Declined
+    fn frame_requested(&self, _request: FrameRequest) -> FrameRequestOutcome {
+        FrameRequestOutcome::Declined
     }
 
     fn close_requested(&self) -> CloseDecision {
@@ -309,8 +309,8 @@ impl WindowHandler for KeysHeard {
 
     fn state_changed(&self) {}
 
-    fn frame_requested(&self, _request: FrameRequest) -> FrameOutcome {
-        FrameOutcome::Declined
+    fn frame_requested(&self, _request: FrameRequest) -> FrameRequestOutcome {
+        FrameRequestOutcome::Declined
     }
 
     fn close_requested(&self) -> CloseDecision {

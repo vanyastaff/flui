@@ -61,7 +61,7 @@ use flui_runtime::frame_failure::{
 };
 use flui_runtime::owner_turn::{CloseRequestRouter, QuitRequest, SessionEnd};
 use flui_runtime::presentation::PresentationWindow;
-use flui_runtime::pump::FrameOutcome;
+use flui_runtime::pump::PumpOutcome;
 
 use flui_foundation::sync::CrossThreadMutex;
 use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
@@ -743,7 +743,7 @@ impl HeadlessHost {
     /// a finding about the whole tree fails the first frame that shows it; a
     /// frame that failed otherwise drops its findings with it. See the
     /// [module docs](self#failures).
-    pub fn pump(&mut self, dt: Duration) -> FrameOutcome {
+    pub fn pump(&mut self, dt: Duration) -> PumpOutcome {
         let pending = std::mem::take(&mut *self.failures.borrow_mut());
         if let Some(failure) = pending.into_iter().next() {
             panic!("{failure}");
@@ -793,7 +793,7 @@ impl HeadlessHost {
     /// Resumes a panic of the turn that closed the primary window, whose log would have told it. The
     /// app this host stands in for is that window, and an app whose window breaks as it goes ends with
     /// the panic.
-    pub fn pump_past_failures(&mut self, dt: Duration) -> FrameOutcome {
+    pub fn pump_past_failures(&mut self, dt: Duration) -> PumpOutcome {
         let mut escaped = FirstPanic::new();
         let turn = escaped.contain(|| self.turn(dt)).unwrap_or_default();
         escaped.absorb(turn.escaped);
@@ -914,7 +914,7 @@ impl HeadlessHost {
                 ui_runtime.pump(&mut frame_clock, sink)
             } else {
                 ui_runtime.pump_background();
-                FrameOutcome::default()
+                PumpOutcome::default()
             }
         });
         // A frame whose lineage the pump renewed (a hot reload) takes its
@@ -1230,7 +1230,7 @@ type SemanticsFindings = Vec<(PresentationId, Vec<flui_semantics::SemanticsDiagn
 /// What came of one turn of a [`HeadlessHost`], and what failed in it.
 #[derive(Default)]
 struct Turn {
-    outcome: FrameOutcome,
+    outcome: PumpOutcome,
     /// The first dropped frame the UI runtime contained and reported, as its text.
     dropped: Option<String>,
     /// The first panic that unwound out of the turn, which nothing has reported.

@@ -394,7 +394,7 @@ impl GpuStateStack {
 
         self.ctm.concat(
             &glam::DMat4::from_translation(glam::dvec3(offset.dx, offset.dy, 0.0)),
-            flui_layer::Motion::AtRest,
+            flui_layer::TransformMotion::AtRest,
         );
     }
 
@@ -406,7 +406,7 @@ impl GpuStateStack {
 
         self.ctm.concat(
             &glam::DMat4::from_rotation_z(f64::from(angle_radians)),
-            flui_layer::Motion::AtRest,
+            flui_layer::TransformMotion::AtRest,
         );
     }
 
@@ -418,7 +418,7 @@ impl GpuStateStack {
     pub(crate) fn concat(
         &mut self,
         matrix: &flui_foundation::geometry::Matrix4,
-        motion: flui_layer::Motion,
+        motion: flui_layer::TransformMotion,
     ) {
         #[cfg(debug_assertions)]
         tracing::trace!(?motion, "GpuStateStack::concat: matrix={:?}", matrix);
@@ -438,7 +438,8 @@ impl GpuStateStack {
         if is_resampled {
             self.ctm.concat_resampled(&matrix);
         } else {
-            self.ctm.concat(&matrix, flui_layer::Motion::AtRest);
+            self.ctm
+                .concat(&matrix, flui_layer::TransformMotion::AtRest);
         }
     }
 
@@ -463,7 +464,7 @@ impl GpuStateStack {
 
         self.ctm.concat(
             &glam::DMat4::from_scale(glam::dvec3(f64::from(sx), f64::from(sy), 1.0)),
-            flui_layer::Motion::AtRest,
+            flui_layer::TransformMotion::AtRest,
         );
     }
 
@@ -812,7 +813,7 @@ mod tests {
     #[test]
     fn a_hard_rect_clip_keeps_the_pixels_whose_centres_are_inside() {
         use flui_foundation::geometry::Matrix4;
-        use flui_layer::Motion::{AtRest, Moving};
+        use flui_layer::TransformMotion::{AtRest, Moving};
 
         let rows = [
             (
@@ -966,7 +967,7 @@ mod tests {
                     &(Matrix4::translation(to.0, to.1, 0.0)
                         * Matrix4::rotation_z(FRAC_PI_2 * f64::from(turns))
                         * Matrix4::translation(-from.0, -from.1, 0.0)),
-                    flui_layer::Motion::AtRest,
+                    flui_layer::TransformMotion::AtRest,
                 );
                 let child = Rect::from_ltrb(0.0, 0.0, f64::from(width), f64::from(height));
                 stack.save();
@@ -1471,7 +1472,7 @@ mod tests {
                     Moving(by) => {
                         stack.concat(
                             &flui_foundation::geometry::Matrix4::scaling(*by, *by, 1.0),
-                            flui_layer::Motion::Moving,
+                            flui_layer::TransformMotion::Moving,
                         );
                         continue;
                     }
@@ -1482,7 +1483,7 @@ mod tests {
                     Skew(by) => {
                         stack.concat(
                             &flui_foundation::geometry::Matrix4::skew_2d(by.atan(), 0.0),
-                            flui_layer::Motion::AtRest,
+                            flui_layer::TransformMotion::AtRest,
                         );
                         continue;
                     }
@@ -1491,7 +1492,7 @@ mod tests {
                             &flui_foundation::geometry::Matrix4::rotation_z(
                                 std::f64::consts::FRAC_PI_2,
                             ),
-                            flui_layer::Motion::AtRest,
+                            flui_layer::TransformMotion::AtRest,
                         );
                         continue;
                     }

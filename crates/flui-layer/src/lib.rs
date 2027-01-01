@@ -83,7 +83,7 @@ pub use compositor::SceneBuilder;
 #[cfg(feature = "testing")]
 pub use damage::{Closure, Closures, LayerDiffer, MAX_CLOSURE_ROUNDS, close_over, read_closure};
 pub use damage::{
-    DamageMode, DamageRect, DamageRegion, FullReason, NonFiniteError, RasterBase, Region,
+    DamageBaseline, DamageMode, DamageRect, DamageRegion, FullReason, NonFiniteError, Region,
     ResyncReason,
 };
 #[cfg(target_os = "android")]
@@ -101,18 +101,18 @@ pub use external_surface::{
 pub use flui_foundation::LayerId;
 pub use layer::{
     AnnotatedRegionLayer, AnnotationValue, BackdropFilterLayer, BackdropGroupKey, ClipPathLayer,
-    ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, CrossingLayer, Effect,
-    EffectReach, FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerClip, LayerFilter,
-    LeaderClip, LeaderLayer, LeaderPart, LeaderParts, MeshMotionLayer, MeshSurfaceLayer, Motion,
-    MovingDecoration, MovingPicture, OffsetLayer, OpacityLayer, OverPopupsLayer, PictureLayer,
-    PictureMotionLayer, PlanePart, PopupLayer, RoundedShape, SemanticLabel, ShaderMaskLayer,
-    TransformLayer,
+    ClipRRectLayer, ClipRectLayer, ClipSuperellipseLayer, ColorFilterLayer, CrossingLayer,
+    EffectLayer, EffectReach, FollowerLayer, GroupComposite, ImageFilterLayer, Layer, LayerClip,
+    LayerFilter, LeaderClip, LeaderLayer, LeaderPart, LeaderParts, MeshMotionLayer,
+    MeshSurfaceLayer, MovingDecoration, MovingPicture, OffsetLayer, OpacityLayer, OverPopupsLayer,
+    PictureLayer, PictureMotionLayer, PlanePart, PopupLayer, RoundedShape, SemanticLabel,
+    ShaderMaskLayer, TransformLayer, TransformMotion,
 };
 pub use link::LayerLink;
 #[cfg(feature = "testing")]
 pub use scene::SubtreeBounds;
 pub use scene::{
-    AnnotationScratch, Applied, BoundaryContent, Bounds, Chunk, ClipEdges, ContentBuilder,
+    AnnotationScratch, Applied, BoundaryContent, Chunk, ClipEdges, ContentBuilder, ContentExtent,
     ContentMark, ContentVersion, DrawnView, Entry, EntryAddress, EntryIndex, GridStep,
     LeaderPlacement, Lineage, MovedFollowers, Placement, PopupView, Reclaimed, RedrawScratch,
     ReleasedContents, Scene, SceneBackground, SceneError, SceneNode, SceneNodeId, SceneNodeMarker,

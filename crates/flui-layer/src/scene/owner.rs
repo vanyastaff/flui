@@ -27,7 +27,7 @@ use super::popups::{Changes, Popups};
 use super::table::{Spares, Table, TableCost};
 use super::version::{Address, EntryAddress, NodeRecord, SceneVersion, VersionInner};
 use crate::damage::{DamageRegion, FullReason, NonFiniteError, ResyncReason};
-use crate::layer::Effect;
+use crate::layer::EffectLayer;
 
 /// A node's offset in its parent's slot space; finite by construction.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -984,7 +984,7 @@ impl SceneWriter<'_> {
     pub fn with_effects(
         &mut self,
         content: &BoundaryContent,
-        replaced: impl IntoIterator<Item = (EntryIndex, Effect)>,
+        replaced: impl IntoIterator<Item = (EntryIndex, EffectLayer)>,
     ) -> Result<Arc<BoundaryContent>, EntryIndex> {
         let owner = &mut *self.owner;
         // A spare that kept only layer room, so the copy reuses its vectors and

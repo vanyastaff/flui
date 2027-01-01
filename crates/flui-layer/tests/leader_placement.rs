@@ -8,7 +8,7 @@ use std::sync::Arc;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Rect, Size};
 use flui_layer::{
-    BoundaryContent, Chunk, ClipRectLayer, ContentBuilder, Effect, FollowerLayer, LayerLink,
+    BoundaryContent, Chunk, ClipRectLayer, ContentBuilder, EffectLayer, FollowerLayer, LayerLink,
     LeaderLayer, LeaderPlacement, OffsetLayer, SceneOp, SceneOwner, SceneWriter, SurfaceKey,
     TransformLayer,
 };
@@ -47,7 +47,7 @@ struct Writes<'w, 'o> {
 }
 
 impl Writes<'_, '_> {
-    fn open(&mut self, effect: impl Into<Effect>) -> &mut Self {
+    fn open(&mut self, effect: impl Into<EffectLayer>) -> &mut Self {
         self.content
             .push_effect(effect, RenderId::new(1), self.ordinal);
         self.ordinal += 1;

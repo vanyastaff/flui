@@ -9,8 +9,8 @@ use flui_foundation::inspect::{Fields, Inspect, Untyped, Value};
 use flui_painting::styling::{BoxDecoration, DecorationPaintOptions, TableBorder};
 use flui_rendering::context::PaintContext;
 use flui_rendering::layout::{
-    BoxLayout, Cx, End, Hooks, Kid, Kids, KidsOf, Laid, Limit, Many, Render, RenderConfig, Room,
-    Runs, Shown, Watched,
+    BoxLayout, End, Hooks, Kid, Kids, KidsOf, Laid, LayoutContext, Limit, Many, Render,
+    RenderConfig, Room, Runs, Shown, Watched,
 };
 use flui_rendering::parent_data::{TableCellParentData, TableCellVerticalAlignment};
 use flui_rendering::protocol::BoxProtocol;
@@ -430,7 +430,7 @@ impl BoxLayout for RenderTable {
         &self,
         room: Room,
         mut cells: KidsOf<'_, Self>,
-        cx: &mut Cx<'_, Self>,
+        cx: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let rows = cells.len().checked_div(self.columns.len()).unwrap_or(0);
         if cells.len() == 0 || self.columns.is_empty() {

@@ -605,7 +605,7 @@ impl UiRuntime {
     pub(super) fn seed_runtime_lifecycle(&self) {
         self.seed_presentation_lifecycle(self.presentations.primary());
         self.scheduler()
-            .handle_app_lifecycle_state_change(self.aggregate_lifecycle());
+            .handle_app_lifecycle_state_changed(self.aggregate_lifecycle());
     }
 
     /// Commit the lifecycle `presentation` starts in, before anything can
@@ -893,7 +893,7 @@ impl UiRuntime {
                 // The scheduler's lifecycle handler runs contained so the rest run.
                 let ran_frames = self.scheduler().frames_enabled();
                 self.contain_lifecycle_step(&mut first_panic, || {
-                    self.scheduler().handle_app_lifecycle_state_change(step);
+                    self.scheduler().handle_app_lifecycle_state_changed(step);
                 });
                 if self.scheduler().frames_enabled() != ran_frames {
                     self.contain_lifecycle_step(&mut first_panic, || self.hand_over_work());

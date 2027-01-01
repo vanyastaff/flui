@@ -25,7 +25,7 @@ use flui_interaction::drag::DragView;
 use flui_objects::{PlacedBand, Placement, PlacementSlot, SubtreeAnchor};
 use flui_painting::styling::Color;
 use flui_rendering::pipeline::WeakPipelineCell;
-use flui_rendering::traits::Motion;
+use flui_rendering::traits::TransformMotion;
 
 use crate::__private::AnchoredBox;
 use crate::localization::Directionality;
@@ -720,7 +720,7 @@ pub(super) fn lifted(proxy: BoxedView, lift: Rc<dyn Animation<f64>>) -> BoxedVie
             .child(
                 Transform::scale(scale, scale)
                     .alignment(flui_painting::Alignment::CENTER)
-                    .motion(Motion::when(lift.is_animating()))
+                    .motion(TransformMotion::when(lift.is_animating()))
                     .child(proxy.clone()),
             )
     })

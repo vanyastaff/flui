@@ -131,7 +131,7 @@ mod tests {
     use flui_foundation::geometry::{Rect, Size};
     use flui_foundation::{RenderId, SurfaceGeneration};
     use flui_layer::{
-        AnnotatedRegionLayer, BoundaryContent, Effect, SceneOp, SceneOwner, SceneVersion,
+        AnnotatedRegionLayer, BoundaryContent, EffectLayer, SceneOp, SceneOwner, SceneVersion,
         SurfaceKey,
     };
     use flui_platform::SystemUiOverlayStyle;
@@ -145,7 +145,7 @@ mod tests {
         let root = writer.current().root();
         let mut content = BoundaryContent::builder();
         content.push_effect(
-            Effect::from(AnnotatedRegionLayer::new(rect, Arc::new(style))),
+            EffectLayer::from(AnnotatedRegionLayer::new(rect, Arc::new(style))),
             RenderId::new(1),
             0,
         );

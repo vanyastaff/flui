@@ -27,9 +27,9 @@ note: erroneous constant encountered
   | |_________^
 
 note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<BoxProtocol> for Mounted<Paints>>::hit_test_raw_with_child_rects`
-  --> tests/compile_fail/a_shown_child_is_one_the_node_paints.rs:45:49
+  --> tests/compile_fail/a_shown_child_is_one_the_node_paints.rs:50:49
    |
-45 |     let _: Box<dyn RenderObject<BoxProtocol>> = Box::new(Mounted::new(Paints {}));
+50 |     let _: Box<dyn RenderObject<BoxProtocol>> = Box::new(Mounted::new(Paints {}));
    |                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error[E0080]: evaluation panicked: a render object with a `present` hook has no `paint` hook, and children that say where the child lies: `Through`, or `One<BoxProtocol, Kept>`
@@ -49,9 +49,9 @@ error[E0080]: evaluation panicked: a render object with a `present` hook has no 
   | |_____________- in this macro invocation
 
 note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<BoxProtocol> for Mounted<Forgets>>::hit_test_raw_with_child_rects`
-  --> tests/compile_fail/a_shown_child_is_one_the_node_paints.rs:46:49
+  --> tests/compile_fail/a_shown_child_is_one_the_node_paints.rs:51:49
    |
-46 |     let _: Box<dyn RenderObject<BoxProtocol>> = Box::new(Mounted::new(Forgets {}));
+51 |     let _: Box<dyn RenderObject<BoxProtocol>> = Box::new(Mounted::new(Forgets {}));
    |                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error[E0080]: evaluation panicked: a render object with a `present` hook stands in a box tree alone: a sliver states a transform where it places a child
@@ -82,7 +82,7 @@ note: erroneous constant encountered
   | |_________^
 
 note: the above error was encountered while instantiating `fn layout::node::<impl RenderObject<SliverProtocol> for Mounted<Scrolls>>::hit_test_raw`
-  --> tests/compile_fail/a_shown_child_is_one_the_node_paints.rs:47:52
+  --> tests/compile_fail/a_shown_child_is_one_the_node_paints.rs:52:52
    |
-47 |     let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(Scrolls {}));
+52 |     let _: Box<dyn RenderObject<SliverProtocol>> = Box::new(Mounted::new(Scrolls {}));
    |                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

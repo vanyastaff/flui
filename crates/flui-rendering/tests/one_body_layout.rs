@@ -14,8 +14,8 @@ use flui_rendering::context::{
     BoxDryBaselineContext, BoxDryLayoutContext, BoxIntrinsicsContext, BoxLayoutContext,
 };
 use flui_rendering::layout::{
-    BoxLayout, Cx, End, Hooks, Kid, KidsOf, Limit, Line, Many, Mounted, One, Render, RenderConfig,
-    Room, Through,
+    BoxLayout, End, Hooks, Kid, KidsOf, LayoutContext, Limit, Line, Many, Mounted, One, Render,
+    RenderConfig, Room, Through,
 };
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::protocol::BoxProtocol;
@@ -201,7 +201,7 @@ impl BoxLayout for Runs {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         Calls::count(&self.asked.questions);
         child.map_or(Ok(Size::ZERO), |child| (self.body.0)(room, child))
@@ -863,7 +863,7 @@ impl<const HAS_LINE: bool> BoxLayout for Pile<HAS_LINE> {
         &self,
         room: Room,
         children: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         assert_eq!(children.len(), 3, "each child is given");
         let children: Vec<_> = children.enumerate().collect();

@@ -12,7 +12,7 @@ use super::*;
 /// inside its own invocation and asserts each one is free. Every callback
 /// family drains, clones or snapshots its queue before it runs user code (see
 /// `end_frame`, `dispatch_post_frame_callbacks`,
-/// `handle_app_lifecycle_state_change` and `request_frame_impl`); this oracle
+/// `handle_app_lifecycle_state_changed` and `request_frame_impl`); this oracle
 /// checks that at the call site.
 ///
 /// Exhaustive by construction: the state structs are destructured with no

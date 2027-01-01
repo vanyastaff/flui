@@ -36,7 +36,7 @@ Two defects followed:
 | The `GlyphSlotKind::Msdf` arm of the uniform placement was unreachable: `ShapedRun::placed_glyphs` keys every glyph with `msdf: false` | `crates/flui-painting/src/display_list/paragraph.rs`, `placed_glyphs` |
 | A field glyph outside the scissor still cost an instance; only the mask placement culled | `outside_scissor` called from the uniform arm only |
 
-ADR-0425 §2 made each transform state its `Motion`, and §3 gave the engine one `Ctm` whose grid
+ADR-0425 §2 made each transform state its `TransformMotion`, and §3 gave the engine one `Ctm` whose grid
 is `Direct` only for a rest frame of translations and positive axis-aligned scales, a moving
 translation carried in whole pixels. A moving scale or rotation, a rotated rest frame and a
 projection all leave the grid `Off`. Which representation does a glyph take, and from what?

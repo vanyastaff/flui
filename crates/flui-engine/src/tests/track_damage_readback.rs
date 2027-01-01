@@ -12,7 +12,7 @@ use flui_foundation::geometry::{
 use flui_layer::{
     BackdropFilterLayer, BlurTrack, BoundaryContent, Chunk, ClipMotion, ClipRRectLayer,
     ClipSuperellipseLayer, ClipTrack, ColorFilterLayer, ColorTrack, ContentBuilder, CubicBezier,
-    CubicBezierTrack, DamageRegion, DecorationTrack, Effect, FullReason, ImageFilterLayer,
+    CubicBezierTrack, DamageRegion, DecorationTrack, EffectLayer, FullReason, ImageFilterLayer,
     LayerClip, LayerFilter, LensTrack, LineFigure, LineTrack, LitLine, LitPart, MeshMotionLayer,
     MeshTrack, MotionTrack, OpacityLayer, PhaseKeys, PhaseLeg, PictureMotionLayer, RepeatTrack,
     RoundedShape, Scene, SceneNodeId, SceneOp, SceneOwner, SceneWriter, Spring, SpringTrack,
@@ -64,8 +64,8 @@ fn sprung(from: f64, near: f64) -> MotionTrack {
         .into()
 }
 
-fn slide(x: MotionTrack, y: MotionTrack, base: Matrix4) -> Effect {
-    Effect::from(TransformLayer::tracked(
+fn slide(x: MotionTrack, y: MotionTrack, base: Matrix4) -> EffectLayer {
+    EffectLayer::from(TransformLayer::tracked(
         base,
         TransformTrack::translation(x, y),
     ))
@@ -113,7 +113,7 @@ fn write(content: &mut ContentBuilder, writer: &mut SceneWriter<'_>, color: Colo
         0,
     );
     content.push_effect(
-        Effect::from(ImageFilterLayer::new(blur.clone())),
+        EffectLayer::from(ImageFilterLayer::new(blur.clone())),
         RenderId::new(3),
         0,
     );
@@ -123,13 +123,13 @@ fn write(content: &mut ContentBuilder, writer: &mut SceneWriter<'_>, color: Colo
     content.pop_effect();
 
     let fade = OpacityLayer::tracked(curve(1.0, 0.0), Offset::ZERO);
-    content.push_effect(Effect::from(fade), RenderId::new(4), 0);
+    content.push_effect(EffectLayer::from(fade), RenderId::new(4), 0);
     let faded = Rect::from_xywh(940.0, 940.0, 20.0, 20.0);
     content.chunk(fill(22, writer, faded, Color::WHITE));
     content.pop_effect();
 
     let glass = |rect| {
-        Effect::from(BackdropFilterLayer::new(
+        EffectLayer::from(BackdropFilterLayer::new(
             blur.clone(),
             BlendMode::SrcOver,
             rect,
@@ -163,7 +163,7 @@ fn write_turning(content: &mut ContentBuilder, writer: &mut SceneWriter<'_>, col
         content.chunk(fill(10 + bar as usize, writer, rect, shade));
     }
     let about = |x: f64, y: f64, track: TransformTrack| {
-        Effect::from(TransformLayer::tracked(
+        EffectLayer::from(TransformLayer::tracked(
             Matrix4::translation(x, y, 0.0),
             track,
         ))
@@ -426,7 +426,7 @@ fn a_tick_of_a_blur_draws_what_a_full_frame_does() {
     tick_to_rest(2, |content, writer| {
         for (owner, sigma, x) in [(1, curve(9.0, 0.0), 100.0), (2, curve(0.0, 5.0), 800.0)] {
             let blur = ImageFilterLayer::new(BlurTrack::new(sigma));
-            content.push_effect(Effect::from(blur), RenderId::new(owner), 0);
+            content.push_effect(EffectLayer::from(blur), RenderId::new(owner), 0);
             let card = Rect::from_xywh(x, x, 60.0, 30.0);
             content.chunk(fill(10 + owner, writer, card, Color::WHITE));
             content.pop_effect();
@@ -500,7 +500,7 @@ fn a_tick_of_a_colour_draws_its_ink_in_that_colour() {
         let word = to.is_opaque();
         tick_to_rest(1, |content, writer| {
             let tint = ColorFilterLayer::tint(color.clone());
-            content.push_effect(Effect::from(tint), RenderId::new(1), 0);
+            content.push_effect(EffectLayer::from(tint), RenderId::new(1), 0);
             content.chunk(inked(writer, Color::WHITE, word));
             content.pop_effect();
         });
@@ -526,7 +526,7 @@ fn a_tick_of_a_colour_draws_its_ink_in_that_colour() {
             let tinted = shown(
                 &|content, writer| {
                     let tint = ColorFilterLayer::tint(color.clone());
-                    content.push_effect(Effect::from(tint), RenderId::new(1), 0);
+                    content.push_effect(EffectLayer::from(tint), RenderId::new(1), 0);
                     content.chunk(inked(writer, Color::WHITE, word));
                     content.pop_effect();
                 },
@@ -559,13 +559,13 @@ fn a_tick_of_a_wave_takes_no_target() {
     let wave = |content: &mut ContentBuilder, writer: &mut SceneWriter<'_>| {
         for (owner, alpha) in [(1, curve(0.0, 1.0)), (2, curve(1.0, 0.4))] {
             let fade = OpacityLayer::tracked(Arc::new(alpha), Offset::ZERO);
-            content.push_effect(Effect::from(fade), RenderId::new(owner), 0);
+            content.push_effect(EffectLayer::from(fade), RenderId::new(owner), 0);
         }
         let clip = ClipRRectLayer::new(shape, Clip::AntiAlias);
-        content.push_effect(Effect::from(clip), RenderId::new(3), 0);
+        content.push_effect(EffectLayer::from(clip), RenderId::new(3), 0);
         let grows = TransformTrack::scale(curve(0.3, 1.0), Point::new(140.0, 130.0));
         let grows = TransformLayer::tracked(Matrix4::IDENTITY, Arc::new(grows));
-        content.push_effect(Effect::from(grows), RenderId::new(4), 0);
+        content.push_effect(EffectLayer::from(grows), RenderId::new(4), 0);
         let mut canvas = Canvas::new();
         canvas.draw_circle(
             Point::new(140.0, 130.0),
@@ -625,7 +625,7 @@ fn a_tick_of_glass_draws_what_a_full_frame_does() {
             let blur = BlurTrack::with_tile_mode(curve(from, to), TileMode::Mirror);
             let pane = Rect::from_xywh(x, 410.0, 50.0, 40.0);
             let glass = BackdropFilterLayer::new(blur, BlendMode::SrcOver, pane);
-            content.push_effect(Effect::from(glass), RenderId::new(1), 0);
+            content.push_effect(EffectLayer::from(glass), RenderId::new(1), 0);
             content.pop_effect();
         });
     }
@@ -669,7 +669,7 @@ fn a_tick_of_a_lens_draws_what_a_full_frame_does() {
             let pane = Rect::from_xywh(300.0, 410.0, 110.0, 60.0);
             let glass = BackdropFilterLayer::new(filter.clone(), BlendMode::SrcOver, pane)
                 .with_lens(Some(lens.clone()));
-            content.push_effect(Effect::from(glass), RenderId::new(1), 0);
+            content.push_effect(EffectLayer::from(glass), RenderId::new(1), 0);
             content.pop_effect();
         });
     }
@@ -697,21 +697,25 @@ fn tick_a_clip(places: usize, map: Matrix4, card: Rect, clip: &ClipTrack) {
 fn tick_clips(places: usize, map: Matrix4, card: Rect, clips: &[LayerClip<RRect>], behavior: Clip) {
     for arcs in [true, false] {
         tick_to_rest(places, |content, writer| {
-            let above = Effect::from(TransformLayer::at_rest(map));
+            let above = EffectLayer::from(TransformLayer::at_rest(map));
             content.push_effect(above, RenderId::new(1), 0);
             for (at, clip) in clips.iter().enumerate() {
                 let clip = if arcs {
-                    Effect::from(ClipRRectLayer::new(clip.clone(), behavior))
+                    EffectLayer::from(ClipRRectLayer::new(clip.clone(), behavior))
                 } else if let Some(track) = clip.track() {
-                    Effect::from(ClipSuperellipseLayer::new(track.clone(), behavior))
+                    EffectLayer::from(ClipSuperellipseLayer::new(track.clone(), behavior))
                 } else {
                     let shape = RSuperellipse::like(clip.at_rest());
-                    Effect::from(ClipSuperellipseLayer::new(shape, behavior))
+                    EffectLayer::from(ClipSuperellipseLayer::new(shape, behavior))
                 };
                 content.push_effect(clip, RenderId::new(20 + at), 0);
             }
             content.chunk(fill(11, writer, card.inflate(5.0, 5.0), Color::WHITE));
-            content.push_effect(Effect::from(OpacityLayer::new(0.6)), RenderId::new(30), 0);
+            content.push_effect(
+                EffectLayer::from(OpacityLayer::new(0.6)),
+                RenderId::new(30),
+                0,
+            );
             let (left, right) = (
                 card.inflate(-3.0, -6.0),
                 card.translate_offset(Offset::new(30.0, 9.0)),
@@ -920,7 +924,7 @@ fn a_tick_of_a_decoration_draws_what_a_full_frame_does() {
         for (owner, (track, rect)) in (1..).zip(&boxes) {
             let layer = PictureMotionLayer::decoration(track.clone(), *rect, ratio);
             let reach = layer.reach();
-            content.push_effect(Effect::from(layer), RenderId::new(owner), 0);
+            content.push_effect(EffectLayer::from(layer), RenderId::new(owner), 0);
             content.chunk(fill(10 + owner, writer, reach, Color::TRANSPARENT));
             content.pop_effect();
         }
@@ -1016,7 +1020,7 @@ fn a_tick_of_a_line_draws_what_a_full_frame_does() {
             let layer =
                 PictureMotionLayer::line(LineTrack::new(line.clone(), round)).translated(*at);
             let reach = layer.reach();
-            content.push_effect(Effect::from(layer), RenderId::new(owner), 0);
+            content.push_effect(EffectLayer::from(layer), RenderId::new(owner), 0);
             content.chunk(fill(10 + owner, writer, reach, Color::TRANSPARENT));
             content.pop_effect();
         }
@@ -1064,7 +1068,7 @@ fn a_tick_of_a_mesh_draws_what_a_full_frame_does() {
     let stand_in = MeshGradient::try_even(2, [Color::BLACK; 4]).expect("two rows of two");
     let moving = |content: &mut ContentBuilder, writer: &mut SceneWriter<'_>| {
         for (owner, rect) in (1..).zip(boxes) {
-            let layer = Effect::from(MeshMotionLayer::new(track.clone()));
+            let layer = EffectLayer::from(MeshMotionLayer::new(track.clone()));
             content.push_effect(layer, RenderId::new(owner), 0);
             content.chunk(gradient(10 + owner, writer, &stand_in, rect));
             content.pop_effect();

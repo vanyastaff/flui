@@ -335,7 +335,7 @@ fn clipped_darken(writer: &mut SceneWriter<'_>, clip: Rect<f64>, color: Color) {
     );
     let mut content = BoundaryContent::builder();
     content.push_effect(
-        flui_layer::Effect::from(flui_layer::ClipRectLayer::hard_edge(clip)),
+        flui_layer::EffectLayer::from(flui_layer::ClipRectLayer::hard_edge(clip)),
         RenderId::new(2),
         0,
     );
@@ -787,7 +787,7 @@ fn publish_root(
     clipped: Option<(usize, f64)>,
 ) -> SceneVersion {
     use flui_foundation::geometry::{RRect, Radius};
-    use flui_layer::{ClipRRectLayer, Effect};
+    use flui_layer::{ClipRRectLayer, EffectLayer};
     use flui_painting::paint::Clip;
 
     let mut writer = owner.writer();
@@ -795,7 +795,7 @@ fn publish_root(
     for (index, chunk) in chunks.iter().enumerate() {
         if let Some((_, radius)) = clipped.filter(|&(from, _)| from == index) {
             content.push_effect(
-                Effect::from(ClipRRectLayer::new(
+                EffectLayer::from(ClipRRectLayer::new(
                     RRect::from_rect_and_radius(
                         Rect::from_xywh(2.0, 2.0, 120.0, 120.0),
                         Radius::circular(radius),
@@ -861,7 +861,7 @@ fn pixels_differing(a: &[u8], b: &[u8]) -> usize {
 /// the stripes, the boxes' slots and between them a backdrop filter that
 /// reaches below them, which neither box's damage meets.
 fn gap_reader(writer: &mut SceneWriter<'_>, boxes: [SceneNodeId; 2], color: Color, root_too: bool) {
-    use flui_layer::{BackdropFilterLayer, Effect};
+    use flui_layer::{BackdropFilterLayer, EffectLayer};
     use flui_painting::paint::{BlendMode, FilterLength, ImageFilter};
 
     for (index, (&node, x)) in boxes.iter().zip([0.0, 70.0]).enumerate() {
@@ -913,7 +913,7 @@ fn gap_reader(writer: &mut SceneWriter<'_>, boxes: [SceneNodeId; 2], color: Colo
         content.slot(node);
     }
     content.push_effect(
-        Effect::from(BackdropFilterLayer::new(
+        EffectLayer::from(BackdropFilterLayer::new(
             ImageFilter::blur(FilterLength::new(3.0)),
             BlendMode::SrcOver,
             Rect::from_ltrb(45.0, 60.0, 55.0, 120.0),

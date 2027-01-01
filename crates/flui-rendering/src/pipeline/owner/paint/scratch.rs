@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::Offset;
 use flui_foundation::{RenderId, SlotSet};
-use flui_layer::{BoundaryContent, Effect, EntryIndex, SceneNodeId};
+use flui_layer::{BoundaryContent, EffectLayer, EntryIndex, SceneNodeId};
 use flui_painting::{CommandValues, DisplayList};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -264,7 +264,7 @@ pub(super) struct ComposerScratch {
     /// object painted before it. Empty between passes.
     pub(super) regrown: Vec<usize>,
     /// The layers of the pass's [`LayerPatch`]es, each taken when its boundary is served.
-    pub(super) layer_patches: Vec<Option<(EntryIndex, Effect)>>,
+    pub(super) layer_patches: Vec<Option<(EntryIndex, EffectLayer)>>,
     /// The render objects the pass's [`LayerPatch`]es serve.
     pub(super) patched: Vec<RenderId>,
     /// The nodes that asked for the layer update being settled and that no effect of its content
@@ -300,7 +300,7 @@ pub(super) struct ComposerScratch {
     /// The layers of the node being painted for its own effects, collected
     /// inside its paint's containment and pushed before its children paint:
     /// empty between nodes.
-    pub(super) own_effects: Vec<Effect>,
+    pub(super) own_effects: Vec<EffectLayer>,
     pub(super) effect_slot_vecs: EffectSlotPool,
     /// The rooms of replaced lists of the boundaries a content slots.
     pub(super) child_lists: SpilledPool<(RenderId, SceneNodeId), 4>,

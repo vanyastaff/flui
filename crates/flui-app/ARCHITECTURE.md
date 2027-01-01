@@ -575,11 +575,11 @@ ordering remain explicit and tested.
 
 ### A frame route answers what became of its request
 
-A window's handler answers `frame_requested` with a `FrameOutcome`
+A window's handler answers `frame_requested` with a `FrameRequestOutcome`
 (ADR-0254 §4), and a loop that waits on a wake deadline asks again for the
 same due instant only after a frame that ran. Once a window's frame route is
 set the route gives the answer (`WindowRoutes::route_frame_requested` takes
-`FnMut(FrameRequest) -> FrameOutcome`), and every runner's route is
+`FnMut(FrameRequest) -> FrameRequestOutcome`), and every runner's route is
 `dispatch_platform_frame`:
 
 - a frame the owner accepted is `Produced`, whether it ran in the call or

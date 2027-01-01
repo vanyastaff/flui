@@ -5,7 +5,7 @@ use std::sync::Arc;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::work_track::WorkKind;
-use flui_layer::{Effect, OffsetLayer, SceneWriter, TransformLayer};
+use flui_layer::{EffectLayer, OffsetLayer, SceneWriter, TransformLayer};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
@@ -593,9 +593,9 @@ impl PipelineOwner {
         composer.begin_boundary(None, content, self.paint_serials.next());
         let root_layer =
             if self.device_pixel_ratio() == flui_foundation::geometry::DevicePixelRatio::ONE {
-                Effect::from(OffsetLayer::zero())
+                EffectLayer::from(OffsetLayer::zero())
             } else {
-                Effect::from(TransformLayer::at_rest(
+                EffectLayer::from(TransformLayer::at_rest(
                     flui_foundation::geometry::Matrix4::scaling(
                         self.device_pixel_ratio().get(),
                         self.device_pixel_ratio().get(),
@@ -899,8 +899,10 @@ impl PipelineOwner {
                         reach.open_move(by);
                         painted_children.open_transform();
                         let by_layer = Matrix4::translation(by.dx, by.dy, 0.0);
-                        composer
-                            .push_layer(node_id, Effect::from(TransformLayer::at_rest(by_layer)));
+                        composer.push_layer(
+                            node_id,
+                            EffectLayer::from(TransformLayer::at_rest(by_layer)),
+                        );
                         stood.push(standing);
                         standing = standing.in_moved_space(by);
                         continue;
@@ -993,7 +995,7 @@ impl PipelineOwner {
                             let by_layer = Matrix4::translation(place.dx, place.dy, 0.0);
                             composer.push_layer(
                                 node_id,
-                                Effect::from(TransformLayer::at_rest(by_layer)),
+                                EffectLayer::from(TransformLayer::at_rest(by_layer)),
                             );
                         }
                         let Standing {
@@ -1023,7 +1025,7 @@ impl PipelineOwner {
                             Some(size) => placed.holding(Rect::from_origin_size(Point::ZERO, size)),
                             None => placed,
                         };
-                        composer.push_layer(node_id, Effect::from(placed));
+                        composer.push_layer(node_id, EffectLayer::from(placed));
                         ChildSlot {
                             origin: Offset::ZERO,
                             space: space + place,
@@ -1664,7 +1666,7 @@ fn replay_own(
             painted_children.open_transform();
             composer.push_layer(
                 visit.owner,
-                Effect::from(effect_layers::transform_layer(*transform, origin, held)),
+                EffectLayer::from(effect_layers::transform_layer(*transform, origin, held)),
             );
         }
         FragmentOp::Pop => {

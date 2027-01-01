@@ -8,7 +8,7 @@ use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_painting::paint::Clip;
 use flui_rendering::RenderResult;
 use flui_rendering::layout::{
-    BoxLayout, Cx, Hooks, Kept, KidsOf, One, Render, RenderConfig, Room, Tracked,
+    BoxLayout, Hooks, Kept, KidsOf, LayoutContext, One, Render, RenderConfig, Room, Tracked,
 };
 use flui_rendering::protocol::BoxProtocol;
 
@@ -78,7 +78,7 @@ impl BoxLayout for RenderAnimatedInset {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        _: &mut Cx<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let rect = self.rect();
         let insets = EdgeInsets {
