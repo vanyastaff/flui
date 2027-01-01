@@ -15,7 +15,7 @@ use crate::typography::{
     TextRange, TextStyle, TextWrap,
 };
 
-type Spans = Vec<(SharedText, Option<TextStyle>)>;
+pub(in crate::parley_text::shape) type Spans = Vec<(SharedText, Option<TextStyle>)>;
 
 /// A text, how it is set, and whether it is held as a label in a box it fits.
 struct Case {
@@ -148,7 +148,7 @@ const BOXES: [(f32, Option<f32>); 7] = [
 const WIDE_BOXES: usize = 4;
 
 /// All that is read of a paragraph, printed: a number's shortest decimal names its bits.
-fn answers(paragraph: &ParagraphLayout) -> String {
+pub(in crate::parley_text::shape) fn answers(paragraph: &ParagraphLayout) -> String {
     use std::fmt::Write as _;
 
     let mut out = String::new();

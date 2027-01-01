@@ -35,7 +35,7 @@ pub(super) fn balanced_width(shaped: &mut Shaping, box_width: f32) -> f32 {
         text: &text,
         breaks: &breaks,
     };
-    let least = shaped.content_widths.0;
+    let least = shaped.content_widths().0;
     let layout = shaped.layout_mut();
     if !layout.lines().any(|line| is_wrapped(line.break_reason())) {
         return box_width;

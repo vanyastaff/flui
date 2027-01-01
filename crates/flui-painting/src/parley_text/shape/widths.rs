@@ -205,7 +205,7 @@ impl ParagraphLayout {
         if self.is_balanced(&lines) && lines.total > ends.hard_breaks() {
             let mut told = true;
             let indent = self.shaping.indent();
-            let balanced = narrowest_width(width, self.shaping.content_widths.0, |width| {
+            let balanced = narrowest_width(width, self.shaping.content_widths().0, |width| {
                 let at = ends.lines_at(width, indent, usize::MAX);
                 told &= at.is_some();
                 at.is_some_and(|at| at.total == lines.total)

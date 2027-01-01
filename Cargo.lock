@@ -2308,6 +2308,7 @@ dependencies = [
  "flui-painting",
  "fontdb",
  "glam",
+ "harfrust",
  "hypher",
  "icu_properties",
  "icu_provider",

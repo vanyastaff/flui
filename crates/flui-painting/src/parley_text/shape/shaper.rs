@@ -134,6 +134,7 @@ impl TextContext {
         // A paragraph laid out before from the same spec, on the same fonts,
         // shares that layout (`shape_cache`).
         let generation = self.fonts().generation();
+        self.prepared.retire_older_than(generation);
         let (slots, held) = self.shape_cache.find(generation, paragraph);
         let (min_width, max_width) = (paragraph.min_width, paragraph.max_width);
         let before = match before {
@@ -185,9 +186,32 @@ impl TextContext {
             (Start::Spans { .. }, Held::ByOtherRules(kept)) => (Start::Shaping(kept), Made::Moved),
             (start, _) => (start, Made::Moved),
         };
-        let mut layout = self.lay_out(paragraph, start, purpose)?;
+        let mut layout = match self.in_a_known_style(paragraph, &start, purpose) {
+            Some(label) => label,
+            None => self.lay_out(paragraph, start, purpose)?,
+        };
         self.shape_cache.offer(slots, paragraph, made, &mut layout);
         Ok(layout)
+    }
+
+    /// `paragraph` as a label in a style that another label was set in, where it is to be shaped and the
+    /// label is all it needs ([`PreparedStyles`](super::PreparedStyles)).
+    fn in_a_known_style(
+        &mut self,
+        paragraph: &ParagraphSpec<'_>,
+        start: &Start,
+        purpose: Purpose,
+    ) -> Option<ParagraphLayout> {
+        // A label shaped again is asked for its lines.
+        let is_new = matches!(start, Start::Spans { again: false, .. });
+        let label = (is_new && purpose == Purpose::Commit)
+            .then(|| self.prepared.set(paragraph))
+            .flatten()?;
+        #[cfg(any(test, feature = "testing"))]
+        {
+            self.shaped += 1;
+        }
+        Some(label)
     }
 
     /// [`relayout`](Self::relayout) of a paragraph that no other shares, a block of a
@@ -282,7 +306,7 @@ impl TextContext {
         let shaped = Arc::make_mut(&mut shaping);
         // `before` was aligned as `paragraph` is, which the alignment below sets
         // again for the new lines.
-        let alignment = placing_alignment(shaped.laid_out(), paragraph);
+        let alignment = placing_alignment(shaped.is_rtl(), paragraph);
         let justified = alignment == Some(Alignment::Justify);
         // The width the lines are broken at in the end.
         let mut broken_at = if cutting.is_some() {
@@ -442,6 +466,11 @@ impl TextContext {
         // One long text's buffers do not stay held.
         if shaped_anew && spare.is_some() && shaped.text.len() <= SPARE_SPAN_TEXT {
             self.working_layout = spare;
+        }
+        if shaped_anew && layout.is_label() {
+            let host_han = self.fonts.host_han();
+            self.prepared
+                .learn(&mut self.font_ctx, host_han, paragraph, &layout);
         }
         Ok(layout)
     }
@@ -762,7 +791,7 @@ impl TextContext {
         into.forget();
         (into.text, into.breaks) = (text, breaks);
         into.language = paragraph.language;
-        into.content_widths = indent.with_room((narrowest, widths.max));
+        into.set_content_widths(indent.with_room((narrowest, widths.max)));
         into.set_closer = sets_closer(paragraph);
         into.one_line_box = set_one_line_box(paragraph);
         Ok(())
