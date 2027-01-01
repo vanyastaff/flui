@@ -320,6 +320,8 @@ pub struct FontRasterizer {
     coords: Vec<NormalizedCoord>,
     scratch: Scratch,
     mask_buf: Vec<u8>,
+    /// Scratch buffers reused across the three LCD subpixel stripes.
+    subpixel_stripes: [Vec<u8>; 3],
     /// Who draws the glyphs of a drawn face (ADR-0644).
     host: Option<Arc<dyn HostGlyphs>>,
     /// The last image the host drew: a colour glyph is asked for its box and then for its image.
@@ -584,8 +586,14 @@ impl FontRasterizer {
     /// the mask of a key without stripes to the bit.
     fn subpixel_mask(&mut self, offset: Vector) -> Option<GlyphImage> {
         const THIRD: f32 = 1.0 / 3.0;
-        let mut stripes = [THIRD, 0.0, -THIRD].map(|shift| (shift, Vec::new(), None));
-        for (shift, data, placement) in &mut stripes {
+        const SHIFTS: [f32; 3] = [THIRD, 0.0, -THIRD];
+        let mut placements: [Option<Placement>; 3] = [None; 3];
+        for ((shift, data), placement) in SHIFTS
+            .iter()
+            .zip(&mut self.subpixel_stripes)
+            .zip(&mut placements)
+        {
+            data.clear();
             let offset = Vector::new(offset.x + *shift, offset.y);
             *placement = Some(coverage_mask(
                 &self.outline,
@@ -596,9 +604,9 @@ impl FontRasterizer {
         }
         let inked = |placement: &Placement| placement.width > 0 && placement.height > 0;
         let boxes = || {
-            stripes
+            placements
                 .iter()
-                .filter_map(|(_, _, placement)| placement.as_ref())
+                .filter_map(|placement| placement.as_ref())
                 .filter(|placement| inked(placement))
         };
         // Up is positive: a mask's rows lie from `top` down.
@@ -613,7 +621,9 @@ impl FontRasterizer {
         let width = side(right.map(|right| right - i64::from(left)))?;
         let height = side(bottom.map(|bottom| i64::from(top) - bottom))?;
         let mut texels = vec![[0; 4]; width as usize * height as usize];
-        for (channel, (_, data, placement)) in stripes.iter().enumerate() {
+        for (channel, (data, placement)) in
+            self.subpixel_stripes.iter().zip(&placements).enumerate()
+        {
             let Some(held) = placement.as_ref().filter(|placement| inked(placement)) else {
                 continue;
             };

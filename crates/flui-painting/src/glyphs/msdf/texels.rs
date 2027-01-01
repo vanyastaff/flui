@@ -71,11 +71,12 @@ pub(super) fn field_texels(
     let mut data = vec![0u8; stride * field.height];
     let mut outline = Outline::new(edge);
     let mut signs = Vec::new();
+    let mut delta = Vec::new();
     for (band, rows) in data.chunks_mut(stride * TILE).enumerate() {
         let first_row = band * TILE;
         signs.clear();
         for row in first_row..first_row + TILE {
-            signs_of_row(segments, field, row, &mut signs);
+            signs_of_row(segments, field, row, &mut signs, &mut delta);
         }
         for first_col in (0..field.width).step_by(TILE) {
             // A square may stick out of the field: its texels past the last
@@ -138,12 +139,28 @@ fn encode(distances: &Lanes, inv_range: f32) -> [u8; TILE * TILE] {
 
 /// Appends 1 for each texel of `row` the outline winds around, by the nonzero
 /// rule, and -1 for the others.
-fn signs_of_row(segments: &[FlatSegment], field: &FieldBox, row: usize, signs: &mut Vec<f32>) {
-    let y = field.y(row);
+///
+/// Uses a difference-array reverse suffix sum (`O(S + W)`) instead of scanning
+/// all columns per segment (`O(S * W)`), while preserving bit-exact IEEE-754
+/// parity with `crossing > field.x(col)`.
+fn signs_of_row(
+    segments: &[FlatSegment],
+    field: &FieldBox,
+    row: usize,
+    signs: &mut Vec<f32>,
+    delta: &mut Vec<i32>,
+) {
+    let width = field.width;
     let start = signs.len();
-    // The winding, counted in floats: a lane of the pass below is one texel.
-    signs.resize(start + field.width, 0.0);
-    let winding = &mut signs[start..];
+    signs.resize(start + width, -1.0);
+    if width == 0 {
+        return;
+    }
+    delta.clear();
+    delta.resize(width, 0);
+    let y = field.y(row);
+    let first_x = field.x(0);
+    let last_x = field.x(width - 1);
     for segment in segments {
         let (y0, y1) = (segment.p0.y, segment.p1.y);
         if (y0 <= y) == (y1 <= y) {
@@ -151,13 +168,30 @@ fn signs_of_row(segments: &[FlatSegment], field: &FieldBox, row: usize, signs: &
         }
         let along = (y - y0) / (y1 - y0);
         let crossing = segment.p0.x + along * (segment.p1.x - segment.p0.x);
-        let step = if y1 > y0 { 1.0 } else { -1.0 };
-        for (col, winding) in winding.iter_mut().enumerate() {
-            *winding += if crossing > field.x(col) { step } else { 0.0 };
+        if crossing.is_nan() || crossing <= first_x {
+            continue;
+        }
+        let end = if crossing > last_x {
+            width
+        } else {
+            let mut end = ((crossing - first_x).ceil() as usize).min(width);
+            while end > 0 && crossing <= field.x(end - 1) {
+                end -= 1;
+            }
+            while end < width && crossing > field.x(end) {
+                end += 1;
+            }
+            end
+        };
+        if end > 0 {
+            delta[end - 1] += if y1 > y0 { 1 } else { -1 };
         }
     }
-    for winding in winding {
-        *winding = if *winding == 0.0 { -1.0 } else { 1.0 };
+    let winding = &mut signs[start..];
+    let mut acc = 0i32;
+    for col in (0..width).rev() {
+        acc += delta[col];
+        winding[col] = if acc == 0 { -1.0 } else { 1.0 };
     }
 }
 
