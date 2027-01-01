@@ -417,6 +417,12 @@ impl RenderNode {
         with_entry!(self, entry => entry.state_mut().clear_dry_layout_cache())
     }
 
+    /// Drops this node's layout cache allocation when no cached answers remain.
+    #[inline]
+    pub(crate) fn release_empty_layout_cache(&mut self) {
+        with_entry!(self, entry => entry.state_mut().release_empty_layout_cache());
+    }
+
     /// Sets the `NEEDS_PAINT` flag on this node's state — flag-only,
     /// no propagation.
     ///

@@ -25,6 +25,7 @@ impl PipelineOwner {
         self.release_removal_buffers();
         self.layout_buffers.release_room();
         self.transform_paths.release_room();
+        self.render_tree.release_empty_layout_caches();
     }
 
     /// The bytes the dirty queues hold, used or not.

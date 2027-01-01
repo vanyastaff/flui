@@ -4,13 +4,9 @@ use flui_foundation::Leaf;
 use flui_foundation::geometry::{Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_painting::paint::{FilterQuality, TextureId};
-use flui_rendering::{
-    RenderUpdateImpact,
-    constraints::BoxConstraints,
-    context::{BoxHitTestContext, BoxLayoutContext, PaintContext},
-    parent_data::BoxParentData,
-    traits::RenderBox,
-};
+use flui_rendering::RenderResult;
+use flui_rendering::context::PaintContext;
+use flui_rendering::layout::{BoxLayout, Cx, Hooks, Render, RenderConfig, Room};
 
 /// Draws an external texture's current frame over its whole box.
 ///
@@ -22,15 +18,18 @@ use flui_rendering::{
 ///
 /// Not a repaint boundary itself: the `Texture` widget wraps it in one, so
 /// the texture is composited in a layer of its own.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, RenderConfig)]
 pub struct RenderTexture {
+    #[affects(paint)]
     texture: TextureId,
+    #[affects(paint)]
     filter_quality: FilterQuality,
 }
 
 impl RenderTexture {
     /// Draws `texture`, sampled with `filter_quality`.
-    pub fn new(texture: TextureId, filter_quality: FilterQuality) -> Self {
+    #[must_use]
+    pub const fn new(texture: TextureId, filter_quality: FilterQuality) -> Self {
         Self {
             texture,
             filter_quality,
@@ -38,43 +37,25 @@ impl RenderTexture {
     }
 
     /// The texture drawn.
-    pub fn texture(&self) -> TextureId {
+    #[must_use]
+    pub const fn texture(&self) -> TextureId {
         self.texture
     }
 
-    /// Draws another texture. Paint-only.
-    pub fn set_texture(&mut self, texture: TextureId) -> RenderUpdateImpact {
-        if self.texture == texture {
-            return RenderUpdateImpact::NONE;
-        }
-        self.texture = texture;
-        RenderUpdateImpact::PAINT
+    /// How the texture is sampled.
+    #[must_use]
+    pub const fn filter_quality(&self) -> FilterQuality {
+        self.filter_quality
     }
 
-    /// Changes how the texture is sampled. Paint-only.
-    pub fn set_filter_quality(&mut self, filter_quality: FilterQuality) -> RenderUpdateImpact {
-        if self.filter_quality == filter_quality {
-            return RenderUpdateImpact::NONE;
-        }
-        self.filter_quality = filter_quality;
-        RenderUpdateImpact::PAINT
-    }
-
-    fn size_for(constraints: &BoxConstraints) -> Size {
-        let biggest = constraints.biggest();
-        let smallest = constraints.smallest();
-        Size::new(
-            if biggest.width.is_finite() {
-                biggest.width
-            } else {
-                smallest.width
-            },
-            if biggest.height.is_finite() {
-                biggest.height
-            } else {
-                smallest.height
-            },
-        )
+    fn paint(&self, size: Size, ctx: &mut PaintContext<'_, Leaf>) {
+        ctx.canvas().draw_texture(
+            self.texture,
+            Rect::from_xywh(0.0, 0.0, size.width, size.height),
+            None,
+            self.filter_quality,
+            1.0,
+        );
     }
 }
 
@@ -88,41 +69,15 @@ impl Inspect for RenderTexture {
     }
 }
 
-impl RenderBox for RenderTexture {
-    type Arity = Leaf;
-    type ParentData = BoxParentData;
+impl Render for RenderTexture {
+    type Children = ();
 
-    /// The default `hit_test` misses outside the size before anything else, and the type
-    /// has no hit-test transform or expanded hit area (ADR-0440).
-    const HIT_TEST_STAYS_IN_SIZE: bool = true;
+    const HOOKS: Hooks<Self> =
+        Hooks::<Self>::NONE.paint(|shown, ctx| shown.node.paint(shown.size, ctx));
+}
 
-    fn perform_layout(
-        &mut self,
-        ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
-    ) -> flui_rendering::RenderResult<Size> {
-        Ok(Self::size_for(ctx.constraints()))
-    }
-
-    fn compute_dry_layout(
-        &self,
-        constraints: BoxConstraints,
-        _ctx: &mut flui_rendering::context::BoxDryLayoutContext<'_>,
-    ) -> flui_rendering::RenderResult<Size> {
-        Ok(Self::size_for(&constraints))
-    }
-
-    fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
-        let size = ctx.size();
-        ctx.canvas().draw_texture(
-            self.texture,
-            Rect::from_xywh(0.0, 0.0, size.width, size.height),
-            None,
-            self.filter_quality,
-            1.0,
-        );
-    }
-
-    fn hit_test(&self, ctx: &mut BoxHitTestContext<'_, Leaf, BoxParentData>) -> bool {
-        ctx.is_within_own_size()
+impl BoxLayout for RenderTexture {
+    fn layout(&self, room: Room, (): (), _: &mut Cx<'_, Self>) -> RenderResult<Size> {
+        Ok(room.fill(Size::ZERO))
     }
 }
