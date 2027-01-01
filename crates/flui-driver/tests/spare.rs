@@ -81,7 +81,7 @@ fn a_chain_of_wrappers_in_the_order_of_a_container_is_told() {
                 Padding::all(1.0).child(sized).boxed()
             },
         ),
-        // The size of a `Container` stands inside an alignment: it ends the chain.
+        // The padding and the colour of a `Container` stand inside an alignment: it ends the chain.
         ("SizedBox > Center", 1, || {
             let pill = Container::new()
                 .padding(EdgeInsets::all(1.0))
@@ -266,7 +266,7 @@ fn a_row_that_a_grid_places_otherwise_is_not_told() {
     fn row(cells: Vec<BoxedView>) -> BoxedView {
         SizedBox::height(4.0).child(Row::new(cells)).boxed()
     }
-    let rows: [(&str, BuildRow); 10] = [
+    let rows: [(&str, BuildRow); 13] = [
         ("a spacer", || {
             row(vec![rest(), sized(), SizedBox::width(4.0).boxed(), sized()])
         }),
@@ -298,6 +298,20 @@ fn a_row_that_a_grid_places_otherwise_is_not_told() {
             let cells = Row::new(vec![rest(), sized(), sized()]);
             let stretched = cells.cross_axis_alignment(CrossAxisAlignment::Stretch);
             SizedBox::height(4.0).child(stretched).boxed()
+        }),
+        ("cells that overlap", || {
+            let cells = Row::new(vec![rest(), sized(), sized()]).spacing(-2.0);
+            SizedBox::height(4.0).child(cells).boxed()
+        }),
+        ("an expanded row no wider than its cells", || {
+            let short = Row::new(vec![Text::new("a").boxed()]).main_axis_size(MainAxisSize::Min);
+            row(vec![Expanded::new(short).boxed(), sized(), sized()])
+        }),
+        ("a left text read from the right", || {
+            let left = Text::new("a")
+                .align(TextAlign::Left)
+                .direction(flui_foundation::TextDirection::Rtl);
+            row(vec![Expanded::new(left).boxed(), sized(), sized()])
         }),
         ("no cell that takes the rest", || {
             row(vec![sized(), sized(), sized()])
@@ -401,6 +415,7 @@ fn the_shape_told_shows_what_the_spare_one_does() {
         ),
     ];
     for (why, spare, told) in pairs {
+        assert!(!spares(spare, ROWS).is_empty(), "{why} is told");
         let before = shown(spare);
         assert!(before.len() >= 3, "{why}: {before:?}");
         assert_eq!(before, shown(told), "{why}");

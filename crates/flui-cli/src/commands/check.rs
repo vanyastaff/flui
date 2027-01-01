@@ -511,7 +511,9 @@ fn verdict(failures: usize, score: u8, least: Option<u8>) -> CliResult<()> {
 
 #[cfg(test)]
 mod tests {
+    use flui_protocol::inspect::{InspectField, InspectNode, InspectValue};
     use flui_protocol::perf::{BuildCause, CauseCount};
+    use flui_protocol::tree::Preorder;
 
     use super::report::tests::{span, view};
     use super::*;
@@ -623,6 +625,23 @@ mod tests {
         );
     }
 
+    /// The widget tree of a screen with sixty times a wrapper in a wrapper, as the application creates them.
+    fn sixty_chains() -> InspectReading {
+        let node = |kind: &str| {
+            let mut node = InspectNode::new("v1".parse().expect("a handle"), kind);
+            let place = InspectValue::Str("src/shop.rs:20:9".to_owned());
+            node.fields.push(InspectField::new("created_at", place));
+            node
+        };
+        let chains = (0..60).map(|_| {
+            let inner = Preorder::leaf(node("Padding"));
+            Preorder::under(node("SizedBox"), [inner])
+        });
+        let mut reading = InspectReading::default();
+        reading.nodes = Preorder::under(node("Column"), chains.collect::<Vec<_>>());
+        reading
+    }
+
     /// An app that answers from a script, and keeps what it was asked.
     #[derive(Default)]
     struct Scripted {
@@ -641,7 +660,7 @@ mod tests {
 
         fn trees(&mut self, window: WindowId) -> Option<[InspectReading; 2]> {
             self.trees.push(window);
-            None
+            Some([sixty_chains(), InspectReading::default()])
         }
 
         fn stop(&mut self, window: WindowId) -> Option<Measured> {
@@ -659,8 +678,10 @@ mod tests {
         let mut seen = Seen::default();
         seen.look(window, None, &mut app);
         assert_eq!(app.trees, [window]);
-        seen.reading = Duration::from_secs(1);
+        seen.reading = Duration::ZERO;
         seen.look(window, Some(after(1, "tap a", true)), &mut app);
+        assert_eq!(app.trees, [window], "after a step");
+        seen.reading = Duration::from_secs(1);
         seen.look(window, None, &mut app);
         assert_eq!(app.trees, [window], "too soon");
         seen.since = seen
@@ -668,6 +689,8 @@ mod tests {
             .and_then(|since| since.checked_sub(Duration::from_secs(60)));
         seen.look(window, None, &mut app);
         assert_eq!(app.trees, [window, window]);
+        let told = seen.spares.told();
+        assert_eq!(told.len(), 1, "what was read is taken in: {told:?}");
     }
 
     fn after(number: u32, action: &str, is_awaited: bool) -> After {

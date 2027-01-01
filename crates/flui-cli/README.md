@@ -761,7 +761,7 @@ Under the score each finding has the step that shows it and the place it points 
   size, a colour, a padding and an alignment is one `Container`: `SizedBox > Align (src/orders.rs:88:13): 1000
   times on one screen, 1000 elements too many`. A `Row` of a fixed height, whose three cells or more stand each
   in a `SizedBox` or an `Expanded` for their width, one `Expanded` at least, is a `Grid` whose `columns` hold
-  the widths; a cell that has to fill its column keeps its `SizedBox` and is not counted. They cost no points,
+  the widths; a cell that has to fill its column keeps its `SizedBox` and is not counted. A wrapper may count in both. They cost no points,
   and only the report of the command names them, not the answer of `app.check`. The trees of a screen are read
   to their first 4096 nodes, and as often as a twentieth of the check's time allows, so a place further down may
   go unnamed.

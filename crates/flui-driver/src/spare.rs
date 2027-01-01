@@ -372,3 +372,39 @@ fn is_tight(sized: &InspectNode, side: &str) -> bool {
 fn is_variant(node: &InspectNode, name: &str, variant: &str) -> bool {
     matches!(field(node, name), Some(InspectValue::Variant { name, .. }) if name == variant)
 }
+
+#[cfg(test)]
+mod tests {
+    use flui_protocol::inspect::InspectField;
+
+    use super::*;
+
+    /// A place in a dependency or in the framework's own sources is not the application's to change, and one in
+    /// its tests or in a package beside it is.
+    #[test]
+    fn a_file_of_the_framework_is_not_the_applications() {
+        let file_of = |created_at: &str| {
+            let handle = "v1".parse::<InspectHandle>().expect("a handle");
+            let mut widget = InspectNode::new(handle, "SizedBox");
+            let value = InspectValue::Str(created_at.to_owned());
+            widget.fields.push(InspectField::new("created_at", value));
+            the_apps_file(&widget).map(str::to_owned)
+        };
+        for (created_at, file) in [
+            ("src/orders.rs:88:13", Some("src/orders.rs")),
+            (
+                "crates/shop/src/orders.rs:8:1",
+                Some("crates/shop/src/orders.rs"),
+            ),
+            (
+                "crates/flui-driver/tests/spare.rs:8:1",
+                Some("crates/flui-driver/tests/spare.rs"),
+            ),
+            ("crates/flui-widgets/src/app/safe_area.rs:8:1", None),
+        ] {
+            assert_eq!(file_of(created_at).as_deref(), file, "{created_at}");
+        }
+        let root = std::env::temp_dir().join("flui-widgets-0.1.0/lib.rs");
+        assert_eq!(file_of(&format!("{}:8:1", root.display())), None);
+    }
+}
