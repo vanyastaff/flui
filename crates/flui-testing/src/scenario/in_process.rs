@@ -11,6 +11,7 @@ use std::panic::Location;
 use flui_foundation::geometry::Size;
 use flui_foundation::panic::FirstPanic;
 use flui_platform::WindowExtent;
+use flui_platform::testing::MemoryStorage;
 use flui_protocol::input::ActionSequence;
 use flui_view::{IntoView, ViewExt as _};
 
@@ -42,7 +43,8 @@ impl Tester<Headless<Unobserved>> {
     /// When a registration of `window` conflicts with another, or the first frame fails.
     #[track_caller]
     #[must_use]
-    pub fn mount_unobserved(view: impl IntoView, window: TestWindow) -> Self {
+    pub fn mount_unobserved(view: impl IntoView, window: impl Into<TestWindow>) -> Self {
+        let window = window.into();
         let connection = Headless::mount_unobserved(view, &window);
         let id = connection.window_id();
         Self::over(connection, id)
@@ -53,6 +55,40 @@ impl<S> Tester<Headless<S>>
 where
     Headless<S>: Target,
 {
+    /// The storage this run reads and writes, or `None` when mounted
+    /// [`without_storage`](TestWindow::without_storage) or after the test has ended.
+    #[must_use]
+    pub fn storage(&self) -> Option<&MemoryStorage> {
+        self.connection().storage()
+    }
+
+    /// Whether the window has closed: at once, once what held its close was released or decided,
+    /// or because the session ended.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.connection().is_closed()
+    }
+
+    /// Kill the running application without normal quit, close-guard, or session-end delivery,
+    /// returning its [`MemoryStorage`] (if mounted with storage) so the caller can launch a new
+    /// [`Tester`] over the same storage.
+    ///
+    /// No composition is committed, no close guard or session-end listener runs, and any write
+    /// accepted by this run that had not landed yet (including writes held in storage or writes
+    /// attempted during teardown) is cancelled before the runtime drops. The old run is dropped
+    /// before this method returns.
+    ///
+    /// # Panics
+    ///
+    /// When code in the dropped runtime's teardown panics. The run's uncommitted writes are
+    /// cancelled before teardown runs.
+    #[must_use]
+    pub fn kill(mut self) -> Option<MemoryStorage> {
+        self.mark_ended();
+        let storage = self.connection_of_step().kill();
+        drop(self);
+        storage
+    }
     /// Run `steps` in a perf window and return what they cost and did ([`Measured`]). The
     /// [cost](Measured::cost) is [`crate::perf::measure`]'s (ADR-0396 §1): what the steps asked
     /// of the heap on this thread, and the window a hold that counts instructions runs again

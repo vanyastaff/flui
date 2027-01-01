@@ -16,14 +16,15 @@ use std::time::Duration;
 
 use flui::foundation::RebuildReason;
 use flui::interaction::FocusManager;
-use flui::platform::ImeEvent;
 use flui::interaction::{Modifiers, NamedKey};
+use flui::platform::ImeEvent;
 use flui::prelude::*;
-use flui::testing::scenario::WindowSpec;
-use flui::testing::{
-    InspectNode, InspectValue, Locator, MemoryStorage, Role, TestWindow, Tester, TextMatch,
-    find,
+use flui::testing::scenario::gesture::Keys;
+use flui::testing::scenario::{
+    Find, Gesture, InspectLevel, InspectNode, InspectValue, Locator, MemoryStorage, Role,
+    TestWindow, Tester, TextMatch, WindowSpec, find,
 };
+use flui::view::CloseReason;
 
 use crate::app::AcceptanceApp;
 
@@ -38,6 +39,7 @@ const SETTLE_STEPS: usize = 8;
 /// One run of the application: the tester driving it and the handles its
 /// root gives the rows.
 pub struct AppRun {
+    app: AcceptanceApp,
     tester: Tester,
     control: Rc<Control>,
     /// What [`storage`](Self::storage) hands a run without storage.
@@ -76,8 +78,7 @@ impl StatefulView for Controlled {
     type State = ControlledState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        // A restart mounts a new root over the same control; the root
-        // publishes its handles as it is born.
+        // The root publishes its handles as it is mounted.
         *self.control.rebuild.borrow_mut() = Some(ctx.rebuild_handle());
         *self.control.focus.borrow_mut() = Some(ctx.focus_manager());
         ControlledState
@@ -111,10 +112,11 @@ impl AppRun {
     fn launch(app: AcceptanceApp, window: TestWindow) -> Self {
         let control = Rc::new(Control::default());
         let root = Controlled {
-            app,
+            app: app.clone(),
             control: Rc::clone(&control),
         };
         let mut run = Self {
+            app,
             tester: Tester::mount_in(root, window),
             control,
             detached: MemoryStorage::new(),
@@ -129,18 +131,11 @@ impl AppRun {
     /// restart.
     #[must_use]
     pub fn restart(self) -> Self {
-        let Self {
-            tester,
-            control,
-            detached,
-        } = self;
-        let mut run = Self {
-            tester: tester.relaunch_after_kill(),
-            control,
-            detached,
-        };
-        run.settle();
-        run
+        let Self { app, tester, .. } = self;
+        match tester.kill() {
+            Some(storage) => Self::start_over(app, storage),
+            None => Self::start_without_storage(app),
+        }
     }
 
     /// The storage this run reads and writes; an empty one nothing reads or
@@ -151,13 +146,13 @@ impl AppRun {
 
     /// The user closes the window, then the run settles.
     pub fn request_close(&mut self) {
-        let _closed = self.tester.request_close();
+        let _closed = self.tester.platform().request_close(CloseReason::User);
         self.settle();
     }
 
     /// The user closes the window; `true` when it closed at once.
     pub fn try_close_now(&mut self) -> bool {
-        self.tester.request_close()
+        self.tester.platform().request_close(CloseReason::User)
     }
 
     /// The user closes the last window and the application exits: what the
@@ -175,7 +170,7 @@ impl AppRun {
 
     /// The operating system ends the session.
     pub fn end_session(&mut self) {
-        self.tester.end_session();
+        let _answer = self.tester.platform().end_session();
         self.settle();
     }
 
@@ -218,13 +213,15 @@ impl AppRun {
     /// reads it, for a message that ends with a detail the row does not
     /// pin, such as an error's description.
     pub fn shows_starting(&mut self, prefix: &str) -> bool {
-        self.any(&Locator::default().name_matching(TextMatch::prefix(prefix)))
+        self.any(&Find::from_locator(
+            Locator::default().name_matching(TextMatch::prefix(prefix)),
+        ))
     }
 
     /// Whether a laid-out paragraph holds exactly `text`, for text that is
     /// drawn but is no element of its own, such as a field's error.
     pub fn lays_out(&mut self, text: &str) -> bool {
-        let reading = self.tester.inspect_render_tree();
+        let reading = self.tester.inspect_render_tree(InspectLevel::Summary);
         reading.nodes.iter().any(|node| {
             node.kind == "RenderParagraph"
                 && matches!(field(&node, "text"), Some(InspectValue::Str(laid)) if laid == text)
@@ -233,7 +230,7 @@ impl AppRun {
 
     /// How many widgets of the view type named `kind` are mounted.
     pub fn count_views(&mut self, kind: &str) -> usize {
-        let reading = self.tester.inspect_widget_tree();
+        let reading = self.tester.inspect_widget_tree(InspectLevel::Summary);
         reading.nodes.iter().filter(|node| node.kind == kind).count()
     }
 
@@ -384,22 +381,24 @@ impl AppRun {
     /// settle.
     pub fn hold(&mut self, key: NamedKey, repeats: usize) {
         let key = key.as_str();
+        let mut keys = Keys::new();
         for _ in 0..=repeats {
-            self.tester.key_down(key);
+            keys = keys.down(key);
         }
-        self.tester.key_up(key);
+        let actions = Gesture::new().keys(keys.up(key)).build();
+        self.tester.perform(&actions);
         self.settle();
     }
 
-    /// The window becomes hidden (`false`) or shown again, and the frames due
-    /// now run; the row settles when it is ready to.
+    /// The window becomes hidden (`false`) or shown again; no frame runs until
+    /// `pump` or `settle`.
     pub fn set_window_visible(&mut self, visible: bool) {
-        self.tester.set_window_visible(visible);
+        self.tester.platform().set_window_visible(visible);
     }
 
     /// The window loses (`false`) or regains its OS focus, then settles.
     pub fn set_window_focused(&mut self, focused: bool) {
-        self.tester.set_window_focused(focused);
+        self.tester.platform().set_window_focused(focused);
         self.settle();
     }
 
@@ -467,7 +466,7 @@ impl AppRun {
     /// The notes list's scroll offset, as its viewport last laid it out: the
     /// list is the only scrolling view, and it must be showing.
     pub fn list_offset(&mut self) -> f64 {
-        let reading = self.tester.inspect_render_tree();
+        let reading = self.tester.inspect_render_tree(InspectLevel::Summary);
         let viewports = reading.nodes.iter().filter(|node| node.kind == "RenderViewport");
         let offsets: Vec<_> = viewports.map(|node| field(&node, "scroll_offset")).collect();
         assert_eq!(offsets.len(), 1, "one notes list is mounted");
@@ -487,16 +486,16 @@ impl AppRun {
         }
     }
 
-    /// Whether an element `locator` matches is visible: inside the window and
+    /// Whether an element `find` matches is visible: inside the window and
     /// every clipping ancestor, so a row a list keeps past its viewport is not
     /// shown.
-    fn any(&mut self, locator: &Locator) -> bool {
-        self.tester.is_visible(locator)
+    fn any(&mut self, find: &Find) -> bool {
+        self.tester.is_visible(&find.clone().all())
     }
 
     /// The Title field's render-object field `name`.
     fn editable(&mut self, name: &str) -> Option<InspectValue> {
-        let reading = self.tester.inspect_render_tree();
+        let reading = self.tester.inspect_render_tree(InspectLevel::Summary);
         let fields = reading.nodes.iter().filter(|node| node.kind == "RenderEditable");
         let mut editables: Vec<_> = fields.map(|node| field(&node, name)).collect();
         assert_eq!(editables.len(), 1, "one Title field on screen");
@@ -505,7 +504,7 @@ impl AppRun {
 }
 
 /// The Title field.
-fn title_field() -> Locator {
+fn title_field() -> Find {
     find::role(Role::TextInput)
 }
 

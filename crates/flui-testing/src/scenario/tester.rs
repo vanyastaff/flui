@@ -28,10 +28,12 @@ use flui_protocol::method::{
     InputInject, InspectRenderTree, InspectWidgetTree, LayoutExplain, Method, WindowMethod,
     WindowSnapshot,
 };
-use flui_protocol::tree::{Node, ReadParams, TextLimit, Tree, WindowId, element_line, outline};
+use flui_protocol::tree::{
+    Node, ReadParams, TextLimit, Tree, TreeDiagnostic, WindowId, element_line, outline,
+};
 use flui_protocol::verdict::Verdict;
 use flui_protocol::wait::{SettleScope, UnsettledCause, UnsettledReason, WaitEnd};
-use flui_protocol::wire::ActionName;
+use flui_protocol::wire::{ActionName, Role};
 use flui_view::IntoView;
 
 use super::capture::{CaptureSite, OpenWindow, StepCapture};
@@ -204,7 +206,8 @@ impl Tester<Headless<Observed>> {
     /// When a registration of `window` conflicts with another, or a first frame fails.
     #[track_caller]
     #[must_use]
-    pub fn mount_in(view: impl IntoView, window: TestWindow) -> Self {
+    pub fn mount_in(view: impl IntoView, window: impl Into<TestWindow>) -> Self {
+        let window = window.into();
         let connection = Headless::mount(view, &window);
         let id = connection.window_id();
         Self::over(connection, id)
@@ -362,6 +365,11 @@ impl<C: Target> Tester<C> {
         &mut self.connection
     }
 
+    /// Mark the tester as ended so `Drop` skips end checks (used by [`Tester::kill`]).
+    pub(crate) fn mark_ended(&mut self) {
+        self.ended = true;
+    }
+
     /// The connection, to a step that has begun: it has let go of any step a window held.
     pub(crate) fn connection_of_step(&mut self) -> &mut C {
         &mut self.connection
@@ -479,6 +487,42 @@ impl<C: Connection> Tester<C> {
         let _running = self.report.guard(step.verb, step.caller);
         let matches = self.locate(&step, find.locator(), None)?.matches;
         Ok(self.returned(&step, matches))
+    }
+
+    /// Whether any element `find` matches is visible now: inside the window and every clipping
+    /// ancestor, read without waiting or advancing the clock.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_is_visible`] fails.
+    #[track_caller]
+    #[must_use]
+    pub fn is_visible<Q: Quantity>(&mut self, find: &Find<Q>) -> bool {
+        let result = self.try_is_visible(find);
+        self.raised(result)
+    }
+
+    /// Whether any element `find` matches is visible now, read without waiting or advancing the
+    /// clock.
+    ///
+    /// # Errors
+    ///
+    /// [`TestError::Agent`] when the window cannot answer.
+    #[track_caller]
+    pub fn try_is_visible<Q: Quantity>(&mut self, find: &Find<Q>) -> Result<bool, TestError> {
+        let step = self.step("is_visible", Location::caller());
+        let _running = self.report.guard(step.verb, step.caller);
+        let matches = self.locate(&step, find.locator(), None)?.matches;
+        for matched in &matches {
+            let facts = self
+                .connection
+                .call::<ElementActionability>(ActionabilityParams::new(matched.element))
+                .map_err(|error| self.call_error(&step, Some(find.locator()), error))?;
+            if facts.visible {
+                return Ok(self.returned(&step, true));
+            }
+        }
+        Ok(self.returned(&step, false))
     }
 
     /// The bounds of the one element `find` names, in the window's logical pixels.
@@ -1586,7 +1630,9 @@ impl<C: Connection> Tester<C> {
     /// # Errors
     ///
     /// [`TestError::Unsatisfied`] when the condition did not hold within the limit, or the
-    /// application went idle with it false, naming what kept it busy.
+    /// application went idle with it false, naming what kept it busy;
+    /// [`TestError::UnpublishedIdentifier`] when nothing matched and `find` names a lifted
+    /// identifier.
     #[track_caller]
     pub fn try_expect<Q: Quantity>(
         &mut self,
@@ -1604,6 +1650,26 @@ impl<C: Connection> Tester<C> {
         if outcome.end == WaitEnd::Satisfied {
             self.returned(&step, ());
             return Ok(());
+        }
+        if outcome.observation.matched.is_empty() {
+            let tree = self
+                .connection
+                .call::<WindowSnapshot>(ReadParams::new(self.window))
+                .ok();
+            if let Some((identifier, control)) = tree
+                .as_ref()
+                .and_then(|tree| unpublished_identifier(tree, find.locator()))
+            {
+                let nearest = tree
+                    .as_ref()
+                    .map_or_else(Vec::new, |tree| nearest(find.locator(), tree));
+                return Err(TestError::UnpublishedIdentifier {
+                    find: Box::new(find.locator().clone()),
+                    identifier,
+                    control,
+                    diagnosis: Box::new(self.diagnosis(&step, nearest, outcome.unsettled)),
+                });
+            }
         }
         let seen = outcome
             .observation
@@ -1819,7 +1885,20 @@ impl<C: Connection> Tester<C> {
             .connection
             .call::<WindowSnapshot>(ReadParams::new(self.window))
             .ok();
-        let nearest = tree.map_or_else(Vec::new, |tree| nearest(find, &tree));
+        let nearest = tree
+            .as_ref()
+            .map_or_else(Vec::new, |tree| nearest(find, tree));
+        if let Some((identifier, control)) = tree
+            .as_ref()
+            .and_then(|tree| unpublished_identifier(tree, find))
+        {
+            return TestError::UnpublishedIdentifier {
+                find: Box::new(find.clone()),
+                identifier,
+                control,
+                diagnosis: Box::new(self.diagnosis(step, nearest, Vec::new())),
+            };
+        }
         TestError::NotFound {
             find: Box::new(find.clone()),
             diagnosis: Box::new(self.diagnosis(step, nearest, Vec::new())),
@@ -2203,6 +2282,64 @@ fn nearest(find: &Locator, tree: &Tree) -> Vec<String> {
         }
     }
     found
+}
+
+/// Whether `locator`, which matched nothing in `tree`, names an identifier the window reports on
+/// a node it lifts away: its own identifier, or a scope's (`within`, `has`) that no published
+/// node carries. A scope a published node satisfies leaves the miss to the rest of the locator
+/// (ADR-0240 §4 lets one identifier stand in several places); the target's own identifier is
+/// blamed even then, since the lifted instance may be the one its scope holds.
+fn unpublished_identifier(tree: &Tree, locator: &Locator) -> Option<(String, Option<String>)> {
+    let mut scopes: Vec<&str> = Vec::new();
+    let mut pending: Vec<&Locator> = Vec::new();
+    pending.extend(locator.within.as_deref());
+    pending.extend(locator.has.as_deref());
+    while let Some(scope) = pending.pop() {
+        scopes.extend(scope.identifier.as_deref());
+        pending.extend(scope.within.as_deref());
+        pending.extend(scope.has.as_deref());
+    }
+    if locator.identifier.is_none() && scopes.is_empty() {
+        return None;
+    }
+    let is_published = |identifier: &str| {
+        tree.nodes
+            .iter()
+            .any(|node| node.identifier.as_deref() == Some(identifier))
+    };
+    scopes.retain(|identifier| !is_published(identifier));
+    let mut wanted = scopes;
+    wanted.extend(locator.identifier.as_deref());
+    // A node lifted inside a control is preferred, since that fix differs.
+    let mut lifted = tree
+        .diagnostics
+        .iter()
+        .filter_map(|diagnostic| match diagnostic {
+            TreeDiagnostic::UnpublishedIdentifier { identifier, parent }
+                if wanted.contains(&identifier.as_str()) =>
+            {
+                Some((identifier, *parent))
+            }
+            _ => None,
+        })
+        .peekable();
+    let first = lifted.peek().map(|(identifier, _)| (*identifier).clone())?;
+    let pair = lifted
+        .find_map(|(identifier, parent)| {
+            let control = tree.nodes.iter().find(|node| node.id == parent)?;
+            names_from_contents(control.role).then(|| (identifier.clone(), Some(line_of(&control))))
+        })
+        .unwrap_or((first, None));
+    Some(pair)
+}
+
+/// Whether AccessKit names a node of `role` from the labels beneath it, so a group between them
+/// would cut its name.
+fn names_from_contents(role: Role) -> bool {
+    matches!(
+        role,
+        Role::Button | Role::CheckBox | Role::RadioButton | Role::Link | Role::MenuItem
+    )
 }
 
 /// The failure of a call whose arguments were refused before it was made, for `why`.

@@ -45,7 +45,9 @@ pub use mouse_tracker::{
 };
 pub use pointer_capture::{PointerCapture, PointerCaptureError};
 pub use pointer_router::{GlobalPointerHandler, PointerRouteHandler, PointerRouter};
-pub use resampler::{DEFAULT_RESAMPLE_LOOKBACK, DEFAULT_SAMPLE_PERIOD, PointerEventResampler};
+pub use resampler::{
+    DEFAULT_RESAMPLE_LOOKBACK, DEFAULT_SAMPLE_PERIOD, PointerEventResampler, resample_lookback_for,
+};
 pub use tap_region::{
     DownHit, TapContactId, TapOrigin, TapPhase, TapRegionCell, TapRegionEvent, TapRegionGroup,
     TapRegionId, TapRegionMember, TapRegionRegistration, TapRegionRegistry, TapRegionScopeMark,
