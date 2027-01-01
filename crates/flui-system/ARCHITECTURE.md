@@ -14,6 +14,15 @@ the crate is a field, so no platform compiles until it says how it answers it, a
 `SystemPlugin::register` registers the platform's literal and decides nothing. `PortalOnBus`
 registers the Linux literal over another bus, refusals included.
 
+Which system has which service is the table of `src/offer.rs`. `Provision::provided` and
+`Provision::refused` read it while the crate is built, so a literal that provides what its system
+refuses, or refuses what it provides, does not build for that system (`cargo check` and clippy
+generate no code and do not notice). A unit test holds the table to the marks of
+`crates/flui-native/platform-parity.toml` for every system at once, and the first row of
+`tests/conformance.rs` asks the providers of the system it runs on. CI runs that row on Linux, and
+on Windows at night; the web's runs in a browser (`src/web/tests.rs`). No CI job runs this crate's
+tests on iOS or Android.
+
 Work off the owner thread (ADR-0360 §2) is bounded once per UI runtime, on every platform: each
 piece (an Apple dispatch work item, an Android or Windows thread, a portal request that reads the
 file system or waits on the portal, a save's write) takes one of `off_owner::MAX_IN_FLIGHT` places

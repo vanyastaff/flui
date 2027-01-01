@@ -12,6 +12,8 @@ mod dialogs_driven;
 mod grants;
 mod launcher;
 mod notifications;
+#[path = "../src/parity_marks.rs"]
+mod parity_marks;
 #[cfg(target_os = "linux")]
 #[expect(
     clippy::disallowed_types,

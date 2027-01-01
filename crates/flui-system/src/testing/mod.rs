@@ -701,52 +701,52 @@ impl Plugin for ScriptedSystem {
         let spelling = self.spelling.clone();
         let sounds = self.sounds.clone();
         Providers {
-            launcher: Provision::provided(move |ctx: &ProviderContext<'_>| {
+            launcher: Provision::scripted(move |ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(Launcher::new(launcher.clone(), ctx))
             }),
-            file_dialogs: Provision::provided(move |ctx: &ProviderContext<'_>| {
+            file_dialogs: Provision::scripted(move |ctx: &ProviderContext<'_>| {
                 FileDialogs::try_new(dialogs.clone(), ctx)
             }),
-            message_boxes: Provision::provided(move |ctx: &ProviderContext<'_>| {
+            message_boxes: Provision::scripted(move |ctx: &ProviderContext<'_>| {
                 MessageBoxes::try_new(message_boxes.clone(), ctx)
             }),
-            share: Provision::provided(move |ctx: &ProviderContext<'_>| {
+            share: Provision::scripted(move |ctx: &ProviderContext<'_>| {
                 Share::try_new(share.clone(), ctx)
             }),
-            autostart: Provision::provided(move |ctx: &ProviderContext<'_>| {
+            autostart: Provision::scripted(move |ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(Autostart::new(autostart.clone(), ctx))
             }),
-            global_shortcuts: Provision::provided(move |ctx: &ProviderContext<'_>| {
+            global_shortcuts: Provision::scripted(move |ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(GlobalShortcuts::new(shortcuts.clone(), ctx))
             }),
-            taskbar: Provision::provided(move |ctx: &ProviderContext<'_>| {
+            taskbar: Provision::scripted(move |ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(TaskbarEntry::new(taskbar.clone(), ctx))
             }),
-            user_dirs: Provision::provided(move |ctx: &ProviderContext<'_>| {
+            user_dirs: Provision::scripted(move |ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(UserDirs::new(user_dirs.clone(), ctx))
             }),
-            quick_actions: Provision::provided(move |ctx: &ProviderContext<'_>| {
+            quick_actions: Provision::scripted(move |ctx: &ProviderContext<'_>| {
                 QuickActions::try_new(quick_actions.of(ctx), ctx)
             }),
-            os: Provision::provided(move |ctx: &ProviderContext<'_>| {
+            os: Provision::scripted(move |ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(Os::new(os.clone(), ctx))
             }),
-            grants: Provision::provided(move |ctx: &ProviderContext<'_>| {
+            grants: Provision::scripted(move |ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(Grants::new(grants.clone(), ctx))
             }),
-            secrets: Provision::provided(move |ctx: &ProviderContext<'_>| {
+            secrets: Provision::scripted(move |ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(Secrets::new(secrets.clone(), ctx))
             }),
-            notifications: Provision::provided(move |ctx: &ProviderContext<'_>| {
+            notifications: Provision::scripted(move |ctx: &ProviderContext<'_>| {
                 Notifications::try_new(notifications.of(ctx), ctx)
             }),
-            status_icons: Provision::provided(move |ctx: &ProviderContext<'_>| {
+            status_icons: Provision::scripted(move |ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(StatusIcons::new(status_icons.clone(), ctx))
             }),
-            spelling: Provision::provided(move |ctx: &ProviderContext<'_>| {
+            spelling: Provision::scripted(move |ctx: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(crate::spelling::of_the_runtime(ctx, || spelling.clone()))
             }),
-            sounds: Provision::provided(move |_: &ProviderContext<'_>| {
+            sounds: Provision::scripted(move |_: &ProviderContext<'_>| {
                 Ok::<_, Unsupported>(SystemSounds::new(sounds.clone()))
             }),
         }

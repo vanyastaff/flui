@@ -18,6 +18,7 @@ use crate::autostart::AutostartCapability;
 use crate::dialog::{FileDialogCapability, MessageBoxCapability};
 use crate::grant::GrantCapability;
 use crate::notifications::NotificationCapability;
+use crate::offer::{Offer, Offered};
 use crate::os::OsCapability;
 use crate::quick_actions::QuickActionCapability;
 use crate::secrets::SecretCapability;
@@ -39,14 +40,51 @@ pub(crate) enum Provision<C: Capability> {
     /// A provider, asked once per acquisition.
     Provided(Box<dyn CapabilityProvider<C>>),
     /// Every acquisition is refused, for this reason.
-    #[cfg_attr(windows, expect(dead_code, reason = "Windows provides every service"))]
     Refused(UnsupportedReason),
 }
 
-impl<C: Capability> Provision<C> {
-    /// `provider` answers for `C`.
+impl<C: Offered> Provision<C> {
+    /// `provider` answers for `C`. Does not build where [`Offered`] says this system has no `C`.
     pub(crate) fn provided(provider: impl CapabilityProvider<C>) -> Self {
+        const {
+            assert!(
+                matches!(C::OFFERS.here(), Offer::Provided),
+                "the table of `offer.rs` says this system refuses the service"
+            );
+        }
         Self::Provided(Box::new(provider))
+    }
+
+    /// This system has no `C`, for the reason [`Offered`] gives. Does not build where it has one.
+    #[cfg_attr(
+        any(windows, target_os = "macos"),
+        expect(dead_code, reason = "Windows and macOS provide every service")
+    )]
+    pub(crate) fn refused() -> Self {
+        Self::Refused(
+            const {
+                match C::OFFERS.here() {
+                    Offer::Refused(reason) => reason,
+                    Offer::Provided => {
+                        panic!("the table of `offer.rs` says this system has the service")
+                    }
+                }
+            },
+        )
+    }
+}
+
+impl<C: Capability> Provision<C> {
+    /// A double answers for `C`, on any system.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn scripted(provider: impl CapabilityProvider<C>) -> Self {
+        Self::Provided(Box::new(provider))
+    }
+
+    /// This system has `C`, and this process cannot reach it.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub(crate) fn unavailable(reason: UnsupportedReason) -> Self {
+        Self::Refused(reason)
     }
 
     fn register(self, registrar: &mut CapabilityRegistrar) {

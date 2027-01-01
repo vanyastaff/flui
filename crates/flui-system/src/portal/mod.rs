@@ -812,9 +812,9 @@ pub(crate) fn providers(reach: Reach) -> Providers {
         }),
         // No portal shows a message box or a share sheet, and a desktop reads the
         // actions of an icon from the desktop entry: refused for good, never faked.
-        message_boxes: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
-        share: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
-        quick_actions: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
+        message_boxes: Provision::refused(),
+        share: Provision::refused(),
+        quick_actions: Provision::refused(),
         os: Provision::provided(|ctx: &ProviderContext<'_>| {
             Ok::<_, Unsupported>(Os::new(os::LinuxOs::read(), ctx))
         }),

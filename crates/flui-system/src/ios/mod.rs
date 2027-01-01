@@ -50,9 +50,9 @@ pub(crate) use uikit::providers;
 /// The iOS providers.
 #[cfg(target_os = "ios")]
 mod uikit {
+    use flui_platform::Unsupported;
     use flui_platform::capability::{ProviderContext, RunAppLinks};
     use flui_platform::launch::{Launcher, LauncherCapability};
-    use flui_platform::{Unsupported, UnsupportedReason};
     use objc2_ui_kit::UIDevice;
 
     use crate::apple::bookmark::AppleGrants;
@@ -109,7 +109,7 @@ mod uikit {
             notifications: crate::apple::notifications::provision(links),
             spelling: Provision::provided(crate::spelling::ios::provide),
             sounds: Provision::provided(crate::sounds::provide),
-            status_icons: Provision::Refused(flui_platform::UnsupportedReason::NotOnThisPlatform),
+            status_icons: Provision::refused(),
             secrets: Provision::provided(|ctx: &ProviderContext<'_>| {
                 // The system tells one application's items from another's.
                 Ok::<_, Unsupported>(Secrets::new(
@@ -142,8 +142,8 @@ mod uikit {
             }),
             // iOS has no form of autostart and of a shortcut heard while another
             // application is in front.
-            autostart: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
-            global_shortcuts: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
+            autostart: Provision::refused(),
+            global_shortcuts: Provision::refused(),
             quick_actions: Provision::provided(|ctx: &ProviderContext<'_>| {
                 let mtm = main_thread::<QuickActionCapability>()?;
                 QuickActions::try_new(crate::apple::quick_actions::IconActions(mtm), ctx)

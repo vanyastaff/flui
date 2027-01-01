@@ -117,22 +117,22 @@ mod services {
             }),
             // A page has no autostart, global shortcut, user's folder, jump
             // list or system information of its own.
-            autostart: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
-            global_shortcuts: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
-            user_dirs: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
-            quick_actions: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
-            os: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
+            autostart: Provision::refused(),
+            global_shortcuts: Provision::refused(),
+            user_dirs: Provision::refused(),
+            quick_actions: Provision::refused(),
+            os: Provision::refused(),
             // A browser's lasting access is a `FileSystemHandle` kept in the
             // page's IndexedDB, an object and not bytes; no provider keeps one.
-            grants: Provision::Refused(UnsupportedReason::NotYetOnThisHost),
+            grants: Provision::refused(),
             // A page has no store of its own that its scripts cannot read: what
             // must stay secret stays on the server, behind an `HttpOnly` cookie.
-            status_icons: Provision::Refused(flui_platform::UnsupportedReason::NotOnThisPlatform),
-            secrets: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
+            status_icons: Provision::refused(),
+            secrets: Provision::refused(),
             // A browser marks the words of its own editors, and tells a page none of it.
-            spelling: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
+            spelling: Provision::refused(),
             // A browser has no sound of its own a page may ask for.
-            sounds: Provision::Refused(UnsupportedReason::NotOnThisPlatform),
+            sounds: Provision::refused(),
         }
     }
 }

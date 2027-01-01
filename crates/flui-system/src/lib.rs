@@ -57,9 +57,12 @@ mod lane;
 mod macos;
 pub mod notifications;
 mod off_owner;
+mod offer;
 pub mod os;
 #[cfg(any(target_os = "android", test))]
 mod owner;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod parity_marks;
 #[cfg(target_os = "linux")]
 mod portal;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -141,8 +144,7 @@ fn platform_providers() -> providers::Providers {
     portal::providers(portal::Reach::default())
 }
 
-/// A platform FLUI has no provider on yet refuses every service with
-/// `NotYetOnThisHost`, and the quick actions, which few systems have, for good.
+/// A platform FLUI has no provider on yet refuses every service with `NotYetOnThisHost`.
 #[cfg(not(any(
     windows,
     target_os = "macos",
@@ -152,25 +154,24 @@ fn platform_providers() -> providers::Providers {
     target_arch = "wasm32"
 )))]
 fn platform_providers() -> providers::Providers {
-    use flui_platform::UnsupportedReason::{NotOnThisPlatform, NotYetOnThisHost};
-    use providers::Provision::Refused;
+    use providers::Provision;
 
     providers::Providers {
-        launcher: Refused(NotYetOnThisHost),
-        file_dialogs: Refused(NotYetOnThisHost),
-        message_boxes: Refused(NotYetOnThisHost),
-        share: Refused(NotYetOnThisHost),
-        autostart: Refused(NotYetOnThisHost),
-        global_shortcuts: Refused(NotYetOnThisHost),
-        taskbar: Refused(NotYetOnThisHost),
-        user_dirs: Refused(NotYetOnThisHost),
-        quick_actions: Refused(NotOnThisPlatform),
-        os: Refused(NotYetOnThisHost),
-        grants: Refused(NotYetOnThisHost),
-        secrets: Refused(NotYetOnThisHost),
-        notifications: Refused(NotYetOnThisHost),
-        status_icons: Refused(NotYetOnThisHost),
-        spelling: Refused(NotYetOnThisHost),
-        sounds: Refused(NotYetOnThisHost),
+        launcher: Provision::refused(),
+        file_dialogs: Provision::refused(),
+        message_boxes: Provision::refused(),
+        share: Provision::refused(),
+        autostart: Provision::refused(),
+        global_shortcuts: Provision::refused(),
+        taskbar: Provision::refused(),
+        user_dirs: Provision::refused(),
+        quick_actions: Provision::refused(),
+        os: Provision::refused(),
+        grants: Provision::refused(),
+        secrets: Provision::refused(),
+        notifications: Provision::refused(),
+        status_icons: Provision::refused(),
+        spelling: Provision::refused(),
+        sounds: Provision::refused(),
     }
 }

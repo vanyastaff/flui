@@ -22,6 +22,8 @@ use flui_platform::capability::{
 use flui_platform::launch::{
     ExternalUri, LaunchError, Launcher, LauncherBackend as _, LauncherCapability, Scheme,
 };
+use flui_platform::sound::SoundCapability;
+use flui_platform::text::spelling::SpellingCapability;
 use flui_platform::{
     PlatformWindow, SurfaceTarget, SwapChainStatistics, Unsupported, UnsupportedReason, WindowId,
     WindowIdMint,
@@ -50,11 +52,16 @@ use crate::dialog::{
     MessageBoxRequest, MessageBoxes, MessageButtons, MessageLevel, OpenRequest, OpenResult,
     PickedForm, Picks, SaveRequest,
 };
+use crate::grant::GrantCapability;
+use crate::notifications::NotificationCapability;
+use crate::offer::{Offer, Offered};
 use crate::os::OsCapability;
 use crate::quick_actions::QuickActionCapability;
+use crate::secrets::SecretCapability;
 use crate::share::{Share, ShareBackend as _, ShareCapability, ShareError, ShareRequest};
 use crate::shortcuts::GlobalShortcutCapability;
-use crate::taskbar::{EntryState, Honoured, Progress, TaskbarEntry};
+use crate::status_icon::StatusIconCapability;
+use crate::taskbar::{EntryState, Honoured, Progress, TaskbarCapability, TaskbarEntry};
 use crate::user_dirs::UserDirCapability;
 
 wasm_bindgen_test_configure!(run_in_browser);
@@ -2318,6 +2325,15 @@ fn acquisition<C: Capability>(
         .map_err(|refusal| refusal.reason)
 }
 
+/// A page's acquisition of `C` answers what the table of `offer.rs` says of the web.
+fn answers_as_offered<C: Offered>(owner: &TestOwner, window: &WindowRef) {
+    let offered = match C::OFFERS.here() {
+        Offer::Provided => Ok(()),
+        Offer::Refused(reason) => Err(reason),
+    };
+    assert_eq!(acquisition::<C>(owner, window), offered, "{}", C::NAME);
+}
+
 /// The rows of the crate's conformance table (`tests/conformance.rs`) for
 /// the page's own providers, through `SystemPlugin`'s registration: that
 /// table runs on the headless host, whose windows are no canvases and
@@ -2332,30 +2348,34 @@ async fn the_web_providers_keep_the_system_services_contract() {
     // reaches it.
     let browser = ShareStandIn::install(Vec::new());
 
-    // Each service is provided, or refused for a lasting reason.
-    assert_eq!(acquisition::<LauncherCapability>(&owner, page), Ok(()));
-    assert_eq!(acquisition::<FileDialogCapability>(&owner, page), Ok(()));
-    assert_eq!(acquisition::<MessageBoxCapability>(&owner, page), Ok(()));
-    assert_eq!(acquisition::<ShareCapability>(&owner, page), Ok(()));
-    assert!(
-        matches!(
-            acquisition::<crate::taskbar::TaskbarCapability>(&owner, page),
-            Ok(()) | Err(UnsupportedReason::NotOnThisDevice)
-        ),
-        "the badge is there where the browser has the Badging API"
-    );
-    let not_a_page = Err(UnsupportedReason::NotOnThisPlatform);
-    assert_eq!(acquisition::<AutostartCapability>(&owner, page), not_a_page);
-    assert_eq!(
-        acquisition::<GlobalShortcutCapability>(&owner, page),
-        not_a_page
-    );
-    assert_eq!(acquisition::<UserDirCapability>(&owner, page), not_a_page);
-    assert_eq!(
-        acquisition::<QuickActionCapability>(&owner, page),
-        not_a_page
-    );
-    assert_eq!(acquisition::<OsCapability>(&owner, page), not_a_page);
+    // A page answers for each service as the table of `offer.rs` says.
+    answers_as_offered::<LauncherCapability>(&owner, page);
+    answers_as_offered::<FileDialogCapability>(&owner, page);
+    answers_as_offered::<MessageBoxCapability>(&owner, page);
+    answers_as_offered::<ShareCapability>(&owner, page);
+    answers_as_offered::<AutostartCapability>(&owner, page);
+    answers_as_offered::<GlobalShortcutCapability>(&owner, page);
+    answers_as_offered::<UserDirCapability>(&owner, page);
+    answers_as_offered::<QuickActionCapability>(&owner, page);
+    answers_as_offered::<OsCapability>(&owner, page);
+    answers_as_offered::<GrantCapability>(&owner, page);
+    answers_as_offered::<SecretCapability>(&owner, page);
+    answers_as_offered::<StatusIconCapability>(&owner, page);
+    answers_as_offered::<SpellingCapability>(&owner, page);
+    answers_as_offered::<SoundCapability>(&owner, page);
+    // These two are there where the browser has the Badging and the Notifications API.
+    for depends_on_the_browser in [
+        acquisition::<TaskbarCapability>(&owner, page),
+        acquisition::<NotificationCapability>(&owner, page),
+    ] {
+        assert!(
+            matches!(
+                depends_on_the_browser,
+                Ok(()) | Err(UnsupportedReason::NotOnThisDevice)
+            ),
+            "{depends_on_the_browser:?}"
+        );
+    }
 
     // A window that is not a canvas has no page.
     let (canvasless, _host, _closer) = canvasless_window(&owner);

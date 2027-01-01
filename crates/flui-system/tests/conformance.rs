@@ -4,9 +4,9 @@
 //!
 //! A row asks only what no user has to answer and nothing on the machine
 //! changes for: a refusal the seam owes, a window that closed, an entry's
-//! shared state, what the system is and where the user's home is. Against
-//! the platform's providers a service its host does not provide answers a
-//! lasting refusal, which the row records and skips; a row that would show
+//! shared state, what the system is and where the user's home is. The first row
+//! holds the presence of each service to the parity document; the later ones skip
+//! a service this host refuses. A row that would show
 //! a dialog, launch something, bind a key or write a start-up entry is not
 //! here, and its run on a desktop is owed in the parity source.
 //!
@@ -26,11 +26,16 @@
 //! (`web::tests::the_web_providers_keep_the_system_services_contract`).
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use flui_platform::capability::scripted::Scenario;
-use flui_platform::capability::{Abandoned, Capability, Completion};
+use flui_platform::capability::{
+    Abandoned, Capability, CapabilityRegistrar, Completion, Plugin, RegisteredProvider,
+};
 use flui_platform::launch::{LaunchError, LauncherCapability};
+use flui_platform::sound::SoundCapability;
+use flui_platform::text::spelling::SpellingCapability;
 use flui_platform::{Unsupported, UnsupportedReason};
 use flui_sdk::view::{CloseReason, LifecycleContext};
 use flui_system::SystemPlugin;
@@ -42,17 +47,21 @@ use flui_system::dialog::{
     OpenRequest, SaveRequest,
 };
 use flui_system::grant::{Grant, GrantCapability, GrantError, GrantKind, GrantResult};
+use flui_system::notifications::NotificationCapability;
 use flui_system::os::{Architecture, OsCapability};
+use flui_system::quick_actions::QuickActionCapability;
 use flui_system::secrets::SecretCapability;
 use flui_system::share::{MalformedShare, ShareCapability, ShareError, ShareRequest};
 use flui_system::shortcuts::{
     GlobalShortcutCapability, MalformedShortcut, ShortcutError, ShortcutEvent,
 };
+use flui_system::status_icon::StatusIconCapability;
 use flui_system::taskbar::{EntryState, Progress, TaskbarCapability};
 use flui_system::testing::ScriptedSystem;
 use flui_system::user_dirs::{UserDir, UserDirCapability};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 
+use crate::parity_marks::{Mark, Marks};
 use crate::{CapabilitySlot, acquire_in, outcome_slot, turn, within};
 
 /// Whose providers a row runs against.
@@ -154,50 +163,99 @@ fn settle<T>(bench: &mut Bench, slot: &Slot<T>) -> Result<T, Abandoned> {
     })
 }
 
-/// Every service is provided, or refused for a lasting reason; on Windows
-/// every one is provided.
-fn each_service_is_provided_or_refused_for_a_lasting_reason(subject: Subject) {
-    let mut bench = Bench::new(subject);
-    let provided = [
-        ("launcher", bench.handle::<LauncherCapability>().is_some()),
-        (
-            "file dialogs",
-            bench.handle::<FileDialogCapability>().is_some(),
-        ),
-        (
-            "message box",
-            bench.handle::<MessageBoxCapability>().is_some(),
-        ),
-        ("share", bench.handle::<ShareCapability>().is_some()),
-        ("autostart", bench.handle::<AutostartCapability>().is_some()),
-        (
-            "global shortcuts",
-            bench.handle::<GlobalShortcutCapability>().is_some(),
-        ),
-        (
-            "launcher entry",
-            bench.handle::<TaskbarCapability>().is_some(),
-        ),
-        (
-            "user folders",
-            bench.handle::<UserDirCapability>().is_some(),
-        ),
-        (
-            "system information",
-            bench.handle::<OsCapability>().is_some(),
-        ),
-        ("grants", bench.handle::<GrantCapability>().is_some()),
-    ];
-    if matches!(subject, Subject::Scripted) || cfg!(windows) {
-        assert!(
-            provided.iter().all(|(_, provided)| *provided),
-            "{provided:?}"
-        );
+/// What `bench` answers for `C`, and the name it is known by.
+fn answer<C: Capability>(bench: &mut Bench) -> (&'static str, Result<(), UnsupportedReason>) {
+    let window = bench.host.open_window(HeadlessWindow::new(10, 10));
+    let acquired = acquire_in::<C>(&mut bench.host, window);
+    (
+        C::NAME,
+        acquired.map(drop).map_err(|refused| refused.reason),
+    )
+}
+
+/// The column of `platform-parity.toml` for the system the test runs on. Wayland's stands for
+/// Linux: the services are the desktop's, and `offer::tests` holds X11's to the same answers.
+#[cfg(not(target_arch = "wasm32"))]
+fn this_system() -> &'static str {
+    match std::env::consts::OS {
+        "linux" => "wayland",
+        system => system,
     }
-    // The hosts of this suite name no application, and a desktop tells its
-    // secrets from another's by its id.
-    let secrets = bench.handle::<SecretCapability>().is_some();
-    assert_eq!(secrets, matches!(subject, Subject::Scripted));
+}
+
+/// The services given only to an application that says something of itself, which this host's does
+/// not: its id for the secrets and the Linux launcher entry, a link scheme that an action or a
+/// notification comes back by.
+const ASK_FOR_A_DECLARATION: [&str; 4] = [
+    SecretCapability::NAME,
+    TaskbarCapability::NAME,
+    QuickActionCapability::NAME,
+    NotificationCapability::NAME,
+];
+
+/// A service the parity document promises on this system answers, or asks for what the headless
+/// host's application does not declare; one it does not promise is refused for good or until FLUI
+/// has it. The doubles answer for every service.
+#[cfg(not(target_arch = "wasm32"))]
+fn each_service_is_there_exactly_where_it_is_promised(subject: Subject) {
+    let mut bench = Bench::new(subject);
+    let answers = [
+        answer::<LauncherCapability>(&mut bench),
+        answer::<FileDialogCapability>(&mut bench),
+        answer::<MessageBoxCapability>(&mut bench),
+        answer::<ShareCapability>(&mut bench),
+        answer::<AutostartCapability>(&mut bench),
+        answer::<GlobalShortcutCapability>(&mut bench),
+        answer::<TaskbarCapability>(&mut bench),
+        answer::<UserDirCapability>(&mut bench),
+        answer::<QuickActionCapability>(&mut bench),
+        answer::<OsCapability>(&mut bench),
+        answer::<GrantCapability>(&mut bench),
+        answer::<SecretCapability>(&mut bench),
+        answer::<NotificationCapability>(&mut bench),
+        answer::<StatusIconCapability>(&mut bench),
+        answer::<SpellingCapability>(&mut bench),
+        answer::<SoundCapability>(&mut bench),
+    ];
+    let mut registrar = CapabilityRegistrar::new();
+    SystemPlugin::new().register(&mut registrar);
+    let registered: BTreeSet<_> = registrar
+        .into_entries()
+        .iter()
+        .map(RegisteredProvider::name)
+        .collect();
+    let asked: BTreeSet<_> = answers.iter().map(|(name, _)| *name).collect();
+    assert_eq!(asked, registered, "every service of the plugin is asked");
+
+    let marks = Marks::read();
+    let wrong: Vec<_> = answers
+        .into_iter()
+        .filter(|(name, answer)| {
+            let scripted = matches!(subject, Subject::Scripted);
+            let promised = match subject {
+                Subject::Scripted => true,
+                Subject::Platform => marks.of(name, this_system()) == Mark::There,
+            };
+            let fits = match answer {
+                // This host names no application, and a system tells the secrets of one from
+                // another's by its id.
+                Ok(()) => promised && (scripted || *name != SecretCapability::NAME),
+                Err(UnsupportedReason::NotDeclared { .. }) => {
+                    promised && ASK_FOR_A_DECLARATION.contains(name)
+                }
+                // The bell of the window server, which the headless host has not.
+                Err(UnsupportedReason::NotOnThisDevice) => {
+                    promised && *name == SoundCapability::NAME
+                }
+                Err(UnsupportedReason::NotOnThisPlatform | UnsupportedReason::NotYetOnThisHost) => {
+                    !promised
+                }
+                Err(_) => false,
+            };
+            !fits
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{subject:?}: {wrong:?}");
     bench.verify();
 }
 
@@ -480,8 +538,8 @@ type Row = (&'static str, fn(Subject));
 fn every_provider_keeps_the_system_services_contract() {
     let rows: [Row; 9] = [
         (
-            "each_service_is_provided_or_refused_for_a_lasting_reason",
-            each_service_is_provided_or_refused_for_a_lasting_reason,
+            "each_service_is_there_exactly_where_it_is_promised",
+            each_service_is_there_exactly_where_it_is_promised,
         ),
         (
             "a_refusal_settles_at_an_owner_turn_never_inside_the_call",
