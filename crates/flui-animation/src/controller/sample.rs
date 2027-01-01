@@ -92,12 +92,17 @@ impl AnimationController {
                     if !self.inner.borrow().matches_sample(&identity) {
                         return;
                     }
-                    if let SimulationRun::Value(source) = simulation
-                        && !source.stage_sample(cycle, self.device_pixel_ratio(), &|| {
+                    if let SimulationRun::Value(source) = simulation {
+                        let ratio = if source.tracks_device_pixel_ratio() {
+                            self.device_pixel_ratio()
+                        } else {
+                            flui_foundation::geometry::DevicePixelRatio::ONE
+                        };
+                        if !source.stage_sample(cycle, ratio, &|| {
                             self.inner.borrow().matches_sample(&identity)
-                        })
-                    {
-                        return;
+                        }) {
+                            return;
+                        }
                     }
                     let sampled = simulation.x(cycle);
                     // A reentrant position call may replace the source.

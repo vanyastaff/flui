@@ -287,6 +287,32 @@ impl Cubic {
     /// The parameter of `x` found by bisection to the last representable bit;
     /// slower than [`Self::solve`] (which bounds the output, not the
     /// parameter) and used only where a derivative needs the exact point.
+    /// Refine an interior root estimate `s` from [`Self::solve`] to full `f64`
+    /// precision with Newton steps, falling back to [`Self::parameter_exact`]
+    /// if the iterate leaves `[0, 1]` or does not converge.
+    fn refine_parameter(&self, x: f64, mut s: f64) -> f64 {
+        for _ in 0..3 {
+            let err = self.x.at(s) - x;
+            if err == 0.0 {
+                return s;
+            }
+            let dx = self.x.slope(s);
+            if dx == 0.0 {
+                break;
+            }
+            let next = s - err / dx;
+            if !(0.0..=1.0).contains(&next) {
+                break;
+            }
+            let step = (next - s).abs();
+            s = next;
+            if step <= s.abs().max(1.0) * (2.0 * f64::EPSILON) {
+                return s;
+            }
+        }
+        self.parameter_exact(x)
+    }
+
     fn parameter_exact(&self, x: f64) -> f64 {
         let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
         loop {
@@ -382,10 +408,10 @@ impl Curve for Cubic {
         let x_error = self.x.curvature(s).abs() * reach + 3.0 * self.x.a.abs() * reach * reach;
         let near_tangent = interior && self.x.slope(s).abs() <= x_error;
         // Away from a stationary point of `x'` the quotient needs the exact
-        // parameter: the solver bounds the output, not `s`, and near an end a
-        // small genuine `x'` is sensitive to it.
+        // parameter: `s` is already within `reach` (~1e-11), so 1-2 Newton
+        // steps reach machine precision without a 53-step full-range bisection.
         let s = if interior && !near_tangent {
-            self.parameter_exact(t)
+            self.refine_parameter(t, s)
         } else {
             s
         };
@@ -610,6 +636,20 @@ impl ThreePointCubic {
 
 impl Curve for ThreePointCubic {
     builtin_value!(ThreePointCubic(self));
+
+    fn slope(&self, t: f64) -> f64 {
+        if let Some(settled) = settled_slope(t) {
+            return settled;
+        }
+        let (mx, my) = self.midpoint;
+        if t < mx {
+            self.first.slope(t / mx) * (my / mx)
+        } else if t > mx {
+            self.second.slope((t - mx) / (1.0 - mx)) * ((1.0 - my) / (1.0 - mx))
+        } else {
+            difference_slope(|x| self.transform(x), t)
+        }
+    }
 
     fn transform(&self, t: f64) -> f64 {
         if let Some(settled) = settled(t) {
