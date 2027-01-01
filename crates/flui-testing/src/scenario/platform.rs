@@ -423,16 +423,18 @@ where
     /// the test owns is built on it to run with the window, and it counts what is registered.
     ///
     /// ```
+    /// use std::rc::Rc;
     /// use std::time::Duration;
     ///
-    /// use flui_animation::AnimationController;
+    /// use flui_animation::{Animation as _, AnimationController};
     /// use flui_testing::scenario::Tester;
     /// use flui_widgets::{FadeTransition, SizedBox};
     ///
     /// let mut t = Tester::mount(SizedBox::shrink());
     /// let fade = AnimationController::builder(Duration::from_millis(100))
     ///     .build_on(Some(&t.platform().vsync()));
-    /// t.replace_root(FadeTransition::new(fade.controller().clone()).child(SizedBox::shrink()));
+    /// let opacity = Rc::new(fade.controller().clone());
+    /// t.replace_root(FadeTransition::new(opacity).child(SizedBox::shrink()));
     /// fade.controller().forward()?;
     /// t.settle();
     /// assert_eq!(fade.controller().value(), 1.0);
