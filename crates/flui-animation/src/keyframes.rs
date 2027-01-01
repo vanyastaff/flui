@@ -203,8 +203,8 @@ impl<T: Lerp + MotionValue> Segment<T> {
     /// The value at local progress `s ∈ (0, 1)` of a segment lasting `length`.
     /// A non-finite result is replaced by `from`.
     fn sample(&self, s: f64, length: Duration) -> T {
-        let sampled = match &self.motion {
-            Motion::Hold | Motion::Jump => return self.from.clone(),
+        match &self.motion {
+            Motion::Hold | Motion::Jump => self.from.clone(),
             Motion::Eased(curve) => {
                 let eased = curve.transform(s);
                 if !eased.is_finite() {
@@ -212,17 +212,24 @@ impl<T: Lerp + MotionValue> Segment<T> {
                 }
                 let lerped = self.from.lerp_to(&self.to, eased);
                 if is_finite_vector(&lerped.to_vector()) {
-                    lerped
+                    return lerped;
+                }
+                // `a + (b − a)·e` overflows on `b − a` for far-apart
+                // finite ends (1e308 → -1e308); `a·(1 − e) + b·e` does
+                // not, and is still exact at both ends.
+                let mut out = self.from.to_vector();
+                let to = self.to.to_vector();
+                for (component, &b) in out.as_mut().iter_mut().zip(to.as_ref()) {
+                    *component = *component * (1.0 - eased) + b * eased;
+                }
+                if !is_finite_vector(&out) {
+                    return self.from.clone();
+                }
+                let sampled = T::from_vector(out);
+                if is_finite_vector(&sampled.to_vector()) {
+                    sampled
                 } else {
-                    // `a + (b − a)·e` overflows on `b − a` for far-apart
-                    // finite ends (1e308 → -1e308); `a·(1 − e) + b·e` does
-                    // not, and is still exact at both ends.
-                    let mut out = self.from.to_vector();
-                    let to = self.to.to_vector();
-                    for (component, &b) in out.as_mut().iter_mut().zip(to.as_ref()) {
-                        *component = *component * (1.0 - eased) + b * eased;
-                    }
-                    T::from_vector(out)
+                    self.from.clone()
                 }
             }
             Motion::Cubic {
@@ -251,13 +258,13 @@ impl<T: Lerp + MotionValue> Segment<T> {
                 if !is_finite_vector(&out) {
                     return self.from.clone();
                 }
-                T::from_vector(out)
+                let sampled = T::from_vector(out);
+                if is_finite_vector(&sampled.to_vector()) {
+                    sampled
+                } else {
+                    self.from.clone()
+                }
             }
-        };
-        if is_finite_vector(&sampled.to_vector()) {
-            sampled
-        } else {
-            self.from.clone()
         }
     }
 

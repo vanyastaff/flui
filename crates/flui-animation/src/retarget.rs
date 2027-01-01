@@ -401,6 +401,30 @@ impl SpringRest {
             0.0,
         )
     }
+
+    fn x_dx(&self, t: f64) -> (f64, f64) {
+        if t <= self.start {
+            return (self.from, self.velocity);
+        }
+        if t >= self.end {
+            return (self.target, 0.0);
+        }
+        let tau = (t - self.start) / self.duration;
+        let u = 1.0 - tau;
+        let u2 = u * u;
+        let x = finite_or(
+            self.target
+                + (self.from - self.target) * u2 * (1.0 + 2.0 * tau)
+                + self.velocity * self.duration * tau * u2,
+            self.target,
+        );
+        let dx = finite_or(
+            rate(self.target - self.from, 6.0 * tau * u, self.duration)
+                + self.velocity * u * (1.0 - 3.0 * tau),
+            0.0,
+        );
+        (x, dx)
+    }
 }
 
 impl Segment {
@@ -581,6 +605,42 @@ impl Segment {
             Self::Rest(_) => true,
             Self::Spring { rest, .. } => t >= rest.end,
             Self::Curve(curve) => t >= curve.duration,
+        }
+    }
+
+    /// Combined position, velocity, and completion sample at `t` seconds after
+    /// the seam. Spring and rest segments evaluate their propagator once without
+    /// invoking user code; curve segments check `current` after each curve call.
+    pub(crate) fn sample(&self, t: f64, current: &dyn Fn() -> bool) -> Option<(f64, f64, bool)> {
+        let t = seam_time(t);
+        match self {
+            Self::Rest(value) => Some((*value, 0.0, true)),
+            Self::Spring { x0, v0, rest, .. } if t == 0.0 => Some((*x0, *v0, t >= rest.end)),
+            Self::Spring { rest, .. } if t >= rest.start => {
+                let (x, dx) = rest.x_dx(t);
+                Some((x, dx, t >= rest.end))
+            }
+            Self::Spring {
+                simulation, rest, ..
+            } => {
+                let (x, dx) = simulation.analytic_sample(t);
+                Some((
+                    finite_or(x, simulation.x(f64::INFINITY)),
+                    finite_or(dx, 0.0),
+                    t >= rest.end,
+                ))
+            }
+            Self::Curve(curve) => {
+                let x = curve.x(t);
+                if !current() {
+                    return None;
+                }
+                let dx = curve.dx(t);
+                if !current() {
+                    return None;
+                }
+                Some((x, dx, t >= curve.duration))
+            }
         }
     }
 }
