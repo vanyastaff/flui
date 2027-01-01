@@ -19,9 +19,10 @@
 //! on, for as many boxes as one text is kept in ([`KeptText`]). The text is found, and
 //! not shaped, while any of its layouts is kept.
 //!
-//! A text on one line that a label can stand for (`shape::label`, ADR-0533) is kept as its glyphs:
-//! it answers every box it fits, and the first box that breaks it shapes its lines once, which are
-//! kept from then on beside it.
+//! A text that a label can stand for (`shape::label`, ADR-0533) is kept as its glyphs:
+//! it answers every box it fits. One in a known style has its lines counted in the others too
+//! (ADR-0638); any other is shaped once more by the first box that breaks it, into lines that are kept
+//! from then on beside it.
 //!
 //! A colour is in no key: the shaping has none (`glyph_fills`), and the painting kept is
 //! in the colours of the first painter, which the later ones in those share.

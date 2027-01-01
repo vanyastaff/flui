@@ -116,7 +116,8 @@ impl TextContext {
     ///
     /// A box changes only where the lines break and what an ellipsis stands
     /// for, so a [`Dropped::Shaping`] is broken into lines at the new width instead of
-    /// the spans being shaped again (but those of a label, which has no lines to break), as Skia's paragraph breaks its shaped runs
+    /// the spans being shaped again (but those of a label
+    /// that does not know where its lines end), as Skia's paragraph breaks its shaped runs
     /// again at a new width, and keeps its lines where that width is one of
     /// their [`StableWidths`]; a shaping the shape cache still holds is copied
     /// first, which costs far less than shaping it. A layout of other spans gives its
@@ -158,8 +159,7 @@ impl TextContext {
             before => before,
         };
         let (start, made) = match (Start::of(paragraph, before), held) {
-            // Its own lines answer every box; the label alone would be shaped again for the next
-            // one that breaks it.
+            // Its own lines answer every box, and the label alone may be shaped again for the next.
             (start @ Start::Lines(_), Held::Paragraph(kept))
                 if kept.is_label() && !self.shape_cache.has_lines_of(slots, paragraph) =>
             {
@@ -180,6 +180,10 @@ impl TextContext {
                     Moved::Unknown => (Start::Lines(kept), Made::Moved),
                 }
             }
+            // Its letters are shaped alone.
+            (Start::Spans { .. }, Held::ByOtherRules(kept)) if kept.breaks_itself() => {
+                (Start::spans(None), Made::ShapedAgain)
+            }
             (Start::Spans { .. }, Held::ByOtherRules(kept)) if kept.is_label() => {
                 (Start::AGAIN, Made::ShapedAgain)
             }
@@ -194,7 +198,7 @@ impl TextContext {
         Ok(layout)
     }
 
-    /// `paragraph` as a label in a style that another label was set in, where it is to be shaped and the
+    /// `paragraph` as a label in a style that another text was set in, where it is to be shaped and a
     /// label is all it needs ([`PreparedStyles`](super::PreparedStyles)).
     fn in_a_known_style(
         &mut self,

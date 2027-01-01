@@ -1,14 +1,14 @@
-//! Labels set in a style that an earlier label was set in (ADR-0637).
+//! Texts set in a style that an earlier text was set in (ADR-0637, ADR-0638).
 //!
-//! Of all that Parley finds out for a short text on one line, only the letters are the text's own. The
-//! face, its size, the line's box and the features the letters are shaped with are the style's, and a
-//! page shows hundreds of texts in each of a few styles. So the first two labels of a style are Parley's, and
-//! what the second says of the style is kept: the next ones are shaped by the same shaper with the same settings,
-//! each as a whole, and take the rest as it was.
+//! Of all that Parley finds out for a text in one style, only the letters and the places its lines may end
+//! are the text's own. The face, its size, the line's box and the features the letters are shaped with are
+//! the style's, and a page shows hundreds of texts in each of a few styles. So the first two texts of a style
+//! are Parley's, and what the second says of the style is kept: the next ones are shaped by the same shaper
+//! with the same settings, each as a whole, and take the rest as it was. A [`Label`] of them counts its lines.
 //!
 //! What the style does not tell goes to Parley: a text another face may have to draw, one of two scripts
-//! or directions, one that a box breaks or an ellipsis cuts. A style is kept only where the text it is
-//! learnt from comes out of here bit for bit as Parley set it.
+//! or directions, one an ellipsis cuts, one a box ends inside a word or where that changes a letter. A
+//! style is kept only where the text it is learnt from comes out of here bit for bit as Parley set it.
 
 use std::borrow::Cow;
 use std::sync::atomic::AtomicBool;

@@ -100,12 +100,41 @@ fn a_paragraph_in_a_known_style_answers_as_parleys_does() {
             page.teach(["Имя", "Дом"]);
             for text in [ENGLISH, RUSSIAN] {
                 let (set, moved) = compare(&mut page, text);
-                eprintln!("{name} {place}: {set}, {moved} of {}", widths().count());
+                // A ligature that synthetic bold sets wider is Parley's.
+                let is_parleys = name == "bold" && text == ENGLISH;
                 assert!(
-                    set > 9 && moved > 20,
+                    moved > 20 && if is_parleys { set == 0 } else { set > 9 },
                     "{name} {place}: {set}, {moved} of {text:?}"
                 );
             }
         }
     }
+}
+
+/// A paragraph the context keeps is moved to a new width, and its letters are shaped alone for another
+/// alignment: neither is Parley's.
+#[test]
+fn a_kept_paragraph_in_a_known_style_is_not_parleys_again() {
+    let mut page = Page::new(roboto(), |spec| spec.max_width(300.0));
+    page.teach(["Name", "Known"]);
+    // Kept from the second time on.
+    assert!(page.set(ENGLISH).1 && page.set(ENGLISH).1, "premise");
+    let shaped = page.context.shaped;
+    page.ask = |spec| spec.max_width(200.0);
+    assert!(!page.set(ENGLISH).1);
+    assert_eq!(page.context.shaped, shaped, "moved");
+    page.ask = |spec| spec.max_width(200.0).text_align(TextAlign::End);
+    assert!(page.set(ENGLISH).1, "aligned");
+}
+
+/// A style whose texts all take several lines is learnt from them.
+#[test]
+fn a_paragraph_teaches_its_style() {
+    let mut page = Page::new(roboto(), |spec| spec.max_width(300.0));
+    page.teach([
+        ENGLISH,
+        "Another text that is long enough to take two lines.",
+    ]);
+    assert!(page.check("And the third one of them, which its style sets on two lines."));
+    assert!(page.check("Short"));
 }
