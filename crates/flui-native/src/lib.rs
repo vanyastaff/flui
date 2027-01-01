@@ -176,13 +176,6 @@
 //! delivered before the open returns, then as changes in order with the input
 //! around them.
 
-#![cfg_attr(
-    test,
-    allow(
-        clippy::disallowed_methods,
-        reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-    )
-)]
 // Platform FFI is the sanctioned `unsafe` boundary of the workspace (Win32 /
 // AppKit / UIKit / Android NDK / wasm-bindgen — `headless` has none). The
 // crate does not opt the whole tree out of `unsafe_code = "warn"`: each FFI
@@ -226,6 +219,8 @@ pub mod http;
 // an embedding API: nothing outside the crate can build a `HostPlatform`, and
 // `tests/ui/host_table_names_every_position.rs` names the table to show that one
 // missing a position does not compile.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod hold;
 #[doc(hidden)]
 pub mod host;
 mod host_window;

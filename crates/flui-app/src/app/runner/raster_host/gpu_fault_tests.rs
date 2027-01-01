@@ -11,7 +11,7 @@ use flui_runtime::frame_failure::{FrameFailureHandler, FrameFailureKind};
 
 use super::RasterSlot;
 use super::raster_slot::ThreadSettled;
-use super::tests::{SIZE, THREAD_WAIT, threaded_host_at, window_frame, window_shown};
+use super::tests::{SIZE, on_the_thread, threaded_host_at, window_frame, window_shown};
 use crate::app::ui_runtime::UiRuntime;
 
 fn refused(fault: GpuFault) -> ScriptedAnswer {
@@ -82,14 +82,11 @@ fn a_threaded_frame_the_gpu_refused_reports_its_fault_to_the_runtime() {
     };
     ui_runtime.mark_primary_needs_full_repaint();
     let _queued = slot.pump(&mut ui_runtime, web_time::Instant::now(), None);
-    let started = std::time::Instant::now();
-    let mut settled = ThreadSettled::Nothing;
-    while settled == ThreadSettled::Nothing && started.elapsed() < THREAD_WAIT {
-        let caught;
-        (settled, caught) = slot.settle(&mut ui_runtime);
+    let settled = on_the_thread("the frame is settled", || {
+        let (settled, caught) = slot.settle(&mut ui_runtime);
         assert!(caught.into_payload().is_none(), "nothing panicked");
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+        (settled != ThreadSettled::Nothing).then_some(settled)
+    });
     assert_eq!(settled, ThreadSettled::NotPresented);
     assert_eq!(*faults.borrow(), [GpuFault::Validation]);
 }

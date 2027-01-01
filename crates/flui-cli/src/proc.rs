@@ -290,6 +290,7 @@ fn wait_with_deadline(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flui_foundation::testing::eventually;
 
     struct ChannelReader {
         rx: mpsc::Receiver<Vec<u8>>,
@@ -333,14 +334,10 @@ mod tests {
     }
 
     fn wait_buffered_len(slot: &Arc<CrossThreadMutex<Option<Vec<u8>>>>, expected: usize) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while slot.lock().as_ref().map_or(0, Vec::len) < expected {
-            assert!(
-                Instant::now() < deadline,
-                "pipe reader did not buffer {expected} bytes before deadline"
-            );
-            thread::sleep(Duration::from_millis(5));
-        }
+        let holds = format!("the pipe's reader holds {expected} bytes");
+        eventually(&holds, Duration::from_secs(5), || {
+            (slot.lock().as_ref().map_or(0, Vec::len) >= expected).then_some(())
+        });
     }
 
     #[test]

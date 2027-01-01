@@ -3,6 +3,7 @@
 //! nothing is pressed where the pointer does not stay or in a window that moved, and a release
 //! goes out wherever the pointer is.
 
+use crate::hold::hold_for;
 use std::time::Duration;
 
 use flui_driver::coordinates::DevicePoint;
@@ -184,7 +185,7 @@ fn a_pointer_is_read_again_after_the_reading_thread_was_held() {
     arrives(AT, || {
         reads += 1;
         if reads == 1 {
-            std::thread::sleep(Duration::from_millis(150));
+            hold_for(Duration::from_millis(150));
         }
         (reads == 4).then_some(AT)
     })

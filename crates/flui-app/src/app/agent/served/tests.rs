@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use flui_foundation::testing::{eventually, try_eventually};
 use flui_foundation::trail::Trail;
 use flui_protocol::endpoint::PolledStream;
 use flui_protocol::framing::{Frame, FrameReader, MAX_LINE};
@@ -31,6 +32,7 @@ use serde_json::{Value, json};
 use super::super::Disconnect;
 use super::account::Composed;
 use super::{AppAccount, DriverAgent, Launch, Limits};
+use crate::hold::hold_for;
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef-test";
 /// How long a whole scenario may take before the test fails instead of hanging.
@@ -245,17 +247,19 @@ impl Client {
         let deadline = Instant::now() + RECV;
         let mut written = 0;
         while written < bytes.len() {
-            match (&self.stream).write(&bytes[written..]) {
-                Ok(count) => written += count,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_micros(200));
+            let left = deadline.saturating_duration_since(Instant::now());
+            written += try_eventually(left, || match (&self.stream).write(&bytes[written..]) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    None
                 }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => return Err(error),
-            }
-            if Instant::now() > deadline {
-                return Err(io::Error::from(io::ErrorKind::TimedOut));
-            }
+                answered => Some(answered),
+            })
+            .map_err(|_late| io::Error::from(io::ErrorKind::TimedOut))??;
         }
         Ok(())
     }
@@ -265,42 +269,41 @@ impl Client {
     /// read into the buffer. Bounded by [`RECV`] without progress, not by the line's length,
     /// which a Windows pipe takes a buffer (512 bytes) at a time, as fast as the agent polls.
     fn send_until_answered(&mut self, bytes: &[u8]) {
-        let mut progress = Instant::now();
         let mut written = 0;
         let mut chunk = [0_u8; 8192];
         while written < bytes.len() {
-            match (&self.stream).write(&bytes[written..]) {
-                Ok(count) => {
-                    written += count;
-                    progress = Instant::now();
-                    continue;
-                }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                // The agent closed while the line was being written.
-                Err(_) => return,
-            }
-            match (&self.stream).read(&mut chunk) {
-                Ok(0) => return,
-                Ok(read) => {
-                    self.buffer.extend_from_slice(&chunk[..read]);
-                    if self.reply_buffered() {
-                        return;
-                    }
-                }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                    ) => {}
-                Err(_) => return,
-            }
-            assert!(
-                progress.elapsed() < RECV,
-                "the agent neither read nor answered for {RECV:?}, {written} of {} bytes written",
+            let what = format!(
+                "the agent reads or answers, {written} of {} bytes written",
                 bytes.len()
             );
-            std::thread::sleep(Duration::from_micros(200));
+            // The bytes it took, or none when it answered or closed.
+            let taken = eventually(&what, RECV, || {
+                match (&self.stream).write(&bytes[written..]) {
+                    Ok(count) => return Some(Some(count)),
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => return None,
+                    // The agent closed while the line was being written.
+                    Err(_) => return Some(None),
+                }
+                match (&self.stream).read(&mut chunk) {
+                    Ok(0) => Some(None),
+                    Ok(read) => {
+                        self.buffer.extend_from_slice(&chunk[..read]);
+                        self.reply_buffered().then_some(None)
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                        ) =>
+                    {
+                        None
+                    }
+                    Err(_) => Some(None),
+                }
+            });
+            let Some(count) = taken else { return };
+            written += count;
         }
     }
 
@@ -326,26 +329,25 @@ impl Client {
     }
 
     fn recv(&mut self, timeout: Duration) -> Recv {
-        let deadline = Instant::now() + timeout;
         let mut chunk = [0_u8; 8192];
-        loop {
-            if let Some(end) = self.buffer.iter().position(|byte| *byte == b'\n') {
-                let line: Vec<u8> = self.buffer.drain(..=end).collect();
-                return Recv::Line(serde_json::from_slice(&line).expect("the reply is JSON"));
-            }
-            if Instant::now() > deadline {
-                return Recv::TimedOut;
-            }
-            match (&self.stream).read(&mut chunk) {
-                Ok(0) => return Recv::Closed,
-                Ok(read) => self.buffer.extend_from_slice(&chunk[..read]),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(2));
+        try_eventually(timeout, || {
+            loop {
+                if let Some(end) = self.buffer.iter().position(|byte| *byte == b'\n') {
+                    let line: Vec<u8> = self.buffer.drain(..=end).collect();
+                    return Some(Recv::Line(
+                        serde_json::from_slice(&line).expect("the reply is JSON"),
+                    ));
                 }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => return Recv::Closed,
+                match (&self.stream).read(&mut chunk) {
+                    Ok(0) => return Some(Recv::Closed),
+                    Ok(read) => self.buffer.extend_from_slice(&chunk[..read]),
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => return None,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Err(_) => return Some(Recv::Closed),
+                }
             }
-        }
+        })
+        .unwrap_or(Recv::TimedOut)
     }
 
     /// The next reply line, keeping the event lines read before it.
@@ -413,24 +415,18 @@ impl Client {
     /// Reads `window` until `found` finds something in the tree, retrying
     /// while the window is busy.
     fn read_until<T>(&mut self, window: &str, found: impl Fn(&Tree) -> Option<T>) -> T {
-        let deadline = Instant::now() + RECV;
-        loop {
+        eventually("the tree shows it", RECV, || {
             let reply = self.call("window.snapshot", json!({ "window": window }));
             if reply.get("error").is_some() {
                 assert_eq!(
                     reply["error"]["retry"], "soon",
                     "only a retryable failure is retried: {reply}"
                 );
-            } else {
-                let tree: Tree =
-                    serde_json::from_value(reply["result"].clone()).expect("a wire tree");
-                if let Some(value) = found(&tree) {
-                    return value;
-                }
+                return None;
             }
-            assert!(Instant::now() < deadline, "the tree never showed it");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+            let tree: Tree = serde_json::from_value(reply["result"].clone()).expect("a wire tree");
+            found(&tree)
+        })
     }
 
     /// The button's element reference, `w<n>/e<m>`.
@@ -572,7 +568,7 @@ impl Owner {
                         let _ = ui_runtime.pump(Duration::from_millis(16));
                     }
                 }
-                std::thread::sleep(Duration::from_millis(2));
+                hold_for(Duration::from_millis(2));
             }
             running
                 .join()
@@ -1176,14 +1172,9 @@ fn events_stream_after_a_subscription_until_it_ends() {
 
         // A window opened after the subscription is followed by a subscription of its own.
         owner.ask(Command::OpenWindow);
-        let deadline = Instant::now() + RECV;
-        let second = loop {
-            if let Some(second) = client.windows().into_iter().find(|id| *id != window) {
-                break second;
-            }
-            assert!(Instant::now() < deadline, "the second window never listed");
-            std::thread::sleep(Duration::from_millis(5));
-        };
+        let second = eventually("the second window is listed", RECV, || {
+            client.windows().into_iter().find(|id| *id != window)
+        });
         let both = client.call(
             "events.subscribe",
             json!({ "events": [
@@ -1473,7 +1464,7 @@ fn the_driver_going_asks_one_exit_when_launched_to() {
         let mut inspector = Client::hello_as(&at, Some("observer"));
         inspector.only_window();
         drop(inspector);
-        std::thread::sleep(Duration::from_millis(100));
+        hold_for(Duration::from_millis(100));
         assert_eq!(
             counted.load(Ordering::SeqCst),
             0,
@@ -1481,14 +1472,9 @@ fn the_driver_going_asks_one_exit_when_launched_to() {
         );
         driver.only_window();
         drop(driver);
-        let deadline = Instant::now() + RECV;
-        while counted.load(Ordering::SeqCst) == 0 {
-            assert!(
-                Instant::now() < deadline,
-                "the driver's going asked no exit"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        eventually("the driver's going asks the exit", RECV, || {
+            (counted.load(Ordering::SeqCst) > 0).then_some(())
+        });
         // The app is ending: another driver is refused, an observer still reads.
         let (refused, answer) = Client::greeted(&at);
         assert_eq!(answer["error"]["code"], "shutting_down", "{answer}");
@@ -1496,7 +1482,7 @@ fn the_driver_going_asks_one_exit_when_launched_to() {
         let mut second = Client::hello_as(&at, Some("observer"));
         second.only_window();
         drop(second);
-        std::thread::sleep(Duration::from_millis(100));
+        hold_for(Duration::from_millis(100));
     });
     assert!(disconnect.happened());
     assert_eq!(quits.load(Ordering::SeqCst), 1, "the exit is asked once");
@@ -1510,7 +1496,7 @@ fn the_driver_going_asks_one_exit_when_launched_to() {
         let mut driver = Client::hello(&at);
         driver.only_window();
         drop(driver);
-        std::thread::sleep(Duration::from_millis(100));
+        hold_for(Duration::from_millis(100));
     });
     assert!(!disconnect.happened());
     assert_eq!(quits.load(Ordering::SeqCst), 0);
@@ -1543,7 +1529,7 @@ fn a_client_that_stops_reading_does_not_hold_up_detach() {
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     refused_since.get_or_insert_with(Instant::now);
-                    std::thread::sleep(Duration::from_millis(1));
+                    hold_for(Duration::from_millis(1));
                 }
                 Err(error) => panic!("the connection failed: {error}"),
             }
@@ -1725,16 +1711,8 @@ fn an_abstract_socket_serves_its_user_and_closes_others_unread() {
 fn run_cases(cases: &[(&str, fn())]) {
     let mut failures = Vec::new();
     for (name, case) in cases {
-        if let Err(payload) = std::panic::catch_unwind(case) {
-            let message = payload
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| {
-                    payload
-                        .downcast_ref::<&str>()
-                        .map(|text| (*text).to_owned())
-                })
-                .unwrap_or_else(|| "non-string panic payload".to_owned());
+        if let Err(payload) = flui_foundation::panic::catch(case) {
+            let message = payload.text().unwrap_or("non-string panic payload");
             failures.push(format!("case `{name}` failed: {message}"));
         }
     }

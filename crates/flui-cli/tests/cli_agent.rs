@@ -6,6 +6,10 @@
 //! behaviour is pinned by `flui-app`'s agent tests; what is pinned here is
 //! the CLI's half: the feature and environment it launches the app with, the
 //! session file it writes, and the MCP calls that reach the endpoint.
+#[cfg(unix)]
+use super::hold::hold_for;
+#[cfg(unix)]
+use flui_foundation::testing::{eventually, try_eventually};
 use std::io::{BufRead as _, BufReader, Lines, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -358,19 +362,15 @@ impl Run {
     /// Whether the run ended within the time it has to stop its app.
     fn stop(&mut self) -> bool {
         use rustix::process::{Pid, Signal, kill_process};
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         if matches!(self.0.try_wait(), Ok(None)) {
             let _ = kill_process(Pid::from_child(&self.0), Signal::TERM);
         }
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while matches!(self.0.try_wait(), Ok(None)) {
-            if Instant::now() > deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        true
+        try_eventually(Duration::from_secs(20), || {
+            (!matches!(self.0.try_wait(), Ok(None))).then_some(())
+        })
+        .is_ok()
     }
 }
 
@@ -480,7 +480,7 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
     };
     assert_eq!(clock_set(&mut mcp), "invalid_argument");
     // The run idles before it is asked: a report counts from the call, not from the last event.
-    std::thread::sleep(Duration::from_millis(1500));
+    hold_for(Duration::from_millis(1500));
     let asked = Instant::now();
     let report = reloaded(&mut mcp);
     let took = u64::try_from(asked.elapsed().as_millis()).unwrap();
@@ -627,11 +627,11 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
     mcp.finish();
     run.end();
     let pid = rustix::process::Pid::from_raw(i32::try_from(started).unwrap()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while rustix::process::test_kill_process(pid).is_ok() {
-        assert!(Instant::now() < deadline, "the app outlived its run");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    eventually("the app ends with its run", Duration::from_secs(10), || {
+        rustix::process::test_kill_process(pid)
+            .is_err()
+            .then_some(())
+    });
 }
 
 /// An app that aborts leaves its exit and its standard error with the `flui run --agent` that
@@ -644,7 +644,7 @@ fn an_agent_reloads_the_app_through_the_run_that_started_it() {
 #[test]
 fn an_aborted_apps_exit_and_panic_are_read_through_the_run() {
     use std::io::Read as _;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let tmp = TempDir::new().unwrap();
     let app = fixture(tmp.path(), "flui");
@@ -684,18 +684,19 @@ fn an_aborted_apps_exit_and_panic_are_read_through_the_run() {
         let mut mcp = Mcp::start(&app, Some(&target), &["--caps", "control"]);
         // Asked until the run has started the app and seen it end: before that the session
         // file, the run endpoint or the process is not there yet.
-        let deadline = Instant::now() + Duration::from_secs(300);
-        let state = loop {
-            let state = mcp.call("app_process", json!({}));
-            match state {
-                Ok(state) if state["running"] == false => break state,
-                _ => assert!(
-                    Instant::now() < deadline,
-                    "the app's end never reached `app_process`: {state:?}"
-                ),
+        let mut last = None;
+        let state = try_eventually(Duration::from_secs(300), || {
+            match mcp.call("app_process", json!({})) {
+                Ok(state) if state["running"] == false => Some(state),
+                other => {
+                    last = Some(other);
+                    None
+                }
             }
-            std::thread::sleep(Duration::from_millis(200));
-        };
+        });
+        let state = state.unwrap_or_else(|late| {
+            panic!("the app's end never reached `app_process`: {late}: {last:?}")
+        });
         assert_eq!(state["signal"], 6, "SIGABRT ended the app: {state}");
         assert!(state["code"].is_null(), "{state}");
         let tail = state["stderr"]
@@ -943,13 +944,10 @@ fn a_model_starts_the_app_and_its_end_ends_it() {
         !state.is_empty() && !state.starts_with('Z')
     };
     let ends = |launched: &Value| {
-        (0..50).any(|_| {
-            let ended = !runs(launched);
-            if !ended {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            ended
+        try_eventually(std::time::Duration::from_secs(5), || {
+            (!runs(launched)).then_some(())
         })
+        .is_ok()
     };
 
     std::fs::write(

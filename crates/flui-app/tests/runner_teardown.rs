@@ -8,8 +8,11 @@ use std::time::{Duration, Instant};
 
 use flui_app::testing::{HeadlessRun, HeadlessRunHandle, RunExit, TeardownStep};
 use flui_app::{AppConfig, AppHandle, Application, ExitPolicy, ServiceDefinition, ServiceLifetime};
+use flui_foundation::testing::{eventually, try_eventually};
 use flui_platform::{SessionEndAnswer, SessionEndPhase};
 use flui_view::NewWindow;
+
+use super::hold::hold_for;
 
 /// The order every loop's teardown runs in.
 const TEARDOWN_ORDER: [TeardownStep; 6] = [
@@ -138,12 +141,12 @@ pub(crate) fn a_hung_service_and_compute_job_end_within_the_exit_budget() {
     let hung = ServiceDefinition::new("hung", ServiceLifetime::StopsWithLastWindow, |context| {
         let job = context
             .spawner()
-            .spawn_compute("hung compute", |_| std::thread::sleep(HUNG))
+            .spawn_compute("hung compute", |_| hold_for(HUNG))
             .expect("the compute lane takes the job");
         Box::pin(async move {
             // Blocks its IO worker without an await point, so neither the
             // service's cancellation nor the pool's reaches it.
-            std::thread::sleep(HUNG);
+            hold_for(HUNG);
             drop(job);
         })
     });
@@ -153,7 +156,7 @@ pub(crate) fn a_hung_service_and_compute_job_end_within_the_exit_budget() {
         Rc::clone(&handle),
     ));
     // The service and its job reach their workers before the exit starts.
-    std::thread::sleep(Duration::from_millis(100));
+    hold_for(Duration::from_millis(100));
 
     let started = Instant::now();
     let report = run.join().expect("an exit past hung work returns Ok");
@@ -480,17 +483,12 @@ fn runner_exit_codes() {
         .expect("the child test process starts");
     // Past this the child is taken as hung: the old exit never ended.
     let limit = Duration::from_secs(30);
-    let status = loop {
-        if let Some(status) = child.try_wait().expect("the child's status") {
-            break status;
-        }
-        if started.elapsed() > limit {
-            child.kill().expect("the hung child is killed");
-            child.wait().expect("the killed child is reaped");
-            panic!("the child's exit still ran after {limit:?}");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
+    let ended = try_eventually(limit, || child.try_wait().expect("the child's status"));
+    let status = ended.unwrap_or_else(|late| {
+        child.kill().expect("the hung child is killed");
+        child.wait().expect("the killed child is reaped");
+        panic!("the child's exit still ran: {late}");
+    });
     let took = started.elapsed();
     assert_eq!(
         status.code(),
@@ -574,7 +572,7 @@ impl flui_view::ViewState<ComposingField> for ComposingFieldState {
                 .expect("a bound lifecycle")
                 .subscribe_notices(move |notice| {
                     if matches!(notice, flui_platform::HostNotice::SessionEnded) {
-                        std::thread::sleep(delay);
+                        hold_for(delay);
                     }
                 })
                 .expect("the lifecycle is open"),
@@ -1244,7 +1242,7 @@ impl flui_view::ViewState<SlowDetached> for SlowDetachedState {
                     && root.running.get().is_none()
                 {
                     root.running.set(Some(root.turns.is_running()));
-                    std::thread::sleep(root.delay);
+                    hold_for(root.delay);
                 }
             })
             .expect("the lifecycle is open");
@@ -1259,7 +1257,7 @@ impl flui_view::ViewState<SlowDetached> for SlowDetachedState {
                         && root.running.get().is_none()
                     {
                         root.running.set(Some(root.turns.is_running()));
-                        std::thread::sleep(root.delay);
+                        hold_for(root.delay);
                     }
                 })
                 .expect("the lifecycle is open"),
@@ -1501,7 +1499,7 @@ impl flui_view::ViewState<TornDown> for TornDownState {
                 .expect("a bound lifecycle")
                 .subscribe_notices(move |notice| {
                     if matches!(notice, flui_platform::HostNotice::SessionEnded) {
-                        std::thread::sleep(delay);
+                        hold_for(delay);
                     }
                 })
                 .expect("the lifecycle is open"),
@@ -1657,7 +1655,7 @@ pub(crate) fn a_notice_subscriber_panic_never_leaves_the_handler() {
         let run = HeadlessRun::start_on(application, root, platform);
         run.run_owner_turn();
 
-        let reached = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match case {
+        let reached = flui_foundation::panic::catch(|| match case {
             NoticeCase::SessionQuery => {
                 assert_eq!(
                     run.end_session(SessionEndPhase::Query),
@@ -1673,7 +1671,7 @@ pub(crate) fn a_notice_subscriber_panic_never_leaves_the_handler() {
                 );
             }
             NoticeCase::HostNotice => events.notice(flui_platform::SystemNotice::Sleep),
-        }));
+        });
         assert!(
             reached.is_ok(),
             "{case:?}: the subscriber's panic left the handler"
@@ -2395,10 +2393,10 @@ impl NoteRun {
         let pools = self.pools.clone();
         let stopped = std::sync::Arc::clone(&stop);
         let thread = std::thread::spawn(move || {
-            std::thread::sleep(after);
+            hold_for(after);
             while !stopped.load(std::sync::atomic::Ordering::Acquire) {
                 pools.run_until_idle();
-                std::thread::sleep(Duration::from_millis(1));
+                hold_for(Duration::from_millis(1));
             }
         });
         IoDriver {
@@ -2494,15 +2492,11 @@ fn phone(
 /// Run owner turns until the platform was released `releases` times, for at
 /// most `within`.
 fn turn_until_released(note: &NoteRun, releases: usize, within: Duration) -> bool {
-    let until = Instant::now() + within;
-    while Instant::now() < until {
+    try_eventually(within, || {
         note.run.run_owner_turn();
-        if note.events.session_end_releases() >= releases {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    false
+        (note.events.session_end_releases() >= releases).then_some(())
+    })
+    .is_ok()
 }
 
 /// On a phone, a value the session end's inline flush could not store (a
@@ -2576,12 +2570,10 @@ pub(crate) fn a_phone_holds_its_background_until_what_is_unstored_is_stored() {
         .set(Note("stored first".to_owned()))
         .expect("the loaded document takes the value");
     note.run.run_owner_turn();
-    let until = Instant::now() + Duration::from_secs(3);
-    while !note.stores("stored first") {
-        assert!(Instant::now() < until, "the first value is stored");
+    eventually("the first value is stored", Duration::from_secs(3), || {
         note.run.run_owner_turn();
-        std::thread::sleep(Duration::from_millis(5));
-    }
+        note.stores("stored first").then_some(())
+    });
     // A directory where the store's lock file stands refuses every write
     // the store compares first, and leaves the stored value as it was.
     let file = notes_path(note.root.path()).expect("the stored value's file");

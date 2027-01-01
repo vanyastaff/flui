@@ -6,11 +6,12 @@
 //! pinned here is the CLI's: the role it connects in, the file it writes, and how it ends.
 #![cfg(unix)]
 
+use super::hold::hold_for;
+use flui_foundation::testing::eventually;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use flui_protocol::input_recording::{Header, Row};
 use serde_json::{Value, json};
@@ -95,15 +96,11 @@ fn stderr(output: &Output) -> String {
 
 /// Waits until `path` holds `lines` lines.
 fn wait_for_lines(path: &Path, lines: usize) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while std::fs::read_to_string(path).map_or(0, |text| text.lines().count()) < lines {
-        assert!(
-            Instant::now() < deadline,
-            "{} never held {lines} lines",
-            path.display()
-        );
-        thread::sleep(Duration::from_millis(20));
-    }
+    let holds = format!("{} holds {lines} lines", path.display());
+    eventually(&holds, Duration::from_secs(20), || {
+        let held = std::fs::read_to_string(path).map_or(0, |text| text.lines().count());
+        (held >= lines).then_some(())
+    });
 }
 
 #[test]
@@ -214,7 +211,7 @@ fn ctrl_c_stops_a_recording_after_the_rows_admitted_before_it() {
     peer.send(&row(7, &deadline(1)));
     wait_for_lines(&out, 2);
     // The Ctrl-C listener is up once the header is written; a signal before it would kill.
-    thread::sleep(Duration::from_millis(300));
+    hold_for(Duration::from_millis(300));
     let interrupted = Command::new("kill")
         .args(["-INT", &child.id().to_string()])
         .status()
@@ -252,7 +249,7 @@ fn every_row_admitted_before_the_stop_is_written() {
     peer.send(&row(7, &deadline(1)));
     wait_for_lines(&out, 2);
     // The Ctrl-C listener is up once the header is written; a signal before it would kill.
-    thread::sleep(Duration::from_millis(300));
+    hold_for(Duration::from_millis(300));
     let interrupted = Command::new("kill")
         .args(["-INT", &child.id().to_string()])
         .status()

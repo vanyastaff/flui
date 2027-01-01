@@ -2,6 +2,8 @@
 //! run says of one that hangs, aborts or is run again.
 
 #[cfg(unix)]
+use flui_foundation::testing::eventually;
+#[cfg(unix)]
 use std::io::{BufRead as _, BufReader};
 use std::path::Path;
 #[cfg(unix)]
@@ -126,22 +128,30 @@ pub(crate) fn run(package: &Path, args: &[&str]) -> Run {
 #[cfg(unix)]
 pub(crate) fn assert_ends(file: &Path) {
     let process = std::fs::read_to_string(file).expect("the test wrote its process's id");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let is_alive = || {
-        std::process::Command::new("kill")
+    let ended = || {
+        let asked = std::process::Command::new("kill")
             .args(["-0", process.trim()])
             .stderr(Stdio::null())
             .status()
-            .expect("kill runs")
-            .success()
+            .expect("kill runs");
+        (!asked.success()).then_some(())
     };
-    while is_alive() {
-        assert!(
-            Instant::now() < deadline,
-            "process {process} is left behind"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let gone = format!("process {process} is gone");
+    eventually(&gone, Duration::from_secs(10), ended);
+}
+
+/// Something once a process wrote its id into `file`.
+#[cfg(unix)]
+fn has_an_id(file: &Path) -> Option<()> {
+    let id = std::fs::read_to_string(file).ok()?;
+    (!id.trim().is_empty()).then_some(())
+}
+
+/// Waits for `who`, which writes its process's id into `file`, to start.
+#[cfg(unix)]
+fn wrote_its_id(file: &Path, who: &str) {
+    let starts = format!("{who} starts");
+    eventually(&starts, Duration::from_secs(60), || has_an_id(file));
 }
 
 /// A test that hangs, with a process it started where the host has `sleep`.
@@ -198,14 +208,7 @@ fn an_interrupted_run_stops_its_tests_and_says_what_ran() {
         .spawn()
         .expect("flui runs");
     let pid_file = package.path().join("left.pid");
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while std::fs::read_to_string(&pid_file).map_or(true, |id| id.trim().is_empty()) {
-        assert!(
-            Instant::now() < deadline,
-            "the test that hangs did not start"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wrote_its_id(&pid_file, "the test that hangs");
     let status = std::process::Command::new("kill")
         .args(["-INT", &flui.id().to_string()])
         .status()
@@ -245,16 +248,15 @@ fn a_test_does_not_outlive_a_killed_flui() {
         .spawn()
         .expect("flui runs");
     let pid_file = package.path().join("left.pid");
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while std::fs::read_to_string(&pid_file).map_or(true, |id| id.trim().is_empty()) {
-        let ended = flui.try_wait().expect("it is this process's child");
-        assert_eq!(ended, None, "flui ended before the test that hangs started");
-        assert!(
-            Instant::now() < deadline,
-            "the test that hangs did not start"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    eventually(
+        "the test that hangs starts",
+        Duration::from_secs(60),
+        || {
+            let ended = flui.try_wait().expect("it is this process's child");
+            assert_eq!(ended, None, "flui ended before the test that hangs started");
+            has_an_id(&pid_file)
+        },
+    );
     flui.kill().expect("flui runs until it is killed");
     flui.wait().expect("it is gone");
     assert_ends(&pid_file);
@@ -816,11 +818,7 @@ fn a_run_is_interrupted_before_its_tests_start() {
             .spawn()
             .expect("flui runs");
         let pid_file = package.path().join("waits.pid");
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while std::fs::read_to_string(&pid_file).map_or(true, |id| id.trim().is_empty()) {
-            assert!(Instant::now() < deadline, "{during} did not start");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wrote_its_id(&pid_file, during);
         let status = std::process::Command::new("kill")
             .args(["-INT", "--", &format!("-{}", flui.id())])
             .status()

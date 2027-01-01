@@ -55,6 +55,13 @@ pub(crate) mod linux {
 }
 pub(crate) mod offers;
 #[cfg(any(windows, apple_host, target_os = "android", test))]
+#[cfg_attr(
+    all(test, target_arch = "wasm32"),
+    expect(
+        dead_code,
+        reason = "its tests need threads, which the web does not have"
+    )
+)]
 mod reads;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(crate) mod web;

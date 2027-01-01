@@ -1,6 +1,8 @@
 //! The socket transport and process ownership: an app that closes mid-call, an app that
 //! exits before it answers, and a lane worker that keeps serving past a cancelled or panicking job.
 
+use crate::hold::hold_for;
+use flui_foundation::testing::eventually;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
@@ -184,7 +186,7 @@ fn a_connection_the_app_closed_between_calls_answers_gone_at_once() {
         .join(Duration::from_secs(5))
         .expect("the stand-in closed its end");
     // The close reaches the connection between calls, and taking events hears it first.
-    std::thread::sleep(Duration::from_millis(200));
+    hold_for(Duration::from_millis(200));
     let (events, dropped) = driver.take_events();
     assert_eq!(
         (events.len(), dropped),
@@ -258,7 +260,7 @@ fn a_caller_that_stops_reading_stops_the_connection_reading_and_loses_nothing() 
     let mut written = agent.lines_written();
     let stalled_by = Instant::now() + Duration::from_secs(20);
     loop {
-        std::thread::sleep(Duration::from_millis(300));
+        hold_for(Duration::from_millis(300));
         let now = agent.lines_written();
         if now == written || Instant::now() >= stalled_by {
             break;
@@ -272,18 +274,13 @@ fn a_caller_that_stops_reading_stops_the_connection_reading_and_loses_nothing() 
     );
     // Once the caller reads again, every line arrives, in order, none dropped.
     let mut seen = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while seen.len() < usize::try_from(SENT).expect("a small count") {
-        assert!(
-            Instant::now() < deadline,
-            "only {} lines arrived",
-            seen.len()
-        );
+    let sent = usize::try_from(SENT).expect("a small count");
+    eventually("every line arrives", Duration::from_secs(20), || {
         let (events, dropped) = driver.take_events();
         assert_eq!(dropped, 0, "no event was dropped");
         seen.extend(frames(&events));
-        std::thread::sleep(Duration::from_millis(5));
-    }
+        (seen.len() >= sent).then_some(())
+    });
     assert_eq!(seen, (1..=SENT).collect::<Vec<_>>());
 }
 
@@ -306,7 +303,7 @@ fn lines_the_app_sent_before_it_closed_still_reach_the_caller_after_a_failed_sen
         .join(Duration::from_secs(5))
         .expect("the stand-in closed its end");
     // Let the connection's thread take the event and the end, and stop.
-    std::thread::sleep(Duration::from_millis(300));
+    hold_for(Duration::from_millis(300));
     match driver.windows() {
         Err(Error::Gone {
             kind: Some(HandleKind::Process),
@@ -343,7 +340,7 @@ fn lines_waiting_for_the_caller_still_reach_it_when_a_write_to_the_app_fails() {
     let mut driver = attach(&agent);
     let mut window = driver.main_window().expect("the answer before the events");
     // Let the connection's thread fill the caller's room and stop reading.
-    std::thread::sleep(Duration::from_millis(300));
+    hold_for(Duration::from_millis(300));
     // A request larger than the stream's buffers, to an app that reads nothing: the write fails.
     let text = ActionSequence::new(vec![InputSource::Text {
         text: "x".repeat(900 << 10),
@@ -386,7 +383,7 @@ fn an_unfinished_last_line_is_named_when_the_app_closes() {
         .join(Duration::from_secs(5))
         .expect("the stand-in closed its end");
     // Let the connection's thread read the unfinished line and the end, and stop.
-    std::thread::sleep(Duration::from_millis(300));
+    hold_for(Duration::from_millis(300));
     match driver.windows() {
         Err(Error::Gone {
             kind: Some(HandleKind::Process),
@@ -435,7 +432,7 @@ fn an_element_that_turns_actionable_on_the_last_frame_is_acted_on() {
                 // millisecond past it: `timeout_ms` is the time left cut to whole milliseconds, so
                 // only then is the driver's clock surely past its deadline.
                 let timeout_ms = params["timeout_ms"].as_u64().unwrap_or(5_000).min(2_000);
-                std::thread::sleep(Duration::from_millis(timeout_ms + 1));
+                hold_for(Duration::from_millis(timeout_ms + 1));
                 Reply::Result(json!({
                     "end": "satisfied",
                     "frames": 1,
@@ -550,7 +547,7 @@ fn actionability_is_waited_for_by_the_clock_on_a_window_that_draws_nothing() {
             "wait.until" => {
                 // A window that presents no frame holds a wait for all of its timeout.
                 let timeout_ms = params["timeout_ms"].as_u64().unwrap_or(5_000).min(2_000);
-                std::thread::sleep(Duration::from_millis(timeout_ms));
+                hold_for(Duration::from_millis(timeout_ms));
                 Reply::Result(json!({
                     "end": "unsatisfied",
                     "frames": 0,
@@ -815,13 +812,8 @@ fn a_lane_worker_cancels_a_queued_job_and_serves_past_a_panicking_one() {
     );
 
     let releases = log.releases();
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test catches the job's panic, resumed on this thread, to assert on it"
-    )]
-    let resumed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        worker.run(|_| -> () { panic!("a lane's code panics") })
-    }));
+    let resumed =
+        flui_foundation::panic::catch(|| worker.run(|_| -> () { panic!("a lane's code panics") }));
     assert!(
         resumed.is_err(),
         "the job's panic is resumed on the waiting thread"
@@ -841,16 +833,11 @@ fn a_lane_worker_cancels_a_queued_job_and_serves_past_a_panicking_one() {
 fn a_panicking_release_after_a_panicking_job_keeps_the_jobs_panic() {
     let (lane, log) = ScriptedLane::new(Isolation::Xvfb);
     let worker = LaneWorker::start(lane.panicking_releases()).expect("the worker starts");
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test catches the job's panic, resumed on this thread, to assert on it"
-    )]
-    let resumed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        worker.run(|_| -> () { panic!("the job panics") })
-    }));
+    let resumed =
+        flui_foundation::panic::catch(|| worker.run(|_| -> () { panic!("the job panics") }));
     let payload = resumed.expect_err("the job's panic is resumed on the waiting thread");
     assert_eq!(
-        payload.downcast_ref::<&str>().copied(),
+        payload.text(),
         Some("the job panics"),
         "the job's panic, not the release's"
     );
@@ -1056,7 +1043,7 @@ fn a_method_the_other_end_composes_is_sent_to_it_and_waited_for_as_long_as_it_pl
         &[method::InputPerformActions::NAME, method::WindowList::NAME],
         Box::new(move |name, _| {
             heard.lock().push(name.to_owned());
-            std::thread::sleep(Duration::from_millis(400));
+            hold_for(Duration::from_millis(400));
             Reply::Result(json!({ "via": "synthetic", "effect": { "kind": "ran" } }))
         }),
     )

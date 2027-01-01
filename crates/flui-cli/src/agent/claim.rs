@@ -70,6 +70,7 @@ fn open(session_file: &Path) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flui_foundation::testing::eventually;
 
     #[test]
     fn a_models_run_starts_alone_and_a_persons_whatever_runs() {
@@ -90,13 +91,10 @@ mod tests {
         assert!(person.is_none());
         Claim::follow(&session).expect("a thread waits for it");
         drop(model);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while Claim::alone(&session).expect("the lock is there").is_some() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the person's run never took the project over"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        let limit = std::time::Duration::from_secs(10);
+        eventually("the person's run takes the project over", limit, || {
+            let model = Claim::alone(&session).expect("the lock is there");
+            model.is_none().then_some(())
+        });
     }
 }

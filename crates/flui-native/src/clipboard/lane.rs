@@ -31,7 +31,11 @@ use flui_platform::{
 use super::queued::{QueuedBytes, Reservation};
 use crate::host::{ExpiredClear, ExpiredEntry};
 
-#[cfg(any(apple_host, target_os = "android", test))]
+#[cfg(any(
+    apple_host,
+    target_os = "android",
+    all(test, not(target_arch = "wasm32"))
+))]
 pub(crate) mod thread;
 
 /// The most requests waiting for the clipboard's thread at once. The handles of
@@ -377,7 +381,7 @@ pub(crate) fn clear_before_exit(within: Duration, submit: impl FnOnce(Task)) -> 
 
 /// Read `ask`, asked through `submit`, and wait for the answer, which every accepted request is
 /// owed ([`Owed`]): not for the owner thread, since the clipboard's owner may take its time.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, not(target_arch = "wasm32"))))]
 pub(crate) fn read_and_wait(ask: ClipboardAsk, submit: impl FnOnce(Task)) -> ClipboardPayloadRead {
     let (owed, answered) = Owed::to_waiter();
     submit(Task::Read(ask, owed));

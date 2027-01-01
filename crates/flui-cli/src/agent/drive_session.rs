@@ -683,6 +683,7 @@ impl Turnstile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flui_foundation::testing::eventually;
 
     /// A command that is stopped while another's long wait goes on leaves nothing behind, however
     /// many do: a queue that kept them would grow for as long as the wait lasts.
@@ -781,9 +782,9 @@ mod tests {
             calls: thread::spawn(move || {
                 let _ended = ended;
                 // The session ended and waits for its trace once its file is gone.
-                while file.exists() {
-                    thread::sleep(Duration::from_millis(1));
-                }
+                eventually("the session's file goes", Duration::from_secs(60), || {
+                    (!file.exists()).then_some(())
+                });
                 // With no hook run: it prints a backtrace, which under load takes longer than the
                 // trace is waited for.
                 std::panic::resume_unwind(Box::new("a bug of the calls"))
@@ -796,9 +797,9 @@ mod tests {
                 place,
             },
         };
-        let run = std::panic::AssertUnwindSafe(|| session.run(&AtomicBool::new(true)));
-        let panic = std::panic::catch_unwind(run).expect_err("the panic goes on");
-        assert_eq!(panic.downcast_ref(), Some(&"a bug of the calls"));
+        let run = || session.run(&AtomicBool::new(true));
+        let panic = flui_foundation::panic::catch(run).expect_err("the panic goes on");
+        assert_eq!(panic.text(), Some("a bug of the calls"));
     }
 
     /// Each session file has a drive session of its own, whatever `--session` is given.

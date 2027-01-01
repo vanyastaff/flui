@@ -559,13 +559,8 @@ impl Dispatch<ZwpPrimarySelectionSourceV1, SourceData> for WaylandState {
 
 #[cfg(test)]
 mod tests {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use super::*;
-
-    fn failure_text(failure: &(dyn std::any::Any + Send)) -> Option<&str> {
-        flui_foundation::panic::payload_text(failure)
-    }
 
     /// Counts its drops, and fails each.
     struct Counted(Rc<std::cell::Cell<u32>>);
@@ -589,11 +584,8 @@ mod tests {
     /// Runs `release`, which must fail once with the first capture's
     /// failure, having dropped both closures `drops` counts.
     fn fails_once(drops: &Rc<std::cell::Cell<u32>>, release: impl FnOnce()) {
-        let failure = catch_unwind(AssertUnwindSafe(release)).expect_err("it failed");
-        assert_eq!(
-            failure_text(&*failure),
-            Some("a capture's destructor failed")
-        );
+        let failure = flui_foundation::panic::catch(release).expect_err("it failed");
+        assert_eq!(failure.text(), Some("a capture's destructor failed"));
         assert_eq!(
             drops.get(),
             2,
@@ -611,8 +603,8 @@ mod tests {
             let _held = &capture;
             panic!("the selection failed")
         });
-        let failure = catch_unwind(AssertUnwindSafe(|| ask(text))).expect_err("it failed");
-        assert_eq!(failure_text(&*failure), Some("the selection failed"));
+        let failure = flui_foundation::panic::catch(|| ask(text)).expect_err("it failed");
+        assert_eq!(failure.text(), Some("the selection failed"));
         assert_eq!(drops.get(), 1, "the closure is dropped after the call");
     }
 

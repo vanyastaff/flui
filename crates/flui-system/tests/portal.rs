@@ -23,6 +23,7 @@ use flui_system::dialog::{
     Picks, SaveLocation, SaveRequest,
 };
 use flui_system::testing::PortalOnBus;
+use flui_testing::eventually;
 use flui_testing::host::HeadlessHost;
 use zbus::message::Header;
 use zbus::{OwnedFd, OwnedObjectPath, OwnedVariant, Variant};
@@ -794,14 +795,10 @@ pub(crate) fn settle<T: 'static>(
     let slot = outcome_slot::<Result<T, Abandoned>>();
     let into = Rc::clone(&slot);
     pending.land(move |outcome| *into.borrow_mut() = Some(outcome));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while slot.borrow().is_none() {
-        assert!(Instant::now() < deadline, "the portal answered within 10 s");
+    eventually("the portal answers", Duration::from_secs(10), || {
         turn(host);
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let outcome: Option<Result<T, Abandoned>> = RefCell::take(&slot);
-    outcome.expect("settled")
+        RefCell::take(&slot)
+    })
 }
 
 pub(crate) fn uris(uris: &[&str]) -> Results {
@@ -1403,6 +1400,10 @@ fn a_session_bus_that_restarts_is_connected_to_again() {
     drop(portal);
     let _ = std::fs::remove_file(&socket);
     // The bus's end reaches the portal's connection.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ADR-0634: the portal's connection does not tell that it met the end of the bus"
+    )]
     std::thread::sleep(Duration::from_millis(200));
 
     let portal = StandIn::serve_on(PrivateBus::configured(&directory, &listen));
@@ -1430,6 +1431,10 @@ fn a_named_pipe_without_a_writer_does_not_stall_the_caller() {
     // A blocked open would otherwise hang the test: a writer arrives late.
     let late = fifo.clone();
     let writer = std::thread::spawn(move || {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: the writer comes late on purpose, after the caller had time to stall"
+        )]
         std::thread::sleep(Duration::from_secs(3));
         let _ = std::fs::OpenOptions::new()
             .write(true)
@@ -1480,12 +1485,13 @@ fn an_unlinked_document_is_refused_as_not_a_document() {
 
 /// Pump `host` until `ready` holds.
 pub(crate) fn pump_until(host: &mut HeadlessHost, what: &str, mut ready: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !ready() {
-        assert!(Instant::now() < deadline, "{what} within 10 s");
+    eventually(what, Duration::from_secs(10), || {
+        if ready() {
+            return Some(());
+        }
         turn(host);
-        std::thread::sleep(Duration::from_millis(5));
-    }
+        None
+    });
 }
 
 #[test]
@@ -1519,6 +1525,10 @@ fn a_response_from_another_client_is_not_heard() {
     .expect("the forged response is sent");
     for _ in 0..20 {
         turn(&mut host);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: a forged answer that is not taken tells nobody"
+        )]
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(slot.borrow().is_none(), "the forged answer was not taken");

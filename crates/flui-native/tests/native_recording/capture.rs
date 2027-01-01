@@ -4,7 +4,6 @@
 //! [`NativeRecording`] it returns with [`NativeRecording::write`]: the
 //! journal replays to the input the backend delivered, on any host.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -567,7 +566,7 @@ pub fn a_panicking_sink_ends_its_capture_and_leaves_the_registry_unchanged() {
         );
     });
     let mut registry = ContactRegistry::new(NativeClock::epoch_only());
-    let failed = catch_unwind(AssertUnwindSafe(|| decode(&mut registry, &touch(PRESS, 1))));
+    let failed = flui_foundation::panic::catch(|| decode(&mut registry, &touch(PRESS, 1)));
     assert!(failed.is_err(), "the sink's panic propagates");
     assert!(
         dropped.load(Ordering::Relaxed),

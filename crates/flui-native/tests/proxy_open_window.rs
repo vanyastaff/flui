@@ -4,10 +4,11 @@
 //! exit-policy request is asked of the platform in that turn. On the headless
 //! host, whose owner turns a test drives by hand.
 
+use flui_foundation::testing::eventually;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread::{self, ThreadId};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use flui_foundation::sync::CrossThreadMutex;
 use flui_native::testing::{
@@ -106,15 +107,17 @@ fn a_window_asked_for_on_another_thread_opens_in_the_owners_next_turn() {
         let pending = proxy.open_window(asked).expect("the owner takes the open");
         pending.wait()
     });
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !worker.is_finished() {
-        assert!(
-            Instant::now() < deadline,
-            "the worker never heard its window"
-        );
-        session.turns.drive();
-        thread::sleep(Duration::from_millis(1));
-    }
+    eventually(
+        "the worker hears its window",
+        Duration::from_secs(10),
+        || {
+            if worker.is_finished() {
+                return Some(());
+            }
+            session.turns.drive();
+            None
+        },
+    );
     let id = worker
         .join()
         .expect("the worker")

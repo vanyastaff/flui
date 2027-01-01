@@ -1,5 +1,6 @@
 //! What a client answers from its disk, and what it asks a server after it (ADR-0612).
 
+use crate::hold::hold_for;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
@@ -252,7 +253,7 @@ fn an_old_answer_goes_first_and_is_renewed_behind() {
         counters.opened() == 2
     });
     // Another one would be on its way by now.
-    std::thread::sleep(Duration::from_millis(30));
+    hold_for(Duration::from_millis(30));
     assert_eq!(counters.opened(), 2);
 
     // Another start, with a server that has a new one.
@@ -314,7 +315,7 @@ fn a_request_somebody_waits_for_goes_before_the_renewals() {
         assert_eq!(load(&http, picture(of)), version(0));
     }
     // The renewals wait by now, and one that does not yet comes behind it all the same.
-    std::thread::sleep(Duration::from_millis(30));
+    hold_for(Duration::from_millis(30));
     let opened = http.send(get("https://tiles.test/opened.png"));
     drop(silent.pop());
     eventually("the free place is taken", || {

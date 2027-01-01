@@ -5,8 +5,10 @@
 //! CI runs the crate's tests under `xvfb-run`, which sets `DISPLAY`; the
 //! live cases skip without it. The model's cases need no server.
 
+use crate::hold::hold_for;
 use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use flui_foundation::testing::capability::Capability;
+use flui_foundation::testing::{eventually, try_eventually};
 use std::cell::Cell;
 use std::num::NonZeroU64;
 use std::rc::Rc;
@@ -560,19 +562,17 @@ impl Target {
         mut request: TransferRequest,
         answer: impl Fn(&Source, &SelectionRequestEvent),
     ) -> Result<TransferPayload, TransferError> {
-        let deadline = Instant::now() + STEP;
         let mut context = Context::from_waker(Waker::noop());
-        loop {
+        eventually("the request is resolved", STEP, || {
             if let Poll::Ready(result) = std::pin::Pin::new(&mut request).poll(&mut context) {
-                return result;
+                return Some(result);
             }
-            assert!(Instant::now() < deadline, "the request was never resolved");
             self.deliver_events();
             if let Some(Event::SelectionRequest(asked)) = source.poll() {
                 answer(source, &asked);
             }
-            std::thread::sleep(Duration::from_millis(2));
-        }
+            None
+        })
     }
 }
 
@@ -755,20 +755,19 @@ impl Source {
     /// The next client message of `kind` the source hears, turning `target`
     /// meanwhile.
     fn expect_message(&self, target: &Target, kind: xproto::Atom) -> [u32; 5] {
-        let deadline = Instant::now() + STEP;
-        loop {
-            target.deliver_events();
-            if let Some(Event::ClientMessage(message)) = self.poll()
-                && message.type_ == kind
-            {
-                return message.data.as_data32();
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the source heard no message {kind}"
-            );
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        eventually(
+            &format!("the source hears the message {kind}"),
+            STEP,
+            || {
+                target.deliver_events();
+                if let Some(Event::ClientMessage(message)) = self.poll()
+                    && message.type_ == kind
+                {
+                    return Some(message.data.as_data32());
+                }
+                None
+            },
+        )
     }
 
     /// Answer `request` with `bytes` of its target, at once.
@@ -869,7 +868,7 @@ impl Source {
                         return;
                     }
                 }
-                _ => std::thread::sleep(Duration::from_millis(2)),
+                _ => hold_for(Duration::from_millis(2)),
             }
             if Instant::now() >= deadline {
                 // The requestor stopped deleting: it refused the transfer.
@@ -881,16 +880,17 @@ impl Source {
 
 /// Deliver events until the window hears the drop.
 fn until_dropped(target: &Target) {
-    let deadline = Instant::now() + STEP;
-    while !target
-        .heard()
-        .iter()
-        .any(|event| matches!(event, DragDropEvent::Dropped { .. }))
-    {
-        assert!(Instant::now() < deadline, "the window heard no drop");
+    eventually("the window hears the drop", STEP, || {
+        if target
+            .heard()
+            .iter()
+            .any(|event| matches!(event, DragDropEvent::Dropped { .. }))
+        {
+            return Some(());
+        }
         target.deliver_events();
-        std::thread::sleep(Duration::from_millis(2));
-    }
+        None
+    });
 }
 
 /// The id the window's `Entered` named.
@@ -1136,12 +1136,13 @@ fn a_drag_over_a_popup_is_the_windows() {
     assert_eq!(status, model::status(popup, Some(atoms.copy)));
     source.send(popup, atoms.drop, [source.window, 0, 11, 0, 0]);
     let heard_until = |count: usize| {
-        let deadline = Instant::now() + STEP;
-        while target.heard().len() < count {
-            assert!(Instant::now() < deadline, "the window heard {count} events");
+        eventually(&format!("the window heard {count} events"), STEP, || {
+            if target.heard().len() >= count {
+                return Some(());
+            }
             target.deliver_events();
-            std::thread::sleep(Duration::from_millis(2));
-        }
+            None
+        });
     };
     heard_until(2);
     let heard = target.heard();
@@ -1231,15 +1232,13 @@ fn a_drag_that_leaves_retires_its_offer() {
         "the source's end is heard while it hovers"
     );
     source.send(target.xid, atoms.leave, [source.window, 0, 0, 0, 0]);
-    let deadline = Instant::now() + STEP;
-    while target.heard().len() < 2 {
-        assert!(
-            Instant::now() < deadline,
-            "the window never heard the drag leave"
-        );
+    eventually("the window hears the drag leave", STEP, || {
+        if target.heard().len() >= 2 {
+            return Some(());
+        }
         target.deliver_events();
-        std::thread::sleep(Duration::from_millis(2));
-    }
+        None
+    });
     let id = entered(&target.heard());
     assert_same!(target.heard().last(), Some(&DragDropEvent::Exited { id }));
     let request = target
@@ -1262,33 +1261,26 @@ fn kill(source: Source) {
     let window = source.window;
     drop(source);
     let (probe, _) = RustConnection::connect(None).expect("the X server answers");
-    let deadline = Instant::now() + STEP;
-    while probe
-        .get_window_attributes(window)
-        .expect("the request is sent")
-        .reply()
-        .is_ok()
-    {
-        assert!(
-            Instant::now() < deadline,
-            "the source's window outlived its connection"
-        );
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    eventually("the source's window ends with its connection", STEP, || {
+        (probe
+            .get_window_attributes(window)
+            .expect("the request is sent")
+            .reply()
+            .is_err())
+        .then_some(())
+    });
 }
 
 /// Turn the target until `request` is resolved.
 fn settle(target: &Target, mut request: TransferRequest) -> Result<TransferPayload, TransferError> {
-    let deadline = Instant::now() + STEP;
     let mut context = Context::from_waker(Waker::noop());
-    loop {
+    eventually("the request is resolved", STEP, || {
         if let Poll::Ready(result) = std::pin::Pin::new(&mut request).poll(&mut context) {
-            return result;
+            return Some(result);
         }
-        assert!(Instant::now() < deadline, "the request was never resolved");
         target.deliver_events();
-        std::thread::sleep(Duration::from_millis(2));
-    }
+        None
+    })
 }
 
 /// A source that goes without `XdndLeave` (it crashes, or is killed) ends
@@ -1352,19 +1344,19 @@ fn a_source_that_goes_ends_its_hover() {
                 Some(DragDropEvent::Entered { .. } | DragDropEvent::Moved { .. })
             )
         };
-        let deadline = Instant::now() + STEP;
-        loop {
+        try_eventually(STEP, || {
             target.deliver_events();
             if !hovering(&target.heard()) {
-                break;
+                return Some(());
             }
-            assert!(
-                Instant::now() < deadline,
-                "{goes:?}: the window still hovers after its source went: {:?}",
+            None
+        })
+        .unwrap_or_else(|never| {
+            panic!(
+                "{goes:?}: the window still hovers after its source went: {:?}: {never}",
                 target.heard()
-            );
-            std::thread::sleep(Duration::from_millis(2));
-        }
+            )
+        });
         let heard = target.heard();
         match goes {
             Goes::WhileHovering => {
@@ -1482,12 +1474,13 @@ fn a_dropped_offer_whose_source_goes_answers_gone_at_once() {
     let under_way = target
         .drag
         .request(id, RepresentationIndex(0), TransferLimits::default());
-    let deadline = Instant::now() + STEP;
-    while !matches!(source.poll(), Some(Event::SelectionRequest(_))) {
-        assert!(Instant::now() < deadline, "the source was never asked");
+    eventually("the source is asked", STEP, || {
+        if matches!(source.poll(), Some(Event::SelectionRequest(_))) {
+            return Some(());
+        }
         target.deliver_events();
-        std::thread::sleep(Duration::from_millis(2));
-    }
+        None
+    });
     kill(source);
 
     let started = Instant::now();
@@ -1598,21 +1591,22 @@ fn an_incr_answer_is_read_in_chunks_and_held_to_its_limit() {
 
 /// The source's conversion requests, turning `target` until `count` came.
 fn conversions(target: &Target, source: &Source, count: usize) -> Vec<SelectionRequestEvent> {
-    let deadline = Instant::now() + STEP;
     let mut asked = Vec::new();
-    while asked.len() < count {
-        assert!(
-            Instant::now() < deadline,
-            "the source was asked {} times, not {count}",
-            asked.len()
-        );
+    try_eventually(STEP, || {
         target.deliver_events();
-        match source.poll() {
-            Some(Event::SelectionRequest(request)) => asked.push(request),
-            Some(_) => {}
-            None => std::thread::sleep(Duration::from_millis(2)),
+        while asked.len() < count {
+            if let Event::SelectionRequest(request) = source.poll()? {
+                asked.push(request);
+            }
         }
-    }
+        Some(())
+    })
+    .unwrap_or_else(|never| {
+        panic!(
+            "{count} requests of the source: {never}, {} came",
+            asked.len()
+        )
+    });
     asked
 }
 
@@ -1750,22 +1744,20 @@ fn a_failing_drag_handler_still_answers_the_source() {
     source.enter(target.xid, &[atoms.utf8]);
     for (time, x) in [(10, 50), (11, 60)] {
         source.position(target.xid, (x, 60), time, atoms.copy);
-        let deadline = Instant::now() + STEP;
         let mut failed = false;
-        let status = loop {
-            failed |= std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let status = eventually("the source hears the status", STEP, || {
+            failed |= flui_foundation::panic::catch(|| {
                 target.deliver_events();
-            }))
+            })
             .is_err();
             if let Some(Event::ClientMessage(message)) = source.poll()
                 && message.type_ == atoms.status
             {
                 assert!(failed, "the handler's panic went on");
-                break message.data.as_data32();
+                return Some(message.data.as_data32());
             }
-            assert!(Instant::now() < deadline, "the source heard no status");
-            std::thread::sleep(Duration::from_millis(2));
-        };
+            None
+        });
         assert_eq!(status, model::status(target.xid, None));
     }
     let heard = target.heard();
@@ -1833,24 +1825,16 @@ fn requests_are_answered_though_the_handler_and_a_waker_fail() {
     );
 
     source.send(target.xid, atoms.leave, [source.window, 0, 0, 0, 0]);
-    let deadline = Instant::now() + STEP;
-    let failure = loop {
-        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = eventually("the handler hears the leave", STEP, || {
+        if let Err(payload) = flui_foundation::panic::catch(|| {
             target.deliver_events();
-        })) {
-            break payload;
+        }) {
+            return Some(payload);
         }
-        assert!(
-            Instant::now() < deadline,
-            "the handler never heard the leave"
-        );
-        std::thread::sleep(Duration::from_millis(2));
-    };
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*failure),
-        Some("the handler fails as the drag leaves")
-    );
-    flui_foundation::panic::discard_payload(failure);
+        None
+    });
+    assert_eq!(failure.text(), Some("the handler fails as the drag leaves"));
+    drop(failure);
     for request in [&mut failing, &mut other] {
         assert!(
             std::pin::Pin::new(request)
@@ -1899,21 +1883,19 @@ fn a_drop_whose_handler_fails_finishes_unaccepted() {
     let id = entered(&target.heard());
 
     source.send(target.xid, atoms.drop, [source.window, 0, 11, 0, 0]);
-    let deadline = Instant::now() + STEP;
     let mut failed = false;
-    let finished = loop {
-        failed |= std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let finished = eventually("the source hears the finish", STEP, || {
+        failed |= flui_foundation::panic::catch(|| {
             target.deliver_events();
-        }))
+        })
         .is_err();
         if let Some(Event::ClientMessage(message)) = source.poll()
             && message.type_ == atoms.finished
         {
-            break message.data.as_data32();
+            return Some(message.data.as_data32());
         }
-        assert!(Instant::now() < deadline, "the source heard no finish");
-        std::thread::sleep(Duration::from_millis(2));
-    };
+        None
+    });
     assert!(failed, "the handler's panic went on");
     assert_eq!(finished, model::finished(target.xid, None));
     let mut request = target
@@ -2246,15 +2228,13 @@ fn a_session_drops_on_a_target_that_accepts() {
         )
         .expect("the conversion is asked");
     other.connection.flush().expect("the conversion is asked");
-    let deadline = Instant::now() + STEP;
-    let notify = loop {
+    let notify = eventually("the source answers", STEP, || {
         target.deliver_events();
         if let Some(Event::SelectionNotify(notify)) = other.poll() {
-            break notify;
+            return Some(notify);
         }
-        assert!(Instant::now() < deadline, "the source never answered");
-        std::thread::sleep(Duration::from_millis(2));
-    };
+        None
+    });
     assert_eq!(notify.property, atoms.utf8, "the conversion is answered");
     let text = other
         .connection
@@ -2271,12 +2251,13 @@ fn a_session_drops_on_a_target_that_accepts() {
         atoms.finished,
         model::finished(foreign.window, Some(atoms.copy)),
     );
-    let deadline = Instant::now() + STEP;
-    while ended.get().is_none() {
-        assert!(Instant::now() < deadline, "the session never ended");
+    eventually("the session ends", STEP, || {
+        if ended.get().is_some() {
+            return Some(());
+        }
         target.deliver_events();
-        std::thread::sleep(Duration::from_millis(2));
-    }
+        None
+    });
     assert_eq!(ended.get(), Some(OsDragEnd::Dropped(TransferActions::COPY)));
 }
 
@@ -2497,12 +2478,13 @@ fn a_finish_with_an_action_not_allowed_is_cancelled() {
         atoms.finished,
         model::finished(foreign.window, Some(link)),
     );
-    let deadline = Instant::now() + STEP;
-    while ended.get().is_none() {
-        assert!(Instant::now() < deadline, "the session never ended");
+    eventually("the session ends", STEP, || {
+        if ended.get().is_some() {
+            return Some(());
+        }
         target.deliver_events();
-        std::thread::sleep(Duration::from_millis(2));
-    }
+        None
+    });
     assert_eq!(ended.get(), Some(OsDragEnd::Cancelled));
 }
 
@@ -2615,7 +2597,7 @@ fn an_end_hook_hears_the_end_though_the_provider_fails_as_it_drops() {
         model::status(foreign.window, None),
     );
     target.deliver_events();
-    let released = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| target.release(101)));
+    let released = flui_foundation::panic::catch(|| target.release(101));
     assert!(released.is_ok(), "the provider's failure is contained");
     heard_by(&other, &target, atoms.leave);
     assert_eq!(ended.get(), Some(OsDragEnd::Cancelled));
@@ -2862,12 +2844,13 @@ fn a_late_finish_does_not_end_the_next_session() {
         atoms.finished,
         model::finished(foreign.window, Some(atoms.copy)),
     );
-    let deadline = Instant::now() + STEP;
-    while next.get().is_none() {
-        assert!(Instant::now() < deadline, "the session never ended");
+    eventually("the session ends", STEP, || {
+        if next.get().is_some() {
+            return Some(());
+        }
         target.deliver_events();
-        std::thread::sleep(Duration::from_millis(2));
-    }
+        None
+    });
     assert_eq!(next.get(), Some(OsDragEnd::Dropped(TransferActions::COPY)));
 }
 
@@ -2897,18 +2880,16 @@ fn convert_into(
         .convert_selection(requestor, atoms.selection, atoms.utf8, property, time)
         .expect("the conversion is asked");
     connection.flush().expect("the conversion is asked");
-    let deadline = Instant::now() + STEP;
-    loop {
+    eventually("the source answers", STEP, || {
         target.deliver_events();
         if let Some(Event::SelectionNotify(notify)) =
             connection.poll_for_event().expect("the connection holds")
             && notify.requestor == requestor
         {
-            return notify.property;
+            return Some(notify.property);
         }
-        assert!(Instant::now() < deadline, "the source never answered");
-        std::thread::sleep(Duration::from_millis(2));
-    }
+        None
+    })
 }
 
 /// A session offering `text` alone, telling `ended` how it ended.
@@ -2986,15 +2967,19 @@ fn read_chunks(
 ) -> (Vec<u8>, Instant) {
     let mut read = Vec::new();
     let mut taken = Instant::now();
-    let deadline = Instant::now() + STEP;
-    loop {
-        target.deliver_events();
-        if let Some(Event::PropertyNotify(notify)) =
-            connection.poll_for_event().expect("the connection holds")
-            && notify.window == window
-            && notify.atom == property
-            && notify.state == Property::NEW_VALUE
-        {
+    eventually("the source writes every chunk", STEP, || {
+        loop {
+            target.deliver_events();
+            let event = connection.poll_for_event().expect("the connection holds")?;
+            let Event::PropertyNotify(notify) = event else {
+                continue;
+            };
+            if notify.window != window
+                || notify.atom != property
+                || notify.state != Property::NEW_VALUE
+            {
+                continue;
+            }
             let reply = connection
                 .get_property(true, window, property, AtomEnum::ANY, 0, u32::MAX / 4)
                 .expect("the chunk is asked for")
@@ -3003,15 +2988,12 @@ fn read_chunks(
             connection.flush().expect("the deletion is sent");
             assert!(reply.value.len() <= MAX_CHUNK, "a chunk past the bound");
             if reply.value.is_empty() {
-                return (read, taken);
+                return Some((std::mem::take(&mut read), taken));
             }
             taken = Instant::now();
             read.extend_from_slice(&reply.value);
-            continue;
         }
-        assert!(Instant::now() < deadline, "the source stopped writing");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    })
 }
 
 /// Start a session offering `text` over `foreign`, drop it there, and wait
@@ -3068,12 +3050,13 @@ fn a_payload_past_one_property_is_written_incrementally() {
         atoms.finished,
         model::finished(foreign.window, Some(atoms.copy)),
     );
-    let deadline = Instant::now() + STEP;
-    while ended.get().is_none() {
-        assert!(Instant::now() < deadline, "the session never ended");
+    eventually("the session ends", STEP, || {
+        if ended.get().is_some() {
+            return Some(());
+        }
         target.deliver_events();
-        std::thread::sleep(Duration::from_millis(2));
-    }
+        None
+    });
     assert_eq!(ended.get(), Some(OsDragEnd::Dropped(TransferActions::COPY)));
 }
 
@@ -3159,7 +3142,7 @@ fn a_stalled_incr_requestor_is_let_go_and_the_drop_goes_on() {
                 "a let-go answer wrote a chunk"
             );
         }
-        std::thread::sleep(Duration::from_millis(2));
+        hold_for(Duration::from_millis(2));
     }
 }
 
@@ -3243,21 +3226,19 @@ fn a_drag_entered_over_a_failing_exit_offers_its_types() {
 
     source.enter(target.xid, &[atoms.utf8]);
     source.position(target.xid, (21, 30), 11, atoms.copy);
-    let deadline = Instant::now() + STEP;
     let mut failed = false;
-    loop {
-        failed |= std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    eventually("the source hears the status", STEP, || {
+        failed |= flui_foundation::panic::catch(|| {
             target.deliver_events();
-        }))
+        })
         .is_err();
         if let Some(Event::ClientMessage(message)) = source.poll()
             && message.type_ == atoms.status
         {
-            break;
+            return Some(());
         }
-        assert!(Instant::now() < deadline, "the source heard no status");
-        std::thread::sleep(Duration::from_millis(2));
-    }
+        None
+    });
     assert!(failed, "the handler's panic went on");
     let offers: Vec<usize> = target
         .heard()
@@ -3327,14 +3308,12 @@ fn a_diagnostic_is_emitted_with_the_lock_let_go() {
         events: Arc::clone(&events),
         locked: Arc::clone(&locked),
     };
-    let deadline = Instant::now() + STEP;
     PROBED_DRAG.with(|slot| *slot.borrow_mut() = Some(Rc::clone(&target.drag)));
     tracing::subscriber::with_default(subscriber, || {
-        while events.load(Ordering::SeqCst) == 0 {
+        eventually("a diagnostic is emitted", STEP, || {
             target.deliver_events();
-            assert!(Instant::now() < deadline, "no diagnostic was emitted");
-            std::thread::sleep(Duration::from_millis(2));
-        }
+            (events.load(Ordering::SeqCst) > 0).then_some(())
+        });
     });
     PROBED_DRAG.with(|slot| *slot.borrow_mut() = None);
     assert_eq!(locked.load(Ordering::SeqCst), 0, "emitted under the borrow");
@@ -3374,18 +3353,16 @@ fn a_conversion_into_an_incr_answers_property_replaces_it() {
         .convert_selection(window, atoms.selection, targets, property, 101_u32)
         .expect("the conversion is asked");
     other.connection.flush().expect("the conversion is asked");
-    let deadline = Instant::now() + STEP;
-    loop {
+    eventually("the source answers", STEP, || {
         target.deliver_events();
         if let Some(Event::SelectionNotify(notify)) = other.poll()
             && notify.requestor == window
         {
             assert_eq!(notify.property, property, "the types are listed");
-            break;
+            return Some(());
         }
-        assert!(Instant::now() < deadline, "the source never answered");
-        std::thread::sleep(Duration::from_millis(2));
-    }
+        None
+    });
     let listed = other
         .connection
         .get_property(true, window, property, AtomEnum::ANY, 0, 1024)
@@ -3406,7 +3383,7 @@ fn a_conversion_into_an_incr_answers_property_replaces_it() {
                 "a chunk of the replaced answer was written"
             );
         }
-        std::thread::sleep(Duration::from_millis(2));
+        hold_for(Duration::from_millis(2));
     }
     assert_eq!(ended.get(), None, "the drop goes on");
 }

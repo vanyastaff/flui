@@ -1128,14 +1128,10 @@ fn a_failing_point_read_delivers_reentrant_focus_and_keeps_its_first_failure() {
             panic!("later focus notice failure");
         }
     }));
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        client.character_range_at_point(Point::new(1.0, 1.0))
-    }))
-    .expect_err("the first read failure propagates after cleanup");
-    assert_eq!(
-        failure.downcast_ref::<&str>(),
-        Some(&"first point read failure")
-    );
+    let failure =
+        flui_foundation::panic::catch(|| client.character_range_at_point(Point::new(1.0, 1.0)))
+            .expect_err("the first read failure propagates after cleanup");
+    assert_eq!(failure.text(), Some("first point read failure"));
     assert_eq!(
         context.secure_holds.get(),
         1,
@@ -1166,7 +1162,7 @@ fn failing_store_calls_deliver_focus_before_the_next_edit() {
         (Call::Edit, true),
         (Call::Complete, true),
     ] {
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let outcome = flui_foundation::panic::catch(|| {
             let store = Rc::new(ReentrantStore {
                 inner: InMemoryTextStore::new("old"),
                 on_status: RefCell::new(None),
@@ -1213,19 +1209,16 @@ fn failing_store_calls_deliver_focus_before_the_next_edit() {
                     assert!(!competing, "later focus notice failure");
                 }
             }));
-            let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match call {
+            let failure = flui_foundation::panic::catch(|| match call {
                 Call::Status => client.key_window_changed(),
                 Call::Edit => client.insert_text("discarded".to_owned(), None),
                 Call::Complete => {
                     let store: Rc<dyn TextStore> = Rc::clone(&store) as Rc<dyn TextStore>;
                     let _ = client.complete_composition(&store);
                 }
-            }))
+            })
             .expect_err("the store failure propagates after accepted work finishes");
-            assert_eq!(
-                failure.downcast_ref::<&str>(),
-                Some(&"first store call failure")
-            );
+            assert_eq!(failure.text(), Some("first store call failure"));
             assert!(
                 completion_deferred.get(),
                 "{call:?}: completion was accepted"
@@ -1241,7 +1234,7 @@ fn failing_store_calls_deliver_focus_before_the_next_edit() {
                 None,
                 "the accepted completion finished"
             );
-        }));
+        });
         if outcome.is_err() {
             failed.push((call, competing));
         }
@@ -1253,7 +1246,7 @@ fn failing_store_calls_deliver_focus_before_the_next_edit() {
 fn a_queued_completion_keeps_newer_focus_after_older_requests() {
     let mut failed = Vec::new();
     for fail_read in [false, true] {
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let outcome = flui_foundation::panic::catch(|| {
             let store = Rc::new(ReentrantStore {
                 inner: InMemoryTextStore::new("a"),
                 on_status: RefCell::new(None),
@@ -1289,15 +1282,12 @@ fn a_queued_completion_keeps_newer_focus_after_older_requests() {
             *context.on_field.borrow_mut() = Some(Box::new(move || {
                 assert!(!fail_read, "later queued focus notice failure");
             }));
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let result = flui_foundation::panic::catch(|| {
                 store.inner.app_replace(span(0, 1), "A");
-            }));
+            });
             if fail_read {
                 let failure = result.expect_err("the queued read failure propagates");
-                assert_eq!(
-                    failure.downcast_ref::<&str>(),
-                    Some(&"queued completion read failure")
-                );
+                assert_eq!(failure.text(), Some("queued completion read failure"));
             } else {
                 result.expect("the completion and focus requests succeed");
             }
@@ -1306,7 +1296,7 @@ fn a_queued_completion_keeps_newer_focus_after_older_requests() {
             assert_eq!(store.inner.text(), "A");
             assert_eq!(other.text(), "b");
             assert_eq!(latest.text(), "c!");
-        }));
+        });
         if outcome.is_err() {
             failed.push(fail_read);
         }
@@ -1352,14 +1342,11 @@ fn a_queued_completion_finishes_after_its_read_panics_without_moving_focus() {
                 }));
             }
         }));
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             store.inner.app_select(caret(0));
-        }))
+        })
         .expect_err("the queued read failure propagates after completion");
-        assert_eq!(
-            failure.downcast_ref::<&str>(),
-            Some(&"unanswered completion read")
-        );
+        assert_eq!(failure.text(), Some("unanswered completion read"));
         assert!(
             accepted.get(),
             "the notice transferred completion to the host"
@@ -1475,14 +1462,11 @@ fn a_panicking_document_notice_still_delivers_accepted_work() {
             panic!("first document notice");
         }
     }));
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         store.app_select(caret(1));
-    }));
+    });
     let failure = failure.expect_err("the first notice must propagate");
-    assert_eq!(
-        failure.downcast_ref::<&str>(),
-        Some(&"first document notice")
-    );
+    assert_eq!(failure.text(), Some("first document notice"));
     assert_eq!(client.document_len(), Some(Utf16Offset::new(4)));
     client.insert_text("!".to_owned(), None);
     assert!(other.text().contains('!'), "the next operation works");
@@ -1493,7 +1477,7 @@ fn retirement_releases_the_store_even_when_the_keyboard_panics() {
     let store = InMemoryTextStore::new("ab");
     let (client, context) = serving(&store);
     *context.on_field.borrow_mut() = Some(Box::new(|| panic!("retirement notice")));
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| client.retire()));
+    let failure = flui_foundation::panic::catch(|| client.retire());
     assert!(failure.is_err());
     assert_eq!(client.document_len(), None, "no retained retired field");
     let notices = context.changes.borrow().len();
@@ -1537,9 +1521,9 @@ fn retirement_delivers_a_completion_accepted_inside_a_notice() {
             panic!("notice after accepted completion");
         }
     }));
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         store.app_select(caret(0));
-    }));
+    });
     assert!(failure.is_err());
     assert_eq!(
         store.composition(),
@@ -1568,14 +1552,11 @@ fn a_replaced_context_can_drop_with_reentry_and_a_panic() {
     client.bind(Rc::new(previous) as Rc<dyn InputContext>);
     client.focus_store(Some(as_store(&password)));
     let next = Rc::new(Context::default());
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         client.bind(Rc::clone(&next) as Rc<dyn InputContext>);
-    }));
+    });
     let failure = failure.expect_err("drop failure propagated");
-    assert_eq!(
-        failure.downcast_ref::<&str>(),
-        Some(&"replaced context drop")
-    );
+    assert_eq!(failure.text(), Some("replaced context drop"));
     assert!(dropped.get());
     assert_eq!(client.document_len(), None);
     assert_eq!(next.secure_holds.get(), 0);
@@ -1709,11 +1690,11 @@ fn a_will_failure_still_publishes_and_preserves_its_first_failure() {
         }
     }));
     *context.on_change.borrow_mut() = Some(Box::new(|| panic!("later Did failure")));
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         store.app_replace(span(0, 1), "XYZ");
-    }))
+    })
     .expect_err("the Will failure propagates after publication");
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"first Will failure"));
+    assert_eq!(failure.text(), Some("first Will failure"));
     assert_eq!(store.text(), "XYZb");
     assert_eq!(client.document_len(), Some(Utf16Offset::new(4)));
     client.insert_text("!".to_owned(), None);

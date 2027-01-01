@@ -2172,11 +2172,7 @@ fn a_panicking_part_of_the_release_still_lets_the_other_go() {
         }
         let mut mouse_tried = false;
         let (resumed, captured) = flui_testing::log_capture::capture(|| {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "the test catches the resumed panic to assert on what ran before it"
-            )]
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 macos::release_held(
                     &mut keys,
                     &mut pointer,
@@ -2186,11 +2182,11 @@ fn a_panicking_part_of_the_release_still_lets_the_other_go() {
                         act("mouse")
                     },
                 )
-            }))
+            })
         });
         let payload = resumed.expect_err("the panic is resumed");
         assert_eq!(
-            payload.downcast_ref::<String>().map(String::as_str),
+            payload.text(),
             Some(format!("the {panicking} panic").as_str())
         );
         assert!(mouse_tried, "{panicking}: the mouse was tried");

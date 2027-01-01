@@ -880,9 +880,9 @@ fn a_storage_job_that_panics_leaves_the_turn_its_quit() {
         .expect("the owner takes the job");
     handle.request_quit().expect("the quit is accepted");
     for _ in 0..3 {
-        let _panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _panic = flui_foundation::panic::catch(|| {
             run.run_owner_turn();
-        }));
+        });
     }
     assert!(
         ran.load(std::sync::atomic::Ordering::Relaxed),

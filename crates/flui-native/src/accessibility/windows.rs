@@ -463,7 +463,6 @@ fn query_windows_assistive_listening() -> (bool, bool) {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::{Rc, Weak};
     use std::sync::Arc;
     use std::sync::atomic::AtomicU64;
@@ -500,7 +499,7 @@ mod tests {
         shared.set_activation_listener(Arc::new(|_| panic!("activation listener")));
         shared.set_action_listener(Arc::new(|_| panic!("action listener")));
 
-        let contained = catch_unwind(AssertUnwindSafe(|| {
+        let contained = flui_foundation::panic::catch(|| {
             let initial = Activation(Arc::clone(&shared)).request_initial_tree();
             Action(Arc::clone(&shared)).do_action(ActionRequest {
                 action: accesskit::Action::Click,
@@ -509,7 +508,7 @@ mod tests {
                 data: None,
             });
             initial
-        }));
+        });
 
         let initial = contained.expect("a listener's panic unwound out of its handler");
         assert!(initial.is_none(), "a failed activation answers no tree");

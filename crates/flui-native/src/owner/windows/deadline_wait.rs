@@ -267,6 +267,7 @@ pub(crate) fn timeout_milliseconds(duration: Duration) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use crate::hold::hold_for;
     use std::time::{Duration, Instant};
 
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -390,7 +391,7 @@ mod tests {
             Woken::Owner
         );
         // The timer fires with nobody waiting on it.
-        std::thread::sleep(Duration::from_millis(20));
+        hold_for(Duration::from_millis(20));
         let later = web_time::Instant::now() + Duration::from_millis(60);
         assert_eq!(
             wait.wait(wake.handle(), &[], Some(later)).expect("a wait"),

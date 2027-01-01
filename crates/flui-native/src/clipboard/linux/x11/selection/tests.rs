@@ -2,6 +2,7 @@
 //! server.
 
 use flui_foundation::testing::capability::Capability;
+use flui_foundation::testing::eventually;
 use std::sync::Arc;
 
 use flui_foundation::panic::FirstPanic;
@@ -58,14 +59,19 @@ fn write_clipboard(selections: &mut Selections) {
         )
         .expect("the connection holds");
     selections.connection.flush().expect("the connection holds");
-    let deadline = Instant::now() + std::time::Duration::from_secs(10);
-    while selections.clipboard.pending.is_some() {
-        assert!(Instant::now() < deadline, "the write's time never came");
-        selections
-            .handle_events(MAX_EVENTS_PER_STEP)
-            .expect("the connection holds");
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
+    eventually(
+        "the write's time comes",
+        std::time::Duration::from_secs(10),
+        || {
+            if selections.clipboard.pending.is_none() {
+                return Some(());
+            }
+            selections
+                .handle_events(MAX_EVENTS_PER_STEP)
+                .expect("the connection holds");
+            None
+        },
+    );
 }
 
 /// A requestor's window on a connection of its own.
@@ -127,16 +133,18 @@ fn converting(verdict: Verdict) -> Conversion {
 
 /// The property of the next `SelectionNotify` `connection` hears.
 fn told(connection: &RustConnection) -> xproto::Atom {
-    let deadline = Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        if let Some(Event::SelectionNotify(notify)) =
-            connection.poll_for_event().expect("the connection holds")
-        {
-            return notify.property;
-        }
-        assert!(Instant::now() < deadline, "the requestor was told nothing");
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
+    eventually(
+        "the requestor is told",
+        std::time::Duration::from_secs(10),
+        || {
+            if let Some(Event::SelectionNotify(notify)) =
+                connection.poll_for_event().expect("the connection holds")
+            {
+                return Some(notify.property);
+            }
+            None
+        },
+    )
 }
 
 /// A `tracing` subscriber that panics at every event, as an application's

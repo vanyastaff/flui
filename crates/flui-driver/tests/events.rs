@@ -2,6 +2,8 @@
 //! ([`Driver::observe_events`]). And the other two ends a session speaks to: the run that
 //! started an app, and a forwarded port.
 
+use crate::hold::hold_for;
+use flui_foundation::testing::try_eventually;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio};
@@ -264,7 +266,7 @@ fn a_sink_that_blocks_stops_the_reading() {
     session.windows().expect("the answer before the events");
     let mut written = agent.lines_written();
     loop {
-        std::thread::sleep(Duration::from_millis(300));
+        hold_for(Duration::from_millis(300));
         let now = agent.lines_written();
         if now == written {
             break;
@@ -365,14 +367,13 @@ fn a_line_that_cannot_be_read_ends_a_session_with_a_sink() {
     let mut session = attach(&read_between);
     session.windows().expect("the answer before the events");
     let (mut heard, mut lost) = (0, 0);
-    let until = std::time::Instant::now() + WAIT;
-    while heard < 2 && std::time::Instant::now() < until {
+    let _in_time = try_eventually(WAIT, || {
         assert!(session.is_connected(), "the app still serves");
         let (events, dropped) = session.take_events();
         heard += events.len();
         lost += dropped;
-        std::thread::sleep(Duration::from_millis(5));
-    }
+        (heard >= 2).then_some(())
+    });
     assert_eq!((heard, lost), (2, 1));
 }
 
@@ -439,7 +440,7 @@ fn a_session_that_ends_leaves_the_events_not_yet_handed_over() {
     held.recv_timeout(WAIT).expect("the sink holds the first");
     let leaving = std::thread::spawn(move || drop(session));
     // Long enough for the drop to begin, which nothing outside it can see.
-    std::thread::sleep(Duration::from_millis(300));
+    hold_for(Duration::from_millis(300));
     assert!(!leaving.is_finished(), "the sink still holds an event");
     drop(go_on);
     leaving.join().expect("the session ends");
@@ -538,7 +539,7 @@ fn a_call_the_run_serves_waits_for_its_build() {
         &["app.reload"],
         Box::new(|_, _| {
             // Past the time an app's agent has for an answer.
-            std::thread::sleep(Duration::from_millis(6_500));
+            hold_for(Duration::from_millis(6_500));
             Reply::Result(json!({
                 "outcome": { "failed": { "diagnostics": [], "omitted": 0 } }, "elapsed_ms": 6500,
             }))

@@ -11,10 +11,8 @@
 
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::{HandlerCall, RecordingWindowHandler};
-use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::mem::DropGuard;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::{Rc, Weak as RcWeak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -53,10 +51,6 @@ fn within(case: impl std::fmt::Display, body: impl FnOnce() + Send + 'static) {
              platform holds"
         ),
     }
-}
-
-fn payload_text(payload: &(dyn Any + Send)) -> Option<&str> {
-    flui_foundation::panic::payload_text(payload)
 }
 
 /// What a re-entering handler reaches: a platform before it runs, or the
@@ -563,11 +557,9 @@ fn headless_failing_method_keeps_the_first_failure() {
             }
         });
 
-        let failure = catch_unwind(AssertUnwindSafe(|| {
-            events.session_end(SessionEndPhase::Query)
-        }))
-        .expect_err("the method's panic reaches the caller");
-        assert_eq!(payload_text(failure.as_ref()), Some("first failure"));
+        let failure = flui_foundation::panic::catch(|| events.session_end(SessionEndPhase::Query))
+            .expect_err("the method's panic reaches the caller");
+        assert_eq!(failure.text(), Some("first failure"));
         assert_eq!(
             events.session_end(SessionEndPhase::Query),
             SessionEndAnswer::Block,
@@ -604,14 +596,14 @@ fn headless_close_whose_handler_panics_still_releases_the_window() {
         let released = Rc::downgrade(&handler);
         drop(handler);
 
-        let failure = catch_unwind(AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             window
                 .admit_and_apply(WindowCommand::Close)
                 .expect("the window closes");
-        }))
+        })
         .expect_err("the handler's panic reaches the caller");
         assert_eq!(
-            payload_text(failure.as_ref()),
+            failure.text(),
             Some("a handler's `closed` panics"),
             "the panic that reaches the caller is the handler's"
         );
@@ -734,7 +726,7 @@ fn headless_a_layout_callback_registered_twice_is_replaced() {
                     assert!(heard.get() != 1, "the layout callback");
                 }),
             );
-            let failed = catch_unwind(AssertUnwindSafe(|| devices.set_keyboard_layout("fr-FR")));
+            let failed = flui_foundation::panic::catch(|| devices.set_keyboard_layout("fr-FR"));
             assert!(failed.is_err(), "the callback's panic was not raised");
             assert_eq!(keyboard_layout::current(&platform), "fr-FR");
             assert!(devices.set_keyboard_layout("en-US"));
@@ -807,8 +799,9 @@ mod win32 {
         reason = "pumps the owner thread's own Win32 message queue"
     )]
 
+    use flui_foundation::testing::try_eventually;
     use std::rc::Rc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use flui_native::{AppHandler, Platform, WindowsPlatform};
     use flui_platform::{WindowCommand, WindowOptions};
@@ -841,8 +834,7 @@ mod win32 {
     /// Dispatch this thread's messages until `done`, for at most two seconds;
     /// a posted quit is consumed, not acted on.
     fn pump_until(mut done: impl FnMut() -> bool) -> bool {
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(2) {
+        try_eventually(Duration::from_secs(2), || {
             let mut message = MSG::default();
             // SAFETY: `message` is a stack-local out-parameter; the messages
             // are this thread's own.
@@ -855,12 +847,9 @@ mod win32 {
                     DispatchMessageW(&raw const message);
                 }
             }
-            if done() {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        done()
+            done().then_some(())
+        })
+        .is_ok()
     }
 
     /// Each method a Win32 window calls opens a window, changes its own and
@@ -1015,11 +1004,11 @@ mod win32 {
                     panic!("first failure");
                 }
             });
-            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let ran = flui_foundation::panic::catch(|| {
                 Box::new(platform).run(Rc::clone(&log) as Rc<dyn AppHandler>)
-            }));
+            });
             let payload = ran.expect_err("the exit policy's panic was lost");
-            assert_eq!(payload.downcast_ref::<&str>(), Some(&"first failure"));
+            assert_eq!(payload.text(), Some("first failure"));
             assert_eq!(log.count(AppCall::ExitPolicy), 1, "decided once");
             assert_eq!(log.count(AppCall::Quit), 1, "the quit, once");
         });
@@ -1044,12 +1033,12 @@ mod win32 {
                     let _ = &capture;
                 }),
             );
-            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let ran = flui_foundation::panic::catch(|| {
                 Box::new(platform).run(crate::app::on_ready(|owner| {
                     owner.proxy().request_quit().expect("the loop takes a quit");
                     Ok(())
                 }))
-            }));
+            });
             assert!(
                 matches!(ran, Ok(Ok(()))),
                 "a handler's destructor escaped the teardown: {:?}",

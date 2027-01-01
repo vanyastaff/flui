@@ -3,6 +3,7 @@
 //! the dump each session writes, the backlog the guard forgets, and the first failure a release
 //! after it keeps.
 
+use crate::hold::hold_for;
 use std::time::Duration;
 
 use flui_driver::Error;
@@ -218,7 +219,7 @@ fn arming_waits_out_a_backlog_the_reader_is_still_refilling() {
         .collect();
     adb.push_after("shell -tt getevent", &refilled, Duration::from_millis(30));
     guard.arm().expect("armed again");
-    std::thread::sleep(Duration::from_millis(60));
+    hold_for(Duration::from_millis(60));
     assert!(
         guard.foreign_input().is_none(),
         "what the reader refilled from before the run is not the run's"

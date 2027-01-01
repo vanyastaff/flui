@@ -2,7 +2,6 @@
 //! writes down what it was told.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::{Rc, Weak};
 
 use flui_foundation::geometry::Point;
@@ -245,7 +244,7 @@ fn a_panic_strands_no_request() {
         );
     }
     desk.at("leave", |_| panic!("the platform refuses"));
-    let raised = catch_unwind(AssertUnwindSafe(|| drain_now(&*desk)));
+    let raised = flui_foundation::panic::catch(|| drain_now(&*desk));
     assert!(raised.is_err(), "the caller hears of it");
     assert_eq!(desk.told(), ["leave", "serve", "moved", "end"]);
     assert_eq!(left.composition(), None);
@@ -258,11 +257,11 @@ fn a_panic_strands_no_request() {
 fn a_request_left_behind_a_panic_runs_before_the_next() {
     let desk = Desk::new();
     let (first, second) = (field("first"), field("second"));
-    let raised = catch_unwind(AssertUnwindSafe(|| {
+    let raised = flui_foundation::panic::catch(|| {
         let _call = desk.queue.enter();
         focus(&*desk, Some(Rc::clone(&first)));
         panic!("application code");
-    }));
+    });
     assert!(raised.is_err(), "the caller hears of it");
     focus(&*desk, Some(Rc::clone(&second)));
     assert_eq!(desk.told(), ["serve", "entered", "leave", "serve", "moved"]);
@@ -350,11 +349,11 @@ fn a_window_closed_inside_a_move_serves_no_field() {
     // One that a waiting request closes ends no composition either.
     let desk = Desk::new();
     let store = field("late");
-    let raised = catch_unwind(AssertUnwindSafe(|| {
+    let raised = flui_foundation::panic::catch(|| {
         let _call = desk.queue.enter();
         focus(&*desk, Some(Rc::clone(&store)));
         panic!("application code");
-    }));
+    });
     assert!(raised.is_err());
     desk.at("serve", |desk| desk.retired.set(true));
     assert_eq!(

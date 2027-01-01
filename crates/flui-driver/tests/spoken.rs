@@ -6,6 +6,8 @@
 //! "selected", "pressed"); what a reader has its own word for is in its [`Words`]. How a role is
 //! named changes from one version to the next, so no step expects one.
 
+use crate::hold::hold_for;
+use flui_foundation::testing::try_eventually;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -101,7 +103,7 @@ impl<R: ScreenReader> Ear<R> {
         let deadline = Instant::now() + PATIENCE;
         let mut before = written();
         loop {
-            std::thread::sleep(QUIET);
+            hold_for(QUIET);
             let now = written();
             if now == before {
                 return;
@@ -118,32 +120,34 @@ impl<R: ScreenReader> Ear<R> {
     /// them, after what the last call heard.
     pub fn hears(&mut self, step: &str, expected: &str) {
         let expected = words(expected).collect::<Vec<String>>();
-        let deadline = Instant::now() + PATIENCE;
-        loop {
+        let heard = try_eventually(PATIENCE, || {
             let (said, _) = self.said_since(self.heard);
             let mut heard = said.split(' ');
             if expected
                 .iter()
                 .all(|word| heard.any(|candidate| candidate == word))
             {
-                self.settles();
-                let (said, end) = self.said_since(self.heard);
-                eprintln!("{step}: {said:?}");
-                self.heard = end;
-                return;
+                return Some(());
             }
             let ended = self.reader.ended();
             assert!(
                 ended.is_none(),
                 "{step}: the screen reader ended: {ended:?}"
             );
-            assert!(
-                Instant::now() < deadline,
-                "{step}: the screen reader is to say {expected:?}, and said {said:?}; it wrote:\n{}",
+            None
+        });
+        if let Err(late) = heard {
+            let (said, _) = self.said_since(self.heard);
+            panic!(
+                "{step}: the screen reader is to say {expected:?}, and said {said:?}: {late}; it \
+                 wrote:\n{}",
                 self.written_since(self.heard)
             );
-            std::thread::sleep(Duration::from_millis(50));
         }
+        self.settles();
+        let (said, end) = self.said_since(self.heard);
+        eprintln!("{step}: {said:?}");
+        self.heard = end;
     }
 }
 

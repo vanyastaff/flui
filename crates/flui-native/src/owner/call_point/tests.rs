@@ -1,4 +1,3 @@
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -133,9 +132,10 @@ fn a_panicking_handler_keeps_its_place_and_its_payload() {
     let Called::Panicked(failure) = call(&slot(&state), |handler| handler()) else {
         panic!("the handler's panic is the call's failure");
     };
-    let resumed = catch_unwind(AssertUnwindSafe(|| failure.resume())).expect_err("resumed");
+    let resumed = flui_foundation::panic::catch(|| failure.resume()).expect_err("resumed");
     assert!(
-        flui_foundation::panic::payload_text(&*resumed)
+        resumed
+            .text()
             .is_some_and(|text| text.contains("first call fails"))
     );
     assert_eq!(call(&slot(&state), |handler| handler()).or_resume(0), 7);
@@ -157,11 +157,8 @@ fn a_failing_call_destroys_the_handler_it_displaced() {
         panic!("first failure");
     }));
     let called = call(&slot(&state), |handler| handler());
-    let failure = catch_unwind(AssertUnwindSafe(|| called.or_resume(0))).expect_err("resumed");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*failure),
-        Some("first failure")
-    );
+    let failure = flui_foundation::panic::catch(|| called.or_resume(0)).expect_err("resumed");
+    assert_eq!(failure.text(), Some("first failure"));
     assert!(observed.dropped.load(Ordering::SeqCst), "destroyed");
     assert!(!observed.dropped_under_lock.load(Ordering::SeqCst));
     assert_eq!(call(&slot(&state), |handler| handler()).or_resume(0), 2);
@@ -208,15 +205,12 @@ fn retiring_during_an_unwind_destroys_the_value() {
             retire(self.0.take());
         }
     }
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         let _retiring = RetireOnDrop(Some(capture));
         panic!("unrelated failure");
-    }))
+    })
     .expect_err("the failure propagates");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*failure),
-        Some("unrelated failure")
-    );
+    assert_eq!(failure.text(), Some("unrelated failure"));
     assert!(observed.dropped.load(Ordering::SeqCst));
 }
 
@@ -262,7 +256,7 @@ fn owner_callback_and_capture_panics_do_not_replace_an_existing_unwind() {
         let dropped = Arc::new(AtomicUsize::new(0));
         let capture = Capture(Arc::clone(&dropped));
         let observed = Arc::clone(&invoked);
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let outcome = flui_foundation::panic::catch(|| {
             let guard = Guard(CrossThreadMutex::new(Some(Box::new(move || {
                 let _ = &capture;
                 observed.fetch_add(1, Ordering::SeqCst);
@@ -270,14 +264,11 @@ fn owner_callback_and_capture_panics_do_not_replace_an_existing_unwind() {
             }))));
             assert!(!already_unwinding, "original bootstrap panic");
             drop(guard);
-        }));
+        });
         if already_unwinding {
             assert_eq!(
-                *outcome
-                    .expect_err("original panic")
-                    .downcast::<&str>()
-                    .expect("original identity"),
-                "original bootstrap panic"
+                outcome.expect_err("original panic").text(),
+                Some("original bootstrap panic")
             );
         } else {
             assert!(outcome.is_ok());

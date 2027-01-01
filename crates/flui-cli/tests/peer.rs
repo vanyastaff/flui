@@ -4,11 +4,12 @@
 //! An app a session file names may be reached over a loopback port, which every host has; one the
 //! environment names is a local endpoint, which the tests that use it bind as a Unix socket.
 
+use flui_foundation::testing::try_eventually;
 use std::io::{self, BufRead as _, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use flui_protocol::framing::Frame;
 use flui_protocol::version::PROTOCOL_VERSION;
@@ -22,15 +23,11 @@ const WAIT: Duration = Duration::from_secs(20);
 
 /// Polls `accept` until it is not `WouldBlock`, for [`WAIT`].
 fn until_ready<T>(mut accept: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    let until = Instant::now() + WAIT;
-    loop {
-        match accept() {
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < until => {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            accepted => return accepted,
-        }
-    }
+    let ready = try_eventually(WAIT, || match accept() {
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => None,
+        accepted => Some(accepted),
+    });
+    ready.unwrap_or_else(|_late| Err(io::ErrorKind::WouldBlock.into()))
 }
 
 /// Where a stand-in app is reached.

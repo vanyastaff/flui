@@ -5,7 +5,6 @@
 //! and the first panic kept.
 
 use std::cell::Cell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_native::testing::HeadlessPlatform;
@@ -15,6 +14,8 @@ use flui_testing::window_commands::AdmitAndApply as _;
 use flui_testing::window_handler::RecordingWindowHandler;
 
 use crate::app::{AppCall, AppLog, run_keeping_owner};
+#[cfg(target_os = "windows")]
+use crate::hold::hold_for;
 
 /// `ready` runs once, with the owner capability, before anything else; its
 /// failure is `run`'s.
@@ -164,8 +165,8 @@ fn a_panicking_exit_policy_is_terminal_after_the_hosts_answer() {
             .expect("at once")
             .close_now();
     };
-    let closed = catch_unwind(AssertUnwindSafe(close)).expect_err("the panic was lost");
-    assert_eq!(closed.downcast_ref::<&str>(), Some(&"the exit policy"));
+    let closed = flui_foundation::panic::catch(close).expect_err("the panic was lost");
+    assert_eq!(closed.text(), Some("the exit policy"));
     assert_eq!(log.calls(), [AppCall::Ready, AppCall::ExitPolicy]);
     close();
     assert_eq!(
@@ -191,22 +192,14 @@ fn a_panicking_report_after_a_session_end_answer_is_no_terminal_failure() {
         _ => {}
     });
     let owner = run_keeping_owner(Box::new(platform), &log);
-    let asked = catch_unwind(AssertUnwindSafe(|| {
-        events.session_end(SessionEndPhase::Query)
-    }))
-    .expect_err("the report's panic was lost");
-    assert_eq!(
-        asked.downcast_ref::<&str>(),
-        Some(&"the report after the answer")
-    );
-    let alone = catch_unwind(AssertUnwindSafe(|| events.notice(SystemNotice::Sleep)))
+    let asked = flui_foundation::panic::catch(|| events.session_end(SessionEndPhase::Query))
+        .expect_err("the report's panic was lost");
+    assert_eq!(asked.text(), Some("the report after the answer"));
+    let alone = flui_foundation::panic::catch(|| events.notice(SystemNotice::Sleep))
         .expect_err("delivered alone, the report's panic reaches the caller too");
-    assert_eq!(
-        alone.downcast_ref::<&str>(),
-        Some(&"the report after the answer")
-    );
+    assert_eq!(alone.text(), Some("the report after the answer"));
     assert!(
-        catch_unwind(AssertUnwindSafe(|| owner.quit())).is_ok(),
+        flui_foundation::panic::catch(|| owner.quit()).is_ok(),
         "the report's panic was parked for the run's end"
     );
     assert_eq!(log.count(AppCall::Quit), 1);
@@ -227,16 +220,16 @@ fn a_parked_exit_policy_panic_comes_out_ahead_of_a_later_one() {
         _ => {}
     });
     let owner = run_keeping_owner(Box::new(platform), &log);
-    let closed = catch_unwind(AssertUnwindSafe(|| {
+    let closed = flui_foundation::panic::catch(|| {
         owner
             .open_window(WindowOptions::default(), RecordingWindowHandler::new())
             .expect("a window")
             .try_ready()
             .expect("at once")
             .close_now();
-    }))
+    })
     .expect_err("the panic was lost");
-    assert_eq!(closed.downcast_ref::<&str>(), Some(&"the exit policy"));
+    assert_eq!(closed.text(), Some("the exit policy"));
 }
 
 /// What the platform reports before `run` binds the handler, and while its
@@ -284,9 +277,9 @@ fn a_panicking_method_keeps_the_first_panic() {
         AppCall::Notice(SystemNotice::Wake) => std::panic::panic_any("second"),
         _ => {}
     });
-    let failure = catch_unwind(AssertUnwindSafe(|| events.notice(SystemNotice::Sleep)))
+    let failure = flui_foundation::panic::catch(|| events.notice(SystemNotice::Sleep))
         .expect_err("the method's panic reaches the caller");
-    assert_eq!(failure.downcast_ref::<&str>(), Some(&"first"));
+    assert_eq!(failure.text(), Some("first"));
     assert_eq!(
         log.calls(),
         [
@@ -355,7 +348,7 @@ fn a_turn_deadline_gives_the_owner_a_turn_with_no_window() {
         // the turn fails the assertion below instead of hanging.
         let stop = owner.proxy();
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(3));
+            hold_for(std::time::Duration::from_secs(3));
             let _ = stop.request_quit();
         });
         let quit = owner.proxy();
@@ -419,7 +412,7 @@ fn a_turn_deadline_asks_no_window_for_a_frame() {
     log.bootstrap(move |owner| {
         let stop = owner.proxy();
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(3));
+            hold_for(std::time::Duration::from_secs(3));
             let _ = stop.request_quit();
         });
         let _window = owner
@@ -485,7 +478,7 @@ fn a_past_turn_deadline_does_not_spin_the_win32_loop() {
     log.bootstrap(move |owner| {
         let stop = owner.proxy();
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(500));
+            hold_for(std::time::Duration::from_millis(500));
             let _ = stop.request_quit();
         });
         owner.on_wake(Box::new(move || seen.set(seen.get() + 1)));

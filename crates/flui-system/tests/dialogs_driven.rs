@@ -84,15 +84,11 @@ impl Driven {
     }
 
     fn heard<T>(&mut self, answer: &mut AgentAnswer<T>) -> Result<T, ErrorObject> {
-        for _ in 0..500 {
+        // A named path is looked at on another thread.
+        flui_testing::eventually("the call is answered", Duration::from_secs(10), || {
             let _ = self.host.pump(Duration::from_millis(16));
-            if let Some(answer) = answer.try_take() {
-                return answer;
-            }
-            // A named path is looked at on another thread.
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        panic!("the call is answered");
+            answer.try_take()
+        })
     }
 
     fn call<M: WindowMethod>(&mut self, params: M::Params) -> Result<M::Output, ErrorObject> {

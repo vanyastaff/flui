@@ -4,9 +4,10 @@
 //! person's desktop is never touched. A test on a host without one of these programs ends as
 //! `flui_foundation::testing::capability` says.
 
+use flui_foundation::testing::eventually;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use flui_driver::lane::x11::X11Lane;
 
@@ -118,8 +119,7 @@ impl Desktop {
         );
         // Asked only once the launcher holds its name: asking the name before would have the bus
         // start a second launcher.
-        let deadline = Instant::now() + PATIENCE;
-        loop {
+        eventually("the AT-SPI bus comes up", PATIENCE, || {
             let owned = dbus_send(
                 &bus,
                 &[
@@ -129,12 +129,8 @@ impl Desktop {
                     "string:org.a11y.Bus",
                 ],
             );
-            if owned.is_some_and(|reply| reply.contains("boolean true")) {
-                break;
-            }
-            assert!(Instant::now() < deadline, "the AT-SPI bus did not come up");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+            owned.filter(|reply| reply.contains("boolean true"))
+        });
         dbus_send(
             &bus,
             &[
@@ -276,33 +272,30 @@ pub fn wait_for_press(display: &str) {
     let (server, screen) = x11rb::rust_connection::RustConnection::connect(Some(display))
         .expect("the X server answers");
     let root = server.setup().roots[screen].root;
-    let deadline = Instant::now() + PATIENCE;
-    loop {
+    eventually("a button goes down", PATIENCE, || {
         let pointer = server
             .query_pointer(root)
             .expect("request")
             .reply()
             .expect("the pointer");
-        if pointer.mask.contains(KeyButMask::BUTTON1) {
-            return;
-        }
-        assert!(Instant::now() < deadline, "no button went down");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+        pointer.mask.contains(KeyButMask::BUTTON1).then_some(())
+    });
 }
 
 /// The one top-level window shown on `server`'s screen, which no window manager reparents: the
 /// app's. Waited for, since the app answers before the server shows its window, which is mapped
 /// once its first frame is on the screen.
 pub fn app_window(server: &impl x11rb::connection::Connection, screen: usize) -> u32 {
-    let deadline = Instant::now() + PATIENCE;
-    loop {
-        match shown_windows(server, screen)[..] {
-            [app] => return app,
-            [] if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+    let shown = "one window is shown on the server";
+    eventually(
+        shown,
+        PATIENCE,
+        || match shown_windows(server, screen)[..] {
+            [app] => Some(app),
+            [] => None,
             ref shown => panic!("one window shown on the server: {shown:?}"),
-        }
-    }
+        },
+    )
 }
 
 /// The top-level windows shown on `server`'s screen.

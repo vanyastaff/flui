@@ -62,6 +62,7 @@ mod tests {
     use std::time::Duration;
 
     use super::wait_within;
+    use crate::hold::hold_for;
 
     /// Ready once another thread, woken by the first poll, has set `done`
     /// and woken the waiter.
@@ -82,7 +83,8 @@ mod tests {
                 let done = Arc::clone(&self.done);
                 let waker = ctx.waker().clone();
                 std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(10));
+                    // Once the wait has parked, which nothing tells of.
+                    hold_for(Duration::from_millis(10));
                     done.store(true, Ordering::Release);
                     waker.wake();
                 });

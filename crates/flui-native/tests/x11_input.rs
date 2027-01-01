@@ -5,6 +5,7 @@
 //! recording that replays to what the window delivered and holds against its
 //! golden.
 
+use flui_foundation::testing::eventually;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -174,9 +175,8 @@ fn a_panicking_layout_callback_costs_no_key_of_its_turn() {
             .collect::<Vec<_>>()
     };
     while keys().len() < 2 {
-        let turned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run_for(&fixture.platform, Duration::from_millis(40))
-        }));
+        let turned =
+            flui_foundation::panic::catch(|| run_for(&fixture.platform, Duration::from_millis(40)));
         if turned.is_err() {
             raised += 1;
         }
@@ -410,21 +410,20 @@ fn focus_elsewhere(fixture: &X11Fixture) -> u32 {
         .expect("request");
     server.map_window(elsewhere).expect("request");
     server.flush().expect("flush");
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while server
-        .get_window_attributes(elsewhere)
-        .expect("request")
-        .reply()
-        .expect("its attributes")
-        .map_state
-        != MapState::VIEWABLE
-    {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the window manager maps the other window"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    eventually(
+        "the window manager maps the other window",
+        Duration::from_secs(5),
+        || {
+            (server
+                .get_window_attributes(elsewhere)
+                .expect("request")
+                .reply()
+                .expect("its attributes")
+                .map_state
+                == MapState::VIEWABLE)
+                .then_some(())
+        },
+    );
     server
         .set_input_focus(InputFocus::PARENT, elsewhere, x11rb::CURRENT_TIME)
         .expect("request");
@@ -668,9 +667,8 @@ fn a_window_follows_its_focus_when_a_handler_panics_at_its_loss() {
     let xtest = Xtest::new(&fixture);
     xtest.key(keycode::A, true);
     focus_elsewhere(&fixture);
-    let turned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run_for(&fixture.platform, Duration::from_millis(100))
-    }));
+    let turned =
+        flui_foundation::panic::catch(|| run_for(&fixture.platform, Duration::from_millis(100)));
     assert!(turned.is_err(), "the handler's panic is raised");
     assert!(
         !fixture.window.state().focus.is_focused(),
@@ -1527,7 +1525,7 @@ impl DropTarget {
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "the source never answered the conversion"
+                "the source answers the conversion"
             );
         }
     }

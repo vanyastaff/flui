@@ -714,9 +714,9 @@ mod tests {
         }));
         let tree = ProvidedTree::<HeldTree>::new(Arc::clone(&shared));
         let report = |enabled: bool| {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 tree.services_changed(enabled);
-            }))
+            })
         };
         assert!(report(true).is_err(), "the start's listener panicked");
         ask(&tree);

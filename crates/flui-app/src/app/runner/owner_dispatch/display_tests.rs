@@ -24,6 +24,7 @@ use super::super::host::{
     with_owner_platform,
 };
 use super::*;
+use crate::hold::hold_for;
 
 const LEFT: usize = 0;
 const RIGHT: usize = 1;
@@ -790,7 +791,7 @@ fn a_deadline_unanswered_for_ten_ms_is_abandoned_after_a_move_to_an_8_ms_display
     // it due (the first report starts the period the platform has to answer).
     let wait =
         (deadline + Duration::from_millis(10)).saturating_duration_since(web_time::Instant::now());
-    std::thread::sleep(wait);
+    hold_for(wait);
     let late = web_time::Instant::now().saturating_duration_since(deadline);
     let reported = frame_deadline();
     if late < Duration::from_millis(16) {
@@ -801,7 +802,7 @@ fn a_deadline_unanswered_for_ten_ms_is_abandoned_after_a_move_to_an_8_ms_display
     }
 
     // The report goes unanswered for another 10 ms, then the window moves.
-    std::thread::sleep(Duration::from_millis(10));
+    hold_for(Duration::from_millis(10));
     win.native.simulate_move_to(rig.ids[RIGHT]).expect("move");
     rig.turns.drive();
 

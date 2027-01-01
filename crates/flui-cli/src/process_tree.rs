@@ -331,6 +331,7 @@ fn read_chunks(mut output: PipeReader) -> io::Result<Receiver<Vec<u8>>> {
 #[cfg(all(test, unix))]
 pub(crate) mod tests {
     use super::{Command, Duration, End, Instant, ProcessTree, Stop, follow, follow_stdout};
+    use flui_foundation::testing::eventually;
 
     fn shell(script: &str) -> Command {
         let mut command = Command::new("sh");
@@ -382,14 +383,15 @@ pub(crate) mod tests {
             assert_eq!(matches!(end, End::Ended(_)), is_left, "{script}: {end:?}");
             let process = String::from_utf8(wrote).expect("a process id");
             let process = process.trim();
-            // A killed process is gone once init reaped it.
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while !is_left && is_alive(process) && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            assert_eq!(is_alive(process), is_left, "{script}: process {process}");
             if is_left {
+                assert!(is_alive(process), "{script}: process {process}");
                 let _ = Command::new("kill").arg(process).status();
+            } else {
+                // A killed process is gone once init reaped it.
+                let goes = format!("{script}: process {process} ends");
+                eventually(&goes, Duration::from_secs(10), || {
+                    (!is_alive(process)).then_some(())
+                });
             }
         }
     }
@@ -445,11 +447,10 @@ pub(crate) mod tests {
         .expect("the shell runs");
         assert_eq!(end, End::Interrupted);
         let process = String::from_utf8(started).expect("a process id");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while is_alive(process.trim()) {
-            assert!(Instant::now() < deadline, "process {process} is left");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let goes = format!("process {process} ends");
+        eventually(&goes, Duration::from_secs(10), || {
+            (!is_alive(process.trim())).then_some(())
+        });
     }
 
     /// A command that closes its output and runs on is still stopped at its limit.

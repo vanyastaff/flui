@@ -11,6 +11,7 @@ use flui_engine::testing::{ScriptedAnswer, ScriptedSlots};
 use flui_engine::{Error, RasterPlacement};
 use flui_foundation::MonotonicClock;
 use flui_foundation::panic::{FirstPanic, discard_payload};
+use flui_foundation::testing::eventually;
 use flui_layer::TrackTime;
 use flui_objects::TranslationFraction;
 use flui_view::prelude::*;
@@ -26,6 +27,7 @@ use super::tests::{window_placed, window_showing};
 #[cfg(not(target_os = "android"))]
 use super::{RasterFactory, RasterHost, SharedRasterHost};
 use crate::app::ui_runtime::UiRuntime;
+use crate::hold::hold_for;
 
 /// One refresh of a 60 Hz display.
 const REFRESH: Duration = Duration::from_micros(16_667);
@@ -120,7 +122,7 @@ fn a_moving_track_is_drawn_once_in_each_frame_of_the_window() {
     let start = Instant::now();
     let times: Vec<_> = (0..6).map(|n| start + REFRESH * n).collect();
     // The executor's clock is ahead of every frame: by it each has ticks due.
-    std::thread::sleep(REFRESH * 8);
+    hold_for(REFRESH * 8);
 
     for (n, &at) in times.iter().enumerate() {
         if n % 2 == 1 {
@@ -386,14 +388,15 @@ fn a_window_whose_frames_do_not_come_keeps_its_slot_shown() {
 fn a_tick_cut_on_a_raster_thread_asks_its_window_for_a_frame() {
     let root = Slid::at_rest();
     let (mut ui_runtime, mut slot, slots) = window_placed(&root, RasterPlacement::Threaded);
-    let deadline = Instant::now() + Duration::from_secs(20);
     let wake_until =
         |slot: &mut RasterSlot, ui_runtime: &mut UiRuntime, done: &dyn Fn(&UiRuntime) -> bool| {
-            while !done(ui_runtime) {
-                assert!(Instant::now() < deadline, "the raster thread answers");
-                std::thread::sleep(Duration::from_millis(1));
+            eventually("the raster thread answers", Duration::from_secs(20), || {
+                if done(ui_runtime) {
+                    return Some(());
+                }
                 slot.settle(ui_runtime).1.resume();
-            }
+                None
+            });
         };
     let frame = |slot: &mut RasterSlot, ui_runtime: &mut UiRuntime| {
         let shown = slots.sampled().len();

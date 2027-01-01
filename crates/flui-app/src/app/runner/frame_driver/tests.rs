@@ -4,7 +4,6 @@
 use crate::app::runner::RunRaising as _;
 use crate::app::runner::window_routes::OwnerOpenRouted as _;
 use flui_testing::window_commands::AdmitAndApply as _;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -14,6 +13,7 @@ use std::{
     rc::Rc,
 };
 
+use flui_foundation::testing::try_eventually;
 use flui_runtime::{sink::SubmitVerdict, testing::ScriptedSink, ui_runtime::UiRuntime};
 
 use super::super::host::OwnerHostClearGuard;
@@ -764,18 +764,15 @@ fn a_driver_failure_remains_first_when_retirement_also_fails() {
             panic!("frame prelude failure");
         })),
     );
-    let failure = catch_unwind(AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         dispatch_platform_ui_runtime(
             dispatcher,
             RuntimeTask::Frame(frame.binding, flui_native::frame_request_now()),
         )
         .expect("admitted frame");
-    }))
+    })
     .expect_err("prelude failed");
-    assert_eq!(
-        failure.downcast_ref::<&str>(),
-        Some(&"frame prelude failure")
-    );
+    assert_eq!(failure.text(), Some("frame prelude failure"));
     assert_eq!(
         retired.load(Ordering::SeqCst),
         1,
@@ -886,15 +883,12 @@ fn native_operation_retains_owners_after_the_last_external_handle_is_released() 
                 },
             )
             .unwrap_or_else(|_| panic!("publish complete native window"));
-        let failure = catch_unwind(AssertUnwindSafe(move || {
+        let failure = flui_foundation::panic::catch(move || {
             operation.resize(address, window_metrics(80.0, 60.0, 1.0));
-        }))
+        })
         .err();
         assert_eq!(
-            failure
-                .as_ref()
-                .and_then(|payload| payload.downcast_ref::<&str>())
-                .copied(),
+            failure.as_ref().and_then(|payload| payload.text()),
             if resize_failure {
                 Some("resize failure")
             } else {
@@ -977,12 +971,9 @@ fn resize_uses_the_installed_driver_lease_through_failure_and_teardown() {
                 RuntimeTask::Event(RuntimeEvent::Resized(window_metrics(320.0, 200.0, 2.0))),
             )
         };
-        let failure = catch_unwind(AssertUnwindSafe(resize)).err();
+        let failure = flui_foundation::panic::catch(resize).err();
         assert_eq!(
-            failure
-                .as_ref()
-                .and_then(|failure| failure.downcast_ref::<&str>())
-                .copied(),
+            failure.as_ref().and_then(|failure| failure.text()),
             // A resize's panic is its operation's, contained (ADR-0258 §1),
             // unless the host shut down in it, which ended the loop.
             if fail && close {
@@ -1124,17 +1115,14 @@ fn assert_native_retirement_failures(retire: fn(PresentationDispatcher)) {
             .outcome()
             .expect("idle host completes installation")
             .expect("joint driver and close handler publication");
-        let failure = catch_unwind(AssertUnwindSafe(|| retire(dispatcher))).err();
+        let failure = flui_foundation::panic::catch(|| retire(dispatcher)).err();
         assert_eq!(
             failure.is_some(),
             driver_failure.or(handler_failure).is_some(),
             "retirement reports exactly the injected failure"
         );
         assert_eq!(
-            failure
-                .as_ref()
-                .and_then(|payload| payload.downcast_ref::<&str>())
-                .copied(),
+            failure.as_ref().and_then(|payload| payload.text()),
             driver_failure.or(handler_failure),
             "the first retirement failure stays authoritative"
         );
@@ -1427,6 +1415,7 @@ fn deadlines_survive_a_sibling_install_and_close() {
 
 #[cfg(all(feature = "testing", not(target_os = "ios")))]
 use super::super::raster_host::tests::LoopRasterHost;
+use crate::hold::hold_for;
 
 /// A window whose frames are off wakes the loop for none of its raster work:
 /// the surface it is owed is served only by its own frame, so the loop's
@@ -1607,11 +1596,10 @@ fn the_loop_wakes_for_no_floor_of_a_window_the_raster_thread_settled() {
     };
     // The first window's frame settles on the thread, whose wake returns.
     frame_now(settled_window, &settled_frame);
-    let started = std::time::Instant::now();
-    while wakes.load(Ordering::SeqCst) == 0 && started.elapsed() < THREAD_WAIT {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    let woken = wakes.load(Ordering::SeqCst) > 0;
+    let woken = try_eventually(THREAD_WAIT, || {
+        (wakes.load(Ordering::SeqCst) > 0).then_some(())
+    })
+    .is_ok();
     // The second window's frame stays on the thread.
     let render = slots.hold_next_render();
     frame_now(drawn_window, &drawn_frame);
@@ -1640,19 +1628,18 @@ fn the_loop_wakes_for_no_floor_of_a_window_the_raster_thread_settled() {
     // window's comes first, with no step crossed during the reads: the loop
     // reporting the earlier floor then tells the waived one from the kept.
     let loop_wake = || super::super::host::APP_RUNTIME.with(|slot| slot.borrow().next_wake());
-    let reads_until = std::time::Instant::now() + THREAD_WAIT;
-    let mut read = None;
-    while read.is_none() && std::time::Instant::now() < reads_until {
+    let read = try_eventually(THREAD_WAIT, || {
         let (settled_floor, drawn_floor) = (floor_of(settled_window), floor_of(drawn_window));
         let earliest = loop_wake();
         let unmoved =
             (floor_of(settled_window), floor_of(drawn_window)) == (settled_floor, drawn_floor);
-        if unmoved && settled_floor.is_some() && settled_floor < drawn_floor {
-            read = Some((settled_floor, drawn_floor, earliest));
-        } else {
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-    }
+        (unmoved && settled_floor.is_some() && settled_floor < drawn_floor).then_some((
+            settled_floor,
+            drawn_floor,
+            earliest,
+        ))
+    })
+    .ok();
 
     // Everything the row installed goes before it asserts, so a failed
     // assertion leaves the table's later rows the loop they expect.
@@ -2136,15 +2123,16 @@ fn a_desktop_window_is_told_when_no_frame_of_it_is_on_its_way_to_a_present() {
     render.release();
     // Once the thread settled it, the window's next wake, which has no work
     // of its own, tells the host.
-    let started = std::time::Instant::now();
-    while target.frames_settled().len() == before + told_while_rendering
-        && started.elapsed() < THREAD_WAIT
-    {
+    let told = || target.frames_settled().len() - before;
+    let _in_time = try_eventually(THREAD_WAIT, || {
+        if told() != told_while_rendering {
+            return Some(());
+        }
         let _outcome =
             dispatch_platform_frame(dispatcher, frame.binding, flui_native::frame_request_now());
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    let told_after = target.frames_settled().len() - before;
+        None
+    });
+    let told_after = told();
 
     // Everything the row installed goes before it asserts, so a failed
     // assertion leaves the table's later rows the loop they expect.
@@ -2728,7 +2716,7 @@ fn a_resize_step_returns_with_its_frame_drawn() {
         let release = std::thread::spawn({
             let released = Arc::clone(&released);
             move || {
-                std::thread::sleep(Duration::from_millis(20));
+                hold_for(Duration::from_millis(20));
                 released.store(true, Ordering::SeqCst);
                 held.release();
             }
@@ -2937,7 +2925,7 @@ fn unpublished_window_retires_native_resources_independently() {
                 let _ = &handler;
                 flui_runtime::owner_turn::CloseResponse::Close
             })));
-            let failure = catch_unwind(AssertUnwindSafe(|| {
+            let failure = flui_foundation::panic::catch(|| {
                 if deferred {
                     dispatch_platform_ui_runtime(
                         outer,
@@ -2955,13 +2943,10 @@ fn unpublished_window_retires_native_resources_independently() {
                 } else {
                     drop(installation);
                 }
-            }))
+            })
             .err();
             assert_eq!(
-                failure
-                    .as_ref()
-                    .and_then(|failure| failure.downcast_ref::<&str>())
-                    .copied(),
+                failure.as_ref().and_then(|failure| failure.text()),
                 // A deferred callback's panic is its operation's, contained
                 // (ADR-0258 §1): its accepted FIFO tail, the cancelled
                 // proposal's retirement, runs in the same turn.
@@ -3143,13 +3128,10 @@ fn agent_notification_follows_live_native_initialization() {
                 resize: None,
             }))
             .expect("prepare native driver");
-        let completed = catch_unwind(AssertUnwindSafe(|| installation.submit()));
+        let completed = flui_foundation::panic::catch(|| installation.submit());
         if matches!(case, DuringInstall::Panic | DuringInstall::CloseAndPanic) {
             let failure = completed.err().expect("native failure stays authoritative");
-            assert_eq!(
-                failure.downcast_ref::<&str>(),
-                Some(&"native initialization failed")
-            );
+            assert_eq!(failure.text(), Some("native initialization failed"));
         } else {
             let result = completed
                 .expect("installation is contained")
@@ -3205,7 +3187,7 @@ fn next_wake_returns_none_while_owner_checkout_is_active() {
     let dispatcher = installed_runtime();
     let observed = Rc::new(Cell::new(false));
     let seen = Rc::clone(&observed);
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
+    let outcome = flui_foundation::panic::catch(|| {
         dispatch_platform_ui_runtime(
             dispatcher,
             RuntimeTask::TestCallback(Box::new(move |_| {
@@ -3217,7 +3199,7 @@ fn next_wake_returns_none_while_owner_checkout_is_active() {
                 seen.set(true);
             })),
         )
-    }));
+    });
     assert!(
         outcome.is_ok(),
         "next_wake during an active owner checkout must not panic"

@@ -6,6 +6,7 @@
 //! sends, what it prints and how it ends.
 #![cfg(unix)]
 
+use flui_foundation::testing::eventually;
 use std::io::{BufRead as _, BufReader};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
@@ -762,14 +763,10 @@ fn an_interrupted_command_that_cannot_write_its_answer_exits_130() {
 
 /// Waits for `command` to end, and gives its exit code.
 fn exits_soon(command: &mut Child) -> Option<i32> {
-    let since = Instant::now();
-    loop {
-        if let Some(status) = command.try_wait().expect("its state") {
-            return status.code();
-        }
-        assert!(since.elapsed() < Duration::from_secs(10), "it goes on");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    eventually("the command ends", Duration::from_secs(10), || {
+        command.try_wait().expect("its state")
+    })
+    .code()
 }
 
 /// An answer larger than a pipe holds, which nobody reads, does not keep a command that is told to

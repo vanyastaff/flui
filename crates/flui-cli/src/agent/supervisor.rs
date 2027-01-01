@@ -315,6 +315,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use crate::hold::hold_for;
+    use flui_foundation::testing::eventually;
     use std::io::{BufRead as _, BufReader, Write as _};
     use std::sync::Arc;
     use std::time::Duration;
@@ -357,17 +359,9 @@ mod tests {
 
     /// The request the loop takes next, waiting for it.
     fn taken(endpoint: &RunEndpoint) -> super::ReloadRequest {
-        let deadline = std::time::Instant::now() + WAIT;
-        loop {
-            if let Some(request) = endpoint.next_request() {
-                return request;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "no request reached the loop"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        eventually("a request reaches the loop", WAIT, || {
+            endpoint.next_request()
+        })
     }
 
     /// A client that sends whatever line it is given: a driver keeps back a call the endpoint's
@@ -608,18 +602,10 @@ mod tests {
         );
 
         drop(gone);
-        let deadline = std::time::Instant::now() + WAIT;
-        let answer = loop {
+        let answer = eventually("the first one ends", WAIT, || {
             let answer = driver.ask(&json!({ "id": 2, "method": "app.explore" }));
-            if answer["error"]["code"] != "busy" {
-                break answer;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the first one goes on"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        };
+            (answer["error"]["code"] != "busy").then_some(answer)
+        });
         assert_eq!(answer["result"]["seed"], 0, "{answer}");
     }
 
@@ -637,7 +623,7 @@ mod tests {
             if params.seed >= 2 {
                 began.send(()).expect("the test listens");
                 stop.wait();
-                std::thread::sleep(Duration::from_millis(50));
+                hold_for(Duration::from_millis(50));
                 is_over.store(true, std::sync::atomic::Ordering::SeqCst);
             }
             if params.seed == 3 {
@@ -835,8 +821,7 @@ mod tests {
     /// refused is sent again until `WAIT` has passed.
     fn greeted(endpoint: &RunEndpoint, role: &str) -> (Stream, Value) {
         let protocol = flui_protocol::version::PROTOCOL_VERSION;
-        let deadline = std::time::Instant::now() + WAIT;
-        loop {
+        eventually("the endpoint greets", WAIT, || {
             let stream = Stream::connect(local_name(endpoint.address()).unwrap()).expect("connect");
             let mut writer = &stream;
             writeln!(
@@ -847,15 +832,8 @@ mod tests {
             let mut answer = String::new();
             BufReader::new(&stream).read_line(&mut answer).unwrap();
             let answer: Value = serde_json::from_str(&answer).unwrap();
-            if answer["hello"].is_object() {
-                return (stream, answer);
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "never greeted: {answer}"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+            answer["hello"].is_object().then_some((stream, answer))
+        })
     }
 
     /// The next line the endpoint sent on `stream`.

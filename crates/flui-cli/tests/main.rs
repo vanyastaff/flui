@@ -12,10 +12,6 @@
 //! (flui-cli currently has none; see flui-view's error_view_recovery
 //! for the reference case.)
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
 #[path = "cli_add.rs"]
 mod cli_add;
 #[path = "cli_agent.rs"]
@@ -70,6 +66,8 @@ mod cli_test_goldens;
 mod cli_test_processes;
 #[path = "cli_test_watch.rs"]
 mod cli_test_watch;
+#[path = "../src/hold.rs"]
+mod hold;
 mod peer;
 mod platform_floor;
 

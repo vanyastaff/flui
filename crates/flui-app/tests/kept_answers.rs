@@ -8,10 +8,11 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use flui_app::testing::AppRun;
 use flui_app::{AppConfig, AppIdentity, Application};
+use flui_foundation::testing::eventually;
 use flui_native::testing::HeadlessPlatform;
 use flui_platform::AppDataDir;
 use flui_platform::http::{Http, HttpCapability, HttpRequest, HttpUrl, Keep};
@@ -119,11 +120,9 @@ fn an_answer_kept_by_one_run_serves_the_next() {
     };
     run(named(), root.path(), address);
     // It is written behind its reader, on the client's thread.
-    let since = Instant::now();
-    while kept_in(&folder(root.path(), "kept")) == 0 {
-        assert!(since.elapsed() < Duration::from_secs(10), "nothing is kept");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    eventually("an answer is kept", Duration::from_secs(10), || {
+        (kept_in(&folder(root.path(), "kept")) > 0).then_some(())
+    });
     run(named(), root.path(), address);
     assert_eq!(answers.load(Ordering::SeqCst), 1);
 

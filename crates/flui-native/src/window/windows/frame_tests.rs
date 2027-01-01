@@ -3,6 +3,8 @@
 //! by the main loop, which serves the other windows meanwhile, and waited for
 //! in the window's procedure where another loop dispatches the paint.
 
+use crate::hold::hold_for;
+use flui_foundation::testing::try_eventually;
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroU32;
 use std::rc::Rc;
@@ -61,14 +63,10 @@ impl Drawn {
     /// How long until `frames` were drawn: at most ten seconds.
     fn wait_for(&self, frames: usize) -> Duration {
         let started = Instant::now();
-        while self.count() < frames {
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "frame {frames} never came: {} drawn",
-                self.count()
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        try_eventually(Duration::from_secs(10), || {
+            (self.count() >= frames).then_some(())
+        })
+        .unwrap_or_else(|never| panic!("frame {frames}: {never}, {} drawn", self.count()));
         started.elapsed()
     }
 }
@@ -229,11 +227,11 @@ fn a_frame_on_its_way_to_a_present_keeps_its_room() {
             Arc<dyn RedrawRequester>,
         )| {
             sent.wait_for(2);
-            std::thread::sleep(PROMPT / 2);
+            hold_for(PROMPT / 2);
             assert_eq!(sent.count(), 2, "the chain takes two");
             assert!(!target.tick_has_room(Duration::ZERO), "nor one of a tick's");
             target.pre_present_notify(Some(frame(1)), SwapChainStatistics::None);
-            std::thread::sleep(PROMPT / 4);
+            hold_for(PROMPT / 4);
             assert_eq!(sent.count(), 2, "the present is in the chain");
             chain.shows_one();
             sent.wait_for(3);
@@ -242,7 +240,7 @@ fn a_frame_on_its_way_to_a_present_keeps_its_room() {
             target.frames_settled_notify(SettledFrames::Undrawn(frame(2)));
             redraw.request_redraw();
             sent.wait_for(4);
-            std::thread::sleep(PROMPT / 2);
+            hold_for(PROMPT / 2);
             assert_eq!(sent.count(), 4, "one frame for each room given back");
         },
     );
@@ -289,7 +287,7 @@ fn frames_that_fit_a_refresh_start_with_an_empty_chain() {
             let mut in_a_row = 0;
             presented.wait_for(1);
             for shown in 0..500 {
-                std::thread::sleep(Duration::from_millis(2));
+                hold_for(Duration::from_millis(2));
                 let made = presented.count();
                 in_a_row = if made - shown == 1 { in_a_row + 1 } else { 0 };
                 if in_a_row == 10 {
@@ -396,7 +394,7 @@ fn typical_start(timed: bool) -> (Duration, Option<Duration>) {
                 .map(|_| {
                     // A sleep ends late, which on a fast display is a good part of a refresh:
                     // the next one is due after the refresh, not after the sleep.
-                    std::thread::sleep(refresh.saturating_duration_since(Instant::now()));
+                    hold_for(refresh.saturating_duration_since(Instant::now()));
                     refresh = (refresh + every).max(Instant::now());
                     let (before, let_go) = (presented.count(), Instant::now());
                     chain.shows_one();
@@ -509,13 +507,13 @@ fn the_loop_holds_a_paint_back_for_its_swap_chain() {
         move |(chain, other): (StandInChain, Arc<dyn RedrawRequester>)| {
             // The window's own first frame may precede the chain's.
             drawn.wait_for(1);
-            std::thread::sleep(PROMPT / 2);
+            hold_for(PROMPT / 2);
             let first = drawn.count();
             for frame in first..first + 3 {
                 let before = others.count();
                 other.request_redraw();
                 assert!(others.wait_for(before + 1) < PROMPT, "the other window");
-                std::thread::sleep(Duration::from_millis(50));
+                hold_for(Duration::from_millis(50));
                 assert_eq!(drawn.count(), frame, "the chain is full");
                 chain.shows_one();
                 assert!(drawn.wait_for(frame + 1) < PROMPT, "the present left");
@@ -616,7 +614,7 @@ fn a_loop_of_the_applications_paints_what_was_held_back() {
         )| {
             drawn.wait_for(1);
             for (place, name) in PLACES.iter().enumerate() {
-                std::thread::sleep(PROMPT / 2);
+                hold_for(PROMPT / 2);
                 let before = drawn.count();
                 asked.store(place + 1, Ordering::SeqCst);
                 match redraws.get(place) {
@@ -625,7 +623,7 @@ fn a_loop_of_the_applications_paints_what_was_held_back() {
                     None => send_and_return(later, WM_NULL),
                 }
                 nested.wait_for(place * 2 + 1);
-                std::thread::sleep(Duration::from_millis(50));
+                hold_for(Duration::from_millis(50));
                 assert_eq!(drawn.count(), before, "{name}: the chain is full");
                 assert!(answers_a_sent_message(animated), "{name}: it waits deaf");
                 chain.shows_one();
@@ -839,7 +837,7 @@ fn what_ends_without_a_present_ends_the_wait_for_its_room() {
         redraw.request_redraw();
         let target = Arc::clone(&target);
         let ended = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(10));
+            hold_for(Duration::from_millis(10));
             if tick {
                 target.tick_settled_notify();
             } else {
@@ -895,14 +893,14 @@ fn a_deadline_is_met_after_the_present_before_it_left() {
         },
         move |chain| {
             drawn.wait_for(1);
-            std::thread::sleep(PROMPT / 2);
+            hold_for(PROMPT / 2);
             // The present of the frame before leaves while the loop sleeps.
             for _deadline in 0..3 {
                 let before = drawn.count();
                 chain.shows_one();
                 let waited = drawn.wait_for(before + 1);
                 assert!(waited < PROMPT, "the deadline came after {waited:?}");
-                std::thread::sleep(LATER / 5);
+                hold_for(LATER / 5);
             }
         },
     );
@@ -937,9 +935,9 @@ fn a_moving_deadline_sleeps_while_the_window_waits_for_its_chain() {
         },
         move |chain| {
             drawn.wait_for(1);
-            std::thread::sleep(PROMPT / 2);
+            hold_for(PROMPT / 2);
             let (first, before) = (drawn.count(), asked.load(Ordering::SeqCst));
-            std::thread::sleep(PROMPT / 2);
+            hold_for(PROMPT / 2);
             assert_eq!(drawn.count(), first, "the chain is full");
             let asked = asked.load(Ordering::SeqCst) - before;
             assert!(asked <= 5, "the loop woke {asked} times");
@@ -993,7 +991,7 @@ fn a_live_resize_waits_for_its_chain_in_its_own_message() {
     assert_eq!(drawn.count(), 1);
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            std::thread::sleep(Duration::from_millis(15));
+            hold_for(Duration::from_millis(15));
             chain.shows_one();
         });
         let step = resize(410);
@@ -1045,7 +1043,7 @@ fn a_step_of_a_live_resize_ends_with_its_frame_shown() {
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 window.drawn.wait_for(frame);
-                std::thread::sleep(PROMPT / 25);
+                hold_for(PROMPT / 25);
                 shown.store(true, Ordering::SeqCst);
                 window.chain.shows_one();
             });
@@ -1149,7 +1147,7 @@ fn a_tick_that_shows_nothing_ends_the_wait_for_the_display() {
         let started = Instant::now();
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                std::thread::sleep(drawn_for);
+                hold_for(drawn_for);
                 target.tick_settled_notify();
             });
             window.sizing(window.width());

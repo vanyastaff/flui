@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use crate::hold::hold_for;
 use std::fs;
 use std::path::Path;
 #[cfg(unix)]
@@ -304,7 +306,7 @@ fn the_tool_runner_answers_fails_and_stops() {
     let token = CancelToken::default();
     let mut runner = ToolRunner::new(dir.path(), Some(token.clone()));
     let canceller = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(200));
+        hold_for(Duration::from_millis(200));
         token.cancel();
     });
     let started = Instant::now();

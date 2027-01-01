@@ -1111,15 +1111,11 @@ fn a_dialog_error_carries_its_unsupported() {
 /// write answers from a thread of its own.
 #[cfg(not(target_arch = "wasm32"))]
 fn turn_until_landed<T>(host: &mut HeadlessHost, slot: &Slot<T>) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while slot.borrow().is_none() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the save did not answer in ten seconds"
-        );
+    let limit = std::time::Duration::from_secs(10);
+    flui_testing::eventually("the save answers", limit, || {
         turn(host);
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+        slot.borrow().is_some().then_some(())
+    });
 }
 
 #[test]

@@ -6,9 +6,9 @@
 //! field's value after the keys, so an engine's candidate order is asked of "nihao" alone, whose
 //! first candidate both give.
 
+use flui_foundation::testing::eventually;
 use std::ffi::OsString;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
 use flui_driver::os_input::OsDevice;
 use flui_driver::{Driver, Locator, TapParams, method};
@@ -91,12 +91,13 @@ fn ibus(desktop: &Desktop) -> InputMethod {
             .expect("`ibus` runs");
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
     };
-    let deadline = Instant::now() + PATIENCE;
-    while ibus(&["engine"]) != PINYIN {
-        assert!(Instant::now() < deadline, "IBus takes no engine");
-        std::thread::sleep(Duration::from_millis(50));
+    eventually("IBus takes the engine", PATIENCE, || {
+        if ibus(&["engine"]) == PINYIN {
+            return Some(());
+        }
         ibus(&["engine", PINYIN]);
-    }
+        None
+    });
     desktop.activation_env("IBUS_ADDRESS_FILE", &address.display().to_string());
     InputMethod {
         is: format!("{} with libpinyin", ibus(&["version"])),
@@ -123,11 +124,9 @@ fn fcitx5(desktop: &Desktop) -> InputMethod {
             ("config/fcitx5/config", "[Behavior]\nActiveByDefault=True\n"),
         ],
     );
-    let deadline = Instant::now() + PATIENCE;
-    while !desktop.owns("org.fcitx.Fcitx5") {
-        assert!(Instant::now() < deadline, "Fcitx5 did not come up");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    eventually("Fcitx5 comes up", PATIENCE, || {
+        desktop.owns("org.fcitx.Fcitx5").then_some(())
+    });
     let version = Command::new("fcitx5")
         .arg("--version")
         .output()

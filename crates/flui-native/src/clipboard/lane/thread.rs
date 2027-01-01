@@ -138,6 +138,7 @@ impl QueuedClipboard {
 
 #[cfg(test)]
 mod tests {
+    use crate::hold::hold_for;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Barrier, mpsc};
 
@@ -182,7 +183,7 @@ mod tests {
 
         fn write(&mut self, _: ClipboardWrite) -> ClipboardWritten {
             let alone = self.running.fetch_add(1, Ordering::AcqRel) == 0;
-            std::thread::sleep(Duration::from_millis(2));
+            hold_for(Duration::from_millis(2));
             self.running.fetch_sub(1, Ordering::AcqRel);
             self.writes
                 .send((std::thread::current().id(), alone))

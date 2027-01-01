@@ -4,6 +4,8 @@
 //! no later document, and every accepted document ends with exactly one
 //! outcome on every exit.
 
+use crate::hold::hold_for;
+use flui_foundation::testing::try_eventually;
 use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -89,10 +91,9 @@ impl DocumentProvider for Provider {
         let n = self.entered.fetch_add(1, Ordering::SeqCst);
         if uri.ends_with("slow") {
             let _ = self.signals.send(signal.clone());
-            let until = Instant::now() + Duration::from_secs(10);
-            while !self.gate.load(Ordering::SeqCst) && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            let _in_time = try_eventually(Duration::from_secs(10), || {
+                self.gate.load(Ordering::SeqCst).then_some(())
+            });
         }
         Ok(file(100 + n))
     }
@@ -144,17 +145,16 @@ fn turns_until(
     let mut ready = Vec::new();
     while ready.len() < count && Instant::now() < until {
         ready.extend(turn(documents, now));
-        std::thread::sleep(Duration::from_millis(2));
+        hold_for(Duration::from_millis(2));
     }
     ready
 }
 
 /// Waits until `provider` entered `count` opens, on the real clock.
 fn wait_entered(provider: &Provider, count: usize) {
-    let until = Instant::now() + Duration::from_secs(5);
-    while provider.entered() < count && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    let _in_time = try_eventually(Duration::from_secs(5), || {
+        (provider.entered() >= count).then_some(())
+    });
     assert_eq!(provider.entered(), count, "the worker is inside the open");
 }
 

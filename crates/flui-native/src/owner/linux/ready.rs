@@ -69,6 +69,7 @@ pub(crate) fn wait_for_work(
 
 #[cfg(test)]
 mod tests {
+    use crate::hold::hold_for;
     use std::os::fd::OwnedFd;
     use std::os::unix::thread::JoinHandleExt as _;
 
@@ -144,7 +145,7 @@ mod tests {
             // SAFETY: the thread is not joined yet, so its id is still its own.
             let sent = unsafe { libc::pthread_kill(waiting.as_pthread_t(), libc::SIGUSR2) };
             assert_eq!(sent, 0, "the signal is sent");
-            std::thread::sleep(Duration::from_millis(5));
+            hold_for(Duration::from_millis(5));
         }
         let ready = waiting.join().expect("the wait returns");
         assert_eq!(

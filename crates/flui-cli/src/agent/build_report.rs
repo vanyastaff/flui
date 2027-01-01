@@ -147,6 +147,8 @@ mod conversation_tests {
 
     use super::*;
     use crate::agent::Endpoint;
+    use crate::hold::hold_for;
+    use crate::testing::until_ready;
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
@@ -246,23 +248,12 @@ mod conversation_tests {
         listener
             .set_nonblocking(true)
             .expect("a non-blocking listener");
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    stream.set_nonblocking(false).expect("a blocking stream");
-                    return stream;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "the client opened no conversation"
-                    );
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(error) => panic!("accept: {error}"),
-            }
-        }
+        let accepted = until_ready(Duration::from_secs(10), "conversation", || {
+            listener.accept()
+        });
+        let (stream, _) = accepted.expect("accept");
+        stream.set_nonblocking(false).expect("a blocking stream");
+        stream
     }
 
     /// A stand-in agent listening at a fresh socket.
@@ -300,7 +291,7 @@ mod conversation_tests {
         drop(reporter);
         // The reporter's thread is connecting to an endpoint nobody listens at yet, with every
         // report but the first one or all three waiting behind it.
-        std::thread::sleep(Duration::from_millis(300));
+        hold_for(Duration::from_millis(300));
         let listener = UnixListener::bind(&socket).expect("bind");
         let stream = accept(&listener);
         let (_, reports) = serve(&stream, &[], 4);

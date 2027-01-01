@@ -897,6 +897,7 @@ impl Write for DeadlineWriter<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hold::hold_for;
 
     fn get(addr: SocketAddr, method: &str, target: &str) -> (String, Vec<u8>) {
         request(addr, method, target, "")
@@ -1247,7 +1248,7 @@ mod tests {
             })
             .collect();
         // The held polls are read and waiting before the next one comes.
-        std::thread::sleep(Duration::from_millis(500));
+        hold_for(Duration::from_millis(500));
         let started = Instant::now();
         let answer = raw(server.addr, &poll);
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer:.80}");
@@ -1290,7 +1291,7 @@ mod tests {
             .map(|_| TcpStream::connect(server.addr).expect("connect"))
             .collect();
         // Each held connection has its thread, waiting for a head.
-        std::thread::sleep(Duration::from_millis(500));
+        hold_for(Duration::from_millis(500));
         let local = server.addr.to_string();
         let answer = raw(
             server.addr,
@@ -1393,7 +1394,7 @@ mod tests {
                 cut = true;
                 break;
             }
-            std::thread::sleep(Duration::from_millis(500));
+            hold_for(Duration::from_millis(500));
             let mut probe = [0_u8; 1];
             stream
                 .set_nonblocking(true)
@@ -1520,7 +1521,7 @@ mod tests {
         .expect("a request");
         // The client reads nothing for four times the deadline, then all it
         // can: what the sockets held when the server gave up, not the module.
-        std::thread::sleep(deadline * 4);
+        hold_for(deadline * 4);
         let mut received = 0;
         let mut buffer = vec![0_u8; 64 * 1024];
         loop {
@@ -1682,7 +1683,7 @@ mod tests {
         .expect("partial head");
         client.flush().expect("flush");
         // Let the server accept and enter `read_request`, waiting on the blank line.
-        thread::sleep(Duration::from_millis(50));
+        hold_for(Duration::from_millis(50));
 
         // Spawn a child process that stays alive until its stdin closes.
         #[cfg(windows)]

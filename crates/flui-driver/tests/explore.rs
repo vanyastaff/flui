@@ -1,6 +1,7 @@
 //! `Explore`: what a run nobody wrote finds in an app with one planted defect, and in the same app
 //! without it.
 
+use crate::hold::hold_for;
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::sync::Arc;
@@ -1315,7 +1316,7 @@ fn an_exploration_keeps_to_what_it_is_given() {
         .steps(1000)
         .shortening_for(Duration::from_millis(30))
         .holds("it takes its time", |_| {
-            std::thread::sleep(Duration::from_millis(10));
+            hold_for(Duration::from_millis(10));
             Ok(())
         })
         .run()

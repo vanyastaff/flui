@@ -1,6 +1,8 @@
 //! The trace a drive session keeps, end to end against a stand-in app: what was done by handles from
 //! the command line, written as a test that finds the elements again, and done again in another run.
 
+#[cfg(unix)]
+use flui_foundation::testing::eventually;
 use std::io::Write as _;
 #[cfg(unix)]
 use std::io::{BufRead as _, BufReader};
@@ -8,7 +10,7 @@ use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::thread::{self, JoinHandle};
 #[cfg(unix)]
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use flui_protocol::method::{ElementLocator, ElementTap, Method as _, WaitUntil, WindowList};
 use flui_protocol::method::{RecordingStart, RecordingStop, WindowPlacement, WindowScreenshot};
@@ -323,11 +325,11 @@ fn interrupted_in_a_wait(project: &Project, session: Session) -> (Value, Option<
     ];
     let wait = project.drive(&never);
     let rows = project.dir.path().join(TRACE).join("trace.jsonl");
-    let until = Instant::now() + Duration::from_secs(20);
-    while !std::fs::read_to_string(&rows).is_ok_and(|rows| rows.contains(WaitUntil::NAME)) {
-        assert!(Instant::now() < until, "the wait reaches the app");
-        thread::sleep(Duration::from_millis(5));
-    }
+    eventually("the wait reaches the app", Duration::from_secs(20), || {
+        std::fs::read_to_string(&rows)
+            .is_ok_and(|rows| rows.contains(WaitUntil::NAME))
+            .then_some(())
+    });
     interrupt(&session);
     let ended = session.ended();
     refused(&wait.wait_with_output().expect("the command ends"), 1);
@@ -642,14 +644,9 @@ fn a_server_whose_client_reads_nothing_ends_as_it_is_told() {
     let begins = answers.fill_buf().expect("the first of the lists");
     assert_ne!(begins, b"");
     kill_process(Pid::from_child(&server), Signal::TERM).expect("signalled");
-    let since = Instant::now();
-    let ended = loop {
-        if let Some(status) = server.try_wait().expect("its state") {
-            break status;
-        }
-        assert!(since.elapsed() < Duration::from_secs(10), "it goes on");
-        thread::sleep(Duration::from_millis(10));
-    };
+    let ended = eventually("the server ends", Duration::from_secs(10), || {
+        server.try_wait().expect("its state")
+    });
     assert!(ended.success(), "{ended:?}");
     assert_eq!(shop.taps().len(), 1);
     let trace = project.dir.path().join("kept/mcp-1.flui-trace/trace.jsonl");

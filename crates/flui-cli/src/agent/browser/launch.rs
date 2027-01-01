@@ -846,6 +846,7 @@ mod linking {
     use super::super::bidi::MIN_FIREFOX;
     use super::super::{COMMAND_TIMEOUT, LinkEvent};
     use super::*;
+    use crate::hold::hold_for;
 
     /// How a browser of [`starting_browser`]'s answers.
     struct Answers {
@@ -898,7 +899,7 @@ mod linking {
                 let Some(after) = delay else {
                     continue;
                 };
-                thread::sleep(after);
+                hold_for(after);
                 delay = Some(Duration::ZERO);
                 let command = serde_json::from_str::<Value>(&text).expect("a command is JSON");
                 let method = command["method"].as_str().unwrap_or_default().to_owned();

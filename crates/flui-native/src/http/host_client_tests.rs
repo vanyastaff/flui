@@ -2,6 +2,8 @@
 //! host's own client sends, follows and hands on, whatever its stack would do
 //! by itself (ADR-0498).
 
+use crate::hold::hold_for;
+use flui_foundation::testing::eventually;
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -34,7 +36,7 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
         if let Poll::Ready(output) = future.as_mut().poll(&mut ctx) {
             return output;
         }
-        assert!(Instant::now() < until, "timed out waiting for a future");
+        assert!(Instant::now() < until, "the future is still not ready");
         std::thread::park_timeout(Duration::from_millis(50));
     }
 }
@@ -307,14 +309,12 @@ fn a_client_answers_from_the_disk_what_it_kept() {
     let first = fetch(&client(), picture()).expect("the server answers");
     assert_eq!(first.1, b"a picture");
     // It is written behind its reader, on the client's thread.
-    let since = Instant::now();
-    while !path
-        .read_dir()
-        .is_ok_and(|mut files| files.any(|file| file.is_ok_and(|f| f.path().extension().is_none())))
-    {
-        assert!(since.elapsed() < Duration::from_secs(10), "nothing is kept");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    eventually("something is kept", Duration::from_secs(10), || {
+        (path.read_dir().is_ok_and(|mut files| {
+            files.any(|file| file.is_ok_and(|f| f.path().extension().is_none()))
+        }))
+        .then_some(())
+    });
 
     let second = client();
     let (head, body) = fetch(&second, picture()).expect("the disk answers");
@@ -369,7 +369,7 @@ fn one_server_is_opened_a_few_connections() {
     let server = Server::start(move |_| {
         let (now, most) = &*counted;
         most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(30));
+        hold_for(Duration::from_millis(30));
         now.fetch_sub(1, Ordering::SeqCst);
         response("200 OK", &[], b"abc")
     });

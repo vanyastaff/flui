@@ -895,6 +895,7 @@ mod tests {
 #[cfg(all(test, linux_host))]
 mod bus_tests {
     use flui_foundation::testing::capability::Capability;
+    use flui_foundation::testing::eventually;
     use std::io::{BufRead as _, BufReader};
     use std::process::{Child, Command, Stdio};
     use std::sync::Arc;
@@ -977,10 +978,14 @@ mod bus_tests {
         std::thread::scope(|scope| {
             let claiming = scope.spawn(|| claim(executor, Some(address), NAME, launch));
             let mut taken = Vec::new();
-            while !claiming.is_finished() {
-                taken.extend(delivered(first));
-                std::thread::sleep(Duration::from_millis(2));
-            }
+            eventually(
+                "the other thread is answered",
+                Duration::from_secs(30),
+                || {
+                    taken.extend(delivered(first));
+                    claiming.is_finished().then_some(())
+                },
+            );
             taken.extend(delivered(first));
             (claiming.join().expect("the claim does not panic"), taken)
         })
@@ -1042,28 +1047,24 @@ mod bus_tests {
                     launch(&["notes:///x"], None),
                 )
             });
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while first.waiting() == 0 {
-                assert!(Instant::now() < deadline, "the launch reaches the owner");
-                std::thread::sleep(Duration::from_millis(2));
-            }
+            eventually(
+                "the launch reaches the owner",
+                Duration::from_secs(10),
+                || (first.waiting() != 0).then_some(()),
+            );
             drop(first);
             let refused = claiming.join().expect("the claim does not panic");
             assert!(refused.is_err(), "a launch the owner never took is refused");
         });
 
         // The bus frees the name once the first's connection closes.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
+        eventually("the name is let go", Duration::from_secs(5), || {
             match claim(&executor, Some(address), NAME, launch(&[], None)) {
-                Ok(Claim::First(_)) => break,
+                Ok(Claim::First(_)) => Some(()),
                 // Still owned, or owned by a connection that is closing.
-                Ok(Claim::Forwarded(_) | Claim::Held) | Err(_) => {
-                    assert!(Instant::now() < deadline, "the name stays owned");
-                    std::thread::sleep(Duration::from_millis(10));
-                }
+                Ok(Claim::Forwarded(_) | Claim::Held) | Err(_) => None,
             }
-        }
+        });
     }
 
     /// A launch the application takes but whose links it does not open is
@@ -1086,12 +1087,16 @@ mod bus_tests {
         let answering = |ask: &(dyn Fn() + Sync)| {
             std::thread::scope(|scope| {
                 let asking = scope.spawn(ask);
-                while !asking.is_finished() {
-                    if let Some((_, delivery)) = first.take_next() {
-                        delivery.delivered(RefusedLinks::new(reasons));
-                    }
-                    std::thread::sleep(Duration::from_millis(2));
-                }
+                eventually(
+                    "the other thread is answered",
+                    Duration::from_secs(30),
+                    || {
+                        if let Some((_, delivery)) = first.take_next() {
+                            delivery.delivered(RefusedLinks::new(reasons));
+                        }
+                        asking.is_finished().then_some(())
+                    },
+                );
                 asking.join().expect("the caller does not panic");
             });
         };
@@ -1298,10 +1303,14 @@ mod bus_tests {
         let taken = std::thread::scope(|scope| {
             let pressing = scope.spawn(press);
             let mut taken = Vec::new();
-            while !pressing.is_finished() {
-                taken.extend(delivered(&first));
-                std::thread::sleep(Duration::from_millis(2));
-            }
+            eventually(
+                "the other thread is answered",
+                Duration::from_secs(30),
+                || {
+                    taken.extend(delivered(&first));
+                    pressing.is_finished().then_some(())
+                },
+            );
             pressing.join().expect("every press is answered");
             taken.extend(delivered(&first));
             taken
@@ -1518,16 +1527,14 @@ mod bus_tests {
             .current_dir(dir.path())
             .spawn()
             .expect("the second process starts");
-        let deadline = Instant::now() + Duration::from_secs(60);
         let mut taken = Vec::new();
-        let status = loop {
+        let status = eventually("the second process ends", Duration::from_secs(60), || {
             taken.extend(delivered(&first));
             if let Some(status) = second.try_wait().expect("the second process is waited on") {
-                break status;
+                return Some(status);
             }
-            assert!(Instant::now() < deadline, "the second process ends");
-            std::thread::sleep(Duration::from_millis(5));
-        };
+            None
+        });
         assert!(
             status.success(),
             "the second process ends with code 0: {status}"

@@ -7,9 +7,10 @@
 //! desktop, and a second one ends the first, so a test that finds the person's own running
 //! starts nothing and fails.
 
+use flui_foundation::testing::try_eventually;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use flui_driver::lane::windows::job::KillOnCloseJob;
 use flui_driver::os_input::OsDevice;
@@ -84,18 +85,19 @@ impl Nvda {
             home,
             _job: job,
         };
-        let deadline = Instant::now() + START;
-        while !std::fs::read_to_string(nvda.log())
-            .is_ok_and(|log| log.lines().any(|line| line == "NVDA initialized"))
-        {
-            let ended = nvda.ended();
-            assert!(
-                ended.is_none() && Instant::now() < deadline,
-                "NVDA does not start ({ended:?}); its log:\n{}",
-                std::fs::read_to_string(nvda.log()).unwrap_or_default()
-            );
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        let started = try_eventually(START, || {
+            let is_up = std::fs::read_to_string(nvda.log())
+                .is_ok_and(|log| log.lines().any(|line| line == "NVDA initialized"));
+            if is_up {
+                return Some(Ok(()));
+            }
+            nvda.ended().map(Err)
+        });
+        assert!(
+            matches!(started, Ok(Ok(()))),
+            "NVDA does not start ({started:?}); its log:\n{}",
+            std::fs::read_to_string(nvda.log()).unwrap_or_default()
+        );
         Some(nvda)
     }
 }
@@ -147,10 +149,9 @@ impl Drop for Nvda {
     /// past a process killed.
     fn drop(&mut self) {
         let _ = told(&self.program, "--quit");
-        let deadline = Instant::now() + END;
-        while matches!(self.process.try_wait(), Ok(None)) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        let _in_time = try_eventually(END, || {
+            (!matches!(self.process.try_wait(), Ok(None))).then_some(())
+        });
         let _ = self.process.kill();
         let _ = self.process.wait();
     }

@@ -5,12 +5,16 @@
 //! command that went past the session. It is reached over a loopback port, so that the session's own
 //! endpoint, its file and its lock are tried on every host.
 
+use super::hold::hold_for;
+use flui_foundation::testing::eventually;
 use std::fs::{File, TryLockError};
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 use flui_driver::local_name;
 use flui_driver::pixels::read_png;
@@ -351,11 +355,11 @@ fn a_drive_session_serves_eight_clients_with_its_token_one_request_at_a_time() {
         )
         .expect("the call is sent");
         // Its turn is taken in the order of the calls, not of the connections.
-        std::thread::sleep(Duration::from_millis(30));
+        hold_for(Duration::from_millis(30));
     }
     // The first is being made. The second goes before its turn.
     drop(clients.remove(1));
-    std::thread::sleep(Duration::from_millis(100));
+    hold_for(Duration::from_millis(100));
     for n in [0, 2, 3, 4, 5, 6, 7] {
         let (id, method, params) = peer.request();
         assert_eq!(method, "clock.set");
@@ -465,9 +469,9 @@ fn a_command_waits_for_its_turn_past_the_time_an_app_may_take() {
     let (id, method, _) = peer.request();
     assert_eq!(method, "wait.until");
     let listed = project.drive(&["window", "list"]);
-    std::thread::sleep(Duration::from_millis(500));
+    hold_for(Duration::from_millis(500));
     let stopped = project.drive(&["session", "stop"]);
-    std::thread::sleep(Duration::from_secs(16));
+    hold_for(Duration::from_secs(16));
 
     peer.answer(&id, &satisfied());
     succeeded(wait);
@@ -510,16 +514,14 @@ fn a_session_over_the_app_of_an_earlier_run_takes_no_call_for_a_later_one() {
 fn a_command_waits_for_the_session_that_is_starting() {
     let project = Project::new();
     let starting = project.drive(&["--json", "session", "start"]);
-    let began = Instant::now();
-    while !File::open(project.lock())
-        .is_ok_and(|lock| matches!(lock.try_lock_shared(), Err(TryLockError::WouldBlock)))
-    {
-        assert!(began.elapsed() < WAIT, "the session never took the lock");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    eventually("the session takes the lock", WAIT, || {
+        File::open(project.lock())
+            .is_ok_and(|lock| matches!(lock.try_lock_shared(), Err(TryLockError::WouldBlock)))
+            .then_some(())
+    });
     let stopped = project.drive(&STOPPED);
     // The app is greeted only now.
-    std::thread::sleep(Duration::from_millis(300));
+    hold_for(Duration::from_millis(300));
     let (_session, mut peer) = project.begun(starting);
     let rate = json!({ "window": "w1", "request": { "rate": 0.0 } });
     let clock = json!({ "now_ms": 5, "rate": 0.0 });
@@ -601,7 +603,7 @@ fn an_interrupted_drive_session_makes_no_call_that_waited() {
         "window": "w1", "request": { "rate": 0.0 },
     } });
     writeln!(waiting, "{call}").expect("the call is sent");
-    std::thread::sleep(Duration::from_millis(100));
+    hold_for(Duration::from_millis(100));
 
     let pid = rustix::process::Pid::from_child(&session.process);
     rustix::process::kill_process(pid, rustix::process::Signal::INT).expect("signalled");

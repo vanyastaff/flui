@@ -291,9 +291,9 @@ mod tests {
             .post_awaited(HostEvent::SessionEnding)
             .expect("a waiting post returns its completion");
         let delivery = drain(&inbox).remove(0);
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let outcome = flui_foundation::panic::catch(|| {
             delivery.deliver_with(|_| panic!("a subscriber panicked"));
-        }));
+        });
         assert!(outcome.is_err());
         // The sender went with the unwind: the source sees a closed channel,
         // not a wait that runs to its budget.

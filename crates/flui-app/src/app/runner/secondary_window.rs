@@ -716,20 +716,20 @@ mod tests {
                     host.answer_cancel(false);
                     drop(opened.take());
                 }
-                let delivery = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let delivery = flui_foundation::panic::catch(|| {
                     dispatch_platform_ui_runtime(
                         outer,
                         RuntimeTask::TestCallback(Box::new(|_| {})),
                     )
                     .expect("drain publication");
-                }));
+                });
                 assert_eq!(
                     delivery.is_err(),
                     matches!(case, InstallCase::InitializationPanic | InstallCase::ClosedDuringInitializationThenPanic),
                     "initialization preserves its failure"
                 );
                 if let Err(failure) = delivery {
-                    assert_eq!(failure.downcast_ref::<&str>(), Some(&"initial metrics failure"));
+                    assert_eq!(failure.text(), Some("initial metrics failure"));
                 }
                 assert_eq!(
                     during.get(),
@@ -892,14 +892,9 @@ mod tests {
                     Pin::new(&mut changed).poll(&mut Context::from_waker(&waker)),
                     Poll::Pending
                 ));
-                let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                    cancel_pending_secondary_windows,
-                ))
-                .expect_err("receiver failure propagates after cancellation");
-                assert_eq!(
-                    failure.downcast_ref::<&str>(),
-                    Some(&"cancelled receiver wake")
-                );
+                let failure = flui_foundation::panic::catch(cancel_pending_secondary_windows)
+                    .expect_err("receiver failure propagates after cancellation");
+                assert_eq!(failure.text(), Some("cancelled receiver wake"));
                 assert_eq!(
                     closed.load(Ordering::SeqCst),
                     2,
@@ -1056,11 +1051,11 @@ mod tests {
                             }
                         })),
                     });
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let result = flui_foundation::panic::catch(|| {
                         drain_pending_secondary_window_completions(
                             flui_runtime::owner::RecoveryState::Healthy,
                         );
-                    }));
+                    });
                     APP_RUNTIME.with(|slot| slot.borrow_mut().loop_identity = identity);
                     assert_eq!(result.is_err(), failure == Failure::InstallerPanic);
                     let state = test_open.state();
