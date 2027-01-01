@@ -10,6 +10,7 @@
 //! or directions, one that a box breaks or an ellipsis cuts. A style is kept only where the text it is
 //! learnt from comes out of here bit for bit as Parley set it.
 
+use std::borrow::Cow;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 
@@ -20,9 +21,9 @@ use parley::FontContext;
 use super::bold_advance::{features_under_spacing, grown_by, span_weight};
 use super::breaking::{allocated, break_width, line_limit, placing_alignment};
 use super::display::FaceTraits;
-use super::label::{Label, Letter, MOST_TEXT};
+use super::label::{Label, Letter};
 use super::shifted::{asked_face, shift_of};
-use super::{KeptLines, ParagraphLayout, ParagraphSpec, ShapedSpan};
+use super::{KeptLines, Moved, ParagraphLayout, ParagraphSpec, ShapedSpan};
 use crate::parley_text::line_ends::hangs;
 use crate::parley_text::shape_cache::{Shaping, shapes_alike};
 use crate::parley_text::stable_widths::StableWidths;
@@ -34,9 +35,8 @@ use crate::typography::{
 /// How many styles are kept: a page has a dozen or two.
 const MOST_STYLES: usize = 32;
 
-/// How wide a letter is on average at the least, in font sizes. A text that so narrow ones would take past
-/// its box is left to Parley, which breaks it, before its letters are shaped.
-const NARROW_LETTER: f32 = 0.3;
+/// The longest text that is set here, in bytes: a few screens of a phone.
+const LONGEST_TEXT: usize = 2048;
 
 /// The styles labels were set in, for one generation of a font collection.
 pub(crate) struct PreparedStyles {
@@ -137,23 +137,16 @@ impl PreparedStyles {
         let (text, script) = plain_text(paragraph)?;
         let at = self.find(paragraph, script)?;
         let settings = self.styles[at].settings()?;
-        // The width lines are broken at, which no line of a text that does not wrap is.
-        let width = break_width(paragraph.shaped_width());
-        if NARROW_LETTER * settings.label.size * characters(text) > width {
-            return None;
-        }
         let letters = settings.letters.shape(text, &mut self.buffer)?;
         let label = settings.label.with_letters(letters, text.len());
         let advance = label.line.advance;
-        let wraps = paragraph.wrap.wraps();
+        // The width lines are broken at, which no line of a text that does not wrap is.
+        let width = break_width(paragraph.shaped_width());
         let box_width = break_width(paragraph.max_width);
+        let wraps = paragraph.wrap.wraps();
         let alignment_width = allocated(paragraph.min_width, box_width, advance, wraps);
-        if advance > width || !advance.is_finite() || !alignment_width.is_finite() {
+        if !advance.is_finite() || !alignment_width.is_finite() {
             return None;
-        }
-        #[cfg(test)]
-        {
-            self.set += 1;
         }
         let shaping = Shaping::of_label(
             label,
@@ -162,7 +155,7 @@ impl PreparedStyles {
             settings.span.of_length(text.len()),
             settings.set_closer,
         );
-        Some(ParagraphLayout {
+        let mut layout = ParagraphLayout {
             shaping: Arc::new(shaping),
             lent: None,
             lines: KeptLines {
@@ -179,14 +172,26 @@ impl PreparedStyles {
             stands_as_lent: false,
             kept_text: text.len(),
             placed: OnceLock::new(),
-            stable_widths: StableWidths::around(width, advance, f32::INFINITY),
+            // Until a narrower box has ended its lines.
+            stable_widths: StableWidths::around(width.max(advance), advance, f32::INFINITY),
             counted: None,
             read: AtomicBool::new(false),
-        })
+        };
+        if advance > width {
+            let moved = layout.move_to_box(paragraph.min_width, paragraph.max_width, None);
+            if moved != Moved::Lines {
+                return None;
+            }
+        }
+        #[cfg(test)]
+        {
+            self.set += 1;
+        }
+        Some(layout)
     }
 
-    /// Keeps the style of `paragraph`, which Parley set as `layout`, a label, unless that is known: the second label of it is what
-    /// tells.
+    /// Keeps the style of `paragraph`, which Parley shaped and set as `layout`, unless that is known: the
+    /// second text of it is what tells.
     pub(super) fn learn(
         &mut self,
         fonts: &mut FontContext,
@@ -194,14 +199,9 @@ impl PreparedStyles {
         paragraph: &ParagraphSpec<'_>,
         layout: &ParagraphLayout,
     ) {
-        let plain = plain_text(paragraph).zip(layout.shaping.label());
-        let Some(((text, script), label)) = plain else {
+        let Some((text, script)) = plain_text(paragraph) else {
             return;
         };
-        // Letters that are joined say nothing of a style that the next text may not.
-        if label.count() != text.chars().count() {
-            return;
-        }
         let Some(at) = self.find(paragraph, script) else {
             self.make_room();
             self.styles.push(PreparedStyle {
@@ -215,7 +215,14 @@ impl PreparedStyles {
         if !matches!(style.taught, Taught::Once) {
             return;
         }
-        let letters = LetterShaper::of(fonts, host_han, &style.key, label, self.opened(label));
+        let Some(label) = on_one_line(paragraph, layout) else {
+            return;
+        };
+        // A letter and a mark on it are one cluster, which the characters alone do not tell.
+        if label.letter_count() != text.chars().count() {
+            return;
+        }
+        let letters = LetterShaper::of(fonts, host_han, &style.key, &label, self.opened(&label));
         let settings = letters
             .filter(|letters| {
                 let again = letters.shape(text, &mut self.buffer);
@@ -226,7 +233,7 @@ impl PreparedStyles {
                 Box::new(Settings {
                     letters,
                     label: label.with_letters(Box::default(), 0),
-                    lines: layout.lines,
+                    lines: layout.lines.of_one_box(1, label.line.advance),
                     span: span.clone(),
                     set_closer: layout.shaping.set_closer,
                 })
@@ -427,13 +434,14 @@ impl LetterShaper {
 
         let scale = self.size / f32::from(self.font.units_per_em());
         let glyphs = buffer.glyph_infos().iter().zip(buffer.glyph_positions());
+        let mut glyphs = glyphs.peekable();
+        let count = text.chars().count();
         let mut characters = text.chars();
-        // Each glyph is of one character alone, the next of the text.
-        let mut letters = Vec::with_capacity(buffer.len());
-        for (next, (glyph, place)) in (0..).zip(glyphs) {
-            let character = characters.next()?;
+        // Each glyph is of the next character, or of the next few.
+        let mut letters = Vec::with_capacity(count);
+        while let Some((glyph, place)) = glyphs.next() {
             let at_its_pen = place.x_offset == 0 && place.y_offset == 0;
-            if glyph.cluster != next || glyph.glyph_id == 0 || !at_its_pen {
+            if glyph.cluster as usize != letters.len() || glyph.glyph_id == 0 || !at_its_pen {
                 return None;
             }
             #[expect(
@@ -441,21 +449,42 @@ impl LetterShaper {
                 reason = "an advance in font units, as Parley scales it"
             )]
             let advance = place.x_advance as f32 * scale + self.spacing;
-            letters.push(Letter::new(advance, glyph.glyph_id, character)?);
+            let next = glyphs
+                .peek()
+                .map_or(count, |(next, _)| next.cluster as usize);
+            let drawn = next.checked_sub(letters.len())?;
+            // What follows each letter is no part of a glyph several share.
+            if drawn > 1 && self.spacing != 0.0 {
+                return None;
+            }
+            let first = characters.next()?.len_utf8();
+            let first = Letter::first_of(drawn, advance, glyph.glyph_id, first)?;
+            letters.push(first.joined(glyph.unsafe_to_break()));
+            for other in characters.by_ref().take(drawn - 1) {
+                letters.push(Letter::in_a_ligature(first.advance(), other.len_utf8())?);
+            }
         }
-        characters
-            .next()
-            .is_none()
-            .then(|| letters.into_boxed_slice())
+        (letters.len() == count).then(|| letters.into_boxed_slice())
     }
 }
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "at most as many as a label is long"
-)]
-fn characters(text: &str) -> f32 {
-    text.chars().count() as f32
+/// What Parley shaped for `paragraph` and set as `layout`, as a label; `None` where a label does not hold
+/// it. Lines that a box ended are put on one again, each letter as it is beside its neighbours.
+fn on_one_line<'l>(
+    paragraph: &ParagraphSpec<'_>,
+    layout: &'l ParagraphLayout,
+) -> Option<Cow<'l, Label>> {
+    if let Some(label) = layout.shaping.label() {
+        return Some(Cow::Borrowed(label));
+    }
+    let lines = layout.shaping.layout()?;
+    // Text drawn from two faces is two runs on some line.
+    if lines.lines().any(|line| line.items().count() != 1) {
+        return None;
+    }
+    let mut lines = lines.clone();
+    lines.break_all_lines(None);
+    Label::of(paragraph, &lines, &layout.shaping.text).map(Cow::Owned)
 }
 
 /// The text of `paragraph` and the script it is shaped as, where it may be a label and its letters alone
@@ -471,7 +500,7 @@ fn plain_text<'a>(paragraph: &ParagraphSpec<'a>) -> Option<(&'a SharedText, harf
         && paragraph.indent == TextIndent::None
         && !paragraph.overflow.is_ellipsis()
         && paragraph.text_align != TextAlign::Justify
-        && (1..=MOST_TEXT).contains(&text.len())
+        && (1..=LONGEST_TEXT).contains(&text.len())
         && !text.ends_with(hangs);
     is_plain
         .then(|| script_of(text))

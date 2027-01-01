@@ -1,25 +1,34 @@
-//! A text on one line as its glyphs, which is all of it that most text a page shows ever needs
-//! (ADR-0533).
+//! A text in one style as its glyphs, which is all of it that most text a page shows ever needs
+//! (ADR-0533, ADR-0637).
+
+use std::ops::Range;
 
 use parley::layout::PositionedLayoutItem;
 use parley::{FontData, FontMetrics, Glyph, GlyphRun, Layout};
 
+use super::line_boxes::LineBox;
 use super::{ParagraphSpec, Unpainted};
 use crate::parley_text::breaks::Breaks;
-use crate::parley_text::line_ends::hangs;
+use crate::parley_text::line_ends::{LineEnds, LineSpan, hangs};
 use crate::text_boundaries::is_line_break;
 use crate::typography::TextAlign;
 
-/// The longest text held as a label, in bytes. Its lines take more than twice what a label does, and
-/// past [`MAX_PARAGRAPH_BYTES`](crate::parley_text::shape_cache) none would be kept: each painter that
-/// breaks the label would shape it. A box a few letters wide has such lines of a shorter text too.
+mod letter;
+
+pub(super) use letter::Letter;
+
+/// The longest text Parley sets that is held as a label, in bytes. Its lines take more than twice what a
+/// label does, and past [`MAX_PARAGRAPH_BYTES`](crate::parley_text::shape_cache) none would be kept: each
+/// painter that breaks the label would shape it. A box a few letters wide has such lines of a shorter
+/// text too.
 pub(super) const MOST_TEXT: usize = 256;
 
-/// The one line of a text, as Parley set it at the left of its box: one run of a face in one style,
-/// left to right, a glyph for each cluster.
+/// A text as Parley sets it on one line at the left of its box: one run of a face in one style, left to
+/// right, a glyph for each cluster or for the letters of a ligature.
 ///
-/// It answers for every box the line fits. In one that ends the line elsewhere the text is shaped
-/// again into a [`Layout`], which breaks lines.
+/// It answers for every box the line fits. Where the shaper said which letters a line edge changes it
+/// answers for the boxes that end lines at others too ([`line_ends`](Self::line_ends)). In any other box
+/// the text is shaped again into a [`Layout`].
 #[derive(Clone, Debug)]
 pub(in crate::parley_text) struct Label {
     pub(super) font: FontData,
@@ -31,72 +40,146 @@ pub(in crate::parley_text) struct Label {
     pub(super) coords: Box<[i16]>,
     letters: Box<[Letter]>,
     /// How long the text is, in bytes.
-    pub(super) len: u32,
+    len: u32,
+    /// Whether its letters say what a line edge beside them does.
+    tells_edges: bool,
     pub(super) line: LabelLine,
     /// What [`ParagraphLayout::first_glyph_drop`](super::ParagraphLayout::first_glyph_drop) says.
     pub(super) drop: f32,
 }
 
-/// Where the line stands, down from the top of the paragraph, and how wide it is.
+/// What each line of a label is like, and how wide the one is that holds it all.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct LabelLine {
-    pub(super) top: f32,
-    /// The line's, and the run's own, which a style's line height may set elsewhere.
-    pub(super) baseline: f32,
-    pub(super) run_baseline: f32,
-    pub(super) bottom: f32,
-    pub(super) height: f32,
+    /// How far the line's box reaches over its baseline,
+    over: f32,
+    /// and under it.
+    under: f32,
+    /// How far under the top of the line the baseline of its glyphs is, which a style's line height may set
+    /// elsewhere than the line's.
+    run_over: f32,
+    height: f32,
     pub(super) advance: f32,
-}
-
-/// A cluster and its glyph.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Letter {
-    advance: f32,
-    glyph: u16,
-    /// How long it is in the text, in bytes.
-    len: u8,
-}
-
-impl Letter {
-    /// The letter `character` drawn as `glyph`; `None` where the pen goes back after it, or where the
-    /// display list cannot name the glyph.
-    pub(super) fn new(advance: f32, glyph: u32, character: char) -> Option<Self> {
-        let glyph = u16::try_from(glyph).ok().filter(|_| advance >= 0.0)?;
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "a character is at most 4 bytes long"
-        )]
-        let len = character.len_utf8() as u8;
-        Some(Self {
-            advance,
-            glyph,
-            len,
-        })
-    }
-
-    fn is(self, other: Self) -> bool {
-        self.advance.to_bits() == other.advance.to_bits()
-            && self.glyph == other.glyph
-            && self.len == other.len
-    }
 }
 
 /// A letter where it stands in the text.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::parley_text) struct PlacedLetter<'l> {
     pub(super) label: &'l Label,
-    pub(super) start: usize,
+    start: usize,
     letter: Letter,
 }
 
 impl PlacedLetter<'_> {
-    pub(super) fn text_range(&self) -> std::ops::Range<usize> {
-        self.start..self.start + usize::from(self.letter.len)
+    pub(super) fn text_range(&self) -> Range<usize> {
+        self.start..self.start + self.letter.len()
     }
 
     pub(super) fn advance(&self) -> f32 {
-        self.letter.advance
+        self.letter.advance()
+    }
+
+    pub(super) fn has_glyph(&self) -> bool {
+        self.letter.has_glyph()
+    }
+}
+
+/// A line of a label where it stands in the paragraph.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::parley_text) struct LabelRow<'l> {
+    pub(super) label: &'l Label,
+    letters: &'l [Letter],
+    /// The bytes of the text it holds.
+    from: usize,
+    to: usize,
+    /// How far its letters move the pen, and the last of that which is white space that hangs.
+    advance: f32,
+    pub(super) hang: f32,
+    /// Where its first letter stands from the left,
+    start: f32,
+    /// and how far down its top is.
+    pub(super) top: f32,
+}
+
+impl<'l> LabelRow<'l> {
+    pub(super) fn text_range(&self) -> Range<usize> {
+        self.from..self.to
+    }
+
+    /// It with its first letter `start` from the left of the paragraph.
+    pub(super) fn starting_at(self, start: f32) -> Self {
+        Self { start, ..self }
+    }
+
+    /// Whether the text goes on below it.
+    pub(super) fn is_wrapped(&self) -> bool {
+        self.to < self.label.len as usize
+    }
+
+    /// How wide it is without the white space that hangs.
+    pub(super) fn width(&self) -> f32 {
+        self.advance - self.hang
+    }
+
+    /// How much of a box `width` wide it leaves free, subtracted in the order Parley does, which rounds
+    /// alike.
+    pub(super) fn free_in(&self, width: f32) -> f32 {
+        width - self.advance + self.hang
+    }
+
+    pub(super) fn start(&self) -> f32 {
+        self.start
+    }
+
+    pub(super) fn baseline(&self) -> f32 {
+        self.top + self.label.line.over
+    }
+
+    pub(super) fn bottom(&self) -> f32 {
+        self.baseline() + self.label.line.under
+    }
+
+    pub(super) fn run_baseline(&self) -> f32 {
+        self.top + self.label.line.run_over
+    }
+
+    pub(super) fn height(&self) -> f32 {
+        self.label.line.height
+    }
+
+    /// Its letters, from the left.
+    pub(super) fn letters(&self) -> impl Iterator<Item = PlacedLetter<'l>> + Clone + use<'l> {
+        let (label, mut start) = (self.label, self.from);
+        self.letters.iter().map(move |&letter| {
+            let placed = PlacedLetter {
+                label,
+                start,
+                letter,
+            };
+            start += letter.len();
+            placed
+        })
+    }
+
+    pub(super) fn glyph_count(&self) -> usize {
+        let drawn = self.letters.iter().filter(|letter| letter.has_glyph());
+        drawn.count()
+    }
+
+    /// Its glyphs, the pen of the first at its start: added up as Parley adds up a run's.
+    pub(super) fn glyphs(&self) -> impl Iterator<Item = Glyph> + Clone + use<'l> {
+        let (mut pen, baseline) = (self.start, self.run_baseline());
+        let drawn = self.letters.iter().filter(|letter| letter.has_glyph());
+        drawn.map(move |letter| {
+            let glyph = Glyph {
+                id: letter.glyph(),
+                x: pen,
+                y: baseline,
+                advance: letter.step(),
+            };
+            pen += letter.step();
+            glyph
+        })
     }
 }
 
@@ -113,7 +196,6 @@ impl Label {
         text: &str,
     ) -> Option<Self> {
         if paragraph.overflow.is_ellipsis()
-            || text.len() > MOST_TEXT
             || paragraph.text_align == TextAlign::Justify
             || paragraph.spans.len() != 1
             || layout.is_rtl()
@@ -135,12 +217,21 @@ impl Label {
         let metrics = line.metrics();
         let at_the_left =
             metrics.inline_min_coord + metrics.indent == 0.0 && metrics.hanging_advance == 0.0;
-        if !at_the_left {
+        if !at_the_left || metrics.block_min_coord != 0.0 {
             return None;
         }
         let letters = letters(&glyph_run)?;
         let root = layout.root_span_metrics()?;
         let face = run.font_metrics();
+        let (over, below) = (metrics.baseline, metrics.block_max_coord);
+        // Parley says where the line's box ends and not how far under its baseline that is, which
+        // rounds.
+        let under = LineBox::of_one_span(paragraph, layout)
+            .filter(|line| line.over == over && line.over + line.under == below)
+            .map_or(below - over, |line| line.under);
+        if over + under != below {
+            return None;
+        }
         Some(Self {
             font: run.font().clone(),
             synthesis: run.synthesis(),
@@ -154,11 +245,11 @@ impl Label {
                 .collect::<Box<[i16]>>(),
             letters,
             len: u32::try_from(text.len()).ok()?,
+            tells_edges: false,
             line: LabelLine {
-                top: metrics.block_min_coord,
-                baseline: metrics.baseline,
-                run_baseline: glyph_run.baseline(),
-                bottom: metrics.block_max_coord,
+                over,
+                under,
+                run_over: glyph_run.baseline(),
                 height: metrics.line_height,
                 advance: metrics.advance,
             },
@@ -166,11 +257,12 @@ impl Label {
         })
     }
 
-    /// A label in the style of this one, `len` bytes long, of `letters`.
+    /// A label in the style of this one, `len` bytes long, of `letters`, which say what a line edge
+    /// beside them does.
     pub(super) fn with_letters(&self, letters: Box<[Letter]>, len: usize) -> Self {
         #[expect(
             clippy::cast_possible_truncation,
-            reason = "a label's text is at most `MOST_TEXT` long"
+            reason = "a text set in a known style is a few kilobytes at most"
         )]
         let len = len as u32;
         let mut label = Self {
@@ -182,6 +274,7 @@ impl Label {
             coords: self.coords.clone(),
             letters,
             len,
+            tells_edges: true,
             line: self.line,
             drop: self.drop,
         };
@@ -191,7 +284,7 @@ impl Label {
 
     /// Whether it is of `letters`, and as wide as they are one after another.
     pub(super) fn has_the_letters(&self, letters: &[Letter]) -> bool {
-        let advance: f32 = letters.iter().map(|letter| letter.advance).sum();
+        let advance: f32 = letters.iter().map(|letter| letter.step()).sum();
         self.letters.len() == letters.len()
             && self
                 .letters
@@ -201,65 +294,72 @@ impl Label {
             && self.line.advance.to_bits() == advance.to_bits()
     }
 
-    /// The width of the widest stretch of `text`, its own, that no line ends inside, added up as Parley
-    /// does it (`ContentWidths`): the white space a stretch ends with is left out.
+    /// The width of the widest stretch of `text`, its own, that no line ends inside.
     pub(in crate::parley_text) fn narrowest(&self, text: &str, breaks: &Breaks) -> f32 {
-        let mut places = breaks.places(text).peekable();
-        let (mut widest, mut stretch, mut white_space) = (0.0_f32, 0.0_f32, 0.0_f32);
-        for letter in self.letters() {
-            let range = letter.text_range();
-            while places.next_if(|&place| place < range.start).is_some() {}
-            if range.start > 0 && places.peek() == Some(&range.start) {
-                widest = widest.max(stretch - white_space);
-                stretch = 0.0;
-            }
-            stretch += letter.advance();
-            if text[range].chars().all(hangs) {
-                white_space += letter.advance();
-            } else {
-                white_space = 0.0;
-            }
+        letter::narrowest(&self.letters, text, breaks)
+    }
+
+    /// Where the lines of `text`, its own, may end; `None` where its letters do not say what a line edge
+    /// changes.
+    pub(super) fn line_ends(&self, text: &str, breaks: &Breaks) -> Option<LineEnds> {
+        self.tells_edges
+            .then(|| letter::line_ends(&self.letters, text, breaks))
+            .flatten()
+    }
+
+    /// Whether [`line_ends`](Self::line_ends) may find any.
+    pub(in crate::parley_text) fn breaks_itself(&self) -> bool {
+        self.tells_edges
+    }
+
+    /// All of it on one line at the top, whose first letter stands at the left.
+    pub(in crate::parley_text) fn unbroken(&self) -> LabelRow<'_> {
+        LabelRow {
+            label: self,
+            letters: &self.letters,
+            from: 0,
+            to: self.len as usize,
+            advance: self.line.advance,
+            hang: 0.0,
+            start: 0.0,
+            top: 0.0,
         }
-        widest.max(stretch - white_space)
     }
 
-    /// Its letters, from the left.
-    pub(super) fn letters(&self) -> impl Iterator<Item = PlacedLetter<'_>> + Clone {
-        let mut start = 0;
-        self.letters.iter().map(move |&letter| {
-            let placed = PlacedLetter {
-                label: self,
-                start,
-                letter,
-            };
-            start += usize::from(letter.len);
-            placed
-        })
+    /// The line `span` of it that `above` lines stand over, its first letter at the left.
+    pub(super) fn row(&self, span: LineSpan, above: u32) -> LabelRow<'_> {
+        // Parley adds the heights up in `f64`, where so many of one are their product.
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a height in logical pixels, which Parley answers in `f32`"
+        )]
+        let top = (f64::from(self.line.height) * f64::from(above)) as f32;
+        LabelRow {
+            label: self,
+            letters: &self.letters[span.clusters],
+            from: span.bytes.start,
+            to: span.bytes.end,
+            advance: span.advance,
+            hang: span.hang,
+            start: 0.0,
+            top,
+        }
     }
 
-    pub(in crate::parley_text) fn count(&self) -> usize {
+    /// How many glyphs draw it.
+    pub(in crate::parley_text) fn glyph_count(&self) -> usize {
+        self.unbroken().glyph_count()
+    }
+
+    /// Of how many letters it is.
+    pub(super) fn letter_count(&self) -> usize {
         self.letters.len()
     }
 
     /// How far its letters move the pen, added up as a line of a layout is by
     /// [`visible_line_width`](super::ParagraphLayout::visible_line_width).
     pub(in crate::parley_text) fn advances(&self) -> f32 {
-        self.letters.iter().map(|letter| letter.advance).sum()
-    }
-
-    /// Its glyphs, the pen of the first at `start`: added up as Parley adds up a run's.
-    pub(super) fn glyphs(&self, start: f32) -> impl Iterator<Item = Glyph> + Clone {
-        let mut pen = start;
-        self.letters.iter().map(move |letter| {
-            let glyph = Glyph {
-                id: u32::from(letter.glyph),
-                x: pen,
-                y: self.line.run_baseline,
-                advance: letter.advance,
-            };
-            pen += letter.advance;
-            glyph
-        })
+        self.letters.iter().map(|letter| letter.step()).sum()
     }
 
     /// What it holds beside itself, in bytes.
@@ -269,34 +369,39 @@ impl Label {
 }
 
 /// The clusters of `glyph_run`, all of its run's; `None` where one is not a single glyph at its pen
-/// that the display list can name, moves the pen back, or does not start where the one before it
-/// ends: a label finds a letter's text by the lengths of those before it.
+/// that the display list can name, or its share of one, moves the pen back, or does not start where the
+/// one before it ends: a label finds a letter's text by the lengths of those before it.
 fn letters(glyph_run: &GlyphRun<'_, Unpainted>) -> Option<Box<[Letter]>> {
     let run = glyph_run.run();
     let mut glyphs = glyph_run.glyphs();
     let mut letters = Vec::with_capacity(run.len());
     let mut at = run.text_range().start;
-    for cluster in run.visual_clusters() {
-        let glyph = glyphs.next()?;
-        let alone = cluster.glyphs().count() == 1;
-        let at_its_pen = glyph.x == 0.0 && glyph.y == 0.0;
-        let advance = cluster.advance();
+    let mut clusters = run.visual_clusters().peekable();
+    while let Some(cluster) = clusters.next() {
         let text = cluster.text_range();
-        let is_letter = alone
-            && text.start == at
-            && at_its_pen
-            && advance >= 0.0
-            && glyph.advance.to_bits() == advance.to_bits()
-            && !cluster.is_hard_line_break();
-        if !is_letter {
+        if text.start != at || cluster.is_hard_line_break() {
             return None;
         }
-        letters.push(Letter {
-            advance,
-            glyph: u16::try_from(glyph.id).ok()?,
-            len: u8::try_from(text.len()).ok()?,
-        });
         at = text.end;
+        let advance = cluster.advance();
+        if cluster.is_ligature_continuation() {
+            letters.push(Letter::in_a_ligature(advance, text.len())?);
+            continue;
+        }
+        let glyph = glyphs.next()?;
+        let at_its_pen = glyph.x == 0.0 && glyph.y == 0.0;
+        if cluster.glyphs().count() != 1 || !at_its_pen {
+            return None;
+        }
+        let letter = if cluster.is_ligature_start() {
+            let others = clusters.clone();
+            let others = others.take_while(|next| next.is_ligature_continuation());
+            Letter::first_of(1 + others.count(), glyph.advance, glyph.id, text.len())
+        } else {
+            Letter::alone(glyph.advance, glyph.id, text.len())
+        };
+        // What the letters say is what Parley does.
+        letters.push(letter.filter(|letter| letter.advance().to_bits() == advance.to_bits())?);
     }
     let is_whole = at == run.text_range().end && glyphs.next().is_none();
     (is_whole && !letters.is_empty()).then(|| letters.into_boxed_slice())

@@ -439,9 +439,7 @@ impl Shaping {
     /// Its lines, each from the left.
     pub(super) fn lines(&self) -> impl Iterator<Item = KeptLine<'_>> {
         let set = self.layout().into_iter().flat_map(Layout::lines);
-        let label = self
-            .label()
-            .map(|label| KeptLine::Label { label, start: 0.0 });
+        let label = self.label().map(|label| KeptLine::Label(label.unbroken()));
         set.map(KeptLine::Set).chain(label)
     }
 
@@ -911,11 +909,20 @@ fn held_bytes(paragraph: &ParagraphLayout, spec: &ParagraphSpec<'_>) -> HeldByte
         bytes,
     } = match (shaping.layout(), shaping.label()) {
         (Some(layout), _) => SetLines::of(layout, paragraph, spec),
-        (None, label) => SetLines {
-            glyphs: label.map_or(0, Label::count),
-            line_runs: 1,
-            bytes: label.map_or(0, Label::heap_bytes),
-        },
+        (None, label) => {
+            // Its lines are counted from a table too, once a box ends some.
+            let may_break = |label: &Label| label.breaks_itself() && spec.wrap.wraps();
+            let ends = if label.is_some_and(may_break) {
+                LineEnds::bytes_for(shaping.hyphenated(), false)
+            } else {
+                0
+            };
+            SetLines {
+                glyphs: label.map_or(0, Label::glyph_count),
+                line_runs: paragraph.kept(),
+                bytes: label.map_or(0, Label::heap_bytes) + ends,
+            }
+        }
     };
     let of_shaping = size_of::<KeptText>()
         + key_bytes(spec)
@@ -935,6 +942,7 @@ fn held_bytes(paragraph: &ParagraphLayout, spec: &ParagraphSpec<'_>) -> HeldByte
         |shaping| shaping.painted_gradient_bytes(),
     );
     let own = KeptParagraph::BYTES
+        + paragraph.counted_bytes()
         + paragraph
             .cutting
             .as_ref()

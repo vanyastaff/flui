@@ -17,7 +17,7 @@ use super::cutting::Cutting;
 use super::family::{family, holds_exactly};
 use super::hyphen::{Hyphenated, fit_hyphens, narrowest_with_hyphens};
 use super::kept_lines::KeptLines;
-use super::label::Label;
+use super::label::{Label, MOST_TEXT};
 use super::line_boxes::LineBoxes;
 use super::shifted::Shifted;
 use super::spec::{set_one_line_box, sets_closer, validate_request};
@@ -453,7 +453,11 @@ impl TextContext {
         }
         let shaped = Arc::make_mut(&mut layout.shaping);
         shaped.has_broken |= was_counted;
-        let stands = is_own && purpose == Purpose::Commit && shaped.room == 0 && !shaped.has_broken;
+        let stands = is_own
+            && purpose == Purpose::Commit
+            && shaped.room == 0
+            && !shaped.has_broken
+            && shaped.text.len() <= MOST_TEXT;
         let label = stands
             .then(|| Label::of(paragraph, shaped.laid_out(), &shaped.text))
             .flatten();
@@ -469,7 +473,7 @@ impl TextContext {
         if shaped_anew && spare.is_some() && shaped.text.len() <= SPARE_SPAN_TEXT {
             self.working_layout = spare;
         }
-        if shaped_anew && layout.is_label() {
+        if shaped_anew {
             let host_han = self.fonts.host_han();
             self.prepared
                 .learn(&mut self.font_ctx, host_han, paragraph, &layout);

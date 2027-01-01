@@ -12,7 +12,7 @@ use super::cutting::{CutLine, Hidden};
 use super::display::{Placed, PlacedGlyphs, ShownHyphen};
 use super::hyphen::{Hyphen, Stands};
 use super::kept_line::{KeptCluster, KeptLine};
-use super::label::Label;
+use super::label::LabelRow;
 use super::{ParagraphLayout, Unpainted};
 
 /// A kept line and the box it stands in.
@@ -89,17 +89,17 @@ fn advance_beside(hyphen: Option<Hyphen>, cluster: &KeptCluster<'_>) -> f32 {
         .map_or(0.0, |hyphen| hyphen.advance)
 }
 
-/// The line of `label`, which starts at `start`.
-fn alone(label: &Label, start: f32) -> Standing<'_> {
-    let line = label.line;
+/// The line `row` of a label where it stands.
+fn of_label(row: LabelRow<'_>) -> Standing<'_> {
     Standing {
-        line: KeptLine::Label { label, start },
+        line: KeptLine::Label(row),
         cut: None,
-        top: line.top,
-        baseline: line.baseline,
-        bottom: line.bottom,
-        height: line.height,
-        below: line.height,
+        top: row.top,
+        baseline: row.baseline(),
+        bottom: row.bottom(),
+        height: row.height(),
+        // Nothing is set below it by where it ends.
+        below: row.top + row.height(),
     }
 }
 
@@ -249,10 +249,7 @@ impl ParagraphLayout {
             .into_iter()
             .flat_map(move |layout| standing(layout, self.kept(), cuts));
         let justified = self.alignment == Some(Alignment::Justify);
-        let label = self
-            .shaping
-            .label()
-            .map(|label| alone(label, self.line_start(0.0, label.line.advance)));
+        let label = self.label_rows().map(of_label);
         set.chain(label).map(move |stands| {
             let hyphen = match (stands.cut, &stands.line) {
                 (None, KeptLine::Set(line)) => Hyphen::ending(line, self.shaping.hyphenated()),
@@ -265,7 +262,7 @@ impl ParagraphLayout {
                     Self::visible_line_width(line, self.shaping.hyphenated(), justified),
                     line.metrics().hanging_advance,
                 ),
-                (None, KeptLine::Label { label, start }) => (*start, label.advances(), 0.0),
+                (None, KeptLine::Label(row)) => (row.start(), row.width(), row.hang),
             };
             ShownLine {
                 line: stands.line,

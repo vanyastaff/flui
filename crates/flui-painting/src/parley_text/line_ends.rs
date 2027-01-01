@@ -30,6 +30,8 @@
 //!
 //! Parley's breaker is asked there.
 
+use std::ops::Range;
+
 use flui_foundation::ShortSort as _;
 use parley::layout::{
     Alignment, AlignmentOptions, BreakReason, Cluster, Line, PositionedLayoutItem, YieldData,
@@ -37,6 +39,7 @@ use parley::layout::{
 use parley::{GlyphRun, Layout};
 use smallvec::SmallVec;
 
+use super::breaks::Breaks;
 use super::cut::{Unit, units_of};
 use super::indent::{After, Indent, box_for};
 use super::shape::{Hyphen, Hyphenated, SOFT_HYPHEN, Unpainted, longest_line};
@@ -229,7 +232,7 @@ fn before_last(sum: f32, last: f32) -> Option<f32> {
 enum Last {
     /// Whitespace, which hangs past the line's end.
     Space,
-    /// Part of a word that a line edge there changes.
+    /// What a line edge there changes: part of a word, or white space whose shaper says so.
     Word,
     /// Part of a word that stays as it is with a line edge there.
     Clean,
@@ -323,6 +326,28 @@ impl Lines {
             StableWidths::only(width)
         }
     }
+}
+
+/// A cluster of a text whose shaper says what a line edge beside it does.
+pub(super) struct Step {
+    /// By how much it moves the pen, the first of a ligature by all of it.
+    pub(super) advance: f32,
+    /// How long it is in the text.
+    pub(super) bytes: usize,
+    /// Whether a line edge before it may change a cluster beside that.
+    pub(super) joined: bool,
+    /// Whether it is drawn with the one before it.
+    pub(super) goes_on: bool,
+}
+
+/// What a line holds of its text, by number and by length.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct LineSpan {
+    pub(super) clusters: Range<usize>,
+    pub(super) bytes: Range<usize>,
+    /// How far its clusters move the pen, and how far the white space at its end does, which hangs.
+    pub(super) advance: f32,
+    pub(super) hang: f32,
 }
 
 /// The text of a table after some of its lines.
@@ -452,6 +477,85 @@ impl LineEnds {
             steps: steps.into_boxed_slice(),
             units: Box::default(),
             hangs_further: 0.0,
+        })
+    }
+
+    /// The places the lines of `text`, a text of one style of which `steps` are the clusters, each a
+    /// character, may end. Its shaper tells what a line edge changes, so nothing is broken to find out.
+    /// `None` where a line may end inside a ligature.
+    pub(super) fn of_steps(
+        steps: impl Iterator<Item = Step>,
+        text: &str,
+        breaks: &Breaks,
+    ) -> Option<Self> {
+        let mut opportunities = breaks.places(text).skip_while(|&at| at == 0).peekable();
+        let mut ends = Vec::new();
+        let mut advances = Vec::with_capacity(steps.size_hint().0);
+        let mut here = End {
+            clusters: 0,
+            shown: 0,
+            characters: 0,
+            bytes: 0,
+            last: Last::Break,
+        };
+        let mut start = 0;
+        for step in steps {
+            if opportunities.next_if_eq(&start).is_some() {
+                if step.goes_on {
+                    return None;
+                }
+                ends.push(End {
+                    last: match here.last {
+                        _ if step.joined => Last::Word,
+                        Last::Word => Last::Clean,
+                        last => last,
+                    },
+                    ..here
+                });
+            }
+            let end = start + step.bytes;
+            advances.push(step.advance);
+            here.clusters += 1;
+            here.characters += 1;
+            here.bytes = u32::try_from(end).ok()?;
+            here.last = if text[start..end].chars().all(hangs) {
+                Last::Space
+            } else {
+                here.shown = here.clusters;
+                Last::Word
+            };
+            start = end;
+        }
+        // The last place is the end of the text. One before it was missed: it is inside a cluster.
+        if opportunities.next() != Some(text.len()) || here.clusters == 0 {
+            return None;
+        }
+        ends.push(End {
+            last: Last::Break,
+            ..here
+        });
+        Some(Self {
+            ends: ends.into_boxed_slice(),
+            steps: advances.into_boxed_slice(),
+            units: Box::default(),
+            hangs_further: 0.0,
+        })
+    }
+
+    /// What each line in a box `width` wide holds, where [`lines_at`](Self::lines_at) finds them.
+    pub(super) fn spans(&self, width: f32) -> impl Iterator<Item = LineSpan> + '_ {
+        let (mut clusters, mut bytes) = (0, 0);
+        self.lines(width, Indent::NONE).flatten().map(move |line| {
+            let end = line.end;
+            let blank = end.shown.max(clusters) as usize..end.clusters as usize;
+            let span = LineSpan {
+                clusters: clusters as usize..end.clusters as usize,
+                bytes: bytes as usize..end.bytes as usize,
+                advance: line.whole,
+                hang: self.steps[blank].iter().sum(),
+            };
+            (clusters, bytes) = (end.clusters, end.bytes);
+            span
         })
     }
 

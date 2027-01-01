@@ -406,14 +406,24 @@ fn letters_that_differ_from_a_labels_are_told_apart() {
     let label = layout.shaping.label().expect("a text on one line");
     assert!(label.has_the_letters(&label.letters));
     assert!(!label.has_the_letters(&label.letters[..1]));
-    let changes: [fn(&mut super::Letter); 3] = [
-        |letter| letter.glyph += 1,
-        |letter| letter.advance = letter.advance.next_up(),
-        |letter| letter.len += 1,
-    ];
-    for (index, change) in changes.into_iter().enumerate() {
+    let change = |letter: &super::Letter, advance: f32, glyph: u32, len: usize| {
+        super::Letter::alone(
+            letter.advance() + advance,
+            letter.glyph() + glyph,
+            letter.len() + len,
+        )
+        .expect("a letter")
+    };
+    for (index, (advance, glyph, len)) in [(0.5, 0, 0), (0.0, 1, 0), (0.0, 0, 1)]
+        .into_iter()
+        .enumerate()
+    {
         let mut letters = label.letters.clone();
-        change(&mut letters[1]);
+        letters[1] = change(&letters[1], advance, glyph, len);
         assert!(!label.has_the_letters(&letters), "{index}");
     }
+    let mut joined = label.letters.clone();
+    joined[1] =
+        super::Letter::first_of(2, joined[1].step(), joined[1].glyph(), 1).expect("a letter");
+    assert!(!label.has_the_letters(&joined), "a ligature");
 }

@@ -13,6 +13,8 @@ use crate::typography::{
     TextIndent, TextLanguage, TextOverflow, TextStyle, TextWrap, WordBreak,
 };
 
+mod paragraphs;
+
 const ROBOTO: &[u8] = include_bytes!("../../../../assets/fonts/Roboto-Regular.ttf");
 
 fn fonts() -> FontCollection {
@@ -205,6 +207,7 @@ fn a_kern_past_a_space_is_kept() {
 /// What a style does not tell of a paragraph in it is Parley's, on a page that knows the style.
 #[test]
 fn what_a_style_does_not_tell_is_parleys() {
+    let long = "one more and another, ".repeat(100) + "last";
     let texts: [(&str, Ask, &str); 10] = [
         (
             "cut",
@@ -232,14 +235,14 @@ fn what_a_style_does_not_tell_is_parleys() {
             "a — b",
         ),
         (
-            "broken by its box",
-            |spec| spec.max_width(60.0),
+            "broken inside a word",
+            |spec| spec.max_width(40.0),
             "Delivered late",
         ),
         ("of two scripts", |spec| spec, "Name имя"),
         ("with a mark", |spec| spec, "e\u{301}"),
         ("with a space at its end", |spec| spec, "Name "),
-        ("long", |spec| spec, LONG),
+        ("long", |spec| spec, &long),
     ];
     let mut page = Page::new(roboto(), |spec| spec);
     page.teach(["Name", "Known"]);
@@ -250,11 +253,6 @@ fn what_a_style_does_not_tell_is_parleys() {
         assert!(page.check(&format!("Known {number}")), "premise: {name}");
     }
 }
-
-/// Longer than a label is.
-const LONG: &str = "one more and another, a text of more bytes than a label is of, a text of more bytes than a label is of, \
-                    a text of more bytes than a label is of, a text of more bytes than a label is of, \
-                    a text of more bytes than a label is of, a text of more bytes than a label is of";
 
 /// Styles that tell nothing of their next label: each is Parley's.
 #[test]
