@@ -54,8 +54,8 @@ mod cases {
         MAX_BUFFER_SCALE, compositor_report, cursor_report, present, run_for,
     };
     use flui_native::testing::wayland_compositor::{
-        Configure, HangUp, Heard, KEY_A, Offer, OutputOffer, Refreshes, ScriptedCompositor, Step,
-        ToplevelState,
+        ClientActivity, Configure, HangUp, KEY_A, Offer, OutputOffer, Refreshes,
+        ScriptedCompositor, Step, ToplevelState,
     };
     use flui_native::{HostWindow, Platform as _, WaylandPlatform};
     use flui_platform::PortalParent;
@@ -484,7 +484,11 @@ mod cases {
         /// Turn the loop until what the compositor heard satisfies `done`,
         /// bounded at [`PATIENCE`]: the compositor records a request when its
         /// thread reads it, which may be after the host's turn returns.
-        pub(crate) fn heard_until(&self, what: &str, done: impl Fn(&Heard) -> bool) -> Heard {
+        pub(crate) fn heard_until(
+            &self,
+            what: &str,
+            done: impl Fn(&ClientActivity) -> bool,
+        ) -> ClientActivity {
             let deadline = Instant::now() + PATIENCE;
             loop {
                 let heard = self.compositor.heard();
@@ -1084,7 +1088,7 @@ mod cases {
     }
 
     /// The icon the compositor shows, as (side, scale, first pixel).
-    fn shown(heard: &Heard) -> Vec<(i32, i32, u32)> {
+    fn shown(heard: &ClientActivity) -> Vec<(i32, i32, u32)> {
         heard
             .icon
             .iter()
@@ -1900,10 +1904,10 @@ mod cases {
         name: &'static str,
         golden: &'static str,
         offer: Offer,
-        ready: fn(&Heard) -> bool,
+        ready: fn(&ClientActivity) -> bool,
         last: &'static str,
         prelude: Vec<Step>,
-        settled: fn(&Heard) -> bool,
+        settled: fn(&ClientActivity) -> bool,
     }
 
     /// Play `steps` to a window of the host on a compositor offering
@@ -3070,7 +3074,7 @@ mod cases {
         /// The globals the client bound as they were announced, and the
         /// serials it was configured with.
         #[derive(Default)]
-        struct Heard {
+        struct BoundGlobals {
             compositor: Option<WlCompositor>,
             base: Option<XdgWmBase>,
             shm: Option<WlShm>,
@@ -3078,7 +3082,7 @@ mod cases {
             serials: Vec<u32>,
         }
 
-        impl Dispatch<WlRegistry, ()> for Heard {
+        impl Dispatch<WlRegistry, ()> for BoundGlobals {
             fn event(
                 heard: &mut Self,
                 registry: &WlRegistry,
@@ -3109,7 +3113,7 @@ mod cases {
             }
         }
 
-        impl Dispatch<XdgSurface, ()> for Heard {
+        impl Dispatch<XdgSurface, ()> for BoundGlobals {
             fn event(
                 heard: &mut Self,
                 _: &XdgSurface,
@@ -3124,7 +3128,7 @@ mod cases {
             }
         }
 
-        impl Dispatch<XdgWmBase, ()> for Heard {
+        impl Dispatch<XdgWmBase, ()> for BoundGlobals {
             fn event(
                 _: &mut Self,
                 base: &XdgWmBase,
@@ -3139,23 +3143,23 @@ mod cases {
             }
         }
 
-        delegate_noop!(Heard: ignore WlCompositor);
-        delegate_noop!(Heard: ignore WlSurface);
-        delegate_noop!(Heard: ignore WlShm);
-        delegate_noop!(Heard: ignore WlShmPool);
-        delegate_noop!(Heard: ignore WlBuffer);
-        delegate_noop!(Heard: ignore WlSeat);
-        delegate_noop!(Heard: ignore WlPointer);
-        delegate_noop!(Heard: ignore XdgToplevel);
+        delegate_noop!(BoundGlobals: ignore WlCompositor);
+        delegate_noop!(BoundGlobals: ignore WlSurface);
+        delegate_noop!(BoundGlobals: ignore WlShm);
+        delegate_noop!(BoundGlobals: ignore WlShmPool);
+        delegate_noop!(BoundGlobals: ignore WlBuffer);
+        delegate_noop!(BoundGlobals: ignore WlSeat);
+        delegate_noop!(BoundGlobals: ignore WlPointer);
+        delegate_noop!(BoundGlobals: ignore XdgToplevel);
 
         /// Open a toplevel on `compositor`, break `wrong`'s rule, and say
         /// whether the compositor ended the connection for it.
         pub(super) fn play(compositor: &ScriptedCompositor, wrong: Wrong) -> bool {
             let stream = UnixStream::connect(compositor.socket()).expect("the socket answers");
             let connection = Connection::from_socket(stream).expect("a connection");
-            let mut queue = connection.new_event_queue::<Heard>();
+            let mut queue = connection.new_event_queue::<BoundGlobals>();
             let handle = queue.handle();
-            let mut heard = Heard::default();
+            let mut heard = BoundGlobals::default();
             let _registry = connection.display().get_registry(&handle, ());
             queue.roundtrip(&mut heard).expect("the registry answers");
             let wl_compositor = heard.compositor.clone().expect("wl_compositor is offered");

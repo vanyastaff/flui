@@ -91,7 +91,7 @@ impl MirrorHost for Desk {
 
     fn serve(&self, store: Rc<dyn TextStore>) {
         *self.focused.borrow_mut() = Some(Rc::clone(&store));
-        store.set_observer(Some(Rc::new(Told(Rc::downgrade(&self.told)))));
+        store.set_observer(Some(Rc::new(FieldObserver(Rc::downgrade(&self.told)))));
         self.step("serve");
     }
 
@@ -106,9 +106,9 @@ impl MirrorHost for Desk {
 }
 
 /// The host's observer: a field it still watches writes to it.
-struct Told(Weak<RefCell<Vec<&'static str>>>);
+struct FieldObserver(Weak<RefCell<Vec<&'static str>>>);
 
-impl TextStoreObserver for Told {
+impl TextStoreObserver for FieldObserver {
     fn text_changed(&self, _: TextChange) {
         if let Some(told) = self.0.upgrade() {
             told.borrow_mut().push("text");
@@ -378,12 +378,12 @@ fn a_field_a_waiting_request_leaves_is_not_focused() {
 }
 
 /// What a host asks of a store, written beside what the host was told.
-struct Asked {
+struct LoggingStore {
     store: Rc<InMemoryTextStore>,
     told: Rc<RefCell<Vec<&'static str>>>,
 }
 
-impl TextStore for Asked {
+impl TextStore for LoggingStore {
     fn status(&self) -> TextStoreStatus {
         self.store.status()
     }
@@ -430,7 +430,7 @@ impl TextStore for Asked {
 fn a_field_commits_once_nothing_watches_it() {
     let desk = Desk::new();
     let (composed, _) = composing();
-    let store: Rc<dyn TextStore> = Rc::new(Asked {
+    let store: Rc<dyn TextStore> = Rc::new(LoggingStore {
         store: Rc::clone(&composed),
         told: Rc::clone(&desk.told),
     });

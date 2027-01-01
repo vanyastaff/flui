@@ -104,7 +104,7 @@ fn fan_out(fan: usize, levels: usize) -> String {
 /// What drawing glyph 1 of a face holding `document` showed: its image's
 /// centre where it drew in colour, the refusals counted, whether the face
 /// names it a colour glyph, and the most bytes the draw held at once.
-struct Drawn {
+struct GlyphRender {
     centre: Option<[u8; 4]>,
     outline: bool,
     refused: u64,
@@ -112,10 +112,10 @@ struct Drawn {
     peak: u64,
 }
 
-fn drawn(document: SvgDocument) -> Drawn {
+fn drawn(document: SvgDocument) -> GlyphRender {
     let mut raster = rasterizer(svg_glyph_font(&[document], &[]));
     let (peak, image) = peak_live_bytes_during(|| draw(&mut raster, 1, 32.0));
-    Drawn {
+    GlyphRender {
         centre: centre(&image),
         outline: image.content() == GlyphContent::Mask && image.width() > 0,
         refused: raster.take_svg_glyphs_drawn_as_fallback(),
@@ -125,13 +125,13 @@ fn drawn(document: SvgDocument) -> Drawn {
 }
 
 /// Whether `drawn` is the red square in colour, read once.
-fn draws_red(drawn: &Drawn) -> bool {
+fn draws_red(drawn: &GlyphRender) -> bool {
     drawn.centre == Some([255, 0, 0, 255]) && drawn.refused == 0 && drawn.colour
 }
 
 /// Whether `drawn` is the outline of a glyph refused once, the face naming
 /// it no colour glyph.
-fn refused(drawn: &Drawn) -> bool {
+fn refused(drawn: &GlyphRender) -> bool {
     drawn.outline && drawn.refused == 1 && !drawn.colour
 }
 

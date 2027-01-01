@@ -552,7 +552,10 @@ impl AndroidBuilder {
         let by_gradle = gradle_wrapper_path.exists();
         let declarations = self.declarations(ctx)?;
         self.write_manifest(&facts.config, &declarations, by_gradle)?;
-        let mut resources = super::android_theme::sync(&self.workspace_root)?;
+        let mut resources = super::android_theme::sync(
+            &self.workspace_root,
+            facts.config.app.launch_color.as_ref(),
+        )?;
         resources.extend(super::android_icon::sync(
             &self.workspace_root,
             facts.icon.as_ref(),

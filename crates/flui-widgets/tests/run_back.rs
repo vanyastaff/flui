@@ -64,11 +64,11 @@ fn privacy() -> AppRoute {
 type PageCell = RefCell<Option<(PageHandle, bool)>>;
 
 /// Picks the cell a page writes.
-type PageOf = fn(&Seen) -> &PageCell;
+type PageOf = fn(&PageLog) -> &PageCell;
 
 /// What the pages saw when each last built.
 #[derive(Default)]
-struct Seen {
+struct PageLog {
     router: RefCell<Option<RouterHandle<AppRoute>>>,
     /// The shell's page, with whether it could pop.
     shell: PageCell,
@@ -90,7 +90,7 @@ struct Seen {
     own_transitions: Cell<bool>,
 }
 
-impl Seen {
+impl PageLog {
     fn router(&self) -> RouterHandle<AppRoute> {
         self.router.borrow().clone().expect("a page was built")
     }
@@ -117,7 +117,7 @@ fn button(cell: &PageCell) -> bool {
 #[derive(Clone, StatelessView)]
 #[view(always_rebuild)]
 struct Bar {
-    seen: Rc<Seen>,
+    seen: Rc<PageLog>,
     page: PageOf,
 }
 
@@ -154,7 +154,7 @@ impl App {
     }
 }
 
-fn router(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> Router<AppRoute> {
+fn router(stack: Vec<AppRoute>, seen: &Rc<PageLog>) -> Router<AppRoute> {
     let pages = Rc::clone(seen);
     Router::new(
         AppRoute::Home,
@@ -211,7 +211,7 @@ fn router(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> Router<AppRoute> {
     .restore(Restore::new(stack))
 }
 
-fn open(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> App {
+fn open(stack: Vec<AppRoute>, seen: &Rc<PageLog>) -> App {
     let router = router(stack, seen);
     let window = TestWindow::new(WindowSpec::new(200, 200));
     let t = Tester::mount_in(router, window);
@@ -228,13 +228,13 @@ fn settle(app: &mut App) {
 
 #[test]
 fn the_runs_bottom_page_can_pop_when_back_would_pop_the_shell() {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(PageLog::default());
     let _app = open(vec![AppRoute::Home, index(), privacy()], &seen);
     assert!(button(&seen.shell) && button(&seen.index) && button(&seen.privacy));
 
     // The run alone: its bottom page and its shell have nothing below them,
     // until an entry joins the run.
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(PageLog::default());
     let mut app = open(vec![index()], &seen);
     assert!(!button(&seen.shell) && !button(&seen.index));
     assert_eq!(page(&seen.index).pop(), Ok(false), "the last page stays");
@@ -251,7 +251,7 @@ fn the_runs_bottom_page_can_pop_when_back_would_pop_the_shell() {
 }
 
 /// A way to go back from the page `page` names, taking one entry.
-type Back = fn(&Seen, &PageCell, &mut App) -> bool;
+type Back = fn(&PageLog, &PageCell, &mut App) -> bool;
 
 #[test]
 fn each_way_back_takes_one_entry_and_the_shell_with_the_last() {
@@ -267,7 +267,7 @@ fn each_way_back_takes_one_entry_and_the_shell_with_the_last() {
         ("a system Back", |_, _, app| app.back()),
     ];
     for (name, back) in ways {
-        let seen = Rc::new(Seen::default());
+        let seen = Rc::new(PageLog::default());
         let mut app = open(vec![AppRoute::Home, index(), privacy()], &seen);
         let shell = page(&seen.shell);
         assert!(back(&seen, &seen.privacy, &mut app), "{name}");
@@ -285,7 +285,7 @@ fn each_way_back_takes_one_entry_and_the_shell_with_the_last() {
 
 #[test]
 fn a_scope_of_the_shell_refuses_the_back_that_would_take_the_shell() {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(PageLog::default());
     seen.refuses.set(true);
     let mut app = open(vec![AppRoute::Home, index(), privacy()], &seen);
     assert!(page(&seen.privacy).maybe_pop());
@@ -299,7 +299,7 @@ fn a_scope_of_the_shell_refuses_the_back_that_would_take_the_shell() {
 
 #[test]
 fn a_result_of_the_run_is_delivered_by_a_pop_of_its_page_and_of_its_shell() {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(PageLog::default());
     let mut app = open(vec![AppRoute::Home], &seen);
     let router = seen.router();
     let first = router.push_for_result::<u8>(index()).expect("a push");
@@ -326,7 +326,7 @@ fn an_entry_no_outlet_placed_goes_back_alone() {
         ("a system Back", |_, _, app| app.back()),
     ];
     for (name, back) in ways {
-        let seen = Rc::new(Seen::default());
+        let seen = Rc::new(PageLog::default());
         seen.no_outlet.set(true);
         let mut app = open(vec![AppRoute::Home, index(), privacy()], &seen);
         assert!(back(&seen, &seen.shell, &mut app), "{name}");
@@ -347,7 +347,7 @@ fn a_swipe_takes_one_entry_wherever_it_starts() {
         (false, vec![AppRoute::Home, index()]),
         (true, vec![AppRoute::Home, index(), privacy()]),
     ] {
-        let seen = Rc::new(Seen::default());
+        let seen = Rc::new(PageLog::default());
         seen.own_transitions.set(own);
         let app = PageTransitions::new(router(vec![AppRoute::Home, index(), privacy()], &seen))
             .page(Rc::new(ParallaxPageTransition::new()));
@@ -392,7 +392,7 @@ fn a_page_pops_from_the_scope_of_the_page_that_leaves_above_it() {
         vec![AppRoute::Home, index(), privacy()],
     ] {
         for asks in [false, true] {
-            let seen = Rc::new(Seen::default());
+            let seen = Rc::new(PageLog::default());
             let mut app = open(stack.clone(), &seen);
             let below = page(&seen.index);
             let popped = Rc::new(Cell::new(false));
@@ -415,13 +415,13 @@ fn a_page_pops_from_the_scope_of_the_page_that_leaves_above_it() {
 }
 
 /// A pop made from a page's scope: whether it was handled.
-type SeenPop = fn(&Seen) -> bool;
+type SeenPop = fn(&PageLog) -> bool;
 
 /// `[Home, Index, Privacy]`, both pages of the run awaited, and `below` run
 /// from the scope of `Privacy` as it pops with 1: what `Index` and `Privacy`
 /// resolve to, and what `below` answered.
-fn popped_below_a_page_that_leaves(below: fn(&Seen) -> bool) -> (Option<u8>, Option<i32>, bool) {
-    let seen = Rc::new(Seen::default());
+fn popped_below_a_page_that_leaves(below: fn(&PageLog) -> bool) -> (Option<u8>, Option<i32>, bool) {
+    let seen = Rc::new(PageLog::default());
     let mut app = open(vec![AppRoute::Home], &seen);
     let router = seen.router();
     let first = router.push_for_result::<u8>(index()).expect("a push");
@@ -473,7 +473,7 @@ fn a_run_pops_one_entry_from_the_scope_of_the_page_that_leaves_above_it() {
         ("the Router pops", |seen| seen.router().pop() == Ok(true)),
     ];
     for (name, way) in ways {
-        let seen = Rc::new(Seen::default());
+        let seen = Rc::new(PageLog::default());
         let note = AppRoute::Note { id: 2 };
         let mut app = open(vec![AppRoute::Home, index(), privacy(), note], &seen);
         let popped = Rc::new(Cell::new(false));
@@ -491,7 +491,7 @@ fn a_run_pops_one_entry_from_the_scope_of_the_page_that_leaves_above_it() {
 #[test]
 fn a_back_asks_the_scope_of_a_page_whose_outlet_is_hidden() {
     for below in [vec![AppRoute::Home], vec![]] {
-        let seen = Rc::new(Seen::default());
+        let seen = Rc::new(PageLog::default());
         seen.hidden_outlet.set(true);
         seen.index_refuses.set(true);
         let stack = [below, vec![index()]].concat();
@@ -505,7 +505,7 @@ fn a_back_asks_the_scope_of_a_page_whose_outlet_is_hidden() {
 
 #[test]
 fn a_run_whose_outlet_is_hidden_goes_back_one_entry_at_a_time() {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(PageLog::default());
     seen.hidden_outlet.set(true);
     let mut app = open(vec![AppRoute::Home, index(), privacy()], &seen);
     assert!(app.back());
@@ -520,7 +520,7 @@ fn a_run_whose_outlet_is_hidden_goes_back_one_entry_at_a_time() {
 #[test]
 fn the_window_handles_a_back_while_a_run_that_is_the_whole_stack_has_two_entries() {
     for hidden in [false, true] {
-        let seen = Rc::new(Seen::default());
+        let seen = Rc::new(PageLog::default());
         seen.no_outlet.set(!hidden);
         seen.hidden_outlet.set(hidden);
         let mut app = open(vec![index(), privacy()], &seen);
@@ -536,7 +536,7 @@ fn the_window_handles_a_back_while_a_run_that_is_the_whole_stack_has_two_entries
 
 /// `stack` under transitions whose pages a swipe takes back, the `Outlet`'s
 /// own pages apart, so a swipe reaches the shell.
-fn open_swiped(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> Tester {
+fn open_swiped(stack: Vec<AppRoute>, seen: &Rc<PageLog>) -> Tester {
     seen.own_transitions.set(true);
     let app =
         PageTransitions::new(router(stack, seen)).page(Rc::new(ParallaxPageTransition::new()));
@@ -557,7 +557,7 @@ fn a_swipe_over_a_shell_whose_last_page_refuses_takes_nothing() {
         (true, vec![AppRoute::Home, index()]),
         (false, vec![AppRoute::Home]),
     ] {
-        let seen = Rc::new(Seen::default());
+        let seen = Rc::new(PageLog::default());
         seen.index_refuses.set(refuses);
         let mut t = open_swiped(vec![AppRoute::Home, index()], &seen);
         let finger = HeldPointer::touch();
@@ -575,7 +575,7 @@ fn a_swipe_over_a_shell_whose_last_page_refuses_takes_nothing() {
 fn a_swipe_whose_shell_gains_an_entry_settles_back() {
     let at = |step: u32| LogicalPoint::new(f64::from(step) * 100.0 + 4.0, 200.0);
     for flung in [false, true] {
-        let seen = Rc::new(Seen::default());
+        let seen = Rc::new(PageLog::default());
         let mut t = open_swiped(vec![AppRoute::Home, index()], &seen);
         let finger = HeldPointer::touch();
         finger.press(&mut t, at(0));
@@ -711,7 +711,7 @@ fn an_edit_ends_the_go_a_panic_cut_short_on_the_outer_pages() {
         }),
     ];
     for (name, edit) in edits {
-        let seen = Rc::new(Seen::default());
+        let seen = Rc::new(PageLog::default());
         let notes = [1, 2].map(|id| AppRoute::Note { id });
         let mut stack = vec![AppRoute::Home];
         stack.extend(notes);
@@ -775,7 +775,7 @@ fn an_edit_from_the_scope_of_a_page_a_go_takes_off_is_kept() {
         ),
     ];
     for (name, stack, location, edit, after) in cases {
-        let seen = Rc::new(Seen::default());
+        let seen = Rc::new(PageLog::default());
         let mut app = open(stack, &seen);
         let router = seen.router();
         *seen.on_leave.borrow_mut() = Some(Box::new({
@@ -800,7 +800,7 @@ fn a_back_on_a_page_a_panic_left_takes_that_page_alone() {
         ("its back button", |_, top, _| page(top).maybe_pop()),
     ];
     for (name, back) in ways {
-        let seen = Rc::new(Seen::default());
+        let seen = Rc::new(PageLog::default());
         let mut stack = vec![AppRoute::Home];
         stack.extend([0, 1, 2].map(|id| AppRoute::Note { id }));
         let mut app = open(stack, &seen);

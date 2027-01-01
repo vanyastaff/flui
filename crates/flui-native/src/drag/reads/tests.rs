@@ -759,7 +759,7 @@ fn a_waiting_request_times_out_behind_blocked_reads() {
     assert!(reads.lock().waiting.is_empty(), "and it is let go of");
 }
 
-/// What the threads of [`Told`] share.
+/// What the threads of [`ScriptedSource`] share.
 #[derive(Default)]
 struct Shared {
     reads: CrossThreadMutex<Reads<Job>>,
@@ -772,9 +772,9 @@ struct Shared {
 /// A source of real reads: `"blocks"` stays in the source until it is told to
 /// come back, `"panics"` panics, and any other job answers its own text.
 #[derive(Clone, Default)]
-struct Told(Arc<Shared>);
+struct ScriptedSource(Arc<Shared>);
 
-impl ReadSource for Told {
+impl ReadSource for ScriptedSource {
     type Held = Reads<Job>;
 
     fn held(&self) -> &CrossThreadMutex<Reads<Job>> {
@@ -813,7 +813,7 @@ fn answered(mut request: TransferRequest) -> Result<TransferPayload, TransferErr
 /// read that panics answers `SourceGone` and gives its place back too.
 #[test]
 fn reads_run_on_threads_of_their_own() {
-    let source = Told::default();
+    let source = ScriptedSource::default();
     let ask = |id: DataTransferId, job: Job| {
         let mut after = After::default();
         let request = source

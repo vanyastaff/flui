@@ -21,7 +21,7 @@ use flui_testing::backend_conformance::{RecordedJournalEntry, RecordingReplay};
 
 use super::Fault;
 use crate::native_recording::families::{
-    HostEventsTarget, Labels, PlatformTarget, Read, Sources, WindowStateTarget, WindowTarget,
+    HostEventsTarget, Labels, PlatformTarget, Sources, SystemRead, WindowStateTarget, WindowTarget,
     headless_window, ime_events, read_displays, read_preferences,
 };
 
@@ -69,7 +69,7 @@ pub(super) fn journal_and_replay(
             }
             RecordedJournalEntry::Preferences(values) => {
                 sources.preferences.set((**values).clone());
-                reads.push(Read::Preferences(read_preferences(&owner)));
+                reads.push(SystemRead::Preferences(read_preferences(&owner)));
             }
             RecordedJournalEntry::Displays(parts) => {
                 // The OS's identity of each display, which the session numbers.
@@ -86,7 +86,7 @@ pub(super) fn journal_and_replay(
                     .displays
                     .replace(described)
                     .expect("the headless snapshot advances");
-                reads.push(Read::Displays(read_displays(
+                reads.push(SystemRead::Displays(read_displays(
                     &owner,
                     flui_platform::DisplayId::get,
                 )));
@@ -134,7 +134,7 @@ fn heard(
     mut app: Vec<RecordedJournalEntry>,
     mut ime: Vec<RecordedJournalEntry>,
     states: Vec<flui_platform::WindowState>,
-    reads: Vec<Read>,
+    reads: Vec<SystemRead>,
 ) -> Vec<RecordedJournalEntry> {
     let mut states: Vec<RecordedJournalEntry> = states
         .into_iter()
@@ -175,13 +175,13 @@ fn streams_of(session: &[RecordedJournalEntry]) -> Vec<Stream> {
 /// `reads` as entries, each display numbered by the order in which these reads first saw its
 /// id (the reading platform's id, as the label each read names it by); a failed read is not one
 /// the table makes.
-fn entries_of(reads: Vec<Read>) -> Vec<RecordedJournalEntry> {
+fn entries_of(reads: Vec<SystemRead>) -> Vec<RecordedJournalEntry> {
     let mut seen: Vec<u64> = Vec::new();
     reads
         .into_iter()
         .map(|read| match read {
-            Read::Preferences(Ok(values)) => RecordedJournalEntry::Preferences(values),
-            Read::Displays(Ok(displays)) => RecordedJournalEntry::Displays(
+            SystemRead::Preferences(Ok(values)) => RecordedJournalEntry::Preferences(values),
+            SystemRead::Displays(Ok(displays)) => RecordedJournalEntry::Displays(
                 displays
                     .into_iter()
                     .map(|(label, parts)| {
@@ -194,7 +194,7 @@ fn entries_of(reads: Vec<Read>) -> Vec<RecordedJournalEntry> {
                     })
                     .collect(),
             ),
-            failed @ (Read::Preferences(Err(_)) | Read::Displays(Err(_))) => {
+            failed @ (SystemRead::Preferences(Err(_)) | SystemRead::Displays(Err(_))) => {
                 panic!("a read the session made failed: {failed:?}")
             }
         })

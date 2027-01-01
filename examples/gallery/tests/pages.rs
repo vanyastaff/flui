@@ -12,6 +12,7 @@ use flui::platform::http::HttpCapability;
 use flui::platform::{Unsupported, UnsupportedReason};
 use flui::prelude::*;
 
+use flui::rendering::layout::Mounted;
 use flui::rendering::objects::{RenderErrorBox, RenderTexture};
 use flui::testing::AuditRule;
 use flui::testing::find::{Find, One};
@@ -897,7 +898,7 @@ fn the_gapless_image_stories_switch_their_bytes_at_a_press() {
 fn the_texture_story_registers_and_draws_its_texture() {
     let mut t = at("texture");
     t.expect(&find::text("No texture registry in this window"), gone());
-    assert_eq!(t.frame().render_all::<RenderTexture>().len(), 4);
+    assert_eq!(t.frame().render_all::<Mounted<RenderTexture>>().len(), 4);
     t.finish();
 }
 

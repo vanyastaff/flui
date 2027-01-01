@@ -272,7 +272,8 @@ impl PipelineOwner {
                         .filter_map(|record| record.painted_in),
                 ),
             );
-            let mut composer = FragmentComposer::new(writer, work, keep_chunks);
+            let mut composer =
+                FragmentComposer::new(writer, work, keep_chunks, self.work_track.upgrade());
             self.settle_layer_updates(composer.work, patches);
             let mut in_place = Vec::new();
             let inputs = PaintInputs {

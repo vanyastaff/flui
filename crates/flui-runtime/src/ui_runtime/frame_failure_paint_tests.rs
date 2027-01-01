@@ -49,7 +49,7 @@ impl flui_rendering::traits::RenderBox for PanicsInPaint {
 
 /// What a handler saw of one report.
 #[derive(Debug, PartialEq)]
-enum Seen {
+enum FailureReport {
     Paint {
         render_object: &'static str,
         site: PaintPanicSite,
@@ -62,7 +62,7 @@ enum Seen {
 }
 
 /// A runtime whose pipeline root paints a panic, with a handler that keeps what it sees.
-fn mount(detail: FrameFailureDetail) -> (UiRuntime, Rc<RefCell<Vec<Seen>>>) {
+fn mount(detail: FrameFailureDetail) -> (UiRuntime, Rc<RefCell<Vec<FailureReport>>>) {
     let ui_runtime = UiRuntime::for_test();
     ui_runtime.set_frame_failure_detail(detail);
     ui_runtime
@@ -77,15 +77,15 @@ fn mount(detail: FrameFailureDetail) -> (UiRuntime, Rc<RefCell<Vec<Seen>>>) {
                 site,
                 message,
                 ..
-            } => Seen::Paint {
+            } => FailureReport::Paint {
                 render_object,
                 site: *site,
                 message: message.clone(),
                 disposition: report.disposition,
                 consecutive: report.consecutive_failures,
             },
-            FrameFailureKind::SegmentPanic { phase, .. } => Seen::Segment(*phase),
-            other => Seen::Other(format!("{other:?}")),
+            FrameFailureKind::SegmentPanic { phase, .. } => FailureReport::Segment(*phase),
+            other => FailureReport::Other(format!("{other:?}")),
         });
     })));
     ui_runtime.probe().pipeline().with_mut(|owner| {
@@ -125,7 +125,7 @@ fn a_paint_panic_report_keeps_its_text_under_verbatim_only() {
         );
         assert_eq!(
             *seen.borrow(),
-            [Seen::Paint {
+            [FailureReport::Paint {
                 render_object: "PanicsInPaint",
                 site: PaintPanicSite::Paint,
                 message,
@@ -163,14 +163,14 @@ fn a_paint_panic_is_reported_when_the_frame_unwinds_after_paint() {
     assert_eq!(
         *seen.borrow(),
         [
-            Seen::Paint {
+            FailureReport::Paint {
                 render_object: "PanicsInPaint",
                 site: PaintPanicSite::Paint,
                 message: PanicText::Verbatim(PANIC_TEXT.into()),
                 disposition: FailureDisposition::Contained,
                 consecutive: 0,
             },
-            Seen::Segment(SegmentPhase::Scene),
+            FailureReport::Segment(SegmentPhase::Scene),
         ],
     );
 

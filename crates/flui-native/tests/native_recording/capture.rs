@@ -621,14 +621,14 @@ pub fn a_sink_may_release_or_replace_its_capture_from_inside_a_call() {
 /// What a line sink was handed: each line with its stream, whether it was a setup line, and its
 /// two forms.
 #[derive(Default)]
-struct Seen {
+struct SinkLog {
     wants: Forms,
     lines: Vec<(u32, bool, Option<wire::Line>, Option<wire::Line>)>,
     lost: Vec<u32>,
 }
 
 #[derive(Clone)]
-struct Shared(Arc<CrossThreadMutex<Seen>>);
+struct Shared(Arc<CrossThreadMutex<SinkLog>>);
 
 impl LineSink for Shared {
     fn wants(&self) -> Forms {
@@ -662,9 +662,9 @@ pub fn a_line_capture_sends_each_stream_s_header_then_its_rows_in_the_forms_aske
             },
             Forms::default(),
         ] {
-            let shared = Shared(Arc::new(CrossThreadMutex::new(Seen {
+            let shared = Shared(Arc::new(CrossThreadMutex::new(SinkLog {
                 wants,
-                ..Seen::default()
+                ..SinkLog::default()
             })));
             let capture = capture_lines(original.header.backend, shared.clone());
             original.replay().expect("a registry's recording replays");

@@ -15,7 +15,7 @@ use flui_widgets::SizedBox;
 
 /// What the hooks of one configuration did.
 #[derive(Default)]
-struct Seen {
+struct HookCounts {
     /// The calls of the factory.
     built: Cell<usize>,
     /// The frames a hook was asked for.
@@ -39,7 +39,7 @@ enum Panics {
 /// A hook that draws an empty scene and stays on the thread that built it.
 struct Drawing {
     scene: Rc<Scene>,
-    seen: Rc<Seen>,
+    seen: Rc<HookCounts>,
     panics: Panics,
 }
 
@@ -67,7 +67,7 @@ impl Drop for Drawing {
     }
 }
 
-fn drawing(seen: &Rc<Seen>, panics: Panics) -> AppConfig {
+fn drawing(seen: &Rc<HookCounts>, panics: Panics) -> AppConfig {
     let seen = Rc::clone(seen);
     AppConfig::new().dev_scene(move || {
         count(&seen.built);
@@ -113,7 +113,7 @@ fn quit(run: HeadlessRunHandle) {
 /// their own, once, and destroy it as they end.
 #[test]
 fn each_loop_builds_a_hook_of_its_own_and_destroys_it() {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(HookCounts::default());
     let config = drawing(&seen, Panics::Never);
     assert_eq!(seen.built.get(), 0, "installing a factory builds nothing");
     for loops in 1..=2 {
@@ -132,7 +132,7 @@ fn each_loop_builds_a_hook_of_its_own_and_destroys_it() {
 /// its widgets, and the loop does not call the factory again.
 #[test]
 fn a_factory_that_panics_leaves_the_window_its_widgets() {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(HookCounts::default());
     let run = running(drawing(&seen, Panics::InItsFactory));
     assert!(frames_presented(&run) > 0, "the widget frame is shown");
     assert_eq!((seen.built.get(), seen.asked.get()), (1, 0));
@@ -143,7 +143,7 @@ fn a_factory_that_panics_leaves_the_window_its_widgets() {
 /// asked once: the frame shows the widgets and the run ends as any other.
 #[test]
 fn a_hook_that_panics_is_dropped_and_the_frame_shows_the_widgets() {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(HookCounts::default());
     let run = running(drawing(&seen, Panics::InItsFrameAndItsDrop));
     assert!(frames_presented(&run) > 0, "the widget frame is shown");
     assert_eq!(
@@ -157,7 +157,7 @@ fn a_hook_that_panics_is_dropped_and_the_frame_shows_the_widgets() {
 /// returns as any other.
 #[test]
 fn a_hook_that_panics_as_the_loop_ends_ends_with_it() {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(HookCounts::default());
     let run = running(drawing(&seen, Panics::InItsDrop));
     assert_eq!(seen.destroyed.get(), 0, "kept while the loop runs");
     quit(run);
@@ -168,7 +168,7 @@ fn a_hook_that_panics_as_the_loop_ends_ends_with_it() {
 /// opening it builds no hook of its own.
 #[test]
 fn a_second_window_asks_the_loops_hook() {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(HookCounts::default());
     let opened: Rc<RefCell<Option<OpenWindow>>> = Rc::default();
     let kept = Rc::clone(&opened);
     let run = HeadlessRun::start(

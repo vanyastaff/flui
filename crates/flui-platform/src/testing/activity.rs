@@ -85,12 +85,12 @@ struct Live {
 struct Script {
     tokens: ResultTokenMint,
     live: RefCell<Option<Live>>,
-    taken: RefCell<Vec<Taken>>,
+    taken: RefCell<Vec<LaunchedRequest>>,
     /// Reattachments whose answer is still to come, oldest first.
     waiting: RefCell<Vec<Open>>,
     /// Answers to requests of earlier Activities, oldest first.
     earlier: RefCell<VecDeque<Earlier>>,
-    held: RefCell<Vec<Held>>,
+    held: RefCell<Vec<UnclaimedIntent>>,
     refuse_next: Cell<Option<ResultRefused>>,
     post_refusals: RefCell<VecDeque<MainThreadRefused>>,
     intents_read: Cell<usize>,
@@ -108,7 +108,7 @@ struct Open {
 }
 
 /// One request a provider launched.
-struct Taken {
+struct LaunchedRequest {
     key: RequestKey,
     stage: Stage,
 }
@@ -130,7 +130,7 @@ struct Earlier {
 }
 
 /// An answer's `Intent` nobody took yet.
-struct Held {
+struct UnclaimedIntent {
     capability: CapabilityId,
     token: ResultToken,
     hold: ResultIntentHold,
@@ -378,7 +378,7 @@ impl Script {
         let outcome = outcome.map(|answer| {
             let data = answer.carries_intent.then(|| {
                 let (data, hold) = self.mint().data(open.token, self.let_go());
-                self.held.borrow_mut().push(Held {
+                self.held.borrow_mut().push(UnclaimedIntent {
                     capability: open.capability.clone(),
                     token: open.token,
                     hold,
@@ -516,7 +516,7 @@ impl ActivityBridge for OfferedActivity {
         if too_many {
             settle(open.answer, Err(ResultRefused::TooManyOpen));
         } else {
-            script.taken.borrow_mut().push(Taken {
+            script.taken.borrow_mut().push(LaunchedRequest {
                 key,
                 stage: Stage::Open(open),
             });

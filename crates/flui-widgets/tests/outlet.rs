@@ -141,7 +141,7 @@ fn to_login(router: &RouterHandle<AppRoute>) -> Box<dyn FnOnce()> {
 /// What the pages of the app under test saw when they built, and what the
 /// next build of a shell does.
 #[derive(Default)]
-struct Seen {
+struct PageLog {
     router: RefCell<Option<RouterHandle<AppRoute>>>,
     /// The navigator the outer pages and shells are on.
     outer: RefCell<Option<NavigatorHandle>>,
@@ -161,7 +161,7 @@ struct Seen {
     /// The layout of the next shell build: 0 places its `Outlet`, 1 a
     /// second one after it, 2 the second alone, 3 it under a new parent, 4
     /// two with a `Leaving` on each side of the first, 5 three, each shown
-    /// while `Seen::shown` holds its index, `NO_OUTLET` none,
+    /// while `PageLog::shown` holds its index, `NO_OUTLET` none,
     /// `ADAPTIVE` one under a `LayoutBuilder`.
     shell_layout: Cell<u8>,
     /// Which `Outlet`s of layout 5 are shown, read by a builder of its own
@@ -180,7 +180,7 @@ struct Seen {
     stray_outlet: Cell<bool>,
 }
 
-impl Seen {
+impl PageLog {
     fn router(&self) -> RouterHandle<AppRoute> {
         self.router
             .borrow()
@@ -252,9 +252,9 @@ impl Seen {
     }
 }
 
-/// The `Outlet<SettingsRoute>` a shell places, of the generation `Seen`
+/// The `Outlet<SettingsRoute>` a shell places, of the generation `PageLog`
 /// names when the shell builds.
-fn settings_outlet(seen: &Rc<Seen>) -> Outlet<SettingsRoute> {
+fn settings_outlet(seen: &Rc<PageLog>) -> Outlet<SettingsRoute> {
     let seen = Rc::clone(seen);
     let generation = seen.generation.get();
     Outlet::new(move |page: &SettingsRoute, ctx: &dyn BuildContext| {
@@ -278,8 +278,8 @@ fn settings_outlet(seen: &Rc<Seen>) -> Outlet<SettingsRoute> {
     })
 }
 
-/// The `Outlet` at `index` of layout 5, while [`Seen::shown`] holds it.
-fn one_of_three(seen: &Rc<Seen>, index: usize) -> BoxedView {
+/// The `Outlet` at `index` of layout 5, while [`PageLog::shown`] holds it.
+fn one_of_three(seen: &Rc<PageLog>, index: usize) -> BoxedView {
     let outlet = settings_outlet(seen);
     let shown = Rc::clone(seen);
     Expanded::new(AnimatedBuilder::new(
@@ -298,7 +298,7 @@ fn one_of_three(seen: &Rc<Seen>, index: usize) -> BoxedView {
 /// The page function of the app under test: `Settings` and `Org` shells
 /// place an `Outlet<SettingsRoute>`, and `Other` shells one of the same
 /// type, which is not their child type.
-fn pages(seen: &Rc<Seen>) -> impl Fn(&AppRoute, &dyn BuildContext) -> BoxedView + 'static {
+fn pages(seen: &Rc<PageLog>) -> impl Fn(&AppRoute, &dyn BuildContext) -> BoxedView + 'static {
     let seen = Rc::clone(seen);
     move |route: &AppRoute, ctx: &dyn BuildContext| {
         *seen.router.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
@@ -320,7 +320,7 @@ fn pages(seen: &Rc<Seen>) -> impl Fn(&AppRoute, &dyn BuildContext) -> BoxedView 
             AppRoute::Settings(_) | AppRoute::Other(_) | AppRoute::Org { .. } => {
                 let page = PageHandle::of(ctx).expect("a shell is a page");
                 seen.shells.borrow_mut().push((route.clone(), page));
-                // The shell's layouts, by `Seen::shell_layout`: its `Outlet`;
+                // The shell's layouts, by `PageLog::shell_layout`: its `Outlet`;
                 // a second `Outlet` after it, which waits; the first gone; the
                 // `Outlet` under a new parent.
                 let outlet = || Expanded::new(settings_outlet(&seen)).boxed();
@@ -354,13 +354,13 @@ fn pages(seen: &Rc<Seen>) -> impl Fn(&AppRoute, &dyn BuildContext) -> BoxedView 
 }
 
 /// One of two views around an `Outlet`: the second of them to be disposed
-/// runs `Seen::on_outlet_gone`, so whichever order a subtree leaves in, the
+/// runs `PageLog::on_outlet_gone`, so whichever order a subtree leaves in, the
 /// `Outlet` between them has gone.
 #[derive(Clone, StatefulView)]
 #[view(always_rebuild)]
-struct Leaving(Rc<Seen>);
+struct Leaving(Rc<PageLog>);
 
-struct LeavingState(Rc<Seen>);
+struct LeavingState(Rc<PageLog>);
 
 impl StatefulView for Leaving {
     type State = LeavingState;
@@ -423,13 +423,16 @@ fn settle(t: &mut Tester) {
 
 /// A tester showing a Router opened on `stack`, under a builder that builds
 /// the Router again each time the returned notifier notifies.
-fn open(stack: Vec<AppRoute>) -> (Tester, Rc<Seen>, Rc<ValueNotifier<u32>>) {
+fn open(stack: Vec<AppRoute>) -> (Tester, Rc<PageLog>, Rc<ValueNotifier<u32>>) {
     open_laid_out(stack, 0)
 }
 
 /// [`open`], the shells having the layout `layout` from the first frame.
-fn open_laid_out(stack: Vec<AppRoute>, layout: u8) -> (Tester, Rc<Seen>, Rc<ValueNotifier<u32>>) {
-    let seen = Rc::new(Seen::default());
+fn open_laid_out(
+    stack: Vec<AppRoute>,
+    layout: u8,
+) -> (Tester, Rc<PageLog>, Rc<ValueNotifier<u32>>) {
+    let seen = Rc::new(PageLog::default());
     seen.shell_layout.set(layout);
     let rebuild = Rc::new(ValueNotifier::new(0_u32));
     let app = {
@@ -544,7 +547,7 @@ fn two_runs_with_equal_bottoms_are_two_runs() {
 
 #[test]
 fn a_deep_link_opens_the_shell_and_the_inner_pages_in_one_frame() {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(PageLog::default());
     let router =
         Router::from_location("/settings/privacy", pages(&seen)).expect("a location that parses");
     let window = TestWindow::new(WindowSpec::new(200, 200));
@@ -1470,7 +1473,7 @@ fn fails() {
 
 /// Go from Privacy to a note while a popup above Privacy panics as it is
 /// dismissed: the entries have moved and the `Outlet`'s pages have not.
-fn go_cut_short(seen: &Rc<Seen>, t: &mut Tester) {
+fn go_cut_short(seen: &Rc<PageLog>, t: &mut Tester) {
     drop(
         seen.inner()
             .push(PopupRoute::<()>::new(|_ctx, _animation, _secondary| {
@@ -1810,7 +1813,7 @@ fn a_second_outlet_for_one_run_shows_nothing() {
 
 #[test]
 fn an_outlet_under_no_shell_shows_nothing() {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(PageLog::default());
     seen.stray_outlet.set(true);
     let router = Router::new(AppRoute::Home, pages(&seen));
     let (t, log) = log_capture::capture(|| {

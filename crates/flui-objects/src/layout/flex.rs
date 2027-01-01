@@ -351,7 +351,9 @@ impl RenderFlex {
         }
         length += self.spacing * count.saturating_sub(1) as f64 + unit * factors as f64;
 
-        if let Limit::At(most) = limit {
+        if factors > 0
+            && let Limit::At(most) = limit
+        {
             let free = (most - length).max(0.0);
             let mut shared = 0.0;
             for (seat, line) in &mut seats {

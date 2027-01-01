@@ -13,7 +13,7 @@ use flui_testing::scenario::{Headless, Target, Tester};
 
 /// One `RenderParagraph` of the window, as it was laid out and painted last.
 #[derive(Clone, Debug)]
-pub struct Shown {
+pub struct ParagraphSnapshot {
     /// The plain text the paragraph shows.
     pub text: String,
     /// The bytes of [`text`](Self::text) that paint highlighted.
@@ -26,7 +26,7 @@ pub struct Shown {
     pub rect: Rect<f64>,
 }
 
-impl Shown {
+impl ParagraphSnapshot {
     /// The window point `fraction` of the way across the paragraph, at its vertical middle.
     pub fn at(&self, fraction: f64) -> LogicalPoint {
         LogicalPoint::new(
@@ -45,7 +45,7 @@ impl Shown {
 }
 
 /// Every paragraph of the window, in tree order.
-pub fn paragraphs<S>(t: &mut Tester<Headless<S>>) -> Vec<Shown>
+pub fn paragraphs<S>(t: &mut Tester<Headless<S>>) -> Vec<ParagraphSnapshot>
 where
     Headless<S>: Target,
 {
@@ -64,7 +64,7 @@ where
         })
         .into_iter()
         .map(
-            |(geometry, (text, selection, selection_color, text_direction))| Shown {
+            |(geometry, (text, selection, selection_color, text_direction))| ParagraphSnapshot {
                 text,
                 selection,
                 selection_color,
@@ -74,7 +74,7 @@ where
                     .expect("a paragraph of the frame is laid out and placed"),
             },
         )
-        .collect::<Vec<Shown>>()
+        .collect::<Vec<ParagraphSnapshot>>()
 }
 
 /// The paragraph whose text contains `words`.
@@ -82,7 +82,7 @@ where
 /// # Panics
 ///
 /// When no paragraph, or more than one, shows `words`.
-pub fn paragraph_with<S>(t: &mut Tester<Headless<S>>, words: &str) -> Shown
+pub fn paragraph_with<S>(t: &mut Tester<Headless<S>>, words: &str) -> ParagraphSnapshot
 where
     Headless<S>: Target,
 {

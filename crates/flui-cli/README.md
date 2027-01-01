@@ -1539,6 +1539,7 @@ id = "com.example.my_app"
 icon = "assets/icon.png"   # optional: a 1024x1024 opaque PNG; iOS, Android, web and Linux builds carry it
 languages = ["en-US", "ar"] # optional: the languages it speaks, the one to fall back to first
 orientation = "portrait"   # optional: or "landscape"; a phone's way up, an iPad turns all the same
+launch_color = "#0b1220"   # optional: the colour until the first frame; or { light = "#faf7f2", dark = "#0b1220" }
 
 [build]
 target_platforms = ["macos", "ios", "web"]

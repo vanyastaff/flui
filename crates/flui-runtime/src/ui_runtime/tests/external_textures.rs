@@ -238,7 +238,7 @@ fn mounted(placement: Placement) -> Fixture {
 /// What a sink saw of one publication: the version it names, its scene
 /// damage, and the texture frames it took from the registry with it.
 #[derive(Debug, Clone, PartialEq)]
-struct Seen {
+struct PublicationRecord {
     version: flui_layer::SceneVersionId,
     damage: DamageRegion,
     frames: Vec<(TextureId, u8)>,
@@ -249,7 +249,7 @@ struct Seen {
 /// a frame it does not present leaves them in the registry.
 fn taking_sink(
     fixture: &Fixture,
-    seen: &Rc<RefCell<Vec<Seen>>>,
+    seen: &Rc<RefCell<Vec<PublicationRecord>>>,
     mut verdict: impl FnMut(u32) -> crate::sink::SubmitVerdict + Send + 'static,
 ) -> ScriptedSink {
     let registry = fixture
@@ -269,7 +269,7 @@ fn taking_sink(
         } else {
             Vec::new()
         };
-        seen.borrow_mut().push(Seen {
+        seen.borrow_mut().push(PublicationRecord {
             version: publication.scene.id(),
             damage: publication.damage,
             frames,
@@ -329,7 +329,7 @@ fn a_fed_frame_republishes_the_held_version() {
     assert_eq!(seen.len(), 2, "the texture frame is published once");
     assert_eq!(
         seen[1],
-        Seen {
+        PublicationRecord {
             version: seen[0].version,
             damage: DamageRegion::Unchanged,
             frames: vec![(texture_id(&fixture), 9)],
@@ -397,7 +397,7 @@ fn a_frame_fed_during_a_submit_is_still_owed() {
                 .iter()
                 .map(|(id, image)| (*id, first_byte(image)))
                 .collect();
-            seen.borrow_mut().push(Seen {
+            seen.borrow_mut().push(PublicationRecord {
                 version: publication.scene.id(),
                 damage: publication.damage,
                 frames,

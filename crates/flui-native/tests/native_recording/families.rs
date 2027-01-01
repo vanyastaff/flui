@@ -160,7 +160,7 @@ impl ReplayTarget for WindowTarget {
 /// display by its label within the recording and its fields, a failure by
 /// the kind of error it was.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Read {
+pub(crate) enum SystemRead {
     /// A read of the system preferences.
     Preferences(Result<Box<SystemPreferences>, ReadFailure>),
     /// A read of the displays.
@@ -224,7 +224,7 @@ pub(crate) struct PlatformTarget<'a> {
     sources: Sources,
     owner: &'a OwnerPlatform,
     labels: &'a Labels,
-    pub(crate) reads: Vec<Read>,
+    pub(crate) reads: Vec<SystemRead>,
 }
 
 impl<'a> PlatformTarget<'a> {
@@ -253,7 +253,7 @@ impl ReplayTarget for PlatformTarget<'_> {
             _ => return Err(UnsupportedRow),
         }
         self.reads
-            .push(Read::Preferences(read_preferences(self.owner)));
+            .push(SystemRead::Preferences(read_preferences(self.owner)));
         Ok(())
     }
 
@@ -282,7 +282,7 @@ impl ReplayTarget for PlatformTarget<'_> {
         }
         let labels = self.labels;
         self.reads
-            .push(Read::Displays(read_displays(self.owner, |id| {
+            .push(SystemRead::Displays(read_displays(self.owner, |id| {
                 labels.label(id)
             })));
         Ok(())
@@ -359,28 +359,28 @@ pub(crate) fn read_displays(
 }
 
 /// What each read row of `recording` says the read returned.
-fn recorded_reads(recording: &NativeRecording) -> Vec<Read> {
+fn recorded_reads(recording: &NativeRecording) -> Vec<SystemRead> {
     recording
         .rows
         .iter()
         .filter_map(|row| match row {
             Row::Preferences(PreferenceRead::Observed(values)) => {
-                Some(Read::Preferences(Ok(values.clone())))
+                Some(SystemRead::Preferences(Ok(values.clone())))
             }
             Row::Preferences(PreferenceRead::Failed(failure)) => {
-                Some(Read::Preferences(Err(failure.clone())))
+                Some(SystemRead::Preferences(Err(failure.clone())))
             }
             Row::Displays {
                 read: DisplayRead::Observed { displays, .. },
                 ..
-            } => Some(Read::Displays(Ok(displays
+            } => Some(SystemRead::Displays(Ok(displays
                 .iter()
                 .map(|display| (display.label, display.parts.clone()))
                 .collect()))),
             Row::Displays {
                 read: DisplayRead::Failed(failure),
                 ..
-            } => Some(Read::Displays(Err(failure.clone()))),
+            } => Some(SystemRead::Displays(Err(failure.clone()))),
             _ => None,
         })
         .collect()
@@ -1082,7 +1082,7 @@ fn platform_recordings_replay_on_the_headless_host() {
     let expected = recorded_reads(&recording);
     assert_eq!(expected.len(), 6, "every row is a read");
     assert_eq!(target.reads, expected);
-    let Read::Preferences(Ok(full)) = &target.reads[0] else {
+    let SystemRead::Preferences(Ok(full)) = &target.reads[0] else {
         panic!("the first read observed the preferences");
     };
     assert_eq!(full.text_scale(), Some(1.25));
@@ -1121,12 +1121,12 @@ fn platform_recordings_replay_on_the_headless_host() {
     );
     assert_eq!(
         target.reads[1],
-        Read::Preferences(Err(ReadFailure {
+        SystemRead::Preferences(Err(ReadFailure {
             kind: FailureKind::Preferences,
             message: Some("the settings portal did not answer".to_owned()),
         }))
     );
-    let Read::Displays(Ok(displays)) = &target.reads[3] else {
+    let SystemRead::Displays(Ok(displays)) = &target.reads[3] else {
         panic!("the first display read observed the displays");
     };
     let built_in = &displays[0].1;
@@ -1141,10 +1141,10 @@ fn platform_recordings_replay_on_the_headless_host() {
         Err(CapabilityAbsence::NOT_YET_ON_THIS_HOST)
     );
     assert!(
-        matches!(&target.reads[4], Read::Displays(Err(failure)) if failure.kind == FailureKind::Displays),
+        matches!(&target.reads[4], SystemRead::Displays(Err(failure)) if failure.kind == FailureKind::Displays),
         "the failed display read fails as a display source does"
     );
-    let Read::Displays(Ok(displays)) = &target.reads[5] else {
+    let SystemRead::Displays(Ok(displays)) = &target.reads[5] else {
         panic!("the last display read observed the displays");
     };
     assert_eq!(
@@ -1947,7 +1947,7 @@ struct Captured {
     /// The keys and input method events the window delivered, in order.
     window_inputs: Vec<Delivered>,
     /// What the application read of the system.
-    reads: Vec<Read>,
+    reads: Vec<SystemRead>,
     /// What the window published, its first snapshot included.
     states: Vec<WindowState>,
     /// The session's recordings.
@@ -2000,8 +2000,8 @@ fn captured_session(privacy: flui_native::journal::recorder::Privacy) -> Capture
     ] {
         window.inject_event(input);
     }
-    let preferences = || Read::Preferences(read_preferences(&owner));
-    let displays = || Read::Displays(read_displays(&owner, DisplayId::get));
+    let preferences = || SystemRead::Preferences(read_preferences(&owner));
+    let displays = || SystemRead::Displays(read_displays(&owner, DisplayId::get));
     let mut reads = vec![preferences(), displays()];
     sources.preferences.set(
         SystemPreferences::default()

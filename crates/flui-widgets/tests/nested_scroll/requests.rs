@@ -16,7 +16,7 @@ use flui_widgets::{
 
 use flui_testing::scenario::Tester;
 
-use super::{DEVICES, Keys, Probe, Seen, at, framed, list, panic_content, seq, show};
+use super::{DEVICES, Keys, Probe, ScrollEvent, at, framed, list, panic_content, seq, show};
 
 /// A list under `probe`.
 pub(super) fn list_under(probe: &Rc<Probe>, controller: &ScrollController) -> BoxedView {
@@ -53,14 +53,14 @@ enum Callout {
 }
 
 impl Callout {
-    fn heard(self, seen: &Seen) -> bool {
+    fn heard(self, seen: &ScrollEvent) -> bool {
         match (self, seen) {
-            (Self::Pre, Seen::Pre(step)) | (Self::Post, Seen::Post(step)) => {
+            (Self::Pre, ScrollEvent::Pre(step)) | (Self::Post, ScrollEvent::Post(step)) => {
                 step.cause == ScrollCause::UserInput
             }
-            (Self::Released, Seen::Released(_))
-            | (Self::PostFling, Seen::Fling(_))
-            | (Self::Ended, Seen::Ended(..)) => true,
+            (Self::Released, ScrollEvent::Released(_))
+            | (Self::PostFling, ScrollEvent::Fling(_))
+            | (Self::Ended, ScrollEvent::Ended(..)) => true,
             _ => false,
         }
     }
@@ -136,7 +136,7 @@ pub(crate) fn a_jump_from_a_participant_lands_when_the_pass_returns() {
             );
             let started = seen
                 .iter()
-                .position(|seen| *seen == Seen::Started(jumps[0]))
+                .position(|seen| *seen == ScrollEvent::Started(jumps[0]))
                 .expect("the jump's sequence started");
             assert!(
                 started > asked,
@@ -228,7 +228,7 @@ pub(crate) fn requests_made_in_one_pass_keep_the_latest() {
             // The nearer participant hears the release first and asks; the
             // farther one hears it after.
             near.set_observe(move |seen| {
-                if !matches!(seen, Seen::Released(_)) || !trigger.replace(false) {
+                if !matches!(seen, ScrollEvent::Released(_)) || !trigger.replace(false) {
                     return;
                 }
                 let animate = || {
@@ -271,11 +271,11 @@ pub(crate) fn requests_made_in_one_pass_keep_the_latest() {
             let seen = probe.seen();
             let released = seen
                 .iter()
-                .position(|seen| matches!(seen, Seen::Released(_)))
+                .position(|seen| matches!(seen, ScrollEvent::Released(_)))
                 .expect("the farther participant heard the release");
             let started = seen
                 .iter()
-                .position(|seen| *seen == Seen::Started(jumps[0]))
+                .position(|seen| *seen == ScrollEvent::Started(jumps[0]))
                 .expect("the request's sequence started");
             assert!(
                 released < started,
@@ -314,7 +314,7 @@ pub(crate) fn a_landing_jump_preempts_the_run_and_keeps_live_input() {
         let armed = Rc::new(Cell::new(true));
         let (trigger, reentrant) = (Rc::clone(&armed), controller.clone());
         probe.set_observe(move |seen| {
-            if let Seen::Pre(step) = seen
+            if let ScrollEvent::Pre(step) = seen
                 && step.cause == ScrollCause::SideEffect
                 && trigger.replace(false)
             {
@@ -335,11 +335,11 @@ pub(crate) fn a_landing_jump_preempts_the_run_and_keeps_live_input() {
         let seen = probe.seen();
         let preempted = seen
             .iter()
-            .position(|seen| *seen == Seen::Ended(flung, ScrollEndReason::Preempted))
+            .position(|seen| *seen == ScrollEvent::Ended(flung, ScrollEndReason::Preempted))
             .unwrap_or_else(|| panic!("{device:?}: the fling ends preempted: {seen:?}"));
         let started = seen
             .iter()
-            .position(|seen| *seen == Seen::Started(jumps[0]))
+            .position(|seen| *seen == ScrollEvent::Started(jumps[0]))
             .expect("the jump's sequence started");
         assert!(
             preempted < started,
@@ -355,7 +355,7 @@ pub(crate) fn a_landing_jump_preempts_the_run_and_keeps_live_input() {
         let armed = Rc::new(Cell::new(true));
         let (trigger, reentrant) = (Rc::clone(&armed), controller.clone());
         probe.set_observe(move |seen| {
-            if let Seen::Pre(step) = seen
+            if let ScrollEvent::Pre(step) = seen
                 && step.cause == ScrollCause::UserInput
                 && trigger.replace(false)
             {
@@ -392,7 +392,7 @@ pub(crate) fn a_landing_jump_preempts_the_run_and_keeps_live_input() {
     let armed = Rc::new(Cell::new(true));
     let (trigger, reentrant) = (Rc::clone(&armed), controller.clone());
     probe.set_observe(move |seen| {
-        if let Seen::Pre(step) = seen
+        if let ScrollEvent::Pre(step) = seen
             && step.device == ScrollDevice::Keyboard
             && trigger.replace(false)
         {

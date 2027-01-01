@@ -58,11 +58,11 @@ pub(crate) fn read_inherited(
         None => read(provided.value),
         Some(asked) => {
             /// Records what the read asked for when it returns or unwinds.
-            struct Asked<'a, F: Fn(crate::view::FieldSet)> {
+            struct FieldRecorder<'a, F: Fn(crate::view::FieldSet)> {
                 asked: &'a std::cell::Cell<crate::view::FieldSet>,
                 record: F,
             }
-            impl<F: Fn(crate::view::FieldSet)> Drop for Asked<'_, F> {
+            impl<F: Fn(crate::view::FieldSet)> Drop for FieldRecorder<'_, F> {
                 fn drop(&mut self) {
                     let asked = self.asked.get();
                     if !asked.is_empty() {
@@ -70,7 +70,7 @@ pub(crate) fn read_inherited(
                     }
                 }
             }
-            let _asked = Asked { asked, record };
+            let _asked = FieldRecorder { asked, record };
             read(provided.value);
         }
     }

@@ -813,8 +813,10 @@ pub struct BoundaryContent {
     layers: Layers,
     /// What the layers put into the indexes, `None` where they put nothing.
     lists: Option<Arc<LayerLists>>,
-    /// The blocks of each family of the stream an effect is a child in.
-    blocks: Blocks,
+    /// The blocks of each family of the stream an effect is a child in,
+    /// `None` where there are none; shared across updates that change no
+    /// effect's drawn scope.
+    blocks: Option<Arc<Blocks>>,
 }
 
 impl BoundaryContent {
@@ -830,7 +832,7 @@ impl BoundaryContent {
             redrawn: Vec::new(),
             layers,
             lists: None,
-            blocks: Blocks::default(),
+            blocks: None,
         };
         content.read_layers();
         content
@@ -841,11 +843,29 @@ impl BoundaryContent {
     fn read_layers(&mut self) {
         read_draws(&self.stream, &mut self.layers);
         self.lists = LayerLists::of(self.lists.take(), &self.stream.effects, &self.layers);
-        self.blocks.refill(
-            &self.stream.families,
-            true,
-            drawn_by(&self.stream, &self.layers),
-        );
+        if self.stream.families.blocks(true) == 0 {
+            self.blocks = None;
+            return;
+        }
+        let mut blocks = self
+            .blocks
+            .take()
+            .filter(|blocks| Arc::strong_count(blocks) == 1)
+            .unwrap_or_else(|| Arc::new(Blocks::default()));
+        Arc::get_mut(&mut blocks)
+            .expect("BUG: blocks just filtered or created are held alone")
+            .refill(
+                &self.stream.families,
+                true,
+                drawn_by(&self.stream, &self.layers),
+            );
+        self.blocks = Some(blocks);
+    }
+
+    /// The blocks of each family an effect is a child in.
+    fn blocks(&self) -> &Blocks {
+        const EMPTY: &Blocks = &Blocks::EMPTY;
+        self.blocks.as_deref().unwrap_or(EMPTY)
     }
 
     /// What the layers put into the indexes.
@@ -940,7 +960,7 @@ impl BoundaryContent {
     pub(crate) fn siblings(&self, parent: Option<EntryIndex>) -> Option<Siblings<'_>> {
         self.stream
             .families
-            .of(parent, &self.stream.blocks, &self.blocks)
+            .of(parent, &self.stream.blocks, self.blocks())
     }
 
     /// Whether every entry is a chunk: it has no effect and holds no child boundary.
@@ -1170,7 +1190,7 @@ impl BoundaryContent {
             target.stream = Arc::clone(&self.stream);
             target.redrawn = redrawn;
             target.lists.clone_from(&self.lists);
-            target.blocks.copy_from(&self.blocks);
+            target.blocks.clone_from(&self.blocks);
             return Ok(());
         }
         let drawn = ContentEntries::new(&self.stream.entries, &redrawn);
@@ -1197,19 +1217,26 @@ impl BoundaryContent {
         let Self {
             stream,
             layers,
-            blocks,
+            blocks: target_blocks,
             ..
         } = self;
         let (stream, families) = (&**stream, &stream.families);
-        blocks.copy_from(&base.blocks);
-        let mut stale_blocks = Marks::over(blocks.len());
+        let base_blocks = base.blocks();
+        let mut stale_blocks = Marks::over(base_blocks.len());
+        let mut owned: Option<Arc<Blocks>> = None;
+        let mut spare = target_blocks
+            .take()
+            .filter(|blocks| Arc::strong_count(blocks) == 1);
         // An effect stands after the one around it: backwards, each is read once
         // every effect under it is, and marks the one around it.
         while let Some(at) = stale.take_last() {
             let scope = stream.effects[at];
             let under = Some(scope.entry);
-            blocks.refresh(families, under, &mut stale_blocks, drawn_by(stream, layers));
-            let draws = inside(stream, layers, blocks, at)
+            if let Some(owned_blocks) = owned.as_mut().and_then(Arc::get_mut) {
+                owned_blocks.refresh(families, under, &mut stale_blocks, drawn_by(stream, layers));
+            }
+            let current_blocks = owned.as_deref().unwrap_or(base_blocks);
+            let draws = inside(stream, layers, current_blocks, at)
                 .and_then(|inside| inside.out_of(layers.layer(at)));
             if draws == base.layers.draws(at) {
                 continue;
@@ -1218,13 +1245,27 @@ impl BoundaryContent {
             let around = scope.outer();
             let parent = around.map(|outer| stream.effects[outer].entry);
             if let Some(block) = families.finest_block(parent, scope.entry.get()) {
+                if owned.is_none() {
+                    let mut copy = spare.take().unwrap_or_else(|| Arc::new(Blocks::default()));
+                    Arc::get_mut(&mut copy)
+                        .expect("BUG: spare or fresh blocks are held alone")
+                        .copy_from(base_blocks);
+                    owned = Some(copy);
+                }
                 stale_blocks.mark(block);
             }
             if let Some(outer) = around {
                 stale.mark(outer);
             }
         }
-        blocks.refresh(families, None, &mut stale_blocks, drawn_by(stream, layers));
+        if let Some(mut owned_blocks) = owned {
+            Arc::get_mut(&mut owned_blocks)
+                .expect("BUG: owned blocks are held alone")
+                .refresh(families, None, &mut stale_blocks, drawn_by(stream, layers));
+            *target_blocks = Some(owned_blocks);
+        } else {
+            target_blocks.clone_from(&base.blocks);
+        }
     }
 
     /// The positions, among the effects, of those whose layer is another in
@@ -1280,10 +1321,10 @@ impl BoundaryContent {
     /// content alone cannot say, or only by reading every child of the boundary.
     pub(crate) fn drawn_inside(&self, position: Option<usize>) -> Option<Scope> {
         match position {
-            Some(at) => inside(&self.stream, &self.layers, &self.blocks, at),
+            Some(at) => inside(&self.stream, &self.layers, self.blocks(), at),
             None if !self.stream.slot_entries.is_empty() => None,
             None if !self.stream.top.holds_effect => Some(self.stream.top.chunks),
-            None => self.stream.families.whole(None, &self.blocks),
+            None => self.stream.families.whole(None, self.blocks()),
         }
     }
 
@@ -1314,7 +1355,12 @@ impl BoundaryContent {
     /// over them, would ask the heap for more.
     pub(crate) fn room_beyond(&self, other: &Self) -> Option<usize> {
         let layers = self.layers.room_beyond(&other.layers)?;
-        Some(layers + self.blocks.room().checked_sub(other.blocks.len())?)
+        let room = self
+            .blocks
+            .as_ref()
+            .filter(|blocks| Arc::strong_count(blocks) == 1)
+            .map_or(0, |blocks| blocks.room());
+        Some(layers + room.checked_sub(other.blocks().len())?)
     }
 
     /// The elements the content's stream holds room for on the heap, summed
@@ -1332,7 +1378,7 @@ impl BoundaryContent {
             redrawn: Vec::new(),
             layers: self.layers.blank(),
             lists: None,
-            blocks: Blocks::default(),
+            blocks: None,
         }
     }
 
@@ -1385,7 +1431,10 @@ impl BoundaryContent {
             Some(stream) if stream.room() <= KEPT_STREAM_ROOM => stream.clear(),
             _ => self.stream = Arc::clone(&empty.stream),
         }
-        let mut blocks = std::mem::take(&mut self.blocks);
+        let mut blocks = self
+            .blocks
+            .take()
+            .filter(|blocks| Arc::strong_count(blocks) == 1);
         let mut lists = (self.lists.take()).filter(|lists| Arc::strong_count(lists) == 1);
         let listed = lists.as_ref().map_or(0, |lists| lists.room());
         if self.layers.room_once_clear() + listed <= KEPT_LAYER_ROOM {
@@ -1397,8 +1446,10 @@ impl BoundaryContent {
         } else {
             self.layers = Layers::default();
         }
-        if blocks.room() <= KEPT_BLOCK_ROOM {
-            blocks.clear();
+        if let Some(held) = blocks.as_mut().and_then(Arc::get_mut)
+            && held.room() <= KEPT_BLOCK_ROOM
+        {
+            held.clear();
             self.blocks = blocks;
         }
     }
@@ -1413,7 +1464,10 @@ impl BoundaryContent {
     /// composited-layer update would otherwise allocate.
     pub(crate) fn holds_room(&self) -> bool {
         self.layer_room() > 0
-            || self.blocks.room() > 0
+            || self
+                .blocks
+                .as_ref()
+                .is_some_and(|blocks| Arc::strong_count(blocks) == 1 && blocks.room() > 0)
             || self.redrawn.capacity() > 0
             || self.holds_stream()
     }
@@ -1453,6 +1507,16 @@ impl Default for BoundaryContent {
     }
 }
 
+/// Whether `layer` is an opacity group that shows none of its children.
+fn is_faded_out_layer(layer: &Layer) -> bool {
+    if let Layer::Opacity(opacity) = layer
+        && opacity.composite().shown_alpha() == 0.0
+    {
+        return true;
+    }
+    false
+}
+
 /// An entry payload dropped by [`ContentBuilder::truncate_handing`].
 pub(crate) enum Truncated {
     Chunk(Arc<Chunk>),
@@ -1475,6 +1539,8 @@ pub struct ContentMark {
 pub struct ContentBuilder {
     entries: Entries,
     layers: Layers,
+    /// Ascending entry index of each faded-out opacity effect in `entries`.
+    faded_effects: SmallVec<[EntryIndex; 4]>,
     open: SmallVec<[EntryIndex; 8]>,
     /// The emptied content [`Self::finish_shared`] writes into, when the
     /// builder was started over one.
@@ -1494,6 +1560,7 @@ impl ContentBuilder {
         Self {
             entries,
             layers,
+            faded_effects: SmallVec::new(),
             open: SmallVec::new(),
             spare: Some(spare),
         }
@@ -1506,12 +1573,16 @@ impl ContentBuilder {
         owner: RenderId,
         ordinal: u32,
     ) -> EntryIndex {
+        let effect = effect.into();
         let index = self.push(|parent| Entry::Effect {
             owner,
             ordinal,
             parent,
         });
-        self.layers.push(effect.into());
+        if is_faded_out_layer(effect.as_layer()) {
+            self.faded_effects.push(index);
+        }
+        self.layers.push(effect);
         self.open.push(index);
         index
     }
@@ -1535,16 +1606,12 @@ impl ContentBuilder {
     /// mode that shows no colour of its source ([`GroupComposite::shown_alpha`](crate::GroupComposite::shown_alpha)).
     #[must_use]
     pub fn is_faded_out(&self, at: EntryIndex) -> bool {
-        let is_effect = |entry: &&Entry| matches!(entry, Entry::Effect { .. });
+        if self.faded_effects.is_empty() {
+            return false;
+        }
         let mut around = self.entries.get(at.get()).and_then(Entry::parent);
         while let Some(effect) = around {
-            let layer = self.entries[..effect.get()]
-                .iter()
-                .filter(is_effect)
-                .count();
-            if let Layer::Opacity(opacity) = self.layers.layer(layer)
-                && opacity.composite().shown_alpha() == 0.0
-            {
+            if self.faded_effects.binary_search(&effect).is_ok() {
                 return true;
             }
             around = self.entries[effect.get()].parent();
@@ -1579,6 +1646,9 @@ impl ContentBuilder {
             kept += 1;
         }
         self.entries.truncate(kept);
+        for effect in &mut self.faded_effects {
+            *effect = moved(*effect);
+        }
         for open in &mut self.open {
             *open = moved(*open);
         }
@@ -1629,7 +1699,11 @@ impl ContentBuilder {
                     ordinal,
                     parent,
                 } => {
-                    self.layers.push(from.layers.effect(effect).clone());
+                    let layer = from.layers.effect(effect);
+                    if is_faded_out_layer(layer.as_layer()) {
+                        self.faded_effects.push(EntryIndex::at(self.entries.len()));
+                    }
+                    self.layers.push(layer.clone());
                     effect += 1;
                     Entry::Effect {
                         owner: *owner,
@@ -1780,6 +1854,10 @@ impl ContentBuilder {
                 dropped(Truncated::Chunk(chunk));
             }
         }
+        let keep = self
+            .faded_effects
+            .partition_point(|entry| entry.get() < mark.entries);
+        self.faded_effects.truncate(keep);
         self.layers.truncate_handing(mark.layers, |effect| {
             dropped(Truncated::Effect(effect));
         });

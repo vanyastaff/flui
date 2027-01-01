@@ -39,7 +39,7 @@ enum Do {
 }
 
 #[derive(Default)]
-struct Heard {
+struct WatcherState {
     /// The connections whose icon was registered, in order.
     items: CrossThreadMutex<Vec<String>>,
     has_panel: AtomicBool,
@@ -53,7 +53,7 @@ struct Heard {
     panel_comes_when_asked: AtomicBool,
 }
 
-struct Watcher(Arc<Heard>);
+struct Watcher(Arc<WatcherState>);
 
 #[zbus::interface(name = "org.kde.StatusNotifierWatcher")]
 impl Watcher {
@@ -129,12 +129,12 @@ async fn get(
 /// A desktop's watcher and its panel, on one connection.
 struct Desktop {
     connection: zbus::Connection,
-    heard: Arc<Heard>,
+    heard: Arc<WatcherState>,
 }
 
 impl Desktop {
     fn start(bus: &PrivateBus, has_panel: bool, looks_first: bool) -> Self {
-        let heard = Arc::new(Heard::default());
+        let heard = Arc::new(WatcherState::default());
         heard.has_panel.store(has_panel, Ordering::Relaxed);
         heard.looks_first.store(looks_first, Ordering::Relaxed);
         let connection = zruntime::block_on(async {

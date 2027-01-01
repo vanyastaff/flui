@@ -20,7 +20,7 @@ use flui_view::{
 
 /// What a [`Guarded`] view saw of its presentation's close.
 #[derive(Clone, Default)]
-struct Seen {
+struct CloseProbe {
     /// The guard the view acquired.
     guard: Rc<RefCell<Option<CloseGuard>>>,
     /// The holds the view took, kept beyond the view's own life.
@@ -36,7 +36,7 @@ struct Seen {
 #[derive(Clone)]
 struct Guarded {
     hold: bool,
-    seen: Seen,
+    seen: CloseProbe,
 }
 
 struct GuardedState {
@@ -137,11 +137,11 @@ fn two_held_windows() -> (
     HeadlessHost,
     flui_testing::host::HeadlessWindowId,
     flui_testing::host::HeadlessWindowId,
-    Seen,
-    Seen,
+    CloseProbe,
+    CloseProbe,
 ) {
     let mut host = HeadlessHost::new(HeadlessWindow::new(10, 10));
-    let (failing, other) = (Seen::default(), Seen::default());
+    let (failing, other) = (CloseProbe::default(), CloseProbe::default());
     let first = host.open_window(HeadlessWindow::new(10, 10));
     let second = host.open_window(HeadlessWindow::new(10, 10));
     host.attach_to(
@@ -172,7 +172,7 @@ fn two_held_windows() -> (
 /// finds the same recorded close.
 #[test]
 fn a_guard_survives_a_root_remount() {
-    let first = Seen::default();
+    let first = CloseProbe::default();
     let mut t = Tester::mount_unobserved(
         Guarded {
             hold: true,
@@ -181,7 +181,7 @@ fn a_guard_survives_a_root_remount() {
         WindowSpec::new(10, 10),
     );
     t.replace_root(flui_widgets::SizedBox::new(10.0, 10.0));
-    let second = Seen::default();
+    let second = CloseProbe::default();
     t.replace_root(Guarded {
         hold: false,
         seen: second.clone(),
@@ -267,7 +267,7 @@ fn a_session_end_follows_the_platform_the_window_names() {
         (TargetPlatform::iOS, false),
     ] {
         let mut host = HeadlessHost::new(HeadlessWindow::new(10, 10).with_platform(platform));
-        let seen = Seen::default();
+        let seen = CloseProbe::default();
         host.attach(&Guarded {
             hold: true,
             seen: seen.clone(),
@@ -311,7 +311,7 @@ fn a_window_playing_the_browser_ends_its_session_as_a_page() {
             window = window.in_browser();
         }
         let mut host = HeadlessHost::new(window);
-        let seen = Seen::default();
+        let seen = CloseProbe::default();
         host.attach(&Guarded {
             hold: true,
             seen: seen.clone(),
@@ -363,7 +363,7 @@ fn a_window_playing_the_browser_ends_its_session_as_a_page() {
 
     // The browser's end on its own: an open window, not closed by a close.
     let mut host = HeadlessHost::new(HeadlessWindow::new(10, 10).in_browser());
-    let seen = Seen::default();
+    let seen = CloseProbe::default();
     host.attach(&Guarded {
         hold: true,
         seen: seen.clone(),
@@ -479,7 +479,7 @@ fn a_session_end_spends_the_budget_on_the_hosts_clock() {
     ] {
         let mut host =
             HeadlessHost::new(HeadlessWindow::new(10, 10).with_platform(TargetPlatform::Windows));
-        let seen = Seen::default();
+        let seen = CloseProbe::default();
         let clock = host.clock().clone();
         host.attach(&flui_widgets::Column::new((
             Guarded {

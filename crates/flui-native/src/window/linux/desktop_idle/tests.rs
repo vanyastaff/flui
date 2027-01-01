@@ -30,9 +30,9 @@ const APPLICATION: &str = "dev.flui.film";
 
 /// What the stand-ins were asked, in order.
 #[derive(Debug, Clone, Default)]
-struct Heard(Arc<CrossThreadMutex<Vec<String>>>);
+struct BusCallLog(Arc<CrossThreadMutex<Vec<String>>>);
 
-impl Heard {
+impl BusCallLog {
     fn say(&self, said: String) {
         self.0.lock().push(said);
     }
@@ -53,7 +53,7 @@ impl Heard {
 
 /// A portal whose requests all end with `answer`.
 struct Portal {
-    heard: Heard,
+    heard: BusCallLog,
     answer: u32,
 }
 
@@ -89,7 +89,7 @@ impl Portal {
     }
 }
 
-struct PortalRequest(Heard);
+struct PortalRequest(BusCallLog);
 
 #[interface(name = "org.freedesktop.portal.Request")]
 impl PortalRequest {
@@ -100,7 +100,7 @@ impl PortalRequest {
 
 /// A screen saver that takes `thinks` to answer.
 struct ScreenSaver {
-    heard: Heard,
+    heard: BusCallLog,
     thinks: Duration,
     /// The test's runtime, which times it.
     clock: tokio::runtime::Handle,
@@ -127,12 +127,12 @@ impl ScreenSaver {
 }
 
 /// A bus and a window's request on it, which `drop` of the sender withdraws.
-struct Asked {
+struct IdleRequest {
     until_dropped: oneshot::Sender<std::convert::Infallible>,
     kept: tokio::task::JoinHandle<zbus::Result<()>>,
 }
 
-fn ask(bus: &PrivateBus) -> Asked {
+fn ask(bus: &PrivateBus) -> IdleRequest {
     let (until_dropped, dropped) = oneshot::channel();
     let address = bus.address().to_owned();
     let kept = tokio::spawn(async move {
@@ -144,17 +144,21 @@ fn ask(bus: &PrivateBus) -> Asked {
         };
         keep(connecting, APPLICATION, dropped).await
     });
-    Asked {
+    IdleRequest {
         until_dropped,
         kept,
     }
 }
 
-async fn screen_saver(bus: &PrivateBus, heard: &Heard) -> Connection {
+async fn screen_saver(bus: &PrivateBus, heard: &BusCallLog) -> Connection {
     screen_saver_that_thinks(bus, heard, Duration::ZERO).await
 }
 
-async fn screen_saver_that_thinks(bus: &PrivateBus, heard: &Heard, thinks: Duration) -> Connection {
+async fn screen_saver_that_thinks(
+    bus: &PrivateBus,
+    heard: &BusCallLog,
+    thinks: Duration,
+) -> Connection {
     let service = ScreenSaver {
         heard: heard.clone(),
         thinks,
@@ -168,7 +172,7 @@ async fn screen_saver_that_thinks(bus: &PrivateBus, heard: &Heard, thinks: Durat
         .expect("the stand-in owns the screen saver's name")
 }
 
-async fn portal(bus: &PrivateBus, heard: &Heard, answer: u32) -> Connection {
+async fn portal(bus: &PrivateBus, heard: &BusCallLog, answer: u32) -> Connection {
     let portal = Portal {
         heard: heard.clone(),
         answer,
@@ -191,7 +195,7 @@ fn bus() -> Option<PrivateBus> {
 #[tokio::test]
 async fn the_portal_keeps_the_session_busy_until_the_hold_is_dropped() {
     let Some(bus) = bus() else { return };
-    let heard = Heard::default();
+    let heard = BusCallLog::default();
     let _screen_saver = screen_saver(&bus, &heard).await;
     let _portal = portal(&bus, &heard, 0).await;
 
@@ -210,7 +214,7 @@ async fn the_portal_keeps_the_session_busy_until_the_hold_is_dropped() {
 #[tokio::test]
 async fn a_portal_that_fails_after_all_hands_over_to_the_screen_saver() {
     let Some(bus) = bus() else { return };
-    let heard = Heard::default();
+    let heard = BusCallLog::default();
     let _screen_saver = screen_saver(&bus, &heard).await;
     let _portal = portal(&bus, &heard, 2).await;
 
@@ -231,7 +235,7 @@ async fn a_portal_that_fails_after_all_hands_over_to_the_screen_saver() {
 #[tokio::test]
 async fn a_desktop_without_the_portal_is_asked_through_its_screen_saver() {
     let Some(bus) = bus() else { return };
-    let heard = Heard::default();
+    let heard = BusCallLog::default();
     let _screen_saver = screen_saver(&bus, &heard).await;
 
     let asked = ask(&bus);
@@ -247,7 +251,7 @@ async fn a_desktop_without_the_portal_is_asked_through_its_screen_saver() {
 #[tokio::test]
 async fn a_hold_dropped_before_the_answer_is_taken_back() {
     let Some(bus) = bus() else { return };
-    let heard = Heard::default();
+    let heard = BusCallLog::default();
     let _screen_saver = screen_saver_that_thinks(&bus, &heard, Duration::from_millis(200)).await;
 
     let asked = ask(&bus);
@@ -263,7 +267,7 @@ async fn a_hold_dropped_before_the_answer_is_taken_back() {
 #[tokio::test]
 async fn a_service_that_starts_anew_is_asked_again() {
     let Some(bus) = bus() else { return };
-    let heard = Heard::default();
+    let heard = BusCallLog::default();
     let first = portal(&bus, &heard, 0).await;
 
     let asked = ask(&bus);

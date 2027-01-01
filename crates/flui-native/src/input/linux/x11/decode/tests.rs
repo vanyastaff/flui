@@ -1328,16 +1328,16 @@ fn a_run_of_motions_is_one_move_through_them() {
     /// What a run delivers: each move's position and the positions it
     /// carries, and each scroll's detents.
     #[derive(Debug, PartialEq)]
-    enum Heard {
+    enum DecodedInput {
         Move(f64, Vec<f64>),
         Scroll(f64),
     }
-    let moved = |x: f64, through: &[f64]| Heard::Move(x, through.to_vec());
+    let moved = |x: f64, through: &[f64]| DecodedInput::Move(x, through.to_vec());
     // The positions a long burst's move keeps: the latest before its own.
     let kept = u32::try_from(flui_platform::input::pointer::PointerMove::COALESCED_HISTORY_LIMIT)
         .expect("the limit fits");
     // (case, the run, what the window hears)
-    let table: [(&str, Vec<XiEvent>, Vec<Heard>); 5] = [
+    let table: [(&str, Vec<XiEvent>, Vec<DecodedInput>); 5] = [
         ("one motion", vec![at(1.0)], vec![moved(1.0, &[])]),
         (
             "a burst",
@@ -1354,7 +1354,11 @@ fn a_run_of_motions_is_one_move_through_them() {
                 at(3.0),
                 at(4.0),
             ],
-            vec![moved(2.0, &[1.0]), Heard::Scroll(1.0), moved(4.0, &[3.0])],
+            vec![
+                moved(2.0, &[1.0]),
+                DecodedInput::Scroll(1.0),
+                moved(4.0, &[3.0]),
+            ],
         ),
         (
             "an emulated motion is no input",
@@ -1387,11 +1391,11 @@ fn a_run_of_motions_is_one_move_through_them() {
                 scrolled(0.0, 100.0),
             ],
         );
-        let heard: Vec<Heard> =
+        let heard: Vec<DecodedInput> =
             pointer_events(pointers.motions(SURFACE, DevicePixelRatio::ONE, &run))
                 .into_iter()
                 .map(|event| match event {
-                    PointerEvent::Move(movement) => Heard::Move(
+                    PointerEvent::Move(movement) => DecodedInput::Move(
                         movement.current().position.get().x,
                         movement
                             .coalesced()
@@ -1399,7 +1403,7 @@ fn a_run_of_motions_is_one_move_through_them() {
                             .map(|sample| sample.position.get().x)
                             .collect(),
                     ),
-                    PointerEvent::Scroll(scroll) => Heard::Scroll(scroll.delta.y()),
+                    PointerEvent::Scroll(scroll) => DecodedInput::Scroll(scroll.delta.y()),
                     other => panic!("{case}: neither a move nor a scroll: {other:?}"),
                 })
                 .collect();

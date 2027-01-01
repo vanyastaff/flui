@@ -16,7 +16,7 @@ use flui_rendering::{RenderResult, RenderUpdateImpact};
 
 use crate::flex_hit::probes_at;
 
-/// What a test asks of a [`Told`] and reads from it.
+/// What a test asks of a [`KnobBox`] and reads from it.
 #[derive(Debug, Default)]
 struct Knobs {
     panics: Cell<bool>,
@@ -26,7 +26,7 @@ struct Knobs {
 
 /// As wide as it may be and 20 high.
 #[derive(RenderConfig, Inspect)]
-struct Told {
+struct KnobBox {
     #[affects(by = marks_nothing)]
     #[inspect(skip)]
     knobs: Rc<Knobs>,
@@ -36,12 +36,12 @@ fn marks_nothing(_: &Rc<Knobs>, _: &Rc<Knobs>) -> RenderUpdateImpact {
     RenderUpdateImpact::NONE
 }
 
-impl Render for Told {
+impl Render for KnobBox {
     type Children = ();
     const HOOKS: Hooks<Self> = Hooks::<Self>::NONE;
 }
 
-impl BoxLayout for Told {
+impl BoxLayout for KnobBox {
     fn layout(&self, room: Room, (): (), _: &mut LayoutContext<'_, Self>) -> RenderResult<Size> {
         assert!(
             !self.knobs.panics.get(),
@@ -58,7 +58,7 @@ impl BoxLayout for Told {
 
 fn cell(label: &'static str, knobs: &Rc<Knobs>) -> TreeNode {
     let knobs = Rc::clone(knobs);
-    box_node(Mounted::new(Told { knobs })).label(label)
+    box_node(Mounted::new(KnobBox { knobs })).label(label)
 }
 
 const THIRDS: [TrackSize; 3] = [

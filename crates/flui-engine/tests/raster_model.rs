@@ -171,13 +171,13 @@ enum At {
     Emptied,
     /// It took a size or a frame, called the backend, and has not written what
     /// came of it into the record.
-    Drawn(Drawn),
+    Drawn(TurnRecord),
     Stopped,
 }
 
 /// What a turn is to write into the record.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Drawn {
+struct TurnRecord {
     /// The size the backend answered, and the generation the size came with.
     size: Option<(SlotSize, SurfaceGeneration)>,
     frame: Option<(u64, FrameStatus)>,
@@ -367,7 +367,7 @@ impl State {
             (sent.n, status)
         });
         if frame.is_some() || size.is_some() || failure.is_some() {
-            self.at = At::Drawn(Drawn {
+            self.at = At::Drawn(TurnRecord {
                 size,
                 frame,
                 loss,
@@ -376,7 +376,7 @@ impl State {
         }
     }
 
-    fn record(&mut self, drawn: Drawn) {
+    fn record(&mut self, drawn: TurnRecord) {
         // An answer to a size counts while no newer generation was sent.
         if let Some((size, generation)) = drawn.size
             && generation == self.generation

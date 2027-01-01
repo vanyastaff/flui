@@ -194,32 +194,37 @@ impl View for Plain {
 }
 
 #[derive(Clone)]
-struct Kept {
+struct StableProvider {
     published: Published,
     child: BoxedView,
 }
 
-struct KeptState;
+struct StableProviderState;
 
-impl StatefulView for Kept {
-    type State = KeptState;
+impl StatefulView for StableProvider {
+    type State = StableProviderState;
 
-    fn create_state(&self, _ctx: &dyn flui_view::LifecycleContext) -> KeptState {
-        KeptState
+    fn create_state(&self, _ctx: &dyn flui_view::LifecycleContext) -> StableProviderState {
+        StableProviderState
     }
 }
 
-impl ViewState<Kept> for KeptState {
-    fn build(&self, view: &Kept, _ctx: &dyn BuildContext) -> impl IntoView {
+impl ViewState<StableProvider> for StableProviderState {
+    fn build(&self, view: &StableProvider, _ctx: &dyn BuildContext) -> impl IntoView {
         view.child.clone()
     }
 
-    fn provide(&self, view: &Kept, ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
+    fn provide(
+        &self,
+        view: &StableProvider,
+        ctx: &dyn BuildContext,
+        values: &mut ProvidedSlot<'_>,
+    ) {
         view.published.write(ctx, values);
     }
 }
 
-impl View for Kept {
+impl View for StableProvider {
     fn create_element(self: std::rc::Rc<Self>) -> flui_view::element::ElementKind {
         flui_view::element::ElementKind::stateful(self)
     }
@@ -231,7 +236,7 @@ impl View for Kept {
 
 /// What one reader observed.
 #[derive(Clone, Default)]
-struct Seen {
+struct ReaderLog {
     /// The tone the reader read in its last build, if it found a provider.
     tone: Rc<Cell<Option<u32>>>,
     changes: Rc<Cell<usize>>,
@@ -240,7 +245,7 @@ struct Seen {
     name: &'static str,
 }
 
-impl Seen {
+impl ReaderLog {
     /// A probe named `name` that writes its wakes to `woke`, beside other readers.
     fn logged(name: &'static str, woke: &Rc<RefCell<Vec<&'static str>>>) -> Self {
         Self {
@@ -253,7 +258,7 @@ impl Seen {
 
 /// Reads the nearest `K` in every build and counts its dependency changes.
 struct Reader<K> {
-    probe: Seen,
+    probe: ReaderLog,
     key: PhantomData<fn() -> K>,
 }
 
@@ -266,7 +271,7 @@ impl<K> Clone for Reader<K> {
     }
 }
 
-struct ReaderState(Seen);
+struct ReaderState(ReaderLog);
 
 impl<K: Tone> StatefulView for Reader<K> {
     type State = ReaderState;
@@ -294,7 +299,7 @@ impl<K: Tone> View for Reader<K> {
     }
 }
 
-fn reader<K: Tone>(probe: &Seen) -> BoxedView {
+fn reader<K: Tone>(probe: &ReaderLog) -> BoxedView {
     Reader::<K> {
         probe: probe.clone(),
         key: PhantomData,
@@ -399,7 +404,7 @@ impl ViewState<Keyed> for KeyedState {
 struct Kind {
     name: &'static str,
     provider: fn(u32, BoxedView) -> BoxedView,
-    reader: fn(&Seen) -> BoxedView,
+    reader: fn(&ReaderLog) -> BoxedView,
 }
 
 const KINDS: [Kind; 3] = [
@@ -422,7 +427,7 @@ const KINDS: [Kind; 3] = [
     Kind {
         name: "state",
         provider: |tone, child| {
-            Kept {
+            StableProvider {
                 published: Published::palette(tone),
                 child,
             }
@@ -524,7 +529,7 @@ impl Frames {
 #[test]
 fn provided_value_change_notifies_like_inherited_element() {
     for kind in &KINDS {
-        let probe = Seen::default();
+        let probe = ReaderLog::default();
         let view = |tone| (kind.provider)(tone, (kind.reader)(&probe));
         let frames = Frames::mount(&view(1));
         assert_eq!(probe.tone.get(), Some(1), "{}: first read", kind.name);
@@ -552,7 +557,7 @@ fn provided_value_change_notifies_like_inherited_element() {
 #[test]
 fn provided_value_follows_a_moved_subtree() {
     for kind in &KINDS {
-        let probe = Seen::default();
+        let probe = ReaderLog::default();
         let key = GlobalKey::<KeyedState>::new();
         let carried = || {
             Keyed {
@@ -591,7 +596,7 @@ fn provided_value_follows_a_moved_subtree() {
 #[test]
 fn provided_value_unmount_releases_dependents() {
     for kind in &KINDS {
-        let probe = Seen::default();
+        let probe = ReaderLog::default();
         let frames = Frames::mount(&(kind.provider)(1, (kind.reader)(&probe)));
         assert_eq!(
             frames.dependents_of(frames.root),
@@ -617,10 +622,10 @@ fn provided_value_unmount_releases_dependents() {
         );
 
         // The provider leaves with a reader under it, and another mounts.
-        let probe = Seen::default();
+        let probe = ReaderLog::default();
         let frames = Frames::mount(&Group(vec![(kind.provider)(1, (kind.reader)(&probe))]).boxed());
         frames.update(&Group(vec![Leaf.boxed()]));
-        let late = Seen::default();
+        let late = ReaderLog::default();
         frames.update(&Group(vec![(kind.provider)(3, (kind.reader)(&late))]));
         assert_eq!(late.tone.get(), Some(3), "{}: a fresh provider", kind.name);
         assert_eq!(
@@ -645,15 +650,15 @@ const PUBLISHERS: [(&str, Publisher); 2] = [
         Plain { published, child }.boxed()
     }),
     ("state", |published, child| {
-        Kept { published, child }.boxed()
+        StableProvider { published, child }.boxed()
     }),
 ];
 
 #[test]
 fn provided_set_change_rescopes_the_subtree() {
     for (name, publisher) in PUBLISHERS {
-        let palette = Seen::default();
-        let density = Seen::default();
+        let palette = ReaderLog::default();
+        let density = ReaderLog::default();
         let view = |inner: Published| {
             let readers = Group(vec![
                 reader::<Palette>(&palette),
@@ -704,8 +709,8 @@ fn provided_set_change_rescopes_the_subtree() {
 fn readers_of_a_gone_type_wake_in_child_order() {
     for (name, publisher) in PUBLISHERS {
         let woke = Rc::new(RefCell::new(Vec::new()));
-        let first = Seen::logged("first", &woke);
-        let second = Seen::logged("second", &woke);
+        let first = ReaderLog::logged("first", &woke);
+        let second = ReaderLog::logged("second", &woke);
         let view = |inner: Published| {
             let readers = Group(vec![reader::<Palette>(&first), reader::<Palette>(&second)]);
             publisher(Published::palette(1), publisher(inner, readers.boxed()))
@@ -773,7 +778,7 @@ impl Step {
 fn provider_chain(
     publisher: Publisher,
     steps: &[Step],
-    probes: &[(Seen, Seen)],
+    probes: &[(ReaderLog, ReaderLog)],
     tail: BoxedView,
 ) -> BoxedView {
     let Some((step, below)) = steps.split_first() else {
@@ -801,7 +806,7 @@ fn provider_chain(
 /// Holds each reader of `probes` to the nearest value its chain publishes:
 /// `above` (the ancestors outside the chain) and then `steps`, the
 /// outermost first.
-fn expect_chain(above: &[Step], steps: &[Step], probes: &[(Seen, Seen)], phase: &str) {
+fn expect_chain(above: &[Step], steps: &[Step], probes: &[(ReaderLog, ReaderLog)], phase: &str) {
     let mut palette_wanted = None;
     let mut density_wanted = None;
     for step in above.iter().filter(|step| !step.silent) {
@@ -831,9 +836,9 @@ fn expect_chain(above: &[Step], steps: &[Step], probes: &[(Seen, Seen)], phase: 
 /// the bottom resolves through several tables folded above it.
 const CHAIN_DEPTH: usize = 40;
 
-fn probes(count: usize) -> Vec<(Seen, Seen)> {
+fn probes(count: usize) -> Vec<(ReaderLog, ReaderLog)> {
     (0..count)
-        .map(|_| (Seen::default(), Seen::default()))
+        .map(|_| (ReaderLog::default(), ReaderLog::default()))
         .collect()
 }
 
@@ -878,7 +883,7 @@ pub(crate) fn a_scope_that_many_readers_ask_answers_the_last_as_the_first() {
     ];
     for (name, publisher) in PUBLISHERS {
         let probes = probes(steps.len());
-        let crowd = Seen::default();
+        let crowd = ReaderLog::default();
         let mut view = Leaf.boxed();
         for (step, (palette, density)) in steps.iter().zip(&probes).rev() {
             let mut children: Vec<_> = (0..CROWD).map(|_| reader::<Density>(&crowd)).collect();
@@ -1052,7 +1057,7 @@ fn a_subtree_moved_to_another_depth_reads_its_new_ancestry() {
 #[test]
 fn a_provide_panic_is_recorded_and_keeps_the_frame() {
     for (name, publisher) in PUBLISHERS {
-        let probe = Seen::default();
+        let probe = ReaderLog::default();
         let fail = Rc::new(Cell::new(false));
         let view = |tone| {
             Group(vec![publisher(
@@ -1076,7 +1081,7 @@ fn a_provide_panic_is_recorded_and_keeps_the_frame() {
 
         // The next frame builds: the failure replaced one element, not the tree.
         fail.set(false);
-        let late = Seen::default();
+        let late = ReaderLog::default();
         frames.update(&Group(vec![publisher(
             Published::palette(4),
             reader::<Palette>(&late),
@@ -1090,7 +1095,7 @@ fn a_provide_panic_is_recorded_and_keeps_the_frame() {
 #[test]
 fn a_replaced_value_that_panics_in_drop_keeps_its_notification() {
     for (name, publisher) in PUBLISHERS {
-        let probe = Seen::default();
+        let probe = ReaderLog::default();
         let armed = Rc::new(Cell::new(false));
         let view = |tone| {
             publisher(
@@ -1121,7 +1126,7 @@ fn a_replaced_value_that_panics_in_drop_keeps_its_notification() {
 #[test]
 fn a_signal_read_in_provide_republishes_on_write() {
     for (name, publisher) in PUBLISHERS {
-        let probe = Seen::default();
+        let probe = ReaderLog::default();
         let frames = Frames::empty();
         let tone = frames.owner.borrow().signal_graph().signal(1u32);
         let writer = frames.owner.borrow().writer_source();
@@ -1147,7 +1152,7 @@ fn a_signal_read_in_provide_republishes_on_write() {
 #[test]
 fn a_type_published_twice_keeps_the_last() {
     for (name, publisher) in PUBLISHERS {
-        let probe = Seen::default();
+        let probe = ReaderLog::default();
         let frames = Frames::empty();
         let tone = frames.owner.borrow().signal_graph().signal(1u32);
         let writer = frames.owner.borrow().writer_source();
@@ -1762,7 +1767,7 @@ impl Frames {
 #[test]
 fn a_reader_activated_again_runs_did_change_dependencies() {
     for kind in &KINDS {
-        let probe = Seen::default();
+        let probe = ReaderLog::default();
         let view = |tone| (kind.provider)(tone, Group(vec![(kind.reader)(&probe)]).boxed());
         let frames = Frames::mount(&view(1));
         let group = frames.child(frames.root, 0);
@@ -1830,7 +1835,7 @@ fn a_scope_refresh_wakes_the_readers_that_looked_a_provider_up() {
     for (name, publisher) in PUBLISHERS {
         let unmounted = Frames::empty();
         let graph = unmounted.owner.borrow().signal_graph().clone();
-        let probe = Seen::default();
+        let probe = ReaderLog::default();
         let builds = Rc::new(Cell::new(0));
         let signal_reader = SignalProbe {
             signal: graph.signal(0u32),
@@ -2097,7 +2102,7 @@ fn the_first_provide_of_an_element_mints_its_source_in_the_armed_build() {
     let unmounted = Frames::empty();
     let graph = unmounted.owner.borrow().signal_graph().clone();
     let refused = Rc::new(Cell::new(None));
-    let probe = Seen::default();
+    let probe = ReaderLog::default();
     let frames = unmounted.mounted(
         &MintsInProvide {
             graph,
@@ -2205,7 +2210,7 @@ fn a_lookup_in_apply_view_stands_until_its_reader_is_deactivated() {
 
 /// What an [`Asker`] saw: whether its lookup found a provider, its builds and its wakes.
 #[derive(Clone, Default)]
-struct Asked {
+struct LookupLog {
     found: Rc<Cell<Option<bool>>>,
     builds: Rc<Cell<usize>>,
     changes: Rc<Cell<usize>>,
@@ -2215,11 +2220,11 @@ struct Asked {
 /// none, or through the `Option` alone.
 #[derive(Clone)]
 struct Asker {
-    asked: Asked,
+    asked: LookupLog,
     option_alone: bool,
 }
 
-struct AskerState(Asked);
+struct AskerState(LookupLog);
 
 impl StatefulView for Asker {
     type State = AskerState;
@@ -2293,8 +2298,8 @@ impl View for MaybePaired {
 /// provider that starts publishing the type, and its own deactivation where no provider stands.
 #[test]
 fn a_lookup_that_reads_no_field_is_woken_when_what_it_finds_moves() {
-    let closure = Asked::default();
-    let option = Asked::default();
+    let closure = LookupLog::default();
+    let option = LookupLog::default();
     let readers = Group(vec![
         Asker {
             asked: closure.clone(),
@@ -2319,7 +2324,7 @@ fn a_lookup_that_reads_no_field_is_woken_when_what_it_finds_moves() {
         }
         .boxed()
     };
-    let seen = |asked: &Asked| (asked.found.get(), asked.builds.get(), asked.changes.get());
+    let seen = |asked: &LookupLog| (asked.found.get(), asked.builds.get(), asked.changes.get());
     let frames = Frames::mount(&view(0, None));
     for asked in [&closure, &option] {
         assert_eq!(seen(asked), (Some(true), 1, 0), "both found the provider");

@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::build::app_icon::IconSide;
 use crate::build::web_bundle::BundleDir;
+use crate::launch_color::{LaunchColor, OpaqueColor};
 
 /// The path a web build is served from: absolute, starting and ending with
 /// `/` (`/`, `/apps/demo/`), each segment between non-empty, not `.` or
@@ -345,6 +346,8 @@ pub(crate) struct WebPage {
     pub(crate) language: Option<crate::languages::Language>,
     /// `[app] orientation`, which an installed page keeps to on a phone.
     pub(crate) orientation: Option<crate::orientation::AppOrientation>,
+    /// The colour behind it until its first frame (`[app] launch_color`).
+    pub(crate) launch_color: Option<crate::launch_color::LaunchColor>,
     /// `[web] description`.
     pub(crate) description: Option<String>,
     /// `[web] theme_color`.
@@ -559,7 +562,25 @@ pub(crate) fn render(title: &str, page: &WebPage, bundle: &BundleDir) -> String 
 pub(crate) const BOOTSTRAP_SCRIPT: &str = include_str!("../../templates/web/flui.js");
 
 /// The page's stylesheet, `flui.css`.
-pub(crate) const STYLES: &str = include_str!("../../templates/web/flui.css");
+const STYLES: &str = include_str!("../../templates/web/flui.css");
+
+/// The stylesheet of `page`: the browser shows its launch colour until the
+/// first frame, and what the page says while it loads is dark or light as
+/// that colour needs, whatever the mode.
+pub(crate) fn stylesheet(page: &WebPage) -> String {
+    let Some(LaunchColor { light, dark }) = page.launch_color else {
+        return STYLES.to_owned();
+    };
+    let root = |color: OpaqueColor| {
+        let scheme = if color.is_dark() { "dark" } else { "light" };
+        format!(":root {{ color-scheme: {scheme}; background: {color}; }}")
+    };
+    format!(
+        "{STYLES}\n/* `[app] launch_color` of flui.toml. */\n{}\n@media (prefers-color-scheme: dark) {{ {} }}\n",
+        root(light),
+        root(dark)
+    )
+}
 
 /// Where the page's base holds the icons made from `[app] icon`, beside those
 /// the project keeps in `platforms/web/icons`, which win over them.
@@ -616,13 +637,17 @@ pub(crate) fn manifest_icons() -> serde_json::Value {
 /// none.
 #[must_use]
 pub(crate) fn manifest(name: &str, page: &WebPage) -> String {
+    // A manifest has one colour for both modes.
+    let light = page
+        .launch_color
+        .map_or_else(|| "#FFFFFF".to_owned(), |launch| launch.light.to_string());
     let mut manifest = serde_json::json!({
         "name": name,
         "short_name": name,
         "start_url": ".",
         "display": "standalone",
-        "background_color": "#FFFFFF",
-        "theme_color": page.theme_color.as_ref().map_or("#FFFFFF", ThemeColor::as_str),
+        "background_color": light,
+        "theme_color": page.theme_color.as_ref().map_or(light.as_str(), ThemeColor::as_str),
     });
     if let Some(description) = &page.description {
         manifest["description"] = serde_json::Value::from(description.as_str());
@@ -976,6 +1001,41 @@ mod tests {
             assert!(manifest_with_icons(refused).is_err(), "{refused:?}");
         }
     }
+
+    /// The browser shows the launch colour of its mode, with text that reads on
+    /// it: a light mode that starts dark writes in white. An installed page
+    /// starts on it too, and a page without one is as it was.
+    #[test]
+    fn the_page_shows_its_launch_colour_before_the_first_frame() {
+        let plain = page("/");
+        assert_eq!(stylesheet(&plain), STYLES);
+
+        let each = crate::launch_color::sample();
+        let mut coloured = page("/");
+        coloured.launch_color = Some(each);
+        let light = ":root { color-scheme: light; background: #faf7f2; }";
+        let dark = ":root { color-scheme: dark; background: #0b1220; }";
+        let in_dark_mode = format!("@media (prefers-color-scheme: dark) {{ {dark} }}");
+        let styles = stylesheet(&coloured);
+        assert!(styles.starts_with(STYLES), "after the rules it overrides");
+        assert!(
+            styles.ends_with(&format!("\n{light}\n{in_dark_mode}\n")),
+            "{styles}"
+        );
+
+        coloured.theme_color = None;
+        let stated: serde_json::Value =
+            serde_json::from_str(&manifest("Demo", &coloured)).expect("JSON");
+        assert_eq!(stated["background_color"], "#faf7f2");
+        assert_eq!(stated["theme_color"], "#faf7f2");
+
+        coloured.launch_color = Some(LaunchColor {
+            light: each.dark,
+            ..each
+        });
+        assert!(stylesheet(&coloured).contains(&format!("\n{dark}\n@media")));
+    }
+
     #[test]
     fn the_manifest_names_the_way_up_an_installed_page_keeps() {
         use crate::orientation::AppOrientation;

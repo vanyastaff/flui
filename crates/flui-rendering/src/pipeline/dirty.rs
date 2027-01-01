@@ -352,6 +352,12 @@ impl PaintQueue {
     /// Every reordering or removal moves the positions the index holds, so
     /// each one rewrites them; both are already O(n) in the queue's length.
     pub fn sort_deep_first(&mut self, depth_of: impl Fn(RenderId) -> Option<usize>) {
+        if self.entries.len() <= 1 {
+            if let Some(entry) = self.entries.first_mut() {
+                entry.depth = depth_of(entry.id).unwrap_or(entry.depth);
+            }
+            return;
+        }
         for entry in &mut self.entries {
             entry.depth = depth_of(entry.id).unwrap_or(entry.depth);
         }

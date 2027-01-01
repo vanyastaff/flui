@@ -388,7 +388,7 @@ mod tests {
 
     /// What a build observed, flattened so the test can assert without `Clone`.
     #[derive(Debug, PartialEq, Clone, Copy)]
-    struct Seen {
+    struct BuildSnapshot {
         state: ConnectionState,
         data: Option<i32>,
         error: Option<&'static str>,
@@ -450,9 +450,9 @@ mod tests {
     }
 
     /// Records every snapshot the builder was handed.
-    fn recording_builder(log: Rc<RefCell<Vec<Seen>>>) -> SnapshotBuilder<Payload, Boom> {
+    fn recording_builder(log: Rc<RefCell<Vec<BuildSnapshot>>>) -> SnapshotBuilder<Payload, Boom> {
         Rc::new(move |_ctx, snapshot| {
-            log.borrow_mut().push(Seen {
+            log.borrow_mut().push(BuildSnapshot {
                 state: snapshot.connection_state(),
                 data: snapshot.data().map(|payload| payload.0),
                 error: snapshot.error().map(|boom| boom.0),
@@ -512,11 +512,11 @@ mod tests {
         }
     }
 
-    fn seen(log: &Rc<RefCell<Vec<Seen>>>) -> Vec<Seen> {
+    fn seen(log: &Rc<RefCell<Vec<BuildSnapshot>>>) -> Vec<BuildSnapshot> {
         log.borrow().clone()
     }
 
-    fn last(log: &Rc<RefCell<Vec<Seen>>>) -> Seen {
+    fn last(log: &Rc<RefCell<Vec<BuildSnapshot>>>) -> BuildSnapshot {
         *log.borrow().last().expect("at least one build")
     }
 
@@ -539,7 +539,7 @@ mod tests {
         let mut harness = Harness::mount(&view);
         assert_eq!(
             last(&log),
-            Seen {
+            BuildSnapshot {
                 state: ConnectionState::Waiting,
                 data: None,
                 error: None
@@ -553,7 +553,7 @@ mod tests {
 
         assert_eq!(
             last(&log),
-            Seen {
+            BuildSnapshot {
                 state: ConnectionState::Done,
                 data: Some(42),
                 error: None

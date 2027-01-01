@@ -839,7 +839,7 @@ mod tests {
 
     /// A page with what a caller of it keeps: where each glyph is, and what
     /// the open frame may not lose.
-    struct Drawn {
+    struct PageFixture {
         page: Page<u32>,
         mint: GenerationMint,
         now: Now,
@@ -850,7 +850,7 @@ mod tests {
         next: u32,
     }
 
-    impl Drawn {
+    impl PageFixture {
         fn new(limit: u32) -> Self {
             Self {
                 page: Page::new(limit, 1),
@@ -995,7 +995,7 @@ mod tests {
         let mut seen = [0_u32; 5];
         for limit in [64, 100, 256] {
             for round in 0..36 {
-                let mut drawn = Drawn::new(limit);
+                let mut drawn = PageFixture::new(limit);
                 let row = format!("limit {limit}, round {round}");
                 for step in 0..400 {
                     let row = format!("{row}, step {step}");
@@ -1076,7 +1076,7 @@ mod tests {
         let mut numbers = Numbers::new(0x2545_f491_4f6c_dd1d);
         let mut answered = 0;
         for round in 0..40 {
-            let mut drawn = Drawn::new(256);
+            let mut drawn = PageFixture::new(256);
             for _ in 0..numbers.below(60) {
                 let _ = drawn.place([10 + numbers.below(40), 10 + numbers.below(40)]);
                 if numbers.below(3) == 0 {
@@ -1113,7 +1113,7 @@ mod tests {
     /// ```
     #[test]
     fn a_page_read_thinly_drops_nothing() {
-        let mut drawn = Drawn::new(1024);
+        let mut drawn = PageFixture::new(1024);
         let mut shown = Vec::new();
         while drawn.page.grid.cells() < 16 || drawn.page.held().count() < 16 {
             shown.push(drawn.place([30, 30]).expect("the page has room"));
@@ -1159,8 +1159,8 @@ mod tests {
     /// A page of sixteen cells, each a tile of its own glyph, in a draw that
     /// has read none of them yet, with the four glyphs that leave no four
     /// cells side by side once they are read.
-    fn page_of_cells() -> (Drawn, Vec<u32>) {
-        let mut drawn = Drawn::new(1024);
+    fn page_of_cells() -> (PageFixture, Vec<u32>) {
+        let mut drawn = PageFixture::new(1024);
         let mut glyphs = Vec::new();
         while drawn.page.grid.cells() < 16 || drawn.page.held().count() < 16 {
             glyphs.push(drawn.place([250, 250]).expect("a cell each"));
@@ -1287,7 +1287,7 @@ mod tests {
     #[test]
     fn a_large_glyph_no_draw_needs_gives_its_cells() {
         let (mut drawn, spread) = page_of_cells();
-        let draw = |drawn: &mut Drawn| {
+        let draw = |drawn: &mut PageFixture| {
             for &glyph in &spread {
                 drawn.read(glyph);
             }
@@ -1351,7 +1351,7 @@ mod tests {
     /// each other place has two tiles read whole.
     #[test]
     fn a_dropped_block_takes_no_place_of_another() {
-        let mut drawn = Drawn::new(1024);
+        let mut drawn = PageFixture::new(1024);
         let large = drawn.place([300, 300]).expect("the page is empty");
         let mut cells = Vec::new();
         while drawn.page.grid.cells() < 16 || drawn.page.held().count() < 13 {
@@ -1373,8 +1373,8 @@ mod tests {
     }
 
     /// A full page of tiles of nine glyphs each.
-    fn page_of_nines() -> (Drawn, Vec<u32>) {
-        let mut drawn = Drawn::new(1024);
+    fn page_of_nines() -> (PageFixture, Vec<u32>) {
+        let mut drawn = PageFixture::new(1024);
         let glyphs: Vec<u32> = (0..144)
             .map(|_| drawn.place([80, 80]).expect("the page has room"))
             .collect();
@@ -1384,7 +1384,7 @@ mod tests {
     }
 
     /// Reads `count` of the `glyphs` on each tile.
-    fn read_of_each_tile(drawn: &mut Drawn, glyphs: &[u32], count: u32) {
+    fn read_of_each_tile(drawn: &mut PageFixture, glyphs: &[u32], count: u32) {
         let mut of_tile = FxHashMap::<[u32; 2], u32>::default();
         for &glyph in glyphs {
             let tile = drawn.page.corner(drawn.placed[&glyph].0.tile);
@@ -1417,7 +1417,7 @@ mod tests {
     /// 15 cells hold cell-sized glyphs to fill the page.
     #[test]
     fn a_tile_read_whole_stays_however_empty() {
-        let mut drawn = Drawn::new(1024);
+        let mut drawn = PageFixture::new(1024);
         let glyphs: Vec<u32> = std::iter::once([10, 10])
             .chain(std::iter::repeat_n([250, 250], 15))
             .map(|size| drawn.place(size).expect("a cell each"))
@@ -1454,7 +1454,7 @@ mod tests {
 
     impl Text {
         /// Draws the glyphs `shown`, and answers how many had to be placed.
-        fn draw(&mut self, drawn: &mut Drawn, shown: std::ops::Range<usize>) -> usize {
+        fn draw(&mut self, drawn: &mut PageFixture, shown: std::ops::Range<usize>) -> usize {
             let mut placed = 0;
             for glyph in &mut self.glyphs[shown] {
                 match *glyph {
@@ -1509,7 +1509,7 @@ mod tests {
             ("two and a large glyph", &two, true, 3),
             ("ten", &ten, false, 40),
         ] {
-            let mut drawn = Drawn::new(512);
+            let mut drawn = PageFixture::new(512);
             let mut text = Text {
                 glyphs: vec![None; 256],
                 side: 29,
@@ -1544,7 +1544,7 @@ mod tests {
     #[test]
     fn windows_that_draw_in_turn_keep_a_large_glyph_each() {
         let windows = [(0..5, [200, 300]), (0..10, [300, 300])];
-        let mut drawn = Drawn::new(1024);
+        let mut drawn = PageFixture::new(1024);
         let mut text = Text {
             glyphs: vec![None; 16],
             side: 250,
@@ -1589,7 +1589,7 @@ mod tests {
     #[test]
     fn a_page_makes_no_place_the_text_has_to_take_back() {
         for (cells, fits) in [(12, true), (13, false)] {
-            let mut drawn = Drawn::new(1024);
+            let mut drawn = PageFixture::new(1024);
             let mut text = Text {
                 glyphs: vec![None; 16],
                 side: 130,

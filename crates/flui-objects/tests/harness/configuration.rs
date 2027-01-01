@@ -154,7 +154,10 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
         ))
     }),
     ("RenderTexture", || {
-        box_node(RenderTexture::new(TextureId::new(7), FilterQuality::Low))
+        box_node(Mounted::new(RenderTexture::new(
+            TextureId::new(7),
+            FilterQuality::Low,
+        )))
     }),
     ("RenderScene3dView", || {
         box_node(RenderScene3dView::new(super::cube_scene()))

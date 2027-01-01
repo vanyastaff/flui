@@ -19,7 +19,9 @@ use flui_protocol::envelope::{ClientLine, Greeting, ServerLine};
 use flui_protocol::session::Capabilities;
 use serde_json::{Value, json};
 
-use super::{Held, Reply, Script, announced, not_meant_for, only_run, queued, scripted_hello};
+use super::{
+    Reply, Script, WithheldReply, announced, not_meant_for, only_run, queued, scripted_hello,
+};
 use crate::Driver;
 use crate::error::{Error, Result};
 use crate::lane::chrome::devtools::{MAX_MESSAGE, Session};
@@ -154,7 +156,7 @@ impl ScriptedBrowser {
             browser,
             greeted: false,
             payloads: 0,
-            held: Held::default(),
+            held: WithheldReply::default(),
             log: log.clone(),
             ended,
             messages: Some(writes),
@@ -258,7 +260,7 @@ struct Page {
     greeted: bool,
     /// The captures sent on the page's connection.
     payloads: u64,
-    held: Held,
+    held: WithheldReply,
     log: BrowserLog,
     /// Tells nothing, and hangs up as the driver's session ends.
     ended: mpsc::Receiver<()>,

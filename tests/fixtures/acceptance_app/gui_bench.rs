@@ -374,9 +374,9 @@ fn avatar_color(order: &Order) -> u32 {
 
 /// The statuses the orders show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Shown(u8);
+struct StatusFilter(u8);
 
-impl Shown {
+impl StatusFilter {
     const EVERY: Self = Self(0b1111);
 
     fn bit(status: Status) -> u8 {
@@ -402,7 +402,7 @@ enum Sort {
     AmountDescending,
 }
 
-fn visible_orders(rows: u32, shown: Shown, query: &str, sort: Sort) -> Vec<Order> {
+fn visible_orders(rows: u32, shown: StatusFilter, query: &str, sort: Sort) -> Vec<Order> {
     let query = query.to_lowercase();
     let mut orders = (0..rows)
         .map(order)
@@ -481,7 +481,7 @@ struct BenchPageState {
     nav_hover: Signal<Option<usize>>,
     compare: Signal<bool>,
     segment: Signal<usize>,
-    shown: Signal<Shown>,
+    shown: Signal<StatusFilter>,
     sort: Signal<Sort>,
     search: Signal<String>,
     menu_open: Signal<bool>,
@@ -510,7 +510,7 @@ impl StatefulView for BenchPage {
             nav_hover: ctx.signal(None),
             compare: ctx.signal(false),
             segment: ctx.signal(0),
-            shown: ctx.signal(Shown::EVERY),
+            shown: ctx.signal(StatusFilter::EVERY),
             sort: ctx.signal(Sort::Data),
             search: ctx.signal(String::new()),
             menu_open: ctx.signal(false),
@@ -1005,7 +1005,7 @@ impl StatelessView for MetricCards {
 struct Chart {
     compare: Signal<bool>,
     segment: Signal<usize>,
-    shown: Signal<Shown>,
+    shown: Signal<StatusFilter>,
     search: Signal<String>,
     search_field: TextEditingController,
 }
@@ -1106,7 +1106,7 @@ impl StatelessView for Chart {
 struct Filters {
     compare: Signal<bool>,
     segment: Signal<usize>,
-    shown: Signal<Shown>,
+    shown: Signal<StatusFilter>,
     search: Signal<String>,
     search_field: TextEditingController,
 }
@@ -1158,7 +1158,7 @@ impl StatelessView for Filters {
             GestureDetector::new()
                 .on_tap(move |ctx| {
                     // Refused only once the page's runtime has gone.
-                    let _gone = reset_shown.set(ctx, Shown::EVERY);
+                    let _gone = reset_shown.set(ctx, StatusFilter::EVERY);
                     let _gone = reset_compare.set(ctx, false);
                     let _gone = reset_segment.set(ctx, 0);
                     let _gone = reset_search.set(ctx, String::new());
@@ -1177,7 +1177,7 @@ impl StatelessView for Filters {
 #[derive(Clone, PartialEq, StatelessView)]
 struct OrdersCard {
     rows: u32,
-    shown: Signal<Shown>,
+    shown: Signal<StatusFilter>,
     sort: Signal<Sort>,
     search: Signal<String>,
 }

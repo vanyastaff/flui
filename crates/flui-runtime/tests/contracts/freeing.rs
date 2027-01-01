@@ -36,14 +36,14 @@ fn logging(log: &Log, entry: &'static str) -> OnDrop {
 
 /// What the root shows and its handle to build again.
 #[derive(Clone)]
-struct Shown {
+struct RootContents {
     rows: Rc<RefCell<Vec<BoxedView>>>,
     handle: Rc<RefCell<Option<RebuildHandle>>>,
     key: GlobalKey<Root>,
     builds: Rc<Cell<u32>>,
 }
 
-impl Shown {
+impl RootContents {
     fn new(rows: Vec<BoxedView>) -> Self {
         Self {
             rows: Rc::new(RefCell::new(rows)),
@@ -67,7 +67,7 @@ impl Shown {
 }
 
 #[derive(Clone)]
-struct Root(Shown);
+struct Root(RootContents);
 
 struct RootState;
 
@@ -152,7 +152,7 @@ impl TreeObserver for Unmounts {
 }
 
 /// A runtime that shows `shown` after its first frame.
-fn runtime(shown: &Shown) -> UiRuntime {
+fn runtime(shown: &RootContents) -> UiRuntime {
     show(
         crate::owner_publication::runtime_with_wake(Arc::new(|| {})),
         shown,
@@ -161,7 +161,7 @@ fn runtime(shown: &Shown) -> UiRuntime {
 
 /// `runtime` after its first frame, which shows `shown`. Each of its operations destroys all
 /// that waits, however slow the machine; a test of the portions sets its own budget.
-fn show(mut runtime: UiRuntime, shown: &Shown) -> UiRuntime {
+fn show(mut runtime: UiRuntime, shown: &RootContents) -> UiRuntime {
     runtime.set_free_budget(FreeBudget::EVERYTHING);
     runtime
         .attach_root_widget(&Root(shown.clone()))
@@ -197,7 +197,7 @@ fn a_removed_view_is_destroyed_after_the_scene_is_handed_over() {
         SubmitVerdict::Failed,
     ] {
         let log = Log::default();
-        let shown = Shown::new(vec![row(&log, logging(&log, "view"))]);
+        let shown = RootContents::new(vec![row(&log, logging(&log, "view"))]);
         let mut runtime = runtime(&shown);
         runtime
             .widgets()
@@ -235,7 +235,7 @@ fn a_late_destructor_that_panics_fails_no_frame() {
             panic!("the view's destructor fails");
         }))
     };
-    let shown = Shown::new(vec![
+    let shown = RootContents::new(vec![
         row(&Log::default(), logging(&log, "first")),
         row(&Log::default(), failing()),
         row(&Log::default(), failing()),
@@ -298,7 +298,7 @@ fn a_late_destructor_that_panics_fails_no_frame() {
 /// schedules a build, which the next frame runs.
 #[test]
 fn a_late_destructor_may_come_back_to_the_tree() {
-    let shown = Shown::new(Vec::new());
+    let shown = RootContents::new(Vec::new());
     let found: Rc<Cell<Option<KeyLookup>>> = Rc::default();
     let late = {
         let (shown, found) = (shown.clone(), Rc::clone(&found));
@@ -327,7 +327,7 @@ fn a_late_destructor_may_come_back_to_the_tree() {
 #[test]
 fn a_close_destroys_what_it_removes_while_its_trees_stand() {
     let log = Log::default();
-    let shown = Shown::new(Vec::new());
+    let shown = RootContents::new(Vec::new());
     let late = {
         let (log, shown) = (Rc::clone(&log), shown.clone());
         OnDrop(Box::new(move || {
@@ -402,7 +402,7 @@ impl StatelessView for Nested {
 fn a_nested_view_is_destroyed_one_level_at_a_time() {
     const LEVELS: u32 = 100;
     let depth = Rc::new(Depth::default());
-    let shown = Shown::new(Vec::new());
+    let shown = RootContents::new(Vec::new());
     let mut nested = SizedBox::new(10.0, 10.0).boxed();
     for level in 0..LEVELS {
         let key = (level == LEVELS / 2).then(GlobalKey::new);
@@ -455,7 +455,7 @@ fn every_turn_frees_what_left_the_trees() {
         ]
     };
 
-    let shown = Shown::new(rows());
+    let shown = RootContents::new(rows());
     let mut detached = runtime(&shown);
     shown.rows.borrow_mut().clear();
     detached.enter(|runtime| runtime.widgets().detach_root_widget());
@@ -464,7 +464,7 @@ fn every_turn_frees_what_left_the_trees() {
     assert_eq!(*log.borrow(), ["view", "render object"]);
     log.borrow_mut().clear();
 
-    let shown = Shown::new(rows());
+    let shown = RootContents::new(rows());
     let mut unwinding = runtime(&shown);
     unwinding
         .owner_frame()
@@ -500,7 +500,7 @@ fn a_close_that_fails_still_destroys_what_left_while_its_trees_stand() {
         }
     }
 
-    let shown = Shown::new(Vec::new());
+    let shown = RootContents::new(Vec::new());
     let found: Rc<RefCell<Vec<KeyLookup>>> = Rc::default();
     let late = || {
         let (key, found) = (shown.key.clone(), Rc::clone(&found));
@@ -527,7 +527,7 @@ fn a_close_that_fails_still_destroys_what_left_while_its_trees_stand() {
 fn a_close_ends_with_the_panic_of_a_late_destructor() {
     let log = Log::default();
     let panics = OnDrop(Box::new(|| panic!("the view's destructor fails")));
-    let shown = Shown::new(vec![
+    let shown = RootContents::new(vec![
         row(&Log::default(), logging(&log, "other")),
         row(&Log::default(), panics),
     ]);
@@ -573,7 +573,7 @@ fn a_close_ends_with_the_dispose_that_failed_before_its_late_destructors() {
             panic!("the view's destructor fails");
         }))
     };
-    let shown = Shown::new(vec![Fails.boxed(), row(&Log::default(), late)]);
+    let shown = RootContents::new(vec![Fails.boxed(), row(&Log::default(), late)]);
     let mut runtime = runtime(&shown);
     shown.rows.borrow_mut().clear();
 
@@ -585,13 +585,13 @@ fn a_close_ends_with_the_dispose_that_failed_before_its_late_destructors() {
 }
 
 /// `count` rows, each of which counts itself in the cell as its view is destroyed.
-fn counted(count: usize) -> (Shown, Rc<Cell<usize>>) {
+fn counted(count: usize) -> (RootContents, Rc<Cell<usize>>) {
     let destroyed = Rc::new(Cell::new(0));
     let rows = (0..count).map(|_| {
         let destroyed = Rc::clone(&destroyed);
         painted(OnDrop(Box::new(move || destroyed.set(destroyed.get() + 1))))
     });
-    (Shown::new(rows.collect()), destroyed)
+    (RootContents::new(rows.collect()), destroyed)
 }
 
 fn values(count: usize) -> FreeBudget {
@@ -653,7 +653,7 @@ fn a_portion_of_time_reads_its_clock_every_64_values() {
 /// An operation leaves at most 65 536 values of a tree waiting, whatever the budget.
 #[test]
 fn no_operation_leaves_more_than_the_bound_waiting() {
-    let shown = Shown::new(vec![SizedBox::new(1.0, 1.0).boxed(); 65_600]);
+    let shown = RootContents::new(vec![SizedBox::new(1.0, 1.0).boxed(); 65_600]);
     let mut runtime = runtime(&shown);
     runtime.set_free_budget(values(1));
     shown.clear();
@@ -711,7 +711,7 @@ fn a_pump_that_leaves_values_waiting_asks_for_a_turn() {
 /// leaves a build another one asks for to the next frame.
 #[test]
 fn a_portion_of_its_own_contains_a_panic_and_wakes_for_a_build() {
-    let shown = Shown::new(Vec::new());
+    let shown = RootContents::new(Vec::new());
     let log = Log::default();
     let (first, last) = (logging(&log, "first"), logging(&log, "last"));
     let asks = {

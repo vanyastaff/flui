@@ -75,7 +75,7 @@ struct GlyphCanvas {
 }
 
 /// A glyph's string, and where the glyph is in it.
-struct Placed {
+struct GlyphContext {
     /// The glyph's characters, between the strokes that join it to its neighbours.
     text: String,
     /// The width of the stroke left of the glyph, and of the glyph.
@@ -85,7 +85,7 @@ struct Placed {
 
 /// A glyph as the canvas has it: its place from the pen on the line, and its pixels, red, green, blue and
 /// alpha.
-struct Drawn {
+struct GlyphBitmap {
     left: i32,
     top: i32,
     width: u32,
@@ -181,7 +181,7 @@ impl GlyphCanvas {
     }
 
     /// `glyph` as the canvas is given it, in the face chosen.
-    fn place(&self, glyph: &HostGlyph<'_>) -> Option<Placed> {
+    fn place(&self, glyph: &HostGlyph<'_>) -> Option<GlyphContext> {
         let HostGlyph {
             cluster,
             style,
@@ -195,7 +195,7 @@ impl GlyphCanvas {
                 // As a letter, where the face has it as one and as a picture.
                 text.push('\u{fe0e}');
             }
-            return Some(Placed {
+            return Some(GlyphContext {
                 before: 0.0,
                 advance: self.width(&text)?,
                 text,
@@ -208,7 +208,7 @@ impl GlyphCanvas {
         text.extend(joins_after.then_some(TATWEEL));
         let strokes = f64::from(u8::from(joins_before) + u8::from(joins_after));
         let advance = self.width(&text)? - strokes * stroke;
-        Some(Placed {
+        Some(GlyphContext {
             text,
             // Such letters are written from right to left: what comes after one is left of it.
             before: if joins_after { stroke } else { 0.0 },
@@ -235,7 +235,7 @@ impl GlyphCanvas {
         offset: f64,
         skew_degrees: i8,
     ) -> Option<GlyphImage> {
-        let Drawn {
+        let GlyphBitmap {
             left,
             top,
             width,
@@ -259,7 +259,7 @@ impl GlyphCanvas {
         size: f32,
         offset: f64,
         skew_degrees: i8,
-    ) -> Option<Drawn> {
+    ) -> Option<GlyphBitmap> {
         self.choose(glyph.style, size);
         let placed = self.place(glyph)?;
         let around = self.context.measure_text(&placed.text).ok()?;
@@ -310,7 +310,7 @@ impl GlyphCanvas {
         }
         context.restore();
         drawn.ok()?;
-        Some(Drawn {
+        Some(GlyphBitmap {
             left: bearing,
             top,
             width,

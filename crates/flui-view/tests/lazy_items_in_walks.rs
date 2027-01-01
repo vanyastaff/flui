@@ -118,9 +118,9 @@ fn a_rebuild_of_everything_builds_the_items_of_a_lazy_list() {
 
 /// The mounts an observer was told of: the element, its parent and its slot.
 #[derive(Default)]
-struct Told(RefCell<Vec<(ElementId, Option<ElementId>, usize)>>);
+struct MountLog(RefCell<Vec<(ElementId, Option<ElementId>, usize)>>);
 
-impl TreeObserver for Told {
+impl TreeObserver for MountLog {
     fn element_mounted(&self, event: &ElementMounted) {
         self.0
             .borrow_mut()
@@ -133,7 +133,7 @@ impl TreeObserver for Told {
 #[test]
 fn an_observer_attached_to_a_running_tree_is_told_of_the_items_of_a_lazy_list() {
     let (binding, _) = shown_list();
-    let told = Rc::new(Told::default());
+    let told = Rc::new(MountLog::default());
     binding.install_tree_observer(told.clone());
     let told = told.0.take();
     let mounted = binding.with_element_tree(|tree| {

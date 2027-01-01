@@ -98,7 +98,7 @@ mod cases {
 
     /// What the input method was last told, as of its last `done`.
     #[derive(Debug, Default, Clone, PartialEq, Eq)]
-    struct Told {
+    struct InputMethodState {
         active: bool,
         surrounding: Option<(String, u32, u32)>,
         purpose: Option<u32>,
@@ -109,9 +109,9 @@ mod cases {
         manager: Option<ZwpInputMethodManagerV2>,
         seat: Option<WlSeat>,
         /// Pending since the last `done`.
-        pending: Told,
+        pending: InputMethodState,
         /// As of the last `done`.
-        told: Told,
+        told: InputMethodState,
         /// How many `done`s came: the serial each commit names.
         dones: u32,
     }
@@ -174,9 +174,9 @@ mod cases {
             match event {
                 zwp_input_method_v2::Event::Activate => {
                     // The protocol resets the state an activation brings.
-                    state.pending = Told {
+                    state.pending = InputMethodState {
                         active: true,
-                        ..Told::default()
+                        ..InputMethodState::default()
                     };
                 }
                 zwp_input_method_v2::Event::Deactivate => {
@@ -261,7 +261,12 @@ mod cases {
     }
 
     /// Turn both sides until `done` holds, bounded at [`STEP`].
-    fn until(client: &Client, ime: &mut InputMethod, what: &str, done: impl Fn(&Told) -> bool) {
+    fn until(
+        client: &Client,
+        ime: &mut InputMethod,
+        what: &str,
+        done: impl Fn(&InputMethodState) -> bool,
+    ) {
         let deadline = Instant::now() + STEP;
         loop {
             client.turn();

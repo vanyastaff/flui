@@ -271,7 +271,7 @@ fn a_restored_parked_run_is_cut_before_a_page_of_it_is_built() {
             let mut shop = parked(0, 1, &["/shop", "/shop/item/3"]);
             shop.park(parked(0, 2, &["/shop/sale"])).expect("it fits");
             restore.park(shop).expect("it fits");
-            let seen = Seen::default();
+            let seen = PageLog::default();
             seen.refuses.borrow_mut().push(refused);
             seen.redirects.set(redirects);
             let app = App::opening(restore, seen);
@@ -372,7 +372,7 @@ fn a_restored_parked_run_opens_one_branch_of_each_run_inside_it() {
 fn a_restored_parked_run_stays_with_what_is_left_of_its_branched_run() {
     let mut restore = stack(&["/", "/item/1"]);
     restore.park(parked(0, 1, &["/search"])).expect("it fits");
-    let seen = Seen::default();
+    let seen = PageLog::default();
     seen.refuses.borrow_mut().push("/");
     let app = App::opening(restore, seen);
     assert_eq!(app.stack(), ["/item/1"]);

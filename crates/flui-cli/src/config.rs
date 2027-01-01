@@ -12,6 +12,7 @@
 //! build = 12                       # optional: the store build number; a release of a pre-release needs it
 //! id = "com.example.my_app"
 //! icon = "assets/icon.png"         # optional: a 1024x1024 opaque PNG, which iOS and Linux show
+//! launch_color = "#0b1220"         # optional: the colour until the first frame, on a phone and in a browser
 //!
 //! [build]
 //! target_platforms = ["macos", "ios", "web"]
@@ -81,6 +82,7 @@ use crate::build::msix::WindowsSigning;
 use crate::build::web_page::{BaseHref, ThemeColor, WebPage};
 use crate::error::{CliError, CliResult, ResultExt};
 use crate::languages::Languages;
+use crate::launch_color::LaunchColor;
 use crate::orientation::AppOrientation;
 use crate::project_names::{DisplayName, ProjectName};
 use serde::{Deserialize, Serialize};
@@ -213,6 +215,7 @@ pub(crate) fn web_page(project: Option<&Project>) -> WebPage {
             .as_ref()
             .map(|languages| languages.fallback().clone()),
         orientation: config.app.orientation,
+        launch_color: config.app.launch_color,
         description: config.web.description.clone(),
         theme_color: config.web.theme_color.clone(),
         base_href: config.web.base_href.clone(),
@@ -569,6 +572,10 @@ pub(crate) struct AppConfig {
     /// turns freely. An iPad and a large Android display turn all the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) orientation: Option<AppOrientation>,
+    /// The colour behind the application until its first frame, on a phone and
+    /// in a browser; without it the system's own, light or dark as the device is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) launch_color: Option<LaunchColor>,
 }
 
 impl AppConfig {
@@ -749,6 +756,7 @@ mod tests {
                 icon: None,
                 languages: None,
                 orientation: None,
+                launch_color: None,
             },
             build: BuildConfig {
                 target_platforms: vec!["macos".into()],
@@ -1097,6 +1105,8 @@ mod tests {
             ("version = \"1.2.3\"\norientation = \"portrait\"", true),
             ("version = \"1.2.3\"\norientation = \"landscape\"", true),
             ("version = \"1.2.3\"\norientation = \"upright\"", false),
+            ("version = \"1.2.3\"\nlaunch_color = \"#0b1220\"", true),
+            ("version = \"1.2.3\"\nlaunch_color = \"navy\"", false),
         ] {
             std::fs::write(&path, with_app(lines)).expect("write flui.toml");
             let loaded = FluiConfig::load_from(&path);

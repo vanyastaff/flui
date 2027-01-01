@@ -6,7 +6,7 @@ use flui_objects::RenderTexture;
 use flui_painting::paint::{FilterQuality, TextureId};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::{BuildContext, StatelessView};
-use flui_view::{IntoView, RenderView, impl_render_view};
+use flui_view::{ConfiguredView, IntoView, RenderObjectContext, impl_render_view};
 
 /// Shows the newest frame of an external texture over its whole box.
 ///
@@ -67,20 +67,16 @@ struct RawTexture {
     filter_quality: FilterQuality,
 }
 
-impl RenderView for RawTexture {
+impl ConfiguredView for RawTexture {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderTexture;
+    type Render = RenderTexture;
 
-    fn create_render_object(&self, _ctx: &flui_view::RenderObjectContext<'_>) -> RenderTexture {
-        RenderTexture::new(self.id, self.filter_quality)
-    }
-
-    fn update_render_object(
+    fn configure(
         &self,
-        _ctx: &flui_view::RenderObjectContext<'_>,
-        render: &mut RenderTexture,
-    ) -> flui_rendering::RenderUpdateImpact {
-        render.set_texture(self.id) | render.set_filter_quality(self.filter_quality)
+        _ctx: &RenderObjectContext<'_>,
+        _shown: Option<&RenderTexture>,
+    ) -> RenderTexture {
+        RenderTexture::new(self.id, self.filter_quality)
     }
 
     fn has_children(&self) -> bool {

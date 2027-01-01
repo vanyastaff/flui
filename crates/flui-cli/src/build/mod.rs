@@ -20,7 +20,7 @@ mod android_package;
 /// The one PNG `flui.toml` names as the application's icon.
 pub(crate) mod app_icon;
 /// The icon of an iOS bundle, compiled by `actool`.
-mod apple_icon;
+mod apple_assets;
 /// The languages an Apple bundle names.
 mod apple_languages;
 /// What an Apple bundle's `Info.plist` states about what the application opens.

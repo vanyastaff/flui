@@ -59,6 +59,7 @@ pub(crate) struct PreparedStyles {
 
 /// A style, and what its labels share.
 struct PreparedStyle {
+    hash: u64,
     key: StyleKey,
     taught: Taught,
     /// When a label of it was last asked for, by [`PreparedStyles::asked`].
@@ -218,6 +219,7 @@ impl PreparedStyles {
         let Some(at) = self.find(paragraph, script) else {
             self.make_room();
             self.styles.push(PreparedStyle {
+                hash: StyleKey::hash_spec(paragraph, script),
                 key: StyleKey::of(paragraph, script),
                 taught: Taught::NotYet(1),
                 asked: self.asked,
@@ -281,10 +283,11 @@ impl PreparedStyles {
     /// often are found first.
     fn find(&mut self, paragraph: &ParagraphSpec<'_>, script: harfrust::Script) -> Option<usize> {
         self.asked += 1;
+        let hash = StyleKey::hash_spec(paragraph, script);
         let at = self
             .styles
             .iter()
-            .position(|style| style.key.is_of(paragraph, script))?;
+            .position(|style| style.hash == hash && style.key.is_of(paragraph, script))?;
         self.styles[at].asked = self.asked;
         let ahead = at.saturating_sub(1);
         self.styles.swap(at, ahead);
@@ -338,6 +341,23 @@ impl StyleKey {
             line_height,
             language,
         }
+    }
+
+    fn hash_spec(paragraph: &ParagraphSpec<'_>, script: harfrust::Script) -> u64 {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = rustc_hash::FxHasher::default();
+        script.hash(&mut hasher);
+        hasher.write_u32(paragraph.font_size.to_bits());
+        hasher.write_i32(paragraph.font_weight_adjustment);
+        hasher.write_u32(paragraph.line_height.map_or(u32::MAX, f32::to_bits));
+        paragraph.language.hash(&mut hasher);
+        let span = paragraph
+            .spans
+            .first()
+            .and_then(|(_, style)| style.as_ref());
+        TextStyle::hash_layout_affecting(span, &mut hasher);
+        TextStyle::hash_layout_affecting(paragraph.default_style, &mut hasher);
+        hasher.finish()
     }
 
     fn is_of(&self, paragraph: &ParagraphSpec<'_>, script: harfrust::Script) -> bool {

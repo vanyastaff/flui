@@ -66,7 +66,8 @@ bitflags! {
     /// Bit 22: LINE_READ
     /// Bit 23: SIZED_AGAIN
     /// Bit 24: ANSWER_TAKEN
-    /// Bits 25-31: Reserved for future use
+    /// Bit 25: HIT_TEST_STAYS_IN_SIZE
+    /// Bits 26-31: Reserved for future use
     /// ```
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub struct RenderFlags: u32 {
@@ -228,7 +229,6 @@ bitflags! {
         /// it takes part in the provisional pass, and is laid out again once the box is
         /// (`ReadLine::Unbuilt`). The first layout with the child built clears it.
         const HOLDS_UNBUILT = 1 << 21;
-
         /// A layout above this node took a line from it or through it, so the layout
         /// rests on more than the size of the node. Stays for the life of the node: a reader that
         /// ceased to read costs one layout of it for each change below.
@@ -247,6 +247,10 @@ bitflags! {
         ///
         /// Written by the parent when its layout commits.
         const SIZED_AGAIN = 1 << 23;
+
+        /// Cached `RenderObject::hit_test_stays_in_size()` answer, set once at
+        /// node construction so hit-test AABB rejection avoids a virtual call.
+        const HIT_TEST_STAYS_IN_SIZE = 1 << 25;
     }
 }
 

@@ -22,7 +22,7 @@ const SIZE: f64 = 80.0;
 
 /// What one recorded op draws.
 #[derive(Clone, Debug, PartialEq)]
-enum Drawn {
+enum DecorationDraw {
     Bar {
         rect: Rect<f64>,
         color: Color,
@@ -62,30 +62,30 @@ fn record(painter: &TextPainter, offset: Offset<f64>) -> DisplayList {
     canvas.finish()
 }
 
-fn drawn(list: &DisplayList) -> Vec<Drawn> {
+fn drawn(list: &DisplayList) -> Vec<DecorationDraw> {
     list.iter()
         .map(|command| match &command.op {
-            DrawOp::Rect { rect, paint } => Drawn::Bar {
+            DrawOp::Rect { rect, paint } => DecorationDraw::Bar {
                 rect: *rect,
                 color: paint.color,
             },
-            DrawOp::Path { path, paint } => Drawn::Pattern {
+            DrawOp::Path { path, paint } => DecorationDraw::Pattern {
                 bounds: command.payload(*path).compute_bounds(),
                 style: paint.style,
                 stroke: paint.stroke_width,
                 color: paint.color,
             },
-            DrawOp::Paragraph { .. } => Drawn::Text,
+            DrawOp::Paragraph { .. } => DecorationDraw::Text,
             other => panic!("a decorated paragraph records only its own ops, found {other:?}"),
         })
-        .collect::<Vec<Drawn>>()
+        .collect::<Vec<DecorationDraw>>()
 }
 
 fn bars(list: &DisplayList) -> Vec<Rect<f64>> {
     drawn(list)
         .into_iter()
         .filter_map(|op| match op {
-            Drawn::Bar { rect, .. } => Some(rect),
+            DecorationDraw::Bar { rect, .. } => Some(rect),
             _ => None,
         })
         .collect::<Vec<Rect<f64>>>()
@@ -144,7 +144,7 @@ pub(crate) fn an_underline_lies_where_the_font_puts_it() {
     let at = Offset::new(10.0, 20.0);
     let list = record(&painter, at);
     let ops = drawn(&list);
-    let [Drawn::Bar { rect, color }, Drawn::Text] = ops.as_slice() else {
+    let [DecorationDraw::Bar { rect, color }, DecorationDraw::Text] = ops.as_slice() else {
         panic!("an underline is one bar before the glyphs: {ops:?}");
     };
     assert_eq!(
@@ -186,9 +186,9 @@ pub(crate) fn a_line_through_is_drawn_over_the_glyphs() {
     let list = record(&painter, Offset::ZERO);
     let ops = drawn(&list);
     let [
-        Drawn::Bar { rect: over, .. },
-        Drawn::Text,
-        Drawn::Bar { rect: through, .. },
+        DecorationDraw::Bar { rect: over, .. },
+        DecorationDraw::Text,
+        DecorationDraw::Bar { rect: through, .. },
     ] = ops.as_slice()
     else {
         panic!("overline, glyphs, line-through: {ops:?}");
@@ -224,16 +224,16 @@ pub(crate) fn each_style_draws_its_shape() {
         drawn(&record(&painter, Offset::ZERO))
     };
     let solid = paint(TextDecorationStyle::Solid);
-    let [Drawn::Bar { rect: bar, .. }, Drawn::Text] = solid.as_slice() else {
+    let [DecorationDraw::Bar { rect: bar, .. }, DecorationDraw::Text] = solid.as_slice() else {
         panic!("a solid underline is one bar: {solid:?}");
     };
     let thickness = bar.height();
 
     let double = paint(TextDecorationStyle::Double);
     let [
-        Drawn::Bar { rect: first, .. },
-        Drawn::Bar { rect: second, .. },
-        Drawn::Text,
+        DecorationDraw::Bar { rect: first, .. },
+        DecorationDraw::Bar { rect: second, .. },
+        DecorationDraw::Text,
     ] = double.as_slice()
     else {
         panic!("a double underline is two bars: {double:?}");
@@ -261,13 +261,13 @@ pub(crate) fn each_style_draws_its_shape() {
     ] {
         let ops = paint(style);
         let [
-            Drawn::Pattern {
+            DecorationDraw::Pattern {
                 bounds,
                 style: painted,
                 stroke: width,
                 ..
             },
-            Drawn::Text,
+            DecorationDraw::Text,
         ] = ops.as_slice()
         else {
             panic!("a {style:?} underline is one path: {ops:?}");
@@ -376,7 +376,7 @@ pub(crate) fn a_decoration_takes_its_glyphs_colour_unless_it_names_one() {
         let colors = drawn(&record(&painter, Offset::ZERO))
             .into_iter()
             .filter_map(|op| match op {
-                Drawn::Bar { color, .. } => Some(color),
+                DecorationDraw::Bar { color, .. } => Some(color),
                 _ => None,
             })
             .collect::<Vec<Color>>();
@@ -420,7 +420,7 @@ pub(crate) fn a_recoloured_decoration_takes_its_glyphs_new_colour() {
             let colors = drawn(&record(&painter, Offset::ZERO))
                 .into_iter()
                 .filter_map(|op| match op {
-                    Drawn::Bar { color, .. } => Some(color),
+                    DecorationDraw::Bar { color, .. } => Some(color),
                     _ => None,
                 })
                 .collect::<Vec<Color>>();
@@ -527,7 +527,7 @@ pub(crate) fn a_range_decoration_is_the_spans_decoration() {
     ] {
         assert_eq!(
             drawn(&ranged(&ranges)),
-            vec![Drawn::Text],
+            vec![DecorationDraw::Text],
             "{ranges:?} draws nothing"
         );
     }
@@ -650,7 +650,10 @@ pub(crate) fn a_pattern_far_from_the_origin_is_drawn_in_bounded_steps() {
         assert!(
             matches!(
                 ops.as_slice(),
-                [Drawn::Pattern { .. } | Drawn::Bar { .. }, Drawn::Text]
+                [
+                    DecorationDraw::Pattern { .. } | DecorationDraw::Bar { .. },
+                    DecorationDraw::Text
+                ]
             ),
             "{style:?} far from the origin draws one line: {ops:?}"
         );

@@ -86,7 +86,7 @@ pub(crate) fn ask<M: Method<Output = ActOutcome> + WindowMethod>(
 
 /// What the pad's recognisers heard.
 #[derive(Clone, Default)]
-struct Heard {
+struct GestureCounts {
     long_presses: Rc<Cell<u32>>,
     double_taps: Rc<Cell<u32>>,
     drags: Rc<Cell<u32>>,
@@ -97,7 +97,7 @@ struct Heard {
 /// "Pad", a surface that recognises a long press, a double tap and a drag; and "Drop" below it.
 #[derive(Clone, StatelessView)]
 struct Pad {
-    heard: Heard,
+    heard: GestureCounts,
     /// The pad's width, in logical pixels.
     width: u32,
 }
@@ -198,7 +198,7 @@ impl Setting {
         host.set_system_preferences(SystemPreferences::default().with_gestures(preferences));
     }
 
-    fn pad(self, heard: &Heard) -> Pad {
+    fn pad(self, heard: &GestureCounts) -> Pad {
         Pad {
             heard: heard.clone(),
             width: self.width,
@@ -296,7 +296,7 @@ fn a_default_gesture_is_recognised_as_that_gesture_in_every_window() {
     ];
     for setting in settings {
         for default in defaults {
-            let heard = Heard::default();
+            let heard = GestureCounts::default();
             let (mut host, _agent, _window, lease) = shown(setting.window(), &setting.pad(&heard));
             setting.apply(&host);
             let _ = host.pump(Duration::from_millis(16));
@@ -355,7 +355,7 @@ fn a_long_press_past_the_ceiling_is_refused_until_its_duration_is_named() {
         long_press: Some(Duration::from_millis(3_900)),
         ..Setting::preset(TargetPlatform::Android)
     };
-    let heard = Heard::default();
+    let heard = GestureCounts::default();
     let (mut host, _agent, _window, lease) = shown(setting.window(), &setting.pad(&heard));
     setting.apply(&host);
     let _ = host.pump(Duration::from_millis(16));
@@ -473,7 +473,7 @@ fn a_default_fling_is_composed_from_the_range_the_host_reports() {
         "the host's slowest fling is above twice the authored one: {authored:?}"
     );
     for (default, flings) in [(Unnamed::Fling, true), (Unnamed::Swipe, false)] {
-        let heard = Heard::default();
+        let heard = GestureCounts::default();
         let window = crate::agent_rig::Rig::window_reporting(reported);
         let mut rig = crate::agent_rig::Rig::on(
             window,
@@ -554,7 +554,7 @@ fn a_tap_and_a_drag_play_with_the_windows_primary_pointer() {
         (TargetPlatform::Windows, DeviceClass::Mouse),
     ];
     for (platform, device) in rows {
-        let heard = Heard::default();
+        let heard = GestureCounts::default();
         let setting = Setting::preset(platform);
         let (mut host, _agent, window, lease) = shown(setting.window(), &setting.pad(&heard));
         let _ = host.pump(Duration::from_millis(16));
@@ -595,7 +595,7 @@ fn a_default_long_press_holds_the_timeout_and_its_margin_up_to_the_ceiling() {
             long_press: Some(Duration::from_millis(timeout_ms)),
             ..Setting::preset(TargetPlatform::Android)
         };
-        let heard = Heard::default();
+        let heard = GestureCounts::default();
         let (mut host, _agent, window, lease) = shown(setting.window(), &setting.pad(&heard));
         setting.apply(&host);
         let _ = host.pump(Duration::from_millis(16));

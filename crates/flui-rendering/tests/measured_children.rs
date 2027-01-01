@@ -450,39 +450,39 @@ pub(crate) fn a_reach_too_far_to_keep_leaves_no_older_one() {
     assert_eq!(stage.frame(), [Rect::from_ltrb(0.0, 20.0, 100.0, 40.0)]);
 }
 
-/// How a [`Drawn`] paints.
+/// How a [`PaintedBox`] paints.
 type Draw = Box<dyn Fn(&mut PaintContext<'_, Variable>)>;
 
 /// A 100 x 20 box over its children, all at its origin, that paints with a function.
-struct Drawn {
+struct PaintedBox {
     draw: Draw,
     /// The first child it lays out: the ones before it are not where its layout put them.
     first: usize,
     effects: PaintEffects,
 }
 
-/// A [`Drawn`] that paints with `draw`.
+/// A [`PaintedBox`] that paints with `draw`.
 pub(crate) fn drawn(draw: impl Fn(&mut PaintContext<'_, Variable>) + 'static) -> TreeNode {
-    box_node(Drawn::new(draw))
+    box_node(PaintedBox::new(draw))
 }
 
-/// A [`Drawn`] of its children alone whose own effects are `effects`.
+/// A [`PaintedBox`] of its children alone whose own effects are `effects`.
 pub(crate) fn stating(effects: PaintEffects) -> TreeNode {
-    box_node(Drawn {
+    box_node(PaintedBox {
         effects,
-        ..Drawn::new(only_children)
+        ..PaintedBox::new(only_children)
     })
 }
 
-/// Gives the [`Drawn`] at `node` other effects by a composited-layer update alone.
+/// Gives the [`PaintedBox`] at `node` other effects by a composited-layer update alone.
 pub(crate) fn restate(stage: &mut Stage, node: RenderId, effects: PaintEffects) {
-    update_render_object::<Drawn>(&mut stage.owner, node, |node| {
+    update_render_object::<PaintedBox>(&mut stage.owner, node, |node| {
         node.effects = effects;
         RenderUpdateImpact::COMPOSITED_LAYER_UPDATE
     });
 }
 
-impl Drawn {
+impl PaintedBox {
     fn new(draw: impl Fn(&mut PaintContext<'_, Variable>) + 'static) -> Self {
         Self {
             draw: Box::new(draw),
@@ -492,21 +492,21 @@ impl Drawn {
     }
 }
 
-impl std::fmt::Debug for Drawn {
+impl std::fmt::Debug for PaintedBox {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Drawn").finish_non_exhaustive()
+        f.debug_struct("PaintedBox").finish_non_exhaustive()
     }
 }
 
-impl flui_foundation::inspect::Inspect for Drawn {
+impl flui_foundation::inspect::Inspect for PaintedBox {
     fn kind(&self) -> &'static str {
-        "Drawn"
+        "PaintedBox"
     }
 
     fn inspect(&self, _: &mut flui_foundation::inspect::Fields<'_>) {}
 }
 
-impl RenderBox for Drawn {
+impl RenderBox for PaintedBox {
     type Arity = Variable;
     type ParentData = BoxParentData;
 
@@ -814,9 +814,9 @@ pub(crate) fn a_measure_follows_the_scopes_a_row_paints_in() {
         ctx.with_clip_rect(own, Clip::HardEdge, |ctx| draw_line(ctx, 0.0));
         draw_line(ctx, 10.0 - 2.0 * FAR);
     });
-    let placing_in_view = box_node(Drawn {
+    let placing_in_view = box_node(PaintedBox {
         first: 1,
-        ..Drawn::new(|ctx| {
+        ..PaintedBox::new(|ctx| {
             ctx.paint_child(0);
             ctx.paint_child_at(1, Offset::new(0.0, 20.0 - 3.0 * FAR));
         })
@@ -865,9 +865,9 @@ pub(crate) fn a_row_a_track_moves_is_painted_wherever_it_is_laid_out() {
     };
     let mut effects = PaintEffects::NONE;
     effects.track = Some(Arc::new(TransformTrack::translation(still(), still())));
-    let moved = box_node(Drawn {
+    let moved = box_node(PaintedBox {
         effects,
-        ..Drawn::new(only_children)
+        ..PaintedBox::new(only_children)
     })
     .child(strips.next());
     let root = box_node(far())

@@ -195,9 +195,43 @@ impl PipelineOwner {
         result: &mut flui_interaction::pointer::HitTestResult,
         walk: &mut HitWalk,
     ) -> bool {
+        let Some(node) = self.render_tree.get(id) else {
+            return false;
+        };
+        if node.layout_unsettled() {
+            return false;
+        }
+        // Fast-path AABB reject for standard boxes before entering `ensure_stack`
+        // and `contain_node` (`catch_unwind`). Preserves popup-boundary, hidden
+        // follower, and probe-count semantics identically.
+        if let Some(entry) = node.as_box() {
+            if node.is_popup_boundary() && !walk.starts_from(id) {
+                return false;
+            }
+            if node.hit_test_stays_in_size_flag() {
+                if matches!(self.follower_places.get(id), Some(FollowerPlace::Hidden)) {
+                    #[cfg(any(test, feature = "testing"))]
+                    self.probes.hit_test_node_visited();
+                    return false;
+                }
+                let own_size = entry
+                    .state()
+                    .geometry()
+                    .unwrap_or(flui_foundation::geometry::Size::ZERO);
+                if !(position.dx >= 0.0
+                    && position.dx < own_size.width
+                    && position.dy >= 0.0
+                    && position.dy < own_size.height)
+                {
+                    #[cfg(any(test, feature = "testing"))]
+                    self.probes.hit_test_node_visited();
+                    return false;
+                }
+            }
+        }
         ensure_stack(|| {
             contain_node(result, walk, |result, walk| {
-                self.hit_test_subtree_impl(id, position, result, walk)
+                self.hit_test_subtree_impl(id, node, position, result, walk)
             })
         })
     }
@@ -207,16 +241,11 @@ impl PipelineOwner {
     fn hit_test_subtree_impl(
         &self,
         id: RenderId,
+        node: &RenderNode,
         position: Offset,
         result: &mut flui_interaction::pointer::HitTestResult,
         walk: &mut HitWalk,
     ) -> bool {
-        let Some(node) = self.render_tree.get(id) else {
-            return false;
-        };
-        if node.layout_unsettled() {
-            return false;
-        }
         let Some(entry) = node.as_box() else {
             if node.as_sliver().is_some() {
                 let sliver_position = Self::sliver_hit_position_from_offset(node, position);
@@ -264,7 +293,7 @@ impl PipelineOwner {
         // A parent counts on that when it searches its children's rects
         // instead of entering each (ADR-0440); `ChildRects` decides with the
         // same subtraction and comparisons, so the two agree on every edge.
-        let stays_in_size = render_object.hit_test_stays_in_size();
+        let stays_in_size = node.hit_test_stays_in_size();
         if stays_in_size
             && !(position.dx >= 0.0
                 && position.dx < own_size.width

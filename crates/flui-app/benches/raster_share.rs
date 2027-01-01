@@ -189,26 +189,31 @@ mod grid {
             let firsts: Vec<Split> = (0..MOUNTS)
                 .map(|_| first_frame(&mut sink, &fonts, n))
                 .collect();
-            report(n, "first", Drawn::Full, &firsts);
+            report(n, "first", ExpectedDraw::Full, &firsts);
             let grid = Grid::new(n, Isolation::Boundary, Cells::Middle);
             report(
                 n,
                 "update",
-                Drawn::Partial,
+                ExpectedDraw::Partial,
                 &update_frames(&mut sink, &fonts, grid),
             );
             let grid = Grid::new(n, Isolation::None, Cells::Middle);
             let updates = update_frames(&mut sink, &fonts, grid);
-            report(n, "update, no boundary", Drawn::Partial, &updates);
+            report(n, "update, no boundary", ExpectedDraw::Partial, &updates);
             let grid = Grid::new(n, Isolation::Boundary, Cells::FarApart);
             let updates = update_frames(&mut sink, &fonts, grid);
-            report(n, "update, two far cells", Drawn::Partial, &updates);
+            report(n, "update, two far cells", ExpectedDraw::Partial, &updates);
             let grid = Grid::new(n, Isolation::Boundary, Cells::Eight);
             let updates = update_frames(&mut sink, &fonts, grid);
-            report(n, "update, eight cells", Drawn::Partial, &updates);
+            report(n, "update, eight cells", ExpectedDraw::Partial, &updates);
             let grid = Grid::new(n, Isolation::Boundary, Cells::Packed);
             let updates = update_frames(&mut sink, &fonts, grid);
-            report(n, "update, eight packed cells", Drawn::Partial, &updates);
+            report(
+                n,
+                "update, eight packed cells",
+                ExpectedDraw::Partial,
+                &updates,
+            );
         }
         println!();
         println!(
@@ -264,7 +269,7 @@ mod grid {
 
     /// How a row's frames must have been drawn.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum Drawn {
+    enum ExpectedDraw {
         Full,
         Partial,
     }
@@ -353,17 +358,17 @@ mod grid {
         ui_runtime
     }
 
-    fn report(n: usize, kind: &str, drawn: Drawn, frames: &[Split]) {
+    fn report(n: usize, kind: &str, drawn: ExpectedDraw, frames: &[Split]) {
         for split in frames {
             let passes = split.counts.region_passes;
             let partial = matches!(split.damage, Damaged::Region { .. }) && passes > 0;
             let full = matches!(split.damage, Damaged::Full(_)) && passes == 0;
             match drawn {
-                Drawn::Partial => assert!(
+                ExpectedDraw::Partial => assert!(
                     partial,
                     "a {kind} frame at N = {n} must take the partial path: {split:?}"
                 ),
-                Drawn::Full => assert!(
+                ExpectedDraw::Full => assert!(
                     full,
                     "a {kind} frame at N = {n} must draw in full: {split:?}"
                 ),

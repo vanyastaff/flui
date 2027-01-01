@@ -1719,16 +1719,16 @@ fn a_source_that_refused_its_listener_is_heard_after_the_next_update() {
 }
 
 /// A source that refuses to be listened to, where it is made so.
-struct Told {
+struct PickySource {
     refuses: bool,
     changed: ChangeNotifier,
 }
 #[derive(Clone)]
-struct Maybe(Rc<Told>);
+struct Maybe(Rc<PickySource>);
 impl Maybe {
     fn new(refuses: bool) -> Self {
         let changed = ChangeNotifier::new();
-        Self(Rc::new(Told { refuses, changed }))
+        Self(Rc::new(PickySource { refuses, changed }))
     }
 }
 impl Source for Maybe {

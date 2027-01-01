@@ -651,7 +651,7 @@ pub(crate) fn anchored_drag_is_a_bounded_leaf_and_a_participant() {
                 .take()
                 .iter()
                 .filter_map(|seen| match seen {
-                    crate::nested_scroll::Seen::Post(step) => Some(step.available.x),
+                    crate::nested_scroll::ScrollEvent::Post(step) => Some(step.available.x),
                     _ => None,
                 })
                 .sum()

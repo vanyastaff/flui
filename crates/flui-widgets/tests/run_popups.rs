@@ -59,7 +59,7 @@ fn privacy() -> AppRoute {
 }
 
 /// What the pages saw when each last built.
-struct Seen {
+struct PageLog {
     router: RefCell<Option<RouterHandle<AppRoute>>>,
     run: RefCell<Option<RouterHandle<PaneRoute>>>,
     outer: RefCell<Option<NavigatorHandle>>,
@@ -71,7 +71,7 @@ struct Seen {
     field: Rc<FocusNode>,
 }
 
-impl Seen {
+impl PageLog {
     fn new() -> Rc<Self> {
         Rc::new(Self {
             router: RefCell::default(),
@@ -110,7 +110,7 @@ impl Seen {
     }
 }
 
-fn app(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> Router<AppRoute> {
+fn app(stack: Vec<AppRoute>, seen: &Rc<PageLog>) -> Router<AppRoute> {
     let seen = Rc::clone(seen);
     Router::new(
         AppRoute::Home,
@@ -147,8 +147,8 @@ fn app(stack: Vec<AppRoute>, seen: &Rc<Seen>) -> Router<AppRoute> {
 }
 
 /// The app on `[Home, Index, Privacy]`.
-fn open() -> (Tester, Rc<Seen>) {
-    let seen = Seen::new();
+fn open() -> (Tester, Rc<PageLog>) {
+    let seen = PageLog::new();
     let mut t = Tester::mount(app(vec![AppRoute::Home, index(), privacy()], &seen));
     settle(&mut t);
     (t, seen)
@@ -203,7 +203,7 @@ fn a_popup_of_a_popup_on_the_outlets_navigator_goes_above_the_shell() {
 }
 
 /// A way back while a popup is up: whether it was handled.
-type Back = fn(&Seen, &mut Tester) -> bool;
+type Back = fn(&PageLog, &mut Tester) -> bool;
 
 #[test]
 fn each_way_back_takes_the_popup_and_leaves_the_stack() {
@@ -213,7 +213,7 @@ fn each_way_back_takes_the_popup_and_leaves_the_stack() {
         ("the run pops", |seen, _| seen.run().pop() == Ok(true)),
     ];
     for (name, back) in ways {
-        let seen = Seen::new();
+        let seen = PageLog::new();
         let stack = vec![AppRoute::Home, index(), privacy()];
         let mut t = Tester::mount(app(stack.clone(), &seen));
         settle(&mut t);
@@ -236,7 +236,7 @@ fn each_way_back_takes_the_popup_and_leaves_the_stack() {
 }
 
 /// An edit made while a popup is up, and the stack it leaves.
-type Edit = (&'static str, fn(&Seen), Vec<AppRoute>);
+type Edit = (&'static str, fn(&PageLog), Vec<AppRoute>);
 
 #[test]
 fn an_edit_that_moves_an_entry_takes_the_popup_with_it() {
@@ -312,7 +312,7 @@ fn a_page_that_left_its_outlet_opens_no_popup() {
 }
 
 /// A way the run of a page leaves the stack.
-type Leave = fn(&Seen, &PageHandle);
+type Leave = fn(&PageLog, &PageHandle);
 
 #[test]
 fn a_page_whose_run_left_opens_no_popup_while_the_shell_goes() {
@@ -325,7 +325,7 @@ fn a_page_whose_run_left_opens_no_popup_while_the_shell_goes() {
         }),
     ];
     for (name, leave) in ways {
-        let seen = Seen::new();
+        let seen = PageLog::new();
         let mut t = Tester::mount(app(vec![AppRoute::Home, privacy()], &seen));
         settle(&mut t);
         let page = seen.privacy();
@@ -343,7 +343,7 @@ fn a_page_whose_run_left_opens_no_popup_while_the_shell_goes() {
 fn a_swipe_released_under_a_popup_settles_the_page_back() {
     let at = |step: u32| LogicalPoint::new(f64::from(step) * 100.0 + 4.0, 200.0);
     for popup in [false, true] {
-        let seen = Seen::new();
+        let seen = PageLog::new();
         let stack = vec![AppRoute::Home, index(), privacy()];
         let mut t = Tester::mount(
             PageTransitions::new(app(stack.clone(), &seen))

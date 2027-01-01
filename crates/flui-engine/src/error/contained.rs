@@ -39,15 +39,15 @@ mod tests {
 
     /// The fields of the events told, `name=value` each.
     #[derive(Clone, Default)]
-    struct Told(Arc<CrossThreadMutex<Vec<String>>>);
+    struct EventFields(Arc<CrossThreadMutex<Vec<String>>>);
 
-    impl Visit for Told {
+    impl Visit for EventFields {
         fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
             self.0.lock().push(format!("{field}={value:?}"));
         }
     }
 
-    impl tracing::Subscriber for Told {
+    impl tracing::Subscriber for EventFields {
         fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
             true
         }
@@ -68,7 +68,7 @@ mod tests {
     #[test]
     fn a_contained_panic_is_logged_with_where_it_was_raised() {
         install_hook();
-        let told = Told::default();
+        let told = EventFields::default();
         let caught = catch(|| panic!("a wake fails on purpose")).unwrap_err();
         let location = caught.location().cloned();
         tracing::subscriber::with_default(told.clone(), || {

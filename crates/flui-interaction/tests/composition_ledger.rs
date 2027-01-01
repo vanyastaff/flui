@@ -607,7 +607,7 @@ fn shifted(
 
 /// What a sequence of [`check`] came to.
 #[derive(Debug, Default)]
-struct Seen {
+struct EditCoverage {
     uncommitted: bool,
     edited: bool,
     moved: bool,
@@ -619,8 +619,8 @@ fn check(
     text: &str,
     composition: Option<(Range<usize>, &str)>,
     ops: &[Op],
-) -> Result<Seen, String> {
-    let mut seen = Seen::default();
+) -> Result<EditCoverage, String> {
+    let mut seen = EditCoverage::default();
     let composition = composition.map(|(range, origin)| (range, origin.to_owned()));
     let mut text = text.to_owned();
     let mut composing = composition.as_ref().map(|(range, _)| range.clone());

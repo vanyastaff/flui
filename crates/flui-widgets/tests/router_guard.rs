@@ -91,7 +91,7 @@ fn looped<const N: usize>(chain: [&str; N]) -> RouterError {
 
 /// What the pages and the guard saw.
 #[derive(Default)]
-struct Seen {
+struct PageLog {
     app: RefCell<Option<RouterHandle<AppRoute>>>,
     shop: RefCell<Option<RouterHandle<ShopRoute>>>,
     /// Each page built in the shop's `Outlet`, by its route.
@@ -102,7 +102,7 @@ struct Seen {
     asked: RefCell<Vec<(Option<AppRoute>, AppRoute, NavigationCause)>>,
 }
 
-impl Seen {
+impl PageLog {
     fn router(&self) -> RouterHandle<AppRoute> {
         self.app.borrow().clone().expect("a page was built")
     }
@@ -121,7 +121,7 @@ impl Seen {
 /// A Router over `floor` whose pages are empty boxes, asking `guard`.
 fn router(
     floor: AppRoute,
-    seen: &Rc<Seen>,
+    seen: &Rc<PageLog>,
     guard: impl Fn(&Navigation<'_, AppRoute>) -> Guard<AppRoute> + 'static,
 ) -> Router<AppRoute> {
     let (pages, asked) = (Rc::clone(seen), Rc::clone(seen));
@@ -186,8 +186,8 @@ impl App {
 fn running(
     stack: Vec<AppRoute>,
     guard: impl Fn(&Navigation<'_, AppRoute>) -> Guard<AppRoute> + 'static,
-) -> (App, Rc<Seen>) {
-    let seen = Rc::new(Seen::default());
+) -> (App, Rc<PageLog>) {
+    let seen = Rc::new(PageLog::default());
     let guarded = move |navigation: &Navigation<'_, AppRoute>| {
         if navigation.cause() == NavigationCause::Restore {
             return Guard::Allow;
@@ -309,7 +309,7 @@ fn a_deep_link_is_guarded_entry_by_entry() {
 #[test]
 fn a_refused_go_names_the_entry_and_one_that_stands_keeps_the_popup() {
     let page: Rc<RefCell<Option<PageHandle>>> = Rc::default();
-    let (seen, pages) = (Rc::new(Seen::default()), Rc::clone(&page));
+    let (seen, pages) = (Rc::new(PageLog::default()), Rc::clone(&page));
     let sees = Rc::clone(&seen);
     let printed: Rc<RefCell<String>> = Rc::default();
     let prints = Rc::clone(&printed);
@@ -410,7 +410,7 @@ fn a_redirect_back_to_a_visited_location_is_a_loop_at_once() {
 #[test]
 fn an_edit_from_inside_the_guard_is_refused() {
     let edits = Rc::new(RefCell::new(Vec::new()));
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(PageLog::default());
     let guard = {
         let (edits, seen) = (Rc::clone(&edits), Rc::clone(&seen));
         move |navigation: &Navigation<'_, AppRoute>| {
@@ -604,7 +604,7 @@ impl NavigatorObserver for Leaves {
 #[test]
 fn a_go_puts_back_an_entry_its_guard_popped() {
     let page_1 = Page { n: 1 };
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(PageLog::default());
     let page: Rc<RefCell<Option<(PageHandle, NavigatorHandle)>>> = Rc::default();
     let pops: Rc<RefCell<Option<NavigatorHandle>>> = Rc::default();
     let (pages, sees, guard_pops) = (Rc::clone(&page), Rc::clone(&seen), Rc::clone(&pops));
@@ -658,7 +658,7 @@ fn an_entry_a_popups_observer_took_out_is_guarded_when_the_go_adds_it_again() {
             page_1,
         ),
     ] {
-        let seen = Rc::new(Seen::default());
+        let seen = Rc::new(PageLog::default());
         let page: Rc<RefCell<Option<(PageHandle, NavigatorHandle)>>> = Rc::default();
         let (pages, sees, asks) = (Rc::clone(&page), Rc::clone(&seen), Rc::clone(&seen));
         let guarded = Router::new(Home, move |route: &AppRoute, ctx: &dyn BuildContext| {
@@ -708,7 +708,7 @@ fn an_entry_a_popups_observer_took_out_is_guarded_when_the_go_adds_it_again() {
 
 /// Allocations of a push on `Home`, with `guard` or none.
 fn push_allocations(guarded: bool) -> u64 {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(PageLog::default());
     let pages = Rc::clone(&seen);
     let router = Router::new(Home, move |_: &AppRoute, ctx: &dyn BuildContext| {
         *pages.app.borrow_mut() = Router::<AppRoute>::of(ctx).ok();
@@ -771,7 +771,7 @@ fn a_cold_link_and_a_restored_stack_are_guarded() {
         ),
         (None, None, NavigationCause::Floor, vec![Home, Admin]),
     ] {
-        let seen = Rc::new(Seen::default());
+        let seen = Rc::new(PageLog::default());
         let mut guarded = router(Admin, &seen, signed_out);
         if let Some(restore) = restore {
             guarded = guarded.restore(restore);
@@ -791,7 +791,7 @@ fn a_cold_link_and_a_restored_stack_are_guarded() {
 
 #[test]
 fn a_refused_entry_of_a_cold_link_cuts_it_below() {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(PageLog::default());
     let guarded = router(Page { n: 1 }, &seen, refusing(&[Admin]));
     let _app = App::open(Some("myapp:///admin/users"), &guarded);
     assert_eq!(seen.stack(), [Home]);
@@ -803,7 +803,7 @@ fn a_refused_entry_of_a_cold_link_cuts_it_below() {
 fn a_refused_cold_link_opens_the_floor() {
     // Its bottom page is refused, or its redirects loop.
     for looping in [false, true] {
-        let seen = Rc::new(Seen::default());
+        let seen = Rc::new(PageLog::default());
         let guarded = router(Page { n: 1 }, &seen, move |navigation| {
             match navigation.cause() {
                 NavigationCause::Link if looping => Guard::Redirect(Home),
@@ -823,7 +823,7 @@ fn a_refused_cold_link_opens_the_floor() {
 
 #[test]
 fn a_refused_restored_bottom_opens_the_floor() {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(PageLog::default());
     let guarded = router(Home, &seen, refusing(&[Admin])).restore(Restore::new(vec![Admin, Users]));
     let _app = App::open(None, &guarded);
     assert_eq!(seen.stack(), [Home]);
@@ -833,7 +833,7 @@ fn a_refused_restored_bottom_opens_the_floor() {
 #[test]
 fn a_refused_floor_leaves_no_entry_and_is_reported() {
     for url in [None, Some("myapp:///admin")] {
-        let seen = Rc::new(Seen::default());
+        let seen = Rc::new(PageLog::default());
         let guarded = router(Home, &seen, refusing(&[Home, Admin]));
         let (mut app, log) = log_capture::capture(|| App::open(url, &guarded));
         assert_eq!(log.count_containing(VACANT), 1, "{log}");
@@ -858,7 +858,7 @@ fn a_refused_floor_leaves_no_entry_and_is_reported() {
 
 #[test]
 fn a_floor_whose_guard_loops_leaves_the_router_vacant() {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(PageLog::default());
     let guarded = router(Home, &seen, |_| Guard::Redirect(Home));
     let (_app, log) = log_capture::capture(|| App::open(None, &guarded));
     assert_eq!(seen.asked(), [Home], "one call");
@@ -882,7 +882,7 @@ fn an_admitted_push_replaces_the_blank_page() {
             vec![shop(ShopRoute::Vip)],
         ),
     ] {
-        let seen = Rc::new(Seen::default());
+        let seen = Rc::new(PageLog::default());
         let guarded = router(Home, &seen, |navigation| match navigation.to() {
             Home if navigation.cause() == NavigationCause::Floor => Guard::Refuse,
             _ => Guard::Allow,
@@ -916,7 +916,7 @@ fn an_admitted_push_replaces_the_blank_page() {
 
 #[test]
 fn a_refused_nest_floor_reports_no_missing_outlet() {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(PageLog::default());
     let guarded = router(shop(ShopRoute::Front), &seen, |_| Guard::Refuse);
     let (_app, log) = log_capture::capture(|| App::open(None, &guarded));
     assert_eq!(log.count_containing(VACANT), 1, "{log}");
@@ -925,7 +925,7 @@ fn a_refused_nest_floor_reports_no_missing_outlet() {
 
 #[test]
 fn a_rebuilt_router_asks_its_new_guard() {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(PageLog::default());
     let rebuild = Rc::new(ValueNotifier::new(()));
     let rebuilt = Rc::new(Cell::new(false));
     let changed = Rc::clone(&rebuilt);
@@ -996,7 +996,7 @@ fn a_guard_that_protects_the_root_opens_the_page_it_redirects_to_alone() {
         (Home, None, Some(vec![Home, Admin])),
         (Login, None, None),
     ] {
-        let seen = Rc::new(Seen::default());
+        let seen = Rc::new(PageLog::default());
         let mut guarded = router(floor.clone(), &seen, only_login);
         if let Some(stack) = &restore {
             guarded = guarded.restore(Restore::new(stack.clone()));
@@ -1019,7 +1019,7 @@ fn a_guard_that_protects_the_root_opens_the_page_it_redirects_to_alone() {
 
 #[test]
 fn a_root_that_is_refused_leaves_the_pages_above_it_to_the_guard() {
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(PageLog::default());
     let guarded = router(Page { n: 1 }, &seen, refusing(&[Home, Admin]));
     let mut app = App::open(None, &guarded);
     assert_eq!(seen.stack(), [Page { n: 1 }]);
@@ -1086,7 +1086,7 @@ fn a_redirect_from_a_run_leaves_the_root_out() {
 #[test]
 fn a_vacant_router_answers_no_location_and_takes_a_handles_push() {
     /// Keeps the handle of the Router whose pages it wraps.
-    struct Finds(Rc<Seen>);
+    struct Finds(Rc<PageLog>);
     impl PageTransitionBuilder for Finds {
         fn duration(&self) -> Duration {
             Duration::from_millis(100)
@@ -1103,7 +1103,7 @@ fn a_vacant_router_answers_no_location_and_takes_a_handles_push() {
             child
         }
     }
-    let seen = Rc::new(Seen::default());
+    let seen = Rc::new(PageLog::default());
     let guarded = router(Home, &seen, refusing(&[Home]));
     let view = PageTransitions::new(guarded).page(Rc::new(Finds(Rc::clone(&seen))));
     let mut app = App::open(None, &view);
