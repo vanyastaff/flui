@@ -979,14 +979,14 @@ fn register(
         )?;
     }
     if let Some(window) = web_sys::window() {
-        let source = Rc::clone(&source);
+        let blurred = Rc::clone(&source);
         registration.listen(
             window.as_ref(),
             "blur",
             Rc::new(move |_: web_sys::Event| {
-                source.pressed.set(false);
-                if matches!(*source.outgoing.borrow(), Outgoing::Waiting(_)) {
-                    source.end(OsDragEnd::Cancelled);
+                blurred.pressed.set(false);
+                if matches!(*blurred.outgoing.borrow(), Outgoing::Waiting(_)) {
+                    blurred.end(OsDragEnd::Cancelled);
                 }
             }),
         )?;
