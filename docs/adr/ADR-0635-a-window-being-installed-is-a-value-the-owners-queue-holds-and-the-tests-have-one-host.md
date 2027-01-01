@@ -1,6 +1,6 @@
 # ADR-0635: A window being installed is a value the owner's queue holds, and the tests have one host
 
-- **Status:** Proposed (2026-12-31)
+- **Status:** Accepted (2027-01-01)
 - **Date:** 2026-12-31
 - **Related:** [ADR-0258](ADR-0258-owner-turn-panic-boundary-and-terminal-exit.md) (what a failed work item leaves behind),
   [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md) (what becomes of a failure already contained),
