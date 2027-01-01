@@ -93,7 +93,7 @@ pub mod rendering {
 /// frames are drawn on the adapter the file names where the machine has it, else on the one that
 /// draws in software (Mesa's lavapipe, Direct3D's WARP), or the only one there is.
 ///
-/// [`Settled::screenshot`](Settled::screenshot) draws the same frame for a page or
+/// [`StillFrame::screenshot`](StillFrame::screenshot) draws the same frame for a page or
 /// a document with [`Goldens::renderer`](golden::Goldens::renderer), and
 /// [`window_renderer`](golden::window_renderer) draws every frame of a test's window. Not on
 /// wasm32, where the browser's one thread cannot wait for the adapter.

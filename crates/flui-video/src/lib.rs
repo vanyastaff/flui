@@ -6,13 +6,13 @@
 //!
 //! | System | The player |
 //! |---|---|
-//! | the Web | a `<video>` element, with the formats of the browser. It plays a film that is heard only once the user has pressed something ([`Hold::NeedsPress`]), and no file of the device. [`Heard::Mixed`] changes nothing |
-//! | Windows | Media Foundation's media engine, which draws by the graphics card into a buffer the window shows as it is, plays files, addresses and HLS, and takes the formats Windows and its extensions have. [`Heard::Mixed`] changes nothing: every application there is heard beside the others. An edition without its media features (Windows N) refuses with `NotOnThisDevice` |
-//! | macOS, iOS | `AVFoundation`'s queue player, whose layer the window shows, which plays files, addresses and HLS, in the formats of the system. On iOS [`Heard`] decides what its sound does to that of other applications, unless the application set the category of its audio session itself; on macOS [`Heard::Mixed`] changes nothing |
+//! | the Web | a `<video>` element, with the formats of the browser. It plays a film that is heard only once the user has pressed something ([`Hold::NeedsPress`]), and no file of the device. [`AudioMixing::Mixed`] changes nothing |
+//! | Windows | Media Foundation's media engine, which draws by the graphics card into a buffer the window shows as it is, plays files, addresses and HLS, and takes the formats Windows and its extensions have. [`AudioMixing::Mixed`] changes nothing: every application there is heard beside the others. An edition without its media features (Windows N) refuses with `NotOnThisDevice` |
+//! | macOS, iOS | `AVFoundation`'s queue player, whose layer the window shows, which plays files, addresses and HLS, in the formats of the system. On iOS [`AudioMixing`] decides what its sound does to that of other applications, unless the application set the category of its audio session itself; on macOS [`AudioMixing::Mixed`] changes nothing |
 //! | the others | none: a video there is [`VideoEngineState::Refused`] with `NotYetOnThisHost`, and its widget shows the placeholder |
 //!
-//! [`Heard`]: flui_platform::video::Heard
-//! [`Heard::Mixed`]: flui_platform::video::Heard::Mixed
+//! [`AudioMixing`]: flui_platform::video::AudioMixing
+//! [`AudioMixing::Mixed`]: flui_platform::video::AudioMixing::Mixed
 //! [`Hold::NeedsPress`]: flui_platform::video::Hold::NeedsPress
 //! [`VideoEngineState::Refused`]: flui_platform::video::VideoEngineState::Refused
 
