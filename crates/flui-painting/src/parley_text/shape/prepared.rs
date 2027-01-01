@@ -21,7 +21,7 @@ use parley::FontContext;
 use super::bold_advance::{features_under_spacing, grown_by, span_weight};
 use super::breaking::{allocated, break_width, line_limit, placing_alignment};
 use super::display::FaceTraits;
-use super::label::{Label, Letter};
+use super::label::{EdgeSpace, EdgeSpaces, Label, Letter};
 use super::shifted::{asked_face, shift_of};
 use super::{KeptLines, Moved, ParagraphLayout, ParagraphSpec, ShapedSpan};
 use crate::parley_text::line_ends::hangs;
@@ -31,6 +31,8 @@ use crate::text_layout::fallback_chain::{Han, shaping_language};
 use crate::typography::{
     Hyphens, SharedText, TextAlign, TextIndent, TextLanguage, TextStyle, WordBreak,
 };
+
+mod edge_spaces;
 
 /// How many styles are kept: a page has a dozen or two.
 const MOST_STYLES: usize = 32;
@@ -137,8 +139,15 @@ impl PreparedStyles {
         let (text, script) = plain_text(paragraph)?;
         let at = self.find(paragraph, script)?;
         let settings = self.styles[at].settings()?;
-        let letters = settings.letters.shape(text, &mut self.buffer)?;
-        let label = settings.label.with_letters(letters, text.len());
+        let mut letters = settings.letters.shape(text, &mut self.buffer)?;
+        let spaces = if paragraph.wrap.wraps() {
+            settings
+                .letters
+                .edge_spaces(text, &mut letters, &mut self.buffer)
+        } else {
+            None
+        };
+        let label = settings.label.with_letters(letters, spaces, text.len());
         let advance = label.line.advance;
         // The width lines are broken at, which no line of a text that does not wrap is.
         let width = break_width(paragraph.shaped_width());
@@ -232,7 +241,7 @@ impl PreparedStyles {
             .map(|(letters, span)| {
                 Box::new(Settings {
                     letters,
-                    label: label.with_letters(Box::default(), 0),
+                    label: label.with_letters(Box::default(), None, 0),
                     lines: layout.lines.of_one_box(1, label.line.advance),
                     span: span.clone(),
                     set_closer: layout.shaping.set_closer,
@@ -390,7 +399,7 @@ impl LetterShaper {
             let (data, _) = label.font.data.clone().into_raw_parts();
             harfrust::Font::new(data, label.font.index)?
         };
-        let coords = label.coords.iter();
+        let coords = label.coords().iter();
         let font = opened
             .instance_builder()
             .normalized_coords(coords.map(|&bits| harfrust::font::NormalizedCoord::from_bits(bits)))
@@ -432,7 +441,7 @@ impl LetterShaper {
             .point_size(Some(self.size));
         harfrust::shape(&ShaperFont::new(&self.font), buffer, options).ok()?;
 
-        let scale = self.size / f32::from(self.font.units_per_em());
+        let scale = self.scale();
         let glyphs = buffer.glyph_infos().iter().zip(buffer.glyph_positions());
         let mut glyphs = glyphs.peekable();
         let count = text.chars().count();
@@ -444,11 +453,7 @@ impl LetterShaper {
             if glyph.cluster as usize != letters.len() || glyph.glyph_id == 0 || !at_its_pen {
                 return None;
             }
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "an advance in font units, as Parley scales it"
-            )]
-            let advance = place.x_advance as f32 * scale + self.spacing;
+            let advance = scaled(place.x_advance, scale) + self.spacing;
             let next = glyphs
                 .peek()
                 .map_or(count, |(next, _)| next.cluster as usize);
@@ -466,6 +471,19 @@ impl LetterShaper {
         }
         (letters.len() == count).then(|| letters.into_boxed_slice())
     }
+
+    fn scale(&self) -> f32 {
+        self.size / f32::from(self.font.units_per_em())
+    }
+}
+
+/// An advance in the units of its font, as Parley scales it.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "an advance is a few thousand units of its font"
+)]
+fn scaled(advance: i32, scale: f32) -> f32 {
+    advance as f32 * scale
 }
 
 /// What Parley shaped for `paragraph` and set as `layout`, as a label; `None` where a label does not hold

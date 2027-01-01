@@ -1,5 +1,6 @@
 //! The letters of a [`Label`](super::Label): what each draws, and how far it moves the pen.
 
+use super::EdgeSpaces;
 use crate::parley_text::breaks::Breaks;
 use crate::parley_text::line_ends::{LineEnds, Step, hangs};
 
@@ -95,6 +96,11 @@ impl Letter {
         }
     }
 
+    /// This letter, `advance` wide.
+    pub(super) fn as_wide_as(self, advance: f32) -> Self {
+        Self { advance, ..self }
+    }
+
     /// How wide it is.
     pub(in crate::parley_text::shape) fn advance(self) -> f32 {
         match self.drawn.letters() {
@@ -104,11 +110,11 @@ impl Letter {
     }
 
     /// By how much it moves the pen of its line, which adds a ligature up as one.
-    pub(super) fn step(self) -> f32 {
+    pub(in crate::parley_text::shape) fn step(self) -> f32 {
         if self.has_glyph() { self.advance } else { 0.0 }
     }
 
-    pub(super) fn has_glyph(self) -> bool {
+    pub(in crate::parley_text::shape) fn has_glyph(self) -> bool {
         self.drawn.letters() > 0
     }
 
@@ -116,13 +122,23 @@ impl Letter {
         u32::from(self.glyph)
     }
 
-    pub(super) fn len(self) -> usize {
+    pub(in crate::parley_text::shape) fn len(self) -> usize {
         usize::from(self.len)
+    }
+
+    /// Whether its glyph draws what that of `other` does, however far each moves the pen.
+    pub(in crate::parley_text::shape) fn draws_as(self, other: Self) -> bool {
+        other.is(self.as_wide_as(other.advance))
+    }
+
+    /// Whether a line edge before it may change it or the one before.
+    pub(in crate::parley_text::shape) fn is_joined(self) -> bool {
+        self.drawn.is_joined()
     }
 
     /// Whether `other` is the same letter, drawn as it is. What a line edge does is not asked: Parley does
     /// not say it of a letter it set.
-    pub(super) fn is(self, other: Self) -> bool {
+    pub(in crate::parley_text::shape) fn is(self, other: Self) -> bool {
         self.advance.to_bits() == other.advance.to_bits()
             && self.glyph == other.glyph
             && self.len == other.len
@@ -154,13 +170,23 @@ pub(super) fn narrowest(letters: &[Letter], text: &str, breaks: &Breaks) -> f32 
     widest.max(stretch - white_space)
 }
 
-/// Where the lines of `text`, set as `letters`, may end.
-pub(super) fn line_ends(letters: &[Letter], text: &str, breaks: &Breaks) -> Option<LineEnds> {
+/// Where the lines of `text`, set as `letters` with `spaces` at its edges, may end.
+pub(super) fn line_ends(
+    letters: &[Letter],
+    spaces: Option<&EdgeSpaces>,
+    text: &str,
+    breaks: &Breaks,
+) -> Option<LineEnds> {
     let steps = letters.iter().map(|letter| Step {
         advance: letter.step(),
         bytes: letter.len(),
-        joined: letter.drawn.is_joined(),
+        joined: letter.is_joined(),
         goes_on: !letter.has_glyph(),
     });
-    LineEnds::of_steps(steps, text, breaks)
+    LineEnds::of_steps(
+        steps,
+        text,
+        breaks,
+        spaces.map_or(0.0, EdgeSpaces::furthest),
+    )
 }

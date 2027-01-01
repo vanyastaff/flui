@@ -220,7 +220,7 @@ impl<'l> KeptRun<'l> {
                 let coords = run.run().normalized_coords().iter();
                 Either::Set(coords.map(|coord| coord.to_bits()))
             }
-            Self::Label(row) => Either::Label(row.label.coords.iter().copied()),
+            Self::Label(row) => Either::Label(row.label.coords().iter().copied()),
         }
     }
 

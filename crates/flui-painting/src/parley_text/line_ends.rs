@@ -345,9 +345,10 @@ pub(super) struct Step {
 pub(super) struct LineSpan {
     pub(super) clusters: Range<usize>,
     pub(super) bytes: Range<usize>,
-    /// How far its clusters move the pen, and how far the white space at its end does, which hangs.
+    /// How far its clusters move the pen among the others.
     pub(super) advance: f32,
-    pub(super) hang: f32,
+    /// How many of them, at its end, are white space, which hangs.
+    pub(super) hanging: usize,
 }
 
 /// The text of a table after some of its lines.
@@ -481,12 +482,14 @@ impl LineEnds {
     }
 
     /// The places the lines of `text`, a text of one style of which `steps` are the clusters, each a
-    /// character, may end. Its shaper tells what a line edge changes, so nothing is broken to find out.
-    /// `None` where a line may end inside a ligature.
+    /// character, may end. Its shaper tells what a line edge changes, so nothing is broken to find out:
+    /// white space at the end of a line hangs further than its step by `hangs_further` at most. `None` where a line may end inside a
+    /// ligature.
     pub(super) fn of_steps(
         steps: impl Iterator<Item = Step>,
         text: &str,
         breaks: &Breaks,
+        hangs_further: f32,
     ) -> Option<Self> {
         let mut opportunities = breaks.places(text).skip_while(|&at| at == 0).peekable();
         let mut ends = Vec::new();
@@ -538,7 +541,7 @@ impl LineEnds {
             ends: ends.into_boxed_slice(),
             steps: advances.into_boxed_slice(),
             units: Box::default(),
-            hangs_further: 0.0,
+            hangs_further,
         })
     }
 
@@ -547,12 +550,12 @@ impl LineEnds {
         let (mut clusters, mut bytes) = (0, 0);
         self.lines(width, Indent::NONE).flatten().map(move |line| {
             let end = line.end;
-            let blank = end.shown.max(clusters) as usize..end.clusters as usize;
+            let shown = end.shown.max(clusters);
             let span = LineSpan {
                 clusters: clusters as usize..end.clusters as usize,
                 bytes: bytes as usize..end.bytes as usize,
                 advance: line.whole,
-                hang: self.steps[blank].iter().sum(),
+                hanging: (end.clusters - shown) as usize,
             };
             (clusters, bytes) = (end.clusters, end.bytes);
             span

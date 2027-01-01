@@ -15,12 +15,16 @@ const ENGLISH: &str = "An office in a fine, well-known street \u{2013} five floo
 const RUSSIAN: &str = "Заказ №12 доставлен, Тамара. Получить его можно «сегодня» — до 20:00, \
                        а также завтра.";
 
+/// Capitals the face kerns with the space on either side: more than one of these spaces is shaped again with
+/// a letter of the word before it.
+const KERNED: &str = "To Y. T. Yes, AV Y T Y To We T Y A V. We Y, Ty A Y A T T.";
+
 /// The widths a text is broken at: from less than a word of it to all of it on one line.
 fn widths() -> impl Iterator<Item = f32> {
     (0_u16..44).map(|step| 24.0 + 17.3 * f32::from(step))
 }
 
-fn at<'s>(ask: Ask, width: f32, spec: ParagraphSpec<'s>) -> ParagraphSpec<'s> {
+fn at(ask: Ask, width: f32, spec: ParagraphSpec<'_>) -> ParagraphSpec<'_> {
     ask(spec.max_width(width))
 }
 
@@ -34,6 +38,18 @@ fn parleys(page: &Page, text: &str, width: f32) -> ParagraphLayout {
     TextContext::new(page.context.fonts())
         .relayout(&spec, None, Purpose::Measure)
         .expect("the fixture lays out")
+}
+
+/// Holds `one` to answer what `parley` does, and names the answers it does not.
+fn assert_same(one: &str, parley: &str, case: &str) {
+    let unlike = one
+        .lines()
+        .zip(parley.lines())
+        .filter(|(one, parley)| one != parley);
+    let unlike = unlike
+        .take(3)
+        .map(|(one, parley)| format!("{one}\n  Parley's {parley}\n"));
+    assert!(one == parley, "{case}:\n{}", unlike.collect::<String>());
 }
 
 /// Holds `text` against Parley's at each of [`widths`]: set there, and moved there from the width
@@ -57,13 +73,21 @@ fn compare(page: &mut Page, text: &str) -> (usize, usize) {
         if page.context.prepared.set > before {
             set += 1;
         }
-        assert_eq!(answers(&layout), parley, "{text:?} set {width} wide");
+        assert_same(
+            &answers(&layout),
+            &parley,
+            &format!("{text:?} set {width} wide"),
+        );
         if let Some(held) = &mut held
             && held.move_to_box(spec.min_width, spec.max_width, spec.max_height) != Moved::Unknown
         {
             held.place_read_lines();
             moved += 1;
-            assert_eq!(answers(held), parley, "{text:?} moved to be {width} wide");
+            assert_same(
+                &answers(held),
+                &parley,
+                &format!("{text:?} moved to be {width} wide"),
+            );
         }
         // Before anything is kept of it, a text is shaped for each box.
         page.context.shape_cache.drop_kept();
@@ -94,16 +118,23 @@ fn a_paragraph_in_a_known_style_answers_as_parleys_does() {
         ("of a high line", |spec| spec.line_height(31.7)),
     ];
     for (name, style) in styles {
+        // Each rule is held in one style, and where a line starts in each.
+        let asks = if name == "plain" {
+            &asks[..]
+        } else {
+            &asks[..2]
+        };
         for (place, ask) in asks {
-            let mut page = Page::new(style.clone(), ask);
+            let mut page = Page::new(style.clone(), *ask);
             page.teach(["Name", "Known"]);
             page.teach(["Имя", "Дом"]);
-            for text in [ENGLISH, RUSSIAN] {
+            for text in [ENGLISH, RUSSIAN, KERNED] {
                 let (set, moved) = compare(&mut page, text);
                 // A ligature that synthetic bold sets wider is Parley's.
                 let is_parleys = name == "bold" && text == ENGLISH;
+                // A word is wider than a few of the boxes.
                 assert!(
-                    moved > 20 && if is_parleys { set == 0 } else { set > 9 },
+                    moved > 34 && if is_parleys { set == 0 } else { set > 34 },
                     "{name} {place}: {set}, {moved} of {text:?}"
                 );
             }

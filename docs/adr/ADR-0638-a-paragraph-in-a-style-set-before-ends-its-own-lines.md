@@ -54,9 +54,13 @@ A table read from a layout learns the same from two breakings of a copy; this on
 far down it is. The letters are shared by every box the text is asked in, and nothing is copied for a line. Where a line
 starts and how far its white space hangs are computed in the order Parley does it, which rounds alike.
 
-§3. **An edge that changes a letter is Parley's.** At a width that ends a line at a marked place the
-text is shaped by Parley as before. In Roboto that is an edge before a `T` or a `Т` after a space and a few
-more, 5 to 12 of 44 widths tried for a text of 130 letters; a word wider than its box, which is parted, is another.
+§3. **An edge that changes the space before it alone is counted, one that changes a letter is Parley's.** In Roboto
+an edge before a `T`, a `Y` or a `Т` after a space is marked, since the face sets the space closer. Parley shapes
+the letters on both sides of it again, from the last place before it that is not marked to the first one after it. So does
+`LetterShaper::edge_spaces`, once for a text that may wrap. Where the letters come out as they are in the text, and the space alone
+another width, the label keeps that width (`EdgeSpace`), and a line that ends there hangs by it. The glyphs
+Parley shaped again are a run of their own, whose pens are added up apart; `RowRuns` has the same sums. Any other marked
+edge, and a word wider than its box, which is parted, has the text shaped by Parley as before.
 
 §4. **The letters of a ligature are letters.** The first has the glyph and all of its advance, and each
 of the others an even share, as Parley shares it out. A line that may end inside one, and a ligature
@@ -67,18 +71,20 @@ lines are put on one again in a copy, once a style. A text set in a known style 
 
 ### Consequences
 
-- Good, because a new paragraph of 200 letters takes 16 µs in place of 43.
+- Good, because a new paragraph of 200 letters takes 17 µs in place of 43, and a page of 1000 orders opens its messages in
+  73 ms in place of 104.
 - Good, because a label in a known style, and a paragraph, is moved to another width without a shaping.
 - Good, because a paragraph holds 8 bytes a letter where a layout holds some 50.
 - Bad, because how Parley rounds the place of a line is written here a second time; the tests below hold the
   two equal.
 - Bad, because a text with a hard break, an ellipsis, justification, or hyphens still costs what it did.
-- Neutral, because a width that ends a line at a marked place costs the shaping it did, and the letters before it.
+- Good, because a frame of a resize of that page takes 8.0 ms in place of 9.8.
+- Neutral, because a label with a kerned space pays for two short shapings though no box may ever end its line there.
 
 ### Confirmation
 
-- `a_paragraph_in_a_known_style_answers_as_parleys_does`: an English and a Russian text in four styles, under six
-  rules, at 44 widths, set there and moved there from the width before, against Parley's: every answer
+- `a_paragraph_in_a_known_style_answers_as_parleys_does`: an English text, a Russian one and one of kerned capitals in four
+  styles and under six rules, at 44 widths, set there and moved there from the width before, against Parley's: every answer
   ADR-0533 compares, bit for bit.
 - `what_a_style_does_not_tell_is_parleys` has a text for each rule left.
 - `dashboard_page_messages_1000` holds the instructions.
@@ -88,7 +94,7 @@ lines are put on one again in a copy, once a style. A text set in a known style 
 ### 1. The letters, the marks and the table of sums
 
 - Good, because the table, its widths that keep the lines and the balancing over it serve it as they stand.
-- Bad, because a marked edge is left to Parley.
+- Bad, because a marked edge that changes a letter is left to Parley.
 
 ### 2. Parley's layout from our letters
 
@@ -106,5 +112,8 @@ lines are put on one again in a copy, once a style. A text set in a known style 
 
 ## More information
 
-Half of what is left is `harfrust`, and a sixth the places a line may end (`icu_segmenter`). To be looked at again
-where a measured page has many lines that end at marked places: such an edge can be shaped here, as Parley does it.
+Half of what is left is `harfrust`, and a sixth the places a line may end (`icu_segmenter`).
+
+A first version left every marked edge to Parley. At 5 to 12 of 44 widths an English or a Russian text of some 130
+letters had a line end at one, so nearly every message of the page did at some width of a resize, and the resize took a fifth longer than
+before this record.

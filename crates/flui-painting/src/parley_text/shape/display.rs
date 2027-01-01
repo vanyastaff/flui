@@ -38,7 +38,7 @@ impl ParagraphLayout {
     pub(crate) fn ink(&self) -> Option<Rect<f64>> {
         let ink_of_kept = || {
             let lines = self.kept_lines(self.shaping.layout());
-            ink_of(lines, |run, _| Pens::of(run.positioned_glyphs()))
+            ink_of(lines, |run, _| Pens::of_run(run))
         };
         let known = match &self.counted {
             Some(counted) if self.is_label() => Some(&counted.ink),
@@ -659,6 +659,20 @@ impl Pens {
             pens.add(glyph.x, glyph.y);
         }
         pens
+    }
+
+    /// The pens of `run` where its glyphs stand. The letters of a label follow one another, so the outermost
+    /// pens are those of the first and the last.
+    fn of_run(run: &KeptRun<'_>) -> Self {
+        let KeptRun::Label(row) = run else {
+            return Self::of(run.positioned_glyphs());
+        };
+        row.last_pen().map_or(Self::NONE, |last| Self {
+            min_x: row.start(),
+            max_x: last,
+            min_y: run.baseline(),
+            max_y: run.baseline(),
+        })
     }
 
     /// Adds a glyph whose pen is at `x` on a baseline at `y`.

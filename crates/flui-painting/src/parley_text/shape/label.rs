@@ -2,9 +2,10 @@
 //! (ADR-0533, ADR-0637).
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use parley::layout::PositionedLayoutItem;
-use parley::{FontData, FontMetrics, Glyph, GlyphRun, Layout};
+use parley::{Cluster, FontData, FontMetrics, Glyph, GlyphRun, Layout};
 
 use super::line_boxes::LineBox;
 use super::{ParagraphSpec, Unpainted};
@@ -13,8 +14,11 @@ use crate::parley_text::line_ends::{LineEnds, LineSpan, hangs};
 use crate::text_boundaries::is_line_break;
 use crate::typography::TextAlign;
 
+mod edge_space;
 mod letter;
 
+use edge_space::RowRuns;
+pub(super) use edge_space::{EdgeSpace, EdgeSpaces};
 pub(super) use letter::Letter;
 
 /// The longest text Parley sets that is held as a label, in bytes. Its lines take more than twice what a
@@ -37,8 +41,11 @@ pub(in crate::parley_text) struct Label {
     pub(super) weight: f32,
     pub(super) size: f32,
     pub(super) metrics: FontMetrics,
-    pub(super) coords: Box<[i16]>,
+    /// Where its face stands on its variation axes, in `F2Dot14` bits, which the labels of a style share.
+    coords: Option<Arc<Box<[i16]>>>,
     letters: Box<[Letter]>,
+    /// The spaces a line edge after them changes, in the order of the text.
+    spaces: Option<Box<EdgeSpaces>>,
     /// How long the text is, in bytes.
     len: u32,
     /// Whether its letters say what a line edge beside them does.
@@ -89,6 +96,7 @@ impl PlacedLetter<'_> {
 pub(in crate::parley_text) struct LabelRow<'l> {
     pub(super) label: &'l Label,
     letters: &'l [Letter],
+    runs: RowRuns,
     /// The bytes of the text it holds.
     from: usize,
     to: usize,
@@ -150,7 +158,7 @@ impl<'l> LabelRow<'l> {
     /// Its letters, from the left.
     pub(super) fn letters(&self) -> impl Iterator<Item = PlacedLetter<'l>> + Clone + use<'l> {
         let (label, mut start) = (self.label, self.from);
-        self.letters.iter().map(move |&letter| {
+        self.runs.letters(self.letters).map(move |letter| {
             let placed = PlacedLetter {
                 label,
                 start,
@@ -166,21 +174,48 @@ impl<'l> LabelRow<'l> {
         drawn.count()
     }
 
-    /// Its glyphs, the pen of the first at its start: added up as Parley adds up a run's.
+    /// Its glyphs, the pen of the first at its start: added up as Parley adds up those of its runs.
     pub(super) fn glyphs(&self) -> impl Iterator<Item = Glyph> + Clone + use<'l> {
-        let (mut pen, baseline) = (self.start, self.run_baseline());
-        let drawn = self.letters.iter().filter(|letter| letter.has_glyph());
-        drawn.map(move |letter| {
-            let glyph = Glyph {
+        let (runs, start, baseline) = (self.runs, self.start, self.run_baseline());
+        let (mut before, mut run, mut pen) = (0.0, 0.0, start);
+        let letters = runs.letters(self.letters).enumerate();
+        letters.filter_map(move |(index, letter)| {
+            if runs.starts_at(index) {
+                before += run;
+                run = 0.0;
+                pen = before + start;
+            }
+            let glyph = letter.has_glyph().then(|| Glyph {
                 id: letter.glyph(),
                 x: pen,
                 y: baseline,
                 advance: letter.step(),
-            };
+            });
             pen += letter.step();
+            run += letter.step();
             glyph
         })
     }
+
+    /// Where the pen of its last glyph stands, as [`glyphs`](Self::glyphs) has it. None stands farther
+    /// right, and none farther left than the first at [`start`](Self::start).
+    pub(super) fn last_pen(&self) -> Option<f32> {
+        let last = self.letters.iter().rposition(|letter| letter.has_glyph())?;
+        let run = self.runs.start_of_run(last);
+        // The runs before it are added up each on its own.
+        let (mut before, mut from) = (0.0, 0);
+        while from < run {
+            let next = self.runs.next_start(from).min(run);
+            before += steps_from(0.0, &self.letters[from..next]);
+            from = next;
+        }
+        Some(steps_from(before + self.start, &self.letters[run..last]))
+    }
+}
+
+/// Where a pen at `pen` is after `letters`.
+fn steps_from(pen: f32, letters: &[Letter]) -> f32 {
+    letters.iter().fold(pen, |pen, letter| pen + letter.step())
 }
 
 impl Label {
@@ -238,13 +273,14 @@ impl Label {
             weight: run.font_attrs().weight.value(),
             size: run.font_size(),
             metrics: *face,
-            coords: run
-                .normalized_coords()
-                .iter()
-                .map(|coord| coord.to_bits())
-                .collect::<Box<[i16]>>(),
+            coords: {
+                let coords = run.normalized_coords().iter();
+                let coords: Box<[i16]> = coords.map(|coord| coord.to_bits()).collect();
+                (!coords.is_empty()).then(|| Arc::new(coords))
+            },
             letters,
             len: u32::try_from(text.len()).ok()?,
+            spaces: None,
             tells_edges: false,
             line: LabelLine {
                 over,
@@ -257,9 +293,14 @@ impl Label {
         })
     }
 
-    /// A label in the style of this one, `len` bytes long, of `letters`, which say what a line edge
-    /// beside them does.
-    pub(super) fn with_letters(&self, letters: Box<[Letter]>, len: usize) -> Self {
+    /// A label in the style of this one, `len` bytes long, of `letters` and the `spaces` among them that a
+    /// line edge after them changes. The letters say what one beside them does.
+    pub(super) fn with_letters(
+        &self,
+        letters: Box<[Letter]>,
+        spaces: Option<Box<EdgeSpaces>>,
+        len: usize,
+    ) -> Self {
         #[expect(
             clippy::cast_possible_truncation,
             reason = "a text set in a known style is a few kilobytes at most"
@@ -274,6 +315,7 @@ impl Label {
             coords: self.coords.clone(),
             letters,
             len,
+            spaces,
             tells_edges: true,
             line: self.line,
             drop: self.drop,
@@ -303,7 +345,7 @@ impl Label {
     /// changes.
     pub(super) fn line_ends(&self, text: &str, breaks: &Breaks) -> Option<LineEnds> {
         self.tells_edges
-            .then(|| letter::line_ends(&self.letters, text, breaks))
+            .then(|| letter::line_ends(&self.letters, self.spaces.as_deref(), text, breaks))
             .flatten()
     }
 
@@ -317,6 +359,7 @@ impl Label {
         LabelRow {
             label: self,
             letters: &self.letters,
+            runs: RowRuns::ONE,
             from: 0,
             to: self.len as usize,
             advance: self.line.advance,
@@ -334,13 +377,21 @@ impl Label {
             reason = "a height in logical pixels, which Parley answers in `f32`"
         )]
         let top = (f64::from(self.line.height) * f64::from(above)) as f32;
+        let Range { start, end } = span.clusters;
+        let space_at = |edge: usize| self.spaces.as_ref()?.at(edge);
+        let at_end = space_at(end);
+        let runs = RowRuns::between(start, end, space_at(start), at_end);
+        let letters = &self.letters[start..end];
+        // Added up from the end of the line, as Parley adds white space up.
+        let white_space = runs.letters(letters).rev().take(span.hanging);
         LabelRow {
             label: self,
-            letters: &self.letters[span.clusters],
+            letters,
+            runs,
             from: span.bytes.start,
             to: span.bytes.end,
-            advance: span.advance,
-            hang: span.hang,
+            advance: span.advance + at_end.map_or(0.0, |space| space.further),
+            hang: white_space.map(Letter::step).sum(),
             start: 0.0,
             top,
         }
@@ -364,7 +415,13 @@ impl Label {
 
     /// What it holds beside itself, in bytes.
     pub(in crate::parley_text) fn heap_bytes(&self) -> usize {
-        size_of_val(&*self.letters) + size_of_val(&*self.coords)
+        let spaces = self.spaces.as_ref().map_or(0, |spaces| spaces.bytes());
+        size_of_val(&*self.letters) + spaces + size_of_val(self.coords())
+    }
+
+    /// Where its face stands on its variation axes, in `F2Dot14` bits.
+    pub(super) fn coords(&self) -> &[i16] {
+        self.coords.as_ref().map_or(&[], |coords| coords)
     }
 }
 
@@ -395,7 +452,7 @@ fn letters(glyph_run: &GlyphRun<'_, Unpainted>) -> Option<Box<[Letter]>> {
         }
         let letter = if cluster.is_ligature_start() {
             let others = clusters.clone();
-            let others = others.take_while(|next| next.is_ligature_continuation());
+            let others = others.take_while(Cluster::is_ligature_continuation);
             Letter::first_of(1 + others.count(), glyph.advance, glyph.id, text.len())
         } else {
             Letter::alone(glyph.advance, glyph.id, text.len())

@@ -4,7 +4,7 @@
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Size};
 
-use crate::display_list::InkBox;
+use crate::display_list::{InkBox, RunData, ShapedParagraph};
 use crate::parley_text::shape::{
     ClusterSite, Dropped, Moved, ParagraphLayout, ParagraphSpec, Purpose,
 };
@@ -147,6 +147,38 @@ const BOXES: [(f32, Option<f32>); 7] = [
 /// How many of [`BOXES`], from the first, every text of one line fits.
 const WIDE_BOXES: usize = 4;
 
+/// The runs of `painted` as they draw: those Parley parts a line into, where it shaped the letters beside
+/// an edge again, draw in one what they do apart.
+fn drawn_runs(painted: &ShapedParagraph) -> Vec<String> {
+    let mut drawn: Vec<(String, std::ops::Range<u32>)> = Vec::new();
+    for run in &painted.runs {
+        let coords = &painted.coords[run.coords.start as usize..run.coords.end as usize];
+        let RunData {
+            face,
+            font_size,
+            coords: _,
+            synthesis,
+            fill,
+            baseline,
+            raised,
+            glyphs,
+        } = run;
+        let like = format!(
+            "{face} {font_size:?} {coords:?} {synthesis:?} {fill:?} {baseline:?} {raised:?}"
+        );
+        match drawn.last_mut() {
+            Some((last, until)) if *last == like && until.end == glyphs.start => {
+                until.end = glyphs.end;
+            }
+            _ => drawn.push((like, glyphs.clone())),
+        }
+    }
+    let drawn = drawn.into_iter();
+    drawn
+        .map(|(like, glyphs)| format!("{like} {glyphs:?}"))
+        .collect()
+}
+
 /// All that is read of a paragraph, printed: a number's shortest decimal names its bits.
 pub(in crate::parley_text::shape) fn answers(paragraph: &ParagraphLayout) -> String {
     use std::fmt::Write as _;
@@ -161,12 +193,11 @@ pub(in crate::parley_text::shape) fn answers(paragraph: &ParagraphLayout) -> Str
     say("ink before painting", &paragraph.ink());
     let painted = paragraph.to_shaped();
     say("painted", &(painted.size, painted.lines, painted.ink));
-    for run in painted.runs() {
-        say("face", &run.face().key());
-    }
-    say("runs", &painted.runs);
+    let mut faces: Vec<_> = painted.runs().map(|run| run.face().key()).collect();
+    faces.dedup();
+    say("faces", &faces);
+    say("runs", &drawn_runs(&painted));
     say("glyphs", &painted.glyphs);
-    say("coords", &painted.coords);
     say("spans", &painted.spans);
     say("ink", &paragraph.ink());
     say(

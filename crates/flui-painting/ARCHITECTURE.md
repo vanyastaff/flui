@@ -331,7 +331,9 @@ whole, in place of a builder, an analysis and a breaking: a fifth of the time of
 a paragraph. `harfrust` marks the places where a line edge would change a letter, so its lines are
 counted from sums at once (`LineEnds::of_steps`), at every width the text is moved to, and `LabelRow` is one of them.
 What the style does not tell (a character another face may draw, two scripts, a line that ends inside a word or
-at a marked place) goes to Parley, whose label has its text shaped again by the first box that ends its line.
+where that changes a letter) goes to Parley, whose label has its text shaped again by the first box that ends its
+line. A space a line edge sets another width, as before a `T`, is shaped with its neighbours as at that edge, and the label
+keeps the width (`EdgeSpace`).
 A style whose second text does not come out the same to the bit is left to Parley whole. A font registered or a
 `reclaim` lets go of the styles.
 
