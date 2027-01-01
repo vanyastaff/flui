@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use flui_platform::{LayerSurface, SurfaceTarget};
+use flui_platform::{CompositionSurface, SurfaceTarget};
 
 /// A surface as its slot holds it, with what it is made on.
 pub(crate) struct HeldSurface {
@@ -15,7 +15,7 @@ pub(crate) struct HeldSurface {
         not(windows),
         expect(dead_code, reason = "no value of it exists off Windows")
     )]
-    layer: Option<LayerSurface>,
+    layer: Option<CompositionSurface>,
 }
 
 impl HeldSurface {
@@ -32,7 +32,7 @@ impl HeldSurface {
     #[cfg(any(windows, all(test, feature = "testing")))]
     pub(crate) const fn on_layer(
         surface: wgpu::Surface<'static>,
-        layer: Option<LayerSurface>,
+        layer: Option<CompositionSurface>,
     ) -> Self {
         Self {
             surface,
@@ -237,13 +237,13 @@ impl LayerSource for HostLayers {
 )]
 fn surface_on(
     instance: &wgpu::Instance,
-    layer: &LayerSurface,
+    layer: &CompositionSurface,
 ) -> Result<wgpu::Surface<'static>, wgpu::CreateSurfaceError> {
     use std::os::windows::io::{AsHandle, AsRawHandle};
 
     let handle = layer.as_handle().as_raw_handle();
     // SAFETY: `handle` is an open composition surface handle, which a
-    // `LayerSurface` is made of, and the caller holds that layer in the
+    // `CompositionSurface` is made of, and the caller holds that layer in the
     // `HeldSurface` beside this surface, whose field order drops the surface
     // first.
     unsafe { instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::SurfaceHandle(handle)) }

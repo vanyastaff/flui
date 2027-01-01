@@ -14,7 +14,7 @@ use flui_scheduler::{ExecutionError, Instant, OwnerFrame, UpdateScheduler};
 fn background_batches_are_bounded_with_frames_disabled() {
     let scheduler = UpdateScheduler::new();
     let owner = OwnerFrame::try_new(&scheduler).expect("fresh owner");
-    scheduler.handle_app_lifecycle_state_change(flui_scheduler::AppLifecycleState::Hidden);
+    scheduler.handle_app_lifecycle_state_changed(flui_scheduler::AppLifecycleState::Hidden);
     let visual_calls = Rc::new(Cell::new(0));
     let observed = Rc::clone(&visual_calls);
     scheduler.add_post_frame_callback(Box::new(move |_| observed.set(observed.get() + 1)));

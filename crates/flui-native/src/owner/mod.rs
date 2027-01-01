@@ -635,14 +635,14 @@ pub type WindowHandlerFactory = Box<dyn FnOnce() -> Rc<dyn WindowHandler> + Send
 
 /// A window opened from another thread: its options, and what builds its
 /// handler on the owner thread. A refused request hands both back.
-pub struct WindowRequest {
+pub struct MainWindowReceipt {
     /// The window's options.
     pub options: WindowOptions,
     /// Builds the window's handler, once, on the owner thread.
     pub handler: WindowHandlerFactory,
 }
 
-impl WindowRequest {
+impl MainWindowReceipt {
     /// A request for a window with `options`, whose handler `handler` builds
     /// on the owner thread.
     #[must_use]
@@ -657,7 +657,7 @@ impl WindowRequest {
     }
 }
 
-impl WindowRequest {
+impl MainWindowReceipt {
     /// Run the factory, once, on the owner thread: the window's options and
     /// its handler. The factory is application code: its panic is contained
     /// here (logged, its payload discarded) and the open fails with what it
@@ -681,9 +681,9 @@ impl WindowRequest {
     }
 }
 
-impl fmt::Debug for WindowRequest {
+impl fmt::Debug for MainWindowReceipt {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("WindowRequest")
+        f.debug_struct("MainWindowReceipt")
             .field("options", &self.options)
             .finish_non_exhaustive()
     }
@@ -738,8 +738,8 @@ impl PlatformProxy {
     )]
     pub fn open_window(
         &self,
-        request: WindowRequest,
-    ) -> Result<PendingWindow, ProxySendError<WindowRequest>> {
+        request: MainWindowReceipt,
+    ) -> Result<PendingWindow, ProxySendError<MainWindowReceipt>> {
         self.transport.open_window(request)
     }
 
@@ -1121,8 +1121,8 @@ pub(crate) trait ProxyTransport: Send + Sync {
     )]
     fn open_window(
         &self,
-        request: WindowRequest,
-    ) -> Result<PendingWindow, ProxySendError<WindowRequest>>;
+        request: MainWindowReceipt,
+    ) -> Result<PendingWindow, ProxySendError<MainWindowReceipt>>;
 
     /// Requests application quit — coalesced, non-starvable.
     ///

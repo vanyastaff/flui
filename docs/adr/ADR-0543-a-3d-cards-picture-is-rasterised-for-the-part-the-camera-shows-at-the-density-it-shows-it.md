@@ -122,7 +122,7 @@ whole card, and `frag_coord` is a texel of the offscreen. The quad maps its `uv`
 
 A card that faces the view at the scene's own scale, its axes along the device's, records at rest, so its content
 snaps to the grid as flat content does. A card rolled in its own plane or mirrored does not.
-Any other records as under a moving transform (`Motion::Moving`): no texel of it is
+Any other records as under a moving transform (`TransformMotion::Moving`): no texel of it is
 a pixel, so its glyphs are the canonical distance fields ADR-0430 §1 gives a projection, one slot of the
 atlas for a glyph however the camera moves.
 

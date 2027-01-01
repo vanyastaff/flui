@@ -1029,7 +1029,7 @@ impl GestureBinding {
     ///
     /// Use this when you already have a hit test result or want to
     /// manually control hit testing.
-    pub fn handle_pointer_event_with_result(&self, event: &PointerEvent, result: &HitTestResult) {
+    pub fn handle_hit_tested_pointer_event(&self, event: &PointerEvent, result: &HitTestResult) {
         self.handle_pointer_event(event, |_| result.clone());
     }
 

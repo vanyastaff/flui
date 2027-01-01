@@ -6,7 +6,9 @@
   for a text held as a label: the first width that ends its line, or a paragraph of the same text under
   other line rules, shapes it once more (§3)
 - **Superseded-by:** [ADR-0637](ADR-0637-a-label-in-a-style-set-before-has-its-letters-shaped-alone.md) for §1 only
-  (that a `Label` is always copied from a layout Parley has built)
+  (that a `Label` is always copied from a layout Parley has built),
+  and [ADR-0638](ADR-0638-a-paragraph-in-a-style-set-before-ends-its-own-lines.md) for §2 and §3 only (that a label has
+  one line, and that a narrower box always has its text shaped again)
 - **Related:** [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md)
   (Parley shapes, and crosses no public path),
   [ADR-0490](ADR-0490-a-paint-draws-the-subtrees-its-clips-show-and-measures-the-ones-they-hide.md)

@@ -477,7 +477,7 @@ const TEN: flui_foundation::geometry::Size<f64> = flui_foundation::geometry::Siz
 /// alone, with a patch elsewhere it redraws both, a retirement damages the
 /// user as a frame does, and a texture no chunk draws damages nothing.
 ///
-/// Red-check: hand `RasterBase::damage_for` no texture in `RasterHost::submit` and the
+/// Red-check: hand `DamageBaseline::damage_for` no texture in `RasterHost::submit` and the
 /// empty patch reaches the backend `Unchanged`, so the new image is never
 /// drawn.
 /// ```diff
@@ -542,8 +542,8 @@ fn a_texture_frame_damages_only_its_users() {
 /// would.
 ///
 /// Red-check: union the texture damage without asking
-/// `DamageMode::thresholded` again in `RasterBase::damage_for` and the frame reaches the backend as a
-/// region over more than half the surface.
+/// `DamageMode::thresholded` again in `DamageBaseline::damage_for` and the frame reaches the
+/// backend as a region over more than half the surface.
 /// ```diff
 /// /crates/flui-layer/src/damage/base.rs
 /// -            users => self.mode.thresholded(own.union(users), surface.size),
@@ -589,7 +589,7 @@ fn a_texture_frame_over_most_of_the_surface_draws_in_full() {
 /// stays the frame's own and the host's scratch stays untouched.
 ///
 /// Red-check: drop the `Full` test before the texture union in
-/// `RasterBase::damage_for` and the scratch holds the user's footprint.
+/// `DamageBaseline::damage_for` and the scratch holds the user's footprint.
 /// ```diff
 /// /crates/flui-layer/src/damage/base.rs
 /// -        if let DamageRegion::Full(_) = own {
@@ -1766,8 +1766,8 @@ fn every_settled_verdict_maps_to_its_submit_verdict() {
         (FrameStatus::Failed, SubmitVerdict::Failed, Some(earlier)),
     ];
     for (settled, submitted, kept) in rows {
-        let mut base = flui_layer::RasterBase::new(DamageMode::Off);
-        base.shown(earlier, PRODUCER_SURFACE);
+        let mut base = flui_layer::DamageBaseline::new(DamageMode::Off);
+        base.set_shown(earlier, PRODUCER_SURFACE);
         assert_eq!(
             RasterHost::verdict(&mut base, settled, version, PRODUCER_SURFACE),
             submitted,

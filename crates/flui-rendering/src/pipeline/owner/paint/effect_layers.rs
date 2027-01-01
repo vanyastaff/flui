@@ -4,15 +4,17 @@
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_layer::{
     AnnotatedRegionLayer, BackdropFilterLayer, ClipPathLayer, ClipRRectLayer, ClipRectLayer,
-    ClipSuperellipseLayer, ColorFilterLayer, Effect, EntryIndex, MeshMotionLayer, MeshSurfaceLayer,
-    OpacityLayer, OverPopupsLayer, PopupLayer, ShaderMaskLayer, TransformLayer,
+    ClipSuperellipseLayer, ColorFilterLayer, EffectLayer, EntryIndex, MeshMotionLayer,
+    MeshSurfaceLayer, OpacityLayer, OverPopupsLayer, PopupLayer, ShaderMaskLayer, TransformLayer,
 };
 use smallvec::SmallVec;
 
 use super::own_reach::OwnReach;
 use crate::{
     context::FragmentScope,
-    traits::{Motion, PaintClip, PaintEffects, PaintTransform, filter_moved, resolve_path_clip},
+    traits::{
+        PaintClip, PaintEffects, PaintTransform, TransformMotion, filter_moved, resolve_path_clip,
+    },
 };
 
 /// The effect entries one node pushed in a content, the origin it painted at and what the walk
@@ -49,15 +51,15 @@ pub(super) fn own_effect_layers(
     effects: PaintEffects,
     origin: Offset,
     size: Option<Size>,
-    layers: &mut impl Extend<Effect>,
+    layers: &mut impl Extend<EffectLayer>,
 ) {
     if let Some(fade) = effects.fade {
-        layers.extend(Some(Effect::from(OpacityLayer::tracked(
+        layers.extend(Some(EffectLayer::from(OpacityLayer::tracked(
             fade,
             Offset::ZERO,
         ))));
     } else if let Some(opacity) = effects.opacity {
-        layers.extend(Some(Effect::from(OpacityLayer::group(
+        layers.extend(Some(EffectLayer::from(OpacityLayer::group(
             opacity.composite(),
             Offset::ZERO,
         ))));
@@ -75,14 +77,16 @@ pub(super) fn own_effect_layers(
         let base = effects.transform.map_or(Matrix4::IDENTITY, |transform| {
             conjugate(*transform.matrix(), origin)
         });
-        layers.extend(Some(Effect::from(TransformLayer::tracked(
+        layers.extend(Some(EffectLayer::from(TransformLayer::tracked(
             base,
             track.placed_at(origin),
         ))));
     } else if let Some(transform) = effects.transform {
         // Same math and same reason as the per-child `PushTransform` fragment
         // op (RenderFlow and friends).
-        layers.extend(Some(Effect::from(transform_layer(transform, origin, held))));
+        layers.extend(Some(EffectLayer::from(transform_layer(
+            transform, origin, held,
+        ))));
     }
 }
 
@@ -96,8 +100,8 @@ pub(super) fn transform_layer(
 ) -> TransformLayer {
     let matrix = conjugate(*transform.matrix(), origin);
     let layer = match transform.motion() {
-        Motion::AtRest => TransformLayer::at_rest(matrix),
-        Motion::Moving => TransformLayer::moving(matrix),
+        TransformMotion::AtRest => TransformLayer::at_rest(matrix),
+        TransformMotion::Moving => TransformLayer::moving(matrix),
     };
     match extent {
         Some(extent) => layer.holding(extent.translate_offset(origin)),
@@ -144,18 +148,18 @@ pub(in crate::pipeline::owner) fn conjugate(
 /// a canvas clip inside a picture is a composer-side optimization:
 /// correctness is identical
 /// either way, so the recording API does not expose the choice.
-pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
+pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> EffectLayer {
     match scope {
         FragmentScope::Opacity(opacity) => {
-            Effect::from(OpacityLayer::group(opacity.composite(), Offset::ZERO))
+            EffectLayer::from(OpacityLayer::group(opacity.composite(), Offset::ZERO))
         }
         FragmentScope::Clip(clip) => clip_layer(clip, origin),
-        FragmentScope::Tint(track) => Effect::from(ColorFilterLayer::tint(track)),
-        FragmentScope::Crossing(layer) => Effect::from(layer.translated(origin)),
-        FragmentScope::MoveMesh(track) => Effect::from(MeshMotionLayer::new(track)),
-        FragmentScope::MovePicture(layer) => Effect::from(layer.translated(origin)),
-        FragmentScope::Fade(track) => Effect::from(OpacityLayer::tracked(track, Offset::ZERO)),
-        FragmentScope::Move(track) => Effect::from(TransformLayer::tracked(
+        FragmentScope::Tint(track) => EffectLayer::from(ColorFilterLayer::tint(track)),
+        FragmentScope::Crossing(layer) => EffectLayer::from(layer.translated(origin)),
+        FragmentScope::MoveMesh(track) => EffectLayer::from(MeshMotionLayer::new(track)),
+        FragmentScope::MovePicture(layer) => EffectLayer::from(layer.translated(origin)),
+        FragmentScope::Fade(track) => EffectLayer::from(OpacityLayer::tracked(track, Offset::ZERO)),
+        FragmentScope::Move(track) => EffectLayer::from(TransformLayer::tracked(
             Matrix4::IDENTITY,
             track.placed_at(origin),
         )),
@@ -163,7 +167,7 @@ pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
             shader,
             blend_mode,
             bounds,
-        } => Effect::from(ShaderMaskLayer::new(
+        } => EffectLayer::from(ShaderMaskLayer::new(
             shader,
             blend_mode,
             bounds.translate_offset(origin),
@@ -174,7 +178,7 @@ pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
             bounds,
             group,
             lens,
-        } => Effect::from(
+        } => EffectLayer::from(
             BackdropFilterLayer::new(
                 filter_moved(filter, origin),
                 blend_mode,
@@ -183,23 +187,23 @@ pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
             .with_group(group)
             .with_lens(lens),
         ),
-        FragmentScope::AnnotatedRegion { value, bounds } => Effect::from(
+        FragmentScope::AnnotatedRegion { value, bounds } => EffectLayer::from(
             AnnotatedRegionLayer::from_value(bounds.translate_offset(origin), value),
         ),
         // A leader's size, ends and boxes are in its own space, so its offset alone moves.
-        FragmentScope::Leader(leader) => Effect::from(leader.translate_offset(origin)),
+        FragmentScope::Leader(leader) => EffectLayer::from(leader.translate_offset(origin)),
         // `Layer::Follower` carries no resolved transform at all — its
         // anchors and offsets are inputs to the composite-time
         // `SceneVersion::follower_transform`. `target_offset` is
         // recorded as-authored (not origin-shifted), like `size`; the
         // layer is told where its subtree is painted from.
-        FragmentScope::Follower(follower) => Effect::from(follower.with_origin(origin)),
+        FragmentScope::Follower(follower) => EffectLayer::from(follower.with_origin(origin)),
         FragmentScope::MeshSurface {
             id,
             bounds,
             viewport,
             zoom,
-        } => Effect::from(
+        } => EffectLayer::from(
             MeshSurfaceLayer::new(
                 id,
                 bounds.translate_offset(origin),
@@ -207,9 +211,9 @@ pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
             )
             .with_zoom(zoom),
         ),
-        FragmentScope::OverPopups => Effect::from(OverPopupsLayer),
+        FragmentScope::OverPopups => EffectLayer::from(OverPopupsLayer),
         FragmentScope::Popup { id, page } => {
-            Effect::from(PopupLayer::new(id, page.translate_offset(origin)))
+            EffectLayer::from(PopupLayer::new(id, page.translate_offset(origin)))
         }
     }
 }
@@ -224,27 +228,27 @@ pub(super) fn scope_layer(scope: FragmentScope, origin: Offset) -> Effect {
 /// rectangle) and copies them only for a path that has them. `PathTarget`
 /// resolves through [`resolve_path_clip`] first (never by the producer, and
 /// inside the walk that calls this function), then takes the same route.
-fn clip_layer(clip: PaintClip, origin: Offset) -> Effect {
+fn clip_layer(clip: PaintClip, origin: Offset) -> EffectLayer {
     let path_layer = |path: flui_painting::paint::Path, behavior| {
         let path = if origin == Offset::ZERO {
             path
         } else {
             path.translate(origin)
         };
-        Effect::from(ClipPathLayer::new(path, behavior))
+        EffectLayer::from(ClipPathLayer::new(path, behavior))
     };
     match clip {
         PaintClip::Rect { rect, behavior } => {
-            Effect::from(ClipRectLayer::new(rect.translate_offset(origin), behavior))
+            EffectLayer::from(ClipRectLayer::new(rect.translate_offset(origin), behavior))
         }
-        PaintClip::RRect { rrect, behavior } => Effect::from(ClipRRectLayer::new(
+        PaintClip::RRect { rrect, behavior } => EffectLayer::from(ClipRRectLayer::new(
             rrect.translate_offset(origin),
             behavior,
         )),
         PaintClip::RSuperellipse {
             rsuperellipse,
             behavior,
-        } => Effect::from(ClipSuperellipseLayer::new(
+        } => EffectLayer::from(ClipSuperellipseLayer::new(
             rsuperellipse.translate_offset(origin),
             behavior,
         )),

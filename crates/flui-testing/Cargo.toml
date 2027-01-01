@@ -45,6 +45,9 @@ dhat = ["dep:dhat", "dep:backtrace", "flui-foundation/dhat"]
 # flui-engine's `testing` feature implements and the facade's `golden` feature joins
 # (ADR-0400 §6). The store, the metric and the run's policy are flui-painting's `pixels`.
 golden = ["flui-painting/pixels"]
+# Conformance tables for backend, window, close, text-store and ownership authors
+# (ADR-0400): enabled by the workspace crates that run them, not by application tests.
+conformance = []
 
 [dependencies]
 # The virtual clock (`ManualClock`) + clock-bound gesture arena (deadline
@@ -141,7 +144,7 @@ dhat = { workspace = true, optional = true }
 backtrace = { workspace = true, optional = true }
 
 [dev-dependencies]
-flui-testing = { path = ".", features = ["http"] }
+flui-testing = { path = ".", features = ["http", "conformance"] }
 # `CountingWaker` and `panicking_waker` for tests that count or fail a waker.
 flui-foundation = { workspace = true, features = ["testing"] }
 # The headless host whose windows the conformance checks run against, named

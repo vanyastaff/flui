@@ -9,7 +9,7 @@ use flui_sdk::animation::{
     Animatable, Animation, Cubic, Curve, CurvedAnimation, Interval, Tween, curves,
 };
 use flui_sdk::platform::TargetPlatform;
-use flui_sdk::rendering::Motion;
+use flui_sdk::rendering::TransformMotion;
 use flui_sdk::rendering::objects::TranslationFraction;
 use flui_sdk::view::prelude::BuildContext;
 use flui_sdk::view::{BoxedView, ViewExt};
@@ -332,8 +332,8 @@ impl PageTransitionBuilder for SharedAxisTransition {
         // (ADR-0425 §2). The route rebuilds this on either animation's
         // notification, a change of `is_animating()` included, so the frame
         // after a run ends reads at rest.
-        let entering_motion = Motion::when(primary.is_animating());
-        let leaving_motion = Motion::when(secondary.is_animating());
+        let entering_motion = TransformMotion::when(primary.is_animating());
+        let leaving_motion = TransformMotion::when(secondary.is_animating());
         let page = FadeTransition::new(fade_in).child(child);
         let moved = match self.0 {
             SharedAxis::Scaled => {
@@ -356,7 +356,8 @@ impl PageTransitionBuilder for SharedAxisTransition {
                 } else {
                     (offset, 0.0)
                 };
-                let motion = Motion::when(primary.is_animating() || secondary.is_animating());
+                let motion =
+                    TransformMotion::when(primary.is_animating() || secondary.is_animating());
                 Transform::translate(dx, dy)
                     .motion(motion)
                     .child(page)

@@ -16,7 +16,7 @@
 - `PresentDisposition` is renamed to `PresentOutcome` (`was_shown` -> `is_presented`),
   `TurnOutcome` to `StepOutcome` (`RasterExecutor::turn` -> `step`),
   `RasterExecutor::shut_down` and `ExecutorHandle::shut_down` to `shutdown`, `SlotRecord` to
-  `SlotStatus` (`RasterSender::record` -> `slot_status`), `SlotSettlement` to `FrameOutcome`
+  `SlotStatus` (`RasterSender::record` -> `slot_status`), `SlotSettlement` to `RasterOutcome`
   (`verdict` -> `status`, `drain_settlements` -> `drain_outcomes`, `settlements_announced` ->
   `announced_outcomes`), `RasterVerdict` to `FrameStatus`, `SendReceipt` to `SendOutcome`,
   `PainterResets` to `PainterEpoch` (`painter_resets` -> `painter_epoch`), `DeviceRetries` to

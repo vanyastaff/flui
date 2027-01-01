@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use flui::geometry::Matrix4;
 use flui::prelude::*;
-use flui::rendering::Motion;
+use flui::rendering::TransformMotion;
 use flui::widgets::Animated;
 
 use crate::page::{Page, Story};
@@ -78,7 +78,7 @@ fn turned_by(presses: u64, step: f64, tip: f64, space: fn() -> Space3d) -> Boxed
         let pose = Matrix4::rotation_x(tip) * Matrix4::rotation_y(*angle);
         space()
             .pose(pose)
-            .motion(Motion::when((angle - target).abs() > 1e-9))
+            .motion(TransformMotion::when((angle - target).abs() > 1e-9))
     });
     stage::ground(
         240.0,

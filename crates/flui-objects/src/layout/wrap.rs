@@ -24,8 +24,8 @@ use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_painting::paint::Clip;
 use flui_rendering::RenderResult;
 use flui_rendering::layout::{
-    BoxLayout, Cx, End, Hooks, Kept, KidsOf, Laid, Limit, Line, Many, Render, RenderConfig, Room,
-    Runs,
+    BoxLayout, End, Hooks, Kept, KidsOf, Laid, LayoutContext, Limit, Line, Many, Render,
+    RenderConfig, Room, Runs,
 };
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::protocol::BoxProtocol;
@@ -497,7 +497,7 @@ impl BoxLayout for RenderWrap {
         &self,
         room: Room,
         mut children: KidsOf<'_, Self>,
-        cx: &mut Cx<'_, Self>,
+        cx: &mut LayoutContext<'_, Self>,
     ) -> RenderResult<Size> {
         let (main, cross) = (self.direction, self.direction.opposite());
         // The most a run may take. The content is narrowest with one child to a run and longest with

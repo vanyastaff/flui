@@ -6,22 +6,6 @@
 
 use flui_foundation::geometry::Offset;
 
-/// Shape type for physical model layers.
-///
-/// Determines the clipping shape and shadow outline for Material Design
-/// elevation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[non_exhaustive]
-pub enum PhysicalShape {
-    /// Rectangular shape (possibly with rounded corners via border radius).
-    #[default]
-    Rectangle,
-
-    /// Circular/oval shape.
-    Circle,
-}
-
 /// Material type for physical model rendering.
 ///
 /// Different material types may render with different visual characteristics

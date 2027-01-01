@@ -584,7 +584,10 @@ impl flui_platform::WindowHandler for PanicsAtTheRelease {
         self.0.state_changed();
     }
 
-    fn frame_requested(&self, request: flui_platform::FrameRequest) -> flui_platform::FrameOutcome {
+    fn frame_requested(
+        &self,
+        request: flui_platform::FrameRequest,
+    ) -> flui_platform::FrameRequestOutcome {
         self.0.frame_requested(request)
     }
 

@@ -820,7 +820,7 @@ mod tests {
         let mut ctm = crate::record::ctm::Ctm::IDENTITY;
         ctm.concat(
             &glam::DMat4::from_cols_array(&matrix.m),
-            flui_layer::Motion::AtRest,
+            flui_layer::TransformMotion::AtRest,
         );
         ctm
     }
@@ -841,7 +841,7 @@ mod tests {
             let mut ctm = at_rest(translated(0.25, 0.5));
             ctm.concat(
                 &glam::DMat4::from_cols_array(&translated(x, 0.0).m),
-                flui_layer::Motion::Moving,
+                flui_layer::TransformMotion::Moving,
             );
             RasterKey::from_ctm(&ctm).expect("in range")
         };
@@ -981,13 +981,13 @@ mod tests {
                     shear.m[4] = 0.5;
                     ctm.concat(
                         &glam::DMat4::from_cols_array(&shear.m),
-                        flui_layer::Motion::AtRest,
+                        flui_layer::TransformMotion::AtRest,
                     );
                 }
                 for y in [100.3, -f64::from(device) / 1.1, 7.0 * 16.0] {
                     ctm.concat(
                         &glam::DMat4::from_translation(glam::dvec3(0.0, y, 0.0)),
-                        flui_layer::Motion::AtRest,
+                        flui_layer::TransformMotion::AtRest,
                     );
                 }
                 (

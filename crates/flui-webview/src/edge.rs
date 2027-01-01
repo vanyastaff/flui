@@ -21,8 +21,8 @@ use flui_platform::native_view::{
     FocusSide, NativeViewEvents, NativeViewMessage, NativeViewMounting,
 };
 use flui_platform::web_page::{
-    EngineEnd, EnginePage, GoingBy, GoingTo, MayGo, NavigationEnd, PageChannel, PageFacts,
-    PageStep, PageTarget, Shown, WebPageCapability, WebPageEngine,
+    EngineEnd, EnginePage, GoingBy, GoingTo, NavigationDecision, NavigationEnd, PageChannel,
+    PageFacts, PageStep, PageTarget, Shown, WebPageCapability, WebPageEngine,
 };
 use flui_platform::{Told, Unsupported, UnsupportedReason};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -503,7 +503,7 @@ impl Page {
         } else {
             GoingTo::Address(&uri)
         };
-        let MayGo::Go(page, channel) = self.end.may_go(to, by) else {
+        let NavigationDecision::Go(page, channel) = self.end.may_go(to, by) else {
             // Edge asks for no page by itself that is sent something, or is a text.
             if !is_a_text && !is_form {
                 self.kept_back.borrow_mut().keep(uri, Instant::now());
@@ -596,7 +596,8 @@ impl Page {
         };
         let by = GoingBy::Link { pressed };
         let may_go = self.end.may_go(GoingTo::Address(&uri), by);
-        let (MayGo::Go(..), Ok(address), Some(web)) = (may_go, HttpUrl::try_new(&uri), self.web())
+        let (NavigationDecision::Go(..), Ok(address), Some(web)) =
+            (may_go, HttpUrl::try_new(&uri), self.web())
         else {
             return Ok(());
         };
@@ -688,7 +689,7 @@ impl Page {
             PageTarget::Address(address) => GoingTo::Address(address.as_str()),
             _ => GoingTo::Text,
         };
-        if let MayGo::Go(page, _) = self.end.may_go(asked, GoingBy::Other) {
+        if let NavigationDecision::Go(page, _) = self.end.may_go(asked, GoingBy::Other) {
             self.end.began(page);
             (self.end).ended(page, NavigationEnd::Failed(&error.message()));
         }

@@ -374,6 +374,11 @@ impl ParagraphLayout {
             })
     }
 
+    /// Whether it is held as a label whose lines are found at most widths without a shaping (ADR-0638).
+    pub(crate) fn breaks_itself(&self) -> bool {
+        self.shaping.label().is_some_and(Label::breaks_itself)
+    }
+
     /// Whether its line is held as a label (ADR-0533).
     pub(crate) fn is_label(&self) -> bool {
         self.shaping.is_label()

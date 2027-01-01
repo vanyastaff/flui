@@ -13,7 +13,7 @@ fn lifecycle_failure_delivers_healthy_tail() {
     let output = Rc::clone(&seen);
     let _healthy = scheduler.listen_lifecycle_state(move |state| output.borrow_mut().push(state));
     let failure = flui_foundation::panic::catch(|| {
-        scheduler.handle_app_lifecycle_state_change(AppLifecycleState::Hidden);
+        scheduler.handle_app_lifecycle_state_changed(AppLifecycleState::Hidden);
     })
     .expect_err("listener failures propagate after delivery");
     assert_eq!(
@@ -22,7 +22,7 @@ fn lifecycle_failure_delivers_healthy_tail() {
     );
     failed.detach();
     competing.detach();
-    scheduler.handle_app_lifecycle_state_change(AppLifecycleState::Resumed);
+    scheduler.handle_app_lifecycle_state_changed(AppLifecycleState::Resumed);
     assert_eq!(
         &*seen.borrow(),
         &[AppLifecycleState::Hidden, AppLifecycleState::Resumed]
@@ -37,13 +37,13 @@ fn lifecycle_reentry_preserves_order() {
         if state == AppLifecycleState::Hidden {
             weak.upgrade()
                 .expect("live owner")
-                .handle_app_lifecycle_state_change(AppLifecycleState::Resumed);
+                .handle_app_lifecycle_state_changed(AppLifecycleState::Resumed);
         }
     });
     let seen = Rc::new(RefCell::new(Vec::new()));
     let output = Rc::clone(&seen);
     let _recording = scheduler.listen_lifecycle_state(move |state| output.borrow_mut().push(state));
-    scheduler.handle_app_lifecycle_state_change(AppLifecycleState::Hidden);
+    scheduler.handle_app_lifecycle_state_changed(AppLifecycleState::Hidden);
     assert_eq!(
         &*seen.borrow(),
         &[AppLifecycleState::Hidden, AppLifecycleState::Resumed]
@@ -69,8 +69,8 @@ fn lifecycle_removal_before_delivery_skips_retired_listener() {
     let _healthy = scheduler.listen_lifecycle_state(move |state| {
         healthy_output.borrow_mut().push(("healthy", state));
     });
-    scheduler.handle_app_lifecycle_state_change(AppLifecycleState::Hidden);
-    scheduler.handle_app_lifecycle_state_change(AppLifecycleState::Resumed);
+    scheduler.handle_app_lifecycle_state_changed(AppLifecycleState::Hidden);
+    scheduler.handle_app_lifecycle_state_changed(AppLifecycleState::Resumed);
     assert_eq!(
         &*seen.borrow(),
         &[
@@ -140,7 +140,7 @@ fn observer_failures_protect_nested_retirement() {
                     std::future::pending::<()>().await;
                     drop(capture);
                 })));
-            scheduler.handle_app_lifecycle_state_change(AppLifecycleState::Hidden);
+            scheduler.handle_app_lifecycle_state_changed(AppLifecycleState::Hidden);
         };
         let failure = flui_foundation::panic::catch(|| {
             if mode == "active" {
@@ -215,7 +215,7 @@ fn observer_failure_custody_follows_a_replacement_owner() {
             drop(capture);
         }));
     let failure = flui_foundation::panic::catch(|| {
-        scheduler.handle_app_lifecycle_state_change(AppLifecycleState::Hidden);
+        scheduler.handle_app_lifecycle_state_changed(AppLifecycleState::Hidden);
     })
     .expect_err("observer failure propagates after owner replacement");
     assert_eq!(

@@ -324,7 +324,7 @@ frame. A tick is drawn with `DamageRegion::Full(FullReason::TrackSampled)`, and 
 replaces a scene whose tracks moved. In the scene's geometry a tracked transform is followed by
 `Link::Everywhere`: the bounds under it reach as far as its clips allow, so damage and culling
 computed from the resting matrix never cut the moving subtree. A tracked layer is
-`Motion::Moving` (ADR-0425 §2) until its track settles and `Motion::AtRest` from then on, so the
+`TransformMotion::Moving` (ADR-0425 §2) until its track settles and `TransformMotion::AtRest` from then on, so the
 engine snaps it to the pixel grid only once it rests.
 
 ### §6. A track knows when it settles, and a retarget keeps value and velocity

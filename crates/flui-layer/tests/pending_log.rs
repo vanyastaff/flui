@@ -10,9 +10,9 @@ use flui_foundation::geometry::{Offset, Rect};
 use flui_foundation::panic::commit;
 use flui_foundation::{RenderId, SurfaceGeneration};
 use flui_layer::{
-    AnnotatedRegionLayer, BoundaryContent, Chunk, DamageMode, DamageRect, DamageRegion, Effect,
-    FullReason, Placement, RasterBase, ResyncReason, SceneNodeId, SceneOp, SceneOwner,
-    SceneVersionId, SurfaceKey,
+    AnnotatedRegionLayer, BoundaryContent, Chunk, DamageBaseline, DamageMode, DamageRect,
+    DamageRegion, EffectLayer, FullReason, Placement, ResyncReason, SceneNodeId, SceneOp,
+    SceneOwner, SceneVersionId, SurfaceKey,
 };
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, paint::Paint};
@@ -294,7 +294,7 @@ fn probed_owner() -> (Rc<RefCell<SceneOwner>>, SceneVersionId) {
     DROPPED.set(None);
     let mut annotated = BoundaryContent::builder();
     annotated.push_effect(
-        Effect::from(AnnotatedRegionLayer::new(
+        EffectLayer::from(AnnotatedRegionLayer::new(
             Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
             Arc::new(ReentryProbe),
         )),
@@ -358,8 +358,8 @@ fn a_fold_releases_its_contents_after_the_owner_is_released() {
 fn a_recreated_surface_of_the_same_size_draws_in_full() {
     let (mut owner, leaves) = acked_owner(1);
     let shown = owner.current().id();
-    let mut raster = RasterBase::new(DamageMode::On { full_above: 1.0 });
-    raster.shown(shown, SURFACE);
+    let mut raster = DamageBaseline::new(DamageMode::On { full_above: 1.0 });
+    raster.set_shown(shown, SURFACE);
     let mut scratch = flui_layer::RedrawScratch::default();
     move_to(&mut owner, leaves[0], 100.0, 100.0, SURFACE);
     let publication = owner.publication();

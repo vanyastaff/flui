@@ -15,7 +15,7 @@ use flui_painting::paint::Clip;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::BoxLayoutContext;
-use flui_rendering::layout::{BoxLayout, Cx, KidsOf, One, Render, RenderConfig, Room};
+use flui_rendering::layout::{BoxLayout, KidsOf, LayoutContext, One, Render, RenderConfig, Room};
 use flui_rendering::parent_data::BoxParentData;
 use flui_rendering::pipeline::{LocalRenderInvalidationHandle, PipelineCell, PipelineOwner};
 use flui_rendering::protocol::BoxProtocol;
@@ -477,7 +477,7 @@ impl BoxLayout for Restless {
         &self,
         room: Room,
         child: KidsOf<'_, Self>,
-        cx: &mut Cx<'_, Self>,
+        cx: &mut LayoutContext<'_, Self>,
     ) -> flui_rendering::RenderResult<Size> {
         self.layouts.0.set(self.layouts.0.get() + 1);
         let is_narrow = cx.memory().0;

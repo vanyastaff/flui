@@ -627,8 +627,8 @@ impl PipelineCell {
     }
 
     /// Runs one frame of the owner: layout of whatever is dirty,
-    /// the drafts that layout left ([`Cx`](crate::layout::Cx)), paint and semantics
-    /// ([`PipelineOwner::run_frame`]). The owner stays in this cell
+    /// the drafts that layout left ([`LayoutContext`](crate::layout::LayoutContext)), paint and
+    /// semantics ([`PipelineOwner::run_frame`]). The owner stays in this cell
     /// on every exit: success, error, and a panic that unwinds out of a phase
     /// (a `tracing` subscriber, a visual-update callback), which resumes only
     /// once the owner and its queued work are back, so the frame that retries

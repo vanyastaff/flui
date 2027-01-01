@@ -318,7 +318,7 @@ fn close_until<V: SceneVisitor>(
 mod tests {
     use super::*;
     use flui_foundation::testing::goals::Goals;
-    use flui_layer::{Effect, LayerTree};
+    use flui_layer::{EffectLayer, LayerTree};
 
     /// The order both production walkers must produce, recorded as a string so
     /// a mismatch reads as the sequence rather than an index.
@@ -483,29 +483,29 @@ mod tests {
         ))
     }
 
-    fn random_effect(rng: &mut Rng, link: flui_layer::LayerLink, led: &mut bool) -> Effect {
+    fn random_effect(rng: &mut Rng, link: flui_layer::LayerLink, led: &mut bool) -> EffectLayer {
         use flui_foundation::geometry::{Offset, Size};
         use flui_layer::{ClipRectLayer, FollowerLayer, LeaderLayer, TransformLayer};
         match rng.below(5) {
-            0 => Effect::from(OffsetLayer::new(Offset::new(
+            0 => EffectLayer::from(OffsetLayer::new(Offset::new(
                 rng.signed(40.0),
                 rng.signed(40.0),
             ))),
-            1 => Effect::from(TransformLayer::at_rest(
+            1 => EffectLayer::from(TransformLayer::at_rest(
                 Matrix4::translation(rng.signed(30.0), rng.signed(30.0), 0.0)
                     * Matrix4::rotation_z(rng.signed(1.0)),
             )),
-            2 => Effect::from(ClipRectLayer::new(
+            2 => EffectLayer::from(ClipRectLayer::new(
                 Rect::from_xywh(rng.signed(50.0), rng.signed(50.0), 60.0, 60.0),
                 flui_painting::paint::Clip::HardEdge,
             )),
-            3 if !std::mem::replace(led, true) => Effect::from(LeaderLayer::with_offset(
+            3 if !std::mem::replace(led, true) => EffectLayer::from(LeaderLayer::with_offset(
                 link,
                 Size::new(20.0, 20.0),
                 Offset::new(rng.signed(30.0), rng.signed(30.0)),
             )),
-            3 => Effect::from(OffsetLayer::zero()),
-            _ => Effect::from(
+            3 => EffectLayer::from(OffsetLayer::zero()),
+            _ => EffectLayer::from(
                 FollowerLayer::new(link)
                     .with_target_offset(Offset::new(rng.signed(20.0), rng.signed(20.0)))
                     .with_size(Size::new(10.0, 10.0)),
@@ -749,7 +749,7 @@ mod tests {
     #[test]
     fn a_culled_walk_enters_a_slot_whose_blur_reaches_the_damage() {
         use flui_layer::{
-            BoundaryContent, Effect, ImageFilterLayer, Placement, SceneOp, SceneOwner,
+            BoundaryContent, EffectLayer, ImageFilterLayer, Placement, SceneOp, SceneOwner,
         };
         let mut owner = SceneOwner::new();
         let mut writer = owner.writer();
@@ -769,7 +769,7 @@ mod tests {
         });
         let mut content = BoundaryContent::builder();
         content.push_effect(
-            Effect::from(ImageFilterLayer::new(
+            EffectLayer::from(ImageFilterLayer::new(
                 flui_painting::paint::ImageFilter::blur(flui_painting::paint::FilterLength::new(
                     4.0,
                 )),
@@ -876,7 +876,7 @@ mod tests {
     #[test]
     fn a_partial_walk_replays_only_the_chunks_its_damage_reaches() {
         use flui_layer::{
-            BoundaryContent, Effect, ImageFilterLayer, SceneOp, SceneOwner, TransformLayer,
+            BoundaryContent, EffectLayer, ImageFilterLayer, SceneOp, SceneOwner, TransformLayer,
         };
         let replayed = |row: usize, damage: Rect<f64>| {
             let mut owner = SceneOwner::new();
@@ -889,7 +889,7 @@ mod tests {
             }
             // Drawn at 0..10, moved to 300..310.
             content.push_effect(
-                Effect::from(TransformLayer::at_rest(Matrix4::translation(
+                EffectLayer::from(TransformLayer::at_rest(Matrix4::translation(
                     300.0, 0.0, 0.0,
                 ))),
                 flui_foundation::RenderId::new(row + 2),
@@ -899,7 +899,7 @@ mod tests {
             content.pop_effect();
             // Drawn at 400..410, spread a few pixels past that by the blur.
             content.push_effect(
-                Effect::from(ImageFilterLayer::new(
+                EffectLayer::from(ImageFilterLayer::new(
                     flui_painting::paint::ImageFilter::blur(
                         flui_painting::paint::FilterLength::new(4.0),
                     ),

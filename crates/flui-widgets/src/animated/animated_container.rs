@@ -9,7 +9,7 @@ use flui_foundation::{ChangeNotifier, CreationSite, Subscription};
 use flui_layer::DecorationTrack;
 use flui_painting::Alignment;
 use flui_painting::styling::{BoxDecoration, Color};
-use flui_rendering::traits::Motion;
+use flui_rendering::traits::TransformMotion;
 use flui_scheduler::ClockSource;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{Child, IntoView, ViewState};
@@ -431,7 +431,7 @@ impl ViewState<AnimatedContainer> for AnimatedContainerState {
             {
                 container = container
                     .transform(value)
-                    .transform_motion(Motion::when(progress.is_animating()));
+                    .transform_motion(TransformMotion::when(progress.is_animating()));
             }
             container.child_slot(child.clone())
         })

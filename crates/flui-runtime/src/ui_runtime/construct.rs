@@ -38,7 +38,7 @@ impl UiRuntime {
     ///
     /// `device_pixel_ratio` is applied to the freshly built pipeline BEFORE
     /// this constructor returns — the window's constraints are set later,
-    /// but the scale must already agree so the first frame's `RenderView`
+    /// but the scale must already agree so the first frame's `RenderRoot`
     /// configuration and layout do not disagree on it.
     ///
     /// # Errors

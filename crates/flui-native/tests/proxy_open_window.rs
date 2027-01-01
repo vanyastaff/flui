@@ -15,7 +15,7 @@ use flui_native::testing::{
     HeadlessExitReevaluation, HeadlessOpenWindows, HeadlessOwnerTurns, HeadlessPlatform,
 };
 use flui_native::{
-    OpenWindowError, OwnerPlatform, PendingWindow, Platform as _, ProxySendError, WindowRequest,
+    MainWindowReceipt, OpenWindowError, OwnerPlatform, PendingWindow, Platform as _, ProxySendError,
 };
 use flui_platform::{WindowHandler, WindowOptions};
 use flui_testing::window_commands::AdmitAndApply as _;
@@ -57,9 +57,9 @@ fn session_of(platform: HeadlessPlatform) -> Session {
 type Built = Arc<CrossThreadMutex<Vec<(usize, ThreadId)>>>;
 
 /// A request whose factory records `label` and the thread it runs on.
-fn request(label: usize, built: &Built) -> WindowRequest {
+fn request(label: usize, built: &Built) -> MainWindowReceipt {
     let built = Arc::clone(built);
-    WindowRequest::new(WindowOptions::default(), move || {
+    MainWindowReceipt::new(WindowOptions::default(), move || {
         built.lock().push((label, thread::current().id()));
         RecordingWindowHandler::new() as Rc<dyn WindowHandler>
     })
@@ -115,7 +115,7 @@ fn requests_open_in_order_and_a_full_queue_hands_the_request_back() {
         .collect();
 
     let refused = proxy
-        .open_window(WindowRequest::new(
+        .open_window(MainWindowReceipt::new(
             WindowOptions::default().title("one too many"),
             || RecordingWindowHandler::new() as Rc<dyn WindowHandler>,
         ))
@@ -165,7 +165,7 @@ fn a_factory_that_panics_fails_its_open_and_the_next_one_opens() {
     let built = Built::default();
     let proxy = session.owner.proxy();
     let mut panicking = proxy
-        .open_window(WindowRequest::new(WindowOptions::default(), || {
+        .open_window(MainWindowReceipt::new(WindowOptions::default(), || {
             panic!("the factory gave up")
         }))
         .expect("the owner takes the open");

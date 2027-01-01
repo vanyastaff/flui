@@ -344,8 +344,8 @@ pub use refused_links::RefusedLinks;
 // The owner-thread capability (ADR-0039 §1): minted only by a backend,
 // handed to `on_ready`, never re-exported with a public minting seam.
 pub use owner::{
-    OpenWindowError, OpenedWindow, OwnerPlatform, PendingWindow, PlatformProxy, ProxySendError,
-    WaitError, WindowHandlerFactory, WindowOpen, WindowRequest,
+    MainWindowReceipt, OpenWindowError, OpenedWindow, OwnerPlatform, PendingWindow, PlatformProxy,
+    ProxySendError, WaitError, WindowHandlerFactory, WindowOpen,
 };
 
 /// Get the current platform implementation

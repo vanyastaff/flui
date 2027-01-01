@@ -2367,7 +2367,7 @@ mod owner_tests {
     use std::rc::Rc;
 
     use flui_platform::{
-        CloseDecision, DispatchEventResult, FrameOutcome, FrameRequest, PlatformInput,
+        CloseDecision, DispatchEventResult, FrameRequest, FrameRequestOutcome, PlatformInput,
         SurfaceChange, WindowHandler, WindowOptions,
     };
 
@@ -2380,8 +2380,8 @@ mod owner_tests {
             DispatchEventResult::default()
         }
         fn state_changed(&self) {}
-        fn frame_requested(&self, _: FrameRequest) -> FrameOutcome {
-            FrameOutcome::Declined
+        fn frame_requested(&self, _: FrameRequest) -> FrameRequestOutcome {
+            FrameRequestOutcome::Declined
         }
         fn close_requested(&self) -> CloseDecision {
             CloseDecision::Close

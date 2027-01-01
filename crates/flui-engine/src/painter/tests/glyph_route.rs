@@ -168,7 +168,9 @@ fn text_of_a_magnified_surface_is_a_distance_field() {
         render_to_rgba(&device, &queue, 128, wgpu::Color::WHITE, |painter| {
             let bounds = Rect::from_xywh(0.0, 0.0, 64.0, 64.0);
             let around_it = Matrix4::scaling(around, around, 1.0);
-            painter.state.concat(&around_it, flui_layer::Motion::AtRest);
+            painter
+                .state
+                .concat(&around_it, flui_layer::TransformMotion::AtRest);
             for zoom in zooms {
                 let surface = MeshSurfaceLayer::new(MeshSurfaceId::mint(), bounds, bounds)
                     .with_zoom([*zoom; 2]);

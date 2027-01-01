@@ -79,7 +79,7 @@ pub mod native {
     /// Run `f` on the window the presentation at `address` is drawn in, as
     /// its host hands it out, and return what `f` returns.
     ///
-    /// The address is the one a window request resolves to (`WindowRequest`)
+    /// The address is the one a window request resolves to (`MainWindowReceipt`)
     /// or a close request names (`CloseRequest::address`), as for
     /// `window_handle`; a widget acquires its window as a
     /// [`NativeWindowCapability`] instead. `f` runs on the calling
@@ -173,7 +173,9 @@ pub use app::__entry;
     not(target_os = "ios"),
     not(target_arch = "wasm32")
 ))]
-pub use app::{AppControlError, AppHandle, AppWindowError, FragmentProgramError, WindowRequest};
+pub use app::{
+    AppControlError, AppHandle, AppWindowError, FragmentProgramError, MainWindowReceipt,
+};
 /// Marks the function an application starts from, so that one entry runs on
 /// every platform. Re-exported from `flui-macros`; see [`Application::run`].
 pub use flui_macros::main;

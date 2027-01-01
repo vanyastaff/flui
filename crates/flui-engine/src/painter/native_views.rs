@@ -8,7 +8,9 @@
 
 use flui_foundation::NativeViewId;
 use flui_foundation::geometry::{Matrix4, Rect, cover};
-use flui_layer::{ClipEdges, DrawnView, EntryAddress, GridStep, Motion, Scene, ShownViews};
+use flui_layer::{
+    ClipEdges, DrawnView, EntryAddress, GridStep, Scene, ShownViews, TransformMotion,
+};
 use flui_painting::paint::{BlendMode, Paint};
 use flui_painting::styling::{Color, OpaqueColor};
 use flui_platform::native_view::NativeViewPlacement;
@@ -101,7 +103,7 @@ fn stand(drawn: &DrawnView, steps: &[GridStep]) -> Option<NativeViewPlacement> {
     let mut ctm = ctm.settled();
     ctm.concat(
         &glam::DMat4::from_cols_array(&drawn.in_entry.flattened().m),
-        Motion::AtRest,
+        TransformMotion::AtRest,
     );
     let (box_on_screen, from_view) = if let Ok((_, edges)) = device_edges(&ctm, drawn.dst) {
         let stretched = Matrix4::scaling(

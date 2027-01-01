@@ -1599,7 +1599,7 @@ fn pinch_scale_is_finite_and_positive() {
                 .expect("finite focal position"),
             PanZoomPhase::Update(PanZoomTransform::try_new(1.25, 0.0).expect("valid zoom")),
         ));
-        GestureBinding::new().handle_pointer_event_with_result(&event, &path);
+        GestureBinding::new().handle_hit_tested_pointer_event(&event, &path);
     });
     assert_eq!(
         &*observed.borrow(),

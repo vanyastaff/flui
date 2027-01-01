@@ -379,7 +379,7 @@ fn gated_presentations_hold_samples_then_catch_up_when_visible() {
         if hidden {
             runtime.set_presentation_hidden(runtime.presentation_id(), true);
         } else {
-            scheduler.handle_app_lifecycle_state_change(flui_scheduler::AppLifecycleState::Hidden);
+            scheduler.handle_app_lifecycle_state_changed(flui_scheduler::AppLifecycleState::Hidden);
         }
         let held_frames = runtime.presentations.primary().clock().produced_count();
         for delta_ms in [250, 500, 1_000] {
@@ -404,7 +404,8 @@ fn gated_presentations_hold_samples_then_catch_up_when_visible() {
         if hidden {
             runtime.set_presentation_hidden(runtime.presentation_id(), false);
         } else {
-            scheduler.handle_app_lifecycle_state_change(flui_scheduler::AppLifecycleState::Resumed);
+            scheduler
+                .handle_app_lifecycle_state_changed(flui_scheduler::AppLifecycleState::Resumed);
         }
         clock.advance(Duration::from_millis(100));
         let _ = runtime.render_frame(&mut sink);

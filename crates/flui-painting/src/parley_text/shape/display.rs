@@ -38,10 +38,14 @@ impl ParagraphLayout {
     pub(crate) fn ink(&self) -> Option<Rect<f64>> {
         let ink_of_kept = || {
             let lines = self.kept_lines(self.shaping.layout());
-            ink_of(lines, |run, _| Pens::of(run.positioned_glyphs()))
+            ink_of(lines, |run, _| Pens::of_run(run))
         };
-        let ink = if self.shaping_places_lines() {
-            *self.shaping.ink.get_or_init(ink_of_kept)
+        let known = match &self.counted {
+            Some(counted) if self.is_label() => Some(&counted.ink),
+            _ => self.shaping_places_lines().then_some(&self.shaping.ink),
+        };
+        let ink = if let Some(known) = known {
+            *known.get_or_init(ink_of_kept)
         } else if self.knows_ink() {
             ink_of_kept()
         } else {
@@ -50,34 +54,33 @@ impl ParagraphLayout {
         ink.map(InkBox::rect)
     }
 
-    /// Whether [`Self::ink`] is what the painting says of itself, and not a wider box: a layout
+    /// Whether [`Self::ink`] is what the painting says of itself, and not a wider box: a layout or a label
     /// holds the kept lines, and none is cut or ends with a hyphen the layout has not.
     pub(crate) fn knows_ink(&self) -> bool {
-        self.counted.is_none() && self.cutting.is_none() && !self.ends_with_a_hyphen()
+        let holds_lines = self.counted.is_none() || self.is_label();
+        holds_lines && self.cutting.is_none() && !self.ends_with_a_hyphen()
     }
 
-    /// The kept lines as `layout`, one that holds them, has them, or the one line of a label where
+    /// The kept lines as `layout`, one that holds them, has them, or the lines of a label where
     /// its box puts it.
     fn kept_lines<'l>(
         &'l self,
         layout: Option<&'l Layout<Unpainted>>,
     ) -> impl Iterator<Item = KeptLine<'l>> {
         let set = layout.into_iter().flat_map(Layout::lines).take(self.kept());
-        let label = self.shaping.label().map(|label| KeptLine::Label {
-            label,
-            start: self.line_start(0.0, label.line.advance),
-        });
-        set.map(KeptLine::Set).chain(label)
+        set.map(KeptLine::Set)
+            .chain(self.label_rows().map(KeptLine::Label))
     }
 
     /// Whether the kept lines stand where the shaping says, and not where a box moves a label or a
     /// width counted or cut them: what is found of them once is so for each layout that shares it.
     fn shaping_places_lines(&self) -> bool {
-        self.knows_ink() && !(self.is_label() && self.alignment.is_some())
+        let is_moved = self.alignment.is_some() || self.counted.is_some();
+        self.knows_ink() && !(self.is_label() && is_moved)
     }
 
     /// How far past an end of what is seen of a kept line its white space hangs at most.
-    fn hang(&self) -> f32 {
+    pub(super) fn hang(&self) -> f32 {
         if let Some(counted) = &self.counted {
             return counted.hang;
         }
@@ -656,6 +659,20 @@ impl Pens {
             pens.add(glyph.x, glyph.y);
         }
         pens
+    }
+
+    /// The pens of `run` where its glyphs stand. The letters of a label follow one another, so the outermost
+    /// pens are those of the first and the last.
+    fn of_run(run: &KeptRun<'_>) -> Self {
+        let KeptRun::Label(row) = run else {
+            return Self::of(run.positioned_glyphs());
+        };
+        row.last_pen().map_or(Self::NONE, |last| Self {
+            min_x: row.start(),
+            max_x: last,
+            min_y: run.baseline(),
+            max_y: run.baseline(),
+        })
     }
 
     /// Adds a glyph whose pen is at `x` on a baseline at `y`.

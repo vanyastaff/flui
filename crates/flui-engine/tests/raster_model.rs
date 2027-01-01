@@ -21,7 +21,7 @@ use std::{collections::VecDeque, sync::Arc};
 use flui_engine::{
     Error, PendingSurface, SurfaceFactory,
     executor::{
-        FrameOutcome, FrameStatus, PresentOutcome, RasterCommand, RasterSendError, SendOutcome,
+        FrameStatus, PresentOutcome, RasterCommand, RasterOutcome, RasterSendError, SendOutcome,
         SlotChange, SlotFailure, SlotPhase, SlotSize, SlotStatus, SlotVisibility,
     },
     surface::SurfaceState,
@@ -660,7 +660,7 @@ impl<'a> Run<'a> {
         });
         let settled: Vec<_> = outcomes
             .iter()
-            .map(|outcome: &FrameOutcome| Settled {
+            .map(|outcome: &RasterOutcome| Settled {
                 n: (1..=self.drawn)
                     .find(|n| epoch(*n) == outcome.epoch)
                     .expect("a settled frame was sent"),

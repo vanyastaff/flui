@@ -58,7 +58,6 @@ pub use crate::binding::{AttachError, WidgetsBinding};
 pub use crate::close_guard::{CloseGuardSource, SettledClose};
 use crate::dev_agent::{AgentAnswer, AgentWindow, QueuedCall, WindowLease};
 pub use crate::element::render_object_element::RenderTreeRootElement;
-pub use crate::element::root::{RootElement, RootElementImpl};
 pub use crate::flush_registry::{
     FlushChanged, FlushHost, FlushPublisher, FlushRegistry, FlushReport, FlushState, FlushWrite,
     FlushWriter, SESSION_END_BUDGET, UnstoredWrites,

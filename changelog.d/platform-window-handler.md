@@ -3,7 +3,7 @@
 - `WindowHandler`: what a window delivers, one required method per obligation (`input`,
   `state_changed`, `frame_requested`, `close_requested`, `closed`, `surface_changed`), each called
   on the thread that opened the window. `CloseDecision { Close, KeepOpen }` answers a
-  close request; `FrameOutcome { Produced, Declined }` says whether a frame ran (a declined one
+  close request; `FrameRequestOutcome { Produced, Declined }` says whether a frame ran (a declined one
   does not re-arm a wake deadline); `SurfaceChange { Release, Rebuild }` names a surface change.
 - `WindowRequest` and `WindowHandlerFactory`: a window opened from another thread through
   `PlatformProxy::open_window` carries a `Send` factory that builds its handler on the owner

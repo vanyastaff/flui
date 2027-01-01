@@ -57,7 +57,7 @@ use crate::{
 /// Application lifecycle states.
 ///
 /// Re-exported from [`flui_scheduler::AppLifecycleState`], the one lifecycle
-/// enum (`UpdateScheduler::handle_app_lifecycle_state_change`), which is tied
+/// enum (`UpdateScheduler::handle_app_lifecycle_state_changed`), which is tied
 /// to frame-scheduling behavior (`frames_enabled`) (ADR-0035).
 pub use flui_scheduler::AppLifecycleState;
 
@@ -513,8 +513,8 @@ impl WidgetsBinding {
     /// The user `view` is not mounted directly. It is wrapped in a
     /// [`RootRenderView`], and *that* is mounted as the element-tree
     /// root. [`RootRenderView`] / `RootRenderElement` own the root
-    /// [`RenderView`](flui_rendering::view::RenderView) and bootstrap
-    /// the render tree (creating the `RenderView`, setting it as the
+    /// [`RenderRoot`](flui_rendering::view::RenderRoot) and bootstrap
+    /// the render tree (creating the `RenderRoot`, setting it as the
     /// `PipelineOwner`'s root node). This is the single root-bootstrap
     /// path — there is no parallel direct-mount of the user view.
     ///
@@ -1334,7 +1334,7 @@ mod tests {
 
     /// The mounted root element produces a working render-tree root
     /// when a `PipelineOwner` is wired — `RootRenderElement` inserts the
-    /// `RenderView` and sets it as the pipeline owner's root node.
+    /// `RenderRoot` and sets it as the pipeline owner's root node.
     #[test]
     fn test_attach_root_widget_bootstraps_render_tree() {
         let binding = WidgetsBinding::new();
@@ -1349,7 +1349,7 @@ mod tests {
 
         let root_id = binding.root_element().expect("root element is set");
 
-        // The RootRenderElement created a RenderView and registered it
+        // The RootRenderElement created a RenderRoot and registered it
         // as the PipelineOwner's root node.
         binding.with_element_tree(|tree| {
             let element: &dyn std::any::Any = tree.get(root_id).expect("root node").element();
@@ -1358,12 +1358,12 @@ mod tests {
                 .expect("root is RootRenderElement");
             assert!(
                 root_render_element.render_id().is_some(),
-                "RootRenderElement bootstrapped a RenderView (render_id set)"
+                "RootRenderElement bootstrapped a RenderRoot (render_id set)"
             );
         });
         assert!(
             pipeline_owner.with(|owner| owner.root_id().is_some()),
-            "PipelineOwner's root node is wired to the RenderView"
+            "PipelineOwner's root node is wired to the RenderRoot"
         );
     }
 

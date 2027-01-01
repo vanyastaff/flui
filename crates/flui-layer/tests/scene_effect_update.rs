@@ -8,7 +8,7 @@ use flui_foundation::RenderId;
 use flui_foundation::SurfaceGeneration;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
 use flui_foundation::{IdMint, PopupId};
-use flui_layer::Effect;
+use flui_layer::EffectLayer;
 use flui_layer::{
     AnnotatedRegionLayer, BackdropFilterLayer, BoundaryContent, Chunk, ClipRectLayer,
     ContentVersion, DamageRect, DamageRegion, Entry, EntryAddress, EntryIndex, FollowerLayer,
@@ -92,12 +92,12 @@ fn place(node: SceneNodeId, x: f64, y: f64) -> SceneOp {
     }
 }
 
-fn translate(dx: f64, dy: f64) -> Effect {
-    Effect::from(TransformLayer::at_rest(Matrix4::translation(dx, dy, 0.0)))
+fn translate(dx: f64, dy: f64) -> EffectLayer {
+    EffectLayer::from(TransformLayer::at_rest(Matrix4::translation(dx, dy, 0.0)))
 }
 
-fn clip(rect: Rect<f64>) -> Effect {
-    Effect::from(ClipRectLayer::new(rect, Clip::HardEdge))
+fn clip(rect: Rect<f64>) -> EffectLayer {
+    EffectLayer::from(ClipRectLayer::new(rect, Clip::HardEdge))
 }
 
 fn covering(l: f64, t: f64, r: f64, b: f64) -> DamageRect {
@@ -201,7 +201,11 @@ pub(crate) fn an_outer_effect_update_damages_its_unchanged_descendants(run: &mut
         let version = writer.next_content_version().expect("a version");
         let mut content = BoundaryContent::builder();
         outer = Some(content.push_effect(translate(0.0, 0.0), RenderId::new(1), 0));
-        content.push_effect(Effect::from(OpacityLayer::new(0.5)), RenderId::new(2), 0);
+        content.push_effect(
+            EffectLayer::from(OpacityLayer::new(0.5)),
+            RenderId::new(2),
+            0,
+        );
         content.chunk(chunk(3, version, Rect::from_xywh(10.0, 10.0, 10.0, 10.0)));
         content.pop_effect();
         content.pop_effect();
@@ -235,15 +239,15 @@ pub(crate) fn an_outer_effect_update_damages_its_unchanged_descendants(run: &mut
 /// chunks `build` places around them.
 struct Shape {
     name: &'static str,
-    layers: Vec<Effect>,
+    layers: Vec<EffectLayer>,
     /// Which of `layers` the update replaces, and with what.
-    replaced: Vec<(usize, Effect)>,
+    replaced: Vec<(usize, EffectLayer)>,
 }
 
 /// The content of `shape` with `layers`, around the same chunks and slots,
 /// and the entry of each effect.
 fn build(
-    layers: &[Effect],
+    layers: &[EffectLayer],
     chunks: &[Arc<Chunk>],
     slots: &[SceneNodeId],
 ) -> (BoundaryContent, Vec<EntryIndex>, EntryIndex) {
@@ -306,17 +310,17 @@ pub(crate) fn an_effect_update_equals_a_content_built_afresh(run: &mut Run) {
         Shape {
             name: "an image filter and an opacity",
             layers: vec![
-                Effect::from(OpacityLayer::new(1.0)),
+                EffectLayer::from(OpacityLayer::new(1.0)),
                 translate(5.0, 5.0),
-                Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+                EffectLayer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
                     2.0,
                 )))),
             ],
             replaced: vec![
-                (0, Effect::from(OpacityLayer::new(0.5))),
+                (0, EffectLayer::from(OpacityLayer::new(0.5))),
                 (
                     2,
-                    Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+                    EffectLayer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
                         6.0,
                     )))),
                 ),
@@ -574,41 +578,41 @@ struct Named {
 
 /// An effect of [`crowded`]: most move, some are of the kinds a version looks up or that a
 /// content alone cannot tell the drawing of.
-fn any_effect(rng: &mut Rng, named: &mut Named) -> Effect {
+fn any_effect(rng: &mut Rng, named: &mut Named) -> EffectLayer {
     match rng.below(20) {
         0 | 1 => clip(rng.rect()),
-        2 => Effect::from(OpacityLayer::new(0.25 + rng.coord(3) / 4.0)),
-        3 => Effect::from(TransformLayer::at_rest(Matrix4::rotation_z(
+        2 => EffectLayer::from(OpacityLayer::new(0.25 + rng.coord(3) / 4.0)),
+        3 => EffectLayer::from(TransformLayer::at_rest(Matrix4::rotation_z(
             rng.coord(6) / 2.0,
         ))),
-        4 => Effect::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
+        4 => EffectLayer::from(ImageFilterLayer::new(ImageFilter::blur(FilterLength::new(
             1.0 + rng.coord(4),
         )))),
         // Each leader has a link of its own, as one link has one leader.
         5 => {
             let link = LayerLink::new();
             named.leaders.push(link);
-            Effect::from(LeaderLayer::new(link, Size::new(10.0, 10.0)))
+            EffectLayer::from(LeaderLayer::new(link, Size::new(10.0, 10.0)))
         }
-        6 if !named.leaders.is_empty() => Effect::from(FollowerLayer::new(
+        6 if !named.leaders.is_empty() => EffectLayer::from(FollowerLayer::new(
             named.leaders[rng.below(named.leaders.len())],
         )),
         7 => {
             let popup = named.ids.next().expect("an id");
             named.popups.push(popup);
-            Effect::from(PopupLayer::new(popup, rng.rect()))
+            EffectLayer::from(PopupLayer::new(popup, rng.rect()))
         }
-        8 => Effect::from(OverPopupsLayer),
-        9 => Effect::from(AnnotatedRegionLayer::new(
+        8 => EffectLayer::from(OverPopupsLayer),
+        9 => EffectLayer::from(AnnotatedRegionLayer::new(
             rng.rect(),
             Arc::new(rng.below(1000)),
         )),
-        10 => Effect::from(BackdropFilterLayer::new(
+        10 => EffectLayer::from(BackdropFilterLayer::new(
             ImageFilter::blur(FilterLength::new(1.0 + rng.coord(4))),
             BlendMode::SrcOver,
             rng.rect(),
         )),
-        11 => Effect::from(slide(rng, Matrix4::IDENTITY)),
+        11 => EffectLayer::from(slide(rng, Matrix4::IDENTITY)),
         _ => translate(rng.coord(60) - 30.0, rng.coord(60) - 30.0),
     }
 }
@@ -780,7 +784,11 @@ pub(crate) fn an_update_of_many_effects_is_applied_in_kept_room(run: &mut Run) {
                 let id = u32::try_from(index).expect("few rows") + 2;
                 let at = (index % 60) as f64 * 10.0;
                 let row = RenderId::new(id as usize);
-                effects.push(content.push_effect(Effect::from(OpacityLayer::new(0.5)), row, 0));
+                effects.push(content.push_effect(
+                    EffectLayer::from(OpacityLayer::new(0.5)),
+                    row,
+                    0,
+                ));
                 content.chunk(chunk(id, version, Rect::from_xywh(at, at, 5.0, 5.0)));
                 content.pop_effect();
             }
@@ -790,7 +798,7 @@ pub(crate) fn an_update_of_many_effects_is_applied_in_kept_room(run: &mut Run) {
         for step in 0..6_u8 {
             let mut writer = owner.writer();
             let alpha = 0.9 - f64::from(step) * 0.1;
-            let faded = |&effect: &_| (effect, Effect::from(OpacityLayer::new(alpha)));
+            let faded = |&effect: &_| (effect, EffectLayer::from(OpacityLayer::new(alpha)));
             content = writer
                 .with_effects(&content, effects.iter().map(faded))
                 .expect("effect entries");

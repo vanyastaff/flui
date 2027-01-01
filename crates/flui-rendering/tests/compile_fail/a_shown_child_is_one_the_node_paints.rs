@@ -4,7 +4,7 @@
 use flui_foundation::geometry::Size;
 use flui_foundation::inspect::Inspect;
 use flui_rendering::layout::{
-    BoxLayout, Cx, Hooks, KidsOf, Mounted, One, Render, RenderConfig, Room, Through,
+    BoxLayout, Hooks, KidsOf, LayoutContext, Mounted, One, Render, RenderConfig, Room, Through,
 };
 use flui_rendering::protocol::{BoxProtocol, SliverProtocol};
 use flui_rendering::{RenderObject, RenderResult};
@@ -28,7 +28,12 @@ impl Render for Forgets {
 }
 
 impl BoxLayout for Forgets {
-    fn layout(&self, room: Room, _: KidsOf<'_, Self>, _: &mut Cx<'_, Self>) -> RenderResult<Size> {
+    fn layout(
+        &self,
+        room: Room,
+        _: KidsOf<'_, Self>,
+        _: &mut LayoutContext<'_, Self>,
+    ) -> RenderResult<Size> {
         Ok(room.clamp(Size::ZERO))
     }
 }

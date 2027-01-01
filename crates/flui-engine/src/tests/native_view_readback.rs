@@ -9,8 +9,8 @@ use std::sync::Arc;
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
 use flui_foundation::{IdMint, NativeViewId, RenderId};
 use flui_layer::{
-    BoundaryContent, Chunk, ClipRRectLayer, Effect, Scene, SceneBackground, SceneBuilder, SceneOp,
-    SceneOwner, SurfaceKey, TransformLayer,
+    BoundaryContent, Chunk, ClipRRectLayer, EffectLayer, Scene, SceneBackground, SceneBuilder,
+    SceneOp, SceneOwner, SurfaceKey, TransformLayer,
 };
 use flui_painting::paint::{BlendMode, Clip, Paint};
 use flui_painting::styling::{Color, OpaqueColor};
@@ -246,7 +246,7 @@ fn a_view_over_a_backdrop_shows_only_in_its_hole() {
         writer.set_background(SceneBackground::for_window(fallback, true));
         let mut content = BoundaryContent::builder();
         let clip = RRect::from_rect_circular(VIEW, 14.0);
-        let clip = Effect::from(ClipRRectLayer::new(clip, Clip::AntiAlias));
+        let clip = EffectLayer::from(ClipRRectLayer::new(clip, Clip::AntiAlias));
         content.push_effect(clip, RenderId::new(2), 0);
         let list = picture(|canvas| {
             canvas.draw_native_view(view, VIEW);

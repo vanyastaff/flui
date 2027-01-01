@@ -16,7 +16,7 @@ use flui_foundation::{
     panic::{CaughtPanic, FirstPanic, discard_payload, payload_text},
 };
 use flui_layer::{
-    BoundaryContent, Chunk, ClipRRectLayer, ContentBuilder, DamageRegion, Effect, FullReason,
+    BoundaryContent, Chunk, ClipRRectLayer, ContentBuilder, DamageRegion, EffectLayer, FullReason,
     OpacityLayer, Scene, SceneOp, SceneOwner, SceneSnapshot, SurfaceKey, TextureUpdates,
     TransformLayer,
 };
@@ -53,7 +53,7 @@ pub(super) const MISSING: TextureId = TextureId::new(99_999);
 #[derive(Clone)]
 enum Piece {
     List(Arc<Chunk>),
-    Effect(Effect, Vec<Self>),
+    Effect(EffectLayer, Vec<Self>),
 }
 
 impl Piece {
@@ -74,7 +74,7 @@ impl Piece {
 }
 
 fn transform(matrix: Matrix4, pieces: Vec<Piece>) -> Piece {
-    Piece::Effect(Effect::from(TransformLayer::at_rest(matrix)), pieces)
+    Piece::Effect(EffectLayer::from(TransformLayer::at_rest(matrix)), pieces)
 }
 
 fn moved(by: f64, pieces: Vec<Piece>) -> Piece {
@@ -82,14 +82,14 @@ fn moved(by: f64, pieces: Vec<Piece>) -> Piece {
 }
 
 fn half_shown(pieces: Vec<Piece>) -> Piece {
-    Piece::Effect(Effect::from(OpacityLayer::new(0.5)), pieces)
+    Piece::Effect(EffectLayer::from(OpacityLayer::new(0.5)), pieces)
 }
 
 /// `pieces` under a rounded clip of the whole surface.
 fn rounded(clip: Clip, pieces: Vec<Piece>) -> Piece {
     let surface = Rect::from_xywh(0.0, 0.0, 64.0, 64.0);
     let shape = RRect::from_rect_circular(surface, 4.0);
-    Piece::Effect(Effect::from(ClipRRectLayer::new(shape, clip)), pieces)
+    Piece::Effect(EffectLayer::from(ClipRRectLayer::new(shape, clip)), pieces)
 }
 
 /// The square a list of render object `owner` fills: four in a row.

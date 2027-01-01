@@ -253,7 +253,7 @@ layout alone.
 While the record is open:
 
 1. A table measures its cells into a local buffer and lays them out by the larger of it and the record.
-   When its layout has ended, the buffer goes to the record (`Cx::contribute`, ADR-0521 §5), column by
+   When its layout has ended, the buffer goes to the record (`LayoutContext::contribute`, ADR-0521 §5), column by
    column the larger of the two. A cell that answers more than 2^53, past which a pixel is not counted,
    counts as zero for every table, the measuring one included. An
    error that ends the table's layout (text still being prepared) commits nothing; any other failure

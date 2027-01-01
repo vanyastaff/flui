@@ -350,7 +350,7 @@ fn frame_counting_driver(installation: WindowInstall) -> (FrameRegistration, Rc<
 /// `Produced` would have it ask on every turn of its loop.
 #[test]
 fn a_frame_request_is_answered_by_what_became_of_it() {
-    use flui_platform::FrameOutcome;
+    use flui_platform::FrameRequestOutcome;
 
     let _clear = OwnerHostClearGuard::arm();
     let replaced = prepared_runtime();
@@ -369,19 +369,19 @@ fn a_frame_request_is_answered_by_what_became_of_it() {
             "a runtime that was replaced",
             replaced_dispatcher,
             replaced_frame.binding,
-            FrameOutcome::Declined,
+            FrameRequestOutcome::Declined,
         ),
         (
             "a binding of another presentation",
             dispatcher,
             replaced_frame.binding,
-            FrameOutcome::Declined,
+            FrameRequestOutcome::Declined,
         ),
         (
             "the installed presentation",
             dispatcher,
             binding,
-            FrameOutcome::Produced,
+            FrameRequestOutcome::Produced,
         ),
     ];
     for (case, dispatcher, binding, answer) in rows {
@@ -410,7 +410,7 @@ fn a_frame_request_is_answered_by_what_became_of_it() {
     .expect("the outer turn");
     assert_eq!(
         nested.get(),
-        Some((FrameOutcome::Produced, 1)),
+        Some((FrameRequestOutcome::Produced, 1)),
         "a frame queued behind the running turn is accepted before it runs"
     );
     assert_eq!(
@@ -444,10 +444,14 @@ fn a_frame_request_is_answered_by_what_became_of_it() {
     .expect("the closing turn");
     assert_eq!(
         closing.get(),
-        Some(FrameOutcome::Declined),
+        Some(FrameRequestOutcome::Declined),
         "a closing presentation"
     );
-    assert_eq!(ask(), FrameOutcome::Declined, "a host with no runtime left");
+    assert_eq!(
+        ask(),
+        FrameRequestOutcome::Declined,
+        "a host with no runtime left"
+    );
     assert_eq!(frames.get(), 2, "a refused request ran a frame");
 
     // A frame the running turn took is dropped when the host shuts before
@@ -471,11 +475,11 @@ fn a_frame_request_is_answered_by_what_became_of_it() {
     .expect("the turn that shuts the host");
     assert_eq!(
         shut.get(),
-        Some(FrameOutcome::Produced),
+        Some(FrameRequestOutcome::Produced),
         "a frame queued behind the turn that shuts the host"
     );
     assert_eq!(frames.get(), 0, "a shut host ran the frame it had queued");
-    assert_eq!(ask(), FrameOutcome::Declined, "a shut host");
+    assert_eq!(ask(), FrameRequestOutcome::Declined, "a shut host");
 }
 
 #[test]

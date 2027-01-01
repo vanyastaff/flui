@@ -8,7 +8,9 @@ use flui_foundation::geometry::{Axis, Size};
 use flui_foundation::inspect::Inspect;
 use flui_objects::{RenderGrid, RenderTable, TrackSize};
 use flui_rendering::constraints::BoxConstraints;
-use flui_rendering::layout::{BoxLayout, Cx, Hooks, Mounted, Render, RenderConfig, Room};
+use flui_rendering::layout::{
+    BoxLayout, Hooks, LayoutContext, Mounted, Render, RenderConfig, Room,
+};
 use flui_rendering::testing::{BoxQueryRun, Probe, RenderTester, TreeNode, box_node};
 use flui_rendering::{RenderResult, RenderUpdateImpact};
 
@@ -40,7 +42,7 @@ impl Render for Told {
 }
 
 impl BoxLayout for Told {
-    fn layout(&self, room: Room, (): (), _: &mut Cx<'_, Self>) -> RenderResult<Size> {
+    fn layout(&self, room: Room, (): (), _: &mut LayoutContext<'_, Self>) -> RenderResult<Size> {
         assert!(
             !self.knobs.panics.get(),
             "deliberate test failure in a cell"

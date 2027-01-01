@@ -84,7 +84,9 @@ mod seam;
 
 pub mod a11y;
 pub mod agent_service;
+#[cfg(feature = "conformance")]
 pub mod backend_conformance;
+#[cfg(feature = "conformance")]
 pub mod close_conformance;
 pub mod control_cost;
 pub mod drop_ledger;
@@ -103,6 +105,7 @@ pub mod motion;
 #[cfg(not(target_arch = "wasm32"))]
 pub use flui_foundation::testing::{NotInTime, eventually, try_eventually};
 pub use flui_log::testing as log_capture;
+#[cfg(feature = "conformance")]
 pub mod ownership;
 pub mod perf;
 pub mod portal_exports;
@@ -110,8 +113,10 @@ pub mod recording;
 pub mod replay;
 pub mod scenario;
 pub mod text_store_host;
+#[cfg(feature = "conformance")]
 pub mod text_store_kit;
 pub mod window_commands;
+#[cfg(feature = "conformance")]
 pub mod window_conformance;
 pub mod window_handler;
 

@@ -334,7 +334,7 @@ different kinds of gap, not one undifferentiated "not yet":
 
 What of a `BoxDecoration` border lies inside the box is folded into the padding
 (`_paddingIncludingDecoration`): `RenderContainer` resolves the border at the ratio its
-`Cx::device_pixel_ratio` answers (`Border::resolve`, ADR-0425 §5) and adds `ResolvedBorder::insets` to its
+`LayoutContext::device_pixel_ratio` answers (`Border::resolve`, ADR-0425 §5) and adds `ResolvedBorder::insets` to its
 padding in its one body, for a layout and a question alike, so the child meets the inner
 edge of the band its paint draws at the same ratio, and a change of ratio lays it out again. A
 container whose decoration has no border reads no ratio

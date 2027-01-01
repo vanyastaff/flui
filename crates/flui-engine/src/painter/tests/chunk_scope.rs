@@ -611,7 +611,7 @@ fn a_rewind_gives_back_what_a_layer_in_the_list_charged() {
 /// ```
 #[test]
 fn left_out_bounds_are_in_the_frames_pixels_where_a_list_stands_in_others() {
-    use flui_layer::{MeshSurfaceLayer, Motion, TransformLayer};
+    use flui_layer::{MeshSurfaceLayer, TransformLayer, TransformMotion};
     use flui_painting::scene3d::MeshSurfaceId;
 
     let (device, queue) = test_device_and_queue();
@@ -641,7 +641,7 @@ fn left_out_bounds_are_in_the_frames_pixels_where_a_list_stands_in_others() {
         painter.close_transform_layer(group);
 
         painter.save();
-        painter.state.concat(&turn, Motion::AtRest);
+        painter.state.concat(&turn, TransformMotion::AtRest);
         assert_eq!(painter.left_out_bounds(local), clip, "projective transform");
         painter.restore();
 

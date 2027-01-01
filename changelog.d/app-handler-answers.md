@@ -2,7 +2,7 @@
 
 - A window answers a frame request with what became of it. A request whose
   presentation is gone (the UI runtime was replaced, the presentation is
-  closing, no runtime is left) is `FrameOutcome::Declined`, where the runner
+  closing, no runtime is left) is `FrameRequestOutcome::Declined`, where the runner
   used to answer `Produced` for every request once the window was installed,
   which let a loop that waits on a wake deadline ask for the same due instant
   again.

@@ -14,8 +14,8 @@ use flui_engine::{
     DeviceRequestRefusal, Error, RasterExecutor, RasterSender,
     device::DeviceHealth,
     executor::{
-        ExecutorHealth, FrameOutcome, FrameStatus, LIFECYCLE_CAPACITY, PresentOutcome,
-        RasterCommand, RasterSendError, SendOutcome, SlotChange, SlotConfig, SlotFailure, SlotId,
+        ExecutorHealth, FrameStatus, LIFECYCLE_CAPACITY, PresentOutcome, RasterCommand,
+        RasterOutcome, RasterSendError, SendOutcome, SlotChange, SlotConfig, SlotFailure, SlotId,
         SlotPhase, SlotTarget, SlotVisibility,
     },
     surface::SurfaceState,
@@ -147,7 +147,7 @@ fn frame(at: Attached, epoch: u64) -> RasterCommand {
     }
 }
 
-fn drain(sender: &RasterSender, slot: SlotId) -> Vec<FrameOutcome> {
+fn drain(sender: &RasterSender, slot: SlotId) -> Vec<RasterOutcome> {
     let mut settled = Vec::new();
     sender.drain_outcomes(slot, &mut settled);
     settled
@@ -1246,7 +1246,7 @@ fn settle_one(
     at: Attached,
     epoch: u64,
     answer: Option<ScriptedAnswer>,
-) -> FrameOutcome {
+) -> RasterOutcome {
     if let Some(answer) = answer {
         rig.backend.script_render(answer);
     }
