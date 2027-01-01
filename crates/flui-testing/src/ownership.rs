@@ -56,7 +56,6 @@ use flui_widgets::{
 use crate::{
     host::{HeadlessHost, HeadlessWindow},
     replay::{MouseScript, PenScript, PointerScript, TouchScript},
-    widgets::{LaidOut, lay_out, tight},
 };
 
 /// Run every row of the ownership table for a touch and a mouse contact, and
@@ -722,9 +721,12 @@ fn swipe_row() -> BoxedView {
 
 /// How far the row's content is painted from its rest, through every layer
 /// above its picture.
-fn row_moved(laid: &LaidOut) -> bool {
+fn row_moved(host: &HeadlessHost) -> bool {
     use flui_layer::Layer;
-    let tree = laid.layer_tree().expect("BUG: a laid-out tree has a scene");
+    let tree = host
+        .sink()
+        .layer_tree()
+        .expect("BUG: a laid-out tree has a scene");
     tree.iter()
         .filter_map(|(_, node)| match node.layer() {
             Layer::Picture(picture) => Some((node, picture)),
@@ -758,15 +760,15 @@ fn row_moved(laid: &LaidOut) -> bool {
 /// Who took a swipe at `degrees`: the row, the ancestor whose offset
 /// `ancestor` reads, or both.
 fn swipe_owners(
-    laid: &mut LaidOut,
+    host: &mut HeadlessHost,
     device: PointerKind,
     degrees: f64,
     ancestor: impl Fn() -> f64,
 ) -> Vec<&'static str> {
-    laid.replay(&swipe(device, heading(degrees)));
-    laid.pump_for(SAMPLE);
+    play(host, &swipe(device, heading(degrees)));
+    let _ = host.pump(SAMPLE);
     let mut owners = Vec::new();
-    if row_moved(laid) {
+    if row_moved(host) {
         owners.push("row");
     }
     if ancestor() != 0.0 {
@@ -781,15 +783,14 @@ fn anchored_leaf_in_orthogonal_ancestor(device: PointerKind) {
     for (degrees, owner) in [(0.0, "row"), (270.0, "ancestor")] {
         let list = ScrollController::new();
         let content = Column::new(vec![swipe_row(), SizedBox::new(300.0, 1000.0).boxed()]);
-        let mut laid = lay_out(
+        let mut host = page_window(
             SingleChildScrollView::new()
                 .controller(list.clone())
                 .allowed_devices(PointerKindSet::all())
                 .child(content),
-            tight(PAGE, PAGE),
         );
         assert_eq!(
-            swipe_owners(&mut laid, device, degrees, || list.pixels()),
+            swipe_owners(&mut host, device, degrees, || list.pixels()),
             [owner],
             "motion at {degrees}°"
         );
@@ -800,17 +801,17 @@ fn anchored_leaf_in_orthogonal_ancestor(device: PointerKind) {
 /// contact, and the pager stays on its page.
 fn anchored_leaf_in_same_axis_ancestor(device: PointerKind) {
     let controller = PageController::new();
-    let mut laid = pager(&controller, swipe_row);
+    let mut host = pager(&controller, swipe_row);
     assert_eq!(
-        swipe_owners(&mut laid, device, 0.0, || page_of(&controller)),
+        swipe_owners(&mut host, device, 0.0, || page_of(&controller)),
         ["row"]
     );
 }
 
 /// A swipe row alone takes its axis.
 fn anchored_leaf_alone(device: PointerKind) {
-    let mut laid = lay_out(swipe_row(), tight(PAGE, PAGE));
-    assert_eq!(swipe_owners(&mut laid, device, 0.0, || 0.0), ["row"]);
+    let mut host = page_window(swipe_row());
+    assert_eq!(swipe_owners(&mut host, device, 0.0, || 0.0), ["row"]);
 }
 
 /// A dismissing ancestor joins the scroll channel, not the arena: the leaf
@@ -941,11 +942,44 @@ impl ViewState<VerticalDragArea> for VerticalDragAreaState {
     }
 }
 
-const PAGE: f64 = 300.0;
+const PAGE: f64 = ROUTE_WINDOW as f64;
+
+/// `root` in a window the size of a page, after its first frame.
+fn page_window(root: impl View) -> HeadlessHost {
+    let mut host = HeadlessHost::new(HeadlessWindow::new(ROUTE_WINDOW, ROUTE_WINDOW));
+    host.attach(&root.boxed())
+        .expect("BUG: a new window has no root");
+    let _ = host.pump(Duration::ZERO);
+    host
+}
+
+/// Plays `script`, as [`play_watched`] does.
+fn play(host: &mut HeadlessHost, script: &PointerScript) {
+    play_watched(host, script, |_| {});
+}
+
+/// Plays `script` with a frame before each event, at the event's own time, and calls `after_step`
+/// with the event's place in the script once it is delivered.
+fn play_watched(
+    host: &mut HeadlessHost,
+    script: &PointerScript,
+    mut after_step: impl FnMut(usize),
+) {
+    let started = host.event_now();
+    let mut previous = Duration::ZERO;
+    for (index, step) in script.steps().iter().enumerate() {
+        let _ = host.pump(step.at().saturating_sub(previous));
+        previous = step.at();
+        if let flui_runtime::HostInput::Platform(input) = step.to_input(started) {
+            host.dispatch(input);
+        }
+        after_step(index);
+    }
+}
 
 /// A horizontal pager of three pages built by `page`, mounted.
-fn pager(controller: &PageController, page: impl Fn() -> BoxedView) -> LaidOut {
-    lay_out(pager_view(controller, page), tight(PAGE, PAGE))
+fn pager(controller: &PageController, page: impl Fn() -> BoxedView) -> HeadlessHost {
+    page_window(pager_view(controller, page))
 }
 
 /// Three pages from `page` in a pager that takes every device.
@@ -982,8 +1016,8 @@ fn pager_widget(device: PointerKind) {
     for (degrees, owners, paged) in [(190.0, &[][..], true), (100.0, &["vertical"][..], false)] {
         let starts = Starts::default();
         let controller = PageController::new();
-        let mut laid = pager(&controller, drag_pages(&starts));
-        laid.replay(&swipe(device, heading(degrees)));
+        let mut host = pager(&controller, drag_pages(&starts));
+        play(&mut host, &swipe(device, heading(degrees)));
         assert_eq!(*starts.borrow(), owners, "motion at {degrees}°");
         assert_eq!(
             page_of(&controller) > 0.0,
@@ -993,9 +1027,9 @@ fn pager_widget(device: PointerKind) {
     }
     let starts = Starts::default();
     let controller = PageController::new();
-    let mut laid = pager(&controller, drag_pages(&starts));
-    laid.replay(&press(device, SAMPLE));
-    laid.pump_for(SAMPLE);
+    let mut host = pager(&controller, drag_pages(&starts));
+    play(&mut host, &press(device, SAMPLE));
+    let _ = host.pump(SAMPLE);
     assert_eq!(*starts.borrow(), ["tap"], "a still press on an idle pager");
 }
 
@@ -1017,18 +1051,15 @@ fn consuming_region_outside_widget(device: PointerKind) {
                 .consume_outside(true)
                 .on_tap_outside(move |_ctx, _event| outside_taps.set(outside_taps.get() + 1))
         };
-        let mut laid = lay_out(
-            Stack::new((
-                pager_view(&controller, drag_pages(&starts)),
-                Positioned::new(region).left(0.0).top(0.0),
-            )),
-            tight(PAGE, PAGE),
-        );
+        let mut host = page_window(Stack::new((
+            pager_view(&controller, drag_pages(&starts)),
+            Positioned::new(region).left(0.0).top(0.0),
+        )));
         if let Some(degrees) = motion {
-            laid.replay(&swipe(device, heading(degrees)));
+            play(&mut host, &swipe(device, heading(degrees)));
         } else {
-            laid.replay(&press(device, SAMPLE));
-            laid.pump_for(SAMPLE);
+            play(&mut host, &press(device, SAMPLE));
+            let _ = host.pump(SAMPLE);
         }
         assert_eq!(*starts.borrow(), owners, "motion {motion:?}");
         assert_eq!(
@@ -1062,8 +1093,8 @@ fn interactive_viewer_in_pager_widget(device: PointerKind) {
             .boxed()
         }
     };
-    let mut laid = pager(&controller, viewer);
-    laid.replay(&swipe(device, heading(180.0)));
+    let mut host = pager(&controller, viewer);
+    play(&mut host, &swipe(device, heading(180.0)));
     assert_eq!(*starts.borrow(), ["viewer"]);
     assert!(
         page_of(&controller).abs() < f64::EPSILON,
@@ -1098,41 +1129,41 @@ fn pager_alternatives() -> GestureAlternatives {
 }
 
 /// Two seconds of frames, for a settling pager to come to rest.
-fn settle(laid: &mut LaidOut) {
+fn settle(host: &mut HeadlessHost) {
     for _ in 0..125 {
-        laid.pump_for(SAMPLE);
+        let _ = host.pump(SAMPLE);
     }
 }
 
 /// Swipe a pager part of the way towards its next page and release, so it is
 /// settling when the row presses it.
-fn settling_pager(device: PointerKind, starts: &Starts) -> (LaidOut, PageController) {
+fn settling_pager(device: PointerKind, starts: &Starts) -> (HeadlessHost, PageController) {
     let controller = PageController::new();
-    let mut laid = pager(&controller, drag_pages(starts));
-    laid.replay(&swipe(device, heading(180.0)));
-    laid.pump_for(SAMPLE);
+    let mut host = pager(&controller, drag_pages(starts));
+    play(&mut host, &swipe(device, heading(180.0)));
+    let _ = host.pump(SAMPLE);
     let page = page_of(&controller);
     assert!(
         page.fract() != 0.0,
         "the released pager is settling, at page {page}"
     );
-    (laid, controller)
+    (host, controller)
 }
 
 /// A press on a settling pager stops it and is not a tap; lifted, the pager
 /// still comes to rest on a page.
 fn press_on_settling_pager_widget(device: PointerKind) {
     let starts = Starts::default();
-    let (mut laid, controller) = settling_pager(device, &starts);
+    let (mut host, controller) = settling_pager(device, &starts);
     let mut pressed = None;
-    laid.replay_with(&press(device, SAMPLE * 3), |_, step| {
+    play_watched(&mut host, &press(device, SAMPLE * 3), |step| {
         let page = page_of(&controller);
         match step {
             0 => pressed = Some(page),
             _ => assert_eq!(Some(page), pressed, "the press held the pager"),
         }
     });
-    settle(&mut laid);
+    settle(&mut host);
     assert!(starts.borrow().is_empty(), "the press was not a tap");
     let page = page_of(&controller);
     assert!(page.fract() == 0.0, "the pager rests on a page, not {page}");
@@ -1142,7 +1173,7 @@ fn press_on_settling_pager_widget(device: PointerKind) {
 /// contact; the pager comes to rest on a page.
 fn vertical_drag_over_settling_pager_widget(device: PointerKind) {
     let starts = Starts::default();
-    let (mut laid, controller) = settling_pager(device, &starts);
+    let (mut host, controller) = settling_pager(device, &starts);
     let vertical = contact(
         device,
         &[
@@ -1152,7 +1183,7 @@ fn vertical_drag_over_settling_pager_widget(device: PointerKind) {
         ],
     );
     let mut pressed = None;
-    laid.replay_with(&vertical, |_, step| {
+    play_watched(&mut host, &vertical, |step| {
         let page = page_of(&controller);
         match step {
             0 => pressed = Some(page),
@@ -1160,7 +1191,7 @@ fn vertical_drag_over_settling_pager_widget(device: PointerKind) {
             _ => {}
         }
     });
-    settle(&mut laid);
+    settle(&mut host);
     assert_eq!(*starts.borrow(), ["vertical"]);
     let page = page_of(&controller);
     assert!(page.fract() == 0.0, "the pager rests on a page, not {page}");

@@ -451,8 +451,7 @@ mod tests {
             );
 
             // Reconcile + mount the whole subtree, so a `StatelessView` root
-            // has produced its render-object descendants. Same shape as
-            // `flui-widgets`' `tests/common::lay_out`.
+            // has produced its render-object descendants.
             owner.schedule_build_for(root, 0, crate::RebuildReason::InitialMount);
             owner.build_scope(&mut tree);
 

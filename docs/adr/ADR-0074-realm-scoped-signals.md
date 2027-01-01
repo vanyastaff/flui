@@ -357,7 +357,7 @@ A headless test builds the model with the binding's `reactive()`, writes with
 
 ### 5.9 Testability
 
-The build owner's `signal_graph()` exposes the graph (`LaidOut::with_build_owner_mut`); a test creates signals, mounts a tree that reads
+The build owner's `signal_graph()` exposes the graph (`TestPlatform::signals`); a test creates signals, mounts a tree that reads
 them, writes, pumps a frame, and asserts the value seen and **which elements rebuilt**
 (`RebuildReason::SignalChange` in the build report).
 

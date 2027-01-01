@@ -11,23 +11,18 @@
 //! ```
 //! use std::time::Duration;
 //!
-//! use flui_animation::Vsync;
 //! use flui_testing::motion::{Allow, MotionRun, assert_smooth};
-//! use flui_testing::widgets::{lay_out_animated, tight};
-//! use flui_view::environment::VsyncScope;
+//! use flui_testing::scenario::Tester;
 //! use flui_widgets::{AnimatedOpacity, MotionBuilder, SizedBox};
 //!
-//! let vsync = Vsync::new();
 //! let tree = |opacity| {
-//!     VsyncScope::new(
-//!         vsync.clone(),
-//!         AnimatedOpacity::new(opacity).child(SizedBox::new(40.0, 40.0))
-//!             .duration(Duration::from_millis(200)),
-//!     )
+//!     AnimatedOpacity::new(opacity)
+//!         .child(SizedBox::new(40.0, 40.0))
+//!         .duration(Duration::from_millis(200))
 //! };
-//! let mut laid = lay_out_animated(tree(1.0), tight(100.0, 100.0), vsync.clone());
-//! let mut run = MotionRun::new(&mut laid);
-//! run.act(|laid| laid.pump_widget(tree(0.0)));
+//! let mut t = Tester::mount(tree(1.0));
+//! let mut run = MotionRun::new(&mut t);
+//! run.act(|t| t.replace_root(tree(0.0)));
 //! run.play(Duration::from_secs(1), Duration::from_millis(16));
 //! assert_smooth(&run.finish(), &[] as &[Allow]);
 //! ```
@@ -41,10 +36,12 @@ use std::time::Duration;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::Rect;
+use flui_layer::TrackTime;
 use flui_rendering::pipeline::PresentedNode;
 use rustc_hash::FxHashMap;
 
-use crate::widgets::LaidOut;
+use crate::host::HeadlessHost;
+use crate::scenario::{Headless, Target, Tester};
 
 pub use rules::{charge_to_outermost, check, check_all};
 
@@ -230,7 +227,7 @@ impl Sample {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Frame {
-    /// Virtual time since the run started, from the harness's clock.
+    /// Virtual time since the run started, from the host's clock.
     pub time: Duration,
     /// Whether [`MotionRun::act`] or [`MotionRun::direct`] produced this frame.
     pub input: bool,
@@ -256,14 +253,20 @@ impl Recording {
     }
 }
 
-/// Drives a [`LaidOut`] frame by frame and records each frame (ADR-0321 §2).
-pub struct MotionRun<'a> {
-    laid: &'a mut LaidOut,
+/// Drives a [`Tester`] frame by frame and records each frame (ADR-0321 §2).
+pub struct MotionRun<'a, S>
+where
+    Headless<S>: Target,
+{
+    tester: &'a mut Tester<Headless<S>>,
     start: Duration,
     frames: Vec<Frame>,
 }
 
-impl fmt::Debug for MotionRun<'_> {
+impl<S> fmt::Debug for MotionRun<'_, S>
+where
+    Headless<S>: Target,
+{
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MotionRun")
             .field("frames", &self.frames.len())
@@ -271,12 +274,15 @@ impl fmt::Debug for MotionRun<'_> {
     }
 }
 
-impl<'a> MotionRun<'a> {
-    /// Starts a run on `laid` and records the frame it shows now as frame 0, the settled start.
-    pub fn new(laid: &'a mut LaidOut) -> Self {
-        let start = laid.elapsed();
+impl<'a, S> MotionRun<'a, S>
+where
+    Headless<S>: Target,
+{
+    /// Starts a run on `tester` and records the frame it shows now as frame 0, the settled start.
+    pub fn new(tester: &'a mut Tester<Headless<S>>) -> Self {
+        let start = elapsed(tester);
         let mut run = Self {
-            laid,
+            tester,
             start,
             frames: Vec::new(),
         };
@@ -284,9 +290,10 @@ impl<'a> MotionRun<'a> {
         run
     }
 
-    /// Advances `dt` of virtual time, drives a frame and records it.
+    /// Advances `dt` of virtual time, at most one refresh of the window, and records the frame it
+    /// drives. Of a longer `dt`, only the last of its frames is recorded.
     pub fn frame(&mut self, dt: Duration) {
-        self.laid.pump_for(dt);
+        self.tester.pump_for(dt);
         self.record(false, false);
     }
 
@@ -302,27 +309,21 @@ impl<'a> MotionRun<'a> {
         }
     }
 
-    /// Runs `input` (a tap, a `pump_widget`, a key), drives the frame it asks for and records
+    /// Runs `input` (a tap, a `replace_root`, a key), drives the frame it asks for and records
     /// that frame, marked as input. Dispatched input only schedules a rebuild; the frame is
     /// what shows its effect.
-    pub fn act(&mut self, input: impl FnOnce(&mut LaidOut)) {
-        input(self.laid);
-        self.laid.pump_for(Duration::ZERO);
+    pub fn act(&mut self, input: impl FnOnce(&mut Tester<Headless<S>>)) {
+        input(self.tester);
+        self.tester.pump_for(Duration::ZERO);
         self.record(true, false);
     }
 
     /// As [`Self::act`], for a frame that follows a hand directly (a drag step): content that
     /// tracks the pointer moves as far as the pointer did, so `jump` does not apply to it.
-    pub fn direct(&mut self, input: impl FnOnce(&mut LaidOut)) {
-        input(self.laid);
-        self.laid.pump_for(Duration::ZERO);
+    pub fn direct(&mut self, input: impl FnOnce(&mut Tester<Headless<S>>)) {
+        input(self.tester);
+        self.tester.pump_for(Duration::ZERO);
         self.record(true, true);
-    }
-
-    /// The harness, for a read between frames.
-    #[must_use]
-    pub fn laid_out(&self) -> &LaidOut {
-        self.laid
     }
 
     /// Ends the run.
@@ -334,15 +335,30 @@ impl<'a> MotionRun<'a> {
     }
 
     fn record(&mut self, input: bool, direct: bool) {
-        let samples = samples_of(self.laid.presented_nodes());
+        let at = self.tester.frame().shown_at().unwrap_or(TrackTime::REST);
+        let pipeline = self.tester.platform().pipeline_owner();
+        let samples = samples_of(pipeline.with(|owner| owner.presented_nodes(at)));
+        let host = self.tester.connection().host();
+        let wake = host.and_then(HeadlessHost::time_to_next_frame);
         self.frames.push(Frame {
-            time: self.laid.elapsed().saturating_sub(self.start),
+            time: elapsed(self.tester).saturating_sub(self.start),
             input,
             direct,
-            wants_frame: self.laid.wants_frame(),
+            wants_frame: wake == Some(Duration::ZERO),
             samples,
         });
     }
+}
+
+/// The virtual time of `tester`'s window.
+fn elapsed<S>(tester: &Tester<Headless<S>>) -> Duration
+where
+    Headless<S>: Target,
+{
+    let host = tester.connection().host();
+    host.expect("BUG: a motion run drives a mounted window")
+        .clock()
+        .elapsed()
 }
 
 fn samples_of(nodes: Vec<PresentedNode>) -> Vec<Sample> {

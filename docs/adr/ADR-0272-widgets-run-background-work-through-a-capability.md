@@ -138,7 +138,7 @@ pub enum BackgroundError { Refused(SpawnError), Cancelled, Panicked, OwnerRetire
   that, `release_background` resumes it, `run_background` runs the work now, held or not, and
   `pending_background` counts the work not finished; `pump_until_settled` counts it, and
   `time_to_next_frame` asks for a frame while work is runnable, not while a future is parked.
-  `LaidOut` has the same four methods.
+  A scenario tester's `TestPlatform` holds and releases it the same way.
 
 ### wasm32
 

@@ -89,7 +89,7 @@ use crate::shown::{PartsBuilder, SliverParts};
 /// return.
 ///
 /// The value sits above every count that can render at all. Measured on the
-/// widget harness with a 4-column shrink-wrapped grid: 10 001 items settle in
+/// headless host with a 4-column shrink-wrapped grid: 10 001 items settle in
 /// ~0.3 s, 40 000 in ~1.5 s, 160 000 in ~10 s — a grid an order of magnitude
 /// past that is already unusable for reasons this constant has no part in,
 /// while `usize::MAX` is thirteen orders of magnitude beyond it.

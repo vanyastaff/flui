@@ -676,9 +676,8 @@ name resolves to an action that is no activation and reaches no region.
 the request and hands it to the door of the presentation its caller holds, through
 `RuntimeProbe::dispatch_semantics_action` *(`flui-runtime`, behind
 `cfg(any(test, feature = "testing"))`)*, which answers
-the door's own `Result`. So a `Harness` or `LaidOut` case passes the door production passes,
-its two closing checks included. No case about a region's behaviour lands on `Harness` or
-`LaidOut`, which move with the migration of ADR-0400; the one new case there is the kit's own
+the door's own `Result`. So a `Tester` case passes the door production passes,
+its two closing checks included. The one case there is the kit's own
 test that its door is the runtime's, `the_kit_door_tells_regions_as_the_runtime_door_does`.
 
 Four test files of `flui-widgets` resolve with `PipelineOwner::resolve_semantics_action` and

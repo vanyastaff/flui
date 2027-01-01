@@ -12,12 +12,12 @@
 //! at once, so test suites run in parallel without contending on shared
 //! state. Two presentations that need independent clocks are two hosts.
 //!
-//! - [`widgets::lay_out`] mounts a widget tree in a host and adds geometry,
-//!   layer and semantics probes; [`scenario::Tester`] is the application test API (ADR-0400);
-//!   [`fixture`] holds the views a scenario writes around what it lays out.
+//! - [`scenario::Tester`] mounts a widget tree in a host and is the application test API (ADR-0400):
+//!   gestures, queries and audits by what the window announces, and a [`Frame`](frame::Frame) of
+//!   what was laid out and painted. [`fixture`] holds the views a test writes around what it mounts.
 //! - [`replay`] scripts pointer input as data on virtual time;
-//!   [`HeadlessHost::run_script`](host::HeadlessHost::run_script) and [`LaidOut::replay`](widgets::LaidOut::replay)
-//!   deliver it to the UI runtime's input path.
+//!   [`HeadlessHost::run_script`](host::HeadlessHost::run_script) delivers it to the UI runtime's
+//!   input path.
 //!
 //! ### What a frame cost
 //!
@@ -30,8 +30,7 @@
 //! `flui-widgets`' `perf` test target drives a fixed app through idle,
 //! scroll, text-change and full-reassemble frames, asserts budgets on those
 //! reports, and — when `FLUI_PERF_BASELINE` is `check` — holds each
-//! scenario's counts to the checked-in baseline; it still counts them with
-//! the deprecated `LaidOut::pump_report`, which counts a frame alike.
+//! scenario's counts to the checked-in baseline.
 //!
 //! ## Example
 //!
@@ -112,7 +111,6 @@ pub mod replay;
 pub mod scenario;
 pub mod text_store_host;
 pub mod text_store_kit;
-pub mod widgets;
 pub mod window_commands;
 pub mod window_conformance;
 pub mod window_handler;
