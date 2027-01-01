@@ -3,6 +3,7 @@
 use flui_foundation::ShortSort as _;
 use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
+use std::collections::hash_map::Entry;
 
 use smallvec::SmallVec;
 
@@ -71,10 +72,29 @@ pub(super) struct FrozenMove {
     pub(super) pending: PendingMove,
 }
 
+/// Result of committing a frame-coalesced move into [`MoveCoalescer`].
+///
+/// Any displaced or prior payload is returned so the caller drops or dispatches
+/// it after releasing the map borrow.
+pub(super) enum CoalesceOutcome {
+    /// Folded into the existing queued move for the same key; the old shell
+    /// holds no live history and only needs to be dropped outside the borrow.
+    Coalesced(PendingMove),
+    /// Inserted into a vacant slot or replaced a non-matching / in-flight slot.
+    Replaced(Option<PendingMoveState>),
+    /// Metadata differed from the queued move for the same key; the newer move
+    /// is now committed and `prior` must be dispatched immediately.
+    Mismatch { prior: PendingMoveState },
+}
+
 #[derive(Default)]
 pub(super) struct MoveCoalescer {
     /// Only the latest move per pointer and surface is kept.
     pending: RefCell<FxHashMap<MoveKey, PendingMoveState>>,
+    /// Number of entries in `pending` whose `pending` payload is `Some`.
+    /// Maintained on every mutation so `has_queued` and `queued_count` are O(1)
+    /// without borrowing the map.
+    queued_count: Cell<usize>,
     /// Monotonic identity for direct/coalesced move slots. Unlike a pointer
     /// sequence, hover has no Down transaction, so it needs its own identity
     /// while moving through `Queued -> InFlight`.
@@ -87,18 +107,11 @@ impl MoveCoalescer {
     }
 
     pub(super) fn has_queued(&self) -> bool {
-        self.pending
-            .borrow()
-            .values()
-            .any(PendingMoveState::is_queued)
+        self.queued_count.get() != 0
     }
 
     pub(super) fn queued_count(&self) -> usize {
-        self.pending
-            .borrow()
-            .values()
-            .filter(|state| state.is_queued())
-            .count()
+        self.queued_count.get()
     }
 
     pub(super) fn contains_pointer(&self, pointer: PointerId) -> bool {
@@ -126,14 +139,82 @@ impl MoveCoalescer {
         PendingMoveGeneration(generation)
     }
 
-    /// Commit `state` and hand back the slot it replaced, for retirement
-    /// outside the map borrow.
-    pub(super) fn insert(&self, key: MoveKey, state: PendingMoveState) -> Option<PendingMoveState> {
-        self.pending.borrow_mut().insert(key, state)
+    /// Coalesce `pending` into the existing queued slot for `key` in-place
+    /// when both carry compatible moves, or commit `pending` in a single map
+    /// lookup. Displaced values are returned for drop/dispatch outside the
+    /// borrow.
+    pub(super) fn coalesce_or_replace(
+        &self,
+        key: MoveKey,
+        generation: PendingMoveGeneration,
+        mut pending: PendingMove,
+    ) -> CoalesceOutcome {
+        let mut moves = self.pending.borrow_mut();
+        match moves.entry(key) {
+            Entry::Vacant(slot) => {
+                slot.insert(PendingMoveState::queued(generation, pending));
+                self.queued_count.set(self.queued_count.get() + 1);
+                CoalesceOutcome::Replaced(None)
+            }
+            Entry::Occupied(mut slot) => {
+                let state = slot.get_mut();
+                let coalesced = match (&mut state.pending, &mut pending) {
+                    (
+                        Some(PendingMove::Contact {
+                            event: PointerEvent::Move(older),
+                            sequence: old_seq,
+                        }),
+                        PendingMove::Contact {
+                            event: PointerEvent::Move(newer),
+                            sequence: new_seq,
+                        },
+                    ) if old_seq == new_seq => Some(newer.try_coalesce_from(older)),
+                    (
+                        Some(PendingMove::Hover {
+                            event: PointerEvent::Move(older),
+                            ..
+                        }),
+                        PendingMove::Hover {
+                            event: PointerEvent::Move(newer),
+                            ..
+                        },
+                    ) => Some(newer.try_coalesce_from(older)),
+                    _ => None,
+                };
+                match coalesced {
+                    Some(Ok(())) => {
+                        state.generation = generation;
+                        let old = state
+                            .pending
+                            .replace(pending)
+                            .expect("BUG: coalesced slot had a queued payload");
+                        CoalesceOutcome::Coalesced(old)
+                    }
+                    Some(Err(_)) => {
+                        let prior =
+                            std::mem::replace(state, PendingMoveState::queued(generation, pending));
+                        CoalesceOutcome::Mismatch { prior }
+                    }
+                    None => {
+                        let was_queued = state.is_queued();
+                        let previous =
+                            std::mem::replace(state, PendingMoveState::queued(generation, pending));
+                        if !was_queued {
+                            self.queued_count.set(self.queued_count.get() + 1);
+                        }
+                        CoalesceOutcome::Replaced(Some(previous))
+                    }
+                }
+            }
+        }
     }
 
     pub(super) fn remove(&self, key: MoveKey) -> Option<PendingMoveState> {
-        self.pending.borrow_mut().remove(&key)
+        let removed = self.pending.borrow_mut().remove(&key);
+        if removed.as_ref().is_some_and(PendingMoveState::is_queued) {
+            self.queued_count.set(self.queued_count.get() - 1);
+        }
+        removed
     }
 
     /// Remove every slot of `pointer`, on every surface.
@@ -143,6 +224,14 @@ impl MoveCoalescer {
             .borrow_mut()
             .extract_if(|(_, queued), _| *queued == pointer)
             .collect();
+        let removed_queued = removed
+            .iter()
+            .filter(|(_, state)| state.is_queued())
+            .count();
+        if removed_queued != 0 {
+            self.queued_count
+                .set(self.queued_count.get() - removed_queued);
+        }
         removed.sort_short_by_key(|(key, _)| *key);
         removed.into_iter().map(|(_, state)| state).collect()
     }
@@ -161,6 +250,10 @@ impl MoveCoalescer {
                 matches!(&state.pending, Some(PendingMove::Hover { event, .. }) if leaving(*key, event))
             })
             .collect();
+        if !removed.is_empty() {
+            self.queued_count
+                .set(self.queued_count.get() - removed.len());
+        }
         removed.sort_short_by_key(|(key, _)| *key);
         removed
             .into_iter()
@@ -175,13 +268,17 @@ impl MoveCoalescer {
     /// runs. Re-entrant moves replace their exact marker and therefore always
     /// belong to the next frame.
     pub(super) fn freeze(&self) -> SmallVec<[FrozenMove; 4]> {
+        if self.queued_count.get() == 0 {
+            return SmallVec::new();
+        }
         let mut moves = self.pending.borrow_mut();
         let mut keys: SmallVec<[MoveKey; 4]> = moves
             .iter()
             .filter_map(|(&key, state)| state.is_queued().then_some(key))
             .collect();
         keys.sort_short();
-        keys.into_iter()
+        let frozen: SmallVec<[FrozenMove; 4]> = keys
+            .into_iter()
             .filter_map(|key| {
                 let entry = moves
                     .get_mut(&key)
@@ -193,7 +290,9 @@ impl MoveCoalescer {
                     pending,
                 })
             })
-            .collect()
+            .collect();
+        self.queued_count.set(0);
+        frozen
     }
 
     pub(super) fn is_in_flight(&self, key: MoveKey, generation: PendingMoveGeneration) -> bool {
@@ -223,6 +322,7 @@ impl MoveCoalescer {
     /// Yield every slot in key order; the map is empty before the caller
     /// retires any payload.
     pub(super) fn drain(&self) -> Vec<(MoveKey, PendingMoveState)> {
+        self.queued_count.set(0);
         let mut moves: Vec<_> = self.pending.take().into_iter().collect();
         moves.sort_short_by_key(|(key, _)| *key);
         moves

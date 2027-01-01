@@ -934,7 +934,7 @@ fn register_wheel_events(
                     // is not a key the user holds.
                     let modifiers = observed_modifiers(
                         [we.shift_key(), false, we.alt_key(), we.meta_key()],
-                        |name| name != "Control" && we.get_modifier_state(name),
+                        |name| we.get_modifier_state(name),
                     );
                     let inputs = pinch.assemble(reading, step.time, Some(focal.get()), modifiers);
                     let first = reading.phase == GesturePhase::Began;
@@ -1580,10 +1580,6 @@ fn observed_modifiers(convenience: [bool; 4], state: impl Fn(&str) -> bool) -> M
         }
     }
     for (name, flag) in [
-        ("Shift", Modifiers::SHIFT),
-        ("Control", Modifiers::CONTROL),
-        ("Alt", Modifiers::ALT),
-        ("Meta", Modifiers::META),
         ("AltGraph", Modifiers::ALT_GRAPH),
         ("CapsLock", Modifiers::CAPS_LOCK),
         ("NumLock", Modifiers::NUM_LOCK),
