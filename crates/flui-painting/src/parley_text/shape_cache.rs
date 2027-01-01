@@ -59,6 +59,7 @@ use super::indent::Indent;
 use super::inline_box::{self, InlineBoxSpec};
 use super::line_ends::LineEnds;
 use super::once_bool::OnceBool;
+use super::once_width::OnceWidth;
 use super::shape::{
     Hyphenated, KeptLine, Label, ParagraphLayout, ParagraphSpec, ShapedSpan, Unpainted,
     narrowest_with_hyphens,
@@ -189,7 +190,7 @@ pub(super) struct Shaping {
     pub(super) spans: SmallVec<[ShapedSpan; 1]>,
     /// The narrowest width of the text, with every soft break taken, once it is known: that of a label
     /// whose style was known before it is added up where something asks.
-    narrowest: OnceLock<f32>,
+    narrowest: OnceWidth,
     /// The widest, with no soft break taken.
     widest: f32,
     /// Whether some of the text is set closer than its font sets it.
@@ -241,7 +242,7 @@ impl Shaping {
             breaks: Breaks::default(),
             language: None,
             spans: SmallVec::new(),
-            narrowest: OnceLock::new(),
+            narrowest: OnceWidth::new(),
             widest: 0.0,
             set_closer: false,
             steps_back: OnceBool::new(),
@@ -280,11 +281,11 @@ impl Shaping {
             let of = |label: &Label| label.narrowest(&self.text, &self.breaks);
             self.label().map_or(0.0, of)
         };
-        (*self.narrowest.get_or_init(of_label), self.widest)
+        (self.narrowest.get_or_init(of_label), self.widest)
     }
 
     pub(super) fn set_content_widths(&mut self, (narrowest, widest): (f32, f32)) {
-        self.narrowest = OnceLock::from(narrowest);
+        self.narrowest = OnceWidth::known(narrowest);
         self.widest = widest;
     }
 
@@ -388,7 +389,7 @@ impl Shaping {
         *text = SharedText::default();
         *breaks = Breaks::default();
         *language = None;
-        (*narrowest, *widest) = (OnceLock::new(), 0.0);
+        (*narrowest, *widest) = (OnceWidth::new(), 0.0);
         (*set_closer, *one_line_box) = (false, false);
         (*steps_back, *hard_white_space) = (OnceBool::new(), OnceBool::new());
         (*moved, *ends) = (OnceLock::new(), OnceLock::new());

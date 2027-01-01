@@ -202,8 +202,10 @@ impl TextContext {
         start: &Start,
         purpose: Purpose,
     ) -> Option<ParagraphLayout> {
-        // A label shaped again is asked for its lines.
-        let is_new = matches!(start, Start::Spans { again: false, .. });
+        // A label shaped again is asked for its lines, and a text measured in the buffers of the last one
+        // leaves them to the next.
+        let is_new = matches!(start, Start::Spans { room, again: false }
+            if room.as_ref().is_none_or(|room| room.is_label()));
         let label = (is_new && purpose == Purpose::Commit)
             .then(|| self.prepared.set(paragraph))
             .flatten()?;

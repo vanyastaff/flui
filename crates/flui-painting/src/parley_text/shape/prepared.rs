@@ -182,7 +182,7 @@ impl PreparedStyles {
             return;
         }
         let key = StyleKey::of(paragraph, script);
-        let letters = LetterShaper::of(fonts, host_han, &key, label);
+        let letters = LetterShaper::of(fonts, host_han, &key, label, self.opened(label));
         let settings = letters
             .filter(|letters| {
                 let again = letters.shape(text, &mut self.buffer);
@@ -200,6 +200,18 @@ impl PreparedStyles {
             });
         self.styles.truncate(MOST_STYLES - 1);
         self.styles.push(PreparedStyle { key, settings });
+    }
+
+    /// The file `label` is drawn from, where another style has it open.
+    fn opened(&self, label: &Label) -> Option<&harfrust::Font> {
+        self.styles
+            .iter()
+            .filter_map(|style| style.settings.as_deref())
+            .find(|known| {
+                let (known, font) = (&known.label.font, &label.font);
+                known.data.id() == font.data.id() && known.index == font.index
+            })
+            .map(|known| &known.letters.font)
     }
 }
 
@@ -284,6 +296,7 @@ impl LetterShaper {
         host_han: Option<Han>,
         key: &StyleKey,
         label: &Label,
+        opened: Option<&harfrust::Font>,
     ) -> Option<Self> {
         let (span, default) = (key.span.as_ref(), key.default_style.as_ref());
         let spaces_words = key.set(TextStyle::word_spacing).is_some_and(|by| by != 0.0);
@@ -321,9 +334,16 @@ impl LetterShaper {
             .map(|language| shaping_language(language, host_han))
             .and_then(|language| language.as_str().parse::<harfrust::Language>().ok());
 
-        let (data, _) = label.font.data.clone().into_raw_parts();
+        // An instance shares what the shaper reads of its file with the others of it.
+        let opened = match opened {
+            Some(opened) => opened.clone(),
+            None => {
+                let (data, _) = label.font.data.clone().into_raw_parts();
+                harfrust::Font::new(data, label.font.index)?
+            }
+        };
         let coords = label.coords.iter();
-        let font = harfrust::Font::new(data, label.font.index)?
+        let font = opened
             .instance_builder()
             .normalized_coords(coords.map(|&bits| harfrust::font::NormalizedCoord::from_bits(bits)))
             .build();
