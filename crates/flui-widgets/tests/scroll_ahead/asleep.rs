@@ -85,7 +85,7 @@ pub(crate) fn a_freeze_that_begins_in_a_sleep_stops_no_list() {
         let freeze_ends = (app.now()).saturating_add(REFRESH + Duration::from_millis(200));
         let goes_on = track.path().velocity_at(freeze_ends) == 0.0
             || track.offset_at(freeze_ends)
-                > track.offset_at((app.now()).saturating_add(Duration::from_millis(200)));
+                > track.offset_at((app.now()).saturating_add(REFRESH + Duration::from_millis(199)));
         assert!(goes_on, "refresh {refresh}");
     }
     assert!(slept > COAST / 4, "slept {slept} refreshes");

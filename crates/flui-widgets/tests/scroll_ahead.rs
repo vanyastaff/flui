@@ -956,9 +956,9 @@ pub(crate) fn every_viewport_goes_on_while_the_application_is_busy() {
 ///
 /// Red-check: say nothing of it.
 /// ```diff
-/// /crates/flui-objects/src/sliver/item_effect.rs
-/// -            .with_moves_along(if self.0.is_some() {
-/// +            .with_moves_along(if false {
+/// /crates/flui-objects/src/sliver/wheel/render.rs
+/// -            .with_moves_along(MovesAlong::NOT)
+/// +            .with_moves_along(MovesAlong::FREELY)
 /// ```
 #[test]
 pub(crate) fn a_drum_waits_for_the_application() {
@@ -1113,6 +1113,8 @@ pub(crate) fn the_thumb_is_taken_where_it_is_shown_in_a_freeze() {
     app.busy(BUSY);
     let (before, shown) = (app.controller.pixels(), app.offset_shown());
     let thumb = app.picture(app.shown_at()).thumb.expect("a bar");
+    // Near its end, where the one of the last frame does not reach.
+    let grabbed = thumb + 15.0;
     let along = WIDTH - Scrollbar::DEFAULT_THICKNESS / 2.0;
     let at = |app: &App, y: f64| {
         let position = PointerPosition::try_new(Point::new(along, y)).expect("finite");
@@ -1123,9 +1125,9 @@ pub(crate) fn the_thumb_is_taken_where_it_is_shown_in_a_freeze() {
         source,
         PointerButton::PRIMARY,
         PointerButtons::NONE,
-        at(&app, thumb + 5.0),
+        at(&app, grabbed),
     )));
-    let mut last = thumb + 5.0;
+    let mut last = grabbed;
     for _ in 0..3 {
         last += 10.0;
         app.send(PointerEvent::Move(PointerMove::new(
