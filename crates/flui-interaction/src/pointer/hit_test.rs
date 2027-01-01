@@ -69,6 +69,12 @@ impl ScrollRoute {
         let local_event = match self.transform {
             super::interaction_lane::LocalEventTransform::Global => *event,
             super::interaction_lane::LocalEventTransform::NonInvertible => return false,
+            super::interaction_lane::LocalEventTransform::Offset(offset) => {
+                let Some(local) = transform_scroll_event_offset(event, offset) else {
+                    return false;
+                };
+                local
+            }
             super::interaction_lane::LocalEventTransform::Local(transform) => {
                 let Some(local) = transform_scroll_event(event, &transform) else {
                     return false;
@@ -120,6 +126,12 @@ impl PanZoomRoute {
         let local_event = match self.transform {
             super::interaction_lane::LocalEventTransform::Global => *event,
             super::interaction_lane::LocalEventTransform::NonInvertible => return false,
+            super::interaction_lane::LocalEventTransform::Offset(offset) => {
+                let Some(local) = transform_pan_zoom_event_offset(event, offset) else {
+                    return false;
+                };
+                local
+            }
             super::interaction_lane::LocalEventTransform::Local(transform) => {
                 let Some(local) = transform_pan_zoom_event(event, &transform) else {
                     return false;
@@ -1225,6 +1237,137 @@ impl LocalEvent {
         }
         self.0.as_ref()
     }
+
+    /// Fast path of [`Self::localize`] for a pure finite 2D translation:
+    /// translates every sample by `offset` in two `f64` additions instead of
+    /// 4x4 projective unprojection.
+    pub(crate) fn localize_offset(
+        &mut self,
+        event: &PointerEvent,
+        offset: Offset<f64>,
+    ) -> Option<&PointerEvent> {
+        if let (PointerEvent::Move(source), Some(PointerEvent::Move(local))) = (event, &mut self.0)
+        {
+            source
+                .try_map_positions_into(local, |position| {
+                    offset_position(position, offset).ok_or(())
+                })
+                .ok()?;
+        } else {
+            let local = transform_pointer_event_offset(event, offset);
+            self.0 = Some(match (local, event) {
+                (Some(local), _) => local,
+                (None, PointerEvent::Up(up)) => PointerEvent::Cancel(PointerCancel::new(
+                    up.pointer,
+                    up.sample.time,
+                    CancelReason::InvalidInput,
+                )),
+                (None, _) => return None,
+            });
+        }
+        self.0.as_ref()
+    }
+}
+
+#[inline]
+fn offset_position(position: PointerPosition, offset: Offset<f64>) -> Option<PointerPosition> {
+    let point = position.get();
+    PointerPosition::try_new(Point::new(point.x + offset.dx, point.y + offset.dy)).ok()
+}
+
+fn transform_sample_offset(
+    mut sample: PointerSample,
+    offset: Offset<f64>,
+) -> Option<PointerSample> {
+    sample.position = offset_position(sample.position, offset)?;
+    Some(sample)
+}
+
+fn transform_pan_zoom_event_offset(
+    event: &PanZoomEvent,
+    offset: Offset<f64>,
+) -> Option<PanZoomEvent> {
+    let mut local = *event;
+    local.position = offset_position(event.position, offset)?;
+    Some(local)
+}
+
+fn transform_scroll_event_offset(event: &ScrollEvent, offset: Offset<f64>) -> Option<ScrollEvent> {
+    let mut local = *event;
+    local.position = offset_position(event.position, offset)?;
+    if event.delta.unit() == ScrollUnit::Pixels {
+        let focal = event.position.get();
+        let end_x = focal.x + event.delta.x();
+        let end_y = focal.y + event.delta.y();
+        if !end_x.is_finite()
+            || !end_y.is_finite()
+            || !(end_x + offset.dx).is_finite()
+            || !(end_y + offset.dy).is_finite()
+        {
+            return None;
+        }
+    }
+    Some(local)
+}
+
+fn transform_pointer_event_offset(
+    event: &PointerEvent,
+    offset: Offset<f64>,
+) -> Option<PointerEvent> {
+    if let PointerEvent::Move(movement) = event {
+        return movement
+            .try_map_positions(|position| offset_position(position, offset).ok_or(()))
+            .ok()
+            .map(PointerEvent::Move);
+    }
+    let mut local = event.clone();
+    match &mut local {
+        PointerEvent::Down(event) => event.sample = transform_sample_offset(event.sample, offset)?,
+        PointerEvent::Up(event) => event.sample = transform_sample_offset(event.sample, offset)?,
+        PointerEvent::ButtonChange(ButtonChange::Pressed(event)) => {
+            event.sample = transform_sample_offset(event.sample, offset)?;
+        }
+        PointerEvent::ButtonChange(ButtonChange::Released(event)) => {
+            event.sample = transform_sample_offset(event.sample, offset)?;
+        }
+        PointerEvent::Scroll(event) => *event = transform_scroll_event_offset(event, offset)?,
+        PointerEvent::PanZoom(event) => *event = transform_pan_zoom_event_offset(event, offset)?,
+        PointerEvent::SmartZoom(event) => {
+            event.position = offset_position(event.position, offset)?;
+        }
+        PointerEvent::TouchpadHold(event) => {
+            event.position = offset_position(event.position, offset)?;
+        }
+        PointerEvent::TouchpadSwipe(event) => {
+            let mut localized = *event;
+            localized.position = offset_position(event.position, offset)?;
+            if let TouchpadSwipePhase::Update(travel) = event.phase {
+                let focal = event.position.get();
+                let end_x = focal.x + travel.get().dx;
+                let end_y = focal.y + travel.get().dy;
+                if !end_x.is_finite()
+                    || !end_y.is_finite()
+                    || !(end_x + offset.dx).is_finite()
+                    || !(end_y + offset.dy).is_finite()
+                {
+                    return None;
+                }
+            }
+            *event = localized;
+        }
+        PointerEvent::Enter(event) | PointerEvent::Leave(event) => {
+            if let Some(position) = event.position {
+                event.position = Some(offset_position(position, offset)?);
+            }
+        }
+        PointerEvent::RawMotion(event) => {
+            if let Some(position) = event.position {
+                event.position = Some(offset_position(position, offset)?);
+            }
+        }
+        _ => {}
+    }
+    Some(local)
 }
 
 /// Refuse a local coordinate that cannot be represented by the checked vocabulary.
