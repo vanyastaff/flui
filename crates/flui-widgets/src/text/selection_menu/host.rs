@@ -145,7 +145,8 @@ impl MenuHost {
                 "{owner} shows no selection menu: no DefaultSelectionControls gives one"
             );
         }
-        let same_look = match (self.look.borrow().as_ref(), look.as_ref()) {
+        let old_look = self.look.borrow().clone();
+        let same_look = match (old_look.as_ref(), look.as_ref()) {
             (Some(old), Some(new)) => same_menu(old, new),
             (None, None) => true,
             _ => false,

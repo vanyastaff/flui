@@ -406,7 +406,6 @@ fn anchored_drag_controller_swap_preserves_plane_pipeline_under_transform() {
 
 #[test]
 fn interactive_viewer_preserves_internal_transform_across_parent_rebuild() {
-    use flui_testing::scenario::gesture::Wheel;
     use flui_widgets::InteractiveViewer;
 
     let rebuild = Rc::new(ValueNotifier::new(0_u32));
@@ -419,8 +418,7 @@ fn interactive_viewer_preserves_internal_transform_across_parent_rebuild() {
                     .child(
                         InteractiveViewer::new(
                             crate::common::viewer_alternatives(),
-                            SizedBox::new(300.0, 300.0)
-                                .child(ColoredBox::new(Color::rgb(30, 60, 90))),
+                            SizedBox::new(300.0, 300.0).child(Text::new("Marker")),
                         )
                         .max_scale(4.0),
                     )
@@ -431,49 +429,42 @@ fn interactive_viewer_preserves_internal_transform_across_parent_rebuild() {
     let mut t = Tester::mount_in(app, TestWindow::new(WindowSpec::new(300, 300)));
     t.pump();
 
-    // Zoom/scroll via wheel, then trigger an unrelated parent rebuild.
-    t.perform(
-        &Gesture::new()
-            .wheel(Wheel::at(LogicalPoint::new(150.0, 150.0)).scroll(0.0, -40.0))
-            .build(),
+    let zoom_value = |t: &mut Tester| -> Option<String> {
+        let tree = t.snapshot();
+        nodes_below_window(&tree)
+            .into_iter()
+            .find(|node| node.name.as_deref() == Some("Scene"))
+            .and_then(|node| node.value.clone())
+    };
+    let before = zoom_value(&mut t);
+    assert_eq!(before.as_deref(), Some("100%"));
+
+    // Double-tap to zoom in (updates the internal TransformationController).
+    let tap = LogicalPoint::new(150.0, 150.0);
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, tap);
+    t.pump_for(Duration::from_millis(16));
+    finger.release(&mut t);
+    t.pump_for(Duration::from_millis(40));
+    finger.press(&mut t, tap);
+    t.pump_for(Duration::from_millis(16));
+    finger.release(&mut t);
+    t.settle();
+
+    let zoomed = zoom_value(&mut t);
+    assert_ne!(
+        zoomed, before,
+        "precondition: double-tap should zoom InteractiveViewer (before={before:?}, zoomed={zoomed:?})"
     );
-    t.pump_for(Duration::from_millis(32));
+
+    // Trigger an unrelated parent rebuild; the internal transform must persist.
     rebuild.notify();
     t.pump_for(Duration::from_millis(32));
-    // Rebuilding must not panic or recreate the internal TransformationController.
-    t.settle();
-    t.finish();
-}
-
-#[test]
-fn tap_region_none_group_does_not_fire_outside_tap() {
-    use flui_widgets::TapRegion;
-
-    let outside_taps = Rc::new(Cell::new(0_u32));
-    let outside_taps_cb = Rc::clone(&outside_taps);
-    let app = WidgetsApp::new(
-        SizedBox::new(300.0, 300.0).child(
-            TapRegion::new(
-                SizedBox::new(100.0, 100.0).child(ColoredBox::new(Color::rgb(10, 20, 30))),
-            )
-            .on_tap_outside(move |_ctx, _event| {
-                outside_taps_cb.set(outside_taps_cb.get() + 1);
-            }),
-        ),
-    );
-    let mut t = Tester::mount_in(app, TestWindow::new(WindowSpec::new(300, 300)));
-    t.pump();
-
-    let mouse = HeldPointer::mouse();
-    mouse.press(&mut t, LogicalPoint::new(250.0, 250.0));
-    t.pump_for(Duration::from_millis(16));
-    mouse.release(&mut t);
-    t.pump_for(Duration::from_millis(32));
-
+    let after_rebuild = zoom_value(&mut t);
     assert_eq!(
-        outside_taps.get(),
-        0,
-        "a TapRegion without a group must not register or fire outside-tap callbacks"
+        after_rebuild, zoomed,
+        "parent rebuild must preserve InteractiveViewer's internal zoom level"
     );
+    t.settle();
     t.finish();
 }

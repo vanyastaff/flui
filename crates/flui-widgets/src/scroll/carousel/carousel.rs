@@ -842,8 +842,7 @@ impl ViewState<Carousel> for CarouselState {
             Rc::clone(&self.focus),
             Column::new((Align::new(end).child(button), Expanded::new(carousel))),
         )
-        .can_request_focus(false)
-        .skip_traversal(true)
+        .include_semantics(false)
         .boxed()
     }
 

@@ -261,8 +261,6 @@ struct QueuedEntry {
     on_closed: ClosedCallbackSlot,
 }
 
-static NEXT_SNACK_BAR_ENTRY_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
 /// Exact queued entry addressed by a mounted presenter; neither weak handle
 /// keeps a messenger or a retired entry alive.
 #[derive(Clone)]
@@ -440,6 +438,8 @@ struct MessengerCore {
     display: RefCell<Option<DisplayTimer>>,
     writer: RefCell<Option<WriterSource>>,
     queue: RefCell<VecDeque<Rc<QueuedEntry>>>,
+    /// Monotonic entry ID mint for keying mounted `SnackBarPresenter` instances.
+    next_entry_id: flui_sdk::foundation::IdMint<std::num::NonZeroU64>,
     /// The registered scaffolds, one entry per element. A messenger serves
     /// a handful, so they are a list.
     scaffolds: RefCell<Vec<(ElementId, RebuildHandle)>>,
@@ -835,6 +835,7 @@ impl ScaffoldMessengerHandle {
             display: RefCell::new(None),
             writer: RefCell::new(Some(ctx.writer_source())),
             queue: RefCell::new(VecDeque::new()),
+            next_entry_id: flui_sdk::foundation::IdMint::new(),
             scaffolds: RefCell::new(Vec::new()),
         });
         Self { shared }
@@ -962,7 +963,12 @@ impl ScaffoldMessengerHandle {
     /// `ENTRY_TRANSITION_DURATION` (no `snackBarAnimationStyle` override).
     pub fn show_snack_bar(&self, snack_bar: SnackBar) -> SnackBarController {
         let on_closed = Rc::new(RefCell::new(None));
-        let id = NEXT_SNACK_BAR_ENTRY_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let id = self
+            .shared
+            .next_entry_id
+            .next()
+            .expect("snack bar entry IDs never exhaust u64")
+            .get();
         let entry = Rc::new(QueuedEntry {
             id,
             snack_bar,

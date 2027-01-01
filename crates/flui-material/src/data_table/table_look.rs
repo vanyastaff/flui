@@ -163,7 +163,6 @@ impl TableLook {
                 end,
                 self.direction,
                 label,
-                self.style.data_row_color.clone(),
             )
         });
         let toggle: Option<CellTapCallback> = row.on_select_changed.clone().map(|handler| {
@@ -634,7 +633,6 @@ fn row_checkbox_cell(
     margin_end: f64,
     direction: TextDirection,
     label: String,
-    _overlay: Option<RowColorProperty>,
 ) -> BoxedView {
     let mut checkbox = Checkbox::new(selected);
     if let Some(handler) = on_select_changed.clone() {

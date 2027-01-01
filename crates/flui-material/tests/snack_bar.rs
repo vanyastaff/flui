@@ -565,12 +565,17 @@ fn snack_bar_action_stays_enabled_on_queued_replacement_and_scopes_hide_to_own_e
     let second_taps = Rc::new(Cell::new(0_u32));
     let first_taps_cb = Rc::clone(&first_taps);
     let second_taps_cb = Rc::clone(&second_taps);
+    let handle_in_action = handle.clone();
 
     let _first = handle.show_snack_bar(
         SnackBar::new(Text::new("First"))
             .duration(Duration::from_secs(10))
             .action(SnackBarAction::new("Retry", move |_ctx| {
                 first_taps_cb.set(first_taps_cb.get() + 1);
+                // Replace the current snack bar from inside on_pressed; the
+                // post-callback hide must be scoped to `first` and must NOT
+                // immediately dismiss the newly promoted `second` snack bar.
+                handle_in_action.remove_current_snack_bar();
             })),
     );
     let _second = handle.show_snack_bar(
@@ -588,11 +593,12 @@ fn snack_bar_action_stays_enabled_on_queued_replacement_and_scopes_hide_to_own_e
         btn1.x + btn1.width / 2.0,
         btn1.y + btn1.height / 2.0,
     )));
-    // Allow exit of first and entrance of queued second.
-    pump_ms(&mut t, 700);
+    // Allow entrance of queued second; if hide was not scoped to `first`'s entry_id,
+    // `second` would already be dismissed.
+    pump_ms(&mut t, 400);
     assert_eq!(first_taps.get(), 1);
 
-    // The queued second snack bar's action button must be freshly enabled.
+    // The promoted second snack bar must still be visible and its action button enabled.
     let btn2 = t.rect(&find::button("Retry"));
     t.perform(&tap_at(LogicalPoint::new(
         btn2.x + btn2.width / 2.0,
@@ -602,7 +608,7 @@ fn snack_bar_action_stays_enabled_on_queued_replacement_and_scopes_hide_to_own_e
     assert_eq!(
         second_taps.get(),
         1,
-        "queued second SnackBarAction must not inherit have_triggered_action from first"
+        "queued second SnackBarAction must remain visible and enabled after first replaced itself"
     );
     t.finish();
 }

@@ -61,10 +61,11 @@ pub trait SelectionMenu: std::any::Any {
     /// an ancestor with a freshly boxed `Rc` of the same menu does not retire
     /// and close an open popup or toolbar.
     ///
-    /// Defaults to type identity; stateful menu types whose look depends on
-    /// fields can override this.
+    /// Defaults to type identity for zero-sized menu types
+    /// (`std::mem::size_of_val(self) == 0`); stateful menu types whose look
+    /// depends on fields must override this to compare their fields.
     fn same_look(&self, other: &dyn SelectionMenu) -> bool {
-        self.type_id() == other.type_id()
+        std::mem::size_of_val(self) == 0 && self.type_id() == other.type_id()
     }
     /// The toolbar a touch shows over a selection, offering `items`.
     ///

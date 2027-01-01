@@ -915,9 +915,11 @@ impl ViewState<DrawerController> for DrawerControllerState {
     }
 
     fn dispose(&mut self) {
-        self.core.focus.follow(false);
-        self.core.replace_callback(None);
-        self.controller.dispose();
+        let mut failure = FirstPanic::new();
+        failure.contain(|| self.core.focus.follow(false));
+        failure.contain(|| self.core.replace_callback(None));
+        failure.contain(|| self.controller.dispose());
+        failure.resume();
     }
 }
 
