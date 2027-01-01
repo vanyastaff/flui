@@ -8,7 +8,7 @@ use flui_layer::{PathTrack, ScrollRange, ScrollTrack, TrackTime};
 
 /// How much farther a pass lays rows out along a path than the one before it did, in logical
 /// pixels: a whole way laid out at once would be one long frame at the start of a run.
-const STEP: f64 = 120.0;
+const STEP: f64 = 60.0;
 
 /// How far past each edge of the viewport a pass lays rows out, in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -124,7 +124,7 @@ mod tests {
         let range = ScrollRange::new(0.0, 100_000.0);
         let mut pixels = 1000.0;
         let mut laid_out = Vec::new();
-        for (frame, left) in (0..).zip([600.0, 560.0, 520.0, 480.0]) {
+        for (frame, left) in (0..).zip([450.0, 410.0, 370.0, 330.0]) {
             let path = path(frame, left);
             let extents = way.begin(Some(&path), pixels, cache);
             assert_eq!(extents.before, cache);
@@ -143,7 +143,7 @@ mod tests {
             );
             pixels += 40.0;
         }
-        assert_eq!(laid_out, [1370.0, 1490.0, 1600.0, 1600.0]);
+        assert_eq!(laid_out, [1310.0, 1370.0, 1430.0, 1450.0]);
         assert_eq!(way.begin(None, pixels, cache).after, cache);
     }
 

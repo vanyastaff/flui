@@ -64,7 +64,7 @@ a run that moves its own position alone states one: none does under a nested scr
 Taking a path away marks the viewport, so a run that is stopped is stopped on the raster side by the next frame.
 
 §3 **A viewport keeps a reserve and states a `ScrollTrack`.** The rows a viewport lays out past its edges are as far
-as its cache reaches, and farther where the path goes farther: by at most 120 logical pixels more in each frame, so
+as its cache reaches, and farther where the path goes farther: by at most 60 logical pixels more in each frame, so
 that a fling does not build its whole reserve at once. They are painted where the path brings them into view within
 its time: the clip around the moved space is asked about its own extent and about that extent along the path. The
 clip of the semantics stays that of the cache. The layer of ADR-0622 §1 carries a `ScrollTrack`: the path, the offset
@@ -105,6 +105,11 @@ offset laid out. Once that is not the one shown, 34 ms after the frame, the view
   X11 and Windows, in every application, with nothing to turn on.
 - Good, because the same path lets the UI thread sleep during a coast, which another record may decide.
 - Neutral, because hosts that draw on the UI thread (macOS, Android, iOS, the web) gain nothing yet and pay nothing.
+- Bad, because a frame of a coast over cheap rows takes 5 to 11 µs more, 7 % more instructions, where the target is 3 %:
+  the samples, the track in the geometry of the scene and the rows of the reserve. The longest one takes 1.3 times as
+  long. The UI thread gets more than that back once it sleeps during the coast.
+- Bad, because a freeze of 200 ms in the first eighth of a second of a fling at 4000 px/s meets the edge of the rows
+  laid out so far, and the list stands there.
 - Bad, because rows up to some 1000 pixels ahead are built sooner and hold memory for the time of a fast coast.
 - Bad, because what an application moves by listening to the offset stands while the content goes on, as on the web.
 - Bad, because what depends on a layout stands until the UI thread is back: a header that changes its height keeps
