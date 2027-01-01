@@ -72,7 +72,7 @@ fn enter_and_drain_drains_queued_ops_on_return_and_on_unwind() {
     assert_eq!(*drained.borrow(), vec![10, 20]);
 
     let unwound_drained = RefCell::new(Vec::new());
-    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let panicked = flui_foundation::panic::catch(|| {
         queue.enter_and_drain(
             || {
                 assert_eq!(queue.defer(30), None);
@@ -84,7 +84,7 @@ fn enter_and_drain_drains_queued_ops_on_return_and_on_unwind() {
                 }
             },
         );
-    }));
+    });
     assert!(panicked.is_err());
     assert!(!queue.is_entered());
     assert_eq!(*unwound_drained.borrow(), vec![30]);
