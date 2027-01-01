@@ -22,6 +22,8 @@ struct Space {
     chain: Chain,
     /// How many of the [`Steps`] the spaces around it take.
     around: usize,
+    /// How many parents its node has.
+    depth: u32,
 }
 
 impl Space {
@@ -46,17 +48,25 @@ pub struct SubtreeCullScratch {
     /// The steps of their chains, each space's after those of the ones around
     /// it.
     steps: Steps,
+    /// The boundaries between one the cull stands in and the one asked about, innermost first.
+    below: Vec<NodeKey>,
 }
 
 impl SubtreeCullScratch {
-    fn clear(&mut self) {
+    fn leave_all(&mut self) {
         self.spaces.clear();
         self.steps.truncate(0);
     }
 
-    /// Enters the space of `node` under `under`, which ends before `end`,
+    /// Enters the space of `node`, `depth` parents down, under `under`, which ends before `end`,
     /// through `links` from the innermost one.
-    fn enter(&mut self, node: NodeKey, under: Option<EntryIndex>, end: usize, links: &Links<'_>) {
+    fn enter(
+        &mut self,
+        (node, depth): (NodeKey, u32),
+        under: Option<EntryIndex>,
+        end: usize,
+        links: &Links<'_>,
+    ) {
         let around = self.steps.len();
         let chain = self
             .spaces
@@ -69,6 +79,7 @@ impl SubtreeCullScratch {
             end,
             chain,
             around,
+            depth,
         });
     }
 
@@ -92,7 +103,8 @@ impl SubtreeCullScratch {
 /// It keeps the spaces the walk stands in folded, one inside the other, so an
 /// entry asked in depth-first paint order costs its own mapping and the
 /// clips, filters and extents above it, not the depth of the tree. One asked
-/// out of that order enters its spaces again from the root.
+/// out of that order enters its spaces again from the nearest boundary around
+/// both.
 pub struct SubtreeCull<'v> {
     version: &'v SceneVersion,
     rect: Rect<f64>,
@@ -130,7 +142,7 @@ impl<'v> SubtreeCull<'v> {
         rects: SmallVec<[Rect<f64>; Region::MAX]>,
         mut path: SubtreeCullScratch,
     ) -> Self {
-        path.clear();
+        path.leave_all();
         Self {
             version,
             rect,
@@ -265,7 +277,7 @@ impl<'v> SubtreeCull<'v> {
     #[must_use]
     pub fn into_scratch(self) -> SubtreeCullScratch {
         let mut path = self.path;
-        path.clear();
+        path.leave_all();
         path
     }
 
@@ -329,36 +341,46 @@ impl<'v> SubtreeCull<'v> {
         {
             return true;
         }
-        let above = self.geometry().parent(node);
-        while let Some(space) = self.path.spaces.last() {
-            if space.node == node {
-                if space.leads_to(parent) {
-                    self.enter_effects(node, parent);
-                    return true;
-                }
-            } else if Some(space.node) == above && space.leads_to(self.slot_space(space.node, node))
-            {
-                self.enter_child(space.node, node);
-                self.enter_effects(node, parent);
-                return true;
-            }
-            self.path.leave();
-        }
-        // Not inside anything the walk stood in: from the root down.
+        // Up from `node` to the nearest boundary the cull stands in, then down again: a walk asks
+        // about nothing in a boundary that lands whole, so it may come from several levels above.
         let geometry = self.geometry();
-        let mut nodes: SmallVec<[NodeKey; 16]> = geometry.path_up(node).collect();
-        if nodes.pop() != Some(self.version.inner().root) {
-            return false;
+        self.path.below.clear();
+        let mut at = node;
+        loop {
+            let depth = geometry.record(at).depth();
+            while (self.path.spaces.last()).is_some_and(|space| space.depth > depth) {
+                self.path.leave();
+            }
+            if (self.path.spaces.last()).is_some_and(|space| space.node == at) {
+                break;
+            }
+            let Some(parent) = geometry.parent(at) else {
+                if at != self.version.inner().root {
+                    return false;
+                }
+                self.path.leave_all();
+                self.enter_node(at);
+                break;
+            };
+            self.path.below.push(at);
+            at = parent;
         }
-        let root = self.version.inner().root;
-        self.enter_node(root);
-        let mut around = root;
-        while let Some(next) = nodes.pop() {
-            self.enter_child(around, next);
-            around = next;
+        while let Some(next) = self.path.below.pop() {
+            let under = self.slot_space(at, next);
+            self.leave_to(under);
+            self.enter_child(at, next);
+            at = next;
         }
+        self.leave_to(parent);
         self.enter_effects(node, parent);
         true
+    }
+
+    /// Leaves the spaces of the innermost one's node that do not lead to the one under `parent`.
+    fn leave_to(&mut self, parent: Option<EntryIndex>) {
+        while !self.space().leads_to(parent) {
+            self.path.leave();
+        }
     }
 
     /// The effect of `node` its child boundary `child` is slotted under.
@@ -384,14 +406,15 @@ impl<'v> SubtreeCull<'v> {
         self.links
             .push(Link::Translate(record.placement().offset()));
         let end = record.content().entries().len();
-        self.path.enter(node, None, end, &self.links);
+        (self.path).enter((node, record.depth()), None, end, &self.links);
     }
 
     /// Enters the spaces under the effects of `node` from the innermost space,
     /// one of `node`'s, to the one under `parent`.
     fn enter_effects(&mut self, node: NodeKey, parent: Option<EntryIndex>) {
         let geometry = self.geometry();
-        let content = geometry.record(node).content();
+        let record = geometry.record(node);
+        let content = record.content();
         let from = self.space().under;
         let mut effects: SmallVec<[EntryIndex; 8]> = SmallVec::new();
         let mut next = parent;
@@ -413,7 +436,7 @@ impl<'v> SubtreeCull<'v> {
                 0,
             );
             let end = content.effect_scope(position).end();
-            self.path.enter(node, Some(entry), end, &self.links);
+            (self.path).enter((node, record.depth()), Some(entry), end, &self.links);
         }
     }
 }

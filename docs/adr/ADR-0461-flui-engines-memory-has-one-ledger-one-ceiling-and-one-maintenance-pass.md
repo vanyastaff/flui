@@ -242,7 +242,7 @@ cost is on a discrete GPU: when video memory is what runs short, the order can e
 recording that frees none of it.
 
 A count never evicts. Eviction is run by the painter, which owns every holder, where no holder is
-mid-change: in the turn's pass (§4), and before each chunk a frame records
+mid-change: in the turn's pass (§4), and before each list a frame records, a chunk's or a picture layer's
 (`FramePainter::hold_budget`), since recording is where its paths and recordings grow; a chunk
 replayed from the recording cache makes no entry and reads no holder. Eviction takes one order, `memory::evict_to`, across every holder: transient before cache, oldest tick
 first, never an entry used at the current tick, so a chunk takes what earlier draws

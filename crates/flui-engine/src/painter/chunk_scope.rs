@@ -292,6 +292,7 @@ impl FramePainter {
     /// Opens the scope a picture layer's list records in: never kept.
     pub(crate) fn begin_list(&mut self) -> ChunkScope {
         self.capture_window = None;
+        self.hold_budget();
         self.open_scope(ScopeEnd::Closed, None)
     }
 

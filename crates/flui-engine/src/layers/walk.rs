@@ -841,6 +841,8 @@ mod tests {
     fn a_walk_of_whole_boundaries_enters_what_asking_about_each_entry_does() {
         let goals = Goals::new();
         let fewer = goals.must("the walk asked about fewer entries");
+        let under = goals.must("a chunk stood under an effect of a held boundary");
+        let deeper = goals.must("one stood there two boundaries below the slot asked about");
         for case in 0..2_000_u64 {
             let mut rng =
                 Rng(0x2545_F491_4F6C_DD1D ^ (case + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
@@ -863,6 +865,26 @@ mod tests {
             let tests = walk_scene(&version, Some(rect), &mut entered);
             assert_eq!(entered.0, asked, "case {case}");
             fewer.reach_if(tests < tested);
+
+            // The boundaries a cull holds as it is asked about each slot, in no order.
+            let held = |node: SceneNodeId| {
+                let parent = version.node(node)?.parent()?;
+                let entries = version.node(parent)?.content().entries();
+                let slot = (entries.iter()).position(
+                    |entry| matches!(entry, Entry::Slot { node: at, .. } if *at == node),
+                )?;
+                let mut cull = version.subtree_cull(rect);
+                (cull.missed(address(parent, slot)) == 0 && cull.holds(node)).then_some(parent)
+            };
+            for at in entered.0 {
+                let content = version.node(at.node).expect("entered").content();
+                if content.entries()[at.entry.get()].parent().is_some()
+                    && let Some(parent) = held(at.node)
+                {
+                    under.reach();
+                    deeper.reach_if(held(parent).is_some());
+                }
+            }
         }
     }
 

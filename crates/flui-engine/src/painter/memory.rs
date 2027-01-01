@@ -1,6 +1,6 @@
 //! The painter's side of the memory ledger (ADR-0461): the draw tick its
-//! holders stamp, the one pass at a draw's end, the budget held at each
-//! chunk boundary, and the pressure levels mapped onto the ledger's order.
+//! holders stamp, the one pass at a draw's end, the budget held before
+//! each list a frame records, and the pressure levels mapped onto the ledger's order.
 //!
 //! The holders are the painter's resources ([`GpuResources::memory_holders`])
 //! and its own caches: the glyph atlas, the recording cache, the path cache,
@@ -136,8 +136,8 @@ impl FramePainter {
         self.fit_glyph_pages();
     }
 
-    /// Holds the budget before a chunk of the frame is recorded: recording makes the entries that
-    /// grow, and a chunk replayed from the cache makes none.
+    /// Holds the budget before a list of the frame is recorded, a chunk's or a picture layer's:
+    /// recording makes the entries that grow, and a chunk replayed from the cache makes none.
     ///
     /// The one order runs across every holder and takes no entry the current
     /// draw used: what the frame has drawn stays, and what it reuses is not

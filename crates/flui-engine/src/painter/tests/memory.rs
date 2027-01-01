@@ -446,6 +446,30 @@ fn a_replayed_chunk_holds_no_budget() {
     );
 }
 
+/// A picture layer's list is never kept, so its paths grow in a frame that replays every chunk: the
+/// budget is held before it, too.
+///
+/// Red-check: hold the budget before chunks alone.
+///
+/// ```diff
+/// src/painter/chunk_scope.rs
+///  pub(crate) fn begin_list(&mut self) -> ChunkScope {
+///  self.capture_window = None;
+/// -self.hold_budget();
+/// ```
+#[test]
+fn a_picture_layers_list_holds_the_budget() {
+    let (device, queue) = test_device_and_queue();
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut painter = FramePainter::with_shared_device(device, queue, format, (64, 64));
+    painter.begin_frame().expect("the frame begins");
+    let _ = painter.memory_mut().take_held_peak();
+    let scope = painter.begin_list();
+    assert!(scope.finish(&mut painter, None).is_none(), "no fault");
+    assert_eq!(painter.memory_mut().take_held_peak().1, 1);
+    painter.finish_frame();
+}
+
 /// An image the ledger evicts takes its bind group with it in the same
 /// pass, so no binding keeps the evicted texture alive until the next frame
 /// that draws an image. The recording that sampled it stays kept, under the
