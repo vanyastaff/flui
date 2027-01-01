@@ -2,7 +2,7 @@
 
 - **Status:** Implemented (2026-12-30)
 - **Date:** 2026-12-30
-- **Revised:** 2026-12-30: §5, what stays in the window while the rows scroll has a space of its own; it was painted again in each frame
+- **Revised:** 2026-12-30: §5, what stays in the window while the rows scroll has a space of its own; it was painted again in each frame. 2027-01-01: §5, a raster side that scrolls the space by itself is told for how long the child stays, and a repaint boundary has the layer then
 - **Related:** [ADR-0304](ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md) (§2, a clean
   child that stands where it stood is taken over without a walk; §4, a changed effect damages its scope once),
   [ADR-0425](ADR-0425-content-snaps-to-the-device-grid-in-its-rest-frame-and-a-transform-states-whether-it-is-moving.md)
@@ -86,7 +86,8 @@ paints one child at its place under a transform layer that holds the place, with
 child stands at the origin of that space wherever it moves, so §4 takes it over, and a scroll changes one more
 layer. It is taken over though it has no siblings, and what it slots is no reason to walk it while it stands still
 in the window: the layer spaces around it add up to the same place, within the rounding of §4. A child that is a
-repaint boundary is placed as before, since its slot is that layer already.
+repaint boundary is placed as before, since its slot is that layer already, but where the raster side scrolls the space
+by itself ([ADR-0637](ADR-0637-a-run-of-a-scroll-states-the-way-ahead-of-it-and-the-raster-side-drives-it.md)): the layer then holds the place over the offsets its `StaysWithin` names.
 
 The headers that pin or float paint their child so (`RenderPinnedHeaderSliver`, `RenderSliverFloatingHeader`,
 `RenderSliverResizingHeader` and the persistent ones but the scrolling one), and so does a list its stuck row, while
@@ -101,7 +102,8 @@ scene where it comes to a stop. One that an edge of the window cuts is painted a
 - Good, because a header of 24 texts over a list costs a scroll nothing but its layer: four frames paint 15 nodes
   for 251 and take 1 541 000 instructions for 2 888 000.
 - Bad, because an application's sliver that keeps something at the edge has to ask for the space of §5: with
-  `paint_child` it shows the same and is painted in each frame of a scroll.
+  `paint_child` it shows the same, is painted in each frame of a scroll, and leaves the edge while a late UI thread
+  lets the content go on (ADR-0637).
 - Neutral, because a scroll by a whole window costs what it did: every row in it is new.
 - Bad, because a row that slots a boundary beside its own drawing, or whose reach has no bound (something under a
   transform, a leader, an annotated region), is painted in each frame of a scroll, as before.

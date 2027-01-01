@@ -50,54 +50,70 @@ How does a run go on over a busy UI thread, with the application, its API and th
 Chosen option: 1, because it is the only one that serves every run with what the UI thread knows exactly.
 
 §1 **A `PathTrack` is a way ahead in samples.** It holds its start, a step, and a displacement and a speed at each
-step, and answers a cubic between two samples, kept within the two. `AnimationController::ahead` fills it from the run
-the controller drives, at its time of the frame: 15 steps of 16 ms. Before the start it is at zero, after the last
-sample it stays there. A curve of a wheel and a simulation of an application give samples alike. The code of the
-application is called on the UI thread, in the tick, as it is called for the frame's own value.
+step, and answers a cubic between two samples, kept within the two. `AnimationController::samples_ahead` fills it
+from the run the controller drives, at its time of the frame: 16 samples 16 ms apart. Before the start it is at zero,
+after the last sample it stays there. A curve of a wheel and a simulation of an application give samples alike. The
+code of the application is called on the UI thread, in the tick, as it is called for the frame's own value. Where
+frames alone move stated motion (`ScreenTime::frame` is `None`), nothing is sampled.
 
-§2 **The writer of a position states the path with the offset.** `ScrollOffsetWriter::set_coming(Option<PathTrack>)`
-is called by the owner of the run in each tick; every other write of the offset takes the path away. Only a run that
-moves its own position alone states one: a run under a nested scroll connection of the application (ADR-0209), one
-whose clock does not run in real time (`Vsync::runs_in_real_time`), and one in a viewport of another length than it
-started in do not. A scrollable above it takes only what is left at the edge, where the path ends. Taking a path away marks the viewport, so a run that is stopped is stopped on the raster side by the next frame.
+§2 **The writer of a position states the path with the offset.** `ScrollOffsetWriter::set_pixels_along` is called by
+the owner of the run in each tick; every other write of the offset takes the path away, and so do the end of the run,
+its pause, a clock that no longer runs in real time (`Vsync::runs_in_real_time`) and the end of its scroll view. Only
+a run that moves its own position alone states one: none does under a nested scroll connection of the application
+(ADR-0209), in a viewport of another length than the run started in, or where a participant took a part of the step.
+Taking a path away marks the viewport, so a run that is stopped is stopped on the raster side by the next frame.
 
 §3 **A viewport keeps a reserve and states a `ScrollTrack`.** The rows a viewport lays out past its edges are as far
 as its cache reaches, and farther where the path goes farther: by at most 120 logical pixels more in each frame, so
 that a fling does not build its whole reserve at once. They are painted where the path brings them into view within
 its time: the clip around the moved space is asked about its own extent and about that extent along the path. The
-layer of ADR-0622 §1 carries a `ScrollTrack`: the path, the offset laid out, the offsets for which the rows are
-there, the ends of the content and the device pixel ratio. At a time it stands at the offset of the path, held
-within the rows, and snapped by the rule of layout (`ScrollRange::layout_pixels`, one function for both). A late UI
-thread then shows the edge of the reserve, and never a place without rows. At `TrackTime::REST` it stands where
-layout put it.
+clip of the semantics stays that of the cache. The layer of ADR-0622 §1 carries a `ScrollTrack`: the path, the offset
+and the place it was laid out at, the offsets for which the rows are there, the ends of the content and the device
+pixel ratio. At a time it stands at the offset of the path, held within the rows, and snapped by the rule of layout
+(`ScrollRange::layout_pixels`, one function for both). A late UI thread then shows the edge of the reserve, and never
+a place without rows. At `TrackTime::REST` it stands where layout put it; unlike another track it has no place it
+comes to rest at, so a time past its path reads the end of the path.
 
 The snapped places are on the device grid, so such a layer is at rest for the engine (ADR-0425 §5) and its text is
 drawn as in any frame.
 
 §4 **What stays in the window states for how long.** `PaintContext::paint_child_in_own_space` takes a `StaysWithin`:
 the offsets, relative to the one laid out, between which the child keeps its place in the window; past them it goes
-with the content. Its layer carries the `ScrollTrack` of the space around it with that range. A stuck row of a list
-gives both ends, a header that pins gives where its own place comes back. A content that holds such a layer is not
-taken over unwalked while the track around it is another one.
+with the content. Its layer carries the `ScrollTrack` of the space around it with that range. A header that pins
+gives where its own place comes back. Of a list of sections each header in the reserve is painted over the rows with
+its own range, so one takes the place of another with no frame between. A child that is a repaint boundary has such a
+layer too, since the layer of its slot moves with the content. A content that holds such a layer is not taken over
+unwalked while the track around it is another one.
 
-§5 **The thumb of a scrollbar** is ink in motion (`InkMotion`) on the same track, by its own share of the offset.
+§5 **The thumb of a scrollbar** is ink in motion (`InkMotion`) on the same track, by its own share of the offset and
+to whole device pixels. Past an end of the content the thumb shrinks, which only a frame draws, so it stands there.
 
-§6 **A press stops the content where it is seen.** A contact, a wheel or a key that takes a run over first brings the
-position to the offset shown at that moment: the path at `Vsync::shown_time`, which the presentation answers from the
-ticks of its raster side, or from its last frame where frames move the tracks. Without it the content would jump
-back by what the raster side moved it.
+§6 **What reads the offset starts from the one shown.** A contact, a wheel, a key and a request of a screen reader
+bring the position of a late run first to the offset the next refresh shows, which the path answers for
+`ScreenTime::shown`, and content that changed its extents starts its next run there with the speed of the path. A
+run is late once the window shows a time two refreshes past the frame that stated the path. Without it the content
+would jump back by what the raster side moved it.
+
+§7 **A hit test does not guess at rows that moved by themselves.** A contact catches a coast and reaches no content
+(ADR-0208), so what is under it does not matter. A wheel's easing is not caught: a click in it is hit tested at the
+offset laid out. Once that is not the one shown, 34 ms after the frame, the viewport keeps the hit and no row gets it
+(`RenderObject::keeps_hits_at`).
 
 ### Consequences
 
 - Good, because a UI thread that is late by up to 240 ms does not stop a fling, a wheel or a key scroll on Wayland,
   X11 and Windows, in every application, with nothing to turn on.
 - Good, because the same path lets the UI thread sleep during a coast, which another record may decide.
-- Neutral, because hosts that draw on the UI thread (macOS, Android, iOS, the web) gain nothing yet and pay the 3 %.
+- Neutral, because hosts that draw on the UI thread (macOS, Android, iOS, the web) gain nothing yet and pay nothing.
 - Bad, because rows up to some 1000 pixels ahead are built sooner and hold memory for the time of a fast coast.
 - Bad, because what an application moves by listening to the offset stands while the content goes on, as on the web.
-- Bad, because a header that changes its height with the scroll stands at its last height until the UI thread is back,
-  a header pushed off by the next one of a `SliverMainAxisGroup` stays for that time, and one that comes up below
-  another pinned one goes on to the edge.
+- Bad, because what depends on a layout stands until the UI thread is back: a header that changes its height keeps
+  the last one, a floating header that is out of the window does not come in, a header pushed off by the next one of a
+  `SliverMainAxisGroup` stays, one that comes up below another pinned one goes on to the edge, and a list of sections
+  that runs back past the place of its stuck header shows none of the section before.
+- Bad, because an application's own sliver that holds a child at the edge with `paint_child` leaves the edge with the
+  content for that time; `paint_child_in_own_space` holds it.
+- Bad, because a click in a wheel's easing is lost where the UI thread is more than two frames late.
 - Bad, because an input during a freeze waits for the UI thread as before, and the content goes on until then.
 
 ### Confirmation

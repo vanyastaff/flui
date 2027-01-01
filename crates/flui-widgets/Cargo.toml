@@ -255,3 +255,7 @@ reach-forbid = ["flui-testing", "serde_json"]
 name = "zz_ahead"
 path = "tests/scroll_ahead.rs"
 harness = true
+
+[[test]]
+name = "zz_cost"
+path = "tests/zz_cost.rs"
