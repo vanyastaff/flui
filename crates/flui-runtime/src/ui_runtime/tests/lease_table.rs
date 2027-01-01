@@ -483,7 +483,7 @@ fn a_change_of_pace_is_told_in_a_frame_of_its_own() {
     });
     let frame = || {
         let mut recovery = flui_foundation::panic::PanicRecovery::new();
-        (state.animation_registry_driver()).tell_pace_with_recovery(&mut recovery.scope());
+        (state.registry_driver()).tell_pace_with_recovery(&mut recovery.scope());
         recovery.finish();
         state.clock().clear_demand(DemandKind::Host);
     };

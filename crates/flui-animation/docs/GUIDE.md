@@ -150,7 +150,7 @@ use flui_animation::__runtime::AnimationRegistryDriver;
 
 // The driver a presentation owns: it ticks the registry its tree registers on.
 let driver = AnimationRegistryDriver::new();
-let animation_registry = driver.animation_registry();
+let animation_registry = driver.registry();
 let mut clock = MotionClock::new();
 clock.set_override(MotionOverride::Reduce);
 let transition = AnimationController::builder(Duration::from_secs(1))

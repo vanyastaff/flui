@@ -750,11 +750,11 @@ pub struct PresentationState {
     pub(crate) opening_background: flui_painting::styling::OpaqueColor,
     /// The driver of this presentation's controller registry; its tree holds
     /// only handles, and the presentation keeps the binding for its whole lifetime.
-    animation_registry_driver: AnimationRegistryDriver,
+    registry_driver: AnimationRegistryDriver,
     /// Kernels close before any teardown callout; delivery outlives opaque trees.
     animation_retirement: RefCell<Option<AnimationRegistryRetirement>>,
     /// This presentation's animation clock: maps the UI runtime's raw frame time
-    /// to the monotonic animation time [`Self::animation_registry_driver`] ticks with.
+    /// to the monotonic animation time [`Self::registry_driver`] ticks with.
     /// Borrowed only inside [`Self::motion_tick`], never across user code.
     motion_clock: RefCell<MotionClock>,
     /// Until when the window shows each running animation by itself, as the last frame left it

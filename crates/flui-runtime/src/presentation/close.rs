@@ -299,7 +299,7 @@ impl PresentationState {
 
     fn withdraw_animation(&self) {
         if self.animation_retirement.borrow().is_none() {
-            let retirement = self.animation_registry_driver.prepare_close();
+            let retirement = self.registry_driver.prepare_close();
             self.animation_retirement.replace(Some(retirement));
         }
     }

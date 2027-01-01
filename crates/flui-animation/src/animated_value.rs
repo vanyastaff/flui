@@ -260,7 +260,7 @@ impl<T> Admission<T> {
 ///     curve: SharedCurve::new(curves::EASE_IN_OUT),
 /// };
 /// let mut value =
-///     AnimatedValue::try_new(0.0_f64, motion, Some(driver.animation_registry())).expect("finite value");
+///     AnimatedValue::try_new(0.0_f64, motion, Some(driver.registry())).expect("finite value");
 /// let old = value.animate_to(1.0).expect("finite target");
 /// driver.tick_all(&clock.frame(Duration::ZERO));
 /// driver.tick_all(&clock.frame(Duration::from_millis(50)));

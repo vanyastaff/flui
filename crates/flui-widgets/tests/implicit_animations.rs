@@ -725,7 +725,7 @@ fn assert_registry_migration_survives_a_wake_failure<V: flui_view::View>(
     let outer = t.platform().animation_registry();
     let old = AnimationRegistry::new();
     let driver = AnimationRegistryDriver::new();
-    let next = driver.animation_registry().clone();
+    let next = driver.registry().clone();
     outer.attach_child(&old).expect("old child attaches");
     outer.attach_child(&next).expect("next child attaches");
     show(&mut t, space, tree(old.clone(), false));
@@ -1317,7 +1317,7 @@ fn exercise_switching_registry(fail_wake: bool) {
 
     let old = AnimationRegistry::new();
     let driver = AnimationRegistryDriver::new();
-    let next = driver.animation_registry().clone();
+    let next = driver.registry().clone();
     let tree = |registry, replacement| {
         let child = if replacement {
             ColoredBox::new(Color::rgb(10, 20, 30)).boxed()
@@ -1416,7 +1416,7 @@ fn exercise_switching_registry(fail_wake: bool) {
 pub(crate) fn a_detached_ticker_mode_lands_an_implicit_run() {
     for closed_parent in [false, true] {
         let driver = AnimationRegistryDriver::new();
-        let parent = driver.animation_registry().clone();
+        let parent = driver.registry().clone();
         if closed_parent {
             driver.prepare_close().finish();
         }

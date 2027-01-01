@@ -323,7 +323,7 @@ fn equivalent_recreated_curves_keep_the_admitted_run() {
             curve: make(),
         };
         let driver = AnimationRegistryDriver::new();
-        let registry = driver.animation_registry().clone();
+        let registry = driver.registry().clone();
         let mut clock = MotionClock::new();
         let mut original = AnimatedValue::try_new(0.0, motion(), Some(&registry)).unwrap();
         let mut reference = AnimatedValue::try_new(0.0, motion(), Some(&registry)).unwrap();

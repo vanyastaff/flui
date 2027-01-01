@@ -1153,9 +1153,9 @@ mod tests {
     fn collapse_owner_storage_is_committed_before_migration_callouts() {
         for fails in [false, true] {
             let old_driver = AnimationRegistryDriver::new();
-            let old = old_driver.animation_registry().clone();
+            let old = old_driver.registry().clone();
             let next_driver = AnimationRegistryDriver::new();
-            let next = next_driver.animation_registry().clone();
+            let next = next_driver.registry().clone();
             let resize = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&old));
             let run = resize.controller().forward().expect("start collapse");
             let slot = Rc::new(RefCell::new(Some(resize)));

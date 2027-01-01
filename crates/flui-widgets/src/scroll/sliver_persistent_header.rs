@@ -221,7 +221,7 @@ mod tests {
         use flui_view::prelude::ViewState;
 
         let driver = AnimationRegistryDriver::new();
-        let registry = driver.animation_registry().clone();
+        let registry = driver.registry().clone();
         let owner =
             AnimationController::builder(Duration::from_millis(200)).build_on(Some(&registry));
         let observer = owner.controller().clone();

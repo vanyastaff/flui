@@ -2,7 +2,7 @@ error[E0432]: unresolved import `flui::animation::__runtime::AnimationRegistryDr
  --> tests/ui/thread_boundary/facade_animation_runtime_is_private.rs:4:9
   |
 4 |     use flui::animation::__runtime::AnimationRegistryDriver;
-  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^-----------
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^-----------------------
   |                                     |
   |                                     no `AnimationRegistryDriver` in `animation::__runtime`
 

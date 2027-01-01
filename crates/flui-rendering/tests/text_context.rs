@@ -824,7 +824,7 @@ fn rejected_tight_text_layout_does_not_stop_the_size_controller() {
 
     let driver = AnimationRegistryDriver::new();
     let mut clock = MotionClock::new();
-    let size = SizeMotion::new(Some(driver.animation_registry()));
+    let size = SizeMotion::new(Some(driver.registry()));
     let motion = flui_animation::MotionSpec::Curve {
         duration: Duration::from_secs(1),
         curve: SharedCurve::new(curves::LINEAR),
@@ -850,7 +850,7 @@ fn rejected_tight_text_layout_does_not_stop_the_size_controller() {
     driver.tick_all(&clock.frame(Duration::ZERO));
     driver.tick_all(&clock.frame(Duration::from_millis(20)));
     assert!(
-        driver.animation_registry().has_running(),
+        driver.registry().has_running(),
         "the resize run is in flight"
     );
     owner.set_root_constraints(Some(BoxConstraints::tight(Size::new(400.0, 400.0))));
@@ -867,7 +867,7 @@ fn rejected_tight_text_layout_does_not_stop_the_size_controller() {
     assert_eq!(inspect::box_geometry(&owner, root), committed);
     driver.tick_all(&clock.frame(Duration::from_millis(40)));
     assert!(
-        driver.animation_registry().has_running(),
+        driver.registry().has_running(),
         "rejected child layout cannot stop accepted animation"
     );
     flui_rendering::testing::update_render_object::<RenderParagraph>(

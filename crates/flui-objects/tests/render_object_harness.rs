@@ -7028,7 +7028,7 @@ fn a_translation_fraction_rests_within_a_thousandth() {
     let mut value = flui_animation::AnimatedValue::try_new(
         TranslationFraction::ZERO,
         MotionSpec::Spring(spring),
-        Some(driver.animation_registry()),
+        Some(driver.registry()),
     )
     .expect("finite value");
     let run = value
@@ -17215,7 +17215,7 @@ fn harness_table_baseline_alignment_lines_up_cells_on_their_shared_baseline() {
 /// A size owner and the driver and clock that drive it.
 fn animated_size_motion() -> (SizeMotion, AnimationRegistryDriver, MotionClock) {
     let driver = AnimationRegistryDriver::new();
-    let size = SizeMotion::new(Some(driver.animation_registry()));
+    let size = SizeMotion::new(Some(driver.registry()));
     (size, driver, MotionClock::new())
 }
 
@@ -17398,7 +17398,7 @@ fn harness_render_animated_size_survives_its_owner_released_on_completion() {
     assert_eq!(completions.get(), 1, "the run completed once");
     assert!(owner.borrow().is_none(), "the hook released the owner");
     assert!(
-        driver.animation_registry().is_empty(),
+        driver.registry().is_empty(),
         "releasing the owner withdrew its seat"
     );
     run.pump();
@@ -17561,7 +17561,7 @@ fn harness_render_animated_size_follows_at_once_until_its_motion_takes_time() {
     // The size lands after the layout, and its tick is the last.
     run.pump();
     run.pump_idle_frames(2);
-    assert!(!driver.animation_registry().has_running(), "nothing runs");
+    assert!(!driver.registry().has_running(), "nothing runs");
 
     give_motion(&mut run, &size, linear_run());
     run.pump();
@@ -17611,7 +17611,7 @@ fn harness_render_animated_size_follows_a_child_that_animates_itself() {
 
         assert_eq!(grow(&mut run, 11.0), Size::new(10.0, 10.0));
         assert!(
-            driver.animation_registry().has_running(),
+            driver.registry().has_running(),
             "the first change is animated"
         );
         for frame in 1..frames {
@@ -17622,7 +17622,7 @@ fn harness_render_animated_size_follows_a_child_that_animates_itself() {
                 "frame {frame} of {frames}"
             );
             assert!(
-                !driver.animation_registry().has_running(),
+                !driver.registry().has_running(),
                 "frame {frame} of {frames}"
             );
         }
@@ -17677,10 +17677,10 @@ fn harness_render_animated_size_goes_by_the_registry_its_motion_has() {
     };
     size.rebind(None).expect("nothing is registered");
     assert_eq!(resized(30.0), 30.0, "without a registry it lands at once");
-    size.rebind(Some(driver.animation_registry()))
+    size.rebind(Some(driver.registry()))
         .expect("a seat is free");
     assert_eq!(resized(60.0), 30.0, "with one it is on its way");
-    assert!(driver.animation_registry().has_running());
+    assert!(driver.registry().has_running());
 }
 
 /// A curve that panics while the owner is taken out for a motion change
@@ -17725,7 +17725,7 @@ fn harness_render_animated_size_retries_a_refused_motion() {
     run.pump();
     tick_size(&driver, &mut clock, 200);
     assert!(
-        driver.animation_registry().has_running(),
+        driver.registry().has_running(),
         "the one-second motion replaced the 100 ms run"
     );
 }
@@ -17737,7 +17737,7 @@ fn harness_render_animated_size_retries_a_resize_whose_curve_panicked() {
     let (motion, armed) = armed_motion();
     let driver = AnimationRegistryDriver::new();
     let mut clock = MotionClock::new();
-    let size = SizeMotion::new(Some(driver.animation_registry()));
+    let size = SizeMotion::new(Some(driver.registry()));
     let mut run = RenderTester::mount(
         box_node(Mounted::new(RenderAnimatedSize::new(size.handle(), motion)))
             .label("root")
@@ -18600,7 +18600,7 @@ fn harness_floating_persistent_header_settled_at_its_edge_starts_no_snap() {
             for (case, scrolls, direction, snaps) in cases {
                 let driver = AnimationRegistryDriver::new();
                 let controller = AnimationController::builder(Duration::from_millis(100))
-                    .build_on(Some(driver.animation_registry()));
+                    .build_on(Some(driver.registry()));
                 let header = <$header>::new(40.0, 120.0, Some(controller.controller().clone()))
                     .with_snap_configuration(FloatingHeaderSnapConfiguration::new(
                         SharedCurve::new(curves::LINEAR),

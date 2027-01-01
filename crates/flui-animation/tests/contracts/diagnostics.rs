@@ -348,7 +348,7 @@ fn subscriber_failures_preserve_delivery_and_recovery() {
                 tracing_subscriber::registry().with(observer),
                 || {
                     let driver = AnimationRegistryDriver::new();
-                    let registry = driver.animation_registry().clone();
+                    let registry = driver.registry().clone();
                     let owner = AnimationController::builder(Duration::from_millis(100))
                         .build_on(Some(&registry));
                     let controller = owner.controller();
@@ -513,7 +513,7 @@ fn playback_and_motion_policy_changes_are_observable() {
             "the first playback change before a run must be observable"
         );
         let driver = AnimationRegistryDriver::new();
-        let registry = driver.animation_registry().clone();
+        let registry = driver.registry().clone();
         let owner =
             AnimationController::builder(Duration::from_millis(100)).build_on(Some(&registry));
         let controller = owner.controller();
@@ -641,7 +641,7 @@ fn source_failure_survives_failed_observation_and_keeps_peers_deliverable() {
     };
     tracing::subscriber::with_default(tracing_subscriber::registry().with(observer), || {
         let driver = AnimationRegistryDriver::new();
-        let registry = driver.animation_registry().clone();
+        let registry = driver.registry().clone();
         let owner =
             AnimationController::builder(Duration::from_millis(100)).build_on(Some(&registry));
         let controller = owner.controller();
@@ -798,7 +798,7 @@ fn observer_admission_round(admissions: &[Admission]) {
                     tracing_subscriber::registry().with(observer),
                     || {
                         let driver = AnimationRegistryDriver::new();
-                        let registry = driver.animation_registry().clone();
+                        let registry = driver.registry().clone();
                         OBSERVED_VSYNC.with(|slot| *slot.borrow_mut() = Some(registry.clone()));
                         let owner = AnimationController::builder(Duration::from_millis(100))
                             .build_on(Some(&registry));
@@ -977,7 +977,7 @@ fn subscriber_disposal_silences_value_delivery() {
                 tracing_subscriber::registry().with(observer),
                 || {
                     let driver = AnimationRegistryDriver::new();
-                    let registry = driver.animation_registry().clone();
+                    let registry = driver.registry().clone();
                     let owner = AnimationController::builder(Duration::from_millis(100))
                         .build_on(Some(&registry));
                     let controller = owner.controller().clone();
@@ -1126,7 +1126,7 @@ fn subscriber_cancellation_silences_the_displaced_source(use_simulation: bool) {
         tracing_subscriber::registry().with(CancelSampling(Arc::clone(&armed))),
         || {
             let driver = AnimationRegistryDriver::new();
-            let registry = driver.animation_registry().clone();
+            let registry = driver.registry().clone();
             let owner =
                 AnimationController::builder(Duration::from_millis(100)).build_on(Some(&registry));
             let controller = owner.controller();
@@ -1220,7 +1220,7 @@ fn a_disposed_controller_refuses_a_run() {
 #[test]
 fn a_mutation_during_build_is_refused() {
     let driver = AnimationRegistryDriver::new();
-    let animation_registry = driver.animation_registry().clone();
+    let animation_registry = driver.registry().clone();
     let phase = flui_foundation::BuildPhase::new();
     driver.set_build_phase(Some(phase.clone()));
     let owner =
@@ -1440,7 +1440,7 @@ fn an_invalid_rest_distance_is_refused() {
 #[test]
 fn a_group_invalidated_while_preparing_is_refused() {
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let mut clock = flui_animation::MotionClock::new();
     let mut left = AnimatedValue::try_new(0.0, linear(), Some(&registry)).expect("left");
     let _left = left.animate_to(1.0).expect("left run");
@@ -1703,8 +1703,8 @@ fn bound_run() -> (
 ) {
     let driver = AnimationRegistryDriver::new();
     let mut clock = flui_animation::MotionClock::new();
-    let owner = AnimationController::builder(Duration::from_millis(100))
-        .build_on(Some(driver.animation_registry()));
+    let owner =
+        AnimationController::builder(Duration::from_millis(100)).build_on(Some(driver.registry()));
     let _run = owner.controller().forward().expect("forward run");
     driver.tick_all(&clock.frame(Duration::ZERO));
     (driver, clock, owner)
@@ -1785,7 +1785,7 @@ fn competing_status_panics(fails: bool) -> (String, Vec<(String, String, String)
     let escaped =
         tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
             let driver = AnimationRegistryDriver::new();
-            let registry = driver.animation_registry().clone();
+            let registry = driver.registry().clone();
             let owner = AnimationController::builder(Duration::from_millis(100))
                 .debug_label("pair")
                 .build_on(Some(&registry));

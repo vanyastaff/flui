@@ -131,7 +131,7 @@ fn spring_step(c: &mut Criterion) {
                 let mut value = AnimatedValue::try_new(
                     Color::rgba(0, 0, 0, 255),
                     MotionSpec::Spring(smooth),
-                    Some(driver.animation_registry()),
+                    Some(driver.registry()),
                 )
                 .unwrap();
                 value.animate_to(Color::rgba(255, 128, 0, 255)).unwrap();

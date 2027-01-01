@@ -3228,7 +3228,7 @@ fn harness_a_child_that_fits_exactly_does_not_clip() {
     // child's size while the child shrinks; aligned bottom-right, the child
     // then sits at `edge - child`.
     let driver = AnimationRegistryDriver::new();
-    let refusing = SizeMotion::new(Some(driver.animation_registry()));
+    let refusing = SizeMotion::new(Some(driver.registry()));
     let mut run = mount(
         Host::Alone,
         box_node(Mounted::new(RenderConstrainedBox::new(
@@ -3740,7 +3740,7 @@ fn harness_an_animated_size_answers_from_where_its_child_lies() {
     // A motion that refuses every resize: the shown size stays at the first child's 100×100 while
     // the child grows.
     let driver = AnimationRegistryDriver::new();
-    let refusing = SizeMotion::new(Some(driver.animation_registry()));
+    let refusing = SizeMotion::new(Some(driver.registry()));
     let mut run = mount(
         Host::Alone,
         box_node(Mounted::new(RenderConstrainedBox::new(
@@ -3778,10 +3778,7 @@ fn harness_an_animated_size_answers_from_where_its_child_lies() {
     );
     run.pump();
     assert_eq!(
-        (
-            driver.animation_registry().has_running(),
-            run.box_geometry(id)
-        ),
+        (driver.registry().has_running(), run.box_geometry(id)),
         (false, BOX.size()),
         "precondition: the resize is refused, so no run starts and the size stays"
     );
@@ -4476,7 +4473,7 @@ fn harness_animated_size_does_not_move_toward_a_failed_child_stand_in() {
     let _ = run.try_pump();
 
     assert!(
-        !driver.animation_registry().has_running(),
+        !driver.registry().has_running(),
         "a failed child layout must not retarget the state machine"
     );
     assert_eq!(

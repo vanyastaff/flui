@@ -637,7 +637,7 @@ fn a_time_defined_spring_inherits_velocity() {
     let description =
         SpringDescription::with_duration_and_bounce(Duration::from_millis(500), 0.3).unwrap();
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let mut owner = Owner::try_new(0.0, MotionSpec::Spring(description), Some(&registry)).unwrap();
     let original = owner.animate_to(100.0).unwrap();
@@ -1310,7 +1310,7 @@ fn fling_across_hands_the_gesture_velocity_to_the_spring() {
         (0.0, 1e-200, 1e-300, 1e-200, 1e-100),
     ] {
         let driver = AnimationRegistryDriver::new();
-        let registry = driver.animation_registry().clone();
+        let registry = driver.registry().clone();
         let mut clock = MotionClock::new();
         let owner = AnimationController::builder(Duration::from_secs(1))
             .bounds(ValueRange::try_new(lower, upper).unwrap())
@@ -1332,7 +1332,7 @@ fn fling_across_hands_the_gesture_velocity_to_the_spring() {
         }
     }
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
     let controller = owner.controller();
     let run = controller.forward().unwrap();
@@ -1447,7 +1447,7 @@ fn a_controller_spring_arrives_at_rest_independently_of_frames() {
             Duration::from_secs(20),
         ] {
             let driver = AnimationRegistryDriver::new();
-            let registry = driver.animation_registry().clone();
+            let registry = driver.registry().clone();
             let mut clock = MotionClock::new();
             let owner =
                 AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
@@ -2123,7 +2123,7 @@ fn same_scalar_spring_target_keeps_the_rest_trajectory() {
         let motion = MotionSpec::Spring(spring(10.0, zeta));
         for seam_ms in (100..=6000).step_by(10) {
             let driver = AnimationRegistryDriver::new();
-            let registry = driver.animation_registry().clone();
+            let registry = driver.registry().clone();
             let mut clock = MotionClock::new();
             let baseline = AnimationController::builder(Duration::from_secs(1))
                 .initial_value(1.0)
@@ -2197,7 +2197,7 @@ fn same_scalar_spring_target_keeps_the_rest_trajectory() {
 fn repeated_retargets_before_a_frame_share_the_seam() {
     use flui_animation::{Animation, MotionClock};
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let owner = AnimationController::builder(Duration::from_secs(1))
         .unbounded()
@@ -2246,7 +2246,7 @@ fn retarget_on_the_completing_frame_starts_at_rest() {
     use std::cell::RefCell;
     use std::rc::Rc;
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let owner = AnimationController::builder(Duration::from_millis(100)).build_on(Some(&registry));
     let controller = owner.controller();
@@ -2285,7 +2285,7 @@ fn retarget_on_the_completing_frame_starts_at_rest() {
 fn a_retarget_after_idle_starts_on_the_next_frame() {
     use flui_animation::{Animation, MotionClock};
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let owner = AnimationController::builder(Duration::from_millis(100)).build_on(Some(&registry));
     let controller = owner.controller();
@@ -2311,7 +2311,7 @@ fn retarget_after_a_failed_frame_uses_the_published_time() {
     use flui_animation::{Animation, MotionClock};
     for panic in [false, true] {
         let driver = AnimationRegistryDriver::new();
-        let registry = driver.animation_registry().clone();
+        let registry = driver.registry().clone();
         let mut clock = MotionClock::new();
         let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
         let reference = AnimationController::builder(Duration::from_secs(1))
@@ -2367,7 +2367,7 @@ fn retargeting_another_controller_preserves_its_frame_origin() {
     use std::rc::Rc;
     for target_first in [false, true] {
         let driver = AnimationRegistryDriver::new();
-        let registry = driver.animation_registry().clone();
+        let registry = driver.registry().clone();
         let mut clock = MotionClock::new();
         let create =
             || AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
@@ -2419,7 +2419,7 @@ fn retargeting_another_controller_preserves_its_frame_origin() {
 fn the_frame_after_a_retarget_has_no_hold() {
     use flui_animation::{Animation, MotionClock};
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
     let controller = owner.controller();

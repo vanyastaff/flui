@@ -105,7 +105,7 @@ fn admit(
 
 fn sample(first: Fault, second: Option<Fault>) {
     let driver = AnimationRegistryDriver::new();
-    let animation_registry = driver.animation_registry().clone();
+    let animation_registry = driver.registry().clone();
     // This healthy commit precedes either failure and must never be rolled back.
     let healthy =
         AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
@@ -218,7 +218,7 @@ fn computation_then_delivery() {
 #[test]
 fn reduced_policy_source_failure_preserves_the_run_and_healthy_peer() {
     let driver = AnimationRegistryDriver::new();
-    let animation_registry = driver.animation_registry().clone();
+    let animation_registry = driver.registry().clone();
     let source =
         AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     let armed = Rc::new(Cell::new(false));
@@ -280,7 +280,7 @@ enum TerminalDelivery {
 
 fn terminal_delivery(stage: TerminalDelivery) {
     let driver = AnimationRegistryDriver::new();
-    let animation_registry = driver.animation_registry().clone();
+    let animation_registry = driver.registry().clone();
     let owner =
         AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     let controller = owner.controller();
@@ -364,7 +364,7 @@ impl Drop for RetiredListenerCapture {
 #[test]
 fn withdrawn_value_listener_retirement_preserves_the_commit() {
     let driver = AnimationRegistryDriver::new();
-    let animation_registry = driver.animation_registry().clone();
+    let animation_registry = driver.registry().clone();
     let owner =
         AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     let controller = owner.controller();

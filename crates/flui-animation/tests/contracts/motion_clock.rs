@@ -45,7 +45,7 @@ fn normal_and_preserve_use_distinct_duration_timelines() {
             (4.0, 2.0, 0.5, 0.1, 0.4),
         ] {
             let driver = AnimationRegistryDriver::new();
-            let registry = driver.animation_registry().clone();
+            let registry = driver.registry().clone();
             let child = flui_animation::AnimationRegistry::new();
             let _seat = nested.then(|| registry.attach_child(&child).expect("nested registry"));
             let target = if nested { &child } else { &registry };
@@ -96,7 +96,7 @@ fn reduced_motion_settles_normal_runs_on_the_next_tick() {
     };
     for nested in [false, true] {
         let driver = AnimationRegistryDriver::new();
-        let registry = driver.animation_registry().clone();
+        let registry = driver.registry().clone();
         let child = flui_animation::AnimationRegistry::new();
         let _seat = nested.then(|| registry.attach_child(&child).expect("nested registry"));
         let target = if nested { &child } else { &registry };
@@ -151,7 +151,7 @@ fn parked_repeat_resumes_from_zero_under_full() {
         task::{Context, Poll, Waker},
     };
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let owner = AnimationController::builder(ms(1000))
         .initial_value(0.5)
         .build_on(Some(&registry));
@@ -197,7 +197,7 @@ fn policy_flips_mid_run() {
     use flui_animation::{AnimationBehavior, MotionOverride};
     for nested in [false, true] {
         let driver = AnimationRegistryDriver::new();
-        let registry = driver.animation_registry().clone();
+        let registry = driver.registry().clone();
         let child = flui_animation::AnimationRegistry::new();
         let _seat = nested.then(|| registry.attach_child(&child).expect("nested registry"));
         let target = if nested { &child } else { &registry };
@@ -277,7 +277,7 @@ fn settle_simulation(source: impl flui_animation::Simulation + 'static, expected
     use flui_animation::{AnimationStatus, MotionOverride};
     use std::{cell::Cell, rc::Rc};
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let owner = AnimationController::builder(ms(1000))
         .unbounded()
         .initial_value(7.0)
@@ -383,7 +383,7 @@ fn fling_settlement_reaches_its_declared_bound() {
             (-1e-6, 0.0, AnimationStatus::ReverseSettled),
         ] {
             let driver = AnimationRegistryDriver::new();
-            let registry = driver.animation_registry().clone();
+            let registry = driver.registry().clone();
             let owner = AnimationController::builder(ms(1000))
                 .initial_value(0.4)
                 .build_on((mode != "missing clock").then_some(&registry));
@@ -480,7 +480,7 @@ fn reduced_settle_retires_simulation_sources_after_delivery() {
     for (panic_listener, panic_drop) in [(false, false), (true, false), (false, true), (true, true)]
     {
         let driver = AnimationRegistryDriver::new();
-        let registry = driver.animation_registry().clone();
+        let registry = driver.registry().clone();
         let child = flui_animation::AnimationRegistry::new();
         let _seat = registry.attach_child(&child).expect("nested registry");
         let owner = AnimationController::builder(ms(1000)).build_on(Some(&child));
@@ -596,7 +596,7 @@ fn motion_policy_resolves_preference_against_the_system() {
         (MotionOverride::Full, scaled, MotionPolicy::Full, 0.3),
     ] {
         let driver = AnimationRegistryDriver::new();
-        let registry = driver.animation_registry().clone();
+        let registry = driver.registry().clone();
         let normal = AnimationController::builder(ms(1000)).build_on(Some(&registry));
         let preserve = AnimationController::builder(ms(1000))
             .behavior(AnimationBehavior::Preserve)
@@ -623,7 +623,7 @@ fn duration_scale_changes_keep_the_published_motion_seam() {
     use flui_animation::{AnimationBehavior, MotionOverride};
     use flui_platform::MotionPreference as SystemMotion;
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let normal = AnimationController::builder(ms(1000)).build_on(Some(&registry));
     let preserve = AnimationController::builder(ms(1000))
         .behavior(AnimationBehavior::Preserve)
@@ -688,7 +688,7 @@ fn reduced_settle_preserves_peer_delivery_and_reentrant_runs() {
     };
     for (panic_first, panic_peer) in [(false, false), (true, false), (false, true), (true, true)] {
         let driver = AnimationRegistryDriver::new();
-        let registry = driver.animation_registry().clone();
+        let registry = driver.registry().clone();
         let child = flui_animation::AnimationRegistry::new();
         let _seat = registry.attach_child(&child).expect("nested registry");
         let first = AnimationController::builder(ms(1000)).build_on(Some(&child));
@@ -790,7 +790,7 @@ fn reduced_motion_settles_finite_and_paused_runs_once() {
     ] {
         for paused in [false, true] {
             let driver = AnimationRegistryDriver::new();
-            let registry = driver.animation_registry().clone();
+            let registry = driver.registry().clone();
             let owner = AnimationController::builder(ms(1000))
                 .initial_value(if reverse && repeat_count.is_none() {
                     1.0
@@ -853,7 +853,7 @@ fn reduced_motion_admission_wakes_a_paused_run() {
     use std::{cell::Cell, rc::Rc};
     for nested in [false, true] {
         let driver = AnimationRegistryDriver::new();
-        let registry = driver.animation_registry().clone();
+        let registry = driver.registry().clone();
         let child = flui_animation::AnimationRegistry::new();
         let _seat = nested.then(|| registry.attach_child(&child).expect("child"));
         let wakes = Rc::new(Cell::new(0));
@@ -893,7 +893,7 @@ fn muted_registry_settles_on_unmute() {
     for mute_parent in [false, true] {
         for paused in [false, true] {
             let driver = AnimationRegistryDriver::new();
-            let registry = driver.animation_registry().clone();
+            let registry = driver.registry().clone();
             let child = flui_animation::AnimationRegistry::new();
             let _seat = registry.attach_child(&child).expect("nested registry");
             let owner = AnimationController::builder(ms(1000)).build_on(Some(&child));
@@ -968,7 +968,7 @@ fn rebinding_a_parked_repeat_requests_its_new_policy_sample() {
     for nested in [false, true] {
         for sampled_destination in [false, true] {
             let old_driver = AnimationRegistryDriver::new();
-            let old = old_driver.animation_registry().clone();
+            let old = old_driver.registry().clone();
             let mut owner = AnimationController::builder(ms(1000)).build_on(Some(&old));
             let run = owner
                 .controller()
@@ -979,7 +979,7 @@ fn rebinding_a_parked_repeat_requests_its_new_policy_sample() {
             old_driver.tick_all(&reduced.frame(Duration::ZERO));
             assert!(!old.has_running());
             let registry_driver = AnimationRegistryDriver::new();
-            let registry = registry_driver.animation_registry().clone();
+            let registry = registry_driver.registry().clone();
             let child = flui_animation::AnimationRegistry::new();
             let _seat = nested.then(|| registry.attach_child(&child).expect("nested registry"));
             let target = if nested { &child } else { &registry };
@@ -1015,7 +1015,7 @@ fn preserve_repeat_resumes_after_rebinding_under_reduce() {
         for nested in [false, true] {
             for sampled_destination in [false, true] {
                 let old_driver = AnimationRegistryDriver::new();
-                let old = old_driver.animation_registry().clone();
+                let old = old_driver.registry().clone();
                 let mut owner = AnimationController::builder(ms(1000))
                     .behavior(AnimationBehavior::Preserve)
                     .build_on(exhausted_origin.then_some(&old));
@@ -1030,7 +1030,7 @@ fn preserve_repeat_resumes_after_rebinding_under_reduce() {
                 assert!(!run.is_complete());
 
                 let registry_driver = AnimationRegistryDriver::new();
-                let registry = registry_driver.animation_registry().clone();
+                let registry = registry_driver.registry().clone();
                 let child = AnimationRegistry::new();
                 let _seat = nested.then(|| registry.attach_child(&child).expect("nested"));
                 let mut reduced = MotionClock::new();
@@ -1073,7 +1073,7 @@ fn tiny_scale_saturates_and_completes_once() {
     };
     for scale in [1e-300, f64::from_bits(1)] {
         let driver = AnimationRegistryDriver::new();
-        let registry = driver.animation_registry().clone();
+        let registry = driver.registry().clone();
         let owner = AnimationController::builder(ms(1000)).build_on(Some(&registry));
         let preserve = AnimationController::builder(ms(1000))
             .behavior(flui_animation::AnimationBehavior::Preserve)
@@ -1138,7 +1138,7 @@ fn tiny_scale_saturates_and_completes_once() {
 fn a_registry_ticked_by_two_clocks_never_regresses() {
     for nested in [false, true] {
         let driver = AnimationRegistryDriver::new();
-        let registry = driver.animation_registry().clone();
+        let registry = driver.registry().clone();
         let mut primary = MotionClock::new();
         driver.tick_all(&primary.frame(ms(1000)));
         let child = flui_animation::AnimationRegistry::new();
@@ -1462,7 +1462,7 @@ fn finite_run_completes_once_after_gap(gap: Duration, playback: PlaybackRate) {
     };
 
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let owner = AnimationController::builder(ms(1000)).build_on(Some(&registry));
     let statuses = Rc::new(RefCell::new(Vec::new()));
     let recorded = Rc::clone(&statuses);
@@ -1506,7 +1506,7 @@ fn panic_in_listener_keeps_the_clock_monotone() {
     use std::{cell::Cell, rc::Rc};
 
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let first = AnimationController::builder(ms(1000)).build_on(Some(&registry));
     let competing = AnimationController::builder(ms(1000)).build_on(Some(&registry));
     let healthy = AnimationController::builder(ms(1000)).build_on(Some(&registry));
@@ -1609,9 +1609,9 @@ proptest! {
         use flui_animation::{AnimationBehavior, MotionOverride};
         use flui_platform::MotionPreference as SystemMotion;
         let registry_driver = AnimationRegistryDriver::new();
-        let registry = registry_driver.animation_registry().clone();
+        let registry = registry_driver.registry().clone();
         let reference_driver = AnimationRegistryDriver::new();
-        let reference = reference_driver.animation_registry().clone();
+        let reference = reference_driver.registry().clone();
         let owner = AnimationController::builder(Duration::from_secs(100))
             .behavior(AnimationBehavior::Preserve).build_on(Some(&registry));
         let baseline = AnimationController::builder(Duration::from_secs(100))
@@ -1653,7 +1653,7 @@ proptest! {
         // Power-of-two scales permit an independent exact integer integral.
         const INVERSE_SCALES: [(u64, u64); 5] = [(4, 1), (2, 1), (1, 1), (1, 2), (1, 4)];
         let registry_driver = AnimationRegistryDriver::new();
-        let registry = registry_driver.animation_registry().clone();
+        let registry = registry_driver.registry().clone();
         let owner = AnimationController::builder(Duration::from_secs(100)).build_on(Some(&registry));
         owner.controller().forward().expect("normal run");
         let mut clock = MotionClock::new();
@@ -1794,7 +1794,7 @@ fn a_run_that_answers_an_input_moves_in_its_first_frame() {
     use flui_platform::MotionPreference;
     let shown = |interval: u64, playback: f64, scale: f64| {
         let driver = AnimationRegistryDriver::new();
-        let run = AnimationController::builder(ms(1)).build_on(Some(driver.animation_registry()));
+        let run = AnimationController::builder(ms(1)).build_on(Some(driver.registry()));
         let mut clock = MotionClock::new();
         clock.set_rate(rate(playback));
         let system = MotionPreference::from_duration_scale(scale).expect("a scale");
@@ -1841,7 +1841,7 @@ fn a_run_that_answers_an_input_moves_in_its_first_frame() {
 fn a_run_that_answers_an_input_is_not_ahead_of_the_time_that_passed() {
     for (passed, shown) in [(0, 0.0), (4, 0.025), (16, 0.1), (500, 0.1)] {
         let driver = AnimationRegistryDriver::new();
-        let run = AnimationController::builder(ms(1)).build_on(Some(driver.animation_registry()));
+        let run = AnimationController::builder(ms(1)).build_on(Some(driver.registry()));
         let mut clock = MotionClock::new();
         clock.set_frame_interval(ms(16));
         driver.tick_all(&clock.frame(ms(1000)));
@@ -1876,26 +1876,18 @@ fn a_run_that_answers_an_input_keeps_its_first_step_when_it_moves() {
     for goes_with_its_subtree in [false, true] {
         let ((first, mut before), (second, mut after)) = (window(), window());
         let subtree = flui_animation::AnimationRegistry::new();
-        let seat = first
-            .animation_registry()
-            .attach_child(&subtree)
-            .expect("a seat");
+        let seat = first.registry().attach_child(&subtree).expect("a seat");
         let mut run = AnimationController::builder(ms(1)).build_on(Some(&subtree));
         first.tick_all(&before.frame(ms(1000)));
         let answers = run
             .controller()
             .animate_to_at_once(1.0, Some(ms(160)), line);
         answers.expect("the run is admitted");
-        first.animation_registry().detach_child(&seat);
+        first.registry().detach_child(&seat);
         let _seat = if goes_with_its_subtree {
-            Some(
-                second
-                    .animation_registry()
-                    .attach_child(&subtree)
-                    .expect("a seat"),
-            )
+            Some(second.registry().attach_child(&subtree).expect("a seat"))
         } else {
-            run.rebind(Some(second.animation_registry()))
+            run.rebind(Some(second.registry()))
                 .expect("a live registry");
             None
         };
@@ -1920,7 +1912,7 @@ fn a_run_that_answers_an_input_keeps_its_first_step_when_it_moves() {
 #[test]
 fn a_run_that_answers_an_input_moves_by_the_step_of_a_paused_clock() {
     let driver = AnimationRegistryDriver::new();
-    let run = AnimationController::builder(ms(1)).build_on(Some(driver.animation_registry()));
+    let run = AnimationController::builder(ms(1)).build_on(Some(driver.registry()));
     let mut clock = MotionClock::new();
     clock.set_frame_interval(ms(16));
     clock.set_rate(PlaybackRate::PAUSED);
@@ -1970,10 +1962,8 @@ fn a_thrown_run_moves_in_its_first_frame_and_one_begun_in_a_frame_with_it() {
     }
     for in_a_frame in [false, true] {
         let driver = AnimationRegistryDriver::new();
-        let first =
-            AnimationController::builder(ms(1000)).build_on(Some(driver.animation_registry()));
-        let thrown =
-            AnimationController::builder(ms(1)).build_on(Some(driver.animation_registry()));
+        let first = AnimationController::builder(ms(1000)).build_on(Some(driver.registry()));
+        let thrown = AnimationController::builder(ms(1)).build_on(Some(driver.registry()));
         let mut clock = MotionClock::new();
         clock.set_frame_interval(ms(16));
         first.controller().forward().expect("the run is admitted");

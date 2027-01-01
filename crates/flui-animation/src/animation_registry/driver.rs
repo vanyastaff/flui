@@ -14,7 +14,7 @@ use crate::FrameTick;
 /// The only owner that ticks, binds and closes a root [`AnimationRegistry`].
 ///
 /// A presentation's frame driver creates one per presentation and hands
-/// [`animation_registry`](Self::animation_registry) to its tree, where controllers and nested
+/// [`registry`](Self::registry) to its tree, where controllers and nested
 /// registries register. A widget holds that handle and can register, attach a child
 /// registry or mute it, but cannot advance, rebind or close a registry: those
 /// operations live here, and nothing turns a handle back into its driver. A
@@ -51,7 +51,7 @@ impl AnimationRegistryDriver {
 
     /// The registry this driver ticks, as the handle a tree receives.
     #[must_use]
-    pub fn animation_registry(&self) -> &AnimationRegistry {
+    pub fn registry(&self) -> &AnimationRegistry {
         &self.root
     }
 

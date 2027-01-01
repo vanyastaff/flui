@@ -95,7 +95,7 @@ fn nested_values_retarget_on_one_registered_motion() {
     use std::time::Duration;
 
     let driver = AnimationRegistryDriver::new();
-    let animation_registry = driver.animation_registry().clone();
+    let animation_registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let mut owner = AnimatedValue::try_new(
         NestedAppearance(
@@ -168,7 +168,7 @@ fn nested_springs_keep_each_fields_rest_units() {
     use std::time::Duration;
 
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let motion = MotionSpec::Spring(
         SpringDescription::with_damping_ratio(1.0, 100.0, 1.0).expect("admitted spring"),

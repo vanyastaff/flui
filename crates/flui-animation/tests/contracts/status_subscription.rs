@@ -14,7 +14,7 @@ use flui_foundation::{Listenable, ListenerCallback, ListenerId, Notifier};
 
 fn dropping_one_subscription_preserves_independent_sources_and_channels() {
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let a = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
     let b = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
     let a_calls = Rc::new(Cell::new(0));
@@ -600,7 +600,7 @@ fn owners_deliver_through_both_subscription_forms() {
         assert_eq!(calls.get(), 1, "controller withdraws");
 
         let driver = AnimationRegistryDriver::new();
-        let registry = driver.animation_registry().clone();
+        let registry = driver.registry().clone();
         let mut clock = MotionClock::new();
         let mut value = flui_animation::AnimatedValue::try_new(
             0.0_f64,

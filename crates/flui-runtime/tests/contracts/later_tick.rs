@@ -103,7 +103,7 @@ impl Running {
 /// Red-check: forget the time once it has come.
 /// ```diff
 /// src/presentation/motion.rs
-/// -        (!waits && self.animation_registry_driver.animation_registry().has_running()).then_some(until)
+/// -        (!waits && self.registry_driver.registry().has_running()).then_some(until)
 /// +        (!waits && self.clock.now() < until).then_some(until)
 /// ```
 #[test]

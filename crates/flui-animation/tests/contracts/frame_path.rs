@@ -98,7 +98,7 @@ fn nested_commit_is_not_overwritten() {
 
 fn dispose_from_a_value_listener_mid_walk() {
     let driver = AnimationRegistryDriver::new();
-    let animation_registry = driver.animation_registry().clone();
+    let animation_registry = driver.registry().clone();
     let disposed_owner =
         AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     let disposed = disposed_owner.controller().clone();
@@ -144,7 +144,7 @@ fn dispose_from_a_value_listener_mid_walk() {
 
 fn last_owner_released_from_its_own_listener_mid_walk() {
     let driver = AnimationRegistryDriver::new();
-    let animation_registry = driver.animation_registry().clone();
+    let animation_registry = driver.registry().clone();
     let first_owner = AnimationController::builder(Duration::from_millis(500))
         .build_on(Some(&animation_registry));
     let second_owner =

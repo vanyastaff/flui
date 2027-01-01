@@ -222,10 +222,8 @@ fn a_drifting_mesh_gradient_keeps_its_place_and_its_child_as_the_clock_changes_p
         .sway(mesh(TO), Duration::from_secs(2))
         .sway(mesh(Point::new(0.25, 0.9)), Duration::from_secs(4))
         .child(ColoredBox::new(Color::BLUE).child(SizedBox::new(40.0, 20.0)));
-    let view = AnimationRegistryScope::new(
-        driver.animation_registry().clone(),
-        Center::new().child(drifting),
-    );
+    let view =
+        AnimationRegistryScope::new(driver.registry().clone(), Center::new().child(drifting));
     let mut t = Tester::mount(view);
     let child = |t: &mut Tester| {
         let boxes = t.frame().read_all::<Mounted<RenderDecoratedBox>, _>(|_| ());

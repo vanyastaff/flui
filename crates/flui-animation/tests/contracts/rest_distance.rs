@@ -106,7 +106,7 @@ fn trace<T: MotionValue + 'static>(
     let mut value = AnimatedValue::try_new(
         from.clone(),
         MotionSpec::Spring(spring()),
-        Some(driver.animation_registry()),
+        Some(driver.registry()),
     )
     .expect("finite value");
     let run = value.animate_to(to.clone()).expect("admitted spring");
@@ -414,7 +414,7 @@ fn a_device_pixel_distance_that_does_not_resolve_at_every_ratio_is_refused() {
         let mut value = AnimatedValue::try_new(
             Far::<DEVICE>(0.0),
             MotionSpec::default(),
-            Some(driver.animation_registry()),
+            Some(driver.registry()),
         )
         .expect("finite value");
         let accepted = value.animate_to(Far(1.0)).expect("curve motion");
@@ -463,15 +463,12 @@ fn a_device_pixel_distance_that_does_not_resolve_at_every_ratio_is_refused() {
 fn a_registry_reads_the_ratio_of_its_presentation() {
     let presentation = AnimationRegistryDriver::new();
     assert_eq!(
-        presentation.animation_registry().device_pixel_ratio(),
+        presentation.registry().device_pixel_ratio(),
         DevicePixelRatio::ONE,
         "a driver whose ratio was never set"
     );
     presentation.set_device_pixel_ratio(ratio(2.0));
-    assert_eq!(
-        presentation.animation_registry().device_pixel_ratio(),
-        ratio(2.0)
-    );
+    assert_eq!(presentation.registry().device_pixel_ratio(), ratio(2.0));
 
     let subtree = AnimationRegistry::new();
     let leaf = AnimationRegistry::new();
@@ -481,14 +478,14 @@ fn a_registry_reads_the_ratio_of_its_presentation() {
         "never attached"
     );
     let seat = presentation
-        .animation_registry()
+        .registry()
         .attach_child(&subtree)
         .expect("attach");
     subtree.attach_child(&leaf).expect("attach");
     assert_eq!(subtree.device_pixel_ratio(), ratio(2.0), "attached");
     assert_eq!(leaf.device_pixel_ratio(), ratio(2.0), "attached below");
     subtree.set_muted(true);
-    presentation.animation_registry().set_muted(true);
+    presentation.registry().set_muted(true);
     assert_eq!(leaf.device_pixel_ratio(), ratio(2.0), "muted");
     presentation.set_device_pixel_ratio(ratio(3.0));
     assert_eq!(
@@ -496,7 +493,7 @@ fn a_registry_reads_the_ratio_of_its_presentation() {
         ratio(3.0),
         "a change reaches the subtree"
     );
-    presentation.animation_registry().detach_child(&seat);
+    presentation.registry().detach_child(&seat);
     assert_eq!(
         subtree.device_pixel_ratio(),
         DevicePixelRatio::ONE,
@@ -514,32 +511,21 @@ fn a_registry_reads_the_ratio_of_its_presentation() {
     let embedded = AnimationRegistryDriver::new();
     let unset = AnimationRegistryDriver::new();
     embedded.set_device_pixel_ratio(ratio(3.0));
-    host.animation_registry()
-        .attach_child(embedded.animation_registry())
+    host.registry()
+        .attach_child(embedded.registry())
         .expect("attach");
-    host.animation_registry()
-        .attach_child(unset.animation_registry())
+    host.registry()
+        .attach_child(unset.registry())
         .expect("attach");
-    assert_eq!(
-        embedded.animation_registry().device_pixel_ratio(),
-        ratio(3.0)
-    );
-    assert_eq!(
-        unset.animation_registry().device_pixel_ratio(),
-        DevicePixelRatio::ONE
-    );
+    assert_eq!(embedded.registry().device_pixel_ratio(), ratio(3.0));
+    assert_eq!(unset.registry().device_pixel_ratio(), DevicePixelRatio::ONE);
 
     // Closed: the registry and every attached descendant.
     let attached = AnimationRegistry::new();
-    host.animation_registry()
-        .attach_child(&attached)
-        .expect("attach");
+    host.registry().attach_child(&attached).expect("attach");
     assert_eq!(attached.device_pixel_ratio(), ratio(2.0));
     host.prepare_close().finish();
-    assert_eq!(
-        host.animation_registry().device_pixel_ratio(),
-        DevicePixelRatio::ONE
-    );
+    assert_eq!(host.registry().device_pixel_ratio(), DevicePixelRatio::ONE);
     assert_eq!(attached.device_pixel_ratio(), DevicePixelRatio::ONE);
 }
 
@@ -550,14 +536,14 @@ fn a_driver_reads_the_ratio_from_the_cell_it_shares() {
     let store = std::rc::Rc::new(std::cell::Cell::new(ratio(3.0)));
     presentation.share_device_pixel_ratio(std::rc::Rc::clone(&store));
     assert_eq!(
-        presentation.animation_registry().device_pixel_ratio(),
+        presentation.registry().device_pixel_ratio(),
         ratio(3.0),
         "the shared cell's value, not the driver's own"
     );
 
     let subtree = AnimationRegistry::new();
     presentation
-        .animation_registry()
+        .registry()
         .attach_child(&subtree)
         .expect("attach");
     store.set(ratio(1.5));

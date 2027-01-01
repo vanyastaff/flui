@@ -12,7 +12,7 @@ use std::time::Duration;
 #[test]
 fn a_muted_ancestor_starves_an_unmuted_descendant() {
     let driver = AnimationRegistryDriver::new();
-    let outer = driver.animation_registry();
+    let outer = driver.registry();
     let middle = AnimationRegistry::new();
     let inner = AnimationRegistry::new();
     outer.attach_child(&middle).unwrap();
@@ -44,7 +44,7 @@ fn a_muted_ancestor_starves_an_unmuted_descendant() {
 #[test]
 fn a_cyclic_nesting_is_refused() {
     let driver = AnimationRegistryDriver::new();
-    let outer = driver.animation_registry();
+    let outer = driver.registry();
     let inner = AnimationRegistry::new();
     outer.attach_child(&inner).unwrap();
     assert_eq!(
@@ -61,7 +61,7 @@ fn a_cyclic_nesting_is_refused() {
 #[test]
 fn a_listener_may_unregister_from_inside_tick_all() {
     let driver = AnimationRegistryDriver::new();
-    let animation_registry = driver.animation_registry();
+    let animation_registry = driver.registry();
     let owner =
         AnimationController::builder(Duration::from_millis(100)).build_on(Some(animation_registry));
     let c = owner.controller().clone();
@@ -143,7 +143,7 @@ fn a_change_of_pace_is_told_below() {
     assert!(!driver.set_real_time(true), "nobody waits for it");
     frame();
     assert!(took().is_empty(), "not below the driver yet");
-    let _middle_seat = driver.animation_registry().attach_child(&middle).unwrap();
+    let _middle_seat = driver.registry().attach_child(&middle).unwrap();
     assert_eq!(took(), [true], "attached under a clock that runs");
     for (real, says) in [(true, vec![]), (false, vec![false]), (true, vec![true])] {
         assert_eq!(driver.set_real_time(real), !says.is_empty());
@@ -182,7 +182,7 @@ fn unmuting_nested_registry_sees_ancestor_policy_transition_and_requests_frame()
     }));
     let middle = AnimationRegistry::new();
     let inner = AnimationRegistry::new();
-    let _middle_seat = driver.animation_registry().attach_child(&middle).unwrap();
+    let _middle_seat = driver.registry().attach_child(&middle).unwrap();
     let _inner_seat = middle.attach_child(&inner).unwrap();
 
     let owner = AnimationController::builder(Duration::from_millis(200)).build_on(Some(&inner));
@@ -195,7 +195,7 @@ fn unmuting_nested_registry_sees_ancestor_policy_transition_and_requests_frame()
     clock.set_system_motion(flui_platform::MotionPreference::Reduce);
     driver.tick_all(&clock.frame(Duration::from_millis(16)));
     assert!(
-        !driver.animation_registry().has_running(),
+        !driver.registry().has_running(),
         "repeat parks under MotionPolicy::Reduce"
     );
 
@@ -234,7 +234,7 @@ fn attaching_child_to_nested_registry_inherits_ancestor_policy_and_requests_fram
     }));
     let middle = AnimationRegistry::new();
     let inner = AnimationRegistry::new();
-    let _middle_seat = driver.animation_registry().attach_child(&middle).unwrap();
+    let _middle_seat = driver.registry().attach_child(&middle).unwrap();
     let _inner_seat = middle.attach_child(&inner).unwrap();
 
     // Seed all three registries with `Reduce`.
@@ -245,10 +245,7 @@ fn attaching_child_to_nested_registry_inherits_ancestor_policy_and_requests_fram
     // Park a repeating controller on a separate `leaf` registry under `Reduce`.
     let leaf_driver = AnimationRegistryDriver::new();
     let leaf = AnimationRegistry::new();
-    let leaf_seat = leaf_driver
-        .animation_registry()
-        .attach_child(&leaf)
-        .unwrap();
+    let leaf_seat = leaf_driver.registry().attach_child(&leaf).unwrap();
     let owner = AnimationController::builder(Duration::from_millis(200)).build_on(Some(&leaf));
     owner
         .controller()
@@ -256,10 +253,10 @@ fn attaching_child_to_nested_registry_inherits_ancestor_policy_and_requests_fram
         .unwrap();
     leaf_driver.tick_all(&clock.frame(Duration::from_millis(24)));
     assert!(
-        !leaf_driver.animation_registry().has_running(),
+        !leaf_driver.registry().has_running(),
         "leaf repeat parks under Reduce"
     );
-    leaf_driver.animation_registry().detach_child(&leaf_seat);
+    leaf_driver.registry().detach_child(&leaf_seat);
 
     // Mute `middle` and tick `driver` with `Full`: `driver` and `middle` record
     // `Full`, while `inner.last_tick` stays at `Reduce`.

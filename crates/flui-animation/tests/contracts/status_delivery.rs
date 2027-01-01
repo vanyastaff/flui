@@ -276,7 +276,7 @@ fn panicking_status_listener_leaves_the_next_frame_ticking() {
 
 fn registry_walk_ticks_siblings_after_a_panicking_controller() {
     let driver = AnimationRegistryDriver::new();
-    let animation_registry = driver.animation_registry().clone();
+    let animation_registry = driver.registry().clone();
     let _first = running(&animation_registry, Some("first"));
     let _second = running(&animation_registry, Some("second"));
     let sibling = running(&animation_registry, None);
@@ -305,7 +305,7 @@ fn registry_walk_ticks_siblings_after_a_panicking_controller() {
 
 fn registry_walk_ticks_the_parent_after_a_panicking_child_registry() {
     let driver = AnimationRegistryDriver::new();
-    let parent = driver.animation_registry().clone();
+    let parent = driver.registry().clone();
     let own = running(&parent, None);
     let child = AnimationRegistry::new();
     let _child = parent.attach_child(&child).expect("child attaches");
@@ -332,7 +332,7 @@ fn registry_walk_ticks_the_parent_after_a_panicking_child_registry() {
 #[test]
 fn registry_walk_after_a_panic_ticks_every_controller() {
     let driver = AnimationRegistryDriver::new();
-    let animation_registry = driver.animation_registry().clone();
+    let animation_registry = driver.registry().clone();
     let failing = running(&animation_registry, Some("once"));
     let sibling = running(&animation_registry, None);
     driver.tick_all(
@@ -1102,7 +1102,7 @@ fn peer_failure_drops_removed_value_captures() {
 
 fn removed_value_capture_custody(mode: &str) {
     let driver = AnimationRegistryDriver::new();
-    let animation_registry = driver.animation_registry().clone();
+    let animation_registry = driver.registry().clone();
     let mut peer_owner =
         AnimationController::builder(Duration::from_secs(1)).build_on(Some(&animation_registry));
     let peer = peer_owner.controller().clone();
@@ -1431,7 +1431,7 @@ fn child_failure_drops_the_parents_run_captures() {
 
 fn frame_failure_drops_run_captures(nested: bool) {
     let driver = AnimationRegistryDriver::new();
-    let parent = driver.animation_registry().clone();
+    let parent = driver.registry().clone();
     let child = AnimationRegistry::new();
     let _child = nested.then(|| parent.attach_child(&child).expect("child registry"));
     let failing_owner = AnimationController::builder(Duration::from_secs(1))

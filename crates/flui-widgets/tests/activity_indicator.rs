@@ -181,7 +181,7 @@ fn registry_migration_preserves_the_painted_phase() {
         assert!((arc.1 - before.1).abs() < NEAR, "{what}: {arc:?}");
     };
     let driver = AnimationRegistryDriver::new();
-    show(&mut t, under(driver.animation_registry()));
+    show(&mut t, under(driver.registry()));
     assert!(animation_registry.is_empty());
     kept(&mut t, "under the new registry");
     driver.tick_all(
@@ -274,7 +274,7 @@ fn indicator_ticks_preserve_surrounding_paint_content() {
 fn a_day_later() {
     let driver = AnimationRegistryDriver::new();
     let mut t = shown(AnimationRegistryScope::new(
-        driver.animation_registry().clone(),
+        driver.registry().clone(),
         Center::new().child(ActivityIndicator::new()),
     ));
     let mut clock = flui_animation::MotionClock::new();

@@ -59,7 +59,7 @@ fn stopped_registry(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("stopped_registry");
     for count in [100, 1_000, 5_000, 10_000] {
         let driver = AnimationRegistryDriver::new();
-        let animation_registry = driver.animation_registry().clone();
+        let animation_registry = driver.registry().clone();
         let mut owners = Vec::with_capacity(count);
         for _ in 0..count {
             owners.push(
@@ -88,7 +88,7 @@ fn running_registry(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("running_registry");
     for count in [100, 1_000, 5_000, 10_000] {
         let driver = AnimationRegistryDriver::new();
-        let animation_registry = driver.animation_registry().clone();
+        let animation_registry = driver.registry().clone();
         let mut owners = Vec::with_capacity(count);
         for _ in 0..count {
             let owner =
@@ -127,7 +127,7 @@ fn nested_registry(criterion: &mut Criterion) {
     for count in [100, 1_000] {
         for depth in [1, 8, 32] {
             let driver = AnimationRegistryDriver::new();
-            let root = driver.animation_registry().clone();
+            let root = driver.registry().clone();
             let mut leaf = root;
             for _ in 0..depth {
                 let child = AnimationRegistry::new();
@@ -179,7 +179,7 @@ fn mixed_registry(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("mixed_registry");
 
     let driver = AnimationRegistryDriver::new();
-    let animation_registry = driver.animation_registry().clone();
+    let animation_registry = driver.registry().clone();
     let mut owners = Vec::with_capacity(COUNT as usize);
     for i in 0..COUNT {
         let owner = AnimationController::builder(NEVER_ENDING).build_on(Some(&animation_registry));
@@ -233,7 +233,7 @@ fn unregister_all(criterion: &mut Criterion) {
                     let registrations: Vec<_> = (0..count)
                         .map(|_| {
                             let owner = AnimationController::builder(Duration::from_secs(1))
-                                .build_on(Some(driver.animation_registry()));
+                                .build_on(Some(driver.registry()));
                             retained.push(owner.controller().clone());
                             owner
                         })

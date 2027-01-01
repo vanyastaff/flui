@@ -271,7 +271,7 @@ impl Registry {
     }
 
     pub fn animation_registry(&self) -> flui_animation::AnimationRegistry {
-        self.driver.animation_registry().clone()
+        self.driver.registry().clone()
     }
 
     /// One tick of the registry `after` the last, and the window's frame that shows it.

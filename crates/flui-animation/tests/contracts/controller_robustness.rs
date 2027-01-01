@@ -400,8 +400,8 @@ fn disposed_controller_drops_a_late_value_listener() {
 
 fn registered_run() -> (AnimationRegistryDriver, DrivenController) {
     let driver = AnimationRegistryDriver::new();
-    let owner = AnimationController::builder(Duration::from_secs(1))
-        .build_on(Some(driver.animation_registry()));
+    let owner =
+        AnimationController::builder(Duration::from_secs(1)).build_on(Some(driver.registry()));
     let _run = owner.controller().forward().expect("run starts");
     (driver, owner)
 }
@@ -490,7 +490,7 @@ fn explicit_finish_completes_the_original_finite_run() {
     for (target, reverse) in [(1.0, false), (0.0, true), (0.25, false), (0.75, true)] {
         for paused in [false, true] {
             let driver = AnimationRegistryDriver::new();
-            let registry = driver.animation_registry().clone();
+            let registry = driver.registry().clone();
             let owner = AnimationController::builder(Duration::from_secs(1))
                 .initial_value(0.4)
                 .build_on(Some(&registry));
@@ -685,7 +685,7 @@ fn explicit_finish_reaches_native_physical_endpoints() {
 fn explicit_finish_distinguishes_parked_owned_work_and_disposal() {
     use flui_animation::{AnimationError, MotionClock, MotionOverride};
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let mut owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&registry));
     let controller = owner.controller().clone();
     let run = controller.repeat(RepeatMode::Alternate).unwrap();

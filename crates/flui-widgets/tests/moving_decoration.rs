@@ -229,10 +229,8 @@ fn a_repeating_decorated_box_keeps_its_place_and_its_child_as_the_clock_changes_
     let breathes = RepeatingDecoratedBox::new(raised(0.0), raised(20.0), Duration::from_secs(2))
         .there_and_back()
         .child(ColoredBox::new(Color::BLUE).child(SizedBox::new(80.0, 60.0)));
-    let view = AnimationRegistryScope::new(
-        driver.animation_registry().clone(),
-        Center::new().child(breathes),
-    );
+    let view =
+        AnimationRegistryScope::new(driver.registry().clone(), Center::new().child(breathes));
     let mut t = Tester::mount(view);
     let child = |t: &mut Tester| {
         let boxes = t.frame().read_all::<Mounted<RenderDecoratedBox>, _>(|_| ());

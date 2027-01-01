@@ -191,10 +191,7 @@ impl ScreenTime for Fixed {
 fn a_controller_reads_the_times_of_its_presentation_while_its_clock_runs() {
     let driver = AnimationRegistryDriver::new();
     let nested = AnimationRegistry::new();
-    let _seat = driver
-        .animation_registry()
-        .attach_child(&nested)
-        .expect("attached");
+    let _seat = driver.registry().attach_child(&nested).expect("attached");
     let driven = AnimationController::builder(Duration::from_millis(250)).build_on(Some(&nested));
     let run = driven.controller();
     let _ = driver.set_real_time(true);

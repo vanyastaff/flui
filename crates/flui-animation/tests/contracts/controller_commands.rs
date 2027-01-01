@@ -244,7 +244,7 @@ impl Simulation for GoesNanMidRun {
 #[test]
 fn a_simulation_that_turns_non_finite_mid_run_ends_the_run_at_the_last_finite_value() {
     let driver = AnimationRegistryDriver::new();
-    let animation_registry = driver.animation_registry().clone();
+    let animation_registry = driver.registry().clone();
     let owner = AnimationController::builder(Duration::from_millis(100))
         .unbounded()
         .build_on(Some(&animation_registry));
@@ -647,7 +647,7 @@ fn velocity_is_zero_once_set_value_ends_the_run() {
 #[test]
 fn controller_mutation_during_build_is_refused() {
     let driver = AnimationRegistryDriver::new();
-    let root = driver.animation_registry().clone();
+    let root = driver.registry().clone();
     let nested = AnimationRegistry::new();
     let _seat = root.attach_child(&nested).expect("a fresh registry nests");
     let phase = flui_foundation::BuildPhase::new();

@@ -79,23 +79,20 @@ fn a_retained_indicator_moves_to_another_registry_in_its_phase() {
     };
     let under = |driver: &AnimationRegistryDriver| {
         AnimationRegistryScope::new(
-            driver.animation_registry().clone(),
+            driver.registry().clone(),
             view(TextDirection::Ltr, LinearProgressIndicator::new()),
         )
     };
     let mut t = Tester::mount_in(under(&first), window());
-    assert_eq!(first.animation_registry().len(), 1);
+    assert_eq!(first.registry().len(), 1);
     tick(&first, 0.0);
     tick(&first, 0.2);
     t.pump();
     assert_bars_at(&mut t, 200);
 
     t.replace_root(under(&second));
-    assert!(
-        first.animation_registry().is_empty(),
-        "it leaves its old registry"
-    );
-    assert_eq!(second.animation_registry().len(), 1);
+    assert!(first.registry().is_empty(), "it leaves its old registry");
+    assert_eq!(second.registry().len(), 1);
     assert_bars_at(&mut t, 200);
     tick(&second, 50.0);
     t.pump();
@@ -105,14 +102,11 @@ fn a_retained_indicator_moves_to_another_registry_in_its_phase() {
     assert_bars_at(&mut t, 450);
 
     t.replace_root(under(&first));
-    assert!(
-        second.animation_registry().is_empty(),
-        "and the one it moved to"
-    );
-    assert_eq!(first.animation_registry().len(), 1);
+    assert!(second.registry().is_empty(), "and the one it moved to");
+    assert_eq!(first.registry().len(), 1);
     t.replace_root(SizedBox::shrink());
     assert!(
-        first.animation_registry().is_empty(),
+        first.registry().is_empty(),
         "an unmounted indicator is in none"
     );
     t.finish();
@@ -583,7 +577,7 @@ mod initially_inactive_loading_stays_visible_without_a_percentage {
             t.pump();
         };
         t.replace_root(AnimationRegistryScope::new(
-            driver.animation_registry().clone(),
+            driver.registry().clone(),
             indicator(),
         ));
         tick(&mut t, Duration::ZERO);
@@ -595,10 +589,10 @@ mod initially_inactive_loading_stays_visible_without_a_percentage {
             "binding or enabling the retained indicator restores motion"
         );
         t.replace_root(AnimationRegistryScope::new(
-            driver.animation_registry().clone(),
+            driver.registry().clone(),
             SizedBox::shrink(),
         ));
-        assert!(driver.animation_registry().is_empty());
+        assert!(driver.registry().is_empty());
         t.finish();
     }
 }

@@ -2436,10 +2436,8 @@ fn harness_floating_header_snaps_open_when_released_past_half() {
         });
         run
     };
-    let controller = || {
-        AnimationController::builder(Duration::from_millis(1))
-            .build_on(Some(driver.animation_registry()))
-    };
+    let controller =
+        || AnimationController::builder(Duration::from_millis(1)).build_on(Some(driver.registry()));
 
     // 30 of 50 shows: past half, the header snaps open over 100 ms while the
     // offset stays.
@@ -2826,10 +2824,8 @@ fn harness_floating_persistent_header_settle_waits_for_the_last_scroll_steps_lay
         driver.tick_all(&clock.frame(Duration::from_millis(elapsed)));
         run.pump();
     };
-    let controller = || {
-        AnimationController::builder(Duration::from_millis(1))
-            .build_on(Some(driver.animation_registry()))
-    };
+    let controller =
+        || AnimationController::builder(Duration::from_millis(1)).build_on(Some(driver.registry()));
     let scrolled = |pixels: f64, direction: ScrollDirection| -> ScrollPosition {
         let (position, writer) = ScrollPosition::with_writer(pixels);
         writer.set_is_scrolling(direction != ScrollDirection::Idle);

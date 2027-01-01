@@ -32,9 +32,9 @@ impl TickDemand for Later {
 fn the_sooner_of_two_runs_is_when_the_registry_wants_its_tick() {
     let driver = AnimationRegistryDriver::new();
     let nested = AnimationRegistry::new();
-    driver.animation_registry().attach_child(&nested).unwrap();
-    let wants = || driver.animation_registry().next_tick();
-    let [one, other] = [driver.animation_registry(), &nested]
+    driver.registry().attach_child(&nested).unwrap();
+    let wants = || driver.registry().next_tick();
+    let [one, other] = [driver.registry(), &nested]
         .map(|registry| AnimationController::builder(SECOND).build_on(Some(registry)));
     let [late, soon] = [(); 2].map(|()| Rc::new(Later::default()));
     one.controller()
@@ -69,21 +69,15 @@ fn the_sooner_of_two_runs_is_when_the_registry_wants_its_tick() {
 #[test]
 fn a_rate_to_come_is_taken_up_by_the_next_frame() {
     let driver = AnimationRegistryDriver::new();
-    let owner = AnimationController::builder(SECOND).build_on(Some(driver.animation_registry()));
+    let owner = AnimationController::builder(SECOND).build_on(Some(driver.registry()));
     let run = owner.controller();
     run.set_tick_demand(Some(Rc::new(Later(Cell::new(Some(SECOND))))));
     let _running = run.forward().unwrap();
     let mut clock = MotionClock::new();
     driver.tick_all(&clock.frame(Duration::ZERO));
-    assert_eq!(
-        driver.animation_registry().next_tick(),
-        NextTick::At(SECOND)
-    );
+    assert_eq!(driver.registry().next_tick(), NextTick::At(SECOND));
     run.set_playback_rate(PlaybackRate::try_new(2.0).unwrap());
-    assert_eq!(driver.animation_registry().next_tick(), NextTick::NextFrame);
+    assert_eq!(driver.registry().next_tick(), NextTick::NextFrame);
     driver.tick_all(&clock.frame(Duration::from_millis(16)));
-    assert_eq!(
-        driver.animation_registry().next_tick(),
-        NextTick::At(SECOND)
-    );
+    assert_eq!(driver.registry().next_tick(), NextTick::At(SECOND));
 }

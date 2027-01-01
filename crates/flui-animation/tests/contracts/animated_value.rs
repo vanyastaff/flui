@@ -22,7 +22,7 @@ fn curve(curve: impl flui_animation::Curve + 'static) -> MotionSpec {
 #[test]
 fn replacement_publishes_all_components_before_cancellation() {
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let mut value =
         AnimatedValue::try_new(Offset::ZERO, curve(curves::LINEAR), Some(&registry)).unwrap();
@@ -68,7 +68,7 @@ fn replacement_publishes_all_components_before_cancellation() {
 #[test]
 fn repeated_configuration_keeps_the_remaining_deadline() {
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let mut value = AnimatedValue::try_new(0.0, curve(curves::LINEAR), Some(&registry)).unwrap();
     let first = value.animate_to(1.0).unwrap();
@@ -106,7 +106,7 @@ fn clockless_motion_and_snap_publish_the_exact_target() {
 #[test]
 fn geometry_reaches_rest_before_normalized_components() {
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let motion = MotionSpec::Spring(
         SpringDescription::with_damping_ratio(1.0, 100.0, 1.0).expect("admitted spring"),
@@ -186,7 +186,7 @@ fn distance_refusal<const CASE: usize>(error: &AnimationError) -> bool {
 
 fn refused_distance<const CASE: usize>() {
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let mut owner = AnimatedValue::try_new(
         InvalidDistance::<CASE>(0.0),
@@ -251,7 +251,7 @@ fn invalid_rest_distances_preserve_the_accepted_run() {
 #[test]
 fn observers_do_not_prolong_the_run_or_its_seat() {
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let mut value = AnimatedValue::try_new(0.0, curve(curves::LINEAR), Some(&registry)).unwrap();
     let view = value.animation();
@@ -272,7 +272,7 @@ fn observers_do_not_prolong_the_run_or_its_seat() {
 fn color_motion_publishes_fractional_running_samples() {
     use flui_painting::styling::Color;
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let mut value = AnimatedValue::try_new(
         Color::WHITE.with_opacity(0.0),
@@ -313,7 +313,7 @@ fn color_motion_publishes_fractional_running_samples() {
 fn a_spring_keeps_a_display_p3_colour_wide() {
     use flui_painting::styling::Color;
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let red = Color::display_p3(1.0, 0.0, 0.0, 1.0);
     let green = Color::display_p3(0.0, 1.0, 0.0, 1.0);
@@ -346,7 +346,7 @@ fn admitting_motion_preserves_the_exact_displayed_origin() {
         (Color::rgba(0, 0, 255, 0), Color::rgb(0, 255, 0)),
     ] {
         let driver = AnimationRegistryDriver::new();
-        let registry = driver.animation_registry().clone();
+        let registry = driver.registry().clone();
         let mut clock = MotionClock::new();
         let mut owner =
             AnimatedValue::try_new(initial, curve(curves::LINEAR), Some(&registry)).unwrap();
@@ -469,7 +469,7 @@ fn immediate_motion_does_not_reconstruct_the_displaced_sample() {
     }
     for snap in [false, true] {
         let driver = AnimationRegistryDriver::new();
-        let registry = driver.animation_registry().clone();
+        let registry = driver.registry().clone();
         let mut clock = MotionClock::new();
         let mut owner =
             AnimatedValue::try_new(Value(0.0), curve(curves::LINEAR), Some(&registry)).unwrap();
@@ -546,7 +546,7 @@ fn displaced_exact_endpoints_share_failure_custody() {
         (true, true, true),
     ] {
         let driver = AnimationRegistryDriver::new();
-        let registry = driver.animation_registry().clone();
+        let registry = driver.registry().clone();
         let mut clock = MotionClock::new();
         let origin_drops = Rc::new(Cell::new(0));
         let target_drops = Rc::new(Cell::new(0));
@@ -669,7 +669,7 @@ fn plain(position: f64) -> ReentrantValue {
 #[test]
 fn converters_can_reenter_the_registry_and_replace_a_visible_target() {
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let clock = Rc::new(RefCell::new(MotionClock::new()));
     let mut value =
         AnimatedValue::try_new(plain(0.0), curve(curves::LINEAR), Some(&registry)).unwrap();
@@ -734,7 +734,7 @@ fn converters_can_reenter_the_registry_and_replace_a_visible_target() {
     );
 
     let driver = Rc::new(AnimationRegistryDriver::new());
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let anchor = clock.frame(Duration::ZERO);
     let advance = clock.frame(Duration::from_millis(250));
@@ -810,7 +810,7 @@ fn releasing_the_owner_stops_the_remaining_component_callouts() {
     let close = Arc::new(AtomicBool::new(false));
     let closed = Arc::new(AtomicBool::new(false));
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let motion = MotionSpec::Curve {
         duration: Duration::from_secs(1),
@@ -873,7 +873,7 @@ fn a_failed_component_keeps_the_whole_published_sample() {
     };
     let fail = Arc::new(AtomicBool::new(false));
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let motion = MotionSpec::Curve {
         duration: Duration::from_secs(1),
@@ -1007,7 +1007,7 @@ fn owner_retirement_joins_every_delivery_channel() {
     for channel in ["value", "status", "continuation", "waiter"] {
         for earlier_failure in [false, true] {
             let driver = AnimationRegistryDriver::new();
-            let registry = driver.animation_registry().clone();
+            let registry = driver.registry().clone();
             let mut clock = MotionClock::new();
             let drops = Rc::new(Cell::new(0));
             let tail = Rc::new(Cell::new(0));
@@ -1171,7 +1171,7 @@ fn owner_retirement_keeps_its_first_destructor_failure() {
         }
     }
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let motion_drops = Arc::new(AtomicUsize::new(0));
     let target_drops = Rc::new(Cell::new(0));
     let value = AnimatedValue::try_new(
@@ -1212,7 +1212,7 @@ fn retired_owner_cleanup_passes_a_stale_settlement_fence() {
         }
     }
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let mut value =
         AnimatedValue::try_new(0.0_f64, curve(curves::LINEAR), Some(&registry)).unwrap();
     let first_run = value.animate_to(1.0).unwrap();
@@ -1279,9 +1279,9 @@ fn grouped_registry_migration_commits_before_delivery() {
     for delivery in [Delivery::Immediate, Delivery::Drop, Delivery::Unwind] {
         for (unbound, fails) in [(false, false), (false, true), (true, false), (true, true)] {
             let old_driver = AnimationRegistryDriver::new();
-            let old = old_driver.animation_registry().clone();
+            let old = old_driver.registry().clone();
             let next_driver = AnimationRegistryDriver::new();
-            let next = next_driver.animation_registry().clone();
+            let next = next_driver.registry().clone();
             let mut left = AnimatedValue::try_new(0.0, curve(curves::LINEAR), Some(&old)).unwrap();
             let mut right = AnimatedValue::try_new(0.0, curve(curves::LINEAR), Some(&old)).unwrap();
             let left_run = left.animate_to(1.0).unwrap();
@@ -1370,7 +1370,7 @@ fn grouped_registry_migration_commits_before_delivery() {
 fn grouped_motion_publishes_all_owners_before_delivery() {
     use flui_foundation::Listenable;
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let mut left = AnimatedValue::try_new(0.0, curve(curves::LINEAR), Some(&registry)).unwrap();
     let mut right =
@@ -1440,7 +1440,7 @@ fn grouped_motion_publishes_all_owners_before_delivery() {
 #[test]
 fn an_ignored_refusal_keeps_every_old_run() {
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let mut left = AnimatedValue::try_new(0.0, curve(curves::LINEAR), Some(&registry)).unwrap();
     let mut right = AnimatedValue::try_new(0.0, curve(curves::LINEAR), Some(&registry)).unwrap();
@@ -1477,7 +1477,7 @@ fn a_caught_preparation_panic_keeps_every_old_run() {
     // The converter that fails is the target's, or the origin's of a restart.
     for restarted in [false, true] {
         let driver = AnimationRegistryDriver::new();
-        let registry = driver.animation_registry().clone();
+        let registry = driver.registry().clone();
         let mut clock = MotionClock::new();
         let mut left = AnimatedValue::try_new(0.0, curve(curves::LINEAR), Some(&registry)).unwrap();
         let mut right =
@@ -1512,7 +1512,7 @@ fn a_caught_preparation_panic_keeps_every_old_run() {
 #[test]
 fn a_later_converter_invalidates_the_whole_group() {
     let driver = Rc::new(AnimationRegistryDriver::new());
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     let mut clock = MotionClock::new();
     let mut left = AnimatedValue::try_new(0.0, curve(curves::LINEAR), Some(&registry)).unwrap();
     let mut right =

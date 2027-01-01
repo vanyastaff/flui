@@ -34,11 +34,7 @@ impl<T: MotionValue + 'static> AnimatedValue<T> {
 
     pub(crate) fn with_motion(initial: T, motion: MotionSpec) -> Result<Self, AnimationError> {
         let driver = AnimationRegistryDriver::new();
-        let value = DrivenValue::try_new(
-            initial.clone(),
-            motion.clone(),
-            Some(driver.animation_registry()),
-        )?;
+        let value = DrivenValue::try_new(initial.clone(), motion.clone(), Some(driver.registry()))?;
         Ok(Self {
             value,
             driver,

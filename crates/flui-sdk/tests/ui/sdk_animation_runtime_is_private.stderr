@@ -2,7 +2,7 @@ error[E0432]: unresolved import `flui_sdk::animation::__runtime::AnimationRegist
  --> tests/ui/sdk_animation_runtime_is_private.rs:4:9
   |
 4 |     use flui_sdk::animation::__runtime::AnimationRegistryDriver;
-  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^-----------
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^-----------------------
   |                                         |
   |                                         no `AnimationRegistryDriver` in `animation::__runtime`
 

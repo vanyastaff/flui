@@ -12,17 +12,17 @@ use crate::ui_runtime::DEFAULT_REFRESH_PERIOD;
 impl PresentationState {
     /// A handle on this presentation's controller registry, for its tree's
     /// `AnimationRegistryScope`. Every clone observes the same registry; only
-    /// [`Self::animation_registry_driver`] ticks or closes it (ADR-0382).
+    /// [`Self::registry_driver`] ticks or closes it (ADR-0382).
     #[must_use]
     pub(crate) fn animation_registry(&self) -> AnimationRegistry {
-        self.animation_registry_driver.animation_registry().clone()
+        self.registry_driver.registry().clone()
     }
 
     /// The driver of this presentation's controller registry: the frame path
     /// ticks it, and retirement closes it.
     #[must_use]
-    pub(crate) fn animation_registry_driver(&self) -> &AnimationRegistryDriver {
-        &self.animation_registry_driver
+    pub(crate) fn registry_driver(&self) -> &AnimationRegistryDriver {
+        &self.registry_driver
     }
 
     /// Hand the pipeline's ratio store to this presentation's [`AnimationRegistryDriver`]
@@ -31,7 +31,7 @@ impl PresentationState {
     /// both exist; from then on every write of the pipeline owner's ratio
     /// reaches the registry.
     pub(super) fn share_device_pixel_ratio(&self) {
-        self.animation_registry_driver
+        self.registry_driver
             .share_device_pixel_ratio(self.pipeline.shared_device_pixel_ratio());
     }
 
@@ -71,10 +71,7 @@ impl PresentationState {
     pub(crate) fn animation_running(&self, frames_enabled: bool) -> bool {
         frames_enabled
             && !self.clock.is_hidden()
-            && self
-                .animation_registry_driver
-                .animation_registry()
-                .has_running()
+            && self.registry_driver.registry().has_running()
             && !self.motion_is_paused()
     }
 
@@ -85,11 +82,7 @@ impl PresentationState {
     pub(crate) fn settle_next_tick(&self) {
         // What stands if one of them panics.
         self.sleeps_until.set(None);
-        let NextTick::At(at) = self
-            .animation_registry_driver
-            .animation_registry()
-            .next_tick()
-        else {
+        let NextTick::At(at) = self.registry_driver.registry().next_tick() else {
             return;
         };
         let at = flui_foundation::MonotonicClock::epoch(self.clock.source()).checked_add(at);
@@ -101,10 +94,7 @@ impl PresentationState {
     /// later time of its own, until which the window shows it by itself (ADR-0641).
     pub(crate) fn animation_asks_next_frame(&self) -> bool {
         !self.motion_is_paused()
-            && self
-                .animation_registry_driver
-                .animation_registry()
-                .has_running()
+            && self.registry_driver.registry().has_running()
             && (self.sleeps_until.get()).is_none_or(|until| self.clock.now() >= until)
     }
 
@@ -118,12 +108,7 @@ impl PresentationState {
             || self.frames_in_flight().is_saturated()
             || self.device_abandoned()
             || self.failure_retry_at().is_some();
-        (!waits
-            && self
-                .animation_registry_driver
-                .animation_registry()
-                .has_running())
-        .then_some(until)
+        (!waits && self.registry_driver.registry().has_running()).then_some(until)
     }
 
     /// Whether this presentation can draw: it is neither hidden nor closing.
@@ -190,7 +175,7 @@ impl PresentationState {
     /// frame.
     pub(super) fn tell_real_time(&self) -> bool {
         let real_time = self.motion_clock.borrow().runs_in_real_time();
-        self.animation_registry_driver.set_real_time(real_time)
+        self.registry_driver.set_real_time(real_time)
     }
 
     pub(crate) fn apply_motion(

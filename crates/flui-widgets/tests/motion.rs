@@ -913,10 +913,8 @@ pub(crate) fn a_shimmer_keeps_its_place_as_the_clock_changes_pace() {
     let driver = AnimationRegistryDriver::new();
     let mut clock = MotionClock::new();
     assert!(!driver.set_real_time(true));
-    let view = AnimationRegistryScope::new(
-        driver.animation_registry().clone(),
-        Shimmer::new(two_skeletons()),
-    );
+    let view =
+        AnimationRegistryScope::new(driver.registry().clone(), Shimmer::new(two_skeletons()));
     let mut t = mount(view);
     t.pump_for(ms(375));
     assert_eq!(t.frame().report().pipeline.frames_produced, 0, "a track");
@@ -1016,7 +1014,7 @@ pub(crate) fn a_shimmer_keeps_its_place_over_a_new_period_and_a_stop() {
     let mut clock = MotionClock::new();
     let under = |seconds| {
         AnimationRegistryScope::new(
-            driver.animation_registry().clone(),
+            driver.registry().clone(),
             Shimmer::new(two_skeletons()).period(Duration::from_secs(seconds)),
         )
     };
@@ -1122,10 +1120,7 @@ pub(crate) fn a_repeating_motion_outlives_a_listener_that_fails_as_it_changes_ha
         period: ms(1_000),
         turn: Rc::clone(&turn),
     };
-    let mut t = mount(AnimationRegistryScope::new(
-        driver.animation_registry().clone(),
-        view,
-    ));
+    let mut t = mount(AnimationRegistryScope::new(driver.registry().clone(), view));
     t.pump_for(ms(250));
     assert!(turn.on_track.get(), "a track");
 
@@ -1168,7 +1163,7 @@ pub(crate) fn a_round_of_centuries_is_run_by_the_tree() {
     let view = |period| {
         let turn = Rc::clone(&turn);
         shown(AnimationRegistryScope::new(
-            driver.animation_registry().clone(),
+            driver.registry().clone(),
             Turning { period, turn },
         ))
     };

@@ -68,7 +68,7 @@ impl AnimationRegistry {
 ```
 
 1. **One driver per root.** Each presentation owns an `AnimationRegistryDriver` and gives its tree
-   `driver.animation_registry().clone()`. The driver is not `Clone`, and nothing constructs one from a handle.
+   `driver.registry().clone()`. The driver is not `Clone`, and nothing constructs one from a handle.
 2. **Handles register, nest and mute.** A registry a widget creates with `AnimationRegistry::new` advances only
    while it is attached under a driven registry. Read-only queries (`has_running`, `len`,
    `is_building`) stay on the handle.
@@ -86,7 +86,7 @@ impl AnimationRegistry {
 `tests/ui/sdk_animation_runtime_is_private.rs` and the facade's
 `tests/ui/thread_boundary/facade_animation_runtime_is_private.rs` (E0603) show the seam does not
 resolve through `flui_sdk::animation` or `flui::animation`. `flui-runtime`'s presentation
-holds an `AnimationRegistryDriver` and ticks through `animation_registry_driver()`; its frame-path and close suites
+holds an `AnimationRegistryDriver` and ticks through `registry_driver()`; its frame-path and close suites
 (`frame_pipeline_and_registry`, `tests/contracts/owner_close.rs`) keep their assertions.
 
 ## Pros and cons of the options

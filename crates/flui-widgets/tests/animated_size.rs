@@ -310,7 +310,7 @@ pub(crate) fn size_completion_keeps_owner_event_order_and_lifetime() {
             })
         };
         let driver = AnimationRegistryDriver::new();
-        let registry = driver.animation_registry().clone();
+        let registry = driver.registry().clone();
         // A new root view is how the scope hands its probe to build again.
         let root = || AnimationRegistryScope::new(registry.clone(), probe.view());
         let mut t = mount(SizedBox::shrink());
@@ -571,7 +571,7 @@ pub(crate) fn a_spring_finishing_before_layout_completes_once() {
         })
     };
     let driver = AnimationRegistryDriver::new();
-    let registry = driver.animation_registry().clone();
+    let registry = driver.registry().clone();
     // A new root view is how the scope hands its probe to build again.
     let root = || AnimationRegistryScope::new(registry.clone(), probe.view());
     let mut t = mount(SizedBox::shrink());

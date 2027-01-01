@@ -892,7 +892,7 @@ pub(crate) fn closing_mid_transition_releases_the_route_overlay_and_hero() {
     }
 
     let driver = AnimationRegistryDriver::new();
-    let animation_registry = driver.animation_registry().clone();
+    let animation_registry = driver.registry().clone();
     let frame_requests = Rc::new(Cell::new(0_usize));
     driver.set_frame_requester(Some(Rc::new({
         let frame_requests = Rc::clone(&frame_requests);

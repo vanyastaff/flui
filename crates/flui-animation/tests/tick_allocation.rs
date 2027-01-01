@@ -99,8 +99,8 @@ fn retiring_idle_registry_owners_allocates_nothing() {
 ///    pass claim 1. It runs after the measured loop, so it cannot taint it.
 #[test]
 fn a_steady_state_frame_allocates_nothing() {
-    let animation_registry_driver = AnimationRegistryDriver::new();
-    let animation_registry = animation_registry_driver.animation_registry().clone();
+    let registry_driver = AnimationRegistryDriver::new();
+    let animation_registry = registry_driver.registry().clone();
     let owner = AnimationController::builder(NEVER_ENDING).build_on(Some(&animation_registry));
     let controller = owner.controller();
     // Four listeners held for the whole measured frame, as the id form's
@@ -239,7 +239,7 @@ fn a_steady_state_frame_allocates_nothing() {
     let mut now = 0.0_f64;
     let mut clock = MotionClock::new();
     for _ in 0..16 {
-        animation_registry_driver.tick_all(&clock.frame(Duration::from_secs_f64(now)));
+        registry_driver.tick_all(&clock.frame(Duration::from_secs_f64(now)));
         now += FRAME;
     }
 
@@ -263,13 +263,13 @@ fn a_steady_state_frame_allocates_nothing() {
         // A window moved between monitors: the spring re-plans its rest at
         // the next tick, inside the measured frame.
         if frame % 100 == 50 {
-            animation_registry_driver.set_device_pixel_ratio(if frame % 200 == 50 {
+            registry_driver.set_device_pixel_ratio(if frame % 200 == 50 {
                 dense
             } else {
                 DevicePixelRatio::ONE
             });
         }
-        animation_registry_driver.tick_all(&clock.frame(Duration::from_secs_f64(now)));
+        registry_driver.tick_all(&clock.frame(Duration::from_secs_f64(now)));
         now += FRAME;
 
         black_box(stream.value());
@@ -351,8 +351,8 @@ fn a_steady_state_frame_allocates_nothing() {
     // channel has only one listener, so this measures relay depth rather than
     // a listener snapshot exceeding its inline capacity.
     for depth in [1, 5, 32] {
-        let animation_registry_driver = AnimationRegistryDriver::new();
-        let animation_registry = animation_registry_driver.animation_registry().clone();
+        let registry_driver = AnimationRegistryDriver::new();
+        let animation_registry = registry_driver.registry().clone();
         let owner = AnimationController::builder(NEVER_ENDING).build_on(Some(&animation_registry));
         let controller = owner.controller();
         let mut leaf: std::rc::Rc<dyn Animation<f64>> = std::rc::Rc::new(controller.clone());
@@ -366,14 +366,14 @@ fn a_steady_state_frame_allocates_nothing() {
         let mut clock = flui_animation::MotionClock::new();
         let mut now = 0.0;
         for _ in 0..16 {
-            animation_registry_driver.tick_all(&clock.frame(Duration::from_secs_f64(now)));
+            registry_driver.tick_all(&clock.frame(Duration::from_secs_f64(now)));
             now += FRAME;
         }
         let start_value = leaf.value();
         let deliveries_before = delivered.get();
         let before = HeapCounts::now();
         for _ in 0..FRAMES {
-            animation_registry_driver.tick_all(&clock.frame(Duration::from_secs_f64(now)));
+            registry_driver.tick_all(&clock.frame(Duration::from_secs_f64(now)));
             now += FRAME;
         }
         let spent = HeapCounts::now().since(before);
@@ -389,7 +389,7 @@ fn a_steady_state_frame_allocates_nothing() {
     // Real subtree registries must have the same steady-state contract as a
     // flat registry. Keep both seats alive: otherwise this prices detached work.
     let root_driver = AnimationRegistryDriver::new();
-    let root = root_driver.animation_registry().clone();
+    let root = root_driver.registry().clone();
     let child = AnimationRegistry::new();
     let grandchild = AnimationRegistry::new();
     let _child_seat = root.attach_child(&child).expect("fresh child registry");
@@ -433,7 +433,7 @@ fn a_steady_state_frame_allocates_nothing() {
 #[test]
 fn eased_animated_values_and_idle_controllers_allocate_nothing_per_frame() {
     let driver = AnimationRegistryDriver::new();
-    let animation_registry = driver.animation_registry().clone();
+    let animation_registry = driver.registry().clone();
 
     // 200 idle controllers sharing the same registry as two running curved
     // `AnimatedValue`s (`EASE_IN_OUT` and `ThreePointCubic`).
