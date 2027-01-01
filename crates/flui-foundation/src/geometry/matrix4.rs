@@ -630,7 +630,7 @@ impl Matrix4 {
         let m = &self.m;
         // Column-major: m[3] and m[7] are the w row's x and y entries, m[15]
         // its constant.
-        m.iter().all(|value| value.is_finite()) && !(m[3] == 0.0 && m[7] == 0.0 && m[15] > 0.0)
+        !(m[3] == 0.0 && m[7] == 0.0 && m[15] > 0.0) && m.iter().all(|value| value.is_finite())
     }
 
     /// This matrix as it maps the `z = 0` plane to its parent's: the z column
@@ -647,12 +647,15 @@ impl Matrix4 {
     /// it. A matrix with a value that is not finite is answered as it is.
     #[must_use]
     pub fn flattened(&self) -> Self {
+        // Column-major: the z row and the z column, but for the entry they share.
+        const DEPTH: [usize; 6] = [2, 6, 14, 8, 9, 11];
         let mut m = self.m;
-        if m.iter().any(|value| !value.is_finite()) {
+        // Nearly every matrix of a frame is flat already, and is answered without the walk below.
+        let flat = DEPTH.iter().all(|&entry| m[entry] == 0.0) && m[10] == 1.0 && m[15] == 1.0;
+        if flat || m.iter().any(|value| !value.is_finite()) {
             return *self;
         }
-        // Column-major: the z row and the z column, but for the entry they share.
-        for entry in [2, 6, 14, 8, 9, 11] {
+        for entry in DEPTH {
             m[entry] = 0.0;
         }
         m[10] = 1.0;

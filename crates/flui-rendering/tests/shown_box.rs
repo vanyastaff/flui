@@ -71,7 +71,7 @@ impl Render for Shows {
             let resting = PaintTransform::new(shown.node.through?, shown.node.motion);
             Some(
                 Pose::from(resting)
-                    .drawn_by(shown.node.track.map(Arc::new))
+                    .drawn_by(shown.node.track.clone().map(Arc::new))
                     .hits_follow(!shown.node.laid_out_hits),
             )
         })
@@ -632,7 +632,7 @@ fn a_track_is_drawn_and_hit_in_place_of_the_matrix() {
             let shows = box_node(Mounted::new(Shows {
                 through: Some(matrix),
                 motion: TransformMotion::AtRest,
-                track: Some(track),
+                track: Some(track.clone()),
                 laid_out_hits,
             }))
             .label("box")

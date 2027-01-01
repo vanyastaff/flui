@@ -144,6 +144,7 @@ impl PipelineOwner {
                     origin,
                     space,
                     anchor,
+                    scrolled,
                 } = standing;
                 let Some(op) = composer.take_op(at) else {
                     break;
@@ -172,11 +173,14 @@ impl PipelineOwner {
                         }
                         continue;
                     }
-                    FragmentOp::PushMove(by) => {
-                        reach.open_move(by);
+                    FragmentOp::PushMove(by, track) => {
+                        reach.open_scroll(by, track.as_deref());
                         painted_children.open_transform();
                         stood.push(standing);
-                        standing = standing.in_moved_space(by);
+                        standing = Standing {
+                            scrolled: track.as_ref().map(|track| composer.scrolls(track)),
+                            ..standing.in_moved_space(by)
+                        };
                         continue;
                     }
                     FragmentOp::PushTransform(_) => {
@@ -195,12 +199,14 @@ impl PipelineOwner {
                     FragmentOp::Children(slots) => (slots, None),
                     FragmentOp::ChildAt { index, offset } => (index..index + 1, Some(offset)),
                     // How far it reaches is the same in whichever space it is recorded.
-                    FragmentOp::ChildInOwnSpace(index) => (index..index + 1, None),
+                    FragmentOp::ChildInOwnSpace(index, _) => (index..index + 1, None),
                 };
                 for index in slots {
                     painted_children.paint(index);
-                    let Some((child_id, child)) = self.shown_child(node_id, render_node, index)
-                    else {
+                    let Some((child_id, child)) = reach.in_sight(
+                        self.sight_of_child(node_id, render_node, index),
+                        scrolled.is_some(),
+                    ) else {
                         continue;
                     };
                     // What is drawn under a transform is bounded by no measure.
@@ -214,6 +220,7 @@ impl PipelineOwner {
                         anchor,
                         placed_as_before: false,
                         cull,
+                        scrolled,
                         around,
                     };
                     let measured =

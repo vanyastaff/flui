@@ -708,13 +708,13 @@ scroll offset is a layout input. The rule moves to the one place a viewport read
 lays out from:
 
 ```rust
-// flui-objects, sliver/viewport/core.rs, private
+// flui-layer, src/track/scroll.rs
 /// The ends of the scroll range a viewport published last.
-struct ScrollRange { min: f64, max: f64 }
+pub struct ScrollRange { min: f64, max: f64 }
 impl ScrollRange {
     /// The offset's position on the device grid of `ratio`, and never past an end the
     /// position itself is within.
-    fn layout_pixels(self, pixels: f64, ratio: DevicePixelRatio) -> f64;
+    pub fn layout_pixels(self, pixels: f64, ratio: DevicePixelRatio) -> f64;
 }
 ```
 
@@ -747,7 +747,8 @@ that asks whether its alignment in layout is still needed beside it
 ([bug 1774315](https://bugzilla.mozilla.org/show_bug.cgi?id=1774315)). A viewport holds its scroll
 in one layer ([ADR-0622](ADR-0622-a-viewport-paints-what-it-scrolls-in-a-space-that-moves-so-a-scroll-changes-one-layer.md)),
 and the snap stays in layout all the same: slivers are laid out from the offset, so layout is its
-one reader on the frame path, and the layer holds the offset that layout used. Snapped in the layer
+reader on the frame path, and the layer holds the offset that layout used. It asks the same rule itself
+only for a time the next frame is late for ([ADR-0639](ADR-0639-a-run-of-a-scroll-states-the-way-ahead-of-it-and-the-raster-side-drives-it.md) §3). Snapped in the layer
 alone, a sliver would answer hits, semantics and pinned edges for a place up to half a device pixel
 from the one it is drawn at.
 

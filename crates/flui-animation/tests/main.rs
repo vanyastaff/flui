@@ -30,6 +30,9 @@ mod controller_commands;
 #[path = "contracts/vsync.rs"]
 mod vsync;
 
+#[path = "contracts/samples_ahead.rs"]
+mod samples_ahead;
+
 #[path = "contracts/sampling.rs"]
 mod sampling;
 

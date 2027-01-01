@@ -6,6 +6,7 @@ mod child_sized_header;
 mod floating_header_state;
 mod item_effect;
 mod item_extent;
+mod kept_place;
 mod key_slots;
 mod max_paint_rect;
 pub(crate) mod pass_through;

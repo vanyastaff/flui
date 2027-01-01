@@ -42,6 +42,8 @@ mod layout_cycle_guard;
 mod layout_dirty_root;
 mod moved_space;
 mod own_moves;
+#[path = "scrolled_space.rs"]
+mod scrolled_space;
 mod shown_box;
 #[path = "snapshot_paints.rs"]
 mod snapshot_paints;

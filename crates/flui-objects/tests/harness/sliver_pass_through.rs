@@ -22,7 +22,7 @@ use flui_objects::{
     SliverConstraintsCell, SubtreeAnchor,
 };
 use flui_painting::styling::{BoxDecoration, Color};
-use flui_rendering::constraints::{AxisDirection, SliverGeometry};
+use flui_rendering::constraints::{AxisDirection, MovesAlong, SliverGeometry};
 use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{Probe, RenderTester, TreeNode, box_node, sliver_node};
 use flui_rendering::view::{ScrollPosition, ViewportOffset};
@@ -218,6 +218,10 @@ fn harness_a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it() {
             let child = run.sliver_geometry(run.id("child"));
             assert_eq!(child.scroll_extent, CONTENT_EXTENT, "{name}, {axis:?}");
             let mut expected = child;
+            // Scrolled on, the edge of a clip stays at the one of the viewport.
+            if name.starts_with("RenderSliverClip") {
+                expected.moves_along = MovesAlong::outside(0.0, f64::INFINITY);
+            }
             if claims_cross_axis {
                 expected.cross_axis_extent = Some(VIEWPORT);
             }
@@ -285,6 +289,10 @@ fn harness_a_sliver_proxy_forwards_its_child_correction_unless_hidden() {
             assert_eq!(expected.scroll_offset_correction, None, "{name}");
             if claims_cross_axis {
                 expected.cross_axis_extent = Some(VIEWPORT);
+            }
+            // The edge of a clip stays at the one of the viewport, past which its content is scrolled.
+            if name.starts_with("RenderSliverClip") {
+                expected.moves_along = MovesAlong::NOT;
             }
             assert_eq!(proxy, expected, "{name}");
         } else {

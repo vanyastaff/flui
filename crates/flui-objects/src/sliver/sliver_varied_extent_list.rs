@@ -460,6 +460,7 @@ impl RenderSliverVariedExtentList {
             effects: &self.effects,
             band: band.clone(),
             placed: &self.placed,
+            rows: self.sticky.as_deref(),
             sticky,
         }
         .lay_out(

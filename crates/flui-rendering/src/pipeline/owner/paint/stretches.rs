@@ -123,6 +123,7 @@ struct Surroundings {
     space: Offset,
     anchor: Option<AnchorFrame>,
     cull: Cull,
+    is_scrolled: bool,
 }
 
 impl From<PaintSite> for Spot {
@@ -136,6 +137,7 @@ impl From<PaintSite> for Spot {
             anchor,
             placed_as_before: _,
             cull,
+            scrolled,
             around: _,
         } = site;
         Self {
@@ -144,12 +146,18 @@ impl From<PaintSite> for Spot {
                 space,
                 anchor,
                 cull,
+                is_scrolled: scrolled.is_some(),
             },
         }
     }
 }
 
 impl Spot {
+    /// Whether a track moves the space then or `now`, each paint another one.
+    pub(super) fn is_scrolled(&self, now: &Self) -> bool {
+        self.surroundings.is_scrolled || now.surroundings.is_scrolled
+    }
+
     /// Whether a walk of the subtree that was painted here, and `reached` that far, records the
     /// same at `now`. `slots` says that it slotted a repaint boundary, whose record names the
     /// space.

@@ -276,7 +276,7 @@ pub(super) fn standing(
     moment: Moment,
 ) -> (Option<Sweep>, Option<Matrix4>) {
     match (transform.track(), moment) {
-        (Some(track), Moment::At(at)) if !track.is_settled(at) => {
+        (Some(track), Moment::At(at)) if !track.is_at_rest(at) => {
             (None, Some(transform.sample(at).0))
         }
         (Some(_), Moment::Any) => match transform.swept() {
@@ -310,14 +310,17 @@ pub(super) fn layer_links<'v>(
                     let matrix = matrix.flattened();
                     let index = out.resolved.len();
                     out.resolved.push(matrix);
-                    out.push(if sweep.is_some() {
-                        // Read at any time, it is told from a place of its track.
-                        Link::Resolved(index)
-                    } else if matrix.as_translation().is_some() {
-                        Link::Carried(index)
-                    } else {
-                        Link::Swung(index)
-                    });
+                    out.push(
+                        if sweep.is_some() || transform.motion() == TransformMotion::AtRest {
+                            // Read at any time, it is told from a place of its track; and a scroll stands on
+                            // whole device pixels at each.
+                            Link::Resolved(index)
+                        } else if matrix.as_translation().is_some() {
+                            Link::Carried(index)
+                        } else {
+                            Link::Swung(index)
+                        },
+                    );
                 }
             }
         }

@@ -477,9 +477,8 @@ pub struct PresentationState {
     /// The display this presentation's window is on, and how often its frames
     /// follow one another.
     pub(super) pace: Rc<window_pace::WindowPace>,
-    /// Where the raster side shows the tracks of this presentation's scene, which a pointer
-    /// event's time is mapped through (ADR-0439 §4).
-    tracks_shown: Cell<tracks::TracksShown>,
+    /// The times of this presentation's frames and tracks.
+    track_times: Rc<tracks::TrackTimes>,
     /// What the scene submitted last stated of its tracks; `None` for one with none.
     tracks_stated: Cell<Option<tracks::TracksStated>>,
     pub(super) window_execution: Cell<flui_platform::WindowExecutionState>,

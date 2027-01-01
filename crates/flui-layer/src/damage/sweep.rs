@@ -26,7 +26,7 @@ impl TransformLayer {
     /// grows no farther than there, and the box around it holds every smaller one.
     pub(crate) fn swept(&self) -> Option<(Sweep, Option<Matrix4>)> {
         let track = self.track()?;
-        Some(match *track.moves() {
+        Some(match track.moves() {
             Moves::Offset { x, y } => {
                 let ((left, right), (top, bottom)) = (x.extent(), y.extent());
                 let offsets = Rect::from_ltrb(
@@ -37,13 +37,14 @@ impl TransformLayer {
                 );
                 (Sweep::Offsets(offsets), None)
             }
-            Moves::Scale { factor, about } => {
+            Moves::Scroll(scrolls) => (Sweep::Offsets(scrolls.extent()), None),
+            &Moves::Scale { factor, about } => {
                 let (least, greatest) = factor.extent();
                 let largest = least.abs().max(greatest.abs());
                 let there = scaled_about(largest, about) * self.base();
                 (Sweep::Toward(about), Some(there))
             }
-            Moves::Turn { about, .. } => {
+            &Moves::Turn { about, .. } => {
                 let around = Sweep::Around {
                     about,
                     stretch: 1.0,

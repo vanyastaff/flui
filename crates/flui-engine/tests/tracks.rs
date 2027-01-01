@@ -23,11 +23,12 @@ use flui_engine::{
 use flui_foundation::{
     FrameEpoch, FrameStamp, ManualClock, PresentationAddress, PresentationId, SurfaceGeneration,
     UiRuntimeId,
-    geometry::{DeviceSize, Matrix4},
+    geometry::{DevicePixelRatio, DeviceSize, Matrix4, Offset},
 };
 use flui_layer::{
-    DamageRegion, Layer, LayerTree, MotionTrack, RepeatTrack, Scene, SceneSnapshot, Spring,
-    SpringTrack, TrackCadence, TrackSettled, TrackTime, TransformLayer, TransformTrack,
+    DamageRegion, Layer, LayerTree, MotionTrack, PathTrack, RepeatTrack, Scene, SceneSnapshot,
+    ScrollRange, ScrollTrack, Spring, SpringTrack, TrackCadence, TrackSample, TrackSettled,
+    TrackTime, TransformLayer, TransformTrack,
 };
 
 /// One refresh of a 120 Hz display.
@@ -112,10 +113,10 @@ fn track(start: TrackTime) -> TransformTrack {
 }
 
 /// A scene of one layer that follows `track`.
-fn tracked_scene(track: TransformTrack) -> Scene {
+fn tracked_scene(track: &TransformTrack) -> Scene {
     Scene::new(LayerTree::new(Layer::from(TransformLayer::tracked(
         Matrix4::IDENTITY,
-        track,
+        track.clone(),
     ))))
 }
 
@@ -173,7 +174,7 @@ impl Rig {
         let track = track(start);
         let cadence = TrackCadence::try_new(start, INTERVAL).expect("a cadence");
         assert_eq!(
-            self.send(tracked_scene(track), Some(cadence)),
+            self.send(tracked_scene(&track), Some(cadence)),
             FrameStatus::Presented
         );
         (track, cadence)
@@ -336,7 +337,7 @@ fn a_frame_shows_its_tracks_at_its_own_time_until_it_is_seen() {
     for (n, drawn_after) in [(0, INTERVAL + slack), (1, INTERVAL / 2), (2, slack)] {
         let now = tick(n).saturating_add(drawn_after);
         rig.clock.advance(now.saturating_duration_since(rig.now()));
-        let sent = rig.send(tracked_scene(track), of(n));
+        let sent = rig.send(tracked_scene(&track), of(n));
         assert_eq!(sent, FrameStatus::Presented);
     }
     assert_eq!(rig.sampled(), [tick(0), tick(1), tick(2)]);
@@ -356,10 +357,10 @@ fn a_frame_shows_its_tracks_at_its_own_time_until_it_is_seen() {
 
     // A refresh late, and what the ticks showed meanwhile is not taken back.
     rig.clock.advance(INTERVAL);
-    let late = rig.send(tracked_scene(track), of(2));
+    let late = rig.send(tracked_scene(&track), of(2));
     assert_eq!(late, FrameStatus::Presented);
     let farther = TrackCadence::try_new(tick(3), INTERVAL).expect("a cadence");
-    let old = rig.send(tracked_scene(track), Some(farther.seen_at(tick(6))));
+    let old = rig.send(tracked_scene(&track), Some(farther.seen_at(tick(6))));
     assert_eq!(old, FrameStatus::Presented);
     assert_eq!(rig.sampled()[3..], [tick(3), tick(4), tick(4)]);
 }
@@ -418,7 +419,7 @@ fn an_owner_draws_the_tracks_in_its_windows_frames() {
 
     // A frame with a scene shows the tracks itself, at its own time however late it is.
     let cadence = TrackCadence::try_new(frame_at(3), INTERVAL).expect("a cadence");
-    let sent = rig.send_in(Ticks::None, tracked_scene(track), Some(cadence));
+    let sent = rig.send_in(Ticks::None, tracked_scene(&track), Some(cadence));
     assert_eq!(sent, FrameStatus::Presented);
     assert_eq!(draw(&mut rig, slot, frame_at(3)), 0);
     assert_eq!(rig.sampled()[3..], [frame_at(3)]);
@@ -426,13 +427,13 @@ fn an_owner_draws_the_tracks_in_its_windows_frames() {
 
     // The owner was late with this one: the scene stood still for four of its refreshes.
     let cadence = TrackCadence::try_new(frame_at(8), INTERVAL).expect("a cadence");
-    let sent = rig.send_in(Ticks::None, tracked_scene(track), Some(cadence));
+    let sent = rig.send_in(Ticks::None, tracked_scene(&track), Some(cadence));
     assert_eq!(sent, FrameStatus::Presented);
     assert_eq!(rig.counted(), (2, 4), "missed before a frame with a scene");
     // Another rate from here on, and back: each frame comes as late as the slower one has it.
     for (n, interval) in [(10, INTERVAL * 2), (12, INTERVAL)] {
         let cadence = TrackCadence::try_new(frame_at(n), interval).expect("a cadence");
-        let sent = rig.send_in(Ticks::None, tracked_scene(track), Some(cadence));
+        let sent = rig.send_in(Ticks::None, tracked_scene(&track), Some(cadence));
         assert_eq!(sent, FrameStatus::Presented);
         assert_eq!(rig.counted(), (2, 4), "{interval:?}");
     }
@@ -440,7 +441,7 @@ fn an_owner_draws_the_tracks_in_its_windows_frames() {
     let sent = rig.send_in(Ticks::None, Scene::new(LayerTree::new(rest)), None);
     assert_eq!(sent, FrameStatus::Presented);
     assert_eq!(rig.counted(), (2, 4), "a scene with no track has no time");
-    let sent = rig.send_in(Ticks::None, tracked_scene(track), Some(cadence));
+    let sent = rig.send_in(Ticks::None, tracked_scene(&track), Some(cadence));
     assert_eq!(sent, FrameStatus::Presented);
 
     let settles = track.settles_at();
@@ -486,7 +487,7 @@ fn a_tick_that_changes_nothing_on_the_screen_is_no_present_and_no_late_one() {
     }
     rig.backend.script_render(unchanged());
     let cadence = TrackCadence::try_new(frame_at(5), INTERVAL).expect("a cadence");
-    let sent = rig.send_in(Ticks::None, tracked_scene(track), Some(cadence));
+    let sent = rig.send_in(Ticks::None, tracked_scene(&track), Some(cadence));
     assert_eq!(sent, FrameStatus::NoPresent);
     assert_eq!(draw(&mut rig, 6), (1, 1));
     assert_eq!(rig.counted(), (1, 0), "every refresh had its tick");
@@ -499,7 +500,7 @@ fn a_tick_that_changes_nothing_on_the_screen_is_no_present_and_no_late_one() {
     let sent = rig.send_in(Ticks::None, Scene::new(LayerTree::new(rest)), None);
     assert_eq!(sent, FrameStatus::NoPresent);
     let cadence = TrackCadence::try_new(frame_at(20), INTERVAL).expect("a cadence");
-    let sent = rig.send_in(Ticks::None, tracked_scene(track), Some(cadence));
+    let sent = rig.send_in(Ticks::None, tracked_scene(&track), Some(cadence));
     assert_eq!(sent, FrameStatus::Presented);
     assert_eq!(rig.counted(), (2, 2), "nothing moved in between");
 }
@@ -529,7 +530,7 @@ fn a_frame_is_sampled_only_with_a_track_and_a_cadence() {
         FrameStatus::Presented
     );
     assert_eq!(
-        rig.send(tracked_scene(track(start)), None),
+        rig.send(tracked_scene(&track(start)), None),
         FrameStatus::Presented
     );
     assert_eq!(rig.sampled(), [TrackTime::REST, TrackTime::REST]);
@@ -845,14 +846,14 @@ fn a_frame_that_shows_its_tracks_at_rest_says_so() {
             rig.backend
                 .script_render(ScriptedAnswer::Answer(PresentOutcome::NotShown));
             let cadence = TrackCadence::try_new(start, INTERVAL);
-            let sent = rig.send(tracked_scene(spring), cadence);
+            let sent = rig.send(tracked_scene(&spring), cadence);
             assert_eq!(sent, FrameStatus::NotShown);
         }
 
         rig.clock.advance(Duration::from_secs(5));
         let at = rig.now();
         assert!(at > spring.settles_at(), "the spring rests by now");
-        let sent = rig.send(tracked_scene(spring), TrackCadence::try_new(at, INTERVAL));
+        let sent = rig.send(tracked_scene(&spring), TrackCadence::try_new(at, INTERVAL));
         assert_eq!(sent, FrameStatus::Presented, "hidden before: {hidden}");
         let settled = rig.sender.take_track_settled(rig.slot);
         assert_eq!(
@@ -860,7 +861,7 @@ fn a_frame_that_shows_its_tracks_at_rest_says_so() {
             Some(at),
             "hidden before: {hidden}"
         );
-        let _ = rig.send(tracked_scene(spring), TrackCadence::try_new(at, INTERVAL));
+        let _ = rig.send(tracked_scene(&spring), TrackCadence::try_new(at, INTERVAL));
         assert_eq!(rig.sender.take_track_settled(rig.slot), None, "told once");
     }
 }
@@ -895,9 +896,11 @@ fn a_track_that_rests_beside_an_endless_one_is_told_once() {
         let endless = MotionTrack::from(round.expect("a round"));
         let turning = TransformTrack::translation(endless, endless);
         let scene = || {
-            let layer = |track| Layer::from(TransformLayer::tracked(Matrix4::IDENTITY, track));
-            let mut tree = LayerTree::new(layer(turning));
-            let _ = tree.push_child(tree.root(), layer(spring));
+            let layer = |track: &TransformTrack| {
+                Layer::from(TransformLayer::tracked(Matrix4::IDENTITY, track.clone()))
+            };
+            let mut tree = LayerTree::new(layer(&turning));
+            let _ = tree.push_child(tree.root(), layer(&spring));
             Scene::new(tree)
         };
         let cadence = TrackCadence::try_new(start, INTERVAL);
@@ -954,7 +957,7 @@ fn a_panic_losing_the_device_after_a_refused_tick_is_held() {
         rig.backend.script_render(refused());
         let lent = rig.executor.render_immediate(
             rig.slot,
-            &tracked_scene(track(rig.now())),
+            &tracked_scene(&track(rig.now())),
             flui_engine::executor::FontReset::Keep,
         );
         assert!(matches!(lent, Err(Error::Gpu { .. })), "{lent:?}");
@@ -964,7 +967,7 @@ fn a_panic_losing_the_device_after_a_refused_tick_is_held() {
         .script_render(ScriptedAnswer::Answer(PresentOutcome::NoDamage));
     let cadence = TrackCadence::try_new(start, INTERVAL).expect("a cadence");
     assert_eq!(
-        rig.send(tracked_scene(track(start)), Some(cadence)),
+        rig.send(tracked_scene(&track(start)), Some(cadence)),
         FrameStatus::NoPresent
     );
     rig.backend.script_render(refused());
@@ -996,11 +999,58 @@ fn a_panic_losing_the_device_after_a_refused_tick_is_held() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_raster_thread_draws_a_spring_while_the_owner_is_blocked() {
+    draws_each_tick_of_a_blocked_owner(track, Duration::from_millis(80));
+}
+
+/// The owner sends one frame of a list that coasts at 4000 px a second and does nothing for 200 ms:
+/// the thread shows the list at 24 or 25 places one refresh apart (ADR-0639 §3).
+///
+/// Red-check: have a scroll go nowhere.
+/// ```diff
+/// /crates/flui-layer/src/track/transform.rs
+/// -                let mut there = base;
+/// +                let (by, mut there) = (by * 0.0, base);
+/// ```
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_raster_thread_scrolls_a_list_while_the_owner_is_blocked() {
+    draws_each_tick_of_a_blocked_owner(coast, Duration::from_millis(200));
+}
+
+/// The content of a list laid out at 1000 px, on its way from `start` at 4000 px a second, with the
+/// rows of 1000 px to come.
+#[cfg(not(target_arch = "wasm32"))]
+fn coast(start: TrackTime) -> TransformTrack {
+    const STEP: Duration = Duration::from_millis(16);
+    const SPEED: f64 = 4000.0;
+    let samples: [TrackSample; 16] = std::array::from_fn(|step| TrackSample {
+        value: SPEED * STEP.as_secs_f64() * f64::from(u32::try_from(step).expect("sixteen")),
+        velocity: SPEED,
+    });
+    let path = PathTrack::try_new(start, STEP, samples).expect("a path");
+    let scroll = ScrollTrack::new(
+        path,
+        1000.0,
+        ScrollRange::new(0.0, 50_000.0),
+        DevicePixelRatio::ONE,
+        (1000.0, 2000.0),
+    );
+    TransformTrack::scrolled(Arc::new(scroll), Offset::new(0.0, -1.0))
+}
+
+/// Sends a frame of `track_from` to a raster thread, blocks the owner for so long, and holds that the
+/// thread drew every tick of that time, each at a place further on.
+#[cfg(not(target_arch = "wasm32"))]
+fn draws_each_tick_of_a_blocked_owner(
+    track_from: fn(TrackTime) -> TransformTrack,
+    blocked: Duration,
+) {
     use flui_foundation::SystemClock;
 
-    const BLOCKED: Duration = Duration::from_millis(80);
     const ATTEMPTS: usize = 5;
 
+    let ticks = usize::try_from(blocked.as_nanos() / INTERVAL.as_nanos()).expect("some ticks");
+    let far = |(x, y): (f64, f64)| x.hypot(y);
     let mut gaps = Vec::new();
     for _ in 0..ATTEMPTS {
         let backend = ScriptedSlots::new();
@@ -1009,11 +1059,11 @@ fn the_raster_thread_draws_a_spring_while_the_owner_is_blocked() {
                 .expect("the raster thread starts");
         let (slot, address, generation) = attach(&sender);
         let start = TrackTime::now(&SystemClock);
-        let track = track(start);
+        let track = track_from(start);
         let cadence = TrackCadence::try_new(start, INTERVAL).expect("a cadence");
         let stamp = FrameStamp::new(address, FrameEpoch::ZERO.next(), generation);
         let _receipt = sender
-            .send(frame(slot, stamp, tracked_scene(track), Some(cadence)))
+            .send(frame(slot, stamp, tracked_scene(&track), Some(cadence)))
             .expect("the frame is accepted");
 
         // The owner is blocked: it sends nothing and drains nothing.
@@ -1021,13 +1071,13 @@ fn the_raster_thread_draws_a_spring_while_the_owner_is_blocked() {
             clippy::disallowed_methods,
             reason = "ADR-0634: an owner that is blocked does nothing for so long"
         )]
-        std::thread::sleep(BLOCKED);
+        std::thread::sleep(blocked);
         let end = TrackTime::now(&SystemClock);
         let sampled = backend
             .sampled()
             .into_iter()
             .map(|(_, at)| at)
-            .filter(|at| *at <= cadence.tick_drawn_at(start.saturating_add(BLOCKED)))
+            .filter(|at| *at <= cadence.tick_drawn_at(start.saturating_add(blocked)))
             .collect::<Vec<TrackTime>>();
         drop(sender);
         drop(handle);
@@ -1035,26 +1085,26 @@ fn the_raster_thread_draws_a_spring_while_the_owner_is_blocked() {
         // Every draw is on the cadence, later than the one before, and somewhere new.
         let places = sampled
             .iter()
-            .map(|at| track.matrix_at(*at).transform_point(0.0, 0.0).0)
-            .collect::<Vec<f64>>();
+            .map(|at| track.matrix_at(*at).transform_point(0.0, 0.0))
+            .collect::<Vec<(f64, f64)>>();
         for (pair, moved) in sampled.windows(2).zip(places.windows(2)) {
             assert!(pair[0] < pair[1], "{sampled:?}");
             assert_eq!(cadence.tick_drawn_at(pair[1]), pair[1], "{sampled:?}");
-            assert!(moved[0] < moved[1], "{places:?}");
+            assert!(far(moved[0]) < far(moved[1]), "{places:?}");
         }
         assert!(
             end < track.settles_at(),
-            "the spring outlasts the blocked owner"
+            "the motion outlasts the blocked owner"
         );
         let steady = sampled
             .windows(2)
             .all(|pair| pair[1].saturating_duration_since(pair[0]) == INTERVAL);
-        if steady && (9..=10).contains(&sampled.len()) {
+        if steady && (ticks..=ticks + 1).contains(&sampled.len()) {
             return;
         }
         gaps.push(sampled.len());
     }
-    panic!("no attempt of {ATTEMPTS} drew 9 or 10 frames one refresh apart: {gaps:?}");
+    panic!("no attempt of {ATTEMPTS} drew {ticks} frames or one more, one refresh apart: {gaps:?}");
 }
 
 /// A raster thread asks before each tick whether it has room, and draws none without.
@@ -1109,7 +1159,7 @@ fn a_tick_without_room_is_asked_for_again_within_its_refresh() {
     let cadence = TrackCadence::try_new(start, INTERVAL).expect("a cadence");
     let stamp = FrameStamp::new(address, FrameEpoch::ZERO.next(), generation);
     let _receipt = sender
-        .send(frame(slot, stamp, tracked_scene(track), Some(cadence)))
+        .send(frame(slot, stamp, tracked_scene(&track), Some(cadence)))
         .expect("the frame is accepted");
     eventually("drew the frame", || backend.renders().len() == 1);
 
@@ -1207,7 +1257,7 @@ fn a_tick_with_room_ends_by_its_present_or_a_notice() {
     let spring = || {
         let start = TrackTime::now(&clock);
         let cadence = TrackCadence::try_new(start, INTERVAL).expect("a cadence");
-        (tracked_scene(track(start)), Some(cadence))
+        (tracked_scene(&track(start)), Some(cadence))
     };
     let take_panic = || {
         let failure = std::cell::RefCell::new(None);

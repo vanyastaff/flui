@@ -199,6 +199,8 @@ impl RenderSliverPadding {
         cc.remaining_cache_extent = (rce_after_before + cache_extent_correction).max(0.0);
         cc.cross_axis_extent = (parent.cross_axis_extent - cross).max(0.0);
         cc.preceding_scroll_extent = parent.preceding_scroll_extent + before;
+        cc.edge_distance = parent.edge_distance + before;
+
         cc
     }
 
@@ -267,7 +269,8 @@ impl RenderSliverPadding {
         // What the child keeps covered past its end stays over what follows the padding too. What it
         // pins only for itself is behind that end, and the padding says nothing of it.
         .with_max_scroll_obstruction(child_geometry.pinned_extent)
-        .with_visual_overflow(child_geometry.has_visual_overflow);
+        .with_visual_overflow(child_geometry.has_visual_overflow)
+        .with_moves_along(child_geometry.moves_along);
 
         let effective_axis_direction = parent
             .growth_direction
@@ -283,6 +286,16 @@ impl RenderSliverPadding {
             ),
             AxisDirection::LeftToRight => parent.calculate_paint_offset(0.0, self.padding.left),
             AxisDirection::TopToBottom => parent.calculate_paint_offset(0.0, self.padding.top),
+        };
+
+        // One that is not reached yet is brought in by a scroll from where it stands in the content.
+        let ahead = before - parent.scroll_offset;
+        let calculated_offset = if child_geometry.visible || ahead < 0.0 {
+            calculated_offset
+        } else if effective_axis_direction.is_reversed() {
+            paint_extent - ahead - child_geometry.paint_extent
+        } else {
+            ahead
         };
 
         let cross_before = match axis {

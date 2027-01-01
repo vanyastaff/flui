@@ -35,7 +35,7 @@ use flui_rendering::virtualization::Virtualizer;
 use super::item_effect::{ItemEffects, ItemsLaidOut};
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::PlacedChild;
-use super::sticky_rows::StickyRows;
+use super::sticky_rows::{StickyRows, leading_edge};
 use super::virtualized_band::{BandExtents, point, stored_extent};
 use crate::shown::PartsBuilder;
 
@@ -51,6 +51,8 @@ pub(super) struct BandParts<'a> {
     /// the list takes it out before its placement runs, so a header the walk placed is
     /// neither slid nor shown by the band step.
     pub(super) placed: &'a [PlacedChild],
+    /// The list's sticky rows.
+    pub(super) rows: Option<&'a StickyRows>,
     /// The list's sticky rows and the header this pass sticks
     /// ([`StickyRows::stuck`]), resolved after the walk, before the list's placement runs.
     pub(super) sticky: Option<(&'a StickyRows, usize)>,
@@ -95,8 +97,21 @@ impl BandParts<'_> {
         let stuck = self.sticky.map(|(_, header)| header);
 
         // Band.
+        let rows = self.rows.filter(|_| self.effects.is_empty());
+        let is_header = |child: &&PlacedChild| {
+            rows.is_some_and(|rows| rows.header_of(child.logical) == Some(child.logical))
+        };
         for child in self.placed {
-            self.effects.show(child, &self.items, ctx, pass);
+            if !is_header(&child) {
+                self.effects.show(child, &self.items, ctx, pass);
+            }
+        }
+        // The headers yet to come to the edge, over the rows that will scroll under them there.
+        for child in self.placed.iter().filter(is_header) {
+            if let Some(rows) = rows {
+                let within = rows.stays(child.logical, virtualizer, self.items.constraints);
+                pass.show_in_own_space(child.slot, within);
+            }
         }
 
         // Pinned, without the stuck header (an economy, see the module documentation).
@@ -164,9 +179,10 @@ impl BandParts<'_> {
             slot,
             child_paint_offset(self.items.constraints, self.items.geometry, main, extent),
         );
-        // Where its own offset is, it scrolls with the rows.
-        if main > virtualizer.offset_of(header) {
-            pass.show_in_own_space(slot);
+        // Short of the edge it scrolls with the rows; at it, a scroll on leaves it there.
+        if leading_edge(self.items.constraints) >= virtualizer.offset_of(header) {
+            let within = rows.stays(header, virtualizer, self.items.constraints);
+            pass.show_in_own_space(slot, within);
         } else {
             pass.show(slot, None);
         }

@@ -41,6 +41,7 @@ mod page_view;
 mod pinned_header_sliver;
 mod refresh_indicator;
 mod row_place;
+mod run_path;
 pub(crate) mod scene_gestures;
 mod scroll_activity;
 mod scroll_behavior;

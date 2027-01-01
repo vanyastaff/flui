@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::Offset;
 use flui_foundation::{RenderId, SlotSet};
-use flui_layer::{BoundaryContent, EffectLayer, EntryIndex, SceneNodeId};
+use flui_layer::{BoundaryContent, EffectLayer, EntryIndex, SceneNodeId, TransformTrack};
 use flui_painting::{CommandValues, DisplayList};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -74,6 +74,7 @@ impl PaintScratch {
         recycle_vec(&mut composer.stale);
         recycle_vec(&mut composer.orphans);
         recycle_vec(&mut composer.own_effects);
+        recycle_vec(&mut composer.scrolls);
         recycle_vec(&mut composer.painted_slots);
         recycle_vec(&mut composer.served_order);
         recycle_set(&mut composer.unsettled);
@@ -301,6 +302,8 @@ pub(super) struct ComposerScratch {
     /// inside its paint's containment and pushed before its children paint:
     /// empty between nodes.
     pub(super) own_effects: Vec<EffectLayer>,
+    /// The tracks of the scrolled spaces the pass opened, which a paint site names by their place.
+    pub(super) scrolls: Vec<Arc<TransformTrack>>,
     pub(super) effect_slot_vecs: EffectSlotPool,
     /// The rooms of replaced lists of the boundaries a content slots.
     pub(super) child_lists: SpilledPool<(RenderId, SceneNodeId), 4>,
@@ -400,6 +403,7 @@ impl ComposerScratch {
         self.stale.clear();
         self.recorder.0.reset();
         self.own_effects.clear();
+        self.scrolls.clear();
         self.painted_slots.clear();
         self.served_order.clear();
         self.unsettled.clear();

@@ -131,6 +131,7 @@ use std::ops::Range;
 
 use flui_foundation::geometry::{Offset, PRECISION_ERROR_TOLERANCE, Point, Rect, Size};
 use flui_foundation::{Arity, Variable};
+use flui_layer::StaysWithin;
 use flui_painting::paint::Clip;
 use flui_rendering::constraints::{
     AxisDirection, GrowthDirection, SliverConstraints, SliverFrame, SliverGeometry,
@@ -244,9 +245,9 @@ pub(crate) struct Part {
     clip: Option<Rect>,
     /// How opaque the children are drawn, from 0 to 1.
     opacity: f64,
-    /// Whether each is drawn in a space of its own, as one that moves against the others is
+    /// Where each keeps its place against the others that scroll, drawn in a space of its own
     /// ([`PaintContext::paint_child_in_own_space`]).
-    in_own_space: bool,
+    stays: Option<StaysWithin>,
 }
 
 impl Part {
@@ -262,15 +263,15 @@ impl Part {
 
     /// Whether the children are drawn whole and opaque, in the space of the sliver.
     fn is_plain(&self) -> bool {
-        self.clip.is_none() && self.opacity == 1.0 && !self.in_own_space
+        self.clip.is_none() && self.opacity == 1.0 && self.stays.is_none()
     }
 
     /// Paints the children in the order of their slots, under the clip and without the opacity.
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
         let slots = self.slots.clone();
         let paint_child = |ctx: &mut PaintContext<'_, Variable>, slot| {
-            if self.in_own_space {
-                ctx.paint_child_in_own_space(slot);
+            if let Some(within) = self.stays {
+                ctx.paint_child_in_own_space(slot, within);
             } else {
                 ctx.paint_child(slot);
             }
@@ -289,7 +290,7 @@ impl Part {
         let joins = self.clip.is_none()
             && next.clip.is_none()
             && self.opacity == next.opacity
-            && self.in_own_space == next.in_own_space
+            && self.stays == next.stays
             && self.slots.end == next.slots.start;
         if joins {
             self.slots.end = next.slots.end;
@@ -348,7 +349,7 @@ impl Parts {
             slots,
             clip: None,
             opacity: 1.0,
-            in_own_space: false,
+            stays: None,
         })
     }
 
@@ -415,19 +416,19 @@ impl PartsBuilder {
             slots: slot..slot + 1,
             clip,
             opacity: 1.0,
-            in_own_space: false,
+            stays: None,
         });
     }
 
     /// Shows the child in `slot` whole, as one that moves against what is shown beside it: a header
     /// kept at the edge of the viewport while the rows scroll under it. It keeps its recording as it
-    /// moves (ADR-0622 §5).
-    pub(crate) fn show_in_own_space(&mut self, slot: usize) {
+    /// moves (ADR-0622 §5), and the raster side holds it over `within` of a scroll (ADR-0639 §4).
+    pub(crate) fn show_in_own_space(&mut self, slot: usize, within: StaysWithin) {
         self.parts.push(Part {
             slots: slot..slot + 1,
             clip: None,
             opacity: 1.0,
-            in_own_space: true,
+            stays: Some(within),
         });
     }
 
@@ -438,7 +439,7 @@ impl PartsBuilder {
             slots: slot..slot + 1,
             clip: None,
             opacity,
-            in_own_space: false,
+            stays: None,
         });
     }
 
