@@ -237,7 +237,7 @@ impl VideoEnd {
     /// [`EngineVideo::look`] too.
     pub fn course(&self, clock: EngineClock) {
         self.with(|core, serial| {
-            core.report(serial, |course, now| course.sync_to_clock(clock, now))
+            core.report(serial, |course, now| course.sync_to_clock(clock, now));
         });
     }
 
@@ -245,7 +245,7 @@ impl VideoEnd {
     pub fn sought(&self, seek: SeekId, clock: EngineClock) {
         self.with(|core, serial| {
             core.report(serial, |course, now| {
-                course.on_seek_finished(seek, clock, now)
+                course.on_seek_finished(seek, clock, now);
             });
         });
     }
