@@ -90,9 +90,11 @@ impl PresentationState {
     }
 
     /// Whether this presentation wants the display's highest refresh rate right
-    /// now: an animation runs or a pointer is down.
+    /// now: an animation runs, raster-side motion tracks are moving, or a pointer is down.
     pub(crate) fn wants_high_frame_rate(&self, frames_enabled: bool) -> bool {
-        self.animation_running(frames_enabled) || self.gestures.active_pointer_count() != 0
+        self.animation_running(frames_enabled)
+            || (self.is_shown() && (self.tracks_rest().is_some() || self.owes_tracks()))
+            || self.gestures.active_pointer_count() != 0
     }
 
     pub(crate) fn motion_policy(&self) -> flui_animation::MotionPolicy {

@@ -46,6 +46,21 @@ pub(super) struct PropertyMotion<T: MotionValue + 'static> {
     relay: Option<flui_foundation::Subscription>,
 }
 
+/// A staged relay change that commits only when its enclosing [`MotionUpdate`]
+/// commits, leaving the existing relay untouched if admission fails.
+#[must_use = "relay changes must commit when the motion update succeeds"]
+pub(super) struct StagedRelay<'owners> {
+    slot: &'owners mut Option<Subscription>,
+    next: Option<Subscription>,
+}
+
+impl StagedRelay<'_> {
+    pub(super) fn commit(self) {
+        let outgoing = std::mem::replace(self.slot, self.next);
+        drop(outgoing);
+    }
+}
+
 impl<T: MotionValue + 'static> PropertyMotion<T> {
     pub(super) fn try_new(
         label: &'static str,
@@ -82,26 +97,35 @@ impl<T: MotionValue + 'static> PropertyMotion<T> {
         motion: MotionSpec,
         notifications: &Rc<ChangeNotifier>,
         vsync: Option<&Vsync>,
-    ) -> Result<(), AnimationError> {
+    ) -> Result<Option<StagedRelay<'owners>>, AnimationError> {
         let label = self.label;
-        match (&mut self.owner, target) {
+        let staged = match (&mut self.owner, target) {
             (Some(owner), Some(target)) => {
                 update.retarget(owner, target, motion)?;
+                None
             }
             (owner @ None, Some(target)) => {
                 // Appearing properties have no previous value to interpolate.
                 let mut next = Self::try_new(label, Some(target), motion, notifications, vsync)?;
-                self.relay = next.relay.take();
                 update.replace(owner, next.owner);
+                Some(StagedRelay {
+                    slot: &mut self.relay,
+                    next: next.relay.take(),
+                })
             }
             (owner, None) => {
                 if owner.is_some() {
-                    drop(self.relay.take());
                     update.replace(owner, None);
+                    Some(StagedRelay {
+                        slot: &mut self.relay,
+                        next: None,
+                    })
+                } else {
+                    None
                 }
             }
-        }
-        Ok(())
+        };
+        Ok(staged)
     }
 
     pub(super) fn animation(&self) -> Option<AnimatedValueView<T>> {
@@ -126,5 +150,75 @@ impl<T: MotionValue + 'static> PropertyMotion<T> {
         if self.owner.is_some() {
             update.replace(&mut self.owner, None);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn failed_motion_update_preserves_existing_relay() {
+        let notifications = Rc::new(ChangeNotifier::new());
+        let hits = Rc::new(Cell::new(0usize));
+        let _sub = notifications.listen({
+            let hits = Rc::clone(&hits);
+            Rc::new(move || hits.set(hits.get() + 1))
+        });
+
+        let motion = MotionSpec::default().duration(Duration::from_millis(100));
+        let mut prop =
+            PropertyMotion::try_new("test", Some(1.0_f64), motion.clone(), &notifications, None)
+                .expect("valid initial property");
+
+        let mut other =
+            PropertyMotion::try_new("other", Some(0.0_f64), motion.clone(), &notifications, None)
+                .expect("valid second property");
+
+        // Stage removal of `prop`, then fail the MotionUpdate on `other` with NaN.
+        let staged = Cell::new(None);
+        let result = MotionUpdate::run_with(
+            |update| {
+                staged.set(prop.stage(update, None, motion.clone(), &notifications, None)?);
+                let _ =
+                    other.stage(update, Some(f64::NAN), motion.clone(), &notifications, None)?;
+                Ok(())
+            },
+            || {
+                if let Some(relay) = staged.take() {
+                    relay.commit();
+                }
+            },
+        );
+        assert!(result.is_err(), "update was refused");
+
+        // The existing owner was NOT removed; its relay must still forward notifications.
+        let commit_relay = Cell::new(None);
+        MotionUpdate::run_with(
+            |update| {
+                commit_relay.set(prop.stage(
+                    update,
+                    Some(2.0_f64),
+                    MotionSpec::default().duration(Duration::ZERO),
+                    &notifications,
+                    None,
+                )?);
+                Ok(())
+            },
+            || {
+                if let Some(relay) = commit_relay.take() {
+                    relay.commit();
+                }
+            },
+        )
+        .expect("subsequent snap succeeds");
+        assert!(
+            hits.get() > 0,
+            "existing relay must remain connected after a rolled-back MotionUpdate"
+        );
     }
 }

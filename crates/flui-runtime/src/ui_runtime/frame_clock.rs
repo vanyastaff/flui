@@ -1033,8 +1033,15 @@ impl UiRuntime {
             .iter()
             .filter(|presentation| !presentation.closing_requested.get())
         {
+            let track_rest = presentation
+                .is_shown()
+                .then(|| match presentation.tracks_rest() {
+                    Some(crate::presentation::TracksRest::At(rest)) => Some(rest),
+                    _ => None,
+                });
             let deadlines = [
                 presentation.frame_rate_hold(),
+                track_rest.flatten(),
                 // The frame an unseen window owes its surface is not here: the
                 // presentation asks its own window for it (`owed_frame_requests`,
                 // ADR-0389).
