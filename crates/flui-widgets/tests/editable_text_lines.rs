@@ -5,12 +5,13 @@
 //!
 //! The rows run on the scenario tester, except the two that read what the
 //! input method is told: those hold the field's own text store, which the
-//! widget harness's recording host keeps.
+//! widget laid's recording host keeps.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+use crate::common::named_field;
 use flui_foundation::geometry::{Point, Rect};
 use flui_interaction::events::{Key, KeyState, NamedKey};
 use flui_interaction::focus::{FocusNode, KeyEventResult};
@@ -1154,13 +1155,12 @@ pub(crate) fn the_plain_and_the_form_field_take_lines() {
     }
 }
 
-/// Runs `ask` in a read session of the harness's focused field.
-fn ask<T: 'static>(
-    harness: &crate::common::harness::Harness,
-    ask: impl FnOnce(&dyn TextStoreRead) -> T + 'static,
-) -> T {
-    let store = harness
-        .active_text_store()
+/// Runs `ask` in a read session of the laid's focused field.
+fn ask<T: 'static>(t: &mut Tester, ask: impl FnOnce(&dyn TextStoreRead) -> T + 'static) -> T {
+    let store = t
+        .platform()
+        .text_services()
+        .focused_store()
         .expect("the field has the input");
     store.read_now(ask).expect("a free store reads at once")
 }
@@ -1171,20 +1171,23 @@ fn ask<T: 'static>(
 pub(crate) fn the_input_method_hears_whether_the_field_takes_many_lines() {
     let controller = TextEditingController::with_text("a");
     let focus = FocusNode::with_debug_label("status field");
-    let field = |lines| EditableText::new(controller.clone(), Rc::clone(&focus)).lines(lines);
-    let mut harness = crate::common::harness::mount_with_ime(field(FieldLines::many(..)));
+    let field =
+        |lines| named_field(EditableText::new(controller.clone(), Rc::clone(&focus)).lines(lines));
+    let mut t = crate::common::served(field(FieldLines::many(..)));
     let _ = focus.request_focus();
-    harness.tick();
-    let single = |harness: &crate::common::harness::Harness| {
-        harness
-            .active_text_store()
+    t.pump();
+    let single = |t: &mut Tester| {
+        t.platform()
+            .text_services()
+            .focused_store()
             .expect("the field has the input")
             .status()
             .single_line
     };
-    assert!(!single(&harness));
-    harness.swap_root(field(FieldLines::ONE));
-    assert!(single(&harness));
+    assert!(!single(&mut t));
+    t.replace_root(field(FieldLines::ONE));
+    assert!(single(&mut t));
+    t.finish();
 }
 
 /// The input method finds a character of a later line on that line, by its
@@ -1194,12 +1197,12 @@ pub(crate) fn the_input_method_hears_whether_the_field_takes_many_lines() {
 pub(crate) fn the_input_method_finds_a_character_on_its_line() {
     let controller = TextEditingController::with_text(numbered(10));
     let focus = FocusNode::with_debug_label("geometry field");
-    let mut harness = crate::common::harness::mount_with_ime(
-        Column::new((SizedBox::width(WIDTH).child(
+    let mut t = crate::common::served(
+        Column::new((SizedBox::width(WIDTH).child(named_field(
             EditableText::new(controller.clone(), Rc::clone(&focus))
                 .text_style(style())
                 .lines(FieldLines::many(4..=4)),
-        ),))
+        )),))
         .boxed(),
     );
     let _ = focus.request_focus();
@@ -1210,8 +1213,8 @@ pub(crate) fn the_input_method_finds_a_character_on_its_line() {
     };
     for (caret, shown, hidden) in [(0, 2, 8), (start_of(9), 8, 2)] {
         controller.set_caret_byte_offset(caret);
-        harness.tick();
-        let (rect, line_above, found, out) = ask(&harness, move |session| {
+        t.pump();
+        let (rect, line_above, found, out) = ask(&mut t, move |session| {
             let rect = session
                 .rect_for_range(digit(shown))
                 .expect("a line in view");
@@ -1234,6 +1237,7 @@ pub(crate) fn the_input_method_finds_a_character_on_its_line() {
             "line {hidden} is out of the field"
         );
     }
+    t.finish();
 }
 
 /// The input method finds the caret of an empty line between two others by
@@ -1242,17 +1246,17 @@ pub(crate) fn the_input_method_finds_a_character_on_its_line() {
 pub(crate) fn the_input_method_finds_an_empty_line() {
     let controller = TextEditingController::with_text("ab\n\ncd");
     let focus = FocusNode::with_debug_label("empty line field");
-    let mut harness = crate::common::harness::mount_with_ime(
-        Column::new((SizedBox::width(WIDTH).child(
+    let mut t = crate::common::served(
+        Column::new((SizedBox::width(WIDTH).child(named_field(
             EditableText::new(controller, Rc::clone(&focus))
                 .text_style(style())
                 .lines(FieldLines::many(..)),
-        ),))
+        )),))
         .boxed(),
     );
     let _ = focus.request_focus();
-    harness.tick();
-    let (between, found) = ask(&harness, |session| {
+    t.pump();
+    let (between, found) = ask(&mut t, |session| {
         let of = |start: usize| {
             let range = Utf16Range::try_new(Utf16Offset::new(start), Utf16Offset::new(start + 1))
                 .expect("a forward range");
@@ -1266,6 +1270,7 @@ pub(crate) fn the_input_method_finds_an_empty_line() {
         (between, session.index_at_point(between, PointMode::NEAREST))
     });
     assert_eq!(found, Ok(Utf16Offset::new(3)), "at {between:?}");
+    t.finish();
 }
 
 /// Outside Apple, Control with an arrow goes on from the caret whatever is selected: a word to

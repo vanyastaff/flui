@@ -69,5 +69,6 @@ mod cli_test_watch;
 mod harness;
 #[path = "../src/hold.rs"]
 mod hold;
+mod lib_test_guard;
 mod peer;
 mod platform_floor;
