@@ -1088,12 +1088,7 @@ fn settle_two_exponentials(slow: (f64, f64), fast: (f64, f64), limit: f64) -> f6
     let ln_envelope = |t: f64| {
         let first = slow_amplitude.ln() + slow_rate * t;
         let second = fast_amplitude.ln() + fast_rate * t;
-        let (high, low) = if first >= second {
-            (first, second)
-        } else {
-            (second, first)
-        };
-        high + (low - high).exp().ln_1p()
+        ln_sum_exp(first, second)
     };
     settle_monotone(
         0.0,
@@ -1654,5 +1649,15 @@ mod bouncing_handoff_tests {
             tested > 0,
             "sweep must exercise at least one boundary rounding handoff where time_at_x is +inf"
         );
+    }
+
+    #[test]
+    fn settle_two_exponentials_handles_neg_infinity_underflow() {
+        // When both log terms underflow to `-inf` (e.g. a very small amplitude
+        // or a large probe time), `ln_sum_exp` returns `-inf` instead of
+        // `(-inf) + ((-inf) - (-inf)).exp().ln_1p() == NaN`.
+        let rest = settle_two_exponentials((0.0, -10.0), (1e-300, -1e300), 1e-12);
+        assert!(rest.is_finite(), "rest time must be finite, got {rest}");
+        assert!(rest >= 0.0, "rest time must be non-negative, got {rest}");
     }
 }

@@ -164,3 +164,47 @@ fn a_change_of_pace_is_told_below() {
     frame();
     assert!(took().is_empty(), "a listener that left is not told");
 }
+
+#[test]
+fn unmuting_nested_vsync_sees_ancestor_policy_transition_and_requests_frame() {
+    use std::cell::Cell;
+
+    let frame_requests = Rc::new(Cell::new(0usize));
+    let driver = VsyncDriver::new();
+    driver.set_frame_requester(Some({
+        let frame_requests = Rc::clone(&frame_requests);
+        Rc::new(move || frame_requests.set(frame_requests.get() + 1))
+    }));
+    let middle = Vsync::new();
+    let inner = Vsync::new();
+    let _middle_seat = driver.vsync().attach_child(&middle).unwrap();
+    let _inner_seat = middle.attach_child(&inner).unwrap();
+
+    let owner = AnimationController::builder(Duration::from_millis(200)).build_on(Some(&inner));
+    let controller = owner.controller();
+    controller
+        .repeat(flui_animation::RepeatMode::Restart)
+        .unwrap();
+
+    let mut clock = MotionClock::new();
+    clock.set_system_motion(flui_platform::MotionPreference::Reduce);
+    driver.tick_all(&clock.frame(Duration::from_millis(16)));
+    assert!(
+        !driver.vsync().has_running(),
+        "repeat parks under MotionPolicy::Reduce"
+    );
+
+    // Mute `inner`, then transition the root clock back to `Full` while `inner`
+    // is muted so `inner`'s own `last_tick` remains `Reduce` while its ancestors
+    // record `Full`.
+    inner.set_muted(true);
+    clock.set_system_motion(flui_platform::MotionPreference::NoPreference);
+    driver.tick_all(&clock.frame(Duration::from_millis(32)));
+
+    frame_requests.set(0);
+    inner.set_muted(false);
+    assert!(
+        frame_requests.get() > 0,
+        "unmuting nested vsync must inherit ancestor Full policy and request a frame for parked repeat"
+    );
+}

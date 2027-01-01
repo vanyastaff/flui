@@ -263,3 +263,205 @@ fn old_parent_removal_keeps_committed_notification_order() {
     );
     next_swap_still_notifies(&proxy, &changes);
 }
+
+#[test]
+fn proxy_drain_retires_cascading_status_detach_immediately() {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    struct DropFlag(Rc<Cell<bool>>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+
+    let initial = Rc::new(ConstantAnimation::with_status(
+        0.0,
+        AnimationStatus::ReverseSettled,
+    ));
+    let proxy = ProxyAnimation::new(initial);
+
+    let b_dropped = Rc::new(Cell::new(false));
+    let b_guard = DropFlag(Rc::clone(&b_dropped));
+    let sub_b = proxy.listen_status(Rc::new(move |_| {
+        let _keep = &b_guard;
+    }));
+
+    let sub_a_slot: Rc<RefCell<Option<flui_foundation::Subscription>>> =
+        Rc::new(RefCell::new(None));
+    let sub_a_handle = Rc::clone(&sub_a_slot);
+    let sub_b_slot = RefCell::new(Some(sub_b));
+    let sub_a = proxy.listen_status(Rc::new(move |_| {
+        // Detaching sub_a while `delivering == true` defers sub_a's callback
+        // (which owns sub_b_slot) into `proxy.inner.retired`. When `drain`
+        // retires sub_a's callback, dropping sub_b detaches sub_b while
+        // `delivering` is still true, pushing sub_b into `retired` as well.
+        let _ = sub_a_handle.borrow_mut().take();
+        let _keep = &sub_b_slot;
+    }));
+    *sub_a_slot.borrow_mut() = Some(sub_a);
+
+    proxy.set_parent(Rc::new(ConstantAnimation::with_status(
+        1.0,
+        AnimationStatus::ForwardSettled,
+    )));
+
+    assert!(
+        b_dropped.get(),
+        "cascading status detach during drain must retire before drain returns"
+    );
+}
+
+#[test]
+fn switch_suppresses_spurious_next_ticks_and_same_status_hop() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    let current = Rc::new(
+        AnimationController::builder(Duration::from_millis(100))
+            .initial_value(0.2)
+            .build(),
+    );
+    let next = Rc::new(
+        AnimationController::builder(Duration::from_millis(100))
+            .initial_value(0.8)
+            .build(),
+    );
+
+    let switched = Rc::new(Cell::new(0usize));
+    let switch = flui_animation::AnimationSwitch::new(
+        Rc::clone(&current) as Rc<dyn Animation<f64>>,
+        Some(Rc::clone(&next) as Rc<dyn Animation<f64>>),
+    )
+    .on_switched({
+        let switched = Rc::clone(&switched);
+        move || switched.set(switched.get() + 1)
+    });
+
+    let value_hits = Rc::new(Cell::new(0usize));
+    let status_hits = Rc::new(Cell::new(0usize));
+    let _vsub = switch.listen({
+        let value_hits = Rc::clone(&value_hits);
+        Rc::new(move || value_hits.set(value_hits.get() + 1))
+    });
+    let _ssub = switch.listen_status({
+        let status_hits = Rc::clone(&status_hits);
+        Rc::new(move |_| status_hits.set(status_hits.get() + 1))
+    });
+
+    // `next` moves from 0.8 -> 0.5 without crossing `current` at 0.2: no value
+    // notification should fire because the active animation did not change.
+    next.set_value(0.5).unwrap();
+    assert_eq!(value_hits.get(), 0, "uncrossed next must not notify value");
+    assert_eq!(switched.get(), 0);
+
+    // `current` moves from 0.2 -> 0.3: must notify value once.
+    current.set_value(0.3).unwrap();
+    assert_eq!(value_hits.get(), 1, "active current tick notifies value");
+    assert_eq!(switched.get(), 0);
+
+    // `next` crosses `current` (0.5 -> 0.2 <= 0.3): must switch, notify value,
+    // and NOT emit a duplicate status notification because both are ReverseSettled.
+    next.set_value(0.2).unwrap();
+    assert_eq!(switched.get(), 1);
+    assert_eq!(value_hits.get(), 2, "crossover notifies value");
+    assert_eq!(
+        status_hits.get(),
+        0,
+        "hopping to an animation with the same status must not fire a duplicate status event"
+    );
+
+    // After switching, ticks on the promoted `next` (now `current`) must still notify.
+    next.set_value(0.1).unwrap();
+    assert_eq!(value_hits.get(), 3, "promoted current continues to notify");
+}
+
+#[test]
+fn switch_runs_on_switched_and_value_listeners_when_new_current_status_panics() {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    #[derive(Debug)]
+    struct PanickingStatusAnim {
+        value: Cell<f64>,
+        notifier: flui_foundation::ChangeNotifier,
+        panic_on_status: Cell<bool>,
+    }
+
+    impl flui_foundation::Listenable for PanickingStatusAnim {
+        fn listen(
+            &self,
+            listener: flui_foundation::ListenerCallback,
+        ) -> flui_foundation::Subscription {
+            self.notifier.listen(listener)
+        }
+        fn listen_with_recovery(
+            &self,
+            listener: flui_foundation::ListenerObserver,
+        ) -> flui_foundation::Subscription {
+            self.notifier.listen_with_recovery(listener)
+        }
+    }
+
+    impl Animation<f64> for PanickingStatusAnim {
+        fn value(&self) -> f64 {
+            self.value.get()
+        }
+        fn status(&self) -> AnimationStatus {
+            assert!(!self.panic_on_status.get(), "new_current.status boom");
+            AnimationStatus::ReverseSettled
+        }
+        fn is_animating(&self) -> bool {
+            false
+        }
+        fn listen_status_with_recovery(
+            &self,
+            _observer: flui_animation::StatusObserver,
+        ) -> flui_foundation::Subscription {
+            flui_foundation::Subscription::inert()
+        }
+    }
+
+    let current = Rc::new(PanickingStatusAnim {
+        value: Cell::new(0.2),
+        notifier: flui_foundation::ChangeNotifier::new(),
+        panic_on_status: Cell::new(false),
+    });
+    let next = Rc::new(PanickingStatusAnim {
+        value: Cell::new(0.8),
+        notifier: flui_foundation::ChangeNotifier::new(),
+        panic_on_status: Cell::new(true),
+    });
+
+    let switched = Rc::new(Cell::new(false));
+    let value_notified = Rc::new(Cell::new(false));
+    let switch = flui_animation::AnimationSwitch::new(
+        Rc::clone(&current) as Rc<dyn Animation<f64>>,
+        Some(Rc::clone(&next) as Rc<dyn Animation<f64>>),
+    )
+    .on_switched({
+        let switched = Rc::clone(&switched);
+        move || switched.set(true)
+    });
+    let _vsub = switch.listen({
+        let value_notified = Rc::clone(&value_notified);
+        Rc::new(move || value_notified.set(true))
+    });
+
+    let result = flui_foundation::panic::catch(|| {
+        next.value.set(0.1);
+        next.notifier.notify_listeners();
+    });
+    assert!(result.is_err(), "panic from new_current.status surfaces");
+    assert!(
+        switched.get(),
+        "on_switched must still run when new_current.status panics"
+    );
+    assert!(
+        value_notified.get(),
+        "value listeners must still run when new_current.status panics"
+    );
+    let _keep = RefCell::new(switch);
+}

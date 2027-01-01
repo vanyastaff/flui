@@ -880,12 +880,38 @@ impl Vsync {
         let mut retirement = Retirement::new();
         if !muted {
             self.clear_quiet_chain();
-            if self.has_frame_demand(None) {
+            if self.has_frame_demand(self.inherited_ancestor_tick()) {
                 Self::request_frame_from(&self.inner, &mut retirement.scope());
             }
         }
         self.tell_pace(&mut retirement.scope());
         retirement.finish();
+    }
+
+    /// The effective tick inherited from live ancestors above `self`, folded
+    /// top-down with `hold_after` so unmuting a nested registry sees policy
+    /// transitions delivered to its parents while it was muted.
+    fn inherited_ancestor_tick(&self) -> Option<FrameTick> {
+        let mut ticks = Vec::new();
+        let mut current = self
+            .inner
+            .borrow()
+            .parent
+            .as_ref()
+            .and_then(|parent| parent.owner.upgrade())
+            .map(|inner| Vsync { inner });
+        while let Some(ancestor) = current {
+            let inner = ancestor.inner.borrow();
+            if let Some(tick) = inner.last_tick {
+                ticks.push(tick);
+            }
+            current = inner
+                .parent
+                .as_ref()
+                .and_then(|parent| parent.owner.upgrade())
+                .map(|inner| Vsync { inner });
+        }
+        ticks.into_iter().rev().reduce(FrameTick::hold_after)
     }
 
     /// Include one-shot settlement and resumption in wake demand, without
