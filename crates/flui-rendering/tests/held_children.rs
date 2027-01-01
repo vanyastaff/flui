@@ -74,7 +74,11 @@ pub(crate) fn a_node_that_only_holds_children_is_not_asked_to_paint() {
     assert!(stage.owner.take_paint_panics().panics.is_empty());
 
     stage.set_rise(4, 5.0);
-    assert_eq!(work(&mut stage), (shown, 1, 3), "the strip it hides changed");
+    assert_eq!(
+        work(&mut stage),
+        (shown, 1, 3),
+        "the strip it hides changed"
+    );
     assert!(stage.owner.take_paint_panics().panics.is_empty());
 }
 
@@ -87,5 +91,7 @@ pub(crate) fn a_hook_that_changes_the_picture_asks_for_the_paint() {
     assert!(holds(&Mounted::new(RenderPadding::all(4.0))));
     assert!(!holds(&Mounted::new(RenderOpacity::new(1.0))));
     assert!(!holds(&Mounted::new(RenderClipRect::new(Clip::HardEdge))));
-    assert!(!holds(&Mounted::new(RenderTransform::new(Matrix4::IDENTITY))));
+    assert!(!holds(&Mounted::new(RenderTransform::new(
+        Matrix4::IDENTITY
+    ))));
 }
