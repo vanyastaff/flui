@@ -278,15 +278,6 @@ impl Cubic {
         }
     }
 
-    /// `dy/dx` at `x` where `x'` nearly vanishes inside the curve. About the
-    /// stationary point `c` of `x'` the x polynomial is exactly
-    /// `x(c) + p·u + a·u³` with `u = s − c` and `p = x'(c) ≥ 0`, so `u` is
-    /// solved from the small offset `x − x(c)` to full relative precision and
-    /// `x'(s) = p + 3a·u²` follows from it, rather than from an `s` rounding
-    /// has moved onto the tangent. `None` when x has no such point (`a ≤ 0`).
-    /// The parameter of `x` found by bisection to the last representable bit;
-    /// slower than [`Self::solve`] (which bounds the output, not the
-    /// parameter) and used only where a derivative needs the exact point.
     /// Refine an interior root estimate `s` from [`Self::solve`] to full `f64`
     /// precision with Newton steps, falling back to [`Self::parameter_exact`]
     /// if the iterate leaves `[0, 1]` or does not converge.
@@ -306,13 +297,16 @@ impl Cubic {
             }
             let step = (next - s).abs();
             s = next;
-            if step <= s.abs().max(1.0) * (2.0 * f64::EPSILON) {
+            if step <= s * (2.0 * f64::EPSILON) {
                 return s;
             }
         }
         self.parameter_exact(x)
     }
 
+    /// The parameter of `x` found by bisection to the last representable bit;
+    /// slower than [`Self::solve`] (which bounds the output, not the
+    /// parameter) and used only where a derivative needs the exact point.
     fn parameter_exact(&self, x: f64) -> f64 {
         let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
         loop {
@@ -328,6 +322,12 @@ impl Cubic {
         }
     }
 
+    /// `dy/dx` at `x` where `x'` nearly vanishes inside the curve. About the
+    /// stationary point `c` of `x'` the x polynomial is exactly
+    /// `x(c) + p·u + a·u³` with `u = s − c` and `p = x'(c) ≥ 0`, so `u` is
+    /// solved from the small offset `x − x(c)` to full relative precision and
+    /// `x'(s) = p + 3a·u²` follows from it, rather than from an `s` rounding
+    /// has moved onto the tangent. `None` when x has no such point (`a ≤ 0`).
     fn tangent_slope(&self, x: f64) -> Option<f64> {
         let cubed = self.x.a;
         if cubed <= 0.0 {
@@ -642,13 +642,17 @@ impl Curve for ThreePointCubic {
             return settled;
         }
         let (mx, my) = self.midpoint;
-        if t < mx {
+        let analytic = if t < mx {
             self.first.slope(t / mx) * (my / mx)
         } else if t > mx {
             self.second.slope((t - mx) / (1.0 - mx)) * ((1.0 - my) / (1.0 - mx))
         } else {
-            difference_slope(|x| self.transform(x), t)
+            f64::NAN
+        };
+        if analytic.is_finite() {
+            return analytic;
         }
+        difference_slope(|x| self.transform(x), t)
     }
 
     fn transform(&self, t: f64) -> f64 {

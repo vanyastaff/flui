@@ -225,7 +225,12 @@ impl<T: Lerp + MotionValue> Segment<T> {
                 if !is_finite_vector(&out) {
                     return self.from.clone();
                 }
-                T::from_vector(out)
+                let sampled = T::from_vector(out);
+                if is_finite_vector(&sampled.to_vector()) {
+                    sampled
+                } else {
+                    self.from.clone()
+                }
             }
             Motion::Cubic {
                 start_velocity,
@@ -253,7 +258,12 @@ impl<T: Lerp + MotionValue> Segment<T> {
                 if !is_finite_vector(&out) {
                     return self.from.clone();
                 }
-                T::from_vector(out)
+                let sampled = T::from_vector(out);
+                if is_finite_vector(&sampled.to_vector()) {
+                    sampled
+                } else {
+                    self.from.clone()
+                }
             }
         }
     }
