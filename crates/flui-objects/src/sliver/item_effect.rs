@@ -14,7 +14,7 @@ use flui_foundation::Variable;
 use flui_foundation::geometry::{Axis, Matrix4, Offset};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::{
-    GrowthDirection, SliverConstraints, SliverGeometry, grid_child_paint_offset,
+    GrowthDirection, MovesAlong, SliverConstraints, SliverGeometry, grid_child_paint_offset,
 };
 use flui_rendering::context::SliverLayoutContext;
 use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
@@ -219,7 +219,11 @@ impl ItemEffects {
         // Where an item stands in the viewport says how it is shown.
         geometry
             .with_visual_overflow(may_overflow)
-            .with_pose_by_offset(geometry.posed_by_offset || self.0.is_some())
+            .with_moves_along(if self.0.is_some() {
+                MovesAlong::NOT
+            } else {
+                geometry.moves_along
+            })
     }
 
     /// Shows `item`, which the layout has positioned.

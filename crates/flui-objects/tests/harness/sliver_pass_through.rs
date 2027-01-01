@@ -22,7 +22,7 @@ use flui_objects::{
     SliverConstraintsCell, SubtreeAnchor,
 };
 use flui_painting::styling::{BoxDecoration, Color};
-use flui_rendering::constraints::{AxisDirection, SliverGeometry};
+use flui_rendering::constraints::{AxisDirection, MovesAlong, SliverGeometry};
 use flui_rendering::layout::Mounted;
 use flui_rendering::testing::{Probe, RenderTester, TreeNode, box_node, sliver_node};
 use flui_rendering::view::{ScrollPosition, ViewportOffset};
@@ -287,7 +287,9 @@ fn harness_a_sliver_proxy_forwards_its_child_correction_unless_hidden() {
                 expected.cross_axis_extent = Some(VIEWPORT);
             }
             // The edge of a clip stays at the one of the viewport, past which its content is scrolled.
-            expected.posed_by_offset = name.starts_with("RenderSliverClip");
+            if name.starts_with("RenderSliverClip") {
+                expected.moves_along = MovesAlong::NOT;
+            }
             assert_eq!(proxy, expected, "{name}");
         } else {
             assert_eq!(position.pixels(), 0.0, "{name}: the correction is dropped");

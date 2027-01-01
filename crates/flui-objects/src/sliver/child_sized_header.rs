@@ -668,7 +668,9 @@ impl RenderSliver for RenderSliverFloatingHeader {
             extent,
         );
         ctx.position_child(0, offset);
-        self.stays = kept_place::floating(&constraints, effective);
+        let float = step.hidden_up_to(extent);
+        self.stays = kept_place::floating(&constraints, &float);
+        let moves = kept_place::float_moves(&constraints, &float, 0.0);
         if self.measured {
             self.frame.commit(HeaderLayout {
                 min_extent: 0.0,
@@ -676,7 +678,7 @@ impl RenderSliver for RenderSliverFloatingHeader {
                 scrolled_under: scrolled_under(&constraints),
             });
         }
-        Ok(geometry)
+        Ok(geometry.with_moves_along(moves))
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
@@ -823,7 +825,8 @@ impl RenderSliverResizingHeader {
                 scrolled_under: scrolled_under(&constraints),
             });
         }
-        Ok((geometry, pass))
+        let moves = kept_place::moves_unless_shrinking(&constraints, max_extent - min_extent);
+        Ok((geometry.with_moves_along(moves), pass))
     }
 }
 

@@ -28,9 +28,11 @@ use flui_view::BuildContext;
 use flui_view::element::SliverPersistentHeaderDelegate;
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    Column, CustomScrollView, GestureDetector, ListView, ListWheelController, ListWheelScrollView,
-    NestedScroll, NestedScrollConnection, PinnedHeaderSliver, ScrollController, Scrollbar,
-    SingleChildScrollView, SliverList, SliverPersistentHeader, StickyRows, ValueListenableBuilder,
+    BouncingScrollPhysics, Column, CustomScrollView, GestureDetector, ListView,
+    ListWheelController, ListWheelScrollView, NestedScroll, NestedScrollConnection,
+    PinnedHeaderSliver, ScrollController, Scrollbar, SingleChildScrollView, SliverList,
+    SliverMainAxisGroup, SliverPadding, SliverPersistentHeader, SliverVariedExtentList, StickyRows,
+    ValueListenableBuilder,
 };
 
 const WIDTH: f64 = 400.0;
@@ -160,9 +162,6 @@ impl App {
                         let size = paragraph.size();
                         let is_seen = (-size.height < down && down < HEIGHT)
                             && (-size.width < along && along < WIDTH);
-                        if std::env::var_os("ZZ").is_some() && !is_seen {
-                            eprintln!("unseen {text} at {along}, {down}");
-                        }
                         is_seen.then(|| format!("{text} at {along}, {down}"))
                     }
                     DrawOp::Rect { rect, paint } => {
@@ -256,6 +255,17 @@ impl App {
         self.animate_to(900.0, 400);
     }
 
+    fn jump_to(&self, offset: f64) {
+        self.controller.jump_to(offset).expect("outside a build");
+    }
+
+    /// From rest at `from` to `to` in `millis`.
+    fn run(&mut self, from: f64, to: f64, millis: u64) {
+        self.jump_to(from);
+        self.pump(2);
+        self.animate_to(to, millis);
+    }
+
     fn animate_to(&self, target: f64, millis: u64) {
         let curve = SharedCurve::new(curves::EASE_IN_OUT);
         self.controller
@@ -298,6 +308,24 @@ fn goes_on_alone(name: &str, list: List<'_>, go: &dyn Fn(&mut App), warm: usize,
     }
     seen.dedup();
     assert!(seen.len() >= places, "{name}: {} places", seen.len());
+}
+
+/// Holds that 200 ms in which the application that shows `list` makes no frame, `warm` frames into
+/// what `go` starts, show in each tick what a layout at the offset shown would, and that the run has
+/// come to `stops_at` by then, short of where it would be.
+fn stops_short(name: &str, list: List<'_>, go: &dyn Fn(&mut App), warm: usize, stops_at: f64) {
+    let app = App::showing(list, go, warm);
+    for tick in 0..BUSY {
+        app.busy(1);
+        let shown = app.offset_shown();
+        let still = App::showing(list, &|app| app.jump_to(shown), 2);
+        assert_eq!(
+            app.picture(app.shown_at()).content,
+            still.picture(still.shown_at()).content,
+            "{name}, tick {tick}, at {shown}"
+        );
+    }
+    assert_eq!(app.offset_shown(), stops_at, "{name}");
 }
 
 /// A coast, an animation and a wheel's easing of a list under a header go on.
@@ -504,6 +532,24 @@ impl SliverPersistentHeaderDelegate for Plain {
     }
 }
 
+/// A header that shrinks from 150 to 50 under the edge.
+#[derive(Debug)]
+struct Shrinking;
+
+impl SliverPersistentHeaderDelegate for Shrinking {
+    fn build(&self, _: &dyn BuildContext, _: f64, _: bool) -> BoxedView {
+        ColoredBox::new(Color::RED).boxed()
+    }
+
+    fn min_extent(&self) -> f64 {
+        50.0
+    }
+
+    fn max_extent(&self) -> f64 {
+        150.0
+    }
+}
+
 fn rows(named: &'static str, count: usize) -> SliverList {
     let build = move |index| {
         let text = Text::new(format!("{named} {index}"));
@@ -581,6 +627,182 @@ pub(crate) fn a_list_that_grows_both_ways_goes_on_while_the_application_is_busy(
     goes_on_alone("a run down", list, &App::animate, 10, 11);
 }
 
+/// A run from after the center to before it shows the slivers before the center where they stand.
+#[test]
+pub(crate) fn what_grows_before_the_center_comes_in_while_the_application_is_busy() {
+    let list: List<'_> = &|controller, _| {
+        CustomScrollView::new((rows("up", 60), rows("down", 60)))
+            .center(Some(1))
+            .controller(controller.clone())
+            .boxed()
+    };
+    let back = |app: &mut App| app.run(200.0, -300.0, 400);
+    goes_on_alone("a run back", list, &back, 8, 11);
+}
+
+/// What holds other slivers brings them in from where they stand in the content.
+///
+/// Red-check: leave those of a group at the edge of the window.
+/// ```diff
+/// /crates/flui-objects/src/sliver/sliver_main_axis_group.rs
+/// -                scroll_offset - constraints.scroll_offset
+/// +                child_paint_offset
+/// ```
+#[test]
+pub(crate) fn what_holds_other_slivers_brings_them_in_while_the_application_is_busy() {
+    let group: List<'_> = &|controller, _| {
+        CustomScrollView::new((
+            rows("before", 16),
+            SliverMainAxisGroup::new((rows("title", 1), rows("a", 2), rows("b", 60))),
+        ))
+        .controller(controller.clone())
+        .boxed()
+    };
+    let on = |app: &mut App| app.run(0.0, 400.0, 400);
+    goes_on_alone("a group", group, &on, 6, 11);
+    let padding: List<'_> = &|controller, _| {
+        CustomScrollView::new((
+            rows("before", 16),
+            SliverPadding::all(24.0).child(rows("a", 60)),
+        ))
+        .controller(controller.clone())
+        .boxed()
+    };
+    goes_on_alone("a padding", padding, &on, 6, 11);
+    let upwards: List<'_> = &|controller, _| {
+        CustomScrollView::new((
+            rows("before", 16),
+            SliverPadding::all(24.0).child(rows("a", 60)),
+        ))
+        .reverse(true)
+        .controller(controller.clone())
+        .boxed()
+    };
+    goes_on_alone("a padding upwards", upwards, &on, 6, 11);
+}
+
+/// A header that comes in after a list of sections is held below no header of a section: those leave
+/// with their list.
+#[test]
+pub(crate) fn a_header_after_a_list_of_sections_comes_to_the_edge_while_the_application_is_busy() {
+    let list: List<'_> = &|controller, _| {
+        let build = |index| {
+            let text = Text::new(format!("Order {index}"));
+            (index < 20).then(|| SizedBox::new(WIDTH, ROW).child(text).boxed())
+        };
+        let sections = StickyRows::try_new((0..20).step_by(4)).expect("rising");
+        CustomScrollView::new((
+            SliverVariedExtentList::new(20, |_| ROW, Rc::new(build)).sticky_rows(sections),
+            SliverPersistentHeader::new(Plain("after")).pinned(true),
+            rows("a", 60),
+        ))
+        .controller(controller.clone())
+        .boxed()
+    };
+    let on = |app: &mut App| app.run(650.0, 900.0, 400);
+    goes_on_alone("a run on", list, &on, 4, 11);
+}
+
+/// A pinned header after the center stands where it is laid out as the window is scrolled back to the
+/// one before the center, and that one comes down with its slivers.
+#[test]
+pub(crate) fn headers_on_both_sides_of_the_center_part_while_the_application_is_busy() {
+    let list: List<'_> = &|controller, _| {
+        let header = |named| SliverPersistentHeader::new(Plain(named)).pinned(true);
+        CustomScrollView::new((
+            rows("up", 60),
+            header("above"),
+            header("below"),
+            rows("down", 60),
+        ))
+        .center(Some(2))
+        .controller(controller.clone())
+        .boxed()
+    };
+    let back = |app: &mut App| app.run(150.0, -300.0, 400);
+    goes_on_alone("a run back", list, &back, 6, 11);
+    let on = |app: &mut App| app.run(-300.0, 150.0, 400);
+    goes_on_alone("a run on", list, &on, 6, 11);
+}
+
+/// Content pulled past its start springs back under its first header, of whichever kind.
+///
+/// Red-check: let a header that leaves with the content go with it here too.
+/// ```diff
+/// /crates/flui-objects/src/sliver/kept_place.rs
+/// -    stays_when_pulled(constraints).then(|| {
+/// +    (stays_when_pulled(constraints) && false).then(|| {
+/// ```
+#[test]
+pub(crate) fn content_springs_back_under_its_header_while_the_application_is_busy() {
+    let pull = |app: &mut App| {
+        let kind = PointerKind::Touch;
+        app.down(kind, 100.0);
+        for step in 1..=6 {
+            app.pump(1);
+            app.send(PointerEvent::Move(PointerMove::new(
+                App::pointer(kind),
+                PointerButtons::only(PointerButton::PRIMARY),
+                app.sample(100.0 + 60.0 * f64::from(step)),
+            )));
+        }
+        // Held still, it is let go with no speed.
+        app.pump(20);
+        app.up(kind, 460.0);
+    };
+    for (name, floats, pins) in [
+        ("passing", false, false),
+        ("pinned", false, true),
+        ("floating", true, false),
+        ("both", true, true),
+    ] {
+        let list: List<'_> = &|controller, _| {
+            let header = SliverPersistentHeader::new(Plain(name));
+            CustomScrollView::new((header.floating(floats).pinned(pins), rows("a", 60)))
+                .physics(Rc::new(BouncingScrollPhysics::new()))
+                .controller(controller.clone())
+                .boxed()
+        };
+        goes_on_alone(name, list, &pull, 2, 6);
+    }
+}
+
+/// The content stops where a header begins to change under the edge, which only a layout draws.
+///
+/// Red-check: let the content go on.
+/// ```diff
+/// /crates/flui-objects/src/sliver/viewport/way.rs
+/// -            reach_of(rows.1, range.max(), ends.max()).min(pixels + self.moves.on()),
+/// +            reach_of(rows.1, range.max(), ends.max()),
+/// ```
+#[test]
+pub(crate) fn content_stops_where_a_header_changes_while_the_application_is_busy() {
+    let shrinking: List<'_> = &|controller, _| {
+        CustomScrollView::new((
+            rows("before", 5),
+            SliverPersistentHeader::new(Shrinking).pinned(true),
+            rows("a", 60),
+        ))
+        .controller(controller.clone())
+        .boxed()
+    };
+    let on = |app: &mut App| app.run(0.0, 400.0, 400);
+    stops_short("a header that shrinks", shrinking, &on, 6, 200.0);
+    let back = |app: &mut App| app.run(700.0, 200.0, 400);
+    stops_short("the same on the way back", shrinking, &back, 6, 300.0);
+    // The end of the first group is 290 from the start, and its header is pushed 50 before that.
+    let pushed: List<'_> = &|controller, _| {
+        let group = |named| {
+            let header = SliverPersistentHeader::new(Plain(named)).pinned(true);
+            SliverMainAxisGroup::new((header, rows(named, 6)))
+        };
+        CustomScrollView::new((group("a"), group("b"), rows("c", 60)))
+            .controller(controller.clone())
+            .boxed()
+    };
+    stops_short("a header pushed off", pushed, &on, 6, 240.0);
+}
+
 /// Content laid out whole, and a list that takes the extent of its rows, go on too.
 #[test]
 pub(crate) fn every_viewport_goes_on_while_the_application_is_busy() {
@@ -607,8 +829,8 @@ pub(crate) fn every_viewport_goes_on_while_the_application_is_busy() {
 /// Red-check: say nothing of it.
 /// ```diff
 /// /crates/flui-objects/src/sliver/item_effect.rs
-/// -            .with_pose_by_offset(geometry.posed_by_offset || self.0.is_some())
-/// +            .with_pose_by_offset(false)
+/// -            .with_moves_along(if self.0.is_some() {
+/// +            .with_moves_along(if false {
 /// ```
 #[test]
 pub(crate) fn a_drum_waits_for_the_application() {

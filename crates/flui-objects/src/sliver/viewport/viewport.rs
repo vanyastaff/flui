@@ -441,7 +441,13 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
                 LayoutChildSequenceParams {
                     scroll_offset: center_offset.max(main_axis_extent) - main_axis_extent,
                     overlap: 0.0,
-                    layout_offset: forward_remaining_paint_extent,
+                    starts_viewport: false,
+                    // Past the edge these are where the content is, not at the edge.
+                    layout_offset: if center_offset <= 0.0 {
+                        main_axis_extent - center_offset
+                    } else {
+                        forward_remaining_paint_extent
+                    },
                     remaining_paint_extent: reverse_remaining_paint_extent,
                     main_axis_extent,
                     cross_axis_extent,
@@ -470,6 +476,7 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
                 } else {
                     (-center_offset).min(0.0)
                 },
+                starts_viewport: !has_reverse_group,
                 layout_offset: if center_offset >= main_axis_extent {
                     center_offset
                 } else {

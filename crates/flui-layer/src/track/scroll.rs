@@ -186,6 +186,13 @@ impl StaysWithin {
         self.has_begun
     }
 
+    /// The same for what is laid out at its own place in the content still.
+    #[must_use]
+    pub const fn from_its_own_place(mut self) -> Self {
+        self.has_begun = false;
+        self
+    }
+
     /// The same for content that grows the other way, which a scroll forward takes toward its start.
     #[must_use]
     pub const fn mirrored(self) -> Self {

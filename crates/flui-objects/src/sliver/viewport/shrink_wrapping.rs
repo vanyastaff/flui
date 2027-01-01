@@ -290,6 +290,7 @@ impl<O: ViewportOffset + 'static> RenderShrinkWrappingViewport<O> {
             LayoutChildSequenceParams {
                 scroll_offset: corrected_offset.max(0.0),
                 overlap: corrected_offset.min(0.0),
+                starts_viewport: true,
                 layout_offset: (-corrected_offset).max(0.0),
                 remaining_paint_extent,
                 main_axis_extent,

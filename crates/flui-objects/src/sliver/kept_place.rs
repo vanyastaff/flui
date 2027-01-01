@@ -1,7 +1,9 @@
 //! Over which stretch of a scroll a header keeps its place in the window (ADR-0638 §4).
 
 use flui_layer::StaysWithin;
-use flui_rendering::constraints::{GrowthDirection, SliverConstraints};
+use flui_rendering::constraints::{GrowthDirection, MovesAlong, SliverConstraints};
+
+use super::floating_header_state::FloatStep;
 
 /// How far the content of a sliver laid out under `constraints` scrolls until its start is where the
 /// pinned slivers before it end; negative once it is past that.
@@ -13,11 +15,15 @@ pub(super) fn distance_to_hold(constraints: &SliverConstraints) -> f64 {
     }
 }
 
+/// Whether a header laid out under `constraints` stands at the start of its viewport, where content
+/// pulled past that start leaves it behind.
+fn stays_when_pulled(constraints: &SliverConstraints) -> bool {
+    constraints.starts_viewport && constraints.edge_distance <= 0.0 || constraints.overlap < 0.0
+}
+
 /// A header laid out under `constraints` that stays at the leading edge once it came there.
 pub(super) fn pinned(constraints: &SliverConstraints) -> StaysWithin {
-    let is_first = constraints.preceding_scroll_extent == 0.0 && constraints.edge_distance <= 0.0;
-    let from = if constraints.overlap < 0.0 || is_first {
-        // The first of its viewport does not go along with content pulled past its start.
+    let from = if stays_when_pulled(constraints) {
         f64::NEG_INFINITY
     } else {
         distance_to_hold(constraints)
@@ -25,19 +31,110 @@ pub(super) fn pinned(constraints: &SliverConstraints) -> StaysWithin {
     along(constraints, StaysWithin::new(from, f64::INFINITY))
 }
 
-/// A header laid out under `constraints` that leaves with the content and comes back with it, now
-/// hidden by `hidden` of its extent: whole again, it stays until the content is back at its place. One
-/// that is not hidden stays below the pinned headers before it until the content would hide it.
-pub(super) fn floating(constraints: &SliverConstraints, hidden: f64) -> StaysWithin {
-    let to = if constraints.scroll_offset > 0.0 {
-        -hidden
+/// A header laid out under `constraints` that goes with the content, and stays where the content is
+/// pulled past the start from under it; `None` for one that is not at that start.
+pub(super) fn scrolling(constraints: &SliverConstraints) -> Option<StaysWithin> {
+    let within = StaysWithin::new(f64::NEG_INFINITY, constraints.edge_distance);
+    stays_when_pulled(constraints).then(|| {
+        if constraints.overlap < 0.0 {
+            within
+        } else {
+            within.from_its_own_place()
+        }
+    })
+}
+
+/// A header laid out under `constraints` that leaves with the content and comes back as `float` says.
+///
+/// Whole again, it stays until the content is back at its place. One that does not come back stays as
+/// much hidden as it is until its place in the content comes by. One that has not reached the edge yet
+/// stays below the pinned headers before it until the content would hide it.
+pub(super) fn floating(constraints: &SliverConstraints, float: &FloatStep) -> StaysWithin {
+    let scrolled = constraints.scroll_offset;
+    let within = if scrolled <= 0.0 {
+        StaysWithin::new(distance_to_hold(constraints), constraints.edge_distance)
+    } else if float.comes_back {
+        StaysWithin::new(distance_to_hold(constraints), -float.effective)
     } else {
-        constraints.edge_distance
+        StaysWithin::new(float.effective - scrolled, 0.0)
     };
+    along(constraints, within)
+}
+
+/// As [`floating`], for a header that stays behind where the content is pulled past its start.
+pub(super) fn floating_from_the_start(
+    constraints: &SliverConstraints,
+    float: &FloatStep,
+) -> StaysWithin {
+    let scrolled = constraints.scroll_offset;
+    let to = if scrolled <= 0.0 {
+        constraints.edge_distance
+    } else if float.comes_back {
+        -float.effective
+    } else {
+        return floating(constraints, float);
+    };
+    if !stays_when_pulled(constraints) {
+        return floating(constraints, float);
+    }
+    let within = StaysWithin::new(f64::NEG_INFINITY, to);
+    let is_at_its_place = constraints.overlap >= 0.0 && float.effective == scrolled;
     along(
         constraints,
-        StaysWithin::new(distance_to_hold(constraints), to),
+        if is_at_its_place {
+            within.from_its_own_place()
+        } else {
+            within
+        },
     )
+}
+
+/// How far a sliver laid out under `constraints` moves along that is another picture over the stretch
+/// of the scroll from `from` to `to`. What is farther than a run goes in the time it states is no
+/// limit: told, it would be another geometry in each frame.
+pub(super) fn moves_outside(constraints: &SliverConstraints, from: f64, to: f64) -> MovesAlong {
+    let far = constraints.viewport_main_axis_extent * 4.0;
+    if from > far || to < -far {
+        MovesAlong::FREELY
+    } else {
+        MovesAlong::outside(from, to)
+    }
+}
+
+/// How far a header laid out under `constraints` moves along that shrinks by `shrinks` once its own
+/// place is scrolled past the edge.
+pub(super) fn moves_unless_shrinking(constraints: &SliverConstraints, shrinks: f64) -> MovesAlong {
+    let begins = constraints.edge_distance;
+    moves_outside(constraints, begins, begins + shrinks)
+}
+
+/// As [`moves_unless_shrinking`], for one that comes back as `float` says.
+pub(super) fn float_moves(
+    constraints: &SliverConstraints,
+    float: &FloatStep,
+    shrinks: f64,
+) -> MovesAlong {
+    let moves = moves_unless_shrinking(constraints, shrinks);
+    if constraints.scroll_offset <= 0.0 {
+        return moves;
+    }
+    let hidden = float.effective;
+    let moves = if float.comes_back || hidden < shrinks {
+        moves.and(moves_outside(constraints, -hidden, shrinks - hidden))
+    } else {
+        moves
+    };
+    if float.comes_back || constraints.overlap <= 0.0 && !constraints.starts_viewport {
+        moves
+    } else {
+        // Back at its place it is held there, below what is pinned or where the content is pulled from
+        // under it: a second stay, which one stretch does not tell.
+        moves.and(moves_outside(
+            constraints,
+            f64::NEG_INFINITY,
+            constraints.edge_distance,
+        ))
+    }
 }
 
 /// `within`, a stretch of the scroll of a sliver laid out under `constraints`, as one of its
@@ -94,15 +191,31 @@ mod tests {
     fn a_header_to_come_stays_below_the_pinned_ones_before_it() {
         let to_come = constraints(0.0, 0.0, 320.0).with_edge(80.0, 50.0);
         assert_eq!(pinned(&to_come), StaysWithin::new(30.0, f64::INFINITY));
-        assert_eq!(floating(&to_come, 0.0), StaysWithin::new(30.0, 80.0));
+        assert_eq!(
+            floating(&to_come, &FloatStep::at(0.0, false)),
+            StaysWithin::new(30.0, 80.0)
+        );
         let held = constraints(0.0, 20.0, 370.0).with_edge(30.0, 50.0);
-        assert_eq!(floating(&held, 0.0), StaysWithin::new(-20.0, 30.0));
+        assert_eq!(
+            floating(&held, &FloatStep::at(0.0, false)),
+            StaysWithin::new(-20.0, 30.0)
+        );
     }
 
     #[test]
     fn a_floating_header_stays_between_its_place_and_the_whole_of_it() {
-        let stays = floating(&constraints(500.0, 0.0, 400.0), 40.0);
-        assert_eq!(stays, StaysWithin::new(-500.0, -40.0));
+        let stays = |comes_back| {
+            floating(
+                &constraints(500.0, 0.0, 400.0),
+                &FloatStep::at(40.0, comes_back),
+            )
+        };
+        assert_eq!(stays(true), StaysWithin::new(-500.0, -40.0));
+        assert_eq!(
+            stays(false),
+            StaysWithin::new(-460.0, 0.0),
+            "as hidden as it is"
+        );
     }
 
     /// Red-check: take the stretch as it is.
@@ -119,14 +232,12 @@ mod tests {
             pinned(&constraints),
             StaysWithin::new(-90.0, f64::INFINITY).mirrored()
         );
-        constraints.preceding_scroll_extent = 0.0;
-        assert_eq!(pinned(&constraints), StaysWithin::ALWAYS);
     }
 
     #[test]
     fn the_first_header_stays_while_content_is_pulled_past_its_start() {
         let mut constraints = constraints(0.0, 0.0, 400.0);
-        constraints.preceding_scroll_extent = 0.0;
+        constraints.starts_viewport = true;
         assert_eq!(pinned(&constraints), StaysWithin::ALWAYS);
     }
 }

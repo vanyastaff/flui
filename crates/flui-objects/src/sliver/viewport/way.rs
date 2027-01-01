@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use flui_foundation::geometry::DevicePixelRatio;
 use flui_layer::{PathTrack, ScrollRange, ScrollTrack, TrackTime};
-use flui_rendering::constraints::SliverGeometry;
+use flui_rendering::constraints::{GrowthDirection, MovesAlong};
 
 /// How much farther than the one before it a frame lays rows out along a path, in logical pixels,
 /// where the content went on by `travel` since and goes by `pace` a frame along the path: half as much
@@ -68,8 +68,9 @@ pub(super) struct WayAhead {
     last: Option<LaidOut>,
     /// The ends of the content as the last pass left them, which a run reads before the next one.
     ends: ScrollRange,
-    /// Whether a sliver of the pass is [posed by the offset](SliverGeometry::posed_by_offset).
-    is_posed: bool,
+    /// How far every sliver of the pass moves along with the content, back and on in the direction the
+    /// offset grows.
+    moves: MovesAlong,
     track: Option<Arc<ScrollTrack>>,
 }
 
@@ -78,7 +79,7 @@ impl WayAhead {
         Self {
             last: None,
             ends: ScrollRange::UNKNOWN,
-            is_posed: false,
+            moves: MovesAlong::FREELY,
             track: None,
         }
     }
@@ -91,9 +92,9 @@ impl WayAhead {
         pixels: f64,
         cache: f64,
     ) -> CacheExtents {
-        // A frame alone moves content that is posed by the offset: it needs no rows ahead.
-        let is_posed = std::mem::take(&mut self.is_posed);
-        let Some(path) = path.filter(|_| !is_posed) else {
+        // A frame alone moves content that does not move along: it needs no rows ahead.
+        let moves = std::mem::replace(&mut self.moves, MovesAlong::FREELY);
+        let Some(path) = path.filter(|_| moves != MovesAlong::NOT) else {
             return CacheExtents {
                 before: cache,
                 after: cache,
@@ -128,9 +129,13 @@ impl WayAhead {
         }
     }
 
-    /// Takes note of a sliver the layout under way has laid out.
-    pub(super) fn meet(&mut self, sliver: &SliverGeometry) {
-        self.is_posed |= sliver.posed_by_offset;
+    /// Takes note of how far a sliver that the layout under way has laid out moves along, in the
+    /// direction it grows.
+    pub(super) fn meet(&mut self, sliver: MovesAlong, growth: GrowthDirection) {
+        self.moves = self.moves.and(match growth {
+            GrowthDirection::Forward => sliver,
+            GrowthDirection::Reverse => sliver.mirrored(),
+        });
     }
 
     /// Keeps what the layout that ended at `pixels` laid out, `laid_out` past the edges, and answers
@@ -144,7 +149,7 @@ impl WayAhead {
         ratio: DevicePixelRatio,
     ) -> Option<Arc<ScrollTrack>> {
         let before = std::mem::replace(&mut self.ends, range);
-        let Some(path) = path.filter(|_| !self.is_posed) else {
+        let Some(path) = path.filter(|_| !self.is_posed()) else {
             self.last = None;
             self.track = None;
             return None;
@@ -160,8 +165,8 @@ impl WayAhead {
             ends,
         });
         let rows = (
-            -reach_of(-rows.0, -range.min(), -ends.min()),
-            reach_of(rows.1, range.max(), ends.max()),
+            (-reach_of(-rows.0, -range.min(), -ends.min())).max(pixels - self.moves.back()),
+            reach_of(rows.1, range.max(), ends.max()).min(pixels + self.moves.on()),
         );
         self.track = Some(Arc::new(ScrollTrack::new(path, pixels, range, ratio, rows)));
         self.track.clone()
@@ -173,9 +178,9 @@ impl WayAhead {
         self.track = None;
     }
 
-    /// Whether the last pass met a sliver [posed by the offset](SliverGeometry::posed_by_offset).
-    pub(super) const fn is_posed(&self) -> bool {
-        self.is_posed
+    /// Whether the last pass met a sliver that [does not move along](MovesAlong::NOT).
+    pub(super) fn is_posed(&self) -> bool {
+        self.moves == MovesAlong::NOT
     }
 
     /// The track the content follows.
@@ -293,26 +298,28 @@ mod tests {
     /// Red-check: take no note of it.
     /// ```diff
     /// src/sliver/viewport/way.rs
-    /// -        self.is_posed |= sliver.posed_by_offset;
-    /// +        let _ = sliver;
+    /// -        self.moves = self.moves.and(match growth {
+    /// +        let _ = self.moves.and(match growth {
     /// ```
     #[test]
-    fn content_posed_by_the_offset_stands_until_a_frame() {
+    fn content_goes_no_farther_than_its_slivers_move_along() {
         let (mut way, cache) = (WayAhead::new(), 250.0);
         let (path, range) = (path(0, 400.0), ScrollRange::new(0.0, 5000.0));
-        let posed = SliverGeometry::new(5000.0, 400.0, 0.0).with_pose_by_offset(true);
-        for layout in 0..2 {
+        let mut track = |moves, growth| {
             let laid_out = way.begin(Some(&path), 1000.0, cache);
-            assert_eq!(laid_out.after == cache, layout == 1, "no rows ahead");
-            way.meet(&posed);
-            let track = way.commit(
-                Some(path.clone()),
-                1000.0,
-                laid_out,
-                range,
-                DevicePixelRatio::ONE,
-            );
-            assert!(track.is_none());
-        }
+            way.meet(moves, growth);
+            let path = Some(path.clone());
+            let track = way.commit(path, 1000.0, laid_out, range, DevicePixelRatio::ONE);
+            (laid_out.after, track.map(|track| track.extent().1))
+        };
+        let (on, back) = (GrowthDirection::Forward, GrowthDirection::Reverse);
+        let (_, far) = track(MovesAlong::FREELY, on);
+        assert!(far.is_some_and(|far| far > 250.0), "{far:?}");
+        let shrinks = MovesAlong::outside(40.0, 90.0);
+        assert_eq!(track(shrinks, on).1, Some(40.0));
+        assert_eq!(track(shrinks, back).1, far);
+        assert_eq!(track(shrinks.mirrored(), back).1, Some(40.0));
+        assert_eq!(track(MovesAlong::NOT, on).1, None);
+        assert_eq!(track(MovesAlong::NOT, on), (cache, None), "no rows ahead");
     }
 }

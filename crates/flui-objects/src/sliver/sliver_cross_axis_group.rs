@@ -130,7 +130,7 @@ impl RenderSliver for RenderSliverCrossAxisGroup {
             geometry.cache_extent = geometry.cache_extent.max(child.cache_extent);
             geometry.visible |= child.visible;
             geometry.has_visual_overflow |= child.has_visual_overflow;
-            geometry.posed_by_offset |= child.posed_by_offset;
+            geometry.moves_along = geometry.moves_along.and(child.moves_along);
         }
         let remaining_scroll = (geometry.scroll_extent - constraints.scroll_offset).max(0.0);
         // A track painting past the group's remaining scroll is pulled back

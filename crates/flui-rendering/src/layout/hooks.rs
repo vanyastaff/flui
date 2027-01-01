@@ -13,7 +13,7 @@ use super::{
     Children, Hit, Leaves, Pose, Presented, Render, RenderConfig, Room, Shown, SubtreeAnchor,
     Targets,
 };
-use crate::constraints::SliverConstraints;
+use crate::constraints::{MovesAlong, SliverConstraints};
 use crate::context::PaintContext;
 use crate::input_regions::InputRegionSink;
 use crate::traits::{PaintClip, PaintEffects, TextBaseline};
@@ -171,7 +171,7 @@ pub struct Hooks<T: Render> {
     pub(super) present: Option<Present<T>>,
     pub(super) transform: Option<TransformOf<T>>,
     pub(super) same_room: Option<fn(&T, Room, Room) -> bool>,
-    pub(super) posed_by_offset: Option<fn(&T, &SliverConstraints) -> bool>,
+    pub(super) moves_along: Option<fn(&T, &SliverConstraints) -> MovesAlong>,
     pub(super) fills_without_child: bool,
     pub(super) hit: Option<fn(&T) -> Hit>,
     pub(super) hit_shape: Option<fn(&Shown<'_, T>, Offset) -> bool>,
@@ -213,7 +213,7 @@ impl<T: Render> Hooks<T> {
         present: None,
         transform: None,
         same_room: None,
-        posed_by_offset: None,
+        moves_along: None,
         fills_without_child: false,
         hit: None,
         hit_shape: None,
@@ -562,14 +562,13 @@ impl<T: Render> Hooks<T> {
         self
     }
 
-    /// Whether the node shows its child at the scroll offset of these constraints otherwise than by
-    /// moving along with it, as a clip that stays at the edge of the viewport does
-    /// ([`SliverGeometry::posed_by_offset`](crate::constraints::SliverGeometry::posed_by_offset)). For a
-    /// sliver; a box has no scroll offset and is not asked. Without the hook, it is shown as its child
-    /// is.
+    /// How far a move of the content shows what the node itself does to its child right: a clip that
+    /// stays at the edge of the viewport does not move along once it is there
+    /// ([`SliverGeometry::moves_along`](crate::constraints::SliverGeometry::moves_along)). For a sliver; a
+    /// box has no scroll offset and is not asked. Without the hook it moves as its child does.
     #[must_use]
-    pub const fn posed_by_offset(mut self, hook: fn(&T, &SliverConstraints) -> bool) -> Self {
-        self.posed_by_offset = Some(hook);
+    pub const fn moves_along(mut self, hook: fn(&T, &SliverConstraints) -> MovesAlong) -> Self {
+        self.moves_along = Some(hook);
         self
     }
 
@@ -898,7 +897,7 @@ impl<T: Render> fmt::Debug for Hooks<T> {
             .field("present", &self.present.is_some())
             .field("transform", &self.transform.is_some())
             .field("same_room", &self.same_room.is_some())
-            .field("posed_by_offset", &self.posed_by_offset.is_some())
+            .field("moves_along", &self.moves_along.is_some())
             .field("fills_without_child", &self.fills_without_child)
             .field("hit", &self.hit.is_some())
             .field("hit_shape", &self.hit_shape.is_some())

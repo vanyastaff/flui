@@ -91,7 +91,7 @@ use flui_foundation::inspect::{Fields, Inspect, Unit};
 
 use flui_layer::StaysWithin;
 use flui_rendering::{
-    constraints::{SliverConstraints, SliverGeometry, child_paint_offset},
+    constraints::{MovesAlong, SliverConstraints, SliverGeometry, child_paint_offset},
     context::{PaintContext, SliverHitTestContext, SliverLayoutContext},
     parent_data::SliverPhysicalParentData,
     pipeline::LocalRenderInvalidationHandle,
@@ -198,8 +198,8 @@ struct PersistentHeaderCore {
     last_overlaps_content: bool,
     min_extent: f64,
     max_extent: f64,
-    /// Where the last layout has the header keep its place.
-    stays: StaysWithin,
+    /// Where the last layout has the header keep its place; `None` where it goes with the content.
+    stays: Option<StaysWithin>,
     /// Build-during-layout mailbox (ADR-0017), when an element is driving a
     /// delegate. `None` for a header with a static child — including every
     /// render-harness test, which is why publishing is not unconditional.
@@ -230,8 +230,31 @@ impl PersistentHeaderCore {
             last_overlaps_content: false,
             min_extent,
             max_extent,
-            stays: StaysWithin::ALWAYS,
+            stays: None,
             shrink_cell: None,
+        }
+    }
+
+    /// By how much a scroll makes the header shorter.
+    fn shrinks(&self) -> f64 {
+        self.max_extent - self.min_extent
+    }
+
+    /// How far the header moves along that grows where the content is pulled past its start.
+    fn moves_unless_stretching(&self, constraints: &SliverConstraints) -> MovesAlong {
+        if self.stretch_configuration.is_some() && constraints.starts_viewport {
+            kept_place::moves_outside(constraints, f64::NEG_INFINITY, constraints.edge_distance)
+        } else {
+            MovesAlong::FREELY
+        }
+    }
+
+    /// Paints the child where the last layout has it stay.
+    fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
+        match self.stays {
+            // It stands while the space around it scrolls (ADR-0622 §5).
+            Some(within) => ctx.paint_child_in_own_space(within),
+            None => ctx.paint_child(),
         }
     }
 
@@ -607,11 +630,13 @@ impl RenderSliver for RenderSliverScrollingPersistentHeader {
             child_position,
             child_extent,
         );
-        Ok(geometry)
+        self.core.stays = kept_place::scrolling(&constraints);
+        let moves = kept_place::moves_unless_shrinking(&constraints, self.core.shrinks());
+        Ok(geometry.with_moves_along(moves.and(self.core.moves_unless_stretching(&constraints))))
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
-        ctx.paint_child();
+        self.core.paint(ctx);
     }
 
     fn hit_test(&self, ctx: &mut SliverHitTestContext<'_, Single, Self::ParentData>) -> bool {
@@ -706,13 +731,13 @@ impl RenderSliver for RenderSliverPinnedPersistentHeader {
             .with_visual_overflow(true);
 
         position_persistent_header_child(ctx, &constraints, &geometry, 0.0, child_extent);
-        self.core.stays = kept_place::pinned(&constraints);
-        Ok(geometry)
+        self.core.stays = Some(kept_place::pinned(&constraints));
+        let moves = kept_place::moves_unless_shrinking(&constraints, self.core.shrinks());
+        Ok(geometry.with_moves_along(moves.and(self.core.moves_unless_stretching(&constraints))))
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
-        // It stands still while the space around it scrolls (ADR-0622 §5).
-        ctx.paint_child_in_own_space(self.core.stays);
+        self.core.paint(ctx);
     }
 
     fn hit_test(&self, ctx: &mut SliverHitTestContext<'_, Single, Self::ParentData>) -> bool {
@@ -738,6 +763,9 @@ pub trait FloatingHeaderMode: sealed::Sealed + 'static {
     /// The inspect kind.
     const DIAGNOSTIC_NAME: &'static str;
 
+    /// Whether it stays at the edge once it has shrunk.
+    const IS_PINNED: bool;
+
     /// Computes this variant's [`SliverGeometry`] and the child's main-axis
     /// position, given the already-computed `effective_scroll_offset` and
     /// post-layout `child_extent`.
@@ -747,9 +775,6 @@ pub trait FloatingHeaderMode: sealed::Sealed + 'static {
         effective_scroll_offset: f64,
         child_extent: f64,
     ) -> (SliverGeometry, f64);
-
-    /// Where this variant keeps its place while the content scrolls.
-    fn stays(constraints: &SliverConstraints, effective_scroll_offset: f64) -> StaysWithin;
 }
 
 /// A read-only view of the fields of [`PersistentHeaderCore`] the sealed
@@ -796,6 +821,7 @@ impl sealed::Sealed for FloatingPinnedMode {}
 
 impl FloatingHeaderMode for FloatingMode {
     const DIAGNOSTIC_NAME: &'static str = "RenderSliverFloatingPersistentHeader";
+    const IS_PINNED: bool = false;
 
     fn update_geometry(
         core: &PersistentHeaderCoreView<'_>,
@@ -834,14 +860,11 @@ impl FloatingHeaderMode for FloatingMode {
         };
         (geometry, child_position)
     }
-
-    fn stays(constraints: &SliverConstraints, effective_scroll_offset: f64) -> StaysWithin {
-        kept_place::floating(constraints, effective_scroll_offset)
-    }
 }
 
 impl FloatingHeaderMode for FloatingPinnedMode {
     const DIAGNOSTIC_NAME: &'static str = "RenderSliverFloatingPinnedPersistentHeader";
+    const IS_PINNED: bool = true;
 
     fn update_geometry(
         core: &PersistentHeaderCoreView<'_>,
@@ -873,10 +896,6 @@ impl FloatingHeaderMode for FloatingPinnedMode {
             })
             .with_visual_overflow(true);
         (geometry, 0.0)
-    }
-
-    fn stays(constraints: &SliverConstraints, _effective_scroll_offset: f64) -> StaysWithin {
-        kept_place::pinned(constraints)
     }
 }
 
@@ -1083,7 +1102,12 @@ impl<M: FloatingHeaderMode> RenderSliver for RenderSliverFloatingExtentHeader<M>
             child_extent,
         );
         self.floating.commit(step);
-        self.core.stays = M::stays(&constraints, effective_scroll_offset);
+        self.core.stays = Some(if M::IS_PINNED {
+            kept_place::pinned(&constraints)
+        } else {
+            kept_place::floating_from_the_start(&constraints, &step)
+        });
+        let moves = kept_place::float_moves(&constraints, &step, self.core.shrinks());
         if let Some(direction) = self.floating.take_owed_settle() {
             self.maybe_start_snap_animation(direction);
         }
@@ -1095,12 +1119,11 @@ impl<M: FloatingHeaderMode> RenderSliver for RenderSliverFloatingExtentHeader<M>
             child_position,
             child_extent,
         );
-        Ok(geometry)
+        Ok(geometry.with_moves_along(moves.and(self.core.moves_unless_stretching(&constraints))))
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
-        // It stands or slides while the space around it scrolls (ADR-0622 §5).
-        ctx.paint_child_in_own_space(self.core.stays);
+        self.core.paint(ctx);
     }
 
     fn hit_test(&self, ctx: &mut SliverHitTestContext<'_, Single, Self::ParentData>) -> bool {

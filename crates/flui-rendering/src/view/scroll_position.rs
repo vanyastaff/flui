@@ -820,7 +820,7 @@ impl ScrollPosition {
 
     /// Whether the viewport moves its content along a path stated with the offset
     /// ([`ScrollOffsetWriter::set_pixels_along`]), as far as its last layout tells. One that holds a
-    /// sliver [posed by the offset](crate::constraints::SliverGeometry::posed_by_offset) waits for the
+    /// sliver that [does not move along](crate::constraints::MovesAlong::NOT) waits for the
     /// frame of each, and whoever moves it need not tell where it goes.
     #[must_use]
     pub fn takes_paths(&self) -> bool {

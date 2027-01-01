@@ -40,11 +40,12 @@ use flui_painting::paint::Clip;
 use flui_painting::styling::BorderRadius;
 use flui_rendering::{
     RenderUpdateImpact,
-    constraints::{AxisDirection, SliverConstraints, SliverGeometry},
+    constraints::{AxisDirection, MovesAlong, SliverConstraints, SliverGeometry},
     layout::{Hooks, Kept, Render, RenderConfig, Shown, Through},
     traits::PaintClip,
 };
 
+use super::kept_place;
 use super::max_paint_rect::MaxPaintRect;
 use crate::shown::seen_otherwise;
 
@@ -355,10 +356,15 @@ impl<S: SliverClipGeometry> Render for RenderSliverClip<S> {
         .visits(|shown, _| shown.node.clip_behavior == Clip::None || shape(shown).is_some())
         // Its edge stays at the one of the viewport, or at a header over it, while the content moves
         // on: rows that come back in from there are past it.
-        .posed_by_offset(|clip, constraints| {
-            clip.clip_behavior != Clip::None
-                && clip.overlap_behavior != ClipOverlapBehavior::None
-                && (constraints.scroll_offset > 0.0 || constraints.overlap > 0.0)
+        .moves_along(|clip, constraints| {
+            if clip.clip_behavior == Clip::None
+                || clip.overlap_behavior == ClipOverlapBehavior::None
+            {
+                MovesAlong::FREELY
+            } else {
+                let begins = kept_place::distance_to_hold(constraints);
+                kept_place::moves_outside(constraints, begins, f64::INFINITY)
+            }
         })
         .inspect(|shown, out| {
             out.field("clip", &shape(shown).map(|shape| shape.bounds()));

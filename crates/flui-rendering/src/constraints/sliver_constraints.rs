@@ -88,6 +88,10 @@ pub struct SliverConstraints {
 
     /// How much of the leading edge the pinned slivers before this one hold once they are there.
     pub preceding_obstruction: f64,
+
+    /// Whether nothing precedes the sliver in its viewport, before a `center` either, so that content
+    /// pulled past its start reaches it as a negative [`overlap`](Self::overlap).
+    pub starts_viewport: bool,
 }
 
 // ============================================================================
@@ -114,6 +118,7 @@ impl Hash for SliverConstraints {
         canonical_bits_f64(self.cache_origin).hash(state);
         canonical_bits_f64(self.edge_distance).hash(state);
         canonical_bits_f64(self.preceding_obstruction).hash(state);
+        self.starts_viewport.hash(state);
     }
 }
 
@@ -140,6 +145,7 @@ impl PartialEq for SliverConstraints {
             && same(self.cache_origin, other.cache_origin)
             && same(self.edge_distance, other.edge_distance)
             && same(self.preceding_obstruction, other.preceding_obstruction)
+            && self.starts_viewport == other.starts_viewport
     }
 }
 
@@ -191,6 +197,7 @@ impl SliverConstraints {
                 viewport_main_axis_extent - remaining_paint_extent
             },
             preceding_obstruction: 0.0,
+            starts_viewport: false,
         }
     }
 
@@ -223,6 +230,7 @@ impl SliverConstraints {
             cache_origin: round_to_hundredths_runtime(self.cache_origin),
             edge_distance: round_to_hundredths_runtime(self.edge_distance),
             preceding_obstruction: round_to_hundredths_runtime(self.preceding_obstruction),
+            starts_viewport: self.starts_viewport,
         }
     }
 
@@ -464,6 +472,7 @@ impl Default for SliverConstraints {
             cache_origin: 0.0,
             edge_distance: 0.0,
             preceding_obstruction: 0.0,
+            starts_viewport: false,
         }
     }
 }

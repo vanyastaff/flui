@@ -22,7 +22,7 @@ use flui_rendering::{
     constraints::{
         AxisDirection,
         AxisDirection::{BottomToTop, LeftToRight, RightToLeft, TopToBottom},
-        GrowthDirection, SliverConstraints, SliverGeometry,
+        GrowthDirection, MovesAlong, SliverConstraints, SliverGeometry,
     },
     context::{BoxHitTestContext, BoxLayoutContext, PaintContext},
     parent_data::BoxParentData,
@@ -54,6 +54,8 @@ pub(super) const fn default_cross_axis_direction(axis_direction: AxisDirection) 
 /// [`ViewportCore::layout_child_sequence`].
 #[derive(Debug, Clone, Copy)]
 pub(super) struct LayoutChildSequenceParams {
+    /// Whether no sliver precedes the first of these in the viewport.
+    pub(super) starts_viewport: bool,
     pub(super) scroll_offset: f64,
     pub(super) overlap: f64,
     pub(super) layout_offset: f64,
@@ -449,6 +451,7 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
         params: LayoutChildSequenceParams,
     ) -> RenderResult<f64> {
         let LayoutChildSequenceParams {
+            starts_viewport,
             mut scroll_offset,
             overlap,
             mut layout_offset,
@@ -504,7 +507,8 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
             } else {
                 f64::INFINITY
             };
-            let constraints = constraints.with_edge(edge_distance, preceding_obstruction);
+            let mut constraints = constraints.with_edge(edge_distance, preceding_obstruction);
+            constraints.starts_viewport = starts_viewport && preceding_scroll_extent == 0.0;
 
             let geometry = if let Some(geometry) = settled_geometry(ctx, index, constraints) {
                 geometry
@@ -542,9 +546,18 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
 
             max_paint_offset =
                 max_paint_offset.max(effective_layout_offset + geometry.paint_extent);
+            // A floating header over what is pinned takes that along as it leaves, at a pace of its own.
+            let is_under_a_float = sliver_scroll_offset > 0.0
+                && constraints.overlap > preceding_obstruction + 0.5
+                && geometry.max_scroll_obstruction_extent > 0.0;
+            let pushed = if is_under_a_float {
+                MovesAlong::outside(0.0, f64::INFINITY)
+            } else {
+                MovesAlong::FREELY
+            };
             scroll_offset -= geometry.scroll_extent;
             preceding_scroll_extent += geometry.scroll_extent;
-            preceding_obstruction += geometry.max_scroll_obstruction_extent;
+            preceding_obstruction += geometry.pinned_extent;
             layout_offset += geometry.layout_extent;
 
             if geometry.cache_extent != 0.0 {
@@ -553,7 +566,8 @@ impl<O: ViewportOffset + 'static, L: PassRecord> ViewportCore<O, L> {
             }
 
             self.layout.record_child(growth_direction, &geometry);
-            self.way.meet(&geometry);
+            self.way
+                .meet(geometry.moves_along.and(pushed), growth_direction);
         }
 
         Ok(0.0)

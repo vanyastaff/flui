@@ -884,9 +884,10 @@ impl<T: Render<Children: InSliver>> RenderObject<SliverProtocol> for Mounted<T> 
         if self.is_offstage() {
             return Ok(SliverGeometry::ZERO);
         }
-        geometry.posed_by_offset |= T::HOOKS
-            .posed_by_offset
-            .is_some_and(|hook| hook(self.configuration(), &constraints));
+        if let Some(hook) = T::HOOKS.moves_along {
+            geometry.moves_along =
+                (geometry.moves_along).and(hook(self.configuration(), &constraints));
+        }
         // The walk refuses a geometry that does not hold together, and the node then has no layout.
         if T::Children::KEEPS_LAYOUT && geometry.validation_error().is_none() {
             self.end_sliver_layout(SliverLaid {
