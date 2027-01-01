@@ -24,18 +24,18 @@
 use std::path::{Path, PathBuf};
 
 use crate::app_id::executable_class;
-use crate::build::app_icon::ScaledSide;
+use crate::build::app_icon::IconSide;
 use crate::build::platform::AppBundle;
 use crate::build::xml::xml_escape;
 use crate::declarations::Declarations;
 
 /// The icon a launcher shows, among the sizes staged.
-pub(crate) const LAUNCHER_ICON: ScaledSide = ScaledSide::Px256;
+pub(crate) const LAUNCHER_ICON: IconSide = IconSide::new(256);
 
 /// Where the icon theme keeps the application `id`'s icon of `side` pixels
 /// under `prefix`.
-pub(crate) fn icon_path(prefix: &Path, id: &str, side: ScaledSide) -> PathBuf {
-    let side = side as u32;
+pub(crate) fn icon_path(prefix: &Path, id: &str, side: IconSide) -> PathBuf {
+    let side = side.pixels();
     prefix
         .join("share")
         .join("icons")
@@ -77,7 +77,7 @@ pub(crate) fn stage(
         written.push(package_path);
     }
     if let Some(icon) = &bundle.icon {
-        for side in [ScaledSide::Px128, ScaledSide::Px256, ScaledSide::Px512] {
+        for side in [IconSide::new(128), IconSide::new(256), IconSide::new(512)] {
             let path = icon_path(output_dir, &class, side);
             if let Some(directory) = path.parent() {
                 std::fs::create_dir_all(directory)?;

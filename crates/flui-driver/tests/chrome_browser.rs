@@ -568,3 +568,151 @@ fn a_started_chrome_listens_on_nothing_and_leaves_nothing() {
         (!goes_on).then_some(())
     });
 }
+
+/// The page `flui build web` writes, over a module that stands in for the
+/// application's: it shows itself loading until the first frame, and what it
+/// says when the application cannot start names the cause, unless a script of
+/// the page takes that over.
+#[test]
+fn a_page_loads_until_its_first_frame_and_says_why_it_cannot_start() {
+    const EMPTY: &[u8] = b"\0asm\x01\0\0\0";
+    const LOADS: &str = "This page did not load.";
+    const BROWSER: &str = "This browser cannot show this page.";
+    const CRASH: &str = "This page stopped while it was starting.";
+    let runs = |body: &str| Some(format!("export default async () => {{ {body} }};"));
+    let draws = "dispatchEvent(new Event('flui-first-frame'));";
+    let traps = "throw new WebAssembly.RuntimeError('trap');";
+    // The module; the application it starts; what the page's own script does; whether the page shows
+    // itself loading, and what it says.
+    let cases = [
+        (runs(""), Some(EMPTY), "", true, ""),
+        (runs(draws), Some(EMPTY), "", false, ""),
+        (None, Some(EMPTY), "", false, LOADS),
+        (runs(""), None, "", false, LOADS),
+        (runs(""), Some(b"no module".as_slice()), "", false, BROWSER),
+        (runs(traps), Some(EMPTY), "", false, CRASH),
+        (
+            runs("throw 'what main answered';"),
+            Some(EMPTY),
+            "",
+            false,
+            CRASH,
+        ),
+        // An import the application calls fails as JavaScript does.
+        (
+            runs("localStorage.none.such;"),
+            Some(EMPTY),
+            "",
+            false,
+            CRASH,
+        ),
+        // The first frame is drawn after `main` has returned.
+        (
+            runs(&format!("requestAnimationFrame(() => {{ {traps} }});")),
+            Some(EMPTY),
+            "",
+            false,
+            CRASH,
+        ),
+        (
+            runs(&format!("Promise.resolve().then(() => {{ {traps} }});")),
+            Some(EMPTY),
+            "",
+            false,
+            CRASH,
+        ),
+        // A stack that overflows is no `RuntimeError`.
+        (
+            runs("requestAnimationFrame(function deeper() { deeper(); });"),
+            Some(EMPTY),
+            "",
+            false,
+            CRASH,
+        ),
+        // Another script of the page fails on its own account.
+        (
+            runs(""),
+            Some(EMPTY),
+            "setTimeout(() => missing(), 50);",
+            true,
+            "",
+        ),
+        // The application went on past an error nobody caught.
+        (
+            runs(&format!(
+                "requestAnimationFrame(() => {{ setTimeout(() => {{ {draws} }}, 50); missing(); }});"
+            )),
+            Some(EMPTY),
+            "",
+            false,
+            "",
+        ),
+        // A frame after the first is the application's own affair.
+        (
+            runs(&format!(
+                "{draws} requestAnimationFrame(() => {{ {traps} }});"
+            )),
+            Some(EMPTY),
+            "",
+            false,
+            "",
+        ),
+        (
+            None,
+            Some(EMPTY),
+            "addEventListener('flui-start-failed', (event) => event.preventDefault());",
+            false,
+            "",
+        ),
+    ];
+    for (module, application, script, loading, says) in cases {
+        let site = tempfile::tempdir().expect("a temporary directory");
+        std::fs::create_dir(site.path().join("pkg")).expect("the bundle");
+        let write = |name: &str, text: &str| {
+            std::fs::write(site.path().join(name), text).expect("a file of the page");
+        };
+        write(
+            "index.html",
+            "<!doctype html><head><link rel=\"stylesheet\" href=\"pkg/flui.css\"></head><body>\
+             <script src=\"own.js\"></script><script type=\"module\" src=\"pkg/flui.js\"></script></body>",
+        );
+        write("own.js", script);
+        write(
+            "pkg/flui.js",
+            include_str!("../../flui-cli/templates/web/flui.js"),
+        );
+        write(
+            "pkg/flui.css",
+            include_str!("../../flui-cli/templates/web/flui.css"),
+        );
+        if let Some(application) = application {
+            std::fs::write(site.path().join("pkg/app_bg.wasm"), application)
+                .expect("the application");
+        }
+        if let Some(module) = &module {
+            write("pkg/app.js", module);
+        }
+        let page = match ChromePage::open(site.path(), (400, 800)) {
+            Ok(page) => page,
+            Err(error) if error.is_cannot_verify() => {
+                return not_run(Capability::Chrome, "page-start", error.to_string());
+            }
+            Err(error) => panic!("the page did not open: {error}"),
+        };
+        // The module settles in tasks after the page's load.
+        let shown = page
+            .call(
+                "async () => {
+                    await new Promise((done) => setTimeout(done, 200));
+                    const failed = document.querySelector('.flui-failed[role=alert]');
+                    return [
+                        document.querySelector('.flui-loading[role=progressbar]') !== null,
+                        failed?.querySelector('p').textContent ?? '',
+                        failed === null || failed.querySelector('button') !== null,
+                    ];
+                }",
+            )
+            .expect("the page tells what it shows");
+        assert_eq!(shown, json!([loading, says, true]), "{module:?} {script}");
+    }
+}

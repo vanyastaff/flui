@@ -30,8 +30,8 @@ const ANDROID_PROGUARD_RULES: &str =
 const IOS_README: &str = include_str!("../../templates/platforms/ios/README.md");
 const IOS_GITIGNORE: &str = include_str!("../../templates/platforms/ios/.gitignore");
 
-// Web: the page is written by every build and the manifest is rendered by
-// `build::web_page`, the renderer a build uses for a project that keeps none.
+// Web: the page and the manifest are written by every build, from `flui.toml`.
+const WEB_GITIGNORE: &str = include_str!("../../templates/platforms/web/.gitignore");
 
 // Desktop
 const WINDOWS_GITIGNORE: &str = include_str!("../../templates/platforms/windows/.gitignore");
@@ -87,6 +87,10 @@ fn platform_templates(platform: &str) -> &'static [TemplateFile] {
                 content: IOS_GITIGNORE,
             },
         ],
+        "web" => &[TemplateFile {
+            rel_path: ".gitignore",
+            content: WEB_GITIGNORE,
+        }],
         "windows" => &[TemplateFile {
             rel_path: ".gitignore",
             content: WINDOWS_GITIGNORE,
@@ -186,21 +190,13 @@ pub(crate) fn scaffold_platform_plan(
                             params.package,
                         ),
                         names_languages: false,
+                        has_icon: false,
                         orientation: None,
                     },
                     &crate::declarations::Declarations::default(),
                 ),
             },
         );
-    }
-    if platform_lower == "web" {
-        files.push(ScaffoldFile {
-            rel_path: std::path::PathBuf::from(crate::build::web_page::MANIFEST),
-            contents: crate::build::web_page::manifest(
-                params.app,
-                &crate::build::web_page::WebPage::default(),
-            ),
-        });
     }
     Ok(files)
 }

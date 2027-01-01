@@ -116,6 +116,27 @@ impl BuildTools {
     }
 }
 
+/// The resource files `aapt2` linked into `linked`, each by its path there
+/// (`res/mipmap-mdpi-v4/icon.png`), in one order whatever the file system's.
+/// What a `values` file states is in the resource table alone.
+fn linked_resources(linked: &Path) -> BuildResult<Vec<String>> {
+    let mut resources = Vec::new();
+    let directories = match std::fs::read_dir(linked.join("res")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(resources),
+        directories => directories?,
+    };
+    for directory in directories {
+        let directory = directory?;
+        for file in std::fs::read_dir(directory.path())? {
+            let names = [directory.file_name(), file?.file_name()];
+            let [directory, file] = names.each_ref().map(|name| name.to_string_lossy());
+            resources.push(format!("res/{directory}/{file}"));
+        }
+    }
+    resources.sort_unstable();
+    Ok(resources)
+}
+
 /// Write the unsigned bundle of `spec` at `output`, its manifest and resource
 /// table read from the directory `aapt2` linked them into.
 fn write_bundle(linked: &Path, spec: &PackageSpec<'_>, output: &Path) -> BuildResult<()> {
@@ -129,12 +150,8 @@ fn write_bundle(linked: &Path, spec: &PackageSpec<'_>, output: &Path) -> BuildRe
         &format!("{MODULE}/resources.pb"),
         &linked.join("resources.pb"),
     )?;
-    if let Some(locales) = spec.locales.and_then(Path::file_name) {
-        let entry = Path::new("res/xml").join(locales);
-        bundle.file(
-            &format!("{MODULE}/res/xml/{}", locales.display()),
-            &linked.join(entry),
-        )?;
+    for resource in linked_resources(linked)? {
+        bundle.file(&format!("{MODULE}/{resource}"), &linked.join(&resource))?;
     }
     bundle.message(
         &format!("{MODULE}/native.pb"),
@@ -387,7 +404,7 @@ mod tests {
         native_libs: Vec<(String, PathBuf)>,
         dex: Vec<PathBuf>,
         assets: Vec<PackagedAsset>,
-        locales: PathBuf,
+        resources: Vec<PathBuf>,
         manifest: PathBuf,
         signing: SigningKey,
     }
@@ -412,7 +429,7 @@ mod tests {
                     key: "assets/data/hello.txt".to_owned(),
                     source: file("hello.txt", "hello"),
                 }],
-                locales: file("flui_locales.xml", "languages"),
+                resources: vec![file("flui_locales.xml", "languages")],
                 manifest: file(
                     "AndroidManifest.xml",
                     include_str!("../../templates/android/AndroidManifest.xml"),
@@ -435,8 +452,7 @@ mod tests {
                 version_name: "1.2.3",
                 signing: &self.signing,
                 assets: &self.assets,
-                locales: Some(&self.locales),
-                theme: &[],
+                resources: &self.resources,
             }
         }
     }
@@ -454,6 +470,9 @@ mod tests {
         std::fs::write(linked.join("resources.pb"), "proto table").expect("table");
         std::fs::create_dir_all(linked.join("res/xml")).expect("resources");
         std::fs::write(linked.join("res/xml/flui_locales.xml"), "proto locales").expect("locales");
+        let pictures = linked.join("res/mipmap-mdpi-v4");
+        std::fs::create_dir_all(&pictures).expect("resources");
+        std::fs::write(pictures.join("flui_icon_picture.png"), "a picture").expect("picture");
         let bundle = dir.path().join("notes.aab");
         write_bundle(&linked, &parts.spec(), &bundle).expect("written");
 
@@ -474,6 +493,7 @@ mod tests {
                 ("BundleConfig.pb".to_owned(), bundle_config().0),
                 text("base/manifest/AndroidManifest.xml", "proto manifest"),
                 text("base/resources.pb", "proto table"),
+                text("base/res/mipmap-mdpi-v4/flui_icon_picture.png", "a picture"),
                 text("base/res/xml/flui_locales.xml", "proto locales"),
                 (
                     "base/native.pb".to_owned(),

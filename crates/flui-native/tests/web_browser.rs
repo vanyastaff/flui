@@ -99,6 +99,8 @@ export function pageCanvas() {
     document.body.prepend(element);
 }
 export function touchAction() { return getComputedStyle(canvas()).touchAction; }
+// The browser's own ring around the canvas while the keyboard moves the focus.
+export function canvasOutline() { return getComputedStyle(canvas()).outlineStyle; }
 export function canvasOrigin() {
     const rect = canvas().getBoundingClientRect();
     return [rect.left, rect.top];
@@ -426,6 +428,8 @@ extern "C" {
     fn hold_next_frame(millis: f64);
     #[wasm_bindgen(js_name = pageCanvas)]
     fn page_canvas();
+    #[wasm_bindgen(js_name = canvasOutline)]
+    fn canvas_outline() -> String;
     #[wasm_bindgen(js_name = touchAction)]
     fn touch_action() -> String;
     #[wasm_bindgen(js_name = canvasOrigin)]
@@ -788,6 +792,22 @@ fn the_browser_leaves_every_touch_on_the_canvas_to_the_application() {
             .open_window(WindowOptions::default(), RecordingWindowHandler::new())
             .expect("the page's canvas opens");
         assert_eq!(touch_action(), "none", "the canvas {canvas}");
+        window.close_now();
+    }
+}
+
+/// A page or a browser that rings what has the keyboard's focus rings no
+/// canvas: the focus is on a widget inside it.
+#[wasm_bindgen_test]
+fn the_canvas_has_no_focus_ring_of_its_own() {
+    for place in [fresh_canvas as fn(), page_canvas] {
+        place();
+        let platform = WebPlatform::try_new().expect("a browser platform");
+        let window = platform
+            .open_window(WindowOptions::default(), RecordingWindowHandler::new())
+            .expect("the page's canvas opens");
+        focus_canvas();
+        assert_eq!(canvas_outline(), "none");
         window.close_now();
     }
 }

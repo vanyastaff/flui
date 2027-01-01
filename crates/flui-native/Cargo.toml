@@ -404,6 +404,9 @@ web-sys = { version = "0.3", features = [
     # Events
     "Event",
     "EventTarget",
+    # What the page hears of the start (`page_start`)
+    "CustomEvent",
+    "CustomEventInit",
     "AddEventListenerOptions",
     "PopStateEvent",
     "PointerEvent",

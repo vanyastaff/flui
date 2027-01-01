@@ -71,10 +71,12 @@ pub(crate) mod app_version;
 
 mod gradle_project;
 
+mod android_icon;
 /// The resource that lists an Android application's languages.
 pub(crate) mod android_locales;
 /// The generated `AndroidManifest.xml`
 pub(crate) mod android_manifest;
+mod android_resources;
 mod android_theme;
 
 pub(crate) mod platform;
