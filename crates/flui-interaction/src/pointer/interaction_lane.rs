@@ -3152,27 +3152,6 @@ impl InteractionDispatchHandle {
         Ok(())
     }
 
-    /// Resolve and invoke a hit path's pointer targets and mouse-hover
-    /// regions together, leaf-first, in a single per-entry pass — so a
-    /// `Listener` and a nested `MouseRegion` on the same path fire in
-    /// hit-test order relative to EACH OTHER (one per-entry loop over the
-    /// leaf-first path) instead of two independent full passes over it.
-    ///
-    /// Used only by the coalesced ephemeral hover-move dispatch
-    /// (`GestureBinding::flush_pending_moves_kernel`'s `PendingMove::Hover`
-    /// arm). A hover move never has a cached Down route, so unlike
-    /// [`resolve_pointer_route`](Self::resolve_pointer_route)/
-    /// [`invoke_pointer_route`](Self::invoke_pointer_route) (shared by Down,
-    /// cached contact moves, Up, and Cancel), nothing here is stored in
-    /// `lane.routes` for later reuse or release — resolution and invocation
-    /// both happen in this one call, and every OTHER event kind keeps
-    /// dispatching exactly as before.
-    ///
-    /// Every pointer-target entry is resolved upfront, before any callback
-    /// runs — matching the batched route's re-entrancy guarantee: a callback
-    /// that unregisters a LATER entry's target mid-walk does not suppress
-    /// that later entry, because its handler cell was already captured. A
-    /// foreign-lane pointer target aborts the whole dispatch (matching
     /// Dispatch an ephemeral pointer event directly along `path` without
     /// inserting or removing a `ResolvedHitRoute` in `lane.routes`.
     pub(super) fn dispatch_ephemeral_pointer(
@@ -3230,38 +3209,39 @@ impl InteractionDispatchHandle {
         let mut first_panic = FirstPanic::new();
         let mut local_event = LocalEvent::default();
         for (cell, transform, latch) in resolved {
-            let heard = match &transform {
-                LocalEventTransform::Local(local) => local_event.localize(event, local),
-                LocalEventTransform::Global | LocalEventTransform::NonInvertible => None,
-            };
             if !latch.is_closed()
                 && cell.hears(event)
                 && !matches!(transform, LocalEventTransform::NonInvertible)
-                && (!matches!(transform, LocalEventTransform::Local(_)) || heard.is_some())
             {
-                let handler = cell.snapshot();
-                let dispatch = match heard {
-                    Some(local) => {
-                        let dispatch = PointerDispatch::new(local, event);
-                        match &transform {
-                            LocalEventTransform::Local(matrix) => {
-                                dispatch.with_root_to_local(matrix)
-                            }
-                            _ => dispatch,
-                        }
-                    }
-                    None => PointerDispatch::at_root(event),
+                let heard = match &transform {
+                    LocalEventTransform::Local(local) => local_event.localize(event, local),
+                    LocalEventTransform::Global | LocalEventTransform::NonInvertible => None,
                 };
-                let delivered = caught(|| {
-                    handler.deliver(dispatch);
-                });
-                keep_first(&mut first_panic, delivered, "pointer target (ephemeral)");
-                let snapshot_cleanup = caught(|| drop(handler));
-                keep_first(
-                    &mut first_panic,
-                    snapshot_cleanup,
-                    "pointer target snapshot cleanup (ephemeral)",
-                );
+                if !matches!(transform, LocalEventTransform::Local(_)) || heard.is_some() {
+                    let handler = cell.snapshot();
+                    let dispatch = match heard {
+                        Some(local) => {
+                            let dispatch = PointerDispatch::new(local, event);
+                            match &transform {
+                                LocalEventTransform::Local(matrix) => {
+                                    dispatch.with_root_to_local(matrix)
+                                }
+                                _ => dispatch,
+                            }
+                        }
+                        None => PointerDispatch::at_root(event),
+                    };
+                    let delivered = caught(|| {
+                        handler.deliver(dispatch);
+                    });
+                    keep_first(&mut first_panic, delivered, "pointer target (ephemeral)");
+                    let snapshot_cleanup = caught(|| drop(handler));
+                    keep_first(
+                        &mut first_panic,
+                        snapshot_cleanup,
+                        "pointer target snapshot cleanup (ephemeral)",
+                    );
+                }
             }
             let cell_cleanup = caught(|| drop(cell));
             keep_first(
@@ -3273,6 +3253,27 @@ impl InteractionDispatchHandle {
         first_panic
     }
 
+    /// Resolve and invoke a hit path's pointer targets and mouse-hover
+    /// regions together, leaf-first, in a single per-entry pass — so a
+    /// `Listener` and a nested `MouseRegion` on the same path fire in
+    /// hit-test order relative to EACH OTHER (one per-entry loop over the
+    /// leaf-first path) instead of two independent full passes over it.
+    ///
+    /// Used only by the coalesced ephemeral hover-move dispatch
+    /// (`GestureBinding::flush_pending_moves_kernel`'s `PendingMove::Hover`
+    /// arm). A hover move never has a cached Down route, so unlike
+    /// [`resolve_pointer_route`](Self::resolve_pointer_route)/
+    /// [`invoke_pointer_route`](Self::invoke_pointer_route) (shared by Down,
+    /// cached contact moves, Up, and Cancel), nothing here is stored in
+    /// `lane.routes` for later reuse or release — resolution and invocation
+    /// both happen in this one call, and every OTHER event kind keeps
+    /// dispatching exactly as before.
+    ///
+    /// Every pointer-target entry is resolved upfront, before any callback
+    /// runs — matching the batched route's re-entrancy guarantee: a callback
+    /// that unregisters a LATER entry's target mid-walk does not suppress
+    /// that later entry, because its handler cell was already captured. A
+    /// foreign-lane pointer target aborts the whole dispatch (matching
     /// `resolve_pointer_route`'s `?`-propagated validation); a foreign-lane
     /// or since-unregistered mouse-hover target is skipped and traced
     /// per-entry instead (matching [`resolve_mouse_region`](Self::resolve_mouse_region)'s

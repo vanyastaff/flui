@@ -587,7 +587,7 @@ impl DragGestureRecognizer {
                 primary_delta: self.primary_delta(delta),
                 kind: snapshot.kind,
             });
-            let needs_slop = active && !self.started.get() && !state.past_slop;
+            let needs_slop = !self.started.get() && !state.past_slop;
             let crossed = needs_slop
                 && snapshot
                     .measured_travel(dispatch)
