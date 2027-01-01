@@ -181,3 +181,17 @@ fn a_paragraph_teaches_its_style() {
     assert!(page.check("And the third one of them, which its style sets on two lines."));
     assert!(page.check("Short"));
 }
+
+/// A size whose line box Parley rounds stands each line, however far down, where Parley has it.
+#[test]
+fn the_lines_of_any_size_stand_where_parleys_do() {
+    for step in 0_u16..40 {
+        let size = 9.0 + 0.37 * f64::from(step);
+        let mut page = Page::new(roboto().with_font_size(size), |spec| spec.max_width(150.0));
+        page.teach(["Name", "Known"]);
+        assert!(
+            page.check("A text that takes a few lines of its box"),
+            "{size}"
+        );
+    }
+}
