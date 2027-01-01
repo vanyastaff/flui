@@ -449,13 +449,6 @@ pub(crate) fn a_boundary_a_cull_holds_lands_whole() {
 
 /// The rows of a list under the clip of its viewport, each a boundary: the list is not held, since the
 /// clip cuts it, a row the clip leaves whole is, and the row it cuts is not.
-///
-/// Red-check: hold a boundary by what a clip left of it.
-/// ```diff
-/// src/scene/cull.rs
-/// -    let held = reach == drawn && self.any_rect(|rect| contains(rect, reach));
-/// +    let held = self.any_rect(|rect| contains(rect, reach));
-/// ```
 pub(crate) fn a_clip_that_cuts_a_list_keeps_it_from_being_held() {
     let mut owner = SceneOwner::new();
     let mut writer = owner.writer();
