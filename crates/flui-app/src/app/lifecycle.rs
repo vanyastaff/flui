@@ -1781,6 +1781,8 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+    use crate::hold::hold_for;
+    use flui_foundation::testing::eventually;
     use flui_runtime::execution::{
         ComputeJob, DeterministicExecutors, HostComputePool, HostExecutors,
     };
@@ -2009,19 +2011,16 @@ mod tests {
                 retire: Some(Box::new(|| panic!("outgoing input retirement"))),
             })
             .expect("first input");
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             worker
                 .submit(RetiredOutput {
                     value: 2,
                     retire: None,
                 })
                 .expect("replacement");
-        }))
+        })
         .expect_err("outgoing retirement propagates");
-        assert_eq!(
-            failure.downcast_ref::<&str>(),
-            Some(&"outgoing input retirement")
-        );
+        assert_eq!(failure.text(), Some("outgoing input retirement"));
         deterministic.run_until_idle();
         assert_eq!(worker.try_latest().map(|(_, value)| value), Some(2));
         let generation = worker
@@ -2499,7 +2498,7 @@ mod tests {
 
     impl Drop for SetOnDrop {
         fn drop(&mut self) {
-            std::thread::sleep(WIND_DOWN);
+            hold_for(WIND_DOWN);
             self.0.store(true, Ordering::SeqCst);
         }
     }
@@ -2545,10 +2544,10 @@ mod tests {
     /// spawner refuses from then on.
     fn shutdown_ends_the_applications_tasks_and_workers() {
         fn until_cancelled(task: &TaskContext, ended: &AtomicBool) {
-            while !task.is_cancelled() {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            std::thread::sleep(WIND_DOWN);
+            eventually("the job is cancelled", Duration::from_secs(20), || {
+                task.is_cancelled().then_some(())
+            });
+            hold_for(WIND_DOWN);
             ended.store(true, Ordering::SeqCst);
         }
         type Spawn = fn(&TaskSpawner, mpsc::Sender<()>, Arc<AtomicBool>) -> Box<dyn std::any::Any>;

@@ -75,6 +75,7 @@ fn builds(dependent: bool, fresh: bool, rebox: bool) -> u32 {
 
 /// Rows: (case, dependent, fresh, rebox, builds across the mount and two
 /// updates).
+#[test]
 pub(crate) fn a_child_handed_back_unchanged_is_built_only_when_something_it_reads_changes() {
     let rows = [
         ("unchanged, reads nothing", false, false, false, 1),
@@ -95,6 +96,7 @@ pub(crate) fn a_child_handed_back_unchanged_is_built_only_when_something_it_read
 
 /// A lazily mounted item the builder hands back unchanged after the list is
 /// updated is not built again, as for a child mounted with its parent.
+#[test]
 pub(crate) fn a_lazily_mounted_item_handed_back_unchanged_is_not_built_again() {
     use flui_foundation::geometry::Size;
     use flui_testing::fixture::Constrain;
@@ -156,6 +158,7 @@ impl StatelessView for Copies {
 /// An element keeps the shared view it is offered as its configuration: a
 /// mount, two updates with fresh views and the builds they cause copy the
 /// view not once (ADR-0245).
+#[test]
 pub(crate) fn an_element_keeps_the_view_it_is_offered_without_copying_it() {
     let copies = Rc::new(Cell::new(0));
     let offer = || {

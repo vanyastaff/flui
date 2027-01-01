@@ -73,6 +73,7 @@ fn assert_scale(actual: f64, expected: f64) {
 }
 
 /// Native pan is part of the same transform stream as native scale.
+#[test]
 pub(crate) fn viewer_native_pan_moves_the_scene_under_the_focal_point() {
     use flui_widgets::TransformationController;
     let controller = TransformationController::new();
@@ -98,6 +99,7 @@ pub(crate) fn viewer_native_pan_moves_the_scene_under_the_focal_point() {
 /// A pinch session belongs to what its Start hit, like a captured pointer:
 /// the first update's focal point lies outside the viewer, and the viewer
 /// still receives and claims the session.
+#[test]
 pub(crate) fn viewer_keeps_a_pinch_whose_focal_point_leaves_it() {
     use flui_widgets::{Center, TransformationController};
     let controller = TransformationController::new();
@@ -128,6 +130,7 @@ pub(crate) fn viewer_keeps_a_pinch_whose_focal_point_leaves_it() {
 }
 
 /// Start/end belong to a source session, rather than to every scale packet.
+#[test]
 pub(crate) fn viewer_native_session_reports_one_start_and_one_terminal() {
     use flui_interaction::gesture::GestureEndReason;
     use flui_widgets::InteractiveViewer;
@@ -175,6 +178,7 @@ pub(crate) fn viewer_native_session_reports_one_start_and_one_terminal() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn viewer_repeated_native_start_retires_the_previous_generation() {
     use flui_interaction::gesture::GestureEndReason;
     use flui_widgets::{InteractiveViewer, TransformationController};
@@ -212,6 +216,7 @@ pub(crate) fn viewer_repeated_native_start_retires_the_previous_generation() {
 }
 
 /// A newly enabled descendant cannot steal its ancestor's accepted source.
+#[test]
 pub(crate) fn viewer_native_owner_survives_descendant_enable_during_rebuild() {
     use flui_widgets::{InteractiveViewer, TransformationController};
     let outer = TransformationController::new();
@@ -270,6 +275,7 @@ pub(crate) fn viewer_native_owner_survives_descendant_enable_during_rebuild() {
 }
 
 /// A pan that has already won can acquire a second contact without restarting.
+#[test]
 pub(crate) fn viewer_pan_transitions_to_pinch_without_contact_count_jumps() {
     use flui_interaction::events::{
         make_down_event_for_id, make_move_event_for_id, make_up_event_for_id,
@@ -344,6 +350,7 @@ pub(crate) fn viewer_pan_transitions_to_pinch_without_contact_count_jumps() {
 }
 
 /// Rotation is authored explicitly and keeps the scene's focal point fixed.
+#[test]
 pub(crate) fn viewer_native_rotation_preserves_the_scene_pivot() {
     use flui_widgets::{InteractiveViewer, TransformationController};
     let controller = TransformationController::new();
@@ -394,6 +401,7 @@ pub(crate) fn viewer_native_rotation_preserves_the_scene_pivot() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn viewer_rotation_refuses_an_unfittable_quad_then_recovers() {
     use flui_widgets::{InteractiveViewer, TransformationController};
     let controller = TransformationController::new();
@@ -451,6 +459,7 @@ pub(crate) fn viewer_rotation_refuses_an_unfittable_quad_then_recovers() {
 }
 
 /// Large finite motion must clamp to the edge, not cancel away to the origin.
+#[test]
 pub(crate) fn viewer_extreme_finite_pan_preserves_the_boundary_result() {
     use flui_widgets::TransformationController;
     let controller = TransformationController::new();
@@ -488,10 +497,12 @@ pub(crate) fn viewer_extreme_finite_pan_preserves_the_boundary_result() {
 }
 
 /// Focal inertia retains the admitted profile while raw reporting stays intact.
+#[test]
 pub(crate) fn viewer_touch_focal_inertia_uses_the_admitted_profile() {
     viewer_focal_inertia_uses_profile(false);
 }
 
+#[test]
 pub(crate) fn viewer_native_focal_inertia_uses_the_admitted_profile() {
     viewer_focal_inertia_uses_profile(true);
 }
@@ -637,6 +648,7 @@ fn viewer_focal_inertia_uses_profile(native: bool) {
 }
 
 /// The real presentation ticks the release velocity and new input retires it.
+#[test]
 pub(crate) fn viewer_focal_fling_advances_then_stops_on_new_input() {
     use flui_widgets::{InteractiveViewer, TransformationController};
     use std::time::Duration;
@@ -864,6 +876,7 @@ fn viewer_focal_fling_without_clock_preserves_the_scene() {
 }
 
 /// A fling keeps immutable limits until real layout or authored bounds change.
+#[test]
 pub(crate) fn viewer_focal_fling_rebuild_preserves_or_retires_geometry() {
     use flui_widgets::{InteractiveViewer, TransformationController};
     use std::time::Duration;
@@ -969,6 +982,7 @@ pub(crate) fn viewer_focal_fling_rebuild_preserves_or_retires_geometry() {
 }
 
 /// Native cumulative scale and focal motion have different release units.
+#[test]
 pub(crate) fn viewer_reports_scale_velocity_separately_from_focal_velocity() {
     use flui_widgets::InteractiveViewer;
     let ends = Rc::new(RefCell::new(Vec::new()));
@@ -1030,6 +1044,7 @@ fn position(x: f64, y: f64) -> PointerPosition {
     PointerPosition::try_new(Point::new(x, y)).expect("finite position")
 }
 
+#[test]
 pub(crate) fn scroll_claim_preserves_owned_source_units_and_phase() {
     let observed = Rc::new(RefCell::new(Vec::<ScrollEvent>::new()));
     let sink = observed.clone();
@@ -1076,6 +1091,7 @@ pub(crate) fn scroll_claim_preserves_owned_source_units_and_phase() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn pointer_delivery_preserves_source_and_sample_families() {
     use flui_platform::input::pointer::{ContactSize, PenOrientation, PenTool, Pressure, Twist};
 
@@ -1130,6 +1146,7 @@ pub(crate) fn pointer_delivery_preserves_source_and_sample_families() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn page_scroll_resolves_against_the_actual_viewport() {
     for window in [100, 275] {
         let height = f64::from(window);
@@ -1221,6 +1238,7 @@ impl flui_view::StatelessView for ZoomWheelPreferences {
     }
 }
 
+#[test]
 pub(crate) fn viewer_raw_detents_zoom_without_stealing_plain_scrolls() {
     use flui_widgets::{InteractiveViewer, TransformationController, WheelScaleGate};
 
@@ -1326,6 +1344,7 @@ pub(crate) fn viewer_raw_detents_zoom_without_stealing_plain_scrolls() {
     }
 }
 
+#[test]
 pub(crate) fn viewer_page_zoom_resolves_against_the_actual_viewport() {
     use flui_painting::styling::Color;
     use flui_widgets::{ColoredBox, InteractiveViewer, TransformationController};
@@ -1360,6 +1379,7 @@ pub(crate) fn viewer_page_zoom_resolves_against_the_actual_viewport() {
     }
 }
 
+#[test]
 pub(crate) fn viewer_cumulative_zoom_survives_rebuild_and_resets() {
     use flui_widgets::TransformationController;
     let controller = TransformationController::new();
@@ -1392,6 +1412,7 @@ pub(crate) fn viewer_cumulative_zoom_survives_rebuild_and_resets() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn viewer_unstarted_pinch_updates_remain_independent_steps() {
     use flui_interaction::events::make_pinch_gesture_event;
     use flui_widgets::TransformationController;
@@ -1415,6 +1436,7 @@ pub(crate) fn viewer_unstarted_pinch_updates_remain_independent_steps() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn viewer_extreme_zoom_reports_the_finite_applied_change() {
     use flui_widgets::TransformationController;
     let controller = TransformationController::new();
@@ -1466,6 +1488,7 @@ pub(crate) fn viewer_extreme_zoom_reports_the_finite_applied_change() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn viewer_page_overflow_and_empty_viewport_recover() {
     use flui_widgets::TransformationController;
     for height in [0.0, 100.0] {

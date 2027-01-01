@@ -748,9 +748,9 @@ mod tests {
         route.key_down(1, false, || {
             route.key_down(2, false, || assert_eq!(current(), Some(2)));
             assert_eq!(current(), Some(1));
-            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let caught = flui_foundation::panic::catch(|| {
                 route.key_down(3, false, || panic!("the handler"));
-            }));
+            });
             assert!(caught.is_err());
             assert_eq!(current(), Some(1));
         });

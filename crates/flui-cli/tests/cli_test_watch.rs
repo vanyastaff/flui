@@ -1,6 +1,8 @@
 //! `flui test --watch` runs the tests a save reaches, and `--junit` writes the run down as CI
 //! services read it.
 
+use super::hold::hold_for;
+use flui_foundation::testing::eventually;
 use std::io::{BufRead as _, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -147,12 +149,12 @@ fn save(package: &Path, file: &str, content: &str) {
 
 /// Waits for `file` of `package` to hold `lines` lines.
 fn wait_for(package: &Path, file: &str, lines: usize) {
-    let deadline = Instant::now() + EVENT_WAIT;
-    while std::fs::read_to_string(package.join(file)).map_or(0, |text| text.lines().count()) < lines
-    {
-        assert!(Instant::now() < deadline, "{file} holds no {lines} lines");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let holds = format!("{file} holds {lines} lines");
+    eventually(&holds, EVENT_WAIT, || {
+        let held =
+            std::fs::read_to_string(package.join(file)).map_or(0, |text| text.lines().count());
+        (held >= lines).then_some(())
+    });
 }
 
 /// A line of a test that says in `target/ran` that it runs.
@@ -299,7 +301,7 @@ fn a_file_the_tests_read_runs_those_of_its_package() {
 
     std::fs::remove_file(package.join("tests/data.txt")).expect("a file deleted");
     assert_eq!(watch.cases(), of_the_package);
-    std::thread::sleep(SETTLED);
+    hold_for(SETTLED);
     save(package, "tests/data.txt", "2");
     assert_eq!(watch.cases(), passed(&["probe", "reads", "uses"]));
 }
@@ -357,7 +359,7 @@ fn tests_beside_a_package_and_renamed_ones_are_watched() {
     };
     moved("src", "source");
     moved("source", "src");
-    std::thread::sleep(SETTLED);
+    hold_for(SETTLED);
     save(package, "src/data.txt", "read by the tests");
     assert_eq!(watch.cases(), passed(&["beside", "probe"]));
 }
@@ -408,7 +410,7 @@ fn a_file_the_tests_write_is_told_from_a_saved_one() {
     assert_eq!(told(&events).last(), Some(&written), "{events:#?}");
     watch.assert_waited(package);
 
-    std::thread::sleep(SETTLED);
+    hold_for(SETTLED);
     save(package, "tests/written.txt", "by a person");
     let events = watch.until("test.watch");
     assert_eq!(cases(&events), once_more);
@@ -472,15 +474,12 @@ fn a_file_each_run_writes_starts_no_run() {
         let of = |kind: &str| log.matches(&format!("\"event\":\"{kind}\"")).count();
         (of("test.start"), of("test.watch"))
     };
-    let deadline = Instant::now() + EVENT_WAIT;
     // The log starts one run more, in which it is told from a file somebody edits.
-    let mut settled = said();
-    while settled.1 == 0 || settled.0 < 2 {
-        assert!(Instant::now() < deadline, "{settled:?} runs, and waits");
-        std::thread::sleep(Duration::from_millis(50));
-        settled = said();
-    }
-    std::thread::sleep(NO_RUN_WAIT * 2);
+    eventually("two runs, and a wait after them", EVENT_WAIT, || {
+        let (starts, waits) = said();
+        (starts >= 2 && waits > 0).then_some(())
+    });
+    hold_for(NO_RUN_WAIT * 2);
     let after = said();
     let _ = flui.kill();
     let _ = flui.wait();

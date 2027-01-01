@@ -1,6 +1,8 @@
 //! What the application copied outlives it: as the clipboard ends, its text
 //! goes to the session's clipboard manager.
 
+use crate::hold::hold_for;
+use flui_foundation::testing::eventually;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -71,7 +73,7 @@ impl Manager {
             let mut saved = Vec::new();
             while !stopped.load(Ordering::Acquire) {
                 let Some(event) = connection.poll_for_event().expect("the connection holds") else {
-                    std::thread::sleep(Duration::from_millis(1));
+                    hold_for(Duration::from_millis(1));
                     continue;
                 };
                 let Event::SelectionRequest(request) = event else {
@@ -415,14 +417,13 @@ fn a_silent_clipboard_manager_costs_no_requestor_its_answer() {
 
     application.send(Command::Stop);
     let stopped = Instant::now();
-    let deadline = Instant::now() + STEP;
-    while !matches!(
-        manager.poll_for_event().expect("the connection holds"),
-        Some(Event::SelectionRequest(_))
-    ) {
-        assert!(Instant::now() < deadline, "the manager is asked to save");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    eventually("the manager is asked to save", STEP, || {
+        (matches!(
+            manager.poll_for_event().expect("the connection holds"),
+            Some(Event::SelectionRequest(_))
+        ))
+        .then_some(())
+    });
     let late = Requestor::on(None, "CLIPBOARD");
     late.send_request(property);
 

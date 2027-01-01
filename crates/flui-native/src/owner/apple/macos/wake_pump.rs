@@ -572,9 +572,9 @@ mod tests {
         );
         let generation = pump.ticks.generation.load(Ordering::Acquire);
 
-        let fired = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let fired = flui_foundation::panic::catch(|| {
             pump.fire(generation);
-        }));
+        });
 
         assert!(
             fired.is_err(),
@@ -623,9 +623,9 @@ mod tests {
         );
         let generation = pump.ticks.generation.load(Ordering::Acquire);
 
-        let fired = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let fired = flui_foundation::panic::catch(|| {
             pump.fire(generation);
-        }));
+        });
 
         assert!(
             fired.is_err(),

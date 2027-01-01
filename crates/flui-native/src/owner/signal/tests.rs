@@ -1,5 +1,4 @@
 use std::cell::Cell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -169,10 +168,10 @@ fn an_undriven_turn_posts_the_next_one() {
     signal.wake().expect("wake");
     assert_eq!(posts.load(Ordering::SeqCst), 1);
 
-    let unwound = catch_unwind(AssertUnwindSafe(|| {
+    let unwound = flui_foundation::panic::catch(|| {
         let _turn = signal.begin_turn();
         panic!("a read panics before the turn is driven");
-    }));
+    });
     assert!(unwound.is_err());
     assert_eq!(
         posts.load(Ordering::SeqCst),

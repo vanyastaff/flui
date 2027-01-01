@@ -4,6 +4,8 @@
 //! `CARGO_TARGET_DIR`: several fixtures are packages named `app`, and in a
 //! shared target dir parallel tests would race to replace one `app` binary.
 use assert_cmd::cargo::cargo_bin_cmd;
+#[cfg(unix)]
+use flui_foundation::testing::{eventually, try_eventually};
 use std::path::Path;
 use tempfile::TempDir;
 
@@ -341,7 +343,7 @@ fn json_mode_streams_the_app_lifecycle_as_ndjson() {
 fn a_terminated_run_stops_its_app() {
     use rustix::process::{Pid, Signal, kill_process, test_kill_process};
     use std::io::BufRead as _;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     /// The run and its app, killed when the test ends on any path.
     struct Session {
@@ -409,11 +411,9 @@ fn a_terminated_run_stops_its_app() {
         .expect("the run reports its end");
     assert_eq!(stop["interrupted"], true);
     assert_eq!(session.cli.wait().expect("flui run").code(), Some(130));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while test_kill_process(app).is_ok() {
-        assert!(Instant::now() < deadline, "the app outlived its run");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    eventually("the app ends with its run", Duration::from_secs(10), || {
+        test_kill_process(app).is_err().then_some(())
+    });
     session.app = None;
 }
 
@@ -444,10 +444,10 @@ fn a_restart_replaces_the_running_build_only_with_one_that_succeeded() {
             let _ = std::process::Command::new("kill")
                 .args(["-INT", &self.cli.id().to_string()])
                 .status();
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while matches!(self.cli.try_wait(), Ok(None)) && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            // One that goes on is killed below.
+            let _in_time = try_eventually(Duration::from_secs(10), || {
+                (!matches!(self.cli.try_wait(), Ok(None))).then_some(())
+            });
             let _ = self.cli.kill();
             let _ = self.cli.wait();
         }

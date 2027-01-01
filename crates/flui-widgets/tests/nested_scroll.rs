@@ -1,5 +1,5 @@
-//! The nested scroll channel (ADR-0209): rows of the `nested_scroll_channel`
-//! table in `contracts.rs`, each driven by touch, pen and mouse contacts.
+//! The nested scroll channel (ADR-0209): each scenario driven by touch, pen
+//! and mouse contacts.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -575,6 +575,7 @@ pub(crate) fn remainder_preset(handoff: RemainderHandoff) -> GestureProfiles {
 /// ratio (ADR-0209 §1): a contact's steps follow the finger, a fling's keep
 /// the release's point and ratio, a wheel's point at the pointer, and a
 /// programmatic step points at the middle of its leaf.
+#[test]
 pub(crate) fn steps_carry_the_focal_point_and_the_device_pixel_ratio() {
     let (controller, probe) = (ScrollController::new(), Probe::new());
     let mut t = Tester::mount_in(
@@ -665,6 +666,7 @@ pub(crate) fn steps_carry_the_focal_point_and_the_device_pixel_ratio() {
 /// A step of user input reads the presentation's ratio again (ADR-0415 §3):
 /// the window moves from a ratio-2 monitor to a ratio-3 one between two
 /// notches of one wheel sequence, and the second notch's steps carry 3.
+#[test]
 pub(crate) fn a_user_step_reads_the_ratio_the_window_moved_to() {
     let three = DevicePixelRatio::try_new(3.0).expect("a ratio in range");
     let (controller, probe) = (ScrollController::new(), Probe::new());
@@ -711,6 +713,7 @@ pub(crate) fn a_user_step_reads_the_ratio_the_window_moved_to() {
 /// and its release velocity — and the list moves by what reaches it in its
 /// own. A plane that cannot be crossed offers its participants nothing and
 /// publishes nothing that is not finite.
+#[test]
 pub(crate) fn each_participant_is_offered_the_step_in_its_own_plane() {
     let mount = |transform: Transform, controller: &ScrollController| {
         let (outer, inner) = (Probe::new(), Probe::new());
@@ -844,6 +847,7 @@ pub(crate) fn each_participant_is_offered_the_step_in_its_own_plane() {
 /// A vertical list on a horizontal pager's page: a vertical drag moves the
 /// list, a horizontal or 30° drag the pager, and each step carries motion on
 /// its owner's axis only (ADR-0209 C1).
+#[test]
 pub(crate) fn list_in_pager_shares_deltas_by_axis() {
     for device in DEVICES {
         let (pager, list_controller, probe) = (
@@ -920,6 +924,7 @@ pub(crate) fn list_in_pager_shares_deltas_by_axis() {
 /// A list at its start with an outer list above: the first delta toward the
 /// start latches the outer list, which keeps the whole contact even after it
 /// reverses, on every platform's preset (ADR-0209 §5).
+#[test]
 pub(crate) fn edge_at_start_latches_ancestor_on_every_preset() {
     let platforms = [
         TargetPlatform::Android,
@@ -991,6 +996,7 @@ pub(crate) fn edge_at_start_latches_ancestor_on_every_preset() {
 /// re-latches to the nearest ancestor that consumes, within the contact, and
 /// never back; with the default preset the ancestor waits for the next
 /// contact (ADR-0209 §6).
+#[test]
 pub(crate) fn mid_drag_transfer_relatches_only_at_edge_within_the_sequence() {
     for device in DEVICES {
         for handoff in [
@@ -1075,6 +1081,7 @@ pub(crate) fn mid_drag_transfer_relatches_only_at_edge_within_the_sequence() {
 /// The binding's sequence is the channel's: wheel notches within the idle
 /// time are one sequence, the next one starts exactly when the binding mints
 /// it, and each contact is its own (ADR-0209 §5).
+#[test]
 pub(crate) fn channel_latch_ends_exactly_when_binding_mints_a_new_sequence() {
     let idle = GestureSettings::default().contactless_latch_idle();
     let (controller, probe) = (ScrollController::new(), Probe::new());
@@ -1150,6 +1157,7 @@ pub(crate) fn channel_latch_ends_exactly_when_binding_mints_a_new_sequence() {
 /// it, the next packet starts a new sequence, and a phased trackpad pan
 /// ends with its end phase or, left open, at the longer phased idle time.
 /// A contact held still past both idle times ends only when it lifts.
+#[test]
 pub(crate) fn an_idle_wheel_sequence_ends_at_its_latch_deadline() {
     use flui_platform::input::pointer::{ScrollPhase as InputPhase, ScrollUnit};
 
@@ -1331,6 +1339,7 @@ pub(crate) fn an_idle_wheel_sequence_ends_at_its_latch_deadline() {
 /// A fling the inner list cannot carry goes to the middle list and on to
 /// the outer one under the sequence that released it; participants hear its
 /// end once, after the last run (ADR-0209 §4, C5).
+#[test]
 pub(crate) fn fling_handoff_inherits_sequence_across_three_levels() {
     for device in DEVICES {
         let (outer, middle, inner, top, between) = (
@@ -1447,6 +1456,7 @@ pub(crate) fn fling_handoff_inherits_sequence_across_three_levels() {
 /// Platform inertia is the platform's fling: the momentum phases of a scroll gesture reach
 /// participants as `Momentum` and never offer `post_fling`, where a touch or mouse fling to the
 /// same edge does (ADR-0209 §4).
+#[test]
 pub(crate) fn momentum_never_offers_post_fling() {
     for device in DEVICES {
         let (outer, inner, top, middle) = (
@@ -1558,6 +1568,7 @@ pub(crate) fn momentum_never_offers_post_fling() {
 
 /// A press on a list whose ancestor runs the list's handed-off fling stops
 /// that run, and the fling's sequence ends `Preempted` (ADR-0209 §4).
+#[test]
 pub(crate) fn new_touch_preempts_handed_off_fling() {
     for device in DEVICES {
         let (outer, inner, top, middle) = (
@@ -1612,6 +1623,7 @@ pub(crate) fn new_touch_preempts_handed_off_fling() {
 /// C5). A key needs no row of its own here: the first key after the
 /// fling's pointer contact shows the focus, whose reveal already stops the
 /// ancestor.
+#[test]
 pub(crate) fn new_wheel_or_assistive_scroll_preempts_handed_off_fling() {
     use flui_testing::a11y::{Action, ActionRequest, Role, TreeId};
     #[derive(Debug, Clone, Copy)]
@@ -1754,6 +1766,7 @@ impl flui_widgets::ScrollPhysics for GlideShort {
 /// before its edge has not reached it and hands no residual on; one that
 /// rests on the edge does. The edge test is half a device pixel, not a share
 /// of the list's length.
+#[test]
 pub(crate) fn a_run_short_of_the_edge_of_a_long_list_hands_nothing_on() {
     let flings_after = |short_by: f64| {
         let (controller, probe) = (ScrollController::new(), Probe::new());
@@ -1799,6 +1812,7 @@ pub(crate) fn a_run_short_of_the_edge_of_a_long_list_hands_nothing_on() {
 /// User input takes the offset from a programmatic animation: the
 /// animation's sequence ends `Preempted` and the animation stops
 /// (ADR-0209 §3).
+#[test]
 pub(crate) fn user_input_preempts_programmatic_scroll() {
     for device in DEVICES {
         let (controller, probe) = (ScrollController::new(), Probe::new());
@@ -1859,6 +1873,7 @@ pub(crate) fn user_input_preempts_programmatic_scroll() {
 /// hears nothing of a jump or an animation, which move the list whole,
 /// while one that accepts hears each as a sequence; user input still
 /// reaches the declining one.
+#[test]
 pub(crate) fn a_participant_declining_programmatic_scrolls_hears_none_of_them() {
     for device in DEVICES {
         let (controller, accepting, greedy) = (
@@ -1949,6 +1964,7 @@ pub(crate) fn a_participant_declining_programmatic_scrolls_hears_none_of_them() 
 /// fling: the run goes on, bounces past the end and rests exactly on it,
 /// and its sequence, snapshotted once, ends once for the connection it
 /// started under; the next drag is heard by the current one.
+#[test]
 pub(crate) fn a_new_chain_above_keeps_the_leaf_run() {
     for device in DEVICES {
         let controller = ScrollController::new();
@@ -2019,6 +2035,7 @@ pub(crate) fn a_new_chain_above_keeps_the_leaf_run() {
 /// An ancestor rebuilt with a fresh physics value mid-drag, as a build that
 /// writes `.physics(Rc::new(..))` does, stays the same link of the drag's
 /// chain: the remainder of the list inside it goes on moving it.
+#[test]
 pub(crate) fn a_fresh_ancestor_physics_mid_drag_keeps_taking_the_remainder() {
     let (outer, inner) = (ScrollController::new(), ScrollController::new());
     let mut t = show(
@@ -2064,6 +2081,7 @@ pub(crate) fn a_fresh_ancestor_physics_mid_drag_keeps_taking_the_remainder() {
 /// -        |clamped: f64, taken: f64| taken.is_nan() || (clamped - taken).abs() > ANSWER_ROUNDING;
 /// +        |clamped: f64, taken: f64| taken.is_nan() || clamped != taken;
 /// ```
+#[test]
 pub(crate) fn the_rounding_of_an_offset_is_not_a_wrong_answer() {
     for device in DEVICES {
         let (controller, probe) = (ScrollController::new(), Probe::new());
@@ -2102,6 +2120,7 @@ pub(crate) fn the_rounding_of_an_offset_is_not_a_wrong_answer() {
 /// A participant's answer outside what it was offered is clamped: wrong
 /// signs and NaN take nothing, a larger or infinite answer takes all
 /// (ADR-0209 §7).
+#[test]
 pub(crate) fn participant_result_is_clamped() {
     for device in DEVICES {
         let moved = |answer: fn(Vec2) -> Vec2| {
@@ -2210,6 +2229,7 @@ pub(crate) fn participant_result_is_clamped() {
 /// `f64::MAX` overflows the distance, no participant is offered it, and the
 /// jump still lands. The row does not say which guard refuses the step: the
 /// controller, the owner and the chain each hold one.
+#[test]
 pub(crate) fn a_step_that_is_not_finite_reaches_no_participant() {
     let (controller, probe) = (ScrollController::new(), Probe::new());
     let mut t = show(
@@ -2275,6 +2295,7 @@ pub(crate) fn a_step_that_is_not_finite_reaches_no_participant() {
 /// refused: a key a participant sends to the scrollable its drag focused
 /// moves nothing, and the same key outside the participant scrolls
 /// (ADR-0209 §7).
+#[test]
 pub(crate) fn a_participant_cannot_dispatch_input_into_its_own_chain() {
     let down = Key::Named(NamedKey::ArrowDown);
     for device in DEVICES {
@@ -2413,6 +2434,7 @@ fn a_participant_cannot_dispatch_an_assistive_scroll_into_its_own_chain() {
 /// with `Cancelled`, and the first failure resumes; a second panic of the
 /// same participant does not replace it; the next sequence includes it again
 /// (ADR-0209 §7, ADR-0127).
+#[test]
 pub(crate) fn participant_panic_consumes_all_and_next_sequence_recovers() {
     for device in DEVICES {
         let baseline = {
@@ -2500,6 +2522,7 @@ pub(crate) fn participant_panic_consumes_all_and_next_sequence_recovers() {
 /// stopped a moving list whose contact the pager's drag then took ends
 /// `ArenaLost`. Either way the participant hears the end once, never
 /// `released`, and the next drag is a sequence like any other.
+#[test]
 pub(crate) fn a_contact_that_ends_without_release_names_why() {
     // Cancelled: touch only, a mouse press cannot be cancelled.
     let (controller, probe) = (ScrollController::new(), Probe::new());
@@ -2633,6 +2656,7 @@ pub(crate) fn a_contact_that_ends_without_release_names_why() {
 /// contact, and the jump is a sequence of its own. So it does when the run
 /// the settle built panics as it is retired, under a physics or a listener
 /// that takes the release over.
+#[test]
 pub(crate) fn a_release_taken_over_by_reentrant_code_still_ends_its_sequence() {
     for device in DEVICES {
         let (controller, probe) = (ScrollController::new(), Probe::new());
@@ -2872,6 +2896,7 @@ impl Drop for Drifting {
 /// part and a participant's `post_scroll` after it: when the direction's
 /// listener panics and then `post_scroll` panics on the remainder the leaf
 /// left, the step resumes the listener's panic, the first it met.
+#[test]
 pub(crate) fn a_drag_step_resumes_the_first_of_a_listener_and_a_participant_panic() {
     let (controller, probe) = (ScrollController::new(), Probe::new());
     let mut t = show(
@@ -2999,6 +3024,7 @@ fn panic_content(controller: &ScrollController, near: &Rc<Probe>, far: &Rc<Probe
 /// it: the viewport applies it inside layout, so it is no step, starts or
 /// ends no sequence, and the offset moves by more than the steps offered
 /// (ADR-0209 §3, ADR-0051).
+#[test]
 pub(crate) fn anchor_correction_bypasses_the_channel() {
     for device in DEVICES {
         let (controller, probe) = (ScrollController::new(), Probe::new());
@@ -3110,6 +3136,7 @@ pub(crate) fn anchor_correction_bypasses_the_channel() {
 /// target a half device pixel off still counts as on it, and a release at
 /// rest at the end of a range that stops short of a page stays there
 /// (ADR-0209 §9).
+#[test]
 pub(crate) fn snap_policy_targets() {
     #[derive(Debug)]
     struct Broken(f64);
@@ -3349,6 +3376,7 @@ pub(crate) fn snap_policy_targets() {
 /// The step, fling, cause, device, end-reason, hand-off, overscroll and snap
 /// types are `Send` data a future compositor-side scroller can carry; a
 /// connection is not required to be (ADR-0209 §10).
+#[test]
 pub(crate) fn scroll_channel_data_is_send() {
     fn send_sync<T: Send + Sync>() {}
     send_sync::<ScrollStep>();
@@ -3364,6 +3392,7 @@ pub(crate) fn scroll_channel_data_is_send() {
 
 /// `Contain` keeps a scrollable's remainder and fling residual: nothing
 /// above it is offered either (ADR-0209 §6).
+#[test]
 pub(crate) fn contained_scrollable_keeps_its_remainder() {
     for device in DEVICES {
         let (outer, inner, top) = (
@@ -3436,6 +3465,7 @@ fn list_at_the_top_of_a_bouncing_list(
 /// A remainder that reaches an ancestor scrolled past its edge moves it by
 /// the remainder toward its range, never against the remainder and never
 /// past the remainder's length, and never farther out.
+#[test]
 pub(crate) fn a_remainder_moves_an_overscrolled_ancestor_only_toward_its_range() {
     for device in DEVICES {
         // The inner list at its end: a finger moving up leaves its whole
@@ -3500,6 +3530,7 @@ pub(crate) fn a_remainder_moves_an_overscrolled_ancestor_only_toward_its_range()
 /// At the boundary the inner list's own physics answers a pull past its edge (ADR-0209 §5): a
 /// bouncing list at its start takes the pull itself, past its start, and springs back, and the
 /// bouncing list around it, at its own start, does not move.
+#[test]
 pub(crate) fn a_bouncing_list_at_its_edge_overscrolls_itself_and_not_the_list_around_it() {
     for device in DEVICES {
         let (outer, inner) = (ScrollController::new(), ScrollController::new());
@@ -3553,6 +3584,7 @@ pub(crate) fn a_bouncing_list_at_its_edge_overscrolls_itself_and_not_the_list_ar
 /// the inner list stopped (ADR-0209 §4): the residual offered when the inner run ends is the
 /// speed of the inner list's last whole frame, and the outer list's first moving frame goes at
 /// that speed. The outer list does not move before the inner run ends.
+#[test]
 pub(crate) fn a_fling_handed_across_the_boundary_keeps_its_speed() {
     for device in DEVICES {
         let (outer, inner, top, middle) = (
@@ -3629,6 +3661,7 @@ fn close_by(value: f64, expected: f64, share: f64) -> bool {
 /// A reveal is a programmatic step and an assistive scroll action a user
 /// step from the assistive device: both go through the chain like any other
 /// offset change (ADR-0209 §3, C8).
+#[test]
 pub(crate) fn reveal_and_assistive_scroll_go_through_the_chain() {
     use flui_testing::a11y::{Action, ActionRequest, Role, TreeId};
     let (controller, probe) = (ScrollController::new(), Probe::new());
@@ -3718,6 +3751,7 @@ pub(crate) fn reveal_and_assistive_scroll_go_through_the_chain() {
 /// that scrollable's chain: the connection between the two hears only the
 /// inner list's move, the one above both hears each move once, and neither
 /// is offered the other's remainder (ADR-0209 §3, C8).
+#[test]
 pub(crate) fn a_nested_reveal_moves_each_ancestor_in_a_sequence_of_its_own() {
     let (outer, inner, top, middle) = (
         ScrollController::new(),
@@ -3814,6 +3848,7 @@ pub(crate) fn a_nested_reveal_moves_each_ancestor_in_a_sequence_of_its_own() {
 /// A connection takes nothing it did not opt into: every default answer is
 /// zero or `Declined`, for every cause, `Programmatic` included
 /// (ADR-0209 §2).
+#[test]
 pub(crate) fn connection_defaults_take_nothing() {
     struct Silent;
     impl NestedScrollConnection for Silent {}
@@ -3861,6 +3896,7 @@ pub(crate) fn connection_defaults_take_nothing() {
 /// A participant that takes part of a fling's steps leaves the list short
 /// of its edge; the residual the run still carries there is offered to the
 /// chain all the same (ADR-0209 §4).
+#[test]
 pub(crate) fn fling_residual_survives_a_participant_taking_part_of_it() {
     for device in DEVICES {
         let (outer, inner, top, middle) = (
@@ -3926,6 +3962,7 @@ pub(crate) fn fling_residual_survives_a_participant_taking_part_of_it() {
 /// A connection above two scrollables a contact reaches (a press holding a
 /// moving list and the list moving it) hears the contact's sequence start
 /// once and end once (ADR-0209 §1).
+#[test]
 pub(crate) fn shared_connection_hears_a_sequence_once() {
     for device in DEVICES {
         let (outer, inner, top, middle) = (
@@ -4027,6 +4064,7 @@ impl Keys {
 /// is a sequence from the keyboard device, a held key's repeats continue it,
 /// the release ends it, and a scrollable at the end of its range lets the key
 /// bubble to the enclosing one (ADR-0209 C6, C8).
+#[test]
 pub(crate) fn keyboard_scrolls_through_the_channel_as_its_own_sequence() {
     let down = Key::Named(NamedKey::ArrowDown);
     let (controller, probe) = (ScrollController::new(), Probe::new());
@@ -4136,6 +4174,7 @@ pub(crate) fn keyboard_scrolls_through_the_channel_as_its_own_sequence() {
 /// A held scroll key whose release cannot reach the scrollable still ends its
 /// sequence: focus moved to another control before the release, or the
 /// window lost activation while the key was down.
+#[test]
 pub(crate) fn a_held_scroll_key_ends_its_sequence_when_its_release_goes_elsewhere() {
     let down = Key::Named(NamedKey::ArrowDown);
     let probe = Probe::new();
@@ -4194,6 +4233,7 @@ pub(crate) fn a_held_scroll_key_ends_its_sequence_when_its_release_goes_elsewher
 /// A key a nested scrollable cannot use bubbles to the enclosing one, whose
 /// own sequence the key begins; arrows follow a horizontal axis and its
 /// reading direction (ADR-0209 C6).
+#[test]
 pub(crate) fn keyboard_bubbles_to_the_enclosing_scrollable_and_follows_the_axis() {
     use flui_foundation::TextDirection;
     let down = Key::Named(NamedKey::ArrowDown);
@@ -4277,6 +4317,7 @@ pub(crate) fn keyboard_bubbles_to_the_enclosing_scrollable_and_follows_the_axis(
 
 /// A drag on a scrollable gives it the keys, by touch or by mouse
 /// (ADR-0209 C6).
+#[test]
 pub(crate) fn dragging_a_scrollable_gives_it_the_scroll_keys() {
     let down = Key::Named(NamedKey::ArrowDown);
     for device in DEVICES {
@@ -4350,6 +4391,7 @@ impl HoveringDrag {
 /// frame a `SideEffect` step of the drag's own sequence through the channel
 /// (ADR-0211 §8): steady while the drag holds still, ended when it moves out
 /// of the band, the other way at the other edge, and nothing at an extent.
+#[test]
 pub(crate) fn drag_autoscroll_dispatches_side_effect_deltas() {
     use flui_platform::input::pointer::PointerKind;
 
@@ -4439,6 +4481,7 @@ pub(crate) fn drag_autoscroll_dispatches_side_effect_deltas() {
 /// A drop autoscroll over a bouncing list scrolled past its top moves it by
 /// each frame's step toward its range, not onto its edge at once, and never
 /// farther out.
+#[test]
 pub(crate) fn drag_autoscroll_from_past_an_edge_moves_by_its_step() {
     let controller = ScrollController::new();
     let mut t = show(

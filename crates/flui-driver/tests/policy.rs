@@ -1,6 +1,7 @@
 //! The session's input policy, the scenario's window rule and the OS-input announcement
 //! (ADR-0238 §5, §11), on the headless target with a scripted OS lane.
 
+use crate::hold::hold_for;
 use flui_foundation::sync::CrossThreadMutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -512,7 +513,7 @@ fn focus_agent(
                 answer()
             }
             "wait.until" => {
-                std::thread::sleep(Duration::from_millis(5));
+                hold_for(Duration::from_millis(5));
                 Reply::Result(json!({
                     "end": "satisfied",
                     "frames": 1,
@@ -753,7 +754,7 @@ fn point_agent(
                 Reply::Result(facts)
             }
             "wait.until" => {
-                std::thread::sleep(Duration::from_millis(5));
+                hold_for(Duration::from_millis(5));
                 Reply::Result(json!({
                     "end": "satisfied",
                     "frames": 1,
@@ -1367,7 +1368,7 @@ fn serving_taps(delay: Duration) -> (ScriptedAgent, Arc<CrossThreadMutex<Vec<Str
             match name {
                 "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
                 "element.tap" => {
-                    std::thread::sleep(delay);
+                    hold_for(delay);
                     Reply::Result(json!({ "via": "synthetic", "effect": { "kind": "ran" } }))
                 }
                 _ => Reply::Error(ErrorObject::new(ErrorCode::NotFound, "nothing matches")),
@@ -1459,7 +1460,7 @@ fn a_semantics_action_is_waited_for_as_long_as_it_may_be_held() {
             if name == method::WindowList::NAME {
                 return Reply::Result(json!({ "windows": ["w1"] }));
             }
-            std::thread::sleep(Duration::from_millis(600));
+            hold_for(Duration::from_millis(600));
             Reply::Result(json!({ "via": "semantic", "effect": { "kind": "ran" } }))
         }),
     )

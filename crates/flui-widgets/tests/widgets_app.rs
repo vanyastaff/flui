@@ -164,6 +164,7 @@ fn an_application_is_rebuilt_for_the_languages_it_reads() {
     }
 }
 
+#[test]
 pub(crate) fn locale_override_removal_uses_the_nearest_current_preferences() {
     use flui_platform::Locale;
     use flui_view::environment::{MediaQuery, MediaQueryData};
@@ -238,6 +239,7 @@ impl OnNavigator {
     }
 }
 
+#[test]
 pub(crate) fn home_is_seeded_once_as_the_root_route() {
     let home = OnNavigator(Rc::default());
     let app = WidgetsApp::new(home.clone());
@@ -268,6 +270,7 @@ pub(crate) fn home_is_seeded_once_as_the_root_route() {
     );
 }
 
+#[test]
 pub(crate) fn builder_only_app_receives_no_routing_and_supplies_the_subtree() {
     // The oracle builds no Navigator when home/routes/onGenerateRoute/
     // onUnknownRoute are all absent; builder receives a null child. Of

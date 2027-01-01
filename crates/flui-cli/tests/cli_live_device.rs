@@ -11,6 +11,7 @@
 //! Each scenario runs where `FLUI_CLI_LIVE_DEVICE` names a device of its kind that is not a
 //! phone somebody uses: it leaves the device rotated, dark and in another application.
 
+use super::hold::hold_for;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc;
@@ -219,7 +220,7 @@ fn an_android_emulator_reaches_the_application() {
     // Home stops the Activity, and the launcher's intent, which names its component, starts it
     // again in the same process.
     shell(&["input", "keyevent", "KEYCODE_HOME"]);
-    std::thread::sleep(AWAY);
+    hold_for(AWAY);
     let launcher = [
         "am",
         "start",
@@ -304,7 +305,7 @@ fn an_ios_simulator_reaches_the_application() {
     );
 
     simctl("launch", &["com.apple.Preferences"]);
-    std::thread::sleep(AWAY);
+    hold_for(AWAY);
     simctl("launch", &[&bundle]);
     app.line("states", |states| {
         went_through(states, &["Inactive", "Hidden", "Paused", "Hidden"])

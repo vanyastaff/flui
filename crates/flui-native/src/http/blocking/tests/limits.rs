@@ -1,6 +1,8 @@
 //! How a dropped request, a dropped body, a deadline and a silent server end
 //! a request's work.
 
+use crate::hold::hold_for;
+use flui_foundation::testing::try_eventually;
 use flui_platform::http::BodySource;
 
 use super::super::exchange::{Chunks, Exchange, Stop};
@@ -135,10 +137,9 @@ fn timed_out_body_stream_emits_timeout_once_then_terminates_and_watchdog_exits_a
     drop(fast_http);
     assert_eq!(block_on(resp.into_body().into_bytes()), Ok(vec![7; 8]));
 
-    let deadline = Instant::now() + Duration::from_millis(300);
-    while watchdog.is_running() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let _in_time = try_eventually(Duration::from_millis(300), || {
+        (!watchdog.is_running()).then_some(())
+    });
     assert!(
         !watchdog.is_running(),
         "Watchdog thread must prune dead Weak deadlines and exit promptly once Exchange drops after client close"
@@ -225,7 +226,7 @@ fn only_the_servers_silence_counts() {
         get("https://example.test/a").idle_limit(limit),
     );
     let mut body = response.expect("the head arrives").into_body();
-    std::thread::sleep(pause);
+    hold_for(pause);
     assert_eq!(counters.aborted.load(AtomicOrdering::SeqCst), 0);
     for _ in 0..2 * CHUNKS_IN_FLIGHT {
         assert_eq!(block_on(body.next_chunk()), Some(Ok(vec![7; 8])));
@@ -243,7 +244,7 @@ fn only_the_servers_silence_counts() {
         .collect();
     eventually("the origin's room is taken", || counters.opened() == SURE);
     let waiting = http.send(get("https://example.test/a").idle_limit(limit));
-    std::thread::sleep(pause);
+    hold_for(pause);
     drop(silent);
     assert!(block_on(waiting).is_ok());
 }

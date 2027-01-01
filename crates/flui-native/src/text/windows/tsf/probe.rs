@@ -12,6 +12,7 @@
 //! window is the foreground window. The probe types through the host the
 //! window itself offers (ADR-0135 §3), into a store of its own.
 
+use crate::hold::hold_for;
 use flui_foundation::sync::CrossThreadMutex;
 use flui_testing::window_commands::AdmitAndApply as _;
 use std::cell::Cell;
@@ -297,7 +298,7 @@ fn pump(ms: u64, probe: &Probe) {
             store.run_deferred_grants();
             store.tick();
         }
-        std::thread::sleep(Duration::from_millis(5));
+        hold_for(Duration::from_millis(5));
     }
 }
 
@@ -364,7 +365,7 @@ fn bring_to_front(hwnd: HWND) -> bool {
                 let _ = windows::Win32::System::Threading::AttachThreadInput(me, other, false);
             }
         }
-        std::thread::sleep(Duration::from_millis(50));
+        hold_for(Duration::from_millis(50));
         // SAFETY: `GetForegroundWindow` takes nothing and only reads the foreground handle.
         if unsafe { GetForegroundWindow() } == hwnd {
             return true;

@@ -1,6 +1,7 @@
 //! The display thread against a scripted session: no compositor, but a real
 //! thread, a real stop descriptor and a real owner signal.
 
+use flui_foundation::testing::eventually;
 use std::collections::VecDeque;
 use std::os::fd::BorrowedFd;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -149,11 +150,7 @@ fn ring(script: &CrossThreadMutex<VecDeque<Action>>, doorbell: &OwnedFd, action:
 }
 
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    eventually(what, Duration::from_secs(10), || done().then_some(()));
 }
 
 impl Rig {

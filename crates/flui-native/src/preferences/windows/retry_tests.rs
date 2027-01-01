@@ -3,6 +3,7 @@
 
 use super::tests::Injected;
 use super::*;
+use crate::hold::hold_for;
 use crate::owner::sources::SystemPreferenceSource;
 use crate::{PlatformProxy, WindowsPlatform, platform::Platform};
 use flui_foundation::sync::CrossThreadMutex;
@@ -38,7 +39,7 @@ fn watchdog(
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         if done.recv_timeout(limit).is_ok() {
-            std::thread::sleep(idle);
+            hold_for(idle);
         }
         let _ = quit.request_quit();
     })
@@ -153,7 +154,7 @@ fn failed_native_posts_still_deliver_owner_turns_and_quit() {
                         let limit = std::time::Duration::from_secs(2);
                         if wait.recv_timeout(limit).is_ok() {
                             // Past the turn, so the loop is asleep.
-                            std::thread::sleep(std::time::Duration::from_millis(50));
+                            hold_for(std::time::Duration::from_millis(50));
                             proxy.wake().expect("worker fallback admission");
                         }
                         if finished.recv_timeout(limit).is_err() {

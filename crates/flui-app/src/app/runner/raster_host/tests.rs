@@ -12,6 +12,7 @@ use flui_engine::{
 use flui_foundation::{
     PresentationAddress, PresentationId, UiRuntimeId,
     geometry::{Offset, Rect},
+    testing::{eventually, try_eventually},
 };
 use flui_layer::{DamageMode, DamageRegion, ScenePublication};
 use flui_runtime::sink::{FrameSettlement, SubmitVerdict};
@@ -20,6 +21,7 @@ use super::{
     RasterFactory, RasterHost, RasterSlot, RestorePace, SharedRasterHost, damage_mode_from,
     raster_slot::ThreadSettled, slot_surface::SurfaceWants,
 };
+use crate::hold::hold_for;
 
 pub(super) const SIZE: (u32, u32) = (640, 480);
 
@@ -1995,29 +1997,34 @@ pub(super) fn submit_threaded(
     (epoch, verdict)
 }
 
+/// Waits for what a raster thread does, at most [`THREAD_WAIT`]: it wakes a window, not the test.
+#[track_caller]
+pub(in crate::app::runner) fn on_the_thread<T>(
+    what: &str,
+    condition: impl FnMut() -> Option<T>,
+) -> T {
+    eventually(what, THREAD_WAIT, condition)
+}
+
 /// Drain the window's settlements until `count` arrived, or the wait ends.
 pub(super) fn settle_threaded(shared: &SharedRasterHost, count: usize) -> Vec<FrameSettlement> {
-    let started = std::time::Instant::now();
     let mut settled = Vec::new();
-    while settled.len() < count && started.elapsed() < THREAD_WAIT {
+    // Fewer than `count` are the caller's to tell of: it says which frames it expected.
+    let _in_time = try_eventually(THREAD_WAIT, || {
         shared
             .try_with(|host| host.drain_settled(address(), &mut settled))
             .expect("the host is idle");
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+        (settled.len() >= count).then_some(())
+    });
     settled
 }
 
 /// Whether `wakes` counted a redraw request within the wait.
 fn woken(wakes: &std::sync::atomic::AtomicUsize) -> bool {
-    let started = std::time::Instant::now();
-    while started.elapsed() < THREAD_WAIT {
-        if wakes.load(std::sync::atomic::Ordering::SeqCst) > 0 {
-            return true;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    false
+    try_eventually(THREAD_WAIT, || {
+        (wakes.load(std::sync::atomic::Ordering::SeqCst) > 0).then_some(())
+    })
+    .is_ok()
 }
 
 /// On a raster thread, a frame is answered `Queued` and settles later, by
@@ -2202,7 +2209,7 @@ fn a_threaded_windows_detach_returns_once_its_slot_is_down() {
         let releaser = {
             let released = Arc::clone(&released);
             std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                hold_for(std::time::Duration::from_millis(50));
                 released.store(true, std::sync::atomic::Ordering::SeqCst);
                 held.release();
             })
@@ -2493,10 +2500,9 @@ fn a_frame_drawn_after_a_panicked_upload_does_not_move_the_base() {
             })
             .expect("the host is idle")
     };
-    let started = std::time::Instant::now();
-    while undrained() < 2 && started.elapsed() < THREAD_WAIT {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    on_the_thread("both frames are settled", || {
+        (undrained() >= 2).then_some(())
+    });
     let mut settled = Vec::new();
     shared
         .try_with(|host| host.drain_settled(address(), &mut settled))
@@ -2602,17 +2608,16 @@ fn a_window_wake_settles_what_the_raster_thread_finished() {
     frame(&mut slot, &mut ui_runtime);
     assert_eq!(held(&shared), 2, "the runtime holds the third");
     render.release();
-    let started = std::time::Instant::now();
     let mut presented = false;
-    while held(&shared) > 0 && started.elapsed() < THREAD_WAIT {
+    on_the_thread("the place is free again", || {
         let (settled, caught) = slot.settle(&mut ui_runtime);
         assert!(
             caught.into_payload().is_none(),
             "nothing the settlements ran panicked"
         );
         presented |= settled == ThreadSettled::Presented;
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+        (held(&shared) == 0).then_some(())
+    });
     assert!(presented, "the wake saw a frame the runtime held present");
     frame(&mut slot, &mut ui_runtime);
     assert_eq!(held(&shared), 1, "a settled place takes the next frame");
@@ -2697,14 +2702,9 @@ fn a_window_the_raster_thread_settled_owes_no_floor_beside_one_it_renders() {
     // The first window's frame settles on the thread, whose wake asks the
     // window for the frame that drains it.
     frame(&mut settled_slot, &mut settled);
-    let started = std::time::Instant::now();
-    while wakes.load(std::sync::atomic::Ordering::SeqCst) == 0 && started.elapsed() < THREAD_WAIT {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    assert!(
-        wakes.load(std::sync::atomic::Ordering::SeqCst) > 0,
-        "the thread settled the frame and woke the window"
-    );
+    on_the_thread("the thread settled the frame and woke the window", || {
+        (wakes.load(std::sync::atomic::Ordering::SeqCst) > 0).then_some(())
+    });
     // The second window's frame stays on the thread.
     let render = slots.hold_next_render();
     frame(&mut drawn_slot, &mut drawn);
@@ -2784,17 +2784,14 @@ fn a_threaded_frame_that_did_not_present_counts_toward_the_first_reveal() {
     ui_runtime.mark_primary_needs_full_repaint();
     let presented = slot.pump(&mut ui_runtime, web_time::Instant::now(), None);
     assert!(!presented, "a queued frame has not presented yet");
-    let started = std::time::Instant::now();
-    let mut settled = ThreadSettled::Nothing;
-    while settled == ThreadSettled::Nothing && started.elapsed() < THREAD_WAIT {
-        let caught;
-        (settled, caught) = slot.settle(&mut ui_runtime);
+    let settled = on_the_thread("the frame is settled", || {
+        let (settled, caught) = slot.settle(&mut ui_runtime);
         assert!(
             caught.into_payload().is_none(),
             "nothing the settlements ran panicked"
         );
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+        (settled != ThreadSettled::Nothing).then_some(settled)
+    });
     assert_eq!(settled, ThreadSettled::NotPresented);
 }
 
@@ -2897,17 +2894,16 @@ fn a_compositor_paced_window_holds_one_frame_on_a_raster_thread() {
         "the runtime holds the second frame until the first presented"
     );
     render.release();
-    let started = std::time::Instant::now();
     let mut presented = false;
-    while held(&shared) > 0 && started.elapsed() < THREAD_WAIT {
+    on_the_thread("the place is free again", || {
         let (settled, caught) = slot.settle(&mut ui_runtime);
         assert!(
             caught.into_payload().is_none(),
             "nothing the settlements ran panicked"
         );
         presented |= settled == ThreadSettled::Presented;
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+        (held(&shared) == 0).then_some(())
+    });
     assert!(presented, "the first frame presented");
     assert_eq!(renders(&slots).len(), 1, "one frame was drawn, not two");
     frame(&mut slot, &mut ui_runtime);
@@ -3028,7 +3024,7 @@ fn a_surface_goes_back_once_the_raster_thread_let_go_of_it() {
         let ended = Arc::new(AtomicBool::new(false));
         let ending = Arc::clone(&ended);
         let drawing = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            hold_for(std::time::Duration::from_millis(50));
             ending.store(true, Ordering::SeqCst);
             render.release();
         });
@@ -3061,17 +3057,14 @@ fn a_surface_goes_back_once_the_raster_thread_let_go_of_it() {
             );
         }
         drawing.join().expect("the drawing thread ends");
-        let started = std::time::Instant::now();
-        while shared
-            .try_read(hold)
-            .is_none_or(|held| held != SurfaceState::Attached)
-        {
-            assert!(
-                started.elapsed() < THREAD_WAIT,
-                "the window has its new surface; busy: {busy}"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        on_the_thread(
+            &format!("the window has its new surface; busy: {busy}"),
+            || {
+                shared
+                    .try_read(hold)
+                    .filter(|held| *held == SurfaceState::Attached)
+            },
+        );
     }
 }
 
@@ -3179,11 +3172,9 @@ fn quarantine_one_window(wedged_here: bool, busy: bool) {
     // The first frame presents, so the window shows its tree.
     ui_runtime.mark_primary_needs_full_repaint();
     let _ = slot.pump(&mut ui_runtime, web_time::Instant::now(), None);
-    let started = std::time::Instant::now();
-    while slot.settle(&mut ui_runtime).0 != ThreadSettled::Presented {
-        assert!(started.elapsed() < THREAD_WAIT, "the first frame presents");
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    on_the_thread("the first frame presents", || {
+        (slot.settle(&mut ui_runtime).0 == ThreadSettled::Presented).then_some(())
+    });
     // The thread wedges in the next render, and the other window's detach
     // waits out the deadline. A pointer down that arrives meanwhile waits
     // for the commit of the frame the thread holds.
@@ -4457,15 +4448,10 @@ fn threaded_full_lifecycle_queue_retains_unsynced_programs_until_drained() {
     assert_eq!(settle_threaded(&shared, 1).len(), 1);
 
     // Wait for the raster thread to drain the lifecycle queue, then flush.
-    let started = std::time::Instant::now();
-    while !shared.programs().is_synced() && started.elapsed() < THREAD_WAIT {
+    on_the_thread("the program is registered", || {
         shared.flush_programs();
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    assert!(
-        shared.programs().is_synced(),
-        "registration synced after queue drained"
-    );
+        shared.programs().is_synced().then_some(())
+    });
 
     // Submit one more frame and wait for settlement so the raster thread has
     // definitely processed the `RegisterFragmentProgram` command before reading `slots`.
@@ -4650,16 +4636,14 @@ fn threaded_full_program_sync_paces_retries_without_busy_spin() {
     // then run an owner turn at/after the deadline to sync the program.
     held.release();
     assert_eq!(settle_threaded(&shared, 1).len(), 1);
-    let started = std::time::Instant::now();
     let mut probe_at = second_deadline;
-    while !shared.programs().is_synced() && started.elapsed() < THREAD_WAIT {
+    on_the_thread("the program is registered", || {
         shared.flush_programs_on_owner_turn(probe_at);
         if let Some(next) = shared.try_read(RasterHost::turn_deadline).flatten() {
             probe_at = next;
         }
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    assert!(shared.programs().is_synced());
+        shared.programs().is_synced().then_some(())
+    });
     assert_eq!(
         shared.try_read(RasterHost::turn_deadline).flatten(),
         None,
@@ -4837,6 +4821,11 @@ fn two_resizing_windows_a_hidden_window_and_delayed_ui_detach_within_deadline() 
             .expect("host idle");
         out.len()
     };
+    let pending = |addr| {
+        shared
+            .try_read(|host| host.has_pending(addr))
+            .unwrap_or(false)
+    };
 
     // Drive concurrent resizes on A and B while C is hidden, with periodic UI
     // delays that let queued frames accumulate on the raster thread.
@@ -4878,26 +4867,16 @@ fn two_resizing_windows_a_hidden_window_and_delayed_ui_detach_within_deadline() 
 
         // Simulate a delayed UI thread every 4th round before draining.
         if round % 4 == 3 {
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            hold_for(std::time::Duration::from_millis(5));
         }
 
         // Wait until at least one settlement lands so neither window stalls at
         // its in-flight limit.
-        let wait_start = std::time::Instant::now();
-        while wait_start.elapsed() < THREAD_WAIT {
+        on_the_thread("both windows' frames settle", || {
             settled_a += drain_all(&shared, addr_a);
             settled_b += drain_all(&shared, addr_b);
-            let pending_a = shared
-                .try_read(|host| host.has_pending(addr_a))
-                .unwrap_or(false);
-            let pending_b = shared
-                .try_read(|host| host.has_pending(addr_b))
-                .unwrap_or(false);
-            if !pending_a && !pending_b {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+            (!pending(addr_a) && !pending(addr_b)).then_some(())
+        });
     }
 
     assert!(settled_a >= 12, "window A settled every submitted frame");
@@ -4939,17 +4918,10 @@ fn two_resizing_windows_a_hidden_window_and_delayed_ui_detach_within_deadline() 
             matches!(verdict_b, SubmitVerdict::Queued | SubmitVerdict::Presented),
             "window B kept rendering after A closed: {verdict_b:?}"
         );
-        let wait_start = std::time::Instant::now();
-        while wait_start.elapsed() < THREAD_WAIT {
+        on_the_thread("window B's frames settle", || {
             settled_b += drain_all(&shared, addr_b);
-            if !shared
-                .try_read(|host| host.has_pending(addr_b))
-                .unwrap_or(false)
-            {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+            (!pending(addr_b)).then_some(())
+        });
     }
     assert!(
         settled_b >= 16,
@@ -5302,10 +5274,9 @@ fn app_memory_budget_reaches_the_raster_backend_and_the_web_runners_request() {
         if matches!(placement, RasterPlacement::Threaded) {
             // Wait for the raster thread to wake and drain the coalesced
             // `SetMemoryBudget(None)` before detaching and retiring it.
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while slots.memory_budgets().len() < 3 && std::time::Instant::now() < deadline {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
+            on_the_thread("the budget is taken away", || {
+                (slots.memory_budgets().len() >= 3).then_some(())
+            });
             host.detach(second_address);
             host.detach(first_address);
         }

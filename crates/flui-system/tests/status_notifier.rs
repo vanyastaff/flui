@@ -91,6 +91,10 @@ impl Watcher {
                 .await
                 .expect("said");
             // The icon hears of the panel with this question still out.
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "ADR-0634: the icon does not tell that it heard of the panel"
+            )]
             std::thread::sleep(Duration::from_millis(100));
             return false;
         }

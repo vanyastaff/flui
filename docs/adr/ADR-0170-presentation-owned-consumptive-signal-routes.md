@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-07)
 - **Date:** 2026-10-07
+- **Revised:** 2026-12-31: widget confirmation scenarios run directly in `crates/flui-widgets/tests/{scroll,pointer_vocabulary}.rs`.
 - **Superseded in part by:** [ADR-0209](ADR-0209-nested-scroll-connection.md) §5 (a burst
   expires after the preset's idle time, and a phased one that never ends after the longer phased
   time, not after a fixed 500 ms)
@@ -106,11 +107,11 @@ terminal and claim reentry, repeated native Start, capture retirement,
 absent-device kind/role changes, and independent focus/device cancellation
 batches for both channels.
 
-`contracts::scroll_physics_and_activity` contains actual nested Scrollable rows
+`crates/flui-widgets/tests/scroll.rs` contains actual nested Scrollable tests
 for extent retention, changed focal position, independent devices and owner
-clock inactivity. The actual widget row
-`viewer_native_owner_survives_descendant_enable_during_rebuild`, mounted in
-`contracts::pointer_and_gesture_recognition`, verifies that enabling a nested
+clock inactivity. The actual widget test
+`viewer_native_owner_survives_descendant_enable_during_rebuild` in
+`crates/flui-widgets/tests/pointer_vocabulary.rs` verifies that enabling a nested
 InteractiveViewer cannot steal its ancestor's selected native source and that
 a fresh source can select the descendant after termination.
 

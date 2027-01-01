@@ -186,6 +186,7 @@ fn paints_body(app: &LaidOut) -> bool {
     body_paint(app).iter().any(|paint| paint.visible.is_some())
 }
 
+#[test]
 pub(crate) fn disclosure_proposes_controlled_changes_and_retains_real_header_focus() {
     let proposals = Rc::new(RefCell::new(Vec::new()));
     let taps = Rc::new(Cell::new(0));
@@ -318,6 +319,7 @@ pub(crate) fn disclosure_proposes_controlled_changes_and_retains_real_header_foc
     );
 }
 
+#[test]
 pub(crate) fn disclosure_disabled_and_replaced_handlers_do_not_run_old_proposals() {
     let old = Rc::new(RefCell::new(Vec::new()));
     let next = Rc::new(RefCell::new(Vec::new()));
@@ -387,6 +389,7 @@ pub(crate) fn disclosure_disabled_and_replaced_handlers_do_not_run_old_proposals
     assert_eq!(header.raw().is_expanded(), Some(true));
 }
 
+#[test]
 pub(crate) fn disclosure_indicator_obeys_constraints_and_explicit_reading_direction() {
     fn loose_ltr() {
         geometry(loose(200.0), TextDirection::Ltr, None);
@@ -415,6 +418,7 @@ pub(crate) fn disclosure_indicator_obeys_constraints_and_explicit_reading_direct
     );
 }
 
+#[test]
 pub(crate) fn disclosure_focus_reentry_cannot_activate_after_focus_manager_close() {
     let proposals = Rc::new(RefCell::new(Vec::new()));
     let taps = Rc::new(Cell::new(0));
@@ -453,6 +457,7 @@ pub(crate) fn disclosure_focus_reentry_cannot_activate_after_focus_manager_close
     next.tick();
 }
 
+#[test]
 pub(crate) fn disclosure_retained_expand_after_unmount_cannot_reach_a_new_control() {
     let old = Rc::new(RefCell::new(Vec::new()));
     let next = Rc::new(RefCell::new(Vec::new()));
@@ -540,6 +545,7 @@ impl IntoView for FailingConversion {
     }
 }
 
+#[test]
 pub(crate) fn disclosure_owns_constructor_clone_and_retirement_failure_tails() {
     fn constructor() {
         let log = Rc::new(RefCell::new(Vec::new()));
@@ -886,6 +892,7 @@ fn geometry(constraints: BoxConstraints, ambient: TextDirection, explicit: Optio
 /// The expanded header names the panel it controls, and the panel is a region
 /// named by its header (WAI-ARIA's accordion pattern), so a screen reader can
 /// move from the button to what it opened.
+#[test]
 pub(crate) fn disclosure_header_controls_its_labelled_panel() {
     let taps = Rc::new(Cell::new(0));
     let mut app = lay_out(section(ExpansionState::Expanded, None, &taps), loose(200.0));

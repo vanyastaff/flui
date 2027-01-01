@@ -17,10 +17,6 @@
 //! asserts the AppKit main thread, which a bare `cargo test` cannot host
 //! unbundled (ADR-0039; unbundled NSWindow construction aborts the process).
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
 #[path = "absent.rs"]
 mod absent;
 // Reads the checkout's files, which a browser test cannot.
@@ -58,6 +54,9 @@ mod headless_drag;
 #[path = "headless_redraw.rs"]
 #[cfg(not(target_arch = "wasm32"))]
 mod headless_redraw;
+#[path = "../src/hold.rs"]
+#[cfg(any(windows, all(target_os = "linux", feature = "wayland")))]
+mod hold;
 #[path = "input_capabilities.rs"]
 mod input_capabilities;
 #[path = "input_regions.rs"]
@@ -212,7 +211,7 @@ fn input_desktop_for(what: &str) -> bool {
 fn run_table(table: &str, cases: &[(&str, fn())]) {
     let failed: Vec<&str> = cases
         .iter()
-        .filter(|(_, case)| std::panic::catch_unwind(*case).is_err())
+        .filter(|(_, case)| flui_foundation::panic::catch(*case).is_err())
         .map(|(name, _)| *name)
         .collect();
     assert!(failed.is_empty(), "{table}: failing cases: {failed:?}");

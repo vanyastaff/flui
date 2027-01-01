@@ -701,8 +701,9 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
+    use flui_foundation::testing::eventually;
     use std::io::Read as _;
-    use std::thread;
+
     use std::time::{Duration, Instant};
 
     use flui_driver::local_name;
@@ -714,8 +715,8 @@ mod tests {
     use interprocess::local_socket::traits::{Listener as _, Stream as _};
 
     use super::{
-        Admission, Answer, Answers, Awaited, Call, Client, Phase, Service, TICK, Taken,
-        WITHDRAWN_WAIT, bind, handed_on, polled,
+        Admission, Answer, Answers, Awaited, Call, Client, Phase, Service, Taken, WITHDRAWN_WAIT,
+        bind, handed_on, polled,
     };
     use crate::testing::until_ready;
 
@@ -847,13 +848,7 @@ mod tests {
         assert!(answering.begin());
         let since = Instant::now();
         awaited.withdraw();
-        let error = loop {
-            if let Some(error) = told(&awaited) {
-                break error;
-            }
-            assert!(since.elapsed() < WAIT, "it is still waited for");
-            thread::sleep(TICK);
-        };
+        let error = eventually("it is told of", WAIT, || told(&awaited));
         assert!(since.elapsed() >= WITHDRAWN_WAIT, "it had its moment");
         assert_eq!(
             (error.code, error.retry),

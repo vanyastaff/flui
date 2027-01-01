@@ -22,6 +22,7 @@ use super::super::host::{
 };
 use super::*;
 use crate::app::runtime::ExitPolicy;
+use crate::hold::hold_for;
 
 static_assertions::assert_impl_all!(RuntimeEvent: Send);
 
@@ -2325,7 +2326,6 @@ fn a_replacement_platform_starts_a_new_preference_owner() {
 }
 
 fn platform_replacement_contains_reentrant_retirement() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct RetiredProducer {
@@ -2425,12 +2425,12 @@ fn platform_replacement_contains_reentrant_retirement() {
         let _second_clear = OwnerHostClearGuard::arm();
         flui_native::headless_platform()
             .run_raising(crate::app::runner::app_handler(move |owner| {
-                let result = catch_unwind(AssertUnwindSafe(|| install_owner_platform(owner)));
+                let result = flui_foundation::panic::catch(|| install_owner_platform(owner));
                 if wake_fails || clipboard_fails {
                     let failure = result.expect_err("retirement failure escapes after cleanup");
                     assert_eq!(
-                        failure.downcast_ref::<&str>(),
-                        Some(&if wake_fails {
+                        failure.text(),
+                        Some(if wake_fails {
                             "retired wake"
                         } else {
                             "retired clipboard"
@@ -2902,13 +2902,9 @@ fn panicking_stop_notifies_siblings_and_restores_runtime_delivery() {
             )
             .expect("install actual lifecycle listener");
         }
-        let failure =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(stop_installed_ui_runtimes))
-                .expect_err("listener failure resumes after cleanup");
-        assert_eq!(
-            failure.downcast_ref::<&str>(),
-            Some(&"first terminal listener")
-        );
+        let failure = flui_foundation::panic::catch(stop_installed_ui_runtimes)
+            .expect_err("listener failure resumes after cleanup");
+        assert_eq!(failure.text(), Some("first terminal listener"));
         assert_eq!(notifications.load(Ordering::SeqCst), 2);
         assert_eq!(delivered.load(Ordering::SeqCst), 1);
         for dispatcher in [first, second] {
@@ -3541,7 +3537,7 @@ fn watchdog_write(
     let (released, kept) = match release {
         Some(after) => {
             let released = std::thread::spawn(move || {
-                std::thread::sleep(after);
+                hold_for(after);
                 drop(hold);
             });
             (Some(released), None)

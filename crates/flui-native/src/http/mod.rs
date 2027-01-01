@@ -39,7 +39,10 @@ mod host_client_tests;
 mod ureq_stack;
 #[cfg(target_arch = "wasm32")]
 mod web;
-#[cfg(any(all(system_http_host, target_os = "windows"), test))]
+#[cfg(any(
+    all(system_http_host, target_os = "windows"),
+    all(test, not(target_arch = "wasm32"))
+))]
 mod winhttp;
 
 #[cfg(any(system_http_host, ureq_host, all(test, not(target_arch = "wasm32"))))]

@@ -126,6 +126,7 @@ impl flui_view::StatelessView for FlingProfile {
 /// A mouse resting over a list a finger scrolls enters nothing while the
 /// scroll owns the finger, though the rows move under it every frame; once
 /// the finger lifts, the next frame's refresh catches up (ADR-0208 rule 6).
+#[test]
 pub(crate) fn hover_holds_while_a_touch_scroll_is_latched() {
     use flui_widgets::{Column, MouseRegion};
 
@@ -172,6 +173,7 @@ pub(crate) fn hover_holds_while_a_touch_scroll_is_latched() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn cross_axis_sliver_tracks_reconcile_weights_and_publish_child_semantics() {
     use flui_widgets::{
         Semantics, SliverConstrainedCrossAxis, SliverCrossAxisGroup, SliverCrossAxisItem,
@@ -250,6 +252,7 @@ pub(crate) fn cross_axis_sliver_tracks_reconcile_weights_and_publish_child_seman
     t.finish();
 }
 
+#[test]
 pub(crate) fn constrained_sliver_updates_layout_without_replacing_the_child() {
     use flui_objects::RenderConstrainedBox;
     use flui_widgets::{SliverConstrainedCrossAxis, SliverToBoxAdapter, Viewport};
@@ -296,6 +299,7 @@ pub(crate) fn constrained_sliver_updates_layout_without_replacing_the_child() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn scrollable_accessibility_ranges_follow_the_actual_axis() {
     use flui_foundation::geometry::Axis;
 
@@ -373,6 +377,7 @@ pub(crate) fn scrollable_accessibility_ranges_follow_the_actual_axis() {
 /// A platform reads a scroll position from the top or left edge: a
 /// scrollable growing up or to the left publishes its pixels mirrored inside
 /// its extent, and a platform's offset in that order is mirrored back.
+#[test]
 pub(crate) fn scroll_offsets_reach_platforms_from_the_top_or_left_edge() {
     use flui_foundation::geometry::Axis;
     use flui_testing::a11y::{A11yPoint as Point, Action, ActionData, ActionRequest, Role, TreeId};
@@ -430,6 +435,7 @@ pub(crate) fn scroll_offsets_reach_platforms_from_the_top_or_left_edge() {
     }
 }
 
+#[test]
 pub(crate) fn terminal_scroll_motion_uses_the_admitted_fling_profile() {
     let profile = |min, max| {
         flui_interaction::gesture::GestureSettings::default()
@@ -518,6 +524,7 @@ pub(crate) fn terminal_scroll_motion_uses_the_admitted_fling_profile() {
 /// A scroll view rebuilt along another axis, reversed or under another text direction measures its
 /// content from the new edge in the render object it had, and one rebuilt as it was lays nothing
 /// out.
+#[test]
 pub(crate) fn a_rebuilt_scroll_view_measures_from_its_new_edge() {
     let view = |axis: Axis, reverse: bool, text: TextDirection| {
         Constrain::tight(Size::new(200.0, 200.0)).child(Directionality::new(
@@ -563,6 +570,7 @@ pub(crate) fn a_rebuilt_scroll_view_measures_from_its_new_edge() {
 
 /// A scroll view whose controller is seeded with a value that is not finite shows its content:
 /// from the start for a NaN, which names no place, and from the end nearest to an infinite one.
+#[test]
 pub(crate) fn a_scroll_view_shows_its_content_from_a_seed_that_is_not_finite() {
     use flui_view::BoxedView;
     use flui_widgets::{Column, ListView};
@@ -608,6 +616,7 @@ pub(crate) fn a_scroll_view_shows_its_content_from_a_seed_that_is_not_finite() {
 /// Every standard scroll view scrolls itself: a drag and a wheel tick move
 /// the controller it is given with no `Scrollable` around it, and `reverse`
 /// turns which way a drag moves it.
+#[test]
 pub(crate) fn standard_scroll_views_scroll_themselves() {
     use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
     use flui_view::BoxedView;
@@ -733,6 +742,7 @@ pub(crate) fn standard_scroll_views_scroll_themselves() {
 /// increase the scroll offset because upward drag reveals content below the
 /// current viewport position. This test FAILS if the pan callback is not
 /// wired: `controller.pixels()` stays 0.0 when no gesture fires.
+#[test]
 pub(crate) fn scrollable_drag_up_increases_scroll_offset() {
     let controller = ScrollController::new();
     let physics: SharedScrollPhysics = Rc::new(ClampingScrollPhysics::default());
@@ -761,6 +771,7 @@ pub(crate) fn scrollable_drag_up_increases_scroll_offset() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn a_remaining_touch_continues_scroll_without_an_intermediate_fling() {
     // The stroke the first touch ends with flings when it is the only touch down, so the
     // stillness below is the remaining touch's doing and not a stroke too slow to fling.
@@ -865,6 +876,7 @@ fn long_list(controller: &ScrollController) -> SingleChildScrollView {
 /// continue to advance beyond the release position when the binding pumps
 /// animation frames — confirming that the fling animation controller is wired
 /// to the scroll controller and the vsync is driving it.
+#[test]
 pub(crate) fn scrollable_fling_advances_offset_past_release() {
     let controller = ScrollController::new();
     // A long extent keeps the fling off the boundary: the test observes forward motion, not
@@ -902,6 +914,7 @@ pub(crate) fn scrollable_fling_advances_offset_past_release() {
 /// -                self.fling.animate_with_at_once(simulation)
 /// +                self.fling.animate_with(simulation)
 /// ```
+#[test]
 pub(crate) fn a_fling_goes_on_in_the_first_frame_after_the_finger_lifts() {
     let controller = ScrollController::new();
     let mut t = show(300.0, 300.0, long_list(&controller));
@@ -937,6 +950,7 @@ pub(crate) fn a_fling_goes_on_in_the_first_frame_after_the_finger_lifts() {
 /// +            if false && is_moved {
 ///                  self.fling.animate_with(simulation)
 /// ```
+#[test]
 pub(crate) fn a_finger_that_moves_and_lifts_in_one_frame_adds_no_step() {
     use flui_testing::host::{HeadlessHost, HeadlessWindow};
     use flui_testing::replay::TouchScript;
@@ -976,6 +990,7 @@ pub(crate) fn a_finger_that_moves_and_lifts_in_one_frame_adds_no_step() {
 /// -                self.fling.animate_with_at_once(simulation)
 /// +                self.fling.animate_with(simulation)
 /// ```
+#[test]
 pub(crate) fn a_fling_rebuilt_every_frame_keeps_its_speed() {
     use crate::nested_scroll::framed;
     let flung = |growth: f64| {
@@ -1008,6 +1023,7 @@ pub(crate) fn a_fling_rebuilt_every_frame_keeps_its_speed() {
 
 /// A fling whose scrollable moves to another frame registry goes on under it, and stops
 /// publishing once the scrollable is removed.
+#[test]
 pub(crate) fn an_active_fling_migrates_between_registries() {
     let controller = ScrollController::new();
     let (mut old, mut next) = (Registry::new(), Registry::new());
@@ -1055,6 +1071,7 @@ pub(crate) fn an_active_fling_migrates_between_registries() {
 /// `max_scroll_extent` with spring damping. On release, a
 /// spring springs the position back to the boundary. After
 /// enough frames the position must be within 1 px of `max_scroll_extent`.
+#[test]
 pub(crate) fn bouncing_physics_fling_springs_back_after_overscroll() {
     let controller = ScrollController::new();
     let max_extent = 500.0_f64;
@@ -1103,10 +1120,12 @@ pub(crate) fn bouncing_physics_fling_springs_back_after_overscroll() {
 // Scrollable — animate_to (ADR-0037)
 // ============================================================================
 
+#[test]
 pub(crate) fn scrollable_retarget_preserves_the_position_velocity() {
     assert_scroll_retarget_preserves_velocity(|_| 100.0);
 }
 
+#[test]
 pub(crate) fn scrollable_retarget_at_the_current_position_brakes_continuously() {
     assert_scroll_retarget_preserves_velocity(std::convert::identity);
 }
@@ -1152,6 +1171,7 @@ fn assert_scroll_retarget_preserves_velocity(target: fn(f64) -> f64) {
 }
 
 /// Jumping cancels before another frame can publish the displaced run's value.
+#[test]
 pub(crate) fn scrollable_jump_to_during_animate_to_cancels_it_synchronously() {
     let controller = ScrollController::new();
     let mut t = show(300.0, 300.0, long_list(&controller));
@@ -1207,6 +1227,7 @@ pub(crate) fn scrollable_jump_to_during_animate_to_cancels_it_synchronously() {
 // Scrollbar — thumb drag
 // ============================================================================
 
+#[test]
 pub(crate) fn replacing_pending_scroll_motion_delivers_and_recovers_after_user_failure() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1341,6 +1362,7 @@ pub(crate) fn replacing_pending_scroll_motion_delivers_and_recovers_after_user_f
     }
 }
 
+#[test]
 pub(crate) fn stopping_scroll_motion_preserves_commands_admitted_by_activity_observers() {
     for newer_jumps in [false, true] {
         let controller = ScrollController::new();
@@ -1400,6 +1422,7 @@ pub(crate) fn stopping_scroll_motion_preserves_commands_admitted_by_activity_obs
     }
 }
 
+#[test]
 pub(crate) fn retiring_scroll_curves_preserves_newer_reentrant_commands() {
     use std::cell::RefCell;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1521,6 +1544,7 @@ pub(crate) fn retiring_scroll_curves_preserves_newer_reentrant_commands() {
 /// from the grab with the user's direction recorded, live through the
 /// ballistic run past the release, and idle again — direction reset — once
 /// the run settles. The signal a floating header's snap trigger keys on.
+#[test]
 pub(crate) fn scroll_activity_tracks_the_whole_gesture_lifecycle() {
     let controller = ScrollController::new();
     let position = controller.position();
@@ -1598,6 +1622,7 @@ fn nested_scroll_views(
 /// on the hit path registers interest, the first (leaf-most) registrant wins,
 /// and the rest never act. Without arbitration
 /// the same tick advances BOTH controllers (issue #717's double-scroll).
+#[test]
 pub(crate) fn a_wheel_tick_over_nested_scrollables_moves_only_the_inner() {
     let outer = ScrollController::new();
     let inner = ScrollController::new();
@@ -1650,6 +1675,7 @@ fn phased(y: f64, dy: f64, phase: ScrollPhase) -> ActionSequence {
 }
 
 /// The same native gesture cannot jump into an ancestor at the child's edge.
+#[test]
 pub(crate) fn nested_scroll_sequence_keeps_its_first_consumptive_target() {
     let outer = ScrollController::new();
     let inner = ScrollController::new();
@@ -1683,6 +1709,7 @@ pub(crate) fn nested_scroll_sequence_keeps_its_first_consumptive_target() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn scroll_latch_survives_focal_motion_and_releases_on_cancel() {
     let outer = ScrollController::new();
     let inner = ScrollController::new();
@@ -1708,6 +1735,7 @@ pub(crate) fn scroll_latch_survives_focal_motion_and_releases_on_cancel() {
 /// A wheel burst ends after the preset's contactless idle time on the owner
 /// clock; a phased source that began and never ended (Wayland) after the
 /// longer phased time (ADR-0209 §5).
+#[test]
 pub(crate) fn phase_less_scroll_latch_expires_on_owner_clock_inactivity() {
     let settings = flui_interaction::gesture::GestureSettings::default();
     let millisecond = Duration::from_millis(1);
@@ -1749,6 +1777,7 @@ pub(crate) fn phase_less_scroll_latch_expires_on_owner_clock_inactivity() {
     }
 }
 
+#[test]
 pub(crate) fn scroll_latches_are_source_local_and_device_removal_releases() {
     use flui_interaction::events::pointer::*;
     let outer = ScrollController::new();
@@ -1786,6 +1815,7 @@ pub(crate) fn scroll_latches_are_source_local_and_device_removal_releases() {
 /// Shift turns a plain vertical wheel tick into horizontal scrolling: a
 /// horizontal list takes it, a vertical list does not, and a device that
 /// already reports horizontal motion is passed through unchanged.
+#[test]
 pub(crate) fn shift_wheel_scrolls_the_horizontal_axis() {
     use flui_foundation::geometry::Axis;
 
@@ -1846,11 +1876,13 @@ fn assert_bounce(current: f64, proposed: f64, expected: f64) {
 // Expected values integrate the resistance `0.52 · (1 − overscroll / 300)²`
 // over the pull: `0.52·p·s² / (1 + 0.52·p·s / 300)`, `s = 1 − overscroll / 300`.
 
+#[test]
 pub(crate) fn bouncing_lower_edge_preserves_outward_direction() {
     assert_bounce(0.0, -100.0, -44.318_181_818_181_82);
     assert_bounce(-52.0, -62.0, -55.503_365_114_974_76);
 }
 
+#[test]
 pub(crate) fn bouncing_upper_edge_preserves_outward_direction() {
     assert_bounce(100.0, 200.0, 144.318_181_818_181_8);
     assert_bounce(152.0, 162.0, 155.503_365_114_974_8);
@@ -1860,6 +1892,7 @@ pub(crate) fn bouncing_upper_edge_preserves_outward_direction() {
 /// the edge of a 600 px viewport moves the content about 306 px out, not
 /// 624, no pull however long carries it a viewport's length out, and a pull
 /// split over many events lands where one event carrying it all does.
+#[test]
 pub(crate) fn bouncing_resistance_stiffens_toward_the_viewport_length() {
     use flui_widgets::{ScrollMetrics, ScrollPhysics};
     let physics = BouncingScrollPhysics::new();
@@ -1889,11 +1922,13 @@ pub(crate) fn bouncing_resistance_stiffens_toward_the_viewport_length() {
     );
 }
 
+#[test]
 pub(crate) fn bouncing_stationary_input_preserves_overscroll() {
     assert_bounce(-52.0, -52.0, -52.0);
     assert_bounce(152.0, 152.0, 152.0);
 }
 
+#[test]
 pub(crate) fn bouncing_inward_motion_and_crossing_respect_the_new_edge() {
     assert_bounce(-52.0, -42.0, -42.0);
     assert_bounce(152.0, 142.0, 142.0);
@@ -1915,6 +1950,7 @@ fn even_fling(t: &mut Tester) {
     finger.flick(t, &even(150.0, 250.0, 150.0, 5));
 }
 
+#[test]
 pub(crate) fn replacing_vsync_releases_old_seats_and_drives_fresh_contacts() {
     use flui_foundation::geometry::EdgeInsets;
     use flui_widgets::{InteractiveViewer, TransformationController};
@@ -2027,6 +2063,7 @@ pub(crate) fn replacing_vsync_releases_old_seats_and_drives_fresh_contacts() {
     assert!(failures.is_empty(), "{}", failures.join("; "));
 }
 
+#[test]
 pub(crate) fn a_repeated_frame_does_not_cancel_viewer_inertia() {
     use flui_foundation::geometry::EdgeInsets;
     use flui_widgets::{InteractiveViewer, TransformationController};
@@ -2073,6 +2110,7 @@ pub(crate) fn a_repeated_frame_does_not_cancel_viewer_inertia() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn replacing_a_scroll_position_cancels_its_contact_and_recovers() {
     use crate::nested_scroll::framed;
 
@@ -2221,6 +2259,7 @@ pub(crate) fn dispatch_scroll_step(
     t.platform().pointer(PointerEvent::Scroll(event));
 }
 
+#[test]
 pub(crate) fn wheel_policy_resolves_authored_axes_and_provider_replacement() {
     use flui_foundation::geometry::Axis;
     use flui_interaction::pointer::WheelPreferencesSource;
@@ -2415,6 +2454,7 @@ pub(crate) fn wheel_policy_resolves_authored_axes_and_provider_replacement() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn wheel_distances_refuse_overflow_and_the_next_packet_recovers() {
     use flui_foundation::geometry::Axis;
     use flui_interaction::pointer::WheelPreferencesSource;
@@ -2509,6 +2549,7 @@ pub(crate) fn wheel_distances_refuse_overflow_and_the_next_packet_recovers() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn notched_wheel_accumulates_distance_and_eases_out_in_150ms() {
     let scroll = ScrollController::new();
     let mut t = show(300.0, 300.0, long_list(&scroll));
@@ -2556,6 +2597,7 @@ pub(crate) fn notched_wheel_accumulates_distance_and_eases_out_in_150ms() {
 /// -        let started = self.fling.animate_to_at_once(
 /// +        let started = self.fling.animate_to_curved(
 /// ```
+#[test]
 pub(crate) fn a_notch_of_a_wheel_moves_the_page_in_the_next_frame() {
     let notches = |count: u32| {
         let scroll = ScrollController::new();
@@ -2587,6 +2629,7 @@ pub(crate) fn a_notch_of_a_wheel_moves_the_page_in_the_next_frame() {
 /// -        clock.set_frame_interval(self.pace.interval().unwrap_or(DEFAULT_REFRESH_PERIOD));
 /// +        clock.set_frame_interval(DEFAULT_REFRESH_PERIOD);
 /// ```
+#[test]
 pub(crate) fn a_wheels_first_step_is_one_frame_of_the_windows_display() {
     use flui_platform::input::pointer::{
         PointerEvent, PointerId, PointerKind, PointerPosition, PointerSource, ScrollDelta,
@@ -2641,6 +2684,7 @@ pub(crate) fn a_wheels_first_step_is_one_frame_of_the_windows_display() {
 /// and the easing goes on to its destination; a press while a released
 /// fling coasts catches it instead: the fling stops and the content sees no
 /// tap (ADR-0208 rule 4).
+#[test]
 pub(crate) fn a_click_during_wheel_easing_taps_and_a_press_on_a_fling_catches_it() {
     use flui_widgets::GestureDetector;
     let scroll = ScrollController::new();
@@ -2689,6 +2733,7 @@ pub(crate) fn a_click_during_wheel_easing_taps_and_a_press_on_a_fling_catches_it
 
 /// Fingers that come to rest on a trackpad catch a released fling as a
 /// press does, and leave a notched wheel's easing to reach its destination.
+#[test]
 pub(crate) fn resting_fingers_catch_a_fling_and_leave_wheel_easing() {
     use flui_platform::EventTime;
     use flui_platform::input::pointer::{
@@ -2744,6 +2789,7 @@ pub(crate) fn resting_fingers_catch_a_fling_and_leave_wheel_easing() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn a_notched_wheel_run_migrates_with_its_accepted_destination() {
     let scroll = ScrollController::new();
     let (mut old, mut next) = (Registry::new(), Registry::new());
@@ -2773,6 +2819,7 @@ pub(crate) fn a_notched_wheel_run_migrates_with_its_accepted_destination() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn precise_and_unknown_wheels_interrupt_synthetic_motion_once() {
     for precision in [ScrollPrecision::Precise, ScrollPrecision::Unknown] {
         let scroll = ScrollController::new();
@@ -2811,6 +2858,7 @@ pub(crate) fn precise_and_unknown_wheels_interrupt_synthetic_motion_once() {
     }
 }
 
+#[test]
 pub(crate) fn replacing_or_unmounting_a_scrollable_retires_its_notched_motion() {
     use crate::nested_scroll::framed;
     let old = ScrollController::new();
@@ -2849,6 +2897,7 @@ pub(crate) fn replacing_or_unmounting_a_scrollable_retires_its_notched_motion() 
     t.finish();
 }
 
+#[test]
 pub(crate) fn dragging_interrupts_notched_motion_and_windows_progress_independently() {
     let scroll = ScrollController::new();
     let other = ScrollController::new();
@@ -2906,6 +2955,7 @@ pub(crate) fn dragging_interrupts_notched_motion_and_windows_progress_independen
     independent.finish();
 }
 
+#[test]
 pub(crate) fn a_scrollable_swap_stops_old_motion_and_retires_its_jump_hook() {
     use crate::nested_scroll::framed;
     let old = ScrollController::new();
@@ -2947,6 +2997,7 @@ pub(crate) fn a_scrollable_swap_stops_old_motion_and_retires_its_jump_hook() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn a_same_position_scrollable_rebuild_preserves_motion() {
     use crate::nested_scroll::framed;
     let scroll = ScrollController::new();
@@ -3007,6 +3058,7 @@ pub(crate) fn a_same_position_scrollable_rebuild_preserves_motion() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn retiring_one_scrollable_preserves_a_later_owners_jump_hook() {
     use crate::nested_scroll::framed;
     let scroll = ScrollController::new();
@@ -3047,6 +3099,7 @@ pub(crate) fn retiring_one_scrollable_preserves_a_later_owners_jump_hook() {
     second.finish();
 }
 
+#[test]
 pub(crate) fn cancelling_an_in_range_scroll_ends_activity_without_coasting() {
     let scroll = ScrollController::new();
     let mut t = show(300.0, 300.0, long_list(&scroll));
@@ -3080,6 +3133,7 @@ pub(crate) fn cancelling_an_in_range_scroll_ends_activity_without_coasting() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn cancelling_bouncing_overscroll_settles_without_release_velocity() {
     let scroll = ScrollController::new();
     let mut t = show(
@@ -3145,6 +3199,7 @@ impl flui_widgets::ScrollPhysics for RecordingPhysics {
 /// 0.135 rests at 4.4874 s at a ratio of 1 and at 4.8336 s at a ratio of 2
 /// (`8000·0.135ᵗ / |ln 0.135| = 0.5 / ratio`), the distance
 /// `Tolerance::for_device_pixel_ratio` gives (ADR-0415 §5).
+#[test]
 pub(crate) fn scroll_fling_rest_scales_with_device_pixel_ratio() {
     use crate::nested_scroll::framed;
     use flui_animation::{SpeedLimit, Tolerance};
@@ -3198,6 +3253,7 @@ pub(crate) fn scroll_fling_rest_scales_with_device_pixel_ratio() {
 
 /// Unordered or non-finite extents start no ballistic run, under every
 /// physics, instead of panicking.
+#[test]
 pub(crate) fn inverted_extents_do_not_fling() {
     use flui_widgets::{ScrollMetrics, ScrollPhysics};
 
@@ -3221,6 +3277,7 @@ pub(crate) fn inverted_extents_do_not_fling() {
 /// Extents that are unordered, NaN, infinite or over a negative viewport are
 /// refused at the controller and leave the position as it was; physics handed
 /// such metrics bound nothing instead of panicking.
+#[test]
 pub(crate) fn unordered_extents_are_refused_and_bound_nothing() {
     use flui_widgets::{ScrollMetrics, ScrollPhysics};
 
@@ -3278,6 +3335,7 @@ pub(crate) fn unordered_extents_are_refused_and_bound_nothing() {
 /// A clamping release from past an edge, where content that shrank under
 /// the offset leaves it, returns to the edge at any velocity, below the
 /// fling threshold and moving outward alike, without passing it.
+#[test]
 pub(crate) fn clamping_release_past_an_edge_returns_to_it() {
     use flui_widgets::{ScrollMetrics, ScrollPhysics};
     for velocity in [0.0, 30.0, 3000.0] {
@@ -3336,6 +3394,7 @@ fn furthest_of_a_fling_into_the_edge(
 
 /// A fling inside the range that friction carries past the edge overscrolls,
 /// then springs back and rests exactly on the edge.
+#[test]
 pub(crate) fn bouncing_fling_into_the_edge_overscrolls_and_returns() {
     let controller = ScrollController::new();
     let max_extent = 500.0_f64;
@@ -3349,6 +3408,7 @@ pub(crate) fn bouncing_fling_into_the_edge_overscrolls_and_returns() {
 }
 
 /// A clamping fling that friction would carry past the edge stops on it.
+#[test]
 pub(crate) fn clamping_fling_into_the_edge_rests_on_it() {
     let max_extent = 500.0_f64;
     let controller = ScrollController::new();
@@ -3364,6 +3424,7 @@ pub(crate) fn clamping_fling_into_the_edge_rests_on_it() {
 /// physics, rests on the end the measured rows give, never in the blank
 /// space past it. Clamping never passes the end; bouncing may overscroll it
 /// and comes back.
+#[test]
 pub(crate) fn a_fling_rests_on_the_end_the_measured_rows_give() {
     let physics: [(SharedScrollPhysics, bool); 2] = [
         (Rc::new(ClampingScrollPhysics::new()), false),
@@ -3489,6 +3550,7 @@ fn fling_rebuilt_as_the_end_moves_in(
 /// under it: a bouncing fling rebuilt with clamping physics still
 /// overscrolls the new end and comes back, as a set physics leaves a run in
 /// progress its simulation.
+#[test]
 pub(crate) fn a_rebuilt_run_keeps_the_physics_its_release_started_with() {
     let frames = fling_rebuilt_as_the_end_moves_in(
         Rc::new(BouncingScrollPhysics::new()),
@@ -3549,6 +3611,7 @@ impl flui_widgets::ScrollPhysics for JumpingPhysics {
 /// A physics that moves the offset while a run is rebuilt for new extents
 /// takes the run over: the obsolete run stops where the physics put the
 /// offset instead of applying its stale motion from there.
+#[test]
 pub(crate) fn a_rebuild_taken_over_by_its_physics_stops_the_obsolete_run() {
     let controller = ScrollController::new();
     let height = Rc::new(Cell::new(5300.0));
@@ -3621,6 +3684,7 @@ fn settling_toward_500(
 /// A snap whose target the new extents still hold, while layout clamps the
 /// offset under it: the end moves in from 1000 to 600 while the settle is
 /// above 600, and the settle still rests on its anchor at 500.
+#[test]
 pub(crate) fn a_snap_rests_on_its_target_when_the_end_clamps_the_offset() {
     let controller = ScrollController::new();
     let height = Rc::new(Cell::new(1300.0));
@@ -3641,6 +3705,7 @@ pub(crate) fn a_snap_rests_on_its_target_when_the_end_clamps_the_offset() {
 /// A settle whose target the content no longer reaches turns to the end of the content, and goes on to its
 /// target when the content reaches it again: a list settles up toward its anchor at 500 as its end moves in
 /// to 450 and back out.
+#[test]
 pub(crate) fn a_snap_cut_short_by_the_end_goes_on_when_the_end_moves_out() {
     let controller = ScrollController::new();
     let height = Rc::new(Cell::new(1300.0));
@@ -3680,6 +3745,7 @@ pub(crate) fn a_snap_cut_short_by_the_end_goes_on_when_the_end_moves_out() {
 /// A list whose content shrinks under an animation goes on from its new end to where the animation goes,
 /// for the time that is left: it never shows the room past its content, never turns back, and it comes to rest
 /// there, less what an ancestor took of it.
+#[test]
 pub(crate) fn a_list_that_shrinks_under_an_animation_goes_on_from_its_end() {
     struct Case {
         name: &'static str,
@@ -3847,6 +3913,7 @@ pub(crate) fn a_list_that_shrinks_under_an_animation_goes_on_from_its_end() {
 /// An animation to the start gets there also when layout corrects the offset under it, as it does where rows
 /// above measure otherwise than they were estimated, and one a correction would carry past the end rests on
 /// the end: both as the animation ends, not before.
+#[test]
 pub(crate) fn an_animation_to_an_end_rests_on_it_when_layout_corrects_the_offset() {
     // The curve, one of which stands at its end after a fifth of the time; the frame before which layout corrects
     // the offset, and the first after that in which the list is at the end.
@@ -3908,6 +3975,7 @@ pub(crate) fn an_animation_to_an_end_rests_on_it_when_layout_corrects_the_offset
 /// snap whose policy a rebuild removed still settles on its anchor, and a
 /// fling under a policy a rebuild installed still coasts where the physics
 /// takes it.
+#[test]
 pub(crate) fn a_rebuilt_run_keeps_the_mode_its_release_started_in() {
     use crate::nested_scroll::framed;
     let resized = Rc::new(flui_foundation::ChangeNotifier::new());
@@ -3970,6 +4038,7 @@ pub(crate) fn a_rebuilt_run_keeps_the_mode_its_release_started_in() {
 /// that writes `.physics(Rc::new(..))` does, keeps its fling: the run goes
 /// on, bounces past the edge and comes back to rest exactly on it, and a
 /// press after it rests reaches the content as a tap.
+#[test]
 pub(crate) fn a_fresh_physics_each_build_keeps_the_fling_and_its_bounce() {
     use crate::nested_scroll::framed;
     use flui_widgets::GestureDetector;
@@ -4102,6 +4171,7 @@ fn release_inner_fling(t: &mut Tester, axis: flui_foundation::geometry::Axis, re
     drag_inner(t, axis, reversed).release(t);
 }
 
+#[test]
 pub(crate) fn nested_fling_hands_remaining_velocity_to_matching_parent_axes() {
     use flui_foundation::geometry::Axis::{Horizontal, Vertical};
     for axis in [Vertical, Horizontal] {
@@ -4146,6 +4216,7 @@ pub(crate) fn nested_fling_hands_remaining_velocity_to_matching_parent_axes() {
     }
 }
 
+#[test]
 pub(crate) fn nested_fling_parent_boundary_policy_receives_presentation_pixel_ratio() {
     use flui_animation::Simulation;
     use flui_widgets::{ScrollMetrics, ScrollPhysics};
@@ -4224,6 +4295,7 @@ pub(crate) fn nested_fling_parent_boundary_policy_receives_presentation_pixel_ra
     }
 }
 
+#[test]
 pub(crate) fn nested_fling_same_controller_rebuild_preserves_accepted_handoff() {
     use flui_foundation::geometry::Axis::{Horizontal, Vertical};
     for axis in [Vertical, Horizontal] {
@@ -4260,6 +4332,7 @@ pub(crate) fn nested_fling_same_controller_rebuild_preserves_accepted_handoff() 
     }
 }
 
+#[test]
 pub(crate) fn nested_fling_projects_reversed_child_and_preserves_orthogonal_and_bounce_policy() {
     use flui_foundation::geometry::Axis::{Horizontal, Vertical};
     for (outer_axis, reversed, bouncing, transfers) in [
@@ -4303,6 +4376,7 @@ pub(crate) fn nested_fling_projects_reversed_child_and_preserves_orthogonal_and_
     }
 }
 
+#[test]
 pub(crate) fn replacing_parent_invalidates_old_fling_handoff_and_next_gesture_recovers() {
     use flui_foundation::geometry::Axis::Vertical;
     let (old, new, inner) = (
@@ -4356,6 +4430,7 @@ pub(crate) fn replacing_parent_invalidates_old_fling_handoff_and_next_gesture_re
     t.finish();
 }
 
+#[test]
 pub(crate) fn nested_fling_failure_keeps_first_panic_and_a_new_gesture_makes_progress() {
     use flui_foundation::geometry::Axis::Vertical;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -4475,6 +4550,7 @@ fn assert_scroll_failure(payload: &flui_foundation::panic::CaughtPanic, expected
     assert!(text.contains(expected), "first failure: {text}");
 }
 
+#[test]
 pub(crate) fn nested_fling_equal_edge_jump_cancels_old_handoff_and_next_gesture_recovers() {
     use flui_foundation::geometry::Axis::Vertical;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -4529,6 +4605,7 @@ pub(crate) fn nested_fling_equal_edge_jump_cancels_old_handoff_and_next_gesture_
     t.finish();
 }
 
+#[test]
 pub(crate) fn nested_fling_skips_saturated_parent_and_reentrant_jump_retires_transfer() {
     let (outer, middle, inner) = (
         ScrollController::new(),
@@ -4620,6 +4697,7 @@ fn reveal_target_content(axis: flui_foundation::geometry::Axis) -> flui_view::Bo
     reveal_target_content_at(axis, 600.0)
 }
 
+#[test]
 pub(crate) fn nested_fling_bouncing_parent_at_extent_absorbs_before_grandparent() {
     use flui_foundation::geometry::Axis::Vertical;
     let (outer, middle, inner) = (
@@ -4780,6 +4858,7 @@ fn assert_reveal_target_visible(t: &mut Tester) {
     );
 }
 
+#[test]
 pub(crate) fn show_on_screen_reveals_offscreen_targets_on_both_axes_and_reverse() {
     use flui_foundation::geometry::Axis::{Horizontal, Vertical};
     for axis in [Vertical, Horizontal] {
@@ -4827,6 +4906,7 @@ pub(crate) fn show_on_screen_reveals_offscreen_targets_on_both_axes_and_reverse(
     }
 }
 
+#[test]
 pub(crate) fn show_on_screen_walks_nested_axes_and_replacement_uses_current_geometry() {
     use flui_foundation::geometry::Axis::{Horizontal, Vertical};
     for inner_axis in [Vertical, Horizontal] {
@@ -4908,6 +4988,7 @@ fn nested_reveal_content(
         ]))
 }
 
+#[test]
 pub(crate) fn show_on_screen_failure_continues_live_ancestors_and_fresh_requests_recover() {
     use std::sync::atomic::{AtomicBool, Ordering};
     for competing in [false, true] {
@@ -4986,6 +5067,7 @@ pub(crate) fn show_on_screen_failure_continues_live_ancestors_and_fresh_requests
     }
 }
 
+#[test]
 pub(crate) fn show_on_screen_same_pipeline_reentry_keeps_one_reveal_and_recovers() {
     use flui_semantics::SemanticsActionInvocation;
     use std::cell::RefCell;
@@ -5047,6 +5129,7 @@ pub(crate) fn show_on_screen_same_pipeline_reentry_keeps_one_reveal_and_recovers
     t.finish();
 }
 
+#[test]
 pub(crate) fn show_on_screen_sibling_reentry_delivers_last_target_without_stale_motion() {
     use flui_semantics::SemanticsActionInvocation;
     use std::cell::RefCell;
@@ -5177,6 +5260,7 @@ pub(crate) fn show_on_screen_sibling_reentry_delivers_last_target_without_stale_
     t.finish();
 }
 
+#[test]
 pub(crate) fn nested_fling_custom_physics_failure_and_retirement_preserve_first_and_recover() {
     use flui_animation::Simulation;
     use flui_foundation::geometry::Axis::Vertical;
@@ -5350,6 +5434,7 @@ impl flui_view::ViewState<BesideASignal> for BesideASignalState {
 /// scrollable applies its view, and the activity listeners that run notifies
 /// may write signals: that is outside `build`, where the runtime refuses a
 /// write.
+#[test]
 pub(crate) fn a_command_queued_before_mount_is_serviced_outside_build() {
     let signal = SharedSignal::new(0_u32);
     let page = |child: flui_view::BoxedView| BesideASignal {
@@ -5427,6 +5512,7 @@ impl flui_view::ViewState<ScrollInBuild> for ScrollInBuildState {
 /// `jump_to` and `animate_to` called from `build` are refused with a typed
 /// error and move nothing; the same calls from outside a build land
 /// (ADR-0074 §5.2).
+#[test]
 pub(crate) fn controller_mutation_during_build_is_refused() {
     let scroll = ScrollController::new();
     let outcome = Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -5540,6 +5626,7 @@ fn dragged_offset_with(
 
 /// With no configuration, a scroll view drags with a finger, a pen and a virtual pointer, and
 /// leaves a mouse drag to selection: the mouse scrolls it by its wheel and the scrollbar.
+#[test]
 pub(crate) fn the_default_scroll_behavior_leaves_a_mouse_drag_to_selection() {
     let list = |controller: &ScrollController| {
         SingleChildScrollView::new()
@@ -5575,6 +5662,7 @@ pub(crate) fn the_default_scroll_behavior_leaves_a_mouse_drag_to_selection() {
 
 /// A scroll view asks the nearest `ScrollConfiguration` for what it leaves
 /// open, and what it names itself wins.
+#[test]
 pub(crate) fn a_scroll_configuration_answers_what_a_scroll_view_leaves_open() {
     use flui_platform::input::capabilities::PointerKindSet;
     use flui_widgets::{ScrollBehavior, ScrollConfiguration};
@@ -5630,6 +5718,7 @@ pub(crate) fn a_scroll_configuration_answers_what_a_scroll_view_leaves_open() {
 
 /// Without a configuration, a scroll view follows its platform: an Apple
 /// convention overscrolls a pull past the top, any other clamps it.
+#[test]
 pub(crate) fn the_default_scroll_behavior_follows_the_platform_convention() {
     use flui_platform::TargetPlatform;
     use flui_view::environment::PlatformConvention;
@@ -5666,6 +5755,7 @@ pub(crate) fn the_default_scroll_behavior_follows_the_platform_convention() {
 
 /// A rebuild under the same behavior keeps the physics it answered; another
 /// behavior is asked again.
+#[test]
 pub(crate) fn a_scroll_view_asks_its_behavior_again_only_when_it_changes() {
     use flui_platform::input::capabilities::PointerKindSet;
     use flui_widgets::ScrollConfiguration;
@@ -5693,6 +5783,7 @@ pub(crate) fn a_scroll_view_asks_its_behavior_again_only_when_it_changes() {
 }
 
 /// Physics constructors refuse coefficients outside the open unit range.
+#[test]
 pub(crate) fn scroll_physics_refuse_coefficients_outside_the_unit_range() {
     use flui_widgets::{ScrollPhysicsError, ScrollPhysicsParameter};
 
@@ -5735,6 +5826,7 @@ pub(crate) fn scroll_physics_refuse_coefficients_outside_the_unit_range() {
 /// the middle of a larger root. A screen reader, which reads the published
 /// tree through AccessKit's filter, reaches the first row past the edge and
 /// none beyond it, and moving there scrolls that row into the viewport.
+#[test]
 pub(crate) fn a_reader_reaches_the_row_past_a_lists_edge_and_scrolls_it_in() {
     use flui_widgets::{Center, ListView, Text};
 
@@ -5787,6 +5879,7 @@ pub(crate) fn a_reader_reaches_the_row_past_a_lists_edge_and_scrolls_it_in() {
 /// a child that lies outside a clipping node, so a list publishes
 /// `clips_children` only for a clip its paint applies and only when that
 /// leaves out nothing painted inside it.
+#[test]
 pub(crate) fn content_painted_in_view_from_a_row_past_the_edge_stays_in_reach() {
     use flui_widgets::{Center, Column, ListView, Text, Transform};
 
@@ -5900,6 +5993,7 @@ fn rows_a_reader_reaches(t: &mut Tester) -> Vec<String> {
 /// `SliverFillViewport`'s fraction reaches the `RenderSliverFillViewport`: in a 100 tall
 /// scroll view each page is `fraction · 100` tall and page `i` starts at `i` page
 /// extents.
+#[test]
 pub(crate) fn sliver_fill_viewport_fraction_reaches_the_render_object() {
     use flui_foundation::geometry::Size;
     use flui_testing::fixture::Constrain;
@@ -5947,6 +6041,7 @@ pub(crate) fn sliver_fill_viewport_fraction_reaches_the_render_object() {
 /// that holds a viewport of its own, with a sliver scrolled out of it, is left out the same
 /// once it is farther from the view than a viewport's cache extent: the viewport is a repaint
 /// boundary (ADR-0441), and a boundary nearer than that keeps its layer (ADR-0490 §6).
+#[test]
 pub(crate) fn a_scrolled_column_paints_its_visible_rows_and_matches_its_recomputation() {
     use flui_testing::fixture::Constrain;
     use flui_testing::scenario::Tester;
@@ -6030,6 +6125,7 @@ pub(crate) fn a_scrolled_column_paints_its_visible_rows_and_matches_its_recomput
 /// src/scroll/single_child_scroll_view.rs
 /// -        let _ = viewport.set_wraps_first(self.wraps_first);
 /// ```
+#[test]
 pub(crate) fn a_view_whose_child_wraps_first_leaves_a_drag_until_it_is_too_narrow() {
     for (width, scrolled, fits) in [(200.0, 0.0, true), (60.0, 40.0, false)] {
         let controller = ScrollController::new();

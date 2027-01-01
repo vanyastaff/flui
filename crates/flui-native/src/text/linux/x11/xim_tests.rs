@@ -8,6 +8,7 @@
 //! back, one it composes, one it never answers.
 
 use flui_foundation::testing::capability::Capability;
+use flui_foundation::testing::try_eventually;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -413,19 +414,16 @@ impl Rig {
     }
 
     fn settle_at(&self, now: Option<Instant>, what: &str, done: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
+        try_eventually(Duration::from_secs(5), || {
             self.ime.deliver(now.unwrap_or_else(Instant::now));
             if done() {
-                return;
+                return Some(());
             }
-            assert!(
-                Instant::now() < deadline,
-                "timed out: {what}; heard {:?}",
-                self.heard.lock()
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+            None
+        })
+        .unwrap_or_else(|never| {
+            panic!("timed out: {what}; heard {:?}: {never}", self.heard.lock())
+        });
     }
 
     fn heard_any(&self, prefix: &str) -> bool {

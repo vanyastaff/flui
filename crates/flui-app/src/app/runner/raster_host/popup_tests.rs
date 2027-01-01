@@ -25,8 +25,9 @@ use flui_runtime::sink::SubmitVerdict;
 use web_time::Instant;
 
 use super::slot_surface::SurfaceWants;
-use super::tests::{SIZE, THREAD_WAIT, address, attach_window, threaded_host};
+use super::tests::{SIZE, THREAD_WAIT, address, attach_window, on_the_thread, threaded_host};
 use super::{RasterFactory, SharedRasterHost};
+use crate::hold::hold_for;
 
 /// One refresh of a 60 Hz display.
 const REFRESH: Duration = Duration::from_millis(16);
@@ -507,10 +508,9 @@ fn a_release_waits_for_the_raster_thread() {
         let (shared, slots, _wakes) = threaded_host();
         let mut menu = Menu::over(shared, slots);
         assert_eq!(menu.frame(), SubmitVerdict::Queued);
-        let since = std::time::Instant::now();
-        while menu.drawn().is_empty() && since.elapsed() < THREAD_WAIT {
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        on_the_thread("the menu is drawn", || {
+            (!menu.drawn().is_empty()).then_some(())
+        });
         let held = menu.slots.hold_next_render();
         menu.change(Menu::surface(60));
         assert!(held.has_begun_within(THREAD_WAIT), "the page is drawn");
@@ -518,7 +518,7 @@ fn a_release_waits_for_the_raster_thread() {
         let releaser = std::thread::spawn({
             let released = Arc::clone(&released);
             move || {
-                std::thread::sleep(Duration::from_millis(50));
+                hold_for(Duration::from_millis(50));
                 released.store(true, Ordering::SeqCst);
                 held.release();
             }

@@ -4,7 +4,6 @@
 
 use flui_testing::window_commands::AdmitAndApply as _;
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,6 +27,7 @@ use windows_core::Interface as _;
 
 use super::document::{TsfStore, TsfStore_Impl, ts_status};
 use super::{Serving, TextServices, same_object};
+use crate::hold::hold_for;
 use crate::owner::windows::com_state::ComState;
 use crate::platform::Platform;
 use flui_platform::{WindowExtent, WindowOptions};
@@ -330,9 +330,9 @@ fn a_queued_unfocus_whose_teardown_and_diagnostic_panic_stays_in_the_com_entry(h
     let document: &TsfStore_Impl = tsf_store
         .cast_object_ref::<TsfStore>()
         .expect("the document's own object");
-    let answer = catch_unwind(AssertUnwindSafe(|| {
+    let answer = flui_foundation::panic::catch(|| {
         tracing::subscriber::with_default(PanicsOnTsfErrors, || document.GetStatus())
-    }));
+    });
     assert!(answer.is_ok(), "no panic leaves the COM entry");
     assert!(
         dropped.load(Ordering::SeqCst),
@@ -847,13 +847,13 @@ fn a_teardown_whose_pop_diagnostic_panics_raises_the_first_failure(hwnd: HWND) {
     // emptied here, so the teardown's own `Pop` fails.
     unsafe { manager.Pop(TF_POPF_ALL) }.expect("the context pops");
     store.fail_retirement.set(true);
-    let raised = catch_unwind(AssertUnwindSafe(|| {
+    let raised = flui_foundation::panic::catch(|| {
         tracing::subscriber::with_default(PanicsOnDiagnostic("Pop failed"), || {
             services.focus_store(None);
         });
-    }))
+    })
     .err()
-    .map(|payload| panic_text(&*payload));
+    .map(|payload| panic_text(payload.payload()));
     assert_eq!(
         raised.as_deref(),
         Some("observer retirement failure"),
@@ -899,9 +899,9 @@ fn an_unfocus_whose_observer_retirement_panics_releases_the_document(hwnd: HWND)
     let store = FailingStore::new("ab");
     services.focus_store(Some(store.clone()));
     store.fail_retirement.set(true);
-    let raised = catch_unwind(AssertUnwindSafe(|| services.focus_store(None)))
+    let raised = flui_foundation::panic::catch(|| services.focus_store(None))
         .err()
-        .map(|payload| panic_text(&*payload));
+        .map(|payload| panic_text(payload.payload()));
     assert_eq!(
         raised.as_deref(),
         Some("observer retirement failure"),
@@ -933,9 +933,7 @@ fn a_poisoned_document_whose_observer_retirement_panics_returns_to_tsf(hwnd: HWN
         .expect("the document's own object");
     store.fail_lock.set(true);
     store.fail_retirement.set(true);
-    let answer = catch_unwind(AssertUnwindSafe(|| {
-        document.RequestLock(TS_LF_READ.0 | TS_LF_SYNC)
-    }));
+    let answer = flui_foundation::panic::catch(|| document.RequestLock(TS_LF_READ.0 | TS_LF_SYNC));
     let answer = answer.expect("no panic leaves the COM entry");
     assert_eq!(answer.map_err(|error| error.code()), Err(E_UNEXPECTED));
     assert!(
@@ -946,9 +944,9 @@ fn a_poisoned_document_whose_observer_retirement_panics_returns_to_tsf(hwnd: HWN
         associates_the_empty_document(&services),
         "TSF is associated with the empty document again"
     );
-    let next = catch_unwind(AssertUnwindSafe(|| {
+    let next = flui_foundation::panic::catch(|| {
         services.focus_store(Some(erased(&composing_store())));
-    }));
+    });
     assert!(next.is_ok(), "the failure is not raised a second time");
     services.shutdown();
 }
@@ -977,9 +975,7 @@ fn a_tsf_call_failing_past_its_poisoning_leaves_no_depth(hwnd: HWND) {
         .expect("the document's own object");
     store.fail_lock.set(true);
     let queue = services.queue.hold();
-    let answer = catch_unwind(AssertUnwindSafe(|| {
-        document.RequestLock(TS_LF_READ.0 | TS_LF_SYNC)
-    }));
+    let answer = flui_foundation::panic::catch(|| document.RequestLock(TS_LF_READ.0 | TS_LF_SYNC));
     drop(queue);
     let answer = answer.expect("no panic leaves the COM entry");
     assert_eq!(answer.map_err(|error| error.code()), Err(E_UNEXPECTED));
@@ -1406,7 +1402,7 @@ fn the_text_services_answer_a_completion_for_its_store() {
     ];
     let mut failed = Vec::new();
     for &(name, case) in cases {
-        if catch_unwind(AssertUnwindSafe(|| case(hwnd))).is_err() {
+        if flui_foundation::panic::catch(|| case(hwnd)).is_err() {
             failed.push(name);
         }
     }
@@ -1557,7 +1553,7 @@ fn orphan_detection_ignores_a_foreign_owner_but_still_finds_its_own_window() {
                     DispatchMessageW(&raw const message);
                 }
             }
-            std::thread::sleep(Duration::from_millis(5));
+            hold_for(Duration::from_millis(5));
         }
     });
     let _foreign = ForeignOwner {
@@ -1599,7 +1595,7 @@ fn a_panicking_activation_diagnostic_orphans_no_window() {
     const TITLE: &str = "flui panicking TSF diagnostic";
     let platform = crate::WindowsPlatform::try_new().expect("platform");
     let opened = tracing::subscriber::with_default(PanicsOn("ITfThreadMgr activated"), || {
-        catch_unwind(AssertUnwindSafe(|| {
+        flui_foundation::panic::catch(|| {
             platform.open_window(
                 WindowOptions::default()
                     .title(TITLE)
@@ -1607,7 +1603,7 @@ fn a_panicking_activation_diagnostic_orphans_no_window() {
                     .visible(false),
                 flui_testing::window_handler::RecordingWindowHandler::new(),
             )
-        }))
+        })
     });
     let window = opened
         .expect("the diagnostic's panic stays inside the open")

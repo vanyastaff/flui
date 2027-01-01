@@ -1,10 +1,5 @@
 //! `flui-driver`'s integration tests, through its public API.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
-
 mod aim;
 #[cfg(any(unix, windows))]
 mod android_device;
@@ -45,6 +40,7 @@ mod fixtures;
 #[path = "../examples/scenario_app/form.rs"]
 mod form;
 mod gesture_conformance;
+mod hold;
 mod input_holds;
 #[cfg(any(target_os = "linux", windows))]
 mod input_method_recording;

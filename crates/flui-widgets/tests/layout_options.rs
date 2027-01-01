@@ -76,6 +76,7 @@ fn loose(view: impl flui_view::IntoView) -> Constrain {
 /// `ListBody`'s main axis and `reverse` reach its flex: two
 /// leaves 20 and 10 long stack from the top, from the bottom of their 30, from the left,
 /// or from the right of their 70; right-to-left text turns the last two around.
+#[test]
 pub(crate) fn list_body_options_reach_its_flex() {
     let leaves = || {
         vec![
@@ -167,6 +168,7 @@ impl FlowDelegate for SpacedFlow {
 /// `Flow`'s delegate and clip behavior reach the `RenderFlow`: the leaves take the
 /// delegate's constraints and land where it paints them, and the render object clips as
 /// the widget says.
+#[test]
 pub(crate) fn flow_options_reach_the_render_flow() {
     let flow = || {
         Flow::new(
@@ -201,6 +203,7 @@ pub(crate) fn flow_options_reach_the_render_flow() {
 
 /// `IntrinsicWidth`'s steps reach the `RenderIntrinsicWidth`: a 45×25 leaf is held to
 /// whole steps of its intrinsic size, `ceil(x / step) · step`.
+#[test]
 pub(crate) fn intrinsic_width_steps_reach_the_render_object() {
     let leaf = || SizedBox::new(45.0, 25.0);
     assert_rows(vec![
@@ -225,6 +228,7 @@ pub(crate) fn intrinsic_width_steps_reach_the_render_object() {
 /// `SizedOverflowBox`'s requested size and alignment reach the render object: the box
 /// claims the size and the 80×20 leaf, laid out under the parent's loose 100, sits at
 /// `alignment.alongOffset(size − leaf)`.
+#[test]
 pub(crate) fn sized_overflow_box_options_reach_the_render_object() {
     let leaf = || SizedBox::new(80.0, 20.0);
     assert_rows(vec![
@@ -250,6 +254,7 @@ pub(crate) fn sized_overflow_box_options_reach_the_render_object() {
 /// `OverflowBox`'s bounds, fit and alignment reach the `RenderConstrainedOverflowBox`: a
 /// 150×30 leaf under the parent's loose 100 keeps its width once the maximum width is
 /// 200, and the box takes the parent's maximum or defers to the leaf.
+#[test]
 pub(crate) fn overflow_box_options_reach_the_render_object() {
     let leaf = || SizedBox::new(150.0, 30.0);
     assert_rows(vec![
@@ -315,6 +320,7 @@ pub(crate) fn overflow_box_options_reach_the_render_object() {
 /// `Baseline`'s distance and baseline kind reach the `RenderBaseline`. A 40×20 leaf has
 /// no baseline of either kind, so its height stands for one and it moves to
 /// `distance − 20`; the kind cannot move it, so it is read off the render object.
+#[test]
 pub(crate) fn baseline_options_reach_the_render_baseline() {
     let leaf = || SizedBox::new(40.0, 20.0);
     assert_rows(vec![
@@ -375,6 +381,7 @@ impl SingleChildLayoutDelegate for BottomRightDelegate {
 
 /// `CustomSingleChildLayout`'s delegate reaches the render object: the leaf takes its
 /// constraints and lands at `(80 − 20, 60 − 10)`.
+#[test]
 pub(crate) fn custom_single_child_layout_delegate_reaches_the_render_object() {
     assert_rows(vec![(
         "delegate",

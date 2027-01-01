@@ -993,7 +993,7 @@ impl WindowsLoop {
             }
             for attempt in 0..3 {
                 assert!(
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(admit)).is_err(),
+                    flui_foundation::panic::catch(admit).is_err(),
                     "seed {seed}: exhausted allocation succeeded on retry {attempt}"
                 );
             }
@@ -1047,7 +1047,7 @@ impl WindowsLoop {
         let (apartment_before, windows_before) = (apartment(), message_windows());
         let source = AtomicU64::new(0);
         for attempt in 0..3 {
-            let refused = std::panic::catch_unwind(|| {
+            let refused = flui_foundation::panic::catch(|| {
                 Self::admit::<testing::QuietHost>(
                     Rc::new(testing::NoWindows),
                     &source,

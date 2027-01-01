@@ -4,6 +4,8 @@
 //! what the server says of them. A software Vulkan driver puts its images on
 //! an Xvfb without the extension, so no renderer here completes a present.
 
+use crate::hold::hold_for;
+use flui_foundation::testing::eventually;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -114,19 +116,15 @@ impl StandInDriver {
     /// Wait until the server has completed every present made, whatever else
     /// the machine does meanwhile. The window hears of each as the driver does.
     pub(crate) fn settle(&self) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while self.in_flight.get() > 0 {
-            match self.server.poll_for_event().expect("the server answers") {
-                Some(Event::PresentCompleteNotify(_)) => {
+        eventually("every present is completed", Duration::from_secs(5), || {
+            while self.in_flight.get() > 0 {
+                let event = self.server.poll_for_event().expect("the server answers")?;
+                if matches!(event, Event::PresentCompleteNotify(_)) {
                     self.in_flight.set(self.in_flight.get() - 1);
                 }
-                Some(_) => {}
-                None => {
-                    assert!(Instant::now() < deadline, "a present is not completed");
-                    std::thread::sleep(Duration::from_millis(1));
-                }
             }
-        }
+            Some(())
+        });
     }
 
     /// Present the image at the next refresh, as present `serial`.
@@ -686,11 +684,9 @@ fn a_resize_is_answered_once_its_frame_is_shown() {
     let value = values.next().expect("a number");
     let answered = std::thread::spawn(move || {
         let reader = counter_reader();
-        let given_up = Instant::now() + Duration::from_secs(10);
-        while counter_value(&reader, basic) != value {
-            assert!(Instant::now() < given_up, "the resize is answered");
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        eventually("the resize is answered", Duration::from_secs(10), || {
+            (counter_value(&reader, basic) == value).then_some(())
+        });
         Instant::now()
     });
     let handed_over = resize(value);
@@ -876,7 +872,7 @@ fn a_frame_starts_once_the_swap_chain_has_room_for_it() {
         fixture.window.request_redraw();
         let raster = Arc::clone(&target);
         let raster = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
+            hold_for(Duration::from_millis(200));
             let ends = Instant::now();
             raster.frames_settled_notify(SettledFrames::Undrawn(ended));
             ends
@@ -1063,13 +1059,11 @@ fn a_moving_deadline_sleeps_while_a_frame_waits_for_its_chain() {
             .recv_timeout(Duration::from_secs(10))
             .expect("the window opens");
         let _quit = QuitAtEnd(proxy);
-        let settle = || std::thread::sleep(Duration::from_millis(100));
+        let settle = || hold_for(Duration::from_millis(100));
         let wait_for = |frames: u32| {
-            let started = Instant::now();
-            while drawn.load(Ordering::SeqCst) < frames {
-                assert!(started.elapsed() < Duration::from_secs(5), "frame {frames}");
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            eventually(&format!("frame {frames}"), Duration::from_secs(5), || {
+                (drawn.load(Ordering::SeqCst) >= frames).then_some(())
+            });
         };
         redraw.request_redraw();
         wait_for(1);
@@ -1099,7 +1093,7 @@ fn a_moving_deadline_sleeps_while_a_frame_waits_for_its_chain() {
             redraw.request_redraw();
             settle();
             let before = asked.load(Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(250));
+            hold_for(Duration::from_millis(250));
             let frames = drawn.load(Ordering::SeqCst);
             let woke = asked.load(Ordering::SeqCst) - before;
             moving.store(false, Ordering::SeqCst);

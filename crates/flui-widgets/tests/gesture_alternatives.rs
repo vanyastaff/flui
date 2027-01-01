@@ -202,6 +202,7 @@ fn swipe_alice_away() -> ActionSequence {
 /// Matrix row: `Dismissible` with a visible Delete control. Its swipe, the
 /// custom action, F2 in the row, and the control pressed with a mouse, a
 /// finger and a dwell pointer each delete Alice; Escape deletes nothing.
+#[test]
 pub(crate) fn dismissible_with_a_visible_control() {
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "Dismissible / visible control",
@@ -215,6 +216,7 @@ pub(crate) fn dismissible_with_a_visible_control() {
 /// reached by a secondary click, a long press, the menu keys, assistive
 /// technology's `ShowContextMenu` and the control focus reveals, and each
 /// item is its own custom action.
+#[test]
 pub(crate) fn dismissible_with_a_context_menu() {
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "Dismissible / context menu",
@@ -227,6 +229,7 @@ pub(crate) fn dismissible_with_a_context_menu() {
 /// After Tab reveals a menu row's control at its trailing edge, the first
 /// pointer press elsewhere in the row hides it, so a swipe that then starts
 /// where it was swipes the row away and opens no menu.
+#[test]
 pub(crate) fn a_press_off_the_revealed_control_frees_the_trailing_edge() {
     let menu = SharedSignal::new(None);
     let mailbox = SharedSignal::new(Mailbox {
@@ -471,6 +474,7 @@ fn swipe_alice_fully() -> ActionSequence {
 /// Matrix row: `SwipeActions` with visible controls. The full swipe, each
 /// action's custom action, F2 in the row and each control pressed with a
 /// mouse, a finger and a dwell pointer reach the same mailbox.
+#[test]
 pub(crate) fn swipe_actions_with_visible_controls() {
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "SwipeActions / visible controls",
@@ -481,6 +485,7 @@ pub(crate) fn swipe_actions_with_visible_controls() {
 }
 
 /// Matrix row: `SwipeActions` with a design package's menu.
+#[test]
 pub(crate) fn swipe_actions_with_a_presented_menu() {
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "SwipeActions / presented menu",
@@ -493,6 +498,7 @@ pub(crate) fn swipe_actions_with_a_presented_menu() {
 /// Matrix row: `SwipeActions` with the theme-free menu of
 /// `ContextMenuArea`, which a swipe row composes from the layer above the
 /// menu.
+#[test]
 pub(crate) fn swipe_actions_with_the_plain_context_menu() {
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "SwipeActions / plain context menu",
@@ -506,6 +512,7 @@ pub(crate) fn swipe_actions_with_the_plain_context_menu() {
 /// performs "Zoom in"; each command is reached by assistive technology, by
 /// its key, and by its control with a mouse, a finger and a virtual pointer,
 /// with the same scale as a result.
+#[test]
 pub(crate) fn interactive_viewer_with_zoom_controls() {
     use flui_widgets::{InteractiveViewer, TransformationController, ZoomIntent};
 
@@ -566,6 +573,7 @@ pub(crate) fn interactive_viewer_with_zoom_controls() {
 /// Matrix row: `InteractiveViewer` with pan controls. A drag of one step
 /// performs "Pan right"; each direction is reached by assistive technology,
 /// by its key and by its control with each pointer, to the same position.
+#[test]
 pub(crate) fn interactive_viewer_with_pan_controls() {
     use flui_widgets::{InteractiveViewer, PanIntent, TransformationController};
 
@@ -613,6 +621,7 @@ pub(crate) fn interactive_viewer_with_pan_controls() {
 /// start turns back a page, as "Previous page" does; each command is reached
 /// by assistive technology, by its key and by its control with each pointer,
 /// to the same page.
+#[test]
 pub(crate) fn page_view_with_page_controls() {
     let mount = || {
         let alternatives = GestureAlternatives::try_new(Alternative::VisibleControl(
@@ -656,6 +665,7 @@ pub(crate) fn page_view_with_page_controls() {
 /// drag up from its middle anchor expands it, as "Expand sheet" does; each
 /// command is reached by assistive technology, by its key and by its control
 /// with each pointer, to the same anchor.
+#[test]
 pub(crate) fn anchored_drag_with_anchor_controls() {
     use flui_widgets::{AnchorIntent, AnchoredDrag, AnchoredDragController, DraggableAnchors};
 
@@ -715,6 +725,7 @@ pub(crate) fn anchored_drag_with_anchor_controls() {
 /// Every platform's preset opens the menu with its own pointer trigger: a
 /// secondary click on the desktop, a long press under the preset's timeout
 /// on touch platforms.
+#[test]
 pub(crate) fn every_preset_opens_the_menu_by_its_pointer_trigger() {
     for platform in [
         TargetPlatform::Android,
@@ -794,6 +805,7 @@ pub(crate) fn every_preset_opens_the_menu_by_its_pointer_trigger() {
 /// A menu's long press waits as long as the user's long-press setting (the
 /// operating system's accessibility floor) says, not the preset's shorter
 /// timeout: a hold that the preset alone would take opens nothing.
+#[test]
 pub(crate) fn the_menu_long_press_waits_for_the_system_setting() {
     let setting = Duration::from_millis(1_500);
     for (hold, opens) in [
@@ -850,6 +862,7 @@ enum RowFocus {
 /// focus alike, inside the row at its trailing edge (the left one
 /// right-to-left), stays when a pointer then presses the row, and goes when
 /// focus leaves the row.
+#[test]
 pub(crate) fn the_revealed_menu_control_follows_focus_and_reading_direction() {
     for (entry, direction) in [
         (RowFocus::Tab, TextDirection::Ltr),
@@ -988,6 +1001,7 @@ pub(crate) fn the_revealed_menu_control_follows_focus_and_reading_direction() {
 
 /// Within one row a label names one action, so two commands may not share
 /// one, and an empty label names none. A key performs one command too.
+#[test]
 pub(crate) fn labels_name_one_action_each() {
     let keyed = |label: &str| {
         GestureCommand::new(label.to_owned(), Delete("Alice"))
@@ -1058,6 +1072,7 @@ pub(crate) fn labels_name_one_action_each() {
 
 /// A command's Escape, Tab or typing key is not bound: Escape in the row
 /// still deletes nothing, while the command's other key still works.
+#[test]
 pub(crate) fn reserved_keys_are_not_bound() {
     let mailbox = SharedSignal::new(Mailbox {
         inbox: vec!["Alice"],
@@ -1162,6 +1177,7 @@ impl std::fmt::Debug for MailboxRootState {
 
 /// A trailing control sits after the content in reading order: right of it
 /// left-to-right, left of it right-to-left; a leading one the other way.
+#[test]
 pub(crate) fn controls_follow_the_reading_direction() {
     for (direction, placement, control_first) in [
         (TextDirection::Ltr, ControlPlacement::Trailing, false),
@@ -1211,6 +1227,7 @@ pub(crate) fn controls_follow_the_reading_direction() {
 
 /// The commands of a row are offered on a group, and a group is not named by
 /// what is in it: the row's target names it, unless the content does.
+#[test]
 pub(crate) fn a_row_is_named_by_its_target_unless_its_content_names_it() {
     let silent = || SizedBox::new(300.0, 50.0).boxed();
     let named = || {
@@ -1249,6 +1266,7 @@ pub(crate) fn a_row_is_named_by_its_target_unless_its_content_names_it() {
 /// The control focus reveals names the row's target ("Actions for Alice"),
 /// and a generic label without one; it offers a click and appears only
 /// with keyboard or assistive-technology focus in the row.
+#[test]
 pub(crate) fn the_revealed_menu_control_names_its_target() {
     let rows = [
         (Some("Alice"), "Actions for Alice", false),
@@ -1309,6 +1327,7 @@ pub(crate) fn the_revealed_menu_control_names_its_target() {
 /// The revealed menu control paints its glyph on a surface of its own, so
 /// the row behind it cannot hide it: under an app's white text (a dark row),
 /// black dots on the glyph's white, not dots in a colour the row chose.
+#[test]
 pub(crate) fn the_revealed_menu_control_draws_its_glyph_on_its_own_surface() {
     use flui_painting::DrawOp;
     use flui_painting::typography::TextStyle;
@@ -1411,6 +1430,7 @@ pub(crate) fn the_revealed_menu_control_draws_its_glyph_on_its_own_surface() {
 /// reserves, each leave a `flui.a11y` warning naming the command: a gesture
 /// that silently does nothing is the defect the diagnostic exists for. The
 /// reserved key is reported once, not again on each rebuild.
+#[test]
 pub(crate) fn an_unanswered_intent_and_a_reserved_key_are_reported() {
     let row = || {
         GestureAlternatives::try_new(Alternative::VisibleControl(ControlSpec::new(
@@ -1594,6 +1614,7 @@ fn buttons_over_pager(
 /// "Previous page" does; each command is reached by assistive technology, by
 /// its key and by the button that performs it with each pointer, to the same
 /// page.
+#[test]
 pub(crate) fn page_view_with_buttons_beside_it() {
     let mount = || {
         let link = CompanionLink::<PageIntent>::new();
@@ -1623,6 +1644,7 @@ pub(crate) fn page_view_with_buttons_beside_it() {
 /// companion when its registration drops, and stays usable while it is read:
 /// a resolver, or the captures of a registration being dropped, may register,
 /// leave and read the link.
+#[test]
 pub(crate) fn a_companion_link_follows_its_registrations() {
     let link = CompanionLink::<PageIntent>::new();
     let alternatives = companion_page_alternatives(&link);
@@ -1705,6 +1727,7 @@ pub(crate) fn a_companion_link_follows_its_registrations() {
 }
 
 /// A companion command must perform an intent its link carries.
+#[test]
 pub(crate) fn a_companion_command_must_perform_an_intent_its_link_carries() {
     use flui_widgets::AnchorIntent;
 
@@ -1724,6 +1747,7 @@ pub(crate) fn a_companion_command_must_perform_an_intent_its_link_carries() {
 /// Alternatives that rely on a companion say so once the frame they mounted
 /// in has run, unless a companion registered by then, in whichever order the
 /// two mounted.
+#[test]
 pub(crate) fn unfulfilled_companion_alternatives_are_reported() {
     let warnings = |buttons: bool, buttons_first: bool| {
         let link = CompanionLink::<PageIntent>::new();

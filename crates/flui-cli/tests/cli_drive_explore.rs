@@ -1,6 +1,8 @@
 //! `flui drive explore`: what it refuses before it builds anything, and, on a machine with a desktop, the
 //! failure it finds in a counter that has one.
 
+#[cfg(unix)]
+use flui_foundation::testing::eventually;
 use std::path::Path;
 use std::process::{Command, Output};
 #[cfg(unix)]
@@ -299,20 +301,16 @@ fn start_and_interrupt(workspace: &TempDir, shop: &Path, unit: &[&str]) -> Strin
         .stderr(file(&said))
         .spawn();
     let mut command = Running(command.expect("run flui"));
-    let since = Instant::now();
     let saying = shop.join("started");
-    let started = loop {
+    let starts = format!("{unit:?}: the app starts");
+    let started = eventually(&starts, Duration::from_mins(2), || {
         if let Ok(started) = std::fs::read_to_string(&saying) {
-            break started;
+            return Some(started);
         }
         let ended = command.0.try_wait().expect("its state");
         assert!(ended.is_none(), "{unit:?}: no app started: {}", read(&said));
-        assert!(
-            since.elapsed() < Duration::from_mins(2),
-            "{unit:?}: no app started"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    };
+        None
+    });
     std::fs::remove_file(&saying).expect("what one app said is not what the next says");
     let [app, id, assets] = started.lines().collect::<Vec<_>>()[..] else {
         panic!("{unit:?}: three lines: {started}");
@@ -334,14 +332,12 @@ fn start_and_interrupt(workspace: &TempDir, shop: &Path, unit: &[&str]) -> Strin
     assert!(told.contains("drive.exploration"), "{unit:?}: {told}");
     let app = rustix::process::Pid::from_raw(app.parse().expect("a process id"));
     let app = app.expect("a process id");
-    let since = Instant::now();
-    while rustix::process::test_kill_process(app).is_ok() {
-        assert!(
-            since.elapsed() < Duration::from_secs(10),
-            "{unit:?}: the app goes on"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let goes_on = format!("{unit:?}: the app ends");
+    eventually(&goes_on, Duration::from_secs(10), || {
+        rustix::process::test_kill_process(app)
+            .is_err()
+            .then_some(())
+    });
     read(&said)
 }
 
@@ -374,8 +370,8 @@ impl AgentRun {
 
     /// Waits until `holds` of the events written so far.
     fn until(&mut self, what: &str, holds: impl Fn(&str) -> bool) {
-        within(Duration::from_mins(2), what, || {
-            holds(&std::fs::read_to_string(&self.events).unwrap_or_default())
+        eventually(what, Duration::from_mins(2), || {
+            holds(&std::fs::read_to_string(&self.events).unwrap_or_default()).then_some(())
         });
     }
 
@@ -408,15 +404,6 @@ fn in_the_shop(workspace: &TempDir) -> Command {
         .env_remove("FLUI_AGENT_ENDPOINT")
         .env_remove("FLUI_AGENT_TOKEN");
     command
-}
-
-#[cfg(unix)]
-fn within(limit: Duration, what: &str, mut holds: impl FnMut() -> bool) {
-    let since = Instant::now();
-    while !holds() {
-        assert!(since.elapsed() < limit, "not in {limit:?}: {what}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
 }
 
 /// A run of the app is asked to explore it, and what the exploration's own processes and builds come to is told
@@ -482,19 +469,19 @@ fn main() {
     );
 
     let begun = || {
-        let mut began = None;
-        within(Duration::from_mins(2), "a build began", || {
-            began = std::fs::read_to_string(at("building")).ok();
-            began.is_some()
+        let began = eventually("a build begins", Duration::from_mins(2), || {
+            std::fs::read_to_string(at("building")).ok()
         });
         std::fs::remove_file(at("building"))
             .expect("what one build said is not what the next says");
-        let pid = began.unwrap_or_default().parse().expect("a process id");
+        let pid = began.parse().expect("a process id");
         rustix::process::Pid::from_raw(pid).expect("a process id")
     };
     let ends = |build: rustix::process::Pid| {
-        within(Duration::from_secs(20), "the build ended", || {
-            rustix::process::test_kill_process(build).is_err()
+        eventually("the build ends", Duration::from_secs(20), || {
+            rustix::process::test_kill_process(build)
+                .is_err()
+                .then_some(())
         });
     };
     std::fs::write(at("slow"), "").expect("the builds are slow from here on");

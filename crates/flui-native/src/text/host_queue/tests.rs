@@ -39,11 +39,11 @@ fn requests_inside_a_store_call_wait_for_the_outermost_to_return() {
 #[test]
 fn a_store_call_that_unwinds_still_ends() {
     let queue = HostQueue::<u32>::new();
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let unwound = flui_foundation::panic::catch(|| {
         let _entered = queue.enter();
         assert_eq!(queue.defer(1), None);
         panic!("a store callback panics");
-    }));
+    });
     assert!(unwound.is_err());
     assert!(!queue.is_entered());
     assert_eq!(queue.next(), Some(1), "the next host operation drains it");

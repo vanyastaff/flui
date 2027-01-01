@@ -112,12 +112,12 @@ mod tests {
     fn a_detach_during_a_panicking_call_still_drops_the_adapter() {
         let drops = Rc::new(Cell::new(0));
         let cell = AdapterCell::new(Counted(Rc::clone(&drops)));
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let outcome = flui_foundation::panic::catch(|| {
             cell.with(|_| {
                 cell.detach();
                 panic!("boom");
             });
-        }));
+        });
         assert!(outcome.is_err());
         assert_eq!(drops.get(), 1, "detach completes on unwind");
         assert_eq!(cell.with(|_| ()), None);

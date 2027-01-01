@@ -750,8 +750,8 @@ that waits for the next frame. When that repeat itself removed the new focus,
 the segment asks for the next frame (`FocusManager::has_orphaned_focus`), which
 moves it on; nothing else may ask for one. Settling after paint would show a frame with
 focus on a node that is gone; settling inside the fixpoint would run listeners
-under the binding's write lock. `focus_survives_rebuild_and_moves_on_removal`
-pins the edges, and its row
+under the binding's write lock. In `flui-widgets/tests/focus.rs`,
+`removal_moves_focus_to_the_next_field` pins the edges, and
 `the_successor_rebuilds_in_the_frame_that_moved_focus` the single repeat (a loop
 would publish the second edge in the same frame) and the frame it asks for.
 

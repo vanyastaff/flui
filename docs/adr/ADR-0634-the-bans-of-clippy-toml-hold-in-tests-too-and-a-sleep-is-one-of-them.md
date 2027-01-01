@@ -1,6 +1,6 @@
 # ADR-0634: The bans of `clippy.toml` hold in tests too, and a sleep is one of them
 
-- **Status:** Accepted (2026-12-31)
+- **Status:** Implemented (2026-12-31)
 - **Date:** 2026-12-31
 - **Supersedes:** [ADR-0303](ADR-0303-a-rule-takes-the-first-rung-that-states-it-and-an-xtask-gate-is-the-last.md) §5, its last paragraph only: test
   code was exempt from the entries of `clippy.toml` by one allowance a crate. Unchanged: an exception is an expectation
@@ -10,6 +10,7 @@
   [ADR-0416](ADR-0416-text-shapes-per-ui-runtime-over-parley-and-crosses-the-display-list-as-neutral-runs.md) §3 (the lock entries),
   [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md) (no scan of the sources
   holds a rule)
+- **Revised:** 2026-12-31: §3 says what holds now that no crate waits with an allowance, and names `hold_for`.
 
 ## Context and problem statement
 
@@ -61,9 +62,9 @@ and why it tells nobody. Three kinds are right:
 That a wait is short, or that a loop bounds it, is no reason.
 
 **§3. Test code holds every entry.** What replaces each in a test: `flui_foundation::panic::catch` for `catch_unwind`,
-`CrossThreadMutex` for a lock of std, §1 for a sleep. A crate whose tests are not moved yet keeps its allowance, with a
-reason that cites this section, and [the list of them](../gaps.md#tests-of-most-crates-are-not-held-to-the-bans-of-clippytoml)
-only gets shorter: a crate that has none gets none, and its exceptions are those of §2.
+`CrossThreadMutex` for a lock of std, §1 for a sleep. No crate or test root allows the entries as a whole: an
+exception in a test is one of §2. A crate whose tests hold a thread up for a set time does it in one function of its own
+(`hold_for`), which carries the one reason.
 
 **§4. A second `clippy.toml` is the root's but for what a test names.** clippy reads the nearest file alone, so the one
 of `flui-painting`, whose text path bans FLUI's own lock too (ADR-0416 §3), repeats the root. A test of that crate
@@ -76,7 +77,6 @@ compares the two and names the entries that differ.
   an error until it is removed.
 - Good, because the end of a hot reload, of a spinner and of a check of the X11 guard waits out no interval.
 - Neutral, because a site that polls keeps polling: the reason records why, and does not make the wait better.
-- Bad, because the allowances stand until each crate is moved, and until then a new sleep in its tests is not refused.
 - Bad, because a pull request runs clippy for Linux alone: a site under another system's `cfg` is refused by the run
   over main.
 

@@ -2,6 +2,7 @@
 //! contradicts itself, an app that ends, hangs or is busy. The app is a stand-in that answers its agent's
 //! calls from a small model.
 
+use crate::hold::hold_for;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -146,7 +147,7 @@ impl App {
                 GivesOut::Ends | GivesOut::Closes => Ok(Reply::Close),
                 GivesOut::Hangs => Err(refusal(ErrorCode::Timeout, "the window took nothing")),
                 GivesOut::IsStuck => {
-                    std::thread::sleep(Duration::from_millis(400));
+                    hold_for(Duration::from_millis(400));
                     Err(refusal(ErrorCode::Busy, "nobody waits for this"))
                 }
                 GivesOut::IsBusy => {
@@ -510,7 +511,7 @@ fn what_an_app_may_not_do_is_told_as_it_is() {
             "an app that answers no more",
             |_, name| {
                 if name == "wrong" {
-                    std::thread::sleep(Duration::from_millis(400));
+                    hold_for(Duration::from_millis(400));
                 }
                 None
             },
@@ -956,7 +957,7 @@ fn a_failure_leaves_the_search_its_time() {
     let explored = Explore::new(|| {
         // The runs that shorten it, and see three times how it fails.
         if !agents.borrow().is_empty() {
-            std::thread::sleep(LASTING / 2);
+            hold_for(LASTING / 2);
         }
         let (agent, driver) = start(&["fail"], false, |app, _| {
             app.failed(1);

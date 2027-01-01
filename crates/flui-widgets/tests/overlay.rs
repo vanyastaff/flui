@@ -124,6 +124,7 @@ fn overlay_with(entries: &[OverlayEntry]) -> (OverlayHandle, Overlay) {
 /// -        Some(&self.key)
 /// +        None
 /// ```
+#[test]
 pub(crate) fn overlay_rearrange_reorders_and_preserves_entry_state() {
     let (recording_a, recording_b) = (Recording::new(), Recording::new());
     let (entry_a, entry_b) = (recorded_entry(&recording_a), recorded_entry(&recording_b));
@@ -174,6 +175,7 @@ pub(crate) fn overlay_rearrange_reorders_and_preserves_entry_state() {
 ///
 /// Replaces the earlier `overlay_deferred_opaque_builds_every_entry`, which
 /// pinned the not-yet-implemented behavior and is red by design now.
+#[test]
 pub(crate) fn overlay_opaque_top_entry_drops_lower_entries_entirely() {
     let (bottom, top) = (Calls::default(), Calls::default());
     let entry_a = counting_entry(&bottom);
@@ -213,6 +215,7 @@ pub(crate) fn overlay_opaque_top_entry_drops_lower_entries_entirely() {
 /// A global key moved out of the tree keeps the old element alive until the
 /// end of the frame, after the new element mounted, which is the order a
 /// layout that drops a keyed wrapper around an app's navigator produces.
+#[test]
 pub(crate) fn overlay_mounted_beside_a_leaving_one_takes_its_handle_over() {
     let (first, second) = (Calls::default(), Calls::default());
     let entry = counting_entry(&first);
@@ -270,6 +273,7 @@ impl StatelessView for Kept {
 /// Of three overlays mounted over one handle, the first serves it and the
 /// other two wait. When the third and then the first leave, the second
 /// serves the handle; when it leaves too, the handle reports unmounted.
+#[test]
 pub(crate) fn overlay_waiters_take_the_handle_over_and_withdraw_on_leaving() {
     let calls = Calls::default();
     let entry = counting_entry(&calls);

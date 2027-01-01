@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-13)
 - **Date:** 2026-10-13
+- **Revised:** 2026-12-31: widget relay custody tests run directly in `crates/flui-widgets/tests/listenable_relays.rs`.
 - **Supersedes:** [ADR-0178](ADR-0178-notification-first-failure-custody.md), the default relay
   adapter only; [ADR-0193](ADR-0193-directional-phase-names.md), the `Animation` phase helpers
   only.
@@ -47,7 +48,7 @@ hazard and could not see it, since the method was hidden.
 
 - Out-of-tree `Listenable` and `Animation` implementors must write the observer
   method; callers of `listen` and `listen_status` are unchanged.
-- `relay_failure_custody` (flui-widgets), the Cupertino tab-controller row and
+- `crates/flui-widgets/tests/listenable_relays.rs`, the Cupertino tab-controller row and
   `a_custom_source_lends_its_delivery_scope_to_wrappers` (flui-animation) pin
   that relays on framework controllers and on custom sources share the
   enclosing failure.

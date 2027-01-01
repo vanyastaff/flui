@@ -172,7 +172,7 @@ fn a_delivery_that_panics_leaves_the_pacing_asking_again() {
     );
     pacing.enter(|| None);
 
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pacing.tick()));
+    let unwound = flui_foundation::panic::catch(|| pacing.tick());
     assert!(
         unwound.is_err(),
         "the handler's panic unwinds out of the delivery"

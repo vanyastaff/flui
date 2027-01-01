@@ -23,7 +23,9 @@
 //! remote-desktop client reads every change): no assertion depends on its
 //! absence beyond waiting up to [`ANSWER_WITHIN`] for it to let go.
 
+use crate::hold::hold_for;
 use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
+use flui_foundation::testing::eventually;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -220,20 +222,18 @@ fn owned(read: ClipboardRead) -> Result<Option<String>, ClipboardError> {
 fn hold_clipboard(held: Duration) -> std::thread::JoinHandle<()> {
     let (opened, holding) = mpsc::channel();
     let holder = std::thread::spawn(move || {
-        let deadline = Instant::now() + ANSWER_WITHIN;
         // A `NULL` owner is another owner than the clipboard thread's window,
         // so Win32 refuses the clipboard thread while this holds it.
-        // SAFETY: plain FFI calls with no pointer arguments; the close runs
-        // only after this thread's own open succeeded.
-        while unsafe { OpenClipboard(None) }.is_err() {
-            assert!(
-                Instant::now() < deadline,
-                "another process held the clipboard for {ANSWER_WITHIN:?}"
-            );
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        eventually(
+            "no other process holds the clipboard",
+            ANSWER_WITHIN,
+            || {
+                // SAFETY: a plain FFI call with no pointer argument.
+                unsafe { OpenClipboard(None) }.ok()
+            },
+        );
         let _ = opened.send(());
-        std::thread::sleep(held);
+        hold_for(held);
         // SAFETY: as above.
         let _ = unsafe { CloseClipboard() };
     });
@@ -474,7 +474,7 @@ unsafe extern "system" fn late_renderer(
                     // process asks.
                     return LRESULT(0);
                 }
-                std::thread::sleep(Duration::from_millis(
+                hold_for(Duration::from_millis(
                     RENDER_DELAY_MS.load(Ordering::SeqCst),
                 ));
                 let wide: Vec<u16> = RENDERED.encode_utf16().chain(std::iter::once(0)).collect();
@@ -548,14 +548,11 @@ fn own_with_late_text(delay: Duration) {
             // live application has: Win32 treats a thread that never took a
             // message as hung and fails the read at once.
             assert!(pump_messages());
-            let deadline = Instant::now() + ANSWER_WITHIN;
-            while OpenClipboard(Some(hwnd)).is_err() {
-                assert!(
-                    Instant::now() < deadline,
-                    "another process held the clipboard for {ANSWER_WITHIN:?}"
-                );
-                std::thread::sleep(Duration::from_millis(2));
-            }
+            eventually(
+                "no other process holds the clipboard",
+                ANSWER_WITHIN,
+                || OpenClipboard(Some(hwnd)).is_ok().then_some(()),
+            );
             EmptyClipboard().expect("the renderer empties the clipboard");
             // A NULL handle offers the format, rendered on demand; the
             // wrapper reports the NULL it returns as an error.
@@ -803,14 +800,11 @@ fn copy_from_another_window(text: &'static str) {
                 None,
             )
             .expect("a message-only window");
-            let deadline = Instant::now() + ANSWER_WITHIN;
-            while OpenClipboard(Some(window)).is_err() {
-                assert!(
-                    Instant::now() < deadline,
-                    "another process held the clipboard for {ANSWER_WITHIN:?}"
-                );
-                std::thread::sleep(Duration::from_millis(2));
-            }
+            eventually(
+                "no other process holds the clipboard",
+                ANSWER_WITHIN,
+                || OpenClipboard(Some(window)).is_ok().then_some(()),
+            );
             EmptyClipboard().expect("the clipboard empties");
             for name in CONCEALMENT_FORMATS {
                 let format = registered(name).expect("a registered format");

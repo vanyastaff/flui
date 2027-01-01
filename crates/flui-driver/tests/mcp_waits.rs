@@ -1,8 +1,8 @@
 //! What an MCP server does with the calls that only wait for something in the app: each is made in its
 //! turn, and holds up none after it.
 
+use crate::hold::hold_for;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use flui_driver::mcp::Grant;
@@ -68,7 +68,7 @@ impl Held {
     fn is_asked_nothing(&self, client: &mut Client) {
         client.request("ping", &json!({}));
         // What the server had made of it would have come by now.
-        thread::sleep(Duration::from_millis(100));
+        hold_for(Duration::from_millis(100));
         assert_eq!(self.asked.try_recv(), Err(TryRecvError::Empty));
     }
 
@@ -153,7 +153,7 @@ fn a_wait_is_asked_for_in_its_turn() {
     let second = client.send("tools/call", &tap());
     act.is_asked("element.tap");
     client.request("ping", &json!({}));
-    thread::sleep(Duration::from_millis(100));
+    hold_for(Duration::from_millis(100));
     assert_eq!(asked.try_recv(), Err(TryRecvError::Empty), "in its turn");
 
     act.answer(tapped());
@@ -414,7 +414,7 @@ fn a_client_that_left_is_not_told_that_a_wait_goes_on() {
         client.send("tools/call", &with_token(wait(), json!(nth)));
         asked.recv_timeout(LIMIT).expect("it is made");
         // One is told of between two tellings of the other.
-        thread::sleep(Duration::from_secs(1));
+        hold_for(Duration::from_secs(1));
     }
     let left = Instant::now();
     client.leaves();
@@ -445,7 +445,7 @@ fn a_wait_does_not_make_the_other_connections_idle() {
     client.call("element_tap", tap_by_name());
     let wait = client.send("tools/call", &wait());
     held.is_asked("wait.until");
-    thread::sleep(idle_timeout * 3 / 2);
+    hold_for(idle_timeout * 3 / 2);
     held.answer(satisfied());
     answered(&client, wait);
     let ended = Instant::now();
@@ -467,7 +467,7 @@ fn a_client_is_told_that_a_call_goes_on() {
     client.send("tools/call", &with_token(tap(), json!({ "no": "token" })));
     act.is_asked("element.tap");
     // The first line is written, or waits in the pipe, for as long as nobody reads it.
-    thread::sleep(Duration::from_secs(5));
+    hold_for(Duration::from_secs(5));
     let mut early = Vec::new();
     let mut late = Vec::new();
     while late.len() < 2 {

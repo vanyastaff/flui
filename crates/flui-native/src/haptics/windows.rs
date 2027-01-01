@@ -536,6 +536,7 @@ impl PlatformHaptics for WindowsHaptics {
 /// `PenDevice` for, every request of both tiers is unavailable.
 #[cfg(test)]
 mod tests {
+    use crate::hold::hold_for;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
@@ -784,9 +785,9 @@ mod tests {
             .checked_sub(Duration::from_secs(1))
             .expect("an earlier instant");
         drop(posted(99, stale));
-        std::thread::sleep(Duration::from_millis(100));
+        hold_for(Duration::from_millis(100));
         mailbox.close();
-        std::thread::sleep(Duration::from_millis(50));
+        hold_for(Duration::from_millis(50));
         assert_eq!(*played.lock(), [0, 20]);
     }
 

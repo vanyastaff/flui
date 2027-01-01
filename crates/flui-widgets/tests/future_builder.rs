@@ -127,6 +127,7 @@ fn done(data: Option<i32>, error: Option<&'static str>) -> Seen {
 }
 
 /// `'tracks life-cycle of Future to error'`: the error clears the data.
+#[test]
 pub(crate) fn future_builder_pending_then_error() {
     let log = Rc::new(RefCell::new(Vec::new()));
     let completer = Completer::new();
@@ -149,6 +150,7 @@ pub(crate) fn future_builder_pending_then_error() {
 
 /// A future, key and payload that hold `Rc` state: the builder runs it on
 /// the UI runtime's owner thread, and the owner completes it between frames.
+#[test]
 pub(crate) fn future_builder_accepts_an_owner_local_future() {
     type Shared = Rc<std::cell::Cell<i32>>;
     type Builds = Rc<std::cell::RefCell<Vec<(ConnectionState, Option<i32>)>>>;

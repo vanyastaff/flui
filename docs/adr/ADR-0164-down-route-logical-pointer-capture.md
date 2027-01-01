@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-07)
 - **Date:** 2026-10-07
+- **Revised:** 2026-12-31: widget confirmation scenarios run directly in `crates/flui-widgets/tests/listener.rs`.
 - **Related:** [ADR-0143](ADR-0143-flui-owned-input-event-vocabulary.md)
   (owned contact identity and terminal events),
   [ADR-0127](ADR-0127-exceptional-path-retention.md)
@@ -96,11 +97,12 @@ typed acquisition failures, stale generation, owner/device isolation, native
 termination, accepted queued and committed-frame motion, wake failure,
 reentrant release, competing callback failures and subsequent healthy admission.
 
-The actual widget rows
+The actual widget tests
 `listener_capture_retains_one_target_and_drop_delivers_loss` and
-`listener_unmount_preserves_one_captured_contact_terminal` exercise Listener
+`listener_unmount_preserves_one_captured_contact_terminal` in
+`crates/flui-widgets/tests/listener.rs` exercise Listener
 retention, nested claim order, deferred cancellation and replacement-tree
-admission. They run in `contracts::pointer_and_gesture_recognition`.
+admission.
 Independent removal of target filtering, release debt, the in-flight guard or
 device matching makes the corresponding public behavior assertions fail;
 an API-absence compiler failure alone does not establish this behavior.

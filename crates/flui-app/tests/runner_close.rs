@@ -1988,7 +1988,9 @@ impl CloseHost for Runner {
 
 impl ClosingApp for RunnerApp {
     fn turn(&mut self) -> Option<Box<dyn std::any::Any + Send>> {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.run.run_owner_turn())).err()
+        flui_foundation::panic::catch(|| self.run.run_owner_turn())
+            .err()
+            .map(flui_foundation::panic::CaughtPanic::into_payload)
     }
 
     fn turns_to_quit(&self) -> usize {

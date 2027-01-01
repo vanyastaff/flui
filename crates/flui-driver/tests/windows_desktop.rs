@@ -17,8 +17,10 @@
 //! returns is a parameter of `session`, `live_guard`, `live_job` and `foreign_mouse_move`, so
 //! those do not compile without the check; cargo-gamma skips this module (`gamma.toml`).
 
+use crate::hold::hold_for;
+use flui_foundation::testing::{eventually, try_eventually};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use flui_driver::coordinates::DevicePoint;
 use flui_driver::lane::windows::job::KillOnCloseJob;
@@ -131,8 +133,8 @@ pub fn give_keyboard(live: &LiveDesktop, driver: &mut Driver, identifier: &str) 
 /// The scenario app's window, once it is on the screen: its first frame shows it, and Windows
 /// gives the front to a hidden window too.
 fn the_scenario_window() -> HWND {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
+    let limit = Duration::from_secs(30);
+    eventually("the scenario app shows its window", limit, || {
         #[expect(
             unsafe_code,
             reason = "finds the app's window and reads whether it is shown"
@@ -143,32 +145,21 @@ fn the_scenario_window() -> HWND {
                 .expect("the scenario app's window");
             (window, IsWindowVisible(window).as_bool())
         };
-        if shown {
-            return window;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the scenario app shows no window"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+        shown.then_some(window)
+    })
 }
 
 /// Waits for `window` to be in front, or gives the title of the one that is once `within` passed.
 fn comes_to_the_front(window: HWND, within: Duration) -> Result<(), String> {
-    let deadline = Instant::now() + within;
-    loop {
+    let mut front = window;
+    try_eventually(within, || {
         #[expect(unsafe_code, reason = "reads which window is in front")]
         // SAFETY: no arguments.
-        let front = unsafe { GetForegroundWindow() };
-        if front == window {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(title(front));
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+        let now = unsafe { GetForegroundWindow() };
+        front = now;
+        (front == window).then_some(())
+    })
+    .map_err(|_late| title(front))
 }
 
 /// One press on the title of `window`, raised above the others for it. A second one close behind
@@ -456,16 +447,7 @@ fn a_guard_whose_watcher_died_ends_the_run() {
         flui_driver::testing::end_guard_watcher(&guard),
         "the watcher was there to end"
     );
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let reported = loop {
-        if let Some(foreign) = guard.foreign_input() {
-            break Some(foreign);
-        }
-        if Instant::now() >= deadline {
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    let reported = try_eventually(Duration::from_secs(5), || guard.foreign_input()).ok();
     assert_eq!(
         reported.map(|foreign| foreign.description),
         Some(STOPPED_WATCHING.to_owned())
@@ -488,7 +470,7 @@ fn a_process_joins_its_job_before_it_runs() {
     let mut suspended = job
         .spawn_suspended(&mut command)
         .expect("started suspended");
-    std::thread::sleep(Duration::from_millis(300));
+    hold_for(Duration::from_millis(300));
     assert!(
         suspended.try_wait().expect("a status").is_none(),
         "a suspended process has not run"
@@ -515,18 +497,13 @@ fn a_job_ends_its_processes_when_it_closes() {
         .expect("resumed");
     assert!(child.try_wait().expect("a status").is_none(), "it runs");
     drop(job);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let ended = loop {
-        if let Some(status) = child.try_wait().expect("a status") {
-            break Some(status);
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    assert!(ended.is_some(), "closing the job ended the child");
+    let ended = try_eventually(Duration::from_secs(10), || {
+        child.try_wait().expect("a status")
+    });
+    if ended.is_err() {
+        let _ = child.kill();
+    }
+    assert!(ended.is_ok(), "closing the job ended the child: {ended:?}");
 }
 
 #[test]
@@ -669,7 +646,7 @@ fn a_foreign_mouse_move_mid_run_ends_it_and_releases_its_input() {
     started(&mut driver, Locator::identifier("like"));
     give_keyboard(&live, &mut driver, first_control("controls"));
     let intruder = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(1));
+        hold_for(Duration::from_secs(1));
         foreign_mouse_move(&live);
     });
     let mut window = driver.main_window().expect("a window");

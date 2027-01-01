@@ -211,7 +211,7 @@ fn a_panicking_delivery_keeps_the_later_facts() {
     )
     .events;
     let delivered = std::cell::RefCell::new(Vec::new());
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         RuntimeEvent::deliver_each(events, |event| {
             let name = named(&event);
             let state = matches!(event, RuntimeEvent::WindowStateChanged);
@@ -222,12 +222,9 @@ fn a_panicking_delivery_keeps_the_later_facts() {
                 "a second panic"
             );
         });
-    }))
+    })
     .expect_err("the first panic resumes");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("a subscriber panics")
-    );
+    assert_eq!(failure.text(), Some("a subscriber panics"));
     assert_eq!(
         *delivered.borrow(),
         [

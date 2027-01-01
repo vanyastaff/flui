@@ -83,6 +83,8 @@ pub(crate) fn no_app(why: String) -> ErrorObject {
 
 #[cfg(test)]
 mod tests {
+    use crate::hold::hold_for;
+    use flui_foundation::testing::eventually;
     use flui_protocol::reload::{ProcessFallback, ReloadReport, ReloadTier, Reloaded};
     use serde_json::json;
 
@@ -132,15 +134,11 @@ mod tests {
             .fallback(ProcessFallback::NoOutcome { waited_ms: 10_000 });
         let answered = report.clone();
         let run = std::thread::spawn(move || {
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            loop {
-                if let Some(request) = endpoint.next_request() {
-                    request.answer(&answered);
-                    return endpoint;
-                }
-                assert!(std::time::Instant::now() < deadline, "no reload arrived");
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            let request = eventually("a reload arrives", Duration::from_secs(10), || {
+                endpoint.next_request()
+            });
+            request.answer(&answered);
+            endpoint
         });
         let outcome = called(Some(&session), "app.reload", json!({}));
         drop(run.join().expect("the run"));
@@ -179,7 +177,7 @@ mod tests {
         let interrupt = Interrupt::new();
         let raised = interrupt.clone();
         let raises = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
+            hold_for(Duration::from_millis(100));
             raised.raise();
         });
         let since = std::time::Instant::now();

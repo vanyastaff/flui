@@ -1,6 +1,7 @@
 //! What the Chrome lane runs on the host beside the browser: the page's server, reached through
 //! `testing::chrome` (ADR-0243).
 
+use crate::hold::hold_for;
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
@@ -152,11 +153,11 @@ fn a_slow_reader_cannot_hold_the_server_past_its_deadline() {
         while started.elapsed() < Duration::from_secs(60) {
             match stream.read(&mut chunk) {
                 Ok(0) | Err(_) => return,
-                Ok(_) => std::thread::sleep(Duration::from_millis(50)),
+                Ok(_) => hold_for(Duration::from_millis(50)),
             }
         }
     });
-    std::thread::sleep(Duration::from_millis(500));
+    hold_for(Duration::from_millis(500));
     let started = Instant::now();
     drop(server);
     assert!(

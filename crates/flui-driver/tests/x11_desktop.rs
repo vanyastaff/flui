@@ -2,8 +2,10 @@
 //! launched on a desktop of the test's own (`linux_desktop`), read through AT-SPI as Orca reads
 //! it, captured through `GetImage`, and driven through XTEST.
 
+use crate::hold::hold_for;
+use flui_foundation::testing::{eventually, try_eventually};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use flui_driver::coordinates::DevicePoint;
 use flui_driver::lane::x11::held::WHEEL_STEP;
@@ -129,18 +131,19 @@ fn capture_until(
     within: Duration,
     done: impl Fn(&flui_driver::pixels::Image) -> bool,
 ) -> flui_driver::pixels::Image {
-    let deadline = Instant::now() + within;
-    loop {
+    let mut last = None;
+    // One that never came is the caller's to tell of.
+    let _in_time = try_eventually(within, || {
         let capture = window
             .capture(flui_driver::pixels::CaptureSource::Os)
             .expect("the server captures the window")
             .image()
             .clone();
-        if done(&capture) || Instant::now() >= deadline {
-            break capture;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+        let is_done = done(&capture);
+        last = Some(capture);
+        is_done.then_some(())
+    });
+    last.expect("it is asked once at least")
 }
 
 #[test]
@@ -258,16 +261,7 @@ fn the_guard_takes_input_another_client_fakes_for_the_persons() {
     guard.arm().expect("the guard selects the raw events");
     assert_eq!(guard.foreign_input(), None, "nobody touched this server");
     desktop.foreign_motion();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let foreign = loop {
-        if let Some(foreign) = guard.foreign_input() {
-            break Some(foreign);
-        }
-        if Instant::now() >= deadline {
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    let foreign = try_eventually(Duration::from_secs(5), || guard.foreign_input()).ok();
     assert!(
         foreign.is_some_and(|foreign| foreign.description != STOPPED_WATCHING),
         "the other client's motion is foreign input"
@@ -508,21 +502,17 @@ fn a_launched_app_lives_as_long_as_its_session_whatever_thread_launched_it() {
         .join()
         .expect("the launching thread ended");
     let pid = driver.app_pid().expect("a process");
-    std::thread::sleep(Duration::from_millis(500));
+    hold_for(Duration::from_millis(500));
     let alive = |pid: u32| Path::new(&format!("/proc/{pid}")).exists() && !zombie(pid);
     assert!(
         alive(pid),
         "process {pid} died with the thread that launched it"
     );
     drop(driver);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while alive(pid) {
-        assert!(
-            Instant::now() < deadline,
-            "process {pid} outlived its session"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let ends = format!("process {pid} ends with its session");
+    eventually(&ends, Duration::from_secs(10), || {
+        (!alive(pid)).then_some(())
+    });
 }
 
 /// Whether `pid` is a zombie, ended and not yet reaped.
@@ -558,15 +548,14 @@ impl OnThePad {
             .expect("a placement");
         let mut lane = desktop.lane(driver.app_pid().expect("a launched app has a process"));
         // The app answers before the server shows its window, which the lane alone does not wait for.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let geometry = loop {
+        let limit = Duration::from_secs(10);
+        let located = eventually("the server shows the window", limit, || {
             match lane.locate_window(&placement) {
-                Err(Error::NotFound { .. }) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                located => break located.expect("the window is found"),
+                Err(Error::NotFound { .. }) => None,
+                located => Some(located),
             }
-        };
+        });
+        let geometry = located.expect("the window is found");
         let at = flui_driver::coordinates::to_device(&geometry, pad).expect("the pad is inside");
         lane.guard()
             .expect("the lane has a guard")
@@ -695,14 +684,15 @@ impl Cover {
             )
             .expect("request");
         self.answered();
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while std::time::Instant::now() < deadline {
-            match self.server.poll_for_event().expect("the connection holds") {
-                Some(Event::XinputRawButtonPress(_)) => return self.show(),
-                Some(_) => {}
-                None => std::thread::sleep(Duration::from_millis(1)),
+        eventually("the cover is pressed", Duration::from_secs(10), || {
+            while let Some(event) = self.server.poll_for_event().expect("the connection holds") {
+                if matches!(event, Event::XinputRawButtonPress(_)) {
+                    return Some(());
+                }
             }
-        }
+            None
+        });
+        self.show();
     }
 
     /// The presses it took.
@@ -929,7 +919,7 @@ fn a_repeat_awaited_while_another_window_takes_the_keyboard_is_refused() {
     pad.lane.send(&down).expect("the key goes down");
     // The server's first repeat comes 660 ms after the press.
     let taker = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(150));
+        hold_for(Duration::from_millis(150));
         cover.show();
         cover
             .server

@@ -254,6 +254,7 @@ fn line_height() -> f64 {
 /// Enter goes into the text of a field of many lines as a line break the
 /// owner hears as an edit, and the field grows with its text from its least
 /// to its most lines, then scrolls to keep the caret in view.
+#[test]
 pub(crate) fn enter_breaks_the_line_and_the_field_grows_to_its_most_lines() {
     let line = line_height();
     let mut scene = Scene::new("", FieldLines::many(2..=4)).focused();
@@ -280,6 +281,7 @@ pub(crate) fn enter_breaks_the_line_and_the_field_grows_to_its_most_lines() {
 /// A word key in an obscured field takes the whole text for one word, on each
 /// platform: a stop between two words would show where they part. The same
 /// keys go by the words of a field that shows its text.
+#[test]
 pub(crate) fn word_keys_show_no_word_of_an_obscured_field() {
     let text = "correct horse battery";
     let end = text.len();
@@ -354,6 +356,7 @@ pub(crate) fn word_keys_show_no_word_of_an_obscured_field() {
 
 /// A double click on an empty line leaves the line above alone: a letter typed
 /// then goes on the empty line.
+#[test]
 pub(crate) fn a_double_click_on_an_empty_line_selects_no_line_break() {
     let mut scene = Scene::new("a\n\nb", FieldLines::many(..)).focused();
     let at = scene.before(2);
@@ -371,6 +374,7 @@ pub(crate) fn a_double_click_on_an_empty_line_selects_no_line_break() {
 
 /// A field whose Enter key has a meaning of its own submits with it and
 /// breaks the line with Shift; a field of one line takes no break either way.
+#[test]
 pub(crate) fn an_enter_key_with_an_action_submits_and_shift_enter_breaks() {
     let sends = TextInputOptions::TEXT.enter_action(EnterAction::SendMessage);
     let mut scene = Scene::with(
@@ -396,6 +400,7 @@ pub(crate) fn an_enter_key_with_an_action_submits_and_shift_enter_breaks() {
 /// an edit or a move along the line starts a new one. Past the last line an
 /// Apple and an Android field goes to the end of the text and any other
 /// stays.
+#[test]
 pub(crate) fn up_and_down_keep_their_column_and_end_by_platform() {
     let text = "abcdef\nab\nabcdef";
     let (second, third) = (7, 10);
@@ -438,6 +443,7 @@ pub(crate) fn up_and_down_keep_their_column_and_end_by_platform() {
 
 /// Up and Down take a selection away: an Apple field steps from the end of
 /// it that lies that way, any other from its caret.
+#[test]
 pub(crate) fn up_and_down_step_out_of_a_selection_by_platform() {
     let (first, last) = (start_of(2) + 1, start_of(5) + 1);
     for (platform, up, down) in [(TargetPlatform::Linux, 4, 3), (TargetPlatform::MacOS, 1, 6)] {
@@ -460,6 +466,7 @@ pub(crate) fn up_and_down_step_out_of_a_selection_by_platform() {
 /// wrap included: End stays on the wrapped line, where typing goes in, and
 /// Control goes on to the ends of the text. A field on macOS does it with
 /// Command.
+#[test]
 pub(crate) fn end_and_home_go_to_the_ends_of_a_wrapped_line() {
     let words = "wrapping words fill the first line and go on to others";
     for (platform, end, home, text_end) in [
@@ -504,6 +511,7 @@ pub(crate) fn end_and_home_go_to_the_ends_of_a_wrapped_line() {
 
 /// With Shift the keys that go to an end select to it. An Apple field keeps
 /// what was selected on the other side, any other turns around its anchor.
+#[test]
 pub(crate) fn shift_selects_to_the_ends_by_platform() {
     let text = "abcdef\nghijkl\nmnopqr";
     let (second, at, third) = (7, 10, 14);
@@ -537,6 +545,7 @@ pub(crate) fn shift_selects_to_the_ends_by_platform() {
 /// Page Down moves the caret by what the field shows, and an Apple field
 /// scrolls instead and leaves the caret, which the next character brings
 /// back into view. Shift selects by a page on both.
+#[test]
 pub(crate) fn page_keys_move_the_caret_or_scroll_by_platform() {
     let line = line_height();
     let shown = FieldLines::many(4..=4);
@@ -590,6 +599,7 @@ pub(crate) fn page_keys_move_the_caret_or_scroll_by_platform() {
 
 /// A paste keeps its line breaks, each as one line feed, and a field of one
 /// line drops them.
+#[test]
 pub(crate) fn a_paste_keeps_its_breaks_in_a_field_of_many_lines() {
     for (lines, expected) in [
         (FieldLines::many(..), "one\ntwo\nthree"),
@@ -607,6 +617,7 @@ pub(crate) fn a_paste_keeps_its_breaks_in_a_field_of_many_lines() {
 /// A screen reader finds a field of many lines by its role, reads its text
 /// with the breaks, and writes breaks into it; a field that becomes one of
 /// many lines changes its role.
+#[test]
 pub(crate) fn a_screen_reader_reads_and_writes_a_field_of_many_lines() {
     let mut scene = Scene::new("one\ntwo", FieldLines::many(..));
     let field = find::role(Role::TextInput);
@@ -637,6 +648,7 @@ pub(crate) fn a_screen_reader_reads_and_writes_a_field_of_many_lines() {
 /// A finger dragged over a field of many lines scrolls it and places no
 /// caret; one that lifts where it went down places the caret in the line
 /// under it and shows its handle.
+#[test]
 pub(crate) fn a_finger_scrolls_the_field_and_a_tap_places_the_caret() {
     let line = line_height();
     let mut scene = Scene::with(
@@ -700,6 +712,7 @@ pub(crate) fn a_finger_scrolls_the_field_and_a_tap_places_the_caret() {
 /// A composition that begins while a finger rests on a field of many lines
 /// is committed by the tap the finger ends in, and the caret goes to the
 /// character under it in the text as committed.
+#[test]
 pub(crate) fn a_tap_commits_a_composition_begun_under_the_finger() {
     let mut scene = Scene::new(&numbered(3), FieldLines::many(..))
         .focused()
@@ -724,6 +737,7 @@ pub(crate) fn a_tap_commits_a_composition_begun_under_the_finger() {
 
 /// A finger that catches a field still scrolling stops it and places no
 /// caret where it landed.
+#[test]
 pub(crate) fn a_finger_that_stops_a_fling_places_no_caret() {
     let mut scene = Scene::new(&numbered(200), FieldLines::many(4..=4))
         .focused()
@@ -746,6 +760,7 @@ pub(crate) fn a_finger_that_stops_a_fling_places_no_caret() {
 
 /// A key typed while a fling still scrolls the field ends the fling, which
 /// would carry the caret out of view again.
+#[test]
 pub(crate) fn a_key_typed_during_a_fling_keeps_its_caret_in_view() {
     let mut scene = Scene::new(&numbered(200), FieldLines::many(4..=4))
         .focused()
@@ -761,6 +776,7 @@ pub(crate) fn a_key_typed_during_a_fling_keeps_its_caret_in_view() {
 
 /// A mouse dragged down a field selects across its lines and scrolls
 /// nothing; a wheel over it scrolls it, and the caret stays.
+#[test]
 pub(crate) fn a_mouse_selects_across_lines_and_a_wheel_scrolls() {
     let line = line_height();
     let mut scene = Scene::new(&numbered(10), FieldLines::many(4..=4))
@@ -800,6 +816,7 @@ pub(crate) fn a_mouse_selects_across_lines_and_a_wheel_scrolls() {
 
 /// A selection dragged past the last line a field shows keeps its moving end
 /// in view.
+#[test]
 pub(crate) fn a_selection_dragged_past_the_field_scrolls_it() {
     let line = line_height();
     let mut scene = Scene::new(&numbered(10), FieldLines::many(4..=4))
@@ -821,6 +838,7 @@ pub(crate) fn a_selection_dragged_past_the_field_scrolls_it() {
 
 /// Focus from the keyboard or the program shows the caret; focus from a
 /// press in the field leaves the text where the finger found it.
+#[test]
 pub(crate) fn only_a_focus_from_outside_the_field_scrolls_to_the_caret() {
     let line = line_height();
     // The box around a field, a `RawTextField`'s, focuses it on the press.
@@ -894,6 +912,7 @@ pub(crate) fn only_a_focus_from_outside_the_field_scrolls_to_the_caret() {
 
 /// A field of many lines in a list scrolls its own text first and hands the
 /// list the wheel once it has no more to scroll.
+#[test]
 pub(crate) fn a_field_at_its_end_leaves_the_scroll_to_the_list_around_it() {
     let line = line_height();
     let list = ScrollController::new();
@@ -939,6 +958,7 @@ pub(crate) fn a_field_at_its_end_leaves_the_scroll_to_the_list_around_it() {
 
 /// A key pressed after an edit no frame has shown yet reads the new text:
 /// Home and End go to the ends of its line, Down to the end of the short one below.
+#[test]
 pub(crate) fn a_key_pressed_before_an_edit_is_shown_reads_the_new_text() {
     for (key, at) in [("Home", 3), ("End", 6), ("ArrowDown", 8)] {
         let mut scene = Scene::on(TargetPlatform::Linux, "one line", FieldLines::many(..))
@@ -955,6 +975,7 @@ pub(crate) fn a_key_pressed_before_an_edit_is_shown_reads_the_new_text() {
 /// At a wrap the caret is shown before what it was moved to: End leaves it
 /// at the end of the first line, and a selection taken back to the wrap or
 /// a deletion after it puts it at the start of the second.
+#[test]
 pub(crate) fn a_caret_that_leaves_the_end_of_a_wrapped_line_goes_to_the_next() {
     let words = "wrapping words fill internationalisation characteristically";
     let second = "wrapping words fill ".len();
@@ -990,6 +1011,7 @@ pub(crate) fn a_caret_that_leaves_the_end_of_a_wrapped_line_goes_to_the_next() {
 
 /// A key that would scroll an Apple field past its end goes on to what is
 /// around the field, and one that scrolls it does not.
+#[test]
 pub(crate) fn a_field_at_its_end_leaves_the_page_key_to_what_is_around_it() {
     let unused = Rc::new(RefCell::new(Vec::new()));
     let heard = Rc::clone(&unused);
@@ -1025,6 +1047,7 @@ pub(crate) fn a_field_at_its_end_leaves_the_page_key_to_what_is_around_it() {
 
 /// A submit callback that clears the field makes an edit of the program's,
 /// not of the user's, whichever Enter submitted.
+#[test]
 pub(crate) fn clearing_a_field_as_it_submits_is_no_edit_of_the_users() {
     let sends = TextInputOptions::TEXT.enter_action(EnterAction::SendMessage);
     for (lines, input) in [
@@ -1057,6 +1080,7 @@ pub(crate) fn clearing_a_field_as_it_submits_is_no_edit_of_the_users() {
 
 /// The handle of an end scrolled out of the field is not there to drag, and
 /// the selection stays; scrolled back, it drags the end again.
+#[test]
 pub(crate) fn a_handle_leaves_with_the_end_scrolled_out_of_the_field() {
     let line = line_height();
     let mut scene = Scene::with(
@@ -1108,6 +1132,7 @@ pub(crate) fn a_handle_leaves_with_the_end_scrolled_out_of_the_field() {
 }
 
 /// The plain and the form text field hand their lines to the field inside.
+#[test]
 pub(crate) fn the_plain_and_the_form_field_take_lines() {
     let line = line_height();
     let controller = TextEditingController::with_text("a");
@@ -1142,6 +1167,7 @@ fn ask<T: 'static>(
 
 /// The input method is told how many lines the field takes, and told again
 /// when that changes while it has the input.
+#[test]
 pub(crate) fn the_input_method_hears_whether_the_field_takes_many_lines() {
     let controller = TextEditingController::with_text("a");
     let focus = FocusNode::with_debug_label("status field");
@@ -1164,6 +1190,7 @@ pub(crate) fn the_input_method_hears_whether_the_field_takes_many_lines() {
 /// The input method finds a character of a later line on that line, by its
 /// rect and by a point in it, once the field has scrolled too, and a line
 /// scrolled out of the field is reported clipped.
+#[test]
 pub(crate) fn the_input_method_finds_a_character_on_its_line() {
     let controller = TextEditingController::with_text(numbered(10));
     let focus = FocusNode::with_debug_label("geometry field");
@@ -1211,6 +1238,7 @@ pub(crate) fn the_input_method_finds_a_character_on_its_line() {
 
 /// The input method finds the caret of an empty line between two others by
 /// a point on it.
+#[test]
 pub(crate) fn the_input_method_finds_an_empty_line() {
     let controller = TextEditingController::with_text("ab\n\ncd");
     let focus = FocusNode::with_debug_label("empty line field");
@@ -1249,6 +1277,7 @@ pub(crate) fn the_input_method_finds_an_empty_line() {
 /// -                    next_paragraph_start(controller, forward)
 /// +                    next_paragraph_end(controller, forward, extend)
 /// ```
+#[test]
 pub(crate) fn control_and_an_arrow_go_by_word_and_by_paragraph() {
     let text = "one two\nthree\n\nfour";
     for platform in [

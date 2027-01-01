@@ -488,6 +488,7 @@ pub(super) fn checked(
 
 #[cfg(test)]
 mod tests {
+    use flui_foundation::testing::eventually;
     use std::io::{self, Read as _, Write as _};
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
@@ -743,16 +744,9 @@ mod tests {
             stream.reply_by.set(Some(Instant::now() + REPLY_TIMEOUT));
             stream.bound_waits();
             let started = Instant::now();
-            let ended = loop {
-                match stream.poll(mode) {
-                    Ok(()) => assert!(
-                        started.elapsed() < 3 * REPLY_TIMEOUT,
-                        "{mode:?}: the wait goes on past its deadline"
-                    ),
-                    Err(error) => break error,
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            };
+            let ended = eventually("the wait ends at its deadline", 3 * REPLY_TIMEOUT, || {
+                stream.poll(mode).err()
+            });
             let took = started.elapsed();
             assert_eq!(ended.kind(), failure, "{mode:?}: how the wait ends");
             assert!(

@@ -22,11 +22,12 @@
     reason = "native Win32 calls against the real window system, in two processes"
 )]
 
+use flui_foundation::testing::try_eventually;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use flui_native::{HostWindow, Platform as _, WindowsPlatform};
 use flui_platform::{Attention, CursorGrab, WindowCommand, WindowFocus, WindowMode, WindowOptions};
@@ -55,8 +56,7 @@ const HSHELL_FLASH: usize = (HSHELL_REDRAW | HSHELL_HIGHBIT) as usize;
 
 /// Run the thread's window messages for `limit` or until `done` holds.
 fn messages_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
-    let start = Instant::now();
-    while start.elapsed() < limit {
+    try_eventually(limit, || {
         let mut message = MSG::default();
         // SAFETY: `message` is a stack local out-parameter; the messages are
         // this thread's own.
@@ -66,12 +66,9 @@ fn messages_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
                 DispatchMessageW(&raw const message);
             }
         }
-        if done() {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    done()
+        done().then_some(())
+    })
+    .is_ok()
 }
 
 fn foreground() -> HWND {
@@ -204,14 +201,12 @@ impl Drop for Peer {
     fn drop(&mut self) {
         let _ = writeln!(self.input, "quit");
         let _ = self.input.flush();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            if matches!(self.child.try_wait(), Ok(Some(_))) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(20));
+        let ended = try_eventually(Duration::from_secs(5), || {
+            matches!(self.child.try_wait(), Ok(Some(_))).then_some(())
+        });
+        if ended.is_err() {
+            let _ = self.child.kill();
         }
-        let _ = self.child.kill();
     }
 }
 

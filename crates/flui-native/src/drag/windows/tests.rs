@@ -66,6 +66,7 @@ use super::foreign::testing::{Conduct, SourceThread, TEXT};
 use super::{OleTransfer, START_DRAG};
 use crate::WindowsPlatform;
 use crate::drag::offers::{PathStyle, TransferUri};
+use crate::hold::hold_for;
 use crate::host_window::HostWindow;
 use crate::hosts::windows::Windows;
 use crate::owner::windows::com_state::ComState;
@@ -270,7 +271,7 @@ impl Poke {
         let stopping = Arc::clone(&stop);
         let thread = std::thread::spawn(move || {
             while !stopping.load(Ordering::Acquire) {
-                std::thread::sleep(Duration::from_millis(20));
+                hold_for(Duration::from_millis(20));
                 if !armed.load(Ordering::Acquire) {
                     continue;
                 }
@@ -1374,7 +1375,7 @@ fn work_from_another_thread_reaches_a_resting_drag_loop() {
         while started.elapsed() < Duration::from_millis(1_500)
             && still_asking.load(Ordering::Acquire)
         {
-            std::thread::sleep(Duration::from_millis(30));
+            hold_for(Duration::from_millis(30));
             redraw.request_redraw();
             asked += 1;
             if asked.is_multiple_of(5) {
@@ -1871,18 +1872,18 @@ fn a_pending_session_ends_when_its_platform_unwinds() {
     let session = releasing_request(&ended, &released, false);
     let kept = Rc::new(RefCell::new(None));
     let keeping = Rc::clone(&kept);
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let unwound = flui_foundation::panic::catch(|| {
         let (platform, source, drag) = pending(session);
         *keeping.borrow_mut() = Some(drag);
         let _unwound_with = (source, platform);
         std::panic::panic_any("unwinding with a drag session pending");
-    }));
+    });
     let payload = unwound.expect_err("the unwind goes on");
     assert_eq!(
-        payload.downcast_ref::<&str>().copied(),
+        payload.text(),
         Some("unwinding with a drag session pending")
     );
-    flui_foundation::panic::discard_payload(payload);
+    drop(payload);
     assert_eq!(ended.get(), Some(OsDragEnd::Cancelled));
     assert!(released.get(), "the provider is released during the unwind");
     // The transport outlives the unwind; its later release ends nothing twice.

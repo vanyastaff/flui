@@ -560,10 +560,6 @@ mod cases {
     /// The window's handler panics at the press: the release, which the
     /// same turn took off the queue, is still delivered, and the press's
     /// panic leaves `run` after it, as on X11.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test catches the panic the loop raises after the turn"
-    )]
     fn a_handlers_panic_leaves_the_rest_of_the_turn_delivered(session: &Session) {
         let platform = WaylandPlatform::try_new().expect("the harness's Weston answers");
         let handler = RecordingWindowHandler::new();
@@ -611,9 +607,8 @@ mod cases {
         // The compositor may hand the release over in a later read than the
         // press; a release the panicking turn dropped never comes.
         while !keys().contains(&KeyState::Up) {
-            let turned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                run_for(&platform, Duration::from_millis(20))
-            }));
+            let turned =
+                flui_foundation::panic::catch(|| run_for(&platform, Duration::from_millis(20)));
             if turned.is_err() {
                 raised += 1;
             }

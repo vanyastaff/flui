@@ -3,11 +3,12 @@
 //! on COM alone, with no window but the one a case closes; the drop through a
 //! real window is among `drag::windows::tests`.
 
+use flui_foundation::testing::eventually;
 use std::cell::Cell;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use flui_foundation::DataTransferId;
 use flui_platform::transfer::data::{
@@ -34,14 +35,12 @@ fn poll(request: &mut TransferRequest) -> Poll<Result<TransferPayload, TransferE
 /// The answer to `request`, waited for on a thread that serves nothing
 /// meanwhile.
 fn answer(mut request: TransferRequest) -> Result<TransferPayload, TransferError> {
-    let until = Instant::now() + Duration::from_secs(20);
-    loop {
+    eventually("a request is answered", Duration::from_secs(20), || {
         if let Poll::Ready(answer) = poll(&mut request) {
-            return answer;
+            return Some(answer);
         }
-        assert!(Instant::now() < until, "a request is never answered");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+        None
+    })
 }
 
 fn is_text(answer: &Result<TransferPayload, TransferError>) -> bool {
@@ -470,9 +469,7 @@ fn a_fetch_nobody_waits_for_is_cancelled() {
         poll(&mut request),
         Poll::Ready(Err(TransferError::SourceGone))
     ));
-    let until = Instant::now() + Duration::from_secs(5);
-    while transfer.foreign.inside() > 0 {
-        assert!(Instant::now() < until, "the read is never cancelled");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    eventually("the read is cancelled", Duration::from_secs(5), || {
+        (transfer.foreign.inside() == 0).then_some(())
+    });
 }

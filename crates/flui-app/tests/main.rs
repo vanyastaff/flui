@@ -2,10 +2,6 @@
 //! that writes process-global state keeps its own `[[test]]` target instead (see
 //! `Cargo.toml`).
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
 // `Application` is the desktop entry point.
 #[cfg(all(
     not(target_os = "android"),
@@ -36,6 +32,14 @@ mod runner_frame_ordering;
 ))]
 #[path = "runner_teardown.rs"]
 mod runner_teardown;
+
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+#[path = "../src/hold.rs"]
+mod hold;
 
 // The development restart runs on the desktop loop.
 #[cfg(all(
@@ -314,7 +318,7 @@ mod agent_unlaunched;
 fn run_table(table: &str, cases: &[(&str, fn())]) {
     let failed: Vec<&str> = cases
         .iter()
-        .filter(|(_, case)| std::panic::catch_unwind(*case).is_err())
+        .filter(|(_, case)| flui_foundation::panic::catch(*case).is_err())
         .map(|(name, _)| *name)
         .collect();
     assert!(failed.is_empty(), "{table}: failing cases: {failed:?}");

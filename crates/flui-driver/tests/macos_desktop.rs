@@ -8,8 +8,10 @@
 //! (`.github/workflows/nightly-platforms.yml`) runs them on a hosted Mac, whose image grants all
 //! three.
 
+use crate::hold::hold_for;
+use flui_foundation::testing::try_eventually;
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use flui_driver::lane::macos::safety::Permission;
 use flui_driver::lane::macos::{MacosGuard, MacosLane, granted};
@@ -412,7 +414,7 @@ fn a_foreign_mouse_move_mid_run_ends_it_and_releases_its_input() {
     let before = window.journal().expect("the journal").last;
     // Well after the press, and well before the lane would release it.
     let intruder = std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_secs(2));
+        hold_for(Duration::from_secs(2));
         foreign_mouse_move();
     });
     let held = window.perform(mouse_held_at(pad.point.expect("in plain view")));
@@ -423,15 +425,15 @@ fn a_foreign_mouse_move_mid_run_ends_it_and_releases_its_input() {
     );
     // The press the lane made was released: the app's journal ends it, once the app has taken the
     // release, which the interrupted run did not wait for.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let (kinds, released) = loop {
+    let mut kinds = Vec::new();
+    let released = try_eventually(Duration::from_secs(5), || {
         let journal = window.journal().expect("the journal");
-        let kinds: Vec<InputKind> = journal
+        kinds = journal
             .entries
             .iter()
             .filter(|entry| entry.seq > before)
             .map(|entry| entry.kind)
-            .collect();
+            .collect::<Vec<InputKind>>();
         let pressed = kinds
             .iter()
             .rposition(|kind| *kind == InputKind::PointerDown)
@@ -439,12 +441,9 @@ fn a_foreign_mouse_move_mid_run_ends_it_and_releases_its_input() {
         let released = kinds[pressed..]
             .iter()
             .any(|kind| matches!(kind, InputKind::PointerUp | InputKind::PointerCancel));
-        if released || Instant::now() > deadline {
-            break (kinds, released);
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    assert!(released, "the press was released: {kinds:?}");
+        released.then_some(())
+    });
+    assert!(released.is_ok(), "the press was released: {kinds:?}");
 }
 
 /// A press of the mouse at `at`, held for five seconds. A long press is a touch, which Quartz has none of.

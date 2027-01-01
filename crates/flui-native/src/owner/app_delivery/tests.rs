@@ -1,4 +1,3 @@
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_platform::{Launch, OpenTarget, Opened, SessionEndAnswer, SessionEndPhase, SystemNotice};
@@ -159,9 +158,9 @@ fn a_report_between_bind_and_ready_waits_for_ready() {
 }
 
 /// The text of the panic `run` raises.
-fn panic_text(run: impl FnOnce()) -> Option<&'static str> {
-    let payload = catch_unwind(AssertUnwindSafe(run)).err()?;
-    payload.downcast_ref::<&str>().copied()
+fn panic_text(run: impl FnOnce()) -> Option<String> {
+    let caught = flui_foundation::panic::catch(run).err()?;
+    caught.text().map(str::to_owned)
 }
 
 /// A question's answer stands beside the panic of a report raised while it
@@ -198,7 +197,7 @@ fn a_question_keeps_its_answer_when_a_report_after_it_panics() {
             .or_resume(SessionEndAnswer::Proceed);
     });
     assert_eq!(
-        resumed,
+        resumed.as_deref(),
         Some("the report"),
         "a Rust caller gets the report's panic"
     );
@@ -228,7 +227,7 @@ fn a_report_after_the_wake_deadline_is_no_terminal_failure() {
     let resumed = panic_text(|| {
         let _ = run.delivery.wake_deadline().or_resume(None);
     });
-    assert_eq!(resumed, Some("the reopen"));
+    assert_eq!(resumed.as_deref(), Some("the reopen"));
     assert_eq!(
         run.delivery.wake_deadline().or_contain(None, "test"),
         Some(deadline)
@@ -265,7 +264,7 @@ fn a_panicking_exit_policy_is_terminal() {
     let mut later = flui_foundation::panic::FirstPanic::new();
     later.contain(|| std::panic::panic_any("a later handler"));
     assert_eq!(
-        panic_text(|| run.delivery.resume_after_run(later)),
+        panic_text(|| run.delivery.resume_after_run(later)).as_deref(),
         Some("the policy"),
         "the first failure comes out"
     );
@@ -486,8 +485,8 @@ fn a_panicking_method_loses_no_report_and_keeps_the_first_panic() {
     let Called::Panicked(failure) = run.delivery.host_notice(SystemNotice::Sleep) else {
         panic!("the method's panic was not returned");
     };
-    let payload = catch_unwind(AssertUnwindSafe(|| failure.resume())).expect_err("resumed");
-    assert_eq!(payload.downcast_ref::<&str>(), Some(&"first"));
+    let payload = flui_foundation::panic::catch(|| failure.resume()).expect_err("resumed");
+    assert_eq!(payload.text(), Some("first"));
     assert_eq!(
         app.calls(),
         [AppCall::Ready, SLEEP, WAKE, LINK, AppCall::Quit],

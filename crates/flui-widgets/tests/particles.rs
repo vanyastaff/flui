@@ -97,6 +97,7 @@ fn frames(laid: &mut LaidOut, n: usize) {
 }
 
 /// Each refused configuration names its reason.
+#[test]
 pub(crate) fn configurations_are_checked_when_built() {
     use ParticleConfigError as E;
     use ParticleField as F;
@@ -212,6 +213,7 @@ pub(crate) fn configurations_are_checked_when_built() {
 
 /// A burst of 120 draws 120 sprites in one atlas call, and the same seed gives the same
 /// frames.
+#[test]
 pub(crate) fn a_seeded_burst_draws_one_atlas_the_same_each_run() {
     let run = || {
         let controller = ParticleController::new();
@@ -233,6 +235,7 @@ pub(crate) fn a_seeded_burst_draws_one_atlas_the_same_each_run() {
 
 /// The clock stops once the last particle dies, and a burst after that is drawn in the next
 /// frame with the clock running again.
+#[test]
 pub(crate) fn the_clock_stops_when_empty_and_a_burst_restarts_it() {
     let controller = ParticleController::new();
     let (mut laid, vsync) = mount(emitter(fountain(1), &controller));
@@ -252,6 +255,7 @@ pub(crate) fn the_clock_stops_when_empty_and_a_burst_restarts_it() {
 
 /// A burst larger than the free capacity is cut to it; a full emitter emits nothing and keeps
 /// its particles.
+#[test]
 pub(crate) fn a_burst_is_cut_to_the_free_capacity() {
     let controller = ParticleController::new();
     let (mut laid, _) = mount(emitter(fountain(2), &controller));
@@ -269,6 +273,7 @@ pub(crate) fn a_burst_is_cut_to_the_free_capacity() {
 
 /// A burst under a disabled `TickerMode` is refused and not kept: turning the ticker back on
 /// emits nothing.
+#[test]
 pub(crate) fn a_muted_ticker_refuses_bursts() {
     let controller = ParticleController::new();
     let vsync = Vsync::new();
@@ -293,6 +298,7 @@ pub(crate) fn a_muted_ticker_refuses_bursts() {
 
 /// A particle that would publish a non-finite or undrawable sprite is removed before the
 /// atlas; ordinary particles beside it are drawn.
+#[test]
 pub(crate) fn non_finite_particles_never_reach_the_atlas() {
     let controller = ParticleController::new();
     let (mut laid, _) = mount(emitter(fountain(4), &controller));
@@ -331,6 +337,7 @@ pub(crate) fn non_finite_particles_never_reach_the_atlas() {
 /// After a pause of the ticker of at most a quarter second, live particles stand where they
 /// would have without it; after a longer pause none are left, and a rate carries on without a
 /// burst for the missed time.
+#[test]
 pub(crate) fn a_paused_ticker_catches_up_in_fixed_steps() {
     let positions = |pause: Option<Duration>| {
         let controller = ParticleController::new();
@@ -403,6 +410,7 @@ pub(crate) fn a_paused_ticker_catches_up_in_fixed_steps() {
 
 /// The mean brightness of a preset's box never changes by more than 10 % in more than three
 /// opposing pairs within any second (WCAG 2.3.1).
+#[test]
 pub(crate) fn presets_never_flash() {
     for (name, config, burst) in [
         ("confetti", ParticleConfig::confetti(), true),
@@ -457,6 +465,7 @@ pub(crate) fn presets_never_flash() {
 
 /// A controller drives one mounted emitter: a second one with it runs without it, and once
 /// the first unmounts the next emitter takes it. Without an emitter a burst emits 0.
+#[test]
 pub(crate) fn a_controller_drives_one_emitter() {
     let controller = ParticleController::new();
     assert_eq!(controller.emit_burst(3), 0, "no emitter yet");
@@ -499,6 +508,7 @@ pub(crate) fn a_controller_drives_one_emitter() {
 
 /// Under reduced motion nothing is emitted, bursts are refused, and live particles are gone
 /// in the next frame.
+#[test]
 pub(crate) fn reduced_motion_emits_nothing() {
     let controller = ParticleController::new();
     let (mut laid, vsync) = mount(emitter(fountain(8), &controller));
@@ -520,6 +530,7 @@ pub(crate) fn reduced_motion_emits_nothing() {
 }
 
 /// Particles are left out of semantics: the child keeps its own node, and a burst adds none.
+#[test]
 pub(crate) fn particles_are_left_out_of_semantics() {
     let controller = ParticleController::new();
     let (mut laid, _) =

@@ -263,9 +263,9 @@ through `flui_foundation::panic` (`commit`, `FirstPanic`, `catch`, ADR-0287) and
 `flui_foundation::panic::os_entry`. A production site that still catches by hand carries
 `#[expect(clippy::disallowed_methods, reason = "ADR-0287: …")]` on its `let` or expression
 statement, or on its function, never on a file or module; the primitives carry one that names them
-as the boundary. Test code holds the same rule; a crate whose tests are not moved yet keeps an allowance
-on its root and on `tests/main.rs` (ADR-0634 §3). A site that moves to a primitive drops
-its call, and the compiler reports the expectation left behind. `std::thread::sleep` is refused the same
+as the boundary. Test code holds the same rule, and no crate or test root allows the list as a whole
+(ADR-0634 §3). A site that moves to a primitive drops its call, and the compiler reports the
+expectation left behind. `std::thread::sleep` is refused the same
 way: wait for the event, or say on the statement why nothing tells of it (ADR-0634 §2).
 
 Nothing in the repository schedules builds. On a host shared by several agents and
@@ -1333,12 +1333,10 @@ The constitution requires `///` doc comments on every public item and `//!` over
   declares it once, as `mod common;` in `tests/main.rs`, and each suite imports it
   with `use crate::common;`: a `mod common;` inside every `#[path]`-loaded suite
   would load the same file once per suite, which `clippy::duplicate_mod` rejects.
-- **A family of scenarios is one table test.** `flui-view`, `flui-runtime`, `flui-app`,
-  `flui-scheduler` and `flui-testing` run related scenarios (a failure-recovery matrix, a
-  UI runtime-isolation family) as rows of a single `#[test]` through a small `run_table`
-  helper: each row is a named `fn()`, every row runs even after one fails, and the panic
-  lists the failing row names. The rows keep their own assertions; the table keeps the
-  set small enough that a refactor touches a table, not a hundred tests.
+- **A behavioural scenario is its own `#[test]`.** Each scenario with distinct setup or
+  assertions is a named `#[test]` function in its topic module, so nextest runs, filters,
+  times and bounds it in a process of its own. A table holds rows that differ only in input
+  data, or native cases that share one expensive display server.
 - **A compile-time guard is a trybuild case.** A code that must not compile (a privacy or
   sealing guard, a missing auto trait, a borrow the API refuses) is a file under the crate's
   `tests/ui/` with the exact `.stderr` trybuild compares, run by its `compiler_guards` target in

@@ -389,6 +389,7 @@ fn start_of(prefix: &str) -> f64 {
 /// -if self.caret_handle.get().shows_on_tap() {
 /// +if false {
 /// ```
+#[test]
 pub(crate) fn a_tap_shows_a_caret_handle_that_a_drag_moves() {
     let mut scene = Scene::over(CaretHandle::on_tap());
     let caret = start_of("alpha ");
@@ -422,6 +423,7 @@ pub(crate) fn a_tap_shows_a_caret_handle_that_a_drag_moves() {
 /// -if self.caret_handle.get().shows_on_tap() {
 /// +if true {
 /// ```
+#[test]
 pub(crate) fn a_caret_handle_follows_the_field_or_its_default() {
     let mut scene = Scene::over(CaretHandle::NEVER);
     let at = scene.along(start_of("alpha "));
@@ -478,6 +480,7 @@ pub(crate) fn a_caret_handle_follows_the_field_or_its_default() {
 /// src/text/editable_text/handles.rs
 /// -let _ = controller.forward_from(0.0);
 /// ```
+#[test]
 pub(crate) fn a_caret_handle_hides_after_its_timeout() {
     let mut scene = Scene::over(CaretHandle::on_tap().hide_after(Duration::from_secs(1)));
     let at = scene.along(start_of("alpha "));
@@ -501,6 +504,7 @@ pub(crate) fn a_caret_handle_hides_after_its_timeout() {
 /// -let (press, side) = match self.press_selects.get() {
 /// +let (press, side) = match LongPressSelection::Caret {
 /// ```
+#[test]
 pub(crate) fn a_long_press_selects_a_word_whose_handles_move_its_ends() {
     let mut scene = Scene::over(CaretHandle::NEVER);
     let at = scene.along(width_of("alpha be"));
@@ -538,6 +542,7 @@ pub(crate) fn a_long_press_selects_a_word_whose_handles_move_its_ends() {
 
 /// A long press that puts a caret puts it where it rests, with no word
 /// selected, before the touch moves or leaves.
+#[test]
 pub(crate) fn a_long_press_at_rest_puts_a_caret_where_it_asks_for_one() {
     let mut scene = Scene::with(|field| {
         field
@@ -565,6 +570,7 @@ pub(crate) fn a_long_press_at_rest_puts_a_caret_where_it_asks_for_one() {
 /// src/text/editable_text.rs
 /// -handles.hide(&mut failure);
 /// ```
+#[test]
 pub(crate) fn a_key_a_mouse_or_the_focus_leaving_hides_the_handles() {
     let mut scene = Scene::over(CaretHandle::NEVER);
     let word = scene.along(width_of("alpha be"));
@@ -596,6 +602,7 @@ pub(crate) fn a_key_a_mouse_or_the_focus_leaving_hides_the_handles() {
 /// A press past the text's end, where the caret already stands, moves
 /// nothing, so only what pressed decides about the handle: a finger leaves
 /// it, a mouse takes it.
+#[test]
 pub(crate) fn a_press_on_the_caret_hides_its_handle_only_from_a_mouse() {
     let mut scene = Scene::over(CaretHandle::on_tap());
     let end = WORDS.len()..WORDS.len();
@@ -630,6 +637,7 @@ pub(crate) fn a_press_on_the_caret_hides_its_handle_only_from_a_mouse() {
 /// -obscured_text.as_ref().map(|value| value.as_str()),
 /// +None,
 /// ```
+#[test]
 pub(crate) fn a_long_press_in_an_obscured_field_selects_all_of_it() {
     let mut scene = Scene::with(|field| field.caret_handle(CaretHandle::NEVER).obscure_text(true));
     let width = scene.editable().width();
@@ -652,6 +660,7 @@ pub(crate) fn a_long_press_in_an_obscured_field_selects_all_of_it() {
 /// +};
 /// +if offsets(&current) != offsets(&self.expected.borrow()) {
 /// ```
+#[test]
 pub(crate) fn an_edit_that_keeps_the_offsets_still_hides_the_handles() {
     let mut scene = Scene::over(CaretHandle::on_tap());
     let at = scene.along(width_of(WORDS) + 4.0);
@@ -678,6 +687,7 @@ pub(crate) fn an_edit_that_keeps_the_offsets_still_hides_the_handles() {
 /// @@
 /// -&& !handles.held.get()
 /// ```
+#[test]
 pub(crate) fn a_finger_resting_on_the_caret_handle_keeps_it() {
     let mut scene = Scene::over(CaretHandle::on_tap().hide_after(Duration::from_secs(1)));
     let caret = start_of("alpha ");
@@ -710,6 +720,7 @@ pub(crate) fn a_finger_resting_on_the_caret_handle_keeps_it() {
 /// -handles.abandon(&mut failure);
 /// +handles.hide(&mut failure);
 /// ```
+#[test]
 pub(crate) fn the_focus_leaving_mid_press_cancels_the_long_press() {
     let mut scene = Scene::over(CaretHandle::NEVER);
     let _ = scene.field_focus.request_focus();
@@ -738,6 +749,7 @@ pub(crate) fn the_focus_leaving_mid_press_cancels_the_long_press() {
 /// -if retimed && let Some(post_frame) = post_frame {
 /// +if false && let Some(post_frame) = post_frame {
 /// ```
+#[test]
 pub(crate) fn a_new_caret_handle_timeout_applies_to_the_shown_handle() {
     let timed = CaretHandle::on_tap().hide_after(Duration::from_secs(1));
     let mut scene = Scene::over(timed);
@@ -772,6 +784,7 @@ pub(crate) fn a_new_caret_handle_timeout_applies_to_the_shown_handle() {
 /// src/text/editable_text/view_state.rs
 /// -drag.set(None);
 /// ```
+#[test]
 pub(crate) fn the_focus_leaving_before_a_tap_lifts_shows_no_handles() {
     let mut scene = Scene::over(CaretHandle::on_tap());
     let at = scene.along(start_of("alpha "));
@@ -796,6 +809,7 @@ pub(crate) fn the_focus_leaving_before_a_tap_lifts_shows_no_handles() {
 /// -failure.contain(|| handles.dragged(side, details.global_position));
 /// +handles.dragged(side, details.global_position);
 /// ```
+#[test]
 pub(crate) fn a_panic_on_the_last_drag_move_still_ends_the_drag() {
     use flui_foundation::Listenable;
     use flui_platform::input::pointer::PointerMove;
@@ -882,6 +896,7 @@ pub(crate) fn a_panic_on_the_last_drag_move_still_ends_the_drag() {
 /// -failure.contain(|| handles.press_moved(details.global_position));
 /// +handles.press_moved(details.global_position);
 /// ```
+#[test]
 pub(crate) fn a_panic_on_a_long_press_release_still_ends_the_press() {
     use flui_foundation::Listenable;
 
@@ -962,6 +977,7 @@ pub(crate) fn a_panic_on_a_long_press_release_still_ends_the_press() {
 /// +    silence();
 /// +}
 /// ```
+#[test]
 pub(crate) fn a_panic_on_the_long_press_selection_still_claims_the_contact() {
     use flui_foundation::Listenable;
     use flui_platform::input::pointer::PointerMove;
@@ -1044,6 +1060,7 @@ pub(crate) fn a_panic_on_the_long_press_selection_still_claims_the_contact() {
 /// -if own.is_some() && own == self.controller_state().map(|(.., revision)| revision) {
 /// +if own.is_some() {
 /// ```
+#[test]
 pub(crate) fn an_edit_in_reply_to_a_long_press_ends_it() {
     use flui_foundation::Listenable;
 
@@ -1088,6 +1105,7 @@ pub(crate) fn an_edit_in_reply_to_a_long_press_ends_it() {
 /// -if self.press.borrow_mut().take().is_some() {
 /// +if false {
 /// ```
+#[test]
 pub(crate) fn an_edit_during_a_long_press_ends_it() {
     let mut scene = Scene::over(CaretHandle::NEVER);
     let at = scene.along(start_of("alpha be"));
@@ -1118,6 +1136,7 @@ pub(crate) fn an_edit_during_a_long_press_ends_it() {
 /// -if handles.shown.get().is_some() && placed {
 /// +if false {
 /// ```
+#[test]
 pub(crate) fn shown_handles_follow_a_new_line_height() {
     let mut scene = Scene::over(CaretHandle::NEVER);
     let at = scene.along(start_of("alpha be"));
@@ -1226,6 +1245,7 @@ fn magnified(laid: &LaidOut) -> Vec<(flui_foundation::geometry::Rect<f64>, (f64,
 /// -look.focused(&info, constraints.constrain(look.size))
 /// +look.focused(&info, look.size)
 /// ```
+#[test]
 pub(crate) fn a_handle_drag_shows_the_magnifier_over_the_dragged_end() {
     use flui_foundation::geometry::Size;
     use flui_rendering::constraints::BoxConstraints;
@@ -1363,6 +1383,7 @@ pub(crate) fn a_handle_drag_shows_the_magnifier_over_the_dragged_end() {
 /// -let along = held.dx - end.dx;
 /// +let along = 0.0;
 /// ```
+#[test]
 pub(crate) fn a_handle_drag_s_magnifier_follows_the_finger_and_each_step_clicks() {
     use flui_platform::HapticFeedback;
     use flui_widgets::PlainMagnifier;
@@ -1455,6 +1476,7 @@ pub(crate) fn a_handle_drag_s_magnifier_follows_the_finger_and_each_step_clicks(
 /// src/text/editable_text/handles.rs
 /// -failure.contain(|| self.magnify_press(side, global));
 /// ```
+#[test]
 pub(crate) fn a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifier() {
     use flui_widgets::{LongPressSelection, PlainMagnifier};
 
@@ -1644,6 +1666,7 @@ pub(crate) fn a_long_press_moves_the_caret_or_extends_the_word_under_the_magnifi
 /// -if self.menu.direction() != direction {
 /// +if false {
 /// ```
+#[test]
 pub(crate) fn a_fields_handles_take_the_fields_direction_not_the_overlays() {
     use flui_foundation::TextDirection;
     use flui_widgets::{Directionality, LongPressSelection, MagnifierInfo, SelectionMagnifier};
@@ -1755,6 +1778,7 @@ pub(crate) fn a_fields_handles_take_the_fields_direction_not_the_overlays() {
 /// -HandleSide::Start | HandleSide::End => self.end_run_direction(side),
 /// +HandleSide::Start | HandleSide::End => None,
 /// ```
+#[test]
 pub(crate) fn a_selections_handles_take_the_direction_of_the_run_at_each_end() {
     use flui_foundation::TextDirection::{self, Ltr, Rtl};
     use flui_painting::typography::TextPosition;
@@ -1841,6 +1865,7 @@ pub(crate) fn a_selections_handles_take_the_direction_of_the_run_at_each_end() {
 /// -let rebuilt = built.replace(now) != now;
 /// +let rebuilt = built.replace(now).0 != now.0;
 /// ```
+#[test]
 pub(crate) fn a_dragged_handle_takes_the_direction_of_the_run_it_moves_into() {
     use flui_foundation::TextDirection::{Ltr, Rtl};
     use flui_painting::typography::TextPosition;
@@ -1953,6 +1978,7 @@ pub(crate) fn a_dragged_handle_takes_the_direction_of_the_run_it_moves_into() {
 /// -if matches!(drag.motion, ContactMotion::DragsWord { held_at: None, .. }) {
 /// +if matches!(drag.motion, ContactMotion::Scrolls { .. }) {
 /// ```
+#[test]
 pub(crate) fn a_double_taps_drag_shows_the_magnifier_and_then_the_handles() {
     use flui_widgets::PlainMagnifier;
 

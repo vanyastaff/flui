@@ -753,7 +753,7 @@ fn window_routes_contract() {
     ];
     let failed: Vec<_> = rows
         .iter()
-        .filter(|(_, row)| std::panic::catch_unwind(*row).is_err())
+        .filter(|(_, row)| flui_foundation::panic::catch(*row).is_err())
         .map(|(name, _)| *name)
         .collect();
     assert!(failed.is_empty(), "{failed:?}");

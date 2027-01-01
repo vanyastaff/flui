@@ -26,7 +26,7 @@ a defect rather than hold one, start from [instruments](instruments.md).
 | Find the layer a test failed at | the failed step's capture, compared by `diff -r` or `FrameCapture::divergence` with one of a passing commit (`flui test --capture <filter>`); `Tester::recompute` where a retained result is in question ([testing](../testing.md#finding-the-layer-of-a-failure)) | a tree printed into the test, a bisect before the captures are compared |
 | Hold a picture, or where the elements of a screen stand | `Settled::golden` and `Settled::expect_layout`; what a change moved is looked at and taken one by one with `flui test --review` ([testing](../testing.md#what-differs-waits-for-a-review)) | `--bless` over a whole suite for changes nobody looked at, a pixel or an offset compared by hand |
 | Wait for what comes later in the application | `Tester::expect` on the virtual clock; an act and `Tester::semantics_action` wait for their element by themselves | a count of `pump`s that happens to be enough, a sleep, a loop that reads until it appears |
-| Wait for what is outside the application: a file, a window system, a thread a library owns | `flui_foundation::testing::eventually(what, limit, condition)`; a thread of the test's own tells through a channel or a `CrossThreadCondvar`, a child process is `testing::child`'s; that nothing happened is read after a step by which it would have, as `run_until_idle` of queued lanes | a sleep, a loop of the test's own over a sleep; clippy refuses both where the crate is off [the list](../gaps.md#tests-of-most-crates-are-not-held-to-the-bans-of-clippytoml) (ADR-0634) |
+| Wait for what is outside the application: a file, a window system, a thread a library owns | `flui_foundation::testing::eventually(what, limit, condition)`; a thread of the test's own tells through a channel or a `CrossThreadCondvar`, a child process is `testing::child`'s; that nothing happened is read after a step by which it would have, as `run_until_idle` of queued lanes | a sleep, a loop of the test's own over a sleep; clippy refuses the sleep (ADR-0634) |
 | Show that an update gives what a fresh build gives | the random models: a `Kind` of `flui-widgets/tests/random_trees.rs` for a widget or a way to build children, a `Shape` or an `Under` of `flui-engine/src/tests/random_scenes.rs` for a draw or an effect layer; a model of one widget wraps its count in `goals::cases`, so the nightly run draws more ([testing](../testing.md#a-deep-run-of-the-models)) | a hand-written pair of states for each edit thought of |
 
 ## Rules a reader holds
@@ -36,7 +36,8 @@ a defect rather than hold one, start from [instruments](instruments.md).
 - **The regression test belongs to the crate that owns the fixed line** and reaches it with no layer
   above it mounted. Where nothing pinned what the application saw, a scenario of the widget is added
   beside it, not instead (ADR-0406 §6).
-- **Cases that differ only in input are rows of a table test.** A crate's integration tests are
+- **A behavioural scenario is a `#[test]`; cases that differ only in input data (or share one
+  expensive display server) are rows of a table test.** A crate's integration tests are
   modules of one `tests/main.rs`, one module per topic; the targets that stay apart are listed in
   [testing](../testing.md#test-conventions).
 - **Test support is named `testing`.** A `pump`, `advance` or `tick` written by hand and a `Mock*`,

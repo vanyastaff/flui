@@ -123,6 +123,7 @@ impl StatelessView for VisibilityToggleHost {
     }
 }
 
+#[test]
 pub(crate) fn maintained_child_mutes_and_resumes_without_remounting_as_visibility_changes() {
     let observer = Rc::new(RefCell::new(None));
     let (probe, found_ambient, init_count, dispose_count) = animation_probe(&observer);
@@ -189,6 +190,7 @@ pub(crate) fn maintained_child_mutes_and_resumes_without_remounting_as_visibilit
     t.finish();
 }
 
+#[test]
 pub(crate) fn hidden_without_maintain_state_shows_the_default_replacement() {
     let mut t = Tester::mount(
         Constrain::loose(Size::new(1000.0, 1000.0))

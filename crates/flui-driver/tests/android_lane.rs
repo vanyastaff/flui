@@ -2504,12 +2504,8 @@ fn a_pen_report_that_unwinds_ends_its_device() {
     let events = tap(PointerDevice::Pen, DevicePoint::new(300, 600));
     lane.check(&events).expect("a pen");
     lane.send(&events[0]).expect("the pen enters");
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test catches the device's unwind to release after it"
-    )]
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lane.send(&events[1])));
-    flui_foundation::panic::discard_payload(unwound.expect_err("the device unwound"));
+    let unwound = flui_foundation::panic::catch(|| lane.send(&events[1]));
+    drop(unwound.expect_err("the device unwound"));
     let written = adb.log().len();
     lane.release_all().expect("nothing is held");
     let after: Vec<String> = adb.log().into_iter().skip(written).collect();
@@ -2531,12 +2527,8 @@ fn a_press_that_unwinds_is_cancelled_by_the_release() {
     let events = tap(PointerDevice::Touch, DevicePoint::new(300, 600));
     lane.check(&events).expect("a tap");
     lane.send(&events[0]).expect("placed");
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test catches the device's unwind to release after it"
-    )]
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lane.send(&events[1])));
-    flui_foundation::panic::discard_payload(unwound.expect_err("the device unwound"));
+    let unwound = flui_foundation::panic::catch(|| lane.send(&events[1]));
+    drop(unwound.expect_err("the device unwound"));
     let _released = lane.release_all();
     assert_eq!(
         adb.commands("shell input touchscreen motionevent CANCEL"),
@@ -2737,15 +2729,9 @@ fn a_sequence_after_one_that_unwound_starts_from_nothing_sent() {
             delta_y: 40,
         },
     ];
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the test catches the device's unwind to run the next sequence after it"
-    )]
-    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        lane::send_guarded(&mut lane, &events)
-    }));
+    let unwound = flui_foundation::panic::catch(|| lane::send_guarded(&mut lane, &events));
     let payload = unwound.expect_err("the device unwound");
-    flui_foundation::panic::discard_payload(payload);
+    drop(payload);
     assert_eq!(
         inputs(&adb),
         vec![

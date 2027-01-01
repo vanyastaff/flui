@@ -129,6 +129,7 @@ fn run(steps: &[Duration], spring: bool) -> Vec<([f64; 3], bool)> {
     samples
 }
 
+#[test]
 pub(crate) fn mounted_motion_reaches_equal_scenes_across_frame_partitions() {
     // Integer-nanosecond refresh periods plus an exact checkpoint remainder.
     let schedules: [(&str, &[Duration]); 5] = [

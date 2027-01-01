@@ -98,6 +98,7 @@ impl Upkeep {
 
 #[cfg(test)]
 mod tests {
+    use crate::hold::hold_for;
     use std::time::{Duration, Instant};
 
     use super::super::super::{BrowserLink, CLOSE_FUNCTION, LinkError, LinkEvent, Remote};
@@ -119,7 +120,7 @@ mod tests {
                 return Err(LinkError::Gone("the test closed the browser".into()));
             }
             if self.blocks {
-                std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                hold_for(deadline.saturating_duration_since(Instant::now()));
                 return Err(LinkError::Timeout);
             }
             Ok(())

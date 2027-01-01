@@ -1,6 +1,7 @@
 //! A caller that stops waiting for the driver's calls (ADR-0421 §4): what becomes of the call under
 //! way, of the ones after it and of the session.
 
+use crate::hold::hold_for;
 use std::net::TcpListener;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -204,7 +205,7 @@ fn a_wait_in_this_process_ends_as_its_caller_stops() {
     let raised = interrupt.clone();
     let waited = std::thread::scope(|scope| {
         scope.spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
+            hold_for(Duration::from_millis(50));
             raised.raise();
         });
         driver.interruptible(&interrupt, |driver| driver.call::<WaitUntil>(day))
@@ -291,7 +292,7 @@ fn an_interrupted_call_lets_go_of_the_input_the_connection_held() {
         let waited = std::thread::scope(|scope| {
             if is_begun {
                 scope.spawn(|| {
-                    std::thread::sleep(Duration::from_millis(50));
+                    hold_for(Duration::from_millis(50));
                     interrupt.raise();
                 });
             } else {
@@ -373,7 +374,7 @@ fn an_interrupt_ends_the_wait_for_a_connection() {
         let interrupt = raised_once(tried);
         let since = Instant::now();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
+            hold_for(Duration::from_millis(100));
             tries.send(()).expect("the interrupt waits");
         });
         let connected = Driver::connect(

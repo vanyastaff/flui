@@ -2858,6 +2858,8 @@ pub(crate) fn execute_scene(
 #[cfg(test)]
 mod tests {
     use super::env;
+    #[cfg(unix)]
+    use flui_foundation::testing::eventually;
 
     /// Stopping a running app kills it and reaps it before the stop returns; an app that already
     /// ended is not stopped again.
@@ -2897,14 +2899,11 @@ mod tests {
         let record = AppProcesses::default().started();
         record.output_closed();
         super::watch_exit(Arc::new(CrossThreadMutex::new(child)), record.clone());
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while record.state(Instant::now()).running {
-            assert!(
-                Instant::now() < deadline,
-                "the watcher never recorded the exit"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        eventually(
+            "the watcher records the exit",
+            Duration::from_secs(10),
+            || (!record.state(Instant::now()).running).then_some(()),
+        );
         assert_eq!(record.state(Instant::now()).code, Some(3));
     }
 

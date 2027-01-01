@@ -35,13 +35,6 @@
 //! [ADR-0042](https://github.com/vanyastaff/flui/blob/main/docs/adr/ADR-0042-theming-ownership.md);
 //! the app-shell widgets that implement it are tracked separately.
 
-#![cfg_attr(
-    test,
-    allow(
-        clippy::disallowed_methods,
-        reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-    )
-)]
 // Proving `flui_engine::GpuContext: Send`, where the raster host boxes the
 // context as a `dyn RasterBackend + Send`, descends through the context's
 // wgpu handles past the default recursion limit under the next-generation
@@ -103,6 +96,8 @@ pub mod native {
     }
 }
 
+#[cfg(test)]
+mod hold;
 #[cfg(test)]
 mod table_test;
 

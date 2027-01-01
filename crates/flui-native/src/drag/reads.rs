@@ -29,7 +29,7 @@ use flui_platform::transfer::data::{
 };
 use rustc_hash::FxHashMap;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
 /// How often the watch tries again to start a cancel worker that could not

@@ -621,6 +621,7 @@ impl std::fmt::Debug for FileStore {
 
 #[cfg(test)]
 mod tests {
+    use flui_foundation::testing::eventually;
     use std::ops::ControlFlow;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
@@ -989,21 +990,21 @@ mod tests {
                 checked_rx
                     .recv_timeout(Duration::from_secs(10))
                     .expect("the first writer compared its version");
-                let mut result = second.write(
-                    &NOTES,
-                    b"second",
-                    WriteMode::IfUnchanged(StoredVersion::ABSENT),
-                );
-                tried_tx.send(()).expect("the first writer is waiting");
-                while result == Err(StorageError::Busy) {
-                    std::thread::sleep(Duration::from_millis(1));
-                    result = second.write(
+                let write = || {
+                    second.write(
                         &NOTES,
                         b"second",
                         WriteMode::IfUnchanged(StoredVersion::ABSENT),
-                    );
+                    )
+                };
+                let result = write();
+                tried_tx.send(()).expect("the first writer is waiting");
+                if result != Err(StorageError::Busy) {
+                    return result;
                 }
-                result
+                eventually("the first writer ends", Duration::from_secs(10), || {
+                    Some(write()).filter(|result| *result != Err(StorageError::Busy))
+                })
             });
             (
                 first.join().expect("first writer"),

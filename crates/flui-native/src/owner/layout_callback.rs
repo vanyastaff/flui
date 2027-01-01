@@ -71,7 +71,6 @@ impl HandlerSlot for LayoutCallback {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use std::cell::Cell;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::rc::Rc;
 
     use super::{Called, LayoutCallback};
@@ -122,8 +121,8 @@ mod tests {
         let Called::Panicked(failure) = slot.changed() else {
             panic!("the callback's panic was not returned");
         };
-        let payload = catch_unwind(AssertUnwindSafe(|| failure.resume())).expect_err("resumed");
-        assert_eq!(payload.downcast_ref::<&str>(), Some(&"layout"));
+        let payload = flui_foundation::panic::catch(|| failure.resume()).expect_err("resumed");
+        assert_eq!(payload.text(), Some("layout"));
         assert!(matches!(slot.changed(), Called::Returned(())));
         assert_eq!(calls.get(), 2);
 

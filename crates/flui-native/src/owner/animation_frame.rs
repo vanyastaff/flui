@@ -47,7 +47,6 @@ pub(crate) fn turn(
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use super::turn;
     use crate::owner::frame_demand::FrameDemand;
@@ -88,7 +87,7 @@ mod tests {
             }
             let next = Cell::new(None);
             let seen = Cell::new(None);
-            let _ = catch_unwind(AssertUnwindSafe(|| {
+            let _ = flui_foundation::panic::catch(|| {
                 turn(
                     &demand,
                     || measuring,
@@ -104,7 +103,7 @@ mod tests {
                         }
                     },
                 );
-            }));
+            });
             let case = format!("asked {asked}, measuring {measuring}, {work:?}");
             assert_eq!(seen.get(), Some(told), "{case}: what the work was told");
             assert_eq!(next.get(), Some(follows), "{case}: what follows the turn");

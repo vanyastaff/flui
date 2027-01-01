@@ -131,6 +131,7 @@ fn close(actual: f64, expected: f64, what: &str) {
 /// Each motion at its peak: a bounce's scale a third of the way, a wiggle's first turn, a
 /// steady rotation a quarter turn in, a pulse's lowest opacity and a breath's largest scale
 /// half way, and an appearing icon half grown; each at rest at the end of its cycle.
+#[test]
 pub(crate) fn each_effect_peaks_where_its_timing_says() {
     let mut bounce = Stage::mount(glyph(1).symbol_effect(SymbolEffect::bounce().on_change(0)));
     bounce.show(glyph(1).symbol_effect(SymbolEffect::bounce().on_change(1)));
@@ -174,6 +175,7 @@ pub(crate) fn each_effect_peaks_where_its_timing_says() {
 
 /// A one-shot effect does not play on the first build or on a rebuild with the same value;
 /// a new value plays it once, and `repeat(3)` three times.
+#[test]
 pub(crate) fn a_one_shot_effect_plays_per_change_and_repeat() {
     let bounce = |value| glyph(1).symbol_effect(SymbolEffect::bounce().on_change(value));
     let mut stage = Stage::mount(bounce(7));
@@ -205,6 +207,7 @@ pub(crate) fn a_one_shot_effect_plays_per_change_and_repeat() {
 }
 
 /// A repeating effect turned off finishes the cycle in progress and then stays at rest.
+#[test]
 pub(crate) fn a_repeating_effect_finishes_its_cycle_when_turned_off() {
     let pulse = |active| glyph(1).symbol_effect(SymbolEffect::pulse().active(active));
     let mut stage = Stage::mount(pulse(true));
@@ -226,6 +229,7 @@ pub(crate) fn a_repeating_effect_finishes_its_cycle_when_turned_off() {
 
 /// A replace fades the old glyph out under the new one; only the new label is in the
 /// semantics tree, from the first frame of the fade on, and the old glyph is gone at its end.
+#[test]
 pub(crate) fn a_replace_cross_fades_and_only_the_new_label_is_heard() {
     let icon = |code, label: &str| {
         glyph(code)
@@ -267,6 +271,7 @@ pub(crate) fn a_replace_cross_fades_and_only_the_new_label_is_heard() {
 
 /// A replace by a smaller icon takes the new icon's size at once: the old one fades over it
 /// without holding the layout.
+#[test]
 pub(crate) fn a_replace_sizes_to_the_new_icon_only() {
     let icon = |code, size| {
         Icon::new(IconData::new(code))
@@ -287,6 +292,7 @@ pub(crate) fn a_replace_sizes_to_the_new_icon_only() {
 }
 /// A transition plays when first applied: on mount, unless `animate_on_appear` is off, and
 /// when it takes another effect's place.
+#[test]
 pub(crate) fn transitions_play_when_first_applied() {
     let mut stage =
         Stage::mount(glyph(1).symbol_effect(SymbolEffect::appear().animate_on_appear(false)));
@@ -317,6 +323,7 @@ pub(crate) fn transitions_play_when_first_applied() {
 
 /// Under reduced motion one-shot and repeating effects leave the icon still, and
 /// transitions land on their end state on the next frame.
+#[test]
 pub(crate) fn reduced_motion_keeps_the_icon_still_or_at_its_end() {
     let reduced = |view| Stage::mount_with(view, Some(MotionOverride::Reduce));
 
@@ -349,6 +356,7 @@ pub(crate) fn reduced_motion_keeps_the_icon_still_or_at_its_end() {
 }
 
 /// A speed is a finite positive multiplier, and `speed(2)` plays an effect in half the time.
+#[test]
 pub(crate) fn a_speed_is_positive_and_finite_and_scales_the_timing() {
     for refused in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         assert_eq!(Speed::try_new(refused), None, "{refused} is refused");
@@ -369,6 +377,7 @@ pub(crate) fn a_speed_is_positive_and_finite_and_scales_the_timing() {
 
 /// A draw on traces the paths from nothing to whole and a draw off back to nothing; under
 /// a muted ticker each lands at its end at once.
+#[test]
 pub(crate) fn a_path_effect_draws_the_paths_on_and_off() {
     let line = |effect| {
         AnimatedIcon::new(LINE, ConstantAnimation::new(0.0))
@@ -399,6 +408,7 @@ pub(crate) fn a_path_effect_draws_the_paths_on_and_off() {
 }
 
 /// A new speed on a running repeating effect takes hold from the current phase.
+#[test]
 pub(crate) fn a_new_speed_retimes_a_running_repeat() {
     let pulse = |speed| glyph(1).symbol_effect(SymbolEffect::pulse().active(true).speed(speed));
     let mut stage = Stage::mount(pulse(Speed::NORMAL));

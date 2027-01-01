@@ -5,9 +5,11 @@
 //! CI runs the crate's tests under `xvfb-run`, which sets `DISPLAY`; the
 //! tests skip without it.
 
+use crate::hold::hold_for;
 use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use flui_foundation::testing::capability::Capability;
 use flui_foundation::testing::child;
+use flui_foundation::testing::eventually;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -178,8 +180,7 @@ impl Answers {
     ) -> T {
         let (mut completion, resolver): (Completion<T>, _) = self.source.pending::<T>();
         start(resolver);
-        let deadline = Instant::now() + STEP;
-        loop {
+        eventually("the read is answered", STEP, || {
             turn();
             let jobs = std::mem::take(&mut *self.queue.lock());
             let scope = OwnerScope::new(&self.pending);
@@ -187,11 +188,10 @@ impl Answers {
                 job.run(&scope);
             }
             if let Some(outcome) = completion.poll() {
-                return outcome.expect("the read is answered, not abandoned");
+                return Some(outcome.expect("the read is answered, not abandoned"));
             }
-            assert!(Instant::now() < deadline, "timed out waiting for the read");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+            None
+        })
     }
 }
 
@@ -356,21 +356,16 @@ fn offer_primary_on(
         .reply()
         .expect("the server answers");
     owner.offer(text);
-    let deadline = Instant::now() + STEP;
-    while connection
-        .get_selection_owner(primary)
-        .expect("the request is sent")
-        .reply()
-        .expect("the server answers")
-        .owner
-        == x11rb::NONE
-    {
-        assert!(
-            Instant::now() < deadline,
-            "the offer never took the primary selection"
-        );
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    eventually("the offer takes the primary selection", STEP, || {
+        (connection
+            .get_selection_owner(primary)
+            .expect("the request is sent")
+            .reply()
+            .expect("the server answers")
+            .owner
+            != x11rb::NONE)
+            .then_some(())
+    });
 }
 /// A closure over `text` that counts how often it is asked.
 fn counted(text: &str, asked: &Rc<Cell<u32>>) -> Rc<dyn Fn() -> Option<String>> {
@@ -430,14 +425,9 @@ fn another_selection_takes_the_primary_from_the_offer() {
         Some("from the first")
     );
     second.offer(counted("from the second", &asked));
-    let deadline = Instant::now() + STEP;
-    while first.owns() {
-        assert!(
-            Instant::now() < deadline,
-            "the first never heard its selection was taken"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    eventually("the first hears its selection was taken", STEP, || {
+        (!first.owns()).then_some(())
+    });
     first.deliver();
     assert_eq!(held.strong_count(), 0, "the turn drops the taken closure");
     assert_eq!(
@@ -498,23 +488,22 @@ fn withdrawing_a_replacement_lets_go_of_the_offer_it_replaced() {
         .reply()
         .expect("the server answers")
         .atom;
-    let deadline = Instant::now() + STEP;
-    loop {
-        let held = server
-            .get_selection_owner(primary)
-            .expect("the request is sent")
-            .reply()
-            .expect("the server answers")
-            .owner;
-        if held == x11rb::NONE {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the replaced offer still owns the primary selection"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    eventually(
+        "the replaced offer lets the primary selection go",
+        STEP,
+        || {
+            let held = server
+                .get_selection_owner(primary)
+                .expect("the request is sent")
+                .reply()
+                .expect("the server answers")
+                .owner;
+            if held == x11rb::NONE {
+                return Some(());
+            }
+            None
+        },
+    );
 }
 
 /// A closure that fails while another client reads the selection answers
@@ -534,7 +523,7 @@ fn a_failing_selection_answers_its_reader_with_nothing() {
     let read = answers.read_with(
         |answer| NativePrimarySelection::read_text(&reader, answer),
         || {
-            let turn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| owner.deliver()));
+            let turn = flui_foundation::panic::catch(|| owner.deliver());
             if let Err(payload) = turn {
                 failure.borrow_mut().get_or_insert(payload);
             }
@@ -546,10 +535,7 @@ fn a_failing_selection_answers_its_reader_with_nothing() {
         "the reader is answered as the closure fails, not at the timeout"
     );
     let failure = failure.into_inner().expect("the turn failed");
-    assert_eq!(
-        flui_foundation::panic::payload_text(&*failure),
-        Some("the selection failed")
-    );
+    assert_eq!(failure.text(), Some("the selection failed"));
 }
 
 /// A client that owns `CLIPBOARD` and never answers, so reads of it wait;
@@ -609,22 +595,21 @@ fn a_read_past_the_waiting_limit_is_refused_at_once() {
     }
     let (mut past, resolver) = answers.source.pending::<ClipboardRead>();
     NativeClipboard::read_text(&reader, resolver);
-    let deadline = Instant::now() + crate::host::TRANSFER_TIMEOUT / 2;
-    let outcome = loop {
-        let jobs = std::mem::take(&mut *answers.queue.lock());
-        let scope = OwnerScope::new(&answers.pending);
-        for job in jobs {
-            job.run(&scope);
-        }
-        if let Some(outcome) = past.poll() {
-            break outcome;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the read past the limit waited with the others"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    };
+    let outcome = eventually(
+        "the read past the limit is answered before the others",
+        crate::host::TRANSFER_TIMEOUT / 2,
+        || {
+            let jobs = std::mem::take(&mut *answers.queue.lock());
+            let scope = OwnerScope::new(&answers.pending);
+            for job in jobs {
+                job.run(&scope);
+            }
+            if let Some(outcome) = past.poll() {
+                return Some(outcome);
+            }
+            None
+        },
+    );
     assert_eq!(
         outcome.expect("the read is answered"),
         Err(ClipboardError::Unavailable)
@@ -684,14 +669,11 @@ fn an_own_read_whose_selection_fails_keeps_the_first_failure() {
         let owner = clipboard();
         owner.offer(Rc::new(|| panic!("the selection failed")));
         let (_completion, answer) = source.pending::<ClipboardRead>();
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             NativePrimarySelection::read_text(&owner, answer);
-        }))
+        })
         .expect_err("the read fails");
-        assert_eq!(
-            flui_foundation::panic::payload_text(&*failure),
-            Some("the selection failed")
-        );
+        assert_eq!(failure.text(), Some("the selection failed"));
         assert_eq!(
             posts.load(std::sync::atomic::Ordering::SeqCst),
             1,
@@ -778,24 +760,23 @@ impl Requestor {
     /// clipboard's thread selects it after the answers it sends, so a
     /// release may reach the server a moment after the answer.
     fn wait_until_heard_as(&self, mask: xproto::EventMask, what: &str) {
-        let deadline = Instant::now() + STEP;
-        loop {
-            let heard = self
-                .connection
-                .get_window_attributes(self.window)
-                .expect("the request is sent")
-                .reply()
-                .expect("the server answers")
-                .all_event_masks;
-            if heard == mask {
-                return;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "{what}: the window is heard as {heard:?}, not {mask:?}"
-            );
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        eventually(
+            &format!("{what}: the window is heard as {mask:?}"),
+            STEP,
+            || {
+                let heard = self
+                    .connection
+                    .get_window_attributes(self.window)
+                    .expect("the request is sent")
+                    .reply()
+                    .expect("the server answers")
+                    .all_event_masks;
+                if heard == mask {
+                    return Some(());
+                }
+                None
+            },
+        );
     }
 
     /// Wait until the server has carried out every request sent so far.
@@ -825,8 +806,7 @@ impl Requestor {
     fn answer_within(&self, owner: &X11Clipboard, patience: Duration) -> xproto::Atom {
         use x11rb::protocol::Event;
 
-        let deadline = Instant::now() + patience;
-        loop {
+        eventually("the selection's owner answers", patience, || {
             owner.deliver();
             while let Some(event) = self
                 .connection
@@ -834,15 +814,11 @@ impl Requestor {
                 .expect("the connection holds")
             {
                 if let Event::SelectionNotify(notify) = event {
-                    return notify.property;
+                    return Some(notify.property);
                 }
             }
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for the answer"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+            None
+        })
     }
 
     /// Ask for the text into `property`, waiting for nothing.
@@ -874,8 +850,7 @@ impl Requestor {
 
         self.convert(self.targets, self.atom("FLUI_TARGETS"));
         let mut before = Vec::new();
-        let deadline = Instant::now() + STEP;
-        loop {
+        eventually("the thread answers for TARGETS", STEP, || {
             while let Some(event) = self
                 .connection
                 .poll_for_event()
@@ -883,17 +858,13 @@ impl Requestor {
             {
                 if let Event::SelectionNotify(notify) = event {
                     if notify.target == self.targets {
-                        return before;
+                        return Some(std::mem::take(&mut before));
                     }
                     before.push(notify.property);
                 }
             }
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for the TARGETS answer"
-            );
-            std::thread::sleep(Duration::from_millis(2));
-        }
+            None
+        })
     }
 
     /// Start every `INCR` transfer `owner` writes at once, and never take a
@@ -994,19 +965,18 @@ fn a_requestor_that_goes_lets_go_of_its_transfers() {
         // no window: the server may give the next client the range of ids
         // the gone one had, and its window the same id.
         let (probe, _) = RustConnection::connect(None).expect("the X server answers");
-        let deadline = Instant::now() + STEP;
-        while probe
-            .get_window_attributes(window)
-            .expect("the request is sent")
-            .reply()
-            .is_ok()
-        {
-            assert!(
-                Instant::now() < deadline,
-                "{goes:?}: the requestor's window outlived its connection"
-            );
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        eventually(
+            &format!("{goes:?}: the requestor's window ends with its connection"),
+            STEP,
+            || {
+                (probe
+                    .get_window_attributes(window)
+                    .expect("the request is sent")
+                    .reply()
+                    .is_err())
+                .then_some(())
+            },
+        );
 
         let next = Requestor::new();
         let started = Instant::now();
@@ -1166,7 +1136,7 @@ fn a_requestor_that_goes_before_its_answer_is_written_hears_nothing() {
         drop(release);
         // The thread goes on to the answers it decided, and waits on the
         // server for whatever it sends.
-        std::thread::sleep(Duration::from_millis(50));
+        hold_for(Duration::from_millis(50));
         requestor.replace_window();
         requestor.send_request(after);
         requestor
@@ -1393,7 +1363,7 @@ fn the_thread_ends_in_time_while_another_client_holds_the_server() {
                 requestor.round_trip();
                 hold();
                 drop(release);
-                std::thread::sleep(Duration::from_millis(100));
+                hold_for(Duration::from_millis(100));
             }
         }
         // Holds the server, sending the clipboard's window an event every
@@ -1498,7 +1468,7 @@ fn a_write_breaks_the_connection_only_when_it_sends_nothing() {
         let (holder, _) = RustConnection::connect(display).expect("the X server answers");
         let (done, waiting) = std::sync::mpsc::channel::<()>();
         let holding = if server == Server::Quiet {
-            std::thread::sleep(REPLY_TIMEOUT + Duration::from_millis(100));
+            hold_for(REPLY_TIMEOUT + Duration::from_millis(100));
             None
         } else {
             holder.grab_server().expect("the request is sent");
@@ -1675,7 +1645,7 @@ fn a_selection_the_server_answers_late_ends_as_the_window_needs() {
         .reply()
         .expect("the server answers");
     drop(release);
-    std::thread::sleep(REPLY_TIMEOUT + Duration::from_millis(500));
+    hold_for(REPLY_TIMEOUT + Duration::from_millis(500));
     holder.ungrab_server().expect("the request is sent");
     holder.flush().expect("the request is sent");
 
@@ -1744,7 +1714,7 @@ fn a_flood_of_requests_does_not_hold_up_a_decided_answer() {
         })
         .collect();
     // The flood under way before the owner thread's text reaches the thread.
-    std::thread::sleep(Duration::from_millis(50));
+    hold_for(Duration::from_millis(50));
 
     // The flood stops whether or not the answer came, so no later case
     // runs in it.
@@ -1800,19 +1770,14 @@ fn convert(target: &[u8]) -> Option<(xproto::Atom, Vec<u8>)> {
         .convert_selection(window, clipboard, target, property, x11rb::CURRENT_TIME)
         .expect("the request is sent");
     requestor.flush().expect("the request is sent");
-    let deadline = Instant::now() + STEP;
-    let answered = loop {
-        match requestor.poll_for_event().expect("the connection holds") {
-            Some(x11rb::protocol::Event::SelectionNotify(notify)) => {
-                break notify.property != x11rb::NONE;
-            }
-            Some(_) => {}
-            None => {
-                assert!(Instant::now() < deadline, "the owner never answered");
-                std::thread::sleep(Duration::from_millis(5));
+    let answered = eventually("the owner answers", STEP, || {
+        while let Some(event) = requestor.poll_for_event().expect("the connection holds") {
+            if let x11rb::protocol::Event::SelectionNotify(notify) = event {
+                return Some(notify.property != x11rb::NONE);
             }
         }
-    };
+        None
+    });
     if !answered {
         return None;
     }
@@ -1902,14 +1867,9 @@ fn an_offer_ends_with_its_thread() {
     let source = CompletionSource::new(poster, PendingCompletions::new());
     let (_read, answer) = source.pending::<ClipboardRead>();
     NativeClipboard::read_text(&owner, answer);
-    let deadline = Instant::now() + STEP;
-    while owner.owns() {
-        assert!(
-            Instant::now() < deadline,
-            "the offer outlived the thread that owned it"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    eventually("the offer ends with the thread that owned it", STEP, || {
+        (!owner.owns()).then_some(())
+    });
     owner.deliver();
     assert!(held.upgrade().is_none(), "the turn dropped the closure");
     assert_eq!(asked.get(), 0);
@@ -1968,7 +1928,7 @@ impl AnsweringOwner {
                 let Some(x11rb::protocol::Event::SelectionRequest(request)) =
                     owner.poll_for_event().expect("the connection holds")
                 else {
-                    std::thread::sleep(Duration::from_millis(2));
+                    hold_for(Duration::from_millis(2));
                     continue;
                 };
                 asks.lock().push(request.target);
@@ -2048,7 +2008,7 @@ fn end_transfer(
         if header.type_ == x11rb::NONE {
             break;
         }
-        std::thread::sleep(Duration::from_millis(2));
+        hold_for(Duration::from_millis(2));
     }
     notify(owner, request, x11rb::NONE);
     owner
@@ -2258,19 +2218,17 @@ fn a_command_dropped_untaken_answers_gone() {
 fn clear(answers: &Answers, clipboard: &X11Clipboard, entry: ExpiredEntry) -> ExpiredClear {
     let (mut completion, resolver) = answers.source.pending::<ExpiredClear>();
     clipboard.clear_expired(entry, resolver);
-    let deadline = Instant::now() + STEP;
-    loop {
+    eventually("the clear is answered", STEP, || {
         let jobs = std::mem::take(&mut *answers.queue.lock());
         let scope = OwnerScope::new(&answers.pending);
         for job in jobs {
             job.run(&scope);
         }
         if let Some(outcome) = completion.poll() {
-            return outcome.expect("the clear is answered, not abandoned");
+            return Some(outcome.expect("the clear is answered, not abandoned"));
         }
-        assert!(Instant::now() < deadline, "timed out waiting for the clear");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+        None
+    })
 }
 
 fn expiring(text: &str) -> ClipboardWrite {

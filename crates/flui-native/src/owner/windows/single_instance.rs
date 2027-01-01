@@ -621,9 +621,10 @@ async fn read_launch(pipe: &mut NamedPipeServer) -> Result<Forwarded, ReadError>
 
 #[cfg(test)]
 mod tests {
+    use flui_foundation::testing::eventually;
     use std::ffi::OsString;
     use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use super::{Claim, Forwarded, claim};
     use crate::executor::NativeExecutor;
@@ -687,19 +688,14 @@ mod tests {
             let _ = second.kill();
             let _ = second.wait();
         });
-        let deadline = Instant::now() + Duration::from_secs(60);
         let mut taken = Vec::new();
-        let status = loop {
+        let status = eventually("the second process ends", Duration::from_secs(60), || {
             while let Some((launch, delivery)) = first.inbox.take_next() {
                 delivery.delivered(crate::RefusedLinks::default());
                 taken.push(launch);
             }
-            if let Some(status) = second.try_wait().expect("the second process is waited on") {
-                break status;
-            }
-            assert!(Instant::now() < deadline, "the second process ends");
-            std::thread::sleep(Duration::from_millis(5));
-        };
+            second.try_wait().expect("the second process is waited on")
+        });
         assert!(
             status.success(),
             "the second process ends with code 0: {status}"
@@ -725,12 +721,16 @@ mod tests {
             let link = Forwarded::of_launch(launched_by(vec!["other:x".into()]));
             let (executor, name) = (&executor, &name);
             let claiming = scope.spawn(move || claim(executor, name, Some(&link)));
-            while !claiming.is_finished() {
-                if let Some((_, delivery)) = first.inbox.take_next() {
-                    delivery.delivered(crate::RefusedLinks::new(["undeclared scheme"]));
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            eventually(
+                "the other thread is answered",
+                Duration::from_secs(30),
+                || {
+                    if let Some((_, delivery)) = first.inbox.take_next() {
+                        delivery.delivered(crate::RefusedLinks::new(["undeclared scheme"]));
+                    }
+                    claiming.is_finished().then_some(())
+                },
+            );
             claiming.join().expect("the claim does not panic")
         });
         let Ok(Claim::Forwarded(refused)) = claimed else {
@@ -742,10 +742,8 @@ mod tests {
         );
 
         drop(first);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !matches!(claim(&executor, &name, Some(&bare())), Ok(Claim::First(_))) {
-            assert!(Instant::now() < deadline, "the name stays held");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        eventually("the name is let go", Duration::from_secs(10), || {
+            (matches!(claim(&executor, &name, Some(&bare())), Ok(Claim::First(_)))).then_some(())
+        });
     }
 }

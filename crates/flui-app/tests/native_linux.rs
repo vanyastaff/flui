@@ -27,13 +27,15 @@ use std::time::{Duration, Instant};
 use flui_app::{AppConfig, AppHandle, Application};
 use flui_foundation::Leaf;
 use flui_foundation::geometry::Size;
-use flui_foundation::testing::capability::Capability;
+use flui_foundation::testing::{capability::Capability, eventually, try_eventually};
 use flui_protocol::launch::{ENDPOINT_ENV, EXIT_ON_DISCONNECT_ENV, TOKEN_ENV};
 use flui_rendering::{
     BoxLayoutContext, PaintContext, parent_data::BoxParentData, traits::RenderBox,
 };
 use flui_view::navigation::OpenDeclarations;
 use flui_view::prelude::*;
+
+use super::hold::hold_for;
 
 /// Set in the child's environment: the child case runs the application only
 /// under it.
@@ -163,10 +165,9 @@ pub(crate) fn an_app_whose_window_is_never_drawn_still_quits() {
         ("VK_DRIVER_FILES", lavapipe),
         ("VK_ICD_FILENAMES", lavapipe),
     ]);
-    let started = Instant::now();
-    while compositor.heard().frames < 3 && started.elapsed() < CHILD_BUDGET {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let _in_time = try_eventually(CHILD_BUDGET, || {
+        (compositor.heard().frames >= 3).then_some(())
+    });
     // The child quits once its input closes.
     drop(child.stdin.take());
     let output = finish_child(child, Duration::from_secs(45));
@@ -225,10 +226,11 @@ pub(crate) fn an_idle_window_draws_no_frame_and_sleeps() {
         ("VK_ICD_FILENAMES", lavapipe),
     ]);
     let mut lines = OutputLines::follow(&mut child);
-    let started = Instant::now();
-    while compositor.heard().frames == 0 && started.elapsed() < Duration::from_secs(10) {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    eventually(
+        "the window draws its first frame",
+        Duration::from_secs(10),
+        || (compositor.heard().frames > 0).then_some(()),
+    );
     assert_eq!(
         compositor.heard().frames,
         1,
@@ -244,9 +246,9 @@ pub(crate) fn an_idle_window_draws_no_frame_and_sleeps() {
         Step::Configure(activated()),
     ] {
         compositor.play(step);
-        std::thread::sleep(Duration::from_millis(300));
+        hold_for(Duration::from_millis(300));
     }
-    std::thread::sleep(Duration::from_secs(1));
+    hold_for(Duration::from_secs(1));
     assert!(
         lines.wait_for(WARMED_LINE, WARMUP_BUDGET),
         "the pipeline warm-up did not report within {WARMUP_BUDGET:?} that it had built every \
@@ -255,7 +257,7 @@ pub(crate) fn an_idle_window_draws_no_frame_and_sleeps() {
     );
     let quiet = Duration::from_secs(2);
     let before = ThreadSwitches::of(child.id());
-    std::thread::sleep(quiet);
+    hold_for(quiet);
     let woke = ThreadSwitches::of(child.id()).since(&before);
     let wakeups: u64 = woke.iter().map(|sleeps| sleeps.count).sum();
     let by_thread: Vec<String> = woke.iter().map(ThreadSleeps::to_string).collect();
@@ -315,7 +317,7 @@ pub(crate) fn a_timer_goes_on_in_a_suspended_wayland_window() {
             .state(ToplevelState::Suspended),
     ));
     // The turn that hears of the suspension, and the ticks already written.
-    std::thread::sleep(Duration::from_millis(500));
+    hold_for(Duration::from_millis(500));
     lines.take_written();
     let before = compositor.heard().frames;
     let went_on = (0..5).all(|_| lines.wait_for(TICK_LINE, Duration::from_secs(5)));
@@ -359,14 +361,12 @@ pub(crate) fn a_wayland_window_hidden_and_shown_draws_again() {
     let mut lines = OutputLines::follow(&mut child);
     let hid = lines.wait_for(HIDDEN_LINE, Duration::from_secs(30));
     let hidden = compositor.heard();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let shown = loop {
-        let heard = compositor.heard();
-        if heard.toplevels == 2 && heard.frames > hidden.frames || Instant::now() > deadline {
-            break heard;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    // What was shown by the limit is judged below, beside what the child wrote.
+    let mut shown = hidden.clone();
+    let _in_time = try_eventually(Duration::from_secs(10), || {
+        shown = compositor.heard();
+        (shown.toplevels == 2 && shown.frames > hidden.frames).then_some(())
+    });
     drop(child.stdin.take());
     let mut output = finish_child(child, CHILD_BUDGET);
     output.stdout = lines.finish();
@@ -894,17 +894,14 @@ fn spawn_child_opening(session: &[(&str, &str)], links: &[&str]) -> Child {
 
 /// Wait, bounded by `budget`, for `child` to exit, and take its output.
 fn finish_child(mut child: Child, budget: Duration) -> Output {
-    let deadline = Instant::now() + budget;
-    while child.try_wait().expect("the child's status").is_none() {
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            let output = child.wait_with_output().expect("the killed child's output");
-            panic!(
-                "the application did not quit within {budget:?}:\n{}",
-                describe(&output)
-            );
-        }
-        std::thread::sleep(Duration::from_millis(50));
+    let ended = try_eventually(budget, || child.try_wait().expect("the child's status"));
+    if let Err(late) = ended {
+        let _ = child.kill();
+        let output = child.wait_with_output().expect("the killed child's output");
+        panic!(
+            "the application did not quit: {late}\n{}",
+            describe(&output)
+        );
     }
     child.wait_with_output().expect("the child's output")
 }
@@ -940,15 +937,13 @@ fn path_text(path: &Path) -> &str {
 
 /// Wait, bounded at 10 s, until `done` holds or `server` exits.
 fn until_up(what: &str, server: &mut Child, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !done() {
+    eventually(what, Duration::from_secs(10), || {
         assert!(
             server.try_wait().expect("the server's status").is_none(),
             "{what} exited before it was up"
         );
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+        done().then_some(())
+    });
 }
 
 /// A headless Weston on a socket of its own, in a private runtime directory.

@@ -46,6 +46,7 @@ fn three_boxes() -> Wrap {
 
 // ── Run wrapping ──────────────────────────────────────────────────────────────
 
+#[test]
 pub(crate) fn wrap_three_boxes_form_two_runs_when_width_is_narrow() {
     // Three 40×40 boxes in a max-100-wide loose constraint.
     // Run 1: box[0] at (0,0), box[1] at (40,0) — both fit (80 ≤ 100).
@@ -74,6 +75,7 @@ pub(crate) fn wrap_three_boxes_form_two_runs_when_width_is_narrow() {
 /// horizontal axis and `vertical_direction` the vertical one, whichever of
 /// them is a wrap's main axis. Every row after the first replaces the root
 /// with the same wrap, so a change of either direction alone lays it out again.
+#[test]
 pub(crate) fn wrap_axes_follow_the_reading_and_vertical_directions() {
     use flui_foundation::TextDirection;
     use flui_foundation::geometry::Axis;
@@ -130,6 +132,7 @@ pub(crate) fn wrap_axes_follow_the_reading_and_vertical_directions() {
 
 /// In a right-to-left subtree `Start` and `End` name the reading edges, and a
 /// lone child under `SpaceBetween` sits at the start, as it does left to right.
+#[test]
 pub(crate) fn wrap_alignment_names_the_reading_edges() {
     use flui_foundation::TextDirection;
     use flui_objects::WrapAlignment;
@@ -165,6 +168,7 @@ pub(crate) fn wrap_alignment_names_the_reading_edges() {
 /// -            .with_text_direction(Directionality::of_render_object(ctx))
 /// +            .with_text_direction(flui_foundation::TextDirection::Ltr)
 /// ```
+#[test]
 pub(crate) fn wrap_starts_its_runs_at_the_reading_edge() {
     use flui_foundation::TextDirection;
     use flui_widgets::Directionality;
@@ -200,6 +204,7 @@ pub(crate) fn wrap_starts_its_runs_at_the_reading_edge() {
 /// 40×40 in a 100×100 wrap form two runs 40 deep: the first two children, then the
 /// third at y 40. Each row sets one option and the children move as its rule says
 /// (the rules are the `wrap_*` tables of `flui-objects`' render-object harness).
+#[test]
 pub(crate) fn wrap_options_reach_the_render_wrap() {
     use flui_objects::{WrapAlignment, WrapCrossAlignment};
 

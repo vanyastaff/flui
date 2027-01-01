@@ -516,6 +516,7 @@ fn assert_placed(name: &str, menu: (f64, f64, f64, f64), expected: Edges) {
 /// -        let mut anchor = PageAnchor::new(anchor, menu_placement(), self.direction);
 /// +        let mut anchor = PageAnchor::new(anchor, menu_placement(), TextDirection::Ltr);
 /// ```
+#[test]
 pub(crate) fn the_menu_opens_where_the_pointer_points() {
     let rows: [(&str, Scene, Trigger, Edges); 7] = [
         (
@@ -613,6 +614,7 @@ fn menu_height() -> f64 {
 /// -        .no_fit(NoFit::Overlap)
 /// +        .no_fit(NoFit::Shrink)
 /// ```
+#[test]
 pub(crate) fn the_menu_keeps_clear_of_the_safe_area_and_overlaps_on_the_roomier_side() {
     let height = menu_height();
 
@@ -703,6 +705,7 @@ fn an_inset_navigator_does_not_deduct_a_safe_area_it_does_not_reach() {
 /// -            self.memory.0.get(),
 /// +            None,
 /// ```
+#[test]
 pub(crate) fn the_menu_keeps_its_side_until_its_preferred_side_has_room_to_spare() {
     let height = menu_height();
     let click = (height + 50.0).round();
@@ -742,6 +745,7 @@ pub(crate) fn the_menu_keeps_its_side_until_its_preferred_side_has_room_to_spare
 /// -            self.memory.clone(),
 /// +            PlacementMemory::new(),
 /// ```
+#[test]
 pub(crate) fn the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes() {
     let docked = |bottom: f64| {
         WindowInsets::ZERO.with_keyboard(
@@ -795,6 +799,7 @@ pub(crate) fn the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes() {
 /// Assistive technology's `ShowContextMenu`, which carries no position,
 /// opens the menu below the row from its leading edge, mirrored
 /// right-to-left.
+#[test]
 pub(crate) fn the_menu_opens_below_the_row_for_assistive_technology() {
     let rows: [(&str, Scene, Edges); 2] = [
         (
@@ -835,6 +840,7 @@ pub(crate) fn the_menu_opens_below_the_row_for_assistive_technology() {
 /// src/popup_menu.rs
 /// -            (NamedKey::End, MenuStep::Last),
 /// ```
+#[test]
 pub(crate) fn arrow_keys_home_and_end_move_between_items() {
     let mut live = Scene::new().live();
     live.secondary_click(LogicalPoint::new(150.0, 25.0));
@@ -873,6 +879,7 @@ pub(crate) fn arrow_keys_home_and_end_move_between_items() {
 /// the focus back to the row it was on: whether the menu opened from a click
 /// or the menu key, and whether the row is on a page of its own navigator or
 /// on a `WidgetsApp`'s home, where the focus used to be lost.
+#[test]
 pub(crate) fn escape_and_an_outside_tap_close_the_menu_and_restore_focus() {
     for (name, in_app, by_key, close) in [
         ("Escape", false, false, None),
@@ -925,6 +932,7 @@ pub(crate) fn escape_and_an_outside_tap_close_the_menu_and_restore_focus() {
 /// src/context_menu.rs
 /// -        self.session.close_current();
 /// ```
+#[test]
 pub(crate) fn the_menu_closes_when_its_area_unmounts() {
     let mut live = Scene::new().live();
     live.secondary_click(LogicalPoint::new(150.0, 25.0));
@@ -947,6 +955,7 @@ pub(crate) fn the_menu_closes_when_its_area_unmounts() {
 
 /// Without a navigator to show the menu in, a request is a `flui.a11y`
 /// warning, not a silent no-op.
+#[test]
 pub(crate) fn a_missing_navigator_is_reported() {
     let ((), log) = flui_testing::log_capture::capture(|| {
         let mut t = in_window(Scene::area(), 400, 300);
@@ -988,6 +997,7 @@ pub(crate) fn a_missing_navigator_is_reported() {
 /// -            words(self.shows.label(), self.direction, text.label.clone()),
 /// +            words(self.shows.label(), TextDirection::Ltr, text.label.clone()),
 /// ```
+#[test]
 pub(crate) fn items_read_in_the_area_direction() {
     for (direction, scene) in [
         (TextDirection::Ltr, Scene::new()),
@@ -1021,6 +1031,7 @@ pub(crate) fn items_read_in_the_area_direction() {
 /// The menu's labels stay readable on its surface whatever text colour the
 /// app sets around it: under white text, the items are not painted white on
 /// the menu's white.
+#[test]
 pub(crate) fn the_menu_labels_contrast_with_its_surface_under_any_text_colour() {
     use flui_painting::DrawOp;
     use flui_painting::typography::TextStyle;
@@ -1056,6 +1067,7 @@ pub(crate) fn the_menu_labels_contrast_with_its_surface_under_any_text_colour() 
 
 /// A command that panics leaves no menu behind: the menu closed before the
 /// command ran, the panic reaches the caller, and the next menu works.
+#[test]
 pub(crate) fn a_panicking_item_leaves_no_menu_open() {
     let mut mounted = Scene::new().pin_panics().mount();
     mounted.secondary_click(Offset::new(150.0, 25.0));
@@ -1121,6 +1133,7 @@ fn long_press_card(events: &Events, own_menu: bool) -> Draggable {
 /// +                    let _ = &session;
 /// +                },
 /// ```
+#[test]
 pub(crate) fn a_held_press_moved_past_the_slop_closes_the_menu_and_drags() {
     let at = LogicalPoint::new(150.0, 25.0);
     let area = |events: &Events| {
@@ -1178,6 +1191,7 @@ pub(crate) fn a_held_press_moved_past_the_slop_closes_the_menu_and_drags() {
 /// order, each offering a click and as wide as the menu and at least the
 /// minimum target high, with the page below hidden from it while
 /// the menu is open; a click on an item performs its command.
+#[test]
 pub(crate) fn assistive_technology_reads_a_menu_of_menu_items() {
     let mut mounted = Scene::new().mount();
     assert!(mounted.row_is_reachable(), "closed, the row is reachable");
@@ -1283,6 +1297,7 @@ fn click_the_first_item(row: Offset<f64>, item: Offset<f64>) -> ActionSequence {
 /// by a secondary click, a long press, the menu keys, assistive technology's
 /// `ShowContextMenu` and the control focus reveals, then chosen by assistive
 /// technology and by a click, and each is the row's own custom action.
+#[test]
 pub(crate) fn context_menu_area() {
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "ContextMenuArea",
@@ -1294,6 +1309,7 @@ pub(crate) fn context_menu_area() {
 
 /// Matrix row: `ContextMenuArea` in a right-to-left locale, whose menu grows
 /// leftwards from the pointer, with a choice that is on among its items.
+#[test]
 pub(crate) fn context_menu_area_right_to_left() {
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "ContextMenuArea / right-to-left",

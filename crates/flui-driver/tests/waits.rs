@@ -4,9 +4,9 @@
 //! Where that release would be one command more than the test means, in a trace it records or while keys of a
 //! real keyboard are down, [`holds`] asks the driver alone.
 
-use std::time::Duration;
 #[cfg(any(target_os = "linux", windows))]
-use std::time::Instant;
+use flui_foundation::testing::try_eventually;
+use std::time::Duration;
 
 use flui_driver::protocol::client::Connection as _;
 #[cfg(any(target_os = "linux", windows))]
@@ -96,14 +96,14 @@ pub fn value_is(driver: &mut Driver, field: &str, value: &str, why: &str) {
 /// what the lane sent in the OS's queue; past the session's expectations' limit, what it has by then.
 #[cfg(any(target_os = "linux", windows))]
 pub fn contacts_once_ended(driver: &mut Driver, device: DeviceClass) -> Vec<InputKind> {
-    let until = Instant::now() + driver.expect_limit();
-    loop {
+    let mut contacts = Vec::new();
+    let _in_time = try_eventually(driver.expect_limit(), || {
         let journal = driver
             .main_window()
             .expect("a window")
             .journal()
             .expect("the journal");
-        let contacts: Vec<InputKind> = journal
+        contacts = journal
             .entries
             .iter()
             .filter(|entry| entry.device == device)
@@ -119,9 +119,7 @@ pub fn contacts_once_ended(driver: &mut Driver, device: DeviceClass) -> Vec<Inpu
             contacts.last(),
             Some(InputKind::PointerUp | InputKind::PointerCancel)
         );
-        if has_ended || Instant::now() >= until {
-            return contacts;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        has_ended.then_some(())
+    });
+    contacts
 }

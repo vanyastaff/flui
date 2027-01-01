@@ -1225,11 +1225,7 @@ fn a_panicking_part_of_the_release_still_lets_the_others_go() {
             .expect("a press");
         let mut lifted = Injected::default();
         let (resumed, captured) = flui_testing::log_capture::capture(|| {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "the test catches the resumed panic to assert on what ran before it"
-            )]
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 windows::release_held(
                     &mut keys,
                     &mut buttons,
@@ -1241,14 +1237,10 @@ fn a_panicking_part_of_the_release_still_lets_the_others_go() {
                         lifted.take(f)
                     },
                 )
-            }))
+            })
         });
         let payload = resumed.expect_err("the first panic is resumed");
-        assert_eq!(
-            payload.downcast_ref::<String>().map(String::as_str),
-            Some(resumed_text),
-            "{panicking:?}"
-        );
+        assert_eq!(payload.text(), Some(resumed_text), "{panicking:?}");
         let tried = |part: &str| !panicking.contains(&part) && refusing != Some(part);
         if tried("keys") {
             assert_eq!(

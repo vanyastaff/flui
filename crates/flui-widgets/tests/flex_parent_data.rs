@@ -27,6 +27,7 @@ fn child_offsets(t: &mut Tester) -> Vec<Offset> {
         .collect()
 }
 
+#[test]
 pub(crate) fn vertical_direction_updates_mounted_flex_children() {
     for vertical in [false, true] {
         let content = |direction| {
@@ -102,6 +103,7 @@ pub(crate) fn vertical_direction_updates_mounted_flex_children() {
     column.finish();
 }
 
+#[test]
 pub(crate) fn two_expandeds_split_main_axis_by_flex_factor() {
     // Two Expandeds at flex 1 and 2 split a 300-wide row 100 / 200.
     let mut t = Tester::mount(Constrain::tight(Size::new(300.0, 50.0)).child(Row::new((
@@ -126,6 +128,7 @@ pub(crate) fn two_expandeds_split_main_axis_by_flex_factor() {
 /// Each option of `Row` and `Flexible` reaches the `RenderFlex`: two 20×10 and 30×20
 /// children in a 200×100 row move or resize as that option's rule says (the rules are
 /// the `flex_*` tables of `flui-objects`' render-object harness).
+#[test]
 pub(crate) fn flex_options_reach_the_render_flex() {
     use flui_foundation::TextDirection;
     use flui_objects::{MainAxisAlignment, MainAxisSize};
@@ -231,6 +234,7 @@ pub(crate) fn flex_options_reach_the_render_flex() {
 /// A NaN or infinite spacing lays out as no spacing, on the first build and on
 /// a rebuild alike, rather than leaving the children after the first at a NaN
 /// offset and a flexible child at zero.
+#[test]
 pub(crate) fn an_unusable_flex_spacing_lays_out_as_none() {
     let content = |spacing: f64| {
         in_square(

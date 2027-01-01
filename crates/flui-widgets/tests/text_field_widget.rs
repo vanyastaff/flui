@@ -23,6 +23,7 @@ fn named(label: &str, field: RawTextField) -> Semantics {
 
 /// `RawTextField` forwards the `ctx` its `EditableText` opens, so both of its
 /// callbacks write signals (ADR-0086).
+#[test]
 pub(crate) fn raw_text_field_callbacks_write_through_the_forwarded_ctx() {
     use crate::common::{ProbeSignals, SignalProbe};
 
@@ -52,6 +53,7 @@ pub(crate) fn raw_text_field_callbacks_write_through_the_forwarded_ctx() {
 /// A press focuses the field at once, and the press's tap, which the
 /// field's double-tap holds for the double-tap time, takes no focus back
 /// from wherever focus moved meanwhile (Tab to the next control).
+#[test]
 pub(crate) fn a_press_on_a_field_takes_no_focus_back_once_focus_moves_on() {
     let field = FocusNode::with_debug_label("pressed field");
     let next = FocusNode::with_debug_label("next control");
@@ -87,6 +89,7 @@ pub(crate) fn a_press_on_a_field_takes_no_focus_back_once_focus_moves_on() {
 /// The Return key a platform sends for a line break (UIKit's `insertText:`
 /// of a lone `"\n"`, AppKit's `insertNewline:`) submits a single-line field
 /// and leaves its text as it was: no line break goes into it.
+#[test]
 pub(crate) fn the_return_key_submits_a_single_line_field_without_a_line_break() {
     let controller = TextEditingController::with_text("sent");
     let focus_node = FocusNode::with_debug_label("return field");

@@ -152,17 +152,19 @@ impl Desk {
     /// Sends `reply` to the open question, and what the client hears of it.
     fn reply(&mut self, reply: Reply) -> Result<Taken, ReplyRefused> {
         let heard = self.send(self.number(), reply);
-        for _ in 0..500 {
+        // A named path is looked at on another thread.
+        let answer = self.turn_until("the reply is heard", || heard.borrow_mut().take());
+        // What the caller is given settles at the next turn.
+        turn(&mut self.host);
+        answer
+    }
+
+    /// Turns the owner until `answer` has one, for what another thread gives.
+    fn turn_until<T>(&mut self, what: &str, mut answer: impl FnMut() -> Option<T>) -> T {
+        flui_testing::eventually(what, std::time::Duration::from_secs(10), || {
             turn(&mut self.host);
-            if let Some(heard) = heard.borrow_mut().take() {
-                // What the caller is given settles at the next turn.
-                turn(&mut self.host);
-                return heard;
-            }
-            // A named path is looked at on another thread.
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-        panic!("the reply is heard");
+            answer()
+        })
     }
 }
 
@@ -347,13 +349,9 @@ fn a_save_is_taken_under_a_name_or_written_to_a_path() {
         filter: None,
     };
     assert_eq!(desk.reply(to_path), Ok(Taken::default()));
-    for _ in 0..500 {
-        if outcome.borrow().is_some() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        turn(&mut desk.host);
-    }
+    desk.turn_until("the save answers", || {
+        outcome.borrow().is_some().then_some(())
+    });
     assert!(matches!(*outcome.borrow(), Some(Ok(Ok(Some(_))))));
     assert_eq!(std::fs::read(&to).expect("written"), b"words");
 
@@ -646,13 +644,12 @@ fn a_question_whose_last_reply_is_refused_is_the_systems() {
     desk.agent.takes.set(false);
     desk.asks().show(desk.window);
     assert_eq!(system.requests(), []);
-    for _ in 0..500 {
-        if replies.iter().all(|heard| heard.borrow().is_some()) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        turn(&mut desk.host);
-    }
+    desk.turn_until("both replies are heard", || {
+        replies
+            .iter()
+            .all(|heard| heard.borrow().is_some())
+            .then_some(())
+    });
     for heard in &replies {
         let heard = heard.borrow();
         assert!(
@@ -680,13 +677,9 @@ fn a_question_does_not_wait_for_a_look_whose_client_went() {
     assert_eq!(system.requests(), [], "its turn has not come");
     turn(&mut desk.host);
     assert_eq!(system.requests().len(), 1, "the look has only begun");
-    for _ in 0..500 {
-        if heard.borrow().is_some() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        turn(&mut desk.host);
-    }
+    desk.turn_until("the reply is heard", || {
+        heard.borrow().is_some().then_some(())
+    });
     assert_eq!(*heard.borrow(), Some(Ok(Taken::default())));
     assert_eq!(picked(&outcome).len(), 1);
 }

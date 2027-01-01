@@ -611,7 +611,6 @@ impl std::fmt::Debug for BridgeShared {
 
 #[cfg(test)]
 mod tests {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -624,7 +623,7 @@ mod tests {
     fn an_activation_whose_listener_panicked_leaves_the_bridge_inactive() {
         let shared = BridgeShared::new();
         shared.set_activation_listener(Arc::new(|_| panic!("the listener failed")));
-        let unwound = catch_unwind(AssertUnwindSafe(|| shared.notify_activation(true)));
+        let unwound = flui_foundation::panic::catch(|| shared.notify_activation(true));
         assert!(
             unwound.is_err(),
             "the listener's panic unwinds to the entry"
@@ -1103,9 +1102,9 @@ mod activation_tests {
 
             let held = shared.holding.lock().held;
             refuses.store(true, Ordering::SeqCst);
-            let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let unwound = flui_foundation::panic::catch(|| {
                 shared.deactivate();
-            }));
+            });
             assert!(
                 unwound.is_err(),
                 "half-taken {half_taken}: the end panicked"

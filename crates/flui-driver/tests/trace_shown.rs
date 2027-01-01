@@ -1,6 +1,7 @@
 //! What a trace keeps of the window around each command: its elements and its pixels, as the command
 //! is sent and after it.
 
+use crate::hold::hold_for;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -190,7 +191,7 @@ impl App {
                 drop(screen);
                 if hangs {
                     // Past the budget the test gives the driver.
-                    std::thread::sleep(Duration::from_millis(300));
+                    hold_for(Duration::from_millis(300));
                 }
                 reply
             }),

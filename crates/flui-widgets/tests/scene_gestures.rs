@@ -106,6 +106,7 @@ fn slide(from: f64, to: f64) -> Gesture {
 /// -            mover: Cell::new(Some(scene.begin_run(Some(trip.end.get())))),
 /// +            mover: Cell::new(Some(scene.begin_run(None))),
 /// ```
+#[test]
 pub(crate) fn a_scene_goes_where_it_is_sent_and_says_so_ahead() {
     let controller = SceneController::new(0.0);
     let mut t = show(&controller);
@@ -125,6 +126,7 @@ pub(crate) fn a_scene_goes_where_it_is_sent_and_says_so_ahead() {
     assert!(!controller.is_moving());
 }
 
+#[test]
 pub(crate) fn a_scene_nobody_shows_is_there_at_once() {
     let controller = SceneController::new(0.0);
     controller.go(|_, _| SceneRoute::new(Duration::from_secs(1), |share| share * 50.0));
@@ -140,6 +142,7 @@ pub(crate) fn a_scene_nobody_shows_is_there_at_once() {
 /// -            self.retire();
 ///              self.move_to(place);
 /// ```
+#[test]
 pub(crate) fn a_place_written_on_the_way_ends_it() {
     let controller = SceneController::new(0.0);
     let mut t = show(&controller);
@@ -162,6 +165,7 @@ pub(crate) fn a_place_written_on_the_way_ends_it() {
 /// +        let simulation =
 /// +            FrictionSimulation::try_new(0.1, 0.0, speed, flui_animation::Tolerance::DEFAULT);
 /// ```
+#[test]
 pub(crate) fn a_fling_knows_where_it_ends() {
     let controller = SceneController::new(0.0);
     let mut t = show(&controller);
@@ -178,6 +182,7 @@ pub(crate) fn a_fling_knows_where_it_ends() {
 
 /// The control lies in the upper corner where a line ends, over the scene, which keeps the whole
 /// view.
+#[test]
 pub(crate) fn controls_over_a_scene_take_none_of_it() {
     let controller = SceneController::new(0.0);
     let mut t = show(&controller);
@@ -188,6 +193,7 @@ pub(crate) fn controls_over_a_scene_take_none_of_it() {
 }
 
 /// A matrix an application animates itself moves the child's layer alone.
+#[test]
 pub(crate) fn a_matrix_transition_follows_its_animation() {
     let builds = Rc::new(Cell::new(0));
     let controller = SceneController::new(Matrix4::IDENTITY);
@@ -249,6 +255,7 @@ fn two_views(controller: &SceneController<f64>) -> Tester {
 /// -                down_core.controller().stop();
 /// +                down_core.run.stop(ScrollEndReason::Preempted);
 /// ```
+#[test]
 pub(crate) fn two_views_of_a_scene_move_it_one_at_a_time() {
     let controller = SceneController::new(0.0);
     let mut t = two_views(&controller);
@@ -279,6 +286,7 @@ pub(crate) fn two_views_of_a_scene_move_it_one_at_a_time() {
 /// -        if self.handovers.get() == 0 && self.owed.take() {
 /// +        if self.owed.take() {
 /// ```
+#[test]
 pub(crate) fn a_scene_that_changes_hands_tells_of_no_rest() {
     let controller = SceneController::new(0.0);
     let mut t = show(&controller);
@@ -311,6 +319,7 @@ pub(crate) fn a_scene_that_changes_hands_tells_of_no_rest() {
 ///              // Who hears of the place now hears that the scene moves.
 /// -            self.inner.owed.set(true);
 /// ```
+#[test]
 pub(crate) fn a_way_of_no_time_ends_in_a_rest() {
     let controller = SceneController::new(0.0);
     let _t = show(&controller);
@@ -334,6 +343,7 @@ pub(crate) fn a_way_of_no_time_ends_in_a_rest() {
 /// +            self.inner.motion.notify_listeners();
 ///          }
 /// ```
+#[test]
 pub(crate) fn a_listener_sends_the_scene_elsewhere() {
     let controller = SceneController::new(0.0);
     let mut t = show(&controller);
@@ -352,6 +362,7 @@ pub(crate) fn a_listener_sends_the_scene_elsewhere() {
 
 /// A listener that panics as the scene sets out harms nothing but itself: the scene goes, and
 /// comes to rest.
+#[test]
 pub(crate) fn a_listener_that_panics_leaves_the_scene_going() {
     let controller = SceneController::new(0.0);
     let mut t = show(&controller);
@@ -380,6 +391,7 @@ pub(crate) fn a_listener_that_panics_leaves_the_scene_going() {
 /// -        if let Some(at) = laid.iter().position(|(view, _)| view.ticks()) {
 /// +        if let Some(at) = (!laid.is_empty()).then_some(0) {
 /// ```
+#[test]
 pub(crate) fn a_view_whose_clock_stands_still_takes_the_scene_nowhere() {
     let controller = SceneController::new(0.0);
     let half = || SizedBox::new(300.0, 200.0).child(strip(&controller, 1000.0));
@@ -415,6 +427,7 @@ pub(crate) fn a_view_whose_clock_stands_still_takes_the_scene_nowhere() {
 /// -                if let Some(trip) = &self.trip {
 /// +                if let Some(trip) = self.trip.as_ref().filter(|_| false) {
 /// ```
+#[test]
 pub(crate) fn a_route_outlives_the_size_of_its_view() {
     let controller = SceneController::new(0.0);
     let page =
@@ -452,6 +465,7 @@ pub(crate) fn a_route_outlives_the_size_of_its_view() {
 /// -        let layers = Stack::new(layers).fit(StackFit::Passthrough);
 /// +        let layers = Stack::new(layers).fit(StackFit::Loose);
 /// ```
+#[test]
 pub(crate) fn a_scene_keeps_its_state_under_what_lies_over_it() {
     let controller = SceneController::new(0.0);
     let builds = Rc::new(Cell::new(0));
@@ -536,6 +550,7 @@ impl ViewState<Counted> for CountedState {
 /// -        if (self.running()).is_none_or(|run| corrects && run.coasts()) {
 /// +        if (self.running()).is_none_or(|run| run.coasts()) {
 /// ```
+#[test]
 pub(crate) fn a_listener_holds_a_fling_to_bounds_of_its_own() {
     let controller = SceneController::new(0.0);
     let mut t = show(&controller);
@@ -574,6 +589,7 @@ pub(crate) fn a_listener_holds_a_fling_to_bounds_of_its_own() {
 /// -            if !self.controller().is_running() {
 /// +            if true {
 /// ```
+#[test]
 pub(crate) fn the_newest_way_is_the_one_that_is_gone() {
     let controller = SceneController::new(40.0);
     let mut t = show(&controller);
@@ -609,6 +625,7 @@ pub(crate) fn the_newest_way_is_the_one_that_is_gone() {
 /// -        failure.contain(change);
 /// +        change();
 /// ```
+#[test]
 pub(crate) fn a_rest_is_told_past_a_listener_that_panics() {
     let controller = SceneController::new(0.0);
     let mut t = show(&controller);
@@ -635,6 +652,7 @@ pub(crate) fn a_rest_is_told_past_a_listener_that_panics() {
 /// -        if let Some(sequence) = &self.sequence {
 /// +        if let Some(sequence) = (self.sequence.as_ref()).filter(|_| !failure.is_held()) {
 /// ```
+#[test]
 pub(crate) fn a_fling_ends_for_the_scrollables_around_it() {
     let controller = SceneController::new(0.0);
     let probe = Probe::new();
@@ -666,6 +684,7 @@ pub(crate) fn a_fling_ends_for_the_scrollables_around_it() {
 ///                  } else {
 ///                      failure.contain(|| self.finish(ScrollEndReason::Released));
 /// ```
+#[test]
 pub(crate) fn a_route_that_can_not_be_fitted_goes_on() {
     let controller = SceneController::new(0.0);
     let page =
@@ -697,6 +716,7 @@ pub(crate) fn a_route_that_can_not_be_fitted_goes_on() {
 /// -        self.stop(if on_a_route {
 /// +        self.stop(if on_a_route && false {
 /// ```
+#[test]
 pub(crate) fn a_cancelled_gesture_ends_a_route_where_it_is() {
     let controller = SceneController::new(0.0);
     let mut t = show(&controller);
@@ -728,6 +748,7 @@ pub(crate) fn a_cancelled_gesture_ends_a_route_where_it_is() {
 /// -                        Some(core) if core.controller().ptr_eq(&self.scene) => core.rest(),
 /// +                        Some(core) => core.rest(),
 /// ```
+#[test]
 pub(crate) fn a_scene_that_is_taken_off_its_view_is_inside_its_bounds() {
     let (first, second) = (SceneController::new(40.0), SceneController::new(300.0));
     let mut t = show(&first);
@@ -756,6 +777,7 @@ pub(crate) fn a_scene_that_is_taken_off_its_view_is_inside_its_bounds() {
 /// src/scroll/scene_gestures/run.rs
 /// -                                core.relax();
 /// ```
+#[test]
 pub(crate) fn a_scene_made_where_another_is_shown_goes_on_from_there() {
     let first = SceneController::new(40.0);
     let mut t = show(&first);
@@ -795,6 +817,7 @@ pub(crate) fn a_scene_made_where_another_is_shown_goes_on_from_there() {
 /// -        if let Some(run) = of_any_view {
 /// +        if let Some(run) = of_any_view.and_then(|_| self.controller().running()) {
 /// ```
+#[test]
 pub(crate) fn the_end_of_a_fling_is_answered_with_a_newer_way() {
     let controller = SceneController::new(0.0);
     let probe = Probe::new();
@@ -826,6 +849,7 @@ pub(crate) fn the_end_of_a_fling_is_answered_with_a_newer_way() {
 ///              run.finish(reason);
 /// +            let _ = self.controller.stop();
 /// ```
+#[test]
 pub(crate) fn a_way_begun_at_the_end_of_another_keeps_its_clock() {
     let controller = SceneController::new(40.0);
     let mut t = show(&controller);
@@ -863,6 +887,7 @@ pub(crate) fn a_way_begun_at_the_end_of_another_keeps_its_clock() {
 /// -    failure.contain(|| core.end_runs());
 /// +    core.end_runs();
 /// ```
+#[test]
 pub(crate) fn a_fling_that_can_not_begin_ends_for_the_scrollables_around_it() {
     let controller = SceneController::new(100.0);
     let probe = Probe::new();
@@ -904,6 +929,7 @@ pub(crate) fn a_fling_that_can_not_begin_ends_for_the_scrollables_around_it() {
 /// -                    failure.contain(|| self.finish(ScrollEndReason::Released));
 /// +                    self.schedule();
 /// ```
+#[test]
 pub(crate) fn a_route_that_can_not_be_fitted_at_its_end_is_over() {
     let controller = SceneController::new(0.0);
     let scene = controller.clone();

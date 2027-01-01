@@ -254,6 +254,7 @@ pub(crate) fn shifted(at: LogicalPoint, dx: f64) -> LogicalPoint {
 /// -        failure.contain(|| self.drag_selects(pressed, unit));
 /// +        let _ = (pressed, unit);
 /// ```
+#[test]
 pub(crate) fn a_drag_selects_across_texts_and_a_click_clears() {
     let mut scene = Scene::two_texts();
     let (from, to) = (scene.at(0, 0.0), scene.at(1, 1.0));
@@ -295,6 +296,7 @@ pub(crate) fn a_drag_selects_across_texts_and_a_click_clears() {
 /// -            _ => Self::Text,
 /// +            _ => Self::Character,
 /// ```
+#[test]
 pub(crate) fn multi_clicks_select_a_word_or_a_text_and_shift_click_extends() {
     let mut scene = Scene::two_texts();
     let at = scene.at(0, 0.2);
@@ -331,6 +333,7 @@ pub(crate) fn multi_clicks_select_a_word_or_a_text_and_shift_click_extends() {
 /// -                .collect();
 /// +            return indices;
 /// ```
+#[test]
 pub(crate) fn a_drag_without_semantics_reads_where_the_texts_are_laid_out() {
     use flui_objects::VerticalDirection;
 
@@ -408,6 +411,7 @@ impl ViewState<Moving> for MovingState {
 /// src/text/text.rs
 /// -                | paragraph.set_selectable(None)
 /// ```
+#[test]
 pub(crate) fn a_text_that_moves_belongs_to_the_area_above_it() {
     #[derive(Clone, Copy, PartialEq)]
     enum Under {
@@ -515,6 +519,7 @@ pub(crate) fn a_text_that_moves_belongs_to_the_area_above_it() {
 /// -            subtree: anchor.cloned().unwrap_or_default(),
 /// +            subtree: SubtreeAnchor::default(),
 /// ```
+#[test]
 pub(crate) fn a_text_with_links_is_selected_with_the_pointer() {
     use flui_painting::typography::TextSpan;
 
@@ -544,6 +549,7 @@ pub(crate) fn a_text_with_links_is_selected_with_the_pointer() {
 
 /// A text clipped to its box is pressed only where the box shows it: what stands below the box is
 /// the text a press there finds, though lines of the clipped one are laid out as far down.
+#[test]
 pub(crate) fn a_press_below_a_clipped_text_finds_the_text_there() {
     use flui_painting::typography::TextOverflow;
 
@@ -625,6 +631,7 @@ fn moving_text(t: &mut Tester) -> (RenderId, Shown) {
 /// -        if held(&current.start) && held(&current.end) {
 /// +        if true {
 /// ```
+#[test]
 pub(crate) fn a_removed_text_hands_its_end_to_the_text_beside_it() {
     const THIRD: &str = "Third one";
     // One children type before and after, so the texts that stay keep their
@@ -764,6 +771,7 @@ pub(crate) fn a_removed_text_hands_its_end_to_the_text_beside_it() {
 /// -        text.text.get(..text.shown).unwrap_or(&text.text)
 /// +        &text.text
 /// ```
+#[test]
 pub(crate) fn a_click_targets_the_keys_which_cross_at_the_shown_end() {
     let mut scene = Scene::two_texts();
     let at = scene.at(1, 0.5);
@@ -859,6 +867,7 @@ fn width_of_aaaa() -> f64 {
 /// +            .and_then(|selection| self.covered(selection));
 /// +        let has_selection = covered.as_ref().is_some_and(Coverage::selects_any);
 /// ```
+#[test]
 pub(crate) fn line_keys_keep_their_column_and_their_line() {
     let mut scene = Scene::over(Column::new((Text::new("abcdefghij\nx\nabcdefghij"),)).boxed());
     let at = corner(&mut scene);
@@ -956,6 +965,7 @@ pub(crate) fn line_keys_keep_their_column_and_their_line() {
 /// +                    let (x, y) = laid.to_root.try_inverse()?.transform_point(global.dx, global.dy);
 /// +                    let distance = (gap(y, 0.0, laid.size.height), gap(x, 0.0, laid.size.width));
 /// ```
+#[test]
 pub(crate) fn the_nearest_text_is_nearest_on_screen() {
     use flui_painting::Alignment;
     use flui_widgets::Transform;
@@ -989,6 +999,7 @@ pub(crate) fn the_nearest_text_is_nearest_on_screen() {
 /// src/text/selection_area/input.rs
 /// -            Some(enclosing) if enclosing.is_enabled(intent) => enclosing.invoke(ctx, intent),
 /// ```
+#[test]
 pub(crate) fn esc_clears_then_reaches_the_enclosing_dismiss() {
     use flui_widgets::{Actions, CallbackAction, DismissIntent};
 
@@ -1226,6 +1237,7 @@ fn command_modifier() -> Modifiers {
 /// +                .after(rank, byte, size)
 /// +                .filter(|_| byte < ordered[rank].shown),
 /// ```
+#[test]
 pub(crate) fn keys_extend_select_everything_copy_and_clear() {
     let mut scene = HarnessScene::two_texts();
     scene.clicks(scene.at(0, 0.2), 2);
@@ -1282,6 +1294,7 @@ pub(crate) fn keys_extend_select_everything_copy_and_clear() {
 /// -                    },
 /// +                    color: style.active,
 /// ```
+#[test]
 pub(crate) fn a_blur_dims_the_highlight_and_keeps_the_selection() {
     use flui_widgets::SelectionStyle;
 
@@ -1316,6 +1329,7 @@ pub(crate) fn a_blur_dims_the_highlight_and_keeps_the_selection() {
 /// -                        model.drag_ended(SelectionInput::Pointer);
 /// +                        model.drag_ended(SelectionInput::Pointer);
 /// ```
+#[test]
 pub(crate) fn a_drag_ends_where_it_is_released() {
     let mut scene = HarnessScene::two_texts();
     let (from, middle) = (scene.at(0, 0.0) + Offset::new(-2.0, 0.0), scene.at(0, 0.5));
@@ -1347,6 +1361,7 @@ pub(crate) fn a_drag_ends_where_it_is_released() {
 /// -            });
 /// +            let _outcome = self.focus.request_focus();
 /// ```
+#[test]
 pub(crate) fn a_panicking_blur_listener_keeps_the_clicked_selection() {
     use flui_interaction::focus::FocusNode;
     use flui_widgets::Focus;
@@ -1390,6 +1405,7 @@ pub(crate) fn a_panicking_blur_listener_keeps_the_clicked_selection() {
 /// +            );
 /// +            self.caret.set(next_memory);
 /// ```
+#[test]
 pub(crate) fn a_panicking_listener_keeps_what_the_keys_remember() {
     let measured = HarnessScene::over(Column::new((Text::new("aaaa"),)).boxed());
     let width = measured.laid.size(measured.paragraphs()[0]).width + 1.0;
@@ -1430,6 +1446,7 @@ pub(crate) fn a_panicking_listener_keeps_what_the_keys_remember() {
     );
 }
 
+#[test]
 pub(crate) fn blank_lines_are_preserved_when_selecting_with_semantics_enabled() {
     let mut scene =
         Scene::over(Column::new((Text::new("Alpha"), Text::new(""), Text::new("Beta"))).boxed());
@@ -1454,6 +1471,7 @@ pub(crate) fn blank_lines_are_preserved_when_selecting_with_semantics_enabled() 
 /// src/text/editable_text/drag_claim.rs
 /// -self.contact.accept();
 /// ```
+#[test]
 pub(crate) fn a_drag_in_a_field_selects_nothing_in_the_area_around_it() {
     for lines in [FieldLines::ONE, FieldLines::many(..)] {
         let controller = TextEditingController::with_text("one two three");

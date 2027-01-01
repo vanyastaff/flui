@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-12)
 - **Date:** 2026-10-12
+- **Revised:** 2026-12-31: mounted keyboard-modifier evidence tests run directly in `crates/flui-widgets/tests/keyboard_modifiers.rs`.
 - **Supersedes:** ADR-0023 decision 2 and ADR-0156's modifier-comparison description,
   only for source composition and ordinary command interpretation. Character-only
   Shift opt-in, ASCII comparison, repeat and action/dispatch decisions remain.
@@ -70,9 +71,8 @@ produced-character control bindings. The private projection provides a shared
 interpretation while keeping source facts available.
 
 The browser probe's observed-modifiers and modifier-getter recovery controls
-exercise public DOM delivery. Mounted keyboard-modifier rows in the existing
-text_editing, focus_actions_and_shortcuts and controlled_slider_input_and_geometry
-tables distinguish field text/selection, actual actions, native-default refusal
+exercise public DOM delivery. Mounted keyboard-modifier tests in `crates/flui-widgets/tests/keyboard_modifiers.rs`
+distinguish field text/selection, actual actions, native-default refusal
 and Slider proposals. Constructor/controlled-source tests do not establish
 physical layouts, real browser IME commits or native ordering. Default wasm
 panic-abort does not establish Rust unwind containment.

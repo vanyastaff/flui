@@ -46,6 +46,7 @@ fn mounted_with_transition_route() -> (NavigatorHandle, Harness, RouteId, Animat
 
 // ---- release matrix: v = -2.0 / +2.0 / 0 at value 0.49 / 0.51 ----
 
+#[test]
 pub(crate) fn release_matrix_fling_and_slow_release() {
     for (value, velocity) in [(1.0, -2.0), (0.0, 2.0)] {
         let (navigator, _harness, top, controller) = mounted_with_transition_route();
@@ -118,6 +119,7 @@ pub(crate) fn release_matrix_fling_and_slow_release() {
 
 // ---- dispose while awaiting settle (post-release, pre-poll): counter clears ----
 
+#[test]
 pub(crate) fn cancelling_a_back_swipe_past_halfway_keeps_the_route() {
     use crate::common::{lay_out_animated, tight};
     use flui_animation::Vsync;
@@ -175,6 +177,7 @@ pub(crate) fn cancelling_a_back_swipe_past_halfway_keeps_the_route() {
     assert!(!navigator.user_gesture_in_progress());
 }
 
+#[test]
 pub(crate) fn mounted_back_swipe_reads_retained_admission_settings() {
     use crate::common::{lay_out_animated, tight};
     use crate::gesture_settings::SettingsScope;
@@ -267,6 +270,7 @@ pub(crate) fn mounted_back_swipe_reads_retained_admission_settings() {
     assert!(!navigator.user_gesture_in_progress());
 }
 
+#[test]
 pub(crate) fn replacing_authored_back_swipe_policy_cancels_the_outgoing_contact() {
     use std::cell::Cell;
     use std::rc::Rc;
@@ -406,6 +410,7 @@ pub(crate) fn replacing_authored_back_swipe_policy_cancels_the_outgoing_contact(
     assert!(!navigator.user_gesture_in_progress());
 }
 
+#[test]
 pub(crate) fn mounted_back_swipe_settle_uses_the_admitted_fling_bound() {
     use crate::common::{lay_out_animated, tight};
     use crate::gesture_settings::SettingsScope;
@@ -508,6 +513,7 @@ pub(crate) fn mounted_back_swipe_settle_uses_the_admitted_fling_bound() {
     }
 }
 
+#[test]
 pub(crate) fn finish_recovers_from_mid_gesture_veto_local_history_blocker_and_callback_panic() {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;

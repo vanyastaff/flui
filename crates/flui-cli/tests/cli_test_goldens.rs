@@ -2,6 +2,8 @@
 //! pictures. The tests here answer as `flui_painting::pixels::GoldenRun` does, whose own tests are
 //! beside it.
 
+#[cfg(unix)]
+use flui_foundation::testing::eventually;
 use std::path::Path;
 
 use flui_foundation::testing::references::{Candidate, PENDING, ReferenceRun};
@@ -496,7 +498,7 @@ fn the_commands_of_the_references_need_no_app() {
 #[test]
 fn an_interrupted_accept_says_what_it_took() {
     use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let app = package(&[]);
     let names: Vec<_> = (0..900).map(|at| format!("{at:03}.jsonl")).collect();
@@ -531,11 +533,9 @@ fn an_interrupted_accept_says_what_it_took() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let accept = accept.spawn().expect("flui runs");
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while read(&names[0]) == "old" {
-        assert!(Instant::now() < deadline, "nothing was taken");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    eventually("one is taken", Duration::from_secs(60), || {
+        (read(&names[0]) != "old").then_some(())
+    });
     let status = Command::new("kill")
         .args(["-INT", &accept.id().to_string()])
         .status()

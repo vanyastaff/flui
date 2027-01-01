@@ -105,6 +105,7 @@ fn show(view: impl IntoView) -> Tester {
 /// extent setters mark the child update, layout republishes the freshly
 /// clamped pair, and the ONE rebuild the delegate sees carries it. Probed,
 /// not assumed: exactly one post-swap build, value 60, never 120.
+#[test]
 pub(crate) fn a_swap_that_shrinks_max_extent_never_hands_the_delegate_an_out_of_range_pair() {
     let builds = Rc::new(RefCell::new(Vec::new()));
     let header = |max_extent: f64, builds: &Rc<RefCell<Vec<(f64, bool)>>>| {
@@ -194,6 +195,7 @@ impl SliverPersistentHeaderDelegate for SnappingDelegate {
 /// command, and the floating header must animate to FULLY revealed
 /// (`shrink_offset == 0`) even though the scroll offset itself stays deep.
 /// Snapping is reveal animation, not scroll-to-top.
+#[test]
 pub(crate) fn a_floating_snap_header_snaps_fully_open_when_a_startward_scroll_ends() {
     let builds = Rc::new(RefCell::new(Vec::new()));
     let builds_for_delegate = Rc::clone(&builds);
@@ -283,6 +285,7 @@ pub(crate) fn a_floating_snap_header_snaps_fully_open_when_a_startward_scroll_en
     t.finish();
 }
 
+#[test]
 pub(crate) fn an_active_floating_snap_migrates_and_unmounts() {
     for pinned in [false, true] {
         exercise_floating_snap_migration(pinned);
@@ -456,6 +459,7 @@ impl SliverPersistentHeaderDelegate for StretchingDelegate {
 /// stretches: the trigger runs once on the frame the stretch reaches the
 /// offset, not again while it stays past it, and once more only after the
 /// stretch fell back below the offset and crossed it again.
+#[test]
 pub(crate) fn a_stretching_header_runs_its_trigger_once_per_crossing_of_the_offset() {
     use flui_widgets::BouncingScrollPhysics;
 

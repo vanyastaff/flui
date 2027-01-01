@@ -528,12 +528,11 @@ fn a_question_nobody_answers_ends_with_the_service_or_the_runtime() {
         ..
     } = desk;
     drop((secrets, host));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     // The question shown, and those of the requests behind it.
-    while shared.taken_down.load(Ordering::SeqCst) < 3 {
-        assert!(std::time::Instant::now() < deadline, "a question stays");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    let limit = std::time::Duration::from_secs(10);
+    flui_testing::eventually("the questions are taken down", limit, || {
+        (shared.taken_down.load(Ordering::SeqCst) >= 3).then_some(())
+    });
     assert_eq!(
         shared.asked.load(Ordering::SeqCst),
         1,
