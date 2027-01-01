@@ -15,8 +15,8 @@
 //! of the walk. A node whose paint panicked is asked for no effect, transform or clip: it is the
 //! filled box the frame shows (ADR-0478).
 
-use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Point, Rect};
+use flui_foundation::{RenderId, ensure_stack};
 use flui_layer::TrackTime;
 
 use crate::input_regions::map_rect;
@@ -26,7 +26,6 @@ use crate::traits::with_move;
 use super::PipelineOwner;
 use super::paint::painted_box;
 use super::placement::PresentedPlacement;
-use super::subtree_arena::ensure_stack;
 
 /// The protocol a [`PresentedNode`] lays out under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

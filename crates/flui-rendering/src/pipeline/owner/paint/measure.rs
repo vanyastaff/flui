@@ -6,10 +6,10 @@
 //! fragments hold is read for its extent and dropped. No glyph is collected, and nothing
 //! enters the content.
 
-use flui_foundation::RenderId;
+use flui_foundation::{RenderId, ensure_stack};
 use smallvec::SmallVec;
 
-use super::super::{PipelineOwner, subtree_arena::ensure_stack};
+use super::super::PipelineOwner;
 use super::child_order::PaintedChildren;
 use super::composer::FragmentComposer;
 use super::node::{NodeStep, RecordedFor, RecordedFragment};

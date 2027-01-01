@@ -147,6 +147,8 @@ Element-local state is a `Signal<T>` created with `ctx.signal(value)` in
 `StatefulView::create_state`, so the state field is the handle itself;
 "Writes open through a WriterSource" and "Signal mutation is commit-on-unwind,
 not transactional" state its write admission and panic containment.
+A value worked out from others is `ctx.computed(..)`, the selection of one key among many
+`ctx.selected_key(..)` (ADR-0640).
 
 ### Clean widget frames report no builds
 
@@ -810,6 +812,14 @@ a plain model over any sequence of builds, marks, fan-outs, releases, unmounts a
 `tests/signal_reads.rs::changing_read_sets_preserves_peer_rebuild_order` exercises repeated
 reads, read-set changes in both directions, the order peers rebuild in and slot reuse.
 
+**Computed values (ADR-0640).** `reactive/computed.rs` holds the edges between sources. A write marks
+the computed values behind its source (`ComputedValues::source_changed`) and runs none; a read
+(`Reactive::lend_current`) or the drain ahead of its fan-out (`Reactive::settle_computed`) works a
+value out. Two rules hold it together: what reads a value that is behind is behind too, so a walk
+stops there, and a value an element reads that is behind stands in `listed` until the next fan-out.
+`tests/computed_values.rs::a_random_graph_answers_as_if_everything_was_worked_out_anew` checks the
+first, and the builds counted in `crates/flui-widgets/tests/computed_and_selected.rs` the second.
+
 ### Writes open through a WriterSource
 
 A local invariant (ADR-0086).
@@ -1268,7 +1278,7 @@ descend on their own only where `has_back_root` answers `false`.
 
 A branded `Cx<'build>` token (its role is taken by the `BuildContext`/`LifecycleContext` split,
 ADR-0078); a `Mounted<'_>` re-entry token with RAII effect scopes (async and listener re-entry go
-through `RebuildHandle` and the UI runtime inbox, ADR-0027 §3; derived state and effects are
+through `RebuildHandle` and the UI runtime inbox, ADR-0027 §3; effects are
 ADR-0075's subject); shrinking `ElementBase` into a capability-typed `Element<V, P>`.
 
 ### A scene-plugin rendering callback has an explicit unsafe lifetime contract

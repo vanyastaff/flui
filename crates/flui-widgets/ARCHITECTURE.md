@@ -46,7 +46,7 @@ that owns each name. The layers, bottom to top:
 
 1. `support`, `localization`, `widget_state`, `anchored_box`
 2. `layout`, `paint`, `clip`, `semantics`, `stack`, `wrap`, `physical_model`,
-   `container`, `value_listenable_builder`, `async_builders`, `observe`
+   `container`, `signal_builder`, `value_listenable_builder`, `async_builders`, `observe`
 3. `flex`, `image`, `transitions`, `overlay`, `magnifier`
 4. `animated`
 5. `motion`

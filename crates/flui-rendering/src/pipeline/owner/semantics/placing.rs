@@ -1,14 +1,13 @@
 //! Where each node's coordinate space lies, and the arena made over around the nodes a pass kept
 //! (ADR-0483 §4).
 
-use flui_foundation::SemanticsId;
 use flui_foundation::arena::FrameVec;
 use flui_foundation::geometry::{Offset, Rect};
+use flui_foundation::{SemanticsId, ensure_stack};
 use flui_semantics::{AccessibilityNodeId, SemanticsNode, SemanticsOwner, SemanticsTree};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use super::super::subtree_arena::ensure_stack;
 use super::clips::NEGLIGIBLE;
 use super::marks::InPlace;
 use super::regions::{RegionIdentities, RegionSource, ReplacedNodes, SemanticsSource};

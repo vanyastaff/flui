@@ -4,14 +4,13 @@
 //! takes one is asked of the hit test, by the points of each box painted over the place, so that
 //! no second rule says it.
 
-use flui_foundation::RenderId;
 use flui_foundation::geometry::{Offset, Point, Rect};
+use flui_foundation::{RenderId, ensure_stack};
 use flui_interaction::events::PointerKind;
 use flui_interaction::pointer::HitTestResult;
 
 use super::PipelineOwner;
 use super::placement::PresentedPlacement;
-use super::subtree_arena::ensure_stack;
 use crate::input_regions::map_rect;
 
 /// How many boxes over one view are asked about. A box past them is FLUI's as a whole.

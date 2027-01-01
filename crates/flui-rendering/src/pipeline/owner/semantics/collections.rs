@@ -4,14 +4,13 @@
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 
-use flui_foundation::RenderId;
+use flui_foundation::{RenderId, ensure_stack};
 use flui_semantics::{
     AccessibilityNodeId, SemanticsCollectionOrigin, SemanticsConfiguration, SemanticsIndexOrigin,
     SetSize, TableShape,
 };
 use rustc_hash::FxHashMap;
 
-use super::super::subtree_arena::ensure_stack;
 use super::{
     AssembledSemantics, AssembledTree, BuiltSemanticsNode, SemanticsChild, regions::SemanticsSource,
 };
