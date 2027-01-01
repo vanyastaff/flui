@@ -254,8 +254,8 @@ fn a_frame_on_its_way_to_a_present_keeps_its_room() {
 /// the one before it in the chain.
 /// ```diff windows
 /// src/window/windows/frames.rs
-/// -                    room.start_frame(now, period.map(|period| FramePace::of(period, saves)));
-/// +                    room.start_frame(now, None);
+/// -                    room.on_frame_started(now, period.map(|period| FramePace::of(period, saves)));
+/// +                    room.on_frame_started(now, None);
 /// ```
 #[test]
 fn frames_that_fit_a_refresh_start_with_an_empty_chain() {
