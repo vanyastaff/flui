@@ -87,8 +87,8 @@ graph before withdrawing lazy residency, then visits descendants before
 removing their host render object. It does not enqueue still-active lazy
 children for a second teardown after their render objects have disappeared.
 
-`lazy_children_global_key_matrix`,
-`sparse_reconcile_containment_matrix` and `element_tree_contract_matrix` cover
+`element/lazy_children/tests.rs`,
+`element/lazy_children/reconcile_tests.rs` and `tree/element_tree.rs` tests cover
 retake, recovery and identity refusal.
 
 ### A lazy host keeps the keys of the region and the children a lease holds
@@ -111,7 +111,7 @@ outside the region is admitted for no key. Pinned in this crate by
 `the_kept_index_is_mounted_outside_the_band`,
 `a_kept_child_whose_item_moved_after_the_layout_stays` and
 `the_eviction_spares_a_child_held_during_the_reconcile`
-(`sparse_reconcile_containment_matrix`), and in `flui-widgets` by
+(`element/lazy_children/reconcile_tests.rs`), and in `flui-widgets` by
 `a_stuck_header_outside_the_band_rebuilds_when_its_data_changes`,
 `a_stuck_header_whose_view_type_changes_is_replaced_in_one_pass`,
 `a_stuck_header_keeps_its_state_when_a_row_is_inserted_above_it`,
@@ -1119,7 +1119,7 @@ the hidden `__runtime::agent_window`, over a `Weak<dyn __runtime::AgentPort>` th
 implements, so a package can hold and use one but cannot forge one, and a handle never keeps a
 closed window alive. Flutter has no counterpart. Pinned by
 `a_window_is_asked_through_the_lease_its_owner_delivered` and the runtime's
-`dev_agent_host_contains_its_hook`.
+`dev_agent/tests.rs`.
 
 A window takes every method one way: through a `WindowLease` (ADR-0421 §1), which
 `AgentWindow::lease(role)` asks the owner for and the owner admits by delivering it, one driver
@@ -1300,7 +1300,7 @@ descendants; those slots require no generation advance. Under `Finalize`, every
 node is admitted before deepest-first teardown. Keyed soft removal does not
 free storage and does not advance the generation.
 
-The three exhaustion rows of `element_tree_contract_matrix` inject the otherwise
+The three exhaustion tests in `tree/element_tree.rs` inject the otherwise
 unreachable maximum counter, then use the tree's removal, lookup and insertion
 surface. Each refuses repeated retirement while preserving the active occupant,
 and proves a subsequent ordinary sibling can be removed and replaced without
@@ -1462,8 +1462,8 @@ The atomic transition publishes the last identity and sentinel together, so
 catching a refusal cannot wrap the allocator into an earlier identity. This
 changes identity admission only; GlobalKey registries remain UI runtime-owned.
 
-`exhausted_global_key_counter_never_reissues_an_identity` joins the existing
-private `element_tree_contract_matrix`. It drives the production mint helper
+`exhausted_global_key_counter_never_reissues_an_identity` lives in the private
+`tree/element_tree.rs` tests. It drives the production mint helper
 with a local terminal counter because a consumer cannot exhaust the real
 identity space. It admits both final identities, catches repeated refusal and
 checks subsequent ordinary allocation from an independent local counter.
@@ -1541,8 +1541,8 @@ claimed again. `BuildOwner::drop` ends an installed tree observer's stream with
 thread unwinds.
 
 **Pinned by:** `tests/lifecycle_tests.rs` (`releasing_the_last_hold_queues_one_close`
-and its close-guard siblings), `flush_registry_matrix` (in-crate),
-`lifecycle_subscription_matrix` (in-crate) and
+and its close-guard siblings), `src/flush_registry.rs` tests (in-crate),
+`src/lifecycle.rs` tests (in-crate) and
 `dropping_an_owner_with_an_observer_detaches_it_once` in
 `tests/build_owner_tests.rs`.
 

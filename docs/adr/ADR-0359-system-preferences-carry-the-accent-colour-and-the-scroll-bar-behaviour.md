@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-17)
 - **Date:** 2026-11-17
+- **Revised:** 2027-01-01: Confirmation names `crates/flui-platform/tests/preferences.rs` and `preferences::linux::settings::tests` directly.
 - **Related:** [ADR-0172](ADR-0172-host-owned-system-preferences.md) (the host owns the
   observations, their revision and their delivery; this record adds two fields under its rules),
   [ADR-0089](ADR-0089-upstream-types-in-stable-signatures.md) (which upstream types a stable
@@ -160,13 +161,13 @@ runtime) and `scroll_bars: ScrollBarPreferences`, with the field-scoped readers
 ### Confirmation
 
 - `an_accent_colour_enters_only_as_finite_srgb_in_range` and
-  `scroll_bar_observations_stay_apart_and_unknown_until_read` in `flui-platform`'s
-  `preferences_contract`; `preferences_round_trip_through_their_parts`.
+  `scroll_bar_observations_stay_apart_and_unknown_until_read` in
+  `crates/flui-platform/tests/preferences.rs`; `preferences_round_trip_through_their_parts`.
 - Windows: `windows_reads_preferences_before_a_user_window_exists` compares the snapshot with
   `UISettings`' own answers; `a_colorization_change_wakes_the_owner_without_a_user_window`;
   `failed_reads_back_off_and_stop_until_the_next_notice`,
   `an_unread_value_keeps_the_others_and_is_retried`, `every_settings_event_is_observed`.
-- Linux: `the_portals_settings` (an accent in range, "unset" outside it, scroll bars that show while
+- Linux: `preferences::linux::settings::tests` (`crates/flui-native/src/preferences/linux/settings/tests.rs`: an accent in range, "unset" outside it, scroll bars that show while
   scrolling, a setting the answer lacks before and after the portal changed hands), and the stand-in
   portal cases `accent-color`, `overlay-scrolling` and `accent-withdrawn` of `linux_preferences`.
 - The schedule: `a_retry_schedule_doubles_and_runs_out`, `the_watchs_retries_are_bounded`.

@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-11-04)
 - **Date:** 2026-11-04
-- **Revised:** 2027-01-01: Confirmation names `crates/flui-runtime/tests/contracts/drag_drop.rs` directly.
+- **Revised:** 2027-01-01: Confirmation names `crates/flui-native/tests/headless_drag.rs` and `crates/flui-runtime/tests/contracts/drag_drop.rs` directly.
 - **Superseded-by:** [ADR-0337](ADR-0337-a-clipboard-write-answers-and-win32-serves-the-clipboard-off-the-owner-thread.md)
   for §6 in part (the write's shape: a write answers through a resolver, and `NativeClipboard`
   has no `write_text`)
@@ -353,7 +353,7 @@ impl ClipboardWrite {
   when another appears.
 - The transport's tests: `mock_source_drives_all_seven_stages_through_the_async_driver`
   (`flui-app`, §1 and §4), `a_retired_offer_never_aliases_the_next` (`flui-native`'s offer
-  table, §2), `a_drop_takes_one_action_the_source_permits` and `headless_drag_contracts`
+  table, §2), `a_drop_takes_one_action_the_source_permits` and `crates/flui-native/tests/headless_drag.rs`
   (`flui-native`, the headless host's transport), `drop_reaches_only_last_accepting_target` and
   `concurrent_sessions_are_independent` (`flui-interaction`), and
   `crates/flui-runtime/tests/contracts/drag_drop.rs` (§5),

@@ -496,7 +496,7 @@ reduced motion from duration scaling. Vertical wheel lines/pages and horizontal
 character counts have separate representations. The accent colour is an
 `SrgbColor`: finite sRGB components and alpha in `0..=1`, refused rather than
 clamped outside it; scroll-bar visibility and what a click in the track does
-are separate observations (ADR-0359). The `preferences_contract` table
+are separate observations (ADR-0359). `tests/preferences.rs`
 pins numeric admission, including adjacent rejected boundary values, subnormal
 text factors and both signs of zero. The widget contract
 `media_text_scaling_changes_the_laid_out_text` checks real paragraph layout at
@@ -514,7 +514,7 @@ fling limits with their validated sampling `DevicePixelRatio`. Host observations
 are comparison and invalidation evidence. `PlatformWindow::gesture_geometry`
 queries the consuming presentation's actual coordinate context: `Ok(None)` means
 unsupported, while a failed or invalid query is an error and must preserve the
-consumer's accepted projection. `preferences_contract` covers independent timing,
+consumer's accepted projection. `tests/preferences.rs` covers independent timing,
 per-context projection, zero axes and overflowing division.
 
 ### Platform services are capability traits in a contract crate

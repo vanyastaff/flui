@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-15)
 - **Date:** 2026-11-15
+- **Revised:** 2027-01-01: Confirmation names `runner::app_handler_tests` directly.
 - **Supersedes:** [ADR-0330](ADR-0330-navigation-is-a-typed-router-reached-from-the-context.md) §5
   in part (the paragraph on how the application runner routes what the platform opens: URLs held
   for a presentation that does not exist yet, and their refusal when the run ends);
@@ -215,8 +216,8 @@ of an installation (§5) in-crate: `a_root_that_is_not_attached_refuses_the_link
 `a_panic_in_the_navigation_of_a_link_that_reopens_the_main_window_is_contained_by_its_runtime` (§6:
 a Router hook's panic is held by the window's runtime, open or reopened by the URL), the in-crate
 `a_loan_whose_navigation_panics_is_refused_for_the_panic` (§6: a panic that escapes it while the
-window is installed refuses the URL for it); the failed-bootstrap rows of
-`app_handler_routes` (§6); in `flui-native`, `only_a_launch_that_opens_nothing_asks_for_a_reopen`,
+window is installed refuses the URL for it); the failed-bootstrap tests of
+`runner::app_handler_tests` (`crates/flui-app/src/app/runner/app_handler_tests.rs`, §6); in `flui-native`, `only_a_launch_that_opens_nothing_asks_for_a_reopen`,
 `a_launch_is_answered_with_the_links_the_application_refuses`,
 `a_second_launch_hears_the_links_the_application_does_not_open` (the bus) and
 `an_answer_crosses_the_pipe_with_its_reasons` (the Windows pipe's bytes), and in `flui-app`

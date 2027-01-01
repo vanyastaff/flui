@@ -564,8 +564,8 @@ retained maximum and the next contact's changed minimum. Its raw-velocity
 source inverse produces an excessive coast instead of the positive bounded
 motion required by the admitted profile.
 
-Two private rows join `frame_pacing_and_pump_matrix` because its required
-failure boundaries are unreachable through the current public runtime
+Two private tests in `src/ui_runtime/tests/` cover failure boundaries that are
+unreachable through the current public runtime
 baseline and the non-reentrant owner lease. The default touch ratios are one;
 `checked_geometry_refusal_acknowledges_the_query_and_keeps_safe_admission`
 injects a baseline ratio of two to exercise overflow of a valid finite native
@@ -869,8 +869,8 @@ until the raster side shows it or a later version of its lineage, as a refused w
 record of what is owed: it keeps a frame until a host takes it, so a frame withheld before the
 host took it leaves it for the next, a texture frame that arrives with a tree change rides that
 change's frame, and a frame after the host took it publishes nothing. The `Texture` widget
-neither rebuilds nor repaints for a frame. Pinned by the `external_textures` rows of
-`frame_pacing_and_pump_matrix` (`a_fed_frame_republishes_the_held_version`,
+neither rebuilds nor repaints for a frame. Pinned by `src/ui_runtime/tests/external_textures.rs`
+(`a_fed_frame_republishes_the_held_version`,
 `a_texture_frame_not_taken_is_published_again`, `a_hidden_texture_repaints_nothing`,
 `a_frame_fed_during_a_submit_is_still_owed`, `a_refused_window_costs_no_texture_frame`,
 `a_shown_refused_version_takes_texture_frames_again`,
@@ -1810,16 +1810,16 @@ carries an open flag the presentation clears as it closes, and a call enqueues w
 lock, which the close takes too, so nothing is admitted for a closed window. The lock spans only a non-blocking enqueue, and the
 wake runs after the guard retires, including a full-inbox debt retry. A wake
 may therefore re-enter close without deadlocking the admission fence; the
-already admitted command keeps its place in the inbox. The bounded child rows
-in `agent_port_admission_matrix` exercise both public reads and actions, then
+already admitted command keeps its place in the inbox. The bounded child tests
+in `src/ui_runtime/tests/agent_admission.rs` exercise both public reads and actions, then
 verify that later calls answer `gone`. The windows hold the presentation's semantics handle strongly instead of the presentation, so the
 cost lasts exactly as long as the hook keeps a window: a hook that does not serve is handed none,
 and one that detaches or panics drops its windows, and collection stops on the next frame. `flui-app`'s runners
 and `flui_testing::host::HeadlessDevAgent` drive the hooks through `dev_agent::DevAgentHost`, one per
 loop; the conversation over it is `agent::Service`'s (ADR-0288), which `flui-app`'s driver agent
 (ADR-0239) drives over its endpoint. Pinned by
-`an_agent_for_a_closed_presentation_answers_gone`, `dev_agent_host_contains_its_hook` and
-`flui-app`'s `the_driver_agent_contains_every_failure`.
+`an_agent_for_a_closed_presentation_answers_gone`, `src/dev_agent/tests.rs` and
+`flui-app`'s `app/agent/served/tests.rs`.
 
 ### A window under a dialog is asked, not pressed
 
@@ -1854,7 +1854,7 @@ renderer first). Writing the containment once below both keeps the tested path a
 path the same code. The devtools server cannot name the runtime (an official package depends on
 `flui-sdk` and the contract crates only), so the hook trait is `flui-view`'s and reaches it
 through the SDK; the runtime holds no transport. Flutter has no counterpart: its service
-extensions are the VM's. Pinned by `dev_agent_host_contains_its_hook` (`src/dev_agent/tests.rs`).
+extensions are the VM's. Pinned by `src/dev_agent/tests.rs`.
 
 ### The runtime reaches the agent only through the side a vended window installs
 
@@ -1918,7 +1918,7 @@ the one place all of them reach (ADR-0288). It is always compiled: a feature cou
 `debug_assertions`, and an app that starts no agent creates no service, so it pays nothing at run
 time (`flui-app`'s `an_app_launched_without_an_endpoint_starts_no_agent`). Pinned by
 `tests/contracts/agent_service.rs`, `tests/contracts/agent_withdrawal.rs` and `flui-app`'s
-`the_driver_agent_contains_every_failure`.
+`app/agent/served/tests.rs`.
 
 ### A font change reaches a UI runtime through its owner turn, on its next frame
 
@@ -1933,15 +1933,14 @@ queued behind that task. Bytes registered before are refused at that door
 
 **Why.** The collection is shared by every UI runtime, but a UI runtime's state is touched only on its
 owner turn. A notice that only wakes is idempotent: a second notice, or a pipeline that already
-applied the change, lays nothing out. Pinned by `font_registration_matrix`
-(`src/ui_runtime/tests/font_registration.rs`).
+applied the change, lays nothing out. Pinned by `src/ui_runtime/tests/font_registration.rs`.
 
 ### Incarnation exhaustion cannot reissue a stale address
 
 The incarnation counter issues every nonzero `u32` generation once, then keeps
 zero as a permanent exhaustion sentinel. Catching an exhaustion panic cannot
 restart identity allocation. `exhausted_incarnations_never_alias_previous_ui_runtimes`
-in `ui_runtime_and_presentation_isolation_matrix` exercises the production allocator
+in `src/ui_runtime/tests/` exercises the production allocator
 with a local counter at its terminal boundary; exhausting the actual global
 source is impractical and would invalidate unrelated UI runtime tests.
 
@@ -1991,7 +1990,7 @@ the banner.
 **Why.** The banner is the development tools', not the application's: an observer may report it
 (ADR-0288 §8, ADR-0395), so it lives where nothing of the application reads it, beside the overlay
 that already draws over every frame, and a test that drives the app passes the same with it
-shown. Pinned by `build_overlay_matrix` (`src/ui_runtime/tests/build_overlay.rs`, its
+shown. Pinned by `src/ui_runtime/tests/build_overlay.rs` (its
 `a_tap_on_the_banner_reaches_the_app_under_it` included), `build_overlay`'s unit tests and
 `presentation_scene`'s `an_unshapeable_banner_holds_still` and
 `a_banner_only_frame_keeps_the_readout` and
@@ -2005,7 +2004,7 @@ stay in the same list, including tasks admitted by another producer before the
 lock is acquired. Removed slots contain no future, so their retirement invokes
 no user destructor under that mutex. Taking a snapshot and replacing the list
 would discard concurrent admission. `compaction_preserves_concurrently_admitted_future_and_next_work`
-in `execution_lane_matrix` uses a private before-lock seam to admit a real public
+in `src/execution.rs` uses a private before-lock seam to admit a real public
 spawn exactly at that boundary, then proves both that task and the next task run.
 
 ### Refused first-frame counter operations preserve existing deferrals
@@ -2015,8 +2014,8 @@ before mutation. Catching that refusal therefore leaves later valid operations
 usable. `unmatched_first_frame_release_preserves_the_next_deferral`
 in `flui-testing`'s `tests/first_frame_deferral.rs` proves the gate withholds and then
 releases after recovery; the production frame's use of it is
-`deferred_painted_frame_waits_for_the_later_present_to_commit`. `the_first_frame_gate_counts_deferrals` in `renderer_binding.rs`
-also contains the terminal-count row; only its initial count is injected
+`deferred_painted_frame_waits_for_the_later_present_to_commit`. `renderer_binding.rs` tests
+also cover the terminal-count case; only its initial count is injected
 privately because the public boundary requires billions of calls to reach.
 
 ### Frame failure delivery isolates diagnostics and opaque ownership
@@ -2037,7 +2036,7 @@ neither can replace the presentation's original failure or stop sibling frames.
 A failed callback's owning envelope is destroyed under its own boundary, as a
 successful one is, and a panic from its destructor is discarded (ADR-0281 §3).
 
-`frame_failure_containment_matrix` isolates aggregate payload and callback-capture
+`src/ui_runtime/tests/frame_failure_containment.rs` isolates aggregate payload and callback-capture
 cases in subprocesses: producer alone, handler alone, diagnostics alone, competing
 failures, and failed-handler retirement during UI runtime teardown. Each case asserts
 one segment report, no partial submission and the next automatic retry presenting.

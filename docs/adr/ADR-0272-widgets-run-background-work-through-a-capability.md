@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-30)
 - **Date:** 2026-10-30
-- **Revised:** 2027-01-01: Amendment confirmation names `crates/flui-assets/tests/image_load.rs` directly.
+- **Revised:** 2027-01-01: Amendment confirmation names `execution::tests` and `crates/flui-assets/tests/image_load.rs` directly.
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   §3's keeping of a panicking closure's captures and of a failed IO future, and §4's payload
   retention, only: both are dropped normally.
@@ -268,7 +268,7 @@ pub trait HostIoPool: Send + Sync {
 
 ### Confirmation
 
-- `flui-runtime`'s `execution_lane_matrix`: `a_full_lane_wakes_its_waiters_when_work_leaves_it`
+- `flui-runtime`'s `execution::tests` (`crates/flui-runtime/src/execution.rs`): `a_full_lane_wakes_its_waiters_when_work_leaves_it`
   (a repoll holds one place, a panicking waker does not cost the rest their wake),
   `a_dropped_wait_lets_go_of_its_waker`, `shutdown_wakes_a_waiter_for_room` (a wait on the
   window and a wait on a full host pool).

@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-11-03)
 - **Date:** 2026-11-03
-- **Revised:** 2026-12-23 (§5: a frame sent is told to its target; §9: a wait for the thread counts from the last thing it got done; §10 and Confirmation: Win32 draws on the raster thread); 2026-12-24 (§2: X11 presents on a connection of its own; §10 and Confirmation: X11 draws on the raster thread too); 2026-12-28 (§7: a panic outside a command is handed over with where it was raised); 2026-12-31 (Confirmation: a run names what it lacks in `FLUI_LACKS`)
+- **Revised:** 2026-12-23 (§5: a frame sent is told to its target; §9: a wait for the thread counts from the last thing it got done; §10 and Confirmation: Win32 draws on the raster thread); 2026-12-24 (§2: X11 presents on a connection of its own; §10 and Confirmation: X11 draws on the raster thread too); 2026-12-28 (§7: a panic outside a command is handed over with where it was raised); 2026-12-31 (Confirmation: a run names what it lacks in `FLUI_LACKS`); 2027-01-01 (Confirmation names `ui_runtime::tests` directly)
 - **Supersedes:**
   - [ADR-0045](ADR-0045-raster-lane.md) decisions 1 to 7, as the table in More information maps
     each: what stands is restated here as accepted, and the rest is replaced (one value crossing
@@ -851,7 +851,7 @@ the facade. Every production use of `with_backend` becomes:
   `surface_factory_rejects_borrowed_window`; and in `flui-runtime`'s
   `tests/main.rs`: `a_queued_frame_settles_by_its_stamp_and_a_stale_settlement_is_ignored` and
   `a_sink_holding_its_depth_gets_no_frame_until_one_settles` (the in-flight gate of §5), with
-  the floor of §5 in its `frame_failure_containment_matrix` case
+  the floor of §5 in its `ui_runtime::tests` (`crates/flui-runtime/src/ui_runtime/tests/mod.rs`) test
   `a_frame_in_flight_bounds_the_owners_sleep`.
 - Conformance, to be added in `flui-native`: `a_surface_targets_display_equals_the_platforms_connection`,
   one row per host, in `flui-native`'s Linux suites: the Wayland row under a headless `weston`,

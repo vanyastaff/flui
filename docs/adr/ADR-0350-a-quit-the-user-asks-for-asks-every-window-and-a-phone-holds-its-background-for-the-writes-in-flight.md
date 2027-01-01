@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-11-16)
 - **Date:** 2026-11-16
+- **Revised:** 2027-01-01: Confirmation names `a_quit_the_user_asks_for_is_the_handlers_to_decide` directly.
 - **Supersedes:** [ADR-0259](ADR-0259-close-guard-close-reasons-and-flush-registry.md) §4 in part:
   its first sentence names only the application's own code as the source of a
   `CloseReason::Program` quit; §1 here adds the user's quit through the platform. The rest of §4
@@ -133,7 +134,7 @@ pub enum SessionEndSupport {
 
 ### Confirmation
 
-- `app_handler_obligation_table` ("a quit the user asks for is the handler's to decide"): kept
+- `crates/flui-native/tests/app_handler.rs` (`a_quit_the_user_asks_for_is_the_handlers_to_decide`): kept
   running, panicking and granted answers on the headless host.
 - `runner_close`: `a_quit_nothing_refuses_ends_the_loop`,
   `a_refused_quit_waits_for_the_record_then_exits` and

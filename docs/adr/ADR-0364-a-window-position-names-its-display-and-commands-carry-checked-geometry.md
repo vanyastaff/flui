@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-11-17)
 - **Date:** 2026-11-17
-- **Revised:** 2027-01-01: Confirmation names `crates/flui-app/tests/config_options.rs` directly.
+- **Revised:** 2027-01-01: Confirmation names `crates/flui-app/tests/config_options.rs` and `window::windows::geometry_tests` directly.
 - **Supersedes:** [ADR-0237](ADR-0237-window-state-and-host-notices.md) decision 2's global position
   and decision 6's display option only; [ADR-0236](ADR-0236-display-snapshot-and-refresh-period.md)
   decision 1's bounds only
@@ -182,7 +182,7 @@ reads the rectangle as all content.
 - `flui-native`'s `a_position_converts_through_its_own_display`,
   `a_window_spanning_two_displays_has_one_pixel_and_two_names`,
   `a_rectangle_is_on_the_display_holding_most_of_it` (the shared conversion),
-  `open_geometry` (Win32 opening), `sampled_geometry` (Win32 reading back, on a desktop of
+  `window::windows::geometry_tests` (`crates/flui-native/src/window/windows/geometry_tests.rs`, Win32 opening), `sampled_geometry` (Win32 reading back, on a desktop of
   mixed scales and a negative origin), `window_display` (Win32 reading its monitors again),
   `a_position_set_on_a_normal_window_moves_it` and
   `a_position_on_a_display_the_host_does_not_hold_is_refused` (Win32, real windows),

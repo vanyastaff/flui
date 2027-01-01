@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-11-16)
 - **Date:** 2026-11-16
+- **Revised:** 2027-01-01: Confirmation names `text::android::ime::tests` and `drag::android::clip::tests` directly.
 - **Supersedes:** [ADR-0247](ADR-0247-android-java-view.md) whole: what ADR-0255 left of its
   items 1 and 2, and its items 3 to 8 and 10, are restated here, item 6 rewritten (the rest of
   items 1 and 2, and item 9, were replaced by [ADR-0255](ADR-0255-mobile-and-web-hosts.md)); the
@@ -169,7 +170,7 @@ authoritative when both changed the text, and its rule is a pure function tested
 
 ### Confirmation
 
-- `android_ime_adapter` (`crates/flui-native/src/text/android/ime/tests.rs`):
+- `text::android::ime::tests` (`crates/flui-native/src/text/android/ime/tests.rs`):
   `a_selection_snapshot_that_raced_an_edit_keeps_it`,
   `a_selection_snapshot_that_saw_every_edit_is_taken`,
   `a_text_snapshot_that_raced_an_edit_wins_and_restarts`,
@@ -181,7 +182,7 @@ authoritative when both changed the text, and its rule is a pure function tested
   `an_edit_for_the_field_focus_left_is_dropped`, `a_refused_step_asks_for_a_new_snapshot`, with
   the surrogate, protected field, key rule, `EditorInfo`, editor action, handwriting and cursor
   anchor cases; the Android drag model in `src/drag/android/clip/tests.rs`
-  (`android_drag_mapping`).
+  (`drag::android::clip::tests`).
 - `flui-widgets`: `a_tap_on_the_focused_field_asks_for_the_keyboard` and
   `a_fields_bounds_are_its_box`.
 - The Java side: `flui-native`'s `the_checked_in_dex_is_built_from_its_java_sources` and the

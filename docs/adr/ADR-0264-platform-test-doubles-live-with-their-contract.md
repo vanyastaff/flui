@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-29)
 - **Date:** 2026-10-29
+- **Revised:** 2027-01-01: Confirmation names `the_headless_window_plays_a_stale_source_on_its_actuator` directly.
 - **Supersedes:** [ADR-0151](ADR-0151-platform-layer-boundary-and-names.md) §7 only (the
   "test doubles leave the contract" clause: `InMemoryTextStore` and the scripted halves of
   `FakeHaptics` and `InMemoryClipboard` in `flui-testing`) and §6 only (its last sentence, which
@@ -81,7 +82,7 @@ Chosen option: 1.
 `Fake*` in `flui_platform::testing` or `flui_interaction::testing` is not an exception, and one
 in `flui_platform::haptics` would be scanned as production code that a test reaches;
 `FakeHaptics` compiles only under `flui-platform`'s `testing` feature, so a consumer build that
-names it without the feature fails; `stale_haptic_source_plays_on_the_window_actuator` in
+names it without the feature fails; `the_headless_window_plays_a_stale_source_on_its_actuator` in
 `crates/flui-native/src/haptics/degradation/tests.rs` pins the headless receiver.
 
 ## Pros and cons of the options

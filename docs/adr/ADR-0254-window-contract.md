@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-20)
 - **Date:** 2026-10-20
+- **Revised:** 2027-01-01: Confirmation names `crates/flui-native/tests/app_handler.rs` directly.
 - **Superseded-by:** [ADR-0277](ADR-0277-a-window-publishes-its-insets-and-the-keyboards-motion.md)
   in part: the snapshot field `safe_area` is `insets: WindowInsets`.
 - **Superseded-by:** [ADR-0327](ADR-0327-the-native-host-is-owner-local-and-runs-its-io-on-the-runtime-its-creator-hands-it.md) §1
@@ -636,7 +637,7 @@ on that platform.
   window open, proceed closes it; `closed` runs once; `surface_changed` releases before the handle
   dies and rebuilds unconditionally. A panicking method is contained and the next obligation is
   still delivered.
-- `app_handler_obligation_table`: the same, one row per `AppHandler` method (ready, quit, reopen,
+- `crates/flui-native/tests/app_handler.rs`: the same, one test per `AppHandler` method (ready, quit, reopen,
   session end with its answer, host notice, exit policy, wake deadline); a panicking method is
   contained with the first payload kept.
 - `assert_not_impl_any!` in `crates/flui-platform/tests/surface_target.rs`: `dyn PlatformWindow`, an

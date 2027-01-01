@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-08)
 - **Date:** 2026-10-08
+- **Revised:** 2027-01-01: Evidence and limits names `preferences::windows::languages::tests` and `crates/flui-native/tests/preferences.rs` directly.
 - **Related:** [ADR-0172](ADR-0172-host-owned-system-preferences.md).
 
 ## Decision
@@ -59,8 +60,8 @@ first build. `locale_override_removal_uses_the_nearest_current_preferences` chec
 removal and nested-provider behavior. Public preference tests cover complete tag
 identity, malformed input and alias/serde construction.
 
-The private `preferred_language_buffer_contract` covers malformed native buffers
-and changing capacity. The public native `preferences_contract` reads Windows
+The private `preferences::windows::languages::tests` (`crates/flui-native/src/preferences/windows/languages.rs`) covers malformed native buffers
+and changing capacity. The public native `crates/flui-native/tests/preferences.rs` reads Windows
 settings before a user window and checks the existing receiver's wake/teardown.
 Synthetic setting messages prove routing, not that an OS language change emits
 a notification. Other backends still report unavailable locale observations.

@@ -3,7 +3,7 @@
 - **Status:** Implemented (2026-11-04)
 - **Date:** 2026-10-28
 - **Revised:** 2026-12-23: §1, a copy takes its name by a hard link where there are any; §2, on Unix a
-  write that landed outlasts a loss of power; 2026-12-31: §6 confirmation tests run directly in `crates/flui-widgets/tests/router.rs`.
+  write that landed outlasts a loss of power; 2026-12-31: §6 confirmation tests run directly in `crates/flui-widgets/tests/router.rs`; 2027-01-01: Confirmation names `crates/flui-native/tests/file_store.rs` and `storage::file_store::tests` directly.
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   §4's retention of the codec's panic payload only: the payload is dropped.
   [ADR-0443](ADR-0443-a-nested-router-is-a-run-of-one-typed-stack-a-guard-decides-an-edit-before-it-commits-and-a-pops-result-is-typed-by-its-route.md)
@@ -309,14 +309,14 @@ suite, over `flui_platform::testing::MemoryStorage`:
 
 The rest is held where its code lives:
 
-- §1 and §2, `FileStore`: the `file_store_contract` table of `crates/flui-native/tests/file_store.rs`
+- §1 and §2, `FileStore`: `crates/flui-native/tests/file_store.rs`
   (`first_write_creates_the_directory`, `a_stale_base_is_refused_with_conflict`,
   `a_locked_directory_refuses_based_writes_as_busy`, `a_value_over_the_limit_is_too_large`,
   `the_two_scopes_keep_equal_names_apart`, `long_non_ascii_path_round_trips`,
   `copy_aside_keeps_the_value_under_the_first_free_name`,
   `the_memory_store_compares_and_copies_as_the_file_store_does`, and the read-only and sharing
   rows that run on Windows), and the module tests of `crates/flui-native/src/storage/`:
-  `file_store_interruption_matrix` (the atomic replacement), `two_threads_interleave_and_exactly_one_conflicts`
+  `storage::file_store::tests` (the atomic replacement), `two_threads_interleave_and_exactly_one_conflicts`
   (the lock and `Conflict`), `os_error_classification_table`.
 - §6: `a_restored_stack_keeps_its_back_order`, `stack_reads_every_committed_edit` and
   `an_empty_restore_changes_nothing` in `crates/flui-widgets/tests/router.rs`.

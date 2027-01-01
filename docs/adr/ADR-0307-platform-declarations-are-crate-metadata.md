@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-11-03)
 - **Date:** 2026-11-03
+- **Revised:** 2027-01-01: Confirmation names `ios_package::tests` functions directly.
 - **Supersedes:** [ADR-0154](ADR-0154-capability-crates.md) §6 (the linked set and its features:
   the crates the built artifact links, with the features its build enables, in place of every
   package `cargo metadata` resolves with its unified features), §7 (where declarations live and
@@ -375,8 +376,8 @@ a key arrives with its first consumer.
   so removing either crate's declaration fails it, as does counting the `http` that `flui-app`
   turns on for its own tests.
 - `android_manifest::tests::the_manifest_is_rewritten_only_when_flui_wrote_it`.
-- `ios_package::tests::publication_contract` ("privacy manifest declares what flui calls", "privacy
-  manifest joins the application's own") reads the `flui` facade built for `aarch64-apple-ios`
+- `ios_package::tests::privacy_manifest_declares_what_flui_calls` and
+  `ios_package::tests::privacy_manifest_joins_the_applications_own` read the `flui` facade built for `aarch64-apple-ios`
   and finds `35F9.1` and `C617.1`, joined with an application's reasons.
 - `declarations::tests::a_privacy_reason_is_an_approved_reason_code`.
 - `cli_doctor::doctor_lists_what_a_manifest_lacks_of_the_crates_declarations` (the project's
@@ -417,8 +418,8 @@ a key arrives with its first consumer.
   `schema = 2`, a web scheme, a URL given as a domain and one extension with two MIME types;
   `android_manifest::tests::the_activity_filters_what_the_application_opens`;
   `apple_opening::tests::a_bundle_registers_what_the_application_opens` and
-  `the_keys_render_as_xml_property_list_entries`; `ios_package::tests::publication_contract` ("the
-  info plist registers what the application opens"); `entry::declares::tests::the_entry_carries_what_the_manifest_declares_it_opens`
+  `the_keys_render_as_xml_property_list_entries`;
+  `ios_package::tests::the_info_plist_registers_what_the_application_opens`; `entry::declares::tests::the_entry_carries_what_the_manifest_declares_it_opens`
   (flui-macros), `runner_open::the_entry_functions_manifest_declares_what_a_run_opens` (flui-app)
   and `cli_create::generated_basic_project_compiles` (an entry whose manifest and feature declare
   links compiles with the feature off and on).

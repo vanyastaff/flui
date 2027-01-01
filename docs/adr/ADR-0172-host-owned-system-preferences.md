@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-08)
 - **Date:** 2026-10-08
-- **Revised:** 2026-12-31: widget consumer confirmation tests are named directly in their topic files under `crates/flui-widgets/tests/`; 2027-01-01: Gesture and wheel consumer acceptance names the interaction and runtime test modules directly.
+- **Revised:** 2026-12-31: widget consumer confirmation tests are named directly in their topic files under `crates/flui-widgets/tests/`; 2027-01-01: Gesture and wheel consumer acceptance names the interaction, runtime and native test modules directly.
 - **Revised:** 2026-11-03 — the Windows winit transport and its witnesses left with the winit host (ADR-0151 §11); which hosts provide each preference is [`docs/platform-parity.md`](../platform-parity.md#system-preferences)'s.
 - **Supersedes:** the system-preferences section of the 2026-10-06 proposal of
   [ADR-0151](ADR-0151-platform-layer-boundary-and-names.md); the accepted ADR-0151 (2026-10-20)
@@ -227,13 +227,13 @@ exercise provider replacement, native Begin admission and admitted fling policy.
 [`owner_metrics.rs`](../../crates/flui-runtime/tests/contracts/owner_metrics.rs)
 checks ordered publication, mounted wheel/inertia delivery and independent
 presentation geometry recovery.
-[`frame_pacing_and_pump_matrix`](../../crates/flui-runtime/src/ui_runtime/tests/mod.rs)
+[`ui_runtime::tests`](../../crates/flui-runtime/src/ui_runtime/tests/mod.rs)
 additionally pins
 successful-query acknowledgement when projection is unrepresentable, preserving
 same-context geometry or a safe baseline. Independent inverses of the geometry
 repairs failed these affected contracts; restored implementations passed.
 
-Windows [`preferences_contract`](../../crates/flui-native/tests/preferences.rs)
+Windows [`tests/preferences.rs`](../../crates/flui-native/tests/preferences.rs)
 executes native queries and cold-cache recovery through
 `windows_reads_preferences_before_a_user_window_exists`. The direct child rows
 `native_mouse_wheels_keep_hover_identity_and_signed_units` and

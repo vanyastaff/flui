@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-07)
 - **Date:** 2026-10-07
-- **Revised:** 2026-12-31: widget confirmation scenario runs directly in `crates/flui-widgets/tests/listener.rs`; 2027-01-01: Validation names `crates/flui-testing/tests/runtime_input_lifecycle.rs` directly, and the frame-aligned lookback scales with the configured display period (`resample_lookback_for(period)`, clamped to `[10 ms, 38 ms]`).
+- **Revised:** 2026-12-31: widget confirmation scenario runs directly in `crates/flui-widgets/tests/listener.rs`; 2027-01-01: Validation names `crates/flui-testing/tests/runtime_input_lifecycle.rs` and `ui_runtime::tests::pump_transaction` directly, and the frame-aligned lookback scales with the configured display period (`resample_lookback_for(period)`, clamped to `[10 ms, 38 ms]`).
 - **Amended:** 2026-10-11 — current clock ownership uses the UI runtime vocabulary of ADR-0171.
 - **Related:** [ADR-0027](ADR-0027-owner-affine-ui-realms.md),
   [ADR-0037](ADR-0037-presentation-ownership-domains.md),
@@ -129,8 +129,8 @@ Listener. A measured 100 ms segment with the 38 ms lookback emits x=72 at
 pins the disabled control, active-policy refusal, idempotent policy and
 synchronous Up.
 
-The runtime table
-`resampling_is_presentation_local_and_preserves_delivery_after_failure` uses
+The runtime tests in
+`ui_runtime::tests::pump_transaction` (`crates/flui-runtime/src/ui_runtime/tests/pump_transaction.rs`) use
 the private forest-installation seam because sibling bindings are internal to
 the runtime. Each tree is acknowledged by a real sink pump before input; input
 then uses addressed ingress and the actual owner pump. Its healthy, single and

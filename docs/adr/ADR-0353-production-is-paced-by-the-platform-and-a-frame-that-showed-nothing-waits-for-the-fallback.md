@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-17)
 - **Date:** 2026-11-17
+- **Revised:** 2027-01-01: Confirmation names `runner::frame_pacing::tests` directly.
 - **Supersedes:** [ADR-0058](ADR-0058-the-platform-paces-production-not-a-sleep.md) whole: this
   record states the whole frame-pacing rule, with decision 4 changed (leftover work waits behind a
   pending fallback). It restates, without superseding the other decisions of those records, the
@@ -228,7 +229,7 @@ frozen. That belongs to a wall-clock timer service, not to pacing.
 
 ## Confirmation
 
-Tests in `crates/flui-app/src/app/runner/frame_pacing.rs`, rows of `desktop_pacing_matrix`:
+Tests in `runner::frame_pacing::tests` (`crates/flui-app/src/app/runner/frame_pacing.rs`):
 
 - `leftover_work_after_a_frame_that_presented_nothing_waits_for_the_fallback` (decision 4: the arm
   records the tree work its frame left; the echo and that tree work wait, a held press waits even

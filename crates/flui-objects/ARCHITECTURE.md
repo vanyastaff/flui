@@ -1786,7 +1786,7 @@ scene node of its own, one chunk under a clip to its bounds, recorded again only
 readout changes
 ([ADR-0304](../../docs/adr/ADR-0304-the-scene-is-retained-and-damage-is-the-footprint-of-its-patch.md)
 §9). Layout never places it, and it shows text, not a chart. `flui-runtime`'s
-`performance_overlay_matrix` holds it
+`ui_runtime::tests::performance_overlay` holds it
 (`the_overlay_is_one_chunk_under_a_clip_to_its_bounds`,
 `an_overlay_frame_changes_no_other_chunk`, `the_overlay_off_publishes_nothing`), with
 `the_overlay_records_its_readout_only_when_it_changes` and

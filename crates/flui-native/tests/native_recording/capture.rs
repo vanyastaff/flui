@@ -624,7 +624,6 @@ pub fn a_sink_may_release_or_replace_its_capture_from_inside_a_call() {
     drop(replacement.lock().take());
 }
 
-/// The capture rows of `native_recording_contracts`.
 /// What a line sink was handed: each line with its stream, whether it was a setup line, and its
 /// two forms.
 #[derive(Default)]

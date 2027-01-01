@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-09)
 - **Date:** 2026-10-08
-- **Revised:** 2027-01-01: Verification names `crates/flui-animation/tests/contracts/ownership.rs` directly.
+- **Revised:** 2027-01-01: Verification names `crates/flui-animation/tests/contracts/ownership.rs`, `vsync::retirement_tests` and `vsync::tests` directly.
 - **Amended:** 2026-10-11 — independent token and topology authorities are linked by scope; driven ownership remains unchanged.
 - **Supersedes:** [ADR-0125](ADR-0125-vsync-registration-authority.md), public
   controller admission and explicit caller-managed controller removal only.
@@ -39,7 +39,7 @@ The facade compiler suite rejects
 using `build_on` and owning disposal. It also rejects
 `driven_controller_has_no_bare_dispose`. Animation's `crates/flui-animation/tests/contracts/ownership.rs` and the
 mounted widget/runtime matrices exercise the public ownership path.
-`registration_identity_and_retirement` retains the private foreign, stale,
+`vsync::retirement_tests` (`crates/flui-animation/src/vsync/retirement_tests.rs`) retains the private foreign, stale,
 expired and wrong-kind token cases, destruction reentry, competing retirement
-failures and subsequent clock ticks. `vsync_nesting_and_reentrancy` preserves
+failures and subsequent clock ticks. `vsync::tests` (`crates/flui-animation/src/vsync.rs`) preserves
 the terminal capacity matrix and public owning-handle recovery after refusal.

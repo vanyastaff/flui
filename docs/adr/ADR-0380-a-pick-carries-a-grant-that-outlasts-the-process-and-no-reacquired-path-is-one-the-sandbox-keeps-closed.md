@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-18)
 - **Date:** 2026-11-18
+- **Revised:** 2027-01-01: Confirmation names `app::storage_host::tests` directly.
 - **Related:** [ADR-0154](ADR-0154-capability-crates.md) §10 and §11 (the scenario primitive and
   `flui-system`), [ADR-0344](ADR-0344-a-dialog-lasts-while-its-caller-holds-it-and-ends-with-its-window.md)
   (a dialog's answer is one the request can have),
@@ -244,7 +245,7 @@ manifest does not expose.
   `the_calls_that_waited_for_a_find_that_panicked_find_again`,
   `a_call_takes_the_outcome_of_the_find_it_waited_for`,
   `a_store_call_that_waits_holds_no_io_worker` and
-  `a_write_the_shutdown_lets_finish_answers_what_landed` (`flui-app`'s `host_storage_matrix`),
+  `a_write_the_shutdown_lets_finish_answers_what_landed` (`flui-app`'s `app::storage_host::tests`, `crates/flui-app/src/app/storage_host.rs`),
   `a_new_root_that_cannot_be_read_stays_the_store`,
   `a_staging_folder_already_there_is_an_error_not_a_shared_folder`,
   `a_store_that_was_not_copied_stays_the_store_and_no_new_root_is_made`,

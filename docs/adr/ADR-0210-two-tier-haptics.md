@@ -192,10 +192,12 @@ No widget can reach haptics today.
   `Suppressed`, drain on hide, occlusion and close, never played late, a visible surface that
   never presents a frame, a request made outside dispatch with no sequence, presentation
   exactly at the deadline plays, ticket exhaustion degrades to `Immediate`);
-  `stale_haptic_source_plays_on_the_window_actuator`;
+  `the_rule_resolves_unknown_devices_to_the_window` and
+  `the_headless_window_plays_a_stale_source_on_its_actuator`;
   `crates/flui-widgets/tests/haptics.rs` (`the_user_preference_suppresses_both_tiers`,
   `a_switched_off_subtree_suppresses_both_tiers`,
-  `turning_the_switch_back_on_reaches_the_mounted_element`); `haptic_degradation_table`, one row
+  `turning_the_switch_back_on_reaches_the_mounted_element`); `haptics::degradation::tests`
+  (`crates/flui-native/src/haptics/degradation/tests.rs`), one test
   set per backend over its pure mapping functions; haptics rows in `assert_backend_conforms`.
 - CI executes the headless backend, the queue, the builder and every backend's mapping table
   (pure functions). Actual vibration runs on a native host only: Windows pen, iOS Core Haptics

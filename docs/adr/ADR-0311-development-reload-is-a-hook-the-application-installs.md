@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-04)
 - **Date:** 2026-11-04
+- **Revised:** 2027-01-01: Confirmation names `app::hot_reload::tests` directly.
 - **Superseded-by:** [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
   for the `xtask globals`, `xtask reach` and `xtask workspace` gates only (Decision, Confirmation):
   the rule stands and its reader confirms it.
@@ -292,7 +293,7 @@ user code:
 - **`cargo xtask workspace`.** It refuses `edge-exceptions` under `packages/`, so the package's move
   there proves "on `flui-sdk` alone". `cargo xtask globals` and `cargo xtask reach` read §7's entries,
   each with `exit = "ADR-0311"`, and report each as stale once nothing it names remains.
-- **Tests that exist.** The host's `dev_reload_hook_matrix` (`crates/flui-app/src/app/hot_reload/tests.rs`):
+- **Tests that exist.** The host's `app::hot_reload::tests` (`crates/flui-app/src/app/hot_reload/tests.rs`):
   `a_version_polled_through_the_hook_reassembles_the_ui_runtime`,
   `without_a_hook_the_frame_is_unchanged`, `one_version_reaches_every_ui_runtime_exactly_once`,
   `a_ui_runtime_mounted_after_a_version_does_not_replay_it`,

@@ -4845,8 +4845,8 @@ detachment rejects the outgoing sample and a subsequent flight lands normally.
 Both use the existing ADR-0083 flight probe shared with the actual shuttle producer.
 The private `measured_hero_rectangles_must_fit_the_shuttle_domain` pins defensive
 manifest admission; ordinary measured boxes do not produce the overflowing fixture.
-`hero_geometry_capacity_refuses_without_reissuing_authority` seeds the private
-terminal counter, verifies one final accepted read and permanent refusal, including
+`last_geometry_ticket_commits_once` and `exhausted_nested_read_revokes_outer_publication` seed the private
+terminal counter, verify one final accepted read and permanent refusal, including
 a nested refusal that revokes the last pending publication.
 
 Hero snapshots its owner-local rect factory before invoking user code. The

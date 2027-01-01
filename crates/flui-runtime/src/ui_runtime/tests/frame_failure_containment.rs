@@ -186,9 +186,9 @@ fn with_quiet_panics<R>(f: impl FnOnce() -> R) -> R {
 /// building-flag claim; lifecycle insertion panics are bounded by
 /// the dense reconciler itself.
 ///
-/// A test of its own, outside `frame_failure_containment_matrix`: it records where the probe
-/// panicked, and the matrix runs its cases in one process, where a case that restores an older
-/// panic hook ends the recording for every later one (ADR-0537, "Known limits").
+/// Runs as a direct `#[test]` (isolated in its own nextest process): it records where the probe
+/// panicked, and another test that restores an older panic hook ends the recording for every later
+/// case in the same process (ADR-0537, "Known limits").
 #[test]
 fn an_escaped_segment_panic_is_contained_to_its_own_presentation_and_the_sibling_still_frames() {
     let mut ui_runtime = UiRuntime::for_test();

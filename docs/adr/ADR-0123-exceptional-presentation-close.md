@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-05)
 - **Date:** 2026-10-05
+- **Revised:** 2027-01-01: Verification names `presentation_close_retirement_failures_preserve_focus_ime_and_siblings` directly.
 - **Supersedes:** [ADR-0048](ADR-0048-frame-transaction-boundary.md), in part:
   its remaining-element disposal policy, during a terminal presentation close
   that holds a failure or runs inside an unwind. Per-element removal and frame
@@ -63,8 +64,8 @@ and the closing ladder still finish.
 
 ## Verification and limits
 
-`presentation_close_retirement_failures_preserve_focus_ime_and_siblings`, a row
-of `ui_runtime_and_presentation_isolation_matrix`, runs each case in a child
+`presentation_close_retirement_failures_preserve_focus_ime_and_siblings`
+(`crates/flui-runtime/src/ui_runtime/tests/closing_one_presentation_is_invisible_to_siblings.rs`) runs each case in a child
 process: competing failures, a close during an unwind, release of the window
 and bridge, callback reentry, saved routes, key reuse and a sibling's next
 frame.

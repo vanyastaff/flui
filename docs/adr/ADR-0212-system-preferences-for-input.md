@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-13)
 - **Date:** 2026-10-13
+- **Revised:** 2027-01-01: Consequences and verification names `crates/flui-native/tests/preferences.rs` directly.
 - **Amends:** [ADR-0172](ADR-0172-host-owned-system-preferences.md): adds the haptics preference,
   per-display gesture values, accessibility timing floors and the resolution order. Its
   admission, delivery, retirement and snapshot rules are unchanged.
@@ -94,7 +95,7 @@ numbers differ from the platforms' own: Flutter's Android touch slop is 18 again
   snapshot); `haptics_preference_suppresses_both_tiers`.
 - CI executes all of these on the headless backend with synthetic observations. Reading the
   haptics setting and per-display geometry from a real OS runs on a native host only, as
-  `preferences_contract` rows on Windows and through [`cargo xtask device <os>-input`](https://github.com/vanyastaff/flui/blob/e8a42673ad23a2e88614940a266cd01224dcb25f/tools/xtask/src/device.rs) elsewhere;
+  `crates/flui-native/tests/preferences.rs` tests on Windows and through [`cargo xtask device <os>-input`](https://github.com/vanyastaff/flui/blob/e8a42673ad23a2e88614940a266cd01224dcb25f/tools/xtask/src/device.rs) elsewhere;
   a backend that cannot read the haptics setting reports `None`.
 - A changed preset number is a behavior change and needs its cited source in the same PR.
 

@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-03)
 - **Date:** 2026-11-03
+- **Revised:** 2027-01-01: Confirmation names `runner::raster_host::tests` and `ui_runtime::tests` directly.
 - **Supersedes:** [ADR-0061](ADR-0061-damage-needs-layer-identity.md) for its Decision and its
   2026-09-29 amendment only (damage from comparing consecutive layer trees through boundary
   stamps); [ADR-0087](ADR-0087-raster-contract-and-cpu-backend.md) §3 only (the whole-scene
@@ -929,7 +930,7 @@ consecutive versions. The patch damage must cover the diff damage.
 - Texture damage: `flui-layer`'s `a_texture_frame_damages_the_footprint_of_its_users`
   (`tests/scene_damage.rs`: a texture draw and a texture layer under a backdrop, closed over
   what the backdrop reads, a sibling and an unattached user left out), and `flui-app`'s
-  `a_texture_frame_damages_only_its_users` (the `raster_host_damage_matrix` table: a texture
+  `a_texture_frame_damages_only_its_users` (`runner::raster_host::tests`, `crates/flui-app/src/app/runner/raster_host/tests.rs`: a texture
   frame drained with an empty patch reaches the backend as its user's rect alone), with
   `a_texture_frame_over_most_of_the_surface_draws_in_full` (the union is held to the threshold),
   `a_full_frame_reads_no_texture_users` (full damage reads no user) and
@@ -942,7 +943,7 @@ consecutive versions. The patch damage must cover the diff damage.
   nothing, applies no patch, and the sink takes the frame with the held version),
   `texture_frames_between_two_frames_go_out_in_one_publication` and
   `a_texture_frame_rides_the_frame_of_a_tree_change` (the change paints what it alone paints);
-  `flui-runtime`'s `external_textures` rows of `frame_pacing_and_pump_matrix`
+  `flui-runtime`'s `external_textures` tests in `ui_runtime::tests` (`crates/flui-runtime/src/ui_runtime/tests/mod.rs`)
   (`a_fed_frame_republishes_the_held_version`: no scene damage;
   `a_texture_frame_not_taken_is_published_again`; `a_hidden_texture_repaints_nothing`: no submit,
   no owed work; `a_frame_fed_during_a_submit_is_still_owed`: the gate sees a frame fed after the

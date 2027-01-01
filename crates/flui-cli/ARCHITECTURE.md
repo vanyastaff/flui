@@ -43,7 +43,7 @@ packager without Gradle links against the highest installed `android.jar`,
 which must not be below it, and checks that, with the build-tools, before the
 native build; a missing platform is `BuildError::AndroidPlatformMissing`, naming
 the levels installed and the one needed (`a_platform_older_than_the_target_is_refused`
-in `the_apk_meets_the_store_levels`). A failed build with hot reload disabled exits as a build failure;
+in `build/android_package.rs`). A failed build with hot reload disabled exits as a build failure;
 there is no watcher that could repair it. `android_run_builds_the_selected_device_native_abi`
 pins the target argument, missing-target admission and bounded failure through the CLI process.
 
@@ -349,7 +349,7 @@ simulator target declares (`apple.privacy.accessed-apis`), joined per category w
 application's own `<project>/platforms/ios/PrivacyInfo.xcprivacy`; tracking and collected data stay the
 application's. Rust links statically, so no per-SDK privacy bundle exists and the application's
 manifest carries the union. `flui-native` declares `systemUptime` (`35F9.1`) and file timestamps
-(`C617.1`), `flui-assets` file timestamps (`publication_contract`).
+(`C617.1`), `flui-assets` file timestamps (`build/ios_package.rs` tests).
 
 What the application opens (schema 3: `url-schemes`, `associated-domains`, `file-types`, each
 value checked in `declarations/opening.rs`) becomes `FluiActivity`'s intent filters, a verified
@@ -1245,7 +1245,7 @@ hold the place for good. A file of the build is copied from disk as it is
 written, so a large module is never held in memory once per connection; the
 page, read whole to carry the reload script, is answered 500 past `MAX_PAGE`
 before it is read. It sends `X-Content-Type-Options: nosniff`. A missing asset
-and a request that is not a navigation get a 404 (`dev_server_contract`).
+and a request that is not a navigation get a 404 (`src/serve.rs` tests).
 
 ## The watcher is dev-machine code
 
@@ -1284,7 +1284,7 @@ holds the byte cap and post-finish/drop discard.
 Web builds forward `--example` and `--package` through the existing Cargo target
 resolver. Android APK builds compile the current package's library as its cdylib;
 unsupported selectors are rejected before SDK probing rather than ignored.
-`platform_build_selectors_reach_the_selected_cargo_unit_or_refuse` drives the
+`tests/cli_build.rs` drives the
 public CLI. Its portable fixture delegates metadata and project discovery to
 real Cargo, substitutes tool availability, and refuses compilation while
 reporting the actual selected Cargo arguments. It verifies selection without
@@ -1295,5 +1295,5 @@ claiming a wasm compilation or Android delivery run.
 
 Project names become bare crate identifiers in generated application source,
 so validation refuses `gen` and `try` along with the other reserved keywords.
-`create_with_an_invalid_project_name_is_rejected` includes public CLI rows for both names;
+`tests/cli_errors.rs` includes public CLI tests for both names;
 accepting either would create source that the selected Rust edition rejects.

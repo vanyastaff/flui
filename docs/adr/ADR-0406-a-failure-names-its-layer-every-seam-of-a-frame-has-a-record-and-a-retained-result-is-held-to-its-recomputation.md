@@ -4,7 +4,7 @@
 - **Superseded-by:** [ADR-0521](ADR-0521-a-render-object-writes-its-layout-once-and-a-question-about-its-size-runs-the-same-body.md)
   for §4 only where it names `check_predictions`
 - **Date:** 2026-11-30
-- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md))
+- **Revised:** 2026-12-24 (a frame has no compositing phase, [ADR-0529](ADR-0529-a-frame-has-no-compositing-phase.md)); 2027-01-01 (Confirmation names `crates/flui-native/tests/native_recording/mod.rs` directly)
 - **Related:** [ADR-0400](ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
   (the tester and `Frame` this record adds reads and one verb to, and the renderer seam of its §6,
   to which §5 adds; its `Settled`, its end checks
@@ -644,7 +644,7 @@ without the fix, and a reader checks that the test is the fixed crate's own.
   `a_reassemble_forgets_a_memoized_intrinsic` and
   `a_reassemble_lifts_poison_and_layout_recovers` (`flui-rendering`).
 - §5's host table adds no code and no test: the instruments it orders are held by ADR-0215's
-  own (`native_recording_contracts`, the replay rows of `flui-testing`'s `recording`).
+  own (`crates/flui-native/tests/native_recording/mod.rs`, the replay rows of `flui-testing`'s `recording`).
 - `every_returning_verb_leaves_a_capture` (`flui-testing`): with `FLUI_TEST_CAPTURE_EVERY` set,
   each verb that returns leaves its step's capture.
 - `check_predictions` refuses each wrong prediction alone and computes every answer again,

@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-10-17)
 - **Date:** 2026-10-17
-- **Revised:** 2026-12-30: the frame tick carries the interval, read by a run that answers an input (decision 8); 2027-01-01: Consequences names `crates/flui-platform/tests/display.rs` and `crates/flui-runtime/tests/contracts/display_timing.rs` directly
+- **Revised:** 2026-12-30: the frame tick carries the interval, read by a run that answers an input (decision 8); 2027-01-01: Consequences names `crates/flui-platform/tests/display.rs`, `owner_dispatch::display_tests` and `crates/flui-runtime/tests/contracts/display_timing.rs` directly
 - **Superseded-by:** [ADR-0347](ADR-0347-a-frame-request-carries-the-hosts-frame-times-and-reports-that-name-their-frame.md), decision 8 only: the tick may be the
   frame's vsync instant, a sampled time; it is still not shifted to the presentation time.
 - **Superseded-by:** [ADR-0244](ADR-0244-os-version-floors-and-gates.md), decision 9's version and
@@ -168,7 +168,7 @@ resume. No backend delivered a display change.
   per-OS sources land.
 - ADR-0212's `unknown_refresh_period_uses_the_60_hz_fallback` row and per-display gesture values
   read the presentation's period and display id defined here.
-- Tests: `crates/flui-platform/tests/display.rs`, `display_delivery_contract`, `window_display_observation_contract`
+- Tests: `crates/flui-platform/tests/display.rs`, `owner_dispatch::display_tests` (`crates/flui-app/src/app/runner/owner_dispatch/display_tests.rs`)
   and `crates/flui-runtime/tests/contracts/display_timing.rs` run on the headless backend and a pure Linux model. Reading real
   values and observing a live change runs natively; a platform is marked verified only after values
   printed and one live change observed. macOS and iOS are type-checked only on the development host.

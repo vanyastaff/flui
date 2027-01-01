@@ -5,6 +5,7 @@
   public controller admission and explicit caller-managed controller removal only.
   [ADR-0191](ADR-0191-single-parent-animation-registries.md) supersedes child attachment refusal and topology.
 - **Date:** 2026-10-05
+- **Revised:** 2027-01-01: Migration and validation names `vsync::retirement_tests` and `vsync::tests` directly.
 - **Amended:** 2026-10-11 — current driven ownership is distinguished from the historical manual-registration API; identity and exhaustion rules remain in force.
 - **Supersedes:** ADR-0020 §1, registration token identity and removal signatures only
 
@@ -51,9 +52,9 @@ before retiring their lifecycle owner. Public controllers use `build_on` and
 `DrivenController::rebind` under ADR-0179. The former public
 `try_register(&controller)` migration is historical, not a second admission surface.
 
-`registration_identity_and_retirement` exercises actual
+`vsync::retirement_tests` (`crates/flui-animation/src/vsync/retirement_tests.rs`) exercises actual
 foreign, stale, expired and wrong-kind tokens and subsequent virtual-clock ticks.
-`vsync_nesting_and_reentrancy` seeds only the private counter boundary and then
+`vsync::tests` (`crates/flui-animation/src/vsync.rs`) seeds only the private counter boundary and then
 uses private admission/removal and public tick methods, including mixed final
 controller and child admissions and competing rejected-owner retirement.
 Whole-registry destruction and a user capture's internal aggregate destructors

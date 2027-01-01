@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-11-16)
 - **Date:** 2026-11-16
+- **Revised:** 2027-01-01: Confirmation names `window::pointer_capture::tests` and `window::apple::pointer_lock::tests` directly.
 - **Supersedes:** [ADR-0343](ADR-0343-the-owner-promises-turn-deadlines-and-the-window-states-user-placement.md) decision 2 only for its set of interactions and the rule a consumer counts the user's change by
 - **Related:** [ADR-0254](ADR-0254-window-contract.md) §1 (one source per window fact), §3 (verbs
   and commands); [ADR-0349](ADR-0349-the-window-contract-states-each-fact-in-one-shape-and-every-window-says-what-it-does.md)
@@ -164,8 +165,8 @@ refuses whole, so its format version moves and protocol 0.24 is a break relative
 - Android: `a_captured_mouse_moves_by_raw_motion_and_clicks_where_it_rests`,
   `a_mouse_captured_out_of_its_hover_rests_where_it_was` and
   `a_captured_touchpad_moves_the_locked_pointer`
-  (`crates/flui-native/src/input/android/motion/tests.rs`), and the capture owner's table
-  `android_pointer_capture` (`crates/flui-native/src/window/pointer_capture.rs`): a grant is
+  (`crates/flui-native/src/input/android/motion/tests.rs`), and the capture owner's tests in
+  `window::pointer_capture::tests` (`crates/flui-native/src/window/pointer_capture.rs`): a grant is
   published for the window asked for (`a_grant_holds_the_capture_for_the_window_asked_for`); the
   grab ends with the focus (`the_focus_leaving_ends_what_was_wanted`; the system's `false` ends a
   held capture whether it comes after the focus report,
@@ -182,7 +183,7 @@ refuses whole, so its format version moves and protocol 0.24 is a break relative
   unanswered (`a_release_before_the_grant_ends_free`,
   `an_ask_during_a_release_gets_the_mouse_after_it`); a failed call changes nothing
   (`a_failed_call_changes_nothing`).
-- UIKit, the table `ios_pointer_lock_ledger` (`crates/flui-native/src/window/apple/pointer_lock.rs`):
+- UIKit, `window::apple::pointer_lock::tests` (`crates/flui-native/src/window/apple/pointer_lock.rs`):
   `a_lock_is_held_from_the_systems_grant`; letting go (the window's release, its focus or its
   scene leaving, each a call of the owner's `withdraw`) ends the hold at once
   (`a_window_that_lets_go_holds_nothing`); the system's unlock changes the hold and not the ask

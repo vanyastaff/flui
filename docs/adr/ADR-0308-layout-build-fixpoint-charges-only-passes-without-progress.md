@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (2026-11-03)
 - **Date:** 2026-11-03
-- **Revised:** 2026-12-31: widget confirmation tests run directly in `crates/flui-widgets/tests/{layout_builder,lazy_list}.rs`.
+- **Revised:** 2026-12-31: widget confirmation tests run directly in `crates/flui-widgets/tests/{layout_builder,lazy_list}.rs`; 2027-01-01: Confirmation names `owner::layout_builder::tests` directly.
 - **Supersedes:** [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) §7 only (the
   convergence bound, its debug panic and the claim that nesting fits a pass count), and the §8
   sentence that a growing band "must not trip the fixpoint's `BUG:` bound"
@@ -117,7 +117,7 @@ The leftover work is not rescheduled by the fixpoint.
 
 ### Confirmation
 
-- Unit rows in `owner_layout_builder_matrix` (`crates/flui-view/src/owner/layout_builder.rs`):
+- Unit tests in `owner::layout_builder::tests` (`crates/flui-view/src/owner/layout_builder.rs`):
   `layout_builder_fixpoint_is_bounded_and_never_spins` (charged forever ends `Repeating` after 10;
   progress three times past the bound settles; progress forever ends `PassCap` after 256; charged
   passes count through progress) and

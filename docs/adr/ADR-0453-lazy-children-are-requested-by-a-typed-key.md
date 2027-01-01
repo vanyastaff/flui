@@ -4,7 +4,7 @@
 - **Date:** 2026-12-25
 - **Revised:** 2026-12-28: a wheel that loops needs no signed index (§1, "More information"): it is a
   run of 2^31 slots over the index
-  ([ADR-0544](ADR-0544-a-lazy-slivers-layout-places-a-child-under-a-transform-and-a-list-wheel-is-one-such-sliver.md) §3).
+  ([ADR-0544](ADR-0544-a-lazy-slivers-layout-places-a-child-under-a-transform-and-a-list-wheel-is-one-such-sliver.md) §3); 2027-01-01: Confirmation names `element::lazy_children::reconcile_tests` and `element::lazy_children::tests` directly.
 - **Supersedes:** [ADR-0003](ADR-0003-virtualization-core-and-reentrant-build.md) §2 and §3 (the
   request and the eviction by index);
   [ADR-0052](ADR-0052-lazy-sliver-child-identity-and-recovery.md) items 1 and 2 only (the
@@ -1613,7 +1613,7 @@ By tests of `flui-view`, which owns the map:
 | §4, a creation | `a_render_object_created_under_a_resident_is_stamped_with_the_hosts_answer`, with a component between the resident and its render element as a case |
 | §4, the mount and the move | `a_moved_lazy_child_is_restamped_with_its_new_key` |
 | §4, the retake and the order of render children | `a_keyed_child_grafted_into_a_lazy_host_takes_the_slot_its_host_states`, which reads the host's render children in key order after the graft; `a_subtree_grafted_under_a_resident_takes_the_residents_slot` |
-| §4, the replacement | the existing `sparse_reconcile_containment_matrix`, and `a_failed_resident_that_moved_is_replaced_where_it_sits` |
+| §4, the replacement | the existing `element::lazy_children::reconcile_tests`, and `a_failed_resident_that_moved_is_replaced_where_it_sits` |
 | §4, the readers of the tree slot | `the_tree_slot_of_a_lazy_child_is_zero_and_the_host_answers_its_position`; `an_observer_attached_to_a_running_tree_is_told_of_the_items_of_a_lazy_list` |
 | §5 item 1 | `a_held_child_outside_the_region_is_updated_by_a_reconcile` |
 | §5 item 3 | `two_keyed_children_moved_onto_each_other_are_swapped` |
@@ -1624,7 +1624,7 @@ By tests of `flui-view`, which owns the map:
 | §3, a source that shrank after the layout | `a_key_past_a_count_that_shrank_after_the_layout_is_not_asked_for` |
 | §6, a release | `releasing_the_last_hold_lays_its_host_out_and_the_child_leaves`, `a_release_that_leaves_its_holder_holding_marks_nothing`, `a_host_watches_from_its_mount_and_not_from_a_service` |
 | §6, many releases | `many_releases_between_two_services_mark_each_host_once`: a page of 200 holders unmounts under two lazy hosts, each host's handle is marked once, and a release after the next service pass began marks again |
-| §9, the other failure paths | the existing `lazy_children_global_key_matrix` |
+| §9, the other failure paths | the existing `element::lazy_children::tests` |
 | The second target | `a_settled_lazy_pass_allocates_nothing`, with three leases held, one pinned child and a demand that holds declined keys as cases |
 
 `releasing_the_last_hold_lays_its_host_out_and_the_child_leaves` parks a held child outside the

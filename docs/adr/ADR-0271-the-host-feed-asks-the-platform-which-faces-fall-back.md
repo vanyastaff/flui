@@ -5,7 +5,7 @@
 - **Revised:** 2026-12-23 (§1: a script is asked about with its letters where its Unicode block begins with something
   else; §3: fontconfig ranks for a script the faces that draw it, not all of the host's); 2026-12-29 (§4: a text's
   language picks the faces of its Han characters ahead of the answer, ADR-0574); 2026-12-30 (§2: the application's
-  faces end the order); 2027-01-01 (Confirmation names `crates/flui-painting/tests/font_registration.rs` directly)
+  faces end the order); 2027-01-01 (Confirmation names `crates/flui-painting/tests/font_registration.rs`, `app::runtime::tests` and `owner_dispatch::tests` directly)
 - **Supersedes:** [ADR-0092](ADR-0092-per-realm-text-over-parley.md) §7 only for its clause that
   FLUI's tables are the whole fallback order: the platform's answer now comes first, and the
   tables follow it.
@@ -245,11 +245,11 @@ fallback order is FLUI's tables alone, as today. A test that needs a host answer
   `FallbackOrder`. Each change raises the generation once, the text measures in the new order, and
   an equal answer changes nothing.
 - `a_new_locale_asks_the_host_again_once`, `a_query_that_panics_leaves_later_locales_served` and
-  `the_feed_thread_asks_only_for_the_newest_locale` (flui-app, rows of `font_collection_contract`)
+  `the_feed_thread_asks_only_for_the_newest_locale` (`flui-app`, `app::runtime::tests`)
   cover the rescan: a locale accepted before the launch, one ask and one announcement per new
   locale, none for the feed's own, a contained panic, and only the newest of several waiting tags
-  on the feed's thread. `an_accepted_locale_reaches_the_host_font_feed` (a row of
-  `owner_dispatch_matrix`) sends the first locale of each accepted snapshot once per change.
+  on the feed's thread. `an_accepted_locale_reaches_the_host_font_feed`
+  (`owner_dispatch::tests`) sends the first locale of each accepted snapshot once per change.
 - `fonts_xml_orders_fallback_by_language` (flui-native, `pub(crate)`, runs on Linux) parses
   the `fonts.xml` of API 23 and API 28, recorded from AOSP.
 - `the_font_matcher_answers_per_script_in_the_locale` (flui-native, `pub(crate)`, runs on Linux)

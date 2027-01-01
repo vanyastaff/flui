@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-11-18)
 - **Date:** 2026-11-18
+- **Revised:** 2027-01-01: Confirmation names `scheduler::lock_discipline_tests` directly.
 - **Supersedes:** [ADR-0347](ADR-0347-a-frame-request-carries-the-hosts-frame-times-and-reports-that-name-their-frame.md)
   decision 3 only (`target_present`, or the refresh grid of the newest presentation report,
   bounds idle work): no idle work is bounded, and the request's times stay data
@@ -116,7 +117,7 @@ Option 1.
 - `lifecycle_reenable_edge_schedules_exactly_one_frame` pins decision 4.
 - `every_published_schema_is_additive_to_the_next` (flui-protocol) lets 0.26 lose exactly the
   two unsettled reasons and the `count` its `BREAKING` entry names.
-- `callbacks_run_with_no_scheduler_lock_held` destructures the scheduler's state with no trailing
+- `scheduler::lock_discipline_tests` (`crates/flui-scheduler/src/scheduler/lock_discipline_tests.rs`) destructures the scheduler's state with no trailing
   `..`, so a lane added back fails to compile there until it is classified.
 
 ## Pros and cons of the options

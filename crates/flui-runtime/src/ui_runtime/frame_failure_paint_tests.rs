@@ -258,9 +258,9 @@ fn a_frame_past_the_report_bound_counts_the_rest_on_its_last_report() {
 /// A paint panic's report names the line the paint panicked at under `Verbatim`, in a debug
 /// build whose process records where panics are raised, and no line under `Redacted` (ADR-0537).
 ///
-/// A test of its own, outside `frame_failure_containment_matrix`: the matrix runs its cases in one
-/// process, and a case there that restores an older panic hook ends the recording for every later
-/// one (ADR-0537, "Known limits").
+/// Runs as a direct `#[test]` (isolated in its own nextest process): another test that restores
+/// an older panic hook ends the recording for every later case in the same process (ADR-0537,
+/// "Known limits").
 #[test]
 fn a_paint_panic_report_names_its_line_under_verbatim_only() {
     flui_foundation::panic::location::install_hook();

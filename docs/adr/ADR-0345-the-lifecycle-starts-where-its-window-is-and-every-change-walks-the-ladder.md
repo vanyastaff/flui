@@ -2,6 +2,7 @@
 
 - **Status:** Implemented (2026-11-16)
 - **Date:** 2026-11-16
+- **Revised:** 2027-01-01: Confirmation names `lifecycle_state::tests` directly.
 - **Supersedes:** [ADR-0035](ADR-0035-lifecycle-consolidation-and-frames-enabled.md) §4 (lifecycle
   facts per presentation, the ladder, the aggregate), and
   [ADR-0248](ADR-0248-leaving-detached-enters-from-paused.md) whole (the ladder out of `Detached`)
@@ -138,7 +139,7 @@ panic cannot skip removal.
 
 ### Confirmation
 
-- flui-runtime's `lifecycle_derivation_matrix` pins the derivation truth table, checks for every
+- flui-runtime's `lifecycle_state::tests` (`crates/flui-runtime/src/lifecycle_state.rs`) pins the derivation truth table, checks for every
   pair of states that the ladder moves one state of activity at a time straight from its start to
   its target, and pins exact ladders up, down, into and out of `Detached`.
 - flui-testing's `tester::hiding_the_window_hides_the_application_and_showing_it_resumes` pins

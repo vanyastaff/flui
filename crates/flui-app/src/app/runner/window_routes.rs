@@ -131,8 +131,9 @@ struct Held {
     ///   window system delivers to the window between those two turns is
     ///   what waits here.
     ///
-    /// `every_runner_path_routes_input_by_the_end_of_its_installing_turn`
-    /// holds this for the paths the headless platform runs.
+    /// `window_routes::tests` (`the_main_window` and
+    /// `a_window_opened_through_windows`) holds this for the paths the headless
+    /// platform runs.
     inputs: VecDeque<WindowInput>,
     /// A state change is owed.
     state_changed: bool,
