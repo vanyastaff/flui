@@ -2,11 +2,11 @@
 //! (ADR-0083 §4). **No semver promise; only `crates/flui-widgets/tests` may
 //! import it.**
 //!
-//! The tests that drive the headless harness (`flui_testing::widgets`) live
-//! in `tests/`, where the library links once; the harness depends on this
+//! The tests that mount widgets through `flui_testing` live
+//! in `tests/`, where the library links once; `flui-testing` depends on this
 //! crate, so a unit test under `src/` would link a second copy of it, and its
 //! lookups of this crate's inherited scopes (the focus parent that the
-//! `app_root` wrapper publishes) would silently miss the ones the harness
+//! `app_root` wrapper publishes) would silently miss the ones the host
 //! installed from the other copy. Nothing
 //! but review keeps such a test out of `src/`. Some of
 //! them still assert on private state — the navigator's route stack

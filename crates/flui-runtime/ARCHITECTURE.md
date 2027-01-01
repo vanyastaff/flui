@@ -420,7 +420,7 @@ host.
 - **The test driver shares the transaction, not the production host.**
   `flui-testing` sits above this crate: its `HeadlessHost` drives
   `UiRuntime::pump` directly with its manual clock and headless sink, and its
-  widget harness runs every frame through it. It neither constructs
+  scenario tester runs every frame through it. It neither constructs
   `OwnerHost` nor reproduces native event-loop routing; owner-turn behavior
   is tested in this crate's own host tests.
 - **A UI runtime reads time from one `ClockSource`.** `UiRuntime::try_new` takes the

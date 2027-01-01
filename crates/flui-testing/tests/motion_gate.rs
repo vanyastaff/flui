@@ -6,10 +6,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::{Curve, SpringDescription, Vsync};
+use flui_animation::{Curve, SpringDescription};
 use flui_foundation::ValueKey;
-use flui_foundation::geometry::{Angle, EdgeInsets, Matrix4, Rect, Size};
-use flui_interaction::events::PointerEvent;
+use flui_foundation::geometry::{Angle, EdgeInsets, Matrix4, Offset, Rect, Size};
+use flui_interaction::events::{
+    InputValueError, PointerEvent, PointerKind, make_down_event, make_move_event, make_up_event,
+};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_objects::TranslationFraction;
 use flui_painting::Alignment;
@@ -17,12 +19,12 @@ use flui_painting::styling::Color;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::delegates::{FlowDelegate, FlowPaintingContext};
 use flui_rendering::traits::PaintOpacity;
+use flui_testing::fixture::Constrain;
 use flui_testing::motion::{
     Allow, MotionConfig, MotionRun, Recording, Rule, assert_smooth, charge_to_outermost, check,
     check_all, gate,
 };
-use flui_testing::widgets::{LaidOut, lay_out_animated, loose};
-use flui_view::environment::VsyncScope;
+use flui_testing::scenario::{Headless, Tester, Unobserved, WindowSpec};
 use flui_view::prelude::*;
 use flui_view::{IntoView, View, ViewExt};
 use flui_widgets::{
@@ -49,16 +51,33 @@ fn square() -> impl IntoView {
     ColoredBox::new(Color::rgb(200, 40, 40)).child(SizedBox::new(40.0, 40.0))
 }
 
-/// Mounts `tree(from)`, changes it to `tree(to)` and plays a second, recording every frame.
-fn record<V: View>(vsync: &Vsync, tree: impl Fn(f64) -> V, from: f64, to: f64) -> Recording {
-    let mut laid = lay_out_animated(tree(from), loose(200.0), vsync.clone());
-    run_change(&mut laid, || tree(to), Duration::from_secs(1))
+/// The window a motion is recorded in.
+type Window = Tester<Headless<Unobserved>>;
+
+/// `view` at its own size in the corner of the window.
+fn loosely(view: impl IntoView) -> Constrain {
+    Constrain::loose(Size::new(200.0, 200.0)).child(view)
 }
 
-fn run_change<V: View>(laid: &mut LaidOut, next: impl FnOnce() -> V, play: Duration) -> Recording {
-    let mut run = MotionRun::new(laid);
+fn loosely_mounted(view: impl IntoView) -> Window {
+    Tester::mount_unobserved(loosely(view), WindowSpec::new(200, 200))
+}
+
+/// Shows `view` in place of what the window shows.
+fn show(t: &mut Window, view: impl IntoView) {
+    t.replace_root(loosely(view));
+}
+
+/// Mounts `tree(from)`, changes it to `tree(to)` and plays a second, recording every frame.
+fn record<V: View>(tree: impl Fn(f64) -> V, from: f64, to: f64) -> Recording {
+    let mut t = loosely_mounted(tree(from));
+    run_change(&mut t, || tree(to), Duration::from_secs(1))
+}
+
+fn run_change<V: View>(t: &mut Window, next: impl FnOnce() -> V, play: Duration) -> Recording {
+    let mut run = MotionRun::new(t);
     run.frame(FRAME);
-    run.act(|laid| laid.pump_widget(next()));
+    run.act(|t| show(t, next()));
     run.play(play, FRAME);
     run.finish()
 }
@@ -70,19 +89,17 @@ fn rules(recording: &Recording) -> Vec<Rule> {
         .collect()
 }
 
-fn padding(vsync: &Vsync, animated: bool) -> Recording {
+fn padding(animated: bool) -> Recording {
     record(
-        vsync,
         |inset| {
-            let content = if animated {
+            if animated {
                 AnimatedPadding::new(EdgeInsets::all(inset))
                     .child(square())
                     .duration(RUN)
                     .boxed()
             } else {
                 Padding::all(inset).child(square()).boxed()
-            };
-            VsyncScope::new(vsync.clone(), content)
+            }
         },
         0.0,
         60.0,
@@ -91,24 +108,20 @@ fn padding(vsync: &Vsync, animated: bool) -> Recording {
 
 #[test]
 fn a_padding_change_jumps_unless_it_animates() {
-    let vsync = Vsync::new();
-    let instant = rules(&padding(&vsync, false));
+    let instant = rules(&padding(false));
     assert!(
         instant.contains(&Rule::Jump),
         "an instant move jumps: {instant:?}"
     );
 
-    let vsync = Vsync::new();
-    let animated = rules(&padding(&vsync, true));
+    let animated = rules(&padding(true));
     assert!(
         animated.is_empty(),
         "an animated move is smooth: {animated:?}"
     );
 
     // A box that grows only past its clip moves nothing the window shows.
-    let vsync = Vsync::new();
     let hidden_growth = rules(&record(
-        &vsync,
         |width| {
             SizedBox::new(40.0, 40.0).child(
                 ClipRect::new().child(
@@ -130,9 +143,7 @@ fn a_padding_change_jumps_unless_it_animates() {
     );
 
     // A childless container paints a pure translation as an offset, not a layer.
-    let vsync = Vsync::new();
     let translated = rules(&record(
-        &vsync,
         |dx| {
             Container::new()
                 .width(20.0)
@@ -151,33 +162,29 @@ fn a_padding_change_jumps_unless_it_animates() {
 
 #[test]
 fn an_opacity_change_snaps_unless_it_fades() {
-    let opacity = |vsync: &Vsync, animated: bool| {
+    let opacity = |animated: bool| {
         record(
-            vsync,
             |value| {
-                let content = if animated {
+                if animated {
                     AnimatedOpacity::new(value)
                         .child(square())
                         .duration(RUN)
                         .boxed()
                 } else {
                     Opacity::new(value).child(square()).boxed()
-                };
-                VsyncScope::new(vsync.clone(), content)
+                }
             },
             1.0,
             0.2,
         )
     };
-    let vsync = Vsync::new();
-    let instant = rules(&opacity(&vsync, false));
+    let instant = rules(&opacity(false));
     assert!(
         instant.contains(&Rule::FadeSnap),
         "an instant fade snaps: {instant:?}"
     );
 
-    let vsync = Vsync::new();
-    let animated = rules(&opacity(&vsync, true));
+    let animated = rules(&opacity(true));
     assert!(
         animated.is_empty(),
         "an animated fade is smooth: {animated:?}"
@@ -225,13 +232,7 @@ fn a_motion_track_is_recorded_where_it_is_shown() {
         }),
     ];
     for (name, tree) in trees {
-        let vsync = Vsync::new();
-        let recording = record(
-            &vsync,
-            |value| VsyncScope::new(vsync.clone(), tree(value)),
-            0.0,
-            1.0,
-        );
+        let recording = record(tree, 0.0, 1.0);
         let found = rules(&recording);
         assert!(found.is_empty(), "{name}: {found:?}");
         // What the square is drawn as in each frame that shows it: its box and its alpha.
@@ -247,29 +248,23 @@ fn a_motion_track_is_recorded_where_it_is_shown() {
 }
 
 /// A square shown (`opacity` = its entry opacity) or not, at the root of the tree.
-fn maybe_square(vsync: &Vsync, shown: bool, opacity: f64) -> impl View {
-    let content = if shown {
+fn maybe_square(shown: bool, opacity: f64) -> impl View {
+    if shown {
         AnimatedOpacity::new(opacity)
             .child(square())
             .duration(RUN)
             .boxed()
     } else {
         SizedBox::new(0.0, 0.0).boxed()
-    };
-    VsyncScope::new(vsync.clone(), content)
+    }
 }
 
 #[test]
 fn a_node_that_appears_at_once_pops_in_and_one_that_enters_does_not() {
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        maybe_square(&vsync, false, 1.0),
-        loose(200.0),
-        vsync.clone(),
-    );
+    let mut t = loosely_mounted(maybe_square(false, 1.0));
     let popped = rules(&run_change(
-        &mut laid,
-        || maybe_square(&vsync, true, 1.0),
+        &mut t,
+        || maybe_square(true, 1.0),
         Duration::from_secs(1),
     ));
     assert!(
@@ -277,15 +272,10 @@ fn a_node_that_appears_at_once_pops_in_and_one_that_enters_does_not() {
         "mounting opaque pops in: {popped:?}"
     );
 
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        maybe_square(&vsync, false, 1.0),
-        loose(200.0),
-        vsync.clone(),
-    );
-    let mut run = MotionRun::new(&mut laid);
-    run.act(|laid| laid.pump_widget(maybe_square(&vsync, true, 0.0)));
-    run.act(|laid| laid.pump_widget(maybe_square(&vsync, true, 1.0)));
+    let mut t = loosely_mounted(maybe_square(false, 1.0));
+    let mut run = MotionRun::new(&mut t);
+    run.act(|t| show(t, maybe_square(true, 0.0)));
+    run.act(|t| show(t, maybe_square(true, 1.0)));
     run.play(Duration::from_secs(1), FRAME);
     let entered = rules(&run.finish());
     assert!(
@@ -296,11 +286,10 @@ fn a_node_that_appears_at_once_pops_in_and_one_that_enters_does_not() {
 
 #[test]
 fn a_node_that_vanishes_pops_out() {
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(maybe_square(&vsync, true, 1.0), loose(200.0), vsync.clone());
+    let mut t = loosely_mounted(maybe_square(true, 1.0));
     let vanished = rules(&run_change(
-        &mut laid,
-        || maybe_square(&vsync, false, 1.0),
+        &mut t,
+        || maybe_square(false, 1.0),
         Duration::from_secs(1),
     ));
     assert!(
@@ -312,12 +301,12 @@ fn a_node_that_vanishes_pops_out() {
 #[test]
 fn an_opacity_dip_that_comes_back_flickers() {
     let tree = |value: f64| Opacity::new(value).child(square());
-    let mut laid = lay_out_animated(tree(1.0), loose(200.0), Vsync::new());
-    let mut run = MotionRun::new(&mut laid);
+    let mut t = loosely_mounted(tree(1.0));
+    let mut run = MotionRun::new(&mut t);
     run.frame(FRAME);
-    run.act(|laid| laid.pump_widget(tree(0.6)));
+    run.act(|t| show(t, tree(0.6)));
     run.frame(FRAME);
-    run.act(|laid| laid.pump_widget(tree(1.0)));
+    run.act(|t| show(t, tree(1.0)));
     run.play(RUN, FRAME);
     let found = rules(&run.finish());
     assert!(
@@ -330,21 +319,17 @@ fn an_opacity_dip_that_comes_back_flickers() {
     );
 
     // The same dip over several small steps: no step snaps, the dip still flickers.
-    let vsync = Vsync::new();
     let tree = |value: f64| {
-        VsyncScope::new(
-            vsync.clone(),
-            AnimatedOpacity::new(value)
-                .child(square())
-                .duration(Duration::from_millis(100)),
-        )
+        AnimatedOpacity::new(value)
+            .child(square())
+            .duration(Duration::from_millis(100))
     };
-    let mut laid = lay_out_animated(tree(1.0), loose(200.0), vsync.clone());
-    let mut run = MotionRun::new(&mut laid);
+    let mut t = loosely_mounted(tree(1.0));
+    let mut run = MotionRun::new(&mut t);
     run.frame(FRAME);
-    run.act(|laid| laid.pump_widget(tree(0.6)));
+    run.act(|t| show(t, tree(0.6)));
     run.play(Duration::from_millis(112), FRAME);
-    run.act(|laid| laid.pump_widget(tree(1.0)));
+    run.act(|t| show(t, tree(1.0)));
     run.play(Duration::from_secs(1), FRAME);
     let found = rules(&run.finish());
     assert!(
@@ -358,11 +343,11 @@ fn an_opacity_dip_that_comes_back_flickers() {
 
     // An older, higher peak does not hide a recent dip from a lower one: 1.0, 0.9, 0.5, 0.9.
     let tree = |value: f64| Opacity::new(value).child(square());
-    let mut laid = lay_out_animated(tree(1.0), loose(200.0), Vsync::new());
-    let mut run = MotionRun::new(&mut laid);
+    let mut t = loosely_mounted(tree(1.0));
+    let mut run = MotionRun::new(&mut t);
     for (dt, value) in [(100, 0.9), (100, 0.5), (150, 0.9)] {
         run.frame(Duration::from_millis(dt));
-        run.act(|laid| laid.pump_widget(tree(value)));
+        run.act(|t| show(t, tree(value)));
     }
     run.play(Duration::from_secs(1), FRAME);
     let found = rules(&run.finish());
@@ -377,12 +362,12 @@ fn a_blink_through_opacity_zero_flickers() {
     // Opacity 0 skips painting its subtree: the square is left out of one frame, not drawn at
     // opacity 0, and the gap still reads as a dip.
     let tree = |value: f64| Opacity::new(value).child(square());
-    let mut laid = lay_out_animated(tree(1.0), loose(200.0), Vsync::new());
-    let mut run = MotionRun::new(&mut laid);
+    let mut t = loosely_mounted(tree(1.0));
+    let mut run = MotionRun::new(&mut t);
     run.frame(FRAME);
-    run.act(|laid| laid.pump_widget(tree(0.0)));
+    run.act(|t| show(t, tree(0.0)));
     run.frame(FRAME);
-    run.act(|laid| laid.pump_widget(tree(1.0)));
+    run.act(|t| show(t, tree(1.0)));
     run.play(RUN, FRAME);
     let recording = run.finish();
     let found = check_all(&recording, &MotionConfig::default());
@@ -395,12 +380,12 @@ fn a_blink_through_opacity_zero_flickers() {
     // A clip that shuts for a frame: the square stays in the tree at opacity 1, wholly clipped.
     let tree = |shape: Rect| ClipRect::new().clipper(shape).child(square());
     let open = Rect::from_ltrb(0.0, 0.0, 40.0, 40.0);
-    let mut laid = lay_out_animated(tree(open), loose(200.0), Vsync::new());
-    let mut run = MotionRun::new(&mut laid);
+    let mut t = loosely_mounted(tree(open));
+    let mut run = MotionRun::new(&mut t);
     run.frame(FRAME);
-    run.act(|laid| laid.pump_widget(tree(Rect::ZERO)));
+    run.act(|t| show(t, tree(Rect::ZERO)));
     run.frame(FRAME);
-    run.act(|laid| laid.pump_widget(tree(open)));
+    run.act(|t| show(t, tree(open)));
     run.play(RUN, FRAME);
     let found = check_all(&run.finish(), &MotionConfig::default());
     assert!(
@@ -412,26 +397,21 @@ fn a_blink_through_opacity_zero_flickers() {
 
 #[test]
 fn a_bouncy_spring_overshoots_and_a_critical_one_does_not() {
-    let spring = |vsync: &Vsync, bounce: f64| {
+    let spring = |bounce: f64| {
         let description =
             SpringDescription::with_duration_and_bounce(Duration::from_millis(400), bounce)
                 .expect("a valid spring");
         record(
-            vsync,
             |inset| {
-                VsyncScope::new(
-                    vsync.clone(),
-                    AnimatedPadding::new(EdgeInsets::all(inset))
-                        .child(square())
-                        .spring(description),
-                )
+                AnimatedPadding::new(EdgeInsets::all(inset))
+                    .child(square())
+                    .spring(description)
             },
             0.0,
             60.0,
         )
     };
-    let vsync = Vsync::new();
-    let bouncy = rules(&spring(&vsync, 0.5));
+    let bouncy = rules(&spring(0.5));
     assert!(
         bouncy.contains(&Rule::Overshoot),
         "bounce 0.5 overshoots: {bouncy:?}"
@@ -439,15 +419,13 @@ fn a_bouncy_spring_overshoots_and_a_critical_one_does_not() {
 
     let mut wide_jump = MotionConfig::default();
     wide_jump.jump = 1e6;
-    let vsync = Vsync::new();
-    let bouncy = check(&spring(&vsync, 0.5), &wide_jump);
+    let bouncy = check(&spring(0.5), &wide_jump);
     assert!(
         bouncy.iter().any(|finding| finding.rule == Rule::Overshoot),
         "an overshoot does not depend on the jump threshold: {bouncy:#?}"
     );
 
-    let vsync = Vsync::new();
-    let critical = rules(&spring(&vsync, 0.0));
+    let critical = rules(&spring(0.0));
     assert!(
         critical.is_empty(),
         "bounce 0 lands without passing: {critical:?}"
@@ -456,18 +434,13 @@ fn a_bouncy_spring_overshoots_and_a_critical_one_does_not() {
     // The same bounce under a shut clip of a fixed size is never seen.
     let description = SpringDescription::with_duration_and_bounce(Duration::from_millis(400), 0.5)
         .expect("a valid spring");
-    let vsync = Vsync::new();
     let hidden = record(
-        &vsync,
         |inset| {
-            VsyncScope::new(
-                vsync.clone(),
-                SizedBox::new(100.0, 100.0).child(
-                    ClipRect::new().clipper(Rect::ZERO).child(
-                        AnimatedPadding::new(EdgeInsets::all(inset))
-                            .child(square())
-                            .spring(description),
-                    ),
+            SizedBox::new(100.0, 100.0).child(
+                ClipRect::new().clipper(Rect::ZERO).child(
+                    AnimatedPadding::new(EdgeInsets::all(inset))
+                        .child(square())
+                        .spring(description),
                 ),
             )
         },
@@ -483,39 +456,27 @@ fn a_bouncy_spring_overshoots_and_a_critical_one_does_not() {
 
 #[test]
 fn motion_still_running_at_the_end_never_settles() {
-    let vsync = Vsync::new();
     let tree = |value: f64| {
-        VsyncScope::new(
-            vsync.clone(),
-            AnimatedOpacity::new(value)
-                .child(square())
-                .duration(Duration::from_secs(5)),
-        )
+        AnimatedOpacity::new(value)
+            .child(square())
+            .duration(Duration::from_secs(5))
     };
-    let mut laid = lay_out_animated(tree(1.0), loose(200.0), vsync.clone());
-    let found = rules(&run_change(&mut laid, || tree(0.0), Duration::from_secs(1)));
+    let mut t = loosely_mounted(tree(1.0));
+    let found = rules(&run_change(&mut t, || tree(0.0), Duration::from_secs(1)));
     assert!(
         found.contains(&Rule::NeverSettles),
         "a 5 s fade recorded for 1 s: {found:?}"
     );
 
     // A reveal that only moves a clip: no box moves or fades, what the window shows still grows.
-    let vsync = Vsync::new();
     let tree = |width: f64| {
-        VsyncScope::new(
-            vsync.clone(),
-            AnimatedLerp::new(Rect::from_ltrb(0.0, 0.0, width, 40.0), |shape: &Rect| {
-                ClipRect::new().clipper(*shape).child(square())
-            })
-            .duration(Duration::from_secs(5)),
-        )
+        AnimatedLerp::new(Rect::from_ltrb(0.0, 0.0, width, 40.0), |shape: &Rect| {
+            ClipRect::new().clipper(*shape).child(square())
+        })
+        .duration(Duration::from_secs(5))
     };
-    let mut laid = lay_out_animated(tree(0.0), loose(200.0), vsync.clone());
-    let found = rules(&run_change(
-        &mut laid,
-        || tree(40.0),
-        Duration::from_secs(1),
-    ));
+    let mut t = loosely_mounted(tree(0.0));
+    let found = rules(&run_change(&mut t, || tree(40.0), Duration::from_secs(1)));
     assert!(
         found.contains(&Rule::NeverSettles),
         "a 5 s reveal recorded for 1 s: {found:?}"
@@ -526,20 +487,16 @@ fn motion_still_running_at_the_end_never_settles() {
 fn frames_asked_for_after_the_motion_ends_wake_after_end() {
     // The inner fade runs under a parent drawn at opacity 0, which paints nothing below it: the
     // window keeps asking for frames that change nothing it shows.
-    let vsync = Vsync::new();
     let tree = |value: f64| {
-        VsyncScope::new(
-            vsync.clone(),
-            Opacity::new(0.0).child(
-                AnimatedOpacity::new(value)
-                    .child(square())
-                    .duration(Duration::from_secs(10))
-                    .curve(Untold),
-            ),
+        Opacity::new(0.0).child(
+            AnimatedOpacity::new(value)
+                .child(square())
+                .duration(Duration::from_secs(10))
+                .curve(Untold),
         )
     };
-    let mut laid = lay_out_animated(tree(1.0), loose(200.0), vsync.clone());
-    let found = rules(&run_change(&mut laid, || tree(0.0), Duration::from_secs(2)));
+    let mut t = loosely_mounted(tree(1.0));
+    let found = rules(&run_change(&mut t, || tree(0.0), Duration::from_secs(2)));
     assert!(
         found.contains(&Rule::WakesAfterEnd),
         "hidden motion keeps waking: {found:?}"
@@ -550,31 +507,23 @@ fn frames_asked_for_after_the_motion_ends_wake_after_end() {
 fn wakes_after_end_reads_what_the_window_shows() {
     // The padding animates a square that lies wholly outside its parent's clip: its box moves
     // every frame, the window shows none of it, and the frames it asks for change nothing.
-    let vsync = Vsync::new();
     let tree = |inset: f64| {
-        VsyncScope::new(
-            vsync.clone(),
-            ClipRect::new().child(
-                SizedBox::new(40.0, 40.0).child(
-                    UnconstrainedBox::new()
-                        .alignment(Alignment::TOP_LEFT)
-                        .child(
-                            Padding::only(60.0, 0.0, 0.0, 0.0).child(
-                                AnimatedPadding::new(EdgeInsets::only_left(inset))
-                                    .child(SizedBox::new(20.0, 20.0))
-                                    .duration(Duration::from_secs(10)),
-                            ),
+        ClipRect::new().child(
+            SizedBox::new(40.0, 40.0).child(
+                UnconstrainedBox::new()
+                    .alignment(Alignment::TOP_LEFT)
+                    .child(
+                        Padding::only(60.0, 0.0, 0.0, 0.0).child(
+                            AnimatedPadding::new(EdgeInsets::only_left(inset))
+                                .child(SizedBox::new(20.0, 20.0))
+                                .duration(Duration::from_secs(10)),
                         ),
-                ),
+                    ),
             ),
         )
     };
-    let mut laid = lay_out_animated(tree(0.0), loose(200.0), vsync.clone());
-    let found = rules(&run_change(
-        &mut laid,
-        || tree(100.0),
-        Duration::from_secs(2),
-    ));
+    let mut t = loosely_mounted(tree(0.0));
+    let found = rules(&run_change(&mut t, || tree(100.0), Duration::from_secs(2)));
     assert!(
         found.contains(&Rule::WakesAfterEnd),
         "clipped motion keeps waking: {found:?}"
@@ -582,38 +531,30 @@ fn wakes_after_end_reads_what_the_window_shows() {
 
     // Children mounted and unmounted wholly outside the clip: the hidden membership changes
     // every few frames, what the window shows does not.
-    let vsync = Vsync::new();
     let tree = |target: f64| {
-        VsyncScope::new(
-            vsync.clone(),
-            ClipRect::new().child(
-                SizedBox::new(40.0, 40.0).child(
-                    UnconstrainedBox::new()
-                        .alignment(Alignment::TOP_LEFT)
-                        .child(
-                            Padding::only(60.0, 0.0, 0.0, 0.0).child(
-                                AnimatedLerp::new(target, |value: &f64| {
-                                    // `value` is finite and non-negative: the run goes 0 to 100.
-                                    let count = 1 + usize::from((value * 10.0) as u64 % 2 == 1);
-                                    SizedBox::new(20.0, 20.0).child(Column::new(
-                                        (0..count)
-                                            .map(|_| SizedBox::new(10.0, 10.0).boxed())
-                                            .collect::<Vec<_>>(),
-                                    ))
-                                })
-                                .duration(Duration::from_secs(10)),
-                            ),
+        ClipRect::new().child(
+            SizedBox::new(40.0, 40.0).child(
+                UnconstrainedBox::new()
+                    .alignment(Alignment::TOP_LEFT)
+                    .child(
+                        Padding::only(60.0, 0.0, 0.0, 0.0).child(
+                            AnimatedLerp::new(target, |value: &f64| {
+                                // `value` is finite and non-negative: the run goes 0 to 100.
+                                let count = 1 + usize::from((value * 10.0) as u64 % 2 == 1);
+                                SizedBox::new(20.0, 20.0).child(Column::new(
+                                    (0..count)
+                                        .map(|_| SizedBox::new(10.0, 10.0).boxed())
+                                        .collect::<Vec<_>>(),
+                                ))
+                            })
+                            .duration(Duration::from_secs(10)),
                         ),
-                ),
+                    ),
             ),
         )
     };
-    let mut laid = lay_out_animated(tree(0.0), loose(200.0), vsync.clone());
-    let found = rules(&run_change(
-        &mut laid,
-        || tree(100.0),
-        Duration::from_secs(2),
-    ));
+    let mut t = loosely_mounted(tree(0.0));
+    let found = rules(&run_change(&mut t, || tree(100.0), Duration::from_secs(2)));
     assert!(
         found.contains(&Rule::WakesAfterEnd),
         "hidden churn keeps waking: {found:?}"
@@ -621,21 +562,13 @@ fn wakes_after_end_reads_what_the_window_shows() {
 
     // A drift slower than `still` per frame, in view, is motion that adds up: the frames it asks
     // for change what the window shows.
-    let vsync = Vsync::new();
     let tree = |inset: f64| {
-        VsyncScope::new(
-            vsync.clone(),
-            AnimatedPadding::new(EdgeInsets::only_left(inset))
-                .child(square())
-                .duration(Duration::from_secs(10)),
-        )
+        AnimatedPadding::new(EdgeInsets::only_left(inset))
+            .child(square())
+            .duration(Duration::from_secs(10))
     };
-    let mut laid = lay_out_animated(tree(0.0), loose(200.0), vsync.clone());
-    let found = rules(&run_change(
-        &mut laid,
-        || tree(20.0),
-        Duration::from_secs(4),
-    ));
+    let mut t = loosely_mounted(tree(0.0));
+    let found = rules(&run_change(&mut t, || tree(20.0), Duration::from_secs(4)));
     assert!(
         !found.contains(&Rule::WakesAfterEnd),
         "a slow visible drift is a change: {found:?}"
@@ -644,8 +577,7 @@ fn wakes_after_end_reads_what_the_window_shows() {
 
 #[test]
 fn a_finding_is_charged_to_the_outermost_node_that_shows_it() {
-    let vsync = Vsync::new();
-    let recording = padding(&vsync, false);
+    let recording = padding(false);
     let config = MotionConfig::default();
     let all: Vec<_> = check_all(&recording, &config)
         .into_iter()
@@ -679,8 +611,7 @@ fn a_finding_is_charged_to_the_outermost_node_that_shows_it() {
 
 #[test]
 fn the_allowlist_covers_with_a_reason_and_refuses_rows_that_match_nothing() {
-    let vsync = Vsync::new();
-    let recording = padding(&vsync, false);
+    let recording = padding(false);
     let config = MotionConfig::default();
     let jump = check(&recording, &config)
         .into_iter()
@@ -708,8 +639,7 @@ fn the_allowlist_covers_with_a_reason_and_refuses_rows_that_match_nothing() {
     );
 
     // A NaN threshold would turn its rule off without a word; the gate refuses the config.
-    let vsync = Vsync::new();
-    let smooth = padding(&vsync, true);
+    let smooth = padding(true);
     gate(&smooth, &config, &[]).expect("an animated move passes");
     let mut broken = MotionConfig::default();
     broken.jump = f64::NAN;
@@ -728,8 +658,8 @@ fn presented_nodes_compose_opacity_and_clip() {
             ),
         ),
     );
-    let mut laid = lay_out_animated(tree, loose(200.0), Vsync::new());
-    let recording = MotionRun::new(&mut laid).finish();
+    let mut t = loosely_mounted(tree);
+    let recording = MotionRun::new(&mut t).finish();
     let samples = &recording.frames()[0].samples;
     let inner = samples
         .iter()
@@ -748,9 +678,9 @@ fn presented_nodes_compose_opacity_and_clip() {
 
     // A flow delegate fades its child through a paint scope, not through a paint effect.
     let tree = |alpha: f64| Flow::new(FadingFlow { alpha }, vec![square().into_view().boxed()]);
-    let mut laid = lay_out_animated(tree(1.0), loose(200.0), Vsync::new());
-    let mut run = MotionRun::new(&mut laid);
-    run.act(|laid| laid.pump_widget(tree(0.2)));
+    let mut t = loosely_mounted(tree(1.0));
+    let mut run = MotionRun::new(&mut t);
+    run.act(|t| show(t, tree(0.2)));
     let recording = run.finish();
     let faded = recording.frames()[1]
         .samples
@@ -770,8 +700,8 @@ fn presented_nodes_compose_opacity_and_clip() {
             .color(Color::rgb(40, 40, 200))
             .transform(Matrix4::scaling(scale, scale, 1.0))
     };
-    let mut laid = lay_out_animated(tree(2.0), loose(200.0), Vsync::new());
-    let recording = MotionRun::new(&mut laid).finish();
+    let mut t = loosely_mounted(tree(2.0));
+    let recording = MotionRun::new(&mut t).finish();
     let drawn = recording.frames()[0]
         .samples
         .iter()
@@ -799,13 +729,9 @@ fn a_page_under_a_popup_stays_presented() {
     // A popup is modal and not opaque: the page below leaves the semantics tree but is still
     // painted, so it stays in the recording and does not pop out.
     let slot = Rc::new(RefCell::new(None));
-    let mut laid = lay_out_animated(
-        WidgetsApp::new(SquarePage(Rc::clone(&slot))),
-        loose(200.0),
-        Vsync::new(),
-    );
+    let mut t = loosely_mounted(WidgetsApp::new(SquarePage(Rc::clone(&slot))));
     let home = slot.borrow().clone().expect("the square is the app's page");
-    let mut run = MotionRun::new(&mut laid);
+    let mut run = MotionRun::new(&mut t);
     run.frame(FRAME);
     run.act(|_| {
         drop(home.push_popup(PopupRoute::<()>::new(|_ctx, _a, _s| {
@@ -861,22 +787,30 @@ impl StatelessView for Follower {
     }
 }
 
+/// A contact's event at `x` along the window's middle.
+fn at(x: f64) -> Offset {
+    Offset::new(x, 50.0)
+}
+
+/// Hands the window a pointer event with no frame after it: the run drives the frame.
+fn send(t: &mut Window, event: Result<PointerEvent, InputValueError>) {
+    t.platform().pointer(event.expect("the event is valid"));
+}
+
 #[test]
 fn a_drag_step_moves_on_its_direct_frame() {
-    let mut laid = lay_out_animated(SizedBox::new(0.0, 0.0), loose(200.0), Vsync::new());
-    let x = laid
-        .with_build_owner_mut(|owner| owner.signal_graph().clone())
-        .signal(0.0);
-    laid.pump_widget(Follower { x });
-    let mut run = MotionRun::new(&mut laid);
+    let mut t = loosely_mounted(SizedBox::new(0.0, 0.0));
+    let x = t.platform().signals().signal(0.0);
+    show(&mut t, Follower { x });
+    let mut run = MotionRun::new(&mut t);
     run.frame(FRAME);
-    run.act(|laid| laid.dispatch_pointer_down(10.0, 50.0));
+    run.act(|t| send(t, make_down_event(at(10.0), PointerKind::Mouse)));
     run.frame(FRAME);
-    run.direct(|laid| laid.dispatch_pointer_move(60.0, 50.0));
+    run.direct(|t| send(t, make_move_event(at(60.0), PointerKind::Mouse)));
     run.frame(FRAME);
-    run.direct(|laid| laid.dispatch_pointer_move(110.0, 50.0));
+    run.direct(|t| send(t, make_move_event(at(110.0), PointerKind::Mouse)));
     run.frame(FRAME);
-    run.act(|laid| laid.dispatch_pointer_up(110.0, 50.0));
+    run.act(|t| send(t, make_up_event(at(110.0), PointerKind::Mouse)));
     run.play(RUN, FRAME);
     let recording = run.finish();
     let moved = recording.frames().iter().position(|frame| {
@@ -957,14 +891,14 @@ fn a_finding_names_the_node_where_it_was() {
             vec![first, second]
         })
     };
-    let mut laid = lay_out_animated(tree(1.0, false), loose(200.0), Vsync::new());
-    let mut run = MotionRun::new(&mut laid);
+    let mut t = loosely_mounted(tree(1.0, false));
+    let mut run = MotionRun::new(&mut t);
     run.frame(FRAME);
-    run.act(|laid| laid.pump_widget(tree(0.6, false)));
+    run.act(|t| show(t, tree(0.6, false)));
     run.frame(FRAME);
-    run.act(|laid| laid.pump_widget(tree(1.0, false)));
+    run.act(|t| show(t, tree(1.0, false)));
     run.play(Duration::from_millis(100), FRAME);
-    run.direct(|laid| laid.pump_widget(tree(1.0, true)));
+    run.direct(|t| show(t, tree(1.0, true)));
     run.play(Duration::from_secs(1), FRAME);
     let found = check(&run.finish(), &MotionConfig::default());
     let flicker = found

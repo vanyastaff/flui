@@ -1647,4 +1647,35 @@ mod tests {
             .join()
             .expect("headless host completes within 2 MiB stack");
     }
+
+    /// A callback of the scheduler's unscoped lane, which a dropped frame still runs, panics in the
+    /// pump of that frame: the frame's failure is the one raised, and the next pump is healthy.
+    #[test]
+    fn a_contained_failure_is_raised_over_a_later_unscoped_callbacks() {
+        let mut host = HeadlessHost::new(HeadlessWindow::new(40, 24));
+        host.attach(&flui_widgets::SizedBox::new(40.0, 24.0))
+            .expect("a fresh host has no root");
+        let fails = Rc::new(Cell::new(true));
+        host.fail_frames_while(host.primary_window(), Rc::clone(&fails));
+        let calls = Rc::new(Cell::new(0));
+        let called = Rc::clone(&calls);
+        host.ui_runtime()
+            .scheduler()
+            .add_post_frame_callback(Box::new(move |_timing| {
+                called.set(called.get() + 1);
+                panic!("the callback failed");
+            }));
+
+        let raised = flui_foundation::panic::catch(|| host.pump(Duration::ZERO))
+            .expect_err("the frame failed");
+        let text = raised.text().unwrap_or_default();
+        assert!(text.contains("frame segment panicked in Scene"), "{text}");
+        assert!(!text.contains("the callback failed"), "{text}");
+        assert_eq!(calls.get(), 1, "the callback ran in the failed frame");
+
+        fails.set(false);
+        let _repaired = host.pump_next_frame();
+        assert_eq!(host.sink().submits(), 1);
+        assert_eq!(calls.get(), 1);
+    }
 }

@@ -1,8 +1,8 @@
-//! The crate's test support: [`SignalProbe`] of [`flui_testing::widgets`], and
+//! The crate's test support: [`SignalProbe`] of [`flui_testing::fixture`], and
 //! [`KeyedSubtree`] with the two ticker modes a test moves a subtree between, each with its
 //! own frame registry.
 
-pub use flui_testing::widgets::SignalProbe;
+pub use flui_testing::fixture::SignalProbe;
 
 /// `child` under a `GlobalKey`: a rebuild that moves it to another parent keeps its elements and
 /// their state, as an application reparents a subtree, and the states below it hear the

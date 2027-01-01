@@ -5,7 +5,7 @@
     unused_imports,
     reason = "each integration-test binary includes this module and uses a different subset of it"
 )]
-pub use flui_testing::widgets::{ProbeSignals, SignalProbe, loose, offset, size, tight};
+pub use flui_testing::fixture::{ProbeSignals, SignalProbe};
 
 #[allow(
     dead_code,

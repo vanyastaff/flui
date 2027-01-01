@@ -12,7 +12,7 @@ A child receives its parent's frame timestamp and motion policy. Two parents
 can apply conflicting reduced-motion and mute policies to the same controllers.
 Attaching the same child twice under one parent also samples its controllers
 twice per frame. Production callers already form a tree: `TickerMode` mirrors
-widget ancestry, and the widget harness adopts a registry under its runtime root.
+widget ancestry, and a test attaches a registry under its window's.
 
 ## Decision
 
@@ -56,11 +56,6 @@ per ancestor; re-anchoring visits resident controllers only when authority chang
 Refused admission uses its detached scope: finite motion follows missing-clock
 settlement instead of waiting indefinitely. Diagnostics run outside borrows.
 
-The widget harness treats re-adopting its current registry as a no-op.
-`LaidOut::adopt_vsync` returns a refusal while retaining its current driver.
-Initial `lay_out_animated` setup asserts an admissible registry, as other harness
-setup assertions do; expected refusals use the fallible replacement operation.
-
 ## Alternatives
 
 - A shared graph requiring equal clock identity and policy would introduce
@@ -85,9 +80,10 @@ in-flight ancestor, mute an ancestor, and verify progress under the live driver.
 first-failure custody and independent presentation progress. Private terminal
 capacity rows continue pinning permanent exhaustion.
 
-`widget_registry_adoption_preserves_its_driver_on_refusal` checks same-registry
-adoption, foreign and closed refusal, retained-driver progress and later successful
-replacement. `a_detached_ticker_mode_lands_an_implicit_run` and
+`second_parent_cannot_apply_its_motion_policy_to_an_existing_owner` and
+`cycles_are_refused_without_changing_the_tree` check foreign and closed refusal with
+the resident run still driven, and `a_surviving_child_can_move_after_parent_release` a later
+attachment. `a_detached_ticker_mode_lands_an_implicit_run` and
 `reparenting_across_ticker_mode_moves_the_registration` cover absent/refused ambient
 clocks and moving mounted owners between real ticker modes.
 

@@ -8,8 +8,7 @@
 //! nodes before exposing them to assistive technology. For the filtered agent
 //! projection, use the development agent's read protocol.
 //!
-//! Reach it through [`LaidOut::a11y_tree`](crate::widgets::LaidOut::a11y_tree)
-//! after [`LaidOut::enable_semantics`](crate::widgets::LaidOut::enable_semantics),
+//! Reach it through [`TestPlatform::accessibility_tree`](crate::scenario::TestPlatform::accessibility_tree)
 //! or [`HeadlessHost::published_a11y_tree`](crate::host::HeadlessHost::published_a11y_tree)
 //! — the semantics phase is a no-op until something asks for it, exactly as in
 //! production.
@@ -608,11 +607,9 @@ pub enum InvokeActionError {
 /// adapter would.
 ///
 /// Crate-private: a widget's action handlers are owner-local and run only
-/// inside its UI runtime, so the public entry points are
-/// [`TestPlatform::accessibility_action`](crate::scenario::TestPlatform::accessibility_action),
-/// [`LaidOut::invoke_semantics_action`](crate::widgets::LaidOut::invoke_semantics_action)
-/// and [`Harness::invoke_semantics_action`](crate::widgets::harness::Harness::invoke_semantics_action),
-/// which enter the UI runtime around this.
+/// inside its UI runtime, so the public entry point is
+/// [`TestPlatform::accessibility_action`](crate::scenario::TestPlatform::accessibility_action), which
+/// enters the UI runtime around this.
 ///
 /// The write half of this module: [`A11yTree::nodes`] and
 /// [`A11yNode::supports_action`] say what the tree *advertises*, and this says
