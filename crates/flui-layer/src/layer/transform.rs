@@ -267,7 +267,7 @@ impl TransformLayer {
         match &self.track {
             None => (base, self.motion()),
             Some(track) => (
-                track.matrix_at(at) * base,
+                track.over(base, at),
                 Motion::when(!track.is_on_grid() && !track.is_settled(at)),
             ),
         }

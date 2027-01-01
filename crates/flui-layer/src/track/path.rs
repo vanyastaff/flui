@@ -34,6 +34,8 @@ pub struct PathTrack {
     step: NonZeroU64,
     /// At least one. Shared: the layers of one frame that follow the path hold the same samples.
     samples: Arc<[TrackSample]>,
+    /// What [`Self::extent`] answers: a frame asks it for each layer that follows the path.
+    extent: (f64, f64),
 }
 
 impl PathTrack {
@@ -57,7 +59,10 @@ impl PathTrack {
         let last = samples.last().ok_or(TrackError::Duration)?.value;
         let moving =
             (samples.iter().rposition(|sample| sample.value != last)).map_or(0, |at| at + 1);
-        let samples = Arc::from(&samples[..=moving]);
+        let samples = &samples[..=moving];
+        let extent = samples.iter().fold((0.0, 0.0), |(least, most), sample| {
+            (sample.value.min(least), sample.value.max(most))
+        });
         let step = u64::try_from(step.as_nanos())
             .ok()
             .and_then(NonZeroU64::new)
@@ -65,7 +70,8 @@ impl PathTrack {
         let path = Self {
             start,
             step,
-            samples,
+            samples: Arc::from(samples),
+            extent,
         };
         if path.settles_at() == TrackTime::REST {
             return Err(TrackError::NeverRests);
@@ -143,10 +149,8 @@ impl PathTrack {
 
     /// The least and the greatest the value is at, as far from where it stands now.
     #[must_use]
-    pub fn extent(&self) -> (f64, f64) {
-        (self.samples.iter()).fold((0.0, 0.0), |(least, most), sample| {
-            (sample.value.min(least), sample.value.max(most))
-        })
+    pub const fn extent(&self) -> (f64, f64) {
+        self.extent
     }
 }
 
@@ -205,6 +209,25 @@ mod tests {
         assert_eq!(path.gone_at(TrackTime::ZERO), 0.0);
         assert_eq!(path.gone_at(TrackTime::REST), 0.0);
         assert_eq!(path.gone_at(path.settles_at()), 5.0);
+    }
+
+    #[test]
+    fn keeps_the_speed_of_the_run_it_samples() {
+        let samples = (0..16_u32).map(|at| coast((STEP * at).as_secs_f64()));
+        let path = path(samples.collect::<Vec<_>>());
+        let speed =
+            |millis| path.velocity_at(path.start().saturating_add(Duration::from_millis(millis)));
+        for millis in [0, 7, 100, 239] {
+            let run = coast(Duration::from_millis(millis).as_secs_f64()).velocity;
+            assert!(
+                (speed(millis) - run).abs() < 1.0,
+                "{} for {run} at {millis} ms",
+                speed(millis)
+            );
+        }
+        assert_eq!(speed(900), speed(240), "the run may go on");
+        assert_eq!(path.velocity_at(TrackTime::ZERO), 0.0);
+        assert_eq!(path.velocity_at(TrackTime::REST), 0.0);
     }
 
     #[test]

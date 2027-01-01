@@ -195,6 +195,24 @@ impl TransformTrack {
         }
     }
 
+    /// The matrix at `at` of a layer whose own is `base`. A scroll moves several layers of a frame, so
+    /// its place is added and not multiplied in.
+    pub(crate) fn over(&self, base: Matrix4, at: TrackTime) -> Matrix4 {
+        match &self.0 {
+            Moves::Scroll(_) if at == TrackTime::REST => base,
+            Moves::Scroll(scrolls) => {
+                let by = scrolls.moved_at(at);
+                let mut there = base;
+                for [x, y, _, w] in there.m.as_chunks_mut::<4>().0 {
+                    *x += by.dx * *w;
+                    *y += by.dy * *w;
+                }
+                there
+            }
+            _ => self.matrix_at(at) * base,
+        }
+    }
+
     /// The first time from which its matrix stays as it is: the resting one, or where a scroll leads.
     #[must_use]
     pub fn settles_at(&self) -> TrackTime {

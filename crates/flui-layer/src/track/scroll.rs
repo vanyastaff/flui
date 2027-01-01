@@ -245,6 +245,25 @@ mod tests {
         assert_eq!(past.moved_at(past.path().settles_at()), 0.0);
     }
 
+    /// Red-check: count the place from the offset, and content that only snapped strays.
+    /// ```diff
+    /// src/track/scroll.rs
+    /// -            && self.moved_at(at) != 0.0
+    /// +            && self.path.gone_at(at) != 0.0
+    /// ```
+    #[test]
+    fn strays_once_it_is_elsewhere_two_frames_later() {
+        let at = |millis: u64| TrackTime::from_nanos(millis * 1_000_000);
+        let goes = track(100.0, 200.0, ScrollRange::UNKNOWN, (0.0, 1000.0));
+        assert!(!goes.strays_at(at(33)), "a tree in time");
+        assert!(goes.strays_at(at(34)));
+        assert!(!goes.strays_at(TrackTime::REST));
+        let stands = track(100.0, 100.4, ScrollRange::UNKNOWN, (0.0, 1000.0));
+        assert!(!stands.strays_at(at(100)), "the same pixel");
+        let held = track(100.0, 200.0, ScrollRange::UNKNOWN, (0.0, 100.0));
+        assert!(!held.strays_at(at(100)), "no row past the edge");
+    }
+
     #[test]
     fn what_stays_goes_with_the_content_past_its_ends() {
         let held = StaysWithin::new(-30.0, 50.0);
