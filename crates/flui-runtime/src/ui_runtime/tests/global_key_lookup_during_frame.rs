@@ -101,7 +101,7 @@ pub(crate) fn state_read_across_presentations_during_a_segment_resolves() {
 
         // The second presentation holds the key and builds it first.
         ui_runtime
-            .attach_root_widget_to_for_test(
+            .attach_root_widget_to(
                 holder_id,
                 &Toggle {
                     key: key.clone(),

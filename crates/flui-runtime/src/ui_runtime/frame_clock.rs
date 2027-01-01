@@ -1102,31 +1102,6 @@ impl UiRuntime {
     }
 }
 
-#[cfg(test)]
-impl UiRuntime {
-    /// Bring every presentation's dropped-frame retry deadline to now, as a
-    /// host woken at that deadline finds it, for tests on a platform clock
-    /// that cannot be advanced. Returns whether any presentation was waiting.
-    pub(crate) fn wait_out_failure_retry_for_test(&self) -> bool {
-        let mut waited = false;
-        for presentation in self.presentations.iter() {
-            if presentation.failure_retry_at().is_some() {
-                presentation.arm_failure_retry(presentation.clock().now());
-                waited = true;
-            }
-        }
-        waited
-    }
-
-    /// Read and clear presentation `id`'s redraw bit, for tests of addressed
-    /// redraw routing; `None` when this UI runtime does not host `id`.
-    pub(crate) fn take_redraw_pending_for_test(&self, id: PresentationId) -> Option<bool> {
-        self.presentations
-            .get(id)
-            .map(PresentationState::take_redraw_pending)
-    }
-}
-
 /// The earlier of the instant `kept` and `at`, in `kept`.
 fn keep_earlier(kept: &mut Option<web_time::Instant>, at: web_time::Instant) {
     *kept = Some(kept.map_or(at, |known| known.min(at)));

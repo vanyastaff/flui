@@ -21,20 +21,6 @@ use crate::HostInputExt as _;
 use flui_runtime::pump::SampledClock;
 use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
 
-struct Sink;
-impl flui_runtime::sink::FrameSink for Sink {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (160, 80)
-    }
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        _: flui_layer::ScenePublication,
-    ) -> flui_runtime::sink::SubmitVerdict {
-        flui_runtime::sink::SubmitVerdict::Presented
-    }
-}
-
 /// Every demand edge `host` was told.
 fn edges(host: &ScriptedHost) -> Vec<(PresentationAddress, FrameRateDemand)> {
     let calls = host.calls();
@@ -103,7 +89,11 @@ impl Rig {
             host: {
                 let clock = clock.clone();
                 host.on_frame(move |_, _, runtime| {
-                    let _ = runtime.pump(&mut SampledClock(clock.now()), &mut Sink);
+                    let _ = runtime.pump(
+                        &mut SampledClock(clock.now()),
+                        &mut flui_runtime::testing::ScriptedSink::always_presents()
+                            .with_size(160, 80),
+                    );
                 })
             },
             clock,

@@ -1011,9 +1011,7 @@ impl HeadlessHost {
         self.open
             .iter()
             .filter_map(|window| {
-                let pipeline = ui_runtime
-                    .presentation_widgets_for_test(window.id)
-                    .pipeline_owner()?;
+                let pipeline = ui_runtime.probe().widgets(window.id).pipeline_owner()?;
                 let findings = crate::take_semantics_findings(&pipeline);
                 (!findings.is_empty()).then_some((window.id, findings))
             })
@@ -1049,7 +1047,7 @@ impl HeadlessHost {
     ///
     /// Once the host's last window closed, which retired its UI runtime.
     pub fn fail_frames_while(&self, window: HeadlessWindowId, fails: Rc<std::cell::Cell<bool>>) {
-        self.ui_runtime().fail_scene_for_test(window.0, fails);
+        self.ui_runtime().probe().fail_scene(window.0, fails);
     }
 
     /// Has the next patch of `window`'s scene leave the nodes it publishes over stale: the
@@ -1057,7 +1055,7 @@ impl HeadlessHost {
     /// object can plant, since the scene takes what the tree painted.
     #[cfg(test)]
     pub(crate) fn plant_stale_scene(&self, window: HeadlessWindowId) {
-        self.ui_runtime().plant_stale_scene_for_test(window.0);
+        self.ui_runtime().probe().plant_stale_scene(window.0);
     }
 
     /// The hosted UI runtime.

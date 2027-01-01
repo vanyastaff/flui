@@ -195,7 +195,7 @@ fn frame_failing_twice(later: LaterFailure) -> String {
     let failure = outcome.expect_err("the frame fails");
     // The next frame, with the OS healthy again, is not poisoned by either failure. A scene
     // lost in the sink is owed again; one the sink answered before the subscriber failed is not.
-    ui_runtime.wait_out_failure_retry_for_test();
+    ui_runtime.probe().wait_out_failure_retry();
     let next = flui_foundation::panic::catch(|| {
         ui_runtime.enter(|ui_runtime| ui_runtime.render_frame(&mut backend))
     })

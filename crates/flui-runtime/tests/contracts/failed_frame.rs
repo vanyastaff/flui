@@ -6,55 +6,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use flui_foundation::{ManualClock, MonotonicClock};
-use flui_runtime::sink::{FrameSink, SubmitVerdict};
+use flui_runtime::sink::SubmitVerdict;
+use flui_runtime::testing::ScriptedSink;
 use flui_runtime::ui_runtime::UiRuntime;
-
-/// A sink that answers `verdict` to the next `remaining` frames, then presents.
-struct Failing {
-    verdict: SubmitVerdict,
-    remaining: usize,
-    submits: usize,
-    /// Set when a frame fails, so the platform wake that follows panics.
-    panic_the_next_wake: Option<Arc<AtomicBool>>,
-}
-
-impl Failing {
-    fn new(verdict: SubmitVerdict, remaining: usize) -> Self {
-        Self {
-            verdict,
-            remaining,
-            submits: 0,
-            panic_the_next_wake: None,
-        }
-    }
-}
-
-impl FrameSink for Failing {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (400, 400)
-    }
-
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        _: flui_layer::ScenePublication,
-    ) -> SubmitVerdict {
-        self.submits += 1;
-        if self.remaining > 0 {
-            self.remaining -= 1;
-            if let Some(panics) = &self.panic_the_next_wake {
-                panics.store(true, Ordering::SeqCst);
-            }
-            self.verdict
-        } else {
-            SubmitVerdict::Presented
-        }
-    }
-}
 
 /// One host turn at the clock's reading: the frame timestamp the runtime samples is the instant
 /// the test has moved the clock to.
-fn host_turn(runtime: &mut UiRuntime, sink: &mut Failing, clock: &ManualClock) -> bool {
+fn host_turn(runtime: &mut UiRuntime, sink: &mut ScriptedSink, clock: &ManualClock) -> bool {
     runtime.pump(&mut clock.clone(), sink).presented()
 }
 
@@ -67,14 +25,14 @@ const MOST_WAKES_BEFORE_THE_DEADLINE: usize = 16;
 /// how long the wait was from the clock's reading on entry, when the frame failed.
 fn wait_out_the_backoff(
     runtime: &mut UiRuntime,
-    sink: &mut Failing,
+    sink: &mut ScriptedSink,
     clock: &ManualClock,
 ) -> std::time::Duration {
     let failed_at = clock.now();
     let deadline = runtime
         .failure_retry_deadline()
         .expect("a failed frame waits out the dropped-frame backoff");
-    let submits = sink.submits;
+    let submits = sink.submit_calls;
     let mut reached_the_deadline = false;
     for _ in 0..MOST_WAKES_BEFORE_THE_DEADLINE {
         let wake = runtime
@@ -88,7 +46,7 @@ fn wait_out_the_backoff(
         }
         assert!(!host_turn(runtime, sink, clock));
         assert_eq!(
-            sink.submits, submits,
+            sink.submit_calls, submits,
             "no frame is submitted before the backoff runs out"
         );
     }
@@ -107,19 +65,19 @@ fn a_failed_frame_is_painted_again_after_a_backoff_that_grows() {
     runtime
         .attach_root_widget(&flui_widgets::Text::new("refused"))
         .expect("mount text");
-    let mut sink = Failing::new(SubmitVerdict::Failed, 3);
+    let mut sink = ScriptedSink::answering([SubmitVerdict::Failed; 3]).with_size(400, 400);
     assert!(
         !host_turn(&mut runtime, &mut sink, &clock),
         "the first frame fails"
     );
-    assert_eq!(sink.submits, 1);
+    assert_eq!(sink.submit_calls, 1);
     assert!(
         !runtime.has_pending_work(),
         "the repaint waits for the deadline"
     );
     assert!(!host_turn(&mut runtime, &mut sink, &clock));
     assert_eq!(
-        sink.submits, 1,
+        sink.submit_calls, 1,
         "no frame is submitted before the backoff runs out"
     );
 
@@ -128,7 +86,7 @@ fn a_failed_frame_is_painted_again_after_a_backoff_that_grows() {
         waits.push(wait_out_the_backoff(&mut runtime, &mut sink, &clock));
         let presented = host_turn(&mut runtime, &mut sink, &clock);
         assert_eq!(
-            sink.submits, attempt,
+            sink.submit_calls, attempt,
             "the retried frame paints and submits the tree"
         );
         assert_eq!(
@@ -147,7 +105,10 @@ fn a_failed_frame_is_painted_again_after_a_backoff_that_grows() {
         "a presented frame ends the wait"
     );
     assert!(!host_turn(&mut runtime, &mut sink, &clock));
-    assert_eq!(sink.submits, 4, "a presented tree is not painted again");
+    assert_eq!(
+        sink.submit_calls, 4,
+        "a presented tree is not painted again"
+    );
 }
 
 /// Mounts a runtime whose platform wake panics while `panics` is set.
@@ -181,8 +142,15 @@ fn a_dropped_frame_whose_wake_panics_still_waits_out_the_backoff() {
         let panics = Arc::new(AtomicBool::new(false));
         let clock = ManualClock::new();
         let mut runtime = runtime_whose_wake_panics(&panics, &clock);
-        let mut sink = Failing::new(verdict, 1);
-        sink.panic_the_next_wake = Some(Arc::clone(&panics));
+        let panic_the_next_wake = Arc::clone(&panics);
+        let mut sink = ScriptedSink::new(move |frame, _| {
+            if frame > 0 {
+                return SubmitVerdict::Presented;
+            }
+            panic_the_next_wake.store(true, Ordering::SeqCst);
+            verdict
+        })
+        .with_size(400, 400);
         let (turn, log) = flui_testing::log_capture::capture(|| {
             flui_foundation::panic::catch(|| host_turn(&mut runtime, &mut sink, &clock))
         });
@@ -191,7 +159,7 @@ fn a_dropped_frame_whose_wake_panics_still_waits_out_the_backoff() {
             turn.is_err(),
             "{verdict:?}: the wake's panic reaches the host"
         );
-        assert_eq!(sink.submits, 1, "{verdict:?}");
+        assert_eq!(sink.submit_calls, 1, "{verdict:?}");
         assert!(
             runtime.failure_retry_deadline().is_some(),
             "{verdict:?}: the frame waits out the dropped-frame backoff"
@@ -209,7 +177,7 @@ fn a_dropped_frame_whose_wake_panics_still_waits_out_the_backoff() {
             host_turn(&mut runtime, &mut sink, &clock),
             "{verdict:?}: the retried frame presents after the aborted one"
         );
-        assert_eq!(sink.submits, 2, "{verdict:?}");
+        assert_eq!(sink.submit_calls, 2, "{verdict:?}");
     }
 }
 
@@ -224,7 +192,8 @@ fn a_refused_frame_waits_for_its_windows_next_change() {
     runtime
         .attach_root_widget(&flui_widgets::Text::new("refused"))
         .expect("mount text");
-    let mut sink = Failing::new(SubmitVerdict::Refused, 1);
+    let mut sink =
+        ScriptedSink::fails_once_then_presents(SubmitVerdict::Refused).with_size(400, 400);
     assert!(
         !host_turn(&mut runtime, &mut sink, &clock),
         "the frame is refused"
@@ -232,7 +201,10 @@ fn a_refused_frame_waits_for_its_windows_next_change() {
     assert_eq!(runtime.failure_retry_deadline(), None, "no retry is armed");
     assert!(!runtime.has_pending_work(), "no frame is asked for");
     assert!(!host_turn(&mut runtime, &mut sink, &clock));
-    assert_eq!(sink.submits, 1, "the refused frame is not painted again");
+    assert_eq!(
+        sink.submit_calls, 1,
+        "the refused frame is not painted again"
+    );
 
     // The window changes: its host asks for the frame again, as a new surface does.
     runtime.mark_primary_needs_full_repaint();
@@ -240,7 +212,7 @@ fn a_refused_frame_waits_for_its_windows_next_change() {
         host_turn(&mut runtime, &mut sink, &clock),
         "the window's next change presents"
     );
-    assert_eq!(sink.submits, 2);
+    assert_eq!(sink.submit_calls, 2);
 }
 
 /// A surface that withholds frames past the withheld-retry budget is tried again after the
@@ -264,7 +236,7 @@ fn a_withdrawn_surface_is_retried_after_the_backoff_and_then_takes_the_held_pres
                 .child(flui_widgets::SizedBox::new(400.0, 400.0)),
         )
         .expect("mount the press's handler");
-    let mut sink = Failing::new(SubmitVerdict::NotShown, usize::MAX);
+    let mut sink = ScriptedSink::always(SubmitVerdict::NotShown).with_size(400, 400);
 
     // The budget's attempts follow each other, one per host turn, until the wait is armed.
     let mut turns = 0;
@@ -276,7 +248,7 @@ fn a_withdrawn_surface_is_retried_after_the_backoff_and_then_takes_the_held_pres
             "the surface withholds"
         );
         assert_eq!(
-            sink.submits, turns,
+            sink.submit_calls, turns,
             "each withheld attempt is tried at once"
         );
     }
@@ -289,7 +261,7 @@ fn a_withdrawn_surface_is_retried_after_the_backoff_and_then_takes_the_held_pres
     // backoff, and the surface still withholds.
     assert!(!host_turn(&mut runtime, &mut sink, &clock));
     assert_eq!(
-        sink.submits, turns,
+        sink.submit_calls, turns,
         "no frame is submitted before the backoff runs out"
     );
     let first_wait = wait_out_the_backoff(&mut runtime, &mut sink, &clock);
@@ -298,7 +270,7 @@ fn a_withdrawn_surface_is_retried_after_the_backoff_and_then_takes_the_held_pres
         "the budget's end arms a wait"
     );
     assert!(!host_turn(&mut runtime, &mut sink, &clock));
-    assert_eq!(sink.submits, turns + 1, "the attempt after the wait");
+    assert_eq!(sink.submit_calls, turns + 1, "the attempt after the wait");
     let second_deadline = runtime
         .failure_retry_deadline()
         .expect("the next attempt waits out the backoff too");
@@ -321,7 +293,7 @@ fn a_withdrawn_surface_is_retried_after_the_backoff_and_then_takes_the_held_pres
         ),
     );
     assert_eq!(downs.get(), 0, "the press waits for a shown tree");
-    sink.remaining = 0;
+    sink.answer_from_now(SubmitVerdict::Presented);
     assert!(
         host_turn(&mut runtime, &mut sink, &clock),
         "the returned surface shows the tree"
@@ -387,12 +359,13 @@ fn completion_demand_waits_out_failure_backoff_without_spinning() {
     let completed = Rc::new(Cell::new(0usize));
     let ran = Rc::clone(&completed);
 
-    let mut sink = Failing::new(SubmitVerdict::Failed, 1);
+    let mut sink =
+        ScriptedSink::fails_once_then_presents(SubmitVerdict::Failed).with_size(400, 400);
     assert!(
         !host_turn(&mut runtime, &mut sink, &clock),
         "the first frame fails"
     );
-    assert_eq!(sink.submits, 1);
+    assert_eq!(sink.submit_calls, 1);
     assert!(
         runtime.failure_retry_deadline().is_some(),
         "backoff is armed"
@@ -424,7 +397,7 @@ fn completion_demand_waits_out_failure_backoff_without_spinning() {
     // re-schedule `is_frame_scheduled` or poke the platform wake in a spin loop.
     wakes.store(0, Ordering::SeqCst);
     assert!(!host_turn(&mut runtime, &mut sink, &clock));
-    assert_eq!(sink.submits, 1, "no frame submitted during backoff");
+    assert_eq!(sink.submit_calls, 1, "no frame submitted during backoff");
     let scheduled_during_backoff = runtime.enter(|rt| rt.scheduler().is_frame_scheduled());
     assert!(
         !scheduled_during_backoff,
@@ -443,7 +416,7 @@ fn completion_demand_waits_out_failure_backoff_without_spinning() {
         host_turn(&mut runtime, &mut sink, &clock),
         "the retry presents once the backoff expires"
     );
-    assert_eq!(sink.submits, 2);
+    assert_eq!(sink.submit_calls, 2);
     assert_eq!(
         completed.get(),
         1,
@@ -473,7 +446,8 @@ fn a_frame_to_try_again_is_asked_for_once_while_none_comes() {
     runtime
         .attach_root_widget(&flui_widgets::Text::new("refused"))
         .expect("mount text");
-    let mut sink = Failing::new(SubmitVerdict::Failed, 1);
+    let mut sink =
+        ScriptedSink::fails_once_then_presents(SubmitVerdict::Failed).with_size(400, 400);
     assert!(!host_turn(&mut runtime, &mut sink, &clock));
     let retry = runtime
         .failure_retry_deadline()

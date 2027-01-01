@@ -199,7 +199,7 @@ fn an_escaped_segment_panic_is_contained_to_its_own_presentation_and_the_sibling
         .attach_root_widget(&SizedBox::new(10.0, 10.0))
         .expect("A attaches");
     ui_runtime
-        .attach_root_widget_to_for_test(b_id, &SizedBox::new(20.0, 20.0))
+        .attach_root_widget_to(b_id, &SizedBox::new(20.0, 20.0))
         .expect("B attaches");
 
     let mut backend = ScriptedSink::always_presents();
@@ -346,7 +346,7 @@ fn an_escaped_segment_panic_is_contained_to_its_own_presentation_and_the_sibling
             }
         });
     });
-    assert!(ui_runtime.wait_out_failure_retry_for_test());
+    assert!(ui_runtime.probe().wait_out_failure_retry());
     ui_runtime.request_redraw();
     let presented = with_quiet_panics(|| {
         flui_foundation::panic::catch(|| ui_runtime.render_frame(&mut backend))
@@ -387,7 +387,7 @@ pub(crate) fn consecutive_failures_count_up_and_reset_on_a_presented_frame() {
 
     let pump = |ui_runtime: &UiRuntime, backend: &mut ScriptedSink| {
         // Each pump is the one the host makes when the retry deadline comes.
-        ui_runtime.wait_out_failure_retry_for_test();
+        ui_runtime.probe().wait_out_failure_retry();
         ui_runtime.request_redraw();
         ui_runtime.mark_rendered();
         with_quiet_panics(|| flui_foundation::panic::catch(|| ui_runtime.render_frame(backend)))
@@ -464,7 +464,7 @@ pub(crate) fn a_panicking_handler_during_a_pipeline_report_is_delivered_once_not
         });
         panic!("FrameFailureHandler — intentional embedder-bug test panic");
     })));
-    ui_runtime.pipeline_for_test().with_mut(|owner| {
+    ui_runtime.probe().pipeline().with_mut(|owner| {
         let root_id = owner.insert(Box::new(PanicOnLayoutForReportBox)
             as Box<
                 dyn flui_rendering::traits::RenderObject<flui_rendering::protocol::BoxProtocol>,
@@ -570,7 +570,7 @@ pub(crate) fn run_opaque_frame_child(kind: &str) {
         "one authoritative report"
     );
     assert!(
-        ui_runtime.wait_out_failure_retry_for_test(),
+        ui_runtime.probe().wait_out_failure_retry(),
         "the failure armed its retry"
     );
     assert!(
@@ -635,7 +635,7 @@ fn a_contained_callback_panic_reports_once() {
             consecutive: 0,
             kind: SeenKind::CallbackPanic {
                 message: crate::frame_failure::panic_text(
-                    ui_runtime.frame_failure_detail_for_test(),
+                    ui_runtime.frame_failure_detail.get(),
                     &*payload,
                 ),
                 internal_invariant: false,
@@ -884,7 +884,7 @@ fn hover_after_a_partial_refresh(exit_panics: bool) {
     let id = ui_runtime.presentation_id();
     ui_runtime
         .enter(|ui_runtime| {
-            ui_runtime.attach_root_widget_to_for_test(
+            ui_runtime.attach_root_widget_to(
                 id,
                 &Probed {
                     probes: Rc::clone(&probes),

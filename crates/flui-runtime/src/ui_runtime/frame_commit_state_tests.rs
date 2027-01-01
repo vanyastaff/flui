@@ -142,7 +142,7 @@ pub(crate) fn every_presentation_takes_the_next_epoch_of_its_runtime() {
     assert!(ui_runtime.render_frame(&mut backend));
     let secondary = ui_runtime.install_second_presentation_for_test();
     ui_runtime
-        .attach_root_widget_to_for_test(secondary, &SizedBox::new(10.0, 10.0))
+        .attach_root_widget_to(secondary, &SizedBox::new(10.0, 10.0))
         .expect("secondary root");
     assert!(ui_runtime.render_frame(&mut backend));
     let secondary = ui_runtime
@@ -805,7 +805,7 @@ pub(crate) fn a_surface_that_keeps_withholding_frames_is_reported_once() {
         );
         let _ = ui_runtime.render_frame(&mut withheld);
         for _ in 0..3 {
-            assert!(ui_runtime.wait_out_failure_retry_for_test());
+            assert!(ui_runtime.probe().wait_out_failure_retry());
             let _ = ui_runtime.render_frame(&mut withheld);
         }
     });
@@ -1250,7 +1250,7 @@ fn held_input_behind_a_failed_frame_asks_for_the_frame_that_shows_the_tree() {
         failure_retry_armed(&ui_runtime),
         "the older frame's commit leaves the retry standing"
     );
-    assert!(ui_runtime.wait_out_failure_retry_for_test());
+    assert!(ui_runtime.probe().wait_out_failure_retry());
     assert!(ui_runtime.render_frame(&mut ScriptedSink::always_presents()));
     assert_eq!(
         held_pointer_count(&ui_runtime),
@@ -1536,7 +1536,7 @@ fn a_failed_frame_takes_the_inputs_stamped_since_the_queued_frame() {
     assert!(!ui_runtime.render_frame(&mut sink));
     assert_eq!(settle(&mut ui_runtime, sink.epochs[0]), Settled::Applied);
     // The failed frame waits out its backoff before the tree is painted again.
-    assert!(ui_runtime.wait_out_failure_retry_for_test());
+    assert!(ui_runtime.probe().wait_out_failure_retry());
     assert!(ui_runtime.render_frame(&mut ScriptedSink::always_presents()));
 
     let frames = ui_runtime
@@ -1745,7 +1745,7 @@ fn a_window_shown_again_rides_out_its_next_withdrawal_at_the_display_rate() {
     ui_runtime.set_presentation_hidden(id, false);
     assert_eq!(wait(), armed, "the wait and the dropped-frame streak stand");
 
-    assert!(ui_runtime.wait_out_failure_retry_for_test());
+    assert!(ui_runtime.probe().wait_out_failure_retry());
     let waited = wait();
     let submits = withheld.submit_calls;
     assert!(!ui_runtime.render_frame(&mut withheld));

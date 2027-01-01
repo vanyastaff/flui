@@ -65,21 +65,6 @@ impl flui_semantics::platform::PlatformAccessibility for Bridge {
     }
 }
 
-struct Sink;
-
-impl flui_runtime::sink::FrameSink for Sink {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (40, 40)
-    }
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        _: flui_layer::ScenePublication,
-    ) -> flui_runtime::sink::SubmitVerdict {
-        flui_runtime::sink::SubmitVerdict::Presented
-    }
-}
-
 /// An announcement from a mounted widget in an idle presentation requests a
 /// frame, and that frame publishes the message as a live region's value
 /// with nothing else redrawn; a message equal to the last one is published
@@ -119,7 +104,7 @@ fn an_idle_presentation_speaks_an_announcement() {
     let pump = |runtime: &mut UiRuntime| {
         let _ = runtime.pump(
             &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
-            &mut Sink,
+            &mut flui_runtime::testing::ScriptedSink::always_presents().with_size(40, 40),
         );
     };
     pump(&mut runtime);
@@ -252,7 +237,7 @@ fn semantics_stop_with_the_last_listener_and_restart_whole() {
     let pump = |runtime: &mut UiRuntime| {
         let _ = runtime.pump(
             &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
-            &mut Sink,
+            &mut flui_runtime::testing::ScriptedSink::always_presents().with_size(40, 40),
         );
     };
     pump(&mut runtime);

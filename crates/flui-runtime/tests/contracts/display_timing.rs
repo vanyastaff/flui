@@ -17,18 +17,17 @@ use flui_runtime::owner::{
 };
 
 use crate::HostInputExt as _;
-use crate::motion_tracks::{Cadences, Slid};
+use crate::motion_tracks::{Slid, small};
 use flui_runtime::presentation::PresentationWindow;
 use flui_runtime::pump::SampledClock;
-use flui_runtime::sink::TracksDrawn;
-use flui_runtime::testing::ScriptedHost;
+use flui_runtime::testing::{ScriptedHost, ScriptedSink};
 use flui_runtime::ui_runtime::{DEFAULT_REFRESH_PERIOD, RuntimeHostServices, UiRuntime};
 
 /// An owner whose frames pump the runtime at the instant the test chose.
 struct Effects {
     frame_at: Cell<Option<web_time::Instant>>,
     /// The cadence of each scene its frames submitted.
-    submitted: RefCell<Cadences>,
+    submitted: RefCell<ScriptedSink>,
 }
 
 impl Effects {
@@ -78,7 +77,7 @@ fn rig_of(runtime: UiRuntime) -> Rig {
     let window = owner.presentation_dispatcher(address).expect("window");
     let effects = Rc::new(Effects {
         frame_at: Cell::new(None),
-        submitted: RefCell::new(Cadences(Vec::new(), TracksDrawn::OnCadence)),
+        submitted: RefCell::new(small()),
     });
     Rig {
         owner,
@@ -310,14 +309,14 @@ fn an_interval_the_host_told_stands_before_the_display_period() {
 #[test]
 fn a_moving_track_is_told_of_another_display() {
     let host = ManualClock::new();
-    let mut before = Cadences(Vec::new(), TracksDrawn::OnCadence);
+    let mut before = small();
     let rig = rig_of(Slid::default().sliding(&host, &mut before));
     let frame = || {
         host.advance(DEFAULT_REFRESH_PERIOD);
         let request = flui_platform::FrameRequest::new(crate::event_at(&host, host.now()));
         rig.frame(request, host.now());
         let mut submitted = rig.effects.submitted.borrow_mut();
-        let stated = submitted.0.drain(..).flatten();
+        let stated = submitted.cadences.drain(..).flatten();
         stated.map(|cadence| cadence.interval()).collect::<Vec<_>>()
     };
     assert_eq!(frame(), []);

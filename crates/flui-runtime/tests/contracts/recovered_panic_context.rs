@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use flui_foundation::{CreationSite, ManualClock, MonotonicClock, TreeContext};
 use flui_runtime::frame_failure::{FrameFailureHandler, FrameFailureKind};
-use flui_runtime::sink::{FrameSink, SubmitVerdict};
 use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
 use flui_view::prelude::*;
 
@@ -60,22 +59,6 @@ impl StatelessView for Outer {
     }
 }
 
-struct DiscardSink;
-
-impl FrameSink for DiscardSink {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (800, 600)
-    }
-
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        _scene: flui_layer::ScenePublication,
-    ) -> SubmitVerdict {
-        SubmitVerdict::Presented
-    }
-}
-
 /// A `build` panic under `Outer > Middle` is reported as a recovered panic whose context runs
 /// from the panicked view up through its parents and names where the view was created.
 ///
@@ -112,7 +95,7 @@ fn a_recovered_panic_report_names_its_ancestors_and_creation_site() {
     clock.advance(Duration::from_millis(16));
     let _ = runtime.pump(
         &mut flui_runtime::pump::SampledClock(clock.now()),
-        &mut DiscardSink,
+        &mut flui_runtime::testing::ScriptedSink::always_presents(),
     );
 
     let contexts = contexts.borrow_mut();
@@ -193,7 +176,7 @@ fn a_handler_factory_gives_each_runtime_its_own_handler() {
             .expect("root");
         let _ = runtime.pump(
             &mut flui_runtime::pump::SampledClock(clock.now()),
-            &mut DiscardSink,
+            &mut flui_runtime::testing::ScriptedSink::always_presents(),
         );
     }
 
@@ -259,7 +242,7 @@ fn a_handler_installed_beside_a_watch_hears_each_report_after_it() {
         .expect("root");
     let _ = runtime.pump(
         &mut flui_runtime::pump::SampledClock(clock.now()),
-        &mut DiscardSink,
+        &mut flui_runtime::testing::ScriptedSink::always_presents(),
     );
 
     assert_eq!(

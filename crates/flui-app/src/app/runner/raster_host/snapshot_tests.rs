@@ -293,7 +293,7 @@ fn an_idle_or_hidden_windows_pending_snapshot_completes_via_owner_turn_without_a
         let ui_runtime = crate::app::ui_runtime::UiRuntime::for_test();
         let addr = PresentationAddress {
             ui_runtime_id: ui_runtime.id(),
-            presentation_id: ui_runtime.active_presentation_for_test(),
+            presentation_id: ui_runtime.presentation_id(),
         };
         let (host, slots, _wakes) = threaded_host_at(addr, None);
         host.set_visibility(addr, SlotVisibility::Hidden);

@@ -984,24 +984,6 @@ mod tests {
         );
     }
 
-    /// Keeps the background of each scene a frame published.
-    struct Backgrounds(std::rc::Rc<std::cell::RefCell<Vec<flui_layer::SceneBackground>>>);
-
-    impl flui_runtime::sink::FrameSink for Backgrounds {
-        fn surface_size(&mut self) -> (u32, u32) {
-            (40, 40)
-        }
-
-        fn submit(
-            &mut self,
-            _epoch: flui_foundation::FrameEpoch,
-            publication: flui_layer::ScenePublication,
-        ) -> flui_runtime::sink::SubmitVerdict {
-            self.0.borrow_mut().push(publication.scene.background());
-            flui_runtime::sink::SubmitVerdict::Presented
-        }
-    }
-
     /// The colour an application configures is the one its window's first
     /// frame clears to, through the window every runner builds.
     ///
@@ -1041,7 +1023,10 @@ mod tests {
                     .expect("mount");
                 let _ = ui_runtime.pump(
                     &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
-                    &mut Backgrounds(std::rc::Rc::clone(&seen)),
+                    &mut flui_runtime::testing::ScriptedSink::new(move |_, publication| {
+                        seen.borrow_mut().push(publication.scene.background());
+                        flui_runtime::sink::SubmitVerdict::Presented
+                    }),
                 );
                 Ok(())
             }))

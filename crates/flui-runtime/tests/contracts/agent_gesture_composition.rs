@@ -485,7 +485,8 @@ fn a_default_fling_is_composed_from_the_range_the_host_reports() {
         );
         // The host delivers its preferences, and the window reads its gesture geometry with them.
         rig.runtime
-            .apply_system_preferences_for_test(SystemPreferences::default());
+            .probe()
+            .apply_system_preferences(SystemPreferences::default());
         rig.frame();
         let mut asked = ask_default(&rig.lease, default);
         let mut answer = None;

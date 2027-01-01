@@ -19,7 +19,7 @@ fn reload_failure(failures: usize, fail_reassemble: bool) {
     }))
     .expect("runtime");
     ui_runtime
-        .attach_root_widget_to_for_test(ui_runtime.presentation_id(), &SizedBox::square(20.0))
+        .attach_root_widget_to(ui_runtime.presentation_id(), &SizedBox::square(20.0))
         .expect("root");
     let window = ui_runtime
         .leased_window(ui_runtime.presentation_id())
@@ -27,7 +27,8 @@ fn reload_failure(failures: usize, fail_reassemble: bool) {
     let sender = ui_runtime.command_sender();
     let frame_sender = sender.clone();
     ui_runtime
-        .presentation_widgets_for_test(ui_runtime.presentation_id())
+        .probe()
+        .widgets(ui_runtime.presentation_id())
         .set_on_need_frame(move || {
             assert!(!fail_reassemble, "reassemble first");
             frame_sender.request_redraw();
@@ -110,7 +111,7 @@ pub(crate) fn reassemble_failure_rearms_the_accepted_tail() {
 pub(crate) fn a_hot_reload_renews_every_scene_lineage() {
     let mut ui_runtime = new_runtime(Arc::new(|| {})).expect("runtime");
     ui_runtime
-        .attach_root_widget_to_for_test(ui_runtime.presentation_id(), &SizedBox::square(20.0))
+        .attach_root_widget_to(ui_runtime.presentation_id(), &SizedBox::square(20.0))
         .expect("root");
     let window: Rc<dyn PlatformWindow> = Rc::new(flui_platform::testing::MockWindow::new());
     let assembled = ui_runtime

@@ -313,8 +313,7 @@ impl HeadlessHost {
         for (lineage, placed) in frames.drain(..) {
             let of_this_frame = self.open.iter().find(|open| {
                 let ui_runtime = self.ui_runtime.as_ref();
-                let totals =
-                    ui_runtime.and_then(|ui| ui.presentation_scene_totals_for_test(open.id));
+                let totals = ui_runtime.and_then(|ui| ui.probe().scene_totals(open.id));
                 totals.is_some_and(|totals| totals.version.lineage() == lineage)
             });
             if let Some(open) = of_this_frame {

@@ -14,42 +14,20 @@ use flui_native::HostWindow;
 use flui_native::testing::HeadlessHostWindow;
 use flui_platform::{EventTime, OccludedSurface, PlatformWindow as _, WindowCapability};
 use flui_runtime::presentation::PresentationWindow;
-use flui_runtime::sink::{FrameSettlement, FrameSink, SubmitVerdict};
+use flui_runtime::sink::{FrameSettlement, SubmitVerdict};
+use flui_runtime::testing::ScriptedSink;
 use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
 
-/// A sink that queues every frame and keeps each frame's epoch, holding at most
-/// `limit` frames of a presentation unsettled.
-struct Queues {
-    epochs: Vec<FrameEpoch>,
-    limit: NonZeroUsize,
+/// A sink that queues every frame, holding at most `limit` frames of a presentation unsettled.
+fn queueing(limit: usize) -> ScriptedSink {
+    let limit = NonZeroUsize::new(limit).expect("BUG: a sink holds at least one frame");
+    ScriptedSink::always(SubmitVerdict::Queued)
+        .holding(limit)
+        .with_size(400, 400)
 }
 
-impl Queues {
-    fn holding(limit: usize) -> Self {
-        Self {
-            epochs: Vec::new(),
-            limit: NonZeroUsize::new(limit).expect("BUG: a sink holds at least one frame"),
-        }
-    }
-
-    fn last(&self) -> FrameEpoch {
-        *self.epochs.last().expect("a frame was submitted")
-    }
-}
-
-impl FrameSink for Queues {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (400, 400)
-    }
-
-    fn in_flight_limit(&mut self) -> NonZeroUsize {
-        self.limit
-    }
-
-    fn submit(&mut self, epoch: FrameEpoch, _: flui_layer::ScenePublication) -> SubmitVerdict {
-        self.epochs.push(epoch);
-        SubmitVerdict::Queued
-    }
+fn last(sink: &ScriptedSink) -> FrameEpoch {
+    *sink.epochs.last().expect("a frame was submitted")
 }
 
 /// A runtime on `clock` showing a headless window that tells a covering, its
@@ -61,12 +39,12 @@ struct Covering {
 }
 
 impl Covering {
-    fn open(surface: OccludedSurface, sink: &mut Queues) -> Self {
+    fn open(surface: OccludedSurface, sink: &mut ScriptedSink) -> Self {
         Self::open_with(surface, sink, &flui_widgets::SizedBox::square(10.0))
     }
 
     /// [`Self::open`] with `root` mounted.
-    fn open_with<V>(surface: OccludedSurface, sink: &mut Queues, root: &V) -> Self
+    fn open_with<V>(surface: OccludedSurface, sink: &mut ScriptedSink, root: &V) -> Self
     where
         V: flui_view::View + Clone + 'static,
     {
@@ -170,7 +148,7 @@ impl Covering {
 
     /// A pump `dt` later with no frame of the covered window's own: as a
     /// sibling's frame, or work due elsewhere, runs the runtime.
-    fn pump_after(&mut self, dt: Duration, sink: &mut Queues) {
+    fn pump_after(&mut self, dt: Duration, sink: &mut ScriptedSink) {
         self.clock.advance(dt);
         let _ = self.runtime.pump(&mut self.clock.clone(), sink);
     }
@@ -186,7 +164,7 @@ impl Covering {
     }
 
     /// A pump `dt` later of the frame the window delivered then ([`Self::serve`]).
-    fn serve_after(&mut self, dt: Duration, sink: &mut Queues) {
+    fn serve_after(&mut self, dt: Duration, sink: &mut ScriptedSink) {
         self.clock.advance(dt);
         self.serve();
         let _ = self.runtime.pump(&mut self.clock.clone(), sink);
@@ -205,9 +183,9 @@ fn headless(window: &Rc<dyn HostWindow>) -> &HeadlessHostWindow {
 /// flag, which every runner and the headless host read as a frame to run.
 #[test]
 fn a_hidden_window_raises_no_redraw_flag() {
-    let mut sink = Queues::holding(2);
+    let mut sink = queueing(2);
     let mut covering = Covering::open(OccludedSurface::Discarded, &mut sink);
-    covering.settle(sink.last(), SubmitVerdict::Presented);
+    covering.settle(last(&sink), SubmitVerdict::Presented);
     covering.cover();
     covering.change();
     assert!(
@@ -226,9 +204,9 @@ fn a_hidden_window_raises_no_redraw_flag() {
 /// the window is unseen refuses the owed frame.
 #[test]
 fn an_owed_frame_is_refused_by_its_own_settlement_only() {
-    let mut sink = Queues::holding(2);
+    let mut sink = queueing(2);
     let mut covering = Covering::open(OccludedSurface::Kept, &mut sink);
-    let seen_frame = sink.last();
+    let seen_frame = last(&sink);
     covering.cover();
     covering.settle(seen_frame, SubmitVerdict::NotShown);
     covering.change();
@@ -238,7 +216,7 @@ fn an_owed_frame_is_refused_by_its_own_settlement_only() {
         2,
         "the frame of before the covering refused nothing: the owed frame is drawn"
     );
-    covering.settle(sink.last(), SubmitVerdict::NotShown);
+    covering.settle(last(&sink), SubmitVerdict::NotShown);
     covering.change();
     covering.serve_after(Duration::from_secs(2), &mut sink);
     assert_eq!(
@@ -252,14 +230,14 @@ fn an_owed_frame_is_refused_by_its_own_settlement_only() {
 /// it. Fails when a skip ends the owing as a refusal does.
 #[test]
 fn a_skipped_owed_frame_is_drawn_after_the_next_quiet_period() {
-    let mut sink = Queues::holding(2);
+    let mut sink = queueing(2);
     let mut covering = Covering::open(OccludedSurface::Kept, &mut sink);
-    covering.settle(sink.last(), SubmitVerdict::Presented);
+    covering.settle(last(&sink), SubmitVerdict::Presented);
     covering.cover();
     covering.change();
     covering.serve_after(Duration::from_millis(1100), &mut sink);
     assert_eq!(sink.epochs.len(), 2, "the owed frame is handed out");
-    covering.settle(sink.last(), SubmitVerdict::Skipped);
+    covering.settle(last(&sink), SubmitVerdict::Skipped);
     covering.serve_after(Duration::from_secs(2), &mut sink);
     assert_eq!(sink.epochs.len(), 3, "and handed out again");
 }
@@ -271,9 +249,9 @@ fn a_skipped_owed_frame_is_drawn_after_the_next_quiet_period() {
 /// starts the next quiet period.
 #[test]
 fn a_hold_leaves_the_owed_frame_due() {
-    let mut sink = Queues::holding(1);
+    let mut sink = queueing(1);
     let mut covering = Covering::open(OccludedSurface::Kept, &mut sink);
-    let seen_frame = sink.last();
+    let seen_frame = last(&sink);
     covering.cover();
     covering.change();
     covering.ask_owed_frames();
@@ -310,9 +288,9 @@ fn a_hold_leaves_the_owed_frame_due() {
 /// gate keeps pumping it.
 #[test]
 fn the_owed_frame_is_drawn_only_by_its_windows_served_frame() {
-    let mut sink = Queues::holding(2);
+    let mut sink = queueing(2);
     let mut covering = Covering::open(OccludedSurface::Kept, &mut sink);
-    covering.settle(sink.last(), SubmitVerdict::Presented);
+    covering.settle(last(&sink), SubmitVerdict::Presented);
     covering.cover();
     covering.change();
     covering.pump_after(Duration::from_millis(1100), &mut sink);
@@ -345,9 +323,9 @@ fn the_owed_frame_is_drawn_only_by_its_windows_served_frame() {
 /// deadline: the window is asked for nothing and the deadline holds it.
 #[test]
 fn the_owed_frame_is_asked_of_its_window_and_not_of_the_wake_deadline() {
-    let mut sink = Queues::holding(2);
+    let mut sink = queueing(2);
     let mut covering = Covering::open(OccludedSurface::Kept, &mut sink);
-    covering.settle(sink.last(), SubmitVerdict::Presented);
+    covering.settle(last(&sink), SubmitVerdict::Presented);
     let covered_at = covering.event_now();
     covering.cover();
     covering.change();
@@ -409,9 +387,9 @@ fn the_owed_frame_is_asked_of_its_window_and_not_of_the_wake_deadline() {
 /// asked for nothing, and no deadline carries the frame.
 #[test]
 fn an_owner_work_item_asks_the_covered_window_for_its_owed_frame() {
-    let mut sink = Queues::holding(2);
+    let mut sink = queueing(2);
     let mut covering = Covering::open(OccludedSurface::Kept, &mut sink);
-    covering.settle(sink.last(), SubmitVerdict::Presented);
+    covering.settle(last(&sink), SubmitVerdict::Presented);
     let owed = covering.event_now() + Duration::from_secs(1);
     covering.cover();
     let Covering {
@@ -455,9 +433,9 @@ fn an_owner_work_item_asks_the_covered_window_for_its_owed_frame() {
 /// some other work reaches its runtime.
 #[test]
 fn a_window_installed_covered_is_asked_for_its_owed_frame_by_the_install() {
-    let mut sink = Queues::holding(2);
+    let mut sink = queueing(2);
     let mut covering = Covering::open(OccludedSurface::Kept, &mut sink);
-    covering.settle(sink.last(), SubmitVerdict::Presented);
+    covering.settle(last(&sink), SubmitVerdict::Presented);
     let owed = covering.event_now() + Duration::from_secs(1);
     covering.cover();
     covering.change();
@@ -486,9 +464,9 @@ fn a_window_installed_covered_is_asked_for_its_owed_frame_by_the_install() {
 #[test]
 fn a_window_shown_again_with_nothing_changed_draws_no_frame() {
     for surface in [OccludedSurface::Discarded, OccludedSurface::Kept] {
-        let mut sink = Queues::holding(2);
+        let mut sink = queueing(2);
         let mut covering = Covering::open(surface, &mut sink);
-        covering.settle(sink.last(), SubmitVerdict::Presented);
+        covering.settle(last(&sink), SubmitVerdict::Presented);
         covering.cover();
         covering.uncover();
         assert!(
@@ -510,9 +488,9 @@ fn a_window_shown_again_with_nothing_changed_draws_no_frame() {
 #[test]
 fn a_window_shown_again_draws_what_changed_while_unseen() {
     for surface in [OccludedSurface::Discarded, OccludedSurface::Kept] {
-        let mut sink = Queues::holding(2);
+        let mut sink = queueing(2);
         let mut covering = Covering::open(surface, &mut sink);
-        covering.settle(sink.last(), SubmitVerdict::Presented);
+        covering.settle(last(&sink), SubmitVerdict::Presented);
         covering.cover();
         covering.change();
         covering.uncover();
@@ -536,7 +514,7 @@ fn a_window_shown_again_draws_what_changed_while_unseen() {
 #[test]
 fn a_window_shown_again_draws_the_frame_a_post_frame_handle_asked_for_while_unseen() {
     for surface in [OccludedSurface::Discarded, OccludedSurface::Kept] {
-        let mut sink = Queues::holding(2);
+        let mut sink = queueing(2);
         let completion = Rc::new(RefCell::new(None));
         let mut covering = Covering::open_with(
             surface,
@@ -545,7 +523,7 @@ fn a_window_shown_again_draws_the_frame_a_post_frame_handle_asked_for_while_unse
                 handle: Rc::clone(&completion),
             },
         );
-        covering.settle(sink.last(), SubmitVerdict::Presented);
+        covering.settle(last(&sink), SubmitVerdict::Presented);
         covering.cover();
         let ran = Rc::new(Cell::new(0_u32));
         let counted = Rc::clone(&ran);
@@ -604,9 +582,9 @@ impl flui_view::ViewState<CompletionLane> for () {
 #[test]
 fn a_covered_window_without_a_device_owes_no_frame() {
     use flui_runtime::frame_failure::DeviceRecovery;
-    let mut sink = Queues::holding(2);
+    let mut sink = queueing(2);
     let mut covering = Covering::open(OccludedSurface::Kept, &mut sink);
-    covering.settle(sink.last(), SubmitVerdict::Presented);
+    covering.settle(last(&sink), SubmitVerdict::Presented);
     covering.cover();
     covering.change();
     covering

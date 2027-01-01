@@ -89,23 +89,6 @@ impl flui_view::ViewState<MotionProbe> for MotionProbeState {
     }
 }
 
-/// A sink that presents every frame it is given.
-struct DiscardSink;
-
-impl flui_runtime::sink::FrameSink for DiscardSink {
-    fn surface_size(&mut self) -> (u32, u32) {
-        (100, 100)
-    }
-
-    fn submit(
-        &mut self,
-        _epoch: flui_foundation::FrameEpoch,
-        _scene: flui_layer::ScenePublication,
-    ) -> flui_runtime::sink::SubmitVerdict {
-        flui_runtime::sink::SubmitVerdict::Presented
-    }
-}
-
 #[test]
 fn stopping_the_realm_mid_animation_cancels_every_run() {
     use flui_animation::Animation;
@@ -161,7 +144,7 @@ fn stopping_the_realm_mid_animation_cancels_every_run() {
         }
         runtime.enter(|runtime| {
             for id in [primary, sibling] {
-                runtime.presentation_widgets_for_test(id).draw_frame();
+                runtime.probe().widgets(id).draw_frame();
             }
         });
         let mut first = first.take().expect("primary mounted");
@@ -174,7 +157,10 @@ fn stopping_the_realm_mid_animation_cancels_every_run() {
         // presentations' runs off their anchor.
         let start = web_time::Instant::now();
         for elapsed in [Duration::ZERO, Duration::from_millis(20)] {
-            let _ = runtime.pump(&mut SampledClock(start + elapsed), &mut DiscardSink);
+            let _ = runtime.pump(
+                &mut SampledClock(start + elapsed),
+                &mut flui_runtime::testing::ScriptedSink::always_presents().with_size(100, 100),
+            );
         }
         assert!(first.controller.value() > 0.0 && first.controller.is_animating());
         assert!(next.controller.value() > 0.0 && next.controller.is_animating());
@@ -220,7 +206,7 @@ fn stopping_the_realm_mid_animation_cancels_every_run() {
             let before = next.controller.value();
             let _ = runtime.as_mut().expect("resident runtime").pump(
                 &mut SampledClock(start + Duration::from_millis(40)),
-                &mut DiscardSink,
+                &mut flui_runtime::testing::ScriptedSink::always_presents().with_size(100, 100),
             );
             assert!(next.controller.value() > before, "surviving run advances");
             closing_peers.borrow_mut().push(next.controller.clone());
@@ -443,7 +429,7 @@ fn a_runtime_dropped_during_an_unwind_skips_dispose() {
             )
             .expect("mount dispose probe");
         let id = runtime.presentation_id();
-        runtime.enter(|runtime| runtime.presentation_widgets_for_test(id).draw_frame());
+        runtime.enter(|runtime| runtime.probe().widgets(id).draw_frame());
         let result = flui_foundation::panic::catch(move || {
             let _runtime = runtime;
             if incoming {

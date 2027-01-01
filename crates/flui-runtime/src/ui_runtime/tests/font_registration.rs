@@ -61,7 +61,7 @@ fn show_probe_text(
 
 /// The width the UI runtime's `RenderParagraph` was last laid out at.
 fn paragraph_width(ui_runtime: &UiRuntime) -> f64 {
-    ui_runtime.pipeline_for_test().with(|owner| {
+    ui_runtime.probe().pipeline().with(|owner| {
         let paragraph = owner
             .render_tree()
             .iter()

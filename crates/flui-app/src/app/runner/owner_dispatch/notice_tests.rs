@@ -81,12 +81,7 @@ fn open_test_window() -> Win {
     dispatch_platform_ui_runtime(
         dispatcher,
         RuntimeTask::TestCallback(Box::new(move |runtime| {
-            *out.borrow_mut() = Some(
-                runtime
-                    .presentation_widgets_for_test(id)
-                    .lifecycle_source()
-                    .handle(),
-            );
+            *out.borrow_mut() = Some(runtime.probe().widgets(id).lifecycle_source().handle());
         })),
     )
     .expect("read the presentation");

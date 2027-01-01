@@ -115,7 +115,8 @@ fn report_asking(
 ) -> (Result<(), ErrorCode>, bool) {
     let owes_frame = || {
         ui_runtime
-            .take_redraw_pending_for_test(ui_runtime.presentation_id())
+            .probe()
+            .take_redraw_pending(ui_runtime.presentation_id())
             .expect("the ui_runtime hosts its primary presentation")
     };
     // What an earlier frame left asked for is not the report's.
@@ -326,7 +327,8 @@ fn the_scene_totals_count_the_pipelines_nodes_and_none_of_the_overlays() {
     let id = ui_runtime.presentation_id();
     let pipeline_nodes = || {
         ui_runtime
-            .presentation_scene_totals_for_test(id)
+            .probe()
+            .scene_totals(id)
             .expect("no frame holds the scene")
             .pipeline_nodes
     };
@@ -342,9 +344,7 @@ fn the_scene_totals_count_the_pipelines_nodes_and_none_of_the_overlays() {
     assert!(pipeline_nodes() > 0, "the pipeline published its frame");
 
     ui_runtime.enter(|ui_runtime| {
-        ui_runtime
-            .presentation_widgets_for_test(id)
-            .detach_root_widget();
+        ui_runtime.probe().widgets(id).detach_root_widget();
     });
     ui_runtime.request_redraw();
     let _detached = draw(&ui_runtime);

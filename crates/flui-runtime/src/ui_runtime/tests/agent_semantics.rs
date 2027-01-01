@@ -79,7 +79,7 @@ pub(super) fn counter(ui_runtime: &UiRuntime, hide_at: Option<u32>) -> Arc<Atomi
     // action lives in the ui_runtime's interaction lane.
     ui_runtime
         .enter(|ui_runtime| {
-            ui_runtime.attach_root_widget_to_for_test(
+            ui_runtime.attach_root_widget_to(
                 ui_runtime.presentation_id(),
                 &Counter {
                     presses: Arc::clone(&presses),
@@ -161,7 +161,8 @@ fn install_node(
     let root = owner.insert(node);
     owner.set_root(Some(root));
     ui_runtime
-        .pipeline_for_test()
+        .probe()
+        .pipeline()
         .with_mut(|pipeline| pipeline.set_semantics_owner(Some(owner)));
 }
 
@@ -244,7 +245,7 @@ fn a_read_before_the_first_semantics_frame_is_busy_and_that_frame_was_requested(
     let _presses = counter(&ui_runtime, None);
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
-    let pipeline = ui_runtime.pipeline_for_test();
+    let pipeline = ui_runtime.probe().pipeline();
     assert!(
         pipeline.with(|p| p.semantics_owner().is_none()),
         "premise: nothing collects semantics yet"
@@ -285,7 +286,7 @@ fn dropping_the_last_agent_stops_semantics_collection() {
     let clone = window.clone();
     let mut sink = ScriptedSink::always_presents();
     frame(&ui_runtime, &mut sink);
-    let pipeline = ui_runtime.pipeline_for_test();
+    let pipeline = ui_runtime.probe().pipeline();
     assert!(pipeline.with(|p| p.semantics_owner().is_some()));
 
     drop(window);
@@ -472,7 +473,7 @@ fn a_panic_while_resolving_is_not_reported_as_the_handlers() {
     let mut act = window
         .call::<method::ElementPerformAction>(act_params(&window, button, ActionName::Invoke))
         .expect("the inbox has room");
-    let pipeline = ui_runtime.pipeline_for_test();
+    let pipeline = ui_runtime.probe().pipeline();
     let unwound =
         flui_foundation::panic::catch(|| pipeline.with_mut(|_| ui_runtime.drain_commands()));
     assert!(

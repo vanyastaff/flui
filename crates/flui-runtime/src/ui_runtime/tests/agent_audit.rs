@@ -38,7 +38,7 @@ fn planted() -> (UiRuntime, LeasedWindow, ScriptedSink) {
     let ui_runtime = UiRuntime::for_test();
     ui_runtime
         .enter(|ui_runtime| {
-            ui_runtime.attach_root_widget_to_for_test(ui_runtime.presentation_id(), &Planted)
+            ui_runtime.attach_root_widget_to(ui_runtime.presentation_id(), &Planted)
         })
         .expect("the page attaches");
     let window = ui_runtime
@@ -245,10 +245,7 @@ fn target_size_judges_against_the_platform_primary_pointer_minimum() {
         .expect("runtime");
         ui_runtime
             .enter(|ui_runtime| {
-                ui_runtime.attach_root_widget_to_for_test(
-                    ui_runtime.presentation_id(),
-                    &ThirtyPixelButton,
-                )
+                ui_runtime.attach_root_widget_to(ui_runtime.presentation_id(), &ThirtyPixelButton)
             })
             .expect("the page attaches");
         let window = ui_runtime
@@ -304,7 +301,7 @@ fn text_contrast_with_texts_it_cannot_judge_reports_a_partial_check() {
     let ui_runtime = UiRuntime::for_test();
     ui_runtime
         .enter(|ui_runtime| {
-            ui_runtime.attach_root_widget_to_for_test(ui_runtime.presentation_id(), &HalfJudged)
+            ui_runtime.attach_root_widget_to(ui_runtime.presentation_id(), &HalfJudged)
         })
         .expect("the page attaches");
     let window = ui_runtime
@@ -376,7 +373,7 @@ fn text_contrast_lists_a_disabled_controls_text_as_not_checked() {
         let ui_runtime = UiRuntime::for_test();
         ui_runtime
             .enter(|ui_runtime| {
-                ui_runtime.attach_root_widget_to_for_test(
+                ui_runtime.attach_root_widget_to(
                     ui_runtime.presentation_id(),
                     &DisabledLabel { disabled_first },
                 )
@@ -420,7 +417,7 @@ fn text_contrast_does_not_judge_a_text_whose_control_the_read_did_not_reach() {
     let ui_runtime = UiRuntime::for_test();
     ui_runtime
         .enter(|ui_runtime| {
-            ui_runtime.attach_root_widget_to_for_test(
+            ui_runtime.attach_root_widget_to(
                 ui_runtime.presentation_id(),
                 &DisabledLabel {
                     disabled_first: false,
@@ -491,7 +488,7 @@ fn an_audit_reports_a_bounded_number_of_findings_and_counts_the_rest() {
     let ui_runtime = UiRuntime::for_test();
     ui_runtime
         .enter(|ui_runtime| {
-            ui_runtime.attach_root_widget_to_for_test(ui_runtime.presentation_id(), &ManyUnnamed)
+            ui_runtime.attach_root_widget_to(ui_runtime.presentation_id(), &ManyUnnamed)
         })
         .expect("the page attaches");
     let window = ui_runtime
@@ -520,9 +517,7 @@ fn a_box_that_awaits_its_layout_keeps_the_rules_of_layout_from_a_pass() {
     let rules = [AuditRule::ContentOverflow, AuditRule::TextCut];
     let ui_runtime = UiRuntime::for_test();
     ui_runtime
-        .enter(|ui_runtime| {
-            ui_runtime.attach_root_widget_to_for_test(ui_runtime.presentation_id(), &Boxed)
-        })
+        .enter(|ui_runtime| ui_runtime.attach_root_widget_to(ui_runtime.presentation_id(), &Boxed))
         .expect("the page attaches");
     let window = ui_runtime
         .leased_window(ui_runtime.presentation_id())
@@ -543,7 +538,7 @@ fn a_box_that_awaits_its_layout_keeps_the_rules_of_layout_from_a_pass() {
     let shown = audit(&ui_runtime, &window, &rules);
     assert_eq!(shown.verdict, Verdict::Pass, "{shown:#?}");
 
-    ui_runtime.pipeline_for_test().with_mut(|owner| {
+    ui_runtime.probe().pipeline().with_mut(|owner| {
         let paragraph = owner
             .render_tree()
             .iter()

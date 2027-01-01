@@ -266,7 +266,7 @@ pub(crate) fn a_secondary_presentation_is_laid_out_at_its_own_size() {
         .expect("the presentation is assembled");
     let secondary = ui_runtime.install_presentation(assembled);
     ui_runtime
-        .attach_root_widget_to_for_test(secondary, &SizedBox::expand())
+        .attach_root_widget_to(secondary, &SizedBox::expand())
         .expect("secondary root");
 
     let mut sink = ScriptedSink::always_presents().with_size(800, 600);

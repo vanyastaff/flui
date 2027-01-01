@@ -53,7 +53,7 @@ fn build_runtime_with_snapshot(
     }
     let runtime = UiRuntime::try_new(window, 2.0, services).expect("runtime builds");
     let agent = runtime
-        .dev_agent_window(runtime.active_presentation_for_test(), &Trail::new())
+        .dev_agent_window(runtime.presentation_id(), &Trail::new())
         .expect("agent window");
     (runtime, agent, platform_window)
 }

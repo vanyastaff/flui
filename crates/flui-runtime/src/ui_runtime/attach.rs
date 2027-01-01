@@ -75,45 +75,6 @@ impl UiRuntime {
         Ok(())
     }
 
-    /// [`Self::attach_root_widget`], but targets an arbitrary RESIDENT
-    /// presentation instead of always the primary one — for tests that need a
-    /// SECOND presentation to carry real, paintable content. A frame paints
-    /// nothing for a presentation with nothing attached (no layer tree), so a
-    /// multi-presentation test proving telemetry attribution follows
-    /// the presentation that actually produced (not `primary()`
-    /// unconditionally) needs the non-primary presentation to genuinely
-    /// paint, not merely flip a dirty bit.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `id` does not name a presentation this UI runtime currently
-    /// hosts.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn attach_root_widget_to_for_test<V>(
-        &self,
-        id: PresentationId,
-        view: &V,
-    ) -> Result<(), flui_view::__runtime::AttachError>
-    where
-        V: flui_view::View + Clone + 'static,
-    {
-        self.enter(|ui_runtime| {
-            let presentation = ui_runtime.presentations.get(id).expect(
-                "BUG: attach_root_widget_to_for_test given a presentation id this ui_runtime does \
-                 not host",
-            );
-            let focused = FocusTreeRoot::new(view.clone());
-            let animated = VsyncScope::new(presentation.vsync(), focused);
-            let wrapped = GestureArenaScope::new(presentation.gestures().arena().clone(), animated)
-                .settings(presentation.gesture_settings.provider())
-                .wheel_preferences(presentation.wheel_preferences.provider());
-            presentation.widgets().attach_root_widget(&wrapped)?;
-            ui_runtime.request_redraw_for(presentation);
-            tracing::debug!(?id, "Root widget attached (non-primary, test-only)");
-            Ok(())
-        })
-    }
-
     /// [`Self::attach_root_widget`], but for the resident
     /// presentation `id`: the root is wrapped in THAT presentation's own
     /// `MediaQuery` (its window's size and ratio, rewritten by its addressed

@@ -191,7 +191,7 @@ fn keyboard_motion_barrier_uses_resolved_focus_owner_during_reentrant_focus_chan
     let secondary_keys = Rc::clone(&observations);
     let node = FocusNode::new();
     realm
-        .attach_root_widget_to_for_test(
+        .attach_root_widget_to(
             secondary,
             &Focus::new(
                 Listener::new()
@@ -822,7 +822,7 @@ fn a_secondary_contact_move_is_delivered_by_the_next_frame() {
     let moves = Rc::new(Cell::new(0));
     let seen = moves.clone();
     realm
-        .attach_root_widget_to_for_test(
+        .attach_root_widget_to(
             secondary,
             &Listener::new()
                 .behavior(HitTestBehavior::Opaque)
@@ -999,10 +999,7 @@ fn held_replay_preserves_hardware_history_and_drag_velocity() {
             velocities[0]
         );
         assert!(
-            realm
-                .presentation_gestures_for_test(primary)
-                .arena()
-                .is_empty(),
+            realm.probe().gestures(primary).arena().is_empty(),
             "terminal delivery retires its arena"
         );
         drop(velocities);
@@ -1032,7 +1029,7 @@ fn a_secondary_deferred_arena_verdict_is_delivered_by_the_next_frame() {
     let secondary = install_secondary(&mut realm);
     let accepted = Rc::new(Cell::new(0));
     let member = Rc::new(AcceptLog(accepted.clone()));
-    let arena = realm.presentation_gestures_for_test(secondary).arena();
+    let arena = realm.probe().gestures(secondary).arena();
     let pointer = PointerId::new(std::num::NonZeroU64::MIN);
     let _entry = arena.add(pointer, &member);
     arena.close(pointer);
@@ -1186,7 +1183,7 @@ fn failing_frame_motion_still_delivers_the_sibling(secondary_panics: bool) {
     pump(&mut realm);
     let secondary = install_secondary(&mut realm);
     realm
-        .attach_root_widget_to_for_test(
+        .attach_root_widget_to(
             secondary,
             &motion_probe(
                 counts[1].clone(),
@@ -1417,12 +1414,13 @@ fn a_secondary_layout_refreshes_its_stationary_hover() {
     let mut realm = UiRuntime::for_test();
     let secondary = install_secondary(&mut realm);
     let graph = realm
-        .presentation_widgets_for_test(secondary)
+        .probe()
+        .widgets(secondary)
         .with_build_owner(|owner| owner.signal_graph().clone());
     let enters = Rc::new(Cell::new(0));
     let exits = Rc::new(Cell::new(0));
     realm
-        .attach_root_widget_to_for_test(
+        .attach_root_widget_to(
             secondary,
             &ShrinkingHoverRegion {
                 width: graph.signal(20.0),
@@ -1437,9 +1435,7 @@ fn a_secondary_layout_refreshes_its_stationary_hover() {
     // Establish the mouse position independently of frame motion flushing:
     // this row isolates the committed-layout refresh contract.
     realm.enter(|realm| {
-        realm
-            .presentation_gestures_for_test(secondary)
-            .flush_pending_moves();
+        realm.probe().gestures(secondary).flush_pending_moves();
     });
     assert_eq!(
         (enters.get(), exits.get()),

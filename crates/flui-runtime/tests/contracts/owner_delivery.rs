@@ -5,11 +5,12 @@ use flui_foundation::PresentationAddress;
 use flui_runtime::owner::{
     Delivery, DispatchError, OwnerHost, PublicationError, RecoveryState, RuntimeOperation,
 };
-use flui_runtime::testing::{HostCall, ScriptedHost};
+use flui_runtime::testing::{HostCall, ScriptedHost, ScriptedSink};
 use flui_runtime::ui_runtime::UiRuntime;
 use flui_view::prelude::*;
 
 use crate::owner_publication::{runtime, window};
+use crate::painted_text::{assert_text_size, painting_sink};
 
 fn install(owner: &OwnerHost, runtime: UiRuntime) -> PresentationAddress {
     owner
@@ -449,60 +450,11 @@ impl ViewState<DeliveredAuthoredText> for DeliveredAuthoredTextState {
 }
 
 fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextServiceCase) {
-    struct Sink<'a> {
-        scenes: &'a Cell<usize>,
-        painted: &'a RefCell<Vec<(String, Vec<f64>)>>,
-    }
-    impl flui_runtime::sink::FrameSink for Sink<'_> {
-        fn surface_size(&mut self) -> (u32, u32) {
-            (400, 400)
-        }
-        fn submit(
-            &mut self,
-            _epoch: flui_foundation::FrameEpoch,
-            scene: flui_layer::ScenePublication,
-        ) -> flui_runtime::sink::SubmitVerdict {
-            let tree = scene.scene.flatten();
-            let mut registry = flui_painting::glyphs::FontRegistry::with_owned_sources();
-            let mut painted = Vec::new();
-            for (_, node) in tree.iter() {
-                let flui_layer::Layer::Picture(picture) = node.layer() else {
-                    continue;
-                };
-                for command in picture.picture() {
-                    let flui_painting::DrawOp::Paragraph { paragraph, .. } = &command.op else {
-                        continue;
-                    };
-                    let mut sizes = Vec::new();
-                    for run in paragraph.runs() {
-                        let key = registry.prepare_run(&run).expect("actual submitted font");
-                        sizes.extend(run.placed_glyphs(key, (0.0, 0.0), (0.0, 0.0), 1.0).map(
-                            |glyph| {
-                                // The painted key holds the run's size,
-                                // rounded to the key's step.
-                                assert_eq!(
-                                    glyph.key.size(),
-                                    flui_painting::glyphs::GlyphKey::rounded_size(run.font_size()),
-                                    "the painted glyph is keyed at its run's size"
-                                );
-                                f64::from(run.font_size())
-                            },
-                        ));
-                    }
-                    painted.push((paragraph.text().to_owned(), sizes));
-                }
-            }
-            self.painted.replace(painted);
-            self.scenes.set(self.scenes.get() + 1);
-            flui_runtime::sink::SubmitVerdict::Presented
-        }
-    }
     struct Effects {
         owner: OwnerHost,
         admission: RefCell<flui_painting::TextSizingAdmission>,
-        scenes: Cell<usize>,
+        sink: RefCell<ScriptedSink>,
         requests: Cell<usize>,
-        painted: RefCell<Vec<(String, Vec<f64>)>>,
         case: TextServiceCase,
         authored_size: Rc<Cell<f64>>,
         rebuild: Rc<RefCell<Option<flui_view::RebuildHandle>>>,
@@ -511,10 +463,7 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
         fn draw(&self, runtime: &mut UiRuntime) {
             let _ = runtime.pump(
                 &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
-                &mut Sink {
-                    scenes: &self.scenes,
-                    painted: &self.painted,
-                },
+                &mut *self.sink.borrow_mut(),
             );
         }
         fn size(
@@ -523,7 +472,11 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
             frontier: flui_runtime::owner::TextSizingFrontier,
         ) -> Option<flui_runtime::owner::TextSizingFrontier> {
             self.requests.set(self.requests.get() + 1);
-            assert_eq!(self.scenes.get(), 0, "partial geometry was not submitted");
+            assert_eq!(
+                self.sink.borrow().submit_calls,
+                0,
+                "partial geometry was not submitted"
+            );
             let proposal = self
                 .owner
                 .prepare_presentation(frontier.address(), window())
@@ -647,9 +600,8 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
     let effects = Rc::new(Effects {
         owner: owner.clone(),
         admission: RefCell::new(admission),
-        scenes: Cell::new(0),
+        sink: RefCell::new(painting_sink().with_size(400, 400)),
         requests: Cell::new(0),
-        painted: RefCell::new(Vec::new()),
         case,
         authored_size,
         rebuild,
@@ -671,8 +623,7 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
             .deliver(crate::VSYNC, &native)
             .expect("attach the focused native text store");
         assert!(host.focused_store().is_some());
-        effects.scenes.set(0);
-        effects.painted.borrow_mut().clear();
+        effects.sink.replace(painting_sink().with_size(400, 400));
     }
     let source = effects.admission.borrow().source();
     owner
@@ -703,8 +654,8 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
     );
     // An answer given while the host is asked shows the frame that waited for it in the same delivery.
     assert_eq!(
-        effects.scenes.get(),
-        usize::from(matches!(
+        effects.sink.borrow().submit_calls,
+        u32::from(matches!(
             case,
             TextServiceCase::Ready | TextServiceCase::Replace
         )),
@@ -720,7 +671,7 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
                 .deliver(crate::VSYNC, &native)
                 .expect("unchanged unavailable source remains parked");
         }
-        assert_eq!(effects.scenes.get(), 0);
+        assert_eq!(effects.sink.borrow().submit_calls, 0);
         let store = host
             .focused_store()
             .expect("park retains document editing authority");
@@ -747,7 +698,7 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
         dispatcher
             .deliver(crate::VSYNC, &native)
             .expect("changed document remains unavailable without a producer");
-        assert_eq!(effects.scenes.get(), 0);
+        assert_eq!(effects.sink.borrow().submit_calls, 0);
         // The host gains its native service.
         let sizing = Rc::clone(&effects);
         let native = native.on_text_sizing(move |host, frontier, _| sizing.size(host, frontier));
@@ -759,19 +710,13 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
         dispatcher
             .deliver(crate::VSYNC, &native)
             .expect("edited document resumes after numeric admission");
-        assert_eq!(effects.scenes.get(), 1);
+        assert_eq!(effects.sink.borrow().submit_calls, 1);
         assert_eq!(
             effects.requests.get(),
             1,
             "the host without a native service was asked nothing of it"
         );
-        let painted = effects.painted.borrow();
-        let (_, sizes) = painted
-            .iter()
-            .find(|(text, _)| text == "edited document")
-            .expect("edited document reaches submitted geometry");
-        assert_ne!(sizes.as_slice(), [] as [f64; 0]);
-        assert!(sizes.iter().all(|size| (*size - 21.0).abs() < 0.001));
+        assert_text_size(&effects.sink.borrow(), "edited document", 21.0);
         return;
     }
     if case == TextServiceCase::Close {
@@ -797,23 +742,13 @@ fn detached_text_service_returns_the_runtime_before_native_reentry(case: TextSer
                 "replacement has its own authored frontier"
             );
         }
-        assert_eq!(effects.scenes.get(), 1);
-        let painted = effects.painted.borrow();
+        assert_eq!(effects.sink.borrow().submit_calls, 1);
         let (text, expected_size) = if case == TextServiceCase::Replace {
             ("replacement text", 34.125)
         } else {
             ("native sizing owner", 21.0)
         };
-        let (_, sizes) = painted
-            .iter()
-            .find(|(actual, _)| actual == text)
-            .expect("intended text was actually submitted");
-        assert_ne!(sizes.as_slice(), [] as [f64; 0]);
-        assert!(
-            sizes
-                .iter()
-                .all(|size| (*size - expected_size).abs() < 0.001)
-        );
+        assert_text_size(&effects.sink.borrow(), text, expected_size);
         assert_eq!(
             effects.requests.get(),
             if matches!(

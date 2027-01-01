@@ -90,7 +90,7 @@ pub(crate) fn every_segment_phase_survives_unwind_and_retries_to_scene() {
         );
 
         assert!(
-            ui_runtime.wait_out_failure_retry_for_test(),
+            ui_runtime.probe().wait_out_failure_retry(),
             "{phase:?} failure must arm its retry"
         );
         assert!(
@@ -172,7 +172,7 @@ pub(crate) fn a_pipeline_frame_that_unwinds_keeps_its_tree_for_the_retry() {
     );
 
     assert!(
-        ui_runtime.wait_out_failure_retry_for_test(),
+        ui_runtime.probe().wait_out_failure_retry(),
         "the pipeline failure must arm its retry"
     );
     assert!(

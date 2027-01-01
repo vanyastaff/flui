@@ -95,44 +95,6 @@ impl UiRuntime {
         self.presentations.len()
     }
 
-    /// This UI runtime's `WidgetsBinding` for the presentation named `id` — for
-    /// the isolation test suite, which uses it to register a `GlobalKey`
-    /// directly into a NON-primary presentation without going through
-    /// [`Self::enter`] (registration itself needs no active composite; only
-    /// resolution via [`flui_view::GlobalKey::current_element`] does).
-    ///
-    /// # Panics
-    ///
-    /// If `id` names no presentation of this UI runtime.
-    #[cfg(any(test, feature = "testing"))]
-    #[must_use]
-    pub fn presentation_widgets_for_test(
-        &self,
-        id: PresentationId,
-    ) -> &flui_view::__runtime::WidgetsBinding {
-        self.presentations
-            .get(id)
-            .expect("BUG: presentation_widgets_for_test called with an unknown id")
-            .widgets()
-    }
-
-    /// This UI runtime's `GestureBinding` for the presentation named `id` — the
-    /// addressed counterpart to [`Self::gestures`] (primary-only), for the
-    /// tests proving focus-loss cancellation reaches exactly the binding
-    /// the addressed presentation's pointer input lands in.
-    ///
-    /// # Panics
-    ///
-    /// If `id` names no presentation of this UI runtime.
-    #[cfg(any(test, feature = "testing"))]
-    #[must_use]
-    pub fn presentation_gestures_for_test(&self, id: PresentationId) -> &GestureBinding {
-        self.presentations
-            .get(id)
-            .expect("BUG: presentation_gestures_for_test called with an unknown id")
-            .gestures()
-    }
-
     /// Assemble another presentation for this UI runtime, sharing its exact
     /// `GlobalKeyScope` and UI runtime-level dispatch handles — WITHOUT
     /// installing it into the forest yet. Deliberately split from
@@ -323,91 +285,6 @@ impl UiRuntime {
         self.install_presentation(presentation)
     }
 
-    /// The presentation keyboard input currently routes to
-    /// (`FocusCoordinator`) — for the isolation suite proving
-    /// `WindowFocus` events move it.
-    #[cfg(any(test, feature = "testing"))]
-    #[must_use]
-    pub fn active_presentation_for_test(&self) -> PresentationId {
-        self.focus_coordinator.active()
-    }
-
-    /// Whether `id`'s own [`FrameClock`](flui_scheduler::FrameClock) is
-    /// currently marked hidden — for
-    /// the isolation suite (`runner.rs`) proving `WindowVisibility` events
-    /// gate exactly the presentation they were addressed to, never a
-    /// sibling's. `None` if `id` is not resident (already closed, or a
-    /// forged/mixed address).
-    #[cfg(any(test, feature = "testing"))]
-    #[must_use]
-    pub fn presentation_hidden_for_test(&self, id: PresentationId) -> Option<bool> {
-        self.presentations.get(id).map(|p| p.clock().is_hidden())
-    }
-
-    /// Whether `id` has begun closing: a close was carried out, now or when
-    /// the last hold on it was released, or the UI runtime is stopping. For
-    /// the testing kit, which reports a close the platform would see. `None`
-    /// if `id` is not resident.
-    #[cfg(any(test, feature = "testing"))]
-    #[must_use]
-    pub fn presentation_closing_for_test(&self, id: PresentationId) -> Option<bool> {
-        self.presentations
-            .get(id)
-            .map(|presentation| presentation.closing_requested.get())
-    }
-
-    /// Hands `request` to the door of presentation `id`,
-    /// `PresentationState::dispatch_semantics_action`, and answers what the door answers: the
-    /// testing kit's route to the door the hosts and the development agent pass, its closing
-    /// checks and the tap regions' activation included (ADR-0424 §7).
-    ///
-    /// # Errors
-    ///
-    /// [`SemanticsActionError::PresentationClosed`](flui_semantics::SemanticsActionError::PresentationClosed)
-    /// when `id` is not resident or is closing; the error of the request's resolution
-    /// otherwise.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn dispatch_semantics_action_for_test(
-        &self,
-        id: PresentationId,
-        request: flui_semantics::SemanticsActionRequest,
-    ) -> Result<flui_semantics::ActionOutcome, flui_semantics::SemanticsActionError> {
-        self.presentations.get(id).map_or(
-            Err(flui_semantics::SemanticsActionError::PresentationClosed),
-            |presentation| presentation.dispatch_semantics_action(request),
-        )
-    }
-
-    /// The device pixel ratio `id`'s render pipeline paints and publishes
-    /// semantics bounds at — for the dispatcher test proving a `Resized`
-    /// event rescales exactly the presentation it was addressed to. `None`
-    /// if `id` is not resident.
-    #[cfg(any(test, feature = "testing"))]
-    #[must_use]
-    pub fn presentation_device_pixel_ratio_for_test(&self, id: PresentationId) -> Option<f64> {
-        self.presentations.get(id).map(|presentation| {
-            presentation
-                .renderer()
-                .root_pipeline_owner()
-                .device_pixel_ratio()
-                .get()
-        })
-    }
-
-    /// The retained-scene totals of `id`, for a test kit that reports what a
-    /// frame's patch cost. `None` if `id` is not resident, or while a frame
-    /// holds its scene.
-    #[cfg(any(test, feature = "testing"))]
-    #[must_use]
-    pub fn presentation_scene_totals_for_test(
-        &self,
-        id: PresentationId,
-    ) -> Option<crate::testing::SceneTotals> {
-        self.presentations
-            .get(id)
-            .and_then(|presentation| presentation.scene.totals().ok())
-    }
-
     /// The most recently recorded [`FrameSnapshot`](flui_scheduler::FrameSnapshot)
     /// of `id`'s frame clock, without allocating. `None` if `id` is not
     /// resident or has not recorded a frame yet.
@@ -419,19 +296,6 @@ impl UiRuntime {
         self.presentations
             .get(id)
             .and_then(|presentation| presentation.clock().latest_frame())
-    }
-
-    /// Whether `id`'s pipeline holds a semantics tree: something (assistive
-    /// technology, or an agent) asked for one and a frame has run since. `None`
-    /// if `id` is not resident.
-    #[cfg(any(test, feature = "testing"))]
-    #[must_use]
-    pub fn presentation_collects_semantics_for_test(&self, id: PresentationId) -> Option<bool> {
-        self.presentations.get(id).map(|presentation| {
-            presentation
-                .pipeline()
-                .with(|pipeline| pipeline.semantics_owner().is_some())
-        })
     }
 
     /// This UI runtime's own scheduler — the strong root. `runner.rs`'s

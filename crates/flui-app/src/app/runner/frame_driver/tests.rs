@@ -2435,7 +2435,7 @@ fn a_window_s_text_follows_the_stripes_of_its_display_and_the_user_s_wish() {
     dispatch_platform_ui_runtime(
         window.dispatcher,
         RuntimeTask::TestCallback(Box::new(|runtime| {
-            runtime.apply_system_preferences_for_test(
+            runtime.probe().apply_system_preferences(
                 SystemPreferences::default().with_text_smoothing(TextSmoothing::Grayscale),
             );
         })),
