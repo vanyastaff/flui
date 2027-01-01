@@ -3,9 +3,9 @@
 //! `#[derive(StatelessView)]` and `#[derive(StatefulView)]` write
 //! [`View::should_skip_rebuild`](crate::View::should_skip_rebuild) in two steps (ADR-0448):
 //!
-//! 1. `(&Pair(self, prev)).whole()`, with [`ByPartialEq`] and [`Uncompared`] in scope. Method
+//! 1. `(&Pair(self, prev)).whole()`, with [`ByPartialEq`] and [`UncomparedView`] in scope. Method
 //!    lookup tries [`ByPartialEq`] first, which takes the pair by reference, and reaches
-//!    [`Uncompared`], which takes a reference to that reference, only for a type without
+//!    [`UncomparedView`], which takes a reference to that reference, only for a type without
 //!    `PartialEq`. A view's own `PartialEq` is the author's statement and decides alone.
 //! 2. Without one, each field is compared by `(&&Field(&self.f, &prev.f)).same()`, with
 //!    [`ByViewValue`] and [`Opaque`] in scope. Lookup finds a [`ViewValue`] field first and
@@ -346,7 +346,7 @@ impl<V: PartialEq> ByPartialEq for Pair<'_, V> {
 }
 
 /// A view type without `PartialEq`: its fields decide.
-pub trait Uncompared {
+pub trait UncomparedView {
     /// `None`: the type states no comparison of its own.
     fn whole(&self) -> Option<bool>;
 
@@ -354,7 +354,7 @@ pub trait Uncompared {
     fn compares(&self) -> bool;
 }
 
-impl<V> Uncompared for &Pair<'_, V> {
+impl<V> UncomparedView for &Pair<'_, V> {
     #[inline]
     fn whole(&self) -> Option<bool> {
         None
@@ -427,7 +427,8 @@ mod tests {
     use flui_painting::typography::{FontWeight, TextStyle};
 
     use super::{
-        ByPartialEq as _, ByViewValue as _, Field, Opaque as _, Pair, Uncompared as _, ViewValue,
+        ByPartialEq as _, ByViewValue as _, Field, Opaque as _, Pair, UncomparedView as _,
+        ViewValue,
     };
 
     #[derive(PartialEq)]

@@ -5,11 +5,11 @@ use flui::geometry::Rect;
 use flui::testing::LogicalPoint;
 use flui::painting::DrawOp;
 use flui::testing::gesture::{Gesture, Pointer, tap_at};
-use flui::testing::{Headless, TestWindow, Tester, Unobserved, WindowSpec};
+use flui::testing::{Headless, TestWindow, Tester, UnobservedWindow, WindowSpec};
 
 use crate::gui_bench::{self, BenchApp, CliError, Scenario, WINDOW};
 
-type Run = Tester<Headless<Unobserved>>;
+type Run = Tester<Headless<UnobservedWindow>>;
 
 fn parsed(args: &[&str]) -> Result<Scenario, CliError> {
     gui_bench::parse(args.iter().map(|arg| (*arg).to_owned()))

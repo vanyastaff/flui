@@ -8,7 +8,7 @@ use flui_protocol::method::{
     self, AppBuild, AppTrail, Authority, EventsSubscribe, Method as _, PerfExplain, PerfRead,
     PerfStart, PerfStop, RecordingStart, RecordingStop, SessionHolds, WindowEnvironment,
 };
-use flui_protocol::session::{Qualified, RunMark};
+use flui_protocol::session::{QualifiedHandle, RunMark};
 use flui_protocol::tree::line_of_run;
 use flui_protocol::version::ProtocolVersion;
 use serde_json::{Map, Value};
@@ -111,10 +111,10 @@ pub struct ReplayReport {
     /// The commands sent again.
     pub replayed: u64,
     /// The commands not sent, each with why.
-    pub skipped: Vec<Skipped>,
+    pub skipped: Vec<SkippedCommand>,
     /// The command the replay refused to send, which ended it: one that would send redacted
     /// text, or stop what the trace did not start.
-    pub refused: Option<Skipped>,
+    pub refused: Option<SkippedCommand>,
     /// The first result that differed; none when every compared result matched.
     pub divergence: Option<Divergence>,
     /// The command the trace holds no answer to, since the app or the call broke at it: the replay
@@ -150,7 +150,7 @@ impl ReplayReport {
 /// A command a replay did not send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct Skipped {
+pub struct SkippedCommand {
     /// Its number.
     pub seq: u64,
     /// Its method.
@@ -185,7 +185,7 @@ impl Divergence {
     pub fn qualify(&mut self, run: RunMark) {
         for place in &self.named {
             if let Some(Value::String(handle)) = self.actual.pointer_mut(place) {
-                *handle = Qualified::new(&*handle, run).to_string();
+                *handle = QualifiedHandle::new(&*handle, run).to_string();
             }
         }
         if let Some(place) = &self.covered_by
@@ -281,7 +281,7 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
     for step in trace.steps() {
         let command = step.command;
         let Some(row) = method::find(&command.method) else {
-            report.skipped.push(Skipped {
+            report.skipped.push(SkippedCommand {
                 seq: command.seq,
                 method: command.method.clone(),
                 reason: "not a method of the protocol's table".into(),
@@ -289,7 +289,7 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
             continue;
         };
         if crate::compose::begins_or_ends_session(row.name) {
-            report.skipped.push(Skipped {
+            report.skipped.push(SkippedCommand {
                 seq: command.seq,
                 method: command.method.clone(),
                 reason: "it begins or ends a session, which the replay holds".into(),
@@ -297,7 +297,7 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
             continue;
         }
         if row.name == method::SessionCapabilities::NAME {
-            report.skipped.push(Skipped {
+            report.skipped.push(SkippedCommand {
                 seq: command.seq,
                 method: command.method.clone(),
                 reason: "it reports the host the trace ran on, which another host answers \
@@ -307,7 +307,7 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
             continue;
         }
         if redacted && holds_redaction(&command.params) {
-            report.refused = Some(Skipped {
+            report.refused = Some(SkippedCommand {
                 seq: command.seq,
                 method: command.method.clone(),
                 reason:
@@ -319,7 +319,7 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
             break;
         }
         if row.needs == Some(Authority::Files) {
-            report.refused = Some(Skipped {
+            report.refused = Some(SkippedCommand {
                 seq: command.seq,
                 method: command.method.clone(),
                 reason: "it names files of the machine it was recorded on, which nobody chose for \
@@ -329,7 +329,7 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
             break;
         }
         if redact::lacks_a_file(row.name, &command.params) {
-            report.refused = Some(Skipped {
+            report.refused = Some(SkippedCommand {
                 seq: command.seq,
                 method: command.method.clone(),
                 reason:
@@ -347,7 +347,7 @@ pub fn replay(trace: &Trace, driver: &mut Driver) -> Result<ReplayReport> {
             && !handles.holds.contains_key(held)
             && (held.number.is_some() || step.result.is_some_and(|result| result.ok.is_some()))
         {
-            report.refused = Some(Skipped {
+            report.refused = Some(SkippedCommand {
                 seq: command.seq,
                 method: command.method.clone(),
                 reason: "it stops a recording, a subscription or a perf span that no command of \

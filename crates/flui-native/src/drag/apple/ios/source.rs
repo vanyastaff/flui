@@ -8,7 +8,7 @@ use std::rc::{Rc, Weak};
 use block2::{DynBlock, RcBlock};
 use flui_foundation::PressId;
 use flui_foundation::geometry::Rect;
-use flui_platform::transfer::data::TransferActions;
+use flui_platform::transfer::TransferActions;
 use flui_platform::transfer::drag::{
     DragError, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
 };

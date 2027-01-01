@@ -1,4 +1,4 @@
-//! [`Emulated`]: the preferences a test sets for its window in the host's place.
+//! [`EmulatedSettings`]: the preferences a test sets for its window in the host's place.
 
 use flui_platform::Brightness;
 use flui_protocol::emulation::{EmulatedPreferences, InvalidTextScale, TextScale};
@@ -8,12 +8,12 @@ use flui_protocol::native_recording::Motion;
 /// The user's preferences as [`Tester::emulate`](super::Tester::emulate) sets them for the window
 /// under test. One left out is the host's.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct Emulated {
+pub struct EmulatedSettings {
     text_scale: Option<f64>,
     others: EmulatedPreferences,
 }
 
-impl Emulated {
+impl EmulatedSettings {
     /// Every preference is the host's.
     #[must_use]
     pub fn new() -> Self {

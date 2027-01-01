@@ -2,7 +2,7 @@
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Size};
-use flui_foundation::inspect::{Fields, Inspect, Unit, Untyped, Value};
+use flui_foundation::inspect::{DebugField, Fields, Inspect, Unit, Value};
 use flui_foundation::{Leaf, TextScaleProfile, TextSize, TextSizeRequest, TextSizingIntent};
 use flui_painting::styling::Color;
 use flui_painting::typography::{InlineSpan, TextSpan, TextStyle};
@@ -249,7 +249,7 @@ impl Inspect for RenderIcon {
             deprecated,
             reason = "TextStyle is a many-field record with no typed value"
         )]
-        out.value("style", Value::Debug(Untyped::new(&self.style)));
+        out.value("style", Value::Debug(DebugField::new(&self.style)));
     }
 }
 

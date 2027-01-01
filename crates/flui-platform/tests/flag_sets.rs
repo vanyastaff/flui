@@ -2,7 +2,7 @@
 //! uses, under the same names, with no upstream type in their signatures.
 
 use flui_platform::input::capabilities::PointerKindSet;
-use flui_platform::transfer::data::TransferActions;
+use flui_platform::transfer::TransferActions;
 
 #[test]
 fn debug_names_the_flags_or_prints_the_empty_bits() {

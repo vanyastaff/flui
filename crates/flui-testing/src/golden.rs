@@ -2,7 +2,7 @@
 //! on the one adapter the crate's `goldens.toml` names (feature `golden`, ADR-0400 §6).
 //!
 //! A test reaches a frame that does not move through [`Tester::settle`] or
-//! [`Tester::freeze_at`], and holds it with [`Settled::golden`]:
+//! [`Tester::freeze_at`], and holds it with [`StillFrame::golden`]:
 //!
 //! ```ignore
 //! let goldens = flui::testing::golden::goldens!();
@@ -18,20 +18,20 @@
 //! policy (`FLUI_BLESS`, `FLUI_REQUIRE_GOLDENS`, `FLUI_READBACK_DUMP_DIR`, `LP_NUM_THREADS`) is
 //! [`GoldenRun`]'s, the same for every holder.
 //!
-//! [`Settled::screenshot`] draws the same frame without holding it: the picture a document or
+//! [`StillFrame::screenshot`] draws the same frame without holding it: the picture a document or
 //! a page shows, never a check.
 //!
 //! [`Tester::settle`]: crate::scenario::Tester::settle
 //! [`Tester::freeze_at`]: crate::scenario::Tester::freeze_at
-//! [`Settled::golden`]: crate::scenario::Settled::golden
-//! [`Settled::screenshot`]: crate::scenario::Settled::screenshot
+//! [`StillFrame::golden`]: crate::scenario::StillFrame::golden
+//! [`StillFrame::screenshot`]: crate::scenario::StillFrame::screenshot
 
 use std::path::{Path, PathBuf};
 
 use flui_painting::pixels::{GoldenFrame, GoldenRun, write_png};
 
 pub use flui_layer::testing::{RasterAdapter, Rasterize, RasterizeError};
-pub use flui_painting::pixels::{GoldenError, GoldenStore, Held, HoldFailure};
+pub use flui_painting::pixels::{GoldenError, GoldenMatch, GoldenStore, HoldFailure};
 
 /// A crate's reference frames and the renderer that draws the frames held against them.
 pub struct Goldens {
@@ -98,7 +98,7 @@ impl Goldens {
     pub(crate) fn renderer_for(
         &self,
         name: &str,
-    ) -> Result<&dyn Rasterize, Result<Held, HoldFailure>> {
+    ) -> Result<&dyn Rasterize, Result<GoldenMatch, HoldFailure>> {
         match &self.renderer {
             Ok(renderer) => Ok(renderer.as_ref()),
             Err(reason) => Err(self.run.without_renderer(&self.store, name, reason)),
@@ -113,7 +113,7 @@ impl Goldens {
         adapter: RasterAdapter<'_>,
         size: (u32, u32),
         rgba: &[u8],
-    ) -> Result<Held, HoldFailure> {
+    ) -> Result<GoldenMatch, HoldFailure> {
         let fail = |error: GoldenError| HoldFailure::new(format!("{name}: {error}"));
         let frame = GoldenFrame::try_new(name, size.0, size.1, rgba).map_err(fail)?;
         let adapter = self

@@ -5,7 +5,7 @@ use std::rc::Weak as RcWeak;
 use std::sync::Weak;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use flui_platform::{Opened, SessionEndAnswer, SessionEndPhase, SystemNotice};
+use flui_platform::{OpenedItems, SessionEndAnswer, SessionEndPhase, SystemNotice};
 
 use crate::host;
 use crate::owner::app_delivery::AppDelivery;
@@ -181,9 +181,9 @@ impl HeadlessHostEvents {
     /// The operating system opened URLs or files with the application, as a
     /// link, a launch argument or a document does: the application's handler
     /// hears them ([`AppHandler::opened`](crate::AppHandler::opened)), as the
-    /// caller bounded them ([`Opened::bounded`]). Nothing happens once the
+    /// caller bounded them ([`OpenedItems::bounded`]). Nothing happens once the
     /// platform is gone, and an empty `opened` reports nothing.
-    pub fn open(&self, opened: Opened) {
+    pub fn open(&self, opened: OpenedItems) {
         if let Some(app) = self.app.upgrade() {
             app.opened(opened).or_resume(());
         }

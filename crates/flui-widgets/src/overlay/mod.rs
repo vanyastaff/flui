@@ -168,9 +168,8 @@ struct Waiter {
 
 impl Drop for OverlayShared {
     fn drop(&mut self) {
-        let entries =
-            crate::support::retirement::RetiredValues(std::mem::take(self.entries.get_mut()));
-        let rebuild = crate::support::retirement::Terminal::new(self.rebuild.get_mut().take());
+        let entries = crate::retirement::RetiredValues(std::mem::take(self.entries.get_mut()));
+        let rebuild = crate::retirement::Terminal::new(self.rebuild.get_mut().take());
         let pipeline = self.pipeline.get_mut().take();
         drop(entries);
         drop(rebuild);
@@ -200,7 +199,7 @@ impl OverlayShared {
             *list = kept;
             removed
         };
-        drop(crate::support::retirement::RetiredValues(removed));
+        drop(crate::retirement::RetiredValues(removed));
     }
 
     /// Take the rebuild slot for the mounted `Overlay` element `handle` names.
@@ -576,7 +575,7 @@ impl OverlayHandle {
             return;
         };
         // The previous list's handles drop once the borrow has ended.
-        drop(crate::support::retirement::RetiredValues(replaced));
+        drop(crate::retirement::RetiredValues(replaced));
 
         self.shared.schedule_rebuild();
     }
@@ -777,7 +776,7 @@ impl StatefulView for Overlay {
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         OverlayState {
-            shared: crate::support::retirement::Terminal::new(Rc::clone(&self.handle.shared)),
+            shared: crate::retirement::Terminal::new(Rc::clone(&self.handle.shared)),
             rebuild: ctx.rebuild_handle(),
             pipeline: ctx.pipeline_owner(),
         }
@@ -794,7 +793,7 @@ impl StatefulView for Overlay {
 /// [`Overlay`] itself — its field stays private, and nothing outside this
 /// module constructs or names it.
 pub struct OverlayState {
-    shared: crate::support::retirement::Terminal<Rc<OverlayShared>>,
+    shared: crate::retirement::Terminal<Rc<OverlayShared>>,
     /// This element's own rebuild capability, kept so the slot can move to a
     /// replacement handle (`did_update_view`) and be released only by its
     /// holder (`dispose`).
@@ -915,11 +914,11 @@ impl ViewState<Overlay> for OverlayState {
 /// [`ValueKey`] is enough, because the moves are always among siblings of one
 /// parent.
 struct OverlayEntryView {
-    entry: crate::support::retirement::Terminal<OverlayEntry>,
+    entry: crate::retirement::Terminal<OverlayEntry>,
     /// The enclosing [`Overlay`]'s handle, provided to this entry's built
     /// child through an [`OverlayScope`] marker so `Overlay::of`/`maybe_of`
     /// can resolve it.
-    overlay: crate::support::retirement::Terminal<OverlayHandle>,
+    overlay: crate::retirement::Terminal<OverlayHandle>,
     key: ValueKey<u64>,
 }
 
@@ -941,8 +940,8 @@ impl OverlayEntryView {
     fn new(entry: OverlayEntry, overlay: OverlayHandle) -> Self {
         let key = ValueKey::new(entry.id().get());
         Self {
-            entry: crate::support::retirement::Terminal::new(entry),
-            overlay: crate::support::retirement::Terminal::new(overlay),
+            entry: crate::retirement::Terminal::new(entry),
+            overlay: crate::retirement::Terminal::new(overlay),
             key,
         }
     }
@@ -1038,15 +1037,15 @@ impl ViewState<OverlayEntryView> for OverlayEntryViewState {
 /// `OverlayScope` stays `pub(crate)`: nothing outside `overlay` ever names it
 /// directly — [`Overlay::of`]/[`Overlay::maybe_of`] are the only door.
 pub(crate) struct OverlayScope {
-    handle: crate::support::retirement::Terminal<OverlayHandle>,
-    child: crate::support::retirement::Terminal<BoxedView>,
+    handle: crate::retirement::Terminal<OverlayHandle>,
+    child: crate::retirement::Terminal<BoxedView>,
 }
 
 impl Clone for OverlayScope {
     fn clone(&self) -> Self {
         Self {
-            handle: crate::support::retirement::Terminal::new(self.handle.clone()),
-            child: crate::support::retirement::Terminal::new(self.child.clone()),
+            handle: crate::retirement::Terminal::new(self.handle.clone()),
+            child: crate::retirement::Terminal::new(self.child.clone()),
         }
     }
 }
@@ -1065,8 +1064,8 @@ impl OverlayScope {
     /// subtree.
     fn new(handle: OverlayHandle, child: impl IntoView) -> Self {
         Self {
-            handle: crate::support::retirement::Terminal::new(handle),
-            child: crate::support::retirement::Terminal::new(BoxedView::new(child.into_view())),
+            handle: crate::retirement::Terminal::new(handle),
+            child: crate::retirement::Terminal::new(BoxedView::new(child.into_view())),
         }
     }
 }

@@ -87,13 +87,13 @@ pub struct Audits {
     /// The rules that did not run in some of them, or not over all of a screen: that such a rule names no defect
     /// is not that there is none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub not_checked: Vec<Unchecked>,
+    pub not_checked: Vec<UncheckedRule>,
 }
 
 /// A rule some of the [`Audits`] did not carry through.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
-pub struct Unchecked {
+pub struct UncheckedRule {
     /// Which.
     pub rule: AuditRule,
     /// How many of them did not.
@@ -116,7 +116,7 @@ impl Audits {
             let mut known = self.not_checked.iter_mut();
             match known.find(|known| known.rule == skipped.rule) {
                 Some(known) => known.audits += 1,
-                None => self.not_checked.push(Unchecked {
+                None => self.not_checked.push(UncheckedRule {
                     rule: skipped.rule,
                     audits: 1,
                     reason: skipped.reason.clone(),

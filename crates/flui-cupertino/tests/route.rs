@@ -18,7 +18,9 @@ use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{ColoredBox, Routable, Router, RouterHandle, Text};
 use flui_testing::frame::{DrawList, RenderGeometry};
 use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
-use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpec, find, matcher};
+use flui_testing::scenario::{
+    Headless, TestWindow, Tester, UnobservedWindow, WindowSpec, find, matcher,
+};
 
 /// `CupertinoRouteTransitionMixin.kTransitionDuration`
 /// (`flutter/flutter@3.50.1 packages/flutter/lib/src/cupertino/route.dart:155`).
@@ -197,7 +199,7 @@ fn cupertino_route_casts_its_edge_shadow_only_while_moving() {
 /// and the page's fill, the last decorated box, for the inner one, past the
 /// transition's own left edge, over the transition's width. The primary is
 /// whichever reads the larger `|dx|`.
-fn pushed_primary_slide_dx(t: &mut Tester<Headless<Unobserved>>) -> f64 {
+fn pushed_primary_slide_dx(t: &mut Tester<Headless<UnobservedWindow>>) -> f64 {
     let mut frame = t.frame();
     let transitions = frame.render_all::<Mounted<RenderAnimatedTransform<Sliding>>>();
     assert_eq!(

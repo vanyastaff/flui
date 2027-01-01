@@ -1010,7 +1010,7 @@ impl TextStore for EditableTextStore {
         let mut before = OwnerCalls::new();
         self.flush_notifications(&mut before);
         if let Some(payload) = before.into_failure() {
-            crate::support::retirement::drop_contained(grant);
+            crate::retirement::drop_contained(grant);
             resume_unwind(payload);
         }
         // The gate the last grant settled under, read by the arbiter before

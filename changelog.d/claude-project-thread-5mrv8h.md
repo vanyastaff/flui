@@ -17,7 +17,7 @@
 - `ActionSequence::plays_within`: a sequence's span and a frame (`input::STEP`) for each tick,
   what an injection's reply is bounded by past the agent's own timeout.
 - `GestureOptions::named_timeout_ms`, an act's named timeout bounded at a day.
-- `flui_driver::Awaited` on `Error::Timeout`: whether the app's agent or a tool on the host did
+- `flui_driver::AwaitedCondition` on `Error::Timeout`: whether the app's agent or a tool on the host did
   not answer. Only the agent's becomes `CallError::Unanswered`; a hung host tool is
   `CallError::Failed` with its message.
 - `Launch::frame_period`: how far each frame moves a headless app's virtual clock, 16 ms unless
@@ -66,7 +66,7 @@
   sequence of one touch tap at a point no element names, Flutter's `WidgetTester.tapAt`:
   `t.perform(&tap_at(point))`.
 - **A tester with no agent** (`flui-testing`; ADR-0400 §1): `Tester::mount_unobserved` mounts a
-  view on a `Headless<Unobserved>` target, which attaches no development agent; it pumps on
+  view on a `Headless<UnobservedWindow>` target, which attaches no development agent; it pumps on
   the virtual clock, settles (`settle`, `freeze_at`) on the host's own list of causes, reads its
   frame, performs a `Gesture` as built (`Tester::perform`, `try_perform`) as host input on its
   clock, and ends by settling, unmounting and checking what was left behind. With no input lease
@@ -141,7 +141,7 @@
   `id`), and `nodes_below_window(tree)`, every node below the window's root in tree order, each
   before its children. A located `Node` carries no children, so a test that says what a node
   holds, or that a view forms exactly the nodes it names, reads the snapshot through these.
-- `Settled::ticking` (`flui-testing`, `flui::testing`): whether a ticker runs at the
+- `StillFrame::ticking` (`flui-testing`, `flui::testing`): whether a ticker runs at the
   frame held, a cause of `UnsettledReason::Ticker` among `running`. A running animation
   controller in a shown window with frames on reads true; one stopped while it stays registered
   with the window reads false, as does a running one in a hidden window or under a paused motion
@@ -177,7 +177,7 @@
   plays.
 - `Driver::capabilities().pointers` lists what the agent's hello says its injection delivers;
   for an agent older than 0.32, which lists none, a mouse, a touch contact and a pen.
-- `Addressed` has a required `address(window)`, which names a window where the parameters name
+- `TargetsWindow` has a required `address(window)`, which names a window where the parameters name
   none.
 - The driver's OS lane plays `input::plan` and refuses, before any event, what the plan refuses:
   more than 32 sources, more than 4096 ticks, two sources of one name, a point more than 1e9

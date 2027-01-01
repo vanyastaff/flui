@@ -8,7 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_platform::transfer::data::TransferActions;
+use flui_platform::transfer::TransferActions;
 use flui_platform::transfer::drag::{
     DragError, DragImage, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
 };

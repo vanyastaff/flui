@@ -16,7 +16,7 @@ use flui_view::ViewSeq;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, RebuildHandle, RebuildReason, WriterSource};
 
-use crate::support::retirement::Terminal;
+use crate::retirement::Terminal;
 use crate::{
     Action, ActionOutcome, Actions, ActivateIntent, ButtonActivateIntent, ClipRect, Column,
     CustomPaint, Directionality, Flexible, Focus, GestureDetector, Intent, LayoutBuilder,

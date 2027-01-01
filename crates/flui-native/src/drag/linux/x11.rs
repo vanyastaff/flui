@@ -71,12 +71,12 @@ use std::sync::Arc;
 use flui_foundation::DataTransferId;
 use flui_foundation::geometry::Point;
 use flui_foundation::panic::{CaughtPanic, FirstPanic, catch};
-use flui_platform::transfer::data::{
+use flui_platform::transfer::drag::PlatformDragSource;
+use flui_platform::transfer::{
     DataTransferOffer, DragTransport, DropConclusion, DropFeedback, RepresentationDescriptor,
     RepresentationIndex, TransferActions, TransferCompleter, TransferError, TransferLimits,
     TransferPayload, TransferRequest,
 };
-use flui_platform::transfer::drag::PlatformDragSource;
 use flui_platform::{DragDropEvent, PlatformInput};
 use web_time::Instant;
 use x11rb::connection::Connection as _;
@@ -117,7 +117,7 @@ const MAX_ACTIONS: u32 = 16;
 pub(crate) mod model {
     use std::rc::Rc;
 
-    use flui_platform::transfer::data::TransferActions;
+    use flui_platform::transfer::TransferActions;
     use web_time::Instant;
     use x11rb::NONE;
     use x11rb::protocol::xproto::{Atom, Timestamp, Window};

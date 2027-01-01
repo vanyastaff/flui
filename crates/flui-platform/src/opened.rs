@@ -14,10 +14,10 @@ use std::sync::Arc;
 
 use crate::WindowId;
 
-/// The most URLs and files one [`Opened`] carries; the host drops the rest.
+/// The most URLs and files one [`OpenedItems`] carries; the host drops the rest.
 pub const MAX_OPENED_ITEMS: usize = 64;
 
-/// The longest URL, in bytes, an [`Opened`] carries and the UI runtime opens;
+/// The longest URL, in bytes, an [`OpenedItems`] carries and the UI runtime opens;
 /// a longer one is dropped whole, never cut.
 pub const MAX_OPENED_URL_LEN: usize = 8192;
 
@@ -29,7 +29,7 @@ pub const OPEN_LINK_ACTION: &str = "open-link";
 /// URLs and files the operating system opened the application with.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Opened {
+pub struct OpenedItems {
     /// The URLs, as the operating system gave them, in its order.
     pub urls: Vec<String>,
     /// The files, in the operating system's order.
@@ -40,7 +40,7 @@ pub struct Opened {
     pub launch: Launch,
 }
 
-impl Opened {
+impl OpenedItems {
     /// What the operating system opened, bounded, and what bounding it
     /// dropped: an item past [`MAX_OPENED_ITEMS`] (URLs first, then files)
     /// and a URL longer than [`MAX_OPENED_URL_LEN`] bytes are dropped, never
@@ -89,7 +89,7 @@ impl Opened {
 }
 
 /// How many URLs and files bounding what was opened dropped, by reason
-/// ([`Opened::bounded`]). Each count is at most the number of items the
+/// ([`OpenedItems::bounded`]). Each count is at most the number of items the
 /// operating system handed over.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

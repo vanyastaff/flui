@@ -134,7 +134,7 @@ The leftover work is not rescheduled by the fixpoint.
   them), `nested_constraint_dependent_layout_builders_settle_after_a_resize` (14 levels padding each
   side by an eighth of their width, each level's last constraints against the oracle),
   `a_layout_builder_feeding_its_own_constraints_paints_without_panicking`, and
-  `lazy_list_view_builder_pathological_extents_under_nested_layout_builders_defer_instead_of_panicking`
+  `extreme_extents_under_nested_layout_builders_do_not_panic`
   (nine builders around a list whose band cannot settle in its budget).
 
 ## Pros and cons of the options

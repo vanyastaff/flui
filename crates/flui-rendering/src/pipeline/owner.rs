@@ -1256,7 +1256,7 @@ mod tests {
     /// usable: a paint mark of the node paints it once more, and the panic of
     /// the same failure streak queues no second report.
     #[test]
-    fn test_run_frame_contains_a_paint_panic() {
+    fn frame_contains_a_paint_panic() {
         use crate::constraints::BoxConstraints;
         use crate::pipeline::PaintPanicSite;
 
@@ -1321,7 +1321,7 @@ mod tests {
     /// The recursive rows in the same matrix drive `layout_dirty_root`
     /// with registered children to cover non-leaf Box and Sliver layout.
     #[test]
-    fn test_render_entry_layout_catches_panic() {
+    fn leaf_layout_contains_a_panic() {
         render_entry_layout_catches_text_panic(PanickingLayoutBox::new());
     }
 

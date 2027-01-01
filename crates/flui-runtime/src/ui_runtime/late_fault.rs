@@ -12,7 +12,7 @@ use flui_foundation::{FrameEpoch, GpuFault, PresentationAddress, panic::FirstPan
 
 use super::{UiRuntime, settlement::RetryDraw};
 use crate::frame_failure::FrameFailureKind;
-use crate::sink::{Settled, SubmitVerdict};
+use crate::sink::{SettleOutcome, SubmitVerdict};
 
 impl UiRuntime {
     /// Corrects a frame of `address` stamped `epoch` that had already settled
@@ -23,7 +23,7 @@ impl UiRuntime {
     /// counts the dropped frame, arms the retry or dropped-frame backoff and
     /// full repaint `verdict` owes, and reports [`FrameFailureKind::GpuFault`]
     /// (after [`FrameFailureKind::DeviceLost`] when `verdict` is
-    /// [`SubmitVerdict::DeviceLost`]). Returns [`Settled::Stale`] for another
+    /// [`SubmitVerdict::DeviceLost`]). Returns [`SettleOutcome::Stale`] for another
     /// runtime's address, a gone presentation, a non-failure verdict, or an
     /// epoch outside the presentation's recent shown window or already
     /// corrected.
@@ -37,7 +37,7 @@ impl UiRuntime {
         epoch: FrameEpoch,
         verdict: SubmitVerdict,
         fault: GpuFault,
-    ) -> Settled {
+    ) -> SettleOutcome {
         self.enter(|ui_runtime| {
             ui_runtime.correct_settled_frame_entered(address, epoch, verdict, fault)
         })
@@ -49,7 +49,7 @@ impl UiRuntime {
         epoch: FrameEpoch,
         verdict: SubmitVerdict,
         fault: GpuFault,
-    ) -> Settled {
+    ) -> SettleOutcome {
         let stale = |why: &'static str| {
             tracing::trace!(
                 target: "flui.frame",
@@ -57,7 +57,7 @@ impl UiRuntime {
                 why,
                 "stale late frame fault ignored"
             );
-            Settled::Stale
+            SettleOutcome::Stale
         };
         if matches!(
             verdict,
@@ -151,6 +151,6 @@ impl UiRuntime {
         held.contain(|| self.deliver_failure_report(fault_report));
         held.contain(|| self.answer_waits_after_settlement());
         held.resume();
-        Settled::Applied
+        SettleOutcome::Applied
     }
 }

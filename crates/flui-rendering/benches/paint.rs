@@ -15,7 +15,7 @@
 // Bench harness, not public API; `criterion_group!` generates the
 // undocumentable entry fn.
 
-mod helpers;
+mod trees;
 
 use std::hint::black_box;
 use std::sync::Arc;
@@ -49,7 +49,7 @@ fn bench_flat_run_paint(c: &mut Criterion) {
     for &n in &[10_usize, 100, 1_000] {
         group.bench_with_input(BenchmarkId::from_parameter(n), &n, |b, &n| {
             b.iter_batched(
-                || helpers::build_flat_paint_ready(n),
+                || trees::build_flat_paint_ready(n),
                 |(mut owner, mut scene)| {
                     let (painted, _) = scene.apply(&mut owner, |owner, writer| {
                         owner.layout_pass().into_paint().run_paint(writer)
@@ -73,7 +73,7 @@ fn bench_deep_run_paint(c: &mut Criterion) {
     for &depth in &[10_usize, 100, 1_000] {
         group.bench_with_input(BenchmarkId::from_parameter(depth), &depth, |b, &depth| {
             b.iter_batched(
-                || helpers::build_deep_paint_ready(depth),
+                || trees::build_deep_paint_ready(depth),
                 |(mut owner, mut scene)| {
                     let (painted, _) = scene.apply(&mut owner, |owner, writer| {
                         owner.layout_pass().into_paint().run_paint(writer)
@@ -114,7 +114,7 @@ fn bench_single_dirty_boundary(c: &mut Criterion) {
         group.bench_with_input(BenchmarkId::from_parameter(n), &n, |b, &n| {
             b.iter_batched(
                 || {
-                    let (mut owner, scene, leaf_ids) = helpers::build_boundary_tree_painted_once(n);
+                    let (mut owner, scene, leaf_ids) = trees::build_boundary_tree_painted_once(n);
                     // Dirty exactly one leaf; `mark_needs_paint` walks to its
                     // enclosing boundary, so the queue holds one boundary.
                     owner.mark_needs_paint(leaf_ids[0]);
@@ -147,7 +147,7 @@ fn bench_nested_caret(c: &mut Criterion) {
             b.iter_batched(
                 || {
                     let (mut owner, scene, caret) =
-                        helpers::build_nested_boundary_tree_painted_once(n);
+                        trees::build_nested_boundary_tree_painted_once(n);
                     owner.mark_needs_paint(caret);
                     (owner, scene)
                 },
@@ -178,7 +178,7 @@ fn bench_eight_dirty_boundaries(c: &mut Criterion) {
         group.bench_with_input(BenchmarkId::from_parameter(n), &n, |b, &n| {
             b.iter_batched(
                 || {
-                    let (mut owner, scene, leaf_ids) = helpers::build_boundary_tree_painted_once(n);
+                    let (mut owner, scene, leaf_ids) = trees::build_boundary_tree_painted_once(n);
                     for &id in &leaf_ids {
                         owner.mark_needs_paint(id);
                     }
@@ -293,7 +293,7 @@ fn bench_opacity_alpha_change(c: &mut Criterion) {
         c,
         "paint/opacity_alpha_change",
         |layered, subtree| {
-            helpers::build_effect_tree(layered, subtree, Mounted::new(RenderOpacity::new(0.5)))
+            trees::build_effect_tree(layered, subtree, Mounted::new(RenderOpacity::new(0.5)))
         },
         |owner, id| {
             update_render_object::<Mounted<RenderOpacity>>(owner, id, |o| {
@@ -318,7 +318,7 @@ fn bench_transform_matrix_change(c: &mut Criterion) {
         c,
         "paint/transform_matrix_change",
         |layered, subtree| {
-            helpers::build_effect_tree(
+            trees::build_effect_tree(
                 layered,
                 subtree,
                 Mounted::new(RenderTransform::new(Matrix4::scaling(2.0, 2.0, 1.0))),
@@ -345,7 +345,7 @@ fn bench_rotated_box_turn_change(c: &mut Criterion) {
         c,
         "paint/rotated_box_turn_change",
         |layered, subtree| {
-            helpers::build_effect_tree(layered, subtree, Mounted::new(RenderRotatedBox::new(1)))
+            trees::build_effect_tree(layered, subtree, Mounted::new(RenderRotatedBox::new(1)))
         },
         |owner, id| {
             update_render_object::<Mounted<RenderRotatedBox>>(owner, id, |r| {
@@ -371,7 +371,7 @@ fn bench_clip_rrect_radius_change(c: &mut Criterion) {
         c,
         "paint/clip_rrect_radius_change",
         |layered, subtree| {
-            helpers::build_effect_tree(
+            trees::build_effect_tree(
                 layered,
                 subtree,
                 Mounted::new(RenderClipRRect::of(
@@ -568,7 +568,7 @@ fn bench_clip_path_token_change(c: &mut Criterion) {
         "paint/clip_path_token_change",
         |layered, subtree, target_a| {
             let clip = Mounted::new(RenderClipPath::of(PathClip::new(target_a), Clip::AntiAlias));
-            helpers::build_effect_tree(layered, subtree, clip)
+            trees::build_effect_tree(layered, subtree, clip)
         },
         |owner, id, target_b| {
             update_render_object::<Mounted<RenderClipPath>>(owner, id, |r| {

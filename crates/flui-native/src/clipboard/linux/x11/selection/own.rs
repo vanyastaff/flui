@@ -20,8 +20,7 @@ use std::sync::Arc;
 
 use flui_foundation::panic::FirstPanic;
 use flui_platform::{
-    ClipboardEntryId, ClipboardError, ClipboardWrite, ClipboardWritten,
-    transfer::data::TransferPayload,
+    ClipboardEntryId, ClipboardError, ClipboardWrite, ClipboardWritten, transfer::TransferPayload,
 };
 use x11rb::NONE;
 use x11rb::connection::Connection as _;

@@ -8,7 +8,7 @@ use flui_driver::protocol::inspect::{
     InspectField, InspectNode, InspectUnit, InspectValue, NonFinite,
 };
 use flui_driver::protocol::tree::Node;
-use flui_driver::protocol::wire::Checked;
+use flui_driver::protocol::wire::CheckedState;
 
 use crate::tree::{Pick, TreeKind};
 
@@ -88,9 +88,9 @@ pub(crate) fn announced(node: &Node) -> Vec<Property> {
     }));
     if let Some(checked) = node.checked {
         let state = match checked {
-            Checked::True => "yes",
-            Checked::False => "no",
-            Checked::Mixed => "partly",
+            CheckedState::True => "yes",
+            CheckedState::False => "no",
+            CheckedState::Mixed => "partly",
         };
         properties.push(Property::new("checked", state));
     }

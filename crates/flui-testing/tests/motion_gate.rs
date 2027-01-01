@@ -24,7 +24,7 @@ use flui_testing::motion::{
     Allow, MotionConfig, MotionRun, Recording, Rule, assert_smooth, charge_to_outermost, check,
     check_all, gate,
 };
-use flui_testing::scenario::{Headless, Tester, Unobserved, WindowSpec};
+use flui_testing::scenario::{Headless, Tester, UnobservedWindow, WindowSpec};
 use flui_view::prelude::*;
 use flui_view::{IntoView, View, ViewExt};
 use flui_widgets::{
@@ -52,7 +52,7 @@ fn square() -> impl IntoView {
 }
 
 /// The window a motion is recorded in.
-type Window = Tester<Headless<Unobserved>>;
+type Window = Tester<Headless<UnobservedWindow>>;
 
 /// `view` at its own size in the corner of the window.
 fn loosely(view: impl IntoView) -> Constrain {

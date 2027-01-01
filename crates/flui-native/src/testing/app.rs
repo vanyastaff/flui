@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use flui_platform::{Launch, Opened, SessionEndAnswer, SessionEndPhase, SystemNotice};
+use flui_platform::{Launch, OpenedItems, SessionEndAnswer, SessionEndPhase, SystemNotice};
 
 use crate::RefusedLinks;
 use crate::error::BootstrapError;
@@ -93,14 +93,14 @@ pub enum AppCall {
 type Bootstrap = Box<dyn FnOnce(OwnerPlatform) -> Result<(), BootstrapError>>;
 type Reaction = Rc<dyn Fn(AppCall, &OwnerPlatform)>;
 /// What the application says of a launch's links.
-type LinksAnswer = Rc<dyn Fn(&Opened) -> Option<RefusedLinks>>;
+type LinksAnswer = Rc<dyn Fn(&OpenedItems) -> Option<RefusedLinks>>;
 
 /// Records every call, runs what it was told to on each, and answers with
 /// what it was given: `Proceed`, keep running and no deadline until told
 /// otherwise.
 pub struct AppLog {
     calls: RefCell<Vec<AppCall>>,
-    opens: RefCell<Vec<Opened>>,
+    opens: RefCell<Vec<OpenedItems>>,
     bootstrap: RefCell<Option<Bootstrap>>,
     reaction: RefCell<Option<Reaction>>,
     session_end: RefCell<Rc<dyn Fn(SessionEndPhase) -> SessionEndAnswer>>,
@@ -172,7 +172,7 @@ impl AppLog {
     /// among [`Self::calls`]: it opens nothing.
     pub fn answer_refused_links_with(
         &self,
-        answer: impl Fn(&Opened) -> Option<RefusedLinks> + 'static,
+        answer: impl Fn(&OpenedItems) -> Option<RefusedLinks> + 'static,
     ) {
         self.refused_links.replace(Rc::new(answer));
     }
@@ -230,7 +230,7 @@ impl AppLog {
 
     /// What [`AppHandler::opened`] carried each time, in order.
     #[must_use]
-    pub fn opens(&self) -> Vec<Opened> {
+    pub fn opens(&self) -> Vec<OpenedItems> {
         self.opens.borrow().clone()
     }
 
@@ -285,7 +285,7 @@ impl AppHandler for AppLog {
         self.heard(AppCall::Reopen, owner);
     }
 
-    fn opened(&self, owner: &OwnerPlatform, opened: Opened) {
+    fn opened(&self, owner: &OwnerPlatform, opened: OpenedItems) {
         let call = AppCall::Opened {
             urls: opened.urls.len(),
             files: opened.files.len(),
@@ -295,7 +295,7 @@ impl AppHandler for AppLog {
         self.heard(call, owner);
     }
 
-    fn refused_links(&self, _: &OwnerPlatform, opened: &Opened) -> Option<RefusedLinks> {
+    fn refused_links(&self, _: &OwnerPlatform, opened: &OpenedItems) -> Option<RefusedLinks> {
         let answer = self.refused_links.borrow().clone();
         answer(opened)
     }

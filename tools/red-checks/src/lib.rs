@@ -34,6 +34,6 @@ pub use earlier::Earlier;
 pub use part::Part;
 pub use scan::{Break, Site, in_words};
 pub use sources::Sources;
-pub use switch::Switched;
-pub use tree::{Passed, Tree};
+pub use switch::SwitchedFile;
+pub use tree::{PassingTests, Tree};
 pub use verdict::{Tally, Verdict};

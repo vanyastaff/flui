@@ -195,7 +195,7 @@ fn two_column_delegate() -> SliverGridDelegateWithFixedCrossAxisCount {
 }
 
 #[test]
-fn primary_geometry() {
+fn grid_reports_its_scroll_paint_and_cache_extents() {
     // Oracle: scroll_extent=400, paint_extent=200, layout_extent=200,
     // max_paint_extent=400, cache_extent=200, has_visual_overflow=true.
     let (owner, _root, grid, _children) =

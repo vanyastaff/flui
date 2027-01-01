@@ -5,7 +5,7 @@
 //! not a transaction with the outer one, and a panic inside it reaches the
 //! outer callback with the writes before it still applied.
 
-use flui_testing::scenario::{Headless, Tester, Unobserved, WindowSpec};
+use flui_testing::scenario::{Headless, Tester, UnobservedWindow, WindowSpec};
 use flui_view::LifecycleContext;
 
 use flui_view::__runtime::BuildOwner;
@@ -163,7 +163,7 @@ impl flui_view::ViewState<WriteReader> for WriteReaderState {
 fn mount_reader(
     trigger: Trigger,
 ) -> (
-    Tester<Headless<Unobserved>>,
+    Tester<Headless<UnobservedWindow>>,
     std::rc::Rc<std::cell::Cell<Option<u32>>>,
 ) {
     let seen = std::rc::Rc::new(std::cell::Cell::new(None));

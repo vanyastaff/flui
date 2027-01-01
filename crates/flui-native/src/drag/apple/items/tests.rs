@@ -2,7 +2,7 @@ use std::fmt::Debug;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use flui_platform::transfer::data::{
+use flui_platform::transfer::{
     Mime, TransferError, TransferFormat, TransferLimits, TransferPayload,
 };
 

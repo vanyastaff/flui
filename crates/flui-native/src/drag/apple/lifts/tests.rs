@@ -3,10 +3,10 @@
 use std::cell::RefCell;
 
 use flui_foundation::IdMint;
-use flui_platform::transfer::data::{
+use flui_platform::transfer::drag::OsDragEnd;
+use flui_platform::transfer::{
     DropConclusion, RepresentationIndex, TransferActions, TransferError, TransferLimits,
 };
-use flui_platform::transfer::drag::OsDragEnd;
 
 use super::super::session::tests::own_drag;
 use super::*;

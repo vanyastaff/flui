@@ -4,12 +4,12 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use crate::http::HttpUrl;
-use crate::{Told, Unsupported};
+use crate::{EngineFact, Unsupported};
 
 /// What a page shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Shown {
+pub enum WebContent {
     /// The page at this address, which has no fragment.
     Address(HttpUrl),
     /// The text the application gave.
@@ -21,13 +21,13 @@ pub enum Shown {
 #[non_exhaustive]
 pub struct PageFacts {
     /// What it shows, not what was asked for.
-    pub shown: Told<Shown>,
+    pub shown: EngineFact<WebContent>,
     /// Its title. At most [`MAX_TITLE_LEN`](Self::MAX_TITLE_LEN) bytes of it are kept.
-    pub title: Told<Rc<str>>,
+    pub title: EngineFact<Rc<str>>,
     /// Whether there is a page before it.
-    pub can_go_back: Told<bool>,
+    pub can_go_back: EngineFact<bool>,
     /// Whether there is a page after it.
-    pub can_go_forward: Told<bool>,
+    pub can_go_forward: EngineFact<bool>,
 }
 
 impl PageFacts {
@@ -44,19 +44,19 @@ impl PageFacts {
     #[must_use]
     pub fn never() -> Self {
         Self {
-            shown: Told::Never,
-            title: Told::Never,
-            can_go_back: Told::Never,
-            can_go_forward: Told::Never,
+            shown: EngineFact::Never,
+            title: EngineFact::Never,
+            can_go_back: EngineFact::Never,
+            can_go_forward: EngineFact::Never,
         }
     }
 
     pub(super) fn bounded(mut self) -> Self {
-        if let Told::Is(title) = &self.title
+        if let EngineFact::Is(title) = &self.title
             && title.len() > Self::MAX_TITLE_LEN
         {
             let kept = title.floor_char_boundary(Self::MAX_TITLE_LEN);
-            self.title = Told::Is(title[..kept].into());
+            self.title = EngineFact::Is(title[..kept].into());
         }
         self
     }

@@ -810,7 +810,7 @@ fn surface_lost_retry_preserves_the_original_input_epoch_for_the_presented_frame
 /// (ADR-0305 §5).
 #[test]
 fn an_animation_at_the_in_flight_limit_waits_for_the_settlement() {
-    use crate::sink::{FrameSettlement, Settled, SubmitVerdict};
+    use crate::sink::{FrameSettlement, SettleOutcome, SubmitVerdict};
     use flui_animation::AnimationController;
     use flui_foundation::{ManualClock, PresentationAddress};
     use std::time::Duration;
@@ -843,7 +843,7 @@ fn an_animation_at_the_in_flight_limit_waits_for_the_settlement() {
             sink.epochs[0],
             SubmitVerdict::Presented
         )),
-        Settled::Applied
+        SettleOutcome::Applied
     );
     assert!(
         runtime.needs_redraw(),

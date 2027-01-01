@@ -11,7 +11,7 @@ use flui_platform::{
     ClipboardAsk, ClipboardEntryId, ClipboardError, ClipboardFormat, ClipboardPayloadRead,
     ClipboardRead, ClipboardWrite, ClipboardWritten, Concealment, ExpiryClearing,
     capability::Resolver,
-    transfer::data::{Mime, TransferLimits, TransferPayload},
+    transfer::{Mime, TransferLimits, TransferPayload},
 };
 
 /// The host's plain-text clipboard, owner-local: what
@@ -780,7 +780,7 @@ mod owned_tests {
     fn memory_clipboard_serves_rich_formats_and_enforces_limits() {
         use std::sync::Arc;
 
-        use flui_platform::transfer::data::{Mime, TransferLimits, TransferPayload};
+        use flui_platform::transfer::{Mime, TransferLimits, TransferPayload};
         use flui_platform::{ClipboardAsk, ClipboardFormat};
 
         let clipboard = MemoryClipboard::new();

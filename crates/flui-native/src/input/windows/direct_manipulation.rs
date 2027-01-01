@@ -869,7 +869,7 @@ pub mod manipulation {
     //! scroll. Until one does, the fingers rest: the viewport's `Running`
     //! begins a touchpad hold, which the pan or pinch cancels as it begins and
     //! a stop with no slop passed ends. A viewport that returns to `Ready` asks to be reset to the origin
-    //! ([`Delivered::reset`]); the content update that reset causes arrives while
+    //! ([`ViewportInput::reset`]); the content update that reset causes arrives while
     //! no manipulation is open and is not input.
 
     #![forbid(unsafe_code)]
@@ -1136,7 +1136,7 @@ pub mod manipulation {
 
     /// The input a viewport reading delivers.
     #[derive(Debug, Default)]
-    pub struct Delivered {
+    pub struct ViewportInput {
         /// Scrolls and pinch phases, in order.
         pub inputs: Vec<PlatformInput>,
         /// Whether the viewport stopped and should return to the origin.
@@ -1174,9 +1174,9 @@ pub mod manipulation {
             contacts: &mut ContactRegistry,
             reading: ViewportReading,
             frame: TouchpadFrame,
-        ) -> Delivered {
+        ) -> ViewportInput {
             #[cfg(all(debug_assertions, feature = "native-capture"))]
-            contacts.report(crate::journal::capture::Captured::Viewport { reading, frame });
+            contacts.report(crate::journal::capture::CapturedCall::Viewport { reading, frame });
             let steps = self.decoder.apply(reading);
             self.deliver(contacts, &steps, frame)
         }
@@ -1187,9 +1187,9 @@ pub mod manipulation {
             &mut self,
             contacts: &mut ContactRegistry,
             frame: TouchpadFrame,
-        ) -> Delivered {
+        ) -> ViewportInput {
             #[cfg(all(debug_assertions, feature = "native-capture"))]
-            contacts.report(crate::journal::capture::Captured::ViewportAbandoned { frame });
+            contacts.report(crate::journal::capture::CapturedCall::ViewportAbandoned { frame });
             let steps = self.decoder.abandon();
             let delivered = self.deliver(contacts, &steps, frame);
             self.scrolling.cancel_surface(self.surface);
@@ -1201,8 +1201,8 @@ pub mod manipulation {
             contacts: &mut ContactRegistry,
             steps: &[Manipulation],
             frame: TouchpadFrame,
-        ) -> Delivered {
-            let mut delivered = Delivered::default();
+        ) -> ViewportInput {
+            let mut delivered = ViewportInput::default();
             for step in steps {
                 match *step {
                     Manipulation::ResetViewport => delivered.reset = true,

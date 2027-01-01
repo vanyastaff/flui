@@ -46,11 +46,11 @@
 /// while the data itself is still out of reach.
 #[forbid(unsafe_code)]
 mod mapping {
-    use flui_platform::transfer::data::{
+    use flui_platform::transfer::drag::{OsDragProvider, OsDragTerms};
+    use flui_platform::transfer::{
         DropConclusion, DropFeedback, Mime, RepresentationDescriptor, TransferActions,
         TransferFormat, TransferPayload,
     };
-    use flui_platform::transfer::drag::{OsDragProvider, OsDragTerms};
 
     use crate::drag::offers::{
         MAX_OFFERED_TYPES, MAX_TYPE_LEN, format_of, offered_types, payload_of_bytes,
@@ -311,13 +311,13 @@ use flui_foundation::{DataTransferId, geometry::Point};
 #[cfg(target_arch = "wasm32")]
 use flui_platform::{
     DragDropEvent, PlatformInput, Unsupported, UnsupportedReason,
-    transfer::data::{
+    transfer::drag::{
+        DragError, OsDragEnd, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
+    },
+    transfer::{
         DataTransferOffer, DragTransport, DropConclusion, DropFeedback, Mime,
         RepresentationDescriptor, RepresentationIndex, TransferActions, TransferError,
         TransferFormat, TransferLimits, TransferPayload, TransferRequest,
-    },
-    transfer::drag::{
-        DragError, OsDragEnd, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
     },
 };
 #[cfg(target_arch = "wasm32")]

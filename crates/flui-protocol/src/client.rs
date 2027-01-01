@@ -38,7 +38,7 @@ pub trait Connection {
     fn window(&mut self) -> Result<WindowId, CallError>;
 
     /// One request to the connection's window. Parameters that name no window are sent to it
-    /// ([`Addressed::address`]). A read runs no frame; an act or a wait may run frames and move
+    /// ([`TargetsWindow::address`]). A read runs no frame; an act or a wait may run frames and move
     /// the clock for as long as serving it takes, and the connection's input path may compose
     /// an act from several requests.
     ///
@@ -48,7 +48,7 @@ pub trait Connection {
     /// `invalid_argument` among them for parameters that name another window;
     /// [`CallError::Unanswered`] when no answer arrived.
     ///
-    /// [`Addressed::address`]: crate::method::Addressed::address
+    /// [`TargetsWindow::address`]: crate::method::TargetsWindow::address
     fn call<M: WindowMethod>(&mut self, params: M::Params) -> Result<M::Output, CallError>;
 
     /// As [`Self::call`], for a call that puts the application back as it was found: it is made
@@ -80,7 +80,7 @@ pub trait Connection {
     /// # Errors
     ///
     /// As [`Self::call`].
-    fn perform(&mut self, actions: &ActionSequence) -> Result<Performed, CallError>;
+    fn perform(&mut self, actions: &ActionSequence) -> Result<ActionReport, CallError>;
 
     /// Where the connection's clock stands.
     fn now(&self) -> ClockReading;
@@ -140,7 +140,7 @@ impl<C: Connection> Connection for &mut C {
         C::expect_limit(self)
     }
 
-    fn perform(&mut self, actions: &ActionSequence) -> Result<Performed, CallError> {
+    fn perform(&mut self, actions: &ActionSequence) -> Result<ActionReport, CallError> {
         C::perform(self, actions)
     }
 
@@ -178,12 +178,12 @@ pub trait VirtualClock {
     /// # Errors
     ///
     /// [`CallError`] once the target can no longer run frames, as after the end of the test.
-    fn advance(&mut self, by: Duration) -> Result<Advanced, CallError>;
+    fn advance(&mut self, by: Duration) -> Result<ClockAdvance, CallError>;
 }
 
 /// A borrowed target moves the clock its lender does.
 impl<C: VirtualClock> VirtualClock for &mut C {
-    fn advance(&mut self, by: Duration) -> Result<Advanced, CallError> {
+    fn advance(&mut self, by: Duration) -> Result<ClockAdvance, CallError> {
         C::advance(self, by)
     }
 }
@@ -191,12 +191,12 @@ impl<C: VirtualClock> VirtualClock for &mut C {
 /// What moving a virtual clock ran.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
-pub struct Advanced {
+pub struct ClockAdvance {
     /// The frames presented on the way.
     pub frames: u64,
 }
 
-impl Advanced {
+impl ClockAdvance {
     /// A move that presented `frames`.
     #[must_use]
     pub const fn new(frames: u64) -> Self {
@@ -309,7 +309,7 @@ impl ClockReading {
 /// What performing an action sequence did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct Performed {
+pub struct ActionReport {
     /// The input path the sequence took.
     pub via: InputPath,
     /// How much of it reached the app.
@@ -318,7 +318,7 @@ pub struct Performed {
     pub observed: Option<JournalSpan>,
 }
 
-impl From<ActOutcome> for Performed {
+impl From<ActOutcome> for ActionReport {
     fn from(outcome: ActOutcome) -> Self {
         Self {
             via: outcome.via,

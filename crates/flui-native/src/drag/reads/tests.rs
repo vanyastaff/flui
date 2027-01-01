@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex};
 use flui_foundation::{DataTransferId, generation::Generation};
-use flui_platform::transfer::data::{TransferError, TransferPayload, TransferRequest};
+use flui_platform::transfer::{TransferError, TransferPayload, TransferRequest};
 
 use super::{After, CANCEL_RETRY, Placed, ReadSource, Reads, Spawn, run};
 

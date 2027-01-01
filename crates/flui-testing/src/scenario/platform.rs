@@ -42,7 +42,7 @@ use flui_view::navigation::{NavigationIntent, NavigationRefused, OpenUrlRefused}
 use flui_view::{CloseReason, Reactive, WriterSource};
 
 use super::error::TestError;
-use super::headless::{Headless, Observed};
+use super::headless::{Headless, ObservedWindow};
 use super::target::Target;
 use super::tester::Tester;
 use crate::a11y::{A11yTree, ActionRequest, InvokeActionError, NodeId, invoke_semantics_action};
@@ -1000,7 +1000,7 @@ where
     }
 }
 
-impl TestPlatform<'_, Observed> {
+impl TestPlatform<'_, ObservedWindow> {
     /// The accessibility tree the window last published to the platform's accessibility adapter,
     /// every update of it folded in: what a screen reader is told, in AccessKit's own terms. A
     /// [`Node`](flui_protocol::tree::Node) carries what an agent acts on; this is for the rest, such as a live

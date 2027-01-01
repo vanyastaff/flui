@@ -903,7 +903,7 @@ mod start {
             matches!(
                 error,
                 flui_driver::Error::Timeout {
-                    awaited: flui_driver::Awaited::Host,
+                    awaited: flui_driver::AwaitedCondition::Host,
                     ..
                 }
             ),

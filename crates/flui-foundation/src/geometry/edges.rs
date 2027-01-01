@@ -718,7 +718,7 @@ impl From<(f64, f64, f64, f64)> for Edges<f64> {
 // Along trait - Axis-based access
 // ============================================================================
 
-impl<T: Clone> super::traits::Along for Edges<T> {
+impl<T: Clone> super::coordinate::Along for Edges<T> {
     type Unit = (T, T);
 
     #[inline]

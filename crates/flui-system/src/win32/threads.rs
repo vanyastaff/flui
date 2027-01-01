@@ -355,14 +355,14 @@ mod tests {
     use std::sync::{Arc, mpsc};
     use std::time::Duration;
 
-    use flui_platform::capability::Abandoned;
+    use flui_platform::capability::AbandonedReason;
 
     use super::{ApartmentKind, ShellThreads};
     use crate::off_owner::MAX_IN_FLIGHT;
     use crate::testing::win32::TestOwner;
 
     /// Where a request's answer lands.
-    type Landed = Rc<RefCell<Option<Result<&'static str, Abandoned>>>>;
+    type Landed = Rc<RefCell<Option<Result<&'static str, AbandonedReason>>>>;
 
     fn wait_until_free(threads: &ShellThreads) {
         while threads.running() > 0 {
@@ -437,7 +437,10 @@ mod tests {
         let into = Rc::clone(&landed);
         completion.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
         owner.turn_until(|| landed.borrow().is_some());
-        assert_eq!(*landed.borrow(), Some(Err(Abandoned::ProviderDropped)));
+        assert_eq!(
+            *landed.borrow(),
+            Some(Err(AbandonedReason::ProviderDropped))
+        );
     }
     #[test]
     fn a_request_past_its_deadline_is_abandoned_its_caller_refused_and_its_place_reclaimed() {

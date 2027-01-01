@@ -10,7 +10,7 @@ use flui_interaction::pointer::CursorRequest;
 use flui_semantics::{SemanticsConfiguration, SemanticsRegions};
 
 use super::{
-    Children, Hit, Leaves, Pose, Presented, Render, RenderConfig, Room, Shown, SubtreeAnchor,
+    Children, Hit, LaidOutNode, Leaves, Pose, Presented, Render, RenderConfig, Room, SubtreeAnchor,
     Targets,
 };
 use crate::context::PaintContext;
@@ -76,7 +76,7 @@ pub(super) enum Outside {
 
 /// The paint of a node, its child included, by [`Hooks::paint`].
 type Paint<T> =
-    fn(&Shown<'_, T>, &mut PaintContext<'_, <<T as Render>::Children as Children>::Arity>);
+    fn(&LaidOutNode<'_, T>, &mut PaintContext<'_, <<T as Render>::Children as Children>::Arity>);
 
 /// Where the line of a box is, by [`Hooks::line`].
 type LineOf<T> = fn(&T, TextBaseline) -> Line;
@@ -86,7 +86,7 @@ type KeptLine<T> = fn(&<<T as RenderConfig>::Left as Leaves>::Value, TextBaselin
 
 /// What cuts a node with its child, by [`Hooks::clip`] or [`Hooks::clip_in_paint`], or the child
 /// alone, by [`Hooks::clip_child`].
-type ClipOf<T> = fn(&Shown<'_, T>) -> Option<PaintClip>;
+type ClipOf<T> = fn(&LaidOutNode<'_, T>) -> Option<PaintClip>;
 
 /// How a node is cut. One value, so that the last of the three hooks is the one that holds.
 pub(super) enum Cut<T: Render> {
@@ -102,7 +102,7 @@ pub(super) enum Cut<T: Render> {
 
 impl<T: Render> Cut<T> {
     /// The shape it is cut to now, whichever hook says so.
-    pub(super) fn shape(&self, shown: &Shown<'_, T>) -> Option<PaintClip> {
+    pub(super) fn shape(&self, shown: &LaidOutNode<'_, T>) -> Option<PaintClip> {
         match self {
             Self::Nothing => None,
             Self::Layer(clip) | Self::InPaint(clip) | Self::Child(clip) => clip(shown),
@@ -111,26 +111,26 @@ impl<T: Render> Cut<T> {
 }
 
 /// How the child of a box is seen, by [`Hooks::present`].
-type Present<T> = fn(&Shown<'_, T>) -> Option<Presented>;
+type Present<T> = fn(&LaidOutNode<'_, T>) -> Option<Presented>;
 
 /// What a box is shown through, by [`Hooks::transform`].
-type TransformOf<T> = fn(&Shown<'_, T>) -> Option<Pose>;
+type TransformOf<T> = fn(&LaidOutNode<'_, T>) -> Option<Pose>;
 
 /// What the last layout of a node left that its geometry does not say, by [`Hooks::inspect`].
-type InspectOf<T> = fn(&Shown<'_, T>, &mut Fields<'_>);
+type InspectOf<T> = fn(&LaidOutNode<'_, T>, &mut Fields<'_>);
 
 /// Whether a part of the node is hit at a position, and the cursor over it, by
 /// [`Hooks::hit_over_child`] and [`Hooks::hit_under_child`].
-pub(super) type HitAt<T> = fn(&Shown<'_, T>, Offset) -> Option<CursorRequest>;
+pub(super) type HitAt<T> = fn(&LaidOutNode<'_, T>, Offset) -> Option<CursorRequest>;
 
 /// The accessible parts of what a node draws, by [`Hooks::semantics_regions`].
-type RegionsOf<T> = fn(&Shown<'_, T>) -> SemanticsRegions;
+type RegionsOf<T> = fn(&LaidOutNode<'_, T>) -> SemanticsRegions;
 
 /// How a box placed its children in runs, by [`Hooks::in_runs`].
-type RunsOf<T> = fn(&Shown<'_, T>) -> Option<Runs>;
+type RunsOf<T> = fn(&LaidOutNode<'_, T>) -> Option<Runs>;
 
 /// The area a pointer of a kind reaches a node from, by [`Hooks::hit_area`].
-type HitArea<T> = fn(&Shown<'_, T>, PointerKind) -> Option<Rect>;
+type HitArea<T> = fn(&LaidOutNode<'_, T>, PointerKind) -> Option<Rect>;
 
 /// The optional behaviour of a [`Render`]: a constant built from
 /// [`NONE`](Self::NONE), one method for each hook.
@@ -158,7 +158,7 @@ type HitArea<T> = fn(&Shown<'_, T>, PointerKind) -> Option<Rect>;
 /// asked at every one instead, so a
 /// field that feeds them alone marks nothing.
 pub struct Hooks<T: Render> {
-    pub(super) effects: Option<fn(&Shown<'_, T>) -> PaintEffects>,
+    pub(super) effects: Option<fn(&LaidOutNode<'_, T>) -> PaintEffects>,
     pub(super) cut: Cut<T>,
     pub(super) paint: Option<Paint<T>>,
     pub(super) skip_paint: Option<fn(&T) -> bool>,
@@ -172,9 +172,9 @@ pub struct Hooks<T: Render> {
     pub(super) same_room: Option<fn(&T, Room, Room) -> bool>,
     pub(super) fills_without_child: bool,
     pub(super) hit: Option<fn(&T) -> Hit>,
-    pub(super) hit_shape: Option<fn(&Shown<'_, T>, Offset) -> bool>,
-    pub(super) hit_self: Option<fn(&Shown<'_, T>, Offset) -> bool>,
-    pub(super) hit_child: Option<fn(&Shown<'_, T>, Offset) -> bool>,
+    pub(super) hit_shape: Option<fn(&LaidOutNode<'_, T>, Offset) -> bool>,
+    pub(super) hit_self: Option<fn(&LaidOutNode<'_, T>, Offset) -> bool>,
+    pub(super) hit_child: Option<fn(&LaidOutNode<'_, T>, Offset) -> bool>,
     pub(super) hit_over_child: Option<HitAt<T>>,
     pub(super) hit_under_child: Option<HitAt<T>>,
     pub(super) outside: Outside,
@@ -183,10 +183,10 @@ pub struct Hooks<T: Render> {
     pub(super) holds_children: bool,
     pub(super) hit_area: Option<HitArea<T>>,
     pub(super) targets: Option<fn(&T) -> Targets>,
-    pub(super) adds_regions: Option<fn(&Shown<'_, T>, &mut InputRegionSink)>,
+    pub(super) adds_regions: Option<fn(&LaidOutNode<'_, T>, &mut InputRegionSink)>,
     pub(super) claims_presses: Option<fn(&T) -> bool>,
     pub(super) passes_presses: Option<fn(&T) -> bool>,
-    pub(super) visits: Option<fn(&Shown<'_, T>, usize) -> bool>,
+    pub(super) visits: Option<fn(&LaidOutNode<'_, T>, usize) -> bool>,
     pub(super) only_drawn: Option<fn(&T, usize) -> bool>,
     pub(super) semantics: Option<fn(&T, &mut SemanticsConfiguration)>,
     pub(super) semantics_regions: Option<RegionsOf<T>>,
@@ -247,7 +247,7 @@ impl<T: Render> Hooks<T> {
     /// node, so the pipeline leaves both out while the node has no child and no
     /// [`paint`](Self::paint) hook.
     #[must_use]
-    pub const fn effects(mut self, hook: fn(&Shown<'_, T>) -> PaintEffects) -> Self {
+    pub const fn effects(mut self, hook: fn(&LaidOutNode<'_, T>) -> PaintEffects) -> Self {
         self.effects = Some(hook);
         self
     }
@@ -297,9 +297,9 @@ impl<T: Render> Hooks<T> {
     /// The type serves a box tree. In a sliver tree it does so with
     /// [`Through<Kept>`](super::Through) alone, and does not compile with any other kind of children: a
     /// sliver is cut to a shape that follows from what its layout was given and gave
-    /// ([`Shown::laid`]), stated in the coordinates it paints in.
+    /// ([`LaidOutNode::laid`]), stated in the coordinates it paints in.
     #[must_use]
-    pub const fn clip(mut self, hook: fn(&Shown<'_, T>) -> Option<PaintClip>) -> Self {
+    pub const fn clip(mut self, hook: fn(&LaidOutNode<'_, T>) -> Option<PaintClip>) -> Self {
         self.cut = Cut::Layer(hook);
         self
     }
@@ -315,7 +315,10 @@ impl<T: Render> Hooks<T> {
     /// past the edge. A type with a [`present`](Self::present) hook has none: the matrix would move the
     /// clip with the picture. Together the two do not compile.
     #[must_use]
-    pub const fn clip_in_paint(mut self, hook: fn(&Shown<'_, T>) -> Option<PaintClip>) -> Self {
+    pub const fn clip_in_paint(
+        mut self,
+        hook: fn(&LaidOutNode<'_, T>) -> Option<PaintClip>,
+    ) -> Self {
         self.cut = Cut::InPaint(hook);
         self
     }
@@ -361,7 +364,7 @@ impl<T: Render> Hooks<T> {
     ///
     /// A sliver has no such clip, so a type with the hook does not compile in a sliver tree.
     #[must_use]
-    pub const fn clip_child(mut self, hook: fn(&Shown<'_, T>) -> Option<PaintClip>) -> Self {
+    pub const fn clip_child(mut self, hook: fn(&LaidOutNode<'_, T>) -> Option<PaintClip>) -> Self {
         self.cut = Cut::Child(hook);
         self
     }
@@ -492,7 +495,7 @@ impl<T: Render> Hooks<T> {
     /// children says where the child lies: [`Through`](super::Through), or [`One`](super::One)
     /// with [`Kept`](super::Kept). It serves a box tree alone. Anything else does not compile.
     #[must_use]
-    pub const fn present(mut self, hook: fn(&Shown<'_, T>) -> Option<Presented>) -> Self {
+    pub const fn present(mut self, hook: fn(&LaidOutNode<'_, T>) -> Option<Presented>) -> Self {
         self.present = Some(hook);
         self
     }
@@ -545,7 +548,7 @@ impl<T: Render> Hooks<T> {
     /// [`claims_presses`](Self::claims_presses) and [`passes_presses`](Self::passes_presses). It
     /// serves a box tree alone. Anything else does not compile.
     #[must_use]
-    pub const fn transform(mut self, hook: fn(&Shown<'_, T>) -> Option<Pose>) -> Self {
+    pub const fn transform(mut self, hook: fn(&LaidOutNode<'_, T>) -> Option<Pose>) -> Self {
         self.transform = Some(hook);
         self
     }
@@ -585,7 +588,7 @@ impl<T: Render> Hooks<T> {
     /// A sliver has no such shape, so a type with the hook serves a box tree alone. Mounted in a
     /// sliver tree it does not compile.
     #[must_use]
-    pub const fn hit_shape(mut self, hook: fn(&Shown<'_, T>, Offset) -> bool) -> Self {
+    pub const fn hit_shape(mut self, hook: fn(&LaidOutNode<'_, T>, Offset) -> bool) -> Self {
         self.hit_shape = Some(hook);
         self
     }
@@ -598,7 +601,7 @@ impl<T: Render> Hooks<T> {
     ///
     /// A sliver has no such shape, so a type with the hook does not compile in a sliver tree.
     #[must_use]
-    pub const fn hit_self(mut self, hook: fn(&Shown<'_, T>, Offset) -> bool) -> Self {
+    pub const fn hit_self(mut self, hook: fn(&LaidOutNode<'_, T>, Offset) -> bool) -> Self {
         self.hit_self = Some(hook);
         self
     }
@@ -612,7 +615,7 @@ impl<T: Render> Hooks<T> {
     ///
     /// A sliver has no such part, so a type with the hook does not compile in a sliver tree.
     #[must_use]
-    pub const fn hit_child(mut self, hook: fn(&Shown<'_, T>, Offset) -> bool) -> Self {
+    pub const fn hit_child(mut self, hook: fn(&LaidOutNode<'_, T>, Offset) -> bool) -> Self {
         self.hit_child = Some(hook);
         self
     }
@@ -647,7 +650,7 @@ impl<T: Render> Hooks<T> {
     #[must_use]
     pub const fn hit_over_child(
         mut self,
-        hook: fn(&Shown<'_, T>, Offset) -> Option<CursorRequest>,
+        hook: fn(&LaidOutNode<'_, T>, Offset) -> Option<CursorRequest>,
     ) -> Self {
         self.hit_over_child = Some(hook);
         self
@@ -658,7 +661,7 @@ impl<T: Render> Hooks<T> {
     #[must_use]
     pub const fn hit_under_child(
         mut self,
-        hook: fn(&Shown<'_, T>, Offset) -> Option<CursorRequest>,
+        hook: fn(&LaidOutNode<'_, T>, Offset) -> Option<CursorRequest>,
     ) -> Self {
         self.hit_under_child = Some(hook);
         self
@@ -711,7 +714,7 @@ impl<T: Render> Hooks<T> {
     /// The hook answers for the last layout, as [`in_sequence`](Self::in_sequence) does. Beside
     /// [`only_drawn`](Self::only_drawn) each child is asked in turn.
     #[must_use]
-    pub const fn in_runs(mut self, hook: fn(&Shown<'_, T>) -> Option<Runs>) -> Self {
+    pub const fn in_runs(mut self, hook: fn(&LaidOutNode<'_, T>) -> Option<Runs>) -> Self {
         self.in_runs = Some(hook);
         self
     }
@@ -734,7 +737,10 @@ impl<T: Render> Hooks<T> {
     /// position (ADR-0440). In a sliver tree it does not compile, as with
     /// [`hit_shape`](Self::hit_shape).
     #[must_use]
-    pub const fn hit_area(mut self, hook: fn(&Shown<'_, T>, PointerKind) -> Option<Rect>) -> Self {
+    pub const fn hit_area(
+        mut self,
+        hook: fn(&LaidOutNode<'_, T>, PointerKind) -> Option<Rect>,
+    ) -> Self {
         self.hit_area = Some(hook);
         self
     }
@@ -752,7 +758,10 @@ impl<T: Render> Hooks<T> {
     /// The hook makes the type a source of regions, which the collection walks to: a type
     /// without it cannot add one.
     #[must_use]
-    pub const fn adds_regions(mut self, hook: fn(&Shown<'_, T>, &mut InputRegionSink)) -> Self {
+    pub const fn adds_regions(
+        mut self,
+        hook: fn(&LaidOutNode<'_, T>, &mut InputRegionSink),
+    ) -> Self {
         self.adds_regions = Some(hook);
         self
     }
@@ -779,7 +788,7 @@ impl<T: Render> Hooks<T> {
     /// semantics tree nor the collection of input regions. Without the hook, each is.
     /// [`excludes_semantics`](Self::excludes_semantics) leaves out the semantics alone.
     #[must_use]
-    pub const fn visits(mut self, hook: fn(&Shown<'_, T>, usize) -> bool) -> Self {
+    pub const fn visits(mut self, hook: fn(&LaidOutNode<'_, T>, usize) -> bool) -> Self {
         self.visits = Some(hook);
         self
     }
@@ -807,7 +816,10 @@ impl<T: Render> Hooks<T> {
     /// ([`RenderObject::semantics_regions`](crate::traits::RenderObject::semantics_regions)).
     /// A field that changes them marks the semantics. Without the hook, there are none.
     #[must_use]
-    pub const fn semantics_regions(mut self, hook: fn(&Shown<'_, T>) -> SemanticsRegions) -> Self {
+    pub const fn semantics_regions(
+        mut self,
+        hook: fn(&LaidOutNode<'_, T>) -> SemanticsRegions,
+    ) -> Self {
         self.semantics_regions = Some(hook);
         self
     }

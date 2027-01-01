@@ -4,8 +4,8 @@ use std::future::Future;
 use std::path::PathBuf;
 
 use flui_platform::{
-    CopiedAside, StorageError, StorageName, Stored, StoredVersion, Unsupported, UnsupportedReason,
-    WriteMode,
+    CopiedAside, StorageError, StorageName, StoredValue, StoredVersion, Unsupported,
+    UnsupportedReason, WriteMode,
 };
 use js_sys::{Array, Function, Promise, Uint8Array};
 use tokio::sync::oneshot;
@@ -198,7 +198,7 @@ impl FileStore {
         &self,
         name: &StorageName,
         limit: u64,
-    ) -> impl Future<Output = Result<Stored, StorageError>> + Send + use<> {
+    ) -> impl Future<Output = Result<StoredValue, StorageError>> + Send + use<> {
         let key = self.key(name);
         on_page(async move {
             let record = JsFuture::from(read_stored_value(&key, js_length(limit)))
@@ -208,7 +208,7 @@ impl FileStore {
                 return Err(StorageError::TooLarge { len, limit });
             }
             let Some(stored) = record_value(&record) else {
-                return Ok(Stored {
+                return Ok(StoredValue {
                     bytes: None,
                     version: StoredVersion::ABSENT,
                 });
@@ -219,7 +219,7 @@ impl FileStore {
                 return Err(StorageError::TooLarge { len, limit });
             }
             let bytes = stored.to_vec();
-            Ok(Stored {
+            Ok(StoredValue {
                 version: StoredVersion::of_bytes(&bytes),
                 bytes: Some(bytes),
             })

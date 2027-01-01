@@ -5,12 +5,12 @@ use std::rc::Rc;
 
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Axis, Offset, Rect, Size};
-use flui_foundation::inspect::{Fields, Inspect, Untyped, Value};
+use flui_foundation::inspect::{DebugField, Fields, Inspect, Value};
 use flui_painting::styling::{BoxDecoration, DecorationPaintOptions, TableBorder};
 use flui_rendering::context::PaintContext;
 use flui_rendering::layout::{
-    BoxLayout, End, Hooks, Kid, Kids, KidsOf, Laid, LayoutContext, Limit, Many, Render,
-    RenderConfig, Room, Runs, Shown, Watched,
+    BoxLayout, End, Hooks, Kid, Kids, KidsOf, Laid, LaidOutNode, LayoutContext, Limit, Many,
+    Render, RenderConfig, Room, Runs, Watched,
 };
 use flui_rendering::parent_data::{TableCellParentData, TableCellVerticalAlignment};
 use flui_rendering::protocol::BoxProtocol;
@@ -365,7 +365,10 @@ pub struct TableLines {
     holds_cells: bool,
 }
 
-fn paint(shown: &Shown<'_, RenderTable>, ctx: &mut PaintContext<'_, flui_foundation::Variable>) {
+fn paint(
+    shown: &LaidOutNode<'_, RenderTable>,
+    ctx: &mut PaintContext<'_, flui_foundation::Variable>,
+) {
     let table = shown.node;
     let Some(lines) = shown.kept() else {
         return ctx.paint_children();
@@ -492,7 +495,7 @@ impl Inspect for RenderTable {
             deprecated,
             reason = "TrackSize carries fractions and nested widths, with no single typed value"
         )]
-        out.value("columns", Value::Debug(Untyped::new(&self.columns)));
+        out.value("columns", Value::Debug(DebugField::new(&self.columns)));
         out.field("vertical_alignment", &self.vertical_alignment);
         out.field("has_border", &self.border.is_some());
         out.field("line_above", &self.line_above);

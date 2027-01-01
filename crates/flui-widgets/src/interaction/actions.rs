@@ -37,7 +37,7 @@ use flui_platform::input::keyboard::NamedKey;
 use flui_view::element::ElementKind;
 
 use flui_view::prelude::*;
-use flui_view::{EventContext, EventOutcome, Provided, ProvidedValue};
+use flui_view::{EventContext, EventOutcome, ProvidedSlot, ProvidedValue};
 
 /// `#[derive(Intent)]`: `impl Intent`, with the fields marked `#[argument]` open to a caller (ADR-0526 §1).
 pub use flui_macros::Intent;
@@ -593,7 +593,7 @@ impl StatelessView for Actions {
         }
     }
 
-    fn provide(&self, ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         // A dependency: scopes above may be built again alone, with other bindings.
         values.value(EnclosingActions(layered_chain(
             EnclosingActions::depend_on(ctx),
@@ -766,7 +766,7 @@ impl StatelessView for ActionScope {
         self.child.clone()
     }
 
-    fn provide(&self, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, _ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         values.value(EnclosingActions(self.chain.clone()));
     }
 }

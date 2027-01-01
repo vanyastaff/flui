@@ -29,7 +29,7 @@ use flui_view::{
 };
 
 use crate::{
-    Column, Localized, MotionScope, RepeatingMotion, Semantics, SizedBox, TickerMode,
+    Column, LocalizedLabel, MotionScope, RepeatingMotion, Semantics, SizedBox, TickerMode,
     WidgetsMessages,
 };
 use flui_objects::{CrossAxisAlignment, MainAxisSize};
@@ -73,7 +73,7 @@ pub struct Shimmer {
     period: Duration,
     band: ShimmerBand,
     enabled: bool,
-    label: Localized,
+    label: LocalizedLabel,
     #[view(site)]
     site: CreationSite,
 }
@@ -142,7 +142,7 @@ impl Shimmer {
 
     /// What assistive technology announces for the loading region.
     #[must_use]
-    pub fn label(mut self, label: impl Into<Localized>) -> Self {
+    pub fn label(mut self, label: impl Into<LocalizedLabel>) -> Self {
         self.label = label.into();
         self
     }

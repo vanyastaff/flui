@@ -9,11 +9,11 @@ use std::sync::Arc;
 
 use flui_foundation::DataTransferId;
 use flui_foundation::generation::Generation;
-use flui_platform::transfer::data::RepresentationDescriptor;
+use flui_platform::transfer::RepresentationDescriptor;
 #[cfg(any(media_types, test))]
-use flui_platform::transfer::data::TransferPayload;
+use flui_platform::transfer::TransferPayload;
 #[cfg(any(media_types, apple_host, test))]
-use flui_platform::transfer::data::{Mime, TransferFormat};
+use flui_platform::transfer::{Mime, TransferFormat};
 
 // ============================================================================
 // The offer table: the single minting authority
@@ -117,7 +117,7 @@ mod uri_list {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
-    use flui_platform::transfer::data::{Mime, TransferPayload};
+    use flui_platform::transfer::{Mime, TransferPayload};
 
     /// The media type of a URI list.
     const URI_LIST: &str = "text/uri-list";

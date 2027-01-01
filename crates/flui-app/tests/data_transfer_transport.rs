@@ -12,12 +12,11 @@ use std::task::{Context, Poll, Waker};
 
 use flui_foundation::DataTransferId;
 use flui_platform::{
-    transfer::data::DataTransferOffer, transfer::data::DragTransport,
-    transfer::data::DropConclusion, transfer::data::DropFeedback,
-    transfer::data::RepresentationDescriptor, transfer::data::RepresentationIndex,
-    transfer::data::TransferActions, transfer::data::TransferCompleter,
-    transfer::data::TransferError, transfer::data::TransferFormat, transfer::data::TransferLimits,
-    transfer::data::TransferPayload, transfer::data::TransferRequest,
+    transfer::DataTransferOffer, transfer::DragTransport, transfer::DropConclusion,
+    transfer::DropFeedback, transfer::RepresentationDescriptor, transfer::RepresentationIndex,
+    transfer::TransferActions, transfer::TransferCompleter, transfer::TransferError,
+    transfer::TransferFormat, transfer::TransferLimits, transfer::TransferPayload,
+    transfer::TransferRequest,
 };
 use flui_scheduler::{OwnerFrame, UpdateScheduler};
 

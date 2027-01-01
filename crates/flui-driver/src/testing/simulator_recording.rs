@@ -16,7 +16,7 @@ use flui_protocol::session::Placement;
 use flui_protocol::tree::{OUTLINE_TEXT_LIMIT, Tree};
 
 use crate::Driver;
-use crate::error::{Awaited, Error};
+use crate::error::{AwaitedCondition, Error};
 use crate::lane::ios_simulator::accessibility::{
     PointFrame, ScreenElement, ScreenSource, read_failure,
 };
@@ -267,7 +267,7 @@ pub fn wait_for_committed_window_on(
         pause(left.min(COMMIT_POLL));
         if clock.now() >= deadline {
             return Err(Error::Timeout {
-                awaited: Awaited::Agent,
+                awaited: AwaitedCondition::Agent,
                 effect: None,
                 message: format!(
                     "the app showed no window with a committed semantics tree within {within:?}"

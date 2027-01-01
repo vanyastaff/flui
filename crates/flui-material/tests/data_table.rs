@@ -19,7 +19,7 @@ use flui_material::{
 };
 use flui_objects::{RenderAlign, RenderPadding, RenderParagraph, RenderTable};
 use flui_protocol::geometry::LogicalPoint;
-use flui_protocol::wire::{Checked, Role};
+use flui_protocol::wire::{CheckedState, Role};
 use flui_rendering::layout::Mounted;
 use flui_sdk::geometry::{Rect, Size};
 use flui_sdk::painting::DrawOp;
@@ -565,9 +565,17 @@ fn a_selected_row_is_tinted_and_the_rows_are_divided() {
 #[test]
 fn the_heading_checkbox_sums_up_the_rows() {
     for (selected, state, calls) in [
-        ([false, false], Checked::False, vec![(0, true), (1, true)]),
-        ([true, false], Checked::Mixed, vec![(1, true)]),
-        ([true, true], Checked::True, vec![(0, false), (1, false)]),
+        (
+            [false, false],
+            CheckedState::False,
+            vec![(0, true), (1, true)],
+        ),
+        ([true, false], CheckedState::Mixed, vec![(1, true)]),
+        (
+            [true, true],
+            CheckedState::True,
+            vec![(0, false), (1, false)],
+        ),
     ] {
         let called = Rc::new(RefCell::new(Vec::new()));
         let mut rows: Vec<DataRow> = selected

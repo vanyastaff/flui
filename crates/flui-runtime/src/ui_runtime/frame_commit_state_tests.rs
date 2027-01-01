@@ -7,7 +7,7 @@ use flui_widgets::SizedBox;
 
 use super::{SegmentPhase, UiRuntime};
 use crate::epoch::{FrameCommitState, TreeRevision};
-use crate::sink::{FrameSettlement, Settled, SubmitVerdict};
+use crate::sink::{FrameSettlement, SettleOutcome, SubmitVerdict};
 use crate::testing::ScriptedSink;
 
 fn with_quiet_panics<R>(f: impl FnOnce() -> R) -> R {
@@ -187,7 +187,7 @@ fn queue_two_frames(
     [(one, first), (two, second)]
 }
 
-fn settle(ui_runtime: &mut UiRuntime, epoch: flui_foundation::FrameEpoch) -> Settled {
+fn settle(ui_runtime: &mut UiRuntime, epoch: flui_foundation::FrameEpoch) -> SettleOutcome {
     let address = flui_foundation::PresentationAddress {
         ui_runtime_id: ui_runtime.id(),
         presentation_id: ui_runtime.presentation_id(),
@@ -208,9 +208,9 @@ fn a_settlement_commits_the_revision_its_frame_was_painted_from() {
     let [(first, first_revision), (second, _)] = queue_two_frames(&ui_runtime, &mut sink);
     assert_uncommitted_since(&ui_runtime, TreeRevision::ZERO.next());
 
-    assert_eq!(settle(&mut ui_runtime, first), Settled::Applied);
+    assert_eq!(settle(&mut ui_runtime, first), SettleOutcome::Applied);
     assert_uncommitted_since(&ui_runtime, first_revision.next());
-    assert_eq!(settle(&mut ui_runtime, second), Settled::Applied);
+    assert_eq!(settle(&mut ui_runtime, second), SettleOutcome::Applied);
     assert_eq!(primary_state(&ui_runtime), FrameCommitState::Committed);
 }
 
@@ -222,7 +222,7 @@ fn a_later_settlement_folds_the_frames_it_superseded() {
     let mut sink = ScriptedSink::new(|_, _| SubmitVerdict::Queued);
     let [(first, _), (second, _)] = queue_two_frames(&ui_runtime, &mut sink);
 
-    assert_eq!(settle(&mut ui_runtime, second), Settled::Applied);
+    assert_eq!(settle(&mut ui_runtime, second), SettleOutcome::Applied);
     assert_eq!(primary_state(&ui_runtime), FrameCommitState::Committed);
     assert!(
         ui_runtime
@@ -233,7 +233,7 @@ fn a_later_settlement_folds_the_frames_it_superseded() {
             .is_empty(),
         "the superseded frame's record folded into the settled one"
     );
-    assert_eq!(settle(&mut ui_runtime, first), Settled::Stale);
+    assert_eq!(settle(&mut ui_runtime, first), SettleOutcome::Stale);
 }
 
 /// While a frame is in flight the owner sleeps no longer than the floor, so a settlement whose
@@ -266,7 +266,7 @@ fn a_frame_in_flight_bounds_the_owners_sleep() {
         wake.is_some_and(|wake| wake <= floor),
         "the owner sleeps no longer than the floor"
     );
-    assert_eq!(settle(&mut ui_runtime, second), Settled::Applied);
+    assert_eq!(settle(&mut ui_runtime, second), SettleOutcome::Applied);
     assert_eq!(
         primary(&ui_runtime),
         None,
@@ -328,7 +328,11 @@ fn a_settlement_asks_for_work_the_gate_held_back() {
             primary.clock().demand_mask().is_empty() && !ui_runtime.needs_redraw(),
             "{hold:?}: the dirt carries no clock demand and no wake"
         );
-        assert_eq!(settle(&mut ui_runtime, older), Settled::Applied, "{hold:?}");
+        assert_eq!(
+            settle(&mut ui_runtime, older),
+            SettleOutcome::Applied,
+            "{hold:?}"
+        );
         assert_eq!(
             ui_runtime.needs_redraw(),
             wakes,
@@ -378,13 +382,13 @@ fn held_input_waits_for_the_settlement_that_commits_the_tree() {
         "an agent is told that the press has code still to reach"
     );
 
-    assert_eq!(settle(&mut ui_runtime, first), Settled::Applied);
+    assert_eq!(settle(&mut ui_runtime, first), SettleOutcome::Applied);
     assert_eq!(
         held_pointer_count(&ui_runtime),
         1,
         "the older frame's commit leaves the tree uncommitted, so the Down still waits"
     );
-    assert_eq!(settle(&mut ui_runtime, second), Settled::Applied);
+    assert_eq!(settle(&mut ui_runtime, second), SettleOutcome::Applied);
     assert_eq!(primary_state(&ui_runtime), FrameCommitState::Committed);
     assert_eq!(
         held_pointer_count(&ui_runtime),
@@ -939,7 +943,10 @@ fn an_inline_frame_supersedes_the_frames_queued_before_it() {
             .is_empty(),
         "the queued frame's record went with the inline one"
     );
-    assert_eq!(settle(&mut ui_runtime, sink.epochs[0]), Settled::Stale);
+    assert_eq!(
+        settle(&mut ui_runtime, sink.epochs[0]),
+        SettleOutcome::Stale
+    );
 }
 
 /// A lost device's retry is armed before code the runtime does not own runs: a subscriber that
@@ -1002,7 +1009,10 @@ fn a_frame_answered_inline_without_a_commit_leaves_queued_frames_to_their_settle
         !ui_runtime.render_frame(&mut sink),
         "the second frame is refused"
     );
-    assert_eq!(settle(&mut ui_runtime, sink.epochs[0]), Settled::Applied);
+    assert_eq!(
+        settle(&mut ui_runtime, sink.epochs[0]),
+        SettleOutcome::Applied
+    );
     assert_uncommitted_since(&ui_runtime, queued_revision.next());
 }
 
@@ -1027,9 +1037,9 @@ fn a_queued_frame_keeps_its_record_until_a_settlement_reaches_it() {
     queue_more(&ui_runtime, &mut sink, 1);
     let third = *sink.epochs.last().expect("three frames were queued");
 
-    assert_eq!(settle(&mut ui_runtime, second), Settled::Applied);
-    assert_eq!(settle(&mut ui_runtime, first), Settled::Stale);
-    assert_eq!(settle(&mut ui_runtime, third), Settled::Applied);
+    assert_eq!(settle(&mut ui_runtime, second), SettleOutcome::Applied);
+    assert_eq!(settle(&mut ui_runtime, first), SettleOutcome::Stale);
+    assert_eq!(settle(&mut ui_runtime, third), SettleOutcome::Applied);
     assert_eq!(primary_state(&ui_runtime), FrameCommitState::Committed);
 }
 
@@ -1072,16 +1082,16 @@ fn a_replaced_frame_folds_by_its_stamp_and_never_the_frame_being_rendered() {
     let next = queue_one(&ui_runtime, SubmitVerdict::Queued);
     assert_eq!(pending(), 3);
 
-    assert_eq!(settle(&mut ui_runtime, rendering), Settled::Applied);
+    assert_eq!(settle(&mut ui_runtime, rendering), SettleOutcome::Applied);
     for replaced in replaced {
-        assert_eq!(settle(&mut ui_runtime, replaced), Settled::Stale);
+        assert_eq!(settle(&mut ui_runtime, replaced), SettleOutcome::Stale);
     }
     assert_eq!(
         settle(&mut ui_runtime, waiting),
-        Settled::Applied,
+        SettleOutcome::Applied,
         "the frame the executor took keeps its record"
     );
-    assert_eq!(settle(&mut ui_runtime, next), Settled::Applied);
+    assert_eq!(settle(&mut ui_runtime, next), SettleOutcome::Applied);
     assert_eq!(primary_state(&ui_runtime), FrameCommitState::Committed);
 }
 
@@ -1113,9 +1123,9 @@ fn a_subscriber_that_panics_on_a_replaced_frame_leaves_the_replacing_frame_queue
         "the frame was queued before the panic continued"
     );
     let replacing = *sink.epochs.last().expect("the frame was submitted");
-    assert_eq!(settle(&mut ui_runtime, replaced), Settled::Stale);
-    assert_eq!(settle(&mut ui_runtime, rendering), Settled::Applied);
-    assert_eq!(settle(&mut ui_runtime, replacing), Settled::Applied);
+    assert_eq!(settle(&mut ui_runtime, replaced), SettleOutcome::Stale);
+    assert_eq!(settle(&mut ui_runtime, rendering), SettleOutcome::Applied);
+    assert_eq!(settle(&mut ui_runtime, replacing), SettleOutcome::Applied);
 }
 
 /// A sink that answers `Queued` past the ring's bound without naming the frame it replaced
@@ -1164,16 +1174,16 @@ fn a_subscriber_that_panics_on_a_folded_frame_leaves_the_frame_finished() {
     );
     assert_eq!(
         settle(&mut ui_runtime, rendering),
-        Settled::Applied,
+        SettleOutcome::Applied,
         "the frame being rendered keeps its record"
     );
     assert_eq!(
         settle(&mut ui_runtime, superseded),
-        Settled::Stale,
+        SettleOutcome::Stale,
         "the frame the inbox replaced folded"
     );
     let newest = *sink.epochs.last().expect("frames were queued");
-    assert_eq!(settle(&mut ui_runtime, newest), Settled::Applied);
+    assert_eq!(settle(&mut ui_runtime, newest), SettleOutcome::Applied);
 }
 
 fn press_primary(ui_runtime: &UiRuntime) {
@@ -1253,7 +1263,10 @@ fn held_input_behind_a_failed_frame_asks_for_the_frame_that_shows_the_tree() {
         1,
         "the scroll waits for a commit"
     );
-    assert_eq!(settle(&mut ui_runtime, sink.epochs[0]), Settled::Applied);
+    assert_eq!(
+        settle(&mut ui_runtime, sink.epochs[0]),
+        SettleOutcome::Applied
+    );
     assert_eq!(
         held_pointer_count(&ui_runtime),
         1,
@@ -1321,7 +1334,10 @@ fn a_failed_frame_leaves_a_queued_frames_inputs_to_its_settlement() {
     let input = clock.stamp_input_epoch(clock.now());
     let sink = queue_then_answer_inline(&ui_runtime, SubmitVerdict::Failed);
 
-    assert_eq!(settle(&mut ui_runtime, sink.epochs[0]), Settled::Applied);
+    assert_eq!(
+        settle(&mut ui_runtime, sink.epochs[0]),
+        SettleOutcome::Applied
+    );
     let frames = ui_runtime
         .presentations
         .primary()
@@ -1357,7 +1373,7 @@ fn a_subscriber_that_panics_on_a_superseded_frame_leaves_the_settled_frame_finis
     assert!(panicked, "the subscriber's panic continues");
     assert_eq!(primary_state(&ui_runtime), FrameCommitState::Committed);
     assert_eq!(held_pointer_count(&ui_runtime), 0, "the held Down replays");
-    assert_eq!(settle(&mut ui_runtime, first), Settled::Stale);
+    assert_eq!(settle(&mut ui_runtime, first), SettleOutcome::Stale);
 
     // An inline frame folds the frame queued before it.
     let ui_runtime = mount_box();
@@ -1441,7 +1457,7 @@ fn input_a_panic_left_held_replays_at_the_next_commit() {
     assert_eq!(held_pointer_count(&ui_runtime), 1, "the release is kept");
 
     let _ = queue_frame(&ui_runtime, &mut sink);
-    assert_eq!(settle(&mut ui_runtime, second), Settled::Applied);
+    assert_eq!(settle(&mut ui_runtime, second), SettleOutcome::Applied);
     assert_ne!(primary_state(&ui_runtime), FrameCommitState::Committed);
     assert_eq!(ups.get(), 1);
 }
@@ -1451,7 +1467,7 @@ fn input_a_panic_left_held_replays_at_the_next_commit() {
 /// Fails when a held hover waits for the presentation to be committed.
 #[test]
 fn a_held_drag_waits_for_no_tree_later_than_the_one_it_was_held_at() {
-    use flui_platform::transfer::data::{DataTransferOffer, TransferActions};
+    use flui_platform::transfer::{DataTransferOffer, TransferActions};
     let mut ui_runtime = mount_box();
     let id = ui_runtime.presentation_id();
     let mut sink = ScriptedSink::new(|_, _| SubmitVerdict::Queued);
@@ -1469,7 +1485,7 @@ fn a_held_drag_waits_for_no_tree_later_than_the_one_it_was_held_at() {
     assert_eq!(ui_runtime.drag.held_count(id), 1);
 
     let _ = queue_frame(&ui_runtime, &mut sink);
-    assert_eq!(settle(&mut ui_runtime, first), Settled::Applied);
+    assert_eq!(settle(&mut ui_runtime, first), SettleOutcome::Applied);
     assert_ne!(primary_state(&ui_runtime), FrameCommitState::Committed);
     assert_eq!(ui_runtime.drag.held_count(id), 0);
 }
@@ -1487,7 +1503,7 @@ fn held_input_waits_for_no_tree_later_than_the_one_it_was_held_at() {
         press_primary(&ui_runtime);
         assert_eq!(held_pointer_count(&ui_runtime), 1, "frame {frame}");
         let newer = queue_frame(&ui_runtime, &mut sink);
-        assert_eq!(settle(&mut ui_runtime, older), Settled::Applied);
+        assert_eq!(settle(&mut ui_runtime, older), SettleOutcome::Applied);
         assert_ne!(primary_state(&ui_runtime), FrameCommitState::Committed);
         assert_eq!(
             held_pointer_count(&ui_runtime),
@@ -1519,7 +1535,10 @@ fn a_settlement_leaves_input_held_while_the_presentation_is_not_committed() {
         "the Down waits for a commit"
     );
 
-    assert_eq!(settle(&mut ui_runtime, sink.epochs[0]), Settled::Applied);
+    assert_eq!(
+        settle(&mut ui_runtime, sink.epochs[0]),
+        SettleOutcome::Applied
+    );
     assert_ne!(primary_state(&ui_runtime), FrameCommitState::Committed);
     assert_eq!(
         held_pointer_count(&ui_runtime),
@@ -1547,7 +1566,10 @@ fn a_failed_frame_takes_the_inputs_stamped_since_the_queued_frame() {
     let late = clock.stamp_input_epoch(clock.now());
     ui_runtime.mark_needs_full_repaint_for(ui_runtime.presentations.primary());
     assert!(!ui_runtime.render_frame(&mut sink));
-    assert_eq!(settle(&mut ui_runtime, sink.epochs[0]), Settled::Applied);
+    assert_eq!(
+        settle(&mut ui_runtime, sink.epochs[0]),
+        SettleOutcome::Applied
+    );
     // The failed frame waits out its backoff before the tree is painted again.
     assert!(ui_runtime.probe().wait_out_failure_retry());
     assert!(ui_runtime.render_frame(&mut ScriptedSink::always_presents()));
@@ -1655,7 +1677,7 @@ fn a_withheld_settlement_of_an_older_tree_leaves_the_failed_frames_retry() {
             queued,
             SubmitVerdict::NotShown,
         )),
-        Settled::Applied
+        SettleOutcome::Applied
     );
     assert_eq!(
         wait(&ui_runtime),
@@ -1679,7 +1701,7 @@ fn a_settlement_of_an_older_tree_asks_for_the_current_one() {
     queue_more(&ui_runtime, &mut sink, 1);
     let third = *sink.epochs.last().expect("three frames were queued");
     assert_eq!(held_pointer_count(&ui_runtime), 0);
-    assert_eq!(settle(&mut ui_runtime, first), Settled::Applied);
+    assert_eq!(settle(&mut ui_runtime, first), SettleOutcome::Applied);
     assert!(
         !ui_runtime.needs_redraw(),
         "the pending frames painted from later trees owe it"
@@ -1689,7 +1711,7 @@ fn a_settlement_of_an_older_tree_asks_for_the_current_one() {
     let abandoned = crate::frame_failure::DeviceRecovery::Abandoned { attempts: 10 };
     ui_runtime.note_primary_device_recovery(Some(abandoned));
     ui_runtime.presentations.primary().advance_tree_revision();
-    assert_eq!(settle(&mut ui_runtime, second), Settled::Applied);
+    assert_eq!(settle(&mut ui_runtime, second), SettleOutcome::Applied);
     assert!(
         !ui_runtime.needs_redraw(),
         "a given-up device asks for no frame"
@@ -1700,7 +1722,7 @@ fn a_settlement_of_an_older_tree_asks_for_the_current_one() {
         .primary()
         .replace_device_recovery(None);
     ui_runtime.presentations.primary().advance_tree_revision();
-    assert_eq!(settle(&mut ui_runtime, third), Settled::Applied);
+    assert_eq!(settle(&mut ui_runtime, third), SettleOutcome::Applied);
     assert!(
         ui_runtime.needs_redraw(),
         "the settlement asks for the frame that shows the current tree"
@@ -1808,7 +1830,7 @@ fn a_withheld_frame_past_its_budget_on_a_given_up_device_arms_no_wait() {
             queued,
             SubmitVerdict::NotShown,
         )),
-        Settled::Applied
+        SettleOutcome::Applied
     );
     let presentation = ui_runtime.presentations.primary();
     assert_eq!(presentation.failure_retry_at(), None, "no wait is armed");
@@ -1850,7 +1872,7 @@ fn a_subscriber_that_panics_on_the_trace_of_a_withheld_frame_past_its_budget_kee
 }
 
 /// Settles the frame stamped `epoch` as dropped undrawn by its host.
-fn skip(ui_runtime: &mut UiRuntime, epoch: flui_foundation::FrameEpoch) -> Settled {
+fn skip(ui_runtime: &mut UiRuntime, epoch: flui_foundation::FrameEpoch) -> SettleOutcome {
     let address = flui_foundation::PresentationAddress {
         ui_runtime_id: ui_runtime.id(),
         presentation_id: ui_runtime.presentation_id(),
@@ -1882,7 +1904,7 @@ fn two_hundred_skipped_frames_leave_no_backoff() {
             press_primary(&ui_runtime);
         }
         let epoch = *sink.epochs.last().expect("a frame was submitted");
-        assert_eq!(skip(&mut ui_runtime, epoch), Settled::Applied);
+        assert_eq!(skip(&mut ui_runtime, epoch), SettleOutcome::Applied);
         assert!(ui_runtime.needs_redraw(), "the drop asks for the next turn");
     }
     let primary = ui_runtime.presentations.primary();
@@ -1905,11 +1927,11 @@ fn the_newer_of_two_skipped_leaves_the_older_its_answer() {
     let mut sink = ScriptedSink::new(|_, _| SubmitVerdict::Queued);
     let [(first, first_revision), (second, _)] = queue_two_frames(&ui_runtime, &mut sink);
 
-    assert_eq!(skip(&mut ui_runtime, second), Settled::Applied);
+    assert_eq!(skip(&mut ui_runtime, second), SettleOutcome::Applied);
     assert!(ui_runtime.needs_redraw(), "the newer tree is owed again");
     assert_eq!(
         settle(&mut ui_runtime, first),
-        Settled::Applied,
+        SettleOutcome::Applied,
         "the older frame kept its record"
     );
     assert_uncommitted_since(&ui_runtime, first_revision.next());
@@ -1927,12 +1949,12 @@ fn an_older_skipped_frame_leaves_its_debt_to_the_newer_one() {
     let mut sink = ScriptedSink::new(|_, _| SubmitVerdict::Queued);
     let [(first, _), (second, _)] = queue_two_frames(&ui_runtime, &mut sink);
 
-    assert_eq!(skip(&mut ui_runtime, first), Settled::Applied);
+    assert_eq!(skip(&mut ui_runtime, first), SettleOutcome::Applied);
     assert!(
         !ui_runtime.needs_redraw(),
         "the pending frame covers the dropped one"
     );
-    assert_eq!(settle(&mut ui_runtime, second), Settled::Applied);
+    assert_eq!(settle(&mut ui_runtime, second), SettleOutcome::Applied);
     assert_eq!(primary_state(&ui_runtime), FrameCommitState::Committed);
     assert!(!ui_runtime.needs_redraw());
 }
@@ -1947,7 +1969,7 @@ fn a_skipped_frame_with_none_behind_it_paints_the_current_tree() {
     let epoch = queue_one(&ui_runtime, SubmitVerdict::Queued);
     ui_runtime.presentations.primary().advance_tree_revision();
 
-    assert_eq!(skip(&mut ui_runtime, epoch), Settled::Applied);
+    assert_eq!(skip(&mut ui_runtime, epoch), SettleOutcome::Applied);
     assert!(ui_runtime.needs_redraw());
     assert!(ui_runtime.render_frame(&mut ScriptedSink::always_presents()));
     assert_eq!(primary_state(&ui_runtime), FrameCommitState::Committed);

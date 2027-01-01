@@ -47,7 +47,7 @@ use flui_view::ConfiguredView as _;
 use flui_view::environment::PlatformConvention;
 use flui_view::prelude::*;
 use flui_view::{
-    Provided, RenderObjectContext, RenderUpdate, RenderViewState, StatefulRenderView,
+    ProvidedSlot, RenderObjectContext, RenderUpdate, RenderViewState, StatefulRenderView,
     impl_stateful_render_view,
 };
 use smallvec::SmallVec;
@@ -1394,7 +1394,12 @@ impl RenderViewState<InteractiveNode> for InteractiveNodeState {
         });
     }
 
-    fn provide(&self, _view: &InteractiveNode, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(
+        &self,
+        _view: &InteractiveNode,
+        _ctx: &dyn BuildContext,
+        values: &mut ProvidedSlot<'_>,
+    ) {
         if let Some(focus) = &self.focus {
             focus.provide(values);
         }

@@ -186,9 +186,9 @@ pub use vsync::{Vsync, VsyncRegistration, VsyncRegistrationError};
 
 // Re-exports from data type modules
 pub use curve::{
-    Bounce, Cubic, Curve, CurveError, CurveParameter, Decelerate, Ease, Elastic, Flipped, Interval,
-    JumpAt, Linear, LinearStop, PiecewiseLinear, PiecewiseLinearError, SharedCurve, Split,
-    SpringCurve, Steps, ThreePointCubic,
+    Bounce, Cubic, Curve, CurveError, CurveParameter, Decelerate, Ease, Elastic, FlippedCurve,
+    Interval, JumpAt, Linear, LinearStop, PiecewiseLinear, PiecewiseLinearError, SharedCurve,
+    Split, SpringCurve, Steps, ThreePointCubic,
 };
 pub use status::{AnimationBehavior, AnimationStatus};
 pub use tween_types::{Animatable, IntTween, Rounding, Tween};

@@ -11,7 +11,7 @@ use flui_protocol::tree::{ElementId, Tree};
 
 use super::screen::without_digits;
 use crate::driver::Driver;
-use crate::error::{Awaited, Error};
+use crate::error::{AwaitedCondition, Error};
 
 /// What an exploration found wrong after a step.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -227,12 +227,12 @@ pub(super) fn refused(error: Error, driver: &mut Driver) -> Refused {
             ..
         } => Refused::Left,
         Error::Timeout {
-            awaited: Awaited::App,
+            awaited: AwaitedCondition::App,
             message,
             ..
         } => Refused::Late(message),
         Error::Timeout {
-            awaited: Awaited::Agent,
+            awaited: AwaitedCondition::Agent,
             message,
             ..
         } => Refused::Wrong(Violation::Unresponsive { message }),

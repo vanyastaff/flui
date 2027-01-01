@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use super::data::{Mime, TransferLimits, TransferPayload};
+use super::{Mime, TransferLimits, TransferPayload};
 
 /// The answer to one clipboard or primary-selection read: `Ok(None)` when it
 /// holds no text, the text when it does, or why the host could not read it.

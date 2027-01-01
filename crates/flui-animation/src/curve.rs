@@ -26,7 +26,7 @@ pub use spring::SpringCurve;
 /// - Monotonicity belongs to the individual curve and is stated in its
 ///   documentation.
 ///
-/// Combinators keep the policy: [`Flipped`] preserves both the
+/// Combinators keep the policy: [`FlippedCurve`] preserves both the
 /// endpoints and NaN.
 ///
 /// # Examples
@@ -62,11 +62,11 @@ pub trait Curve {
     /// `1.0 - transform(1.0 - t)`, turning an ease-in into an ease-out. A curve
     /// symmetric about the centre (like [`Linear`]) is its own flip.
     #[must_use]
-    fn flipped(self) -> Flipped<Self>
+    fn flipped(self) -> FlippedCurve<Self>
     where
         Self: Sized,
     {
-        Flipped { curve: self }
+        FlippedCurve { curve: self }
     }
 
     /// The derivative `d transform / dt` at progress `t`: how fast the
@@ -82,7 +82,7 @@ pub trait Curve {
     /// `h = 1e-4`: central inside, one-sided
     /// `(−3f(t) + 4f(t ± h) − f(t ± 2h)) / 2h` within a step of either end.
     /// Its error is about `h²·|f'''|`; a non-finite difference reports 0.
-    /// [`Linear`], [`Cubic`], [`Interval`], [`Flipped`] and
+    /// [`Linear`], [`Cubic`], [`Interval`], [`FlippedCurve`] and
     /// [`SharedCurve`] override it exactly.
     ///
     /// Keyframe tracks read it to match a cubic segment's velocity to a
@@ -496,7 +496,7 @@ mod split;
 mod steps;
 
 pub use cubic::{Cubic, ThreePointCubic};
-pub use erased::{Flipped, SharedCurve};
+pub use erased::{FlippedCurve, SharedCurve};
 pub use interval::Interval;
 pub use penner::{Bounce, Decelerate, Ease, Elastic};
 pub use split::Split;

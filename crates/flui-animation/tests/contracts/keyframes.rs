@@ -257,7 +257,7 @@ fn tiny_first_segment_keeps_its_interior() {
 // ---- build errors -----------------------------------------------------------
 
 #[test]
-fn zero_total() {
+fn track_of_zero_length_is_refused() {
     let error = Keyframes::builder(0.0, Duration::ZERO)
         .build()
         .expect_err("the track is invalid");
@@ -265,7 +265,7 @@ fn zero_total() {
 }
 
 #[test]
-fn overrun() {
+fn keyframes_past_the_total_are_refused() {
     let error = Keyframes::builder(0.0, ms(100))
         .to(1.0, ms(60), Linear)
         .to(2.0, ms(60), Linear)
@@ -282,7 +282,7 @@ fn overrun() {
 }
 
 #[test]
-fn duration_overflow() {
+fn overflowing_total_is_refused() {
     let error = Keyframes::builder(0.0, Duration::MAX)
         .hold(Duration::MAX)
         .hold(Duration::from_nanos(1))
@@ -613,7 +613,7 @@ fn cubic_borrows_the_following_eased_velocity() {
     for (curve, velocity) in [
         (flui_animation::SharedCurve::new(Square), 0.0),
         (
-            flui_animation::SharedCurve::new(flui_animation::Flipped::new(Square)),
+            flui_animation::SharedCurve::new(flui_animation::FlippedCurve::new(Square)),
             4.0,
         ),
     ] {

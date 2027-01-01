@@ -8,14 +8,14 @@
 //! tile shows, the other's count and bar included. The Dock draws the content view when
 //! asked (`display`), not continuously, so an indeterminate bar could not
 //! move: [`Progress::Indeterminate`] shows no progress, as
-//! [`Honoured::indeterminate`] says. The badge shows the count in full; the
+//! [`TaskbarCapabilities::indeterminate`] says. The badge shows the count in full; the
 //! Dock shortens a long one itself.
 
-use crate::taskbar::{EntryState, Honoured, Progress};
+use crate::taskbar::{EntryState, Progress, TaskbarCapabilities};
 
 /// What the Dock shows: every part but an indeterminate bar, and it is the
 /// system's own tile, so what it shows is confirmed.
-pub(super) const HONOURED: Honoured = Honoured::new(true, false, true, true);
+pub(super) const HONOURED: TaskbarCapabilities = TaskbarCapabilities::new(true, false, true, true);
 
 /// The tile's badge for `count`: none for no count.
 pub(super) fn badge(count: Option<u64>) -> Option<String> {
@@ -47,7 +47,7 @@ mod appkit {
     use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
     use super::{HONOURED, badge, bar};
-    use crate::taskbar::{EntryState, Honoured, TaskbarBackend};
+    use crate::taskbar::{EntryState, TaskbarBackend, TaskbarCapabilities};
 
     /// The tile's content view and its bar, made with the first bar and
     /// kept: a later change sets the bar's value.
@@ -111,7 +111,7 @@ mod appkit {
             tile.display();
         }
 
-        fn honours(&self) -> Honoured {
+        fn honours(&self) -> TaskbarCapabilities {
             HONOURED
         }
     }
@@ -120,7 +120,7 @@ mod appkit {
 #[cfg(test)]
 mod tests {
     use super::{HONOURED, badge, bar};
-    use crate::taskbar::{EntryState, Fraction, Honoured, Progress};
+    use crate::taskbar::{EntryState, Fraction, Progress, TaskbarCapabilities};
 
     #[test]
     fn the_tile_shows_the_count_and_a_known_extent_and_says_so() {
@@ -137,7 +137,7 @@ mod tests {
         );
         assert_eq!(
             HONOURED,
-            Honoured::new(true, false, true, true),
+            TaskbarCapabilities::new(true, false, true, true),
             "the Dock shows a count and a known extent, and it is the system's own tile"
         );
     }

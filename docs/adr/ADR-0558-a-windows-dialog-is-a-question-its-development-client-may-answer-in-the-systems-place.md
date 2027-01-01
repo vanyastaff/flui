@@ -87,12 +87,12 @@ pub enum Question { Open(OpenQuestion), Save(SaveQuestion), Message(MessageQuest
 
 /// A capability's open questions: read where they are kept, never copied out.
 pub trait Asks: 'static {
-    fn open_in(&self, window: WindowId) -> Option<Asked>;   // number, question, whether the system shows it
+    fn open_in(&self, window: WindowId) -> Option<PendingQuestion>;   // number, question, whether the system shows it
     fn number_in(&self, window: WindowId) -> Option<QuestionNumber>;   // without reading it
     /// Answers the question, in the order answers arrive: `heard` is resolved once the reply was taken or refused,
     /// at a later owner turn. A reply the question cannot have changes nothing.
     fn answer(&self, window: WindowId, number: QuestionNumber, reply: Reply,
-        heard: Resolver<Result<Taken, ReplyRefused>>);
+        heard: Resolver<Result<ReplyOutcome, ReplyRefused>>);
     /// Shows a question the system does not show yet; where the system shows one only from a person's gesture,
     /// ends it `unavailable` instead.
     fn show(&self, window: WindowId);

@@ -17,7 +17,7 @@ impl PrivateBus {
             .arg(concat!(
                 "--config-file=",
                 env!("CARGO_MANIFEST_DIR"),
-                "/tests/support/private_bus.conf"
+                "/tests/common/private_bus.conf"
             ))
             .args(["--nofork", "--print-address"])
             .stdout(Stdio::piped())

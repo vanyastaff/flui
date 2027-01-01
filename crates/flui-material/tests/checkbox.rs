@@ -21,7 +21,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_material::{Checkbox, Theme, ThemeData};
-use flui_protocol::wire::{ActionName, Checked, Role};
+use flui_protocol::wire::{ActionName, CheckedState, Role};
 use flui_sdk::widgets::Semantics;
 use flui_testing::scenario::tree::nodes_below_window;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
@@ -92,7 +92,7 @@ fn indeterminate_tristate_exports_mixed_semantics() {
     );
     let node = t.read(&find::text("indeterminate"));
     assert_eq!(node.role, Role::CheckBox, "{node:?}");
-    assert_eq!(node.checked, Some(Checked::Mixed), "{node:?}");
+    assert_eq!(node.checked, Some(CheckedState::Mixed), "{node:?}");
     t.finish();
 }
 
@@ -124,7 +124,7 @@ fn toggles_and_chips_are_one_node_with_their_state() {
     struct Row {
         name: &'static str,
         role: Role,
-        checked: Option<Checked>,
+        checked: Option<CheckedState>,
         selected: Option<bool>,
         enabled: bool,
         label: &'static str,
@@ -140,7 +140,7 @@ fn toggles_and_chips_are_one_node_with_their_state() {
         Row {
             name: "checkbox off",
             role: Role::CheckBox,
-            checked: Some(Checked::False),
+            checked: Some(CheckedState::False),
             selected: None,
             enabled: true,
             label: "Remember",
@@ -156,7 +156,7 @@ fn toggles_and_chips_are_one_node_with_their_state() {
         Row {
             name: "checkbox labelled",
             role: Role::CheckBox,
-            checked: Some(Checked::True),
+            checked: Some(CheckedState::True),
             selected: None,
             enabled: true,
             label: "Agree",
@@ -172,7 +172,7 @@ fn toggles_and_chips_are_one_node_with_their_state() {
         Row {
             name: "checkbox disabled",
             role: Role::CheckBox,
-            checked: Some(Checked::True),
+            checked: Some(CheckedState::True),
             selected: None,
             enabled: false,
             label: "Agree",
@@ -188,7 +188,7 @@ fn toggles_and_chips_are_one_node_with_their_state() {
         Row {
             name: "switch on",
             role: Role::Switch,
-            checked: Some(Checked::True),
+            checked: Some(CheckedState::True),
             selected: None,
             enabled: true,
             label: "Wi-Fi",
@@ -204,7 +204,7 @@ fn toggles_and_chips_are_one_node_with_their_state() {
         Row {
             name: "switch disabled",
             role: Role::Switch,
-            checked: Some(Checked::False),
+            checked: Some(CheckedState::False),
             selected: None,
             enabled: false,
             label: "Wi-Fi",
@@ -285,7 +285,7 @@ fn toggles_and_chips_are_one_node_with_their_state() {
         Row {
             name: "filter chip selected",
             role: Role::Button,
-            checked: Some(Checked::True),
+            checked: Some(CheckedState::True),
             selected: None,
             enabled: true,
             label: "Tag",
@@ -301,7 +301,7 @@ fn toggles_and_chips_are_one_node_with_their_state() {
         Row {
             name: "filter chip disabled",
             role: Role::Button,
-            checked: Some(Checked::False),
+            checked: Some(CheckedState::False),
             selected: None,
             enabled: false,
             label: "Tag",

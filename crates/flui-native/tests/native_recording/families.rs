@@ -14,7 +14,7 @@ use flui_foundation::panic::catch;
 use flui_native::OwnerPlatform;
 use flui_native::journal::codec::{
     CloseCause, CodecError, DisplayRead, FailureKind, NativeRecording, PreferenceRead, ReadFailure,
-    RecordedWindowState, ReplayError, ReplayTarget, Replayed, Row, Unsupported,
+    RecordedWindowState, ReplayError, ReplayExtent, ReplayTarget, Row, UnsupportedRow,
 };
 use flui_native::journal::store::{RecordedStore, StoreFocus};
 use flui_native::testing::app::{AppCall, AppLog, run_keeping_owner};
@@ -67,25 +67,29 @@ pub(super) const FAMILY_RECORDINGS: [(&str, &str); 9] = [
 
 /// Asserts a replay reproduced every row: a cut recording is not a match.
 #[track_caller]
-pub(crate) fn whole(replayed: Replayed) {
-    assert_eq!(replayed, Replayed::Whole, "the recording replayed whole");
+pub(crate) fn whole(replayed: ReplayExtent) {
+    assert_eq!(
+        replayed,
+        ReplayExtent::Whole,
+        "the recording replayed whole"
+    );
 }
 
 /// Replays an application stream into a headless host's events.
 pub(crate) struct HostEventsTarget(pub(crate) HeadlessHostEvents);
 
 impl ReplayTarget for HostEventsTarget {
-    fn notice(&mut self, notice: SystemNotice) -> Result<(), Unsupported> {
+    fn notice(&mut self, notice: SystemNotice) -> Result<(), UnsupportedRow> {
         self.0.notice(notice);
         Ok(())
     }
 
-    fn session_end(&mut self, phase: SessionEndPhase) -> Result<(), Unsupported> {
+    fn session_end(&mut self, phase: SessionEndPhase) -> Result<(), UnsupportedRow> {
         let _answer = self.0.session_end(phase);
         Ok(())
     }
 
-    fn reopen(&mut self) -> Result<(), Unsupported> {
+    fn reopen(&mut self) -> Result<(), UnsupportedRow> {
         self.0.reopen();
         Ok(())
     }
@@ -109,18 +113,18 @@ impl WindowTarget {
 }
 
 impl ReplayTarget for WindowTarget {
-    fn ime(&mut self, event: &ImeEvent) -> Result<(), Unsupported> {
+    fn ime(&mut self, event: &ImeEvent) -> Result<(), UnsupportedRow> {
         self.window.inject_event(PlatformInput::Ime(event.clone()));
         Ok(())
     }
 
-    fn key(&mut self, event: &KeyEvent) -> Result<(), Unsupported> {
+    fn key(&mut self, event: &KeyEvent) -> Result<(), UnsupportedRow> {
         self.window
             .inject_event(PlatformInput::Keyboard(event.clone()));
         Ok(())
     }
 
-    fn store_focus(&mut self, focus: Option<&StoreFocus>) -> Result<(), Unsupported> {
+    fn store_focus(&mut self, focus: Option<&StoreFocus>) -> Result<(), UnsupportedRow> {
         if let Some(focus) = focus {
             let store = InMemoryTextStore::new("");
             store.set_protected(focus.status.protected);
@@ -137,7 +141,7 @@ impl ReplayTarget for WindowTarget {
             .map(|store| Rc::clone(store) as Rc<dyn TextStore>)
     }
 
-    fn close_request(&mut self) -> Result<CloseDecision, Unsupported> {
+    fn close_request(&mut self) -> Result<CloseDecision, UnsupportedRow> {
         Ok(if self.window.simulate_close() {
             CloseDecision::Close
         } else {
@@ -145,7 +149,7 @@ impl ReplayTarget for WindowTarget {
         })
     }
 
-    fn closed(&mut self, _cause: CloseCause) -> Result<(), Unsupported> {
+    fn closed(&mut self, _cause: CloseCause) -> Result<(), UnsupportedRow> {
         // A window the replayed request it granted closed already is closed.
         self.window.close_now();
         Ok(())
@@ -235,7 +239,7 @@ impl<'a> PlatformTarget<'a> {
 }
 
 impl ReplayTarget for PlatformTarget<'_> {
-    fn preferences(&mut self, read: &PreferenceRead) -> Result<(), Unsupported> {
+    fn preferences(&mut self, read: &PreferenceRead) -> Result<(), UnsupportedRow> {
         match read {
             PreferenceRead::Observed(values) => self.sources.preferences.set((**values).clone()),
             PreferenceRead::Failed(ReadFailure {
@@ -246,14 +250,14 @@ impl ReplayTarget for PlatformTarget<'_> {
                 .preferences
                 .fail_next_read(message.clone().unwrap_or_default()),
             // The headless source fails a read only as a preference source does.
-            _ => return Err(Unsupported),
+            _ => return Err(UnsupportedRow),
         }
         self.reads
             .push(Read::Preferences(read_preferences(self.owner)));
         Ok(())
     }
 
-    fn displays(&mut self, read: &DisplayRead) -> Result<(), Unsupported> {
+    fn displays(&mut self, read: &DisplayRead) -> Result<(), UnsupportedRow> {
         match read {
             DisplayRead::Observed { displays, .. } => {
                 let mut infos = Vec::with_capacity(displays.len());
@@ -274,7 +278,7 @@ impl ReplayTarget for PlatformTarget<'_> {
                 .displays
                 .fail_next_read(message.clone().unwrap_or_default()),
             // The headless source fails a read only as a display source does.
-            _ => return Err(Unsupported),
+            _ => return Err(UnsupportedRow),
         }
         let labels = self.labels;
         self.reads
@@ -308,7 +312,7 @@ impl<'a> WindowStateTarget<'a> {
 }
 
 impl ReplayTarget for WindowStateTarget<'_> {
-    fn window_state(&mut self, state: &RecordedWindowState) -> Result<(), Unsupported> {
+    fn window_state(&mut self, state: &RecordedWindowState) -> Result<(), UnsupportedRow> {
         let sample = state
             .clone()
             .into_parts(|label| Some(self.labels.id(label)))
@@ -935,7 +939,7 @@ fn a_recording_past_its_bound_is_written_cut() {
     let cut_line = read.rows.len() as u64 + 1;
     assert_eq!(
         read.replay_into(&mut WindowTarget::new(window)),
-        Ok(Replayed::Cut {
+        Ok(ReplayExtent::Cut {
             line: cut_line,
             reason: CutReason::Bytes
         })

@@ -9,7 +9,7 @@ use std::{
 use super::{
     Point, Vec2,
     axis::Axis,
-    traits::{Along, CoordinateSpace, FloatUnit, Half, IsZero, NumericUnit},
+    coordinate::{Along, CoordinateSpace, FloatUnit, Half, IsZero, NumericUnit},
 };
 
 /// A 2D size with width and height.
@@ -824,9 +824,9 @@ impl<T: CoordinateSpace> Along for Size<T> {
 // Half trait - Compute half value
 // ============================================================================
 
-impl<T: CoordinateSpace> super::traits::Half for Size<T>
+impl<T: CoordinateSpace> super::coordinate::Half for Size<T>
 where
-    T: super::traits::Half,
+    T: super::coordinate::Half,
 {
     #[inline]
     fn half(self) -> Self {
@@ -841,9 +841,9 @@ where
 // IsZero trait - Zero check
 // ============================================================================
 
-impl<T: CoordinateSpace> super::traits::IsZero for Size<T>
+impl<T: CoordinateSpace> super::coordinate::IsZero for Size<T>
 where
-    T: super::traits::IsZero,
+    T: super::coordinate::IsZero,
 {
     #[inline]
     fn is_zero(&self) -> bool {
@@ -855,9 +855,9 @@ where
 // Double trait - Double the value
 // ============================================================================
 
-impl<T: CoordinateSpace> super::traits::Double for Size<T>
+impl<T: CoordinateSpace> super::coordinate::Double for Size<T>
 where
-    T: super::traits::Double,
+    T: super::coordinate::Double,
 {
     #[inline]
     fn double(self) -> Self {
@@ -872,9 +872,9 @@ where
 // ApproxEq trait - Approximate equality
 // ============================================================================
 
-impl<T: CoordinateSpace> super::traits::ApproxEq for Size<T>
+impl<T: CoordinateSpace> super::coordinate::ApproxEq for Size<T>
 where
-    T: super::traits::ApproxEq,
+    T: super::coordinate::ApproxEq,
 {
     #[inline]
     fn approx_eq_eps(&self, other: &Self, epsilon: f64) -> bool {

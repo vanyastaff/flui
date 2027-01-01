@@ -24,7 +24,7 @@ use std::{
 use super::{
     Point,
     axis::Axis,
-    traits::{Along, CoordinateSpace, FloatUnit, NumericUnit},
+    coordinate::{Along, CoordinateSpace, FloatUnit, NumericUnit},
 };
 
 /// A 2D vector representing direction and magnitude.
@@ -963,9 +963,9 @@ impl<T: NumericUnit> Along for Vec2<T> {
 // Half trait - Compute half value
 // ============================================================================
 
-impl<T: CoordinateSpace> super::traits::Half for Vec2<T>
+impl<T: CoordinateSpace> super::coordinate::Half for Vec2<T>
 where
-    T: super::traits::Half,
+    T: super::coordinate::Half,
 {
     #[inline]
     fn half(self) -> Self {
@@ -982,9 +982,9 @@ where
 // IsZero trait - Zero check
 // ============================================================================
 
-impl<T: CoordinateSpace> super::traits::IsZero for Vec2<T>
+impl<T: CoordinateSpace> super::coordinate::IsZero for Vec2<T>
 where
-    T: super::traits::IsZero,
+    T: super::coordinate::IsZero,
 {
     #[inline]
     fn is_zero(&self) -> bool {
@@ -996,9 +996,9 @@ where
 // Double trait - Double the value
 // ============================================================================
 
-impl<T: CoordinateSpace> super::traits::Double for Vec2<T>
+impl<T: CoordinateSpace> super::coordinate::Double for Vec2<T>
 where
-    T: super::traits::Double,
+    T: super::coordinate::Double,
 {
     #[inline]
     fn double(self) -> Self {
@@ -1013,9 +1013,9 @@ where
 // ApproxEq trait - Approximate equality
 // ============================================================================
 
-impl<T: CoordinateSpace> super::traits::ApproxEq for Vec2<T>
+impl<T: CoordinateSpace> super::coordinate::ApproxEq for Vec2<T>
 where
-    T: super::traits::ApproxEq,
+    T: super::coordinate::ApproxEq,
 {
     #[inline]
     fn approx_eq_eps(&self, other: &Self, epsilon: f64) -> bool {
@@ -1027,9 +1027,9 @@ where
 // Sign trait - Signum operations
 // ============================================================================
 
-impl<T: NumericUnit> super::traits::Sign for Vec2<T>
+impl<T: NumericUnit> super::coordinate::Sign for Vec2<T>
 where
-    T: super::traits::Sign,
+    T: super::coordinate::Sign,
 {
     #[inline]
     fn signum(self) -> Self {

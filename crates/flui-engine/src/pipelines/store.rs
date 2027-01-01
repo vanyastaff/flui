@@ -902,8 +902,8 @@ mod tests {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         use flui_platform::{
-            CopiedAside, Storage, StorageFuture, StorageName, Stored, StoredVersion, WriteMode,
-            testing::MemoryStorage,
+            CopiedAside, Storage, StorageFuture, StorageName, StoredValue, StoredVersion,
+            WriteMode, testing::MemoryStorage,
         };
 
         use super::{Kept, PIPELINE_CACHE, PipelineStore};
@@ -916,7 +916,7 @@ mod tests {
         struct BrokenOnce(MemoryStorage, AtomicBool);
 
         impl Storage for BrokenOnce {
-            fn read(&self, name: &StorageName, limit: u64) -> StorageFuture<Stored> {
+            fn read(&self, name: &StorageName, limit: u64) -> StorageFuture<StoredValue> {
                 self.0.read(name, limit)
             }
 

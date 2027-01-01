@@ -147,7 +147,7 @@ pub enum Freed { All, Waiting }
 
 impl UiRuntime {
     pub fn set_free_budget(&self, budget: FreeBudget);
-    pub fn free_retired(&mut self) -> Freed;
+    pub fn free_retired(&mut self) -> FreeingProgress;
     pub fn has_retired(&self) -> bool;
 }
 impl OwnerHost { pub fn runtimes_to_free(&self) -> Result<Vec<UiRuntimeId>, DispatchError>; }

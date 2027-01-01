@@ -6,7 +6,7 @@ use std::sync::Arc;
 use flui_foundation::DataTransferId;
 use flui_foundation::geometry::Point;
 use flui_platform::DragDropEvent;
-use flui_platform::transfer::data::{
+use flui_platform::transfer::{
     DataTransferOffer, DropFeedback, RepresentationDescriptor, RepresentationIndex,
     TransferActions, TransferError, TransferFormat,
 };

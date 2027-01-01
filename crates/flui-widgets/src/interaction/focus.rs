@@ -45,7 +45,7 @@ use flui_view::element::ElementKind;
 use flui_view::environment::FocusTreeRoot;
 use flui_view::handler::{Handler, value_callback};
 use flui_view::prelude::*;
-use flui_view::{Provided, ProvidedValue, RebuildHandle};
+use flui_view::{ProvidedSlot, ProvidedValue, RebuildHandle};
 
 use super::actions::{EnclosingActions, FocusRecord};
 use super::focus_host::{FocusConfig, FocusHost};
@@ -587,7 +587,7 @@ impl ViewState<Focus> for FocusState {
     }
 
     /// Every `Focus` is the parent of the focus nodes under it.
-    fn provide(&self, _view: &Focus, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, _view: &Focus, _ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         self.host.provide(values);
     }
 }
@@ -1028,7 +1028,7 @@ impl ViewState<FocusScope> for FocusScopeState {
         view.child.clone()
     }
 
-    fn provide(&self, _view: &FocusScope, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, _view: &FocusScope, _ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         values.value(FocusParent {
             parent: Rc::clone(self.scope.as_focus_node()),
             revision: self.node_revision.get(),

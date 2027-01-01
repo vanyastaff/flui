@@ -49,7 +49,7 @@ use flui_view::dev_reload::ReloadWake;
     not(target_os = "ios"),
     not(target_arch = "wasm32")
 ))]
-use flui_view::dev_reload::Unapplied;
+use flui_view::dev_reload::UnappliedConfiguration;
 #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 use flui_view::dev_reload::{CodeVersion, ReloadOutcome, RestartFailure};
 
@@ -296,7 +296,7 @@ impl CodeReload {
 
     /// The restart `due` composed the application (§4 step 4): later versions
     /// of its layout reassemble, and `unapplied` and its raise are reported.
-    pub(crate) fn restarted(&self, due: DueRestart, unapplied: Unapplied) {
+    pub(crate) fn restarted(&self, due: DueRestart, unapplied: UnappliedConfiguration) {
         let Some(reload) = &self.reload else {
             return;
         };

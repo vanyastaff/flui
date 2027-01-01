@@ -14,7 +14,7 @@ use std::{
 use flui_platform::{
     Unsupported, UnsupportedReason,
     capability::{
-        Abandoned, Activity, ActivityBridge, Capability, CapabilityId, CapabilityProvider,
+        AbandonedReason, Activity, ActivityBridge, Capability, CapabilityId, CapabilityProvider,
         CapabilityRegistrar, CompletionSource, DataRefused, DockEntry, HostBridge, IntentFrame,
         InvalidResultKey, JniFrame, MAX_RESULT_KEY_LEN, MainThreadRefused, OwnerJob, OwnerPoster,
         OwnerRetired, OwnerScope, PendingCompletions, PostedWork, ProviderContext, RequestKey,
@@ -139,12 +139,12 @@ fn a_dropped_resolver_ends_its_completion() {
     completion.on_complete(move |outcome| *sink.borrow_mut() = Some(outcome));
     drop(resolver);
     owner.turn();
-    assert_eq!(*seen.borrow(), Some(Err(Abandoned::ProviderDropped)));
+    assert_eq!(*seen.borrow(), Some(Err(AbandonedReason::ProviderDropped)));
 
     let (mut polled, resolver) = owner.source.pending::<u32>();
     drop(resolver);
     owner.turn();
-    assert_eq!(polled.poll(), Some(Err(Abandoned::ProviderDropped)));
+    assert_eq!(polled.poll(), Some(Err(AbandonedReason::ProviderDropped)));
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn retirement_ends_pending_completions_and_refuses_posts() {
         "the waiting closure is dropped at retirement"
     );
     assert!(!ran.get(), "and never runs");
-    assert_eq!(polled.poll(), Some(Err(Abandoned::OwnerRetired)));
+    assert_eq!(polled.poll(), Some(Err(AbandonedReason::OwnerRetired)));
     assert_eq!(polled.poll(), None);
 
     let posted_ran = Arc::new(CrossThreadMutex::new(false));
@@ -180,7 +180,7 @@ fn retirement_ends_pending_completions_and_refuses_posts() {
     assert!(!*posted_ran.lock());
 
     let (mut late, late_resolver) = owner.source.pending::<u32>();
-    assert_eq!(late.poll(), Some(Err(Abandoned::OwnerRetired)));
+    assert_eq!(late.poll(), Some(Err(AbandonedReason::OwnerRetired)));
     assert_eq!(late_resolver.resolve(2), Err(OwnerRetired));
 }
 
@@ -368,7 +368,7 @@ fn a_capture_panicking_at_retirement_leaves_the_others_retired() {
     assert!(dropped.get(), "a later closure is still dropped unrun");
     assert_eq!(
         future.as_mut().poll(&mut Context::from_waker(&waker)),
-        Poll::Ready(Err(Abandoned::OwnerRetired))
+        Poll::Ready(Err(AbandonedReason::OwnerRetired))
     );
 }
 

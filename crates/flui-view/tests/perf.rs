@@ -27,7 +27,7 @@
 //! registry's settle is held to zero allocations here too, since only this
 //! target counts the heap.
 
-// A scenario's `perf::Held` writes a bless when it drops; `let _ =` would
+// A scenario's `perf::BaselineHold` writes a bless when it drops; `let _ =` would
 // drop it before the scenario's assertions run.
 #![deny(let_underscore_drop)]
 
@@ -47,8 +47,8 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_testing::FrameReport;
 use flui_testing::fixture::SharedSignal;
 use flui_testing::heap::{CountingAllocator, HeapCounts};
-use flui_testing::perf::{Baselines, Cost, Held, measure};
-use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpec};
+use flui_testing::perf::{BaselineHold, Baselines, Cost, measure};
+use flui_testing::scenario::{Headless, TestWindow, Tester, UnobservedWindow, WindowSpec};
 use flui_view::__runtime::{FlushHost, OwnerNotify};
 use flui_view::element::{ElementKind, ItemBuilder};
 use flui_view::persist::Revision;
@@ -56,7 +56,7 @@ use flui_view::testing::lazy_page::LazyPage;
 use flui_view::testing::lazy_window::{LazyWindow, lazy_window};
 use flui_view::{
     BoxedView, BuildContext, BuildContextExt as _, InheritedView, IntoView, KeepAliveHandle,
-    KeepAliveLease, LifecycleContext, Provided, ProvidedValue, RenderObjectContext, RenderView,
+    KeepAliveLease, LifecycleContext, ProvidedSlot, ProvidedValue, RenderObjectContext, RenderView,
     Signal, SignalWriteExt as _, StatefulView, StatelessView, View, ViewExt as _, ViewState,
 };
 
@@ -109,7 +109,7 @@ const SCALING_FRAMES: u32 = 8;
 /// The rows of the inherited scenario that depend on the provider above them.
 const DEPENDENTS: usize = 10;
 
-type UnobservedTester = Tester<Headless<Unobserved>>;
+type UnobservedTester = Tester<Headless<UnobservedWindow>>;
 
 /// Stacks its children top to bottom.
 #[derive(Clone)]
@@ -386,7 +386,7 @@ impl ViewState<Publisher> for PublisherState {
         view.child.clone()
     }
 
-    fn provide(&self, _view: &Publisher, ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, _view: &Publisher, ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         let value = self.value.get(ctx);
         values.value(Tint(value));
         // A second type no row reads, so a rebuild fills both spare slots.
@@ -447,7 +447,7 @@ fn hold_on_both_sizes(
     small_name: &str,
     large_name: &str,
     cost: impl Fn(usize) -> (FrameReport, FrameReport, Cost),
-) -> ([Held; 2], FrameReport) {
+) -> ([BaselineHold; 2], FrameReport) {
     let [small_rows, large_rows] = SCALING_ROWS;
     let (small_work, small_window, small) = cost(small_rows);
     let (large_work, large_window, large) = cost(large_rows);
@@ -937,7 +937,7 @@ impl StatelessView for SignalLeaf {
 }
 
 /// The window a cost is counted in, with nothing reading it.
-type Bench = Tester<Headless<Unobserved>>;
+type Bench = Tester<Headless<UnobservedWindow>>;
 
 /// `readers` leaves that read one signal, with the frames the owner asked for counted.
 struct OneSignal {

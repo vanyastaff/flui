@@ -20,17 +20,17 @@ use super::controller::{RouteFrom, SceneController, SceneGuide, SceneMove};
 use super::input::{PanAxis, PanIntent, ZoomIntent};
 use super::leaf::{ContactlessInput, GestureTracking, SceneLeaf};
 use super::readings::Readings;
-use super::rules::{SceneReading, SceneRules, SceneStep, Taken};
+use super::rules::{SceneReading, SceneRules, SceneStep, TakenStep};
 use super::run::{SceneRun, Trip};
 use super::stretch::{SceneStretch, Travel};
 use super::{KEY_STEP, OnSceneEvent, PAGE_FRACTION, SceneGestures, SceneInput};
 use crate::CommandHandle;
+use crate::command_modifiers::command_modifiers;
 use crate::scroll::WheelScrollDistances;
 use crate::scroll::nested::{
     ScrollCause, ScrollDevice, ScrollEndReason, presentation_device_pixel_ratio,
 };
 use crate::scroll::wheel_axis_delta;
-use crate::support::command_modifiers;
 
 /// Everything the callbacks of a mounted scene share. It lives in the element's
 /// state; every callback holds it, so a rebuild between two events of one
@@ -181,7 +181,7 @@ impl<R: SceneRules> MountedScene<R> {
     }
 
     /// Where `step` leads from the place inside the bounds, as the rules take it.
-    pub(super) fn after(&self, step: SceneStep) -> Option<Taken<R::Place>> {
+    pub(super) fn after(&self, step: SceneStep) -> Option<TakenStep<R::Place>> {
         let view = self.view()?;
         self.rules().after(self.base(), step, view)
     }

@@ -178,7 +178,7 @@ mod measured {
         PrimarySelectionCapability as _, PrimarySelectionHandle as _, SelectionText as _,
     };
     use flui_sdk::platform::capability::{
-        Abandoned as _, Capability as _, CapabilityProvider as _, CapabilityRegistrar as _,
+        AbandonedReason as _, Capability as _, CapabilityProvider as _, CapabilityRegistrar as _,
         Completion as _, CompletionSource as _, OwnerPoster as _, OwnerRetired as _, Plugin as _,
         ProviderContext as _, Resolver as _, WindowRef as _,
     };
@@ -208,7 +208,7 @@ mod measured {
         WheelPreferences as _, WheelStep as _, WindowMode as _, WindowState as _,
     };
     use flui_sdk::rendering::layout::{
-        Children as _, Hooks as _, Mounted as _, Render as _, RenderConfig as _, Shown as _,
+        Children as _, Hooks as _, LaidOutNode as _, Mounted as _, Render as _, RenderConfig as _,
         Through as _,
     };
     use flui_sdk::rendering::objects::{
@@ -339,7 +339,7 @@ mod measured {
     use flui_sdk::widgets::scene::{
         DoubleTap as _, SceneController as _, SceneGestures as _, SceneInput as _,
         SceneReading as _, SceneRoute as _, SceneRules as _, SceneStep as _, SceneStretch as _,
-        Taken as _,
+        TakenStep as _,
     };
     use flui_sdk::widgets::{
         CollapsingHeader as _, CollapsingHeaderState as _, HeaderExtents as _,
@@ -482,7 +482,9 @@ fn the_re_exports_are_the_facades_types() {
     let _: fn(flui::painting::DrawOp) -> flui_sdk::painting::DrawOp = |x| x;
     let _: fn(flui::painting::PaintValue<f64>) -> flui_sdk::painting::PaintValue<f64> = |x| x;
     let _: fn(flui::painting::LiveValue<f64>) -> flui_sdk::painting::LiveValue<f64> = |x| x;
-    let _: fn(flui::foundation::Hosted<()>) -> flui_sdk::foundation::Hosted<()> = |x| x;
+    let _: fn(
+        flui::foundation::SharedListenable<()>,
+    ) -> flui_sdk::foundation::SharedListenable<()> = |x| x;
     let _: fn(flui::painting::PaintRecord<(f64,)>) -> flui_sdk::painting::PaintRecord<(f64,)> =
         |x| x;
     let _: fn(flui::painting::RecordField<0>) -> flui_sdk::painting::RecordField<0> = |x| x;
@@ -844,7 +846,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_platform::WheelStep;",
         "pub use flui_platform::WindowMode;",
         "pub use flui_platform::WindowState;",
-        "pub use flui_platform::capability::Abandoned;",
+        "pub use flui_platform::capability::AbandonedReason;",
         "pub use flui_platform::capability::Activity;",
         "pub use flui_platform::capability::ActivityResult;",
         "pub use flui_platform::capability::Capability;",
@@ -907,7 +909,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_platform::text::store::NumberFormat;",
         "pub use flui_platform::text::store::TextInputOptions;",
         "pub use flui_platform::text::store::TextInputPurpose;",
-        "pub use flui_platform::transfer::data::TransferActions;",
+        "pub use flui_platform::transfer::TransferActions;",
         "pub use flui_rendering::constraints::BoxConstraints;",
         "pub use flui_rendering::delegates::CustomPaintContext;",
         "pub use flui_rendering::delegates::CustomPainter;",

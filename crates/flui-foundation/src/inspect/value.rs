@@ -53,10 +53,10 @@ pub enum Value<'a> {
     /// A typed reference to a node of another tree.
     Link(Link),
     /// An object nodes may share, named by identity.
-    Shared(Shared<'a>),
+    Shared(SharedObject<'a>),
     /// A type that only has `Debug`. Snapshots count these fields, so the number of untyped
     /// fields is visible and can be driven down.
-    Debug(Untyped<'a>),
+    Debug(DebugField<'a>),
     /// No value: an absent `Option`.
     None,
 }
@@ -69,9 +69,9 @@ pub enum Value<'a> {
 /// expectation once the site is gone (ADR-0303 §7). A field of a `#[derive(Inspect)]` type opts in
 /// with `#[inspect(debug)]` instead.
 #[derive(Clone, Copy)]
-pub struct Untyped<'a>(pub(super) &'a dyn fmt::Debug);
+pub struct DebugField<'a>(pub(super) &'a dyn fmt::Debug);
 
-impl<'a> Untyped<'a> {
+impl<'a> DebugField<'a> {
     /// Describes `value` by its `Debug` text.
     #[deprecated(
         note = "map the field to a typed `Value` (ADR-0242); a site that cannot yet carries `#[expect(deprecated, reason = \"…\")]` (ADR-0303 §7)"
@@ -82,7 +82,7 @@ impl<'a> Untyped<'a> {
     }
 }
 
-impl fmt::Debug for Untyped<'_> {
+impl fmt::Debug for DebugField<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
     }
@@ -123,7 +123,7 @@ impl Value<'_> {
 /// any run, and an address freed and reused between two snapshots cannot make two different
 /// objects look the same.
 #[derive(Clone, Copy)]
-pub struct Shared<'a> {
+pub struct SharedObject<'a> {
     ty: &'static str,
     key: SharedKey<'a>,
 }
@@ -138,7 +138,7 @@ enum SharedKey<'a> {
     Numbered(NonZeroU32),
 }
 
-/// What a snapshot numbers a live [`Shared`] by, beside its type: an address and a minted id
+/// What a snapshot numbers a live [`SharedObject`] by, beside its type: an address and a minted id
 /// never name one object, whatever their values.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Identity {
@@ -148,7 +148,7 @@ pub(super) enum Identity {
     Minted(u64),
 }
 
-impl<'a> Shared<'a> {
+impl<'a> SharedObject<'a> {
     /// The object behind `arc`, named `ty`. Clones of one `Arc` are the same object.
     #[must_use]
     pub fn arc<T: ?Sized>(ty: &'static str, arc: &'a Arc<T>) -> Self {
@@ -162,8 +162,8 @@ impl<'a> Shared<'a> {
     /// as a layer link or a registered texture, whose number no other live object of that type
     /// is given. A minted id and an address never name one object, whatever their values.
     #[must_use]
-    pub const fn minted(ty: &'static str, id: u64) -> Shared<'static> {
-        Shared {
+    pub const fn minted(ty: &'static str, id: u64) -> SharedObject<'static> {
+        SharedObject {
             ty,
             key: SharedKey::Minted(id),
         }
@@ -202,20 +202,20 @@ impl<'a> Shared<'a> {
 }
 
 /// Equal when both name the same live object, or carry the same type and number.
-impl PartialEq for Shared<'_> {
+impl PartialEq for SharedObject<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.ty == other.ty && self.key == other.key
     }
 }
 
-/// `pointer`'s address as the key of a [`Shared`]: an address fits in 64 bits on every target
+/// `pointer`'s address as the key of a [`SharedObject`]: an address fits in 64 bits on every target
 /// FLUI builds for.
 fn address(pointer: *const ()) -> u64 {
     pointer.addr() as u64
 }
 
 /// `BackdropGroup#2` once numbered; the type alone before.
-impl fmt::Display for Shared<'_> {
+impl fmt::Display for SharedObject<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.key {
             SharedKey::Numbered(number) => write!(f, "{}#{number}", self.ty),
@@ -224,7 +224,7 @@ impl fmt::Display for Shared<'_> {
     }
 }
 
-impl fmt::Debug for Shared<'_> {
+impl fmt::Debug for SharedObject<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Shared({self})")
     }

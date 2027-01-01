@@ -192,7 +192,7 @@ impl Room {
 | `Lazy<E, D>` | `Rows`: rows by index, and the table `E` | is never asked: a sliver |
 
 `Through<Kept>` is a sliver whose hooks compute from its last layout: a clip or a decoration over all
-the sliver can paint. The node keeps the constraints and the geometry, which `Shown::laid` lends to such
+the sliver can paint. The node keeps the constraints and the geometry, which `LaidOutNode::laid` lends to such
 a type alone, and `Through` keeps nothing. The constraints are those its child's geometry was computed
 under, which are another pass's where the child is served poisoned. The record is emptied when a layout
 begins and written only with a geometry the walk accepts; while it is empty the node is neither painted,
@@ -215,7 +215,7 @@ on its children does, and so does a viewport that answers with what it last meas
 - **`prepare(self, room)`** lays out a child that is not shown now, such as the other children of an
   `IndexedStack`, so that its geometry is there once it is. Every question skips it.
 - **Where the child lies is for the hooks of a type that says so.** `One<BoxProtocol, Kept>` keeps the
-  rectangle of the last layout that ended well; `Shown` lends it with a word on whether it can be relied
+  rectangle of the last layout that ended well; `LaidOutNode` lends it with a word on whether it can be relied
   on, and a box that cuts what leaves it cuts while it cannot. A box that bounds
   the hits of its child by the area it is aligned in computes that area from its size, as
   `RenderContainer` does, or leaves it with `#[keeps(..)]` (§4). `One<P>` keeps nothing, and reading the
@@ -405,10 +405,10 @@ forwards it: its method is `#[doc(hidden)]`.
 | `semantics`, `semantics_regions`, `excludes_semantics` | `describe_semantics_configuration`, `semantics_regions`, `excludes_semantics_subtree` |
 | `visits` | `visits_child_for_semantics` |
 | `only_drawn` | `visits_child_for_semantics` and the part of `hit_test` that passes a child over: a child in a slot is a part of the picture alone, painted, neither hit nor presented |
-| `inspect` | `inspect_layout`, given `Shown`: what the hooks compute from the last layout |
+| `inspect` | `inspect_layout`, given `LaidOutNode`: what the hooks compute from the last layout |
 | `stays_inside` | `HIT_TEST_STAYS_IN_SIZE` (ADR-0440) of a type that places its children; a `Through` box holds it unless it has `hit_area`, `bounds_no_hits` or `asks_child_outside_size` |
 | `in_sequence` | the `hit_test` that calls `hit_test_children_in_sequence` (ADR-0440 §4): the axis along which the layout placed the children one after another, none over the next, or `None` |
-| `in_runs` | the `hit_test` of a box of several runs (ADR-0440 §6): the axis of a run and the edges the children and the runs begin at, read of `Shown`, or `None` where the last layout did not place its children so |
+| `in_runs` | the `hit_test` of a box of several runs (ADR-0440 §6): the axis of a run and the edges the children and the runs begin at, read of `LaidOutNode`, or `None` where the last layout did not place its children so |
 | `holds_children` | `content_fit` that answers `HoldsChildren`: a child past an edge of the box had no room |
 | `same_room` | `constraints_hold`: two rooms the node cannot tell apart |
 | `identity` | `attach`, `detach`: the anchor (`SubtreeAnchor`) that names the node while it is mounted, and an update of the configuration that brings another moves the name |

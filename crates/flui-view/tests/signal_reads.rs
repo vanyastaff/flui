@@ -15,7 +15,7 @@ use flui_objects::RenderSizedBox;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 use flui_rendering::protocol::BoxProtocol;
-use flui_testing::scenario::{Headless, Tester, Unobserved, WindowSpec};
+use flui_testing::scenario::{Headless, Tester, UnobservedWindow, WindowSpec};
 use flui_view::__runtime::{BuildOwner, ElementTree};
 use flui_view::prelude::*;
 use flui_view::{Signal, SignalSender};
@@ -127,7 +127,7 @@ impl Owners {
 }
 
 /// The window a test drives, with nothing reading it.
-type Bench = Tester<Headless<Unobserved>>;
+type Bench = Tester<Headless<UnobservedWindow>>;
 
 /// A UI runtime showing a [`Leaf`], with its owner's signal graph and writer,
 /// so a test makes its signals before it mounts the readers.

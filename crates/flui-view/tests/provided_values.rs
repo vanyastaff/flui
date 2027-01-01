@@ -12,7 +12,7 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::{BuildOwner, ElementTree, LifecycleHook};
 use flui_view::{
     BoxedView, BuildContext, BuildContextExt, FieldMask, FieldOf, Fields, GlobalKey, InheritedView,
-    IntoView, LifecycleContext, Observable, Provided, ProvidedValue, RebuildReason, RenderView,
+    IntoView, LifecycleContext, Observable, ProvidedSlot, ProvidedValue, RebuildReason, RenderView,
     Signal, SignalWriteExt, StatefulView, StatelessView, View, ViewExt, ViewState,
 };
 
@@ -115,7 +115,7 @@ impl Published {
         }
     }
 
-    fn write(&self, ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn write(&self, ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         if let Some(fail) = &self.fail {
             assert!(!fail.get(), "authored provide failure");
         }
@@ -182,7 +182,7 @@ impl StatelessView for Plain {
         self.child.clone()
     }
 
-    fn provide(&self, ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         self.published.write(ctx, values);
     }
 }
@@ -214,7 +214,7 @@ impl ViewState<Kept> for KeptState {
         view.child.clone()
     }
 
-    fn provide(&self, view: &Kept, ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, view: &Kept, ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         view.published.write(ctx, values);
     }
 }
@@ -1180,7 +1180,7 @@ impl StatelessView for Brittle {
         Leaf
     }
 
-    fn provide(&self, _ctx: &dyn BuildContext, _values: &mut Provided<'_>) {
+    fn provide(&self, _ctx: &dyn BuildContext, _values: &mut ProvidedSlot<'_>) {
         self.armed.set(true);
     }
 }
@@ -1275,7 +1275,7 @@ impl StatelessView for PublishesPaired {
         self.0.child.clone()
     }
 
-    fn provide(&self, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, _ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         values.value(self.0.clone());
     }
 }
@@ -1418,7 +1418,7 @@ impl<const N: usize> StatelessView for PublishesNumber<N> {
         self.child.clone()
     }
 
-    fn provide(&self, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, _ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         values.value(Number::<N>(self.number));
     }
 }
@@ -1902,7 +1902,7 @@ impl flui_view::RenderViewState<Board> for BoardState {
         flui_rendering::RenderUpdateImpact::NONE
     }
 
-    fn provide(&self, view: &Board, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, view: &Board, _ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         values.value(Palette(view.tone));
     }
 
@@ -2074,7 +2074,7 @@ impl StatelessView for MintsInProvide {
         self.child.clone()
     }
 
-    fn provide(&self, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, _ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         let refused = matches!(
             self.graph.try_signal(0u32),
             Err(flui_view::SignalError::CreatedDuringBuild { .. })
@@ -2272,7 +2272,7 @@ impl StatelessView for MaybePaired {
         self.child.clone()
     }
 
-    fn provide(&self, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, _ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         if let Some(pair) = &self.pair {
             values.value(Paired {
                 pair: pair.clone(),

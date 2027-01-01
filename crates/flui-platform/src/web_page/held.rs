@@ -13,7 +13,7 @@ use super::rules::{
     GoingBy, GoingTo, NavigationDecision, NavigationId, PageTarget, Passage, Verdict, WebPageRules,
 };
 use super::state::{
-    Inbox, Loading, PageEngine, PageFacts, PageMessage, PageState, Refusals, Shown,
+    Inbox, Loading, PageEngine, PageFacts, PageMessage, PageState, Refusals, WebContent,
 };
 use crate::capability::{Capability, CompletionSource};
 use crate::held_engine::{Made, OwedTurn};
@@ -23,7 +23,7 @@ use crate::native_view::{
     FocusSide, MountedNativeView, NativeViewError, NativeViewEvents, NativeViewMessage,
     NativeViewMounting, NativeViewSource,
 };
-use crate::{Told, Unsupported};
+use crate::{EngineFact, Unsupported};
 
 /// The capability of web pages: `ctx.capability::<WebPageCapability>()` hands out [`WebPages`].
 #[derive(Debug)]
@@ -495,11 +495,11 @@ impl State {
             || matches!(self.loading, Loading::Failed(_) | Loading::Refused(_))
             || match self.facts.shown {
                 // One that is there by going back may be another than the last.
-                Told::Is(Shown::Text) => self.passage.aims_at_a_text(),
-                Told::Is(Shown::Address(_)) => false,
+                EngineFact::Is(WebContent::Text) => self.passage.aims_at_a_text(),
+                EngineFact::Is(WebContent::Address(_)) => false,
                 // Nor has an engine anything else to load that shows nothing yet, as the
                 // application stopped it, or never tells where the page is.
-                Told::NotYet | Told::Never => true,
+                EngineFact::NotYet | EngineFact::Never => true,
             }
     }
 

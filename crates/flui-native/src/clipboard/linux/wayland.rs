@@ -58,7 +58,7 @@ use flui_platform::{
     ClipboardAsk, ClipboardEntryId, ClipboardError, ClipboardFormat, ClipboardPayloadRead,
     ClipboardRead, ClipboardWrite, ClipboardWritten, Concealment, ExpiryClearing,
     capability::Resolver,
-    transfer::data::{Mime, TransferLimits, TransferPayload},
+    transfer::{Mime, TransferLimits, TransferPayload},
 };
 use wayland_client::backend::ObjectId;
 use wayland_client::protocol::wl_callback::{self, WlCallback};

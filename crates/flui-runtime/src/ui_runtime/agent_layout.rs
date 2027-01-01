@@ -7,7 +7,7 @@
 use flui_foundation::RenderId;
 use flui_foundation::inspect::{Level, OwnedValue, SnapshotQuery, snapshot};
 use flui_protocol::layout::{
-    ExplainParams, Gap, GapPart, LayoutPart, LayoutReading, Placed, Shift, Spacing,
+    ExplainParams, Gap, GapPart, LayoutPart, LayoutReading, RelativePlacement, Shift, Spacing,
 };
 use flui_protocol::method;
 use flui_protocol::overlay::SourceLocation;
@@ -123,8 +123,8 @@ impl Writer<'_> {
             .clone()
     }
 
-    fn placed(&mut self, placed: &standing::Placed) -> Placed {
-        let mut wire = Placed::new(
+    fn placed(&mut self, placed: &standing::RelativePlacement) -> RelativePlacement {
+        let mut wire = RelativePlacement::new(
             (self.part(placed.content), rect(placed.rect)),
             (self.part(placed.against), rect(placed.around)),
         );

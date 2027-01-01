@@ -16,7 +16,7 @@
 use std::path::Path;
 
 use crate::build::error::{BuildError, BuildResult};
-use crate::build::util::png;
+use crate::build::png;
 
 /// The pixels of the icon's width and of its height.
 pub(crate) const SIDE: u32 = 1024;
@@ -161,7 +161,7 @@ pub(crate) fn sample() -> AppIcon {
 #[cfg(test)]
 mod tests {
     use super::{AppIcon, MAX_BYTES, SIDE, ScaledSide, sample, to_usize};
-    use crate::build::util::png::header_only;
+    use crate::build::png::header_only;
     use std::path::Path;
 
     /// Every refusal names `[app] icon` and the file, and says what is wrong

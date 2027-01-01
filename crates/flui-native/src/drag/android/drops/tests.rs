@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use flui_foundation::DataTransferId;
 use flui_platform::DragDropEvent;
-use flui_platform::transfer::data::{
+use flui_platform::transfer::{
     DropConclusion::{Failed, Taken},
     DropFeedback, RepresentationIndex, TransferActions, TransferError, TransferFormat,
     TransferLimits, TransferPayload, TransferRequest,

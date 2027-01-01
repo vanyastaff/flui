@@ -19,7 +19,7 @@ use flui_protocol::input::{PointerButton, PointerDevice};
 
 use crate::error::{Error, Result};
 use crate::lane::macos::safety::{LANE, Refusal};
-use crate::lane::{Delivered, OsInput};
+use crate::lane::{DeliveryCount, OsInput};
 
 /// A point in global display points.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -258,7 +258,7 @@ impl Pointer {
     pub fn deliver(
         &mut self,
         events: &[MouseEvent],
-        delivered: &mut Delivered,
+        delivered: &mut DeliveryCount,
         mut post: impl FnMut(&MouseEvent) -> Result<()>,
     ) -> Result<()> {
         for event in events {

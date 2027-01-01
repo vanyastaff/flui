@@ -31,7 +31,7 @@ pub use text_preparation::{TextSizingSettlement, TextSizingWork};
 mod presentation_factory;
 pub use presentation_factory::{AssemblyRefusal, PresentationFactory, RefusedAssembly};
 mod presentation_lifecycle;
-pub use freeing::{FreeBudget, Freed};
+pub use freeing::{FreeBudget, FreeingProgress};
 use presentation_lifecycle::HostLifecycle;
 pub use presentation_lifecycle::SettledCloses;
 

@@ -66,7 +66,7 @@ use super::{
     generic::ElementCore,
     lazy_children::{ChildSource, LazyChildren, ServiceScope},
     lazy_render::{FindKey, ItemBuilder, LazyMultiBoxRender, ShowsItemEffect},
-    unified::Element,
+    typed_element::Element,
 };
 use crate::{
     BoxedView, ElementOwner,

@@ -301,7 +301,7 @@ fn a_panicking_chrome_is_retried_on_the_next_frame() {
 /// style of a frame painted after it, and a later frame that is never shown announces nothing.
 #[test]
 fn a_queued_frame_announces_the_style_it_was_painted_with() {
-    use crate::sink::{FrameSettlement, Settled, SubmitVerdict};
+    use crate::sink::{FrameSettlement, SettleOutcome, SubmitVerdict};
     let Fixture {
         mut ui_runtime,
         chrome,
@@ -327,7 +327,7 @@ fn a_queued_frame_announces_the_style_it_was_painted_with() {
             dark,
             SubmitVerdict::Presented
         )),
-        Settled::Applied
+        SettleOutcome::Applied
     );
     assert_eq!(
         delivered(&chrome),
@@ -340,7 +340,7 @@ fn a_queued_frame_announces_the_style_it_was_painted_with() {
             light,
             SubmitVerdict::NotShown
         )),
-        Settled::Applied
+        SettleOutcome::Applied
     );
     assert_eq!(
         delivered(&chrome),

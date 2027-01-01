@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::{any::Any, fmt, rc::Rc};
 
 use flui_platform::capability::{
-    Capability, Completion, CompletionSource, ProviderContext, Resolved, Resolver,
+    Capability, Completion, CompletionSource, ProviderContext, ResolvedValue, Resolver,
 };
 use flui_platform::input::keyboard::{Key, Modifiers, NamedKey};
 use flui_platform::{SystemFailure, Unsupported};
@@ -357,8 +357,8 @@ impl FeedState {
     /// Hands `event` to the oldest caller still waiting, past those whose
     /// completion was dropped, and queues it when none is. Sent under the
     /// lock, so callers are picked in the order events were sent; the
-    /// returned [`Resolved`] settles once dropped after the lock.
-    fn hand_on(&mut self, mut event: ShortcutEvent) -> Option<Resolved> {
+    /// returned [`ResolvedValue`] settles once dropped after the lock.
+    fn hand_on(&mut self, mut event: ShortcutEvent) -> Option<ResolvedValue> {
         while let Some(waiting) = self.waiting.pop_front() {
             match waiting.try_resolve(event) {
                 Ok(resolved) => return Some(resolved),
@@ -431,7 +431,8 @@ impl ShortcutFeed {
     pub const MAX_QUEUED: usize = 256;
 
     /// The most calls of [`ShortcutBinding::next`] that wait at once; past it
-    /// the oldest ends [`ProviderDropped`](flui_platform::capability::Abandoned::ProviderDropped).
+    /// the oldest ends
+    /// [`ProviderDropped`](flui_platform::capability::AbandonedReason::ProviderDropped).
     pub const MAX_WAITING: usize = 64;
 
     pub(crate) fn new() -> Self {

@@ -5,7 +5,7 @@
 use flui_protocol::{
     locator::Ambiguity, locator::LocateParams, locator::Locator, locator::Match, locator::Pick,
     locator::STRICT_CANDIDATES, locator::StateFilter, locator::TextMatch, locator::resolve_strict,
-    tree::ElementRef, wire::Checked, wire::Role,
+    tree::ElementRef, wire::CheckedState, wire::Role,
 };
 use flui_semantics::{SemanticsRole, Toggled};
 
@@ -238,12 +238,12 @@ fn a_locator_matches_what_it_describes_and_nothing_else() {
         ("identifier is exact", Locator::identifier("del"), vec![]),
         (
             "checked",
-            Locator::default().state(state(|s| s.checked = Some(Checked::True))),
+            Locator::default().state(state(|s| s.checked = Some(CheckedState::True))),
             vec![13],
         ),
         (
             "unchecked",
-            Locator::default().state(state(|s| s.checked = Some(Checked::False))),
+            Locator::default().state(state(|s| s.checked = Some(CheckedState::False))),
             vec![14],
         ),
         (

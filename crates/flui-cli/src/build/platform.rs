@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use crate::build::app_version::{AppVersion, BuildNumber, PackageNumbers};
 use crate::build::error::{BuildError, BuildResult};
-use crate::types::DisplayName;
+use crate::project_names::DisplayName;
 
 /// Build context containing configuration and paths.
 ///

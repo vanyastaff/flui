@@ -98,10 +98,10 @@ use flui_view::prelude::*;
 use flui_view::{Child, IntoView, View, ViewExt};
 
 mod boundary;
+mod details;
 mod rules;
-mod types;
 
-pub use types::{InteractionEndDetails, InteractionStartDetails, InteractionUpdateDetails};
+pub use details::{InteractionEndDetails, InteractionStartDetails, InteractionUpdateDetails};
 
 use super::scene_gestures::{
     OnSceneEvent, PanAxis, SceneEvent, SceneGestures, SceneInput, WheelScaleGate,
@@ -110,8 +110,8 @@ use super::scene_gestures::{
 use super::scene_gestures::{PanIntent, ZoomIntent};
 use crate::{ClipRect, GestureAlternatives, MatrixTransition, TransformationController};
 use boundary::uniform_scale;
+use details::{EndCallback, StartCallback, UpdateCallback};
 use rules::MatrixRules;
-use types::{EndCallback, StartCallback, UpdateCallback};
 
 /// Pans, zooms and rotates `child` through a
 /// [`TransformationController`]-held [`Matrix4`], as a leaf of the nested
@@ -385,7 +385,7 @@ impl View for InteractiveViewer {
 /// [`TransformationController`] when the caller does not pass one.
 #[derive(Debug)]
 pub struct InteractiveViewerState {
-    controller: crate::support::ControllerBinding<TransformationController>,
+    controller: crate::controller_binding::ControllerBinding<TransformationController>,
 }
 
 impl flui_view::StatefulView for InteractiveViewer {
@@ -393,7 +393,7 @@ impl flui_view::StatefulView for InteractiveViewer {
 
     fn create_state(&self, _ctx: &dyn flui_view::LifecycleContext) -> Self::State {
         InteractiveViewerState {
-            controller: crate::support::ControllerBinding::mount(
+            controller: crate::controller_binding::ControllerBinding::mount(
                 self.controller.clone(),
                 TransformationController::new,
             ),

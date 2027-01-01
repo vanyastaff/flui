@@ -7,7 +7,7 @@
 
 ### Changed
 
-- **`flui-painting`**: `GoldenOutcome` and `Held` have the case `Alike`. Under `FLUI_REQUIRE_GOLDENS` a frame of
+- **`flui-painting`**: `GoldenOutcome` and `GoldenMatch` have the case `Alike`. Under `FLUI_REQUIRE_GOLDENS` a frame of
   another adapter still fails as one that cannot be verified.
 - **`flui-cli`**: `flui test` counts the pictures that look alike on another adapter apart from those it could not
   verify, and `--json` tells them as `alike` in `test.goldens`.

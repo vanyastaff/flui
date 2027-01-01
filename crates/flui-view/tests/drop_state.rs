@@ -12,7 +12,7 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::{BuildOwner, ElementTree};
 use flui_view::{
     AnimatedView, BoxedView, BuildContext, BuildContextExt, FieldMask, InheritedView, IntoView,
-    LifecycleContext, Observable, Provided, ProvidedValue, RebuildReason, RenderObjectContext,
+    LifecycleContext, Observable, ProvidedSlot, ProvidedValue, RebuildReason, RenderObjectContext,
     RenderViewState, StatefulRenderView, StatefulView, StatelessView, ViewExt, ViewState,
 };
 
@@ -77,7 +77,7 @@ impl Held {
         })
     }
 
-    fn provide(&self, values: &mut Provided<'_>) {
+    fn provide(&self, values: &mut ProvidedSlot<'_>) {
         let provided = |entry| Dropped {
             log: Rc::clone(&self.log),
             entry,
@@ -104,7 +104,7 @@ impl StatelessView for Nothing {
 struct Stateless(Held);
 
 impl StatelessView for Stateless {
-    fn provide(&self, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, _ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         self.0.provide(values);
     }
 
@@ -125,7 +125,7 @@ impl StatefulView for Stateful {
 }
 
 impl ViewState<Stateful> for State {
-    fn provide(&self, view: &Stateful, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, view: &Stateful, _ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         view.0.provide(values);
     }
 
@@ -146,7 +146,7 @@ impl StatefulView for Animated {
 }
 
 impl ViewState<Animated> for State {
-    fn provide(&self, view: &Animated, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(&self, view: &Animated, _ctx: &dyn BuildContext, values: &mut ProvidedSlot<'_>) {
         view.0.provide(values);
     }
 
@@ -194,7 +194,12 @@ impl RenderViewState<StatefulRender> for State {
         RenderUpdateImpact::NONE
     }
 
-    fn provide(&self, view: &StatefulRender, _ctx: &dyn BuildContext, values: &mut Provided<'_>) {
+    fn provide(
+        &self,
+        view: &StatefulRender,
+        _ctx: &dyn BuildContext,
+        values: &mut ProvidedSlot<'_>,
+    ) {
         view.0.provide(values);
     }
 }

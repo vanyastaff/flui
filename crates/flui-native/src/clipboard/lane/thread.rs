@@ -142,7 +142,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Barrier, mpsc};
 
-    use flui_platform::{ClipboardFormat, transfer::data::TransferLimits};
+    use flui_platform::{ClipboardFormat, transfer::TransferLimits};
 
     use super::*;
     use crate::clipboard::lane::PayloadRead;

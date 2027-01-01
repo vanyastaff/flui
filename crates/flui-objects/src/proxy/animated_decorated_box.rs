@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use flui_animation::Animation;
-use flui_foundation::inspect::{Fields, Inspect, Untyped, Value};
+use flui_foundation::inspect::{DebugField, Fields, Inspect, Value};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_layer::DecorationTrack;
 use flui_painting::styling::{BoxDecoration, DecorationPaintOptions};
@@ -78,7 +78,7 @@ impl Inspect for RenderAnimatedDecoratedBox {
         )]
         out.value(
             "decoration",
-            Value::Debug(Untyped::new(self.decoration.value())),
+            Value::Debug(DebugField::new(self.decoration.value())),
         );
         out.field("position", &self.position)
             .default(&DecorationPosition::Background);

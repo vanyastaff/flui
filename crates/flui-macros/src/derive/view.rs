@@ -355,7 +355,7 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
                 )]
                 use #runtime::__equal::{
                     ByPartialEq as _, ByViewValue as _, Opaque as _,
-                    Uncompared as _,
+                    UncomparedView as _,
                 };
                 match (&#runtime::__equal::Pair(#this, #prev)).whole() {
                     ::core::option::Option::Some(equal) => equal,
@@ -370,7 +370,7 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
                 )]
                 use #runtime::__equal::{
                     ByPartialEq as _, ByViewValue as _, Opaque as _,
-                    Uncompared as _,
+                    UncomparedView as _,
                 };
                 if !#runtime::__equal::NAMED
                     || (&#runtime::__equal::Pair(#this, #this)).compares()

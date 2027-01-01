@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
 use flui_foundation::testing::goals::Goals;
-use flui_platform::transfer::data::{Mime, TransferError, TransferFormat, TransferPayload};
+use flui_platform::transfer::{Mime, TransferError, TransferFormat, TransferPayload};
 
 use super::{Kind, representations, source_bytes_make_their_measured_length, too_large};
 use crate::clipboard::text::TextForm;

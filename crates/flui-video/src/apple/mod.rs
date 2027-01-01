@@ -22,7 +22,7 @@ use flui_platform::video::{
     EngineClock, EngineVideo, Length, PicturePlace, SeekId, SeekTo, Stop, VideoEnd, VideoEngine,
     VideoFacts, VideoFailure, VideoFailureKind, VideoOrder, VideoSource,
 };
-use flui_platform::{Told, Unsupported};
+use flui_platform::{EngineFact, Unsupported};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::Bool;
@@ -470,14 +470,18 @@ impl Film {
         }
         let mut facts = VideoFacts::new();
         facts.length = if length.flags.contains(CMTimeFlags::Indefinite) {
-            Told::Is(Length::Live)
+            EngineFact::Is(Length::Live)
         } else {
             let whole = seconds(length).and_then(|whole| Duration::try_from_secs_f64(whole).ok());
-            whole.map_or(Told::NotYet, |whole| Told::Is(Length::Whole(whole)))
+            whole.map_or(EngineFact::NotYet, |whole| {
+                EngineFact::Is(Length::Whole(whole))
+            })
         };
-        facts.size = Told::Is(Size::new(size.width, size.height));
-        facts.buffered = self.buffered(&item).map_or(Told::NotYet, Told::Is);
-        facts.has_volume = Told::Is(true);
+        facts.size = EngineFact::Is(Size::new(size.width, size.height));
+        facts.buffered = self
+            .buffered(&item)
+            .map_or(EngineFact::NotYet, EngineFact::Is);
+        facts.has_volume = EngineFact::Is(true);
         self.end.facts(facts);
     }
 

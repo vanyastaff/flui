@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use flui_platform::capability::{Abandoned, FirstPanic};
+use flui_platform::capability::{AbandonedReason, FirstPanic};
 use flui_system::dialog::{
     Dialog, FileDialogCapability, OpenRequest, PickedFile, PickedForm, Picks,
 };
@@ -52,7 +52,7 @@ fn run(store: &GrantStore) -> (HeadlessHost, ScriptedSystem, Grants) {
 
 /// What `resolving` settles as within ten turns of `host`.
 fn settled(host: &mut HeadlessHost, resolving: Resolving) -> GrantResult {
-    let slot = outcome_slot::<Result<GrantResult, Abandoned>>();
+    let slot = outcome_slot::<Result<GrantResult, AbandonedReason>>();
     let into = Rc::clone(&slot);
     resolving.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
     for _ in 0..10 {
@@ -69,7 +69,7 @@ fn settled(host: &mut HeadlessHost, resolving: Resolving) -> GrantResult {
 
 /// What `dialog` answers within ten turns of `host`.
 fn answered<T: 'static>(host: &mut HeadlessHost, dialog: Dialog<T>) -> T {
-    let slot: Rc<RefCell<Option<Result<T, Abandoned>>>> = outcome_slot();
+    let slot: Rc<RefCell<Option<Result<T, AbandonedReason>>>> = outcome_slot();
     let into = Rc::clone(&slot);
     dialog.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
     for _ in 0..10 {
@@ -311,7 +311,7 @@ fn a_resolve_waiting_for_a_read_that_panicked_is_refused_unavailable() {
         .borrow_mut()
         .take()
         .expect("the backend called back");
-    let slot = outcome_slot::<Result<GrantResult, Abandoned>>();
+    let slot = outcome_slot::<Result<GrantResult, AbandonedReason>>();
     let into = Rc::clone(&slot);
     waited.on_complete(move |outcome| *into.borrow_mut() = Some(outcome));
     turn(&mut host);

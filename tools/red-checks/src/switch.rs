@@ -13,7 +13,7 @@ pub(crate) const VARIABLE: &str = "RED_CHECK";
 
 /// A source file with some of its breaks behind switches.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Switched {
+pub struct SwitchedFile {
     /// The file as it is built.
     pub text: String,
     /// Which breaks it holds, by their places in what was asked for.
@@ -24,7 +24,7 @@ pub struct Switched {
     functions: Vec<(Range<usize>, Vec<usize>)>,
 }
 
-impl Switched {
+impl SwitchedFile {
     /// `text` with those of the `broken` texts behind switches that differ from it in the bodies of
     /// functions alone: each is all of `text` as one break leaves it, with the number that turns
     /// it on.

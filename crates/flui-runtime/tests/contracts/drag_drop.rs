@@ -21,10 +21,10 @@ use flui_native::testing::{HeadlessDragAndDrop, HeadlessHostWindow, HeadlessPlat
 use flui_native::{HostWindow, Platform};
 use flui_objects::RenderMetadata;
 use flui_platform::WindowOptions;
-use flui_platform::transfer::data::{
+use flui_platform::transfer::drag::{DragError, OsDragRequest, OsDragStart, PlatformDragSource};
+use flui_platform::transfer::{
     DropFeedback, TransferActions, TransferFormat, TransferLimits, TransferPayload,
 };
-use flui_platform::transfer::drag::{DragError, OsDragRequest, OsDragStart, PlatformDragSource};
 use flui_platform::{
     DispatchEventResult, PlatformInput, PlatformWindow, Unsupported, UnsupportedReason,
     WindowExecutionState,

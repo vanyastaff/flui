@@ -154,7 +154,7 @@ mod tests {
         use std::cell::RefCell;
         use std::rc::Rc;
 
-        use flui_platform::capability::Abandoned;
+        use flui_platform::capability::AbandonedReason;
 
         use crate::testing::win32::TestOwner;
         use crate::user_dirs::{UserDir, UserDirResult, UserDirs};
@@ -167,7 +167,7 @@ mod tests {
             &ctx,
         );
         let find = |dir| {
-            let landed: Rc<RefCell<Option<Result<UserDirResult, Abandoned>>>> = Rc::default();
+            let landed: Rc<RefCell<Option<Result<UserDirResult, AbandonedReason>>>> = Rc::default();
             let into = Rc::clone(&landed);
             dirs.locate(dir)
                 .on_complete(move |outcome| *into.borrow_mut() = Some(outcome));

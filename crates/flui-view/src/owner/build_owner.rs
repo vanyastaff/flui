@@ -22,7 +22,7 @@ use std::{
 };
 
 use flui_foundation::panic::FirstPanic;
-use flui_foundation::{ElementId, RebuildReasons, Retired, SlotSet};
+use flui_foundation::{ElementId, RebuildReasons, RetiredStack, SlotSet};
 use flui_interaction::focus::FocusManager;
 use flui_interaction::pointer::TapRegionRegistry;
 
@@ -134,7 +134,7 @@ pub struct BuildOwner {
 
     /// The elements that left the tree and wait for their memory to be freed: their hooks have
     /// run and their states are dropped (ADR-0541).
-    pub(crate) retired: Retired<ElementNode>,
+    pub(crate) retired: RetiredStack<ElementNode>,
 
     /// Elements that received an inherited-dependency change since their
     /// last build. `build_scope` consults this set right before each
@@ -453,7 +453,7 @@ impl BuildOwner {
             global_key_reservations: Box::new(GlobalKeyReservations::new()),
             global_key_diagnostics: Vec::new(),
             inactive_elements: Vec::new(),
-            retired: Retired::new(),
+            retired: RetiredStack::new(),
             pending_dependency_changes: SlotSet::new(),
             reactive: crate::reactive::Reactive::new(),
             keep_alive: super::KeepAliveHolds::default(),
@@ -1112,7 +1112,7 @@ mod tests {
     mod lifecycle_recovery_tests {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/tests/support/build_owner_lifecycle_recovery.rs"
+            "/tests/recovery/build_owner_lifecycle_recovery.rs"
         ));
     }
 
@@ -1321,8 +1321,7 @@ mod tests {
     /// and the failed attempt must leave the first owner's tree completely
     /// undisturbed — not partially unmounted, not re-tagged.
     #[test]
-    fn duplicate_global_key_across_owners_sharing_a_scope_fails_eagerly_and_leaves_first_tree_undisturbed()
-     {
+    fn duplicate_global_key_across_owners_leaves_the_first_tree_alone() {
         let scope = GlobalKeyScope::new();
         let keyed = KeyedView {
             key: crate::GlobalKey::new(),

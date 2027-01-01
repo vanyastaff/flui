@@ -151,7 +151,7 @@ paint reaches past the clip of its child, as a shadow does, and which opens that
 shape that holds nothing shows nothing and is not hit.
 
 **A sliver that is cut keeps its layout.** `Through<Kept>` stores the constraints and the geometry of the
-last layout the walk accepted, for `Shown::laid`; it serves a sliver tree alone, and there alone may a
+last layout the walk accepted, for `LaidOutNode::laid`; it serves a sliver tree alone, and there alone may a
 sliver have `clip` or `clip_in_paint`. The record is emptied as a layout begins, and while it is empty the
 node is neither painted, hit nor published. A hit position becomes one in the coordinates the sliver
 paints in by `constraints::SliverFrame`, the one copy of that rule.
@@ -187,8 +187,8 @@ question for an infinite width.
   could not answer.
 - **Where the child lies is kept where a hook reads it.** `One<BoxProtocol, Kept>` stores the rectangle
   the body placed the child in, once a pass, when it has ended with a size the walk accepts and with no
-  stand-in for a failed descendant below; from its beginning until then `Shown::is_sound` is `false` and
-  `Shown::overflows` is `true`, so a box that cuts what leaves it cuts. No other box pays for it.
+  stand-in for a failed descendant below; from its beginning until then `LaidOutNode::is_sound` is `false` and
+  `LaidOutNode::overflows` is `true`, so a box that cuts what leaves it cuts. No other box pays for it.
 - **One matrix shows a child elsewhere.** The hook `present` answers it over the place of the child, for
   the picture, the hits and the coordinates at once (`tests/presented_child.rs`). A plain move is a child
   offset without a layer, anything else the transform of the node's effects, inside its `clip`.
@@ -770,7 +770,7 @@ changes.
 Three rules follow for the paint walk. A clip open around the child is not asked whether it hides it
 (`FragmentReach::open_transform`), and a measure stops at it. A block of children that holds one learns
 nothing, so it is never stepped over. The layer space of the child begins at its place and not at the
-content's origin, so a slot records where (`Placed::space`), from which a boundary served alone derives
+content's origin, so a slot records where (`RelativePlacement::space`), from which a boundary served alone derives
 its paint anchor.
 
 A placement that is not finite is refused, and its child is stamped one generation behind: a child

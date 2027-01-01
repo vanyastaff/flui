@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
-use flui_platform::{Launch, OpenTarget, Opened, SessionEndAnswer, SessionEndPhase, SystemNotice};
+use flui_platform::{
+    Launch, OpenTarget, OpenedItems, SessionEndAnswer, SessionEndPhase, SystemNotice,
+};
 
 use super::testing::{AppCall, AppLog, Bound, bind, bound};
 use super::*;
@@ -18,18 +20,18 @@ const COLD_LINK: AppCall = AppCall::Opened {
     launch: Launch::Cold,
 };
 
-/// What bounding `urls` keeps ([`Opened::bounded`]).
+/// What bounding `urls` keeps ([`OpenedItems::bounded`]).
 fn kept(
     urls: impl IntoIterator<Item = String>,
     files: [flui_platform::OpenedFile; 0],
     target: OpenTarget,
     launch: Launch,
-) -> Opened {
-    Opened::bounded(urls, files, target, launch).0
+) -> OpenedItems {
+    OpenedItems::bounded(urls, files, target, launch).0
 }
 
 /// A link the operating system opened the application with.
-fn link(url: &str, launch: Launch) -> Opened {
+fn link(url: &str, launch: Launch) -> OpenedItems {
     kept([url.to_owned()], [], OpenTarget::Application, launch)
 }
 
@@ -437,10 +439,14 @@ fn a_failed_bootstrap_keeps_the_reports() {
         fn quit_asked(&self, owner: &OwnerPlatform) -> QuitAnswer {
             self.0.quit_asked(owner)
         }
-        fn opened(&self, owner: &OwnerPlatform, opened: Opened) {
+        fn opened(&self, owner: &OwnerPlatform, opened: OpenedItems) {
             self.0.opened(owner, opened);
         }
-        fn refused_links(&self, owner: &OwnerPlatform, opened: &Opened) -> Option<RefusedLinks> {
+        fn refused_links(
+            &self,
+            owner: &OwnerPlatform,
+            opened: &OpenedItems,
+        ) -> Option<RefusedLinks> {
             self.0.refused_links(owner, opened)
         }
         fn reopen(&self, owner: &OwnerPlatform) {
@@ -611,8 +617,8 @@ fn a_released_handler_drops_outside_the_delivery_lock() {
             QuitAnswer::Quit
         }
         fn reopen(&self, _: &OwnerPlatform) {}
-        fn opened(&self, _: &OwnerPlatform, _: Opened) {}
-        fn refused_links(&self, _: &OwnerPlatform, _: &Opened) -> Option<RefusedLinks> {
+        fn opened(&self, _: &OwnerPlatform, _: OpenedItems) {}
+        fn refused_links(&self, _: &OwnerPlatform, _: &OpenedItems) -> Option<RefusedLinks> {
             Some(RefusedLinks::default())
         }
         fn session_end(&self, _: &OwnerPlatform, _: SessionEndPhase) -> SessionEndAnswer {

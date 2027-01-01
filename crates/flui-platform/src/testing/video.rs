@@ -15,7 +15,7 @@ use crate::video::{
     EngineClock, EngineVideo, Length, OrderId, PicturePlace, SeekId, SeekTo, Stop, VideoEnd,
     VideoEngine, VideoFacts, VideoOrder, VideoSource,
 };
-use crate::{Told, Unsupported};
+use crate::{EngineFact, Unsupported};
 
 /// What a [`ScriptedVideo`] was asked for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -148,10 +148,10 @@ impl VideoEngine for ScriptedPlayer {
         self.shared.videos.borrow_mut().push(video.clone());
         if !self.shared.is_by_hand.get() {
             let mut facts = VideoFacts::new();
-            facts.length = Told::Is(Length::Whole(Self::LENGTH));
-            facts.size = Told::Is(Self::SIZE);
-            facts.buffered = Told::Is(Self::LENGTH);
-            facts.has_volume = Told::Is(true);
+            facts.length = EngineFact::Is(Length::Whole(Self::LENGTH));
+            facts.size = EngineFact::Is(Self::SIZE);
+            facts.buffered = EngineFact::Is(Self::LENGTH);
+            facts.has_volume = EngineFact::Is(true);
             video.0.end.facts(facts);
             video.0.end.ready();
             video.0.apply_order(order);

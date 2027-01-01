@@ -38,7 +38,7 @@ use windows::core::{BOOL, HSTRING, PCSTR, w};
 
 use super::icon::Icon;
 use super::{Owner, os_code};
-use crate::taskbar::{EntryState, Fraction, Honoured, Progress, TaskbarBackend};
+use crate::taskbar::{EntryState, Fraction, Progress, TaskbarBackend, TaskbarCapabilities};
 use flui_foundation::panic::{AfterPanic, os_entry};
 
 /// The scale `ITaskbarList3` reports progress against.
@@ -326,12 +326,12 @@ impl TaskbarBackend for WindowsTaskbar {
         self.buttons.show(state);
     }
 
-    fn honours(&self) -> Honoured {
+    fn honours(&self) -> TaskbarCapabilities {
         if self.buttons.system().is_some() {
             // `ITaskbarList3` shows every part, on a button it confirms.
-            Honoured::new(true, true, true, true)
+            TaskbarCapabilities::new(true, true, true, true)
         } else {
-            Honoured::new(false, false, false, false)
+            TaskbarCapabilities::new(false, false, false, false)
         }
     }
 }
@@ -623,7 +623,7 @@ mod tests {
         Owner, TaskbarButtons, TaskbarSystem, WindowsTaskbar, badge_label, badge_pixels,
         progress_call,
     };
-    use crate::taskbar::{EntryState, Fraction, Honoured, Progress, TaskbarBackend};
+    use crate::taskbar::{EntryState, Fraction, Progress, TaskbarBackend, TaskbarCapabilities};
     use crate::testing::win32::{FakeTaskbar, TaskbarCall, win32_window};
 
     #[test]
@@ -691,7 +691,7 @@ mod tests {
         taskbar.show(state);
         assert_eq!(
             taskbar.honours(),
-            Honoured::new(true, true, true, true),
+            TaskbarCapabilities::new(true, true, true, true),
             "the taskbar shows every part"
         );
         calls.borrow_mut().clear();
@@ -757,6 +757,9 @@ mod tests {
         let (window, _closer) = win32_window(0x1);
         let taskbar = WindowsTaskbar::new(buttons, Some(&window));
         taskbar.show(EntryState::new(Progress::Indeterminate, Some(2)));
-        assert_eq!(taskbar.honours(), Honoured::new(false, false, false, false));
+        assert_eq!(
+            taskbar.honours(),
+            TaskbarCapabilities::new(false, false, false, false)
+        );
     }
 }

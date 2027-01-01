@@ -16,8 +16,8 @@ use super::hooks::{Cut, HitAt, Outside};
 use super::memory::{DueDraft, Leaves, Outcome, Recall, Settled};
 use super::shown::{ChildPlace, Presented, SliverLaid};
 use super::{
-    Boundary, BoxLayout, Children, End, Hit, LayoutContext, Line, Mounted, Pose, Render, Room,
-    Sampling, Shown, Targets, Verdict,
+    Boundary, BoxLayout, Children, End, Hit, LaidOutNode, LayoutContext, Line, Mounted, Pose,
+    Render, Room, Sampling, Targets, Verdict,
 };
 use crate::constraints::{BoxConstraints, SliverGeometry};
 use crate::context::{
@@ -54,8 +54,8 @@ const fn draws_with_effects<T: Render>() -> bool {
 }
 
 impl<T: Render> Mounted<T> {
-    fn shown(&self, size: Size) -> Shown<'_, T> {
-        Shown::new(
+    fn shown(&self, size: Size) -> LaidOutNode<'_, T> {
+        LaidOutNode::new(
             self.configuration(),
             size,
             self.child_place(),

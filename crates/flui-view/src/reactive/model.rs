@@ -38,12 +38,12 @@ impl<M: Observable, T: 'static> sealed::Sealed for Field<M, T> {}
 
 /// A model under a write: it reads as `M`, and lends a field mutably only through that field's
 /// [`FieldOf`], which marks the field. There is no `DerefMut`, so no field changes unmarked.
-pub struct Tracked<'a, M> {
+pub struct ModelWrite<'a, M> {
     value: &'a mut M,
     marks: &'a Cell<FieldSet>,
 }
 
-impl<M: 'static> Tracked<'_, M> {
+impl<M: 'static> ModelWrite<'_, M> {
     /// The field `field` names, mutably; the field is marked whether it changes or not.
     pub fn get_mut<T: 'static>(&mut self, field: &FieldOf<M, T>) -> &mut T {
         self.marks.set(self.marks.get().union(bit_of(field)));
@@ -56,7 +56,7 @@ impl<M: 'static> Tracked<'_, M> {
     }
 }
 
-impl<M> Deref for Tracked<'_, M> {
+impl<M> Deref for ModelWrite<'_, M> {
     type Target = M;
 
     fn deref(&self) -> &M {
@@ -64,9 +64,9 @@ impl<M> Deref for Tracked<'_, M> {
     }
 }
 
-impl<M: std::fmt::Debug> std::fmt::Debug for Tracked<'_, M> {
+impl<M: std::fmt::Debug> std::fmt::Debug for ModelWrite<'_, M> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Tracked")
+        f.debug_struct("ModelWrite")
             .field("value", &self.value)
             .field("marked", &format_args!("{:#x}", self.marks.get().bits()))
             .finish()
@@ -181,7 +181,7 @@ impl<M: Observable, T: 'static> FieldWriteExt<T> for Field<M, T> {
 }
 
 /// The write side of a [`Model`]: a whole value replaced, compared, or changed field by field
-/// through [`Tracked`], against the graph that minted it, through a [`WriteTarget`].
+/// through [`ModelWrite`], against the graph that minted it, through a [`WriteTarget`].
 ///
 /// Sealed: the model handles of this graph are the only implementors. It is in
 /// [`crate::prelude`]; without the prelude, import `flui_view::ModelWriteExt`.
@@ -218,7 +218,7 @@ pub trait ModelWriteExt<M: Observable>: Copy + sealed::Sealed {
     fn update<W: WriteTarget + ?Sized, R>(
         self,
         w: &W,
-        f: impl FnMut(&mut Tracked<'_, M>) -> R,
+        f: impl FnMut(&mut ModelWrite<'_, M>) -> R,
     ) -> Result<R, SignalError>;
 }
 
@@ -269,7 +269,7 @@ impl<M: Observable> ModelWriteExt<M> for Model<M> {
     fn update<W: WriteTarget + ?Sized, R>(
         self,
         w: &W,
-        mut f: impl FnMut(&mut Tracked<'_, M>) -> R,
+        mut f: impl FnMut(&mut ModelWrite<'_, M>) -> R,
     ) -> Result<R, SignalError> {
         let graph = w.graph(Token::new());
         let marks = Cell::new(FieldSet::NONE);
@@ -279,7 +279,7 @@ impl<M: Observable> ModelWriteExt<M> for Model<M> {
             CreationSite::here(),
             &marks,
             move |model: &mut M| {
-                f(&mut Tracked {
+                f(&mut ModelWrite {
                     value: model,
                     marks: marking,
                 })

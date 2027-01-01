@@ -30,7 +30,7 @@ use std::cell::Cell;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 
-use flui_foundation::trail::{Ran, is_framework_type};
+use flui_foundation::trail::{TrailStep, is_framework_type};
 use flui_foundation::{CreationSite, PressId};
 use flui_semantics::ActionOutcome;
 
@@ -71,7 +71,7 @@ impl Writer {
     fn enter_opening(&self) {
         if CreationSite::KEPT && !self.opening.entered.replace(true) {
             let Opening { site, function, .. } = self.opening;
-            self.graph.ran(site, Ran::Handler { function });
+            self.graph.ran(site, TrailStep::Handler { function });
         }
     }
 }
@@ -180,7 +180,7 @@ impl<'a> EventContext<'a> {
     pub(crate) fn enter_handler(&self, site: CreationSite, function: &'static str) {
         if CreationSite::KEPT {
             self.writer.opening.entered.set(true);
-            self.writer.graph.ran(site, Ran::Handler { function });
+            self.writer.graph.ran(site, TrailStep::Handler { function });
         }
     }
 }
@@ -267,7 +267,8 @@ impl WriterSource {
 
     /// Say in the window's trail that a key went down, and whether anyone took it.
     pub(crate) fn enter_key(&self, taken: bool) {
-        self.graph.ran(CreationSite::unknown(), Ran::Key { taken });
+        self.graph
+            .ran(CreationSite::unknown(), TrailStep::Key { taken });
     }
 
     /// Open one [`EventContext`] for the duration of `f`.

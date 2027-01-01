@@ -13,7 +13,7 @@ use flui_app::testing::AppRun;
 use flui_app::{AppConfig, AppHandle, Application, ExitPolicy};
 use flui_native::testing::HeadlessPlatform;
 use flui_painting::TextSizingKind;
-use flui_platform::{Launch, OpenTarget, Opened, OpenedFile};
+use flui_platform::{Launch, OpenTarget, OpenedFile, OpenedItems};
 use flui_protocol::client::{Connection as _, FRAME, VirtualClock as _};
 use flui_protocol::report::{Outcome, UnpassedCheck};
 use flui_protocol::tree::WindowId;
@@ -503,7 +503,7 @@ fn a_panic_that_ends_the_run_is_what_the_next_step_says() {
         let files = files.iter().map(OpenedFile::new);
         let target = OpenTarget::Application;
         let app = t.connection_mut().app().expect("the test goes on");
-        app.open(Opened::bounded([], files, target, Launch::Running).0);
+        app.open(OpenedItems::bounded([], files, target, Launch::Running).0);
     };
     open(&mut t, &["/a.note"]);
     t.pump();
@@ -538,7 +538,7 @@ fn a_panic_that_ended_a_run_is_told_of_that_run() {
         let files = [OpenedFile::new("/a.note")];
         let target = OpenTarget::Application;
         let app = run.app().expect("the test goes on");
-        app.open(Opened::bounded([], files, target, Launch::Running).0);
+        app.open(OpenedItems::bounded([], files, target, Launch::Running).0);
         app.run_owner_turn();
         drop(second);
         (run, other)

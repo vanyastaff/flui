@@ -7,5 +7,5 @@
 
 - A `Launch::cargo_example` build queued behind another cargo's lock no longer holds the launch
   for as long as the lock is held: past its wait the build is ended and the launch fails with
-  `Error::Timeout` awaiting `Awaited::Host`. Cargo's error output on a failed build is in the
+  `Error::Timeout` awaiting `AwaitedCondition::Host`. Cargo's error output on a failed build is in the
   error rather than on the test's stderr.

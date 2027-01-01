@@ -6,7 +6,7 @@ use crate::app_id::AppId;
 use crate::build::android_signing::SigningKey;
 use crate::build::error::{BuildError, BuildResult};
 use crate::build::platform::{BuildArtifacts, BuilderContext, FinalArtifacts, Profile};
-use crate::build::util::{check_command_exists, environment, process};
+use crate::build::toolchain::{check_command_exists, environment, process};
 
 /// The ABIs Android names that FLUI builds for.
 pub(crate) const ABIS: [&str; 4] = ["arm64-v8a", "armeabi-v7a", "x86_64", "x86"];
@@ -142,8 +142,8 @@ impl AndroidBuilder {
         release: bool,
     ) -> BuildResult<PathBuf> {
         crate::ui::debug(format!("Building scene plugin '{scene_crate}' for {abi}"));
-        let out_dir =
-            crate::build::util::cargo::target_directory(&self.workspace_root)?.join("flui-scene");
+        let out_dir = crate::build::toolchain::cargo::target_directory(&self.workspace_root)?
+            .join("flui-scene");
         if out_dir.exists() {
             std::fs::remove_dir_all(&out_dir)?;
         }
@@ -784,7 +784,7 @@ impl AndroidBuilder {
     /// shares the application's name makes that name ambiguous to cargo,
     /// which then refuses the build and names both.
     fn application_package(&self) -> BuildResult<ApplicationLibrary> {
-        let project = super::util::cargo::cargo_project(&self.workspace_root)?;
+        let project = super::toolchain::cargo::cargo_project(&self.workspace_root)?;
         let (Some(package), Some(_)) = (project.package, project.library) else {
             return Err(no_library());
         };
@@ -827,7 +827,7 @@ impl AndroidBuilder {
         declarations: &crate::declarations::Declarations,
         by_gradle: bool,
     ) -> BuildResult<()> {
-        let lib_name = super::util::cargo::cargo_project(&self.workspace_root)?
+        let lib_name = super::toolchain::cargo::cargo_project(&self.workspace_root)?
             .library
             .ok_or_else(no_library)?;
         super::android_manifest::write(

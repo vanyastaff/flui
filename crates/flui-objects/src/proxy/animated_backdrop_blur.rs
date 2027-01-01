@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use flui_animation::{Animation, ConstantAnimation};
-use flui_foundation::inspect::{Fields, Inspect, Unit, Untyped, Value};
+use flui_foundation::inspect::{DebugField, Fields, Inspect, Unit, Value};
 use flui_layer::{BackdropGroupKey, BlurTrack, LensMix, LensTrack, MotionTrack};
 use flui_painting::paint::{BlendMode, TileMode};
 use flui_rendering::context::PaintContext;
@@ -130,7 +130,7 @@ impl Inspect for RenderAnimatedBackdropBlur {
             .default(&0.0_f64);
         if let Some(lens) = self.lens() {
             #[expect(deprecated, reason = "a lens is a composite with no typed value")]
-            out.value("lens", Value::Debug(Untyped::new(lens)));
+            out.value("lens", Value::Debug(DebugField::new(lens)));
         }
     }
 }

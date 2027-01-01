@@ -13,7 +13,7 @@
 //!
 //! [`Recorder`]: super::recorder::Recorder
 
-use super::capture::{CaptureGuard, CaptureSource, Captured, capture_wanting};
+use super::capture::{CaptureGuard, CaptureSource, CapturedCall, capture_wanting};
 use super::codec::{Backend, Header, Row};
 use super::recorder::{Privacy, Pseudonyms, fold, opened};
 use flui_protocol::native_recording as wire;
@@ -104,7 +104,7 @@ fn journal(
     wanted: &std::sync::atomic::AtomicBool,
     backend: Backend,
     source: CaptureSource,
-    call: Captured<'_>,
+    call: CapturedCall<'_>,
 ) {
     let stream = source.0;
     let index = stream as usize;
@@ -127,7 +127,7 @@ fn journal(
     let Some(entry) = sources.get_mut(index).filter(|entry| !entry.cut) else {
         return;
     };
-    if matches!(call, Captured::Cut(_)) {
+    if matches!(call, CapturedCall::Cut(_)) {
         entry.cut = true;
     }
     let setup = is_setup(call);
@@ -220,16 +220,16 @@ fn send(
 }
 
 /// Whether `call` sets up what later rows of its source are read against.
-const fn is_setup(call: Captured<'_>) -> bool {
+const fn is_setup(call: CapturedCall<'_>) -> bool {
     matches!(
         call,
-        Captured::AddDevice { .. }
-            | Captured::RemoveDevice { .. }
-            | Captured::ClickSettings(_)
-            | Captured::Preferences(_)
-            | Captured::Displays(_)
-            | Captured::WindowState(_)
-            | Captured::Cut(_)
+        CapturedCall::AddDevice { .. }
+            | CapturedCall::RemoveDevice { .. }
+            | CapturedCall::ClickSettings(_)
+            | CapturedCall::Preferences(_)
+            | CapturedCall::Displays(_)
+            | CapturedCall::WindowState(_)
+            | CapturedCall::Cut(_)
     )
 }
 
@@ -241,7 +241,7 @@ mod tests {
     use flui_protocol::native_recording::{CutReason, Stream};
 
     use super::{Forms, LineSink, StreamLine, capture_lines};
-    use crate::journal::capture::{Captured, Journal};
+    use crate::journal::capture::{CapturedCall, Journal};
 
     /// The rows a sink was handed, each with whether it was a setup line.
     #[derive(Default)]
@@ -273,8 +273,8 @@ mod tests {
             Handed(Arc::clone(&handed)),
         );
         let window = Journal::open_stream(Stream::Window);
-        window.record(Captured::Cut(CutReason::StoreJournal));
-        window.record(Captured::Reopen);
+        window.record(CapturedCall::Cut(CutReason::StoreJournal));
+        window.record(CapturedCall::Reopen);
         drop(capture);
         let handed = handed.lock();
         assert_eq!(handed.len(), 1, "the cut, and nothing after it: {handed:?}");

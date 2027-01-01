@@ -3,7 +3,7 @@
 //!
 //! A tree mounted under a headless host is laid out and painted by the same
 //! frame transaction every later frame runs (ADR-0083 §4): the runtime's
-//! `RenderRoot` roots the render tree at the window's size, the caller's root
+//! `RenderView` roots the render tree at the window's size, the caller's root
 //! receives its tight size, and a frame with no work submits nothing.
 //!
 //! The root render element is the legal bare mount: a render element with no
@@ -16,11 +16,11 @@ use flui_rendering::PipelineOwner;
 use flui_rendering::layout::Mounted;
 use flui_rendering::testing::frame::RenderGeometry;
 use flui_testing::log_capture::capture;
-use flui_testing::scenario::{Headless, Tester, Unobserved, WindowSpec};
+use flui_testing::scenario::{Headless, Tester, UnobservedWindow, WindowSpec};
 use flui_widgets::SizedBox;
 
 /// The render object at the root of the window's tree and its size.
-fn render_root(t: &mut Tester<Headless<Unobserved>>) -> RenderGeometry {
+fn render_root(t: &mut Tester<Headless<UnobservedWindow>>) -> RenderGeometry {
     t.platform().pipeline_owner().with(|owner: &PipelineOwner| {
         let root = owner.root_id();
         let root = root.expect("the mount frame installs a render root");
@@ -43,12 +43,12 @@ fn the_mount_frame_installs_the_render_root_at_the_window_size_and_paints() {
     let app = app.expect("the caller's root is mounted");
     assert_ne!(
         root.render, app.render,
-        "the runtime's RenderRoot roots the render tree, above the caller's root",
+        "the runtime's RenderView roots the render tree, above the caller's root",
     );
     let window = Some(Size::new(200.0, 200.0));
     assert_eq!(
         root.size, window,
-        "the mount frame lays the RenderRoot out at the window's size",
+        "the mount frame lays the RenderView out at the window's size",
     );
     assert_eq!(
         app.size, window,

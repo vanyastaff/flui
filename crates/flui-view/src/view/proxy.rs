@@ -76,6 +76,6 @@ macro_rules! impl_proxy_view {
 }
 
 // NOTE: ProxyElement implementation has been moved to unified Element
-// architecture. See crates/flui-view/src/element/unified.rs and
+// architecture. See crates/flui-view/src/element/typed_element.rs and
 // element/behavior.rs The type alias is exported from element/mod.rs:
 //   pub type ProxyElement<V> = Element<V, Single, ProxyBehavior>;

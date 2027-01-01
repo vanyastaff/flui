@@ -14,10 +14,10 @@ use super::{
     encode_text, identity_descriptor, native_format, offer_representations, os_loop_buttons,
     transfer_format,
 };
-use flui_platform::transfer::data::{
+use flui_platform::transfer::drag::IDENTITY_ESSENCE;
+use flui_platform::transfer::{
     Mime, TransferActions, TransferError, TransferFormat, TransferPayload,
 };
-use flui_platform::transfer::drag::IDENTITY_ESSENCE;
 
 use crate::drag::file_drop::encode_paths;
 use crate::drag::offers::{PathStyle, TransferUri};

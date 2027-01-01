@@ -504,7 +504,7 @@ mod tests {
     }
 
     #[test]
-    fn test_reentrancy_remove_self() {
+    fn handler_may_remove_the_routes_it_is_called_by() {
         // Test that a handler can remove itself during dispatch
         let router = Rc::new(PointerRouter::new());
         let pointer = PointerId::new(core::num::NonZeroU64::MIN);

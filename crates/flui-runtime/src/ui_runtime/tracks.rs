@@ -7,7 +7,7 @@ use flui_layer::{SceneVersion, TrackCadence, TrackTime};
 
 use super::{UiRuntime, display::track_interval_of};
 use crate::presentation::PresentationState;
-use crate::sink::{FrameSink, Settled, TracksDrawn, TracksRedraw};
+use crate::sink::{FrameSink, SettleOutcome, TracksDrawn, TracksRedraw};
 
 impl UiRuntime {
     /// State the cadence of the tracks of `scene`, `presentation`'s frame at `frame_time`
@@ -83,21 +83,21 @@ impl UiRuntime {
     /// each render object whose layer carries a track settled by then is told, drops what it
     /// kept for the motion and marks what that changes, so the next frame draws its layer at
     /// rest (`PipelineOwner::settle_tracks`). A report for another runtime or a presentation
-    /// that is gone is [`Settled::Stale`].
+    /// that is gone is [`SettleOutcome::Stale`].
     ///
     /// The host calls it on the owner thread, as it calls `settle_frame`, with no borrow of its
     /// own held: a render object's hook is code the runtime does not own. Its first panic
     /// resumes after every node was told.
-    pub fn settle_tracks(&mut self, address: PresentationAddress, at: TrackTime) -> Settled {
+    pub fn settle_tracks(&mut self, address: PresentationAddress, at: TrackTime) -> SettleOutcome {
         self.enter(|ui_runtime| {
             if address.ui_runtime_id != ui_runtime.id {
-                return Settled::Stale;
+                return SettleOutcome::Stale;
             }
             let Some(presentation) = ui_runtime.presentations.get(address.presentation_id) else {
-                return Settled::Stale;
+                return SettleOutcome::Stale;
             };
             Self::tell_settled(presentation, at);
-            Settled::Applied
+            SettleOutcome::Applied
         })
     }
 }

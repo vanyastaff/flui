@@ -75,7 +75,7 @@ pub(crate) use crossing::foreign_bytes_decode_within_their_size_or_fail_typed;
 /// and out of global memory. When that loop asks for frames is the
 /// owner's (`owner::modal_pace`).
 ///
-/// [`TransferActions`]: flui_platform::transfer::data::TransferActions
+/// [`TransferActions`]: flui_platform::transfer::TransferActions
 #[cfg_attr(
     not(any(windows, test)),
     allow(
@@ -89,11 +89,11 @@ mod crossing {
 
     use flui_platform::UnsupportedReason;
     use flui_platform::input::pointer::PointerKind;
-    use flui_platform::transfer::data::{
+    use flui_platform::transfer::drag::IDENTITY_ESSENCE;
+    use flui_platform::transfer::{
         Mime, RepresentationDescriptor, TransferActions, TransferError, TransferFormat,
         TransferPayload,
     };
-    use flui_platform::transfer::drag::IDENTITY_ESSENCE;
 
     use crate::clipboard::cf_html;
     use crate::drag::file_drop;
@@ -479,12 +479,12 @@ use flui_foundation::DataTransferId;
 use flui_platform::{
     Unsupported, UnsupportedReason,
     input::pointer::PointerKind,
-    transfer::data::{
-        DataTransferOffer, DragTransport, DropConclusion, DropFeedback, RepresentationDescriptor,
-        RepresentationIndex, TransferError, TransferLimits, TransferPayload, TransferRequest,
-    },
     transfer::drag::{
         DragError, OsDragEnd, OsDragParts, OsDragRequest, OsDragStart, PlatformDragSource,
+    },
+    transfer::{
+        DataTransferOffer, DragTransport, DropConclusion, DropFeedback, RepresentationDescriptor,
+        RepresentationIndex, TransferError, TransferLimits, TransferPayload, TransferRequest,
     },
 };
 #[cfg(windows)]

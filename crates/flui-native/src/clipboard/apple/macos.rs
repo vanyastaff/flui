@@ -19,7 +19,7 @@ use flui_platform::{
     ClipboardAsk, ClipboardError, ClipboardFormat, ClipboardPayloadRead, ClipboardRead,
     ClipboardWrite, ClipboardWritten, Concealment, ExpiryClearing,
     capability::Resolver,
-    transfer::data::{Mime, TransferLimits, TransferPayload},
+    transfer::{Mime, TransferLimits, TransferPayload},
 };
 use objc2::ClassType;
 use objc2::rc::Retained;
@@ -515,7 +515,7 @@ mod tests {
     }
 
     #[test]
-    fn test_concurrent_access_is_crash_free_and_serialized() {
+    fn threads_share_the_pasteboard_one_at_a_time() {
         let board = test_board("hammer");
         let sentinel = "stable-sentinel";
 
@@ -571,7 +571,7 @@ mod tests {
     /// type the system has no name for. A read is held to its byte limit.
     #[test]
     fn markup_and_a_custom_type_cross_the_pasteboard_whole() {
-        use flui_platform::transfer::data::{Mime, TransferLimits};
+        use flui_platform::transfer::{Mime, TransferLimits};
 
         let clipboard = MacOSClipboard::for_test(test_board("rich"));
         let custom = Mime::new("application/x-flui-clipboard-test");

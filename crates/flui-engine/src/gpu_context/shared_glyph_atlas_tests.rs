@@ -281,7 +281,7 @@ fn region(rect: Rect<f64>) -> DamageRegion {
 /// +            };
 /// ```
 #[test]
-fn two_windows_whose_glyphs_overflow_a_page_together_grow_it_once_and_rasterize_each_glyph_once() {
+fn two_windows_grow_a_full_glyph_page_once() {
     let mut atlas = SharedAtlas::new(GROWABLE);
     let mut a = atlas.window(ScriptedAcquire::Success);
     let mut b = atlas.window(ScriptedAcquire::Success);

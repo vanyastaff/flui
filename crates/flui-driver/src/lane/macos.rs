@@ -127,7 +127,7 @@ mod lane {
     use crate::error::{Error, Result};
     use crate::lane::aim;
     use crate::lane::{
-        AccessibilityApi, ActingInput, ActivityGuard, Delivered, Lane, LaneCapabilities,
+        AccessibilityApi, ActingInput, ActivityGuard, DeliveryCount, Lane, LaneCapabilities,
         PositionFidelity, undisturbed, uninterrupted,
     };
     use crate::steps::OsEvent;
@@ -408,7 +408,7 @@ mod lane {
             &mut self,
             target: Target,
             input: &KeyInput,
-            delivered: &mut Delivered,
+            delivered: &mut DeliveryCount,
         ) -> Result<()> {
             let pid = self.pid;
             for stroke in self.keys.plan(input) {
@@ -470,7 +470,7 @@ mod lane {
             &mut self,
             target: Target,
             event: &OsEvent,
-            delivered: &mut Delivered,
+            delivered: &mut DeliveryCount,
         ) -> Result<()> {
             if let OsEvent::Scroll {
                 at,
@@ -639,13 +639,13 @@ mod lane {
         }
 
         fn send(&mut self, event: &OsEvent) -> Result<()> {
-            self.send_counted(event, &mut Delivered::default())
+            self.send_counted(event, &mut DeliveryCount::default())
         }
 
         /// A key event or text is a keystroke or several, a press, a release and a turn of the
         /// wheel one input each, each said once it was posted, so an event cut part way is
         /// partly sent.
-        fn send_counted(&mut self, event: &OsEvent, delivered: &mut Delivered) -> Result<()> {
+        fn send_counted(&mut self, event: &OsEvent, delivered: &mut DeliveryCount) -> Result<()> {
             // `send_guarded` refuses it first; a caller that sends directly hears the same.
             if matches!(event, OsEvent::Composition(_)) {
                 return Err(crate::lane::no_composition(self.name()));

@@ -37,7 +37,7 @@
 - **`flui-view`**: a model, one source whose fields are its bits (ADR-0549 §2): `ctx.model(value)`
   and `Reactive::{model, try_model, model_owned_by, try_model_owned_by}` make a `Model<M>` of an
   `#[derive(Observable)]` type. `Field::get` and `Model::read` depend on the fields they read;
-  `FieldWriteExt` marks one field, `ModelWriteExt::update` the fields its `Tracked` lent mutably,
+  `FieldWriteExt` marks one field, `ModelWriteExt::update` the fields its `ModelWrite` lent mutably,
   and `ModelWriteExt::set_if_changed` the fields `changed_fields` names. `ReadSignal<T>` reads a
   signal or a field and has no write. `Model`, `Field` and `ReadSignal` are `ViewValue`,
   compared by slot and field, and `!Send`; `ModelSender` crosses a thread.

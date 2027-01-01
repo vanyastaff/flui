@@ -14,7 +14,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use flui_foundation::panic::FirstPanic;
-use flui_platform::transfer::data::{Mime, TransferLimits, TransferPayload};
+use flui_platform::transfer::{Mime, TransferLimits, TransferPayload};
 use flui_platform::{ClipboardAsk, ClipboardError, ClipboardFormat, ClipboardPayloadRead};
 
 use crate::clipboard::lane::{Owed, PayloadRead, report};

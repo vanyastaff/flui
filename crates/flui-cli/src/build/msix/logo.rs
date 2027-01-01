@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use super::Error;
-use crate::build::util::png;
+use crate::build::png;
 
 /// The directory of the layout, and of the project's `platforms/windows`,
 /// that holds the logos.

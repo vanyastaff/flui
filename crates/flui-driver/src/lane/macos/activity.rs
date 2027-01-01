@@ -45,7 +45,7 @@ pub enum Motion {
 /// One event the tap saw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub struct Observed {
+pub struct ObservedTapEvent {
     /// What it did.
     pub motion: Motion,
     /// `kCGEventSourceStateID`.
@@ -56,7 +56,7 @@ pub struct Observed {
     pub source_pid: i64,
 }
 
-impl Observed {
+impl ObservedTapEvent {
     /// An event that did `motion`, from a source of `source_state` with `user_data`, posted by
     /// `source_pid`.
     #[must_use]
@@ -83,7 +83,7 @@ pub enum TapEvent {
     /// tap off, and it sees nothing more.
     Disabled,
     /// An event of a kind the guard judges.
-    Event(Observed),
+    Event(ObservedTapEvent),
     /// An event of a kind the guard does not judge.
     Other,
 }
@@ -127,7 +127,7 @@ pub fn guard_report(watcher: Watcher) -> Option<&'static str> {
 /// What `observed` was, for people, when it is not the lane's own, the driver's process being
 /// `own_pid`; `None` for the lane's own.
 #[must_use]
-pub fn foreign(observed: Observed, own_pid: u32) -> Option<&'static str> {
+pub fn foreign(observed: ObservedTapEvent, own_pid: u32) -> Option<&'static str> {
     let ours = !SHARED_STATES.contains(&observed.source_state)
         && observed.user_data == LANE_TAG
         && observed.source_pid == i64::from(own_pid);

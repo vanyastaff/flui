@@ -149,14 +149,14 @@ pub trait BackendUnderTest {
     /// cannot be driven where the table runs answers
     /// [`RecordingReplay::NotDriven`], which fails the row, so a missing
     /// replay fails loudly instead of passing as not applicable.
-    fn replay_recording(&mut self, session: &[Recorded]) -> RecordingReplay;
+    fn replay_recording(&mut self, session: &[RecordedJournalEntry]) -> RecordingReplay;
 }
 
 /// One entry of what a native journal records beside input (ADR-0215 §4), as
 /// the application hears it.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub enum Recorded {
+pub enum RecordedJournalEntry {
     /// The focused window's input method delivered this event.
     Ime(ImeEvent),
     /// The host reported this system notice.
@@ -186,15 +186,15 @@ pub enum RecordingReplay {
     /// `replayed`.
     Replayed {
         /// What the application heard from the backend.
-        live: Vec<Recorded>,
+        live: Vec<RecordedJournalEntry>,
         /// What the application heard from the replay.
-        replayed: Vec<Recorded>,
+        replayed: Vec<RecordedJournalEntry>,
     },
     /// The backend delivered `live`, but its recording could not be read
     /// back or replayed, and why: a redacted or cut row, a gap.
     Refused {
         /// What the application heard from the backend.
-        live: Vec<Recorded>,
+        live: Vec<RecordedJournalEntry>,
         /// Why the recording did not replay.
         why: String,
     },

@@ -18,7 +18,7 @@ use super::restore::RunStarts;
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterRetiredValues, RouterShared};
 use super::run::{EntryKey, RunKey, RunPath, Shown};
-use crate::support::retirement::RetiredValues;
+use crate::retirement::RetiredValues;
 
 /// The entries of one branch that its branched run does not show, bottom to
 /// top. Each holds the runs it held on the stack.

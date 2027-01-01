@@ -5,7 +5,7 @@ use std::ops::Range;
 use flui_platform::Unsupported;
 use flui_platform::capability::ProviderContext;
 use flui_platform::text::spelling::{
-    Misspelled, SpellChecker, Spelling, SpellingCapability, Suggested,
+    MisspelledReply, SpellChecker, Spelling, SpellingCapability, SuggestedReply,
 };
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
@@ -92,7 +92,7 @@ impl Language {
 }
 
 impl SpellChecker for IOSSpelling {
-    fn check(&self, text: String, answer: Misspelled) {
+    fn check(&self, text: String, answer: MisspelledReply) {
         let string = NSString::from_str(&text);
         let refused: Vec<_> = self
             .languages
@@ -106,7 +106,7 @@ impl SpellChecker for IOSSpelling {
         }));
     }
 
-    fn suggest(&self, word: String, answer: Suggested) {
+    fn suggest(&self, word: String, answer: SuggestedReply) {
         let string = NSString::from_str(&word);
         let whole = NSRange::new(0, string.length());
         let speaking = self

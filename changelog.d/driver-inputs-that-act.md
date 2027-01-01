@@ -1,21 +1,21 @@
 ### Added
 
 - **`flui-driver`**: `lane::send_guarded` answers a run that went out in part as
-  `Error::PartlySent`, read from one record, `lane::Delivered`: the run counts every event taken
+  `Error::PartlySent`, read from one record, `lane::DeliveryCount`: the run counts every event taken
   whole, a pause and a move included, and the failing event where part of it reached the device
   (`Effect::partial`, in events), and invites no retry. A lane says each input of an event through
-  `Lane::send_counted` and `Delivered::send`, and whether an input acts on the app is its type's
+  `Lane::send_counted` and `DeliveryCount::send`, and whether an input acts on the app is its type's
   to say (`lane::OsInput`, `lane::ActingInput`): a move, a pen's hover and a lane's housekeeping
   (the X11 keymap change and its wait for the server to settle) never make a run partly sent. A
   send that put part of its input on the device says so (`lane::SendFailure`: a Windows
   `SendInput` that inserted some of its events, a macOS text run posted without its release), and
   what that part left down is held, so the release lets it go. The held parts of the Windows, X11
   and macOS lanes (`HeldKeys::deliver`, `HeldButtons::deliver`, `HeldButtons::scroll`,
-  `Pointer::deliver`) take the run's `Delivered` and say each keystroke, button and click of the
+  `Pointer::deliver`) take the run's `DeliveryCount` and say each keystroke, button and click of the
   wheel there; the Android lane says each command, an `input` line or a pen report, as taken or
-  unanswered (`Delivered::took_command`, `Delivered::unanswered_command`), and the effect's
+  unanswered (`DeliveryCount::took_command`, `DeliveryCount::unanswered_command`), and the effect's
   detail names both counts ("the device took N command(s) of the run, and M more may have run").
-  `Delivered::effect` is what the run answers with. A desktop lane's refusal for a window not in
+  `DeliveryCount::effect` is what the run answers with. A desktop lane's refusal for a window not in
   front says the input is not sent there.
 - **`flui-driver`**: `lane::android::adb::RunFailure`: `Adb::run` says whether a command that
   failed reached the device, `NotStarted` when `adb` never started and `Unanswered` when its

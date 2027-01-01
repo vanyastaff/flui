@@ -21,7 +21,7 @@ use flui_platform::video::{
     EngineClock, EngineVideo, Length, PicturePlace, SeekId, SeekTo, Stop, VideoCapability,
     VideoEnd, VideoEngine, VideoFacts, VideoFailure, VideoFailureKind, VideoOrder, VideoSource,
 };
-use flui_platform::{Told, Unsupported, UnsupportedReason};
+use flui_platform::{EngineFact, Unsupported, UnsupportedReason};
 use windows::Win32::Foundation::{CloseHandle, E_NOTIMPL, HWND, RECT};
 use windows::Win32::Graphics::DirectComposition::{IDCompositionDevice, IDCompositionVisual};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -558,14 +558,16 @@ impl Film {
         // SAFETY: a call on an object of this thread.
         let length = unsafe { self.engine.GetDuration() };
         facts.length = if length == f64::INFINITY {
-            Told::Is(Length::Live)
+            EngineFact::Is(Length::Live)
         } else {
             let whole = Duration::try_from_secs_f64(length);
-            whole.map_or(Told::NotYet, |whole| Told::Is(Length::Whole(whole)))
+            whole.map_or(EngineFact::NotYet, |whole| {
+                EngineFact::Is(Length::Whole(whole))
+            })
         };
-        facts.size = Told::Is(self.size().unwrap_or_default());
-        facts.buffered = self.buffered().map_or(Told::NotYet, Told::Is);
-        facts.has_volume = Told::Is(true);
+        facts.size = EngineFact::Is(self.size().unwrap_or_default());
+        facts.buffered = self.buffered().map_or(EngineFact::NotYet, EngineFact::Is);
+        facts.has_volume = EngineFact::Is(true);
         self.end.facts(facts);
     }
 

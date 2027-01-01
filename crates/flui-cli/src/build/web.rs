@@ -15,7 +15,7 @@ use tokio::process::Command;
 
 use crate::build::error::{BuildError, BuildResult};
 use crate::build::platform::{BuildArtifacts, BuilderContext, FinalArtifacts};
-use crate::build::util::{cargo, process};
+use crate::build::toolchain::{cargo, process};
 use crate::build::{web_bundle, web_page};
 use crate::proc::{PROBE_TIMEOUT, probe_stdout};
 use web_page::OUT_NAME;
@@ -38,7 +38,10 @@ impl WebBuilder {
 
     /// The wasm target, `wasm-bindgen`, and its version against the project's.
     pub(crate) fn validate_environment(&self) -> BuildResult<()> {
-        crate::build::util::environment::require_rust_target(&self.workspace_root, WASM_TARGET)?;
+        crate::build::toolchain::environment::require_rust_target(
+            &self.workspace_root,
+            WASM_TARGET,
+        )?;
 
         let wanted = resolved_wasm_bindgen_version(&self.workspace_root)?;
         let installed = installed_wasm_bindgen_version();

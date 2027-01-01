@@ -14,7 +14,7 @@ use flui_protocol::input::{PointerButton, PointerDevice};
 use serde_json::{Value, json};
 
 use super::ime;
-use super::keys::{self, Key, Typed};
+use super::keys::{self, ClusterInput, Key};
 use crate::coordinates::DevicePoint;
 use crate::error::{Error, Result};
 use crate::steps::OsEvent;
@@ -386,11 +386,11 @@ impl Devices {
         Ok(typed
             .into_iter()
             .flat_map(|typed| match typed {
-                Typed::Key(key) => {
+                ClusterInput::Key(key) => {
                     let modifiers = self.modifiers_with(&key);
                     vec![key_down(&key, modifiers, false), key_up(&key, modifiers)]
                 }
-                Typed::Inserted(text) => vec![("Input.insertText", json!({ "text": text }))],
+                ClusterInput::Inserted(text) => vec![("Input.insertText", json!({ "text": text }))],
             })
             .collect())
     }
@@ -500,7 +500,7 @@ impl Devices {
             OsEvent::KeyUp(_) | OsEvent::PointerUp { .. } => {}
             OsEvent::Text(text) => {
                 for typed in keys::typed(text).unwrap_or_default() {
-                    if let Typed::Key(key) = typed {
+                    if let ClusterInput::Key(key) = typed {
                         self.hold(key, "a key typing the text", false);
                     }
                 }

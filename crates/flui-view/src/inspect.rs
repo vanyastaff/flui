@@ -11,8 +11,8 @@
 
 use flui_foundation::ElementId;
 use flui_foundation::inspect::{
-    Fields, Inspect, InspectId, InspectTree, Level, Link, Links, NodeView, ToValue, Untyped, Value,
-    kind_args_of, kind_of, module_of,
+    DebugField, Fields, Inspect, InspectId, InspectTree, Level, Link, Links, NodeView, ToValue,
+    Value, kind_args_of, kind_of, module_of,
 };
 
 use crate::element::Lifecycle;
@@ -110,7 +110,7 @@ impl InspectTree for ElementInspect<'_> {
                 deprecated,
                 reason = "a view Key is an open set of user key types with no typed value"
             )]
-            out.value("key", Value::Debug(Untyped::new(&key)));
+            out.value("key", Value::Debug(DebugField::new(&key)));
         }
         out.field("lifecycle", &element.lifecycle())
             .default(&Lifecycle::Active);
