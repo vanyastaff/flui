@@ -1030,10 +1030,10 @@ impl UiRuntime {
                             flui_interaction::__runtime::wake_instant(gestures, vsync)
                         })
                         .unwrap_or(frame_time);
-                    let sample = frame_time
-                        .checked_sub(flui_interaction::pointer::DEFAULT_RESAMPLE_LOOKBACK)
-                        .unwrap_or(frame_time);
-                    if let Some(next) = sample.checked_add(gestures.sample_period()) {
+                    let period = gestures.sample_period();
+                    let lookback = flui_interaction::pointer::resample_lookback_for(period);
+                    let sample = frame_time.checked_sub(lookback).unwrap_or(frame_time);
+                    if let Some(next) = sample.checked_add(period) {
                         gestures
                             .flush_pending_moves_at(sample, next)
                             .expect("BUG: positive sampling period creates an advancing window");

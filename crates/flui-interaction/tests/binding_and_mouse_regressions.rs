@@ -689,3 +689,80 @@ fn device_removed_and_settle_claims_scope_dispatched_input_sequence() {
         );
     }
 }
+
+#[test]
+fn resample_lookback_for_scales_with_display_period() {
+    use flui_interaction::pointer::{DEFAULT_RESAMPLE_LOOKBACK, resample_lookback_for};
+
+    // 60 Hz keeps the full 38 ms lookback.
+    assert_eq!(
+        resample_lookback_for(Duration::from_micros(16_667)),
+        DEFAULT_RESAMPLE_LOOKBACK
+    );
+    // 120 Hz (~8.333 ms) drops to ~21.67 ms (saves >16 ms of input lag).
+    let at_120hz = resample_lookback_for(Duration::from_micros(8_333));
+    assert!(
+        at_120hz >= Duration::from_millis(21) && at_120hz <= Duration::from_millis(22),
+        "expected ~21.67 ms at 120 Hz, got {at_120hz:?}"
+    );
+    // 240 Hz (~4.167 ms) drops to ~13.33 ms (saves >24 ms of input lag).
+    let at_240hz = resample_lookback_for(Duration::from_micros(4_167));
+    assert!(
+        at_240hz >= Duration::from_millis(13) && at_240hz <= Duration::from_millis(14),
+        "expected ~13.33 ms at 240 Hz, got {at_240hz:?}"
+    );
+    // Very small periods clamp to 10 ms minimum headroom.
+    assert_eq!(
+        resample_lookback_for(Duration::from_millis(1)),
+        Duration::from_millis(10)
+    );
+}
+
+#[test]
+fn frozen_pressed_move_without_contact_skips_hit_test() {
+    let binding = GestureBinding::with_clock(Rc::new(ManualClock::new()));
+    let lane = InteractionLane::try_new().expect("lane");
+    let drag = DragGestureRecognizer::builder(binding.arena().clone(), DragAxis::Horizontal)
+        .on_start(|_| {})
+        .build();
+    let drag_route = lane.enter(|| {
+        let mut set = RecognizerSet::default();
+        set.attach(&drag);
+        let target = lane
+            .dispatch_handle()
+            .register_pointer(move |dispatch| set.dispatch(dispatch))
+            .expect("drag target");
+        let mut route = HitTestResult::new();
+        route.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target));
+        route
+    });
+
+    let hit_tests = Cell::new(0_u32);
+    lane.enter(|| {
+        // Freeze hover via a claimed touch drag on pointer 2.
+        let down2 = make_down_event_for_id(pid(2), Offset::new(80.0, 80.0), PointerKind::Touch)
+            .expect("down2");
+        let move2 = make_move_event_for_id(pid(2), Offset::new(120.0, 80.0), PointerKind::Touch)
+            .expect("move2");
+        binding.handle_pointer_event(&down2, |_| drag_route.clone());
+        binding.handle_pointer_event(&move2, |_| drag_route.clone());
+        binding.flush_pending_moves();
+        assert!(binding.is_hover_frozen(), "precondition: hover is frozen");
+
+        // Send a pressed mouse Move for a pointer with no admitted contact (e.g. drag
+        // started outside window). Since hover is frozen, hit_test_fn must not run.
+        let pressed_mouse =
+            make_move_event_for_id(pid(9), Offset::new(20.0, 20.0), PointerKind::Mouse)
+                .expect("pressed mouse move");
+        binding.handle_pointer_event(&pressed_mouse, |_| {
+            hit_tests.set(hit_tests.get() + 1);
+            HitTestResult::new()
+        });
+    });
+
+    assert_eq!(
+        hit_tests.get(),
+        0,
+        "pressed mouse move without contact must skip hit_test_fn while hover is frozen"
+    );
+}

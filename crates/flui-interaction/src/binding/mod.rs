@@ -1988,8 +1988,9 @@ impl GestureBinding {
                     let pressed = !pointer_move.buttons.is_empty()
                         || pointer_move.pointer.kind == PointerKind::Touch;
                     let tracked = MouseTracker::tracks(event);
+                    let hover_frozen = self.is_hover_frozen();
                     let mut retired = FirstPanic::new();
-                    let fresh_hit_test = if pressed && !tracked {
+                    let fresh_hit_test = if pressed && (!tracked || hover_frozen) {
                         keep_first(
                             &mut retired,
                             caught(|| drop(hit_test)),
@@ -2007,8 +2008,9 @@ impl GestureBinding {
                     // Resolve what the path means to hover while it is
                     // borrowed, then queue the path itself: the tracker's
                     // callbacks may queue a newer move, which this one must
-                    // not replace.
-                    let hover = tracked.then(|| MouseTracker::resolve_motion(&fresh_hit_test));
+                    // not replace. Skip resolution when hover is already frozen.
+                    let hover = (tracked && !hover_frozen && !self.is_hover_frozen())
+                        .then(|| MouseTracker::resolve_motion(&fresh_hit_test));
                     let (hit_test, kind) = if pressed {
                         fresh_hit_test.retire_metadata(&mut retired);
                         (HitTestResult::default(), PointerMotionKind::Contact)
