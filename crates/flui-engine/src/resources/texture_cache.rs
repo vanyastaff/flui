@@ -1779,11 +1779,40 @@ impl MemoryHolder for TextureCache {
         if class != MemoryClass::Cache {
             return None;
         }
-        self.textures
-            .values()
-            .map(|t| t.last_used)
+        // Standalone textures free bytes immediately at their own `last_used`.
+        // An atlas page frees bytes only when its newest occupant is evicted,
+        // so its release age is `max(last_used)` across entries on that page
+        // (matching `GlyphAtlas::oldest`). Reporting an older partial entry
+        // would free 0 bytes and stall `evict_in_order`.
+        let mut oldest_standalone: Option<DrawTick> = None;
+        let mut page_release_ages: smallvec::SmallVec<[(_, DrawTick); 8]> =
+            smallvec::SmallVec::new();
+        for entry in self.textures.values() {
+            if let Some(slot) = entry.atlas_slot {
+                let page_gen = slot.page_generation;
+                if let Some((_, max_tick)) =
+                    page_release_ages.iter_mut().find(|(g, _)| *g == page_gen)
+                {
+                    if entry.last_used > *max_tick {
+                        *max_tick = entry.last_used;
+                    }
+                } else {
+                    page_release_ages.push((page_gen, entry.last_used));
+                }
+            } else if entry.last_used < now {
+                oldest_standalone =
+                    Some(oldest_standalone.map_or(entry.last_used, |cur| cur.min(entry.last_used)));
+            }
+        }
+        let oldest_page = page_release_ages
+            .into_iter()
+            .map(|(_, release_age)| release_age)
             .filter(|tick| *tick < now)
-            .min()
+            .min();
+        match (oldest_standalone, oldest_page) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
@@ -1940,5 +1969,85 @@ mod tests {
                 assert_eq!(([red, green, blue], kept), (expected, alpha), "{given:?}");
             }
         }
+    }
+
+    #[cfg(feature = "testing")]
+    #[test]
+    fn partial_atlas_eviction_does_not_stall_eviction_of_newer_atlas_or_standalone_entries() {
+        use crate::resources::memory::{MemoryHolder as _, MemoryLedger, evict_to};
+
+        let (device, queue) =
+            crate::tests::support::noop_device_and_queue_with(wgpu::Features::empty());
+        let mipmaps = crate::resources::mipmap::GpuMipmapGenerator::new(
+            &device,
+            crate::device::pipeline_device::PipelineSource::default(),
+        );
+        let mut cache = TextureCache::new(device, queue, mipmaps);
+        let mut ledger = MemoryLedger::default();
+
+        // Case 1: two atlas entries on one page (tick 1, tick 2) + standalone image (tick 2).
+        // Evicting to 0 at tick 3 must reclaim both the atlas page and the standalone image.
+        let icon_a = Image::from_rgba8(32, 32, vec![10; 32 * 32 * 4]);
+        let icon_b = Image::from_rgba8(32, 32, vec![20; 32 * 32 * 4]);
+        let standalone = Image::from_rgba8(512, 512, vec![30; 512 * 512 * 4]);
+
+        ledger.advance_tick();
+        cache.begin_draw(ledger.tick());
+        let cached_a = cache
+            .load_admitted(TextureKey::drawn(&icon_a, false), &mut ledger)
+            .expect("icon_a uploads into atlas");
+        assert!(cached_a.atlas_slot.is_some());
+
+        ledger.advance_tick();
+        cache.begin_draw(ledger.tick());
+        let cached_b = cache
+            .load_admitted(TextureKey::drawn(&icon_b, false), &mut ledger)
+            .expect("icon_b uploads into same atlas page");
+        assert!(cached_b.atlas_slot.is_some());
+        let cached_s = cache
+            .load_admitted(TextureKey::drawn(&standalone, false), &mut ledger)
+            .expect("standalone uploads");
+        assert!(cached_s.atlas_slot.is_none());
+
+        ledger.advance_tick();
+        cache.begin_draw(ledger.tick());
+        let _ = evict_to(&mut ledger, &mut [&mut cache], 0);
+        assert_eq!(
+            cache.memory_bytes(),
+            0,
+            "evict_to(0) must not stall on partial atlas eviction"
+        );
+
+        // Case 2: an atlas page pinned by a live icon at `now` plus an older icon from an
+        // earlier tick must NOT stall eviction of a stale standalone image.
+        let old_icon = Image::from_rgba8(32, 32, vec![40; 32 * 32 * 4]);
+        let live_icon = Image::from_rgba8(32, 32, vec![50; 32 * 32 * 4]);
+        let stale_photo = Image::from_rgba8(512, 512, vec![60; 512 * 512 * 4]);
+
+        ledger.advance_tick();
+        cache.begin_draw(ledger.tick());
+        let _ = cache
+            .load_admitted(TextureKey::drawn(&old_icon, false), &mut ledger)
+            .expect("old_icon uploads");
+
+        ledger.advance_tick();
+        cache.begin_draw(ledger.tick());
+        let _ = cache
+            .load_admitted(TextureKey::drawn(&stale_photo, false), &mut ledger)
+            .expect("stale_photo uploads");
+        let standalone_bytes = cache.standalone_bytes;
+        assert!(standalone_bytes > 0);
+
+        ledger.advance_tick();
+        cache.begin_draw(ledger.tick());
+        let _ = cache
+            .load_admitted(TextureKey::drawn(&live_icon, false), &mut ledger)
+            .expect("live_icon pins atlas page at now");
+
+        let _ = evict_to(&mut ledger, &mut [&mut cache], 0);
+        assert_eq!(
+            cache.standalone_bytes, 0,
+            "stale standalone texture must still be evicted when an atlas page is pinned"
+        );
     }
 }

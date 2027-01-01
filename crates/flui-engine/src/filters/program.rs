@@ -241,10 +241,7 @@ pub(crate) fn apply_program_filter(
                 view: &target.view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
+                ops: target.ops,
             })],
             depth_stencil_attachment: None,
             timestamp_writes: None,

@@ -190,6 +190,7 @@ impl FramePainter {
                 let half = ledger.budget() / 2;
                 let _ = evict_under_pressure(ledger, holders, half);
             });
+            self.batcher.reclaim_scratch();
         } else {
             self.with_holders(|ledger, holders| {
                 let _ = evict_class(ledger, holders, MemoryClass::Transient);

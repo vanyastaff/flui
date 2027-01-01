@@ -779,8 +779,10 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             self.churn.evictions += self.gone.len() as u64;
         }
         self.gone.clear();
+        self.gone.shrink_to_fit();
         for source in &mut self.sources {
             source.glyphs.clear();
+            source.glyphs.shrink_to_fit();
         }
         self.blanks = 0;
         self.fields = Fields::Free;
