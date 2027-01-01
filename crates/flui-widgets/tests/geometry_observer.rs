@@ -13,8 +13,8 @@ use flui_foundation::geometry::{Matrix4, Point, Size};
 use flui_foundation::panic::catch;
 use flui_objects::CrossAxisAlignment;
 use flui_painting::Alignment;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
-use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, GlobalKey, ViewExt};
 use flui_widgets::{

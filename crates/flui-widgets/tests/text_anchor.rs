@@ -15,8 +15,8 @@ use flui_objects::{RenderEditable, RenderParagraph};
 use flui_painting::styling::Color;
 use flui_painting::typography::{TextBox, TextPosition};
 use flui_painting::{Alignment, AlignmentDirectional};
+use flui_testing::fixture::SharedSignal;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
-use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, GlobalKey, ViewExt};
 use flui_widgets::{

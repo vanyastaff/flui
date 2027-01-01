@@ -23,10 +23,10 @@ use flui_runtime::owner_turn::{CloseRequestHandler, CloseResponse};
 use flui_runtime::settledness::Unsettled;
 use flui_runtime::ui_runtime::DEFAULT_REFRESH_PERIOD;
 use flui_scheduler::Instant;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::host::{
     HeadlessDevAgent, HeadlessHost, HeadlessWindow, HeadlessWindowId, UnshownFrame,
 };
-use flui_testing::widgets::SharedSignal;
 use flui_testing::window_commands::AdmitAndApply as _;
 use flui_view::background::BackgroundCapability;
 use flui_view::dev_agent::{AgentAnswer, AgentWindow, DevAgentHook, WindowLease};

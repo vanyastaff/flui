@@ -17,8 +17,8 @@ use flui_platform::{SystemNotice, WindowCommand, WindowMode};
 use flui_rendering::{
     BoxLayoutContext, PaintContext, parent_data::BoxParentData, traits::RenderBox,
 };
+use flui_testing::fixture::SharedSignal;
 use flui_testing::host::{HeadlessHost, HeadlessWindow, UnshownFrame};
-use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_view::{RenderView, StatefulView, View};
 

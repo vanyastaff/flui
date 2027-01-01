@@ -20,10 +20,8 @@
 
 pub mod harness;
 mod host;
-mod shared_signal;
 mod signal_probe;
 
-pub use shared_signal::SharedSignal;
 pub use signal_probe::{ProbeRoot, ProbeRootState, ProbeSignals, SignalProbe};
 
 use rustc_hash::FxHashSet;

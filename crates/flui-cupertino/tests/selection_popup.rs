@@ -12,8 +12,8 @@ use flui_sdk::painting::styling::Color;
 use flui_sdk::platform::{Brightness, TargetPlatform};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{GestureCommand, Intent, SelectionArea, Text};
+use flui_testing::fixture::SharedSignal;
 use flui_testing::scenario::{Find, HeldPointer, TestWindow, Tester, WindowSpec, find};
-use flui_testing::widgets::SharedSignal;
 
 const TEXT: &str = "alpha beta";
 const THEME: Color = Color::rgb(0x12, 0x34, 0x56);

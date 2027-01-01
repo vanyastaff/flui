@@ -99,7 +99,7 @@ mod grid {
     use flui_runtime::pump::SampledClock;
     use flui_runtime::sink::{FrameSink, SubmitVerdict};
     use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
-    use flui_testing::widgets::SharedSignal;
+    use flui_testing::fixture::SharedSignal;
     use flui_testing::window_handler::RecordingWindowHandler;
     use flui_widgets::prelude::*;
     use flui_widgets::{Center, ColoredBox, Column, Expanded, RepaintBoundary, Row, Text};

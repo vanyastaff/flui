@@ -20,12 +20,12 @@ use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::{ActionSequence, PointerButton};
 use flui_semantics::SemanticsAnchor;
 use flui_testing::a11y::{Action, Role};
+use flui_testing::fixture::SharedSignal;
 use flui_testing::gesture_alternatives::{
     AlternativesSubject, GestureAlternativesCheck, assert_gesture_alternatives,
 };
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{HeldPointer, Tester, WindowSpec};
-use flui_testing::widgets::SharedSignal;
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 use flui_widgets::{

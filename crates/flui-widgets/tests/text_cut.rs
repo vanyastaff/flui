@@ -5,10 +5,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_painting::typography::{TextOverflow, TextSpan};
+use flui_testing::fixture::SharedSignal;
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::scenario::matcher::{exists, gone};
 use flui_testing::scenario::{Tester, find};
-use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{Column, Padding, SizedBox, Text, TextCut};

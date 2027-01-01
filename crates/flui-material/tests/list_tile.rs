@@ -286,7 +286,7 @@ fn a_tile_is_disabled_only_when_it_says_so_and_operable_with_a_handler() {
 /// ```
 #[test]
 fn turning_a_tile_off_and_on_keeps_its_handler_and_builds_the_well_once() {
-    let enabled = flui_testing::widgets::SharedSignal::new(true);
+    let enabled = flui_testing::fixture::SharedSignal::new(true);
     let taps = Arc::new(AtomicUsize::new(0));
     let mut t = Tester::mount_in(
         themed(SwitchedTile {
@@ -325,7 +325,7 @@ fn turning_a_tile_off_and_on_keeps_its_handler_and_builds_the_well_once() {
 /// A `ListTile` whose switch a test turns, its handler kept.
 #[derive(Clone, StatefulView)]
 struct SwitchedTile {
-    enabled: flui_testing::widgets::SharedSignal<bool>,
+    enabled: flui_testing::fixture::SharedSignal<bool>,
     taps: Arc<AtomicUsize>,
 }
 

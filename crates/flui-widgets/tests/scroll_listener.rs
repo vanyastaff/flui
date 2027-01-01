@@ -9,8 +9,8 @@ use std::time::Duration;
 use flui_foundation::geometry::Axis;
 use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::constraints::AxisDirection;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::scenario::{HeldPointer, Tester};
-use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, BuildContext, IntoView, LifecycleContext, ViewExt, ViewState};
 use flui_widgets::{

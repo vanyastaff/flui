@@ -21,13 +21,13 @@ use flui_protocol::input::{ActionSequence, PointerButton};
 use flui_protocol::locator::Locator;
 use flui_protocol::wire::{ActionName, Role as WireRole};
 use flui_testing::a11y::{A11yRect, A11yTree, Action, ActionRequest, Role, TreeId};
+use flui_testing::fixture::SharedSignal;
 use flui_testing::gesture_alternatives::{
     AlternativesSubject, GestureAlternativesCheck, assert_gesture_alternatives,
 };
 use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::tree::nodes_below_window;
 use flui_testing::scenario::{Find, TestWindow, Tester, WindowSpec, find};
-use flui_testing::widgets::SharedSignal;
 use flui_view::BoxedView;
 use flui_view::environment::PlatformConvention;
 use flui_view::prelude::*;

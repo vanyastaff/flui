@@ -24,9 +24,9 @@ use flui_foundation::{TextDirection, ValueKey};
 use flui_painting::AlignmentDirectional;
 use flui_painting::styling::Color;
 use flui_painting::typography::TextStyle;
+use flui_testing::fixture::SharedSignal;
 use flui_testing::frame::Seam;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
-use flui_testing::widgets::SharedSignal;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, GlobalKey};
 use flui_widgets::{

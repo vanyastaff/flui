@@ -552,7 +552,7 @@ pub(crate) fn nested_raw_button_contests_like_gesture_detector() {
 /// activation logs `"outer"`.
 #[derive(Clone, StatefulView)]
 struct Switched {
-    enabled: flui_testing::widgets::SharedSignal<bool>,
+    enabled: flui_testing::fixture::SharedSignal<bool>,
     log: PressLog,
 }
 
@@ -616,7 +616,7 @@ impl ViewState<Switched> for SwitchedState {
 pub(crate) fn disabled_raw_button_is_disabled_in_every_part() {
     use flui_platform::input::keyboard::{Key, NamedKey};
 
-    let enabled = flui_testing::widgets::SharedSignal::new(true);
+    let enabled = flui_testing::fixture::SharedSignal::new(true);
     let log = PressLog::default();
     let mut app = loosely(
         Switched {
@@ -695,7 +695,7 @@ pub(crate) fn disabled_raw_button_is_disabled_in_every_part() {
 /// A button under a gesture scope whose settings the test switches.
 #[derive(Clone, StatefulView)]
 struct UnderPolicy {
-    slow: flui_testing::widgets::SharedSignal<bool>,
+    slow: flui_testing::fixture::SharedSignal<bool>,
     log: PressLog,
 }
 
@@ -744,7 +744,7 @@ impl ViewState<UnderPolicy> for UnderPolicyState {
 /// ```
 #[test]
 pub(crate) fn a_raw_button_presses_after_its_gesture_policy_changes() {
-    let slow = flui_testing::widgets::SharedSignal::new(false);
+    let slow = flui_testing::fixture::SharedSignal::new(false);
     let log = PressLog::default();
     let mut app = loosely(
         UnderPolicy {
@@ -798,7 +798,7 @@ impl IntentAction<Archive> for Archiving {
 /// switches, under a shortcut that sends `Archive` from the focus.
 #[derive(Clone, StatefulView)]
 struct UnderSwitchedBinding {
-    second: flui_testing::widgets::SharedSignal<bool>,
+    second: flui_testing::fixture::SharedSignal<bool>,
     log: PressLog,
 }
 
@@ -860,7 +860,7 @@ impl ViewState<UnderSwitchedBinding> for UnderSwitchedBindingState {
 pub(crate) fn a_focused_raw_button_follows_the_bindings_above_it() {
     use flui_platform::input::keyboard::Key;
 
-    let second = flui_testing::widgets::SharedSignal::new(false);
+    let second = flui_testing::fixture::SharedSignal::new(false);
     let log = PressLog::default();
     let mut app = loosely(
         UnderSwitchedBinding {
@@ -891,9 +891,9 @@ pub(crate) fn a_focused_raw_button_follows_the_bindings_above_it() {
 /// A button given a states controller, with the switches the test turns.
 #[derive(Clone, StatefulView)]
 struct Stated {
-    enabled: flui_testing::widgets::SharedSignal<bool>,
-    shown: flui_testing::widgets::SharedSignal<bool>,
-    first: flui_testing::widgets::SharedSignal<bool>,
+    enabled: flui_testing::fixture::SharedSignal<bool>,
+    shown: flui_testing::fixture::SharedSignal<bool>,
+    first: flui_testing::fixture::SharedSignal<bool>,
     controllers: [WidgetStatesController; 2],
 }
 
@@ -969,9 +969,9 @@ fn hover_raw(app: &mut Tester, id: u64, kind: PointerKind, x: f64, y: f64) {
 pub(crate) fn raw_button_writes_its_states_to_the_controller() {
     use std::time::Duration;
 
-    let enabled = flui_testing::widgets::SharedSignal::new(true);
-    let shown = flui_testing::widgets::SharedSignal::new(true);
-    let first = flui_testing::widgets::SharedSignal::new(true);
+    let enabled = flui_testing::fixture::SharedSignal::new(true);
+    let shown = flui_testing::fixture::SharedSignal::new(true);
+    let first = flui_testing::fixture::SharedSignal::new(true);
     // The second arrives holding states of some other control.
     let controllers = [
         WidgetStatesController::default(),
@@ -1299,7 +1299,7 @@ pub(crate) fn a_press_hold_and_a_contact_give_one_pressed_edge() {
             }
         }))
     };
-    let enabled = flui_testing::widgets::SharedSignal::new(true);
+    let enabled = flui_testing::fixture::SharedSignal::new(true);
     let mut app = loosely(
         Toggled {
             enabled: enabled.clone(),
@@ -1365,7 +1365,7 @@ pub(crate) fn a_press_hold_and_a_contact_give_one_pressed_edge() {
 /// A button that its test turns off and on, writing to `states`.
 #[derive(Clone, StatefulView)]
 struct Toggled {
-    enabled: flui_testing::widgets::SharedSignal<bool>,
+    enabled: flui_testing::fixture::SharedSignal<bool>,
     states: WidgetStatesController,
 }
 
