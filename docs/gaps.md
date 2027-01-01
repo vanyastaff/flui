@@ -1026,6 +1026,7 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 > **Environments:** all · **Who it hurts:** Apps where a long unclipped list, or a wide grid, holds every row as a boundary, and one repaints · **Parity:** [Quality bar](platform-parity.md#quality-bar)
 
 - A partial frame's walk steps over a parent's chunks and effects a block at a time and asks about each of its slots alone (`SubtreeCull::missed`): what a slot draws is its child's stored bound, which a content does not hold.
+- A frame that draws a chunk again replays it alone: some 9 100 instructions, 0.8 µs of CPU, for each of a thousand rows on the no-op device. One recording for a whole unchanged subtree is not built: a Material page at rest has 82 chunks, and it would pay from some 5 000 on the screen.
 - The refit of the stored bounds keeps what runs of 16 slots draw for the last eight long parents it folded (`SlotRuns` in `crates/flui-layer/src/scene/bounds/runs.rs`), so a child that draws back from a side it alone held costs the runs over it. Slots that each stand under an effect of their own make no run: such a parent is read whole, about 260 instructions for each effect and slot.
 - The entry closes when the walk reads such runs too, and a slot under an effect of its own is part of one. `a_patch_over_a_list_reads_only_what_it_has_to` (`crates/flui-layer/tests/scene_bounds.rs`) holds the reads of the refit.
 

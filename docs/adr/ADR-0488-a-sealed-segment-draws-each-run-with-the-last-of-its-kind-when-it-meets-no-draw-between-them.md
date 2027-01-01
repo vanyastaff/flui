@@ -97,8 +97,9 @@ so a shape that starts far off a target and ends inside it would land beside its
 build `join` compares each box it was given with the samples the run's shapes cover
 (`a_run_that_rounds_over_the_edge_of_its_scissor_holds_nothing`).
 
-**The bound.** Placed runs lie in blocks of 16 with a union each. A run is compared with the
-blocks since its candidate was placed, and with at most 64 of them; past that it starts a new run
+**The bound.** Placed runs lie in blocks of 16 with a union each, and eight blocks in a span with one
+of its own, so that a run is compared with the blocks of a span only where it meets the span. It is
+compared with those since its candidate was placed, and with at most 64 blocks; past that it starts a new run
 of its kind.
 
 **Early-Z first.** A segment whose every kind has a batch in the early-Z pass

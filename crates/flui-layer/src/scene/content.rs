@@ -227,6 +227,12 @@ impl Chunk {
         self.bounds
     }
 
+    /// Whether replaying it changes no pixel, wherever it lands.
+    #[must_use]
+    pub fn draws_nothing(&self) -> bool {
+        self.scope().local == Reach::Nothing
+    }
+
     /// What replaying it draws, in the boundary's space.
     pub(crate) fn scope(&self) -> Scope {
         Scope {
@@ -934,6 +940,12 @@ impl BoundaryContent {
         self.stream
             .families
             .of(parent, &self.stream.blocks, &self.blocks)
+    }
+
+    /// Whether every entry is a chunk: it has no effect and holds no child boundary.
+    #[must_use]
+    pub fn is_chunks_alone(&self) -> bool {
+        self.stream.structural.is_empty()
     }
 
     /// Each effect and slot entry, ascending.

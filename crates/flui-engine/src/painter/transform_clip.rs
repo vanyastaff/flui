@@ -103,11 +103,11 @@ impl FramePainter {
         // Translating a valid affine matrix by a finite offset preserves its
         // 2×2 linear part and projective row; only re-run full validation if
         // the offset or resulting translation is non-finite.
-        let m = &self.state.current_transform_matrix().m;
+        let translation = self.state.ctm().draw().w_axis;
         if !(offset.dx.is_finite()
             && offset.dy.is_finite()
-            && m[12].is_finite()
-            && m[13].is_finite())
+            && translation.x.is_finite()
+            && translation.y.is_finite())
         {
             self.validate_current_transform();
         }
