@@ -237,7 +237,7 @@ pub(crate) fn create_intent(
 
 /// What a document's provider says of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Described {
+pub(crate) struct DocumentFacts {
     /// The name it shows (`OpenableColumns.DISPLAY_NAME`), when it shows
     /// one within the length the library copies.
     pub(crate) name: Option<String>,
@@ -316,7 +316,7 @@ pub(crate) trait PickedDocuments: Send + 'static {
     fn len(&self) -> usize;
 
     /// What the provider says of document `index`.
-    fn describe(&mut self, index: usize) -> Described;
+    fn describe(&mut self, index: usize) -> DocumentFacts;
 
     /// The first `at_most` bytes of document `index`, or all of it when it
     /// holds fewer, read by [`read_bounded`] under `let_go`.
@@ -374,7 +374,7 @@ pub(crate) fn read_picks(
     }
     let described = (0..count)
         .map(|index| documents.describe(index))
-        .collect::<Vec<Described>>();
+        .collect::<Vec<DocumentFacts>>();
     let names = described
         .iter()
         .map(|document| document.name.as_deref())
@@ -501,7 +501,7 @@ pub(crate) fn request_refusal(refused: ResultRefused) -> DialogError {
 
 /// What a dialog's hold and its request's answer share.
 #[derive(Default)]
-struct Asked {
+struct DialogState {
     /// The request's claim; dropping it finishes the picker.
     ticket: Cell<Option<ResultTicket>>,
     /// Stops the worker's calls into the provider, once there is an answer.
@@ -515,7 +515,7 @@ struct Asked {
 
 /// A dialog's hold: its drop finishes the picker, or stops the read of what
 /// it answered.
-struct PickerHold(Rc<Asked>);
+struct PickerHold(Rc<DialogState>);
 
 impl Drop for PickerHold {
     fn drop(&mut self) {
@@ -585,7 +585,7 @@ impl<P: DocumentPicker> AndroidDialogs<P> {
             }
         };
         let (ticket, answered) = request.into_parts();
-        let asked = Rc::new(Asked::default());
+        let asked = Rc::new(DialogState::default());
         asked.ticket.set(Some(ticket));
         let hold = PickerHold(Rc::clone(&asked));
         let chosen = Rc::clone(&asked.chosen);

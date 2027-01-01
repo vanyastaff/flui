@@ -29,7 +29,7 @@ use objc2_foundation::{
     NSURLSessionTaskMetrics,
 };
 
-use super::transfer::{Disposition, Measured, Reached, Transfer};
+use super::transfer::{Disposition, ResponseStage, Transfer, TransferMetrics};
 use crate::http::blocking::coding::Decodes;
 use crate::http::blocking::{Abort, BlockingClient, Connection, Head, KeptAnswers, Stack, Upload};
 use crate::http::header_text;
@@ -301,7 +301,7 @@ define_class!(
 
         /// Came before the task's end in every run seen (macOS 27); Apple
         /// documents no order, and what it tells after the end is too late
-        /// for how the end is read ([`Reached`]).
+        /// for how the end is read ([`ResponseStage`]).
         #[unsafe(method(URLSession:task:didFinishCollectingMetrics:))]
         fn did_collect_metrics(
             &self,
@@ -438,9 +438,9 @@ fn head(response: &NSURLResponse) -> Result<Head, HttpError> {
 /// What the last exchange `metrics` tell of says: whether it ran over HTTP/2
 /// or HTTP/3, whose connections carry many, and whether any byte of its
 /// response arrived.
-fn measured(metrics: &NSURLSessionTaskMetrics) -> Measured {
+fn measured(metrics: &NSURLSessionTaskMetrics) -> TransferMetrics {
     let Some(last) = metrics.transactionMetrics().lastObject() else {
-        return Measured::default();
+        return TransferMetrics::default();
     };
     let multiplexed = last.networkProtocolName().is_some_and(|name| {
         let name = name.to_string();
@@ -453,11 +453,11 @@ fn measured(metrics: &NSURLSessionTaskMetrics) -> Measured {
     // (`version::floor`), where reading it raises an exception no Rust code
     // catches.
     let reached = if last.responseStartDate().is_some() {
-        Reached::Response
+        ResponseStage::Response
     } else {
-        Reached::Nothing
+        ResponseStage::Nothing
     };
-    Measured {
+    TransferMetrics {
         multiplexed,
         reached,
     }
@@ -465,7 +465,7 @@ fn measured(metrics: &NSURLSessionTaskMetrics) -> Measured {
 
 /// The [`HttpError`] an `NSError` stands for, for a task that got as far as
 /// `reached`: by its code in `NSURLErrorDomain`, else a failed connection.
-fn failure(error: &NSError, reached: Reached) -> HttpError {
+fn failure(error: &NSError, reached: ResponseStage) -> HttpError {
     let detail = error.localizedDescription().to_string();
     if error.domain().to_string() != "NSURLErrorDomain" {
         return HttpError::Connect { detail };
@@ -481,7 +481,7 @@ fn failure(error: &NSError, reached: Reached) -> HttpError {
         // NSURLErrorNetworkConnectionLost once a byte of the response
         // arrived: the connection ended inside the response, which the
         // contract calls a broken response.
-        -1005 if reached == Reached::Response => HttpError::Protocol { detail },
+        -1005 if reached == ResponseStage::Response => HttpError::Protocol { detail },
         // The secure connection failed, a server certificate is bad,
         // untrusted, expired or not yet valid, or a client certificate was
         // refused or required.
@@ -504,7 +504,7 @@ mod tests {
     use flui_platform::http::HttpError;
     use objc2_foundation::{NSError, NSString};
 
-    use super::{Reached, failure};
+    use super::{ResponseStage, failure};
 
     fn url_error(code: isize) -> objc2::rc::Retained<NSError> {
         NSError::new(code, &NSString::from_str("NSURLErrorDomain"))
@@ -516,18 +516,18 @@ mod tests {
     fn a_connection_lost_inside_the_response_breaks_it() {
         let lost = url_error(-1005);
         assert!(matches!(
-            failure(&lost, Reached::Response),
+            failure(&lost, ResponseStage::Response),
             HttpError::Protocol { .. }
         ));
         assert!(matches!(
-            failure(&lost, Reached::Nothing),
+            failure(&lost, ResponseStage::Nothing),
             HttpError::Connect { .. }
         ));
         // The network going away mid-response (NSURLErrorNotConnectedToInternet)
         // stays a failed connection: only a connection that ended is read by
         // how far the response got.
         assert!(matches!(
-            failure(&url_error(-1009), Reached::Response),
+            failure(&url_error(-1009), ResponseStage::Response),
             HttpError::Connect { .. }
         ));
     }

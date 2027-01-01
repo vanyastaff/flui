@@ -23,14 +23,14 @@ type On = Option<PopupId>;
 pub(super) struct AgentSurfaces {
     /// The contacts and gestures under way, and the corner the popup's page had last: a page that
     /// left the tree has none. What a lease holds bounds them.
-    begun: SmallVec<[Begun; 1]>,
+    begun: SmallVec<[BegunGesture; 1]>,
     /// The surface the agent's cursor is on, once it was somewhere. The agent is one device, and
     /// its mice and pens one cursor, as a system's are. With the source it was moved by, whose hover ends.
     cursor: Option<(On, PointerSource)>,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Begun {
+struct BegunGesture {
     pointer: PointerId,
     course: Course,
     on: On,
@@ -102,7 +102,7 @@ impl AgentSurfaces {
                 Step::Ends => false,
             };
             if opens {
-                self.begun.push(Begun {
+                self.begun.push(BegunGesture {
                     pointer,
                     course,
                     on: popup,

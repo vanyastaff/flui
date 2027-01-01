@@ -89,9 +89,9 @@ impl TextLimit {
 /// A handle as a line names it: with the run it is of where a front end writes the line, and
 /// alone where the app or a test does, whose reader is of that run too.
 #[derive(Clone, Copy)]
-pub(super) struct Named<H>(pub(super) H, pub(super) Option<RunMark>);
+pub(super) struct NamedHandle<H>(pub(super) H, pub(super) Option<RunMark>);
 
-impl<H: fmt::Display> fmt::Display for Named<H> {
+impl<H: fmt::Display> fmt::Display for NamedHandle<H> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self(handle, run) = self;
         match run {
@@ -111,9 +111,9 @@ pub fn element_line(node: &Node, run: Option<RunMark>, limit: TextLimit) -> Stri
     if let Some(name) = &node.name {
         let _ = write!(out, " {}", quoted(name));
     }
-    let _ = write!(out, " [ref={}]", Named(node.id, run));
+    let _ = write!(out, " [ref={}]", NamedHandle(node.id, run));
     if let Some(w) = &node.window {
-        let _ = write!(out, " [window={}]", Named(w, run));
+        let _ = write!(out, " [window={}]", NamedHandle(w, run));
     }
     if node.role == Role::Unknown {
         let _ = write!(out, " [native={}]", quoted(&node.native_role));

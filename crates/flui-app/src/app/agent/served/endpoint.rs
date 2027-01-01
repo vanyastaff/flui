@@ -24,7 +24,7 @@ use interprocess::local_socket::{
 use web_time::Instant;
 
 use super::super::Disconnect;
-use super::account::Composed;
+use super::account::ServedApplication;
 use super::connection::{self, Closer};
 #[cfg(unix)]
 use super::launch::abstract_name;
@@ -187,7 +187,7 @@ impl Drop for Running {
 pub(super) fn listen(
     launch: &Launch,
     epoch: Epoch,
-    composed: Composed,
+    composed: ServedApplication,
     disconnect: Option<Arc<Disconnect>>,
     records_native: bool,
 ) -> io::Result<Running> {

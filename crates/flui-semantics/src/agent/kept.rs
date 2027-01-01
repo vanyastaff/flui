@@ -71,7 +71,7 @@ struct OfState {
 
 /// Which tree a read asks for.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Wanted {
+pub(crate) enum TreeRequest {
     /// The one the last publication left the adapter with.
     Delivered,
     /// The one of the state the owner is in, some of which waits for a flush.
@@ -79,7 +79,7 @@ pub(crate) enum Wanted {
 }
 
 /// Whether a kept tree answers a read.
-pub(crate) enum Kept<'k> {
+pub(crate) enum KeptTreeMatch<'k> {
     Tree(Ref<'k, Tree>),
     /// The state asked for was built, and breaks AccessKit's contract.
     Malformed,
@@ -89,12 +89,12 @@ pub(crate) enum Kept<'k> {
 
 impl KeptTree {
     /// What is kept of `wanted`, with the owner in the state `now`.
-    pub(crate) fn read(&self, wanted: Wanted, now: &Stamp) -> Kept<'_> {
-        if wanted == Wanted::Delivered
+    pub(crate) fn read(&self, wanted: TreeRequest, now: &Stamp) -> KeptTreeMatch<'_> {
+        if wanted == TreeRequest::Delivered
             && let Ok(tree) = Ref::filter_map(self.delivered.borrow(), Option::as_ref)
         {
             self.read.set(true);
-            return Kept::Tree(Ref::map(tree, |kept| kept.tree()));
+            return KeptTreeMatch::Tree(Ref::map(tree, |kept| kept.tree()));
         }
         let built = Ref::filter_map(self.of_state.borrow(), |built| {
             built
@@ -103,18 +103,18 @@ impl KeptTree {
                 .map(|built| &built.tree)
         });
         match built.map(|tree| Ref::filter_map(tree, Option::as_ref)) {
-            Ok(Ok(tree)) => Kept::Tree(Ref::map(tree, |kept| kept.tree())),
-            Ok(Err(_)) => Kept::Malformed,
-            Err(_) => Kept::Nothing,
+            Ok(Ok(tree)) => KeptTreeMatch::Tree(Ref::map(tree, |kept| kept.tree())),
+            Ok(Err(_)) => KeptTreeMatch::Malformed,
+            Err(_) => KeptTreeMatch::Nothing,
         }
     }
 
     /// Keeps `tree`, built whole for `wanted` with the owner in the state `now`; `None` where the
     /// contract refused it.
-    pub(crate) fn keep(&self, wanted: Wanted, now: &Stamp, tree: Option<Tree>) {
+    pub(crate) fn keep(&self, wanted: TreeRequest, now: &Stamp, tree: Option<Tree>) {
         let kept = tree.map(|tree| Box::new(tree) as Box<dyn Follows>);
         match (wanted, kept) {
-            (Wanted::Delivered, Some(kept)) => {
+            (TreeRequest::Delivered, Some(kept)) => {
                 self.delivered.replace(Some(kept));
             }
             (_, kept) => {
@@ -211,16 +211,19 @@ mod tests {
         let mut kept = KeptTree::default();
         let tree = whole(root_over(&[CHILD])).expect("a child with its node");
         let state = Stamped::new(()).stamp();
-        kept.keep(Wanted::Delivered, &state, Some(tree));
+        kept.keep(TreeRequest::Delivered, &state, Some(tree));
         assert!(matches!(
-            kept.read(Wanted::Delivered, &state),
-            Kept::Tree(_)
+            kept.read(TreeRequest::Delivered, &state),
+            KeptTreeMatch::Tree(_)
         ));
         let mut broken = root_over(&[CHILD, MISSING]);
         broken.tree = None;
         kept.publish(&broken);
         assert!(
-            matches!(kept.read(Wanted::Delivered, &state), Kept::Nothing),
+            matches!(
+                kept.read(TreeRequest::Delivered, &state),
+                KeptTreeMatch::Nothing
+            ),
             "half applied, it is dropped"
         );
     }

@@ -158,7 +158,7 @@ impl WindowContext {
         outer: super::limits::PixelSize,
         (from, to): (u32, u32),
         kept: Option<Size<f64>>,
-    ) -> Option<super::rescale::Rescaled> {
+    ) -> Option<super::rescale::RescaledSize> {
         use super::rescale::{FramedScale, rescaled_outer};
 
         // SAFETY: a plain style query of the live window.

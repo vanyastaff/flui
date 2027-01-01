@@ -61,7 +61,7 @@ pub(crate) struct Ticket(NonZeroU64);
 
 /// What a joined dispatch gives back: the recording, for its scratch to be
 /// reused, its command buffers and the work they tally.
-pub(crate) struct Recorded<J> {
+pub(crate) struct JoinedRecording<J> {
     pub(crate) recording: J,
     pub(crate) commands: FrameCommands,
     pub(crate) work: GpuWork,
@@ -76,7 +76,7 @@ struct Job<J> {
 #[cfg(not(target_arch = "wasm32"))]
 struct Answer<J> {
     ticket: NonZeroU64,
-    outcome: Result<Recorded<J>, CaughtPanic>,
+    outcome: Result<JoinedRecording<J>, CaughtPanic>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -197,7 +197,7 @@ impl<J: SideRecording> EncodeWorker<J> {
             reason = "wasm32 runs no worker; the native build reads and writes the state"
         )
     )]
-    pub(crate) fn join(&mut self, ticket: Ticket) -> Result<Recorded<J>, CaughtPanic> {
+    pub(crate) fn join(&mut self, ticket: Ticket) -> Result<JoinedRecording<J>, CaughtPanic> {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = ticket;
@@ -322,7 +322,7 @@ fn serve<J: SideRecording>(
             let mut encoder = FrameEncoder::new(device, Some(WORKER_ENCODER_LABEL));
             recording.record(device, &mut encoder);
             let work = encoder.work();
-            Recorded {
+            JoinedRecording {
                 recording,
                 commands: encoder.finish(),
                 work,

@@ -265,7 +265,7 @@ struct PressHost {
 }
 
 /// What a host watches, shared with the listener on its action.
-struct Watched {
+struct WatchedPress {
     operation: RefCell<Operation>,
     chain: RefCell<Option<ActionChain>>,
     /// What the control was built with last; none while a build asks, and after the action failed to answer one.
@@ -273,7 +273,7 @@ struct Watched {
     asker: Asker,
 }
 
-impl Watched {
+impl WatchedPress {
     /// The operation and the chain, taken out of their cells: the action asked with them is the application's code.
     fn bound(&self) -> (Operation, Option<ActionChain>) {
         (self.operation.borrow().clone(), self.chain.borrow().clone())
@@ -289,7 +289,7 @@ impl Watched {
 }
 
 struct PressHostState {
-    watched: Rc<Watched>,
+    watched: Rc<WatchedPress>,
     rebuild: RebuildHandle,
     /// The listener on the action's signal.
     changes: Option<Subscription>,
@@ -329,7 +329,7 @@ impl StatefulView for PressHost {
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         PressHostState {
-            watched: Rc::new(Watched {
+            watched: Rc::new(WatchedPress {
                 operation: RefCell::new(self.operation.clone()),
                 chain: RefCell::new(None),
                 built_as: Cell::new(None),

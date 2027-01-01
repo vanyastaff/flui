@@ -163,20 +163,20 @@ impl dyn TextStore + '_ {
 
     fn lock_now<R>(
         &self,
-        grant: impl FnOnce(Awaited<R>) -> LockGrant,
+        grant: impl FnOnce(GrantReply<R>) -> LockGrant,
     ) -> Result<R, TextStoreError> {
         let answer = Rc::new(Cell::new(None));
         let _outcome =
-            self.request_lock(grant(Awaited(Rc::downgrade(&answer))), LockTiming::Sync)?;
+            self.request_lock(grant(GrantReply(Rc::downgrade(&answer))), LockTiming::Sync)?;
         answer.take().ok_or(TextStoreError::SyncLockUnavailable)
     }
 }
 
 /// Where a grant leaves its answer for the call that asked for the lock, while
 /// that call waits for it.
-struct Awaited<R>(Weak<Cell<Option<R>>>);
+struct GrantReply<R>(Weak<Cell<Option<R>>>);
 
-impl<R> Awaited<R> {
+impl<R> GrantReply<R> {
     fn fill(self, answer: impl FnOnce() -> R) {
         if let Some(caller) = self.0.upgrade() {
             caller.set(Some(answer()));

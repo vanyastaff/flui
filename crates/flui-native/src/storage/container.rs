@@ -226,7 +226,7 @@ pub(crate) const MAX_MIGRATED_BYTES: u64 = 256 * 1024 * 1024;
 /// What [`migrate`] did with one root.
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Migrated {
+pub(crate) enum MigrationOutcome {
     /// The new root holds a store already, or the old one holds none.
     Nothing,
     /// The old store was copied, this many files.
@@ -264,9 +264,9 @@ pub(crate) enum Migrated {
 ///
 /// A failure after `to` was shown to hold no store: the old store stays the
 /// store ([`roots_after_migration`]). A failure to read `to` is
-/// [`Migrated::RootUnreadable`] instead.
+/// [`MigrationOutcome::RootUnreadable`] instead.
 #[cfg(any(windows, test))]
-pub(crate) fn migrate(from: &Path, to: &Path, lock: &Path) -> std::io::Result<Migrated> {
+pub(crate) fn migrate(from: &Path, to: &Path, lock: &Path) -> std::io::Result<MigrationOutcome> {
     let moment = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
@@ -304,14 +304,14 @@ fn migrate_with(
     lock: &Path,
     copy: FileStep<'_>,
     place: FileStep<'_>,
-) -> std::io::Result<Migrated> {
+) -> std::io::Result<MigrationOutcome> {
     match holds_store(to) {
-        Ok(true) => return Ok(Migrated::Nothing),
+        Ok(true) => return Ok(MigrationOutcome::Nothing),
         Ok(false) => {}
-        Err(error) => return Ok(Migrated::RootUnreadable(error.kind())),
+        Err(error) => return Ok(MigrationOutcome::RootUnreadable(error.kind())),
     }
     if !holds_store(from)? {
-        return Ok(Migrated::Nothing);
+        return Ok(MigrationOutcome::Nothing);
     }
     let staging = Staging::beside(to)?;
     // Held to the end of the migration, every return included.
@@ -319,12 +319,12 @@ fn migrate_with(
     // Judged again under the lock: the instance that held it, which this
     // one may have waited for, may have put the root in place.
     match holds_store(to) {
-        Ok(true) => return Ok(Migrated::Nothing),
+        Ok(true) => return Ok(MigrationOutcome::Nothing),
         Ok(false) => {}
-        Err(error) => return Ok(Migrated::RootUnreadable(error.kind())),
+        Err(error) => return Ok(MigrationOutcome::RootUnreadable(error.kind())),
     }
     let Some(entries) = listed(from)? else {
-        return Ok(Migrated::TooLarge);
+        return Ok(MigrationOutcome::TooLarge);
     };
     staging.sweep();
     let folder = staging.create(moment)?;
@@ -339,7 +339,7 @@ fn migrate_with(
     let failed = match copied {
         Ok(()) => match place(&folder, to) {
             Ok(()) => {
-                return Ok(Migrated::Copied(
+                return Ok(MigrationOutcome::Copied(
                     entries.iter().filter(|(_, is_folder)| !is_folder).count(),
                 ));
             }
@@ -352,7 +352,7 @@ fn migrate_with(
     let _ = std::fs::remove_dir_all(&folder);
     // Another instance put its root in place first: it is the store.
     if holds_store(to).unwrap_or(false) {
-        return Ok(Migrated::Nothing);
+        return Ok(MigrationOutcome::Nothing);
     }
     Err(failed)
 }
@@ -493,12 +493,12 @@ fn holds_store(root: &Path) -> std::io::Result<bool> {
 pub(crate) fn roots_after_migration(
     earlier: DataDirs,
     dirs: DataDirs,
-    migrate: &mut dyn FnMut(&Path, &Path, &Path) -> std::io::Result<Migrated>,
+    migrate: &mut dyn FnMut(&Path, &Path, &Path) -> std::io::Result<MigrationOutcome>,
 ) -> DataDirs {
     let lock = migration_lock(&dirs.local);
     let mut root = |from: PathBuf, to: PathBuf| match migrate(&from, &to, &lock) {
-        Ok(Migrated::Nothing | Migrated::Copied(_)) => to,
-        Ok(Migrated::RootUnreadable(kind)) => {
+        Ok(MigrationOutcome::Nothing | MigrationOutcome::Copied(_)) => to,
+        Ok(MigrationOutcome::RootUnreadable(kind)) => {
             tracing::warn!(
                 to = %to.display(),
                 ?kind,
@@ -507,7 +507,7 @@ pub(crate) fn roots_after_migration(
             );
             to
         }
-        Ok(Migrated::TooLarge) => {
+        Ok(MigrationOutcome::TooLarge) => {
             tracing::warn!(
                 from = %from.display(),
                 "the store kept before the application was packaged is past the bound a copy \
@@ -617,8 +617,9 @@ mod tests {
     use flui_platform::sandbox::{Confinement, FlatpakInfo};
 
     use super::{
-        BaseDirs, Container, MAX_MIGRATED_FILES, MAX_SWEPT, Migrated, Staging, cache_dir_in,
-        data_dirs_in, lock_migration, migrate, migrate_with, migration_lock, roots_after_migration,
+        BaseDirs, Container, MAX_MIGRATED_FILES, MAX_SWEPT, MigrationOutcome, Staging,
+        cache_dir_in, data_dirs_in, lock_migration, migrate, migrate_with, migration_lock,
+        roots_after_migration,
     };
     use crate::storage::DataDirs;
     use crate::storage::FileStore;
@@ -863,7 +864,7 @@ mod tests {
 
         assert_eq!(
             migrate(&old, &new, &migration_lock(&new)).expect("copied"),
-            Migrated::Copied(2)
+            MigrationOutcome::Copied(2)
         );
         assert_eq!(std::fs::read(new.join("notes")).expect("copied"), b"notes");
         assert_eq!(
@@ -875,7 +876,7 @@ mod tests {
         std::fs::write(old.join("notes"), b"changed").expect("written");
         assert_eq!(
             migrate(&old, &new, &migration_lock(&new)).expect("judged"),
-            Migrated::Nothing,
+            MigrationOutcome::Nothing,
             "a root that holds a store is never copied into"
         );
         assert_eq!(std::fs::read(new.join("notes")).expect("kept"), b"notes");
@@ -883,7 +884,7 @@ mod tests {
         let empty = scratch.path().join("empty");
         assert_eq!(
             migrate(&empty, &scratch.path().join("fresh"), &migration_lock(&new)).expect("judged"),
-            Migrated::Nothing,
+            MigrationOutcome::Nothing,
             "no old store, nothing to copy"
         );
 
@@ -895,7 +896,7 @@ mod tests {
         let untouched = scratch.path().join("untouched");
         assert_eq!(
             migrate(&large, &untouched, &migration_lock(&untouched)).expect("judged"),
-            Migrated::TooLarge
+            MigrationOutcome::TooLarge
         );
         assert!(
             !untouched.exists(),
@@ -978,7 +979,7 @@ mod tests {
         );
         assert_eq!(
             migrate(&old, &new, &migration_lock(&new)).expect("copied"),
-            Migrated::Copied(2)
+            MigrationOutcome::Copied(2)
         );
         assert_eq!(std::fs::read(new.join("b")).expect("copied"), b"b");
     }
@@ -1002,7 +1003,7 @@ mod tests {
             },
             &mut rename,
         );
-        assert_eq!(result.expect("judged"), Migrated::Nothing);
+        assert_eq!(result.expect("judged"), MigrationOutcome::Nothing);
         assert_eq!(
             std::fs::read(new.join("theirs")).expect("kept"),
             b"theirs",
@@ -1078,7 +1079,7 @@ mod tests {
                 &mut rename
             )
             .expect("copied"),
-            Migrated::Copied(2)
+            MigrationOutcome::Copied(2)
         );
         let mut left = leftovers(&scratch);
         left.sort();

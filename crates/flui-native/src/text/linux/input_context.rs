@@ -409,7 +409,7 @@ pub(crate) fn byte_of_char(text: &str, chars: u32) -> usize {
 /// The surrounding text the input method was last told: its text, and the
 /// cursor and anchor as bytes of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Told {
+pub(crate) struct SentSurroundingText {
     pub(crate) text: String,
     pub(crate) cursor: usize,
     pub(crate) anchor: usize,
@@ -420,7 +420,7 @@ pub(crate) struct Told {
 /// after the selection the text input client deletes. `None` where the span
 /// does not reach the selection on both sides (it lies wholly before or
 /// after it), which the client's deletion cannot state.
-pub(crate) fn deletion(told: &Told, offset: i32, chars: u32) -> Option<(u32, u32)> {
+pub(crate) fn deletion(told: &SentSurroundingText, offset: i32, chars: u32) -> Option<(u32, u32)> {
     let cursor = i64::from(chars_before(&told.text, told.cursor));
     let start = cursor.checked_add(i64::from(offset))?;
     let end = start.checked_add(i64::from(chars))?;

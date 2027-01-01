@@ -1742,21 +1742,21 @@ fn a_late_fault_for_an_undrained_settlement_corrects_it_in_place() {
 /// settles `Retry`.
 /// ```diff
 /// src/executor/draw.rs
-/// - Drawn::Shown {
+/// - DrawResult::Shown {
 /// -     outcome: PresentOutcome::Presented,
 /// -     ..
 /// - } => {
-/// + Drawn::Shown { .. } => {
+/// + DrawResult::Shown { .. } => {
 /// ```
 /// Red-check: count a not-shown frame into the run and the second fault settles `DeviceLost`.
 /// ```diff
 /// src/executor/draw.rs
-/// - Drawn::Shown { .. } | Drawn::NotShown => None,
-/// + Drawn::NotShown => {
+/// - DrawResult::Shown { .. } | DrawResult::NotShown => None,
+/// + DrawResult::NotShown => {
 /// +     let _counted = escalate(slot, rebuilds, GpuFault::OutOfMemory);
 /// +     None
 /// + }
-/// + Drawn::Shown { .. } => None,
+/// + DrawResult::Shown { .. } => None,
 /// ```
 #[test]
 fn an_unshown_frame_neither_breaks_nor_extends_a_fault_run() {

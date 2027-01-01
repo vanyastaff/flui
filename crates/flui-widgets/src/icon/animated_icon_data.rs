@@ -210,11 +210,11 @@ enum Body {
         curves: &'static [Cubic],
         paths: &'static [IconPath],
     },
-    Shared(Arc<Owned>),
+    Shared(Arc<OwnedIconData>),
 }
 
 #[derive(Debug)]
-struct Owned {
+struct OwnedIconData {
     times: Vec<f64>,
     curves: Vec<Cubic>,
     paths: Vec<IconPathBuf>,
@@ -284,7 +284,7 @@ impl AnimatedIconData {
     ) -> Result<Self, IconDataError> {
         let data = Self {
             view_box,
-            body: Body::Shared(Arc::new(Owned {
+            body: Body::Shared(Arc::new(OwnedIconData {
                 times,
                 curves,
                 paths,

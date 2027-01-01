@@ -226,12 +226,12 @@ impl Drop for WindowsGuard {
 }
 
 /// Uninstalls the hooks and destroys the raw-input window when the watching thread ends.
-struct Installed {
+struct InstalledHooks {
     hooks: Vec<HHOOK>,
     window: Option<HWND>,
 }
 
-impl Drop for Installed {
+impl Drop for InstalledHooks {
     fn drop(&mut self) {
         for hook in self.hooks.drain(..) {
             // SAFETY: a hook this thread installed, removed once.
@@ -325,8 +325,8 @@ fn watch(
     keys
 }
 
-fn install() -> std::result::Result<Installed, String> {
-    let mut installed = Installed {
+fn install() -> std::result::Result<InstalledHooks, String> {
+    let mut installed = InstalledHooks {
         hooks: Vec::new(),
         window: None,
     };
@@ -341,13 +341,13 @@ fn install() -> std::result::Result<Installed, String> {
         (WH_KEYBOARD_LL, key_hook),
     ] {
         // SAFETY: a low-level hook procedure of this module; low-level hooks run on this thread,
-        // inside its message loop, until `Installed` removes them.
+        // inside its message loop, until `InstalledHooks` removes them.
         let handle = unsafe { SetWindowsHookExW(hook, Some(procedure), Some(module.into()), 0) }
             .map_err(|error| format!("a low-level hook could not be installed: {error}"))?;
         installed.hooks.push(handle);
     }
     // SAFETY: a message-only window of a system class, with no creation data; destroyed by
-    // `Installed` on this thread.
+    // `InstalledHooks` on this thread.
     let window = unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),

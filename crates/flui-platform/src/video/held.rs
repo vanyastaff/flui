@@ -18,7 +18,7 @@ use super::rules::{SeekTo, Speed, VideoRules, VideoSource, Volume};
 use super::state::{VideoEngineState, VideoFailure, VideoState};
 use crate::Unsupported;
 use crate::capability::{Capability, CompletionSource};
-use crate::held_engine::{Made, OwedTurn};
+use crate::held_engine::{EngineObject, OwedTurn};
 use crate::native_view::{
     MountedNativeView, NativeViewError, NativeViewEvents, NativeViewMounting, NativeViewSource,
 };
@@ -399,7 +399,7 @@ struct Showing {
 }
 
 /// The player an engine made.
-type MadeVideo = Made<dyn EngineVideo>;
+type MadeVideo = EngineObject<dyn EngineVideo>;
 
 /// The players a video lost in a row.
 #[derive(Clone, Copy, Debug, Default)]
@@ -680,7 +680,7 @@ impl Core {
         let end = VideoEnd::new(self, serial);
         match catch(|| self.shelf.engine.open(end, &source, &order, from)) {
             Ok(Ok(video)) => {
-                let video = Made::new(video, serial);
+                let video = EngineObject::new(video, serial);
                 let place = {
                     let mut state = self.state.borrow_mut();
                     // It may have been lost before it came.
@@ -748,7 +748,7 @@ impl Core {
                 mounting.events.ready();
             }
         }
-        Ok(Box::new(Placed {
+        Ok(Box::new(PlacedPicture {
             core: Rc::clone(self),
             number,
         }))
@@ -840,12 +840,12 @@ impl Core {
 }
 
 /// The picture in one view of a window's.
-struct Placed {
+struct PlacedPicture {
     core: Rc<Core>,
     number: u64,
 }
 
-impl MountedNativeView for Placed {
+impl MountedNativeView for PlacedPicture {
     fn resized(&mut self, size: Size<f64>, scale: f64) {
         let video = {
             let mut state = self.core.state.borrow_mut();
@@ -860,7 +860,7 @@ impl MountedNativeView for Placed {
     }
 }
 
-impl Drop for Placed {
+impl Drop for PlacedPicture {
     fn drop(&mut self) {
         self.core.vacate(self.number);
     }

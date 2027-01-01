@@ -14,15 +14,15 @@ pub(in crate::parley_text::shape) struct Letter {
     glyph: u16,
     /// How long it is in the text, in bytes.
     len: u8,
-    drawn: Drawn,
+    drawn: LetterCoverage,
 }
 
 /// How many letters a letter's glyph draws, and whether a line edge before the letter may change it or
 /// the one before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Drawn(u8);
+struct LetterCoverage(u8);
 
-impl Drawn {
+impl LetterCoverage {
     /// With the letter before it, which has the glyph.
     const BEFORE: Self = Self(0);
     const JOINED: u8 = 0x80;
@@ -74,7 +74,7 @@ impl Letter {
             advance,
             glyph: u16::try_from(glyph).ok()?,
             len: u8::try_from(len).ok()?,
-            drawn: Drawn::from_it_on(u8::try_from(letters).ok()?)?,
+            drawn: LetterCoverage::from_it_on(u8::try_from(letters).ok()?)?,
         })
     }
 
@@ -84,7 +84,7 @@ impl Letter {
             advance: share,
             glyph: 0,
             len: u8::try_from(len).ok()?,
-            drawn: Drawn::BEFORE,
+            drawn: LetterCoverage::BEFORE,
         })
     }
 

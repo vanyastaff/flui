@@ -79,7 +79,7 @@ use self::document::{DocumentState, TsfStore};
 use crate::owner::windows::WindowRef;
 use crate::owner::windows::WindowScale;
 use crate::owner::windows::com_apartment::ComApartment;
-use crate::text::host_queue::{Entered, HostQueue};
+use crate::text::host_queue::{HostQueue, StoreCall};
 
 #[cfg(test)]
 thread_local! {
@@ -344,7 +344,7 @@ impl TextServices {
     /// handed to [`Self::leave`], or dropped as a panic its entry did not
     /// contain unwinds to the entry's boundary, so the depth never stays
     /// raised and the queue is drained by the next host operation.
-    fn enter(&self) -> Entered<'_> {
+    fn enter(&self) -> StoreCall<'_> {
         self.enter_host_op()
     }
 
@@ -353,7 +353,7 @@ impl TextServices {
     /// it is logged, not raised. The log runs a user-installed subscriber,
     /// so it is contained too: nothing unwinds into TSF, and the failure's
     /// payload is destroyed under containment whatever the subscriber does.
-    fn leave(&self, entered: Entered<'_>) {
+    fn leave(&self, entered: StoreCall<'_>) {
         drop(entered);
         self.drain_pending();
         if !self.queue.is_entered()
@@ -492,7 +492,7 @@ impl TextServices {
         self.raise_failure();
     }
 
-    fn enter_host_op(&self) -> Entered<'_> {
+    fn enter_host_op(&self) -> StoreCall<'_> {
         self.queue.enter()
     }
 

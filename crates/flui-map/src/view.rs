@@ -28,7 +28,7 @@ use flui_sdk::widgets::{
 use crate::clusters::{BuildCluster, ClusterPins, MapCluster, MapClusters};
 use crate::geo::{GeoPoint, World};
 use crate::loader::Services;
-use crate::map::{Map, Seen};
+use crate::map::{Map, ViewFacts};
 use crate::markers::{MapMarker, pins};
 use crate::rules::MapRules;
 use crate::shapes::{MapGeometry, MapShape, OverPainter};
@@ -229,14 +229,14 @@ impl MapView {
 /// What a [`MapView`] keeps: its tiles, and the clock of those that come in.
 pub struct MapViewState {
     services: Option<Services>,
-    sheet: Rc<RefCell<Option<Shown>>>,
+    sheet: Rc<RefCell<Option<VisibleTiles>>>,
     comes_in: DrivenController,
     clock: Option<Vsync>,
     post_frame: Option<PostFrameHandle>,
 }
 
 /// The tiles of a view, which follow its map.
-struct Shown {
+struct VisibleTiles {
     sheet: Rc<Sheet>,
     map: Map,
     _follows: [Subscription; 2],
@@ -302,7 +302,7 @@ impl ViewState<MapView> for MapViewState {
             .unwrap_or(1.0);
         let is_still = MediaQuery::motion_of(ctx)
             .is_some_and(|motion| motion == flui_sdk::animation::MotionPolicy::Reduce);
-        let laid = Laid {
+        let laid = MapSizer {
             view: view.clone(),
             services: self.services.clone(),
             sheet: Rc::clone(&self.sheet),
@@ -324,10 +324,10 @@ impl ViewState<MapView> for MapViewState {
 }
 
 /// Builds the map once the size of its view is known.
-struct Laid {
+struct MapSizer {
     view: MapView,
     services: Option<Services>,
-    sheet: Rc<RefCell<Option<Shown>>>,
+    sheet: Rc<RefCell<Option<VisibleTiles>>>,
     clock: AnimationController,
     post_frame: Option<PostFrameHandle>,
     ratio: f64,
@@ -335,7 +335,7 @@ struct Laid {
     sizing: TextSizing,
 }
 
-impl Laid {
+impl MapSizer {
     fn build(&self, size: Size<f64>) -> BoxedView {
         let view = &self.view;
         let map = &view.map;
@@ -347,7 +347,7 @@ impl Laid {
             zooms: view.source.tiles().zooms(),
             view: size,
         };
-        let seen = Seen {
+        let seen = ViewFacts {
             rules,
             is_still: self.is_still,
         };
@@ -484,7 +484,7 @@ impl Laid {
         sheet.over.draw(&view.shapes);
         sheet.words.size_by(self.sizing.clone());
         sheet.look(look);
-        let old = self.sheet.replace(Some(Shown {
+        let old = self.sheet.replace(Some(VisibleTiles {
             sheet: Rc::clone(&sheet),
             map: view.map.clone(),
             _follows: follows,

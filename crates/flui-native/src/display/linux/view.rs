@@ -67,7 +67,7 @@ pub(crate) struct NativeIds {
 /// The displays of one resolved sample, and which native numbers belong to
 /// which of them.
 #[derive(Debug)]
-pub(crate) struct Resolved {
+pub(crate) struct ResolvedDisplays {
     pub displays: Vec<DisplayDescription>,
     pub natives: Vec<NativeIds>,
 }
@@ -90,7 +90,7 @@ impl FreshIds {
         &mut self,
         views: &[OutputView],
         mut mint: impl FnMut(&DisplayKey) -> Option<DisplayId>,
-    ) -> Resolved {
+    ) -> ResolvedDisplays {
         self.issued.retain(|slot, _| {
             views
                 .iter()
@@ -126,7 +126,7 @@ impl FreshIds {
                 id,
             });
         }
-        Resolved { displays, natives }
+        ResolvedDisplays { displays, natives }
     }
 }
 

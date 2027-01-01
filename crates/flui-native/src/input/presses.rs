@@ -19,7 +19,7 @@ const KEPT: usize = 32;
     allow(dead_code, reason = "an input method answers for its keys on X11")
 )]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Told {
+enum PressReport {
     Nothing,
     Down,
     All,
@@ -31,11 +31,11 @@ struct PressedKey {
     code: u32,
     /// The key went up or down again, or the focus left it: what comes of it next is of no such press.
     ended: bool,
-    told: Told,
+    told: PressReport,
 }
 
 #[derive(Debug)]
-struct Kept<N> {
+struct KeptPress<N> {
     press: PressId,
     /// The key pressed; `None` for a press of a pointer.
     key: Option<PressedKey>,
@@ -45,7 +45,7 @@ struct Kept<N> {
 /// The newest presses, the oldest first, each with its `N`.
 #[derive(Debug)]
 pub struct Presses<N> {
-    kept: VecDeque<Kept<N>>,
+    kept: VecDeque<KeptPress<N>>,
 }
 
 impl<N> Default for Presses<N> {
@@ -56,7 +56,7 @@ impl<N> Default for Presses<N> {
     }
 }
 
-impl<N> Kept<N> {
+impl<N> KeptPress<N> {
     fn is_of(&self, key: u32) -> bool {
         self.key.is_some_and(|held| held.code == key)
     }
@@ -64,8 +64,8 @@ impl<N> Kept<N> {
 
 impl<N: Copy> Presses<N> {
     /// Keep `new`, and no more than [`KEPT`] of its kind: typing forgets no button that is held.
-    fn keep(&mut self, new: Kept<N>) {
-        let of_its_kind = |kept: &Kept<N>| kept.key.is_some() == new.key.is_some();
+    fn keep(&mut self, new: KeptPress<N>) {
+        let of_its_kind = |kept: &KeptPress<N>| kept.key.is_some() == new.key.is_some();
         if self.kept.iter().filter(|kept| of_its_kind(kept)).count() == KEPT
             && let Some(oldest) = self.kept.iter().position(of_its_kind)
         {
@@ -86,7 +86,7 @@ impl<N: Copy> Presses<N> {
         by: impl Fn(&N) -> bool,
         minted: impl FnOnce() -> Option<PressId>,
     ) -> KeyEvent {
-        let of_it = |kept: &Kept<N>| kept.is_of(key) && by(&kept.named);
+        let of_it = |kept: &KeptPress<N>| kept.is_of(key) && by(&kept.named);
         if event.state == KeyState::Down(KeyPress::First) {
             // What follows is of no press before it, whether or not this one has a name.
             for kept in self.kept.iter_mut().filter(|kept| of_it(kept)) {
@@ -97,19 +97,19 @@ impl<N: Copy> Presses<N> {
             let Some(press) = minted() else {
                 return event;
             };
-            self.keep(Kept {
+            self.keep(KeptPress {
                 press,
                 key: Some(PressedKey {
                     code: key,
                     ended: false,
-                    told: Told::Nothing,
+                    told: PressReport::Nothing,
                 }),
                 named,
             });
             return event.with_press(press);
         }
         let mut newest = self.kept.iter_mut().rev();
-        let Some(Kept {
+        let Some(KeptPress {
             press,
             key: Some(held),
             named: known,
@@ -156,15 +156,15 @@ impl<N: Copy> Presses<N> {
     )]
     pub fn told(&mut self, event: &KeyEvent) {
         let mut kept = self.kept.iter_mut();
-        if let Some(Kept {
+        if let Some(KeptPress {
             key: Some(PressedKey { told, .. }),
             ..
         }) = kept.find(|kept| Some(kept.press) == event.press())
         {
             *told = if event.state == KeyState::Up {
-                Told::All
+                PressReport::All
             } else {
-                Told::Down
+                PressReport::Down
             };
         }
     }
@@ -179,13 +179,13 @@ impl<N: Copy> Presses<N> {
     pub fn given_back(&mut self, key: u32, event: KeyEvent) -> KeyEvent {
         let down = event.state != KeyState::Up;
         let (from, to) = if down {
-            (Told::Nothing, Told::Down)
+            (PressReport::Nothing, PressReport::Down)
         } else {
-            (Told::Down, Told::All)
+            (PressReport::Down, PressReport::All)
         };
         let mut newest = self.kept.iter_mut().rev();
         match newest.find(|kept| kept.is_of(key) || (down && kept.key.is_none())) {
-            Some(Kept {
+            Some(KeptPress {
                 press,
                 key: Some(PressedKey { told, .. }),
                 ..
@@ -205,7 +205,7 @@ impl<N: Copy> Presses<N> {
             _ => None,
         });
         if let Some(press) = press {
-            self.keep(Kept {
+            self.keep(KeptPress {
                 press,
                 key: None,
                 named,
@@ -354,8 +354,8 @@ mod tests {
     /// Red-check: keep keys and buttons in one count.
     /// ```diff
     /// src/input/presses.rs
-    /// -        let of_its_kind = |kept: &Kept<N>| kept.key.is_some() == new.key.is_some();
-    /// +        let of_its_kind = |_: &Kept<N>| true;
+    /// -        let of_its_kind = |kept: &KeptPress<N>| kept.key.is_some() == new.key.is_some();
+    /// +        let of_its_kind = |_: &KeptPress<N>| true;
     /// ```
     #[test]
     fn typing_forgets_no_press_of_a_button() {

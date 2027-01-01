@@ -63,12 +63,12 @@ use self::atoms::{Atoms, Names, intern};
 use self::close::CLOSE_TIMEOUT;
 use self::hand_over::HandOver;
 use self::marks::{Pending, SENT_EVENT};
-use self::own::{Content, Encodings, Owned};
+use self::own::{Content, Encodings, SelectionOwnership};
 use self::read::{DESTINATIONS, Reading};
 use self::report::{Diagnostic, contained, report};
 use self::transfer::{Transfer, transfer_events};
 use super::command::{Command, Name, Notice, OwedClear, Reader};
-use super::connection::{Connection, Replied};
+use super::connection::{Connection, ReplyOutcome};
 use crate::clipboard::linux::MAX_READERS;
 use crate::host::{ExpiredEntry, MAX_CHUNK, TRANSFER_TIMEOUT};
 
@@ -90,7 +90,7 @@ struct Selection {
     /// read that timed out retires its property, so an owner that answers
     /// it late writes where no read looks.
     destinations: [xproto::Atom; DESTINATIONS],
-    owned: Option<Owned>,
+    owned: Option<SelectionOwnership>,
     /// A write waiting for its timestamp; a newer write replaces it.
     pending: Option<Content>,
     /// The names of the types the pending write carries beside its text.
@@ -297,7 +297,7 @@ impl Selections {
                     // A clear queued behind this read would answer it from
                     // what the window no longer owns. A server that does not
                     // say leaves the ownership as the thread knows it.
-                    if matches!(self.still_owned(name)?, Replied::Reply(false)) {
+                    if matches!(self.still_owned(name)?, ReplyOutcome::Reply(false)) {
                         self.lost(name);
                     }
                     let (connection, window, _, selection) = self.split(name);

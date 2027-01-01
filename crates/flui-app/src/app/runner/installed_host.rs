@@ -93,10 +93,10 @@ struct Installing(RefCell<Vec<Rc<ListedWindow>>>);
 struct ListedWindow(Weak<dyn flui_platform::PlatformWindow>);
 
 impl Installing {
-    fn list(self: &Rc<Self>, window: &InstallationWindow) -> Listed {
+    fn list(self: &Rc<Self>, window: &InstallationWindow) -> InstallingEntry {
         let entry = Rc::new(ListedWindow(Rc::downgrade(window.native())));
         self.0.borrow_mut().push(Rc::clone(&entry));
-        Listed {
+        InstallingEntry {
             list: Rc::clone(self),
             entry,
         }
@@ -119,12 +119,12 @@ impl Installing {
 ///
 /// It goes before the window does: a window that closes while it is listed would be told that the
 /// application may not exit, and nothing would ask again.
-struct Listed {
+struct InstallingEntry {
     list: Rc<Installing>,
     entry: Rc<ListedWindow>,
 }
 
-impl Drop for Listed {
+impl Drop for InstallingEntry {
     fn drop(&mut self) {
         let mut listed = self.list.0.borrow_mut();
         listed.retain(|entry| !Rc::ptr_eq(entry, &self.entry));
@@ -153,7 +153,7 @@ impl Drop for Answer {
 pub(super) struct WindowHalf {
     // Field order is significant, here and in the receipt: a value that is only dropped leaves the
     // list and answers before its window is discarded.
-    listed: Listed,
+    listed: InstallingEntry,
     answer: Answer,
     native: PreparedNativeWindow,
     initial: InstallInitialization,
@@ -282,7 +282,7 @@ impl NativeInstall for WindowHalf {
 
 /// A published window whose initialization has not been settled.
 struct WindowReceipt {
-    listed: Listed,
+    listed: InstallingEntry,
     answer: Answer,
     address: PresentationAddress,
     window: InstallationWindow,

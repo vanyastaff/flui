@@ -15,7 +15,7 @@ use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex};
 use flui_foundation::{DataTransferId, generation::Generation};
 use flui_platform::transfer::{TransferError, TransferPayload, TransferRequest};
 
-use super::{After, CANCEL_RETRY, Placed, ReadSource, Reads, Spawn, run};
+use super::{After, CANCEL_RETRY, PlacedRead, ReadSource, Reads, Spawn, run};
 
 /// What a read of these tests reads: the text it answers.
 type Job = &'static str;
@@ -51,7 +51,7 @@ fn reads_wait_for_a_place() {
         .iter()
         .map(|job| reads.ask(offer(0), *job, Instant::now(), &mut after))
         .collect();
-    let started: Vec<Placed<Job>> = std::mem::take(&mut after.start);
+    let started: Vec<PlacedRead<Job>> = std::mem::take(&mut after.start);
     assert!(after.gone.is_empty());
     assert!(
         started
@@ -66,7 +66,7 @@ fn reads_wait_for_a_place() {
         .finish(started[0].ticket, Instant::now(), &mut after)
         .expect("a live read answers its request");
     completer.complete(Ok(TransferPayload::Text("first".to_owned())));
-    let [next]: [Placed<Job>; 1] = std::mem::take(&mut after.start)
+    let [next]: [PlacedRead<Job>; 1] = std::mem::take(&mut after.start)
         .try_into()
         .expect("the fifth starts");
     assert_eq!(next.job, "fifth");
@@ -167,7 +167,7 @@ fn a_retired_offer_answers_its_reads() {
             .is_none(),
         "a late read answers nothing"
     );
-    let [next]: [Placed<Job>; 1] = std::mem::take(&mut after.start)
+    let [next]: [PlacedRead<Job>; 1] = std::mem::take(&mut after.start)
         .try_into()
         .expect("the other offer's read starts");
     assert_eq!(next.job, "theirs");
@@ -208,7 +208,7 @@ fn a_dropped_request_gives_up_its_read() {
             .is_some()
     );
     assert_eq!(after.gone.len(), 1, "the dropped request is let go of");
-    let [next]: [Placed<Job>; 1] = std::mem::take(&mut after.start)
+    let [next]: [PlacedRead<Job>; 1] = std::mem::take(&mut after.start)
         .try_into()
         .expect("the kept one starts");
     assert!(reads.begin(next.ticket));
@@ -347,7 +347,7 @@ fn a_read_past_its_deadline_times_out() {
     );
     assert!(after.is_empty(), "nothing waits for its place");
     let mut fresh = wanted(&mut reads, id, late, &mut after);
-    let [next]: [Placed<Job>; 1] = std::mem::take(&mut after.start)
+    let [next]: [PlacedRead<Job>; 1] = std::mem::take(&mut after.start)
         .try_into()
         .expect("its place goes to the next request once its thread ends");
     assert!(after.watch, "the next request starts another watch");
@@ -365,7 +365,7 @@ fn entered_reads(
     reads: &mut Reads<Job>,
     start: Instant,
     after: &mut After<Job>,
-) -> (Vec<TransferRequest>, Vec<Placed<Job>>) {
+) -> (Vec<TransferRequest>, Vec<PlacedRead<Job>>) {
     let id = offer(0);
     let requests: Vec<TransferRequest> = (0..MAX_TRANSFERS)
         .map(|at| {

@@ -55,7 +55,7 @@ pub(crate) struct LaunchedRun {
 
 /// What the run came to.
 #[derive(Debug, PartialEq, Eq)]
-enum Heard {
+enum RunOutcome {
     /// It wrote its session file.
     Session(PathBuf),
     /// The application started.
@@ -169,16 +169,20 @@ impl LaunchedRun {
         Some(ErrorObject::new(ErrorCode::Gone, message).retry(Retry::Never))
     }
 
-    fn wait(&mut self, events: &Receiver<Heard>, interrupt: &Interrupt) -> Result<(), NotStarted> {
+    fn wait(
+        &mut self,
+        events: &Receiver<RunOutcome>,
+        interrupt: &Interrupt,
+    ) -> Result<(), NotStarted> {
         loop {
             if interrupt.is_raised() {
                 return Err(NotStarted::Withdrawn);
             }
             match events.recv_timeout(LOOK) {
-                Ok(Heard::Session(file)) => self.session = Some(file),
-                Ok(Heard::Started) => return Ok(()),
-                Ok(Heard::Taken) => return Err(NotStarted::Taken),
-                Ok(Heard::Failed(why)) => return Err(NotStarted::Failed(why)),
+                Ok(RunOutcome::Session(file)) => self.session = Some(file),
+                Ok(RunOutcome::Started) => return Ok(()),
+                Ok(RunOutcome::Taken) => return Err(NotStarted::Taken),
+                Ok(RunOutcome::Failed(why)) => return Err(NotStarted::Failed(why)),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
                     let why = "`flui run` ended before the application started".to_owned();
@@ -231,7 +235,7 @@ enum NotStarted {
 
 /// Reads the run's events to their end, so that it never waits for its reader, and tells of those a
 /// launch waits for. What is no event, a build tool's own line perhaps, is passed by.
-fn hear(events: impl io::BufRead, heard: &SyncSender<Heard>) {
+fn hear(events: impl io::BufRead, heard: &SyncSender<RunOutcome>) {
     let mut events = events;
     let mut line = Vec::new();
     let mut is_whole = true;
@@ -258,17 +262,19 @@ fn hear(events: impl io::BufRead, heard: &SyncSender<Heard>) {
 }
 
 /// What an event of the run says of the launch.
-fn read(line: &str) -> Option<Heard> {
+fn read(line: &str) -> Option<RunOutcome> {
     let event: Value = serde_json::from_str(line).ok()?;
     match event["event"].as_str()? {
-        "run.agent.ready" => Some(Heard::Session(event["session"].as_str()?.into())),
+        "run.agent.ready" => Some(RunOutcome::Session(event["session"].as_str()?.into())),
         // A run on a device says so once the process that follows the application there started.
-        "run.app.start" | "run.web.open" => Some(Heard::Started),
-        "run.agent.taken" => Some(Heard::Taken),
-        "run.build.done" if event["ok"] == false => Some(Heard::Failed(None)),
+        "run.app.start" | "run.web.open" => Some(RunOutcome::Started),
+        "run.agent.taken" => Some(RunOutcome::Taken),
+        "run.build.done" if event["ok"] == false => Some(RunOutcome::Failed(None)),
         // Watching for a save before any start: a build whose output could not be used says no more.
-        "run.watch" => Some(Heard::Failed(None)),
-        "error" => Some(Heard::Failed(event["message"].as_str().map(str::to_owned))),
+        "run.watch" => Some(RunOutcome::Failed(None)),
+        "error" => Some(RunOutcome::Failed(
+            event["message"].as_str().map(str::to_owned),
+        )),
         _ => None,
     }
 }
@@ -340,30 +346,33 @@ mod tests {
         for (line, heard) in [
             (
                 r#"{"event":"run.agent.ready","endpoint":"e","session":"target/flui-agent.json"}"#,
-                Some(Heard::Session("target/flui-agent.json".into())),
+                Some(RunOutcome::Session("target/flui-agent.json".into())),
             ),
-            (r#"{"event":"run.app.start","pid":7}"#, Some(Heard::Started)),
+            (
+                r#"{"event":"run.app.start","pid":7}"#,
+                Some(RunOutcome::Started),
+            ),
             (
                 r#"{"event":"run.web.open","browser":"browser:chrome","url":"u"}"#,
-                Some(Heard::Started),
+                Some(RunOutcome::Started),
             ),
             (r#"{"event":"run.build.done","ok":true}"#, None),
             (
                 r#"{"event":"run.build.done","ok":false}"#,
-                Some(Heard::Failed(None)),
+                Some(RunOutcome::Failed(None)),
             ),
             (
                 r#"{"event":"error","message":"no such device","code":2}"#,
-                Some(Heard::Failed(Some("no such device".to_owned()))),
+                Some(RunOutcome::Failed(Some("no such device".to_owned()))),
             ),
             (r#"{"event":"run.app.log","line":"error"}"#, None),
             (
                 r#"{"event":"run.agent.taken","session":"s"}"#,
-                Some(Heard::Taken),
+                Some(RunOutcome::Taken),
             ),
             (
                 r#"{"event":"run.watch","paths":[]}"#,
-                Some(Heard::Failed(None)),
+                Some(RunOutcome::Failed(None)),
             ),
             ("not an event", None),
         ] {
@@ -391,7 +400,7 @@ mod tests {
             "it is the end of the long line"
         );
         hear([&written, started.as_bytes()].concat().as_slice(), &heard);
-        assert_eq!(events.try_recv(), Ok(Heard::Started));
+        assert_eq!(events.try_recv(), Ok(RunOutcome::Started));
     }
 
     #[test]

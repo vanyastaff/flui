@@ -44,8 +44,8 @@ use crate::input::presses::Presses;
 use crate::owner::layout_callback::LayoutCallback;
 use crate::owner::linux::monotonic;
 use crate::owner::linux::x11::{
-    ForwardedKey, Heard, InputTarget, KeyTypist, LoopInput, LoopPopup, LoopText, PopupGrabRefused,
-    WindowRef, X11Connection, X11Key,
+    ForwardedKey, InputTarget, KeyTypist, LoopInput, LoopPopup, LoopText, PopupGrabRefused,
+    TurnEvent, WindowRef, X11Connection, X11Key,
 };
 
 use crate::owner::window_delivery::WindowDelivery;
@@ -201,7 +201,7 @@ fn for_every_window(
 /// master pointer
 /// the grab took (the client's pointer), whose cursor the raw motion is.
 #[derive(Debug, Clone, Copy)]
-struct Held {
+struct PointerHold {
     window: WindowRef,
     grab: CursorGrab,
     at: (i16, i16),
@@ -234,7 +234,7 @@ pub(crate) struct X11Input {
     text: Rc<dyn LoopText>,
     /// The pointer a window holds: one at most, as the server grabs it
     /// for one window of the client.
-    held: Cell<Option<Held>>,
+    held: Cell<Option<PointerHold>>,
 }
 
 impl std::fmt::Debug for X11Input {
@@ -282,7 +282,7 @@ struct XiFields<'a> {
 }
 
 /// An event and where it was reported.
-struct Reported {
+struct ReportedEvent {
     window: xproto::Window,
     /// The corner of that window on the root window, in device pixels.
     corner: (f64, f64),
@@ -290,11 +290,11 @@ struct Reported {
 }
 
 /// The event `fields` make, as `action`, and the window it names.
-fn xi_event(action: XiAction, fields: &XiFields<'_>) -> Reported {
+fn xi_event(action: XiAction, fields: &XiFields<'_>) -> ReportedEvent {
     let values: Vec<f64> = fields.values.iter().copied().map(fp3232).collect();
     let position = (fp1616(fields.position.0), fp1616(fields.position.1));
     let root = (fp1616(fields.root.0), fp1616(fields.root.1));
-    Reported {
+    ReportedEvent {
         window: fields.window,
         corner: (root.0 - position.0, root.1 - position.1),
         event: XiEvent {
@@ -312,7 +312,7 @@ fn xi_event(action: XiAction, fields: &XiFields<'_>) -> Reported {
 }
 
 /// The XInput 2 event `event` carries, and the window it names.
-fn copied_event(event: &Event) -> Option<Reported> {
+fn copied_event(event: &Event) -> Option<ReportedEvent> {
     let pointer = |action, e: &xinput::ButtonPressEvent| {
         let emulated =
             u32::from(e.flags) & u32::from(xinput::PointerEventFlags::POINTER_EMULATED) != 0;
@@ -727,8 +727,8 @@ impl X11Input {
     }
 
     /// What a pointer, touch or gesture event delivers.
-    fn pointer_event(&self, reported: Reported) -> Vec<(Rc<WindowDelivery>, Delivery)> {
-        let Reported {
+    fn pointer_event(&self, reported: ReportedEvent) -> Vec<(Rc<WindowDelivery>, Delivery)> {
+        let ReportedEvent {
             window,
             corner,
             event,
@@ -763,11 +763,11 @@ impl X11Input {
 
     /// What a pointer's motion over one surface delivers: `last`, and the
     /// motions `passed` it came through in the same turn (the rest of its
-    /// [`Heard`]), as one move.
+    /// [`TurnEvent`]), as one move.
     fn pointer_motions(
         &self,
         passed: &[Event],
-        last: Reported,
+        last: ReportedEvent,
     ) -> Vec<(Rc<WindowDelivery>, Delivery)> {
         let mut xid = last.window;
         let passed = passed.iter().filter_map(copied_event);
@@ -1548,7 +1548,7 @@ impl LoopInput for X11Input {
         true
     }
 
-    fn motions(&self, run: &Heard<'_>) -> bool {
+    fn motions(&self, run: &TurnEvent<'_>) -> bool {
         let Some(last) = copied_event(run.event()) else {
             return false;
         };
@@ -1666,7 +1666,7 @@ impl LoopInput for X11Input {
             .and_then(|cookie| cookie.reply().ok())
             .map(|reply| XiMaster(reply.deviceid))
             .filter(|master| master.0 != 0);
-        self.held.set(Some(Held {
+        self.held.set(Some(PointerHold {
             window,
             grab,
             at,

@@ -10,7 +10,7 @@ use accesskit::{NodeId, TreeId};
 use accesskit_consumer::{NodeRef, TreeState};
 use flui_protocol::{act::FocusPlace, tree::ElementId, wire::ActionName};
 
-use super::{Published, WireReadError, element_id, wire_node};
+use super::{NoTreeReason, WireReadError, element_id, wire_node};
 use crate::owner::SemanticsOwner;
 
 /// Where the keyboard focus stands against one element, from one committed tree.
@@ -82,9 +82,9 @@ fn focused_node(state: &TreeState, root_claims_focus: bool) -> Option<NodeRef<'_
     Some(state.focus_in_tree()).filter(|focused| !focused.is_root() || root_claims_focus)
 }
 
-fn unread(published: Published) -> WireReadError {
+fn unread(published: NoTreeReason) -> WireReadError {
     match published {
-        Published::NoTree => WireReadError::NoTree,
-        Published::Malformed => WireReadError::Malformed,
+        NoTreeReason::NoTree => WireReadError::NoTree,
+        NoTreeReason::Malformed => WireReadError::Malformed,
     }
 }

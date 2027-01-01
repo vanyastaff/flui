@@ -16,7 +16,8 @@ use super::clips::{Reach, is_inside, is_nothing};
 use super::kept::{Holds, KeptNode, RecordedNode, Surroundings, translation_of};
 use super::placing::{meets, settled};
 use super::{
-    Inherited, LastPass, PresentedChild, SemanticsChild, SemanticsFragment, Walk, present_child,
+    InheritedSemantics, LastPass, PresentedChild, SemanticsChild, SemanticsFragment, Walk,
+    present_child,
 };
 
 /// How many neighbouring children go together.
@@ -290,7 +291,7 @@ impl<'a> RunsWalk<'a> {
         last: LastPass<'_>,
         (id, node): (RenderId, &RenderNode),
         slot: usize,
-        handed_down: &Inherited,
+        handed_down: &InheritedSemantics,
     ) -> Option<(TakenRun, Reach, usize)> {
         let number = slot / RUN;
         let run = self.known?.by_number.get(number)?.as_ref()?;
@@ -364,7 +365,11 @@ impl<'a> RunsWalk<'a> {
 
     /// Makes a run of the children gone over since [`Self::open`], if they can be one; `fragments`
     /// are all their parent listed.
-    pub(super) fn close(&mut self, fragments: &[SemanticsFragment<'_>], handed_down: &Inherited) {
+    pub(super) fn close(
+        &mut self,
+        fragments: &[SemanticsFragment<'_>],
+        handed_down: &InheritedSemantics,
+    ) {
         let Some(group) = self.group.take() else {
             return;
         };

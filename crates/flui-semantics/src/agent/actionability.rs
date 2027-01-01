@@ -80,8 +80,8 @@ impl SemanticsOwner {
                 .flatten()
         });
         read.map_err(|published| match published {
-            super::Published::NoTree => WireReadError::NoTree,
-            super::Published::Malformed => WireReadError::Malformed,
+            super::NoTreeReason::NoTree => WireReadError::NoTree,
+            super::NoTreeReason::Malformed => WireReadError::Malformed,
         })
     }
 
@@ -123,15 +123,15 @@ impl SemanticsOwner {
         placement: Placement,
     ) -> Result<ActionabilityReading, WireReadError> {
         let revision = self.revision();
-        let hit = Hit::new(self, hit);
+        let hit = HitFindings::new(self, hit);
         let read = self.with_published(|state, _| {
             let published_ratio = self.device_pixel_ratio();
             let facts = Facts::read(self, state, element, placement);
             facts.into_actionability(state, point, previous, &hit, published_ratio, revision)
         });
         read.map_err(|published| match published {
-            super::Published::NoTree => WireReadError::NoTree,
-            super::Published::Malformed => WireReadError::Malformed,
+            super::NoTreeReason::NoTree => WireReadError::NoTree,
+            super::NoTreeReason::Malformed => WireReadError::Malformed,
         })
     }
 }
@@ -207,7 +207,7 @@ impl<'s> Facts<'s> {
         state: &TreeState,
         point: Option<LogicalPoint>,
         previous: Option<LogicalRect>,
-        hit: &Hit<'_>,
+        hit: &HitFindings<'_>,
         published_ratio: f64,
         revision: TreeRevision,
     ) -> ActionabilityReading {
@@ -255,7 +255,7 @@ impl<'s> Facts<'s> {
 
 /// What the caller's hit-test found: the render objects under the point, and
 /// the region nodes those render objects authored.
-struct Hit<'h> {
+struct HitFindings<'h> {
     /// The render objects under the point, most specific first.
     path: &'h [RenderId],
     /// Each region node a render object of `path` authored.
@@ -271,7 +271,7 @@ struct HitRegion {
     hit_rects: Option<Vec<Bounds<f64>>>,
 }
 
-impl<'h> Hit<'h> {
+impl<'h> HitFindings<'h> {
     /// `path` with the regions `owner`'s tree holds for its render objects:
     /// the tree the published read is translated from, so a region found here
     /// is a node of that read.
@@ -308,7 +308,7 @@ fn hit_rects_of(owner: &SemanticsOwner, element: ElementRef) -> Option<Vec<Bound
 /// its own node in the filtered tree.
 fn reached_node<'s>(
     state: &'s TreeState,
-    hit: &Hit<'_>,
+    hit: &HitFindings<'_>,
     point: Option<LogicalPoint>,
     published_ratio: f64,
 ) -> Option<NodeRef<'s>> {

@@ -214,13 +214,13 @@ enum Downgrade {
 )]
 enum FourSample {
     /// Four samples are served.
-    Granted(Granted),
+    Granted(SamplePassGrant),
     /// Four samples cannot be served, for this reason.
     Downgraded(Downgrade),
 }
 
 /// The attachment of a four-sample pass and the draws it opens or ends with.
-struct Granted {
+struct SamplePassGrant {
     attachment: wgpu::TextureView,
     depth_attachment: Option<wgpu::TextureView>,
     depth_use: DepthUse,
@@ -620,7 +620,7 @@ fn four_sample_attachment(
             bind_group,
         }
     });
-    Ok(FourSample::Granted(Granted {
+    Ok(FourSample::Granted(SamplePassGrant {
         attachment,
         depth_attachment,
         depth_use,
@@ -632,7 +632,7 @@ fn four_sample_attachment(
 fn open_four_sample_pass<'e>(
     encoder: &'e mut FrameEncoder,
     label: &'static str,
-    granted: Granted,
+    granted: SamplePassGrant,
     image: &wgpu::TextureView,
     load: wgpu::LoadOp<wgpu::Color>,
 ) -> CountedPass<'e> {

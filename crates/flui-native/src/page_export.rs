@@ -125,7 +125,7 @@ impl fmt::Debug for PageLine {
 }
 
 /// A connection the export holds: where its script's calls go, and its line.
-struct Held {
+struct ExportedConnection {
     connection: Rc<dyn PageConnection>,
     line: Rc<LineState>,
 }
@@ -134,7 +134,7 @@ struct Held {
 struct Shared {
     handler: Box<dyn PageExportHandler>,
     max_line: u32,
-    connections: RefCell<BTreeMap<u32, Held>>,
+    connections: RefCell<BTreeMap<u32, ExportedConnection>>,
     /// The next connection's ID; `None` once every ID was given out.
     next: Cell<Option<u32>>,
 }
@@ -172,7 +172,7 @@ impl Shared {
             .map_err(|reason| error(&reason))?;
         self.connections
             .borrow_mut()
-            .insert(id, Held { connection, line });
+            .insert(id, ExportedConnection { connection, line });
         let object = Object::new();
         let id = JsValue::from(id);
         set(&object, "version", &JsValue::from(PAGE_EXPORT_VERSION))?;

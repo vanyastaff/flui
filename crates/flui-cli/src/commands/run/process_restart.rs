@@ -52,14 +52,14 @@ pub(super) struct ProcessRestart {
 }
 
 /// A build that succeeded, with its executable staged.
-pub(super) struct Built {
+pub(super) struct StagedBuild {
     executable: BuiltExecutable,
     staged: StagedExecutable,
     /// The project's platform floors the build compiled against, which the app starts with.
     floors: Vec<(&'static str, String)>,
 }
 
-impl Built {
+impl StagedBuild {
     /// The copy a process runs.
     pub(super) fn program(&self) -> &Path {
         &self.staged.path
@@ -156,7 +156,7 @@ impl ProcessRestart {
     }
 
     /// Whether `child` runs the content `built` staged: the same bytes, whichever build wrote them.
-    fn runs(&self, built: &Built, child: Option<&AppChild>) -> bool {
+    fn runs(&self, built: &StagedBuild, child: Option<&AppChild>) -> bool {
         child.is_some() && self.started.as_ref() == Some(&built.staged)
     }
 
@@ -165,7 +165,7 @@ impl ProcessRestart {
     /// staged, or whose `flui.toml` names a floor FLUI cannot honour, answers none, having said
     /// why. The floors are read before each build, so an edit of `flui.toml` the run cannot honour
     /// leaves the running app in place.
-    fn build(&mut self) -> Result<Built, Diagnostics> {
+    fn build(&mut self) -> Result<StagedBuild, Diagnostics> {
         let root = here()?;
         let staging = &mut self.staging;
         build_staged(
@@ -186,7 +186,7 @@ impl ProcessRestart {
     }
 
     /// Start the copy `built` staged into `child`.
-    fn spawn(&mut self, built: &Built, child: &mut Option<AppChild>) -> CliResult<()> {
+    fn spawn(&mut self, built: &StagedBuild, child: &mut Option<AppChild>) -> CliResult<()> {
         let root = std::env::current_dir().context("failed to resolve application directory")?;
         let toolchain = self
             .toolchain_libraries
@@ -245,7 +245,7 @@ pub(super) fn build_staged(
     verbose: bool,
     staging: &mut Option<Staging>,
     of: &BuildOf,
-) -> Result<Built, Diagnostics> {
+) -> Result<StagedBuild, Diagnostics> {
     let mut outcome = Err(Diagnostics::new());
     timed_build_of(of, || {
         outcome = read_project(root).and_then(|floors| {
@@ -305,7 +305,7 @@ fn stage(
     staging: &mut Option<Staging>,
     built: BuiltExecutable,
     floors: Vec<(&'static str, String)>,
-) -> Result<Built, Diagnostics> {
+) -> Result<StagedBuild, Diagnostics> {
     let refused = |what: &str, error: std::io::Error| {
         let _ = ui::error(format!(
             "failed to stage {what} for the app to run: {error}"
@@ -320,7 +320,7 @@ fn stage(
         .as_ref()
         .expect("BUG: the staging directory is opened above");
     match staging.stage(&built.path) {
-        Ok(staged) => Ok(Built {
+        Ok(staged) => Ok(StagedBuild {
             executable: built,
             staged,
             floors,

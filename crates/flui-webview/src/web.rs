@@ -66,7 +66,7 @@ struct State {
     /// Who shows it; `None` while it rests.
     view: Option<NativeViewEvents>,
     /// Where the frame is while no view shows it.
-    hidden: Option<Hidden>,
+    hidden: Option<HiddenElement>,
     frame: Option<Frame>,
     hearing: Option<Hearing>,
     /// What a screen reader calls the frame.
@@ -170,7 +170,7 @@ impl Page {
             state.view = None;
             (state.parent.take(), state.frame.take())
         };
-        let hidden = parent.and_then(|parent| Hidden::beside(&parent).ok());
+        let hidden = parent.and_then(|parent| HiddenElement::beside(&parent).ok());
         let is_kept = hidden
             .as_ref()
             .is_some_and(|hidden| (frame.as_ref()).is_none_or(|frame| frame.is_kept_in(&hidden.0)));
@@ -315,9 +315,9 @@ impl Drop for Frame {
 
 /// The hidden element of a page that rests, as large as the view was: a page laid out anew loses its
 /// place.
-struct Hidden(HtmlElement);
+struct HiddenElement(HtmlElement);
 
-impl Hidden {
+impl HiddenElement {
     fn beside(view: &HtmlElement) -> Result<Self, JsValue> {
         let document = document_of(view)?;
         let body = document.body().ok_or("the document has no body")?;
@@ -335,7 +335,7 @@ impl Hidden {
     }
 }
 
-impl Drop for Hidden {
+impl Drop for HiddenElement {
     fn drop(&mut self) {
         self.0.remove();
     }

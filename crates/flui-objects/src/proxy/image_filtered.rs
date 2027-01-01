@@ -36,21 +36,21 @@ use flui_rendering::{
 /// ```
 #[derive(Debug, RenderConfig)]
 pub struct RenderImageFiltered {
-    #[affects(by = Applied::change)]
-    applied: Applied,
+    #[affects(by = FilterState::change)]
+    applied: FilterState,
 }
 
 /// The filter and whether it applies. The two decide together what a change of either marks: the
 /// value of a filter that is off shows nowhere.
 #[derive(Debug)]
-struct Applied {
+struct FilterState {
     /// Shared with the layer the scene holds.
     filter: Arc<ImageFilter>,
     alignment: Alignment,
     enabled: bool,
 }
 
-impl Applied {
+impl FilterState {
     /// What going from `shown` to `next` marks: first the filter and its pivot go there, then
     /// the flag, with which the layer comes or goes.
     fn change(shown: &Self, next: &Self) -> RenderUpdateImpact {
@@ -87,7 +87,7 @@ impl RenderImageFiltered {
 
     const fn sharing(filter: Arc<ImageFilter>) -> Self {
         Self {
-            applied: Applied {
+            applied: FilterState {
                 filter,
                 alignment: Alignment::TOP_LEFT,
                 enabled: true,

@@ -19,11 +19,11 @@ use flui_rendering::{
 pub(super) struct LiveColor {
     /// The object's node while it is attached.
     node: Option<LocalRenderNode>,
-    live: Option<Box<Followed>>,
+    live: Option<Box<ColorSubscription>>,
 }
 
 #[derive(Debug)]
-struct Followed {
+struct ColorSubscription {
     color: PaintValue<Color>,
     /// Held while the object is attached and the colour is read from a source. What it calls is
     /// not gated (`crate::subscription`).
@@ -47,7 +47,7 @@ impl LiveColor {
             return RenderUpdateImpact::NONE;
         }
         let next = color.map(|color| {
-            Box::new(Followed {
+            Box::new(ColorSubscription {
                 color,
                 subscription: None,
             })

@@ -58,7 +58,9 @@ use super::atlas::{
 };
 use super::generation::{Generation, GenerationMint, PageGeneration};
 use super::image_range::ImageRangeBinding;
-use super::memory::{DrawTick, DroppedBytes, Evicted, HolderReport, MemoryClass, MemoryHolder};
+use super::memory::{
+    DrawTick, DroppedBytes, EvictionResult, HolderReport, MemoryClass, MemoryHolder,
+};
 use super::mipmap::{GpuMipmapGenerator, PendingMipmaps};
 use super::small_lru::SmallLru;
 use flui_foundation::IdExhausted;
@@ -67,7 +69,7 @@ mod reduced;
 mod rows;
 mod tiles;
 
-pub(crate) use reduced::{Mean, Reduction, Stored, first_level, level_sides};
+pub(crate) use reduced::{Mean, Reduction, TexelStorage, first_level, level_sides};
 use rows::{alpha_uploaded, append_row, premultiply_rgba8, write_in_bands, write_with_repeats};
 pub(crate) use tiles::{TILE_APRON, TileGrid, TileLayout};
 
@@ -1244,8 +1246,8 @@ impl TextureCache {
         let [width, height] = level_sides(size, level);
         let pixels = image.pixels();
         let (format, stored) = match pixels {
-            ImagePixels::Rgba8 => (IMAGE_TEXTURE_FORMAT, Stored::Rgba8),
-            ImagePixels::Rgba16Float => (WIDE_IMAGE_TEXTURE_FORMAT, Stored::Rgba16Float),
+            ImagePixels::Rgba8 => (IMAGE_TEXTURE_FORMAT, TexelStorage::Rgba8),
+            ImagePixels::Rgba16Float => (WIDE_IMAGE_TEXTURE_FORMAT, TexelStorage::Rgba16Float),
             other => {
                 return Err(TextureLoadError::Invalid(format!(
                     "no texture format uploads {other:?} pixels"
@@ -1631,7 +1633,7 @@ impl TextureCache {
     /// `need` bytes are gone, returning freed atlas slots individually to
     /// `etagere::AtlasAllocator`; each atlas page goes as soon as its own last
     /// entry is evicted.
-    fn evict(&mut self, before: DrawTick, need: u64) -> Evicted {
+    fn evict(&mut self, before: DrawTick, need: u64) -> EvictionResult {
         let mut stale: Vec<(DrawTick, TextureKey)> = self
             .textures
             .iter()
@@ -1664,7 +1666,7 @@ impl TextureCache {
         self.placements_gone |= removed_any;
         let bytes = held.saturating_sub(self.memory_bytes());
         self.dropped.add(MemoryClass::Cache, bytes);
-        Evicted { bytes }
+        EvictionResult { bytes }
     }
 
     #[cfg(all(test, feature = "testing"))]
@@ -1786,9 +1788,9 @@ impl MemoryHolder for TextureCache {
             .min()
     }
 
-    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> Evicted {
+    fn evict_oldest(&mut self, class: MemoryClass, before: DrawTick, need: u64) -> EvictionResult {
         if class != MemoryClass::Cache {
-            return Evicted::default();
+            return EvictionResult::default();
         }
         self.evict(before, need)
     }

@@ -45,7 +45,7 @@ pub use request::{
     FileFilter, FolderFile, FolderPath, MAX_TEXT_LEN, MalformedRequest, OpenRequest, PickedFile,
     PickedForm, Picks, SaveLocation, SaveRequest,
 };
-use table::{Asking, DialogScope, Ending, OpenDialogs, Shown};
+use table::{Asking, DialogScope, Ending, OpenDialog, OpenDialogs};
 #[cfg(not(target_arch = "wasm32"))]
 use write::write_file;
 // The web provider lists a folder before it reads a byte, by the type a
@@ -539,7 +539,7 @@ impl fmt::Debug for FileDialogs {
 #[derive(Default)]
 struct DialogGuard {
     open: Weak<OpenDialogs>,
-    shown: Weak<Shown>,
+    shown: Weak<OpenDialog>,
 }
 
 impl Drop for DialogGuard {

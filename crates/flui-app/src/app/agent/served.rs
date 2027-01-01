@@ -60,7 +60,7 @@ pub(crate) fn install(
     disconnect: &std::sync::Arc<super::Disconnect>,
     records_native: bool,
 ) -> AppAccount {
-    let account = AppAccount::new(account::Composed::of(config));
+    let account = AppAccount::new(account::ServedApplication::of(config));
     let agent = DriverAgent::new(
         launch,
         account.clone(),

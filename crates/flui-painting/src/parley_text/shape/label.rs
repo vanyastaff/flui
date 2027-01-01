@@ -8,7 +8,7 @@ use parley::layout::PositionedLayoutItem;
 use parley::{Cluster, FontData, FontMetrics, Glyph, GlyphRun, Layout};
 
 use super::line_boxes::LineBox;
-use super::{ParagraphSpec, Unpainted};
+use super::{NoBrush, ParagraphSpec};
 use crate::parley_text::breaks::Breaks;
 use crate::parley_text::line_ends::{LineEnds, LineSpan, hangs};
 use crate::text_boundaries::is_line_break;
@@ -227,7 +227,7 @@ impl Label {
     /// clusters of the layout: those texts keep it.
     pub(super) fn of(
         paragraph: &ParagraphSpec<'_>,
-        layout: &Layout<Unpainted>,
+        layout: &Layout<NoBrush>,
         text: &str,
     ) -> Option<Self> {
         if paragraph.overflow.is_ellipsis()
@@ -428,7 +428,7 @@ impl Label {
 /// The clusters of `glyph_run`, all of its run's; `None` where one is not a single glyph at its pen
 /// that the display list can name, or its share of one, moves the pen back, or does not start where the
 /// one before it ends: a label finds a letter's text by the lengths of those before it.
-fn letters(glyph_run: &GlyphRun<'_, Unpainted>) -> Option<Box<[Letter]>> {
+fn letters(glyph_run: &GlyphRun<'_, NoBrush>) -> Option<Box<[Letter]>> {
     let run = glyph_run.run();
     let mut glyphs = glyph_run.glyphs();
     let mut letters = Vec::with_capacity(run.len());

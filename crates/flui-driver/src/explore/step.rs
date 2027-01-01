@@ -301,13 +301,13 @@ impl fmt::Display for Step {
             Act::TextScale(Some(scale)) => write!(f, "set the text to {scale} times its size")?,
             Act::TextScale(None) => f.write_str("set the text to its own size")?,
             Act::On(element, gesture) => {
-                let on = Named(element);
+                let on = LocatorName(element);
                 match gesture {
                     Gesture::Tap => write!(f, "tap {on}")?,
                     Gesture::DoubleTap => write!(f, "tap twice {on}")?,
                     Gesture::LongPress => write!(f, "press and hold {on}")?,
                     Gesture::Swipe(direction) => write!(f, "swipe {} on {on}", direction.name())?,
-                    Gesture::DragTo(to) => write!(f, "drag {on} to {}", Named(to))?,
+                    Gesture::DragTo(to) => write!(f, "drag {on} to {}", LocatorName(to))?,
                     Gesture::Type(text) => write!(f, "type {text:?} into {on}")?,
                     Gesture::Command { label, given } => {
                         write!(f, "do {label:?}{} on {on}", With(given))?;
@@ -339,9 +339,9 @@ impl fmt::Display for With<'_> {
 }
 
 /// What a locator looks for, in words.
-pub(super) struct Named<'l>(pub(super) &'l Locator);
+pub(super) struct LocatorName<'l>(pub(super) &'l Locator);
 
-impl fmt::Display for Named<'_> {
+impl fmt::Display for LocatorName<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let locator = self.0;
         if locator.root {
@@ -362,7 +362,7 @@ impl fmt::Display for Named<'_> {
             _ => {}
         }
         if let Some(within) = &locator.within {
-            write!(f, " in {}", Named(within))?;
+            write!(f, " in {}", LocatorName(within))?;
         }
         Ok(())
     }

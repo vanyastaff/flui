@@ -29,12 +29,12 @@ struct Tailoring {
     /// Whether a line that ends at a soft hyphen of the text shows none.
     hides_soft_hyphens: bool,
     /// In the order of the text.
-    places: Box<[Tailored]>,
+    places: Box<[TailoredBreak]>,
 }
 
 /// A place in the text where a line may end though UAX #14 forbids it, or may not though it allows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Tailored {
+struct TailoredBreak {
     byte: u32,
     kind: Kind,
 }
@@ -53,7 +53,7 @@ enum Kind {
     Kept,
 }
 
-impl Tailored {
+impl TailoredBreak {
     fn new(byte: usize, kind: Kind) -> Option<Self> {
         let byte = u32::try_from(byte).ok()?;
         Some(Self { byte, kind })
@@ -66,7 +66,7 @@ impl Breaks {
         let mut tailored = Vec::new();
         if paragraph.hyphens == Hyphens::Auto {
             hyphenation::places(paragraph, text, |byte, kind| {
-                tailored.extend(Tailored::new(byte, kind));
+                tailored.extend(TailoredBreak::new(byte, kind));
             });
         }
         if !tailored.is_empty() {
@@ -81,7 +81,7 @@ impl Breaks {
         }
         let of_hyphens = tailored.len();
         kept_places(paragraph.word_break, text, |byte| {
-            tailored.extend(Tailored::new(byte, Kind::Kept));
+            tailored.extend(TailoredBreak::new(byte, Kind::Kept));
         });
         if (1..tailored.len()).contains(&of_hyphens) {
             // Two runs in order, which the sort merges.
@@ -97,7 +97,7 @@ impl Breaks {
         }))
     }
 
-    fn tailored(&self) -> &[Tailored] {
+    fn tailored(&self) -> &[TailoredBreak] {
         self.0.as_ref().map_or(&[], |tailoring| &tailoring.places)
     }
 
@@ -149,7 +149,7 @@ impl Breaks {
 
     /// What Parley is told where it analyses `handed`, the text as it is handed over: as long as the
     /// one this was made of, character for character. `None` where nothing is.
-    pub(super) fn told_of(&self, handed: &str) -> Option<Told> {
+    pub(super) fn told_of(&self, handed: &str) -> Option<BreakHints> {
         let mut tailored = self.tailored().iter().peekable();
         tailored.peek()?;
         let mut places = Vec::with_capacity(tailored.len());
@@ -168,7 +168,7 @@ impl Breaks {
             }
             pairs += u32::from(asked);
         }
-        Some(Told {
+        Some(BreakHints {
             places,
             pair: AtomicU32::new(0),
             next: AtomicU32::new(0),
@@ -189,7 +189,7 @@ impl Breaks {
 /// It asks about each pair of the text once and in order, but for the pairs a hard break is one of, so
 /// the pairs are counted. After the text it asks again about those beside an inline box, past every
 /// place here.
-pub(super) struct Told {
+pub(super) struct BreakHints {
     places: Vec<(u32, bool)>,
     /// How many pairs it has asked about. An atomic, since Parley's function is `Sync`; one thread asks.
     pair: AtomicU32,
@@ -197,7 +197,7 @@ pub(super) struct Told {
     next: AtomicU32,
 }
 
-impl Told {
+impl BreakHints {
     /// Whether a line may end between the pair Parley asks about now; `None` where UAX #14 says.
     pub(super) fn answer(&self) -> Option<bool> {
         let pair = self.pair.fetch_add(1, Ordering::Relaxed);

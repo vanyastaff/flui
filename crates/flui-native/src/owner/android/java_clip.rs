@@ -18,7 +18,7 @@ const CLIPS_CLASS: &str = "dev.flui.platform.FluiClips";
 
 /// What a counted read answered.
 #[derive(Debug)]
-pub(crate) enum Counted<T> {
+pub(crate) enum CountedRead<T> {
     /// What was asked for, within the limit.
     Whole(T),
     /// Nothing, and what the read counted: a length past the limit, less than
@@ -33,15 +33,15 @@ pub(crate) fn counted<T>(
     env: &mut Env<'_>,
     limit: u64,
     read: impl FnOnce(&mut Env<'_>, JValue<'_>, JValue<'_>) -> jni::errors::Result<Option<T>>,
-) -> jni::errors::Result<Counted<T>> {
+) -> jni::errors::Result<CountedRead<T>> {
     let count: JLongArray<'_> = env.new_long_array(1)?;
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
     if let Some(whole) = read(env, JValue::Long(limit), JValue::Object(&count))? {
-        return Ok(Counted::Whole(whole));
+        return Ok(CountedRead::Whole(whole));
     }
     let mut counted = [0_i64];
     count.get_region(env, 0, &mut counted)?;
-    Ok(Counted::Stopped(u64::try_from(counted[0]).ok()))
+    Ok(CountedRead::Stopped(u64::try_from(counted[0]).ok()))
 }
 
 /// The bytes of a `byte[]`; `None` for null.
@@ -163,7 +163,7 @@ impl JavaClip {
     /// # Errors
     ///
     /// Why the call failed.
-    pub(crate) fn text(&self, html: bool, limit: u64) -> Result<Counted<Vec<u8>>, String> {
+    pub(crate) fn text(&self, html: bool, limit: u64) -> Result<CountedRead<Vec<u8>>, String> {
         self.read(limit, |env, clip, limit, count| {
             let text = env
                 .call_method(
@@ -182,7 +182,7 @@ impl JavaClip {
     /// # Errors
     ///
     /// Why the call failed.
-    pub(crate) fn uris(&self, limit: u64) -> Result<Counted<Vec<String>>, String> {
+    pub(crate) fn uris(&self, limit: u64) -> Result<CountedRead<Vec<String>>, String> {
         self.read(limit, |env, clip, limit, count| {
             let uris = env
                 .call_method(
@@ -215,7 +215,7 @@ impl JavaClip {
     /// # Errors
     ///
     /// Why the call failed.
-    pub(crate) fn bytes(&self, mime: &str, limit: u64) -> Result<Counted<Vec<u8>>, String> {
+    pub(crate) fn bytes(&self, mime: &str, limit: u64) -> Result<CountedRead<Vec<u8>>, String> {
         self.read(limit, |env, clip, limit, count| {
             let mime = env.new_string(mime)?;
             let bytes = env
@@ -250,7 +250,7 @@ impl JavaClip {
             JValue<'_>,
             JValue<'_>,
         ) -> jni::errors::Result<Option<T>>,
-    ) -> Result<Counted<T>, String> {
+    ) -> Result<CountedRead<T>, String> {
         with_activity(&self.app, |env, _| {
             counted(env, limit, |env, limit, count| {
                 read(env, self.clip.as_ref(), limit, count)

@@ -227,7 +227,7 @@ fn a_field_glyph_outside_the_scissor_records_no_instance() {
 /// whole paragraph the scissor holds a pixel of, whatever the transform: the runs asked for reach
 /// every row the scissor shows, a letter many lines tall among them.
 ///
-/// Red-check: let `InkReach::add` keep the smaller reach, or `Shown::of` map the scissor by the
+/// Red-check: let `InkReach::add` keep the smaller reach, or `VisibleText::of` map the scissor by the
 /// transform instead of its inverse.
 ///
 /// ```diff

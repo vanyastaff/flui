@@ -797,7 +797,7 @@ impl UiRuntime {
         presentation.tell_time_line(FrameFact::SceneBegan);
         let produced = scene.apply(target);
         let outcome = match produced {
-            crate::presentation_scene::Produced::Applied { version, released } => {
+            crate::presentation_scene::PatchOutcome::Applied { version, released } => {
                 // The pipeline's probes, input regions, leader watches and
                 // follower hit-testing read the applied version.
                 presentation.pipeline().scene_applied(scene.owner());
@@ -814,7 +814,7 @@ impl UiRuntime {
                 presentation.scene.restock(released);
                 FramePaintOutcome::Painted(publication)
             }
-            crate::presentation_scene::Produced::Refused { released, retry } => {
+            crate::presentation_scene::PatchOutcome::Refused { released, retry } => {
                 drop(scene);
                 drop(released);
                 // A second refusal in a row is not cured by a rebuild: the frame

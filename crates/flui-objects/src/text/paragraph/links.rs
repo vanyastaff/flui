@@ -209,7 +209,7 @@ pub(super) struct SpanRun {
 
 /// What a span takes from the spans around it.
 #[derive(Clone, Copy, Default)]
-struct Inherited {
+struct InheritedSpan {
     link: Option<usize>,
     cursor: Option<CursorIcon>,
     language: Option<TextLanguage>,
@@ -262,14 +262,14 @@ impl SpanRuns {
         }
         let mut runs = Self::NONE;
         if interactive(text) {
-            runs.walk(text, Inherited::default(), &mut 0);
+            runs.walk(text, InheritedSpan::default(), &mut 0);
             runs.settle_languages();
         }
         runs
     }
 
-    fn walk(&mut self, span: &InlineSpan, above: Inherited, offset: &mut usize) {
-        let Inherited {
+    fn walk(&mut self, span: &InlineSpan, above: InheritedSpan, offset: &mut usize) {
+        let InheritedSpan {
             link,
             cursor,
             language,
@@ -310,7 +310,7 @@ impl SpanRuns {
             self.override_count - 1
         });
         *offset += text.len();
-        let here = Inherited {
+        let here = InheritedSpan {
             link,
             cursor,
             language: stated_language(span).or(language),
@@ -321,7 +321,13 @@ impl SpanRuns {
         }
     }
 
-    fn push(&mut self, range: Range<usize>, of: Inherited, overridden: Option<usize>, label: &str) {
+    fn push(
+        &mut self,
+        range: Range<usize>,
+        of: InheritedSpan,
+        overridden: Option<usize>,
+        label: &str,
+    ) {
         if range.is_empty() && label.is_empty() {
             return;
         }

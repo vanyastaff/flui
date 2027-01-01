@@ -39,7 +39,7 @@ use flui_protocol::session::WindowParams;
 use flui_protocol::tree::WindowId;
 
 use self::against::{Earlier, Keep};
-use self::report::{Frames, Report, Shown, SlowStep, ViewAt};
+use self::report::{Frames, Report, SlowStep, StepReport, ViewAt};
 use crate::build::platform::BuildUnit;
 use crate::commands::drive::trace::printable;
 use crate::commands::run::BuildOf;
@@ -120,23 +120,23 @@ fn quoted(word: &str) -> String {
 }
 
 /// What a span of frames came to.
-struct Measured {
+struct FrameSpanStats {
     report: PerfReport,
     /// What the longest of its frames spent the most time of its own on, where the app told it.
     longest: Option<CheckedWork>,
 }
 
 /// The app, as the check asks it about a window.
-trait Asked {
+trait CheckedApp {
     /// Opens a span of frames; whether the app did.
     fn start(&mut self, window: WindowId) -> bool;
     /// Closes the span, for what it measured; `None` where the app has none or does not answer.
-    fn stop(&mut self, window: WindowId) -> Option<Measured>;
+    fn stop(&mut self, window: WindowId) -> Option<FrameSpanStats>;
     /// The widget tree and the render tree of what the window shows; `None` where the app does not answer.
     fn trees(&mut self, window: WindowId) -> Option<[InspectReading; 2]>;
 }
 
-impl Asked for Driver {
+impl CheckedApp for Driver {
     fn start(&mut self, window: WindowId) -> bool {
         let mut start = PerfStartParams::new(window);
         start.worst = Some(FRAMES_KEPT);
@@ -145,7 +145,7 @@ impl Asked for Driver {
         self.call::<PerfStart>(start).is_ok()
     }
 
-    fn stop(&mut self, window: WindowId) -> Option<Measured> {
+    fn stop(&mut self, window: WindowId) -> Option<FrameSpanStats> {
         // The time line goes with its span, so it is read first.
         let told = self.call::<PerfExplain>(PerfExplainParams::new(window));
         let report = self.call::<PerfStop>(WindowParams::new(window)).ok()?;
@@ -158,7 +158,7 @@ impl Asked for Driver {
             let (name, place) = (most.name, most.created_at);
             Some(CheckedWork::new(most.kind, name, place, most.own_ms))
         });
-        Some(Measured { report, longest })
+        Some(FrameSpanStats { report, longest })
     }
 
     fn trees(&mut self, window: WindowId) -> Option<[InspectReading; 2]> {
@@ -210,7 +210,7 @@ struct Span {
 
 /// What the steps of a run came to.
 #[derive(Debug, Default)]
-struct Seen {
+struct StepFindings {
     span: Option<Span>,
     frames: Frames,
     slow: Vec<SlowStep>,
@@ -221,10 +221,10 @@ struct Seen {
     reading: Duration,
 }
 
-impl Seen {
+impl StepFindings {
     /// Reads the trees of what `window` shows, as long as the readings take a small part of the check: the
     /// app answers nothing else meanwhile, and the same screen comes again and again.
-    fn read(&mut self, window: WindowId, app: &mut impl Asked) {
+    fn read(&mut self, window: WindowId, app: &mut impl CheckedApp) {
         let asked = Instant::now();
         let since = *self.since.get_or_insert(asked);
         if self.reading * READING_TAKES_ONE_IN > asked.duration_since(since) {
@@ -238,7 +238,7 @@ impl Seen {
 
     /// Takes in what `app` says of `window` `after` a step. With none, it is measured afresh: as a run opens,
     /// and once the exploration has audited the screen, which costs the app time and frames of its own.
-    fn look(&mut self, window: WindowId, after: Option<After>, app: &mut impl Asked) {
+    fn look(&mut self, window: WindowId, after: Option<After>, app: &mut impl CheckedApp) {
         match after {
             // The app the last span was opened in is gone, or did what no step of the search asked for.
             None => {
@@ -275,8 +275,8 @@ impl Seen {
     }
 
     /// Takes in the frames and builds of `span`, closed after step `number`.
-    fn cost(&mut self, number: u32, span: Span, measured: Measured) {
-        let Measured {
+    fn cost(&mut self, number: u32, span: Span, measured: FrameSpanStats) {
+        let FrameSpanStats {
             report: cost,
             longest,
         } = measured;
@@ -339,9 +339,9 @@ struct Search<'a> {
 }
 
 /// What a [`Search`] came to.
-struct Checked {
+struct SearchOutcome {
     explored: Exploration,
-    shown: Shown,
+    shown: StepReport,
     lasted: Duration,
 }
 
@@ -352,9 +352,9 @@ impl Search<'_> {
         app: &BuiltApp,
         stop: &Interrupt,
         watch: impl FnMut(&Progress),
-    ) -> flui_driver::Result<Checked> {
+    ) -> flui_driver::Result<SearchOutcome> {
         let started = Instant::now();
-        let seen = RefCell::new(Seen::default());
+        let seen = RefCell::new(StepFindings::default());
         let launch = || {
             let fresh = app.launch().quiet().interruptible(stop);
             Driver::launch(self.args.iter().fold(fresh, Launch::arg))
@@ -380,9 +380,9 @@ impl Search<'_> {
         }
         let explored = explore.run()?;
         let seen = seen.into_inner();
-        Ok(Checked {
+        Ok(SearchOutcome {
             explored,
-            shown: Shown {
+            shown: StepReport {
                 frames: seen.frames,
                 slow: seen.slow,
                 views: seen.views.into_values().collect(),
@@ -568,8 +568,8 @@ mod tests {
     }
 
     /// `report` of an app that told no time line.
-    fn measured(report: PerfReport) -> Measured {
-        Measured {
+    fn measured(report: PerfReport) -> FrameSpanStats {
+        FrameSpanStats {
             report,
             longest: None,
         }
@@ -587,7 +587,7 @@ mod tests {
     /// views add up over the spans, cause by cause.
     #[test]
     fn a_span_is_charged_to_the_steps_taken_while_it_was_open() {
-        let mut seen = Seen::default();
+        let mut seen = StepFindings::default();
         seen.cost(1, open(&["tap a"]), measured(span(&[4.0])));
         assert!(seen.slow.is_empty(), "no frame ran late: {:?}", seen.slow);
 
@@ -652,7 +652,7 @@ mod tests {
         trees: Vec<WindowId>,
     }
 
-    impl Asked for Scripted {
+    impl CheckedApp for Scripted {
         fn start(&mut self, window: WindowId) -> bool {
             self.asked.push(format!("start {window}"));
             self.open.insert(window)
@@ -663,7 +663,7 @@ mod tests {
             Some([sixty_chains(), InspectReading::default()])
         }
 
-        fn stop(&mut self, window: WindowId) -> Option<Measured> {
+        fn stop(&mut self, window: WindowId) -> Option<FrameSpanStats> {
             self.asked.push(format!("stop {window}"));
             self.open.remove(&window).then(|| measured(span(&[30.0])))
         }
@@ -675,7 +675,7 @@ mod tests {
     fn the_trees_of_the_screens_are_read_in_a_small_part_of_the_time() {
         let window = WindowId::nth(1).expect("a window");
         let mut app = Scripted::default();
-        let mut seen = Seen::default();
+        let mut seen = StepFindings::default();
         seen.look(window, None, &mut app);
         assert_eq!(app.trees, [window]);
         seen.reading = Duration::ZERO;
@@ -707,7 +707,7 @@ mod tests {
     fn a_span_is_closed_on_its_own_window_once_the_app_was_waited_for() {
         let [one, two] = [1, 2].map(|n| WindowId::nth(n).expect("a window"));
         let mut app = Scripted::default();
-        let mut seen = Seen::default();
+        let mut seen = StepFindings::default();
         seen.look(one, None, &mut app);
         seen.look(one, Some(after(1, "tap a", false)), &mut app);
         assert_eq!(app.asked, [format!("start {one}")]);
@@ -739,7 +739,7 @@ mod tests {
     fn what_the_app_does_not_answer_is_counted() {
         let one = WindowId::nth(1).expect("a window");
         let mut app = Scripted::default();
-        let mut seen = Seen::default();
+        let mut seen = StepFindings::default();
         seen.look(one, None, &mut app);
         // The app lost the span.
         app.open.clear();

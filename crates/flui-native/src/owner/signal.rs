@@ -15,7 +15,7 @@
 /// requested from another thread), through [`OwnerSignal::owner_wake`].
 pub(crate) type WindowWake = Arc<dyn Fn() + Send + Sync>;
 
-use super::call_point::{Called, HandlerSlot, call, retire};
+use super::call_point::{CallOutcome, HandlerSlot, call, retire};
 use super::panic_boundary::contain_owner_callback;
 use crate::{
     HostWindow, MainWindowReceipt, OpenWindowError, OpenedWindow, PendingWindow, PlatformError,
@@ -925,7 +925,8 @@ impl OwnerTurn<'_> {
         // native loops during its `Drop` observe the turn and leave pending
         // work alone. The callback is the runtime's own owner work; its panic
         // is contained and logged here.
-        if let Called::Panicked(failure) = call(&LeasedTurn { signal, slot }, |callback| callback())
+        if let CallOutcome::Panicked(failure) =
+            call(&LeasedTurn { signal, slot }, |callback| callback())
         {
             failure.contain("the owner-turn callback");
         }

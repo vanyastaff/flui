@@ -463,8 +463,8 @@ fn packed_bytes_that_do_not_fit_refuse_the_file() {
 /// Red-check: a view that is packed elsewhere is not read where it stands
 /// ```diff
 /// src/scene3d/glb/buffers.rs
-/// -        let packed = Packed::read(view)?.filter(Packed::is_readable);
-/// +        let packed = Packed::read(view)?;
+/// -        let packed = PackedElements::read(view)?.filter(PackedElements::is_readable);
+/// +        let packed = PackedElements::read(view)?;
 /// ```
 ///
 /// Red-check: every buffer is the one in the file

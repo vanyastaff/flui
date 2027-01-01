@@ -77,7 +77,7 @@ pub(crate) enum CaptureCall<W> {
 
 /// What the system holds, as its last answer said, and for whom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Held<W> {
+enum CaptureHold<W> {
     /// No capture.
     Free,
     /// Capture granted to the request the owner made for `W`.
@@ -86,7 +86,7 @@ enum Held<W> {
     Unattributed,
 }
 
-impl<W: Copy> Held<W> {
+impl<W: Copy> CaptureHold<W> {
     fn holder(self) -> Option<W> {
         match self {
             Self::For(window) => Some(window),
@@ -119,7 +119,7 @@ pub(crate) struct CaptureStep<W> {
 #[derive(Debug, Clone)]
 pub(crate) struct CaptureOwner<W> {
     wanted: Option<W>,
-    held: Held<W>,
+    held: CaptureHold<W>,
     /// The answer the owner waits for; no call is made while it waits.
     pending: Option<Pending<W>>,
     /// Whether the Activity window has the focus, as `FluiView` last said;
@@ -131,7 +131,7 @@ impl<W> Default for CaptureOwner<W> {
     fn default() -> Self {
         Self {
             wanted: None,
-            held: Held::Free,
+            held: CaptureHold::Free,
             pending: None,
             focused: true,
         }
@@ -178,18 +178,18 @@ impl<W: Copy + Eq> CaptureOwner<W> {
             (true, Some(Pending::Call(CaptureCall::Request(window))))
                 if self.wanted == Some(window) =>
             {
-                Held::For(window)
+                CaptureHold::For(window)
             }
             (true, _) => match before {
-                Held::For(window) => Held::For(window),
-                Held::Free | Held::Unattributed => Held::Unattributed,
+                CaptureHold::For(window) => CaptureHold::For(window),
+                CaptureHold::Free | CaptureHold::Unattributed => CaptureHold::Unattributed,
             },
             (false, Some(Pending::Call(CaptureCall::Release) | Pending::SystemRelease)) => {
-                Held::Free
+                CaptureHold::Free
             }
             (false, _) => {
                 self.wanted = None;
-                Held::Free
+                CaptureHold::Free
             }
         };
         self.settle(before)
@@ -213,7 +213,7 @@ impl<W: Copy + Eq> CaptureOwner<W> {
         self.pending = None;
         if !focused {
             self.wanted = None;
-            if before != Held::Free {
+            if before != CaptureHold::Free {
                 self.pending = Some(Pending::SystemRelease);
             }
         }
@@ -232,14 +232,14 @@ impl<W: Copy + Eq> CaptureOwner<W> {
     /// The call that moves `held` toward `wanted`, unless the owner waits
     /// or the window is unfocused, and the publications from `before` to
     /// now.
-    fn settle(&mut self, before: Held<W>) -> CaptureStep<W> {
+    fn settle(&mut self, before: CaptureHold<W>) -> CaptureStep<W> {
         let call = if self.pending.is_some() || !self.focused {
             None
         } else {
             match (self.wanted, self.held) {
-                (Some(window), Held::Free) => Some(CaptureCall::Request(window)),
-                (Some(window), Held::For(holder)) if holder == window => None,
-                (None, Held::Free) => None,
+                (Some(window), CaptureHold::Free) => Some(CaptureCall::Request(window)),
+                (Some(window), CaptureHold::For(holder)) if holder == window => None,
+                (None, CaptureHold::Free) => None,
                 _ => Some(CaptureCall::Release),
             }
         };

@@ -23,7 +23,7 @@ use std::rc::Rc;
 use flui_view::LifecycleContext;
 use flui_view::prelude::*;
 
-struct Bound<T: 'static> {
+struct BoundSignal<T: 'static> {
     signal: Signal<T>,
     writer: WriterSource,
 }
@@ -32,7 +32,7 @@ struct Shared<T: 'static> {
     /// What `bind` seeds a signal with when no live signal holds the value:
     /// the first value, then the one the test last wrote.
     initial: RefCell<T>,
-    bound: RefCell<Option<Bound<T>>>,
+    bound: RefCell<Option<BoundSignal<T>>>,
 }
 
 /// A test-owned value held in a signal its reading view creates.
@@ -79,7 +79,7 @@ impl<T: Clone + 'static> SharedSignal<T> {
     #[must_use = "the state holds the signal it reads"]
     pub fn bind(&self, ctx: &dyn LifecycleContext) -> Signal<T> {
         let signal = ctx.signal(self.shared.initial.borrow().clone());
-        *self.shared.bound.borrow_mut() = Some(Bound {
+        *self.shared.bound.borrow_mut() = Some(BoundSignal {
             signal,
             writer: ctx.writer_source(),
         });
@@ -154,7 +154,7 @@ impl<T: Clone + 'static> SharedSignal<T> {
 
     /// Keep the seed of a later `bind` at the value the test last wrote: the
     /// earlier element is gone by the time a remount binds.
-    fn keep_seed(&self, bound: &Bound<T>) {
+    fn keep_seed(&self, bound: &BoundSignal<T>) {
         if let Ok(value) = bound.writer.write(|ctx| bound.signal.peek(ctx, T::clone)) {
             *self.shared.initial.borrow_mut() = value;
         }

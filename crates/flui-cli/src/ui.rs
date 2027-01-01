@@ -79,7 +79,7 @@ pub(crate) struct Policy {
     /// Quiet / normal / verbose.
     pub(crate) verbosity: Verbosity,
     /// Why prompts and hot-keys may not be used, whatever the mode.
-    pub(crate) unattended: Option<Unattended>,
+    pub(crate) unattended: Option<NoPromptReason>,
 }
 
 static POLICY: OnceLock<Policy> = OnceLock::new();
@@ -96,7 +96,7 @@ pub(crate) fn install(
     non_interactive: bool,
 ) {
     apply_color(color);
-    let unattended = unattended_environment().or(non_interactive.then_some(Unattended::Told));
+    let unattended = unattended_environment().or(non_interactive.then_some(NoPromptReason::Told));
     let _ = POLICY.set(Policy {
         mode,
         verbosity,
@@ -127,7 +127,7 @@ pub(crate) fn is_quiet() -> bool {
 
 /// Why no one is asked: the words an error says it in, after what is not done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Unattended {
+pub(crate) enum NoPromptReason {
     /// `CI` is set.
     Ci,
     /// The user said so.
@@ -138,7 +138,7 @@ pub(crate) enum Unattended {
     NoTerminal,
 }
 
-impl Display for Unattended {
+impl Display for NoPromptReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Ci => "under CI (the variable `CI` is set)",
@@ -159,13 +159,13 @@ pub(crate) fn is_interactive() -> bool {
 /// Prompting requires a terminal on stdin and stderr, no `CI` variable (any value,
 /// the convention every CI vendor follows), no `FLUI_NON_INTERACTIVE`, no
 /// `--non-interactive`, and human mode — a JSON consumer is a program.
-pub(crate) fn unattended() -> Option<Unattended> {
+pub(crate) fn unattended() -> Option<NoPromptReason> {
     let policy = policy();
-    let by_mode = (policy.mode == OutputMode::Json).then_some(Unattended::Json);
+    let by_mode = (policy.mode == OutputMode::Json).then_some(NoPromptReason::Json);
     policy.unattended.or(by_mode)
 }
 
-fn unattended_environment() -> Option<Unattended> {
+fn unattended_environment() -> Option<NoPromptReason> {
     unattended_by(
         |name| std::env::var_os(name).is_some(),
         || std::io::stdin().is_terminal() && std::io::stderr().is_terminal(),
@@ -175,13 +175,13 @@ fn unattended_environment() -> Option<Unattended> {
 fn unattended_by(
     is_set: impl Fn(&str) -> bool,
     is_terminal: impl FnOnce() -> bool,
-) -> Option<Unattended> {
+) -> Option<NoPromptReason> {
     if is_set("CI") {
-        Some(Unattended::Ci)
+        Some(NoPromptReason::Ci)
     } else if is_set("FLUI_NON_INTERACTIVE") {
-        Some(Unattended::Told)
+        Some(NoPromptReason::Told)
     } else {
-        (!is_terminal()).then_some(Unattended::NoTerminal)
+        (!is_terminal()).then_some(NoPromptReason::NoTerminal)
     }
 }
 
@@ -642,7 +642,7 @@ pub(crate) mod prompt {
 
 #[cfg(test)]
 mod tests {
-    use super::{Unattended, unattended_by, without_verbatim};
+    use super::{NoPromptReason, unattended_by, without_verbatim};
 
     #[test]
     fn a_canonical_path_of_windows_is_shown_as_one_writes_it() {
@@ -664,12 +664,15 @@ mod tests {
             unattended_by(|name| set.contains(&name), || is_terminal)
         };
         assert_eq!(by(&[], true), None);
-        assert_eq!(by(&[], false), Some(Unattended::NoTerminal));
-        assert_eq!(by(&["CI"], true), Some(Unattended::Ci));
+        assert_eq!(by(&[], false), Some(NoPromptReason::NoTerminal));
+        assert_eq!(by(&["CI"], true), Some(NoPromptReason::Ci));
         assert_eq!(
             by(&["CI", "FLUI_NON_INTERACTIVE"], false),
-            Some(Unattended::Ci)
+            Some(NoPromptReason::Ci)
         );
-        assert_eq!(by(&["FLUI_NON_INTERACTIVE"], true), Some(Unattended::Told));
+        assert_eq!(
+            by(&["FLUI_NON_INTERACTIVE"], true),
+            Some(NoPromptReason::Told)
+        );
     }
 }

@@ -15,7 +15,7 @@ use smallvec::SmallVec;
 
 use super::breaking::longest_line;
 use super::display::{FaceTraits, synthesis_of};
-use super::{ParagraphLayout, Unpainted};
+use super::{NoBrush, ParagraphLayout};
 use crate::parley_text::breaks::Breaks;
 use crate::parley_text::indent::{After, Indent, box_for};
 use crate::parley_text::stable_widths::is_wrapped;
@@ -69,7 +69,7 @@ impl Hyphen {
     /// The hyphen `line`, a line of the text `of`, ends with; `None` where it ends otherwise, or its face
     /// has no hyphen.
     pub(in crate::parley_text) fn ending(
-        line: &Line<'_, Unpainted>,
+        line: &Line<'_, NoBrush>,
         of: Hyphenated<'_>,
     ) -> Option<Self> {
         if line.break_reason() != BreakReason::Regular {
@@ -111,7 +111,7 @@ fn is_soft_hyphen(range: Range<usize>, text: &str) -> bool {
 
 /// The hyphen of the face `run` is in and how wide it is there: U+2010, or the hyphen-minus
 /// where the face has none.
-fn hyphen_of(run: &Run<'_, Unpainted>) -> Option<(u16, f32)> {
+fn hyphen_of(run: &Run<'_, NoBrush>) -> Option<(u16, f32)> {
     use skrifa::MetadataProvider;
     use skrifa::instance::{LocationRef, NormalizedCoord, Size};
 
@@ -143,7 +143,7 @@ fn hyphen_of(run: &Run<'_, Unpainted>) -> Option<(u16, f32)> {
 /// leaves the box ends at the place before. Lines `aligned` in a box stand in it with their
 /// hyphens. Answers whether a hyphen ends a line, or did before.
 pub(super) fn fit_hyphens(
-    layout: &mut Layout<Unpainted>,
+    layout: &mut Layout<NoBrush>,
     of: Hyphenated<'_>,
     width: f32,
     above: usize,
@@ -171,7 +171,7 @@ struct ClusterEnds {
     /// Whether a cluster moves the pen back, as one spaced closer than it is wide does.
     steps_back: bool,
     /// The ends the widths told wrong, each a byte of the text.
-    corrected: FxHashMap<Broken, usize>,
+    corrected: FxHashMap<LineStart, usize>,
 }
 
 /// The end of a cluster, in the order of the text.
@@ -190,7 +190,7 @@ struct ClusterEnd {
 /// What a line is broken from, which says where it ends: the byte it starts at, and the bits of
 /// the width it is broken in.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct Broken {
+struct LineStart {
     start: usize,
     most: u32,
 }
@@ -198,14 +198,14 @@ struct Broken {
 impl ClusterEnds {
     /// Those of the text `of`, whose `layout` is left with no line wrapped or stretched, so that its
     /// clusters are as wide as they are among the others.
-    fn of(layout: &mut Layout<Unpainted>, of: Hyphenated<'_>) -> Self {
+    fn of(layout: &mut Layout<NoBrush>, of: Hyphenated<'_>) -> Self {
         layout.set_alignment(Alignment::Start, AlignmentOptions::default());
         layout.break_all_lines(None);
         let mut places = of.breaks.places(of.text).peekable();
         let mut ends = Vec::with_capacity(of.text.len());
         let mut sum = 0.0;
         for line in layout.lines() {
-            let mut runs: SmallVec<[Run<'_, Unpainted>; 4]> = line.runs().collect();
+            let mut runs: SmallVec<[Run<'_, NoBrush>; 4]> = line.runs().collect();
             runs.sort_by_key(|run| run.text_range().start);
             for run in runs {
                 // The hyphen of a face is looked up once for the run.
@@ -245,7 +245,7 @@ impl ClusterEnds {
     /// [corrected](Self::corrected), where a line did not end where its width told.
     fn place(
         &mut self,
-        layout: &mut Layout<Unpainted>,
+        layout: &mut Layout<NoBrush>,
         width: f32,
         above: usize,
         aligned: Option<(Alignment, f32)>,
@@ -253,7 +253,7 @@ impl ClusterEnds {
         if let Some((alignment, _)) = aligned {
             layout.set_alignment(alignment, AlignmentOptions::default());
         }
-        let mut told: Vec<(Broken, usize)> = Vec::new();
+        let mut told: Vec<(LineStart, usize)> = Vec::new();
         let mut breaker = layout.break_lines();
         let (mut start, mut before) = (0, 0.0);
         for index in 0_usize.. {
@@ -266,7 +266,7 @@ impl ClusterEnds {
                 let Some(YieldData::LineBreak(line)) = breaker.break_next() else {
                     break None;
                 };
-                let broken = Broken {
+                let broken = LineStart {
                     start,
                     most: most.to_bits(),
                 };
@@ -325,7 +325,7 @@ impl ClusterEnds {
 
     /// The byte `line` ends at, `broken` with text `before` wide in front of it: the end its width
     /// comes nearest to, where no hard break says it.
-    fn end_of(&self, broken: Broken, before: f64, line: &LineBreakData) -> usize {
+    fn end_of(&self, broken: LineStart, before: f64, line: &LineBreakData) -> usize {
         if let Some(&end) = self.corrected.get(&broken) {
             return end;
         }
@@ -371,7 +371,7 @@ impl ClusterEnds {
 /// with nothing drawn at a soft hyphen. The layout of a text that shows one is left with no line
 /// wrapped.
 pub(in crate::parley_text) fn narrowest_with_hyphens(
-    layout: &mut Layout<Unpainted>,
+    layout: &mut Layout<NoBrush>,
     of: Hyphenated<'_>,
     indent: Indent,
     (narrowest, widest): (f32, f32),
@@ -414,7 +414,7 @@ impl ParagraphLayout {
     /// How wide what is seen of `line`, a line of the text `of`, is: the white space it ends with left
     /// out, and its hyphen included. Lines of `justified` text are as wide as they are stretched.
     pub(super) fn visible_line_width(
-        line: &Line<'_, Unpainted>,
+        line: &Line<'_, NoBrush>,
         of: Hyphenated<'_>,
         justified: bool,
     ) -> f32 {

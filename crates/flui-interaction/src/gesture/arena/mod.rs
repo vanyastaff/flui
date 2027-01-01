@@ -190,7 +190,7 @@ impl From<GestureDisposition> for Vote {
 /// A successor kept admitted after its hold won the contact, until the
 /// [`SequencedBranch`] hands the contact to it or the contact ends.
 #[derive(Clone)]
-struct Carried {
+struct AdmittedSuccessor {
     node: Weak<CompositionNode>,
     /// The resolved contest that carried it, as observers name it.
     contest: GestureContest,
@@ -203,7 +203,7 @@ struct Carried {
     lift: LiftRole,
 }
 
-impl Carried {
+impl AdmittedSuccessor {
     fn is_successor_of(&self, hold: &Rc<CompositionNode>) -> bool {
         self.node
             .upgrade()
@@ -667,7 +667,7 @@ impl GestureArenaEntry {
     }
 
     /// Whether `carried` is this entry's member, kept admitted from this entry's contest.
-    fn names(&self, carried: &Carried) -> bool {
+    fn names(&self, carried: &AdmittedSuccessor) -> bool {
         carried.contest == self.contest && Weak::ptr_eq(&carried.member, &self.member)
     }
 
@@ -1031,7 +1031,7 @@ pub struct GestureArena {
 struct ArenaShared {
     /// Successors their hold's win kept admitted, until hand-off or the end
     /// of their contact.
-    carried: RefCell<SmallVec<[Carried; 2]>>,
+    carried: RefCell<SmallVec<[AdmittedSuccessor; 2]>>,
     owner_closed: Cell<bool>,
     close_mode: CloseTombstone,
     /// Active exact-generation slots, visited in ascending pointer order.
@@ -1249,7 +1249,7 @@ impl GestureArena {
     /// `reason`.
     fn record_carried(
         &self,
-        carried: &Carried,
+        carried: &AdmittedSuccessor,
         disposition: GestureDisposition,
         reason: RejectionReason,
     ) {
@@ -1584,7 +1584,7 @@ impl GestureArena {
         self.shared
             .carried
             .borrow_mut()
-            .extend(carried.into_iter().map(|carried| Carried {
+            .extend(carried.into_iter().map(|carried| AdmittedSuccessor {
                 node: carried.node,
                 contest: slot.contest(),
                 member: carried.member,
@@ -1602,7 +1602,7 @@ impl GestureArena {
         if self.shared.owner_closed.get() {
             return false;
         }
-        let mut successors: SmallVec<[Carried; 2]> = SmallVec::new();
+        let mut successors: SmallVec<[AdmittedSuccessor; 2]> = SmallVec::new();
         self.shared.carried.borrow_mut().retain(|carried| {
             let mine = carried.contest.pointer() == pointer && carried.is_successor_of(node);
             if mine {
@@ -1610,7 +1610,7 @@ impl GestureArena {
             }
             !mine
         });
-        let Some(chosen) = Carried::chosen(successors.iter()).cloned() else {
+        let Some(chosen) = AdmittedSuccessor::chosen(successors.iter()).cloned() else {
             return false;
         };
         let mut verdicts = CarriedVerdicts::new();
@@ -1650,7 +1650,7 @@ impl GestureArena {
     fn vote_carried(
         &self,
         vote: Vote,
-        named: impl Fn(&Carried) -> bool,
+        named: impl Fn(&AdmittedSuccessor) -> bool,
     ) -> Option<CarriedVerdicts> {
         let mut carried = self.shared.carried.borrow_mut();
         let index = carried.iter().position(named)?;
@@ -1683,8 +1683,8 @@ impl GestureArena {
 
     /// Remove the carried successors `ended` selects: their contact reached
     /// its end.
-    fn take_carried(&self, ended: impl Fn(&Carried) -> bool) -> CarriedVerdicts {
-        let taken: SmallVec<[Carried; 2]> = {
+    fn take_carried(&self, ended: impl Fn(&AdmittedSuccessor) -> bool) -> CarriedVerdicts {
+        let taken: SmallVec<[AdmittedSuccessor; 2]> = {
             let mut carried = self.shared.carried.borrow_mut();
             let taken = carried.iter().filter(|c| ended(c)).cloned().collect();
             carried.retain(|c| !ended(c));

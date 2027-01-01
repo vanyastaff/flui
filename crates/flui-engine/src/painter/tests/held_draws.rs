@@ -497,8 +497,8 @@ fn a_draw_under_a_mask_keeps_its_scissor() {
 /// the box within and the row name the clip.
 /// ```diff
 /// src/record/command_ir/clip_slots.rs
-/// -            let by_draw = if is_told_by_draw && !matches!(cut, Cut::By(None)) {
-/// +            let by_draw = if false && is_told_by_draw && !matches!(cut, Cut::By(None)) {
+/// -            let by_draw = if is_told_by_draw && !matches!(cut, ClipSubset::By(None)) {
+/// +            let by_draw = if false && is_told_by_draw && !matches!(cut, ClipSubset::By(None)) {
 /// ```
 /// Measure them without their scissor, and the row still names the clip.
 /// ```diff
@@ -601,9 +601,9 @@ fn clip_any(painter: &mut FramePainter, random: &mut Numbers, area: Rect<f64>, t
 /// draws show past the corner of the other.
 /// ```diff
 /// src/record/clip_chain.rs
-/// -        (cut, None) => Cut::By(cut),
-/// -        (_, Some(_)) => Cut::BySeveral,
-/// +        (cut, _) => Cut::By(cut),
+/// -        (cut, None) => ClipSubset::By(cut),
+/// -        (_, Some(_)) => ClipSubset::BySeveral,
+/// +        (cut, _) => ClipSubset::By(cut),
 /// ```
 #[test]
 fn draws_under_nested_rounded_clips_look_as_through_a_mask() {
@@ -719,8 +719,8 @@ fn rounded_cards_in_a_rounded_dialog_take_no_mask() {
 /// Red-check: ask the shapes of the whole run alone, and it keeps its mask.
 /// ```diff
 /// src/record/command_ir/clip_slots.rs
-/// -            let by_draw = if is_told_by_draw && !matches!(cut, Cut::By(None)) {
-/// +            let by_draw = if false && is_told_by_draw && !matches!(cut, Cut::By(None)) {
+/// -            let by_draw = if is_told_by_draw && !matches!(cut, ClipSubset::By(None)) {
+/// +            let by_draw = if false && is_told_by_draw && !matches!(cut, ClipSubset::By(None)) {
 /// ```
 #[test]
 fn a_draw_names_the_one_of_two_shapes_that_cuts_it() {

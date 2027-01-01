@@ -17,13 +17,13 @@ struct SharedParagraph {
     paragraph: ParagraphLayout,
     /// What its lines were first painted as. Every layout of it that has not moved its lines
     /// paints that again, whatever it is drawn with, instead of collecting the glyphs once more.
-    painted: OnceLock<Painted>,
+    painted: OnceLock<PaintedParagraph>,
     /// What it holds beside its shaping.
     own: Charge,
     shaping: Arc<KeptShaping>,
 }
 
-struct Painted {
+struct PaintedParagraph {
     fills: GlyphFills,
     paragraph: Arc<ShapedParagraph>,
 }
@@ -178,7 +178,7 @@ impl LentParagraph {
         let paragraph = Arc::new(paint());
         if painted_gradient_bytes(fills.gradients()) <= self.0.shaping.painted_gradient_bytes() {
             // One another holder of the lines kept meanwhile stays.
-            let _ = self.0.painted.set(Painted {
+            let _ = self.0.painted.set(PaintedParagraph {
                 fills: fills.clone(),
                 paragraph: Arc::clone(&paragraph),
             });

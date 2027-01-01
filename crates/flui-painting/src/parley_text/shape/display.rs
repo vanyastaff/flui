@@ -7,7 +7,7 @@ use smallvec::SmallVec;
 
 use super::cutting::PAST_THE_BOX;
 use super::kept_line::{KeptLine, KeptRun};
-use super::{ParagraphLayout, SpanEnds, Unpainted};
+use super::{NoBrush, ParagraphLayout, SpanEnds};
 use crate::display_list::{FontBlob, FontFace, InkBox, InkReach, OwnFill, RunData};
 use crate::display_list::{
     INLINE_COORDS, INLINE_FACES, INLINE_GLYPHS, INLINE_RUNS, INLINE_SPANS, ShapedGlyph,
@@ -65,7 +65,7 @@ impl ParagraphLayout {
     /// its box puts it.
     fn kept_lines<'l>(
         &'l self,
-        layout: Option<&'l Layout<Unpainted>>,
+        layout: Option<&'l Layout<NoBrush>>,
     ) -> impl Iterator<Item = KeptLine<'l>> {
         let set = layout.into_iter().flat_map(Layout::lines).take(self.kept());
         set.map(KeptLine::Set)
@@ -179,7 +179,7 @@ impl ParagraphLayout {
         // Where a glyph is drawn whose cluster starts at a byte, and what in.
         let place = |byte: usize, across: f32| {
             let Some(ends) = &ends else {
-                return Some(Placed {
+                return Some(GlyphPlacement {
                     across,
                     fill: None,
                     hyphen: None,
@@ -188,7 +188,7 @@ impl ParagraphLayout {
             let span = ends.at(byte);
             casts
                 .is_none_or(|casts| span.is_some_and(casts))
-                .then(|| Placed {
+                .then(|| GlyphPlacement {
                     across,
                     fill: span.and_then(|span| fills.own(span)),
                     hyphen: None,
@@ -271,7 +271,7 @@ impl ParagraphLayout {
 
 /// Where a glyph is drawn, and what in.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Placed {
+pub(super) struct GlyphPlacement {
     /// How far it is moved from where its line has it.
     pub(super) across: f32,
     /// Its span's fill; `None` for the paragraph's.
@@ -289,7 +289,7 @@ pub(super) enum ShownHyphen {
     Past { glyph: u16, x: f32 },
 }
 
-impl Placed {
+impl GlyphPlacement {
     /// What is drawn for `glyph` of a run on `baseline`, each with how far it is moved across.
     pub(super) fn shown(self, glyph: Glyph, baseline: f32) -> impl Iterator<Item = (Glyph, f32)> {
         let (id, past) = match self.hyphen {
@@ -311,7 +311,7 @@ impl Placed {
 
 /// What becomes of each glyph of a line, in the order its runs come in; `None` for a hidden one. Off
 /// the heap for as many as a label has.
-pub(super) type PlacedGlyphs = SmallVec<[Option<Placed>; 64]>;
+pub(super) type PlacedGlyphs = SmallVec<[Option<GlyphPlacement>; 64]>;
 
 impl Shaping {
     /// How far any glyph of the shaping inks from its pen across, or from the end of its cluster where
@@ -382,14 +382,19 @@ impl Painting {
 
     /// [`add`](Self::add) of the glyphs `placed` says are drawn, each where and with the fill it
     /// says: a run for each stretch of one. Answers how many of `placed` are the run's.
-    fn add_some(&mut self, glyph_run: &KeptRun<'_>, down: f32, placed: &[Option<Placed>]) -> usize {
+    fn add_some(
+        &mut self,
+        glyph_run: &KeptRun<'_>,
+        down: f32,
+        placed: &[Option<GlyphPlacement>],
+    ) -> usize {
         let count = glyph_run.glyph_count();
         let mut glyphs = glyph_run
             .positioned_glyphs()
             .zip(placed)
             .filter_map(|(glyph, placed)| Some((glyph, (*placed)?)))
             .peekable();
-        while let Some(&(_, Placed { fill, .. })) = glyphs.peek() {
+        while let Some(&(_, GlyphPlacement { fill, .. })) = glyphs.peek() {
             let stretch = std::iter::from_fn(|| glyphs.next_if(|(_, placed)| placed.fill == fill))
                 .flat_map(|(glyph, placed)| placed.shown(glyph, glyph_run.baseline()));
             self.collect(glyph_run, down, fill, stretch);

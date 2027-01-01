@@ -71,11 +71,11 @@ use flui_rendering::{
 
 use self::reveal::{RevealMap, RevealedRows, RowPlace};
 use super::announced_set::AnnouncedSet;
-use super::answer_settlement::{AnswerSettlement, Settled};
+use super::answer_settlement::{AnswerSettlement, BandSettlement};
 use super::item_extent::{ExtentAnswers, ItemExtentDimensions};
 use super::key_slots::KeySlots;
 use super::pinned::{PinnedChildren, PinnedPlace};
-use super::placement::Placed;
+use super::placement::PlacedChild;
 use super::virtualized_band::{
     AuthoredExtents, BandExtents, BandRows, WalkedBand, band_geometry,
     constraints_to_scroll_window, walk_virtualizer_band,
@@ -202,7 +202,7 @@ pub struct RenderTreeSliver {
     /// The rows the last layout shows, and the pinned residents it announces.
     shown: SliverParts,
     warned_unbounded: Option<usize>,
-    placed: Vec<Placed>,
+    placed: Vec<PlacedChild>,
     pinned: PinnedChildren<usize>,
     /// The items the last layout keeps built, and the absent ones it wants.
     demand: LazyDemand<usize>,
@@ -530,7 +530,7 @@ impl RenderTreeSliver {
             },
             constraints.scroll_offset,
         );
-        if let Settled::Alone(correction) = settled {
+        if let BandSettlement::Alone(correction) = settled {
             self.laid_reveals = fractions;
             return Ok((SliverGeometry::scroll_offset_correction(correction), pass));
         }

@@ -9,7 +9,7 @@ use flui::view::background::{Background, BackgroundCapability};
 use flui::view::{SignalError, SignalWriteExt, WriterSource};
 use flui_driver::protocol::tree::{ElementId, ElementRef};
 
-use crate::look::{Chosen, Look, SceneNow, Way};
+use crate::look::{ChosenItem, Look, SceneNow, Way};
 use crate::recording::{Moment, Place, Recording, Side, Step};
 use crate::tree::{Pick, TreeKind};
 
@@ -251,8 +251,8 @@ impl Deck {
     }
 }
 
-fn pick(element: ElementRef) -> Chosen {
-    Chosen::Node(Pick::recorded(element))
+fn pick(element: ElementRef) -> ChosenItem {
+    ChosenItem::Node(Pick::recorded(element))
 }
 
 /// The number of the element that `chosen` is, if it is one.

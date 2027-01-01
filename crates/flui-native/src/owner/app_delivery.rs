@@ -42,7 +42,7 @@ use flui_platform::{
 };
 use static_assertions::assert_not_impl_any;
 
-use super::call_point::{Called, Failure, HandlerSlot, call, retire};
+use super::call_point::{CallOutcome, Failure, HandlerSlot, call, retire};
 use super::{OwnerHooks, OwnerPlatform};
 use crate::RefusedLinks;
 use crate::error::BootstrapError;
@@ -62,16 +62,16 @@ const MAX_PENDING_OPENED: usize = 16;
 /// a Rust frame waits ([`Self::or_resume`]), contained and logged where the
 /// operating system called (`or_contain`).
 #[must_use = "a report's panic after the answer is a failure: resume or contain it"]
-pub(crate) struct Asked<R> {
-    answer: Called<R>,
+pub(crate) struct QuestionOutcome<R> {
+    answer: CallOutcome<R>,
     after: Option<Failure>,
 }
 
-impl<R> Asked<R> {
+impl<R> QuestionOutcome<R> {
     /// An answer no handler gave and no report followed.
     fn answered(answer: R) -> Self {
         Self {
-            answer: Called::Returned(answer),
+            answer: CallOutcome::Returned(answer),
             after: None,
         }
     }
@@ -154,7 +154,7 @@ impl Report {
 
 /// What a run binds on the owner thread.
 #[derive(Clone)]
-struct Owned {
+struct OwnerBindings {
     handler: Rc<dyn AppHandler>,
     platform: RcWeak<dyn Platform>,
     hooks: RcWeak<dyn OwnerHooks>,
@@ -162,7 +162,7 @@ struct Owned {
 
 #[derive(Default)]
 struct State {
-    binding: Option<Owned>,
+    binding: Option<OwnerBindings>,
     /// Accepted, in order, and not yet heard.
     pending: VecDeque<Report>,
     /// A method runs on the owner thread (`ready`, or a report being
@@ -212,7 +212,7 @@ assert_not_impl_any!(AppDelivery: Send, Sync);
 
 /// Only the hosts whose run returns to a Rust frame ask the exit policy, so
 /// only they park: UIKit, the web page and the Android Activity never ask it,
-/// and a question's panic there takes its own path at once (`Asked`).
+/// and a question's panic there takes its own path at once (`QuestionOutcome`).
 /// A run abandoned before its end (a bootstrap that failed) logs it here.
 impl Drop for AppDelivery {
     fn drop(&mut self) {
@@ -316,7 +316,7 @@ impl AppDelivery {
             state.delivering = true;
             state.awaiting_ready = true;
             state.policy_failed = false;
-            state.binding.replace(Owned {
+            state.binding.replace(OwnerBindings {
                 handler,
                 platform: Rc::downgrade(platform),
                 hooks: Rc::downgrade(hooks),
@@ -382,9 +382,9 @@ impl AppDelivery {
                 .push_front(Report::Opened(left));
         }
         match called {
-            Called::Returned(result) => result?,
-            Called::Panicked(failure) => failure.resume(),
-            Called::Vacant => {
+            CallOutcome::Returned(result) => result?,
+            CallOutcome::Panicked(failure) => failure.resume(),
+            CallOutcome::Vacant => {
                 return Err(
                     "the run has no application handler on this thread to bootstrap".into(),
                 );
@@ -396,12 +396,12 @@ impl AppDelivery {
     }
 
     /// The platform quits ([`AppHandler::quit_requested`]); once per run.
-    pub(crate) fn quit_requested(&self) -> Called<()> {
+    pub(crate) fn quit_requested(&self) -> CallOutcome<()> {
         self.report(Report::Quit)
     }
 
     /// The user reopened the application ([`AppHandler::reopen`]).
-    pub(crate) fn reopen(&self) -> Called<()> {
+    pub(crate) fn reopen(&self) -> CallOutcome<()> {
         #[cfg(all(debug_assertions, feature = "native-capture"))]
         self.journal
             .record(crate::journal::capture::CapturedCall::Reopen);
@@ -410,16 +410,16 @@ impl AppDelivery {
 
     /// The operating system opened URLs or files ([`AppHandler::opened`]).
     /// An empty one reports nothing.
-    pub(crate) fn opened(&self, opened: OpenedItems) -> Called<()> {
+    pub(crate) fn opened(&self, opened: OpenedItems) -> CallOutcome<()> {
         if opened.is_empty() {
-            return Called::Vacant;
+            return CallOutcome::Vacant;
         }
         self.report(Report::Opened(opened))
     }
 
     /// A system notice ([`AppHandler::host_notice`]). The lifecycle feature's
     /// notice channel marks what a wake makes stale before it reports one.
-    pub(crate) fn host_notice(&self, notice: SystemNotice) -> Called<()> {
+    pub(crate) fn host_notice(&self, notice: SystemNotice) -> CallOutcome<()> {
         #[cfg(all(debug_assertions, feature = "native-capture"))]
         self.journal
             .record(crate::journal::capture::CapturedCall::Notice(notice));
@@ -428,7 +428,7 @@ impl AppDelivery {
 
     /// Ask the handler about a phase of the session ending
     /// ([`AppHandler::session_end`]); vacant with no handler to ask.
-    pub(crate) fn session_end(&self, phase: SessionEndPhase) -> Asked<SessionEndAnswer> {
+    pub(crate) fn session_end(&self, phase: SessionEndPhase) -> QuestionOutcome<SessionEndAnswer> {
         #[cfg(all(debug_assertions, feature = "native-capture"))]
         self.journal
             .record(crate::journal::capture::CapturedCall::SessionEnd(phase));
@@ -442,16 +442,16 @@ impl AppDelivery {
     /// their handlers. The panic is contained and logged here, so the answer
     /// stands on a host whose caller is a native callback and on one whose
     /// caller is a test alike.
-    pub(crate) fn quit_asked(&self) -> Asked<QuitAnswer> {
-        let Asked { answer, after } = self.question(<dyn AppHandler>::quit_asked);
+    pub(crate) fn quit_asked(&self) -> QuestionOutcome<QuitAnswer> {
+        let QuestionOutcome { answer, after } = self.question(<dyn AppHandler>::quit_asked);
         let answer = match answer {
-            Called::Panicked(failure) => {
+            CallOutcome::Panicked(failure) => {
                 failure.contain("the application's quit question");
-                Called::Returned(QuitAnswer::KeepRunning)
+                CallOutcome::Returned(QuitAnswer::KeepRunning)
             }
             answer => answer,
         };
-        Asked { answer, after }
+        QuestionOutcome { answer, after }
     }
 
     /// Ask the handler whether the loop may end ([`AppHandler::exit_policy`]).
@@ -466,21 +466,21 @@ impl AppDelivery {
     /// so one that panics on every call neither spins nor floods. Only the
     /// hosts whose run returns to a Rust frame ask it (Win32, AppKit, X11,
     /// Wayland, headless). A report delivered after the answer that panics
-    /// takes a report's own path ([`Asked`]).
-    pub(crate) fn exit_policy(&self) -> Asked<ExitAnswer> {
+    /// takes a report's own path ([`QuestionOutcome`]).
+    pub(crate) fn exit_policy(&self) -> QuestionOutcome<ExitAnswer> {
         if self.state.borrow().policy_failed {
-            return Asked::answered(ExitAnswer::HostDecides);
+            return QuestionOutcome::answered(ExitAnswer::HostDecides);
         }
-        let Asked { answer, after } = self.question(<dyn AppHandler>::exit_policy);
+        let QuestionOutcome { answer, after } = self.question(<dyn AppHandler>::exit_policy);
         let answer = match answer {
-            Called::Panicked(failure) => {
+            CallOutcome::Panicked(failure) => {
                 self.state.borrow_mut().policy_failed = true;
                 self.park(failure);
-                Called::Returned(ExitAnswer::HostDecides)
+                CallOutcome::Returned(ExitAnswer::HostDecides)
             }
             answer => answer,
         };
-        Asked { answer, after }
+        QuestionOutcome { answer, after }
     }
 
     /// End a run whose loop ran under `failure`: the exit policy's parked
@@ -526,7 +526,7 @@ impl AppDelivery {
         not(any(native_loop, test)),
         expect(dead_code, reason = "the headless host has no idle wait")
     )]
-    pub(crate) fn wake_deadline(&self) -> Asked<Option<web_time::Instant>> {
+    pub(crate) fn wake_deadline(&self) -> QuestionOutcome<Option<web_time::Instant>> {
         self.question(<dyn AppHandler>::wake_deadline)
     }
 
@@ -539,7 +539,7 @@ impl AppDelivery {
             reason = "only a native loop and the headless host's test controls ask it"
         )
     )]
-    pub(crate) fn turn_deadline(&self) -> Asked<Option<web_time::Instant>> {
+    pub(crate) fn turn_deadline(&self) -> QuestionOutcome<Option<web_time::Instant>> {
         self.question(<dyn AppHandler>::turn_deadline)
     }
 
@@ -556,11 +556,11 @@ impl AppDelivery {
     /// hear it; nothing when a delivery already runs there, which reaches it
     /// in order.
     #[cfg(test)]
-    pub(crate) fn deliver_queued(&self) -> Called<()> {
+    pub(crate) fn deliver_queued(&self) -> CallOutcome<()> {
         {
             let mut state = self.state.borrow_mut();
             if !state.has_binding() || state.delivering || state.pending.is_empty() {
-                return Called::Vacant;
+                return CallOutcome::Vacant;
             }
             state.delivering = true;
         }
@@ -568,7 +568,7 @@ impl AppDelivery {
     }
 
     /// Accept `report` and deliver it unless it has to wait.
-    fn report(&self, report: Report) -> Called<()> {
+    fn report(&self, report: Report) -> CallOutcome<()> {
         match self.admit(report) {
             Ok(next) => self.proceed(next),
             Err(Some(dropped)) => {
@@ -578,9 +578,9 @@ impl AppDelivery {
                     "the operating system opened more while the application could not hear it \
                      than it keeps waiting; the newest is dropped"
                 );
-                Called::Vacant
+                CallOutcome::Vacant
             }
-            Err(None) => Called::Vacant,
+            Err(None) => CallOutcome::Vacant,
         }
     }
 
@@ -604,10 +604,10 @@ impl AppDelivery {
         &self,
         opened: OpenedItems,
         admitted: impl FnOnce(),
-    ) -> Result<Called<()>, OpenedItems> {
+    ) -> Result<CallOutcome<()>, OpenedItems> {
         if opened.is_empty() {
             admitted();
-            return Ok(Called::Vacant);
+            return Ok(CallOutcome::Vacant);
         }
         match self.admit(Report::Opened(opened)) {
             Ok(next) => {
@@ -636,12 +636,12 @@ impl AppDelivery {
             return Some(RefusedLinks::default());
         }
         match self.ask(|handler, owner| handler.refused_links(owner, opened)) {
-            Called::Returned(refused) => refused,
-            Called::Panicked(failure) => {
+            CallOutcome::Returned(refused) => refused,
+            CallOutcome::Panicked(failure) => {
                 failure.contain("the application's answer to a launch's links");
                 None
             }
-            Called::Vacant => Some(RefusedLinks::default()),
+            CallOutcome::Vacant => Some(RefusedLinks::default()),
         }
     }
 
@@ -676,16 +676,16 @@ impl AppDelivery {
     }
 
     /// Do what [`Self::admit`] said follows, with the borrow released.
-    fn proceed(&self, next: Next) -> Called<()> {
+    fn proceed(&self, next: Next) -> CallOutcome<()> {
         match next {
             Next::Drain => self.drain(),
-            Next::Wait => Called::Vacant,
+            Next::Wait => CallOutcome::Vacant,
         }
     }
 
     /// Deliver the queue in order, with `delivering` set by the caller, until
     /// it is empty; the walk ends under the borrow that finds it so.
-    fn drain(&self) -> Called<()> {
+    fn drain(&self) -> CallOutcome<()> {
         let walk = Walk(self);
         let mut first: Option<Failure> = None;
         let mut heard = false;
@@ -702,12 +702,12 @@ impl AppDelivery {
             let Some(report) = next else { break };
             let kind = report.kind();
             match self.ask(|handler, owner| report.deliver(handler, owner)) {
-                Called::Returned(()) => heard = true,
-                Called::Panicked(failure) => match first {
+                CallOutcome::Returned(()) => heard = true,
+                CallOutcome::Panicked(failure) => match first {
                     None => first = Some(failure),
                     Some(_) => failure.contain("the application handler"),
                 },
-                Called::Vacant => tracing::debug!(
+                CallOutcome::Vacant => tracing::debug!(
                     kind,
                     "a report has no handler to hear it: the platform is gone"
                 ),
@@ -718,9 +718,9 @@ impl AppDelivery {
             self.release();
         }
         match first {
-            Some(failure) => Called::Panicked(failure),
-            None if heard => Called::Returned(()),
-            None => Called::Vacant,
+            Some(failure) => CallOutcome::Panicked(failure),
+            None if heard => CallOutcome::Returned(()),
+            None => CallOutcome::Vacant,
         }
     }
 
@@ -728,10 +728,13 @@ impl AppDelivery {
     /// waits for the answer, as one raised inside any method does, and is
     /// delivered right after it. The answer is kept beside the panic of a
     /// report delivered after it, which takes the path that report's panic
-    /// takes when it is delivered alone ([`Asked`]): the same whether or not
+    /// takes when it is delivered alone ([`QuestionOutcome`]): the same whether or not
     /// the question had an answer. When the question itself panicked, that
     /// panic is the outcome and the report's is contained, the first kept.
-    fn question<R>(&self, body: impl FnOnce(&dyn AppHandler, &OwnerPlatform) -> R) -> Asked<R> {
+    fn question<R>(
+        &self,
+        body: impl FnOnce(&dyn AppHandler, &OwnerPlatform) -> R,
+    ) -> QuestionOutcome<R> {
         let begun = {
             let mut state = self.state.borrow_mut();
             let begun = state.has_binding() && !state.delivering;
@@ -743,7 +746,7 @@ impl AppDelivery {
         if !begun {
             // Nested in a method that delivers what this one raises after it,
             // or before a handler is bound.
-            return Asked {
+            return QuestionOutcome {
                 answer: self.ask(body),
                 after: None,
             };
@@ -752,18 +755,18 @@ impl AppDelivery {
         let answer = self.ask(body);
         walk.disarm();
         match (answer, self.drain()) {
-            (answer @ Called::Panicked(_), Called::Panicked(later)) => {
+            (answer @ CallOutcome::Panicked(_), CallOutcome::Panicked(later)) => {
                 later.contain("the application handler");
-                Asked {
+                QuestionOutcome {
                     answer,
                     after: None,
                 }
             }
-            (answer, Called::Panicked(later)) => Asked {
+            (answer, CallOutcome::Panicked(later)) => QuestionOutcome {
                 answer,
                 after: Some(later),
             },
-            (answer, _) => Asked {
+            (answer, _) => QuestionOutcome {
                 answer,
                 after: None,
             },
@@ -773,9 +776,9 @@ impl AppDelivery {
     /// Call `body` on a clone of the bound handler with the run's owner
     /// capability; vacant before the run binds a handler, after it released
     /// it, and once the platform is gone.
-    fn ask<R>(&self, body: impl FnOnce(&dyn AppHandler, &OwnerPlatform) -> R) -> Called<R> {
+    fn ask<R>(&self, body: impl FnOnce(&dyn AppHandler, &OwnerPlatform) -> R) -> CallOutcome<R> {
         let Some(owner) = self.owner() else {
-            return Called::Vacant;
+            return CallOutcome::Vacant;
         };
         let called = call(&Resident(self), |handler| body(&**handler, &owner));
         // The capability may hold the last of the platform: its teardown runs
@@ -786,7 +789,7 @@ impl AppDelivery {
 
     /// The run's owner capability, minted for one call on the owner thread.
     fn owner(&self) -> Option<OwnerPlatform> {
-        let Owned {
+        let OwnerBindings {
             handler,
             platform,
             hooks,

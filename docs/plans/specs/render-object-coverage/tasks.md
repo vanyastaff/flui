@@ -176,8 +176,8 @@ joining the field's group in RC15). Whoever lands second rebases.
   - The order of a down's arm (ADR-0424 §3): `admit`, the hold, the route's dispatch, the
     hold latch, the regions' `Down`, and no close of the arena for a contact that ended in
     between; a `Cancel` caused by a `Down` callback is told after that callback returns.
-  - The ends: `PointerSequences`'s three removers are `#[must_use]` and answer a `Removed`,
-    reached through `Removed::end`; one row per row of ADR-0424 §3's table, the route
+  - The ends: `PointerSequences`'s three removers are `#[must_use]` and answer a `RemovedRoute`,
+    reached through `RemovedRoute::end`; one row per row of ADR-0424 §3's table, the route
     replaced at admission and the end during a down's delivery among them. A close tells
     regions in one step of `retire_closed`, after the arena's drain and in its mode, and a
     terminal in flight when a close is asked for is told there. The rustdoc of
@@ -542,8 +542,8 @@ Built, by ADR-0424 section:
   `enclosing_marks` in `renderer_binding.rs` and `embedded_surfaces.rs`); `TapContact`
   (`binding/tap_contact.rs`) is built from it and shared from `CachedPointerRoute`; the arm of a
   down (`binding/down_arm.rs`) runs admit, the hold, the route's dispatch, the hold latch and the
-  regions' `Down`; `PointerSequences`'s removers answer a `#[must_use]` `Removed` reached through
-  `Removed::end`, and a close tells regions in one step of `retire_closed`, after the arena's
+  regions' `Down`; `PointerSequences`'s removers answer a `#[must_use]` `RemovedRoute` reached through
+  `RemovedRoute::end`, and a close tells regions in one step of `retire_closed`, after the arena's
   drain and in its mode. Liveness asks each member's `is_live`, which reads
   `PipelineOwner::shows` and `PipelineOwner::painted_before`, the two predicates decision 21
   grants; nothing else in `flui-rendering` changed. The rustdoc of

@@ -48,13 +48,13 @@ type Placed = (i32, i32, i32, i32);
 /// looks. The user data of each of them, so it is `Send + Sync`.
 #[derive(Default)]
 pub(crate) struct PopupRecord {
-    told: CrossThreadMutex<Told>,
+    told: CrossThreadMutex<ConfigureFacts>,
     /// The surface was taken back: its handles answer no more.
     gone: AtomicBool,
 }
 
 #[derive(Default)]
-struct Told {
+struct ConfigureFacts {
     /// The popup's rectangle, waiting for its `xdg_surface.configure`.
     placed: Option<Placed>,
     /// The request the next configure answers.
@@ -81,7 +81,7 @@ struct Configure {
 pub(super) struct Popups {
     asked: RefCell<ShownPopups>,
     /// In the order they opened.
-    shown: RefCell<Vec<Shown>>,
+    shown: RefCell<Vec<ShownPopup>>,
 }
 
 impl Popups {
@@ -91,12 +91,12 @@ impl Popups {
         let mut on_top = shown.iter().rev();
         on_top
             .find(|shown| shown.show.parent == Some(id))
-            .map(Shown::id)
+            .map(ShownPopup::id)
     }
 }
 
 /// One popup the compositor has.
-struct Shown {
+struct ShownPopup {
     record: Arc<PopupRecord>,
     surface: Arc<SurfaceHandle>,
     xdg_surface: XdgSurface,
@@ -119,7 +119,7 @@ struct Shown {
     told: Option<WindowMetrics>,
 }
 
-impl Shown {
+impl ShownPopup {
     fn id(&self) -> PopupId {
         self.show.id
     }
@@ -421,7 +421,11 @@ impl WaylandWindow {
                 let asked = self.popups.asked.borrow();
                 let shown = self.popups.shown.borrow();
                 let wanted = |id| asked.as_slice().iter().any(|show| show.id == id);
-                shown.iter().rev().map(Shown::id).find(|id| !wanted(*id))
+                shown
+                    .iter()
+                    .rev()
+                    .map(ShownPopup::id)
+                    .find(|id| !wanted(*id))
             };
             let Some(popup) = unasked else {
                 return;
@@ -440,7 +444,7 @@ impl WaylandWindow {
             self.popups.asked.borrow_mut().leave();
         }
         loop {
-            let Some(popup) = self.popups.shown.borrow().last().map(Shown::id) else {
+            let Some(popup) = self.popups.shown.borrow().last().map(ShownPopup::id) else {
                 return;
             };
             self.take_popup(popup, failure);
@@ -511,7 +515,7 @@ impl WaylandWindow {
 
     /// The window geometry of what `show` stands on: the window, or a popup of those `held` that
     /// the compositor shows.
-    fn parent_geometry(&self, show: &PopupShow, held: &[Shown]) -> Option<client_frame::Rect> {
+    fn parent_geometry(&self, show: &PopupShow, held: &[ShownPopup]) -> Option<client_frame::Rect> {
         let Some(parent) = show.parent else {
             return Some(self.window_geometry());
         };
@@ -535,8 +539,8 @@ impl WaylandWindow {
         &self,
         show: &PopupShow,
         geometry: client_frame::Rect,
-        held: &[Shown],
-    ) -> Option<Shown> {
+        held: &[ShownPopup],
+    ) -> Option<ShownPopup> {
         let roles = self.roles.borrow();
         let parent = match show.parent {
             Some(parent) => &held.iter().find(|shown| shown.id() == parent)?.xdg_surface,
@@ -567,7 +571,7 @@ impl WaylandWindow {
             corner: (f64::from(SHADOW), f64::from(SHADOW)),
             grabs: named.is_some(),
         });
-        Some(Shown {
+        Some(ShownPopup {
             record,
             surface: Arc::new(SurfaceHandle(surface)),
             xdg_surface,

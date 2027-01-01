@@ -10,9 +10,9 @@ use flui_protocol::locator::Locator;
 use flui_protocol::method::AuditScreen;
 use flui_protocol::tree::ElementId;
 
-use super::run::Run;
-use super::screen::{Place, Screen, Shown};
-use super::step::{Named, Step, text_scale_after};
+use super::run::RunningApp;
+use super::screen::{Place, Screen, WindowView};
+use super::step::{LocatorName, Step, text_scale_after};
 use crate::error::Result;
 
 /// Something wrong with a screen that nothing failed on: what one rule says of the elements it finds,
@@ -46,7 +46,7 @@ impl Defect {
     /// The element of the first finding, in words, such as `button "Save"`.
     #[must_use]
     pub fn named(&self) -> Option<String> {
-        Some(Named(self.element.as_ref()?).to_string())
+        Some(LocatorName(self.element.as_ref()?).to_string())
     }
 }
 
@@ -165,8 +165,8 @@ impl Defects {
     pub(super) fn look(
         &mut self,
         rules: &[AuditRule],
-        run: &mut Run<'_, '_>,
-        here: &Shown,
+        run: &mut RunningApp<'_, '_>,
+        here: &WindowView,
         path: &[Step],
         sought: Option<usize>,
     ) -> Result<bool> {
@@ -244,7 +244,7 @@ impl Defects {
     }
 
     /// Whether a screen like `here` was not laid out with larger text yet: from now on it was.
-    pub(super) fn is_new_at_larger_text(&mut self, here: &Shown) -> bool {
+    pub(super) fn is_new_at_larger_text(&mut self, here: &WindowView) -> bool {
         self.laid_out_larger.insert(here.screen)
     }
 

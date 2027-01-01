@@ -94,7 +94,7 @@ pub enum FragmentOp {
     /// What was drawn since the operation before, a run or nothing, does not move with the
     /// node: its painter set the canvas transform outright, read where the canvas is or what
     /// is on it, or started a recording of its own, outside a bounded drawing
-    /// (`Recorded::moves_with_start`), so no reach is kept for it (ADR-0490 §1).
+    /// (`RecordedFragment::moves_with_start`), so no reach is kept for it (ADR-0490 §1).
     Unplaced,
 
     /// How far a run of ink a measuring recorder kept nothing else of reaches
@@ -104,7 +104,7 @@ pub enum FragmentOp {
 
     /// The painter of what was drawn since the operation before read what it had drawn, counted it
     /// after a draw a measure cannot count, or drew on another canvas than the one it was lent
-    /// (`Recorded::drawn_blind`): what it records in a paint may not be what it records in a
+    /// (`RecordedFragment::drawn_blind`): what it records in a paint may not be what it records in a
     /// measure, so only a paint tells how far it reaches.
     Unmeasured,
 

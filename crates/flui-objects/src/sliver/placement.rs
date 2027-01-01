@@ -304,7 +304,7 @@ impl Placement {
 /// One child the sliver laid out this pass, at its undisplaced content
 /// position.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Placed {
+pub(crate) struct PlacedChild {
     /// The child's dense slot.
     pub(crate) slot: usize,
     /// The child's logical index, which picks its [`PlacementSlot`].
@@ -424,10 +424,10 @@ impl PlacementTrack {
     /// axes.
     pub(crate) fn place(
         &mut self,
-        children: &[Placed],
+        children: &[PlacedChild],
         settled: bool,
         constraints: &SliverConstraints,
-        mut position: impl FnMut(&Placed, f64, f64),
+        mut position: impl FnMut(&PlacedChild, f64, f64),
     ) {
         // Saturates rather than wraps: past the last pass no child has a
         // previous one, so children land instead of sliding from a stale spot.
@@ -443,7 +443,7 @@ impl PlacementTrack {
         // where this pass lays it out, and what its owner pushed it by for
         // this generation. A push for this generation that an unarmed pass
         // sees came after the change was applied: it lands at once.
-        let track = |child: &Placed| {
+        let track = |child: &PlacedChild| {
             let slot = placement.slots.get(child.logical)?;
             let previous = slot
                 .last
@@ -519,7 +519,7 @@ impl PlacementTrack {
 
     /// The content position `child` is shown at, `(main, cross)`: where it is laid out, away by
     /// what is left of its slide.
-    pub(crate) fn shown_at(&self, child: &Placed) -> (f64, f64) {
+    pub(crate) fn shown_at(&self, child: &PlacedChild) -> (f64, f64) {
         self.placement
             .as_ref()
             .map_or((child.main, child.cross), |placement| {
@@ -529,7 +529,7 @@ impl PlacementTrack {
 }
 
 /// The content position `child` is shown at with `remaining` of the slide of `placement` ahead.
-fn shown_at(placement: &Placement, child: &Placed, remaining: f64) -> (f64, f64) {
+fn shown_at(placement: &Placement, child: &PlacedChild, remaining: f64) -> (f64, f64) {
     let away = placement
         .slots
         .get(child.logical)

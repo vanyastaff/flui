@@ -42,9 +42,9 @@ pub(crate) fn resolution_error(code: ErrorCode) -> GrantError {
 /// read on the work item before a security scope is started, so a resolve
 /// let go of starts no scope for nobody.
 #[derive(Clone, Debug)]
-pub(crate) struct Waited(std::sync::Arc<std::sync::atomic::AtomicBool>);
+pub(crate) struct WaitFlag(std::sync::Arc<std::sync::atomic::AtomicBool>);
 
-impl Waited {
+impl WaitFlag {
     /// A resolve's wiring: hand `work` to `run`, which runs it on a work
     /// item, telling it whether anybody still waits; the hold returned is
     /// what tells it, so the resolve let go of starts no scope.
@@ -69,7 +69,7 @@ impl Waited {
 
 /// A resolve's hold: its drop tells the work item nobody waits any more.
 #[derive(Debug)]
-struct WaitedHold(Waited);
+struct WaitedHold(WaitFlag);
 
 impl Drop for WaitedHold {
     fn drop(&mut self) {
@@ -101,7 +101,7 @@ mod foundation {
         NSData, NSURL, NSURLBookmarkCreationOptions, NSURLBookmarkResolutionOptions,
     };
 
-    use super::{Waited, resolution_error};
+    use super::{WaitFlag, resolution_error};
     use crate::apple::{error_code, url_path};
     use crate::dialog::PickedFile;
     use crate::grant::{
@@ -158,7 +158,7 @@ mod foundation {
     /// access is held, a fresher bookmark when Foundation called it stale.
     /// No scope is started once nobody waits (`waited`). Off the main thread
     /// only.
-    fn resolve(payload: &[u8], waited: &Waited) -> GrantResult {
+    fn resolve(payload: &[u8], waited: &WaitFlag) -> GrantResult {
         let data = NSData::with_bytes(payload);
         let mut stale = Bool::NO;
         // SAFETY: `stale` outlives the call, which writes it once.
@@ -232,7 +232,7 @@ mod foundation {
             )));
             // A resolution under way finishes; dropped before its scope, the
             // hold keeps the scope from being started for nobody.
-            Waited::hold(
+            WaitFlag::hold(
                 |work| self.queue.dispatch(answer, busy, work),
                 move |waited| resolve(grant.payload(), waited),
             )
@@ -244,7 +244,7 @@ mod foundation {
 mod tests {
     use flui_platform::SystemFailure;
 
-    use super::{Waited, resolution_error};
+    use super::{WaitFlag, resolution_error};
     use crate::apple::ErrorCode;
     use crate::grant::GrantError;
 
@@ -254,9 +254,9 @@ mod tests {
         let queued = std::cell::RefCell::new(None);
         let asked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let asking = std::sync::Arc::clone(&asked);
-        let hold = Waited::hold(
+        let hold = WaitFlag::hold(
             |work| *queued.borrow_mut() = Some(work),
-            move |waited: &Waited| {
+            move |waited: &WaitFlag| {
                 waited.start_scope(|| {
                     asking.store(true, std::sync::atomic::Ordering::Relaxed);
                     true

@@ -25,7 +25,7 @@ use flui_foundation::{FrameEpoch, PresentationAddress, geometry::DeviceRect};
 use flui_platform::RedrawRequester;
 use web_time::Instant;
 
-use super::{HostSlot, Placed, RasterHost};
+use super::{HostSlot, PlacedExecutor, RasterHost};
 
 /// How long a snapshot refused `NoImage` waits for the frame its one retry
 /// needs before the owner refuses it `NoImage` (ADR-0472 §2).
@@ -278,7 +278,7 @@ impl RasterHost {
     /// [`KeptImageFrame`] once frame `presented`, that one or a later one,
     /// presented (ADR-0472 §2).
     pub(super) fn after_presented_for_snapshots(
-        placed: &mut Placed,
+        placed: &mut PlacedExecutor,
         address: PresentationAddress,
         presented: FrameEpoch,
         deliver: &mut Vec<SnapshotDelivery>,
@@ -345,7 +345,7 @@ impl RasterHost {
     /// `keep_image` retry on `NoImage`, dropping answers for unknown tickets,
     /// and refusing remaining tickets `SlotGone` if the executor stopped.
     pub(super) fn drain_snapshots_for(
-        placed: &mut Placed,
+        placed: &mut PlacedExecutor,
         address: PresentationAddress,
         deliver: &mut Vec<SnapshotDelivery>,
         redraws: &mut Vec<Arc<dyn RedrawRequester>>,

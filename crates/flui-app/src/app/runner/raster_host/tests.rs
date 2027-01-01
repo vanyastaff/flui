@@ -965,7 +965,7 @@ fn a_withheld_frame_retried_over_a_reset_painter_paints_a_new_version() {
 /// /crates/flui-engine/src/executor/draw.rs
 /// -        let extra = slot.inbox.lock().left_out.hold(caught);
 /// -        drop(extra);
-/// +        return (Drawn::Panicked { payload: caught, verdict: FrameStatus::Retry, fault: None }, after.into_caught());
+/// +        return (DrawResult::Panicked { payload: caught, verdict: FrameStatus::Retry, fault: None }, after.into_caught());
 /// ```
 #[test]
 fn a_retry_beside_a_contained_panic_is_retried() {
@@ -2907,7 +2907,7 @@ fn a_surface_whose_resize_panics_gets_one_retry() {
         tainted,
     };
     let stale = Some(flui_engine::executor::FrameStatus::SurfaceStale);
-    let settle = |placed: &mut super::Placed,
+    let settle = |placed: &mut super::PlacedExecutor,
                   epoch: u64,
                   settled: Option<flui_engine::executor::FrameStatus>,
                   tainted: bool,

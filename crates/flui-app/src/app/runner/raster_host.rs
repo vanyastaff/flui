@@ -120,7 +120,7 @@ pub(crate) struct RasterHost {
     factory: RasterFactory,
     placement: RasterPlacement,
     memory_budget: Option<u64>,
-    placed: Option<Placed>,
+    placed: Option<PlacedExecutor>,
     /// The report of the placed executor's device, which the application's
     /// handle reads, shared with the [`SharedRasterHost`].
     device_reports: DeviceReports,
@@ -154,7 +154,7 @@ pub(crate) struct RasterHost {
     snapshot_redraws: Vec<Arc<dyn RedrawRequester>>,
 }
 
-struct Placed {
+struct PlacedExecutor {
     executor: Executor,
     sender: RasterSender,
     surfaces: SurfaceFactory,
@@ -519,7 +519,7 @@ enum SlotTurn {
     Panicked,
 }
 
-impl Placed {
+impl PlacedExecutor {
     fn new(
         executor: Executor,
         sender: RasterSender,
@@ -570,7 +570,7 @@ impl RasterHost {
     /// window's frames ([`draw_tracks`](Self::draw_tracks)). Never for a raster thread, which
     /// draws its ticks itself.
     pub(super) fn tracks_move(&self, address: PresentationAddress) -> bool {
-        let moves = |placed: &Placed| {
+        let moves = |placed: &PlacedExecutor| {
             let slot = placed.slots.get(&address)?.slot;
             Some(placed.executor.inline()?.tracks_move(slot))
         };

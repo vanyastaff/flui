@@ -23,11 +23,11 @@ use super::{WindowIdentity, WindowRef};
 /// application code that reaches the table again. A read runs its closure with
 /// the table borrowed, so the closure only copies out what it needs.
 pub(crate) struct WindowTable<T> {
-    windows: RefCell<FxHashMap<WindowIdentity, Kept<T>>>,
+    windows: RefCell<FxHashMap<WindowIdentity, WindowEntry<T>>>,
 }
 
 /// One window's value, with the reference the window was announced with.
-struct Kept<T> {
+struct WindowEntry<T> {
     window: WindowRef,
     value: T,
 }
@@ -56,7 +56,7 @@ impl<T> WindowTable<T> {
         let replaced = self
             .windows
             .borrow_mut()
-            .insert(window.identity(), Kept { window, value });
+            .insert(window.identity(), WindowEntry { window, value });
         replaced.map(|kept| kept.value)
     }
 

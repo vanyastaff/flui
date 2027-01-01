@@ -1,4 +1,4 @@
-use crate::build::output::{Cleaned, RemoveDir, project_output_root, remove_dir_all};
+use crate::build::output::{CleanReport, RemoveDir, project_output_root, remove_dir_all};
 use crate::error::{CliError, CliResult};
 use crate::runner::{CargoCommand, OutputStyle};
 use crate::ui;
@@ -102,9 +102,9 @@ fn first_failure(removal: Option<std::io::Error>, cargo: CliResult<()>) -> CliRe
 /// The build outputs of every platform: each one's default output directory
 /// and, with `deep`, what its build tool writes in `platforms/`. A platform
 /// whose removal fails does not stop the others.
-fn clean_build_outputs(root: &Path, deep: bool, remove: RemoveDir) -> Cleaned {
+fn clean_build_outputs(root: &Path, deep: bool, remove: RemoveDir) -> CleanReport {
     let output_root = project_output_root(root);
-    let mut cleaned = Cleaned::default();
+    let mut cleaned = CleanReport::default();
     for platform in VALID_PLATFORMS {
         if deep {
             cleaned.merge(clean_platform(root, &output_root, platform, remove));
@@ -118,8 +118,13 @@ fn clean_build_outputs(root: &Path, deep: bool, remove: RemoveDir) -> Cleaned {
 /// Clean build artifacts for a specific platform: the build's default output
 /// directory under `output_root`, and what the platform's own build tool
 /// writes inside `platforms/<platform>/`.
-fn clean_platform(root: &Path, output_root: &Path, platform: &str, remove: RemoveDir) -> Cleaned {
-    let mut cleaned = Cleaned::default();
+fn clean_platform(
+    root: &Path,
+    output_root: &Path,
+    platform: &str,
+    remove: RemoveDir,
+) -> CleanReport {
+    let mut cleaned = CleanReport::default();
     cleaned.remove(output_root.join(platform), remove);
 
     let platform_dir = root.join("platforms").join(platform);

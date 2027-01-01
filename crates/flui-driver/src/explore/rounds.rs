@@ -23,9 +23,9 @@ use flui_protocol::app::HeapReading;
 use flui_protocol::arguments::ArgumentValues;
 use flui_protocol::method::{AppMemory, Method as _};
 
-use super::run::{Came, READS, Run, interrupted};
+use super::run::{Came, READS, RunningApp, interrupted};
 use super::step::Step;
-use super::violation::{self, Refused, Violation};
+use super::violation::{self, StepRefusal, Violation};
 use crate::error::Result;
 
 /// How often a round is gone before the heap is first read: what is kept for the next time is kept then.
@@ -133,7 +133,7 @@ pub(super) struct Path {
 /// Take `steps` one by one, the app waited for after each, and note each in `path`. What came in place of
 /// the first that was not taken; none where all were.
 pub(super) fn take_all(
-    run: &mut Run<'_, '_>,
+    run: &mut RunningApp<'_, '_>,
     steps: &[Step],
     path: &mut Path,
 ) -> Result<Option<Came>> {
@@ -159,11 +159,11 @@ pub(super) fn take_all(
 /// Go the round of `steps` until what the heap does is told, or until `until`. `is_back` says whether the
 /// app is where the round began, and `gone` hears of each round.
 pub(super) fn go(
-    run: &mut Run<'_, '_>,
+    run: &mut RunningApp<'_, '_>,
     steps: &[Step],
     path: &mut Path,
     until: Instant,
-    is_back: impl Fn(&Run<'_, '_>) -> bool,
+    is_back: impl Fn(&RunningApp<'_, '_>) -> bool,
     mut gone: impl FnMut(),
 ) -> Result<Went> {
     let mut heap = Vec::new();
@@ -207,7 +207,7 @@ pub(super) enum Heap {
 }
 
 /// Ask the app what its heap holds, again where it is busy.
-pub(super) fn read_heap(run: &mut Run<'_, '_>) -> Result<Heap> {
+pub(super) fn read_heap(run: &mut RunningApp<'_, '_>) -> Result<Heap> {
     if !run.driver().serves(AppMemory::NAME) {
         return Ok(Heap::Unread(
             "this app's agent does not answer `app.memory`".to_owned(),
@@ -232,11 +232,15 @@ pub(super) fn read_heap(run: &mut Run<'_, '_>) -> Result<Heap> {
             Err(error) => error,
         };
         match violation::refused(error, run.driver()) {
-            Refused::Wrong(violation) => return Ok(Heap::Wrong(violation)),
-            Refused::Late(message) => return Ok(Heap::Wrong(Violation::Unresponsive { message })),
-            Refused::Left | Refused::Missed | Refused::FellThrough => return Ok(Heap::Left),
-            Refused::Busy(_) if reads < READS => reads += 1,
-            Refused::Busy(error) | Refused::Broke(error) => return Err(error),
+            StepRefusal::Wrong(violation) => return Ok(Heap::Wrong(violation)),
+            StepRefusal::Late(message) => {
+                return Ok(Heap::Wrong(Violation::Unresponsive { message }));
+            }
+            StepRefusal::Left | StepRefusal::Missed | StepRefusal::FellThrough => {
+                return Ok(Heap::Left);
+            }
+            StepRefusal::Busy(_) if reads < READS => reads += 1,
+            StepRefusal::Busy(error) | StepRefusal::Broke(error) => return Err(error),
         }
     }
 }

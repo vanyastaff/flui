@@ -10,7 +10,7 @@ use flui_driver::time_line::{Bar, Breakdown, CallNode, CallTree, Lane, Longest, 
 use rustc_hash::FxHashMap;
 
 use crate::outline::Chain;
-use crate::work::{Mark, Marked, Sheet, Shown, Take, did_work, told_time};
+use crate::work::{Mark, MarkTarget, Sheet, Take, VisiblePart, did_work, told_time};
 
 /// What a column of a table tells, which is what its rows can be sorted by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,7 +64,7 @@ impl Extent {
     /// The segments of `sheet` that did something and are most of them on a chart `width` wide that
     /// shows `shown`, or fill most of it: a frame that shows no more than its edge beside another is
     /// not told with it. Where there are only edges, the one with the most of it on the chart.
-    pub(crate) fn of(sheet: &Sheet, shown: &Shown, width: f64) -> Self {
+    pub(crate) fn of(sheet: &Sheet, shown: &VisiblePart, width: f64) -> Self {
         let (from, to) = (shown.from_us, shown.us_at(width));
         let mut segments = Vec::new();
         let mut edge: Option<(f64, &Arc<Segment>)> = None;
@@ -115,7 +115,7 @@ impl Extent {
     pub(crate) fn mark_of(&self, longest: Longest) -> Mark {
         Mark {
             take: self.take,
-            what: Marked::Bar {
+            what: MarkTarget::Bar {
                 segment: longest.segment,
                 bar: longest.bar,
             },
@@ -126,7 +126,7 @@ impl Extent {
     pub(crate) fn mark_of_event(&self, event: Event) -> Option<Mark> {
         Some(Mark {
             take: self.take,
-            what: Marked::Bar {
+            what: MarkTarget::Bar {
                 segment: self.segments.get(event.segment as usize)?.number,
                 bar: event.bar as usize,
             },
@@ -239,7 +239,7 @@ pub(crate) fn heaviest(spent: &Breakdown, extent: &Extent, column: Column) -> Ve
         spent_us: step.spent_us,
         longest: Mark {
             take: extent.take,
-            what: Marked::Step {
+            what: MarkTarget::Step {
                 segment: step.longest.segment,
                 lane: step.lane,
                 step: step.longest.step,
@@ -530,7 +530,7 @@ mod tests {
         let segments = vec![segment(1, 0), segment(2, 1000), segment(3, 2100)];
         let sheet = Sheet::of_segments(take(), segments);
         let told = |from_us: f64, us_per_px: f64| {
-            let shown = Shown {
+            let shown = VisiblePart {
                 from_us,
                 us_per_px,
                 top: 0.0,
@@ -684,7 +684,7 @@ mod tests {
                 )
             })
             .collect();
-        let longest = |lane, step| Marked::Step {
+        let longest = |lane, step| MarkTarget::Step {
             segment: 2,
             lane,
             step,

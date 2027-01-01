@@ -49,7 +49,7 @@ pub use glyph_fill::{GlyphFill, PlacedGradient};
 pub(crate) use glyph_fill::{OwnFill, PlacedFills, UNFILLED};
 pub(crate) use ink_box::{InkBox, InkReach};
 #[cfg(debug_assertions)]
-pub(crate) use inked::Inked;
+pub(crate) use inked::InkedArea;
 pub use line_mesh::{
     DrawnLines, LineMark, LineMesh, LineMeshBuilder, LineMeshError, LinePattern, LinePatternError,
     LineStroke, LineWidth, WeakLineMesh, WidthStops, WidthStopsError,

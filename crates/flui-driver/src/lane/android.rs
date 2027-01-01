@@ -335,7 +335,7 @@ impl AndroidLane {
             })?;
             let install =
                 AdbCommand::Host(["install", "-r", "-t", path].map(str::to_owned).to_vec());
-            let run = Run {
+            let run = CommandRun {
                 timeout: INSTALL,
                 ..STATUS
             };
@@ -452,7 +452,7 @@ impl AndroidLane {
     /// accessibility service while it runs, so it is taken only once the device or emulator shows
     /// none running.
     fn dump(&mut self) -> Result<UiDump> {
-        let settings = Run {
+        let settings = CommandRun {
             limit: device::MAX_ACCESSIBILITY_SETTINGS,
             ..DATA
         };
@@ -460,7 +460,7 @@ impl AndroidLane {
         safety::check_dump(&printed.text()).map_err(Refusal::into_error)?;
         self.dumps = self.dumps.saturating_add(1);
         let command = AdbCommand::ExecOut(self.dump_files.dump_line(self.dumps));
-        let run = Run {
+        let run = CommandRun {
             printed: CommandOutput::Data,
             limit: uiautomator::MAX_DUMP,
             timeout: LONG,
@@ -513,7 +513,7 @@ impl AndroidLane {
     /// must name the display holding the device's focus; one that names none is refused rather
     /// than taken for the default one.
     fn read_windows(&mut self) -> Result<device::Windows> {
-        let run = Run {
+        let run = CommandRun {
             limit: device::MAX_WINDOWS_REPLY,
             ..DATA
         };
@@ -815,7 +815,7 @@ fn probe_uinput(adb: &mut dyn Adb) -> bool {
     if !registered {
         return false;
     }
-    let list = Run {
+    let list = CommandRun {
         limit: uinput::MAX_DEVICE_LIST,
         ..DATA
     };
@@ -825,28 +825,28 @@ fn probe_uinput(adb: &mut dyn Adb) -> bool {
 
 /// How a command is run: what it prints, how much of it is read, how long it may take.
 #[derive(Debug, Clone, Copy)]
-struct Run {
+struct CommandRun {
     printed: CommandOutput,
     limit: usize,
     timeout: Duration,
 }
 
 /// A command that prints a status, briefly.
-const STATUS: Run = Run {
+const STATUS: CommandRun = CommandRun {
     printed: CommandOutput::Status,
     limit: SMALL,
     timeout: SHORT,
 };
 
 /// A command that prints a few lines of data.
-const DATA: Run = Run {
+const DATA: CommandRun = CommandRun {
     printed: CommandOutput::Data,
     limit: SMALL,
     timeout: SHORT,
 };
 
 /// Run `command` as `run` says, failing on the device's failure.
-fn checked(adb: &mut dyn Adb, command: &AdbCommand, run: Run) -> Result<AdbReply> {
+fn checked(adb: &mut dyn Adb, command: &AdbCommand, run: CommandRun) -> Result<AdbReply> {
     let reply = adb.run(command, run.limit, run.timeout).map_err(|failed| {
         // A command that prints data reads (the windows, the settings, a dump, a capture): its
         // timeout keeps no effect, since it sends nothing that acts on the app, where
@@ -876,7 +876,7 @@ fn checked(adb: &mut dyn Adb, command: &AdbCommand, run: Run) -> Result<AdbReply
 }
 
 /// Run the shell line `line` as `run` says, failing on the device's failure.
-fn run_shell(adb: &mut dyn Adb, line: &str, run: Run) -> Result<AdbReply> {
+fn run_shell(adb: &mut dyn Adb, line: &str, run: CommandRun) -> Result<AdbReply> {
     checked(adb, &AdbCommand::Shell(line.to_owned()), run)
 }
 
@@ -1032,7 +1032,7 @@ impl Lane for AndroidLane {
 
     fn capture_window(&mut self, placement: &Placement) -> Result<Image> {
         let screen = self.find(placement)?;
-        let capture = Run {
+        let capture = CommandRun {
             printed: CommandOutput::Data,
             limit: screencap::MAX_CAPTURE,
             timeout: LONG,

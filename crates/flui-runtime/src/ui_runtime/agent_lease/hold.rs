@@ -1,9 +1,9 @@
 //! What a window method may reach of the lease it was asked through (ADR-0421 §3).
 //!
 //! A row of the protocol's table names the one kind of hold its calls play through, set or make.
-//! Its handler is given a [`Held`] of that kind, and the operations of a kind are written for that
+//! Its handler is given a [`LeaseHold`] of that kind, and the operations of a kind are written for that
 //! kind alone: the handler of `perf.start` cannot add a subscription, and that of a row that leaves
-//! nothing, given a [`Held`] of [`Nothing`], has none. The dispatch alone makes one, and names the kind
+//! nothing, given a [`LeaseHold`] of [`Nothing`], has none. The dispatch alone makes one, and names the kind
 //! from the row's own words, so a handler that asks for another does not compile.
 //!
 //! The lease's table is let go before each operation returns, so what a handler drops or wakes
@@ -66,14 +66,14 @@ kinds! {
 }
 
 /// The hold of kind `K` of the lease a call was asked through, and no other of it.
-pub(in crate::ui_runtime) struct Held<'a, K> {
+pub(in crate::ui_runtime) struct LeaseHold<'a, K> {
     state: &'a PresentationState,
     lease: LeaseId,
     kind: PhantomData<K>,
 }
 
 /// A lease whose held input a call plays through: what an injection and a release of input are
-/// queued with. Only a [`Held`] of [`Input`] gives one.
+/// queued with. Only a [`LeaseHold`] of [`Input`] gives one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::ui_runtime) struct InputThrough(LeaseId);
 
@@ -84,7 +84,7 @@ impl InputThrough {
     }
 }
 
-impl<'a, K: Kind> Held<'a, K> {
+impl<'a, K: Kind> LeaseHold<'a, K> {
     /// The hold of kind `K` of `lease` in `state`'s window, for the dispatch of a row that names
     /// that kind.
     pub(in crate::ui_runtime) const fn of(
@@ -120,14 +120,14 @@ impl<'a, K: Kind> Held<'a, K> {
     }
 }
 
-impl Held<'_, Input> {
+impl LeaseHold<'_, Input> {
     /// What the call's input is queued with.
     pub(in crate::ui_runtime) const fn through(&self) -> InputThrough {
         InputThrough(self.lease)
     }
 }
 
-impl Held<'_, Clock> {
+impl LeaseHold<'_, Clock> {
     /// Applies `request` to the window's animation clock, a rate other than the presentation's own
     /// becoming the lease's hold: where the clock stands, and whether a frame is owed for it.
     pub(in crate::ui_runtime) fn apply(
@@ -151,7 +151,7 @@ impl Held<'_, Clock> {
     }
 }
 
-impl Held<'_, Dialog> {
+impl LeaseHold<'_, Dialog> {
     /// The lease answers the window's dialogs, or no more.
     pub(in crate::ui_runtime) fn answer_dialogs(&self, by_lease: bool) -> Result<(), AgentError> {
         let lease = self.lease;
@@ -163,7 +163,7 @@ impl Held<'_, Dialog> {
     }
 }
 
-impl Held<'_, Emulation> {
+impl LeaseHold<'_, Emulation> {
     /// The window's preferences are `emulated` in its host's place, or its host's again for the
     /// empty set: what the root is to be told, once the call's answer is made.
     pub(in crate::ui_runtime) fn emulate(
@@ -181,7 +181,7 @@ impl Held<'_, Emulation> {
     }
 }
 
-impl Held<'_, Span> {
+impl LeaseHold<'_, Span> {
     /// The lease holds the span `begin` starts, which runs only when the lease holds none.
     /// `begin` runs while the table is borrowed: it reads no lease.
     pub(in crate::ui_runtime) fn start(
@@ -209,7 +209,7 @@ impl Held<'_, Span> {
     }
 }
 
-impl Held<'_, Span> {
+impl LeaseHold<'_, Span> {
     /// The time line the lease's span asked for.
     pub(in crate::ui_runtime) fn time_line(&self) -> Result<Rc<WindowTimeLine>, AgentError> {
         self.observed(|holds| {
@@ -223,7 +223,7 @@ impl Held<'_, Span> {
     }
 }
 
-impl Held<'_, Recording> {
+impl LeaseHold<'_, Recording> {
     /// A number for a recording the lease has room for, and the stream it writes to.
     pub(in crate::ui_runtime) fn admit(
         &self,
@@ -272,7 +272,7 @@ impl Held<'_, Recording> {
     }
 }
 
-impl Held<'_, Subscription> {
+impl LeaseHold<'_, Subscription> {
     /// The lease holds a subscription to what `filters` select, keeping the window's semantics
     /// alive by `semantics`: its number.
     pub(in crate::ui_runtime) fn add(
@@ -327,7 +327,7 @@ impl Held<'_, Subscription> {
     }
 }
 
-impl Held<'_, Overlay> {
+impl LeaseHold<'_, Overlay> {
     /// The window draws the build status the lease reported, or none any more: the lease clears
     /// what it shows when it ends (§1).
     pub(in crate::ui_runtime) fn show(&self, is_shown: bool) {

@@ -58,7 +58,7 @@ pub(super) struct Bar {
     focus: RefCell<Rc<FocusManager>>,
     /// Rebuilds the strip as another menu is open.
     strip: RebuildHandle,
-    shown: RefCell<Shown>,
+    shown: RefCell<BuiltBar>,
     /// The menu that is open, or was last.
     open: RefCell<Option<Open>>,
     /// Where the user worked before the strip or a menu took the focus.
@@ -108,7 +108,7 @@ impl User {
 pub(super) type BoundKeys = Rc<[Box<[Vec<SingleActivator>]>]>;
 
 /// What the last build of the bar put together.
-struct Shown {
+struct BuiltBar {
     menus: Rc<[BarMenu]>,
     keys: BoundKeys,
     titles: Vec<Title>,
@@ -708,7 +708,7 @@ impl StatefulView for MenuBar {
             navigator,
             focus: RefCell::new(ctx.focus_manager()),
             strip: ctx.rebuild_handle(),
-            shown: RefCell::new(Shown {
+            shown: RefCell::new(BuiltBar {
                 menus: Rc::from([]),
                 keys: Rc::from([]),
                 titles: Vec::new(),

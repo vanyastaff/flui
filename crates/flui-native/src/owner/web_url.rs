@@ -485,7 +485,7 @@ mod dom {
     ///
     /// Returns `Some(Ok(text))` when `text` fits within `max_units`, or
     /// `Some(Err(prefix))` holding `max_units + 1` UTF-16 units when oversized
-    /// so downstream length checks (`Opened::bounded` / `OpenedUrl::MAX_LEN`)
+    /// so downstream length checks (`OpenedItems::bounded` / `OpenedUrl::MAX_LEN`)
     /// record and reject the overflow without allocating multi-megabyte buffers.
     pub(crate) fn read_bounded_js_string(
         val: &JsValue,

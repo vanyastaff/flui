@@ -109,7 +109,7 @@ impl<A, R> Slot<A, R> {
 
 /// What arrived before its route was set, handed to the route when it is.
 #[derive(Default)]
-struct Held {
+struct PendingArrivals {
     /// Every input, in order, with no bound on their number: a bound would
     /// drop input, and a release that is dropped leaves its press held for
     /// good. What bounds them is how long a window is without its input
@@ -195,7 +195,7 @@ pub(crate) struct WindowRoutes {
     menu_bar: Slot<MenuBarEvent, ()>,
     menu_entry: Slot<MenuEntryId, bool>,
     lift: Slot<PressId, Option<OsDragRequest>>,
-    held: RefCell<Held>,
+    held: RefCell<PendingArrivals>,
 }
 
 impl WindowRoutes {
@@ -682,14 +682,14 @@ impl WindowHandler for WindowRoutes {
 /// nothing else of the runner holds (one the application opened bare) to
 /// close it.
 #[derive(Default)]
-pub(crate) struct RouteBook(Vec<Adopted>);
+pub(crate) struct RouteBook(Vec<AdoptedWindow>);
 
-struct Adopted {
+struct AdoptedWindow {
     window: Rc<dyn HostWindow>,
     routes: Weak<WindowRoutes>,
 }
 
-impl Adopted {
+impl AdoptedWindow {
     fn routes_while_open(&self) -> Option<Rc<WindowRoutes>> {
         self.routes
             .upgrade()
@@ -722,7 +722,7 @@ impl RouteBook {
                     adopted.window.id() != id && adopted.routes_while_open().is_some()
                 });
         self.0 = kept;
-        self.0.push(Adopted { window, routes });
+        self.0.push(AdoptedWindow { window, routes });
         left.into_iter().map(|adopted| adopted.window).collect()
     }
 
@@ -745,7 +745,7 @@ impl RouteBook {
 /// method called meanwhile fails in the routing itself, before any route
 /// runs, which is how a test reaches a panic of the routing's own.
 #[cfg(test)]
-pub(crate) struct Jammed<'a> {
+pub(crate) struct RouteBlocker<'a> {
     _input: std::cell::RefMut<'a, Option<Route<WindowInput, DispatchEventResult>>>,
     _state_changed: std::cell::RefMut<'a, Option<Route<(), ()>>>,
     _frame_requested: std::cell::RefMut<'a, Option<Route<FrameRequest, FrameRequestOutcome>>>,
@@ -760,14 +760,14 @@ pub(crate) struct Jammed<'a> {
     _menu_bar: std::cell::RefMut<'a, Option<Route<MenuBarEvent, ()>>>,
     _menu_entry: std::cell::RefMut<'a, Option<Route<MenuEntryId, bool>>>,
     _lift: std::cell::RefMut<'a, Option<Route<PressId, Option<OsDragRequest>>>>,
-    _held: std::cell::RefMut<'a, Held>,
+    _held: std::cell::RefMut<'a, PendingArrivals>,
 }
 
 #[cfg(test)]
 impl WindowRoutes {
-    /// Borrow every route and everything held, see [`Jammed`].
-    pub(crate) fn jam(&self) -> Jammed<'_> {
-        Jammed {
+    /// Borrow every route and everything held, see [`RouteBlocker`].
+    pub(crate) fn jam(&self) -> RouteBlocker<'_> {
+        RouteBlocker {
             _input: self.input.0.borrow_mut(),
             _state_changed: self.state_changed.0.borrow_mut(),
             _frame_requested: self.frame_requested.0.borrow_mut(),

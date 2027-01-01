@@ -12,7 +12,7 @@ use crate::device::{
 };
 use crate::{
     device::{
-        built_once::Found,
+        built_once::ObjectOrigin,
         pipeline_descriptor::{PipelineDescriptor, Stage},
         pipeline_table::{GroupLayout, PipelineLayout, PipelineTable},
         shader::Shader,
@@ -230,7 +230,7 @@ impl<'a> PipelineDevice<'a> {
         let module_of = |stage: Stage<'_>| {
             let made = stage.shader.module(self.device);
             #[cfg(all(test, feature = "testing"))]
-            if made.1 == Found::Built {
+            if made.1 == ObjectOrigin::Built {
                 self.source.table.watch.compiled(&stage.shader.wgsl());
             }
             made.0
@@ -382,8 +382,8 @@ impl PipelineRequest<'_> {
     /// frame, or the warm-up, took to have it, and why, where wgpu compiled what the engine
     /// keeps. It runs once the pipeline is there and its place is let go: a subscriber is an
     /// application's code. A create that unwinds (wgpu's error handler) is not counted.
-    pub(crate) fn answered(self, found: Found) {
-        if found == Found::Ready {
+    pub(crate) fn answered(self, found: ObjectOrigin) {
+        if found == ObjectOrigin::Ready {
             return;
         }
         let Self { gpu, label, .. } = self;
@@ -399,7 +399,7 @@ impl PipelineRequest<'_> {
         tracing::debug!(
             label,
             counted = gpu.demanded.is_some(),
-            awaited = found == Found::Awaited,
+            awaited = found == ObjectOrigin::Awaited,
             took = ?self.started.elapsed(),
             "a render pipeline was not ready"
         );

@@ -626,8 +626,8 @@ fn a_compositor_that_releases_nothing_is_lent_a_bounded_set() {
 fn a_released_buffer_is_drawn_into_again() {
     use std::cell::RefCell;
 
-    let marks: RefCell<Vec<Lent>> = RefCell::default();
-    let make = |lent: &Lent| {
+    let marks: RefCell<Vec<BufferLease>> = RefCell::default();
+    let make = |lent: &BufferLease| {
         marks.borrow_mut().push(lent.clone());
         Some(marks.borrow().len())
     };

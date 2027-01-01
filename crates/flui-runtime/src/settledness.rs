@@ -30,7 +30,7 @@ pub const TURNS_AT_ONE_INSTANT: u32 = 10_000;
 pub struct UnsettledCauses {
     /// The instant the list was gathered at: a cause the next turn serves wakes the loop here.
     at: Instant,
-    causes: Vec<Listed>,
+    causes: Vec<ListedCause>,
     /// Whether a cause the next turn serves is listed.
     next_frame: bool,
     /// Whether a frame that keeps nothing from being idle is asked for at once.
@@ -41,7 +41,7 @@ pub struct UnsettledCauses {
 
 /// A cause, with the exact instant of the deadline that serves it where one does.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Listed {
+struct ListedCause {
     cause: UnsettledCause,
     due: Option<Instant>,
 }
@@ -171,7 +171,7 @@ impl UnsettledCauses {
     }
 
     fn push(&mut self, cause: UnsettledCause, due: Option<Instant>) {
-        self.causes.push(Listed { cause, due });
+        self.causes.push(ListedCause { cause, due });
     }
 }
 

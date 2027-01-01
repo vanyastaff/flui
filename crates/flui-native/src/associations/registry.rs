@@ -22,7 +22,7 @@ use windows::Win32::System::Registry::{
 use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
-use super::{Claim, Classes, Entry, FILE_TYPE, Found, MARKER, Marked, Wrote};
+use super::{Claim, Classes, Entry, FILE_TYPE, MARKER, MarkedKey, RegistryValue, Wrote};
 
 /// Where the user's classes are, under `HKEY_CURRENT_USER`.
 const USER_CLASSES: &str = "Software\\Classes";
@@ -210,17 +210,17 @@ fn has_value(key: &Key, name: &str) -> std::io::Result<bool> {
 }
 
 impl Classes for UserClasses {
-    fn find(&self, name: &str) -> std::io::Result<Found> {
+    fn find(&self, name: &str) -> std::io::Result<RegistryValue> {
         let Some(key) = open(HKEY_CLASSES_ROOT, name, KEY_READ)? else {
-            return Ok(Found::Absent);
+            return Ok(RegistryValue::Absent);
         };
         Ok(match string(&key, "", MARKER)? {
-            Some(app_id) => Found::Marked {
+            Some(app_id) => RegistryValue::Marked {
                 app_id,
                 command: string(&key, super::COMMAND, "")?,
                 file_type: string(&key, "", FILE_TYPE)?,
             },
-            None => Found::Unmarked,
+            None => RegistryValue::Unmarked,
         })
     }
 
@@ -265,7 +265,7 @@ impl Classes for UserClasses {
         checked(status)
     }
 
-    fn marked_by(&self, app_id: &str) -> std::io::Result<Vec<Marked>> {
+    fn marked_by(&self, app_id: &str) -> std::io::Result<Vec<MarkedKey>> {
         let Some(classes) = open(HKEY_CURRENT_USER, USER_CLASSES, KEY_READ)? else {
             return Ok(Vec::new());
         };
@@ -302,7 +302,7 @@ impl Classes for UserClasses {
                 .is_some_and(|marker| marker == app_id)
             {
                 let file_type = string(&classes, &key_name, FILE_TYPE).ok().flatten();
-                marked.push(Marked {
+                marked.push(MarkedKey {
                     name: key_name,
                     file_type,
                 });

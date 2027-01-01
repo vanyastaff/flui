@@ -5,7 +5,7 @@ use flui_foundation::RenderId;
 use flui_foundation::generation::SlotName;
 
 use crate::constraints::BoxConstraints;
-use crate::storage::Held;
+use crate::storage::ResolvedId;
 
 use super::{LayoutPremise, PipelineOwner};
 
@@ -91,7 +91,7 @@ impl PipelineOwner {
 
     /// Returns the root render object ID.
     pub fn root_id(&self) -> Option<RenderId> {
-        self.root_id.map(Held::id)
+        self.root_id.map(ResolvedId::id)
     }
 
     /// Sets the root render object ID, and answers whether the root slot holds what was asked:
@@ -119,7 +119,7 @@ impl PipelineOwner {
 
     /// Points the root slot at `id`. A root that leaves the slot leaves no mark on the
     /// semantics nodes it built, so the next semantics pass is told to assemble afresh.
-    pub(super) fn replace_root_id(&mut self, id: Option<Held>) {
+    pub(super) fn replace_root_id(&mut self, id: Option<ResolvedId>) {
         if id != self.root_id {
             self.hit_records_revision += 1;
         }

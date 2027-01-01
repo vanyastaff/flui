@@ -58,7 +58,7 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use self::expansion::Expansion;
-use self::retired::{Held, Retired};
+use self::retired::{HeldValue, RetiredModelValues};
 pub use self::roster::TreeRowExtent;
 use self::roster::{Roster, Row};
 use crate::Directionality;
@@ -381,12 +381,12 @@ struct Model<N> {
     settle_retries: u8,
     /// What the model let go of while borrowed (rows, nodes, animations, a replaced roster),
     /// released once it is not: its `Drop` is code the tree does not own.
-    retired: Retired,
+    retired: RetiredModelValues,
 }
 
 /// What a walk of the source produced.
 struct Walk<N: 'static> {
-    rows: Held<Vec<Row<N>>>,
+    rows: HeldValue<Vec<Row<N>>>,
     /// The rows of the nodes that start expanded and nothing was decided for, in walk order.
     starting: Vec<usize>,
 }
@@ -1005,7 +1005,7 @@ impl<S: TreeNodeSource> StatefulView for TreeSliver<S> {
             vsync: None,
             rebuild: ctx.rebuild_handle(),
             settle_retries: SETTLE_RETRIES,
-            retired: Retired::default(),
+            retired: RetiredModelValues::default(),
         };
         model.restart(self.extent.clone());
         let model = Rc::new(RefCell::new(model));

@@ -2,7 +2,7 @@
 //! names why with `#[expect(deprecated, reason = "…")]`.
 #![deny(deprecated)]
 
-use flui_sdk::foundation::inspect::{Fields, Inspect, Untyped, Value};
+use flui_sdk::foundation::inspect::{DebugField, Fields, Inspect, Value};
 
 #[derive(Debug)]
 struct Opaque;
@@ -17,7 +17,7 @@ impl Inspect for Card {
     }
 
     fn inspect(&self, out: &mut Fields<'_>) {
-        out.value("opaque", Value::Debug(Untyped::new(&self.opaque)));
+        out.value("opaque", Value::Debug(DebugField::new(&self.opaque)));
     }
 }
 

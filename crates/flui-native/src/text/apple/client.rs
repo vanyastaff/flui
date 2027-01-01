@@ -133,7 +133,7 @@ enum PublicationContext {
 /// What [`TextClient::type_text`] made of the keyboard's text.
 #[cfg(any(target_os = "ios", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Typed {
+pub(crate) enum TypedTextOutcome {
     /// The Return key: the caller sends the field an Enter press.
     Return,
     /// The key ended a composition and does nothing else.
@@ -143,7 +143,7 @@ pub(crate) enum Typed {
 }
 
 /// The field a client serves.
-struct Served {
+struct ClientField {
     store: Rc<dyn TextStore>,
     /// The field's ranges as the store gave them under the last lock it
     /// granted; `None` before the first.
@@ -176,7 +176,7 @@ impl Ranges {
 /// One content view's text input: the store it serves and AppKit's context.
 pub(crate) struct TextClient {
     /// The field the input method composes in; `None` when no field has focus.
-    focused: RefCell<Option<Served>>,
+    focused: RefCell<Option<ClientField>>,
     /// The input method's context; `None` until the view binds it and after it
     /// retires.
     context: RefCell<Option<Rc<dyn InputContext>>>,
@@ -655,19 +655,19 @@ impl TextClient {
 
     /// The field served, held for no borrow: its store's calls may come back
     /// in.
-    fn served(&self) -> Option<Served> {
+    fn served(&self) -> Option<ClientField> {
         let served = self.focused.borrow();
-        served.as_ref().map(|served| Served {
+        served.as_ref().map(|served| ClientField {
             store: Rc::clone(&served.store),
             ranges: Rc::clone(&served.ranges),
         })
     }
 
     /// Read the focused store under a synchronous lock, keeping the ranges it
-    /// has then ([`Served::ranges`]): `None` when no field has focus or the
+    /// has then ([`ClientField::ranges`]): `None` when no field has focus or the
     /// store cannot grant a lock now.
     fn read<R: 'static>(&self, body: impl FnOnce(&dyn TextStoreRead) -> R + 'static) -> Option<R> {
-        let Served { store, ranges } = self.served()?;
+        let ClientField { store, ranges } = self.served()?;
         let mut failure = FirstPanic::new();
         let answer = failure
             .contain(|| {
@@ -717,7 +717,7 @@ impl TextClient {
     /// free, else when its frame transaction lets it. Returns `false` if no
     /// field was focused or the store refused the lock request.
     fn edit(&self, body: impl FnOnce(&mut dyn TextStoreEdit) + 'static) -> bool {
-        let Some(Served { store, ranges }) = self.served() else {
+        let Some(ClientField { store, ranges }) = self.served() else {
             tracing::trace!("an input method edit with no focused field; dropped");
             return false;
         };
@@ -1085,15 +1085,15 @@ impl TextClient {
     /// text, a line break inside dictated text included, is inserted as
     /// [`insert_text`](Self::insert_text) inserts it.
     #[cfg(any(target_os = "ios", test))]
-    pub(crate) fn type_text(&self, text: String) -> Typed {
+    pub(crate) fn type_text(&self, text: String) -> TypedTextOutcome {
         if self.typing_key.borrow().has_ended_composition_with(&text) {
-            return Typed::Dropped;
+            return TypedTextOutcome::Dropped;
         }
         if text == "\n" {
-            return Typed::Return;
+            return TypedTextOutcome::Return;
         }
         self.insert_text(text, None);
-        Typed::Inserted
+        TypedTextOutcome::Inserted
     }
 
     // ------------------------------------------------------------------
@@ -1163,7 +1163,7 @@ impl MirrorHost for TextClient {
             store: Rc::downgrade(&store),
         });
         let ranges = Rc::<Cell<Option<Ranges>>>::default();
-        *self.focused.borrow_mut() = Some(Served {
+        *self.focused.borrow_mut() = Some(ClientField {
             store: Rc::clone(&store),
             ranges: Rc::clone(&ranges),
         });

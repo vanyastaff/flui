@@ -7,26 +7,26 @@ use parley::fontique::Synthesis;
 use parley::layout::{BreakReason, PositionedLayoutItem};
 use parley::{Cluster, FontData, FontMetrics, Glyph, GlyphRun, Line};
 
-use super::Unpainted;
+use super::NoBrush;
 use super::label::{LabelRow, PlacedLetter};
 
 /// One of the kept lines.
 #[derive(Clone)]
 pub(in crate::parley_text) enum KeptLine<'l> {
-    Set(Line<'l, Unpainted>),
+    Set(Line<'l, NoBrush>),
     /// One of a label.
     Label(LabelRow<'l>),
 }
 
 /// A cluster of a kept line.
 pub(in crate::parley_text) enum KeptCluster<'l> {
-    Set(Cluster<'l, Unpainted>),
+    Set(Cluster<'l, NoBrush>),
     Letter(PlacedLetter<'l>),
 }
 
 /// Glyphs of a kept line that stand beside each other, of one face and one style.
 pub(super) enum KeptRun<'l> {
-    Set(GlyphRun<'l, Unpainted>),
+    Set(GlyphRun<'l, NoBrush>),
     Label(LabelRow<'l>),
 }
 

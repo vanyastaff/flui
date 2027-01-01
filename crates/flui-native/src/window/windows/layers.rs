@@ -301,7 +301,7 @@ struct Stage {
     /// The visuals of the views that stand, under the chain.
     views: IDCompositionVisual,
     /// The window's hold on the tree: it shows nothing of it once this is released.
-    shown: Option<Shown>,
+    shown: Option<ShownView>,
     held: Vec<HeldView>,
     /// The views that stand, back to front.
     standing: Vec<NativeViewId>,
@@ -309,7 +309,7 @@ struct Stage {
     backing: Option<Backing>,
 }
 
-struct Shown {
+struct ShownView {
     target: IDCompositionTarget,
     /// Shows the layer of the frame, as large as its swap chain and cut at the window's edge.
     chain: IDCompositionVisual,
@@ -358,7 +358,7 @@ impl Stage {
             root.AddVisual(&chain, false, None)?;
             root.AddVisual(&self.views, false, &chain)?;
             target.SetRoot(&root)?;
-            self.shown = Some(Shown { target, chain });
+            self.shown = Some(ShownView { target, chain });
         }
         Ok(())
     }

@@ -65,7 +65,7 @@ use self::handles::{HandleState, Look};
 use self::input::{CaretMemory, PointerState, SelectionGestures};
 pub(super) use self::membership::SelectionMembership;
 use self::menu::AreaChain;
-use self::order::{Coverage, InlineHost, Ordered};
+use self::order::{Coverage, InlineHost, OrderedText};
 use super::primary_selection::PrimarySelectionOwner;
 use super::selection_style::{DefaultSelectionStyle, SelectionStyle};
 use crate::anchored_box::AnchoredBox;
@@ -873,7 +873,7 @@ impl SelectionModel {
     fn is_in_order(&self) -> bool {
         let given = self.parts_order.borrow();
         let mut given = given.iter();
-        let follows = |text: &Ordered| given.any(|it| *it == text.entry.anchor);
+        let follows = |text: &OrderedText| given.any(|it| *it == text.entry.anchor);
         self.ordered().iter().all(follows)
     }
 

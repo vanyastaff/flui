@@ -17,7 +17,7 @@ use flui_foundation::memory::MemoryPressureLevel;
 
 use super::FramePainter;
 use crate::resources::memory::{
-    Evicted, MemoryClass, MemoryHolder, MemoryLedger, evict_aged, evict_class, evict_to,
+    EvictionResult, MemoryClass, MemoryHolder, MemoryLedger, evict_aged, evict_class, evict_to,
     evict_under_pressure,
 };
 
@@ -150,7 +150,7 @@ impl FramePainter {
             let held = ledger.read(holders);
             let budget = ledger.budget();
             if held <= budget {
-                return Evicted::default();
+                return EvictionResult::default();
             }
             let evicted = evict_to(ledger, holders, budget);
             note_overrun(ledger, holders);

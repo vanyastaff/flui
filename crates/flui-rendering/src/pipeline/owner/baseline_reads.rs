@@ -66,7 +66,7 @@ impl ReadLine {
 
 /// What a reader saw of one box: 24 bytes, as a page of text keeps one for most of its lines.
 #[derive(Debug, Default)]
-struct Seen {
+struct BoxReading {
     /// The distance of a [`Saw::Line`], as `f64` bits; one slot per [`TextBaseline`].
     lines: [u64; 2],
     kinds: [Saw; 2],
@@ -74,7 +74,7 @@ struct Seen {
     is_to_compare: bool,
 }
 
-const _: () = assert!(size_of::<Seen>() == 24);
+const _: () = assert!(size_of::<BoxReading>() == 24);
 
 /// [`ReadLine`] without its distance, or no read.
 #[derive(Debug, Clone, Copy, Default)]
@@ -87,7 +87,7 @@ enum Saw {
     Unbuilt,
 }
 
-impl Seen {
+impl BoxReading {
     fn see(&mut self, baseline: TextBaseline, line: ReadLine) {
         let at = slot(baseline);
         self.kinds[at] = match line {
@@ -142,7 +142,7 @@ pub(super) struct BaselineRead {
 /// and every other method takes `&mut self` and reads it without a borrow.
 #[derive(Debug, Default)]
 pub(super) struct BaselineReads {
-    seen: RefCell<FxHashMap<RenderId, Seen>>,
+    seen: RefCell<FxHashMap<RenderId, BoxReading>>,
     /// The recorded boxes with a root laid out below them since their last
     /// comparison, each once. One whose record went since is passed over. A batch seldom has more
     /// than one.

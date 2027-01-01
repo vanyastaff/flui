@@ -209,7 +209,7 @@ pub(crate) enum Notice {
 /// A keyboard notification as it arrives: which one, its end frame in
 /// screen coordinates if it carried one, and the change it starts.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Heard {
+pub(crate) struct KeyboardNotification {
     pub(crate) notice: Notice,
     /// `UIKeyboardFrameEndUserInfoKey`.
     pub(crate) end: Option<Frame>,
@@ -237,7 +237,7 @@ pub(crate) enum Note {
 }
 
 #[cfg(any(target_os = "ios", test))]
-impl Heard {
+impl KeyboardNotification {
     /// The note a view keeps once this notification arrives while `standing`
     /// stands: `standing` itself when the notification says nothing new of
     /// where the keyboard ends up.
@@ -605,7 +605,7 @@ mod tests {
             .iter()
             .zip(1_u64..)
             .fold(None, |standing, (&(notice, end), tick)| {
-                Heard {
+                KeyboardNotification {
                     notice,
                     end,
                     change: change_at(tick * 1_000),

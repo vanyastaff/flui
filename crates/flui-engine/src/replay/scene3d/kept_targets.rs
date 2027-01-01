@@ -19,7 +19,7 @@ struct KeptTarget {
 }
 
 /// What [`KeptTargets::take`] gives a pass.
-pub(super) struct Taken {
+pub(super) struct TargetLease {
     pub(super) view: wgpu::TextureView,
     /// Whether another target was let go for this one.
     pub(super) pushed_out: bool,
@@ -49,7 +49,7 @@ impl KeptTargets {
         format: wgpu::TextureFormat,
         samples: Samples,
         frame: u64,
-    ) -> Taken {
+    ) -> TargetLease {
         let key = AttachmentKey {
             width: px.0,
             height: px.1,
@@ -75,7 +75,7 @@ impl KeptTargets {
             },
         );
         entry.last_used_frame = frame;
-        Taken {
+        TargetLease {
             view: entry.view.clone(),
             pushed_out,
         }

@@ -44,7 +44,7 @@ use web_sys::{
 };
 
 use super::aria::{self, ElementIds, ElementSpec, Placement, Scroll, Tag};
-use super::mirror::{Mirror, Op, Refused};
+use super::mirror::{Mirror, MirrorError, Op};
 use crate::accessibility::bridge::BridgeShared;
 use crate::owner::web::listener::{CanvasListener, viewport_listeners, warn_failure};
 use crate::owner::web::{Accepting, CanvasEditor, CanvasKeys, CanvasRef, FocusedField};
@@ -539,7 +539,7 @@ impl Page {
             Err(refused) => {
                 tracing::warn!(%refused, "an accessibility update was not mirrored");
                 // The whole tree stands on its own; a subtree never will.
-                if refused != Refused::Subtree && !self.asked_again.replace(true) {
+                if refused != MirrorError::Subtree && !self.asked_again.replace(true) {
                     self.shared.notify_activation(true);
                 }
                 return;

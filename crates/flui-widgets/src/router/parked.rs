@@ -17,12 +17,12 @@ use super::opening::OpeningRoute;
 use super::restore::RunStarts;
 use super::routable::Routable;
 use super::router::{RouterEntry, RouterRetiredValues, RouterShared};
-use super::run::{EntryKey, RunKey, RunPath, Shown};
+use super::run::{EntryKey, PageContents, RunKey, RunPath};
 use crate::retirement::RetiredValues;
 
 /// The entries of one branch that its branched run does not show, bottom to
 /// top. Each holds the runs it held on the stack.
-pub(super) struct Parked<R> {
+pub(super) struct ParkedEntries<R> {
     /// The run whose shell shows another branch.
     pub(super) branched: RunKey,
     /// Which branch of it these are of.
@@ -30,7 +30,7 @@ pub(super) struct Parked<R> {
     pub(super) entries: Vec<RouterEntry<R>>,
 }
 
-impl<R> Parked<R> {
+impl<R> ParkedEntries<R> {
     /// Whether `run` is a run these entries are in below the branched one: the
     /// runs above it, and it, hold the entries of the branch shown too.
     pub(super) fn holds(&self, run: RunKey) -> bool {
@@ -42,11 +42,11 @@ impl<R> Parked<R> {
 
     /// Whether what `shown` stands for came to be out of sight with this
     /// branch, and not with one inside it.
-    pub(super) fn keeps(&self, shown: Shown) -> bool {
+    pub(super) fn keeps(&self, shown: PageContents) -> bool {
         match shown {
-            Shown::Entry(key) => self.entries.iter().any(|entry| entry.key == key),
-            Shown::Shell(run) => self.holds(run),
-            Shown::Blank => false,
+            PageContents::Entry(key) => self.entries.iter().any(|entry| entry.key == key),
+            PageContents::Shell(run) => self.holds(run),
+            PageContents::Blank => false,
         }
     }
 }
@@ -324,7 +324,7 @@ impl<R: Routable> RouterShared<R> {
             .and_then(|top| child_at(&**top))
             .is_some_and(|top| branch.continues(top));
         // Compared last: the parameter's own code may have brought them back.
-        let still = |run: &Parked<R>| {
+        let still = |run: &ParkedEntries<R>| {
             let held = run.entries.iter().map(|entry| Rc::as_ptr(&entry.route));
             held.eq(parked.0.iter().map(Rc::as_ptr))
         };
@@ -358,7 +358,7 @@ impl<R: Routable> RouterShared<R> {
     pub(super) fn park(
         next: &mut RouterRetiredValues<RouterEntry<R>>,
         leaving: &[RouterEntry<R>],
-    ) -> Vec<Parked<R>> {
+    ) -> Vec<ParkedEntries<R>> {
         if !next.0.iter().any(|entry| is_branched(&*entry.route)) {
             return Vec::new();
         }
@@ -386,14 +386,14 @@ impl<R: Routable> RouterShared<R> {
                     .then_some((run, branch))
             })
         };
-        let mut parked: Vec<Parked<R>> = Vec::new();
+        let mut parked: Vec<ParkedEntries<R>> = Vec::new();
         let mut add = |(branched, branch), entry: &RouterEntry<R>| {
             let place = parked
                 .iter_mut()
                 .find(|it| it.branched == branched && it.branch == branch);
             match place {
                 Some(place) => place.entries.push(entry.clone()),
-                None => parked.push(Parked {
+                None => parked.push(ParkedEntries {
                     branched,
                     branch,
                     entries: vec![entry.clone()],
@@ -420,7 +420,7 @@ impl<R: Routable> RouterShared<R> {
     /// routes, which may have made edits: an entry one of them took off is not
     /// held, and one branch of a run is held once. Hands back what gives way.
     /// Runs no user code.
-    pub(super) fn hold_parked(&self, parked: Vec<Parked<R>>) -> Vec<RouterEntry<R>> {
+    pub(super) fn hold_parked(&self, parked: Vec<ParkedEntries<R>>) -> Vec<RouterEntry<R>> {
         let stack = self.stack.borrow();
         let mut held = self.parked.borrow_mut();
         let mut gone = Vec::new();
@@ -436,7 +436,8 @@ impl<R: Routable> RouterShared<R> {
             if run.entries.is_empty() {
                 continue;
             }
-            let same = |it: &&mut Parked<R>| it.branched == run.branched && it.branch == run.branch;
+            let same =
+                |it: &&mut ParkedEntries<R>| it.branched == run.branched && it.branch == run.branch;
             match held.iter_mut().find(same) {
                 Some(place) => gone.extend(std::mem::replace(&mut place.entries, run.entries)),
                 None => held.push(run),

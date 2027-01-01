@@ -195,7 +195,7 @@ impl Along for Film {
         x: f64,
         width: f64,
     ) -> Result<(), SignalError> {
-        let cell = Spread::new(width, self.reel.len()).nearest_to(x);
+        let cell = StepSpacing::new(width, self.reel.len()).nearest_to(x);
         let place = cell.and_then(|cell| self.place_on(cell));
         place.map_or(Ok(()), |place| self.deck.go(ctx, place))
     }
@@ -206,7 +206,7 @@ impl Along for Film {
         x: Option<f64>,
         width: f64,
     ) -> Result<(), SignalError> {
-        let cell = x.and_then(|x| Spread::new(width, self.reel.len()).cell_at(x));
+        let cell = x.and_then(|x| StepSpacing::new(width, self.reel.len()).cell_at(x));
         let step = cell.and_then(|cell| self.reel.step(cell.row));
         self.pointed.set_if_changed(ctx, step)?;
         Ok(())
@@ -219,7 +219,7 @@ impl StatelessView for Film {
         let pointed = self.pointed.get(ctx);
         let film = self.clone();
         strip(self, &self.focus, move |width| Cells {
-            spread: Spread::new(width, film.reel.len()),
+            spread: StepSpacing::new(width, film.reel.len()),
             film: film.clone(),
             pointed,
             inks,
@@ -237,14 +237,14 @@ const fn as_number(seq: u64) -> f64 {
 
 /// Where the steps are drawn: from the left end, each as wide as the others.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Spread {
+struct StepSpacing {
     width: f64,
     count: usize,
     /// From one step to the next.
     pitch: f64,
 }
 
-impl Spread {
+impl StepSpacing {
     fn new(width: f64, count: usize) -> Self {
         Self {
             width,
@@ -328,7 +328,7 @@ impl Inks {
 #[derive(PartialEq)]
 struct Cells {
     film: Film,
-    spread: Spread,
+    spread: StepSpacing,
     pointed: Option<usize>,
     inks: Inks,
 }

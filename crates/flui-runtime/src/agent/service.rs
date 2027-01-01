@@ -15,7 +15,7 @@ use flui_protocol::session::{AppDescription, Epoch};
 use flui_view::dev_agent::AgentWindow;
 use web_time::Instant;
 
-use super::description::Described;
+use super::description::ApplicationDescription;
 use super::process_events::ProcessEvents;
 use super::registry::{self, Registry};
 use super::session::Session;
@@ -147,7 +147,7 @@ enum Seat {
 
 /// Why a driver's hello found the seat taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Taken {
+pub(super) enum SeatConflict {
     /// Another conversation drives the app.
     Held,
     /// The driver went and the app is ending.
@@ -165,7 +165,7 @@ pub(super) struct Shared {
     /// one conversation printed never names another's.
     pub(super) app_subscriptions: AtomicIdMint<NonZeroU32>,
     pub(super) limits: Limits,
-    pub(super) described: Described,
+    pub(super) described: ApplicationDescription,
     on_driver_gone: Option<Box<dyn Fn() + Send + Sync>>,
     pub(super) records_native: bool,
     pub(super) serves_window_screenshot: bool,
@@ -189,17 +189,17 @@ impl Shared {
     ///
     /// # Errors
     ///
-    /// [`Taken::Held`] while another conversation drives the app, and [`Taken::Ended`] once the
-    /// driver went and the app is ending.
-    pub(super) fn claim_driver(&self) -> Result<(), Taken> {
+    /// [`SeatConflict::Held`] while another conversation drives the app, and
+    /// [`SeatConflict::Ended`] once the driver went and the app is ending.
+    pub(super) fn claim_driver(&self) -> Result<(), SeatConflict> {
         let mut seat = self.driver.lock();
         match *seat {
             Seat::Free => {
                 *seat = Seat::Held;
                 Ok(())
             }
-            Seat::Held => Err(Taken::Held),
-            Seat::Ended => Err(Taken::Ended),
+            Seat::Held => Err(SeatConflict::Held),
+            Seat::Ended => Err(SeatConflict::Ended),
         }
     }
 
@@ -254,7 +254,7 @@ impl Service {
                 epoch,
                 app_subscriptions: AtomicIdMint::new(),
                 limits,
-                described: Described::new(app, config),
+                described: ApplicationDescription::new(app, config),
                 on_driver_gone,
                 records_native,
                 serves_window_screenshot,

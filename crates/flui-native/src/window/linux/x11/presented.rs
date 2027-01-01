@@ -88,7 +88,7 @@ pub(crate) enum Answer {
         present: PresentCount,
         /// The frame it put on the screen, `None` for one that carried no frame
         /// of the window or reached one that was not on it.
-        frame: Option<Shown>,
+        frame: Option<ShownFrame>,
     },
     /// The driver numbers its presents its own way: no completion of the
     /// window names one, this one and every later one.
@@ -97,7 +97,7 @@ pub(crate) enum Answer {
 
 /// A frame the server says it put into the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Shown {
+pub(crate) struct ShownFrame {
     /// The frame its present carried.
     pub(crate) frame: FrameStamp,
     /// When, on the monotonic clock: the refresh its completion names, held
@@ -258,7 +258,7 @@ impl PresentsInFlight {
             frame: present
                 .frame
                 .filter(|_| completion.mapped)
-                .map(|frame| Shown {
+                .map(|frame| ShownFrame {
                     frame,
                     at: completion.ust.min(now).max(present.handed_over),
                 }),
@@ -389,8 +389,8 @@ mod tests {
     }
 
     /// Frame `epoch`, shown at `at` ms.
-    fn shows(epoch: u64, at: u64) -> Shown {
-        Shown {
+    fn shows(epoch: u64, at: u64) -> ShownFrame {
+        ShownFrame {
             frame: frame(epoch),
             at: ms(at),
         }
@@ -401,7 +401,7 @@ mod tests {
         presents: &mut PresentsInFlight,
         completion: Completion,
         now: Duration,
-    ) -> Option<Shown> {
+    ) -> Option<ShownFrame> {
         match presents.completed(completion, now) {
             Answer::Taken { frame, .. } => frame,
             Answer::Nothing | Answer::Foreign => None,
@@ -576,7 +576,7 @@ mod tests {
     /// ```
     #[test]
     fn a_skipped_present_ends_itself_alone() {
-        let orders: [&[(Completion, Option<Shown>)]; 5] = [
+        let orders: [&[(Completion, Option<ShownFrame>)]; 5] = [
             &[
                 (skipped(2, 1003), None),
                 (taken(1, 1016), Some(shows(10, 1016))),

@@ -38,11 +38,11 @@ const NOBODY: Link = Link::MAX;
 /// What is still to be cut: a ring, and what was tried on it.
 struct Rest {
     ear: Link,
-    tried: Tried,
+    tried: EarOutcome,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tried {
+enum EarOutcome {
     Nothing,
     /// Its flat corners are gone.
     Flat,
@@ -134,7 +134,7 @@ impl Ears {
         let curve = self.curve();
         let mut rests = vec![Rest {
             ear: outer,
-            tried: Tried::Nothing,
+            tried: EarOutcome::Nothing,
         }];
         while let Some(rest) = rests.pop() {
             self.cut_ears(rest, curve, &mut steps, &mut rests, triangles)?;
@@ -280,7 +280,7 @@ impl Ears {
         rests: &mut Vec<Rest>,
         triangles: &mut Vec<u32>,
     ) -> Result<(), TooManySteps> {
-        if tried == Tried::Nothing
+        if tried == EarOutcome::Nothing
             && let Some(curve) = curve
         {
             self.sort_along(curve, ear);
@@ -307,18 +307,18 @@ impl Ears {
                 continue;
             }
             match tried {
-                Tried::Nothing => {
+                EarOutcome::Nothing => {
                     let ear = self.drop_flat(ear, ear, steps)?;
-                    let tried = Tried::Flat;
+                    let tried = EarOutcome::Flat;
                     rests.push(Rest { ear, tried });
                 }
-                Tried::Flat => {
+                EarOutcome::Flat => {
                     let ear = self.drop_flat(ear, ear, steps)?;
                     let ear = self.uncross(ear, steps, triangles)?;
-                    let tried = Tried::Crossings;
+                    let tried = EarOutcome::Crossings;
                     rests.push(Rest { ear, tried });
                 }
-                Tried::Crossings => self.split(ear, steps, rests)?,
+                EarOutcome::Crossings => self.split(ear, steps, rests)?,
             }
             return Ok(());
         }
@@ -452,7 +452,7 @@ impl Ears {
                     let c = self.bridge(a, b);
                     for half in [c, a] {
                         let ear = self.drop_flat(half, self.after(half), steps)?;
-                        let tried = Tried::Nothing;
+                        let tried = EarOutcome::Nothing;
                         rests.push(Rest { ear, tried });
                     }
                     return Ok(());

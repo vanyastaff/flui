@@ -5,7 +5,7 @@ use flui::prelude::*;
 
 use super::skin::Toggle;
 use crate::desk::{Desk, Status, Tab};
-use crate::tree::{Listed, Stage, TreeKind};
+use crate::tree::{ListedNodes, Stage, TreeKind};
 
 /// The bar over the panes.
 #[derive(Clone, PartialEq, StatelessView)]
@@ -125,9 +125,16 @@ impl StatelessView for TreeChoice {
             choices.push(
                 Toggle::new(Text::new("Library widgets"))
                     .identifier("library-widgets")
-                    .selected(widgets.get(ctx) == Listed::All)
+                    .selected(widgets.get(ctx) == ListedNodes::All)
                     .on_selected(move |ctx, all| {
-                        widgets.set(ctx, if all { Listed::All } else { Listed::Own })
+                        widgets.set(
+                            ctx,
+                            if all {
+                                ListedNodes::All
+                            } else {
+                                ListedNodes::Own
+                            },
+                        )
                     }),
             );
         }

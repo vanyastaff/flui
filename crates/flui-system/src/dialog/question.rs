@@ -191,14 +191,14 @@ pub(super) fn read_message(buttons: MessageButtons, reply: &Reply) -> Read<Messa
 /// What a reply names on this machine, looked at off the owner thread before the application is
 /// given it.
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) enum Named {
+pub(super) enum NamedItem {
     Files(Vec<std::path::PathBuf>),
     Folders(Vec<std::path::PathBuf>),
     SaveTo(std::path::PathBuf),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl Named {
+impl NamedItem {
     /// What `reply` to `question` names, if it names anything.
     pub(super) fn of(question: &Question, reply: &Reply) -> Option<Self> {
         match (reply, question) {

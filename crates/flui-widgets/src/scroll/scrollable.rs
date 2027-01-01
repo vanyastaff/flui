@@ -496,7 +496,7 @@ pub struct ScrollableState {
     /// What `apply_view` resolved from the view and the ambient scopes, for
     /// `build` to read: the axis direction, the semantic mover (none for an
     /// anchored drag) and the label of the position control.
-    applied: Option<Applied>,
+    applied: Option<AppliedConfiguration>,
     /// This scroll view's seats with the scroll observers over it (every
     /// scope up to the first that absorbs), held while it is at depth zero
     /// under them.
@@ -532,7 +532,7 @@ impl BehaviorAnswer {
 
 /// The configuration `ScrollableState::apply_view` hands to `build`.
 #[derive(Clone)]
-struct Applied {
+struct AppliedConfiguration {
     /// The pointer kinds whose drags and presses this scrollable admits.
     devices: PointerKindSet,
     axis_direction: AxisDirection,
@@ -1005,7 +1005,7 @@ impl ViewState<Scrollable> for ScrollableState {
                 },
             );
         }
-        self.applied = Some(Applied {
+        self.applied = Some(AppliedConfiguration {
             devices,
             axis_direction,
             owner,
@@ -1227,7 +1227,7 @@ impl ScrollableState {
     fn drag_gestures(
         &self,
         view: &Scrollable,
-        applied: &Applied,
+        applied: &AppliedConfiguration,
         content: BoxedView,
     ) -> GestureDetector {
         let scroll_direction = view.config.scroll_direction;
@@ -1365,7 +1365,7 @@ impl ScrollableState {
     #[track_caller]
     fn touchpad_hold(
         &self,
-        applied: &Applied,
+        applied: &AppliedConfiguration,
     ) -> impl Fn(&mut EventContext<'_>, PointerDispatch<'_>) + use<> {
         let moving = self.fling_controller.controller().clone();
         let owner = Rc::clone(&applied.owner);
@@ -1406,7 +1406,7 @@ impl ScrollableState {
     fn wheel_claim(
         &self,
         view: &Scrollable,
-        applied: &Applied,
+        applied: &AppliedConfiguration,
         wheel_preferences: WheelPreferencesProvider,
     ) -> impl Fn(&ScrollEvent) -> EventPropagation + use<> {
         let wheel_distances = view.config.wheel_distances;
@@ -1662,7 +1662,7 @@ impl ScrollableState {
     fn semantic_content(
         &self,
         view: &Scrollable,
-        applied: &Applied,
+        applied: &AppliedConfiguration,
         listener: BoxedView,
     ) -> BoxedView {
         let Some(move_to) = applied.move_to.clone() else {
@@ -1697,7 +1697,7 @@ impl ScrollableState {
     fn key_handler(
         &self,
         view: &Scrollable,
-        applied: &Applied,
+        applied: &AppliedConfiguration,
     ) -> impl Fn(&mut EventContext<'_>, &KeyEvent) -> KeyEventResult + use<> {
         let wheel_distances = view.config.wheel_distances;
         let scroll_direction = view.config.scroll_direction;

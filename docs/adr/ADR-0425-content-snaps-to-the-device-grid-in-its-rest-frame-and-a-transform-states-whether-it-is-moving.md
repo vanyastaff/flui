@@ -586,7 +586,7 @@ impl GpuStateStack {
 }
 ```
 
-The table is exhaustive by construction. `Fitted` has no other constructor, and a constructor
+The table is exhaustive by construction. `GridRect` has no other constructor, and a constructor
 that carries a rectangle takes one of two things. The ones that bake a rectangle parallel to
 the axes take a `&Fitted`: `RectInstance::rect` and `rounded_rect_corners`
 (`record/instancing.rs:92`, `:133`) and the four-vertex route. The ones that draw between
@@ -610,7 +610,7 @@ snaps in the moving frame. Three rules hold on every row:
   fit, so a thin side is one device pixel at every phase.
 - **`Paint::anti_alias` no longer decides snapping.** It selects the aliased instance flag as
   before. A snapped edge has coverage 0 or 1 with either setting.
-- **A clip is one rectangle.** The clip link stores `Fitted::local`, so the mask the chain
+- **A clip is one rectangle.** The clip link stores `GridRect::local`, so the mask the chain
   evaluates and the scissor beside it cut at the same edge.
 
 | Pipeline | Carrier at `8803f09` | What goes through the function | Not snapped |
@@ -986,7 +986,7 @@ The statement change:
 
 The grid change:
 
-- The compiler: `Fitted` has no constructor outside `GpuStateStack`'s two functions, and the
+- The compiler: `GridRect` has no constructor outside `GpuStateStack`'s two functions, and the
   constructors of §4 take it or a `NotSnapped`; `Ctm`'s fields are private to its module, so
   `GpuStateStack` has no way to set the matrix apart from the grid; `is_translate_scale`,
   `snap_device_edges` and `snap_device_point` are gone.

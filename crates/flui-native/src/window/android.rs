@@ -169,7 +169,7 @@ impl AndroidWindow {
             displays.as_ref(),
             api,
             &activity,
-            &Kept {
+            &ActivityReport {
                 appearance,
                 insets: WindowInsets::ZERO,
                 hovered: false,
@@ -326,7 +326,7 @@ impl AndroidWindow {
             self.displays.as_ref(),
             self.api,
             &self.activity,
-            &Kept {
+            &ActivityReport {
                 appearance: self.appearance.get(),
                 insets: self.insets.lock().accepted,
                 hovered: self.delivery.hovered(),
@@ -613,7 +613,7 @@ fn native_scale(
 /// mode its configuration last said, the insets last accepted, the hover
 /// last reported and the grab the system's last word on its pointer capture
 /// is ([`CaptureMirror::grab`]).
-struct Kept {
+struct ActivityReport {
     appearance: Brightness,
     insets: WindowInsets,
     hovered: bool,
@@ -635,7 +635,7 @@ fn sample_state(
     displays: &dyn crate::owner::android::HostDisplays,
     api: AndroidApi,
     activity: &ActivityFlags,
-    kept: &Kept,
+    kept: &ActivityReport,
 ) -> Sample {
     let (width, height) = native_extent(app);
     // The loop reports a refused density from its own reading

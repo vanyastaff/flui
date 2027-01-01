@@ -70,7 +70,7 @@ impl FocusCoordinator {
 /// dispatch placed it in, and whether it was held for its presentation's
 /// committed tree instead, its row then recorded where it is dispatched.
 #[derive(Debug, Clone, Copy, Default)]
-struct Applied {
+struct InputResult {
     handled: bool,
     sequence: Option<InputSequenceId>,
     held: bool,
@@ -588,7 +588,7 @@ impl UiRuntime {
         input: PlatformInput,
         recording: bool,
         origin: InputOrigin,
-    ) -> Applied {
+    ) -> InputResult {
         let target_id = target.presentation;
         let Some(presentation) = self.presentations.get(target_id) else {
             tracing::debug!(
@@ -598,11 +598,11 @@ impl UiRuntime {
                 "dropping input addressed to a presentation this ui_runtime no longer hosts"
             );
             self.refuse_drag(target_id, &input);
-            return Applied::default();
+            return InputResult::default();
         };
         if self.input_dropped_for(presentation, target.surface, &input) {
             self.refuse_drag(target_id, &input);
-            return Applied::default();
+            return InputResult::default();
         }
         let pointer = matches!(
             input,
@@ -614,7 +614,7 @@ impl UiRuntime {
                 input_kind = input_kind(&input),
                 "dropping pointer input sent from the composition commit of a press"
             );
-            return Applied::default();
+            return InputResult::default();
         }
         // Before the input goes anywhere: one dropped below is an act all the same. A wake that
         // panics holds back neither the input nor its dispatch.
@@ -638,7 +638,7 @@ impl UiRuntime {
         input: PlatformInput,
         recording: bool,
         origin: InputOrigin,
-    ) -> Applied {
+    ) -> InputResult {
         let target_id = target.presentation;
         let Some(input) = Self::over_a_live_picture(presentation, input) else {
             // Held, it would replay on a screen the user has not seen (ADR-0602 §4).
@@ -646,7 +646,7 @@ impl UiRuntime {
                 { flui_foundation::diagnostics::PRESENTATION_ID } = target_id.as_u64(),
                 "dropping pointer input over a picture whose GPU device was given up"
             );
-            return Applied::default();
+            return InputResult::default();
         };
         if !begins_contact(&input) {
             return self.journal_and_route(target, presentation, input, recording, origin);
@@ -675,7 +675,7 @@ impl UiRuntime {
         let mut routing_failure = FirstPanic::new();
         let routed = routing_failure.contain(|| {
             if self.input_dropped_for(presentation, target.surface, &input) {
-                Applied::default()
+                InputResult::default()
             } else {
                 self.journal_and_route(target, presentation, input, recording, origin)
             }
@@ -785,7 +785,7 @@ impl UiRuntime {
         input: PlatformInput,
         recording: bool,
         origin: InputOrigin,
-    ) -> Applied {
+    ) -> InputResult {
         let journal = self.agent_side.get().map(|agent| {
             agent.journal_input(
                 self,
@@ -813,7 +813,7 @@ impl UiRuntime {
         input: PlatformInput,
         recording: bool,
         journalled_before: u64,
-    ) -> Applied {
+    ) -> InputResult {
         let surface = target.surface;
         // Telemetry: stamp this event's arrival on the RESOLVED target's own
         // clock (never a wall-clock read) before dispatch, so a consumer can
@@ -834,7 +834,7 @@ impl UiRuntime {
                     presentation.text_input().dispatch(&ime_event);
                 });
                 self.finish_addressed_input_dispatch(presentation, dispatch);
-                Applied::default()
+                InputResult::default()
             }
             PlatformInput::Pointer(pointer_event) => {
                 // Here and not as it is routed: a held one is routed after
@@ -860,9 +860,9 @@ impl UiRuntime {
                             row,
                             journalled_before,
                         );
-                    return Applied {
+                    return InputResult {
                         held: true,
-                        ..Applied::default()
+                        ..InputResult::default()
                     };
                 }
                 let mut sequence = None;
@@ -872,9 +872,9 @@ impl UiRuntime {
                     Err(caught) => dispatch.absorb(FirstPanic::from(caught)),
                 }
                 self.finish_addressed_input_dispatch(presentation, dispatch);
-                Applied {
+                InputResult {
                     sequence,
-                    ..Applied::default()
+                    ..InputResult::default()
                 }
             }
             PlatformInput::PointerFrame(frame) => {
@@ -886,7 +886,7 @@ impl UiRuntime {
                     // Without a committed tree the events wait one by one,
                     // each with its own row: what is held is replayed in
                     // order once the tree commits.
-                    let mut applied = Applied::default();
+                    let mut applied = InputResult::default();
                     for event in frame.into_events() {
                         let held = self.route_platform_input(
                             target,
@@ -926,9 +926,9 @@ impl UiRuntime {
                     presentation.gestures().drain_deferred_arena_resolutions();
                 });
                 self.finish_addressed_input_dispatch(presentation, first_panic);
-                Applied {
+                InputResult {
                     sequence,
-                    ..Applied::default()
+                    ..InputResult::default()
                 }
             }
             PlatformInput::Keyboard(keyboard_event) => {
@@ -967,9 +967,9 @@ impl UiRuntime {
                     flui_view::__runtime::trail_key(&graph, taken);
                 }
                 self.finish_addressed_input_dispatch(presentation, dispatch);
-                Applied {
+                InputResult {
                     handled,
-                    ..Applied::default()
+                    ..InputResult::default()
                 }
             }
             PlatformInput::DragDrop(drag_drop_event) => {
@@ -986,7 +986,7 @@ impl UiRuntime {
                         self.drag.refuse(presentation.id(), &drag_drop_event);
                     });
                     self.finish_addressed_input_dispatch(presentation, dispatch);
-                    return Applied::default();
+                    return InputResult::default();
                 }
                 // A hover then is over nothing, which needs no tree on screen.
                 let committed =
@@ -1004,7 +1004,7 @@ impl UiRuntime {
                             drag_drop_kind,
                             "drag-and-drop input held for the frame that shows the tree"
                         );
-                        return Applied::default();
+                        return InputResult::default();
                     };
                     now
                 };
@@ -1047,13 +1047,13 @@ impl UiRuntime {
                 let mut dispatch = dispatch;
                 dispatch.absorb(delivery);
                 self.finish_addressed_input_dispatch(presentation, dispatch);
-                Applied::default()
+                InputResult::default()
             }
             PlatformInput::Capabilities(capabilities) => {
                 // Not stamped and no frame requested: a capability snapshot or
                 // change is session state, not an interaction (ADR-0213).
                 tracing::debug!(?capabilities, "input capabilities received");
-                Applied::default()
+                InputResult::default()
             }
         }
     }
@@ -1473,13 +1473,13 @@ impl UiRuntime {
         &self,
         presentation_id: PresentationId,
         request: &accesskit::ActionRequest,
-    ) -> Applied {
+    ) -> InputResult {
         let Some(presentation) = self.presentations.get(presentation_id) else {
             tracing::trace!(
                 stamped_presentation_id = presentation_id.as_u64(),
                 "dropping an accessibility action for a presentation this ui_runtime no longer hosts"
             );
-            return Applied::default();
+            return InputResult::default();
         };
         // One that names nothing any more is an act of the user all the same.
         let mut asked = FirstPanic::new();
@@ -1494,7 +1494,7 @@ impl UiRuntime {
     fn perform_accessibility(
         presentation: &PresentationState,
         request: &accesskit::ActionRequest,
-    ) -> Applied {
+    ) -> InputResult {
         let decoded = match presentation
             .pipeline()
             .with(|pipeline| pipeline.decode_semantics_action(request))
@@ -1505,11 +1505,11 @@ impl UiRuntime {
                 | flui_semantics::ActionDecodeError::UnknownTree(_)),
             ) => {
                 tracing::warn!(%error, "dropping accessibility action out of contract");
-                return Applied::default();
+                return InputResult::default();
             }
             Err(error) => {
                 tracing::trace!(%error, "dropping undecodable accessibility action");
-                return Applied::default();
+                return InputResult::default();
             }
         };
         let sequence = match presentation
@@ -1546,7 +1546,7 @@ impl UiRuntime {
                 false
             }
         };
-        Applied {
+        InputResult {
             handled,
             sequence,
             held: false,

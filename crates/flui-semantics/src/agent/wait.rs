@@ -16,7 +16,7 @@ use flui_protocol::{
 };
 
 use super::outline::Outline;
-use super::{Placement, Published};
+use super::{NoTreeReason, Placement};
 use crate::owner::SemanticsOwner;
 use crate::stamped::Stamp;
 
@@ -256,7 +256,7 @@ impl Watch {
         } else {
             owner.with_published(|state, root_claims_focus| {
                 let outline = Outline::new(owner, state, root_claims_focus, placement);
-                let seen = Seen {
+                let seen = TreeReading {
                     owner,
                     state,
                     outline,
@@ -268,7 +268,7 @@ impl Watch {
                     .collect()
             })
         };
-        let malformed = matches!(read, Err(Published::Malformed));
+        let malformed = matches!(read, Err(NoTreeReason::Malformed));
         self.reading = Some(Reading {
             of,
             placement,
@@ -348,14 +348,14 @@ fn holds(
 }
 
 /// One tree, as the parts of a condition read it.
-struct Seen<'o, 's> {
+struct TreeReading<'o, 's> {
     owner: &'o SemanticsOwner,
     state: &'s TreeState,
     outline: Outline<'s>,
     placement: Placement,
 }
 
-impl Seen<'_, '_> {
+impl TreeReading<'_, '_> {
     /// Whether `part` holds, what its locator names recorded into `observation`.
     fn meets(&self, part: &ElementPart<'_>, observation: &mut Observation) -> bool {
         let (ElementPart::Appears(locator)

@@ -9,7 +9,7 @@ use flui_driver::protocol::timeline::WorkKind;
 use flui_driver::time_line::{Bar, Lane, Segment, TimeLine};
 
 use crate::facts::frame::bytes;
-use crate::tracks::{Answer, Answered, Memory, Track, Tracks};
+use crate::tracks::{Answer, AnsweredInput, Memory, Track, Tracks};
 use crate::tree::Stage;
 
 /// One recording of a window: what the app wrote from one asking to the end of that span. The
@@ -160,7 +160,7 @@ const COARSEST: f64 = 100_000.0;
 
 /// The part of a time line a chart shows.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Shown {
+pub(crate) struct VisiblePart {
     /// The time at the chart's left edge, in microseconds from the making of the time line.
     pub(crate) from_us: f64,
     /// How long one pixel stands for.
@@ -169,7 +169,7 @@ pub(crate) struct Shown {
     pub(crate) top: f64,
 }
 
-impl Shown {
+impl VisiblePart {
     /// All of `span` on a chart `width` wide.
     pub(crate) fn whole_of(span: (f64, f64), width: f64) -> Self {
         let (began, ended) = span;
@@ -240,12 +240,12 @@ impl Shown {
 pub(crate) struct Mark {
     /// The recording it is of.
     pub(crate) take: Take,
-    pub(crate) what: Marked,
+    pub(crate) what: MarkTarget,
 }
 
 /// What a [`Mark`] names. A segment is named by its number, which it keeps as the oldest go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Marked {
+pub(crate) enum MarkTarget {
     /// A piece of an owner's work, by its place among the bars of its segment.
     Bar { segment: u64, bar: usize },
     /// A step of the raster or a pass of the GPU, by its place among the steps of its segment.
@@ -260,7 +260,7 @@ pub(crate) enum Marked {
     Input { seq: u64 },
 }
 
-impl Marked {
+impl MarkTarget {
     /// The row over the owners' work that it is in; `None` for a piece of that work.
     pub(crate) const fn track(self) -> Option<Track> {
         match self {
@@ -274,7 +274,7 @@ impl Marked {
 
 /// What a chart says of one bar.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Told {
+pub(crate) struct BarReport {
     /// What was timed, and what it was about.
     pub(crate) what: String,
     /// How long it took, or how much was held.
@@ -292,7 +292,7 @@ pub(crate) fn did_work(segment: &Segment) -> bool {
 
 /// All that `segment` did and the engine did first of its frame, on a chart `width` wide with a
 /// little room at each side.
-fn fit(segment: &Segment, width: f64) -> Option<Shown> {
+fn fit(segment: &Segment, width: f64) -> Option<VisiblePart> {
     let (began, _) = segment.span_us()?;
     let bars = segment.bars.iter().map(Bar::ended_us);
     let steps = segment
@@ -300,7 +300,7 @@ fn fit(segment: &Segment, width: f64) -> Option<Shown> {
         .map(|step| (step.began_us + step.spent_us) as f64);
     let ended = bars.chain(steps).fold(began, f64::max);
     let room = ((ended - began) * 0.05).max(1.0);
-    Some(Shown::whole_of((began - room, ended + room), width))
+    Some(VisiblePart::whole_of((began - room, ended + room), width))
 }
 
 /// The row of `bar` among those of the owners' work: the frame's own first.
@@ -358,7 +358,7 @@ impl Sheet {
     }
 
     /// Where the top of `row` of the owners' work is drawn.
-    pub(crate) fn top_of(&self, row: usize, shown: &Shown) -> f64 {
+    pub(crate) fn top_of(&self, row: usize, shown: &VisiblePart) -> f64 {
         self.owners_top() + row as f64 * ROW - shown.top
     }
 
@@ -384,7 +384,7 @@ impl Sheet {
 
     /// What is drawn at `x`, `y` of a chart that shows `shown`. Of bars that lie over each other
     /// the shortest, since a short one is drawn over a long one.
-    pub(crate) fn mark_at(&self, shown: &Shown, x: f64, y: f64) -> Option<Mark> {
+    pub(crate) fn mark_at(&self, shown: &VisiblePart, x: f64, y: f64) -> Option<Mark> {
         if y < AXIS {
             return None;
         }
@@ -392,8 +392,8 @@ impl Sheet {
         // A bar is drawn a pixel wide at the least.
         let reach = shown.us_per_px;
         let is_here = |began: f64, spent: f64| began <= us && us <= began + spent.max(reach);
-        let mut found: Option<(f64, Marked)> = None;
-        let mut offer = |spent: f64, what: Marked| {
+        let mut found: Option<(f64, MarkTarget)> = None;
+        let mut offer = |spent: f64, what: MarkTarget| {
             if found.is_none_or(|(least, _)| spent < least) {
                 found = Some((spent, what));
             }
@@ -406,7 +406,7 @@ impl Sheet {
                     .rfind(|(_, left, right)| *left <= x && x <= *right);
                 let (answered, ..) = over?;
                 let seq = answered.input.seq;
-                offer(0.0, Marked::Input { seq });
+                offer(0.0, MarkTarget::Input { seq });
             }
             Some(Track::Memory(memory)) => {
                 let until_us = self.span_us()?.1;
@@ -417,7 +417,7 @@ impl Sheet {
                     .iter()
                     .rfind(|(left, right, _)| *left <= x && x <= *right);
                 let segment = here?.2.segment;
-                offer(0.0, Marked::Level { segment, memory });
+                offer(0.0, MarkTarget::Level { segment, memory });
             }
             Some(Track::Engine(lane)) => {
                 for segment in self.between(us - reach, us + reach) {
@@ -427,7 +427,7 @@ impl Sheet {
                             let segment = segment.number;
                             offer(
                                 spent,
-                                Marked::Step {
+                                MarkTarget::Step {
                                     segment,
                                     lane,
                                     step,
@@ -443,7 +443,7 @@ impl Sheet {
                     for (bar, one) in segment.bars.iter().enumerate() {
                         if row_of(one) == row && is_here(one.began_us as f64, one.spent_us) {
                             let segment = segment.number;
-                            offer(one.spent_us, Marked::Bar { segment, bar });
+                            offer(one.spent_us, MarkTarget::Bar { segment, bar });
                         }
                     }
                 }
@@ -456,7 +456,7 @@ impl Sheet {
     }
 
     /// What `mark` names here; `None` for one of another recording.
-    fn named_by(&self, mark: Mark) -> Option<Marked> {
+    fn named_by(&self, mark: Mark) -> Option<MarkTarget> {
         (mark.take == self.take).then_some(mark.what)
     }
 
@@ -464,10 +464,10 @@ impl Sheet {
     /// recording. An input is of the one whose frame answered it.
     pub(crate) fn segment_of(&self, mark: Mark) -> Option<&Arc<Segment>> {
         match self.named_by(mark)? {
-            Marked::Bar { segment, .. }
-            | Marked::Step { segment, .. }
-            | Marked::Level { segment, .. } => self.segment(segment),
-            Marked::Input { seq } => match self.tracks.input(seq)?.answer {
+            MarkTarget::Bar { segment, .. }
+            | MarkTarget::Step { segment, .. }
+            | MarkTarget::Level { segment, .. } => self.segment(segment),
+            MarkTarget::Input { seq } => match self.tracks.input(seq)?.answer {
                 Answer::Drawn { segment, .. } => self.segment(segment),
                 Answer::Nothing | Answer::Frame(_) => None,
             },
@@ -485,10 +485,10 @@ impl Sheet {
 
     /// Where `mark` is drawn: the time it began, for how long, and the top of its row; `None` once
     /// it is kept no longer, or where its row is moved under those over the owners' work.
-    pub(crate) fn place_of(&self, mark: Mark, shown: &Shown) -> Option<(f64, f64, f64)> {
+    pub(crate) fn place_of(&self, mark: Mark, shown: &VisiblePart) -> Option<(f64, f64, f64)> {
         let what = self.named_by(mark)?;
         let (began, spent) = match what {
-            Marked::Bar { segment, bar } => {
+            MarkTarget::Bar { segment, bar } => {
                 let bar = self.segment(segment)?.bars.get(bar)?;
                 let top = self.top_of(row_of(bar), shown);
                 return (top >= self.owners_top()).then_some((
@@ -497,11 +497,11 @@ impl Sheet {
                     top,
                 ));
             }
-            Marked::Step { segment, step, .. } => {
+            MarkTarget::Step { segment, step, .. } => {
                 let step = self.segment(segment)?.steps.get(step)?;
                 (step.began_us as f64, step.spent_us as f64)
             }
-            Marked::Level { segment, memory } => {
+            MarkTarget::Level { segment, memory } => {
                 let place = self.tracks.level_after(memory, segment)?;
                 let levels = self.tracks.levels(memory);
                 let from_us = levels.get(place)?.from_us;
@@ -509,7 +509,7 @@ impl Sheet {
                 let until = next.or(self.span_us().map(|(_, ended)| ended));
                 (from_us, (until.unwrap_or(from_us) - from_us).max(0.0))
             }
-            Marked::Input { seq } => {
+            MarkTarget::Input { seq } => {
                 let answered = self.tracks.input(seq)?;
                 (answered.began_us(), answered.drawn_us())
             }
@@ -518,9 +518,9 @@ impl Sheet {
     }
 
     /// What `mark` is; `None` once it is kept no longer.
-    pub(crate) fn told_of(&self, mark: Mark) -> Option<Told> {
+    pub(crate) fn told_of(&self, mark: Mark) -> Option<BarReport> {
         let what = self.named_by(mark)?;
-        if let Marked::Input { seq } = what {
+        if let MarkTarget::Input { seq } = what {
             return Some(self.told_of_input(self.tracks.input(seq)?));
         }
         let segment = self.segment_of(mark)?;
@@ -530,9 +530,9 @@ impl Sheet {
             let _ = write!(of, ", {} of its events lost", segment.lost);
         }
         match what {
-            Marked::Bar { bar, .. } => {
+            MarkTarget::Bar { bar, .. } => {
                 let bar = segment.bars.get(bar)?;
-                Some(Told {
+                Some(BarReport {
                     what: match (bar.kind, segment.frame) {
                         (WorkKind::Phase, Some(frame)) => format!("frame {frame}"),
                         (WorkKind::Phase, None) => "frame".to_owned(),
@@ -549,20 +549,20 @@ impl Sheet {
                     created_at: self.created_at(bar.subject).map(str::to_owned),
                 })
             }
-            Marked::Step { step, lane, .. } => {
+            MarkTarget::Step { step, lane, .. } => {
                 let step = segment.steps.get(step)?;
                 let row = match lane {
                     Lane::Raster => "raster",
                     _ => Track::Engine(lane).name(),
                 };
-                Some(Told {
+                Some(BarReport {
                     what: format!("{row} {}", step.name),
                     value: told_time(step.spent_us as f64),
                     of,
                     created_at: None,
                 })
             }
-            Marked::Level { segment, memory } => {
+            MarkTarget::Level { segment, memory } => {
                 let place = self.tracks.level_after(memory, segment)?;
                 let levels = self.tracks.levels(memory);
                 let held = levels.get(place)?.bytes;
@@ -576,20 +576,20 @@ impl Sheet {
                     }
                     _ => String::new(),
                 };
-                Some(Told {
+                Some(BarReport {
                     what: Track::Memory(memory).name().to_owned(),
                     value: bytes(held),
                     of: format!("after {of}{change}"),
                     created_at: None,
                 })
             }
-            Marked::Input { .. } => None,
+            MarkTarget::Input { .. } => None,
         }
     }
 
     /// What `answered` was, and how long it waited for its picture.
-    fn told_of_input(&self, answered: &Answered) -> Told {
-        let Answered { input, answer } = answered;
+    fn told_of_input(&self, answered: &AnsweredInput) -> BarReport {
+        let AnsweredInput { input, answer } = answered;
         let (value, of) = match *answer {
             Answer::Nothing => ("no picture since".to_owned(), String::new()),
             Answer::Frame(frame) => (
@@ -610,7 +610,7 @@ impl Sheet {
                 )
             }
         };
-        Told {
+        BarReport {
             what: format!(
                 "{} of the {}",
                 input.kind.name().replace('_', " "),
@@ -627,10 +627,10 @@ impl Sheet {
     /// between the segments that began before it and after it.
     fn numbers_beside(&self, mark: Mark) -> Option<(u64, u64)> {
         let of = match self.named_by(mark)? {
-            Marked::Bar { segment, .. }
-            | Marked::Step { segment, .. }
-            | Marked::Level { segment, .. } => segment,
-            Marked::Input { seq } => {
+            MarkTarget::Bar { segment, .. }
+            | MarkTarget::Step { segment, .. }
+            | MarkTarget::Level { segment, .. } => segment,
+            MarkTarget::Input { seq } => {
                 // One that was let go was before all that is kept.
                 let Some(answered) = self.tracks.input(seq) else {
                     return Some((0, 0));
@@ -700,7 +700,7 @@ impl Sheet {
         let last = segment.bars.len().checked_sub(1)?;
         Some(Mark {
             take: self.take,
-            what: Marked::Bar {
+            what: MarkTarget::Bar {
                 segment: segment.number,
                 bar: segment.bars.iter().rposition(whole).unwrap_or(last),
             },
@@ -708,7 +708,7 @@ impl Sheet {
     }
 
     /// The segment `mark` is of on a chart `width` wide.
-    pub(crate) fn segment_shown(&self, mark: Mark, width: f64) -> Option<Shown> {
+    pub(crate) fn segment_shown(&self, mark: Mark, width: f64) -> Option<VisiblePart> {
         fit(self.segment_of(mark)?, width)
     }
 
@@ -718,12 +718,12 @@ impl Sheet {
     /// The work of a frame takes a thousandth of the time between two of an app that waits for
     /// its person, so the end of the time line by its length would show a line a pixel wide; and
     /// a window turns many times with nothing to do, as a pointer moves over it.
-    pub(crate) fn followed(&self, width: f64) -> Option<Shown> {
+    pub(crate) fn followed(&self, width: f64) -> Option<VisiblePart> {
         fit(self.last_with_work()?, width)
     }
 
     /// The last segment with work of its own on a chart `width` wide that shows `shown`.
-    pub(crate) fn last_shown(&self, shown: &Shown, width: f64) -> Option<&Arc<Segment>> {
+    pub(crate) fn last_shown(&self, shown: &VisiblePart, width: f64) -> Option<&Arc<Segment>> {
         let (from, to) = (shown.from_us, shown.us_at(width));
         // One of these may be on the chart by its late steps alone, or not at all.
         let is_shown = |bar: &Bar| bar.began_us as f64 <= to && bar.ended_us() >= from;
@@ -836,7 +836,7 @@ pub(crate) mod tests {
         assert_eq!(numbers(50_000.0, 50_500.0)[0], 1);
         assert_eq!(sheet.span_us(), Some((1000.0, 100_200.0)));
 
-        let shown = Shown {
+        let shown = VisiblePart {
             from_us: 50_000.0,
             us_per_px: 1.0,
             top: 0.0,
@@ -847,7 +847,7 @@ pub(crate) mod tests {
         // The twenty-fifth of fifty sets of two.
         assert_eq!(
             step.what,
-            Marked::Step {
+            MarkTarget::Step {
                 segment: 1,
                 lane: Lane::Raster,
                 step: 48
@@ -856,7 +856,7 @@ pub(crate) mod tests {
 
         let whole = Mark {
             take: take(),
-            what: Marked::Bar { segment: 1, bar: 1 },
+            what: MarkTarget::Bar { segment: 1, bar: 1 },
         };
         let fitted = sheet.segment_shown(whole, 1000.0).expect("the segment");
         // From 1000 to the end of the first present at 2200, with a twentieth of room each side.
@@ -864,7 +864,7 @@ pub(crate) mod tests {
     }
 
     /// One pixel for ten microseconds from 1000 on.
-    const SHOWN: Shown = Shown {
+    const SHOWN: VisiblePart = VisiblePart {
         from_us: 1000.0,
         us_per_px: 10.0,
         top: 0.0,
@@ -877,7 +877,7 @@ pub(crate) mod tests {
     fn owner(segment: u64, index: usize) -> Option<Mark> {
         Some(Mark {
             take: take(),
-            what: Marked::Bar {
+            what: MarkTarget::Bar {
                 segment,
                 bar: index,
             },
@@ -904,13 +904,13 @@ pub(crate) mod tests {
     #[test]
     fn a_point_in_a_lane_finds_the_engines_step() {
         let sheet = sheet();
-        let moved = Shown { top: 40.0, ..SHOWN };
+        let moved = VisiblePart { top: 40.0, ..SHOWN };
         let found = sheet.mark_at(&moved, 55.0, AXIS + ROW + 2.0);
         assert_eq!(
             found,
             Some(Mark {
                 take: take(),
-                what: Marked::Step {
+                what: MarkTarget::Step {
                     segment: 1,
                     lane: Lane::Raster,
                     step: 0
@@ -945,7 +945,7 @@ pub(crate) mod tests {
         sheet.reach = reach_of(&segments);
         sheet.segments = segments.into();
         let number = |from_us| {
-            let shown = Shown { from_us, ..SHOWN };
+            let shown = VisiblePart { from_us, ..SHOWN };
             let last = sheet.last_shown(&shown, 100.0);
             last.map(|segment| segment.number)
         };
@@ -959,7 +959,7 @@ pub(crate) mod tests {
     #[test]
     fn a_bar_narrower_than_a_pixel_is_found_at_its_pixel() {
         let sheet = sheet();
-        let wide = Shown {
+        let wide = VisiblePart {
             from_us: 0.0,
             us_per_px: 1000.0,
             top: 0.0,
@@ -997,7 +997,7 @@ pub(crate) mod tests {
     #[test]
     fn a_chart_is_held_to_the_recording() {
         let span = (1000.0, 11_000.0);
-        let shown = |shown: Shown| (shown.us_at(0.0).round(), shown.us_at(100.0).round());
+        let shown = |shown: VisiblePart| (shown.us_at(0.0).round(), shown.us_at(100.0).round());
         let far = SHOWN.zoomed(100.0, 1e6).held_to(span, 100.0);
         assert_eq!(shown(far), (450.0, 11_450.0), "ten and a tenth more");
         // A thousand microseconds at a time, with fifty of room.

@@ -65,11 +65,11 @@ pub struct DeviceWatch {
 /// ADR-0323 §2's `handle`: wgpu calls the device's handlers on whichever
 /// thread raised the error or found the loss.
 struct Shared {
-    heard: CrossThreadMutex<Heard>,
+    heard: CrossThreadMutex<DeviceReports>,
 }
 
 #[derive(Default)]
-struct Heard {
+struct DeviceReports {
     /// The device is gone, and every context told of it.
     lost: bool,
     /// wgpu dropped the handler [`DeviceWatch::install`] gave the device:
@@ -92,15 +92,15 @@ impl std::fmt::Debug for DeviceWatch {
 
 /// The watch as the handler it installed holds it: wgpu drops the handler
 /// when another replaces it, or with the device.
-struct Installed(DeviceWatch);
+struct InstalledWatch(DeviceWatch);
 
-impl Installed {
+impl InstalledWatch {
     fn takes(&self, error: &wgpu::Error) -> bool {
         self.0.takes(error)
     }
 }
 
-impl Drop for Installed {
+impl Drop for InstalledWatch {
     fn drop(&mut self) {
         self.0.shared.heard.lock().displaced = true;
     }
@@ -128,7 +128,7 @@ impl DeviceWatch {
         on_loss: impl Fn(wgpu::DeviceLostReason, String) + Send + 'static,
     ) -> Self {
         let watch = Self::forwarded();
-        let installed = Installed(watch.clone());
+        let installed = InstalledWatch(watch.clone());
         device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
             if !installed.takes(&error) {
                 on_error(error);
@@ -173,7 +173,7 @@ impl DeviceWatch {
     pub fn forwarded() -> Self {
         Self {
             shared: Arc::new(Shared {
-                heard: CrossThreadMutex::new(Heard::default()),
+                heard: CrossThreadMutex::new(DeviceReports::default()),
             }),
         }
     }

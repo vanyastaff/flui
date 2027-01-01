@@ -128,8 +128,8 @@ struct State {
     is_recoloured: bool,
     /// Some were left to shape for the next frame.
     is_unfinished: bool,
-    shown: Vec<Shown>,
-    shaped: Shaped,
+    shown: Vec<PlacedWord>,
+    shaped: ShapedWords,
     room: Room,
     /// How many times as large as the style says the words are.
     grown: f64,
@@ -149,7 +149,7 @@ enum Part {
 }
 
 /// A word in the picture.
-struct Shown {
+struct PlacedWord {
     /// The same as long as it is there.
     id: u64,
     layer: usize,
@@ -170,7 +170,7 @@ struct Shown {
     goes: Option<Instant>,
 }
 
-impl Shown {
+impl PlacedWord {
     /// How much of it is seen.
     fn seen(&self, now: Instant) -> f32 {
         let share = |since: Instant| {
@@ -334,7 +334,7 @@ impl Words {
         let state = &mut *state;
         if self.asked.take().is_none() {
             // They are placed in the next picture, for which the map is asked where it stands.
-            state.shaped = Shaped::default();
+            state.shaped = ShapedWords::default();
             state.placed = None;
         }
         let moment = Moment {
@@ -369,7 +369,7 @@ impl Words {
     }
 }
 
-impl Shown {
+impl PlacedWord {
     fn paint(&self, canvas: &mut Canvas, layer: &MapLayer, seen: f32, moment: &Moment) {
         let anchor = moment.view_of(self.anchor);
         let at = if let Some(bearing) = self.bearing {
@@ -399,7 +399,7 @@ impl Shown {
     }
 }
 
-impl Shown {
+impl PlacedWord {
     /// Whether it is the name under `icon`.
     fn is_name_of(&self, icon: &Self) -> bool {
         self.part == Part::Name
@@ -576,7 +576,8 @@ impl State {
         old.retain(|shown| shown.goes.is_none() || shown.fades(moment.now));
         let begins = (!moment.is_still).then_some(moment.now);
         for (layer, name, stands) in standing {
-            let away = |shown: &Shown| (moment.view_of(shown.anchor) - stands.middle).distance();
+            let away =
+                |shown: &PlacedWord| (moment.view_of(shown.anchor) - stands.middle).distance();
             let was = (old.iter().enumerate())
                 .filter(|(_, shown)| {
                     shown.goes.is_none()
@@ -591,7 +592,7 @@ impl State {
             let anchor = moment
                 .camera
                 .to_world(stands.middle - moment.beside, moment.view);
-            self.shown.push(Shown {
+            self.shown.push(PlacedWord {
                 id,
                 layer,
                 part: stands.part,
@@ -875,8 +876,8 @@ fn nearest(line: &[(Offset<f64>, f64)], at: Offset<f64>) -> (f64, f64) {
 
 /// Words as they were shaped, by the layer, the size and the part they are.
 #[derive(Default)]
-struct Shaped {
-    words: FxHashMap<(usize, u64, Part), FxHashMap<Arc<str>, Kept>>,
+struct ShapedWords {
+    words: FxHashMap<(usize, u64, Part), FxHashMap<Arc<str>, CachedWord>>,
     count: usize,
     passes: u64,
 }
@@ -884,7 +885,7 @@ struct Shaped {
 /// A word has to be shaped, and none is left for this frame.
 struct NotYet;
 
-struct Kept {
+struct CachedWord {
     /// `None` for words without a letter to show.
     word: Option<Word>,
     /// The last time the words were placed with it.
@@ -903,7 +904,7 @@ struct Word {
     size: f64,
 }
 
-impl Shaped {
+impl ShapedWords {
     /// The word `says`, `None` where there is no letter to show.
     fn word(
         &mut self,
@@ -923,7 +924,7 @@ impl Shaped {
             *left = left.checked_sub(1).ok_or(NotYet)?;
             self.count += 1;
             let word = Word::shape(ctx, layer, (size, grown), part, says);
-            words.insert(Arc::clone(says), Kept { word, used: 0 });
+            words.insert(Arc::clone(says), CachedWord { word, used: 0 });
         }
         let kept = words.get_mut(says).ok_or(NotYet)?;
         kept.used = self.passes;

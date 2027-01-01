@@ -4,7 +4,7 @@ use parley::Layout;
 use parley::layout::PositionedLayoutItem;
 use parley::setting::{FontFeature, Tag};
 
-use super::Unpainted;
+use super::NoBrush;
 use super::display::{self, FaceTraits};
 use super::style_properties::{adjusted_weight, font_features};
 use crate::typography::{SharedText, TextStyle};
@@ -43,7 +43,7 @@ pub(super) struct BoldAdvance {
 /// spacing splits that run on the second pass, so paint reads each span's
 /// weight from a run of its own.
 pub(super) fn bold_advances(
-    layout: &Layout<Unpainted>,
+    layout: &Layout<NoBrush>,
     spans: &[(SharedText, Option<TextStyle>)],
     default: Option<&TextStyle>,
     adjustment: i32,

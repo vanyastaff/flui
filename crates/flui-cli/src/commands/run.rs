@@ -18,7 +18,7 @@ use crate::agent::browser::launch::{LaunchError, LaunchedBrowser};
 use crate::agent::browser::relay::Relay;
 use crate::agent::browser::{self, Dialect, PageOrigin};
 use crate::agent::build_report::BuildReporter;
-use crate::agent::reload_outcome::{OUTCOME_DEADLINE, OutcomeWatch, Settled};
+use crate::agent::reload_outcome::{OUTCOME_DEADLINE, OutcomeWatch, ReloadDisposition};
 
 /// How long a build waits, before it is handed to the running host, for the host's agent to take
 /// the run's subscription: a host still starting takes it within this.
@@ -2425,7 +2425,7 @@ impl Outcomes {
     /// [`OUTCOME_DEADLINE`] for it; `None` when the app's outcomes are not watched, and its
     /// build is taken as handed. A watch that ended meanwhile (the app exited, its agent went)
     /// restarts the process.
-    fn settle(&mut self, version: placement::Version) -> Option<Settled> {
+    fn settle(&mut self, version: placement::Version) -> Option<ReloadDisposition> {
         let Self::Watching(watch) = self else {
             return None;
         };
@@ -2433,10 +2433,10 @@ impl Outcomes {
             NonZeroU64::new(version.revision).expect("BUG: the placer mints revisions from 1");
         Some(
             match watch.wait_for(revision, Instant::now() + OUTCOME_DEADLINE) {
-                Ok(answer) => Settled::of(answer.as_ref()),
+                Ok(answer) => ReloadDisposition::of(answer.as_ref()),
                 Err(why) => {
                     *self = Self::Unavailable;
-                    Settled::RestartProcess(ProcessFallback::AgentGone { message: why })
+                    ReloadDisposition::RestartProcess(ProcessFallback::AgentGone { message: why })
                 }
             },
         )
@@ -2940,7 +2940,7 @@ mod tests {
     fn an_ended_watch_restarts_the_process_for_the_agents_connection() {
         use flui_protocol::reload::ProcessFallback;
 
-        use crate::agent::reload_outcome::{OutcomeWatch, Settled};
+        use crate::agent::reload_outcome::{OutcomeWatch, ReloadDisposition};
 
         let mut outcomes = super::Outcomes::Watching(OutcomeWatch::ended("the app exited"));
         let version = super::placement::Version {
@@ -2949,9 +2949,11 @@ mod tests {
         };
         assert_eq!(
             outcomes.settle(version),
-            Some(Settled::RestartProcess(ProcessFallback::AgentGone {
-                message: "the app exited".to_owned()
-            }))
+            Some(ReloadDisposition::RestartProcess(
+                ProcessFallback::AgentGone {
+                    message: "the app exited".to_owned()
+                }
+            ))
         );
         assert!(matches!(outcomes, super::Outcomes::Unavailable));
         assert_eq!(

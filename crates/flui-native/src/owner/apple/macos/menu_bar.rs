@@ -30,7 +30,7 @@ use super::WindowRegistry;
 use crate::owner::apple::joined_menus::{
     BarOwner, Equivalent, JoinedColumn, JoinedRow, Title, acts_on_offered_key, joined,
 };
-use crate::owner::apple::standard_menus::{Beside, Named, Row, columns};
+use crate::owner::apple::standard_menus::{Beside, MenuRole, Row, columns};
 use crate::owner::panic_boundary::{AfterPanic, ContainedIvars, os_entry};
 use crate::window::apple::macos::MacOSWindow;
 
@@ -41,7 +41,7 @@ pub(crate) struct MenuBar {
     windows: WindowRegistry,
     owner: RefCell<BarOwner>,
     /// The bar this process installed.
-    installed: RefCell<Option<Installed>>,
+    installed: RefCell<Option<InstalledMenuBar>>,
     /// The menus are not those of the window in front any more.
     is_stale: Cell<bool>,
     /// The user is in a menu of the bar, and may go from one to the next.
@@ -52,7 +52,7 @@ pub(crate) struct MenuBar {
 
 /// The bar AppKit has.
 #[derive(Debug)]
-struct Installed {
+struct InstalledMenuBar {
     app: Retained<NSApplication>,
     bar: Retained<NSMenu>,
     language: String,
@@ -71,7 +71,7 @@ pub(super) struct Hold(Rc<MenuBar>);
 impl Drop for Hold {
     fn drop(&mut self) {
         let installed = self.0.installed.take();
-        let Some(Installed { app, bar, .. }) = &installed else {
+        let Some(InstalledMenuBar { app, bar, .. }) = &installed else {
             return;
         };
         let is_ours = app
@@ -116,7 +116,7 @@ impl MenuBar {
             .localizedName()
             .map_or_default(|name| name.to_string());
         let bar = NSMenu::new(main);
-        self.installed.replace(Some(Installed {
+        self.installed.replace(Some(InstalledMenuBar {
             app: app.retain(),
             bar: bar.clone(),
             keeper: Keeper::new(Rc::downgrade(self), main),
@@ -163,7 +163,7 @@ impl MenuBar {
     /// none goes between the choice and its action.
     fn settle_later(&self) {
         let installed = self.installed.borrow();
-        let Some(Installed { keeper, .. }) = installed.as_ref() else {
+        let Some(InstalledMenuBar { keeper, .. }) = installed.as_ref() else {
             // The bar is drawn as it is installed.
             return;
         };
@@ -244,15 +244,15 @@ impl MenuBar {
     }
 }
 
-impl Installed {
+impl InstalledMenuBar {
     /// `column` as an item of the bar with its menu under it, told to AppKit where
     /// it fills the menu.
     fn menu(&self, column: &JoinedColumn, main: MainThreadMarker) -> Retained<NSMenuItem> {
         let menu = self.submenu(&column.title, &column.rows, main);
         menu.setDelegate(Some(ProtocolObject::from_ref(&*self.keeper)));
         match column.named {
-            Some(Named::Windows) => self.app.setWindowsMenu(Some(&menu)),
-            Some(Named::Help) => self.app.setHelpMenu(Some(&menu)),
+            Some(MenuRole::Windows) => self.app.setWindowsMenu(Some(&menu)),
+            Some(MenuRole::Help) => self.app.setHelpMenu(Some(&menu)),
             None => {}
         }
         under(&menu, main)

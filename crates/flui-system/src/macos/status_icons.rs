@@ -71,14 +71,14 @@ impl StatusArea for MenuBar {
         keeper.draw(&image);
         keeper.set_menu();
         feed.presence(Presence::Unconfirmed);
-        Ok(Box::new(Held(keeper)))
+        Ok(Box::new(MenuBarItem(keeper)))
     }
 }
 
 /// An item of the menu bar, there until this is dropped.
-struct Held(Retained<Keeper>);
+struct MenuBarItem(Retained<Keeper>);
 
-impl StatusHold for Held {
+impl StatusHold for MenuBarItem {
     fn update(&self, drawing: StatusDrawing) {
         let icon = self.0.ivars();
         let before = icon.drawing.replace(drawing);
@@ -105,7 +105,7 @@ impl StatusHold for Held {
     }
 }
 
-impl Drop for Held {
+impl Drop for MenuBarItem {
     fn drop(&mut self) {
         let icon = self.0.ivars();
         icon.is_menu_due.set(false);

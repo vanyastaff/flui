@@ -32,7 +32,7 @@ use x11rb::wrapper::ConnectionExt as _;
 use super::X11Window;
 use crate::owner::linux::x11::{DriverConnection, LoopPopup, X11Connection};
 use crate::owner::window_delivery::{Retirement, WindowDelivery};
-use crate::window::popups::{self, Placed, PopupHost};
+use crate::window::popups::{self, PopupHost, PopupPosition};
 
 pub(crate) type Popups = popups::Popups<HeldPopup>;
 
@@ -116,7 +116,7 @@ impl PopupHost for X11Window {
         self.popup_visual().is_some()
     }
 
-    fn open_popup(&self, show: &PopupShow, placed: Placed) -> Option<(HeldPopup, bool)> {
+    fn open_popup(&self, show: &PopupShow, placed: PopupPosition) -> Option<(HeldPopup, bool)> {
         let place = place_of(placed)?;
         let native = PopupWindow::open(self, self.popup_visual(), place, placed.page).ok()?;
         let taken_away = Rc::new(Cell::new(None));
@@ -144,7 +144,7 @@ impl PopupHost for X11Window {
         Some((HeldPopup { window, taken_away }, stays))
     }
 
-    fn move_popup(&self, popup: &HeldPopup, placed: Placed) -> bool {
+    fn move_popup(&self, popup: &HeldPopup, placed: PopupPosition) -> bool {
         let Some(place) = place_of(placed) else {
             return false;
         };
@@ -180,7 +180,7 @@ impl PopupHost for X11Window {
 type Place = ((i16, i16), (u16, u16));
 
 /// The place of `placed`; `None` past the numbers X11 holds.
-fn place_of(placed: Placed) -> Option<Place> {
+fn place_of(placed: PopupPosition) -> Option<Place> {
     let Bounds { origin, size } = placed.surface;
     let at = (origin.x.try_into().ok()?, origin.y.try_into().ok()?);
     Some((

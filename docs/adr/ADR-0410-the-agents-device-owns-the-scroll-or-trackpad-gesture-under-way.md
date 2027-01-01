@@ -113,7 +113,7 @@ enum Streams {
 
 The agent keeps one `AgentDevice` for each window, which the window's leases share
 (`AgentInput`), and `input_lowering::host_input` keeps one for the sequence it plays. A lease's
-`Held` keeps its contacts and keys as before and no gesture.
+`PressedInput` keeps its contacts and keys as before and no gesture.
 
 A trackpad's `Begin` opens a gesture and its `End` closes it; the lowering makes the phases of
 its two streams, so it keeps their order. A wheel's phases are its device's report and are
@@ -159,7 +159,7 @@ sequence reached the window: a first tick that sent an input ahead of the one th
 answers a partial effect of no ticks, and a sequence that sent nothing answers the failure
 alone. What the sequence pressed or
 began stays held after an `input.inject` until a release, and an act lets go of what it pressed
-(`Held::let_go_since`). A sequence the plan refuses (its bounds, a point out of range) is still
+(`PressedInput::let_go_since`). A sequence the plan refuses (its bounds, a point out of range) is still
 refused whole.
 
 ### Consequences
@@ -266,7 +266,7 @@ cannot be driven through it.
 ### 6. A dry run over a copy of the held state when the job starts
 
 - Good, because every failure of §4 and §5 that the state at the job's start decides is refused
-  whole, before a tick goes out: `Held::step` reads only the held state, the device, the step
+  whole, before a tick goes out: `PressedInput::step` reads only the held state, the device, the step
   and a time, and a window plays one injection at a time.
 - Bad, because the copy is a lease's contacts, a `String` each, and the device, made for every
   injection.

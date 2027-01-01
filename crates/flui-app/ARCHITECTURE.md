@@ -651,7 +651,7 @@ run with nothing borrowed.
   (`PlacementShared::announce_turn_deadline`), after which every host reads the
   deadline again.
 - **The read never blocks the owner.** `PlacementRecall` starts the read
-  before the window opens and settles with a typed outcome (`Recalled`). The
+  before the window opens and settles with a typed outcome (`RestoredPlacement`). The
   window waits at most `RECALL_BOUND`, measured on the run's clock
   (the system's, or the `ManualClock` a headless run starts on), and then opens from its
   configuration. The main window waits in `MainController::recalling`; a

@@ -54,7 +54,7 @@ use crate::dialog::{
 };
 use crate::grant::GrantCapability;
 use crate::notifications::NotificationCapability;
-use crate::offer::{Offer, Offered};
+use crate::offer::{Offer, OfferedCapability};
 use crate::os::OsCapability;
 use crate::quick_actions::QuickActionCapability;
 use crate::secrets::SecretCapability;
@@ -2329,7 +2329,7 @@ fn acquisition<C: Capability>(
 }
 
 /// A page's acquisition of `C` answers what the table of `offer.rs` says of the web.
-fn answers_as_offered<C: Offered>(owner: &TestOwner, window: &WindowRef) {
+fn answers_as_offered<C: OfferedCapability>(owner: &TestOwner, window: &WindowRef) {
     let offered = match C::OFFERS.here() {
         Offer::Provided => Ok(()),
         Offer::Refused(reason) => Err(reason),
