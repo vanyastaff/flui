@@ -1397,7 +1397,11 @@ impl UiRuntime {
             if (ticks || tracks)
                 && self.scheduler.frames_enabled()
                 && presentation.text_preparation.borrow().segment.is_none()
+                && !presentation.closing_requested.get()
                 && !presentation.clock().is_hidden()
+                && !presentation.device_abandoned()
+                && !presentation.frames_in_flight().is_saturated()
+                && presentation.failure_retry_at().is_none()
             {
                 presentation.clock().mark_demand(DemandKind::Animation);
                 if presentation.clock().try_arm_redraw_request() {

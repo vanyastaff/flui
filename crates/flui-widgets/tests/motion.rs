@@ -1471,3 +1471,35 @@ pub(crate) fn a_side_switch_at_an_unchanged_value_repaints() {
     let (left, right) = (map(&mut t, (0.0, 0.0)), map(&mut t, (SIDE, 0.0)));
     close((right.0 - left.0) / SIDE, 0.5, 1e-9, "the exit scales");
 }
+
+#[test]
+pub(crate) fn switcher_duration_update_applies_to_current_entry() {
+    let build = |dur: Duration, child: BoxedView| shown(AnimatedSwitcher::new(dur).child(child));
+
+    let mut t = Tester::mount(build(ms(100), first()));
+    close(
+        entry_pose(&mut t, SIDE).0,
+        1.0,
+        1e-9,
+        "first child starts fully opaque",
+    );
+
+    // Update duration from 100ms to 400ms while `first()` is still current.
+    t.replace_root(build(ms(400), first()));
+    t.pump();
+
+    // Now switch to `second()`: `first()` must exit over the updated 400ms
+    // duration rather than finishing at 100ms.
+    t.replace_root(build(ms(400), second()));
+    t.pump();
+    t.pump_for(ms(100));
+    assert!(
+        !entries_of(&mut t, SIDE).is_empty(),
+        "outgoing first entry must still be animating at 100ms of a 400ms exit"
+    );
+    let (alpha, _) = entry_pose(&mut t, SIDE);
+    assert!(
+        alpha > 0.4,
+        "outgoing first entry should still be well above 0 opacity at 25% of 400ms exit, got {alpha}"
+    );
+}

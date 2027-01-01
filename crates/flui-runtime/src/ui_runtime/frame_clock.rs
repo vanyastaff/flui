@@ -943,8 +943,16 @@ impl UiRuntime {
             .map(|presentation| {
                 let wanted = !presentation.closing_requested.get()
                     && presentation.wants_high_frame_rate(frames_enabled);
+                let recheck_at = wanted
+                    .then(|| presentation.frame_rate_recheck_at(frames_enabled))
+                    .flatten();
                 let mut governor = presentation.frame_rate.get();
-                governor.observe(wanted, presentation.is_shown(), presentation.clock().now());
+                governor.observe(
+                    wanted,
+                    presentation.is_shown(),
+                    presentation.clock().now(),
+                    recheck_at,
+                );
                 presentation.frame_rate.set(governor);
                 (presentation.id(), governor.decided())
             })

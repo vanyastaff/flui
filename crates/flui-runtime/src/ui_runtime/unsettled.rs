@@ -107,6 +107,7 @@ impl UiRuntime {
             }
             for presentation in self.presentations.iter() {
                 if !presentation.closing_requested.get()
+                    && !presentation.device_abandoned()
                     && presentation.animation_running(frames_enabled)
                 {
                     if presentation.frames_in_flight().is_saturated() {

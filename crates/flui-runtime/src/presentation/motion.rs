@@ -90,9 +90,31 @@ impl PresentationState {
     }
 
     /// Whether this presentation wants the display's highest refresh rate right
-    /// now: an animation runs or a pointer is down.
+    /// now: an animation runs, raster-side motion tracks are moving, or a pointer is down.
     pub(crate) fn wants_high_frame_rate(&self, frames_enabled: bool) -> bool {
-        self.animation_running(frames_enabled) || self.gestures.active_pointer_count() != 0
+        self.animation_running(frames_enabled)
+            || (frames_enabled
+                && self.is_shown()
+                && (self.tracks_rest().is_some() || self.owes_tracks()))
+            || self.gestures.active_pointer_count() != 0
+    }
+
+    /// When demand is sustained solely by finite raster-side motion tracks
+    /// (no UI-thread animation or active pointer contact), returns the instant
+    /// those tracks settle so the governor can re-evaluate and start its hold.
+    pub(crate) fn frame_rate_recheck_at(&self, frames_enabled: bool) -> Option<web_time::Instant> {
+        if !frames_enabled
+            || !self.is_shown()
+            || self.animation_running(frames_enabled)
+            || self.gestures.active_pointer_count() != 0
+            || self.owes_tracks()
+        {
+            return None;
+        }
+        match self.tracks_rest() {
+            Some(super::TracksRest::At(rest)) => Some(rest),
+            _ => None,
+        }
     }
 
     pub(crate) fn motion_policy(&self) -> flui_animation::MotionPolicy {

@@ -675,6 +675,25 @@ impl ViewState<AnimatedSwitcher> for AnimatedSwitcherState {
             }
         }
 
+        // Propagate duration changes to the current and outgoing entries'
+        // controllers so future forward/reverse transitions and revivals use
+        // the updated timing.
+        if old_view.duration != new_view.duration
+            || old_view.reverse_duration != new_view.reverse_duration
+        {
+            let reverse = new_view.reverse_duration.unwrap_or(new_view.duration);
+            for entry in self.outgoing_entries.get_mut() {
+                let controller = entry.controller.controller();
+                controller.set_duration(new_view.duration);
+                controller.set_reverse_duration(reverse);
+            }
+            if let Some(entry) = self.current_entry.as_ref() {
+                let controller = entry.controller.controller();
+                controller.set_duration(new_view.duration);
+                controller.set_reverse_duration(reverse);
+            }
+        }
+
         // A new entry is needed when a child appeared or disappeared, or when
         // the new child cannot update the current entry's child in place.
         let needs_new_entry = match (new_view.child.as_ref(), self.current_entry.as_ref()) {

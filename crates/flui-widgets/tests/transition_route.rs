@@ -278,15 +278,15 @@ pub(crate) fn status_listener_does_not_hold_a_lock_across_the_binding_call() {
 /// proxy: the hop's switch callback must not keep the proxy alive through the
 /// switch the proxy itself parents (`proxy -> switch -> callback -> proxy`).
 ///
-/// Red-check: capture the proxy strongly instead of a `Weak` in the `on_switched` callback of
+/// Red-check: capture `self.inner` strongly instead of a `Weak` in the `on_switched` callback of
 /// `TransitionRoute::update_secondary_animation`.
 /// ```diff
 /// src/navigator/transition_route.rs
-/// -            let proxy = Rc::downgrade(&self.inner.secondary);
-/// +            let proxy = Rc::clone(&self.inner.secondary);
+/// -            let inner_weak = Rc::downgrade(&self.inner);
+/// +            let inner_weak = Rc::clone(&self.inner);
 /// @@
-/// -                    if let Some(proxy) = proxy.upgrade() {
-/// +                    if let Some(proxy) = Some(Rc::clone(&proxy)) {
+/// -                    let Some(inner) = inner_weak.upgrade() else {
+/// +                    let Some(inner) = Some(Rc::clone(&inner_weak)) else {
 /// ```
 #[test]
 pub(crate) fn hopping_route_dropped_without_dispose_frees_proxy() {
