@@ -493,13 +493,15 @@ impl UiRuntime {
         let rebuild = presentation
             .media_query
             .commit(|data| data.text_sizing = policy);
-        if let Some(wake) = wake {
-            wake.notify();
-        }
-        if let Some(rebuild) = rebuild {
-            rebuild.schedule(flui_view::RebuildReason::StateChange);
-        }
-        self.request_redraw_for(presentation);
+        flui_foundation::panic::FirstPanic::scope(|panic| {
+            if let Some(wake) = wake {
+                panic.contain(|| wake.notify());
+            }
+            if let Some(rebuild) = rebuild {
+                panic.contain(|| rebuild.schedule(flui_view::RebuildReason::StateChange));
+            }
+            self.request_redraw_in(presentation, panic);
+        });
         true
     }
 
@@ -535,10 +537,12 @@ impl UiRuntime {
         presentation
             .media_query
             .update(|data| data.text_sizing = policy);
-        if let Some(wake) = wake {
-            wake.notify();
-        }
-        self.request_redraw_for(presentation);
+        flui_foundation::panic::FirstPanic::scope(|panic| {
+            if let Some(wake) = wake {
+                panic.contain(|| wake.notify());
+            }
+            self.request_redraw_in(presentation, panic);
+        });
         true
     }
 

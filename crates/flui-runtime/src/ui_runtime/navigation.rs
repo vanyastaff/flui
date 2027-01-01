@@ -499,4 +499,52 @@ mod tests {
             vec![PredictiveBackEvent::Started, PredictiveBackEvent::Cancelled]
         );
     }
+
+    #[test]
+    fn mouse_back_button_falls_back_to_url_owner_pop_back() {
+        let ui_runtime = UiRuntime::for_test();
+        ui_runtime
+            .attach_root_widget(&flui_widgets::SizedBox::new(40.0, 40.0))
+            .expect("root attaches");
+        let presentation = ui_runtime.presentation_id();
+        let slot = ui_runtime
+            .presentations
+            .get(presentation)
+            .expect("primary presentation")
+            .url_owner
+            .clone();
+
+        let root = MockBackRoot::new(true);
+        let _reg = slot.register_back_root(root.clone() as Rc<dyn BackParticipant>);
+
+        // Commit the first frame so pointer input dispatches immediately.
+        let mut sink = crate::testing::ScriptedSink::always_presents();
+        assert!(ui_runtime.render_frame(&mut sink));
+
+        let down = flui_platform::PlatformInput::Pointer(
+            flui_interaction::events::make_down_event_with_button(
+                flui_foundation::geometry::Offset::new(10.0, 10.0),
+                flui_interaction::events::PointerKind::Mouse,
+                flui_interaction::events::PointerButton::BACK,
+            )
+            .expect("finite down"),
+        );
+        let up = flui_platform::PlatformInput::Pointer(
+            flui_interaction::events::make_up_event_with_button(
+                flui_foundation::geometry::Offset::new(10.0, 10.0),
+                flui_interaction::events::PointerKind::Mouse,
+                flui_interaction::events::PointerButton::BACK,
+            )
+            .expect("finite up"),
+        );
+        ui_runtime.enter(|rt| {
+            let _ = rt.handle_input_addressed(presentation, down);
+            let _ = rt.handle_input_addressed(presentation, up);
+        });
+        assert_eq!(
+            root.pop_calls.get(),
+            1,
+            "unhandled mouse Back press must fall back to url_owner.pop_back() once"
+        );
+    }
 }

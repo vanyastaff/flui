@@ -781,6 +781,48 @@ impl OwnerHost {
             address,
         })
     }
+
+    /// Deliver platform input for `address` on `surface`.
+    ///
+    /// Unlike `presentation_dispatcher(address)?.dispatch_on(...)`, an ended OS
+    /// drag (`DragDropEvent::Dropped | Exited`) still reaches a closing or
+    /// closed presentation while its runtime lives so the drag source receives
+    /// a refusal instead of hanging (matching `RuntimeWork::validate_admission`).
+    ///
+    /// # Errors
+    /// Refuses an expired target, a closed host, or an active publication.
+    pub fn dispatch_input_on(
+        &self,
+        address: PresentationAddress,
+        surface: InputSurface,
+        input: PlatformInput,
+        effects: &dyn OwnerEffects,
+    ) -> Result<InputOutcome, DispatchError> {
+        let ended_os_drag = matches!(
+            input,
+            PlatformInput::DragDrop(
+                flui_platform::DragDropEvent::Dropped { .. }
+                    | flui_platform::DragDropEvent::Exited { .. }
+            )
+        );
+        {
+            let state = self
+                .core
+                .state
+                .try_borrow()
+                .map_err(|_| DispatchError::Busy)?;
+            if ended_os_drag {
+                let _ = state.runtime_index(address.ui_runtime_id)?;
+            } else {
+                let _ = state.authorizer(address)?;
+            }
+        }
+        let target = PresentationDispatcher {
+            owner: Rc::downgrade(&self.core),
+            address,
+        };
+        target.dispatch_on(surface, input, effects)
+    }
 }
 
 #[cfg(test)]

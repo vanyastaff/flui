@@ -543,6 +543,11 @@ fn looking_a_window_up_reads_nothing_of_it() {
         queues.handle_for(address(21)).is_some(),
         "the open window has a handle"
     );
+    #[cfg(feature = "native")]
+    assert!(
+        queues.window_with_id(as_platform.id()).is_some(),
+        "window_with_id must find the open window without reading window state"
+    );
     assert_eq!(
         reads.count.get(),
         reads_before,

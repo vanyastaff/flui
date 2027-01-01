@@ -1335,9 +1335,13 @@ impl UiRuntime {
         if let Some((state, time)) = back_button_change(pointer_event) {
             // The Back key's handlers run contained after the pointer event.
             back_panic.contain(|| {
-                let _ = presentation
+                let handled = presentation
                     .focus_manager()
-                    .dispatch_pointer_back(state, time);
+                    .dispatch_pointer_back(state, time)
+                    .is_handled();
+                if !handled && matches!(state, KeyState::Down(_)) {
+                    let _ = presentation.url_owner.pop_back();
+                }
             });
         }
 

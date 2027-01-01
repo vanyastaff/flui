@@ -1939,3 +1939,76 @@ fn a_skipped_frame_with_none_behind_it_paints_the_current_tree() {
     assert!(ui_runtime.render_frame(&mut ScriptedSink::always_presents()));
     assert_eq!(primary_state(&ui_runtime), FrameCommitState::Committed);
 }
+
+/// A contained panic during initial held-pointer replay restores remaining held
+/// events; the next frame (which is Idle when nothing was dirtied) must still
+/// replay them instead of permanently deadlocking all pointer input (#5487).
+#[test]
+fn held_pointer_replay_resumes_on_idle_frame_after_contained_panic() {
+    let mut ui_runtime = UiRuntime::for_test();
+    let seen = Rc::new(Cell::new(0usize));
+    let seen_down = Rc::clone(&seen);
+    let seen_up = Rc::clone(&seen);
+    let root = flui_widgets::Listener::new()
+        .behavior(flui_interaction::pointer::HitTestBehavior::Opaque)
+        .on_pointer_down(move |_, _| {
+            let n = seen_down.get();
+            seen_down.set(n + 1);
+            assert!(n != 0, "intentional first-press panic during replay");
+        })
+        .on_pointer_up(move |_, _| {
+            seen_up.set(seen_up.get() + 1);
+        })
+        .child(SizedBox::new(40.0, 40.0));
+    ui_runtime.attach_root_widget(&root).expect("root attaches");
+    let mut queued_sink = ScriptedSink::new(|_, _| SubmitVerdict::Queued);
+    let first = queue_frame(&ui_runtime, &mut queued_sink);
+
+    let id = ui_runtime.presentation_id();
+    let down = flui_platform::PlatformInput::Pointer(
+        flui_interaction::events::make_down_event(
+            flui_foundation::geometry::Offset::new(4.0, 6.0),
+            flui_interaction::events::PointerKind::Touch,
+        )
+        .expect("finite down"),
+    );
+    let up = flui_platform::PlatformInput::Pointer(
+        flui_interaction::events::make_up_event(
+            flui_foundation::geometry::Offset::new(4.0, 6.0),
+            flui_interaction::events::PointerKind::Touch,
+        )
+        .expect("finite up"),
+    );
+    ui_runtime.enter(|rt| {
+        let _ = rt.handle_input_addressed(id, down);
+        let _ = rt.handle_input_addressed(id, up);
+    });
+    assert_eq!(held_pointer_count(&ui_runtime), 2);
+
+    // Settling frame 1 commits and replays Down (which panics) leaving Up restored.
+    let first_panicked = with_quiet_panics(|| {
+        flui_foundation::panic::catch(|| settle(&mut ui_runtime, first)).is_err()
+    });
+    assert!(first_panicked, "first replay panic resumes");
+    assert_eq!(primary_state(&ui_runtime), FrameCommitState::Committed);
+    assert_eq!(held_pointer_count(&ui_runtime), 1, "Up was restored");
+    assert!(
+        ui_runtime.has_pending_input_work(),
+        "pending held replay must keep the frame gate open"
+    );
+
+    // Frame 2 is Idle (nothing dirtied), yet must replay the restored Up.
+    let mut sink = ScriptedSink::always_presents();
+    let _ = ui_runtime.enter(|rt| rt.render_frame(&mut sink));
+    assert_eq!(
+        held_pointer_count(&ui_runtime),
+        0,
+        "Idle frame must drain remaining held pointer input"
+    );
+    assert_eq!(seen.get(), 2, "restored Up was dispatched");
+
+    // Subsequent pointer input must dispatch immediately, not be swallowed.
+    press_primary(&ui_runtime);
+    assert_eq!(held_pointer_count(&ui_runtime), 0);
+    assert_eq!(seen.get(), 3, "subsequent click is not deadlocked");
+}

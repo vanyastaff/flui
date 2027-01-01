@@ -944,8 +944,7 @@ impl UiRuntime {
             }
             replayed = replayed.saturating_add(1);
             if let Err(caught) = dispatch {
-                self.request_redraw_for(presentation);
-                caught.raise();
+                self.finish_addressed_input_dispatch(presentation, FirstPanic::from(caught));
             }
         }
         replay.complete();
@@ -1357,9 +1356,15 @@ impl UiRuntime {
         // is secondary to the failure that came first.
         hover_panic.absorb(settle_panic);
         // Held input the commit released replays before the first panic resumes, as a queued
-        // frame's settlement does, so a panic that came first does not strand it.
-        if replay_committed_input {
-            hover_panic.contain(|| self.replay_committed_held_input(producer));
+        // frame's settlement does, so a panic that came first does not strand it. Also replay
+        // presentations that already committed and still hold input (e.g. restored after a
+        // contained panic or appended reentrantly during a previous replay) even on an Idle frame.
+        for presentation in self.presentations.iter() {
+            let due_here = (replay_committed_input && presentation.id() == producer.id())
+                || (presentation.held_input_is_due() && self.holds_input(presentation));
+            if due_here {
+                hover_panic.contain(|| self.replay_committed_held_input(presentation));
+            }
         }
         // A failure telling the OS about a drag came before these; keep it held
         // so the post-`mark_rendered` wakes and overlay-style delivery still run.
