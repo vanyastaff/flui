@@ -988,10 +988,10 @@ impl ViewState<SwitchedControl> for SwitchedControlState {
 /// and its frame runs one build more than the elements it builds.
 /// ```diff
 /// src/button_style_button.rs
-/// -        if new_view.is_interactive() != old_view.is_interactive() {
-/// -            self.states
-/// -                .update(WidgetState::Disabled, !new_view.is_interactive());
-/// -        }
+/// -                if interactive_changed {
+/// -                    self.states
+/// -                        .update(WidgetState::Disabled, !new_view.is_interactive());
+/// -                }
 /// ```
 ///
 /// Each control carries the name an application gives it, so the end of the test finds every
