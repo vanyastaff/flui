@@ -1,23 +1,26 @@
 //! Copy, cut and paste in a mounted [`EditableText`], through the key path a
 //! platform chord takes: `FocusManager::dispatch_key_event` → the field's key
 //! handler leaves the chord unconsumed → `DefaultFocusTraversal`'s
-//! `Shortcuts` (installed by the harness's `app_root`) resolves the intent
+//! `Shortcuts` (installed by the tester's `app_root`) resolves the intent
 //! against the chain the field recorded on its node. The clipboard read back
-//! is the one the harness installs, the headless platform's type.
+//! is the one the tester installs, the headless platform's type.
 //!
-//! Every test here stays on the widget harness, because the scenario tester gives no read of the
-//! platform clipboard or primary selection, no input-method host and no answer whether a key was
-//! consumed; what is missing is listed under ADR-0400 in `docs/gaps.md`. Except
-//! `the_harness_releases_the_button_it_pressed`, which tests the harness's own pointer stream and
-//! goes away with the harness.
 
 use flui_view::LifecycleContext;
 use std::rc::Rc;
 
-use flui_interaction::events::{Code, Key, KeyEvent, KeyPress, KeyState, Modifiers};
+use flui_foundation::geometry::Offset;
+use flui_interaction::events::{
+    Code, Key, KeyEvent, KeyPress, KeyState, Modifiers, PointerButton, PointerEvent, PointerKind,
+    make_down_event_with_button, make_move_event,
+};
 use flui_interaction::focus::FocusNode;
 use flui_interaction::testing::input::KeyEventBuilder;
+use flui_platform::PlatformInput;
+use flui_testing::scenario::Tester;
 use flui_widgets::{EditableText, TextEditingController};
+
+use crate::common::named_field;
 
 /// The platform's command modifier, as `DefaultFocusTraversal` binds it.
 fn command() -> Modifiers {
@@ -36,7 +39,7 @@ fn chord(character: &str, modifiers: Modifiers) -> KeyEvent {
 fn mount_field(
     controller: &TextEditingController,
     configure: impl FnOnce(EditableText) -> EditableText,
-) -> (crate::common::harness::Harness, Rc<FocusNode>) {
+) -> (Tester, Rc<FocusNode>) {
     mount_field_on(
         controller,
         configure,
@@ -48,7 +51,7 @@ fn mount_field(
 fn mount_linux_field(
     controller: &TextEditingController,
     configure: impl FnOnce(EditableText) -> EditableText,
-) -> (crate::common::harness::Harness, Rc<FocusNode>) {
+) -> (Tester, Rc<FocusNode>) {
     mount_field_on(controller, configure, flui_platform::TargetPlatform::Linux)
 }
 
@@ -56,18 +59,18 @@ fn mount_field_on(
     controller: &TextEditingController,
     configure: impl FnOnce(EditableText) -> EditableText,
     platform: flui_platform::TargetPlatform,
-) -> (crate::common::harness::Harness, Rc<FocusNode>) {
+) -> (Tester, Rc<FocusNode>) {
     let focus_node = FocusNode::with_debug_label("clipboard field");
-    let harness = crate::common::harness::mount_on(
-        configure(EditableText::new(
+    let t = crate::common::mounted_on(
+        named_field(configure(EditableText::new(
             controller.clone(),
             Rc::clone(&focus_node),
-        )),
+        ))),
         platform,
     );
     let _ = focus_node.request_focus();
     assert!(focus_node.has_primary_focus(), "precondition: focused");
-    (harness, focus_node)
+    (t, focus_node)
 }
 
 /// Copy writes the selection and keeps it; paste inserts at the caret.
@@ -77,30 +80,25 @@ fn mount_field_on(
 #[test]
 pub(crate) fn copy_then_paste_round_trips_text_in_an_editable_text() {
     let controller = TextEditingController::with_text("abc");
-    let (mut harness, _node) = mount_field(&controller, |field| field);
+    let (mut t, _node) = mount_field(&controller, |field| field);
     controller.set_selection(0, 3);
 
-    let consumed = harness
-        .focus_manager()
-        .dispatch_key_event(&chord("c", command()))
-        .is_handled();
+    let consumed = t.platform().key(chord("c", command()));
     assert!(consumed, "copy consumes the chord");
-    assert_eq!(harness.clipboard().text().as_deref(), Some("abc"));
+    assert_eq!(t.platform().clipboard().text().as_deref(), Some("abc"));
     assert_eq!(controller.selection(), 0..3, "copy keeps the selection");
 
     controller.set_caret_byte_offset(3);
-    let _ = harness
-        .focus_manager()
-        .dispatch_key_event(&chord("v", command()))
-        .is_handled();
+    let _ = t.platform().key(chord("v", command()));
     assert_eq!(
         controller.text(),
         "abc",
         "the read settles at the next owner turn, never inside the chord"
     );
-    harness.tick();
+    t.pump();
     assert_eq!(controller.text(), "abcabc");
     assert_eq!(controller.caret_byte_offset(), 6);
+    t.finish();
 }
 
 /// A password field never hands its text to the clipboard, and the chord it
@@ -109,21 +107,19 @@ pub(crate) fn copy_then_paste_round_trips_text_in_an_editable_text() {
 pub(crate) fn copy_and_cut_on_an_obscured_field_leave_the_clipboard_untouched_and_the_key_unconsumed()
  {
     let controller = TextEditingController::with_text("secret");
-    let (harness, _node) = mount_field(&controller, |field| field.obscure_text(true));
+    let (mut t, _node) = mount_field(&controller, |field| field.obscure_text(true));
     controller.set_selection(0, 6);
 
     for key in ["c", "x"] {
-        let consumed = harness
-            .focus_manager()
-            .dispatch_key_event(&chord(key, command()))
-            .is_handled();
+        let consumed = t.platform().key(chord(key, command()));
         assert!(
             !consumed,
             "{key}: a disabled action leaves the key unconsumed"
         );
     }
-    assert_eq!(harness.clipboard().text(), None);
+    assert_eq!(t.platform().clipboard().text(), None);
     assert_eq!(controller.text(), "secret", "cut deleted nothing");
+    t.finish();
 }
 
 /// A cut deletes the selection once the clipboard answers that it took the
@@ -135,33 +131,29 @@ pub(crate) fn copy_and_cut_on_an_obscured_field_leave_the_clipboard_untouched_an
 #[test]
 pub(crate) fn a_cut_deletes_only_what_the_clipboard_took() {
     let controller = TextEditingController::with_text("abc");
-    let (mut harness, _node) = mount_field(&controller, |field| field);
-    let cut = |harness: &crate::common::harness::Harness| {
-        harness
-            .focus_manager()
-            .dispatch_key_event(&chord("x", command()))
-            .is_handled()
-    };
+    let (mut t, _node) = mount_field(&controller, |field| field);
+    let cut = |t: &mut Tester| t.platform().key(chord("x", command()));
 
-    harness
+    t.platform()
         .clipboard()
         .fail_writes_with(flui_platform::ClipboardError::Unavailable);
     controller.set_selection(0, 3);
-    assert!(cut(&harness), "cut consumes the chord");
-    harness.tick();
+    assert!(cut(&mut t), "cut consumes the chord");
+    t.pump();
     assert_eq!(controller.text(), "abc", "a refused cut deletes nothing");
-    assert_eq!(harness.clipboard().text(), None);
+    assert_eq!(t.platform().clipboard().text(), None);
 
-    harness.clipboard().stop_failing_writes();
-    assert!(cut(&harness), "cut consumes the chord");
+    t.platform().clipboard().stop_failing_writes();
+    assert!(cut(&mut t), "cut consumes the chord");
     assert_eq!(
         controller.text(),
         "abc",
         "the cut waits for the clipboard's answer, which settles at the next owner turn"
     );
-    harness.tick();
+    t.pump();
     assert_eq!(controller.text(), "");
-    assert_eq!(harness.clipboard().text().as_deref(), Some("abc"));
+    assert_eq!(t.platform().clipboard().text().as_deref(), Some("abc"));
+    t.finish();
 }
 
 /// A cut whose text only the application can read back (the system
@@ -174,30 +166,25 @@ pub(crate) fn a_cut_deletes_only_what_the_clipboard_took() {
 #[test]
 pub(crate) fn a_cut_the_application_alone_keeps_deletes_and_pastes_back() {
     let controller = TextEditingController::with_text("abc");
-    let (mut harness, _node) = mount_field(&controller, |field| field);
-    harness
+    let (mut t, _node) = mount_field(&controller, |field| field);
+    t.platform()
         .clipboard()
         .fail_writes_with(flui_platform::ClipboardError::ApplicationOnly);
     controller.set_selection(0, 3);
-    let consumed = harness
-        .focus_manager()
-        .dispatch_key_event(&chord("x", command()))
-        .is_handled();
+    let consumed = t.platform().key(chord("x", command()));
     assert!(consumed, "cut consumes the chord");
-    harness.tick();
+    t.pump();
     assert_eq!(
         controller.text(),
         "",
         "the cut deletes what the application kept"
     );
-    assert_eq!(harness.clipboard().text().as_deref(), Some("abc"));
+    assert_eq!(t.platform().clipboard().text().as_deref(), Some("abc"));
 
-    let _ = harness
-        .focus_manager()
-        .dispatch_key_event(&chord("v", command()))
-        .is_handled();
-    harness.tick();
+    let _ = t.platform().key(chord("v", command()));
+    t.pump();
     assert_eq!(controller.text(), "abc", "a paste puts it back");
+    t.finish();
 }
 
 /// A cut whose answer arrives after its field lost the focus, or was
@@ -208,22 +195,17 @@ pub(crate) fn a_cut_the_application_alone_keeps_deletes_and_pastes_back() {
 /// enabled and drove the same controller, so both fields lost their text.
 #[test]
 pub(crate) fn a_cut_answered_after_its_field_left_deletes_nothing() {
-    let cut = |harness: &crate::common::harness::Harness| {
-        harness
-            .focus_manager()
-            .dispatch_key_event(&chord("x", command()))
-            .is_handled()
-    };
+    let cut = |t: &mut Tester| t.platform().key(chord("x", command()));
 
     let controller = TextEditingController::with_text("abc");
-    let (mut harness, node) = mount_field(&controller, |field| field);
-    let hold = harness.clipboard().hold_writes();
+    let (mut t, node) = mount_field(&controller, |field| field);
+    let hold = t.platform().clipboard().hold_writes();
     controller.set_selection(0, 3);
-    assert!(cut(&harness), "cut consumes the chord");
+    assert!(cut(&mut t), "cut consumes the chord");
     node.unfocus();
     assert_eq!(hold.held(), 1);
     drop(hold);
-    harness.tick();
+    t.pump();
     assert_eq!(
         controller.text(),
         "abc",
@@ -231,42 +213,45 @@ pub(crate) fn a_cut_answered_after_its_field_left_deletes_nothing() {
     );
 
     let controller = TextEditingController::with_text("abc");
-    let (mut harness, _node) = mount_field(&controller, |field| field);
-    let hold = harness.clipboard().hold_writes();
+    t.finish();
+    let (mut t, _node) = mount_field(&controller, |field| field);
+    let hold = t.platform().clipboard().hold_writes();
     controller.set_selection(0, 3);
-    assert!(cut(&harness), "cut consumes the chord");
-    harness.swap_root(flui_widgets::SizedBox::new(1.0, 1.0));
+    assert!(cut(&mut t), "cut consumes the chord");
+    t.replace_root(flui_widgets::SizedBox::new(1.0, 1.0));
     assert_eq!(hold.held(), 1);
     drop(hold);
-    harness.tick();
+    t.pump();
     assert_eq!(controller.text(), "abc", "a disposed field keeps its text");
 
     // Focus lost and taken back before the answer: the field takes an edit
     // again, with the text and selection the cut wrote, so the cut deletes.
     let controller = TextEditingController::with_text("abc");
-    let (mut harness, node) = mount_field(&controller, |field| field);
-    let hold = harness.clipboard().hold_writes();
+    t.finish();
+    let (mut t, node) = mount_field(&controller, |field| field);
+    let hold = t.platform().clipboard().hold_writes();
     controller.set_selection(0, 3);
-    assert!(cut(&harness), "cut consumes the chord");
+    assert!(cut(&mut t), "cut consumes the chord");
     node.unfocus();
     let _ = node.request_focus();
     assert_eq!(hold.held(), 1);
     drop(hold);
-    harness.tick();
+    t.pump();
     assert_eq!(
         controller.text(),
         "",
         "a field focused again deletes what it cut"
     );
+    t.finish();
 }
 
 #[test]
-fn select_all_plain() {
+fn typing_after_select_all_replaces_the_whole_text() {
     select_all_replacement(false);
 }
 
 #[test]
-fn select_all_obscured() {
+fn typing_after_select_all_replaces_the_whole_obscured_text() {
     select_all_replacement(true);
 }
 
@@ -275,7 +260,7 @@ fn select_all_replacement(obscured: bool) {
     let controller = TextEditingController::new();
     let changes = Rc::new(Cell::new(0));
     let counted = Rc::clone(&changes);
-    let (harness, _node) = mount_field(&controller, move |field| {
+    let (mut t, _node) = mount_field(&controller, move |field| {
         field
             .obscure_text(obscured)
             .on_changed(move |_ctx, _text| counted.set(counted.get() + 1))
@@ -283,10 +268,8 @@ fn select_all_replacement(obscured: bool) {
     let text = "A😀e\u{301}東京";
     for scalar in text.chars() {
         assert!(
-            harness
-                .focus_manager()
-                .dispatch_key_event(&chord(&scalar.to_string(), Modifiers::NONE))
-                .is_handled()
+            t.platform()
+                .key(chord(&scalar.to_string(), Modifiers::NONE))
         );
     }
     let edits = changes.get();
@@ -295,21 +278,13 @@ fn select_all_replacement(obscured: bool) {
     } else {
         Modifiers::META
     };
-    assert!(
-        !harness
-            .focus_manager()
-            .dispatch_key_event(&chord("a", other_command))
-            .is_handled()
-    );
+    assert!(!t.platform().key(chord("a", other_command)));
     assert!(
         !controller.has_selection(),
         "the other platform's command chord does not select text"
     );
     assert!(
-        harness
-            .focus_manager()
-            .dispatch_key_event(&chord("A", command()))
-            .is_handled(),
+        t.platform().key(chord("A", command())),
         "Caps Lock does not defeat select all"
     );
     assert_eq!(
@@ -320,12 +295,7 @@ fn select_all_replacement(obscured: bool) {
     assert_eq!(controller.selected_text(), text);
     assert_eq!(controller.text(), text, "selecting never changes text");
     assert_eq!(changes.get(), edits, "selection does not call on_changed");
-    assert!(
-        harness
-            .focus_manager()
-            .dispatch_key_event(&chord("文", Modifiers::NONE))
-            .is_handled()
-    );
+    assert!(t.platform().key(chord("文", Modifiers::NONE)));
     assert_eq!(
         controller.text(),
         "文",
@@ -335,64 +305,60 @@ fn select_all_replacement(obscured: bool) {
     assert!(!controller.has_selection());
     assert_eq!(changes.get(), edits + 1, "replacement is one user edit");
     assert_eq!(
-        harness.clipboard().text(),
+        t.platform().clipboard().text(),
         None,
         "selection requires no clipboard operation"
     );
+    t.finish();
 }
 
 #[test]
 pub(crate) fn select_all_without_a_focused_text_field_leaves_the_key_unconsumed() {
     let controller = TextEditingController::with_text("retained");
-    let (harness, node) = mount_field(&controller, |field| field);
+    let (mut t, node) = mount_field(&controller, |field| field);
     node.set_can_request_focus(false);
     assert!(!node.has_primary_focus());
-    assert!(
-        !harness
-            .focus_manager()
-            .dispatch_key_event(&chord("a", command()))
-            .is_handled()
-    );
+    assert!(!t.platform().key(chord("a", command())));
     assert!(!controller.has_selection());
     assert_eq!(controller.text(), "retained");
+    t.expect_finding(
+        flui_protocol::audit::AuditRule::NoKeyboard,
+        "the field takes no focus on purpose",
+    );
+    t.finish();
 }
 
 #[test]
 pub(crate) fn select_all_defers_to_an_active_composition_and_recovers_after_commit() {
     let controller = TextEditingController::new();
     let node = FocusNode::new();
-    let harness = crate::common::harness::mount_with_ime(EditableText::new(
+    let mut t = crate::common::served(named_field(EditableText::new(
         controller.clone(),
         Rc::clone(&node),
-    ));
+    )));
     let _ = node.request_focus();
-    harness.dispatch_ime(&flui_platform::ImeEvent::Preedit {
-        text: "東京".to_owned(),
-        cursor: Some(("東京".len(), "東京".len())),
-    });
+    t.platform()
+        .deliver(PlatformInput::Ime(flui_platform::ImeEvent::Preedit {
+            text: "東京".to_owned(),
+            cursor: Some(("東京".len(), "東京".len())),
+        }));
     let before = controller.selection();
     assert!(controller.is_composing());
-    assert!(
-        !harness
-            .focus_manager()
-            .dispatch_key_event(&chord("a", command()))
-            .is_handled()
-    );
+    assert!(!t.platform().key(chord("a", command())));
     assert_eq!(controller.selection(), before, "IME retains its selection");
     assert_eq!(controller.text(), "東京");
-    harness.dispatch_ime(&flui_platform::ImeEvent::Commit("東京".to_owned()));
+    t.platform()
+        .deliver(PlatformInput::Ime(flui_platform::ImeEvent::Commit(
+            "東京".to_owned(),
+        )));
     assert!(!controller.is_composing());
-    assert!(
-        harness
-            .focus_manager()
-            .dispatch_key_event(&chord("a", command()))
-            .is_handled()
-    );
+    assert!(t.platform().key(chord("a", command())));
     assert_eq!(
         controller.selection(),
         0.."東京".len(),
         "select all resumes after commit"
     );
+    t.finish();
 }
 
 #[test]
@@ -400,31 +366,30 @@ pub(crate) fn paste_rechecks_focus_after_committing_composition() {
     let controller = TextEditingController::new();
     let node = FocusNode::new();
     let retiring = node.clone();
-    let mut harness = crate::common::harness::mount_with_ime(
+    let mut t = crate::common::served(named_field(
         EditableText::new(controller.clone(), node.clone())
             .on_changed(move |_ctx, _text| retiring.unfocus()),
-    );
+    ));
     let _ = node.request_focus();
-    harness.clipboard().set_text("paste");
-    harness.dispatch_ime(&flui_platform::ImeEvent::Preedit {
-        text: "composition".into(),
-        cursor: None,
-    });
+    t.platform().clipboard().set_text("paste");
+    t.platform()
+        .deliver(PlatformInput::Ime(flui_platform::ImeEvent::Preedit {
+            text: "composition".into(),
+            cursor: None,
+        }));
     assert!(
         node.has_primary_focus(),
         "preedit does not report a committed edit"
     );
-    let _ = harness
-        .focus_manager()
-        .dispatch_key_event(&chord("v", command()))
-        .is_handled();
+    let _ = t.platform().key(chord("v", command()));
     // The read settles at the next owner turn; the field is unfocused by then.
-    harness.tick();
+    t.pump();
     assert_eq!(
         controller.text(),
         "composition",
         "the composition committed, but an unfocused field cannot paste"
     );
+    t.finish();
 }
 
 /// A field's selection is offered as the primary selection and read only
@@ -436,8 +401,8 @@ pub(crate) fn paste_rechecks_focus_after_committing_composition() {
 #[test]
 pub(crate) fn a_field_selection_is_offered_lazily_as_the_primary_selection() {
     let controller = TextEditingController::with_text("hello world");
-    let (harness, _node) = mount_linux_field(&controller, |field| field);
-    let primary = harness.primary_selection();
+    let (mut t, _node) = mount_linux_field(&controller, |field| field);
+    let primary = t.platform().primary_selection();
     assert!(!primary.is_claimed(), "a caret selects nothing");
     controller.set_selection(0, 5);
     assert!(primary.is_claimed());
@@ -461,12 +426,24 @@ pub(crate) fn a_field_selection_is_offered_lazily_as_the_primary_selection() {
     assert!(!primary.is_claimed(), "an empty selection lets go");
 
     let secret = TextEditingController::with_text("secret");
-    let (harness, _node) = mount_linux_field(&secret, |field| field.obscure_text(true));
+    t.finish();
+    let (mut t, _node) = mount_linux_field(&secret, |field| field.obscure_text(true));
     secret.set_selection(0, 6);
     assert!(
-        !harness.primary_selection().is_claimed(),
+        !t.platform().primary_selection().is_claimed(),
         "an obscured field offers nothing"
     );
+    t.finish();
+}
+
+/// The middle button goes down over the start of the text.
+fn middle_press() -> PointerEvent {
+    make_down_event_with_button(
+        Offset::new(1.0, 5.0),
+        PointerKind::Mouse,
+        PointerButton::AUXILIARY,
+    )
+    .expect("a finite point")
 }
 
 /// A middle press pastes the primary selection where it lands, once the
@@ -478,19 +455,17 @@ pub(crate) fn a_field_selection_is_offered_lazily_as_the_primary_selection() {
 /// selection on every platform: the press pastes it there too.
 #[test]
 pub(crate) fn a_middle_press_pastes_the_primary_selection_where_it_lands() {
-    use flui_interaction::events::PointerButton;
-
     let controller = TextEditingController::with_text("abc");
-    let mut harness = crate::common::harness::mount_with_ime_on(
-        EditableText::new(
+    let mut t = crate::common::served_on(
+        named_field(EditableText::new(
             controller.clone(),
             FocusNode::with_debug_label("windows field"),
-        ),
+        )),
         flui_platform::TargetPlatform::Windows,
     );
-    harness.primary_selection().select("XY\n");
-    harness.dispatch_pointer_down_with_button(1.0, 5.0, PointerButton::AUXILIARY);
-    harness.tick();
+    t.platform().primary_selection().select("XY\n");
+    t.platform().pointer(middle_press());
+    t.pump();
     assert_eq!(
         controller.text(),
         "abc",
@@ -499,19 +474,23 @@ pub(crate) fn a_middle_press_pastes_the_primary_selection_where_it_lands() {
 
     let controller = TextEditingController::with_text("abc");
     let focus_node = FocusNode::with_debug_label("middle-pressed field");
-    let mut harness = crate::common::harness::mount_with_ime_on(
-        EditableText::new(controller.clone(), Rc::clone(&focus_node)),
+    t.finish();
+    let mut t = crate::common::served_on(
+        named_field(EditableText::new(
+            controller.clone(),
+            Rc::clone(&focus_node),
+        )),
         flui_platform::TargetPlatform::Linux,
     );
-    harness.primary_selection().select("XY\n");
+    t.platform().primary_selection().select("XY\n");
 
-    harness.dispatch_pointer_down_with_button(1.0, 5.0, PointerButton::AUXILIARY);
+    t.platform().pointer(middle_press());
     assert!(
         focus_node.has_primary_focus(),
         "the press focuses the field"
     );
     assert_eq!(controller.text(), "abc", "the read settles at a later turn");
-    harness.tick();
+    t.pump();
     assert_eq!(
         controller.text(),
         "XYabc",
@@ -519,8 +498,11 @@ pub(crate) fn a_middle_press_pastes_the_primary_selection_where_it_lands() {
     );
     assert_eq!(controller.caret_byte_offset(), 2);
 
-    harness.dispatch_pointer_move(40.0, 5.0);
+    t.platform().pointer(
+        make_move_event(Offset::new(40.0, 5.0), PointerKind::Mouse).expect("a finite point"),
+    );
     assert!(!controller.has_selection(), "the press started no drag");
+    t.finish();
 }
 
 /// A field mounted over a controller that already holds a selection offers
@@ -529,27 +511,30 @@ pub(crate) fn a_middle_press_pastes_the_primary_selection_where_it_lands() {
 pub(crate) fn a_selection_held_before_mounting_is_offered() {
     let controller = TextEditingController::with_text("hello world");
     controller.set_selection(0, 5);
-    let (harness, _node) = mount_linux_field(&controller, |field| field);
-    let primary = harness.primary_selection();
+    let (mut t, _node) = mount_linux_field(&controller, |field| field);
+    let primary = t.platform().primary_selection();
     assert!(primary.is_claimed(), "the existing selection is claimed");
     assert_eq!(primary.text().as_deref(), Some("hello"));
+    t.finish();
 }
 
 /// A controller listener that panics when the middle-press paste lands
 /// cannot lose the paste: the caret move and the insertion are one edit.
 #[test]
 pub(crate) fn a_panicking_listener_keeps_the_middle_press_paste() {
-    use flui_interaction::events::PointerButton;
     use std::cell::Cell;
 
     let controller = TextEditingController::with_text("abc");
     let focus_node = FocusNode::with_debug_label("middle-pressed field");
-    let mut harness = crate::common::harness::mount_with_ime_on(
-        EditableText::new(controller.clone(), Rc::clone(&focus_node)),
+    let mut t = crate::common::served_on(
+        named_field(EditableText::new(
+            controller.clone(),
+            Rc::clone(&focus_node),
+        )),
         flui_platform::TargetPlatform::Linux,
     );
-    harness.primary_selection().select("XY");
-    harness.dispatch_pointer_down_with_button(1.0, 5.0, PointerButton::AUXILIARY);
+    t.platform().primary_selection().select("XY");
+    t.platform().pointer(middle_press());
 
     let armed = Rc::new(Cell::new(true));
     let _listener = controller.listenable().listen(Rc::new({
@@ -558,9 +543,10 @@ pub(crate) fn a_panicking_listener_keeps_the_middle_press_paste() {
             assert!(!armed.replace(false), "listener failed");
         }
     }));
-    let _ = flui_foundation::panic::catch(|| harness.tick());
+    let _ = flui_foundation::panic::catch(|| t.pump());
     assert!(!armed.get(), "the paste notified the listener");
     assert_eq!(controller.text(), "XYabc", "the paste landed whole");
+    t.finish_unchecked("a listener panicked on purpose");
 }
 
 /// Acquires the primary selection in `init_state` and hands the handle out.
@@ -624,19 +610,19 @@ impl Drop for CollapsesOnDrop {
 pub(crate) fn a_selection_changed_while_the_field_claims_stands() {
     let controller = TextEditingController::with_text("hello world");
     let handle = Rc::new(std::cell::RefCell::new(None));
-    let harness = crate::common::harness::mount_on(
+    let mut t = crate::common::mounted_on(
         flui_widgets::Column::new((
             PrimaryAcquirer {
                 handle: Rc::clone(&handle),
             },
-            EditableText::new(
+            named_field(EditableText::new(
                 controller.clone(),
                 FocusNode::with_debug_label("re-entered field"),
-            ),
+            )),
         )),
         flui_platform::TargetPlatform::Linux,
     );
-    let primary = harness.primary_selection();
+    let primary = t.platform().primary_selection();
     let other = handle
         .borrow()
         .clone()
@@ -660,6 +646,7 @@ pub(crate) fn a_selection_changed_while_the_field_claims_stands() {
         "the field let go with the newer, empty selection"
     );
     drop(other);
+    t.finish();
 }
 
 /// Reads the primary selection as it drops: a selection whose owner asks
@@ -691,14 +678,14 @@ pub(crate) fn an_unobscuring_rebuild_claims_for_the_new_controller() {
             PrimaryAcquirer {
                 handle: Rc::clone(&handle),
             },
-            EditableText::new(controller.clone(), Rc::clone(&focus)).obscure_text(obscure),
+            named_field(
+                EditableText::new(controller.clone(), Rc::clone(&focus)).obscure_text(obscure),
+            ),
         ))
     };
-    let mut harness = crate::common::harness::mount_on(
-        field(&secret, true),
-        flui_platform::TargetPlatform::Linux,
-    );
-    let primary = harness.primary_selection();
+    let mut t =
+        crate::common::mounted_on(field(&secret, true), flui_platform::TargetPlatform::Linux);
+    let primary = t.platform().primary_selection();
     assert!(!primary.is_claimed(), "an obscured field offers nothing");
     let read = Rc::new(std::cell::RefCell::new(Vec::new()));
     let other = handle
@@ -716,7 +703,7 @@ pub(crate) fn an_unobscuring_rebuild_claims_for_the_new_controller() {
             }
         });
 
-    harness.swap_root(field(&shown, false));
+    t.replace_root(field(&shown, false));
     assert_eq!(
         *read.borrow(),
         [Some("shown".to_owned())],
@@ -724,47 +711,7 @@ pub(crate) fn an_unobscuring_rebuild_claims_for_the_new_controller() {
     );
     assert_eq!(primary.text().as_deref(), Some("shown"));
     drop(other);
-}
-
-/// A secondary contact through the harness is one consistent stream: its
-/// moves hold, and its release lets go of, the button the press pressed.
-#[test]
-pub(crate) fn the_harness_releases_the_button_it_pressed() {
-    use flui_interaction::events::{PointerButton, PointerButtons, PointerEvent};
-
-    let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let mut harness = crate::common::harness::mount(
-        flui_widgets::Listener::new()
-            .behavior(flui_widgets::prelude::HitTestBehavior::Opaque)
-            .on_pointer_move({
-                let seen = Rc::clone(&seen);
-                move |_, event| {
-                    if let PointerEvent::Move(event) = event.global {
-                        seen.borrow_mut().push(format!("move {:?}", event.buttons));
-                    }
-                }
-            })
-            .on_pointer_up({
-                let seen = Rc::clone(&seen);
-                move |_, event| {
-                    if let PointerEvent::Up(event) = event.global {
-                        seen.borrow_mut().push(format!("up {:?}", event.button()));
-                    }
-                }
-            })
-            .child(flui_widgets::SizedBox::expand()),
-    );
-    harness.tick();
-    harness.dispatch_pointer_down_with_button(10.0, 10.0, PointerButton::SECONDARY);
-    harness.dispatch_pointer_move(12.0, 10.0);
-    harness.dispatch_pointer_up(12.0, 10.0);
-    assert_eq!(
-        *seen.borrow(),
-        [
-            format!("move {:?}", PointerButtons::only(PointerButton::SECONDARY)),
-            format!("up {:?}", PointerButton::SECONDARY),
-        ]
-    );
+    t.finish();
 }
 
 /// A field follows the platform convention it is built under, never the
@@ -788,19 +735,22 @@ pub(crate) fn a_field_follows_the_platform_convention_it_is_built_under() {
             .modifiers(modifiers)
             .build()
     };
-    let mount = |window: TargetPlatform, wrapped: Option<TargetPlatform>| {
+    let convention = |window: TargetPlatform, wrapped: Option<TargetPlatform>| {
         let controller = TextEditingController::with_text("one two");
         let focus_node = FocusNode::with_debug_label("convention field");
-        let field = EditableText::new(controller.clone(), Rc::clone(&focus_node));
-        let harness = match wrapped {
+        let field = named_field(EditableText::new(
+            controller.clone(),
+            Rc::clone(&focus_node),
+        ));
+        let t = match wrapped {
             Some(platform) => {
-                crate::common::harness::mount_on(PlatformConvention::new(platform, field), window)
+                crate::common::mounted_on(PlatformConvention::new(platform, field), window)
             }
-            None => crate::common::harness::mount_on(field, window),
+            None => crate::common::mounted_on(field, window),
         };
         let _ = focus_node.request_focus();
         assert!(focus_node.has_primary_focus(), "precondition: focused");
-        (harness, controller)
+        (t, controller)
     };
     // `word` is where a word jump from the start of "one two" lands: the end of the word on
     // Apple platforms, the start of the next elsewhere. A character step lands at 1.
@@ -831,16 +781,16 @@ pub(crate) fn a_field_follows_the_platform_convention_it_is_built_under() {
         ),
     ] {
         let row = format!("window {window:?}, wrapped {wrapped:?}");
-        let (harness, controller) = mount(window, wrapped);
+        let (mut t, controller) = convention(window, wrapped);
         controller.set_caret_byte_offset(0);
-        let _ = harness.focus_manager().dispatch_key_event(&arrow(jump));
+        let _ = t.platform().key(arrow(jump));
         assert_eq!(
             controller.caret_byte_offset(),
             word,
             "{row}: the word-jump modifier moves past the word"
         );
         controller.set_caret_byte_offset(0);
-        let _ = harness.focus_manager().dispatch_key_event(&arrow(other));
+        let _ = t.platform().key(arrow(other));
         assert_ne!(
             controller.caret_byte_offset(),
             word,
@@ -848,22 +798,21 @@ pub(crate) fn a_field_follows_the_platform_convention_it_is_built_under() {
         );
         controller.set_selection(0, 3);
         assert!(
-            harness
-                .focus_manager()
-                .dispatch_key_event(&chord("c", command))
-                .is_handled(),
+            t.platform().key(chord("c", command)),
             "{row}: the convention's command chord copies"
         );
-        assert_eq!(harness.clipboard().text().as_deref(), Some("one"), "{row}");
+        assert_eq!(
+            t.platform().clipboard().text().as_deref(),
+            Some("one"),
+            "{row}"
+        );
+        t.finish();
     }
 }
 
-/// Whether Ctrl/Cmd+Z goes unconsumed by the focused field of `harness`.
-fn unconsumed_undo(harness: &crate::common::harness::Harness) -> bool {
-    !harness
-        .focus_manager()
-        .dispatch_key_event(&chord("z", command()))
-        .is_handled()
+/// Whether Ctrl/Cmd+Z goes unconsumed by the focused field of `t`.
+fn unconsumed_undo(t: &mut Tester) -> bool {
+    !t.platform().key(chord("z", command()))
 }
 
 /// A key event for the named key `key`.
@@ -902,23 +851,21 @@ pub(crate) fn a_read_only_field_selects_and_copies_but_takes_no_edit() {
         format!("{:?}", field(true)).contains("read_only: true"),
         "its debug form names the mode"
     );
-    let mut harness = crate::common::harness::mount_with_ime(field(true));
+    let mut t = crate::common::served(named_field(field(true)));
     let _ = node.request_focus();
-    harness.tick();
+    t.pump();
     assert!(
         node.has_primary_focus(),
         "a read-only field takes the focus"
     );
     assert!(
-        harness.active_text_store().is_none(),
+        t.platform().text_services().focused_store().is_none(),
         "it asks for no input method"
     );
-    let caret_drawn = |harness: &crate::common::harness::Harness| {
-        crate::editable_text_platform_selection::drawn(harness).0
-    };
-    assert!(!caret_drawn(&harness), "it draws no caret");
+    let caret_drawn = |t: &mut Tester| crate::editable_text_platform_selection::drawn(t).0;
+    assert!(!caret_drawn(&mut t), "it draws no caret");
 
-    let keys = harness.focus_manager();
+    let keys = t.platform().focus_manager();
     let unconsumed = |event: KeyEvent| !keys.dispatch_key_event(&event).is_handled();
     assert!(unconsumed(chord("x", Modifiers::NONE)), "a letter");
     for key in [NamedKey::Backspace, NamedKey::Delete] {
@@ -936,24 +883,24 @@ pub(crate) fn a_read_only_field_selects_and_copies_but_takes_no_edit() {
     );
     controller.set_selection(0, 3);
     assert!(!unconsumed(chord("c", command())), "copy");
-    assert_eq!(harness.clipboard().text().as_deref(), Some("abc"));
+    assert_eq!(t.platform().clipboard().text().as_deref(), Some("abc"));
     for key in ["x", "v", "z"] {
         assert!(
             unconsumed(chord(key, command())),
             "{key}: cut, paste and undo are off"
         );
     }
-    harness.tick();
+    t.pump();
     assert_eq!(controller.text(), "abc", "nothing was cut or pasted");
 
-    harness.swap_root(field(false));
-    harness.tick();
+    t.replace_root(named_field(field(false)));
+    t.pump();
     assert!(
-        harness.active_text_store().is_some(),
+        t.platform().text_services().focused_store().is_some(),
         "made editable, it asks for one"
     );
-    assert!(caret_drawn(&harness), "made editable, it draws its caret");
-    let keys = harness.focus_manager();
+    assert!(caret_drawn(&mut t), "made editable, it draws its caret");
+    let keys = t.platform().focus_manager();
     controller.set_caret_byte_offset(3);
     assert!(
         keys.dispatch_key_event(&chord("d", Modifiers::NONE))
@@ -961,27 +908,28 @@ pub(crate) fn a_read_only_field_selects_and_copies_but_takes_no_edit() {
     );
     assert_eq!(controller.text(), "abcd");
 
-    harness.swap_root(field(true));
-    harness.tick();
+    t.replace_root(named_field(field(true)));
+    t.pump();
     assert!(
-        harness.active_text_store().is_none(),
+        t.platform().text_services().focused_store().is_none(),
         "read-only again, it lets it go"
     );
     assert!(
-        unconsumed_undo(&harness),
+        unconsumed_undo(&mut t),
         "read-only, an undo of the typed letter is off"
     );
     assert_eq!(controller.text(), "abcd");
 
     // A field that does not hold the focus asks for no input method when it is made editable.
     node.unfocus();
-    harness.tick();
-    harness.swap_root(field(false));
-    harness.tick();
+    t.pump();
+    t.replace_root(named_field(field(false)));
+    t.pump();
     assert!(
-        harness.active_text_store().is_none(),
+        t.platform().text_services().focused_store().is_none(),
         "made editable without the focus, it asks for none"
     );
+    t.finish();
 }
 
 /// A focused read-only field rebuilt editable and disabled at once never asks for an input
@@ -1003,25 +951,29 @@ pub(crate) fn a_field_made_editable_and_disabled_at_once_asks_for_no_input_metho
     let controller = TextEditingController::with_text("abc");
     let node = FocusNode::with_debug_label("field");
     let field = |read_only, enabled| {
-        EditableText::new(controller.clone(), Rc::clone(&node))
-            .read_only(read_only)
-            .enabled(enabled)
+        named_field(
+            EditableText::new(controller.clone(), Rc::clone(&node))
+                .read_only(read_only)
+                .enabled(enabled),
+        )
     };
-    let mut harness = crate::common::harness::mount_with_ime(field(true, true));
+    let mut t = crate::common::served(field(true, true));
     let _ = node.request_focus();
-    harness.tick();
+    t.pump();
     assert!(node.has_primary_focus(), "precondition: focused");
-    harness.swap_root(field(false, false));
-    harness.tick();
+    t.replace_root(field(false, false));
+    t.pump();
     assert!(
-        !harness
-            .store_host_calls()
+        !t.platform()
+            .text_services()
+            .calls()
             .iter()
             .any(|call| matches!(call, StoreHostCall::Focus)),
         "no input method was asked for: {:?}",
-        harness.store_host_calls()
+        t.platform().text_services().calls()
     );
-    assert!(harness.active_text_store().is_none());
+    assert!(t.platform().text_services().focused_store().is_none());
+    t.finish();
 }
 
 /// Shift+Delete cuts, Control+Insert copies and Shift+Insert pastes outside Apple, whose fields
@@ -1039,14 +991,11 @@ pub(crate) fn a_field_made_editable_and_disabled_at_once_asks_for_no_input_metho
 pub(crate) fn insert_and_delete_reach_the_clipboard_outside_apple() {
     use flui_interaction::events::NamedKey;
     use flui_platform::TargetPlatform;
-    let press = |harness: &mut crate::common::harness::Harness, key, modifiers| {
+    let press = |t: &mut Tester, key, modifiers| {
         let mut event = named_key(key);
         event.modifiers = modifiers;
-        let handled = harness
-            .focus_manager()
-            .dispatch_key_event(&event)
-            .is_handled();
-        harness.tick();
+        let handled = t.platform().key(event);
+        t.pump();
         handled
     };
     for platform in [
@@ -1055,43 +1004,45 @@ pub(crate) fn insert_and_delete_reach_the_clipboard_outside_apple() {
         TargetPlatform::Android,
     ] {
         let controller = TextEditingController::with_text("abcd");
-        let (mut harness, _node) = mount_field_on(&controller, |field| field, platform);
+        let (mut t, _node) = mount_field_on(&controller, |field| field, platform);
         controller.set_selection(0, 2);
-        press(&mut harness, NamedKey::Insert, Modifiers::CONTROL);
-        assert_eq!(harness.clipboard().text().as_deref(), Some("ab"));
+        press(&mut t, NamedKey::Insert, Modifiers::CONTROL);
+        assert_eq!(t.platform().clipboard().text().as_deref(), Some("ab"));
         assert_eq!(
             controller.selection(),
             0..2,
             "{platform:?}: a copy keeps it"
         );
         controller.set_selection(1, 3);
-        press(&mut harness, NamedKey::Delete, Modifiers::SHIFT);
+        press(&mut t, NamedKey::Delete, Modifiers::SHIFT);
         assert_eq!(controller.text(), "ad", "{platform:?}");
-        assert_eq!(harness.clipboard().text().as_deref(), Some("bc"));
+        assert_eq!(t.platform().clipboard().text().as_deref(), Some("bc"));
         assert!(
-            press(&mut harness, NamedKey::Delete, Modifiers::SHIFT),
+            press(&mut t, NamedKey::Delete, Modifiers::SHIFT),
             "{platform:?}: kept by the field"
         );
         assert_eq!(controller.text(), "ad", "{platform:?}: nothing selected");
-        press(&mut harness, NamedKey::Insert, Modifiers::SHIFT);
+        press(&mut t, NamedKey::Insert, Modifiers::SHIFT);
         assert_eq!(controller.text(), "abcd", "{platform:?}");
 
         let hidden = TextEditingController::with_text("abcd");
-        let (mut harness, _node) =
-            mount_field_on(&hidden, |field| field.obscure_text(true), platform);
+        t.finish();
+        let (mut t, _node) = mount_field_on(&hidden, |field| field.obscure_text(true), platform);
         hidden.set_selection(0, 2);
-        assert!(press(&mut harness, NamedKey::Delete, Modifiers::SHIFT));
+        assert!(press(&mut t, NamedKey::Delete, Modifiers::SHIFT));
         assert_eq!(hidden.text(), "abcd", "{platform:?}: hidden");
-        assert_eq!(harness.clipboard().text(), None);
+        assert_eq!(t.platform().clipboard().text(), None);
+        t.finish();
     }
 
     let controller = TextEditingController::with_text("abcd");
-    let (mut harness, _node) = mount_field_on(&controller, |field| field, TargetPlatform::MacOS);
+    let (mut t, _node) = mount_field_on(&controller, |field| field, TargetPlatform::MacOS);
     controller.set_caret_byte_offset(1);
-    assert!(press(&mut harness, NamedKey::Delete, Modifiers::SHIFT));
+    assert!(press(&mut t, NamedKey::Delete, Modifiers::SHIFT));
     assert_eq!(controller.text(), "acd");
-    assert!(!press(&mut harness, NamedKey::Insert, Modifiers::SHIFT));
-    assert_eq!(harness.clipboard().text(), None);
+    assert!(!press(&mut t, NamedKey::Insert, Modifiers::SHIFT));
+    assert_eq!(t.platform().clipboard().text(), None);
+    t.finish();
 }
 
 /// Outside macOS and iOS a field leaves Alt with an arrow to what is around it, with Shift too:
@@ -1108,14 +1059,11 @@ pub(crate) fn alt_and_an_arrow_are_left_to_the_route_outside_apple() {
     use flui_interaction::events::NamedKey;
     use flui_platform::TargetPlatform;
 
-    let press = |harness: &mut crate::common::harness::Harness, key, modifiers| {
+    let press = |t: &mut Tester, key, modifiers| {
         let mut event = named_key(key);
         event.modifiers = modifiers;
-        let handled = harness
-            .focus_manager()
-            .dispatch_key_event(&event)
-            .is_handled();
-        harness.tick();
+        let handled = t.platform().key(event);
+        t.pump();
         handled
     };
     for platform in [
@@ -1124,14 +1072,15 @@ pub(crate) fn alt_and_an_arrow_are_left_to_the_route_outside_apple() {
         TargetPlatform::Android,
     ] {
         let controller = TextEditingController::with_text("one two");
-        let (mut harness, _node) = mount_field_on(&controller, |field| field, platform);
+        let (mut t, _node) = mount_field_on(&controller, |field| field, platform);
         controller.set_caret_byte_offset(5);
         for key in [NamedKey::ArrowLeft, NamedKey::ArrowRight] {
             for modifiers in [Modifiers::ALT, Modifiers::ALT | Modifiers::SHIFT] {
-                let handled = press(&mut harness, key, modifiers);
+                let handled = press(&mut t, key, modifiers);
                 assert!(!handled, "{key:?} with {modifiers:?} on {platform:?}");
                 assert_eq!(controller.selection(), 5..5);
             }
         }
+        t.finish();
     }
 }

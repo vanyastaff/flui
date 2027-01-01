@@ -2202,7 +2202,7 @@ Each change carries its `changelog.d` fragment (§8).
   `a_chip_the_focus_comes_to_scrolls_into_the_field` (Shift+Tab to a chip the field scrolled away,
   in a field of one line and of many, in a page that shows the field and in one that does not),
   `a_field_holds_no_content_its_value_let_go` (dropped inside the `set_text`, before a frame),
-  `control_t_beside_a_placeholder` (between two chips, and between a chip and a letter),
+  `control_t_carries_a_placeholder_past_a_character_with_its_id` (between two chips, and between a chip and a letter),
   `pasting_an_object_replacement_character_adds_no_placeholder` (a paste, `set_text` and an
   input method's commit, one table: the character is text and the store holds what was sent),
   `a_write_that_hands_a_chips_character_back_keeps_the_chip` (the table of its target; the

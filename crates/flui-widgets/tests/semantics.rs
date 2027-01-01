@@ -1,6 +1,5 @@
-//! Widget-level coverage for the accessibility semantics wrappers, on the scenario tester. On
-//! `lay_out` stay the tests that read each update as the window hands it to the platform, the alpha of
-//! an opacity layer, and a build owner or a pipeline set up by hand: the tester has no word for these.
+//! Widget-level coverage for the accessibility semantics wrappers. What needs several windows of one
+//! runtime, or semantics turned off and on, drives the `HeadlessHost` itself.
 
 use flui_foundation::geometry::Size;
 use flui_objects::{
