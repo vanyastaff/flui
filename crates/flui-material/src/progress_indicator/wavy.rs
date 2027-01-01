@@ -24,7 +24,9 @@ use flui_sdk::painting::{CustomPaintContext, CustomPainter};
 use flui_sdk::view::environment::MediaQuery;
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
-use flui_sdk::widgets::{ActivityArc, CustomPaint, Directionality, Localized, WidgetsMessages};
+use flui_sdk::widgets::{
+    ActivityArc, CustomPaint, Directionality, Localized, TickerMode, WidgetsMessages,
+};
 
 use super::circular::determinate_arcs;
 use super::linear::{self, Bars, STILL_SPAN};
@@ -165,6 +167,8 @@ struct Waves {
     /// The indeterminate motion's cycle, running only while indeterminate.
     cycle: DrivenController,
     vsync: Option<Vsync>,
+    moving: bool,
+    reduced: bool,
     fraction: Fraction,
     indeterminate: bool,
     /// The amplitude last eased toward.
@@ -213,6 +217,8 @@ impl Waves {
                 .debug_label("WavyProgressIndicator.cycle")
                 .build_on(None),
             vsync: None,
+            moving: false,
+            reduced: false,
             fraction,
             indeterminate: value.is_none(),
             target,
@@ -238,14 +244,14 @@ impl Waves {
     /// visible, the cycle while indeterminate; and eases the amplitude toward the current
     /// target. A wave easing out keeps running until the amplitude settles at zero.
     fn run(&mut self) {
-        let vsync = self.vsync.clone();
+        let active_vsync = self.moving.then_some(()).and(self.vsync.as_ref());
         for driven in [&mut self.phase, &mut self.amplitude] {
-            if let Err(error) = driven.rebind(vsync.as_ref()) {
+            if let Err(error) = driven.rebind(active_vsync) {
                 tracing::error!(%error, "wavy progress indicator lost its frame registry");
             }
         }
-        if self.indeterminate {
-            if let Err(error) = self.cycle.rebind(vsync.as_ref()) {
+        if self.indeterminate && self.moving && active_vsync.is_some() {
+            if let Err(error) = self.cycle.rebind(active_vsync) {
                 tracing::error!(%error, "wavy progress indicator lost its frame registry");
             }
             if !self.cycle.controller().is_animating() {
@@ -255,18 +261,24 @@ impl Waves {
             let _ = self.cycle.controller().stop();
             let _ = self.cycle.rebind(None);
         }
-        let target = amplitude_target(self.shown());
+        let target = if self.reduced {
+            0.0
+        } else {
+            amplitude_target(self.shown())
+        };
         if target != self.target || !self.amplitude.is_bound() {
             self.target = target;
-            if self.amplitude.is_bound() {
+            if self.amplitude.is_bound() && !self.reduced {
                 let _ = self.amplitude.controller().animate_to(target, None);
             } else {
                 let _ = self.amplitude.controller().set_value(target);
             }
         }
-        let flat = target == 0.0
-            && !self.amplitude.controller().is_animating()
-            && self.amplitude.controller().value() == 0.0;
+        let flat = !self.moving
+            || active_vsync.is_none()
+            || (target == 0.0
+                && !self.amplitude.controller().is_animating()
+                && self.amplitude.controller().value() == 0.0);
         if flat {
             let _ = self.phase.controller().stop();
         } else if !self.phase.controller().is_animating() {
@@ -276,6 +288,9 @@ impl Waves {
 
     fn bind(&mut self, ctx: &dyn LifecycleContext) {
         self.vsync = VsyncScope::maybe_of(ctx);
+        self.reduced =
+            MediaQuery::motion_of(ctx) == Some(flui_sdk::animation::MotionPolicy::Reduce);
+        self.moving = !self.reduced && TickerMode::is_enabled(ctx);
         self.run();
     }
 

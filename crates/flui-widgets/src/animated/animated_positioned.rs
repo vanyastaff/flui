@@ -226,18 +226,28 @@ impl ViewState<AnimatedPositioned> for AnimatedPositionedState {
             tracing::warn!("placement targets refused; retaining the published motion");
             return;
         }
-        let result = MotionUpdate::run(|update| {
-            for (property, target) in self.properties.iter_mut().zip(new_view.placement) {
-                property.stage(
-                    update,
-                    target.map(LogicalLength),
-                    new_view.motion.clone(),
-                    &self.notifications,
-                    self.vsync.as_ref(),
-                )?;
-            }
-            Ok(())
-        });
+        let relays = std::cell::RefCell::new(smallvec::SmallVec::<[_; 6]>::new());
+        let result = MotionUpdate::run_with(
+            |update| {
+                for (property, target) in self.properties.iter_mut().zip(new_view.placement) {
+                    if let Some(staged) = property.stage(
+                        update,
+                        target.map(LogicalLength),
+                        new_view.motion.clone(),
+                        &self.notifications,
+                        self.vsync.as_ref(),
+                    )? {
+                        relays.borrow_mut().push(staged);
+                    }
+                }
+                Ok(())
+            },
+            || {
+                for relay in relays.borrow_mut().drain(..) {
+                    relay.commit();
+                }
+            },
+        );
         if let Err(error) = result {
             tracing::warn!(%error, "placement motion refused; retaining its admitted properties");
         }

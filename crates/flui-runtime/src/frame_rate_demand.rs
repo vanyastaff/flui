@@ -44,37 +44,51 @@ pub enum FrameRateDemand {
     Active,
 }
 
-/// One presentation's demand state: the demand last decided and the instant the
-/// pending release becomes due.
+/// One presentation's demand state: the demand last decided, the instant a
+/// pending release becomes due, and an optional recheck deadline when demand
+/// is held solely by a finite raster-side motion track.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct DemandGovernor {
     decided: FrameRateDemand,
     release_at: Option<Instant>,
+    recheck_at: Option<Instant>,
 }
 
 impl DemandGovernor {
     /// Fold in what the presentation wants at `now`. With `hold` false a demand
     /// that is no longer wanted is released at once instead of after the hold.
-    pub(crate) fn observe(&mut self, wanted: bool, hold: bool, now: Instant) {
+    /// `recheck_at` schedules a wake when `wanted` is sustained solely by a
+    /// finite raster-side track that produces no UI frame upon settling.
+    pub(crate) fn observe(
+        &mut self,
+        wanted: bool,
+        hold: bool,
+        now: Instant,
+        recheck_at: Option<Instant>,
+    ) {
         if wanted {
             self.release_at = None;
+            self.recheck_at = recheck_at;
             self.decided = FrameRateDemand::Active;
-        } else if self.decided == FrameRateDemand::Active {
-            if !hold {
-                self.release_at = None;
-                self.decided = FrameRateDemand::Idle;
-                return;
-            }
-            match self.release_at {
-                None => match now.checked_add(FRAME_RATE_HOLD) {
-                    Some(due) => self.release_at = Some(due),
-                    None => self.decided = FrameRateDemand::Idle,
-                },
-                Some(due) if now >= due => {
+        } else {
+            self.recheck_at = None;
+            if self.decided == FrameRateDemand::Active {
+                if !hold {
                     self.release_at = None;
                     self.decided = FrameRateDemand::Idle;
+                    return;
                 }
-                Some(_) => {}
+                match self.release_at {
+                    None => match now.checked_add(FRAME_RATE_HOLD) {
+                        Some(due) => self.release_at = Some(due),
+                        None => self.decided = FrameRateDemand::Idle,
+                    },
+                    Some(due) if now >= due => {
+                        self.release_at = None;
+                        self.decided = FrameRateDemand::Idle;
+                    }
+                    Some(_) => {}
+                }
             }
         }
     }
@@ -84,8 +98,8 @@ impl DemandGovernor {
         self.decided
     }
 
-    /// The instant the pending release is due.
+    /// The instant the next frame-rate state transition or recheck is due.
     pub(crate) fn release_at(&self) -> Option<Instant> {
-        self.release_at
+        self.release_at.or(self.recheck_at)
     }
 }
