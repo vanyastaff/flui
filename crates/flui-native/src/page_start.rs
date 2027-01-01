@@ -10,6 +10,7 @@ use web_sys::{CustomEvent, CustomEventInit, Event};
 
 /// How far the application came.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PageStart {
     /// It drew its first frame.
     FirstFrame,
