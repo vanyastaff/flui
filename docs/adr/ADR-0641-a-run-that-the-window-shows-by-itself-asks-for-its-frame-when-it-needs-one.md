@@ -10,8 +10,8 @@
 ## Context and problem statement
 
 A running `AnimationController` asks for a frame at every refresh. A list that coasts has one built, laid out and
-painted 60 or 120 times a second, though the raster thread draws the content along the stated path by itself for 240 ms
-after each of them (ADR-0639). Most of those frames change one offset and build no row.
+painted 60 or 120 times a second, though the raster thread draws the content along the stated path by itself for a quarter
+of a second after each of them (ADR-0639). Most of those frames change one offset and build no row.
 
 When does a run that the window shows by itself need a frame of the tree, and who says so?
 
@@ -32,7 +32,7 @@ When does a run that the window shows by itself need a frame of the tree, and wh
 
 ## Considered options
 
-1. The run says when it wants its next tick, asked after each frame.
+1. The run says when it wants its next tick, asked at the end of each frame.
 2. The run is told after its frame that it may sleep.
 3. A fixed lower rate for every frame of a coast.
 4. The raster thread asks for a frame when it comes near the last row.
@@ -46,22 +46,32 @@ answers `None`, the run wants the next frame as before. `Vsync::next_tick` folds
 `NextTick`: never, at a time, with the next frame. The soonest wins, so an animation beside the run has its frames, and the
 run is ticked in each of them.
 
-§2 **The time is a deadline that a frame serves,** in the one list of the runtime beside the retry of a dropped frame. The
+§2 **The answer is taken down once a frame, at its end,** with nothing borrowed, since it may be an application's code, and
+stands until the next frame or until an animation asks for one. So a run that wants each frame from some moment of a sleep
+on has the frame that was waited for, and no question of a host runs foreign code. A time that is over is the next
+frame, which the window paces (ADR-0353).
+
+§3 **The time is a deadline that a frame serves,** in the one list of the runtime beside the retry of a dropped frame. The
 host asks its window for a frame then, which the window gives at a refresh, so the frames of a coast keep the phase
 of the display. A presentation that is hidden, whose sink is full or that waits to retry names none: what ends that state
 has the next frame tick the run.
 
-§3 **A scroll view answers from its track.** It sleeps until 200 ms before the rows that are laid out end along the path, or
-the path does, and until the very end where the run comes to rest on it. The path is 304 ms long for that, so a sleep is a
-tenth of a second at most. The 200 ms are the promise of ADR-0639: an application that is busy for so long at any time
-stops no list. The reserve grows by the rule of its §3, so a fast coast begins with a frame at each refresh, sleeps
-as soon as it has more than the 200 ms, and builds the same rows in fewer frames, each of 200 px of them at most.
+§4 **A scroll view answers from its track** (`ScrollTrack::next_frame_at`). It sleeps until 200 ms and a refresh before the
+rows that are laid out end along the path, or the path does; the refresh is what the window may take to give the
+frame. The path is 304 ms long for that, so the frames of a coast are a tenth of a second apart at most. Where the run comes
+to rest within the path and its rows, the tree sleeps until it has, which is up to 304 ms. The 200 ms are the promise of
+ADR-0639: an application that is busy for so long at any time stops no list. The reserve grows by the rule of its §3, so a
+fast coast begins with a frame at each refresh, sleeps as soon as it has more than the 200 ms, and builds the same rows in
+fewer frames, each of 200 px of them at most.
 
-§4 **Who hears each step has each step.** A listener of `ScrollPosition::listenable`, and the anchors of an `AnchoredDrag`,
+§5 **In a sleep the window is ahead of the tree from its first refresh on,** not from the second as where each frame may be
+late (ADR-0639 §6): a press stops the list, and a mouse finds its row, where that refresh shows them.
+
+§6 **Who hears each step has each step.** A listener of `ScrollPosition::listenable`, and the anchors of an `AnchoredDrag`,
 keep a frame at each refresh. What the framework hangs on a position for itself, the requests of a controller and the
 bar whose thumb follows the track, listens by `ScrollPosition::listen_at_frames` and does not.
 
-§5 **The easing of a wheel does not sleep.** A press catches every other run, so what is under it then does not matter; a
+§7 **The easing of a wheel does not sleep.** A press catches every other run, so what is under it then does not matter; a
 click during an easing is for a row (ADR-0639 §7), and a tree that has not laid the row out there cannot tell which.
 
 ### Consequences
@@ -73,9 +83,11 @@ click during an easing is for a row (ADR-0639 §7), and a tree that has not laid
 - Bad, because a frame that comes after a sleep builds what came due in it: the longest of a coast takes 96, 165 and
   191 µs at 120 Hz for 83, 121 and 156 µs, and at 60 Hz as long as before within a tenth.
 - Good, because the same answer serves any run whose motion the window draws.
+- Bad, because a position that two viewports read keeps the track of the one laid out last, so the other may reach its last
+  row in a sleep. FLUI attaches one.
 - Neutral, because hosts that draw on the UI thread state no path, so their runs want each frame.
 - Bad, because an application that reads `ScrollController::offset` in a timer, with no listener, reads the offset of a frame
-  up to a tenth of a second ago. An input starts from what is shown (ADR-0639 §6).
+  up to a tenth of a second ago, and up to 304 ms ago while the run comes to rest. An input starts from what is shown (ADR-0639 §6).
 - Bad, because rows come under a mouse that does not move, and a screen reader hears the offset, at the frames.
 - Bad, because a path of 304 ms has rows up to a quarter farther ahead in the tree than one of 240 ms.
 
@@ -83,7 +95,8 @@ click during an easing is for a row (ADR-0639 §7), and a tree that has not laid
 
 - `crates/flui-widgets/tests/scroll_ahead/asleep.rs`: each refresh of a whole coast against an application that makes each
   frame; a freeze at each refresh of a sleep; listeners, a wheel, a press, a mouse and another run in a sleep.
-- `crates/flui-runtime/tests/contracts/later_tick.rs`: what the host sleeps until.
+- `crates/flui-runtime/tests/contracts/later_tick.rs`: what the host sleeps until, a time that is over, a demand taken
+  back in a sleep.
 - `crates/flui-animation/tests/contracts/next_tick.rs`: the fold over nested registries.
 - The numbers: a whole coast over rows of four cells on a headless host, in a release build, before and after, by the clock;
   the wakes of the process that the frames left out cost are not in them.
@@ -92,12 +105,12 @@ click during an easing is for a row (ADR-0639 §7), and a tree that has not laid
 
 ### 1. Asked after each frame
 
-- Good, because nothing is kept: a withdrawn path, a shorter content or a new listener changes the next answer.
-- Bad, because the answer is computed each time the runtime is asked whether it has work, over 20 samples at most.
+- Good, because one time is kept, and each frame replaces it: a withdrawn path or a shorter content comes with a frame.
+- Bad, because a listener that comes in a sleep waits for the end of it.
 
 ### 2. Told after the frame
 
-- Good, because the registry reads one stored time.
+- Good, because a registry asks nobody.
 - Bad, because the word comes after the run has asked for its next frame, and each way in which it may become false
   has to take it back.
 

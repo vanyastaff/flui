@@ -23,8 +23,8 @@ impl TickDemand for Later {
 /// Red-check: leave nested registries out.
 /// ```diff
 /// src/vsync/next_tick.rs
-/// -            next = next.sooner(registered.child.next_tick());
-/// +            let _ = registered;
+/// -        (inner.children.iter()).all(|registered| registered.child.gather_demands(into))
+/// +        true
 /// ```
 #[test]
 fn the_sooner_of_two_runs_is_when_the_registry_wants_its_tick() {
@@ -61,8 +61,8 @@ fn the_sooner_of_two_runs_is_when_the_registry_wants_its_tick() {
 /// Red-check: wait with the rate.
 /// ```diff
 /// src/controller/demand.rs
-/// -                .filter(|_| inner.pending_rate.is_none()))
-/// +                .filter(|_| true))
+/// -            .filter(|_| inner.pending_rate.is_none()))
+/// +            .filter(|_| true))
 /// ```
 #[test]
 fn a_rate_to_come_is_taken_up_by_the_next_frame() {

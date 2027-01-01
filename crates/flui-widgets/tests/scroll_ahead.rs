@@ -478,8 +478,8 @@ pub(crate) fn a_list_under_a_connection_waits_for_the_application() {
 /// Red-check: take no run for late, and the press brings the list back.
 /// ```diff
 /// src/scroll/run_path.rs
-/// -    track.path().is_late(shown).then(|| {
-/// +    (track.path().is_late(shown) && false).then(|| {
+/// -    track.is_ahead_at(shown).then(|| {
+/// +    (track.is_ahead_at(shown) && false).then(|| {
 /// ```
 #[test]
 pub(crate) fn a_press_in_a_freeze_stops_the_list_where_it_is_shown() {

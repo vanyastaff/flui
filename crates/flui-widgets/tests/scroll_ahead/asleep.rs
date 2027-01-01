@@ -30,8 +30,8 @@ impl App {
 /// Red-check: ask for each frame.
 /// ```diff
 /// src/scroll/scroll_owner.rs
-/// -        goes_alone_until(&position)
-/// +        goes_alone_until(&position).filter(|_| false)
+/// -        (sleeps.then(|| next_frame_at(&self.controller.position()))).flatten()
+/// +        (sleeps.then(|| next_frame_at(&self.controller.position()))).flatten().filter(|_| false)
 /// ```
 #[test]
 pub(crate) fn a_coast_is_shown_whole_with_few_frames() {
@@ -54,14 +54,15 @@ pub(crate) fn a_coast_is_shown_whole_with_few_frames() {
     assert_eq!(app.frames_in(20), 0, "nothing is left to draw");
 }
 
-/// However long it has slept, an application that is busy for 200 ms from then on stops no list: the
+/// However long it has slept, an application that is busy for 200 ms from then on stops no list, even
+/// where the freeze begins right before the refresh that would have brought its frame: the
 /// rows and the path reach as far.
 ///
-/// Red-check: sleep to the end of what is laid out.
+/// Red-check: promise a little less.
 /// ```diff
 /// src/scroll/run_path.rs
-/// -    let until = position.track()?.goes_alone_until(SPARE);
-/// +    let until = position.track()?.goes_alone_until(SPARE / 20);
+/// -        path.with_frames_on_demand(SPARE)
+/// +        path.with_frames_on_demand(SPARE - STEP)
 /// ```
 #[test]
 pub(crate) fn a_freeze_that_begins_in_a_sleep_stops_no_list() {
@@ -75,10 +76,10 @@ pub(crate) fn a_freeze_that_begins_in_a_sleep_stops_no_list() {
         let Some(track) = app.controller.position().track() else {
             continue;
         };
-        let freeze_ends = app.now().saturating_add(REFRESH * 11);
+        let freeze_ends = (app.now()).saturating_add(REFRESH + Duration::from_millis(200));
         let goes_on = track.path().velocity_at(freeze_ends) == 0.0
             || track.offset_at(freeze_ends)
-                > track.offset_at(app.now().saturating_add(REFRESH * 10));
+                > track.offset_at((app.now()).saturating_add(Duration::from_millis(200)));
         assert!(goes_on, "refresh {refresh}");
     }
     assert!(slept > COAST / 4, "slept {slept} refreshes");
@@ -129,18 +130,25 @@ pub(crate) fn the_easing_of_a_wheel_makes_each_frame() {
     assert_eq!(app.frames_in(5), 5);
 }
 
-/// A finger that comes down between two frames stops the list where the window shows it.
+/// A finger that comes down between two frames stops the list where the window shows it, from the first
+/// refresh on that the window drew without one.
 #[test]
 pub(crate) fn a_press_in_a_sleep_catches_the_list_where_it_is_shown() {
-    let mut app = App::running(&App::fling, 20);
-    while app.refresh() {}
-    app.busy(2);
-    let shown = app.offset_shown();
-    app.down(PointerKind::Touch, 300.0);
-    let stands = app.controller.pixels();
-    assert!((shown..shown + 60.0).contains(&stands), "{shown}, {stands}");
-    app.pump(1);
-    assert_eq!(app.offset_shown(), stands);
+    for more in [0, 1, 3] {
+        let mut app = App::running(&App::fling, 20);
+        while app.refresh() {}
+        app.busy(more);
+        let shown = app.offset_shown();
+        assert!(shown > app.controller.pixels(), "{more}: it went on");
+        app.down(PointerKind::Touch, 300.0);
+        let stands = app.controller.pixels();
+        assert!(
+            (shown..shown + 60.0).contains(&stands),
+            "{more}: {shown}, {stands}"
+        );
+        app.pump(1);
+        assert_eq!(app.offset_shown(), stands);
+    }
 }
 
 /// A run that takes the place of another while the application sleeps begins with the next frame.

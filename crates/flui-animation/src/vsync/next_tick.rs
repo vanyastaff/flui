@@ -1,8 +1,15 @@
 //! When the runs of a registry want their next tick.
 
+use std::rc::Rc;
 use std::time::Duration;
 
+use smallvec::SmallVec;
+
 use super::Vsync;
+use crate::TickDemand;
+
+/// Who speaks for the runs of a registry: most often one list that coasts, or none.
+type Demands = SmallVec<[Rc<dyn TickDemand>; 2]>;
 
 /// When the running controllers of a [`Vsync`] want their next tick.
 ///
@@ -12,7 +19,7 @@ pub enum NextTick {
     /// Nothing runs.
     Never,
     /// At this time since the epoch of the presentation's clock, and with any frame before it: until
-    /// then the window shows each run by itself ([`TickDemand`](crate::TickDemand)).
+    /// then the window shows each run by itself ([`TickDemand`]).
     At(Duration),
     /// With the next frame, which a run asks for.
     NextFrame,
@@ -34,27 +41,47 @@ impl Vsync {
     /// When the running controllers here and below want their next tick, which is when a presentation
     /// is to ask for a frame. Nothing under a muted registry wants one.
     ///
-    /// Answers [`NextTick::Never`] exactly where [`has_running`](Self::has_running) answers `false`,
-    /// at its cost and that of each [`TickDemand`](crate::TickDemand).
+    /// Answers [`NextTick::Never`] where [`has_running`](Self::has_running) answers `false`. Each
+    /// [`TickDemand`] is asked once the registry is let go, so it may be anybody's code: a presentation
+    /// asks after a tick and keeps the answer until the next one.
     #[must_use]
     pub fn next_tick(&self) -> NextTick {
         if !self.has_running() {
             return NextTick::Never;
         }
-        let inner = self.inner.borrow();
-        let mut next = NextTick::Never;
-        for registered in inner.controllers.values() {
-            next = next.sooner(registered.controller.next_tick());
-            if next == NextTick::NextFrame {
-                return next;
-            }
+        let mut demands = Demands::new();
+        if !self.gather_demands(&mut demands) {
+            return NextTick::NextFrame;
         }
-        for registered in &inner.children {
-            next = next.sooner(registered.child.next_tick());
+        let mut next = NextTick::Never;
+        for demand in &demands {
+            next = next.sooner(
+                demand
+                    .next_tick_at()
+                    .map_or(NextTick::NextFrame, NextTick::At),
+            );
             if next == NextTick::NextFrame {
-                return next;
+                break;
             }
         }
         next
+    }
+
+    /// Adds who speaks for each running controller here and below; `false` once one has nobody, which
+    /// therefore wants the next frame.
+    fn gather_demands(&self, into: &mut Demands) -> bool {
+        if !self.has_running() {
+            return true;
+        }
+        let inner = self.inner.borrow();
+        for registered in inner.controllers.values() {
+            if registered.controller.walk_probe().live_running {
+                let Some(demand) = registered.controller.tick_demand() else {
+                    return false;
+                };
+                into.push(demand);
+            }
+        }
+        (inner.children.iter()).all(|registered| registered.child.gather_demands(into))
     }
 }

@@ -1391,6 +1391,7 @@ impl UiRuntime {
         // under backpressure into one wake, same as before this move) —
         // only the ordering relative to `mark_rendered()` changed.
         for presentation in self.presentations.iter() {
+            delivery_panic.contain(|| presentation.settle_next_tick());
             let ticks = presentation.animation_asks_next_frame();
             // A motion track the window's frames move wants the next one as a ticker does.
             let tracks = tracks_move && presentation.id() == producer.id();

@@ -21,7 +21,8 @@ const SPARE: Duration = Duration::from_millis(200);
 
 /// Where the run of `controller` goes from its value now, from the time of this frame on. `None`
 /// where nobody can tell, where it goes nowhere, and where the window shows no motion between frames.
-pub(super) fn path_of(controller: &AnimationController) -> Option<PathTrack> {
+/// `sleeps` where the application makes a frame of the run only when the window needs one (ADR-0641).
+pub(super) fn path_of(controller: &AnimationController, sleeps: bool) -> Option<PathTrack> {
     let times = controller.screen_time()?;
     let start = TrackTime::since_epoch(times.frame()?);
     let samples = controller.samples_ahead::<SAMPLES>(STEP)?;
@@ -33,11 +34,17 @@ pub(super) fn path_of(controller: &AnimationController) -> Option<PathTrack> {
     let path = PathTrack::try_new(start, STEP, gone)
         .ok()?
         .with_frames_every(times.interval());
+    let path = if sleeps {
+        path.with_frames_on_demand(SPARE)
+    } else {
+        path
+    };
     (path.settles_at() > start).then_some(path)
 }
 
-/// The offset the screen shows in its next refresh and the velocity there, once the run of
-/// `controller` that moves `position` is late for its frame.
+/// The offset the screen shows in its next refresh and the velocity there, once it has gone ahead of the
+/// tree along the run of
+/// `controller` that moves `position`.
 pub(super) fn shown_late(
     position: &ScrollPosition,
     controller: &AnimationController,
@@ -45,15 +52,15 @@ pub(super) fn shown_late(
     let track = position.track_shown()?;
     let times = controller.screen_time()?;
     let (shown, interval) = (TrackTime::since_epoch(times.shown()?), times.interval());
-    track.path().is_late(shown).then(|| {
+    track.is_ahead_at(shown).then(|| {
         let next = shown.saturating_add(interval);
         (track.offset_at(next), track.path().velocity_at(next))
     })
 }
 
-/// Until when the window shows `position` along the path of its run by itself, with [`SPARE`] left at
-/// that time, since the epoch of the presentation's clock. `None` where it stands on no path.
-pub(super) fn goes_alone_until(position: &ScrollPosition) -> Option<Duration> {
-    let until = position.track()?.goes_alone_until(SPARE);
-    Some(Duration::from_nanos(until.as_nanos()))
+/// When the run that moves `position` wants its next frame, since the epoch of the presentation's
+/// clock. `None` for each frame, and where the position stands on no path.
+pub(super) fn next_frame_at(position: &ScrollPosition) -> Option<Duration> {
+    let at = position.track()?.next_frame_at()?;
+    Some(Duration::from_nanos(at.as_nanos()))
 }

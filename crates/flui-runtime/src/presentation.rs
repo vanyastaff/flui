@@ -757,6 +757,9 @@ pub struct PresentationState {
     /// to the monotonic animation time [`Self::vsync_driver`] ticks with.
     /// Borrowed only inside [`Self::motion_tick`], never across user code.
     motion_clock: RefCell<MotionClock>,
+    /// Until when the window shows each running animation by itself, as the last frame left it
+    /// ([`Self::settle_next_tick`]); none once one of them asks for a frame.
+    sleeps_until: Rc<Cell<Option<Instant>>>,
     /// This presentation's own physical-time produce-gate state machine
     /// — the per-presentation half of the `UpdateScheduler`/
     /// `FrameClock`/raster three-owner split. `UiRuntime::draw_frame_entered`'s

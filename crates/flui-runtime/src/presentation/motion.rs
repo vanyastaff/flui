@@ -75,35 +75,40 @@ impl PresentationState {
             && !self.motion_is_paused()
     }
 
+    /// Takes down, after a frame, until when the window shows each running animation by itself
+    /// (ADR-0641). A time that has come, or that the clock cannot tell, is none: such an animation asks
+    /// for the next frame, which the window paces as it does any. Runs each
+    /// [`TickDemand`](flui_animation::TickDemand), which may be an application's.
+    pub(crate) fn settle_next_tick(&self) {
+        // What stands if one of them panics.
+        self.sleeps_until.set(None);
+        let NextTick::At(at) = self.vsync_driver.vsync().next_tick() else {
+            return;
+        };
+        let at = flui_foundation::MonotonicClock::epoch(self.clock.source()).checked_add(at);
+        self.sleeps_until
+            .set(at.filter(|at| *at > self.clock.now()));
+    }
+
     /// Whether a running animation asks this presentation for the next frame, rather than for one at a
     /// later time of its own, until which the window shows it by itself (ADR-0641).
     pub(crate) fn animation_asks_next_frame(&self) -> bool {
         !self.motion_is_paused()
-            && match self.vsync_driver.vsync().next_tick() {
-                NextTick::Never => false,
-                NextTick::NextFrame => true,
-                // A time the clock cannot tell never comes, so the animation asks at once.
-                NextTick::At(at) => (self.tick_instant(at)).is_none_or(|at| self.clock.now() >= at),
-            }
+            && self.vsync_driver.vsync().has_running()
+            && (self.sleeps_until.get()).is_none_or(|until| self.clock.now() >= until)
     }
 
     /// The instant at which the running animations want a frame, where they want none sooner and a
     /// frame at it serves them: none while this presentation cannot be seen or its sink is full, whose
     /// settlement wakes it, and none while a dropped frame waits for its retry, which ticks them.
     pub(crate) fn tick_served_at(&self) -> Option<Instant> {
+        let until = self.sleeps_until.get()?;
         let waits = !self.is_shown()
             || self.motion_is_paused()
             || self.frames_in_flight().is_saturated()
             || self.device_abandoned()
             || self.failure_retry_at().is_some();
-        match self.vsync_driver.vsync().next_tick() {
-            NextTick::At(at) if !waits => self.tick_instant(at),
-            _ => None,
-        }
-    }
-
-    fn tick_instant(&self, at: Duration) -> Option<Instant> {
-        flui_foundation::MonotonicClock::epoch(self.clock.source()).checked_add(at)
+        (!waits && self.vsync_driver.vsync().has_running()).then_some(until)
     }
 
     /// Whether this presentation can draw: it is neither hidden nor closing.

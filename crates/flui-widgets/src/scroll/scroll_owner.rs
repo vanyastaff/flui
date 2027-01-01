@@ -47,7 +47,7 @@ use super::nested::{
     ScrollDevice, ScrollEndReason, ScrollSequence, ScrollStep, SequenceSource, SnapPolicy,
     SnapTravel, WheelRest,
 };
-use super::run_path::{goes_alone_until, path_of, shown_late};
+use super::run_path::{next_frame_at, path_of, shown_late};
 use super::scroll_activity::ScrollActivity;
 use super::scroll_controller::PendingScrollCommand;
 use super::scroll_physics::rest_slop;
@@ -1289,19 +1289,19 @@ impl ScrollOwner {
         failure.resume();
     }
 
-    /// When the run wants its next tick, where the window shows it by itself until then, over the rows
-    /// that are laid out and along the path that is stated (ADR-0641). `None` for the next frame: where
-    /// somebody hears each step of the run, and in the easing of a wheel, in which a click is for the
-    /// row under it, which the tree finds where it laid the row out.
-    fn next_tick_at(&self) -> Option<Duration> {
-        let is_eased_wheel =
-            (self.driving.borrow().as_ref()?.run.as_ref())?.cause == ScrollCause::UserInput;
+    /// Whether the application sleeps while the window shows the run (ADR-0641): not where somebody
+    /// hears each step of it, and not in the easing of a wheel, in which a click is for the row under
+    /// it, which the tree finds where it laid the row out.
+    fn sleeps_through(&self, run: &RunTag) -> bool {
         let position = self.controller.position();
         let is_heard = position.is_heard_at_each_step() || self.env.motion.borrow().is_some();
-        if is_eased_wheel || is_heard {
-            return None;
-        }
-        goes_alone_until(&position)
+        run.cause != ScrollCause::UserInput && !is_heard
+    }
+
+    /// When the run wants its next tick; `None` for the next frame.
+    fn next_tick_at(&self) -> Option<Duration> {
+        let sleeps = self.sleeps_through((self.driving.borrow().as_ref()?.run.as_ref())?);
+        (sleeps.then(|| next_frame_at(&self.controller.position()))).flatten()
     }
 
     /// The path the run goes on along from `next`, a step that takes the leaf where the run's value
@@ -1328,7 +1328,7 @@ impl ScrollOwner {
             }
         }
         // A curve that panics ahead of this step does not cost the step.
-        failure.contain(|| path_of(&self.fling)).flatten()
+        (failure.contain(|| path_of(&self.fling, self.sleeps_through(run)))).flatten()
     }
 
     /// Takes the leaf to where the screen shows it, when its run is late for its frame: what reads the
