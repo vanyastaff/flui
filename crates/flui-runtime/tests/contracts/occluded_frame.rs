@@ -402,67 +402,6 @@ fn the_owed_frame_is_asked_of_its_window_and_not_of_the_wake_deadline() {
     );
 }
 
-/// An owner that runs work, and commits the install it holds when its
-/// delivery asks it to.
-#[derive(Default)]
-struct WorkOnly {
-    install: std::cell::RefCell<
-        Option<(
-            flui_runtime::owner::OwnerHost,
-            flui_runtime::owner::PreparedInstall,
-        )>,
-    >,
-}
-
-impl flui_runtime::owner::OwnerEffects for WorkOnly {
-    fn finish_install(
-        &self,
-        _: PresentationAddress,
-        _: flui_runtime::owner::InitializationOutcome,
-        _: flui_runtime::owner::RecoveryState,
-    ) {
-    }
-    fn runtime_lifecycle(
-        &self,
-        _: flui_foundation::UiRuntimeId,
-        _: flui_scheduler::AppLifecycleState,
-    ) {
-    }
-    fn runtimes_stopped(&self, _: flui_runtime::owner::RecoveryState) {}
-    fn frame(&self, _: PresentationAddress, _: &mut UiRuntime) {}
-    fn commit_install(
-        &self,
-        token: flui_runtime::owner::InstallToken,
-        _: flui_runtime::owner::RecoveryState,
-    ) -> Option<flui_runtime::owner::InstallInitialization> {
-        let (owner, prepared) = self.install.borrow_mut().take().expect("a pending install");
-        let address = owner
-            .publication(prepared)
-            .expect("no runtime is checked out at the commit")
-            .commit();
-        assert_eq!(address, token.address());
-        Some(flui_runtime::owner::InstallInitialization {
-            address,
-            observations: Vec::new(),
-            lifecycle: None,
-        })
-    }
-    fn retire_host(&self, _: &[PresentationAddress], _: flui_runtime::owner::RecoveryState) {}
-    fn cancel_install(
-        &self,
-        _: flui_runtime::owner::InstallToken,
-        _: flui_runtime::owner::RecoveryState,
-    ) {
-        panic!("no pending install");
-    }
-    fn resize_surface(&self, _: PresentationAddress, _: flui_foundation::geometry::WindowMetrics) {}
-    fn retire_presentation(&self, _: PresentationAddress, _: Option<PresentationAddress>) {}
-    fn after_turn(&self, _: flui_runtime::owner::RecoveryState) {}
-    fn request_continuation(&self) -> bool {
-        true
-    }
-}
-
 /// A runner's owner delivery asks the covered window for its owed frame at
 /// the end of the work item that left it owed, with the runtime back in the
 /// owner, and asks nothing more for the same instant at the next item. Fails
@@ -491,7 +430,7 @@ fn an_owner_work_item_asks_the_covered_window_for_its_owed_frame() {
         dispatcher
             .test_callback(
                 Box::new(|runtime: &UiRuntime| runtime.mark_primary_needs_full_repaint()),
-                &WorkOnly::default(),
+                &flui_runtime::testing::ScriptedHost::new(),
             )
             .expect("the owner runs the work");
     };
@@ -526,17 +465,12 @@ fn a_window_installed_covered_is_asked_for_its_owed_frame_by_the_install() {
         runtime, window, ..
     } = covering;
     let owner = flui_runtime::owner::OwnerHost::new();
-    let mut prepared = owner.prepare_runtime(runtime);
-    let token = prepared.take_delivery().expect("one delivery token");
-    let effects = WorkOnly::default();
-    *effects.install.borrow_mut() = Some((owner.clone(), prepared));
+    let host = flui_runtime::testing::ScriptedHost::new();
+    let prepared = owner.prepare_runtime(runtime);
     let _ = owner
-        .queue_install(token, &effects)
+        .queue_install(prepared, Box::new(host.install()), &host)
         .expect("the owner admits the install");
-    assert!(
-        effects.install.borrow().is_none(),
-        "the install was committed"
-    );
+    assert_eq!(owner.runtime_count(), 1, "the install was committed");
     assert_eq!(
         headless(&window).timed_frame_requests(),
         [Some(owed)],

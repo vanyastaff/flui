@@ -37,9 +37,10 @@ const NO_OS_DRAG: DragError =
 use flui_interaction::pointer::HitTestBehavior;
 use flui_rendering::layout::Mounted;
 use flui_rendering::protocol::BoxProtocol;
-use flui_runtime::owner::{OwnerEffects, OwnerHost, PresentationDispatcher, RuntimeOperation};
+use flui_runtime::owner::{OwnerHost, PresentationDispatcher, RuntimeOperation};
 use flui_runtime::presentation::PresentationWindow;
 use flui_runtime::sink::SubmitVerdict;
+use flui_runtime::testing::ScriptedHost;
 use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
 use flui_view::{Child, RenderObjectContext, RenderView, impl_render_view};
 use flui_widgets::SizedBox;
@@ -230,48 +231,6 @@ impl flui_runtime::sink::FrameSink for Sink {
     }
 }
 
-/// Native effects these rows never need beyond what the owner asks of every host.
-struct Effects;
-
-impl OwnerEffects for Effects {
-    fn finish_install(
-        &self,
-        _: PresentationAddress,
-        _: flui_runtime::owner::InitializationOutcome,
-        _: flui_runtime::owner::RecoveryState,
-    ) {
-    }
-    fn runtime_lifecycle(
-        &self,
-        _: flui_foundation::UiRuntimeId,
-        _: flui_scheduler::AppLifecycleState,
-    ) {
-    }
-    fn runtimes_stopped(&self, _: flui_runtime::owner::RecoveryState) {}
-    fn frame(&self, _: PresentationAddress, _: &mut UiRuntime) {}
-    fn commit_install(
-        &self,
-        _: flui_runtime::owner::InstallToken,
-        _: flui_runtime::owner::RecoveryState,
-    ) -> Option<flui_runtime::owner::InstallInitialization> {
-        panic!("no pending install");
-    }
-    fn retire_host(&self, _: &[PresentationAddress], _: flui_runtime::owner::RecoveryState) {}
-    fn cancel_install(
-        &self,
-        _: flui_runtime::owner::InstallToken,
-        _: flui_runtime::owner::RecoveryState,
-    ) {
-        panic!("no pending install");
-    }
-    fn resize_surface(&self, _: PresentationAddress, _: flui_foundation::geometry::WindowMetrics) {}
-    fn retire_presentation(&self, _: PresentationAddress, _: Option<PresentationAddress>) {}
-    fn after_turn(&self, _: flui_runtime::owner::RecoveryState) {}
-    fn request_continuation(&self) -> bool {
-        true
-    }
-}
-
 /// A sink that answers every frame with its verdict.
 struct Answering(SubmitVerdict);
 
@@ -288,71 +247,14 @@ impl flui_runtime::sink::FrameSink for Answering {
     }
 }
 
-/// [`Effects`] whose frames are drawn, through a sink that answers them with its verdict.
-struct Framing(SubmitVerdict);
-
-impl OwnerEffects for Framing {
-    fn finish_install(
-        &self,
-        address: PresentationAddress,
-        outcome: flui_runtime::owner::InitializationOutcome,
-        recovery: flui_runtime::owner::RecoveryState,
-    ) {
-        Effects.finish_install(address, outcome, recovery);
-    }
-    fn runtime_lifecycle(
-        &self,
-        id: flui_foundation::UiRuntimeId,
-        state: flui_scheduler::AppLifecycleState,
-    ) {
-        Effects.runtime_lifecycle(id, state);
-    }
-    fn runtimes_stopped(&self, recovery: flui_runtime::owner::RecoveryState) {
-        Effects.runtimes_stopped(recovery);
-    }
-    fn frame(&self, _: PresentationAddress, runtime: &mut UiRuntime) {
+/// A host whose frames are drawn, through a sink that answers them with `verdict`.
+fn framing(verdict: SubmitVerdict) -> ScriptedHost {
+    ScriptedHost::new().on_frame(move |_, _, runtime| {
         let _ = runtime.pump(
             &mut flui_runtime::pump::SampledClock(web_time::Instant::now()),
-            &mut Answering(self.0),
+            &mut Answering(verdict),
         );
-    }
-    fn commit_install(
-        &self,
-        token: flui_runtime::owner::InstallToken,
-        recovery: flui_runtime::owner::RecoveryState,
-    ) -> Option<flui_runtime::owner::InstallInitialization> {
-        Effects.commit_install(token, recovery)
-    }
-    fn retire_host(
-        &self,
-        addresses: &[PresentationAddress],
-        recovery: flui_runtime::owner::RecoveryState,
-    ) {
-        Effects.retire_host(addresses, recovery);
-    }
-    fn cancel_install(
-        &self,
-        token: flui_runtime::owner::InstallToken,
-        recovery: flui_runtime::owner::RecoveryState,
-    ) {
-        Effects.cancel_install(token, recovery);
-    }
-    fn resize_surface(
-        &self,
-        address: PresentationAddress,
-        metrics: flui_foundation::geometry::WindowMetrics,
-    ) {
-        Effects.resize_surface(address, metrics);
-    }
-    fn retire_presentation(&self, address: PresentationAddress, next: Option<PresentationAddress>) {
-        Effects.retire_presentation(address, next);
-    }
-    fn after_turn(&self, recovery: flui_runtime::owner::RecoveryState) {
-        Effects.after_turn(recovery);
-    }
-    fn request_continuation(&self) -> bool {
-        Effects.request_continuation()
-    }
+    })
 }
 
 fn nonce() -> ProcessNonce {
@@ -457,7 +359,7 @@ fn publish_at(
                 .expect("input authority");
             let routed = dispatcher.clone();
             window.handler.react_to_input(move |input: PlatformInput| {
-                let _ = routed.input(input, &Effects);
+                let _ = routed.input(input, &ScriptedHost::new());
                 DispatchEventResult::resolved(false, false)
             });
             dispatcher
@@ -567,17 +469,20 @@ impl World {
             })
             .expect("frame authority");
         frames
-            .surface_restored(&Framing(verdict))
+            .surface_restored(&framing(verdict))
             .expect("the owner admits the repaint");
         frames
-            .deliver(crate::VSYNC, &Framing(verdict))
+            .deliver(crate::VSYNC, &framing(verdict))
             .expect("the owner admits the frame");
     }
 
     /// Run `body` in an owner callback of the first presentation, as pointer dispatch runs.
     fn in_callback(&self, body: impl FnOnce() + 'static) {
         self.dispatchers[0]
-            .test_callback(Box::new(move |runtime| runtime.enter(|_| body())), &Effects)
+            .test_callback(
+                Box::new(move |runtime| runtime.enter(|_| body())),
+                &ScriptedHost::new(),
+            )
             .expect("the owner admits the callback");
     }
 
@@ -729,7 +634,7 @@ fn a_drop_stays_open_at_the_os_until_its_request_resolves() {
         .runtime_dispatcher(world.runtime)
         .expect("background authority");
     background
-        .deliver(RuntimeOperation::Background, &Effects)
+        .deliver(RuntimeOperation::Background, &ScriptedHost::new())
         .expect("the owner admits the turn");
     assert_eq!(
         world.dnd.open_offers(),
@@ -753,7 +658,7 @@ fn a_drop_still_being_taken_ends_with_the_last_window() {
     assert_eq!(world.dnd.drop_here().expect("a session runs"), Some(COPY));
     assert_eq!(seen.fetches.borrow().len(), 1, "asked for the text");
     world.dispatchers[1]
-        .close(&Effects)
+        .close(&ScriptedHost::new())
         .expect("the owner admits the close");
     assert_eq!(
         world.dnd.open_offers(),
@@ -761,7 +666,7 @@ fn a_drop_still_being_taken_ends_with_the_last_window() {
         "the drop's window is still open"
     );
     world.dispatchers[0]
-        .close(&Effects)
+        .close(&ScriptedHost::new())
         .expect("the owner admits the close");
     assert_eq!(world.dnd.open_offers(), 0, "nobody is left to conclude it");
     assert!(
@@ -805,7 +710,7 @@ fn a_drag_over_a_suspended_window_ends_when_it_leaves_or_drops() {
                         true,
                     );
                 }),
-                &Effects,
+                &ScriptedHost::new(),
             )
             .expect("the owner admits the callback");
         if dropped {
@@ -828,7 +733,9 @@ fn a_drop_behind_the_close_of_its_window_is_told_as_failed() {
     let dropped = Rc::new(Cell::new(None));
     let inside = Rc::clone(&dropped);
     world.in_callback(move || {
-        closing.close(&Effects).expect("the owner admits the close");
+        closing
+            .close(&ScriptedHost::new())
+            .expect("the owner admits the close");
         inside.set(dnd.drop_here().ok().flatten());
     });
     assert_eq!(dropped.get(), Some(MOVE), "the OS drops on the open window");
@@ -1068,7 +975,7 @@ fn a_drag_between_runtimes_delivers_serialized_representations_only() {
                     ));
                 });
             }),
-            &Effects,
+            &ScriptedHost::new(),
         )
         .expect("the owner admits the callback");
     assert_eq!(outcome.get(), Some(Ok(MoveOutcome::Escalating)));
@@ -1212,7 +1119,7 @@ fn closing_the_source_window_cancels_the_drag_over_its_sibling() {
         MoveOutcome::Tracking(Some(MOVE))
     );
     world.dispatchers[0]
-        .close(&Effects)
+        .close(&ScriptedHost::new())
         .expect("the owner admits the close");
     assert_eq!(
         events(&second_seen),
@@ -1237,7 +1144,7 @@ fn a_hovered_window_that_closes_is_left_at_once() {
         MoveOutcome::Tracking(Some(MOVE))
     );
     world.dispatchers[1]
-        .close(&Effects)
+        .close(&ScriptedHost::new())
         .expect("the owner admits the close");
     assert_eq!(
         events(&second_seen),
@@ -1424,13 +1331,13 @@ fn a_lift_is_answered_in_the_call_or_not_at_all() {
     let lifted = Rc::new(Cell::new(None));
     let (inside, dispatcher) = (Rc::clone(&lifted), world.dispatchers[0].clone());
     world.in_callback(move || {
-        let answer = dispatcher.lift(press, &Effects);
+        let answer = dispatcher.lift(press, &ScriptedHost::new());
         inside.set(Some(answer.ok().flatten().is_some()));
     });
     assert_eq!(lifted.get(), Some(false));
     assert_eq!(session.stage(), Ok(DragStage::Armed));
 
-    let request = world.dispatchers[0].lift(press, &Effects);
+    let request = world.dispatchers[0].lift(press, &ScriptedHost::new());
     let request = request.expect("the owner is free").expect("the drag");
     assert_eq!(session.stage(), Ok(DragStage::System));
     (request.into_parts().on_end)(flui_platform::transfer::drag::OsDragEnd::Cancelled);
@@ -1452,7 +1359,7 @@ fn a_lift_waits_for_the_tree_on_screen_as_the_input_does() {
     let world = world(&first, &second, OsDragStart::AtLift);
     let (session, press) = pressed_drag(&world);
     let lifts = || {
-        let answer = world.dispatchers[0].lift(press, &Effects);
+        let answer = world.dispatchers[0].lift(press, &ScriptedHost::new());
         answer.expect("the owner is free").is_some()
     };
     world.draw_first(SubmitVerdict::NotShown);
@@ -1575,7 +1482,7 @@ fn escape_in_hovered_sibling_window_cancels_in_window_drag() {
         EventTime::from_nanos(1),
     ));
     world.dispatchers[1]
-        .input(escape, &Effects)
+        .input(escape, &ScriptedHost::new())
         .expect("escape input admitted");
     assert_eq!(
         session.outcome(),
@@ -1600,7 +1507,7 @@ fn a_drag_over_a_picture_without_a_device_is_over_nothing() {
             world.dispatchers[0]
                 .test_callback(
                     Box::new(move |runtime| runtime.note_primary_device_recovery(recovery)),
-                    &Effects,
+                    &ScriptedHost::new(),
                 )
                 .expect("the owner admits the callback");
         };

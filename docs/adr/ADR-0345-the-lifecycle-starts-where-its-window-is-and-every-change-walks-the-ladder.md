@@ -150,7 +150,7 @@ panic cannot skip removal.
   scheduler and the snapshots of a second window opened hidden or focused, and
   `window_observations_update_only_the_target_runtime_lifecycle` pins the scheduler's climb from
   `Paused` through `Hidden` and `Inactive`.
-- flui-runtime's `owner_registry` table:
+- flui-runtime's `owner_registry` tests:
   `a_siblings_failure_in_a_new_windows_snapshot_is_the_siblings` pins a sibling observer's panic
   in a new window's initial snapshot as reported against the sibling, which keeps its committed
   `Inactive`, with the installation ready, and an application listener's panic there as the

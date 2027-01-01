@@ -3141,63 +3141,9 @@ fn stalled_text_sizing_deferred_grant_panic_does_not_deadlock_owner_host() {
     use std::rc::Rc;
     use std::time::Duration;
 
-    use flui_foundation::{PresentationAddress, UiRuntimeId};
     use flui_platform::text::store::{LockGrant, LockOutcome, LockTiming};
-    use flui_runtime::owner::{OwnerEffects, OwnerHost, RecoveryState, TextSizingFrontier};
-    use flui_runtime::ui_runtime::UiRuntime;
-
-    struct StallHost {
-        clock: RefCell<flui_foundation::ManualClock>,
-        sink: RefCell<PreparedTextSink>,
-        kept: RefCell<Option<TextSizingFrontier>>,
-        frames: Cell<usize>,
-    }
-
-    impl OwnerEffects for StallHost {
-        fn frame(&self, _: PresentationAddress, runtime: &mut UiRuntime) {
-            self.frames.set(self.frames.get() + 1);
-            let mut clock = self.clock.borrow_mut();
-            let mut sink = self.sink.borrow_mut();
-            let _ = runtime.pump(&mut *clock, &mut *sink);
-        }
-        fn text_sizing(
-            &self,
-            frontier: TextSizingFrontier,
-            _: RecoveryState,
-        ) -> Option<TextSizingFrontier> {
-            *self.kept.borrow_mut() = Some(frontier);
-            None
-        }
-        fn request_continuation(&self) -> bool {
-            true
-        }
-        fn runtime_lifecycle(&self, _: UiRuntimeId, _: flui_scheduler::AppLifecycleState) {}
-        fn runtimes_stopped(&self, _: RecoveryState) {}
-        fn retire_host(&self, _: &[PresentationAddress], _: RecoveryState) {}
-        fn commit_install(
-            &self,
-            _: flui_runtime::owner::InstallToken,
-            _: RecoveryState,
-        ) -> Option<flui_runtime::owner::InstallInitialization> {
-            unreachable!("fixture publishes its runtime itself")
-        }
-        fn finish_install(
-            &self,
-            _: PresentationAddress,
-            _: flui_runtime::owner::InitializationOutcome,
-            _: RecoveryState,
-        ) {
-        }
-        fn cancel_install(&self, _: flui_runtime::owner::InstallToken, _: RecoveryState) {}
-        fn resize_surface(
-            &self,
-            _: PresentationAddress,
-            _: flui_foundation::geometry::WindowMetrics,
-        ) {
-        }
-        fn retire_presentation(&self, _: PresentationAddress, _: Option<PresentationAddress>) {}
-        fn after_turn(&self, _: RecoveryState) {}
-    }
+    use flui_runtime::owner::OwnerHost;
+    use flui_runtime::testing::ScriptedHost;
 
     let mut clock = flui_foundation::ManualClock::new();
     let (mut runtime, host_store) = prepared_runtime(&clock);
@@ -3229,20 +3175,28 @@ fn stalled_text_sizing_deferred_grant_panic_does_not_deadlock_owner_host() {
         .expect("publish runtime")
         .commit();
 
-    let effects = StallHost {
-        clock: RefCell::new(clock),
-        sink: RefCell::new(sink),
-        kept: RefCell::new(None),
-        frames: Cell::new(0),
+    let kept = Rc::new(RefCell::new(None));
+    let host = {
+        let drawing = RefCell::new(clock.clone());
+        let sink = RefCell::new(sink);
+        let kept = Rc::clone(&kept);
+        ScriptedHost::new()
+            .on_frame(move |_, _, runtime| {
+                let _ = runtime.pump(&mut *drawing.borrow_mut(), &mut *sink.borrow_mut());
+            })
+            .on_text_sizing(move |_, frontier, _| {
+                kept.replace(Some(frontier));
+                None
+            })
     };
     let dispatcher = owner
         .frame_dispatcher(address)
         .expect("installed presentation");
-    // First delivery exports the text-sizing frontier and holds its receipt in `effects.kept`.
+    // First delivery exports the text-sizing frontier and holds its receipt in `kept`.
     dispatcher
-        .deliver(crate::VSYNC, &effects)
+        .deliver(crate::VSYNC, &host)
         .expect("first delivery exports frontier");
-    assert!(effects.kept.borrow().is_some(), "setup: frontier is held");
+    assert!(kept.borrow().is_some(), "setup: frontier is held");
 
     // Queue a deferred IME lock grant whose callback panics when the transaction reopens.
     let grant_ran = Rc::new(Cell::new(false));
@@ -3260,19 +3214,16 @@ fn stalled_text_sizing_deferred_grant_panic_does_not_deadlock_owner_host() {
 
     // Advance past RECEIPT_RETRY (100ms) so the next delivery transitions Wait::InFlight to
     // Wait::Stalled and reopens the text transaction.
-    effects
-        .clock
-        .borrow_mut()
-        .advance(Duration::from_millis(100));
-    let failed = flui_foundation::panic::catch(|| dispatcher.deliver(crate::VSYNC, &effects));
+    clock.advance(Duration::from_millis(100));
+    let failed = flui_foundation::panic::catch(|| dispatcher.deliver(crate::VSYNC, &host));
     assert!(grant_ran.get(), "setup: deferred grant ran on stall");
     assert!(failed.is_err(), "deferred grant panic propagates");
 
     // OwnerHost must NOT be deadlocked in DeliveryClaim::Executing after the unwind:
     // the next delivery must actually drive (not queue forever behind a stuck claim).
-    let frames_before = effects.frames.get();
+    let frames_before = host.frames().len();
     let next = dispatcher
-        .deliver(crate::VSYNC, &effects)
+        .deliver(crate::VSYNC, &host)
         .expect("subsequent OwnerHost delivery must succeed");
     assert_eq!(
         next,
@@ -3280,7 +3231,7 @@ fn stalled_text_sizing_deferred_grant_panic_does_not_deadlock_owner_host() {
         "subsequent delivery must drive instead of queueing behind a stuck DeliveryClaim::Executing"
     );
     assert_eq!(
-        effects.frames.get(),
+        host.frames().len(),
         frames_before + 1,
         "subsequent delivery must actually run the frame"
     );

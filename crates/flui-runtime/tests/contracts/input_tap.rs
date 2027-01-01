@@ -9,7 +9,8 @@ use std::rc::Rc;
 use flui_foundation::{IdExhausted, PresentationAddress};
 use flui_interaction::{events::Code, testing::input::KeyEventBuilder};
 use flui_platform::{PlatformInput, WindowExecutionState};
-use flui_runtime::owner::{OwnerEffects, OwnerHost, PresentationDispatcher};
+use flui_runtime::owner::{OwnerHost, PresentationDispatcher};
+use flui_runtime::testing::ScriptedHost;
 use flui_runtime::ui_runtime::UiRuntime;
 use flui_runtime::{
     HostInput, InputRecord, InputTapHandle, InputTaps, RecordingIncomplete, TapFailureSite,
@@ -19,55 +20,11 @@ use crate::HostInputExt as _;
 
 static_assertions::assert_not_impl_any!(InputTapHandle: Send, Sync);
 
-struct Effects {
-    continuations: Cell<usize>,
-}
-
-impl OwnerEffects for Effects {
-    fn finish_install(
-        &self,
-        _: PresentationAddress,
-        _: flui_runtime::owner::InitializationOutcome,
-        _: flui_runtime::owner::RecoveryState,
-    ) {
-    }
-    fn runtime_lifecycle(
-        &self,
-        _: flui_foundation::UiRuntimeId,
-        _: flui_scheduler::AppLifecycleState,
-    ) {
-    }
-    fn runtimes_stopped(&self, _: flui_runtime::owner::RecoveryState) {}
-    fn frame(&self, _: PresentationAddress, _: &mut UiRuntime) {}
-    fn commit_install(
-        &self,
-        _: flui_runtime::owner::InstallToken,
-        _: flui_runtime::owner::RecoveryState,
-    ) -> Option<flui_runtime::owner::InstallInitialization> {
-        panic!("no pending install");
-    }
-    fn retire_host(&self, _: &[PresentationAddress], _: flui_runtime::owner::RecoveryState) {}
-    fn cancel_install(
-        &self,
-        _: flui_runtime::owner::InstallToken,
-        _: flui_runtime::owner::RecoveryState,
-    ) {
-        panic!("no pending install");
-    }
-    fn resize_surface(&self, _: PresentationAddress, _: flui_foundation::geometry::WindowMetrics) {}
-    fn retire_presentation(&self, _: PresentationAddress, _: Option<PresentationAddress>) {}
-    fn after_turn(&self, _: flui_runtime::owner::RecoveryState) {}
-    fn request_continuation(&self) -> bool {
-        self.continuations.set(self.continuations.get() + 1);
-        true
-    }
-}
-
 /// A published runtime, its input authority and its tap registry.
 struct Fixture {
     owner: Rc<RefCell<Option<OwnerHost>>>,
     input: PresentationDispatcher,
-    effects: Rc<Effects>,
+    host: ScriptedHost,
     taps: InputTaps,
 }
 
@@ -93,16 +50,14 @@ impl Fixture {
         Self {
             owner: Rc::new(RefCell::new(Some(owner))),
             input,
-            effects: Rc::new(Effects {
-                continuations: Cell::new(0),
-            }),
+            host: ScriptedHost::new(),
             taps,
         }
     }
 
     fn key(&self, code: Code) {
         self.input
-            .input(key(code), &*self.effects)
+            .input(key(code), &self.host)
             .expect("the runtime admits the key");
     }
 }
@@ -158,13 +113,13 @@ fn a_tap_may_dispatch_reentrantly() {
     let tap = {
         let recorded = Rc::clone(&recorded);
         let input = fixture.input.clone();
-        let effects = Rc::clone(&fixture.effects);
+        let host = fixture.host.clone();
         let reentrant = Rc::clone(&reentrant);
         move |record: &InputRecord| {
             recorded.borrow_mut().push(describe(record));
             if reentrant.get() && matches!(record, InputRecord::Input(_)) {
                 // Every row admits another: only the owner's budget bounds it.
-                let _ = input.input(key(Code::F2), &*effects);
+                let _ = input.input(key(Code::F2), &host);
             }
         }
     };
@@ -177,7 +132,7 @@ fn a_tap_may_dispatch_reentrantly() {
         "reentrant rows follow the row that admitted them: {seen:?}"
     );
     assert!(
-        fixture.effects.continuations.get() > 0,
+        fixture.host.continuations() > 0,
         "the dispatch returned and asked the owner for another turn"
     );
     reentrant.set(false);

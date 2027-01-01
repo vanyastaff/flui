@@ -16,7 +16,7 @@ use flui_runtime::owner_turn::{CloseRequestHandler, CloseResponse, PreparedClose
 
 use super::InstalledHost;
 use super::frame_driver::{FrameDriver, FrameInstallError, FrameRegistration, PreparedFrame};
-use super::installed_host::Installation;
+use super::installed_host::{Installation, SplitInstall};
 use super::native_bindings::PreparedNativeWindow;
 use super::owner_dispatch::{PresentationDispatcher, RuntimeTask, dispatch_platform_ui_runtime};
 use super::window_routes::WindowRoutes;
@@ -104,11 +104,6 @@ impl InstallationWindow {
         self.window
             .as_ref()
             .expect("BUG: live installation retains its native window")
-    }
-
-    /// The native window, while the installation holds it.
-    pub(super) fn platform_window(&self) -> Option<&Rc<dyn PlatformWindow>> {
-        self.window.as_ref()
     }
 
     pub(super) fn cancellation(&self) -> Rc<Cell<bool>> {
@@ -494,7 +489,19 @@ impl WindowInstall {
     }
 
     pub(super) fn submit(self) -> Installation {
-        self.host
-            .submit_window(self.prepared, self.native, self.initial, self.window)
+        let host = self.host.clone();
+        host.submit(self.split())
+    }
+
+    /// The halves that wait in the owner's queue, and what answers for them. The window is listed
+    /// as being installed from here on.
+    pub(super) fn split(self) -> SplitInstall {
+        SplitInstall::new(
+            &self.host,
+            self.prepared,
+            self.native,
+            self.initial,
+            self.window,
+        )
     }
 }

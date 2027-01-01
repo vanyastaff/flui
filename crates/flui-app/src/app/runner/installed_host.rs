@@ -1,12 +1,13 @@
 //! Strong logical/native ownership for one installed host incarnation.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use flui_foundation::{PresentationAddress, panic::FirstPanic};
 use flui_runtime::owner::{
-    InitializationOutcome, InstallInitialization, InstallToken, OwnerEffects, OwnerHost,
-    PreparedInstall, PublicationError, RecoveryState,
+    CommittedInstall, InitializationOutcome, InstallInitialization, InstallReceipt, NativeInstall,
+    OwnerEffects, OwnerHost, PreparedInstall, PublicationError, RecoveryState,
+    RefusedQueuedInstall,
 };
 use flui_runtime::ui_runtime::UiRuntime;
 
@@ -84,18 +85,303 @@ impl Drop for Installation {
     }
 }
 
-struct PendingInstall {
-    prepared: PreparedInstall,
-    native: PreparedNativeWindow,
-    result: Rc<Cell<Option<Result<(), InstallError>>>>,
-    initial: InstallInitialization,
-    window: InstallationWindow,
+/// The windows whose installation is under way, each listed from its admission until its
+/// installation ends. Held weakly: the installation owns its window.
+#[derive(Default)]
+struct Installing(RefCell<Vec<Rc<ListedWindow>>>);
+
+struct ListedWindow(Weak<dyn flui_platform::PlatformWindow>);
+
+impl Installing {
+    fn list(self: &Rc<Self>, window: &InstallationWindow) -> Listed {
+        let entry = Rc::new(ListedWindow(Rc::downgrade(window.native())));
+        self.0.borrow_mut().push(Rc::clone(&entry));
+        Listed {
+            list: Rc::clone(self),
+            entry,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.borrow().is_empty()
+    }
+
+    fn windows(&self) -> Vec<Rc<dyn flui_platform::PlatformWindow>> {
+        let listed = self.0.borrow();
+        listed
+            .iter()
+            .filter_map(|entry| entry.0.upgrade())
+            .collect()
+    }
 }
 
-struct InitializingInstall {
-    address: PresentationAddress,
-    result: Rc<Cell<Option<Result<(), InstallError>>>>,
+/// A window's place in [`Installing`], given up by its drop.
+///
+/// It goes before the window does: a window that closes while it is listed would be told that the
+/// application may not exit, and nothing would ask again.
+struct Listed {
+    list: Rc<Installing>,
+    entry: Rc<ListedWindow>,
+}
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        let mut listed = self.list.0.borrow_mut();
+        listed.retain(|entry| !Rc::ptr_eq(entry, &self.entry));
+    }
+}
+
+/// The one value that answers an [`Installation`]. Dropped unsettled, it answers that the
+/// initialization failed, so nobody waits for an installation that is gone.
+struct Answer(Rc<Cell<Option<Result<(), InstallError>>>>);
+
+impl Answer {
+    fn settle(self, result: Result<(), InstallError>) {
+        self.0.set(Some(result));
+    }
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        if self.0.get().is_none() {
+            self.0.set(Some(Err(InstallError::InitializationFailed)));
+        }
+    }
+}
+
+/// A window's native half while its installation waits in the owner's queue.
+pub(super) struct WindowHalf {
+    // Field order is significant, here and in the receipt: a value that is only dropped leaves the
+    // list and answers before its window is discarded.
+    listed: Listed,
+    answer: Answer,
+    native: PreparedNativeWindow,
+    initial: InstallInitialization,
     window: InstallationWindow,
+    host: Weak<HostState>,
+}
+
+/// A prepared window taken apart for the owner's queue.
+pub(super) struct SplitInstall {
+    pub(super) prepared: PreparedInstall,
+    pub(super) native: WindowHalf,
+    pub(super) receipt: Installation,
+}
+
+impl SplitInstall {
+    pub(super) fn new(
+        host: &InstalledHost,
+        prepared: PreparedInstall,
+        native: PreparedNativeWindow,
+        initial: InstallInitialization,
+        window: InstallationWindow,
+    ) -> Self {
+        let result = Rc::new(Cell::new(None));
+        let receipt = Installation {
+            #[cfg(any(
+                all(
+                    not(target_os = "android"),
+                    not(target_os = "ios"),
+                    not(target_arch = "wasm32")
+                ),
+                all(test, not(target_os = "android"), not(target_arch = "wasm32")),
+                target_os = "ios"
+            ))]
+            address: prepared.address(),
+            result: Rc::clone(&result),
+            closed: window.cancellation(),
+        };
+        let native = WindowHalf {
+            listed: host.0.installing.list(&window),
+            answer: Answer(result),
+            native,
+            initial,
+            window,
+            host: Rc::downgrade(&host.0),
+        };
+        Self {
+            prepared,
+            native,
+            receipt,
+        }
+    }
+}
+
+impl NativeInstall for WindowHalf {
+    fn commit(
+        self: Box<Self>,
+        prepared: PreparedInstall,
+        recovery: RecoveryState,
+    ) -> Option<CommittedInstall> {
+        let Some(host) = self.host.upgrade() else {
+            self.cancel(prepared, recovery);
+            return None;
+        };
+        // Bindings drop in reverse: an unwind leaves the list, answers, then discards the window.
+        let Self {
+            window,
+            initial,
+            native,
+            answer,
+            listed,
+            host: _,
+        } = *self;
+        if window.is_closed() {
+            drop(listed);
+            answer.settle(Err(InstallError::WindowClosed));
+            drop(prepared);
+            return None;
+        }
+        let address = prepared.address();
+        let permit = match host.logical.publication(prepared) {
+            Ok(permit) => permit,
+            Err(refused) => {
+                drop(listed);
+                answer.settle(Err(InstallError::Logical(refused.error)));
+                drop(refused);
+                return None;
+            }
+        };
+        if let Err((error, native)) = host.native.publish(address, native) {
+            drop(listed);
+            answer.settle(Err(InstallError::Native(error)));
+            drop(permit);
+            drop(native);
+            return None;
+        }
+        let published = permit.commit();
+        debug_assert_eq!(published, address);
+        Some(CommittedInstall {
+            initial,
+            receipt: Box::new(WindowReceipt {
+                listed,
+                answer,
+                address,
+                window,
+                host: Rc::downgrade(&host),
+            }),
+        })
+    }
+
+    fn cancel(self: Box<Self>, prepared: PreparedInstall, _: RecoveryState) {
+        let Self {
+            window,
+            initial: _,
+            native,
+            answer,
+            listed,
+            host: _,
+        } = *self;
+        drop(listed);
+        answer.settle(Err(InstallError::Logical(PublicationError::Closed)));
+        drop(prepared);
+        drop(native);
+        drop(window);
+    }
+}
+
+/// A published window whose initialization has not been settled.
+struct WindowReceipt {
+    listed: Listed,
+    answer: Answer,
+    address: PresentationAddress,
+    window: InstallationWindow,
+    host: Weak<HostState>,
+}
+
+impl InstallReceipt for WindowReceipt {
+    fn finish(self: Box<Self>, outcome: InitializationOutcome, recovery: RecoveryState) {
+        // Bindings drop in reverse, as in `commit`.
+        let Self {
+            mut window,
+            address,
+            answer,
+            listed,
+            host,
+        } = *self;
+        drop(listed);
+        // The turn that finishes this is the host's own.
+        let Some(host) = host.upgrade() else {
+            return;
+        };
+        let mut first = FirstPanic::new();
+        // A panic in a lent URL's navigation fails this installation.
+        let mut navigation_panicked = false;
+        if outcome == InitializationOutcome::Ready {
+            // URLs that arrived before this presentation existed are queued
+            // ahead of its first frame, so its first Router opens on them:
+            // on loan to the installation until it commits, like those its
+            // runtime took as it was built. Only this presentation's: what
+            // waits for another goes on the owner's turn, so no other
+            // window's navigation runs inside this installation.
+            if host.is_current()
+                && recovery == RecoveryState::Healthy
+                && let Some(routing) = super::host::current_open_routing()
+            {
+                // The URLs' navigation is user code. Its panic fails this
+                // installation, its loan refuses the URLs for it, and the run
+                // goes on, as for a panic in a main window's installer
+                // (ADR-0339 §6): the payload is discarded, not resumed.
+                let mut lending = FirstPanic::new();
+                if let Some(loan) = lending.contain(|| routing.lend_to_installing(address)) {
+                    window.lend(loan);
+                }
+                if let Some(payload) = lending.into_payload() {
+                    navigation_panicked = true;
+                    first.contain(|| {
+                        tracing::error!(
+                            ?address,
+                            "a URL's navigation panicked while its window was installed; the \
+                             installation fails"
+                        );
+                    });
+                    flui_foundation::panic::discard_payload(payload);
+                }
+                routing.request_turn_if_owed();
+            }
+            first.contain(|| window.native().request_redraw());
+            if !navigation_panicked
+                && !first.is_held()
+                && host.installation_is_live(address, &window)
+            {
+                first.contain(|| host.native.installed(address));
+            }
+            // Native activation can close the window or tear down its host.
+            // The development hook sees only a still-live installation and
+            // may itself close it before the readiness receipt is settled.
+            if !navigation_panicked
+                && !first.is_held()
+                && host.installation_is_live(address, &window)
+            {
+                first.contain(|| window.notify_opened());
+            }
+            if !navigation_panicked
+                && !first.is_held()
+                && host.installation_is_live(address, &window)
+            {
+                window.publish();
+                answer.settle(Ok(()));
+                return;
+            }
+        }
+        let error = if recovery == RecoveryState::Healthy && !first.is_held() && window.is_closed()
+        {
+            InstallError::WindowClosed
+        } else {
+            InstallError::InitializationFailed
+        };
+        answer.settle(Err(error));
+        first.contain(|| {
+            if let Ok(target) = host.logical.presentation_dispatcher(address) {
+                host.native.fence_presentation(address);
+                let _ = target.close(host.as_ref());
+            }
+        });
+        host.native.retire_presentation(address);
+        host.complete_native(&mut first);
+        first.contain(|| drop(window));
+        first.resume();
+    }
 }
 
 #[derive(Clone)]
@@ -107,8 +393,7 @@ struct HostState {
     displays: DisplayHost,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     out_of_reach: OutOfReach,
-    pending: RefCell<Vec<PendingInstall>>,
-    initializing: RefCell<Vec<InitializingInstall>>,
+    installing: Rc<Installing>,
     #[cfg(not(target_arch = "wasm32"))]
     closed_presentations: RefCell<Vec<PresentationAddress>>,
 }
@@ -121,8 +406,7 @@ impl InstalledHost {
             displays: DisplayHost::default(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             out_of_reach: OutOfReach::default(),
-            pending: RefCell::new(Vec::new()),
-            initializing: RefCell::new(Vec::new()),
+            installing: Rc::default(),
             #[cfg(not(target_arch = "wasm32"))]
             closed_presentations: RefCell::new(Vec::new()),
         }))
@@ -159,58 +443,33 @@ impl InstalledHost {
         self.0.logical.shutdown(self.effects());
     }
 
-    pub(super) fn submit_window(
-        &self,
-        mut prepared: PreparedInstall,
-        native: PreparedNativeWindow,
-        initial: InstallInitialization,
-        window: InstallationWindow,
-    ) -> Installation {
-        #[cfg(any(
-            all(
-                not(target_os = "android"),
-                not(target_os = "ios"),
-                not(target_arch = "wasm32")
-            ),
-            all(test, not(target_os = "android"), not(target_arch = "wasm32")),
-            target_os = "ios"
-        ))]
-        let address = prepared.address();
-        let token = prepared
-            .take_delivery()
-            .expect("BUG: a native bundle takes its publication token once");
-        let result = Rc::new(Cell::new(None));
-        let cancellation = window.cancellation();
-        self.0.pending.borrow_mut().push(PendingInstall {
+    /// Put `installation` into the owner's queue.
+    pub(super) fn submit(&self, installation: SplitInstall) -> Installation {
+        let SplitInstall {
             prepared,
             native,
-            result: Rc::clone(&result),
-            initial,
-            window,
-        });
-        if let Err(refused) = self.0.logical.queue_install(token, self.effects()) {
-            let pending = self.0.take_install(refused.token);
-            result.set(Some(Err(InstallError::Logical(refused.error))));
-            drop(pending);
+            receipt,
+        } = installation;
+        if let Err(refused) =
+            self.0
+                .logical
+                .queue_install(prepared, Box::new(native), self.effects())
+        {
+            let RefusedQueuedInstall {
+                error,
+                prepared,
+                native,
+            } = refused;
+            receipt.result.set(Some(Err(InstallError::Logical(error))));
+            // The native half leaves the list before the proposal's user code runs.
+            drop(native);
+            drop(prepared);
         }
-        Installation {
-            #[cfg(any(
-                all(
-                    not(target_os = "android"),
-                    not(target_os = "ios"),
-                    not(target_arch = "wasm32")
-                ),
-                all(test, not(target_os = "android"), not(target_arch = "wasm32")),
-                target_os = "ios"
-            ))]
-            address,
-            result,
-            closed: cancellation,
-        }
+        receipt
     }
 
     pub(in crate::app) fn has_pending_installs(&self) -> bool {
-        !self.0.pending.borrow().is_empty() || !self.0.initializing.borrow().is_empty()
+        !self.0.installing.is_empty()
     }
 
     /// Where what the operating system opened for `target` goes now: the
@@ -228,21 +487,10 @@ impl InstalledHost {
         match self.0.native.open_target(target, main) {
             OpenDestination::Pending if matches!(target, flui_platform::OpenTarget::Window(_)) => {
                 // The windows are platform code: asked with nothing borrowed.
-                let installing: Vec<Rc<dyn flui_platform::PlatformWindow>> = self
+                if self
                     .0
-                    .pending
-                    .borrow()
-                    .iter()
-                    .filter_map(|pending| pending.window.platform_window().cloned())
-                    .chain(
-                        self.0
-                            .initializing
-                            .borrow()
-                            .iter()
-                            .filter_map(|entry| entry.window.platform_window().cloned()),
-                    )
-                    .collect();
-                if installing
+                    .installing
+                    .windows()
                     .iter()
                     .any(|window| WindowRegistry::names_window(target, window.as_ref()))
                 {
@@ -269,24 +517,19 @@ impl HostState {
             .unwrap_or(false)
     }
 
-    fn take_install(&self, token: InstallToken) -> PendingInstall {
-        let mut pending = self.pending.borrow_mut();
-        let index = pending
-            .iter()
-            .position(|entry| entry.prepared.address() == token.address())
-            .expect("BUG: accepted install token retains its complete native bundle");
-        pending.remove(index)
-    }
-
     fn complete_native(&self, first: &mut FirstPanic) {
         self.native.sweep_retired();
         self.native.retirement().drain(first);
     }
 
-    fn installation_is_live(&self, entry: &InitializingInstall) -> bool {
-        self.native.contains_address(entry.address)
-            && self.logical.presentation_dispatcher(entry.address).is_ok()
-            && !entry.window.is_closed()
+    fn installation_is_live(
+        &self,
+        address: PresentationAddress,
+        window: &InstallationWindow,
+    ) -> bool {
+        self.native.contains_address(address)
+            && self.logical.presentation_dispatcher(address).is_ok()
+            && !window.is_closed()
     }
 }
 
@@ -335,142 +578,6 @@ impl OwnerEffects for HostState {
         let mut first = FirstPanic::new();
         self.complete_native(&mut first);
         first.resume();
-    }
-
-    fn commit_install(
-        &self,
-        token: InstallToken,
-        _: RecoveryState,
-    ) -> Option<InstallInitialization> {
-        let pending = self.take_install(token);
-        if pending.window.is_closed() {
-            pending.result.set(Some(Err(InstallError::WindowClosed)));
-            drop(pending);
-            return None;
-        }
-        self.initializing.borrow_mut().reserve(1);
-        let PendingInstall {
-            prepared,
-            native,
-            result,
-            initial,
-            window,
-        } = pending;
-        let address = prepared.address();
-        let permit = match self.logical.publication(prepared) {
-            Ok(permit) => permit,
-            Err(refused) => {
-                result.set(Some(Err(InstallError::Logical(refused.error))));
-                drop(refused);
-                return None;
-            }
-        };
-        if let Err((error, native)) = self.native.publish(address, native) {
-            result.set(Some(Err(InstallError::Native(error))));
-            drop(permit);
-            drop(native);
-            return None;
-        }
-        let published = permit.commit();
-        debug_assert_eq!(published, address);
-        self.initializing.borrow_mut().push(InitializingInstall {
-            address,
-            result,
-            window,
-        });
-        Some(initial)
-    }
-
-    fn finish_install(
-        &self,
-        address: PresentationAddress,
-        outcome: InitializationOutcome,
-        recovery: RecoveryState,
-    ) {
-        let mut entry = {
-            let mut initializing = self.initializing.borrow_mut();
-            let index = initializing
-                .iter()
-                .position(|entry| entry.address == address)
-                .expect("BUG: published installation retains its completion receipt");
-            initializing.remove(index)
-        };
-        let mut first = FirstPanic::new();
-        // A panic in a lent URL's navigation fails this installation.
-        let mut navigation_panicked = false;
-        if outcome == InitializationOutcome::Ready {
-            // URLs that arrived before this presentation existed are queued
-            // ahead of its first frame, so its first Router opens on them:
-            // on loan to the installation until it commits, like those its
-            // runtime took as it was built. Only this presentation's: what
-            // waits for another goes on the owner's turn, so no other
-            // window's navigation runs inside this installation.
-            if self.is_current()
-                && recovery == RecoveryState::Healthy
-                && let Some(routing) = super::host::current_open_routing()
-            {
-                // The URLs' navigation is user code. Its panic fails this
-                // installation, its loan refuses the URLs for it, and the run
-                // goes on, as for a panic in a main window's installer
-                // (ADR-0339 §6): the payload is discarded, not resumed.
-                let mut lending = FirstPanic::new();
-                if let Some(loan) = lending.contain(|| routing.lend_to_installing(address)) {
-                    entry.window.lend(loan);
-                }
-                if let Some(payload) = lending.into_payload() {
-                    navigation_panicked = true;
-                    first.contain(|| {
-                        tracing::error!(
-                            ?address,
-                            "a URL's navigation panicked while its window was installed; the \
-                             installation fails"
-                        );
-                    });
-                    flui_foundation::panic::discard_payload(payload);
-                }
-                routing.request_turn_if_owed();
-            }
-            first.contain(|| entry.window.native().request_redraw());
-            if !navigation_panicked && !first.is_held() && self.installation_is_live(&entry) {
-                first.contain(|| self.native.installed(address));
-            }
-            // Native activation can close the window or tear down its host.
-            // The development hook sees only a still-live installation and
-            // may itself close it before the readiness receipt is settled.
-            if !navigation_panicked && !first.is_held() && self.installation_is_live(&entry) {
-                first.contain(|| entry.window.notify_opened());
-            }
-            if !navigation_panicked && !first.is_held() && self.installation_is_live(&entry) {
-                entry.window.publish();
-                entry.result.set(Some(Ok(())));
-                return;
-            }
-        }
-        let error =
-            if recovery == RecoveryState::Healthy && !first.is_held() && entry.window.is_closed() {
-                InstallError::WindowClosed
-            } else {
-                InstallError::InitializationFailed
-            };
-        entry.result.set(Some(Err(error)));
-        first.contain(|| {
-            if let Ok(target) = self.logical.presentation_dispatcher(address) {
-                self.native.fence_presentation(address);
-                let _ = target.close(self);
-            }
-        });
-        self.native.retire_presentation(address);
-        self.complete_native(&mut first);
-        first.contain(|| drop(entry.window));
-        first.resume();
-    }
-
-    fn cancel_install(&self, token: InstallToken, _: RecoveryState) {
-        let pending = self.take_install(token);
-        pending
-            .result
-            .set(Some(Err(InstallError::Logical(PublicationError::Closed))));
-        drop(pending);
     }
 
     fn resize_surface(

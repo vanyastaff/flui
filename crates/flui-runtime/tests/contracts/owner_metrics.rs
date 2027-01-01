@@ -6,8 +6,9 @@ use flui_foundation::{
     geometry::{DevicePixelRatio, EdgeInsets, Size},
 };
 use flui_painting::TextSizing;
-use flui_runtime::owner::{OwnerEffects, OwnerHost, WindowObservation};
+use flui_runtime::owner::{OwnerHost, WindowObservation};
 use flui_runtime::sink::{FrameSink, SubmitVerdict};
+use flui_runtime::testing::ScriptedHost;
 use flui_runtime::ui_runtime::UiRuntime;
 
 use crate::HostInputExt as _;
@@ -194,7 +195,7 @@ fn system_motion_change_reaches_media_query_and_the_clock() {
         .expect("publish")
         .commit();
     let size = Rc::new(Cell::new((800, 600)));
-    let effects = Effects {
+    let effects = Rc::new(Effects {
         address,
         sink: RefCell::new(Sink {
             size: Rc::clone(&size),
@@ -212,27 +213,28 @@ fn system_motion_change_reaches_media_query_and_the_clock() {
         fail_tail: Cell::new(false),
         geometry_gate: RefCell::new(None),
         accepted_at_turn_end: RefCell::default(),
-    };
+    });
+    let host = effects.host();
     let frame = owner.frame_dispatcher(address).expect("frame");
     owner
         .update_preferences(
             SystemPreferences::default()
                 .with_motion(MotionPreference::from_duration_scale(2.0).expect("scale")),
-            &effects,
+            &host,
         )
         .expect("scaled motion");
-    frame.deliver(crate::VSYNC, &effects).expect("anchor frame");
+    frame.deliver(crate::VSYNC, &host).expect("anchor frame");
     effects
         .frame_time
         .set(effects.frame_time.get() + Duration::from_millis(384));
-    frame.deliver(crate::VSYNC, &effects).expect("scaled frame");
+    frame.deliver(crate::VSYNC, &host).expect("scaled frame");
     assert!((normal.controller().value() - 0.2).abs() < 1e-9);
     assert!((preserve.controller().value() - 0.4).abs() < 1e-9);
     let before = observed.borrow().len();
     wakes.store(0, Ordering::SeqCst);
     let reduced = SystemPreferences::default().with_motion(MotionPreference::Reduce);
     owner
-        .update_preferences(reduced.clone(), &effects)
+        .update_preferences(reduced.clone(), &host)
         .expect("reduce motion");
     assert!(
         wakes.load(Ordering::SeqCst) > 0,
@@ -243,21 +245,17 @@ fn system_motion_change_reaches_media_query_and_the_clock() {
         0.2,
         "publication does not sample user animation"
     );
-    frame
-        .deliver(crate::VSYNC, &effects)
-        .expect("reduced frame");
+    frame.deliver(crate::VSYNC, &host).expect("reduced frame");
     assert_eq!(normal.controller().value(), 1.0);
     assert!((preserve.controller().value() - 0.416).abs() < 1e-9);
     assert_eq!(observed.borrow().len(), before + 1);
     assert_eq!(observed.borrow().last(), Some(&MotionPolicy::Reduce));
     wakes.store(0, Ordering::SeqCst);
     owner
-        .update_preferences(reduced, &effects)
+        .update_preferences(reduced, &host)
         .expect("duplicate preference");
     assert_eq!(wakes.load(Ordering::SeqCst), 0);
-    frame
-        .deliver(crate::VSYNC, &effects)
-        .expect("duplicate frame");
+    frame.deliver(crate::VSYNC, &host).expect("duplicate frame");
     assert_eq!(
         observed.borrow().len(),
         before + 1,
@@ -318,7 +316,7 @@ fn system_motion_change_reaches_media_query_and_the_clock() {
             "later presentations inherit the runtime override"
         );
     }
-    owner.shutdown(&effects);
+    owner.shutdown(&host);
 }
 
 #[derive(Clone, StatelessView)]
@@ -470,8 +468,14 @@ fn text_scale(scale: f64) -> flui_platform::SystemPreferences {
         .expect("valid scale")
 }
 
+/// A runtime whose root reads its text sizing, and its host.
+struct Recipient {
+    effects: Rc<Effects>,
+    host: ScriptedHost,
+}
+
 /// A published runtime whose root reads its text sizing, after its first frame.
-fn preference_recipient(owner: &OwnerHost) -> (Effects, Rc<RefCell<Vec<TextSizing>>>) {
+fn preference_recipient(owner: &OwnerHost) -> (Recipient, Rc<RefCell<Vec<TextSizing>>>) {
     let runtime = crate::owner_publication::runtime();
     let observed = Rc::default();
     runtime
@@ -481,31 +485,26 @@ fn preference_recipient(owner: &OwnerHost) -> (Effects, Rc<RefCell<Vec<TextSizin
         .publication(owner.prepare_runtime(runtime))
         .expect("publish recipient")
         .commit();
-    let effects = Effects::new(address, owner);
+    let effects = Rc::new(Effects::new(address, owner));
+    let host = effects.host();
     owner
         .frame_dispatcher(address)
         .expect("recipient frame")
-        .deliver(crate::VSYNC, &effects)
+        .deliver(crate::VSYNC, &host)
         .expect("initial consumer frame");
-    (effects, observed)
+    (Recipient { effects, host }, observed)
 }
 
-impl OwnerEffects for Effects {
-    fn finish_install(
-        &self,
-        _: flui_foundation::PresentationAddress,
-        _: flui_runtime::owner::InitializationOutcome,
-        _: flui_runtime::owner::RecoveryState,
-    ) {
+impl Effects {
+    fn host(self: &Rc<Self>) -> ScriptedHost {
+        let [frame, resize, tail] = [(), (), ()].map(|()| Rc::clone(self));
+        ScriptedHost::new()
+            .on_frame(move |host, address, runtime| frame.draw(host, address, runtime))
+            .on_resize_surface(move |_, address, metrics| resize.resize(address, metrics))
+            .after_turn(move |_, _| tail.end_turn())
     }
-    fn runtime_lifecycle(
-        &self,
-        _: flui_foundation::UiRuntimeId,
-        _: flui_scheduler::AppLifecycleState,
-    ) {
-    }
-    fn runtimes_stopped(&self, _: flui_runtime::owner::RecoveryState) {}
-    fn frame(&self, address: PresentationAddress, runtime: &mut UiRuntime) {
+
+    fn draw(&self, host: &ScriptedHost, address: PresentationAddress, runtime: &mut UiRuntime) {
         assert_eq!(address, self.address);
         self.trace.borrow_mut().push("frame");
         let gate = self.geometry_gate.borrow_mut().take();
@@ -543,7 +542,7 @@ impl OwnerEffects for Effects {
                         flui_platform::SystemPreferences::default()
                             .with_text_scale(text_scale)
                             .expect("valid preference"),
-                        self,
+                        host,
                     )
                     .expect("queued preferences");
                 for observation in [
@@ -551,35 +550,16 @@ impl OwnerEffects for Effects {
                     WindowObservation::Brightness(brightness),
                     WindowObservation::Metrics(crate::window_metrics(width, 100.0, 2.0)),
                 ] {
-                    target.observe(observation, self).expect("queued state");
+                    target.observe(observation, host).expect("queued state");
                 }
                 frame
-                    .deliver(crate::VSYNC, self)
+                    .deliver(crate::VSYNC, host)
                     .expect("frame observes this segment");
             }
         }
     }
-    fn commit_install(
-        &self,
-        _: flui_runtime::owner::InstallToken,
-        _: flui_runtime::owner::RecoveryState,
-    ) -> Option<flui_runtime::owner::InstallInitialization> {
-        panic!("no pending install");
-    }
-    fn retire_host(
-        &self,
-        _: &[flui_foundation::PresentationAddress],
-        _: flui_runtime::owner::RecoveryState,
-    ) {
-    }
-    fn cancel_install(
-        &self,
-        _: flui_runtime::owner::InstallToken,
-        _: flui_runtime::owner::RecoveryState,
-    ) {
-        panic!("no pending install");
-    }
-    fn resize_surface(
+
+    fn resize(
         &self,
         address: PresentationAddress,
         metrics: flui_foundation::geometry::WindowMetrics,
@@ -596,15 +576,12 @@ impl OwnerEffects for Effects {
             physical.height.unsigned_abs(),
         ));
     }
-    fn retire_presentation(&self, _: PresentationAddress, _: Option<PresentationAddress>) {}
-    fn after_turn(&self, _: flui_runtime::owner::RecoveryState) {
+
+    fn end_turn(&self) {
         self.accepted_at_turn_end
             .borrow_mut()
             .push(matches!(self.owner.preferences(), Ok(Some(_))));
         assert!(!self.fail_tail.replace(false), "owner completion failure");
-    }
-    fn request_continuation(&self) -> bool {
-        true
     }
 }
 
@@ -704,7 +681,7 @@ fn resize_and_surface_restore_reach_the_product_frame() {
         .expect("publish")
         .commit();
     let size = Rc::new(Cell::new((800, 600)));
-    let effects = Effects {
+    let effects = Rc::new(Effects {
         address,
         sink: RefCell::new(Sink {
             size: Rc::clone(&size),
@@ -722,11 +699,10 @@ fn resize_and_surface_restore_reach_the_product_frame() {
         fail_tail: Cell::new(false),
         geometry_gate: RefCell::new(None),
         accepted_at_turn_end: RefCell::default(),
-    };
+    });
+    let host = effects.host();
     let frames = owner.frame_dispatcher(address).expect("frame authority");
-    frames
-        .deliver(crate::VSYNC, &effects)
-        .expect("initial frame");
+    frames.deliver(crate::VSYNC, &host).expect("initial frame");
     assert_eq!(
         observed.borrow().last(),
         Some(&(Size::new(800.0, 600.0), 1.0))
@@ -736,12 +712,10 @@ fn resize_and_surface_restore_reach_the_product_frame() {
         .expect("window authority")
         .observe(
             WindowObservation::Metrics(crate::window_metrics(200.0, 100.0, 2.0)),
-            &effects,
+            &host,
         )
         .expect("resize");
-    frames
-        .deliver(crate::VSYNC, &effects)
-        .expect("resized frame");
+    frames.deliver(crate::VSYNC, &host).expect("resized frame");
     assert_eq!(
         observed.borrow().last(),
         Some(&(Size::new(200.0, 100.0), 2.0))
@@ -754,15 +728,13 @@ fn resize_and_surface_restore_reach_the_product_frame() {
     );
     effects.expects_present.set(Some(false));
     frames
-        .deliver(crate::VSYNC, &effects)
+        .deliver(crate::VSYNC, &host)
         .expect("settled idle frame");
     assert_eq!(effects.sink.borrow().submitted, 2);
-    frames
-        .surface_restored(&effects)
-        .expect("surface restoration");
+    frames.surface_restored(&host).expect("surface restoration");
     effects.expects_present.set(Some(true));
     frames
-        .deliver(crate::VSYNC, &effects)
+        .deliver(crate::VSYNC, &host)
         .expect("restored surface frame");
     assert_eq!(effects.sink.borrow().submitted, 3);
     // A scale the host reports reaches the renderer and the inherited
@@ -775,12 +747,10 @@ fn resize_and_surface_restore_reach_the_product_frame() {
         .expect("window authority")
         .observe(
             WindowObservation::Metrics(crate::window_metrics(200.0, 100.0, 1.0)),
-            &effects,
+            &host,
         )
         .expect("rescale");
-    frames
-        .deliver(crate::VSYNC, &effects)
-        .expect("rescaled frame");
+    frames.deliver(crate::VSYNC, &host).expect("rescaled frame");
     assert_eq!(
         observed.borrow().last(),
         Some(&(Size::new(200.0, 100.0), 1.0)),
@@ -803,12 +773,10 @@ fn resize_and_surface_restore_reach_the_product_frame() {
                     || values.clone(),
                     |value| values.clone().with_high_contrast(value),
                 ),
-                &effects,
+                &host,
             )
             .expect("accept contrast observation");
-        frames
-            .deliver(crate::VSYNC, &effects)
-            .expect("contrast frame");
+        frames.deliver(crate::VSYNC, &host).expect("contrast frame");
         assert_eq!(
             contrast.borrow().last(),
             Some(&preference.unwrap_or(false)),
@@ -821,11 +789,11 @@ fn resize_and_surface_restore_reach_the_product_frame() {
                 flui_platform::SystemPreferences::default()
                     .with_text_scale(scale)
                     .expect("valid observation"),
-                &effects,
+                &host,
             )
             .expect("accept preference snapshot");
         frames
-            .deliver(crate::VSYNC, &effects)
+            .deliver(crate::VSYNC, &host)
             .expect("preference frame");
         assert_eq!(
             text_scale.borrow().last(),
@@ -839,7 +807,7 @@ fn resize_and_surface_restore_reach_the_product_frame() {
                 .with_high_contrast(true)
                 .with_text_scale(2.0)
                 .expect("valid observation"),
-            &effects,
+            &host,
         )
         .expect("late runtime seed");
     let fonts = flui_painting::FontCollection::new();
@@ -897,7 +865,7 @@ fn resize_and_surface_restore_reach_the_product_frame() {
         refused.error,
         flui_runtime::owner::PublicationError::ForeignOwner
     );
-    owner.shutdown(&effects);
+    owner.shutdown(&host);
     assert_eq!(owner.phase(), Ok(None));
 }
 
@@ -920,7 +888,7 @@ fn a_secondary_window_observation_does_not_present_the_primary() {
         .expect("publish secondary")
         .commit();
     let size = Rc::new(Cell::new((800, 600)));
-    let effects = Effects {
+    let effects = Rc::new(Effects {
         address: primary,
         sink: RefCell::new(Sink {
             size: Rc::clone(&size),
@@ -938,28 +906,27 @@ fn a_secondary_window_observation_does_not_present_the_primary() {
         fail_tail: Cell::new(false),
         geometry_gate: RefCell::new(None),
         accepted_at_turn_end: RefCell::default(),
-    };
+    });
+    let host = effects.host();
     let frames = owner.frame_dispatcher(primary).expect("primary frames");
-    frames
-        .deliver(crate::VSYNC, &effects)
-        .expect("initial frame");
+    frames.deliver(crate::VSYNC, &host).expect("initial frame");
     effects.expects_present.set(Some(false));
     frames
-        .deliver(crate::VSYNC, &effects)
+        .deliver(crate::VSYNC, &host)
         .expect("settled primary stays idle");
     owner
         .presentation_dispatcher(secondary)
         .expect("secondary authority")
         .observe(
             WindowObservation::Brightness(flui_platform::Brightness::Dark),
-            &effects,
+            &host,
         )
         .expect("secondary appearance update");
     frames
-        .deliver(crate::VSYNC, &effects)
+        .deliver(crate::VSYNC, &host)
         .expect("secondary observation leaves primary idle");
     assert_eq!(effects.sink.borrow().submitted, 1);
-    owner.shutdown(&effects);
+    owner.shutdown(&host);
 }
 
 #[test]
@@ -1135,7 +1102,7 @@ fn bold_text_changes_the_painted_glyphs() {
             .expect("publish text runtime")
             .commit();
         let size = Rc::new(Cell::new((800, 600)));
-        let effects = Effects {
+        let effects = Rc::new(Effects {
             address,
             sink: RefCell::new(Sink {
                 size: Rc::clone(&size),
@@ -1153,7 +1120,8 @@ fn bold_text_changes_the_painted_glyphs() {
             fail_tail: Cell::new(false),
             geometry_gate: RefCell::new(None),
             accepted_at_turn_end: RefCell::default(),
-        };
+        });
+        let host = effects.host();
         let frames = owner
             .frame_dispatcher(address)
             .expect("text frame authority");
@@ -1180,7 +1148,7 @@ fn bold_text_changes_the_painted_glyphs() {
             }
         };
         frames
-            .deliver(crate::VSYNC, &effects)
+            .deliver(crate::VSYNC, &host)
             .expect("initial text frame");
         let authored = coordinates();
         for (preference, expected) in [
@@ -1200,10 +1168,10 @@ fn bold_text_changes_the_painted_glyphs() {
                 SystemPreferences::default().with_text_weight(value)
             });
             owner
-                .update_preferences(values, &effects)
+                .update_preferences(values, &host)
                 .expect("accept text-weight observation");
             frames
-                .deliver(crate::VSYNC, &effects)
+                .deliver(crate::VSYNC, &host)
                 .expect("text-weight frame");
             let resolved = coordinates();
             if preference == Some(TextWeightPreference::Bold) && override_weight.is_none() {
@@ -1268,7 +1236,7 @@ fn bold_text_changes_the_painted_glyphs() {
             owner
                 .update_preferences(
                     SystemPreferences::default().with_text_weight(TextWeightPreference::Bold),
-                    &effects,
+                    &host,
                 )
                 .expect("seed a late text runtime");
             let mut late = UiRuntime::try_new(
@@ -1352,7 +1320,7 @@ fn bold_text_changes_the_painted_glyphs() {
                 .publication(owner.prepare_runtime(late))
                 .expect("publish late text runtime")
                 .commit();
-            let late_effects = Effects {
+            let late_effects = Rc::new(Effects {
                 address: late_address,
                 size: Rc::clone(&sink.size),
                 sink: RefCell::new(sink),
@@ -1366,18 +1334,19 @@ fn bold_text_changes_the_painted_glyphs() {
                 fail_tail: Cell::new(false),
                 geometry_gate: RefCell::new(None),
                 accepted_at_turn_end: RefCell::default(),
-            };
+            });
+            let late_host = late_effects.host();
             owner
                 .update_preferences(
                     SystemPreferences::default()
                         .with_text_weight(TextWeightPreference::NoPreference),
-                    &effects,
+                    &host,
                 )
                 .expect("restore both text runtimes");
             owner
                 .frame_dispatcher(late_address)
                 .expect("late frame authority")
-                .deliver(crate::VSYNC, &late_effects)
+                .deliver(crate::VSYNC, &late_host)
                 .expect("late text-weight frame");
             let sink = late_effects.sink.borrow();
             let restored = sink.paragraphs[0].runs().next().expect("restored run");
@@ -1390,7 +1359,7 @@ fn bold_text_changes_the_painted_glyphs() {
                 "{kind} restores its authored late-runtime weight"
             );
         }
-        owner.shutdown(&effects);
+        owner.shutdown(&host);
     }
 }
 
@@ -1423,11 +1392,10 @@ fn regional_formats_reach_media_query() {
         .publication(owner.prepare_runtime(runtime))
         .expect("publish regional reader")
         .commit();
-    let effects = Effects::new(address, &owner);
+    let effects = Rc::new(Effects::new(address, &owner));
+    let host = effects.host();
     let frames = owner.frame_dispatcher(address).expect("reader frames");
-    frames
-        .deliver(crate::VSYNC, &effects)
-        .expect("initial frame");
+    frames.deliver(crate::VSYNC, &host).expect("initial frame");
     assert_eq!(*observed.borrow(), [RegionalFormats::default()]);
 
     let formats = RegionalFormats::default()
@@ -1435,11 +1403,9 @@ fn regional_formats_reach_media_query() {
         .with_hour_cycle(HourCycle::H23);
     let with_formats = SystemPreferences::default().with_regional(formats);
     owner
-        .update_preferences(with_formats.clone(), &effects)
+        .update_preferences(with_formats.clone(), &host)
         .expect("publish regional formats");
-    frames
-        .deliver(crate::VSYNC, &effects)
-        .expect("formats frame");
+    frames.deliver(crate::VSYNC, &host).expect("formats frame");
     assert_eq!(
         observed.borrow().last(),
         Some(&formats),
@@ -1448,17 +1414,15 @@ fn regional_formats_reach_media_query() {
 
     let builds = observed.borrow().len();
     owner
-        .update_preferences(with_formats.with_high_contrast(true), &effects)
+        .update_preferences(with_formats.with_high_contrast(true), &host)
         .expect("publish contrast");
-    frames
-        .deliver(crate::VSYNC, &effects)
-        .expect("contrast frame");
+    frames.deliver(crate::VSYNC, &host).expect("contrast frame");
     assert_eq!(
         observed.borrow().len(),
         builds,
         "another preference does not rebuild a reader of the formats"
     );
-    owner.shutdown(&effects);
+    owner.shutdown(&host);
 }
 
 fn preferred_locales_select_resources_and_direction() {
@@ -1548,7 +1512,7 @@ fn preferred_locales_select_resources_and_direction() {
             .expect("publish localized runtime")
             .commit();
         let size = Rc::new(Cell::new((800, 600)));
-        let effects = Effects {
+        let effects = Rc::new(Effects {
             address,
             sink: RefCell::new(Sink {
                 size: Rc::clone(&size),
@@ -1566,11 +1530,10 @@ fn preferred_locales_select_resources_and_direction() {
             fail_tail: Cell::new(false),
             geometry_gate: RefCell::new(None),
             accepted_at_turn_end: RefCell::default(),
-        };
+        });
+        let host = effects.host();
         let frames = owner.frame_dispatcher(address).expect("localized frames");
-        frames
-            .deliver(crate::VSYNC, &effects)
-            .expect("fallback frame");
+        frames.deliver(crate::VSYNC, &host).expect("fallback frame");
         assert_eq!(
             observed.borrow().last(),
             Some(&overridden.unwrap_or(("Hello", TextDirection::Ltr)))
@@ -1626,10 +1589,10 @@ fn preferred_locales_select_resources_and_direction() {
                 None => SystemPreferences::default(),
             };
             owner
-                .update_preferences(values, &effects)
+                .update_preferences(values, &host)
                 .expect("publish ordered languages");
             frames
-                .deliver(crate::VSYNC, &effects)
+                .deliver(crate::VSYNC, &host)
                 .expect("localized frame");
             assert_eq!(
                 observed.borrow().last(),
@@ -1643,7 +1606,7 @@ fn preferred_locales_select_resources_and_direction() {
                     SystemPreferences::default().with_locales(vec![
                         Locale::try_new("ar", None::<&str>).expect("valid Arabic locale"),
                     ]),
-                    &effects,
+                    &host,
                 )
                 .expect("language before late runtime exists");
             let mut late = UiRuntime::try_new(
@@ -1694,7 +1657,7 @@ fn preferred_locales_select_resources_and_direction() {
                 .publication(owner.prepare_runtime(late))
                 .expect("publish late localized runtime")
                 .commit();
-            let late_effects = Effects {
+            let late_effects = Rc::new(Effects {
                 address: late_address,
                 size: Rc::clone(&sink.size),
                 sink: RefCell::new(sink),
@@ -1708,18 +1671,22 @@ fn preferred_locales_select_resources_and_direction() {
                 fail_tail: Cell::new(false),
                 geometry_gate: RefCell::new(None),
                 accepted_at_turn_end: RefCell::default(),
-            };
+            });
+            let late_host = late_effects.host();
             owner
                 .update_preferences(
                     SystemPreferences::default().with_locales(vec![Locale::en_us()]),
-                    &effects,
+                    &host,
                 )
                 .expect("update both localized runtimes");
-            for (recipient, resources) in [(&effects, &observed), (&late_effects, &initial)] {
+            for (recipient, host, resources) in [
+                (&effects, &host, &observed),
+                (&late_effects, &late_host, &initial),
+            ] {
                 owner
                     .frame_dispatcher(recipient.address)
                     .expect("live localized recipient")
-                    .deliver(crate::VSYNC, recipient)
+                    .deliver(crate::VSYNC, host)
                     .expect("localized recipient frame");
                 assert_eq!(
                     resources.borrow().last(),
@@ -1727,7 +1694,7 @@ fn preferred_locales_select_resources_and_direction() {
                 );
             }
         }
-        owner.shutdown(&effects);
+        owner.shutdown(&host);
     }
 }
 
@@ -1807,7 +1774,7 @@ fn native_fling_profile_controls_real_scroll_inertia() {
         .expect("publish")
         .commit();
     let size = Rc::new(Cell::new((300, 300)));
-    let effects = Effects {
+    let effects = Rc::new(Effects {
         address,
         sink: RefCell::new(Sink {
             size: Rc::clone(&size),
@@ -1825,7 +1792,8 @@ fn native_fling_profile_controls_real_scroll_inertia() {
         fail_tail: Cell::new(false),
         geometry_gate: RefCell::new(None),
         accepted_at_turn_end: RefCell::default(),
-    };
+    });
+    let host = effects.host();
     let frames = owner.frame_dispatcher(address).expect("frames");
     let target = owner.presentation_dispatcher(address).expect("input");
     let frame = || {
@@ -1837,7 +1805,7 @@ fn native_fling_profile_controls_real_scroll_inertia() {
                 .expect("advanced frame clock"),
         );
         frames
-            .deliver(crate::VSYNC, &effects)
+            .deliver(crate::VSYNC, &host)
             .expect("actual runtime frame");
     };
     frame();
@@ -1846,7 +1814,7 @@ fn native_fling_profile_controls_real_scroll_inertia() {
         target
             .input(
                 PlatformInput::Pointer(event(u64::from(attempt * 100), 250.0, 0)),
-                &effects,
+                &host,
             )
             .expect("admit touch drag");
         for sample in 1_u32..=5 {
@@ -1858,23 +1826,20 @@ fn native_fling_profile_controls_real_scroll_inertia() {
                         250.0 - f64::from(sample) * 20.0,
                         1,
                     )),
-                    &effects,
+                    &host,
                 )
                 .expect("measured touch movement");
         }
         if attempt == 0 {
             window.set_answer(Ok(profile(5000.0, 5000.0)));
             owner
-                .update_preferences(
-                    SystemPreferences::default().with_high_contrast(true),
-                    &effects,
-                )
+                .update_preferences(SystemPreferences::default().with_high_contrast(true), &host)
                 .expect("new profile before old contact ends");
         }
         target
             .input(
                 PlatformInput::Pointer(event(u64::from(attempt * 100 + 50), 150.0, 2)),
-                &effects,
+                &host,
             )
             .expect("terminal touch motion");
         let released = controller.pixels();
@@ -1885,7 +1850,7 @@ fn native_fling_profile_controls_real_scroll_inertia() {
             assert_eq!(coast, 0.0, "fresh native minimum refuses terminal inertia");
             window.set_answer(Ok(profile(50.0, 600.0)));
             owner
-                .update_preferences(SystemPreferences::default(), &effects)
+                .update_preferences(SystemPreferences::default(), &host)
                 .expect("third profile");
         } else {
             let bound = if attempt == 0 { 10.0 } else { 20.0 };
@@ -1895,7 +1860,7 @@ fn native_fling_profile_controls_real_scroll_inertia() {
             );
         }
     }
-    owner.shutdown(&effects);
+    owner.shutdown(&host);
 }
 
 fn late_geometry_recovery_is_isolated_per_presentation() {
@@ -1957,7 +1922,7 @@ fn late_geometry_recovery_is_isolated_per_presentation() {
             .expect("publish recipient")
             .commit();
         let size = Rc::new(Cell::new((800, 600)));
-        let effects = Effects {
+        let effects = Rc::new(Effects {
             address,
             sink: RefCell::new(Sink {
                 size: Rc::clone(&size),
@@ -1975,24 +1940,22 @@ fn late_geometry_recovery_is_isolated_per_presentation() {
             fail_tail: Cell::new(false),
             geometry_gate: RefCell::new(None),
             accepted_at_turn_end: RefCell::default(),
-        };
+        });
+        let host = effects.host();
         owner
             .frame_dispatcher(address)
             .expect("frame")
-            .deliver(crate::VSYNC, &effects)
+            .deliver(crate::VSYNC, &host)
             .expect("first cold layout");
         if recipients.is_empty() {
             owner
-                .update_preferences(
-                    SystemPreferences::default().with_high_contrast(true),
-                    &effects,
-                )
+                .update_preferences(SystemPreferences::default().with_high_contrast(true), &host)
                 .expect("accepted host snapshot before late recipient");
         }
-        recipients.push((window, effects, taps, ratio));
+        recipients.push((window, (effects, host), taps, ratio));
     }
     let tap = |index: usize| {
-        let (_, effects, _, _) = &recipients[index];
+        let (_, (effects, host), _, _) = &recipients[index];
         let target = owner
             .presentation_dispatcher(effects.address)
             .expect("input");
@@ -2002,7 +1965,7 @@ fn late_geometry_recovery_is_isolated_per_presentation() {
             pointer_up(Offset::new(45.0, 40.0), PointerKind::Touch).expect("up"),
         ] {
             target
-                .input(PlatformInput::Pointer(event), effects)
+                .input(PlatformInput::Pointer(event), host)
                 .expect("contact");
         }
     };
@@ -2025,11 +1988,11 @@ fn late_geometry_recovery_is_isolated_per_presentation() {
     }
     clock.advance(Duration::from_millis(101));
     owner
-        .runtime_dispatcher(recipients[1].1.address.ui_runtime_id)
+        .runtime_dispatcher(recipients[1].1.0.address.ui_runtime_id)
         .expect("late runtime")
         .deliver(
             flui_runtime::owner::RuntimeOperation::Background,
-            &recipients[1].1,
+            &recipients[1].1.1,
         )
         .expect("late recovery");
     assert_eq!(
@@ -2046,9 +2009,9 @@ fn late_geometry_recovery_is_isolated_per_presentation() {
         "only recovered presentation adopts its exact DPI profile"
     );
     owner
-        .presentation_dispatcher(recipients[0].1.address)
+        .presentation_dispatcher(recipients[0].1.0.address)
         .expect("first presentation")
-        .close(&recipients[0].1)
+        .close(&recipients[0].1.1)
         .expect("close pending recipient");
     assert_eq!(
         owner.next_wake().expect("remaining presentation"),
@@ -2057,11 +2020,11 @@ fn late_geometry_recovery_is_isolated_per_presentation() {
     );
     clock.advance(Duration::from_secs(2));
     owner
-        .runtime_dispatcher(recipients[1].1.address.ui_runtime_id)
+        .runtime_dispatcher(recipients[1].1.0.address.ui_runtime_id)
         .expect("surviving runtime")
         .deliver(
             flui_runtime::owner::RuntimeOperation::Background,
-            &recipients[1].1,
+            &recipients[1].1.1,
         )
         .expect("survivor continues");
     tap(1);
@@ -2071,7 +2034,7 @@ fn late_geometry_recovery_is_isolated_per_presentation() {
         before[0],
         "closed query cannot revive"
     );
-    owner.shutdown(&recipients[1].1);
+    owner.shutdown(&recipients[1].1.1);
 }
 
 /// What a gesture-geometry query answers.
@@ -2201,7 +2164,7 @@ fn gesture_values_follow_the_presentation_display() {
         .expect("publish")
         .commit();
     let size = Rc::new(Cell::new((800, 600)));
-    let effects = Effects {
+    let effects = Rc::new(Effects {
         address,
         sink: RefCell::new(Sink {
             size: size.clone(),
@@ -2219,16 +2182,17 @@ fn gesture_values_follow_the_presentation_display() {
         fail_tail: Cell::new(false),
         geometry_gate: RefCell::new(None),
         accepted_at_turn_end: RefCell::default(),
-    };
+    });
+    let host = effects.host();
     owner
         .frame_dispatcher(address)
         .expect("frames")
-        .deliver(crate::VSYNC, &effects)
+        .deliver(crate::VSYNC, &host)
         .expect("layout");
     let target = owner.presentation_dispatcher(address).expect("input");
     let send = |event| {
         target
-            .input(PlatformInput::Pointer(event), &effects)
+            .input(PlatformInput::Pointer(event), &host)
             .expect("input");
     };
     let start = Offset::new(40.0, 40.0);
@@ -2249,7 +2213,7 @@ fn gesture_values_follow_the_presentation_display() {
     send(pointer_down(start, PointerKind::Touch).expect("held across the move"));
     move_to(2, geometry(1.0, 10.0));
     target
-        .observe(WindowObservation::Moved, &effects)
+        .observe(WindowObservation::Moved, &host)
         .expect("moved");
     send(pointer_move(drifted, PointerKind::Touch).expect("move"));
     send(pointer_up(drifted, PointerKind::Touch).expect("up"));
@@ -2264,7 +2228,7 @@ fn gesture_values_follow_the_presentation_display() {
     // A move within one display re-reads nothing.
     let calls = window.calls.get();
     target
-        .observe(WindowObservation::Moved, &effects)
+        .observe(WindowObservation::Moved, &host)
         .expect("moved within the display");
     assert_eq!(
         window.calls.get(),
@@ -2277,7 +2241,7 @@ fn gesture_values_follow_the_presentation_display() {
     target
         .observe(
             WindowObservation::Metrics(crate::window_metrics(800.0, 600.0, 2.0)),
-            &effects,
+            &host,
         )
         .expect("moved to a denser display");
     tap();
@@ -2286,7 +2250,7 @@ fn gesture_values_follow_the_presentation_display() {
         1,
         "display 3's 2px slop applies at its own scale"
     );
-    owner.shutdown(&effects);
+    owner.shutdown(&host);
 }
 
 /// The window state a host publishes: its content moves with `position`, a
@@ -2556,7 +2520,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
         .expect("publish")
         .commit();
     let size = Rc::new(Cell::new((800, 600)));
-    let effects = Effects {
+    let effects = Rc::new(Effects {
         address,
         sink: RefCell::new(Sink {
             size: size.clone(),
@@ -2574,11 +2538,12 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
         fail_tail: Cell::new(false),
         geometry_gate: RefCell::new(None),
         accepted_at_turn_end: RefCell::default(),
-    };
+    });
+    let host = effects.host();
     owner
         .frame_dispatcher(address)
         .expect("frames")
-        .deliver(crate::VSYNC, &effects)
+        .deliver(crate::VSYNC, &host)
         .expect("layout");
     let target = owner.presentation_dispatcher(address).expect("input");
     let tap = || {
@@ -2588,7 +2553,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
             pointer_up(Offset::new(45.0, 40.0), PointerKind::Touch).expect("up"),
         ] {
             target
-                .input(PlatformInput::Pointer(event), &effects)
+                .input(PlatformInput::Pointer(event), &host)
                 .expect("input");
         }
     };
@@ -2599,16 +2564,13 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
         "first presentation admission uses native geometry before any host revision"
     );
     owner
-        .update_preferences(SystemPreferences::default(), &effects)
+        .update_preferences(SystemPreferences::default(), &host)
         .expect("preferences");
     window.set_answer(Err(PreferenceQueryError::Unsupported(
         flui_platform::Unsupported::new(flui_platform::UnsupportedReason::Unavailable),
     )));
     owner
-        .update_preferences(
-            SystemPreferences::default().with_high_contrast(true),
-            &effects,
-        )
+        .update_preferences(SystemPreferences::default().with_high_contrast(true), &host)
         .expect("failed query barrier");
     tap();
     assert_eq!(
@@ -2623,7 +2585,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
     owner
         .runtime_dispatcher(address.ui_runtime_id)
         .expect("background authority")
-        .deliver(flui_runtime::owner::RuntimeOperation::Background, &effects)
+        .deliver(flui_runtime::owner::RuntimeOperation::Background, &host)
         .expect("background owner service");
     assert_eq!(window.calls.get(), before + 1);
     assert_eq!(owner.next_wake().expect("settled deadline"), None);
@@ -2647,14 +2609,14 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
     };
     window.set_answer(Ok(geometry(1.0, 2.0)));
     owner
-        .update_preferences(SystemPreferences::default(), &effects)
+        .update_preferences(SystemPreferences::default(), &host)
         .expect("restored native geometry");
     target
         .input(
             PlatformInput::Pointer(
                 pointer_down(Offset::new(40.0, 40.0), PointerKind::Touch).expect("down"),
             ),
-            &effects,
+            &host,
         )
         .expect("retained contact");
     window.set_answer(Err(PreferenceQueryError::Unsupported(
@@ -2663,7 +2625,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
     target
         .observe(
             WindowObservation::Metrics(crate::window_metrics(800.0, 600.0, 2.0)),
-            &effects,
+            &host,
         )
         .expect("accepted new DPI");
     for event in [
@@ -2671,7 +2633,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
         pointer_up(Offset::new(45.0, 40.0), PointerKind::Touch).expect("up"),
     ] {
         target
-            .input(PlatformInput::Pointer(event), &effects)
+            .input(PlatformInput::Pointer(event), &host)
             .expect("retained terminal");
     }
     assert_eq!(
@@ -2690,7 +2652,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
             PlatformInput::Pointer(
                 pointer_down(Offset::new(40.0, 40.0), PointerKind::Touch).expect("down"),
             ),
-            &effects,
+            &host,
         )
         .expect("fallback admission");
     window.set_answer(Ok(geometry(2.0, 1.0)));
@@ -2699,14 +2661,14 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
     owner
         .runtime_dispatcher(address.ui_runtime_id)
         .expect("background")
-        .deliver(flui_runtime::owner::RuntimeOperation::Background, &effects)
+        .deliver(flui_runtime::owner::RuntimeOperation::Background, &host)
         .expect("retry");
     for event in [
         pointer_move(Offset::new(45.0, 40.0), PointerKind::Touch).expect("move"),
         pointer_up(Offset::new(45.0, 40.0), PointerKind::Touch).expect("up"),
     ] {
         target
-            .input(PlatformInput::Pointer(event), &effects)
+            .input(PlatformInput::Pointer(event), &host)
             .expect("fallback terminal");
     }
     assert_eq!(
@@ -2723,10 +2685,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
 
     window.set_answer(Ok(geometry(1.0, 100.0)));
     owner
-        .update_preferences(
-            SystemPreferences::default().with_high_contrast(true),
-            &effects,
-        )
+        .update_preferences(SystemPreferences::default().with_high_contrast(true), &host)
         .expect("query returned geometry for another context");
     tap();
     assert_eq!(
@@ -2748,7 +2707,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
                     flui_platform::GesturePreferences::default()
                         .with_long_press_timeout(Duration::from_millis(10)),
                 ),
-            &effects,
+            &host,
         )
         .expect("finite maximum native observation");
     assert_eq!(
@@ -2767,7 +2726,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
             PlatformInput::Pointer(
                 pointer_down(Offset::new(40.0, 40.0), PointerKind::Touch).expect("down"),
             ),
-            &effects,
+            &host,
         )
         .expect("latest timing admission");
     clock.advance(Duration::from_millis(20));
@@ -2780,7 +2739,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
     owner
         .frame_dispatcher(address)
         .expect("frames")
-        .deliver(crate::VSYNC, &effects)
+        .deliver(crate::VSYNC, &host)
         .expect("real hold deadline frame");
     assert_eq!(
         holds.get(),
@@ -2792,12 +2751,12 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
             PlatformInput::Pointer(
                 pointer_up(Offset::new(40.0, 40.0), PointerKind::Touch).expect("up"),
             ),
-            &effects,
+            &host,
         )
         .expect("hold terminal");
     window.set_answer(Ok(None));
     owner
-        .update_preferences(SystemPreferences::default(), &effects)
+        .update_preferences(SystemPreferences::default(), &host)
         .expect("healthy following barrier");
     tap();
     assert_eq!(
@@ -2811,10 +2770,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
         flui_platform::Unsupported::new(flui_platform::UnsupportedReason::Unavailable),
     )));
     owner
-        .update_preferences(
-            SystemPreferences::default().with_high_contrast(true),
-            &effects,
-        )
+        .update_preferences(SystemPreferences::default().with_high_contrast(true), &host)
         .expect("bounded failure");
     let background = owner
         .runtime_dispatcher(address.ui_runtime_id)
@@ -2827,12 +2783,12 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
             Duration::from_millis(delay)
         );
         background
-            .deliver(flui_runtime::owner::RuntimeOperation::Background, &effects)
+            .deliver(flui_runtime::owner::RuntimeOperation::Background, &host)
             .expect("early turn");
         assert_eq!(window.calls.get(), before, "early owner turn never spins");
         clock.advance(Duration::from_millis(delay));
         background
-            .deliver(flui_runtime::owner::RuntimeOperation::Background, &effects)
+            .deliver(flui_runtime::owner::RuntimeOperation::Background, &host)
             .expect("due turn");
         assert_eq!(
             window.calls.get(),
@@ -2850,7 +2806,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
     let due = owner.next_wake().expect("wake").expect("retry");
     clock.advance(due.duration_since(clock.now()));
     background
-        .deliver(flui_runtime::owner::RuntimeOperation::Background, &effects)
+        .deliver(flui_runtime::owner::RuntimeOperation::Background, &host)
         .expect("slow failed query");
     assert_eq!(
         window.calls.get(),
@@ -2865,7 +2821,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
     owner
         .frame_dispatcher(address)
         .expect("normal frame")
-        .deliver(crate::VSYNC, &effects)
+        .deliver(crate::VSYNC, &host)
         .expect("slow native gate then normal pump");
     assert_eq!(
         window.calls.get(),
@@ -2876,7 +2832,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
     effects.fail_tail.set(true);
     let failure = flui_foundation::panic::catch(|| {
         owner
-            .update_preferences(SystemPreferences::default(), &effects)
+            .update_preferences(SystemPreferences::default(), &host)
             .expect("panicking query barrier");
     })
     .expect_err("the completion hook's own failure leaves the turn");
@@ -2899,7 +2855,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
         .expect("accepted retry survives panic");
     clock.advance(due.duration_since(clock.now()));
     background
-        .deliver(flui_runtime::owner::RuntimeOperation::Background, &effects)
+        .deliver(flui_runtime::owner::RuntimeOperation::Background, &host)
         .expect("next operation recovers after panic");
     assert_eq!(
         window.calls.get(),
@@ -2932,7 +2888,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
         target
             .test_callback(
                 Box::new(move |runtime| observed.set(runtime.next_wake())),
-                &effects,
+                &host,
             )
             .expect("observe the affected runtime's public wake deadline");
         deadline
@@ -2954,7 +2910,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
         owner
             .update_preferences(
                 SystemPreferences::default().with_high_contrast(!hook_present),
-                &effects,
+                &host,
             )
             .expect("create real geometry retry debt");
         let due = retry_deadline();
@@ -2982,7 +2938,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
         // The native preparation's failure is the operation's, contained
         // by the owner (ADR-0258 §1).
         background
-            .deliver(flui_runtime::owner::RuntimeOperation::Background, &effects)
+            .deliver(flui_runtime::owner::RuntimeOperation::Background, &host)
             .expect("actual host background pump");
         assert_eq!(
             polls.get(),
@@ -3018,7 +2974,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
             observed.set(true);
         }));
         sibling_turn
-            .deliver(flui_runtime::owner::RuntimeOperation::Background, &effects)
+            .deliver(flui_runtime::owner::RuntimeOperation::Background, &host)
             .expect("sibling progresses after another runtime's preparation failure");
         assert!(sibling_ran.get());
         assert!(!sibling_task.is_cancelled());
@@ -3033,7 +2989,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
         clock.advance(due.duration_since(clock.now()));
         let wake_before = replacement_wakes.load(Ordering::SeqCst);
         background
-            .deliver(flui_runtime::owner::RuntimeOperation::Background, &effects)
+            .deliver(flui_runtime::owner::RuntimeOperation::Background, &host)
             .expect("successful geometry preparation and one ready batch");
         assert_eq!(polls.get(), 1, "self-wake belongs to a later batch");
         assert_eq!(driver.pending_task_count(), 1);
@@ -3053,7 +3009,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
             "geometry prepared before polling reaches the actual gesture consumer"
         );
         background
-            .deliver(flui_runtime::owner::RuntimeOperation::Background, &effects)
+            .deliver(flui_runtime::owner::RuntimeOperation::Background, &host)
             .expect("next background batch completes the self-waking task");
         assert_eq!(polls.get(), 2);
         assert_eq!(driver.pending_task_count(), 0);
@@ -3073,21 +3029,18 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
         flui_platform::Unsupported::new(flui_platform::UnsupportedReason::Unavailable),
     )));
     owner
-        .update_preferences(
-            SystemPreferences::default().with_high_contrast(true),
-            &effects,
-        )
+        .update_preferences(SystemPreferences::default().with_high_contrast(true), &host)
         .expect("debt before close");
     let before = window.calls.get();
-    target.close(&effects).expect("close with pending retry");
+    target.close(&host).expect("close with pending retry");
     clock.advance(Duration::from_secs(2));
     sibling_turn
-        .deliver(flui_runtime::owner::RuntimeOperation::Background, &effects)
+        .deliver(flui_runtime::owner::RuntimeOperation::Background, &host)
         .expect("closing the failed presentation leaves its sibling live");
     owner
         .presentation_dispatcher(sibling_address)
         .expect("surviving sibling")
-        .close(&effects)
+        .close(&host)
         .expect("close surviving sibling");
     assert_eq!(owner.next_wake().expect("closed deadlines"), None);
     assert_eq!(
@@ -3095,7 +3048,7 @@ fn native_geometry_controls_admission_and_retries_without_a_frame() {
         before,
         "retired address cannot retry its query"
     );
-    owner.shutdown(&effects);
+    owner.shutdown(&host);
 }
 
 fn wheel_preferences_reach_the_next_mounted_input() {
@@ -3122,7 +3075,7 @@ fn wheel_preferences_reach_the_next_mounted_input() {
             .expect("publish")
             .commit();
         let size = Rc::new(Cell::new((800, 600)));
-        let effects = Effects {
+        let effects = Rc::new(Effects {
             address,
             sink: RefCell::new(Sink {
                 size: Rc::clone(&size),
@@ -3140,17 +3093,18 @@ fn wheel_preferences_reach_the_next_mounted_input() {
             fail_tail: Cell::new(false),
             geometry_gate: RefCell::new(None),
             accepted_at_turn_end: RefCell::default(),
-        };
+        });
+        let host = effects.host();
         owner
             .frame_dispatcher(address)
             .expect("frame")
-            .deliver(crate::VSYNC, &effects)
+            .deliver(crate::VSYNC, &host)
             .expect("mount frame");
         owner
             .update_preferences(
                 SystemPreferences::default()
                     .with_wheel(WheelPreferences::default().with_vertical(WheelStep::Lines(3))),
-                &effects,
+                &host,
             )
             .expect("accept wheel settings");
         let input = owner.presentation_dispatcher(address).expect("input");
@@ -3166,7 +3120,7 @@ fn wheel_preferences_reach_the_next_mounted_input() {
                 ScrollDelta::try_new(unit, 0.0, distance).expect("distance"),
             ));
             input
-                .input(PlatformInput::Pointer(event), &effects)
+                .input(PlatformInput::Pointer(event), &host)
                 .expect("wheel input");
         };
         dispatch(ScrollUnit::Detents, 1.0);
@@ -3273,7 +3227,7 @@ fn wheel_preferences_reach_the_next_mounted_input() {
                 .update_preferences(
                     SystemPreferences::default()
                         .with_wheel(WheelPreferences::default().with_vertical(preference)),
-                    &effects,
+                    &host,
                 )
                 .expect("accept next host preference");
             dispatch(unit, distance);
@@ -3285,7 +3239,7 @@ fn wheel_preferences_reach_the_next_mounted_input() {
         }
         scroll.jump_to(0.0).expect("no build is running");
         owner
-            .update_preferences(SystemPreferences::default(), &effects)
+            .update_preferences(SystemPreferences::default(), &host)
             .expect("unknown observation");
         dispatch(ScrollUnit::Detents, 1.0);
         assert_eq!(
@@ -3293,7 +3247,7 @@ fn wheel_preferences_reach_the_next_mounted_input() {
             53.0,
             "unknown observation restores the authored fallback"
         );
-        owner.shutdown(&effects);
+        owner.shutdown(&host);
     }
 }
 
@@ -3402,7 +3356,7 @@ fn gesture_preferences_are_captured_in_input_order_before_a_frame() {
             .expect("publish")
             .commit();
         let size = Rc::new(Cell::new((800, 600)));
-        let effects = Effects {
+        let effects = Rc::new(Effects {
             address,
             sink: RefCell::new(Sink {
                 size: Rc::clone(&size),
@@ -3420,7 +3374,8 @@ fn gesture_preferences_are_captured_in_input_order_before_a_frame() {
             fail_tail: Cell::new(false),
             geometry_gate: RefCell::new(None),
             accepted_at_turn_end: RefCell::default(),
-        };
+        });
+        let host = effects.host();
         let frames = owner.frame_dispatcher(address).expect("frame dispatcher");
         let frame = |duration| {
             clock.advance(duration);
@@ -3430,7 +3385,7 @@ fn gesture_preferences_are_captured_in_input_order_before_a_frame() {
                     .checked_sub(Duration::from_millis(16))
                     .expect("advanced frame clock"),
             );
-            frames.deliver(crate::VSYNC, &effects).expect("frame");
+            frames.deliver(crate::VSYNC, &host).expect("frame");
         };
         frame(Duration::from_millis(16));
         let target = owner
@@ -3442,7 +3397,7 @@ fn gesture_preferences_are_captured_in_input_order_before_a_frame() {
                     PlatformInput::Pointer(
                         pointer_down(Offset::new(40.0, 40.0), PointerKind::Touch).expect("down"),
                     ),
-                    &effects,
+                    &host,
                 )
                 .expect("deliver down")
         };
@@ -3452,7 +3407,7 @@ fn gesture_preferences_are_captured_in_input_order_before_a_frame() {
                     PlatformInput::Pointer(
                         pointer_up(Offset::new(40.0, 40.0), PointerKind::Touch).expect("up"),
                     ),
-                    &effects,
+                    &host,
                 )
                 .expect("deliver up")
         };
@@ -3463,7 +3418,7 @@ fn gesture_preferences_are_captured_in_input_order_before_a_frame() {
             down();
         }
         owner
-            .update_preferences(preferences, &effects)
+            .update_preferences(preferences, &host)
             .expect("accepted gesture preference");
         if preferences_first {
             down();
@@ -3493,7 +3448,7 @@ fn gesture_preferences_are_captured_in_input_order_before_a_frame() {
         assert_eq!(calls.get(), 2);
         up();
         owner
-            .update_preferences(SystemPreferences::default(), &effects)
+            .update_preferences(SystemPreferences::default(), &host)
             .expect("unknown observation");
         down();
         frame(Duration::from_millis(250));
@@ -3505,7 +3460,7 @@ fn gesture_preferences_are_captured_in_input_order_before_a_frame() {
         frame(Duration::from_millis(500));
         assert_eq!(calls.get(), 3);
         up();
-        owner.shutdown(&effects);
+        owner.shutdown(&host);
     }
 }
 
@@ -3549,7 +3504,7 @@ fn accessibility_floor_holds_under_an_authored_scope() {
         .expect("publish")
         .commit();
     let size = Rc::new(Cell::new((800, 600)));
-    let effects = Effects {
+    let effects = Rc::new(Effects {
         address,
         sink: RefCell::new(Sink {
             size: Rc::clone(&size),
@@ -3567,7 +3522,8 @@ fn accessibility_floor_holds_under_an_authored_scope() {
         fail_tail: Cell::new(false),
         geometry_gate: RefCell::new(None),
         accepted_at_turn_end: RefCell::default(),
-    };
+    });
+    let host = effects.host();
     let frames = owner.frame_dispatcher(address).expect("frame dispatcher");
     let frame = |duration| {
         clock.advance(duration);
@@ -3577,7 +3533,7 @@ fn accessibility_floor_holds_under_an_authored_scope() {
                 .checked_sub(Duration::from_millis(16))
                 .expect("advanced frame clock"),
         );
-        frames.deliver(crate::VSYNC, &effects).expect("frame");
+        frames.deliver(crate::VSYNC, &host).expect("frame");
     };
     frame(Duration::from_millis(16));
     let target = owner
@@ -3585,7 +3541,7 @@ fn accessibility_floor_holds_under_an_authored_scope() {
         .expect("pointer dispatcher");
     let press = |event| {
         target
-            .input(PlatformInput::Pointer(event), &effects)
+            .input(PlatformInput::Pointer(event), &host)
             .expect("deliver pointer");
     };
     let at = Offset::new(40.0, 40.0);
@@ -3594,7 +3550,7 @@ fn accessibility_floor_holds_under_an_authored_scope() {
             SystemPreferences::default().with_gestures(
                 GesturePreferences::default().with_long_press_timeout(Duration::from_millis(900)),
             ),
-            &effects,
+            &host,
         )
         .expect("accepted touch-and-hold delay");
     press(pointer_down(at, PointerKind::Touch).expect("down"));
@@ -3608,13 +3564,13 @@ fn accessibility_floor_holds_under_an_authored_scope() {
     assert_eq!(calls.get(), 1);
     press(pointer_up(at, PointerKind::Touch).expect("up"));
     owner
-        .update_preferences(SystemPreferences::default(), &effects)
+        .update_preferences(SystemPreferences::default(), &host)
         .expect("floor withdrawn");
     press(pointer_down(at, PointerKind::Touch).expect("down"));
     frame(Duration::from_millis(150));
     assert_eq!(calls.get(), 2, "without a floor the authored value applies");
     press(pointer_up(at, PointerKind::Touch).expect("up"));
-    owner.shutdown(&effects);
+    owner.shutdown(&host);
 }
 
 fn preference_fanout_survives_a_failing_runtime() {
@@ -3647,7 +3603,7 @@ fn preference_fanout_survives_a_failing_runtime() {
                 .expect("publish recipient")
                 .commit();
             let size = Rc::new(Cell::new((800, 600)));
-            let effects = Effects {
+            let effects = Rc::new(Effects {
                 address,
                 sink: RefCell::new(Sink {
                     size: Rc::clone(&size),
@@ -3665,28 +3621,29 @@ fn preference_fanout_survives_a_failing_runtime() {
                 fail_tail: Cell::new(false),
                 geometry_gate: RefCell::new(None),
                 accepted_at_turn_end: RefCell::default(),
-            };
+            });
+            let host = effects.host();
             owner
                 .frame_dispatcher(address)
                 .expect("recipient frame")
-                .deliver(crate::VSYNC, &effects)
+                .deliver(crate::VSYNC, &host)
                 .expect("initial consumer frame");
             assert_eq!(
                 *observed.borrow(),
                 [TextSizing::linear(1.0).expect("valid scale")]
             );
             wakes.store(0, Ordering::SeqCst);
-            recipients.push((effects, observed, wakes));
+            recipients.push(((effects, host), observed, wakes));
         }
         fail_wake.store(wake_fails, Ordering::Release);
-        recipients[0].0.fail_tail.set(tail_fails);
+        recipients[0].0.0.fail_tail.set(tail_fails);
         let result = flui_foundation::panic::catch(|| {
             owner
                 .update_preferences(
                     flui_platform::SystemPreferences::default()
                         .with_text_scale(2.0)
                         .expect("valid preference"),
-                    &recipients[0].0,
+                    &recipients[0].0.1,
                 )
                 .expect("accept fanout");
         });
@@ -3702,8 +3659,8 @@ fn preference_fanout_survives_a_failing_runtime() {
         } else {
             result.expect("a failing recipient's wake is contained");
         }
-        owner.continue_work(&recipients[0].0);
-        for (effects, observed, wakes) in &recipients {
+        owner.continue_work(&recipients[0].0.1);
+        for ((effects, host), observed, wakes) in &recipients {
             assert!(
                 wakes.load(Ordering::SeqCst) > 0,
                 "preference publication must request a frame before the harness supplies one"
@@ -3711,7 +3668,7 @@ fn preference_fanout_survives_a_failing_runtime() {
             owner
                 .frame_dispatcher(effects.address)
                 .expect("live recipient")
-                .deliver(crate::VSYNC, effects)
+                .deliver(crate::VSYNC, host)
                 .expect("preference recovery frame");
             assert_eq!(
                 observed.borrow().last(),
@@ -3724,21 +3681,21 @@ fn preference_fanout_survives_a_failing_runtime() {
                 flui_platform::SystemPreferences::default()
                     .with_text_scale(1.0)
                     .expect("valid preference"),
-                &recipients[0].0,
+                &recipients[0].0.1,
             )
             .expect("next preference update");
-        for (effects, observed, _) in &recipients {
+        for ((effects, host), observed, _) in &recipients {
             owner
                 .frame_dispatcher(effects.address)
                 .expect("live recipient")
-                .deliver(crate::VSYNC, effects)
+                .deliver(crate::VSYNC, host)
                 .expect("next frame after recovery");
             assert_eq!(
                 observed.borrow().last(),
                 Some(&TextSizing::linear(1.0).expect("valid scale"))
             );
         }
-        owner.shutdown(&recipients[0].0);
+        owner.shutdown(&recipients[0].0.1);
     }
 }
 
@@ -3747,17 +3704,17 @@ fn preference_fanout_passes_a_closed_sibling() {
     let (closing, _) = preference_recipient(&owner);
     let (open, observed) = preference_recipient(&owner);
     owner
-        .presentation_dispatcher(closing.address)
+        .presentation_dispatcher(closing.effects.address)
         .expect("closing window")
-        .close(&closing)
+        .close(&closing.host)
         .expect("close the first recipient");
     owner
-        .update_preferences(text_scale(2.0), &open)
+        .update_preferences(text_scale(2.0), &open.host)
         .expect("deliver past a closed sibling");
     owner
-        .frame_dispatcher(open.address)
+        .frame_dispatcher(open.effects.address)
         .expect("live recipient")
-        .deliver(crate::VSYNC, &open)
+        .deliver(crate::VSYNC, &open.host)
         .expect("frame after the update");
     assert_eq!(
         observed.borrow().last(),
@@ -3765,10 +3722,10 @@ fn preference_fanout_passes_a_closed_sibling() {
         "a closed sibling cost the remaining recipient its delivery"
     );
     assert!(
-        owner.frame_dispatcher(closing.address).is_err(),
+        owner.frame_dispatcher(closing.effects.address).is_err(),
         "the closed recipient stays retired"
     );
-    owner.shutdown(&open);
+    owner.shutdown(&open.host);
 }
 
 /// The host commits a revision before any of its delivery runs: the owner turn
@@ -3776,19 +3733,19 @@ fn preference_fanout_passes_a_closed_sibling() {
 fn a_revision_is_accepted_before_the_turn_that_delivers_it() {
     let owner = OwnerHost::new();
     let (recipient, _) = preference_recipient(&owner);
-    recipient.accepted_at_turn_end.borrow_mut().clear();
+    recipient.effects.accepted_at_turn_end.borrow_mut().clear();
     assert!(matches!(
         owner
-            .update_preferences(text_scale(2.0), &recipient)
+            .update_preferences(text_scale(2.0), &recipient.host)
             .expect("deliver"),
         flui_runtime::owner::Delivery::Driven
     ));
     assert_eq!(
-        *recipient.accepted_at_turn_end.borrow(),
+        *recipient.effects.accepted_at_turn_end.borrow(),
         [true],
         "the turn that delivered the revision ran before the host accepted it"
     );
-    owner.shutdown(&recipient);
+    owner.shutdown(&recipient.host);
 }
 
 fn an_older_preference_revision_cannot_replace_a_newer_seed() {
@@ -3798,29 +3755,29 @@ fn an_older_preference_revision_cannot_replace_a_newer_seed() {
         owner.prepare_runtime(crate::owner_publication::runtime()),
     )));
     let refused = Rc::new(Cell::new(false));
-    let first = Rc::new(first);
     {
-        let (owner, prepared, refused, effects) = (
+        let (owner, prepared, refused, host) = (
             owner.clone(),
             Rc::clone(&prepared),
             Rc::clone(&refused),
-            Rc::clone(&first),
+            first.host.clone(),
         );
         // While the first runtime's callback runs, two revisions are accepted
         // and their deliveries queue behind it. A runtime published now would
         // queue its initialization behind the older revision; the owner
         // refuses the publication instead, so no seed can be overtaken.
         first
+            .effects
             .owner
-            .presentation_dispatcher(first.address)
+            .presentation_dispatcher(first.effects.address)
             .expect("first window")
             .test_callback(
                 Box::new(move |_| {
                     owner
-                        .update_preferences(text_scale(2.0), &*effects)
+                        .update_preferences(text_scale(2.0), &host)
                         .expect("first revision");
                     owner
-                        .update_preferences(text_scale(3.0), &*effects)
+                        .update_preferences(text_scale(3.0), &host)
                         .expect("second revision");
                     let install = prepared.borrow_mut().take().expect("prepared once");
                     match owner.publication(install) {
@@ -3834,7 +3791,7 @@ fn an_older_preference_revision_cannot_replace_a_newer_seed() {
                         }
                     }
                 }),
-                &*first,
+                &first.host,
             )
             .expect("run the first runtime's callback");
     }
@@ -3851,7 +3808,7 @@ fn an_older_preference_revision_cannot_replace_a_newer_seed() {
         [TextSizing::linear(3.0).expect("valid scale")],
         "the late runtime's first build must read the newest accepted revision"
     );
-    owner.shutdown(&*first);
+    owner.shutdown(&first.host);
 }
 
 /// Preferences and input accepted while the owner is busy run in the order they
@@ -3881,10 +3838,11 @@ fn queued_preferences_are_not_coalesced_across_an_input() {
         .expect("publish")
         .commit();
     let effects = Rc::new(Effects::new(address, &owner));
+    let host = effects.host();
     owner
         .frame_dispatcher(address)
         .expect("frame")
-        .deliver(crate::VSYNC, &*effects)
+        .deliver(crate::VSYNC, &host)
         .expect("mount frame");
     let lines = |count| {
         SystemPreferences::default()
@@ -3903,7 +3861,8 @@ fn queued_preferences_are_not_coalesced_across_an_input() {
         )))
     };
     let input = owner.presentation_dispatcher(address).expect("input");
-    let (host, target, native) = (owner.clone(), input.clone(), Rc::clone(&effects));
+    let (preferring, target) = (owner.clone(), input.clone());
+    let native = host.clone();
     // Everything the callback accepts joins the queue behind it, so nothing is
     // delivered until all four are accepted: the only way to coalesce them is
     // to merge or drop one.
@@ -3911,23 +3870,23 @@ fn queued_preferences_are_not_coalesced_across_an_input() {
         .test_callback(
             Box::new(move |_| {
                 assert_eq!(
-                    host.update_preferences(lines(2), &*native),
+                    preferring.update_preferences(lines(2), &native),
                     Ok(Delivery::Queued)
                 );
                 assert_eq!(
-                    target.input(detents(1.0), &*native),
+                    target.input(detents(1.0), &native),
                     Ok(InputOutcome::Queued)
                 );
                 assert_eq!(
-                    host.update_preferences(lines(3), &*native),
+                    preferring.update_preferences(lines(3), &native),
                     Ok(Delivery::Queued)
                 );
                 assert_eq!(
-                    target.input(detents(2.0), &*native),
+                    target.input(detents(2.0), &native),
                     Ok(InputOutcome::Queued)
                 );
             }),
-            &*effects,
+            &host,
         )
         .expect("run the callback");
     // One line is 53 logical pixels, and a wheel the host has said nothing about
@@ -3939,7 +3898,7 @@ fn queued_preferences_are_not_coalesced_across_an_input() {
         8.0 * 53.0,
         "each input must observe the revision accepted just before it"
     );
-    owner.shutdown(&*effects);
+    owner.shutdown(&host);
 }
 
 /// A runtime seeded with the host's latest accepted preferences, before any
@@ -3984,7 +3943,7 @@ fn text_scale_reaches_a_late_runtime_and_its_later_presentation() {
     let owner = OwnerHost::new();
     let (first, _) = preference_recipient(&owner);
     owner
-        .update_preferences(text_scale(2.0), &first)
+        .update_preferences(text_scale(2.0), &first.host)
         .expect("scale before the late runtime exists");
     let mut late = seeded_runtime(&owner);
     let observed: Rc<RefCell<Vec<TextSizing>>> = Rc::default();
@@ -4004,7 +3963,7 @@ fn text_scale_reaches_a_late_runtime_and_its_later_presentation() {
         [scaled.clone(), scaled],
         "a late runtime and its later presentation must start from the accepted scale"
     );
-    owner.shutdown(&first);
+    owner.shutdown(&first.host);
 }
 
 fn queued_state_bursts_coalesce_between_observing_frames() {
@@ -4028,7 +3987,7 @@ fn queued_state_bursts_coalesce_between_observing_frames() {
         .expect("publish")
         .commit();
     let size = Rc::new(Cell::new((800, 600)));
-    let effects = Effects {
+    let effects = Rc::new(Effects {
         address,
         sink: RefCell::new(Sink {
             size: Rc::clone(&size),
@@ -4046,11 +4005,12 @@ fn queued_state_bursts_coalesce_between_observing_frames() {
         fail_tail: Cell::new(false),
         geometry_gate: RefCell::new(None),
         accepted_at_turn_end: RefCell::default(),
-    };
+    });
+    let host = effects.host();
     owner
         .frame_dispatcher(address)
         .expect("frame")
-        .deliver(crate::VSYNC, &effects)
+        .deliver(crate::VSYNC, &host)
         .expect("deliver burst and frames");
     assert_eq!(
         *effects.native_sizes.borrow(),
@@ -4082,7 +4042,7 @@ fn queued_state_bursts_coalesce_between_observing_frames() {
         ],
         "each frame observes its admitted preference snapshot, even when the host has already accepted a newer one"
     );
-    owner.shutdown(&effects);
+    owner.shutdown(&host);
 }
 
 fn resize_failure_preserves_other_batched_window_state() {
@@ -4131,7 +4091,7 @@ fn resize_failure_preserves_other_batched_window_state() {
             .expect("publish")
             .commit();
         let size = Rc::new(Cell::new((800, 600)));
-        let effects = Effects {
+        let effects = Rc::new(Effects {
             address,
             sink: RefCell::new(Sink {
                 size: Rc::clone(&size),
@@ -4149,18 +4109,17 @@ fn resize_failure_preserves_other_batched_window_state() {
             fail_tail: Cell::new(false),
             geometry_gate: RefCell::new(None),
             accepted_at_turn_end: RefCell::default(),
-        };
+        });
+        let host = effects.host();
         let frame = owner.frame_dispatcher(address).expect("frame");
         let target = owner.presentation_dispatcher(address).expect("window");
-        frame
-            .deliver(crate::VSYNC, &effects)
-            .expect("initial scene");
+        frame.deliver(crate::VSYNC, &host).expect("initial scene");
         effects.expects_present.set(Some(false));
         {
-            let _callback = owner.begin_callback(&effects).expect("physical callback");
+            let _callback = owner.begin_callback(&host).expect("physical callback");
             for _ in 0..32 {
                 frame
-                    .deliver(crate::VSYNC, &effects)
+                    .deliver(crate::VSYNC, &host)
                     .expect("spend callback budget");
             }
             for observation in [
@@ -4180,7 +4139,7 @@ fn resize_failure_preserves_other_batched_window_state() {
                 WindowObservation::Metrics(crate::window_metrics(200.0, 100.0, 2.0)),
             ] {
                 target
-                    .observe(observation, &effects)
+                    .observe(observation, &host)
                     .expect("admit pending state");
             }
             owner
@@ -4188,14 +4147,14 @@ fn resize_failure_preserves_other_batched_window_state() {
                     flui_platform::SystemPreferences::default()
                         .with_text_scale(2.0)
                         .expect("valid preference"),
-                    &effects,
+                    &host,
                 )
                 .expect("admit preferences after window state");
         }
         effects.fail_resize.set(resize_fails);
         effects.fail_tail.set(tail_fails);
         fail_wake.store(wake_fails, Ordering::Release);
-        let result = flui_foundation::panic::catch(|| owner.continue_work(&effects));
+        let result = flui_foundation::panic::catch(|| owner.continue_work(&host));
         fail_wake.store(false, Ordering::Release);
         assert_eq!(
             failed_wakes.load(Ordering::SeqCst) != 0,
@@ -4214,12 +4173,10 @@ fn resize_failure_preserves_other_batched_window_state() {
             result.expect("the window-state operation's failures are contained");
         }
         frame
-            .surface_restored(&effects)
+            .surface_restored(&host)
             .expect("next native opportunity");
         effects.expects_present.set(Some(true));
-        frame
-            .deliver(crate::VSYNC, &effects)
-            .expect("recovery scene");
+        frame.deliver(crate::VSYNC, &host).expect("recovery scene");
         assert_eq!(
             text_scale.borrow().last(),
             Some(&TextSizing::linear(2.0).expect("valid scale")),
@@ -4248,17 +4205,17 @@ fn resize_failure_preserves_other_batched_window_state() {
         target
             .observe(
                 WindowObservation::Metrics(crate::window_metrics(300.0, 100.0, 1.5)),
-                &effects,
+                &host,
             )
             .expect("a later resize still works");
         frame
-            .deliver(crate::VSYNC, &effects)
+            .deliver(crate::VSYNC, &host)
             .expect("scene after subsequent resize");
         assert_eq!(
             observed.borrow().last(),
             Some(&(Size::new(300.0, 100.0), 1.5))
         );
-        owner.shutdown(&effects);
+        owner.shutdown(&host);
     }
 }
 
@@ -4328,7 +4285,7 @@ fn pointer_stream_and_keyboard_survive_interleaved_resize() {
                 .expect("publish")
                 .commit();
             let size = Rc::new(Cell::new((800, 600)));
-            let effects = Effects {
+            let effects = Rc::new(Effects {
                 address,
                 sink: RefCell::new(Sink {
                     size: Rc::clone(&size),
@@ -4346,10 +4303,11 @@ fn pointer_stream_and_keyboard_survive_interleaved_resize() {
                 fail_tail: Cell::new(false),
                 geometry_gate: RefCell::new(None),
                 accepted_at_turn_end: RefCell::default(),
-            };
+            });
+            let host = effects.host();
             let frame = owner.frame_dispatcher(address).expect("frame");
             frame
-                .deliver(crate::VSYNC, &effects)
+                .deliver(crate::VSYNC, &host)
                 .expect("layout and present hit-test tree");
             let target = owner.presentation_dispatcher(address).expect("input");
             let inputs = [
@@ -4382,10 +4340,10 @@ fn pointer_stream_and_keyboard_survive_interleaved_resize() {
             ];
             effects.expects_present.set(Some(false));
             {
-                let _callback = owner.begin_callback(&effects).expect("physical callback");
+                let _callback = owner.begin_callback(&host).expect("physical callback");
                 for _ in 0..32 {
                     frame
-                        .deliver(crate::VSYNC, &effects)
+                        .deliver(crate::VSYNC, &host)
                         .expect("use physical budget");
                 }
                 for (index, input) in inputs.into_iter().enumerate() {
@@ -4395,11 +4353,11 @@ fn pointer_stream_and_keyboard_survive_interleaved_resize() {
                                 WindowObservation::Metrics(crate::window_metrics(
                                     width, 600.0, 1.0,
                                 )),
-                                &effects,
+                                &host,
                             )
                             .expect("pending resize");
                     }
-                    assert_eq!(target.input(input, &effects), Ok(InputOutcome::Queued));
+                    assert_eq!(target.input(input, &host), Ok(InputOutcome::Queued));
                 }
                 assert!(
                     events.borrow().is_empty(),
@@ -4408,7 +4366,7 @@ fn pointer_stream_and_keyboard_survive_interleaved_resize() {
             }
             // An input callback's failure is its operation's, contained
             // (ADR-0258 §1); the input behind it is delivered in the same turn.
-            owner.continue_work(&effects);
+            owner.continue_work(&host);
             if move_fails {
                 assert!(
                     events.borrow().contains(&"key"),
@@ -4433,7 +4391,7 @@ fn pointer_stream_and_keyboard_survive_interleaved_resize() {
                     .map(|index| (Size::new(900.0 + f64::from(index), 600.0), 1.0))
                     .collect::<Vec<_>>()
             );
-            owner.shutdown(&effects);
+            owner.shutdown(&host);
         }
     }
 }

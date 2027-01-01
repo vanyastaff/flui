@@ -19,7 +19,8 @@ mod callback;
 mod close;
 mod registry;
 pub use registry::{
-    InitializationOutcome, InstallInitialization, InstallToken, RefusedInstallToken,
+    CommittedInstall, InitializationOutcome, InstallInitialization, InstallReceipt, NativeInstall,
+    RefusedQueuedInstall,
 };
 mod delivery;
 mod preferences;
@@ -140,7 +141,7 @@ impl RecoveryState {
 
 enum OwnerWork {
     Runtime(RuntimeWork),
-    CommitInstall(InstallToken),
+    Install(registry::QueuedInstall),
     StopRuntimes,
 }
 
@@ -192,10 +193,15 @@ pub struct PreparedInstall {
     owner: Weak<OwnerCore>,
     payload: Option<InstallPayload>,
     address: PresentationAddress,
-    delivery: Option<InstallToken>,
 }
 
 impl PreparedInstall {
+    /// The host this was prepared by, while it exists.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn owner(&self) -> Option<OwnerHost> {
+        self.owner.upgrade().map(|core| OwnerHost { core })
+    }
+
     /// The close guard of the prepared presentation: the host answers the
     /// platform's close requests for its window with it. `None` once the
     /// proposal is consumed.
@@ -323,7 +329,6 @@ impl OwnerHost {
                 scheduler,
             }))),
             address,
-            delivery: Some(InstallToken::new(&self.core, address, None)),
         }
     }
 
@@ -369,7 +374,6 @@ impl OwnerHost {
         Ok(PreparedInstall {
             owner: Rc::downgrade(&self.core),
             address,
-            delivery: Some(InstallToken::new(&self.core, address, Some(authorizer))),
             payload: Some(InstallPayload::Presentation {
                 authorizer,
                 presentation: Box::new(presentation),

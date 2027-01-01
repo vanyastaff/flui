@@ -18,10 +18,8 @@ use flui_runtime::frame_failure::{
     FailureDisposition, FrameFailureDetail, FrameFailureHandler, FrameFailureKind,
     FrameFailureReport, PanicText, SamplingFailure, SamplingFailureOrigin, SamplingStage,
 };
-use flui_runtime::owner::{
-    Delivery, DispatchError, FrameDispatcher, InitializationOutcome, InstallInitialization,
-    InstallToken, OwnerEffects, OwnerHost, RecoveryState,
-};
+use flui_runtime::owner::{Delivery, DispatchError, FrameDispatcher, OwnerHost};
+use flui_runtime::testing::ScriptedHost;
 use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
 
 struct DeadlineQuery {
@@ -46,7 +44,6 @@ impl GestureArenaMember for DeadlineQuery {
 
 struct Effects {
     query_calls: Rc<Cell<usize>>,
-    frames: Cell<usize>,
     fail_operation: Cell<bool>,
     probe_runtime: Cell<bool>,
     runtime_observation: RefCell<Option<RuntimeObservation>>,
@@ -62,27 +59,13 @@ struct RuntimeObservation {
     pending: Vec<bool>,
 }
 
-impl OwnerEffects for Effects {
-    fn runtime_lifecycle(&self, _: UiRuntimeId, _: flui_scheduler::AppLifecycleState) {}
-
-    fn runtimes_stopped(&self, _: RecoveryState) {}
-
-    fn retire_host(&self, _: &[PresentationAddress], _: RecoveryState) {}
-
-    fn commit_install(&self, _: InstallToken, _: RecoveryState) -> Option<InstallInitialization> {
-        panic!("no pending installation");
+impl Effects {
+    fn host(self: &Rc<Self>) -> ScriptedHost {
+        let effects = Rc::clone(self);
+        ScriptedHost::new().on_frame(move |_, _, runtime| effects.draw(runtime))
     }
 
-    fn finish_install(&self, _: PresentationAddress, _: InitializationOutcome, _: RecoveryState) {}
-
-    fn cancel_install(&self, _: InstallToken, _: RecoveryState) {
-        panic!("no pending installation");
-    }
-
-    fn resize_surface(&self, _: PresentationAddress, _: flui_foundation::geometry::WindowMetrics) {}
-
-    fn frame(&self, _: PresentationAddress, runtime: &mut UiRuntime) {
-        self.frames.set(self.frames.get() + 1);
+    fn draw(&self, runtime: &mut UiRuntime) {
         if self.fail_operation.replace(false) {
             std::panic::panic_any("primary owner operation");
         }
@@ -106,14 +89,6 @@ impl OwnerEffects for Effects {
             wakes,
             pending,
         }));
-    }
-
-    fn retire_presentation(&self, _: PresentationAddress, _: Option<PresentationAddress>) {}
-
-    fn after_turn(&self, _: RecoveryState) {}
-
-    fn request_continuation(&self) -> bool {
-        true
     }
 }
 
@@ -148,17 +123,17 @@ fn scheduling_observation_case(scope: ObservationScope) {
         .expect("publish runtime")
         .commit();
     let frame = owner.frame_dispatcher(address).expect("frame authority");
-    let effects = Effects {
+    let effects = Rc::new(Effects {
         query_calls: Rc::clone(&query_calls),
-        frames: Cell::new(0),
         fail_operation: Cell::new(false),
         probe_runtime: Cell::new(matches!(scope, ObservationScope::NestedDrain)),
         runtime_observation: RefCell::new(None),
-    };
+    });
+    let host = effects.host();
 
     // The completed owner operation may refresh its scheduling observation.
     // Getters must use that observation without executing the query again.
-    assert_eq!(frame.deliver(crate::VSYNC, &effects), Ok(Delivery::Driven));
+    assert_eq!(frame.deliver(crate::VSYNC, &host), Ok(Delivery::Driven));
     match scope {
         ObservationScope::Owner => {
             let queries_before = query_calls.get();
@@ -172,7 +147,7 @@ fn scheduling_observation_case(scope: ObservationScope) {
         }
         ObservationScope::Runtime => {
             effects.probe_runtime.set(true);
-            assert_eq!(frame.deliver(crate::VSYNC, &effects), Ok(Delivery::Driven));
+            assert_eq!(frame.deliver(crate::VSYNC, &host), Ok(Delivery::Driven));
             let observed = effects
                 .runtime_observation
                 .take()
@@ -275,19 +250,13 @@ struct PendingDeadlineEffects {
     pumps: Cell<usize>,
 }
 
-impl OwnerEffects for PendingDeadlineEffects {
-    fn runtime_lifecycle(&self, _: UiRuntimeId, _: flui_scheduler::AppLifecycleState) {}
-    fn runtimes_stopped(&self, _: RecoveryState) {}
-    fn retire_host(&self, _: &[PresentationAddress], _: RecoveryState) {}
-    fn commit_install(&self, _: InstallToken, _: RecoveryState) -> Option<InstallInitialization> {
-        panic!("no pending installation");
+impl PendingDeadlineEffects {
+    fn host(self: &Rc<Self>) -> ScriptedHost {
+        let effects = Rc::clone(self);
+        ScriptedHost::new().on_frame(move |_, _, runtime| effects.draw(runtime))
     }
-    fn finish_install(&self, _: PresentationAddress, _: InitializationOutcome, _: RecoveryState) {}
-    fn cancel_install(&self, _: InstallToken, _: RecoveryState) {
-        panic!("no pending installation");
-    }
-    fn resize_surface(&self, _: PresentationAddress, _: flui_foundation::geometry::WindowMetrics) {}
-    fn frame(&self, _: PresentationAddress, runtime: &mut UiRuntime) {
+
+    fn draw(&self, runtime: &mut UiRuntime) {
         // Like the native driver, drain inside the owner lease before reading
         // the public pending gate. No other dirty or scheduled work opens it.
         let pending = runtime.enter(|runtime| {
@@ -305,11 +274,6 @@ impl OwnerEffects for PendingDeadlineEffects {
             let mut clock = self.clock.clone();
             let _ = runtime.pump(&mut clock, &mut SamplingSink);
         }
-    }
-    fn retire_presentation(&self, _: PresentationAddress, _: Option<PresentationAddress>) {}
-    fn after_turn(&self, _: RecoveryState) {}
-    fn request_continuation(&self) -> bool {
-        true
     }
 }
 
@@ -362,17 +326,18 @@ fn query_retry_participates_in_the_pending_gate_and_then_settles() {
             .expect("publish runtime")
             .commit();
         let frame = owner.frame_dispatcher(address).expect("frame authority");
-        let effects = PendingDeadlineEffects {
+        let effects = Rc::new(PendingDeadlineEffects {
             clock: clock.clone(),
             pending: Cell::new(false),
             pumps: Cell::new(0),
-        };
+        });
+        let host = effects.host();
         clock.advance(Duration::from_millis(99));
         assert_eq!(
             owner
                 .runtime_dispatcher(address.ui_runtime_id)
                 .expect("background authority")
-                .deliver(flui_runtime::owner::RuntimeOperation::Background, &effects),
+                .deliver(flui_runtime::owner::RuntimeOperation::Background, &host),
             Ok(Delivery::Driven)
         );
         assert_eq!(
@@ -390,7 +355,7 @@ fn query_retry_participates_in_the_pending_gate_and_then_settles() {
 
         clock.advance(Duration::from_millis(1));
         member.fail_query.set(!repaired);
-        assert_eq!(frame.deliver(crate::VSYNC, &effects), Ok(Delivery::Driven));
+        assert_eq!(frame.deliver(crate::VSYNC, &host), Ok(Delivery::Driven));
         assert_eq!(
             member.polls.get(),
             usize::from(repaired),
@@ -424,7 +389,7 @@ fn query_retry_participates_in_the_pending_gate_and_then_settles() {
         let after_retry = member.queries.get();
         for _ in 0..3 {
             clock.advance(Duration::from_millis(100));
-            assert_eq!(frame.deliver(crate::VSYNC, &effects), Ok(Delivery::Driven));
+            assert_eq!(frame.deliver(crate::VSYNC, &host), Ok(Delivery::Driven));
             assert!(!effects.pending.get(), "completed recovery closes the gate");
             assert_eq!(owner.next_wake(), Ok(None));
         }
@@ -453,6 +418,7 @@ struct ReportProbe {
     owner: OwnerHost,
     frame: FrameDispatcher,
     effects: Rc<Effects>,
+    host: ScriptedHost,
     fail_handler: bool,
     observations: RefCell<Vec<ReportObservation>>,
     callback_observations: RefCell<Vec<(PresentationAddress, PanicText)>>,
@@ -532,8 +498,8 @@ fn observe_sampling_report(report: &FrameFailureReport) {
     let executing = probe.owner.is_executing();
     let runtimes = probe.owner.runtime_ids();
     let wake = probe.owner.next_wake();
-    let frames_before = probe.effects.frames.get();
-    let queued = probe.frame.deliver(crate::VSYNC, probe.effects.as_ref());
+    let frames_before = probe.host.frames().len();
+    let queued = probe.frame.deliver(crate::VSYNC, &probe.host);
     probe.observations.borrow_mut().push(ReportObservation {
         address: report.address,
         first: *first,
@@ -549,7 +515,7 @@ fn observe_sampling_report(report: &FrameFailureReport) {
         queries_before,
         queries_after: probe.effects.query_calls.get(),
         frames_before,
-        frames_after: probe.effects.frames.get(),
+        frames_after: probe.host.frames().len(),
     });
     if probe.fail_handler {
         std::panic::panic_any("sampling report handler");
@@ -608,21 +574,19 @@ fn query_report_case(fail_handler: bool, fail_diagnostics: bool, fail_operation:
     let frame = owner.frame_dispatcher(address).expect("frame authority");
     let effects = Rc::new(Effects {
         query_calls: Rc::clone(&query_calls),
-        frames: Cell::new(0),
         fail_operation: Cell::new(false),
         probe_runtime: Cell::new(false),
         runtime_observation: RefCell::new(None),
     });
-    assert_eq!(
-        frame.deliver(crate::VSYNC, effects.as_ref()),
-        Ok(Delivery::Driven)
-    );
+    let host = effects.host();
+    assert_eq!(frame.deliver(crate::VSYNC, &host), Ok(Delivery::Driven));
     let queries_before_fault = query_calls.get();
-    let frames_before_fault = effects.frames.get();
+    let frames_before_fault = host.frames().len();
     let probe = Rc::new(ReportProbe {
         owner: owner.clone(),
         frame: frame.clone(),
         effects: Rc::clone(&effects),
+        host: host.clone(),
         fail_handler,
         observations: RefCell::new(Vec::new()),
         callback_observations: RefCell::new(Vec::new()),
@@ -633,7 +597,7 @@ fn query_report_case(fail_handler: bool, fail_diagnostics: bool, fail_operation:
         .then(|| crate::scoped_diagnostics(FailingDiagnostics(Arc::clone(&diagnostic_calls))));
     member.fail.set(true);
     effects.fail_operation.set(fail_operation);
-    let delivered = flui_foundation::panic::catch(|| frame.deliver(crate::VSYNC, effects.as_ref()));
+    let delivered = flui_foundation::panic::catch(|| frame.deliver(crate::VSYNC, &host));
     drop(diagnostics);
     if fail_operation {
         // The operation's own panic is contained (ADR-0258 §1), and it is the
@@ -651,10 +615,8 @@ fn query_report_case(fail_handler: bool, fail_diagnostics: bool, fail_operation:
         );
         // What its sampling report admitted runs at the next native
         // opportunity, with the normal FIFO budget.
-        let callback = owner
-            .begin_callback(effects.as_ref())
-            .expect("next callback");
-        owner.continue_work(effects.as_ref());
+        let callback = owner.begin_callback(&host).expect("next callback");
+        owner.continue_work(&host);
         drop(callback);
     } else {
         assert_eq!(
@@ -696,17 +658,14 @@ fn query_report_case(fail_handler: bool, fail_diagnostics: bool, fail_operation:
         assert_eq!(observed.frames_after, observed.frames_before);
     }
     assert_eq!(query_calls.get(), queries_before_fault + 1);
-    assert_eq!(effects.frames.get(), frames_before_fault + 2);
+    assert_eq!(host.frames().len(), frames_before_fault + 2);
     assert_eq!(
         diagnostic_calls.load(Ordering::Relaxed) > 0,
         fail_diagnostics
     );
 
     clock.advance(Duration::from_millis(99));
-    assert_eq!(
-        frame.deliver(crate::VSYNC, effects.as_ref()),
-        Ok(Delivery::Driven)
-    );
+    assert_eq!(frame.deliver(crate::VSYNC, &host), Ok(Delivery::Driven));
     assert_eq!(
         query_calls.get(),
         queries_before_fault + 1,
@@ -720,10 +679,7 @@ fn query_report_case(fail_handler: bool, fail_diagnostics: bool, fail_operation:
 
     member.fail.set(false);
     clock.advance(Duration::from_millis(1));
-    assert_eq!(
-        frame.deliver(crate::VSYNC, effects.as_ref()),
-        Ok(Delivery::Driven)
-    );
+    assert_eq!(frame.deliver(crate::VSYNC, &host), Ok(Delivery::Driven));
     assert!(
         query_calls.get() > queries_before_fault + 1,
         "the due retry observes the repaired source"
@@ -831,14 +787,14 @@ fn retained_deadline_publisher_updates_cancels_and_refuses_stale_authority() {
         .expect("publish runtime")
         .commit();
     let frame = owner.frame_dispatcher(address).expect("frame authority");
-    let effects = Effects {
+    let effects = Rc::new(Effects {
         query_calls: Rc::clone(&queries),
-        frames: Cell::new(0),
         fail_operation: Cell::new(false),
         probe_runtime: Cell::new(true),
         runtime_observation: RefCell::new(None),
-    };
-    assert_eq!(frame.deliver(crate::VSYNC, &effects), Ok(Delivery::Driven));
+    });
+    let host = effects.host();
+    assert_eq!(frame.deliver(crate::VSYNC, &host), Ok(Delivery::Driven));
     observe_owner_deadline(&owner, &queries, Some(initial));
 
     let before = wakes.load(Ordering::Relaxed);
@@ -851,7 +807,7 @@ fn retained_deadline_publisher_updates_cancels_and_refuses_stale_authority() {
         "earlier timing wakes without a manual poke"
     );
     observe_owner_deadline(&owner, &queries, Some(earlier));
-    assert_eq!(frame.deliver(crate::VSYNC, &effects), Ok(Delivery::Driven));
+    assert_eq!(frame.deliver(crate::VSYNC, &host), Ok(Delivery::Driven));
     let observed = effects
         .runtime_observation
         .take()
@@ -951,13 +907,13 @@ fn registered_query_revision_case(fail_first_query: bool) {
         .expect("publish runtime")
         .commit();
     let frame = owner.frame_dispatcher(address).expect("frame authority");
-    let effects = Effects {
+    let effects = Rc::new(Effects {
         query_calls: Rc::clone(&queries),
-        frames: Cell::new(0),
         fail_operation: Cell::new(false),
         probe_runtime: Cell::new(false),
         runtime_observation: RefCell::new(None),
-    };
+    });
+    let host = effects.host();
 
     publisher.refresh().expect("request one query revision");
     assert_eq!(
@@ -965,7 +921,7 @@ fn registered_query_revision_case(fail_first_query: bool) {
         0,
         "refresh admission does not call the member"
     );
-    assert_eq!(frame.deliver(crate::VSYNC, &effects), Ok(Delivery::Driven));
+    assert_eq!(frame.deliver(crate::VSYNC, &host), Ok(Delivery::Driven));
     assert_eq!(
         queries.get(),
         1,
@@ -986,7 +942,7 @@ fn registered_query_revision_case(fail_first_query: bool) {
         let retry_due = now + Duration::from_millis(100);
         observe_owner_deadline(&owner, &queries, Some(retry_due));
         clock.advance(Duration::from_millis(99));
-        assert_eq!(frame.deliver(crate::VSYNC, &effects), Ok(Delivery::Driven));
+        assert_eq!(frame.deliver(crate::VSYNC, &host), Ok(Delivery::Driven));
         assert_eq!(
             queries.get(),
             1,
@@ -995,7 +951,7 @@ fn registered_query_revision_case(fail_first_query: bool) {
         observe_owner_deadline(&owner, &queries, Some(retry_due));
         member.fail.set(false);
         clock.advance(Duration::from_millis(1));
-        assert_eq!(frame.deliver(crate::VSYNC, &effects), Ok(Delivery::Driven));
+        assert_eq!(frame.deliver(crate::VSYNC, &host), Ok(Delivery::Driven));
         assert_eq!(queries.get(), 2, "one successful automatic re-probe");
     }
     let observed_queries = queries.get();
@@ -1007,7 +963,7 @@ fn registered_query_revision_case(fail_first_query: bool) {
     // Unrelated owner work cannot rediscover or fail the completed revision.
     member.fail.set(true);
     for _ in 0..3 {
-        assert_eq!(frame.deliver(crate::VSYNC, &effects), Ok(Delivery::Driven));
+        assert_eq!(frame.deliver(crate::VSYNC, &host), Ok(Delivery::Driven));
         assert_eq!(
             queries.get(),
             observed_queries,
@@ -1020,7 +976,7 @@ fn registered_query_revision_case(fail_first_query: bool) {
     member.fail.set(false);
     publisher.refresh().expect("request a new query revision");
     assert_eq!(queries.get(), observed_queries);
-    assert_eq!(frame.deliver(crate::VSYNC, &effects), Ok(Delivery::Driven));
+    assert_eq!(frame.deliver(crate::VSYNC, &host), Ok(Delivery::Driven));
     assert_eq!(
         queries.get(),
         observed_queries + 1,
@@ -1031,7 +987,7 @@ fn registered_query_revision_case(fail_first_query: bool) {
 
     publisher.publish(None).expect("cancel explicit timing");
     member.fail.set(true);
-    assert_eq!(frame.deliver(crate::VSYNC, &effects), Ok(Delivery::Driven));
+    assert_eq!(frame.deliver(crate::VSYNC, &host), Ok(Delivery::Driven));
     assert_eq!(
         queries.get(),
         observed_queries + 1,
@@ -1055,57 +1011,12 @@ struct CompletionRefresh {
     due: flui_platform::EventTime,
 }
 
-struct CompletionEffects {
-    frame_effects: Effects,
-    owner: OwnerHost,
-    refresh: RefCell<Option<CompletionRefresh>>,
-    observation: RefCell<Option<CompletionObservation>>,
-}
-
 struct CompletionObservation {
     executing: Result<bool, DispatchError>,
     previous_wake: Result<Option<web_time::Instant>, DispatchError>,
     queries_before: usize,
     queries_after: usize,
     accepted: Result<(), GestureDeadlineError>,
-}
-
-impl OwnerEffects for CompletionEffects {
-    fn runtime_lifecycle(&self, _: UiRuntimeId, _: flui_scheduler::AppLifecycleState) {}
-    fn runtimes_stopped(&self, _: RecoveryState) {}
-    fn retire_host(&self, _: &[PresentationAddress], _: RecoveryState) {}
-    fn commit_install(&self, _: InstallToken, _: RecoveryState) -> Option<InstallInitialization> {
-        panic!("no pending installation");
-    }
-    fn finish_install(&self, _: PresentationAddress, _: InitializationOutcome, _: RecoveryState) {}
-    fn cancel_install(&self, _: InstallToken, _: RecoveryState) {
-        panic!("no pending installation");
-    }
-    fn resize_surface(&self, _: PresentationAddress, _: flui_foundation::geometry::WindowMetrics) {}
-    fn frame(&self, address: PresentationAddress, runtime: &mut UiRuntime) {
-        self.frame_effects.frame(address, runtime);
-    }
-    fn retire_presentation(&self, _: PresentationAddress, _: Option<PresentationAddress>) {}
-    fn after_turn(&self, _: RecoveryState) {
-        let Some(refresh) = self.refresh.take() else {
-            return;
-        };
-        let executing = self.owner.is_executing();
-        let previous_wake = self.owner.next_wake();
-        let queries_before = refresh.member.queries.get();
-        refresh.member.due.set(Some(refresh.due));
-        let accepted = refresh.publisher.refresh();
-        self.observation.replace(Some(CompletionObservation {
-            executing,
-            previous_wake,
-            queries_before,
-            queries_after: refresh.member.queries.get(),
-            accepted,
-        }));
-    }
-    fn request_continuation(&self) -> bool {
-        true
-    }
 }
 
 fn completion_refresh_observes_timing_after_the_runtime_lease_returns() {
@@ -1134,34 +1045,46 @@ fn completion_refresh_observes_timing_after_the_runtime_lease_returns() {
         .publication(owner.prepare_runtime(runtime))
         .expect("publish runtime")
         .commit();
-    let effects = CompletionEffects {
-        frame_effects: Effects {
-            query_calls: Rc::clone(&queries),
-            frames: Cell::new(0),
-            fail_operation: Cell::new(false),
-            probe_runtime: Cell::new(true),
-            runtime_observation: RefCell::new(None),
-        },
-        owner: owner.clone(),
-        refresh: RefCell::new(Some(CompletionRefresh {
+    let effects = Rc::new(Effects {
+        query_calls: Rc::clone(&queries),
+        fail_operation: Cell::new(false),
+        probe_runtime: Cell::new(true),
+        runtime_observation: RefCell::new(None),
+    });
+    let observation = Rc::new(RefCell::new(None));
+    let host = {
+        let refresh = Cell::new(Some(CompletionRefresh {
             member,
             publisher,
             due: crate::event_at(&clock, completed),
-        })),
-        observation: RefCell::new(None),
+        }));
+        let (owner, observation) = (owner.clone(), Rc::clone(&observation));
+        effects.host().after_turn(move |_, _| {
+            let Some(refresh) = refresh.take() else {
+                return;
+            };
+            let executing = owner.is_executing();
+            let previous_wake = owner.next_wake();
+            let queries_before = refresh.member.queries.get();
+            refresh.member.due.set(Some(refresh.due));
+            let accepted = refresh.publisher.refresh();
+            observation.replace(Some(CompletionObservation {
+                executing,
+                previous_wake,
+                queries_before,
+                queries_after: refresh.member.queries.get(),
+                accepted,
+            }));
+        })
     };
     assert_eq!(
         owner
             .frame_dispatcher(address)
             .expect("frame authority")
-            .deliver(crate::VSYNC, &effects),
+            .deliver(crate::VSYNC, &host),
         Ok(Delivery::Driven)
     );
-    let before_completion = effects
-        .frame_effects
-        .runtime_observation
-        .take()
-        .expect("frame wake gate");
+    let before_completion = effects.runtime_observation.take().expect("frame wake gate");
     assert_eq!(
         before_completion.wakes,
         [Some(initial); 3],
@@ -1171,7 +1094,7 @@ fn completion_refresh_observes_timing_after_the_runtime_lease_returns() {
         before_completion.queries_before,
         before_completion.queries_after
     );
-    let completion = effects.observation.take().expect("completion callback");
+    let completion = observation.take().expect("completion callback");
     assert_eq!(completion.executing, Ok(false));
     assert_eq!(completion.previous_wake, Ok(Some(initial)));
     assert_eq!(completion.accepted, Ok(()));
@@ -1515,15 +1438,16 @@ fn hosted_background_services_deadlines_after_its_admitted_transaction() {
     );
     let effects = Rc::new(Effects {
         query_calls: Rc::clone(&queries),
-        frames: Cell::new(0),
         fail_operation: Cell::new(false),
         probe_runtime: Cell::new(false),
         runtime_observation: RefCell::new(None),
     });
+    let host = effects.host();
     let probe = Rc::new(ReportProbe {
         owner: owner.clone(),
         frame: owner.frame_dispatcher(address).expect("frame authority"),
         effects: Rc::clone(&effects),
+        host: host.clone(),
         fail_handler: false,
         observations: RefCell::new(Vec::new()),
         callback_observations: RefCell::new(Vec::new()),
@@ -1534,10 +1458,7 @@ fn hosted_background_services_deadlines_after_its_admitted_transaction() {
         .expect("runtime authority");
     clock.advance(Duration::from_millis(50));
     assert_eq!(
-        background.deliver(
-            flui_runtime::owner::RuntimeOperation::Background,
-            effects.as_ref()
-        ),
+        background.deliver(flui_runtime::owner::RuntimeOperation::Background, &host),
         Ok(Delivery::Driven)
     );
     assert_eq!(
@@ -1576,7 +1497,7 @@ fn hosted_background_services_deadlines_after_its_admitted_transaction() {
         assert_eq!(report.queries_before, report.queries_after);
     }
     assert_eq!(
-        effects.frames.get(),
+        host.frames().len(),
         1,
         "the report's accepted reentry reaches the owner FIFO"
     );
@@ -1598,10 +1519,7 @@ fn hosted_background_services_deadlines_after_its_admitted_transaction() {
     );
     clock.advance(Duration::from_millis(20));
     assert_eq!(
-        background.deliver(
-            flui_runtime::owner::RuntimeOperation::Background,
-            effects.as_ref()
-        ),
+        background.deliver(flui_runtime::owner::RuntimeOperation::Background, &host),
         Ok(Delivery::Driven)
     );
     assert_eq!(
@@ -1611,10 +1529,7 @@ fn hosted_background_services_deadlines_after_its_admitted_transaction() {
     );
     clock.advance(Duration::from_millis(100));
     assert_eq!(
-        background.deliver(
-            flui_runtime::owner::RuntimeOperation::Background,
-            effects.as_ref()
-        ),
+        background.deliver(flui_runtime::owner::RuntimeOperation::Background, &host),
         Ok(Delivery::Driven)
     );
     assert_eq!(
@@ -1769,13 +1684,13 @@ fn presentation_span_failure_case(at_exit: bool) {
     let frame = owner.frame_dispatcher(address).expect("frame authority");
     let effects = Rc::new(Effects {
         query_calls: Rc::clone(&query_calls),
-        frames: Cell::new(0),
         fail_operation: Cell::new(false),
         probe_runtime: Cell::new(false),
         runtime_observation: RefCell::new(None),
     });
+    let host = effects.host();
     let diagnostics = crate::scoped_diagnostics(FailingPresentationSpan { at_exit });
-    let delivered = flui_foundation::panic::catch(|| frame.deliver(crate::VSYNC, effects.as_ref()));
+    let delivered = flui_foundation::panic::catch(|| frame.deliver(crate::VSYNC, &host));
     drop(diagnostics);
     assert_eq!(
         delivered.expect("the span failure is contained"),

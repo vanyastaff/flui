@@ -860,48 +860,15 @@ mod tests {
 
     #[test]
     fn dispatch_input_on_admits_ended_os_drag_for_closing_presentation() {
+        use flui_foundation::DataTransferId;
         use flui_foundation::generation::Generation;
-        use flui_foundation::geometry::{Point, WindowMetrics};
-        use flui_foundation::{DataTransferId, UiRuntimeId};
+        use flui_foundation::geometry::Point;
         use flui_platform::transfer::data::TransferActions;
         use flui_platform::{DragDropEvent, ImeEvent, PlatformInput};
 
-        use super::super::{
-            DispatchError, InitializationOutcome, InstallInitialization, InstallToken,
-            OwnerEffects, OwnerHost, RecoveryState,
-        };
+        use super::super::{DispatchError, OwnerHost};
         use super::InputSurface;
-
-        struct Effects;
-        impl OwnerEffects for Effects {
-            fn runtime_lifecycle(&self, _: UiRuntimeId, _: flui_scheduler::AppLifecycleState) {}
-            fn runtimes_stopped(&self, _: RecoveryState) {}
-            fn retire_host(&self, _: &[PresentationAddress], _: RecoveryState) {}
-            fn commit_install(
-                &self,
-                _: InstallToken,
-                _: RecoveryState,
-            ) -> Option<InstallInitialization> {
-                unreachable!("no install is pending")
-            }
-            fn finish_install(
-                &self,
-                _: PresentationAddress,
-                _: InitializationOutcome,
-                _: RecoveryState,
-            ) {
-            }
-            fn cancel_install(&self, _: InstallToken, _: RecoveryState) {
-                unreachable!("no install is pending")
-            }
-            fn resize_surface(&self, _: PresentationAddress, _: WindowMetrics) {}
-            fn frame(&self, _: PresentationAddress, _: &mut UiRuntime) {}
-            fn retire_presentation(&self, _: PresentationAddress, _: Option<PresentationAddress>) {}
-            fn after_turn(&self, _: RecoveryState) {}
-            fn request_continuation(&self) -> bool {
-                true
-            }
-        }
+        use crate::testing::ScriptedHost;
 
         let owner = OwnerHost::new();
         let mut runtime = UiRuntime::for_test();
@@ -915,7 +882,7 @@ mod tests {
             .expect("publish runtime")
             .commit();
 
-        let effects = Effects;
+        let effects = ScriptedHost::new();
         // Close secondary while inside a callback so its Close work is queued
         // (presentation is in Closing state while the runtime remains live).
         let _callback = owner.begin_callback(&effects).expect("callback begins");

@@ -2,7 +2,7 @@
 //! it lets go (ADR-0236): the demand the runtime decides and the edges it
 //! publishes to the host through the owner's effects.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -14,7 +14,8 @@ use flui_foundation::{ManualClock, MonotonicClock, PresentationAddress};
 use flui_interaction::events::{PointerKind, make_down_event, make_up_event};
 use flui_platform::PlatformInput;
 use flui_runtime::frame_rate_demand::{FRAME_RATE_HOLD, FrameRateDemand};
-use flui_runtime::owner::{OwnerEffects, OwnerHost, PresentationDispatcher, WindowObservation};
+use flui_runtime::owner::{OwnerHost, PresentationDispatcher, WindowObservation};
+use flui_runtime::testing::{HostCall, ScriptedHost};
 
 use crate::HostInputExt as _;
 use flui_runtime::pump::SampledClock;
@@ -34,76 +35,21 @@ impl flui_runtime::sink::FrameSink for Sink {
     }
 }
 
-/// An owner whose frames pump the runtime at the manual clock's instant and
-/// whose host records every demand edge it is told about.
-struct Effects {
-    clock: ManualClock,
-    edges: RefCell<Vec<(PresentationAddress, FrameRateDemand)>>,
-    /// Whether this host asks for demand edges at all.
-    tracks: bool,
-    /// Makes the next delivery of an edge panic, once.
-    panic_next_edge: std::cell::Cell<bool>,
-    /// How many edges the host had been told when the presentation retired.
-    edges_at_retire: std::cell::Cell<Option<usize>>,
-}
-
-impl OwnerEffects for Effects {
-    fn runtime_lifecycle(
-        &self,
-        _: flui_foundation::UiRuntimeId,
-        _: flui_scheduler::AppLifecycleState,
-    ) {
-    }
-    fn runtimes_stopped(&self, _: flui_runtime::owner::RecoveryState) {}
-    fn retire_host(&self, _: &[PresentationAddress], _: flui_runtime::owner::RecoveryState) {}
-    fn commit_install(
-        &self,
-        _: flui_runtime::owner::InstallToken,
-        _: flui_runtime::owner::RecoveryState,
-    ) -> Option<flui_runtime::owner::InstallInitialization> {
-        panic!("no pending install");
-    }
-    fn finish_install(
-        &self,
-        _: PresentationAddress,
-        _: flui_runtime::owner::InitializationOutcome,
-        _: flui_runtime::owner::RecoveryState,
-    ) {
-    }
-    fn cancel_install(
-        &self,
-        _: flui_runtime::owner::InstallToken,
-        _: flui_runtime::owner::RecoveryState,
-    ) {
-        panic!("no pending install");
-    }
-    fn resize_surface(&self, _: PresentationAddress, _: flui_foundation::geometry::WindowMetrics) {}
-    fn frame(&self, _: PresentationAddress, runtime: &mut UiRuntime) {
-        let _ = runtime.pump(&mut SampledClock(self.clock.now()), &mut Sink);
-    }
-    fn retire_presentation(&self, _: PresentationAddress, _: Option<PresentationAddress>) {
-        self.edges_at_retire.set(Some(self.edges.borrow().len()));
-    }
-    fn after_turn(&self, _: flui_runtime::owner::RecoveryState) {}
-    fn tracks_frame_rate_demand(&self) -> bool {
-        self.tracks
-    }
-    fn frame_rate_demand_changed(&self, address: PresentationAddress, demand: FrameRateDemand) {
-        assert!(
-            !self.panic_next_edge.replace(false),
-            "scripted demand hook failure"
-        );
-        self.edges.borrow_mut().push((address, demand));
-    }
-    fn request_continuation(&self) -> bool {
-        true
-    }
+/// Every demand edge `host` was told.
+fn edges(host: &ScriptedHost) -> Vec<(PresentationAddress, FrameRateDemand)> {
+    let calls = host.calls();
+    let edges = calls.iter().filter_map(|call| match call {
+        HostCall::FrameRateDemandChanged(address, demand) => Some((*address, *demand)),
+        _ => None,
+    });
+    edges.collect()
 }
 
 struct Rig {
     owner: OwnerHost,
     address: PresentationAddress,
-    effects: Effects,
+    clock: ManualClock,
+    host: ScriptedHost,
     window: PresentationDispatcher,
     controller: flui_animation::DrivenController,
     _native_window: Rc<dyn flui_platform::PlatformWindow>,
@@ -113,10 +59,11 @@ impl Rig {
     /// A mounted, resumed presentation on a clock the test advances, with one
     /// animation controller registered that has not started.
     fn new() -> Self {
-        Self::with_tracking(true)
+        Self::hosted_by(ScriptedHost::new().tracking_frame_rate_demand())
     }
 
-    fn with_tracking(tracks: bool) -> Self {
+    /// The same, with its frames pumped at the clock by `host`.
+    fn hosted_by(host: ScriptedHost) -> Self {
         let clock = ManualClock::new();
         let window = crate::owner_publication::window();
         // A native host owns the window; the runtime holds it weakly.
@@ -153,13 +100,13 @@ impl Rig {
         let rig = Self {
             owner,
             address,
-            effects: Effects {
-                clock,
-                edges: RefCell::new(Vec::new()),
-                tracks,
-                panic_next_edge: std::cell::Cell::new(false),
-                edges_at_retire: std::cell::Cell::new(None),
+            host: {
+                let clock = clock.clone();
+                host.on_frame(move |_, _, runtime| {
+                    let _ = runtime.pump(&mut SampledClock(clock.now()), &mut Sink);
+                })
             },
+            clock,
             window,
             controller,
             _native_window: native_window,
@@ -170,7 +117,7 @@ impl Rig {
         rig.frame();
         assert_eq!(
             rig.next_wake()
-                .map(|at| at.saturating_duration_since(rig.effects.clock.now())),
+                .map(|at| at.saturating_duration_since(rig.clock.now())),
             None,
             "a quiet presentation has no deadline"
         );
@@ -181,12 +128,12 @@ impl Rig {
         self.owner
             .frame_dispatcher(self.address)
             .expect("frame authority")
-            .deliver(crate::VSYNC, &self.effects)
+            .deliver(crate::VSYNC, &self.host)
             .expect("frame");
     }
 
     fn advance(&self, by: Duration) {
-        self.effects.clock.advance(by);
+        self.clock.advance(by);
     }
 
     fn touch(&self, down: bool) {
@@ -198,20 +145,17 @@ impl Rig {
         }
         .expect("a finite pointer event");
         self.window
-            .input(PlatformInput::Pointer(event), &self.effects)
+            .input(PlatformInput::Pointer(event), &self.host)
             .expect("input");
     }
 
     fn demands(&self) -> Vec<FrameRateDemand> {
-        self.effects
-            .edges
-            .borrow()
-            .iter()
-            .map(|(address, demand)| {
-                assert_eq!(*address, self.address, "the edge names its presentation");
-                *demand
-            })
-            .collect()
+        let edges = edges(&self.host).into_iter();
+        let demands = edges.map(|(address, demand)| {
+            assert_eq!(address, self.address, "the edge names its presentation");
+            demand
+        });
+        demands.collect()
     }
 
     fn next_wake(&self) -> Option<web_time::Instant> {
@@ -224,7 +168,7 @@ impl Rig {
         self.window
             .test_callback(
                 Box::new(move |runtime| *slot.borrow_mut() = Some(runtime.has_pending_work())),
-                &self.effects,
+                &self.host,
             )
             .expect("read the runtime");
         seen.take().expect("read synchronously")
@@ -270,7 +214,7 @@ fn static_screen_releases_the_hint_after_the_hold_via_a_wake_deadline() {
     rig.touch(true);
     rig.advance(Duration::from_millis(40));
     rig.touch(false);
-    let released_at = rig.effects.clock.now();
+    let released_at = rig.clock.now();
     assert_eq!(
         rig.demands(),
         [FrameRateDemand::Active],
@@ -300,7 +244,7 @@ fn static_screen_releases_the_hint_after_the_hold_via_a_wake_deadline() {
 }
 
 fn no_hold_arms_without_the_host_capability() {
-    let rig = Rig::with_tracking(false);
+    let rig = Rig::hosted_by(ScriptedHost::new());
     rig.touch(true);
     rig.touch(false);
     assert_eq!(rig.demands(), [], "a host that did not ask is told nothing");
@@ -319,7 +263,7 @@ fn a_hidden_presentation_releases_at_once_and_is_not_busy() {
     rig.touch(false);
     assert_eq!(rig.demands(), [FrameRateDemand::Active]);
     rig.window
-        .observe(WindowObservation::Visibility(false), &rig.effects)
+        .observe(WindowObservation::Visibility(false), &rig.host)
         .expect("hide");
     assert_eq!(
         rig.demands(),
@@ -335,35 +279,44 @@ fn a_hidden_presentation_releases_at_once_and_is_not_busy() {
 }
 
 fn a_demand_whose_delivery_panicked_is_delivered_by_the_next_work_item() {
-    let rig = Rig::new();
-    rig.effects.panic_next_edge.set(true);
+    let fails = Cell::new(true);
+    let rig = Rig::hosted_by(ScriptedHost::new().on_frame_rate_demand(move |_, _, _| {
+        assert!(!fails.replace(false), "scripted demand hook failure");
+    }));
     let failed = flui_foundation::panic::catch(|| rig.touch(true));
     assert!(failed.is_err(), "the hook's failure propagates");
-    assert_eq!(rig.demands(), [], "the failed delivery recorded nothing");
-    rig.frame();
     assert_eq!(
         rig.demands(),
         [FrameRateDemand::Active],
+        "offered, and failed"
+    );
+    rig.frame();
+    assert_eq!(
+        rig.demands(),
+        [FrameRateDemand::Active; 2],
         "the edge is owed until a delivery succeeds"
     );
     rig.frame();
-    assert_eq!(rig.demands(), [FrameRateDemand::Active], "and only once");
+    assert_eq!(rig.demands(), [FrameRateDemand::Active; 2], "and only then");
 }
 
 fn closing_a_presentation_releases_its_delivered_demand() {
     let rig = Rig::new();
     rig.touch(true);
     assert_eq!(rig.demands(), [FrameRateDemand::Active]);
-    rig.window.close(&rig.effects).expect("close");
+    rig.window.close(&rig.host).expect("close");
     assert_eq!(
         rig.demands(),
         [FrameRateDemand::Active, FrameRateDemand::Idle],
         "the window outlives the presentation and would keep the high rate"
     );
-    assert_eq!(
-        rig.effects.edges_at_retire.get(),
-        Some(2),
-        "the release reaches the host before it unfollows the window"
+    let calls = rig.host.calls();
+    let released = HostCall::FrameRateDemandChanged(rig.address, FrameRateDemand::Idle);
+    let order = [released, HostCall::RetirePresentation(rig.address, None)]
+        .map(|wanted| calls.iter().position(|call| *call == wanted));
+    assert!(
+        order[0].is_some() && order[0] < order[1],
+        "the release reaches the host before it unfollows the window: {calls:?}"
     );
 }
 
@@ -374,7 +327,7 @@ fn a_panicking_work_item_keeps_the_delivered_demand_for_the_next_release() {
     // The work item's failure is contained by the owner (ADR-0258 §1).
     let _ = rig.window.test_callback(
         Box::new(|_| panic!("scripted work item failure")),
-        &rig.effects,
+        &rig.host,
     );
     rig.touch(false);
     rig.advance(FRAME_RATE_HOLD);

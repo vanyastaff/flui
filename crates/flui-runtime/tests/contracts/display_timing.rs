@@ -13,7 +13,7 @@ use flui_foundation::{ManualClock, MonotonicClock as _, PresentationAddress};
 use flui_interaction::pointer::DEFAULT_SAMPLE_PERIOD;
 use flui_platform::{DisplayKey, DisplayRegistry, PlatformWindow, RefreshPeriod, WindowDisplay};
 use flui_runtime::owner::{
-    DisplayUpdate, InputOutcome, OwnerEffects, OwnerHost, PresentationDispatcher, WindowObservation,
+    DisplayUpdate, InputOutcome, OwnerHost, PresentationDispatcher, WindowObservation,
 };
 
 use crate::HostInputExt as _;
@@ -21,6 +21,7 @@ use crate::motion_tracks::{Cadences, Slid};
 use flui_runtime::presentation::PresentationWindow;
 use flui_runtime::pump::SampledClock;
 use flui_runtime::sink::TracksDrawn;
+use flui_runtime::testing::ScriptedHost;
 use flui_runtime::ui_runtime::{DEFAULT_REFRESH_PERIOD, RuntimeHostServices, UiRuntime};
 
 /// An owner whose frames pump the runtime at the instant the test chose.
@@ -30,46 +31,14 @@ struct Effects {
     submitted: RefCell<Cadences>,
 }
 
-impl OwnerEffects for Effects {
-    fn runtime_lifecycle(
-        &self,
-        _: flui_foundation::UiRuntimeId,
-        _: flui_scheduler::AppLifecycleState,
-    ) {
-    }
-    fn runtimes_stopped(&self, _: flui_runtime::owner::RecoveryState) {}
-    fn retire_host(&self, _: &[PresentationAddress], _: flui_runtime::owner::RecoveryState) {}
-    fn commit_install(
-        &self,
-        _: flui_runtime::owner::InstallToken,
-        _: flui_runtime::owner::RecoveryState,
-    ) -> Option<flui_runtime::owner::InstallInitialization> {
-        panic!("no pending install");
-    }
-    fn finish_install(
-        &self,
-        _: PresentationAddress,
-        _: flui_runtime::owner::InitializationOutcome,
-        _: flui_runtime::owner::RecoveryState,
-    ) {
-    }
-    fn cancel_install(
-        &self,
-        _: flui_runtime::owner::InstallToken,
-        _: flui_runtime::owner::RecoveryState,
-    ) {
-        panic!("no pending install");
-    }
-    fn resize_surface(&self, _: PresentationAddress, _: flui_foundation::geometry::WindowMetrics) {}
-    fn frame(&self, _: PresentationAddress, runtime: &mut UiRuntime) {
-        let at = self.frame_at.take().expect("a frame was asked for");
-        let outcome = runtime.pump(&mut SampledClock(at), &mut *self.submitted.borrow_mut());
-        assert!(outcome.presented() || !outcome.presented());
-    }
-    fn retire_presentation(&self, _: PresentationAddress, _: Option<PresentationAddress>) {}
-    fn after_turn(&self, _: flui_runtime::owner::RecoveryState) {}
-    fn request_continuation(&self) -> bool {
-        true
+impl Effects {
+    fn host(self: &Rc<Self>) -> ScriptedHost {
+        let effects = Rc::clone(self);
+        ScriptedHost::new().on_frame(move |_, _, runtime| {
+            let at = effects.frame_at.take().expect("a frame was asked for");
+            let sink = &mut *effects.submitted.borrow_mut();
+            let _ = runtime.pump(&mut SampledClock(at), sink);
+        })
     }
 }
 
@@ -90,7 +59,8 @@ fn runtime_on(window: PresentationWindow) -> UiRuntime {
 struct Rig {
     owner: OwnerHost,
     address: PresentationAddress,
-    effects: Effects,
+    effects: Rc<Effects>,
+    host: ScriptedHost,
     window: PresentationDispatcher,
     displays: DisplayRegistry,
 }
@@ -106,13 +76,15 @@ fn rig_of(runtime: UiRuntime) -> Rig {
         .expect("publish")
         .commit();
     let window = owner.presentation_dispatcher(address).expect("window");
+    let effects = Rc::new(Effects {
+        frame_at: Cell::new(None),
+        submitted: RefCell::new(Cadences(Vec::new(), TracksDrawn::OnCadence)),
+    });
     Rig {
         owner,
         address,
-        effects: Effects {
-            frame_at: Cell::new(None),
-            submitted: RefCell::new(Cadences(Vec::new(), TracksDrawn::OnCadence)),
-        },
+        host: effects.host(),
+        effects,
         window,
         displays: DisplayRegistry::new(),
     }
@@ -143,7 +115,7 @@ impl Rig {
         assert_eq!(
             window.observe(
                 WindowObservation::Display(DisplayUpdate::new(display)),
-                &self.effects,
+                &self.host,
             ),
             Ok(InputOutcome::Handled)
         );
@@ -160,7 +132,7 @@ impl Rig {
         self.window
             .test_callback(
                 Box::new(move |runtime| *slot.borrow_mut() = Some(read(runtime, address))),
-                &self.effects,
+                &self.host,
             )
             .expect("read the runtime");
         out.borrow_mut().take().expect("read synchronously")
@@ -184,7 +156,7 @@ impl Rig {
         self.owner
             .frame_dispatcher(self.address)
             .expect("frame authority")
-            .deliver(request, &self.effects)
+            .deliver(request, &self.host)
             .expect("frame");
     }
 }
@@ -251,7 +223,7 @@ fn a_hidden_window_does_not_set_the_shared_frame_period() {
     rig.deliver_to(&rig.window, Some(rig.display(2, Some(SLOW_US))));
     rig.deliver_to(&hidden, Some(rig.display(1, Some(FAST_US))));
     assert_eq!(
-        hidden.observe(WindowObservation::Visibility(false), &rig.effects),
+        hidden.observe(WindowObservation::Visibility(false), &rig.host),
         Ok(InputOutcome::Handled)
     );
     assert_eq!(

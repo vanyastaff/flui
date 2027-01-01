@@ -3,6 +3,8 @@
 //! Compiled for this crate's own tests and, through the `testing`
 //! feature, for `flui-app`'s, which enables it on its dev edge only.
 //!
+//! - [`ScriptedHost`]: the host of a test that drives an owner, and [`ScriptedInstall`], a window it
+//!   installs.
 //! - [`ScriptedSink`]: a [`FrameSink`] whose submit verdicts a test scripts.
 //! - [`SceneTotals`]: a presentation's retained scene as running totals a test kit
 //!   differences across a frame.
@@ -10,6 +12,9 @@
 //! The sink is not a raster backend: those are minted by a GPU device, and a state-level
 //! UI runtime test wants a value with no device ceremony. The window double is
 //! `flui_platform::testing::MockWindow`.
+
+mod scripted_host;
+pub use scripted_host::{HostCall, ScriptedHost, ScriptedInstall};
 
 use flui_layer::ScenePublication;
 
