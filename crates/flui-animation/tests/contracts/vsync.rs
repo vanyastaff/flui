@@ -164,3 +164,106 @@ fn a_change_of_pace_is_told_below() {
     frame();
     assert!(took().is_empty(), "a listener that left is not told");
 }
+
+#[test]
+fn unmuting_nested_vsync_sees_ancestor_policy_transition_and_requests_frame() {
+    use std::cell::Cell;
+
+    let frame_requests = Rc::new(Cell::new(0usize));
+    let driver = VsyncDriver::new();
+    driver.set_frame_requester(Some({
+        let frame_requests = Rc::clone(&frame_requests);
+        Rc::new(move || frame_requests.set(frame_requests.get() + 1))
+    }));
+    let middle = Vsync::new();
+    let inner = Vsync::new();
+    let _middle_seat = driver.vsync().attach_child(&middle).unwrap();
+    let _inner_seat = middle.attach_child(&inner).unwrap();
+
+    let owner = AnimationController::builder(Duration::from_millis(200)).build_on(Some(&inner));
+    let controller = owner.controller();
+    controller
+        .repeat(flui_animation::RepeatMode::Restart)
+        .unwrap();
+
+    let mut clock = MotionClock::new();
+    clock.set_system_motion(flui_platform::MotionPreference::Reduce);
+    driver.tick_all(&clock.frame(Duration::from_millis(16)));
+    assert!(
+        !driver.vsync().has_running(),
+        "repeat parks under MotionPolicy::Reduce"
+    );
+
+    // Mute both `middle` and `inner` before the `Full` tick so `middle` skips
+    // descending into `inner`, leaving `inner`'s own `last_tick` at `Reduce`
+    // while `driver` and `middle` record `Full`.
+    middle.set_muted(true);
+    inner.set_muted(true);
+    clock.set_system_motion(flui_platform::MotionPreference::NoPreference);
+    driver.tick_all(&clock.frame(Duration::from_millis(32)));
+
+    frame_requests.set(0);
+    middle.set_muted(false);
+    assert_eq!(
+        frame_requests.get(),
+        0,
+        "unmuting middle while inner is still muted must not request a frame"
+    );
+
+    inner.set_muted(false);
+    assert!(
+        frame_requests.get() > 0,
+        "unmuting nested vsync must inherit ancestor Full policy and request a frame for parked repeat"
+    );
+}
+
+#[test]
+fn attaching_child_to_nested_vsync_inherits_ancestor_policy_and_requests_frame() {
+    use std::cell::Cell;
+
+    let frame_requests = Rc::new(Cell::new(0usize));
+    let driver = VsyncDriver::new();
+    driver.set_frame_requester(Some({
+        let frame_requests = Rc::clone(&frame_requests);
+        Rc::new(move || frame_requests.set(frame_requests.get() + 1))
+    }));
+    let middle = Vsync::new();
+    let inner = Vsync::new();
+    let _middle_seat = driver.vsync().attach_child(&middle).unwrap();
+    let _inner_seat = middle.attach_child(&inner).unwrap();
+
+    // Seed all three registries with `Reduce`.
+    let mut clock = MotionClock::new();
+    clock.set_system_motion(flui_platform::MotionPreference::Reduce);
+    driver.tick_all(&clock.frame(Duration::from_millis(16)));
+
+    // Park a repeating controller on a separate `leaf` registry under `Reduce`.
+    let leaf_driver = VsyncDriver::new();
+    let leaf = Vsync::new();
+    let leaf_seat = leaf_driver.vsync().attach_child(&leaf).unwrap();
+    let owner = AnimationController::builder(Duration::from_millis(200)).build_on(Some(&leaf));
+    owner
+        .controller()
+        .repeat(flui_animation::RepeatMode::Restart)
+        .unwrap();
+    leaf_driver.tick_all(&clock.frame(Duration::from_millis(24)));
+    assert!(
+        !leaf_driver.vsync().has_running(),
+        "leaf repeat parks under Reduce"
+    );
+    leaf_driver.vsync().detach_child(&leaf_seat);
+
+    // Mute `middle` and tick `driver` with `Full`: `driver` and `middle` record
+    // `Full`, while `inner.last_tick` stays at `Reduce`.
+    middle.set_muted(true);
+    clock.set_system_motion(flui_platform::MotionPreference::NoPreference);
+    driver.tick_all(&clock.frame(Duration::from_millis(32)));
+    middle.set_muted(false);
+
+    frame_requests.set(0);
+    let _attached = inner.attach_child(&leaf).unwrap();
+    assert!(
+        frame_requests.get() > 0,
+        "attaching leaf with parked repeat to nested vsync must inherit ancestor Full policy"
+    );
+}
