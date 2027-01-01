@@ -191,7 +191,7 @@ impl TaggedSealedCount {
 // flui_foundation::id
 pub trait Marker: 'static + Debug {}                 // as today, for every id
 pub trait GenDomain: Marker { type Key: KeyForm; }   // the marker of a generational domain
-pub trait KeyForm: form::Closed { const SLOT_BITS: u32; }    // `form` is private
+pub trait KeyForm: form::Sealed { const SLOT_BITS: u32; }    // `form` is private
 pub enum PlainKey {}                                 // 32 slot bits, a `Generation` above them
 pub enum SealedKey {}                                // 26 slot bits, a count and a seal above
 pub struct GenId<T: GenDomain>(/* NonZeroU64 */);
