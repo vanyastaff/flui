@@ -263,6 +263,8 @@ pub mod os;
 mod owner;
 #[cfg(target_arch = "wasm32")]
 pub mod page_export;
+#[cfg(target_arch = "wasm32")]
+pub mod page_start;
 mod platform;
 mod preferences;
 #[cfg(any(windows, unix))]

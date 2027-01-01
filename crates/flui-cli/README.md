@@ -1536,7 +1536,7 @@ display_name = "My App"    # optional: the name the application is shown by
 version = "0.1.0"
 build = 12                 # optional: the store build number (versionCode, CFBundleVersion)
 id = "com.example.my_app"
-icon = "assets/icon.png"   # optional: a 1024x1024 opaque PNG; iOS and Linux packages carry it
+icon = "assets/icon.png"   # optional: a 1024x1024 opaque PNG; iOS, Android, web and Linux builds carry it
 languages = ["en-US", "ar"] # optional: the languages it speaks, the one to fall back to first
 orientation = "portrait"   # optional: or "landscape"; a phone's way up, an iPad turns all the same
 
@@ -1572,8 +1572,10 @@ timestamp_url = "http://timestamp.digicert.com"
 it is the Android package as written, the Apple bundle identifier with `_` as
 `-` (`com.example.my-app`), and it names the application's data directory.
 `flui create` writes it into the project's `.cargo/config.toml` as
-`[env] FLUI_APP_ID`, so every cargo invocation builds the application with it,
-and `flui build` and `flui run` rewrite that key and the one of the languages
+`[env] FLUI_APP_ID`, so every cargo invocation builds the application with it, and
+beside it the name as `FLUI_APP_NAME`, which titles a window the application gives
+no title (on the Web, the tab),
+and `flui build` and `flui run` rewrite those keys and the one of the languages
 (below) to what `flui.toml` says, leaving the rest of the file alone: as they
 start, and while `flui run` runs with each build of the whole application (`R`
 on a desktop, any build on Android; in a browser, start the run again). A
@@ -1613,15 +1615,28 @@ segments, starting and ending with `/`), asks for `viewport-fit=cover` so the
 app reads the safe area and for `<meta name="text-scale" content="scale">` so its
 text follows the system's text size (a page of your own needs both tags for the
 same), and states `[web] description` and
-`[web] theme_color`. The project's web manifest and icons (`manifest.json`
-and `icons` in its web platform directory) are copied as they are; a manifest
-from `flui.toml` is written when the project has none.
+`[web] theme_color`. The build makes the icons of the tab, of an iPhone's home
+screen and of an installed page from `[app] icon`, and the manifest from
+`flui.toml`. A `manifest.json` and an `icons` directory the project keeps in its
+web platform directory are used instead, a manifest that names no icons given
+the ones made.
+
+The page is light or dark as the device is until the first frame, shows that it
+loads after half a second, and says so when the application cannot start: a file
+that did not arrive, a browser with neither WebGPU nor WebGL 2, an application that
+ended before it drew. Its own
+scripts hear the same on `window`: `flui-first-frame`, and `flui-start-failed`,
+whose `event.detail.reason` is `load`, `browser` or `crash` and which
+`event.preventDefault()` takes over. A template with content of its own shows that
+while it loads, in place of the indicator, and takes it away at
+`flui-first-frame`.
 
 A project that kept the page earlier versions scaffolded must choose: the
 build stops while that `index.html` exists, until it is deleted or named as
 the page template with `page` under `[web]`. A template holds
 `{{flui_module}}` where the app starts (outside a comment: the build checks
 only that it is there) and may hold `{{flui_base}}`, `{{flui_manifest}}`,
+`{{flui_icons}}`,
 `{{flui_stylesheet}}`, `{{flui_title}}`, `{{flui_description}}` and
 `{{flui_theme_color}}`, the last three escaped for HTML text and for
 attribute values in quotes only: put them nowhere else (not in a script, a

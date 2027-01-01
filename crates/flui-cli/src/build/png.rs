@@ -150,12 +150,17 @@ pub(crate) fn opaque_pixels(bytes: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 /// The PNG of `side` pixels square whose `pixels` are three bytes each, row by
-/// row.
-pub(crate) fn of_opaque_pixels(side: u32, pixels: &[u8]) -> Vec<u8> {
+/// row, with `comment` in its text.
+pub(crate) fn of_opaque_pixels(side: u32, pixels: &[u8], comment: Option<&str>) -> Vec<u8> {
     let mut bytes = Vec::new();
     let mut encoder = png::Encoder::new(&mut bytes, side, side);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
+    if let Some(comment) = comment {
+        encoder
+            .add_text_chunk("Comment".to_owned(), comment.to_owned())
+            .expect("BUG: a picture not written yet takes a text");
+    }
     encoder
         .write_header()
         .and_then(|mut writer| writer.write_image_data(pixels))

@@ -9,8 +9,8 @@ expression: "render(&FACTS, &framework_declarations(&[\"http\"]))"
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
-    <!-- The resources are the theme and the list of languages, where flui.toml names
-         them: the platform's default launcher icon applies.
+    <!-- The resources are the theme, and the icon and the list of languages where
+         flui.toml names them; without an icon the platform's default one applies.
          `hasCode`: the APK carries FLUI's Java classes, the dex of the crates
          the app links, which the Activity below is one of (ADR-0255).
          `theme`: the system's own, light or dark as the device is, for what the
@@ -25,6 +25,7 @@ expression: "render(&FACTS, &framework_declarations(&[\"http\"]))"
          finishes the Activity). -->
     <application
         android:label="R&amp;D &lt;Notes&gt;"
+        android:icon="@mipmap/flui_icon"
         android:localeConfig="@xml/flui_locales"
         android:theme="@style/FluiTheme"
         android:hasCode="true"

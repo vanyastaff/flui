@@ -978,7 +978,10 @@ it back with Apple's own tools (`an_ios_release_is_archived_with_what_app_store_
 
 The icon is one file for the application, not one per platform: it is checked once
 (`build/app_icon.rs`) for the strictest reader, the App Store, which wants 1024 pixels and no alpha
-channel, and every smaller size scales down from it: a Linux package has three
+channel, and every smaller size scales down from it: the web page has four (a tab, an iPhone, and the
+two of an installed page), an Android package five, one for each density, in an adaptive icon whose
+layers stay around the picture in the colour of its edge (`build/android_icon.rs`), and a Linux
+package three
 (`the_entry_names_the_icon_the_theme_keeps`), averaged in linear light
 (`a_smaller_icon_keeps_the_light_of_the_whole_one`).
 
@@ -1168,10 +1171,20 @@ segments, no escape: it cannot name another site), states `[web] description`
 and `[web] theme_color` escaped for their context, and asks for
 `viewport-fit=cover`, which the host's safe area needs, and for
 `<meta name="text-scale" content="scale">`, which gives the host the system's text
-scale and turns off the page zoom Chromium on Windows applies in its place. The manifest a build
-writes for a project that keeps none and the one `flui platform add web`
-scaffolds come from one renderer (`web_page::manifest`), which writes JSON
-through `serde_json`.
+scale and turns off the page zoom Chromium on Windows applies in its place. The manifest is
+written from `flui.toml` through `serde_json` (`web_page::manifest`) for a project that keeps none;
+one it keeps is given the icons of `[app] icon` where it names no icons
+(`a_kept_manifest_gets_only_the_icons_it_lacks`).
+
+The page asks for the module and its code as it is read (`modulepreload`, `preload`) rather than one
+after the other once each has arrived, which at a round trip of 150 ms starts the download of the
+code 550 ms earlier. `flui.js` (`templates/web/flui.js`) shows the page loading until the event
+`flui-first-frame` and says why it cannot start at `flui-start-failed`. It fetches the code itself, so
+a file that did not arrive is told from code the browser cannot run, and raises the second event for
+either and for a trap before the first frame; the runtime raises both for what only it
+knows (`flui_native::page_start`). Events rather than calls, so a page of the application's own hears
+them and may answer the second with `preventDefault()`
+(`a_page_loads_until_its_first_frame_and_says_why_it_cannot_start`).
 
 The page's code is one bundle, `pkg/<hash>/` (`build::web_bundle`):
 `wasm-bindgen` writes `app.js`, `app_bg.wasm` and its snippets into

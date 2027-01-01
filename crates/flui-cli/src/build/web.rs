@@ -13,6 +13,7 @@
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
+use crate::build::app_icon::AppIcon;
 use crate::build::error::{BuildError, BuildResult};
 use crate::build::platform::{BuildArtifacts, BuilderContext, FinalArtifacts};
 use crate::build::toolchain::{cargo, process};
@@ -70,13 +71,14 @@ impl WebBuilder {
                 "explicit static-library delivery is supported only on iOS",
             ));
         }
-        // A page the project still keeps from before the page was generated
-        // stops the build before anything compiles.
+        // An icon no package can take, a manifest no browser reads, and a page the project still keeps from
+        // before the page was generated, stop the build before anything
+        // compiles.
         let page = web_platform_page(ctx)?;
-        page_source(
-            page.project.as_deref().unwrap_or(&self.workspace_root),
-            page,
-        )?;
+        let project = page.project.as_deref().unwrap_or(&self.workspace_root);
+        page_source(project, page)?;
+        icon_of(project, page)?;
+        manifest_of(&project.join("platforms").join("web"), "", page)?;
         let dir = &ctx.workspace_root;
         let target = cargo::select_target(dir, &ctx.target).await?;
         let mut args = vec!["build".to_string(), "--target".into(), WASM_TARGET.into()];
@@ -100,8 +102,9 @@ impl WebBuilder {
     /// `wasm-bindgen`, its bootstrap module and its stylesheet sealed into
     /// `<output>/pkg/<hash>/`; beside `pkg` the page (generated, or
     /// the project's template, [`page_source`]), which names the bundle;
-    /// the project's `platforms/web/manifest.json` and icons
-    /// copied, or a manifest made from `flui.toml` where the project keeps
+    /// the icons made of `[app] icon` and those the project keeps, and its
+    /// `platforms/web/manifest.json`, given the icons where it names none
+    /// (`web_page::manifest_with_icons`), or a manifest made from `flui.toml` where the project keeps
     /// none. The output directory is the deliverable.
     pub(crate) async fn build_platform(
         &self,
@@ -124,8 +127,11 @@ impl WebBuilder {
                 .arg(wasm),
         )
         .await?;
-        std::fs::write(staging.join(web_page::BOOTSTRAP), web_page::bootstrap())?;
-        std::fs::write(staging.join(web_page::STYLESHEET), web_page::stylesheet())?;
+        std::fs::write(
+            staging.join(web_page::BOOTSTRAP),
+            web_page::BOOTSTRAP_SCRIPT,
+        )?;
+        std::fs::write(staging.join(web_page::STYLESHEET), web_page::STYLES)?;
 
         let page = web_platform_page(ctx)?;
         // The application's name: `flui.toml`'s, else the package compiled.
@@ -142,6 +148,9 @@ impl WebBuilder {
         // The project's own files are where its `flui.toml` is.
         let project = page.project.as_deref().unwrap_or(&self.workspace_root);
         let source = page_source(project, page)?;
+        let icon = icon_of(project, page)?;
+        let web_dir = project.join("platforms").join("web");
+        let manifest = manifest_of(&web_dir, &name, page)?;
         // Sealed once every file of the bundle is written, and before the
         // page that names it.
         let bundle = web_bundle::seal(dist, &staging)?;
@@ -156,27 +165,8 @@ impl WebBuilder {
         let index = dist.join("index.html");
         std::fs::write(&index, html)?;
 
-        let web_dir = project.join("platforms").join("web");
-        let manifest = web_dir.join(web_page::MANIFEST);
-        if manifest.is_file() {
-            std::fs::copy(&manifest, dist.join(web_page::MANIFEST))?;
-        } else {
-            std::fs::write(
-                dist.join(web_page::MANIFEST),
-                web_page::manifest(&name, page),
-            )?;
-        }
-        let icons = web_dir.join("icons");
-        if icons.is_dir() {
-            let dist_icons = dist.join("icons");
-            std::fs::create_dir_all(&dist_icons)?;
-            for entry in std::fs::read_dir(&icons)? {
-                let entry = entry?;
-                if entry.file_type()?.is_file() {
-                    std::fs::copy(entry.path(), dist_icons.join(entry.file_name()))?;
-                }
-            }
-        }
+        std::fs::write(dist.join(web_page::MANIFEST), manifest)?;
+        write_icons(dist, &web_dir, icon.as_ref())?;
         // Beside the page, where the page-relative URL reaches them (ADR-0384 §3).
         crate::build::assets::stage(&assets, dist)?;
         // The earlier bundle goes only now, when everything the new page
@@ -205,6 +195,59 @@ fn web_platform_page(ctx: &BuilderContext) -> BuildResult<&web_page::WebPage> {
             reason: "expected the web platform".to_string(),
         }),
     }
+}
+
+/// The application's icon, where `page` names one.
+///
+/// # Errors
+/// As [`AppIcon::read`].
+fn icon_of(project: &Path, page: &web_page::WebPage) -> BuildResult<Option<AppIcon>> {
+    page.icon
+        .as_deref()
+        .map(|named| AppIcon::read(project, named))
+        .transpose()
+}
+
+/// The manifest of the page: the one the project keeps in `web_dir`, with the icons made from `[app] icon`
+/// beside its own, or the one of `page`.
+fn manifest_of(web_dir: &Path, name: &str, page: &web_page::WebPage) -> BuildResult<String> {
+    let path = web_dir.join(web_page::MANIFEST);
+    let kept = match std::fs::read_to_string(&path) {
+        Ok(kept) => kept,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(web_page::manifest(name, page));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if page.icon.is_none() {
+        return Ok(kept);
+    }
+    // A browser reads past the mark an editor may leave.
+    web_page::manifest_with_icons(kept.trim_start_matches('\u{feff}'))
+        .map_err(|error| BuildError::invalid_config(path.display().to_string(), error.to_string()))
+}
+
+/// Writes the icons the page names into `dist`: those made from `icon`, and over them those the project
+/// keeps in `web_dir`.
+fn write_icons(dist: &Path, web_dir: &Path, icon: Option<&AppIcon>) -> BuildResult<()> {
+    let into = dist.join(web_page::ICONS_DIR);
+    if let Some(icon) = icon {
+        std::fs::create_dir_all(&into)?;
+        for side in web_page::icon_sides() {
+            std::fs::write(dist.join(web_page::icon_file(side)), icon.scaled(side))?;
+        }
+    }
+    let own = web_dir.join(web_page::ICONS_DIR);
+    if own.is_dir() {
+        std::fs::create_dir_all(&into)?;
+        for entry in std::fs::read_dir(&own)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file() {
+                std::fs::copy(entry.path(), into.join(entry.file_name()))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The page that scaffolds wrote before the build generated it, which a
@@ -245,12 +288,13 @@ fn page_source(project: &Path, page: &web_page::WebPage) -> BuildResult<PageSour
             format!(
                 "`flui build` generates the page on every build now. Delete {OLD_PAGE}, or keep \
                  it as the page template with `page = \"{OLD_PAGE}\"` under `[web]` in \
-                 flui.toml; a template holds `{}` where the app starts, and may hold `{}`, `{}` \
-                 and `{}`",
+                 flui.toml; a template holds `{}` where the app starts, and may hold `{}`, `{}`, \
+                 `{}` and `{}`",
                 web_page::Placeholder::Module.token(),
                 web_page::Placeholder::Base.token(),
                 web_page::Placeholder::Manifest.token(),
                 web_page::Placeholder::Stylesheet.token(),
+                web_page::Placeholder::Icons.token(),
             ),
         ));
     }
@@ -301,6 +345,57 @@ fn check_wasm_bindgen(wanted: Option<&str>, installed: Option<&str>) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every icon the page and the manifest name is written at its size, and one the project keeps under
+    /// the same name stays the project's.
+    #[test]
+    fn the_icons_named_are_written_and_the_projects_own_win() {
+        let (dist, web) = (
+            tempfile::tempdir().expect("dist"),
+            tempfile::tempdir().expect("web"),
+        );
+        std::fs::create_dir(web.path().join(web_page::ICONS_DIR)).expect("a directory");
+        let own = web_page::icon_file(web_page::icon_sides().next().expect("a side"));
+        std::fs::write(web.path().join(&own), "mine").expect("an icon");
+
+        write_icons(
+            dist.path(),
+            web.path(),
+            Some(&crate::build::app_icon::sample()),
+        )
+        .expect("written");
+        for side in web_page::icon_sides() {
+            let file = web_page::icon_file(side);
+            let bytes = std::fs::read(dist.path().join(&file)).expect("an icon");
+            if file == own {
+                assert_eq!(bytes, b"mine");
+            } else {
+                let icon = image::load_from_memory(&bytes).expect("a PNG");
+                assert!(file.contains(&format!("-{}.", icon.width())), "{file}");
+            }
+        }
+    }
+
+    /// A project's manifest is taken as it is, and given the icons where there is an `[app] icon`, with a
+    /// byte order mark or without.
+    #[test]
+    fn a_kept_manifest_gains_the_icons_alone() {
+        let web = tempfile::tempdir().expect("web");
+        let mut page = web_page::WebPage::default();
+        let manifest =
+            |page: &web_page::WebPage| manifest_of(web.path(), "Shop", page).expect("a manifest");
+        assert!(manifest(&page).contains("\"name\": \"Shop\""));
+
+        let kept = "\u{feff}{\"name\": \"Mine\"}";
+        std::fs::write(web.path().join(web_page::MANIFEST), kept).expect("a manifest");
+        assert_eq!(manifest(&page), kept);
+        page.icon = Some("icon.png".into());
+        let given = manifest(&page);
+        assert!(
+            given.contains("Mine") && given.contains("icons/app-512.png"),
+            "{given}"
+        );
+    }
 
     /// A project keeps no page, keeps the old scaffolded one, or names its
     /// page as its template: generated, refused with the two ways on, or the

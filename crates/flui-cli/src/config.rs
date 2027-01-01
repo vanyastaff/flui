@@ -216,6 +216,7 @@ pub(crate) fn web_page(project: Option<&Project>) -> WebPage {
         description: config.web.description.clone(),
         theme_color: config.web.theme_color.clone(),
         base_href: config.web.base_href.clone(),
+        icon: config.app.icon.clone(),
         template: config.web.page.clone(),
         project: Some(dir.clone()),
     })
@@ -554,8 +555,8 @@ pub(crate) struct AppConfig {
     /// which every platform name is derived ([`AppId`]).
     pub(crate) id: AppId,
     /// The application's icon, a PNG relative to `flui.toml`
-    /// ([`AppIcon`](crate::build::app_icon::AppIcon)): an iOS bundle and a Linux
-    /// desktop show it, no other package yet.
+    /// ([`AppIcon`](crate::build::app_icon::AppIcon)): every package but a
+    /// macOS bundle and an MSIX package shows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) icon: Option<std::path::PathBuf>,
     /// The languages the application speaks, its fallback first: every package
@@ -594,6 +595,11 @@ pub(crate) struct BuildConfig {
 /// application's data directory and its Apple log subsystem).
 pub(crate) const APP_ID_ENV: &str = "FLUI_APP_ID";
 
+/// The environment variable the name the application is shown by
+/// ([`AppConfig::shown_name`]) reaches `flui-app` through when it compiles: the
+/// title of a window that is given none, which on the Web is the tab's.
+pub(crate) const APP_NAME_ENV: &str = "FLUI_APP_NAME";
+
 /// The environment variable the application's languages reach `flui-runtime`
 /// through when it compiles: `[app] languages`, joined with commas.
 pub(crate) const LANGUAGES_ENV: &str = "FLUI_APP_LANGUAGES";
@@ -606,7 +612,7 @@ pub(crate) const CARGO_CONFIG: &str = ".cargo/config.toml";
 const LEGACY_CARGO_CONFIG: &str = ".cargo/config";
 
 /// `existing` (a `.cargo/config.toml`, or `None` when there is none) with
-/// `[env]` naming the application's `id` and its `languages`, and no languages
+/// `[env]` stating the application's `id`, its `name` and its `languages`, and no languages
 /// where it declares none; `None` when it already says so.
 ///
 /// Only those keys change: every other table, key, comment and its layout is
@@ -620,6 +626,7 @@ const LEGACY_CARGO_CONFIG: &str = ".cargo/config";
 pub(crate) fn cargo_config_with_app(
     existing: Option<&str>,
     id: &AppId,
+    name: &str,
     languages: Option<&Languages>,
 ) -> CliResult<Option<String>> {
     let invalid = |reason: String| CliError::InvalidConfig {
@@ -637,8 +644,9 @@ pub(crate) fn cargo_config_with_app(
         .ok_or_else(|| invalid("`env` is not a table".into()))?;
     let languages = languages.map(Languages::joined);
     let named = set_env(env, APP_ID_ENV, Some(id.as_str()));
+    let titled = set_env(env, APP_NAME_ENV, Some(name));
     let spoken = set_env(env, LANGUAGES_ENV, languages.as_deref());
-    Ok((named || spoken).then(|| document.to_string()))
+    Ok((named || titled || spoken).then(|| document.to_string()))
 }
 
 /// Set `key` of cargo's `[env]` to `value`, or remove it for `None`; whether
@@ -670,7 +678,7 @@ fn set_env(env: &mut dyn toml_edit::TableLike, key: &str, value: Option<&str>) -
 }
 
 /// Keep the project's cargo configuration naming `config`'s application
-/// identifier and languages, so that every cargo invocation in the project, an
+/// identifier, name and languages, so that every cargo invocation in the project, an
 /// editor's included, builds the application with them; written only when one
 /// changed. The file is the one cargo reads: `.cargo/config` when it exists,
 /// since cargo then ignores `.cargo/config.toml`, otherwise
@@ -699,6 +707,7 @@ pub(crate) fn sync_app_env(root: &Path, config: &FluiConfig) -> CliResult<()> {
     let Some(updated) = cargo_config_with_app(
         existing.as_deref(),
         &config.app.id,
+        config.app.shown_name(),
         config.app.languages.as_ref(),
     )?
     else {
@@ -859,58 +868,83 @@ mod tests {
             (
                 "no file",
                 None,
-                Some("[env]\nFLUI_APP_ID = \"com.example.my_app\"\n"),
+                Some("[env]\nFLUI_APP_ID = \"com.example.my_app\"\nFLUI_APP_NAME = \"my-app\"\n"),
             ),
             (
                 "another table only",
                 Some("[term]\nverbose = true\n"),
-                Some("[term]\nverbose = true\n\n[env]\nFLUI_APP_ID = \"com.example.my_app\"\n"),
+                Some(
+                    "[term]\nverbose = true\n\n[env]\nFLUI_APP_ID = \"com.example.my_app\"\nFLUI_APP_NAME = \"my-app\"\n",
+                ),
             ),
             (
                 "a stale value beside another key",
                 Some("[env]\nOTHER = \"1\" # mine\nFLUI_APP_ID = \"com.old.app\"\n"),
-                Some("[env]\nOTHER = \"1\" # mine\nFLUI_APP_ID = \"com.example.my_app\"\n"),
+                Some(
+                    "[env]\nOTHER = \"1\" # mine\nFLUI_APP_ID = \"com.example.my_app\"\nFLUI_APP_NAME = \"my-app\"\n",
+                ),
             ),
             (
                 "a stale value in the inline-table form",
                 Some("[env]\nFLUI_APP_ID = { value = \"com.old.app\", force = true }\n"),
-                Some("[env]\nFLUI_APP_ID = { value = \"com.example.my_app\", force = true }\n"),
+                Some(
+                    "[env]\nFLUI_APP_ID = { value = \"com.example.my_app\", force = true }\nFLUI_APP_NAME = \"my-app\"\n",
+                ),
             ),
             (
                 "already in line",
-                Some("[env]\nFLUI_APP_ID = \"com.example.my_app\"\n"),
+                Some("[env]\nFLUI_APP_ID = \"com.example.my_app\"\nFLUI_APP_NAME = \"my-app\"\n"),
                 None,
             ),
             (
                 "already in line, inline-table form",
-                Some("[env]\nFLUI_APP_ID = { value = \"com.example.my_app\" }\n"),
+                Some(
+                    "[env]\nFLUI_APP_ID = { value = \"com.example.my_app\" }\nFLUI_APP_NAME = { value = \"my-app\" }\n",
+                ),
                 None,
             ),
         ];
         for (case, existing, expected) in cases {
             let updated =
-                cargo_config_with_app(existing, &app.id, app.languages.as_ref()).expect(case);
+                cargo_config_with_app(existing, &app.id, app.shown_name(), app.languages.as_ref())
+                    .expect(case);
             assert_eq!(updated.as_deref(), expected, "{case}");
         }
 
         // The languages stand beside the identifier while the project
         // declares them.
-        let named = "[env]\nFLUI_APP_ID = \"com.example.my_app\"\n";
+        let named = "[env]\nFLUI_APP_ID = \"com.example.my_app\"\nFLUI_APP_NAME = \"my-app\"\n";
         let spoken = format!("{named}FLUI_APP_LANGUAGES = \"en-US,ar\"\n");
         assert_eq!(
-            cargo_config_with_app(Some(&spoken), &app.id, app.languages.as_ref())
-                .expect("none declared"),
+            cargo_config_with_app(
+                Some(&spoken),
+                &app.id,
+                app.shown_name(),
+                app.languages.as_ref()
+            )
+            .expect("none declared"),
             Some(named.to_owned())
         );
         app.languages =
             Some(Languages::try_from(vec!["en-US".to_owned(), "ar".to_owned()]).expect("two"));
         assert_eq!(
-            cargo_config_with_app(Some(named), &app.id, app.languages.as_ref())
-                .expect("two declared"),
+            cargo_config_with_app(
+                Some(named),
+                &app.id,
+                app.shown_name(),
+                app.languages.as_ref()
+            )
+            .expect("two declared"),
             Some(spoken.clone())
         );
         assert_eq!(
-            cargo_config_with_app(Some(&spoken), &app.id, app.languages.as_ref()).expect("in line"),
+            cargo_config_with_app(
+                Some(&spoken),
+                &app.id,
+                app.shown_name(),
+                app.languages.as_ref()
+            )
+            .expect("in line"),
             None
         );
     }
@@ -943,7 +977,7 @@ mod tests {
     #[test]
     fn a_cargo_config_flui_cannot_edit_is_refused() {
         for existing in ["env = \"x\"\n", "[env\n"] {
-            let refused = cargo_config_with_app(Some(existing), &sample().app.id, None);
+            let refused = cargo_config_with_app(Some(existing), &sample().app.id, "my-app", None);
             assert!(
                 matches!(refused, Err(CliError::InvalidConfig { .. })),
                 "{existing:?}: {refused:?}"
