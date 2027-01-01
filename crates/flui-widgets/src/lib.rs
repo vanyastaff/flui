@@ -132,6 +132,7 @@ mod router;
 mod scene3d_view;
 mod scroll;
 mod semantics;
+mod signal_builder;
 mod stack;
 mod surface_point;
 mod swipe;
@@ -383,6 +384,7 @@ pub use scroll::{
 pub use semantics::{
     BlockSemantics, ExcludeSemantics, IndexedSemantics, MergeSemantics, Semantics, SliverSemantics,
 };
+pub use signal_builder::SignalBuilder;
 pub use stack::{DirectionalPositioned, IndexedStack, Positioned, Stack};
 pub use swipe::{
     DismissDirection, DismissSide, DismissSideCallback, DismissThreshold, DismissThresholdError,
@@ -466,17 +468,17 @@ pub mod prelude {
         Scene3dView, ScrollController, ScrollListener, ScrollView, Scrollable, Scrollbar,
         SelectAllTextIntent, SelectionArea, SelectionContainer, SelectionController,
         SelectionHandles, SelectionStyle, Semantics, Shortcuts, ShrinkWrappingViewport,
-        SingleActivator, SingleChildScrollView, SizedBox, SizedOverflowBox, Slider, SliderState,
-        SliverChildBuilderDelegate, SliverClipRRect, SliverClipRect, SliverFadeTransition,
-        SliverFillRemaining, SliverFillRemainingAndOverscroll, SliverFillRemainingWithScrollable,
-        SliverFillViewport, SliverFixedExtentList, SliverGrid, SliverIgnorePointer, SliverList,
-        SliverOffstage, SliverOpacity, SliverPadding, SliverTable, SliverToBoxAdapter,
-        SliverVisibility, Space3d, Spacer, Stack, StreamBuilder, SubmitCallback, Table, TableCell,
-        TableRow, Text, TextAnchor, TextAnchorObserver, TextCut, TextEditingController,
-        TextFollower, TickerMode, Transform, Transform3d, UnconstrainedBox, ValueListenableBuilder,
-        Viewport, Visibility, VisibilityGate, VisibilityObserver, WebPage, WebView, WidgetState,
-        WidgetStateConstraint, WidgetStateProperty, WidgetStates, WidgetStatesController,
-        WidgetsApp, WidgetsMessages, Wrap,
+        SignalBuilder, SingleActivator, SingleChildScrollView, SizedBox, SizedOverflowBox, Slider,
+        SliderState, SliverChildBuilderDelegate, SliverClipRRect, SliverClipRect,
+        SliverFadeTransition, SliverFillRemaining, SliverFillRemainingAndOverscroll,
+        SliverFillRemainingWithScrollable, SliverFillViewport, SliverFixedExtentList, SliverGrid,
+        SliverIgnorePointer, SliverList, SliverOffstage, SliverOpacity, SliverPadding, SliverTable,
+        SliverToBoxAdapter, SliverVisibility, Space3d, Spacer, Stack, StreamBuilder,
+        SubmitCallback, Table, TableCell, TableRow, Text, TextAnchor, TextAnchorObserver, TextCut,
+        TextEditingController, TextFollower, TickerMode, Transform, Transform3d, UnconstrainedBox,
+        ValueListenableBuilder, Viewport, Visibility, VisibilityGate, VisibilityObserver, WebPage,
+        WebView, WidgetState, WidgetStateConstraint, WidgetStateProperty, WidgetStates,
+        WidgetStatesController, WidgetsApp, WidgetsMessages, Wrap,
     };
 
     // The implicit widgets' duration/curve/spring builders.

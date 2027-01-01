@@ -12,6 +12,7 @@ mod catalog_disclosure;
 mod catalog_slider;
 mod collapsing_header;
 mod common;
+mod computed_and_selected;
 mod context_menu_area;
 mod creation_site;
 mod frame_partitions;

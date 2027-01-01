@@ -4,8 +4,8 @@
 //! reaches it and holds its in-flight bit for the node's own computation, making re-entry through
 //! a cyclic child link detectable rather than UB.
 
-use flui_foundation::RenderId;
 use flui_foundation::geometry::{Axis, Size};
+use flui_foundation::{RenderId, ensure_stack};
 use smallvec::SmallVec;
 
 /// Inline child capacity for dry-layout and intrinsic query scratch slices.
@@ -21,7 +21,7 @@ use crate::storage::{EnterRefusal, RenderTree};
 use super::{
     PipelineOwner,
     poison::{LayoutFailureKind, LayoutPoison},
-    subtree_arena::{QueryWalk, ensure_stack},
+    subtree_arena::QueryWalk,
 };
 
 // ============================================================================

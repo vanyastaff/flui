@@ -15,7 +15,7 @@
   the rules this record restates for reads), [ADR-0085](ADR-0085-reactive-core-placement-and-phase-subscribers.md)
   (§2 the read contract this record widens by one argument; §4 the phase-typed readers this
   ledger has room for), [ADR-0086](ADR-0086-signal-writes-through-event-context.md) (who may
-  write, unchanged), [ADR-0075](ADR-0075-derived-state-and-effects.md) (derived values, not
+  write, unchanged), [ADR-0640](ADR-0640-a-value-worked-out-from-others-wakes-its-readers-only-when-it-changed.md) (derived values, not
   decided here), [ADR-0187](ADR-0187-missing-inherited-dependencies.md) (a lookup that finds no
   provider is an edge), [ADR-0322](ADR-0322-a-control-mounts-one-element-for-its-behaviours.md)
   (§5: any element publishes values), [ADR-0448](ADR-0448-a-derived-view-without-partialeq-compares-field-by-field.md)
@@ -65,7 +65,7 @@ with no crate is under `crates/flui-view/src/` or `crates/flui-view/`.
 | No catalog widget takes a signal as an input yet: the six matches are three doc examples and three private fields | `git grep 'Signal<' -- crates/flui-widgets/src 'packages/*/src'` |
 
 Two more records wait on the same structure. ADR-0085 §4, which its own note marks as not
-accepted, asks for readers typed by phase (element, layout, paint). ADR-0075 (Proposed) asks for
+accepted, asks for readers typed by phase (element, layout, paint). ADR-0640 asks for
 derived nodes evaluated without glitches. Each would add a third and a fourth rule set to
 whichever registry it lands in.
 
@@ -1262,7 +1262,7 @@ that replaces the form rewrites:
   leaves: "no hash of a reader" is the ledger's and the absorb's, not that pop's.
 - Neutral, because a keyed collection inside one model is not tracked per key. A row is its own
   source.
-- Neutral, because ADR-0075's derived value is a source that is also a reader. This record gives
+- Neutral, because ADR-0640's derived value is a source that is also a reader. This record gives
   it the edge, the count it would compare and the fan-out pass, and decides nothing else about
   it.
 
@@ -1430,7 +1430,7 @@ that replaces the form rewrites:
   reader once. In option 6 the walk runs in the absorb and fills the buffer the absorb empties
   in the same call.
 - Bad, because the walk runs in the writer's frame of the stack, an event handler, for a source
-  of any size, and a derived value (ADR-0075) would be walked through at every write of any of
+  of any size, and a derived value (ADR-0640) would be walked through at every write of any of
   its sources.
 
 ### 6. The same ledger, a marking write, a fan-out in the drain, and an edge from the read on
@@ -1514,6 +1514,6 @@ that replaces the form rewrites:
   `cargo bench -p flui-widgets --bench signals_rebuilds`.
 - Revisit when the fan-out row of the Targets table cannot be met by the ledger and the marking
   write, on which §2 rests; when a model needs more than 64 fields or per-key tracking inside
-  one value, which is the case for a path-keyed table beside the mask (option 3); when ADR-0075
-  is accepted, which adds a source that reads; and when the render drivers of ADR-0085 §3 are
+  one value, which is the case for a path-keyed table beside the mask (option 3); and when the
+  render drivers of ADR-0085 §3 are
   accepted, which add the layout and paint readers of its §4 to the edge.

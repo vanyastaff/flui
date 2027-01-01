@@ -464,6 +464,22 @@ impl<T: 'static> ReadSignal<T> {
     {
         self.with(ctx, T::clone)
     }
+
+    /// Reads without subscribing anyone: in a callback, a test or a UI runtime command.
+    ///
+    /// # Errors
+    ///
+    /// As [`Signal::try_with`].
+    pub fn peek<R>(self, graph: &dyn ReadGraph, f: impl FnMut(&T) -> R) -> Result<R, SignalError> {
+        let fields = Cell::new(self.projection.fields);
+        read_typed(
+            Lens::erased(self.projection, &fields),
+            graph,
+            None,
+            self.slot,
+            f,
+        )
+    }
 }
 
 /// A model with no field, for the size assertions.

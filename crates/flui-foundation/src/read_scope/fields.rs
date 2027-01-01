@@ -36,6 +36,12 @@ impl FieldSet {
         self.0 == 0
     }
 
+    /// The set that holds bit `index` alone, for the keys a [`SelectedKey`](super::SelectedKey)
+    /// spreads over the bits of its source.
+    pub(super) const fn bit(index: u32) -> Self {
+        Self(1 << (index % u64::BITS))
+    }
+
     /// The set with exactly the bits of `bits`. For the graph's crate, which
     /// keeps one bit for each type an element publishes; `clippy.toml` refuses it
     /// anywhere else, since an untyped set recorded as a dependency names no data.

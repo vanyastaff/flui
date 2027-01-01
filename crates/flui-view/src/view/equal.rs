@@ -297,6 +297,14 @@ impl<M: crate::Observable, T: 'static> ViewValue for crate::Field<M, T> {
     }
 }
 
+/// A selection is the same selection by its slot, as a signal is.
+impl<K: 'static> ViewValue for crate::SelectedKey<K> {
+    #[inline]
+    fn same(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
 /// A read signal is the same read by its slot and the fields it names.
 impl<T: 'static> ViewValue for crate::ReadSignal<T> {
     #[inline]
