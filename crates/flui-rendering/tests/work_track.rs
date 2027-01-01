@@ -144,7 +144,7 @@ fn a_layout_that_panics_writes_its_event() {
     assert!(
         layouts
             .iter()
-            .any(|(event, subject)| subject.name == "TrackedLeaf" && event.depth() == 3),
+            .any(|(event, subject)| subject.name == "TrackedLeaf" && event.depth() == 1),
         "{layouts:?}"
     );
     // The walk's nesting is whole again: the next frame's root is at the top.

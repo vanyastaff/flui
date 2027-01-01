@@ -736,17 +736,21 @@ impl PipelineOwner {
                 .map(|&(_, failed, _, _)| failed)
                 .collect::<SlotSet<RenderId>>(),
         );
-        // A failure the walk of the boundary comes to next is counted there, once for the frame.
-        let counted: Vec<_> = (layout_failures.iter().copied())
-            .filter(|&(parent, ..)| !(is_tried && self.is_laid_out_again(parent, id)))
-            .collect();
+        // A failure that may pass is counted by the walk of the boundary, which tries again, once for the
+        // frame. One that stands is poisoned now, so that the walk runs its node no second time.
+        let (left, counted): (Vec<_>, Vec<_>) =
+            (layout_failures.iter().copied()).partition(|&(parent, _, kind, _)| {
+                is_tried
+                    && kind == LayoutFailureKind::Retriable
+                    && self.is_laid_out_again(parent, id)
+            });
         let poison_reports = self.layout_poison.note_failures(&counted);
         for &(parent, failed, _, _) in &poison_reports {
             if let Some(node) = self.render_tree.get(failed) {
                 node.clear_needs_layout();
             }
-            let parent_has_open_failure =
-                layout_failures
+            let parent_has_open_failure = (left.iter()).any(|&(holder, ..)| holder == parent)
+                || layout_failures
                     .iter()
                     .any(|&(failure_parent, child, _, _)| {
                         failure_parent == parent && self.layout_poison.has_open_failures(child)

@@ -609,8 +609,10 @@ fn node(run: &FrameRun, id: RenderId) -> &RenderNode {
 /// - **Flip pass 2's `panic` back to `false`** (so the re-armed leaf would
 ///   now succeed at S2 = 50×60 instead of failing) and this test goes RED on
 ///   the geometry assertions: pass 3 would read the leaf at S2 and the
-///   parent at 60×70 instead of the retained S1 / 40×50, and `calls` would stay
-///   at 2: laid out alone (ADR-0643), the leaf is served in the layout of its parent.
+///   parent at 60×70 instead of the retained S1 / 40×50. `calls` alone
+///   stays at 2 in that variant too — the unchanged-constraints cache
+///   serves the leaf in pass 3 without another `perform_layout_raw` call
+///   either way, so the call count cannot tell these two apart on its own.
 /// - **Delete pass 2 entirely** (go straight from pass 1 to pass 3) and this
 ///   test goes RED on the call count: nothing ever poisons the leaf, so
 ///   marking the parent in pass 3 re-attempts it — `calls` reads 2 for a
@@ -653,9 +655,8 @@ pub(crate) fn a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero() 
 
     // Pass 2: re-arm the leaf specifically (it must be re-armed before the
     // failing pass, or nothing below even runs) and fail it. The frame as a
-    // whole still completes `Ok`: a descendant failure is swallowed by the
-    // parent's child-layout callback, which hands the parent `Size::ZERO`
-    // and records the failure against the leaf's retry budget.
+    // whole still completes `Ok`: the leaf, which asked, is laid out alone
+    // and fails for good, so its parent is served the stand-in at once.
     panic.store(true, Ordering::Relaxed);
     size_on_success.set(s2);
     run.owner_mut().mark_needs_layout(leaf);
@@ -666,10 +667,9 @@ pub(crate) fn a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero() 
         "a failed layout attempt must not touch the last committed geometry",
     );
     assert!(run.owner().is_layout_poisoned(leaf));
-    // Tried alone first (ADR-0643), then in the layout of its parent, where it counts.
-    assert_eq!(calls.load(Ordering::Relaxed), 3);
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
     assert!(node(&run, parent).geometry_degraded());
-    assert_eq!(run.box_geometry(parent), Size::new(10.0, 10.0));
+    assert_eq!(run.box_geometry(parent), Size::new(40.0, 50.0));
 
     // Pass 3: fix the condition (the leaf would now succeed at S2 if
     // re-attempted) but re-invalidate only the PARENT — not the leaf (that
@@ -683,7 +683,7 @@ pub(crate) fn a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero() 
     run.pump();
     assert_eq!(
         calls.load(Ordering::Relaxed),
-        3,
+        2,
         "the poisoned leaf must not be re-attempted",
     );
     assert_eq!(

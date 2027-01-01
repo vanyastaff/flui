@@ -98,8 +98,10 @@ boundary. A wider part that would hold another changed one is not tried, and the
   from outside too, each change goes on to the one that asked.
 - Neutral, because a change whose size does move costs the layouts below the boundary it would have
   cost, and at most 32 that find so.
-- Bad, because a render object whose layout fails is laid out alone and then in its boundary's layout,
-  so one frame spends two of its attempts and logs each. The retry budget counts one.
+- Good, because a render object whose layout panics or breaks its contract runs once in the frame: tried
+  alone, it is poisoned at once, and its parent takes the size it last had in the same frame.
+- Bad, because one whose failure may pass is laid out alone and then in its boundary's layout, so one
+  frame tries it twice and logs each. The retry budget counts one.
 - Bad, because a read a parent makes of a child that is neither its size nor one of §2 would be missed.
   The random test holds these. One is known: a box that is a relayout boundary in the last of two rooms
   its ancestor was sized in ends a mark there, as before this decision (`docs/gaps.md`).

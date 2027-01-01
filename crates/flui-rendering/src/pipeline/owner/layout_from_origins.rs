@@ -17,8 +17,13 @@
 use flui_foundation::RenderId;
 use smallvec::SmallVec;
 
-use super::PipelineOwner;
-use crate::{constraints::BoxConstraints, pipeline::dirty::DirtyNode, storage::RenderNode};
+use super::{PipelineOwner, poison::LayoutFailureKind};
+use crate::{
+    constraints::BoxConstraints,
+    error::RenderError,
+    pipeline::dirty::DirtyNode,
+    storage::{ErasedConstraints, RenderNode},
+};
 
 /// The most layouts one batch spends on finding where its changes end.
 const MOST_LAYOUTS: usize = 32;
@@ -190,10 +195,13 @@ impl PipelineOwner {
         };
         let span = tracing::trace_span!(target: "flui.frame", "layout_root", node = %id).entered();
         let (laid_out, reports) = self.layout_relayout_root(id, constraints, paint_queued, true);
-        let Ok(new_size) = laid_out else {
-            // The boundary is laid out next and meets the failure, which reports it.
-            drop(reports);
-            return Outcome::Refused;
+        let new_size = match laid_out {
+            Ok(new_size) => new_size,
+            Err(error) => {
+                drop(reports);
+                self.poison_tried(id, constraints, &error);
+                return Outcome::Refused;
+            }
         };
         *paint_queued |= self.scheduler.commit_needs_paint(&self.render_tree, id);
         reports.resume();
@@ -208,6 +216,28 @@ impl PipelineOwner {
         } else {
             Outcome::Moved
         }
+    }
+
+    /// Poisons `id` where its layout failed for good, as the walk of its parent would, which comes next
+    /// and serves a stand-in without running it again. A failure that may pass is left to that walk.
+    fn poison_tried(&mut self, id: RenderId, constraints: BoxConstraints, error: &RenderError) {
+        let kind = LayoutFailureKind::of(error);
+        if error.is_recoverable_layout_error() || kind != LayoutFailureKind::Structural {
+            return;
+        }
+        let attempt = Some(ErasedConstraints::from(constraints));
+        if (self.layout_poison.note_failure(id, kind, attempt)).is_none() {
+            return;
+        }
+        if let Some(node) = self.render_tree.get(id) {
+            node.clear_needs_layout();
+        }
+        tracing::error!(
+            %id,
+            ?error,
+            "layout poison engaged: the layout failed with a structural error; the node is skipped \
+             in later layout passes until freshly invalidated (mark_needs_layout) or reassembled.",
+        );
     }
 }
 

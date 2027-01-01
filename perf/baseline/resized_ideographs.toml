@@ -3,7 +3,7 @@
 # counts, not timings.
 
 [resized_ideographs]
-allocated_bytes = 2706917
+allocated_bytes = 2708741
 allocations = 1020
 builds_run = 120
 damage_full = 1
