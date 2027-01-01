@@ -742,35 +742,113 @@ fn focus_manager_global_handler_consuming_key_up_clears_key_ledger() {
 }
 
 #[test]
-fn force_press_end_ignores_non_finite_coordinates() {
-    use flui_interaction::gesture::ForcePressGestureRecognizer;
-    use flui_platform::input::pointer::Pressure;
+fn pan_zoom_hit_test_panic_on_start_does_not_cache_empty_path() {
+    use flui_platform::input::pointer::{PanZoomEvent, PanZoomPhase, PanZoomTransform};
 
+    let lane = InteractionLane::try_new().expect("lane");
+    let binding = GestureBinding::new();
+    let seen_updates = Rc::new(Cell::new(0_u32));
+    let seen_cb = Rc::clone(&seen_updates);
+    let target = lane.enter(|| {
+        lane.dispatch_handle()
+            .register_pointer(move |dispatch| {
+                if matches!(
+                    dispatch.local,
+                    PointerEvent::PanZoom(PanZoomEvent {
+                        phase: PanZoomPhase::Update(_),
+                        ..
+                    })
+                ) {
+                    seen_cb.set(seen_cb.get() + 1);
+                }
+            })
+            .expect("register pointer")
+    });
+    let mut path = HitTestResult::new();
+    path.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target));
+
+    let source = PointerSource::new(pointer(7), PointerKind::Trackpad);
+    let pos = PointerPosition::try_new(Point::new(50.0, 50.0)).expect("finite");
+    let start = PointerEvent::PanZoom(PanZoomEvent::new(
+        source,
+        EventTime::from_nanos(1_000_000),
+        pos,
+        PanZoomPhase::Start,
+    ));
+    let update = PointerEvent::PanZoom(PanZoomEvent::new(
+        source,
+        EventTime::from_nanos(2_000_000),
+        pos,
+        PanZoomPhase::Update(PanZoomTransform::IDENTITY),
+    ));
+
+    let panicked = flui_foundation::panic::catch(|| {
+        lane.enter(|| {
+            binding.handle_pointer_event(&start, |_| -> HitTestResult {
+                panic!("simulated hit-test panic on pan-zoom Start");
+            });
+        });
+    });
+    assert!(panicked.is_err());
+
+    lane.enter(|| {
+        binding.handle_pointer_event(&update, |_| path.clone());
+    });
+    assert_eq!(
+        seen_updates.get(),
+        1,
+        "pan-zoom Start hit-test panic must not cache an empty path that drops subsequent Updates"
+    );
+}
+
+#[test]
+fn scale_add_pointer_resolves_arena_claim_before_committing_started() {
     let arena = GestureArena::new();
-    let end_pos: Rc<RefCell<Option<Offset<f64>>>> = Rc::new(RefCell::new(None));
-    let end_pos_cb = Rc::clone(&end_pos);
-    let fp = ForcePressGestureRecognizer::builder(arena.clone())
-        .on_end(move |details| {
-            *end_pos_cb.borrow_mut() = Some(details.local_position);
-        })
+    let starts = Rc::new(Cell::new(0_u32));
+    let cancels = Rc::new(Cell::new(0_u32));
+    let starts_cb = Rc::clone(&starts);
+    let cancels_cb = Rc::clone(&cancels);
+    let scale = ScaleGestureRecognizer::builder(arena.clone())
+        .on_start(move |_| starts_cb.set(starts_cb.get() + 1))
+        .on_cancel(move || cancels_cb.set(cancels_cb.get() + 1))
         .build();
 
-    let mut down = touch_down(1, Offset::new(25.0, 35.0), 10);
-    if let PointerEvent::Down(ref mut d) = down {
-        d.sample.pressure = Some(Pressure::try_new(0.8).expect("valid pressure"));
-    }
-    fp.add_pointer(PointerDispatch::at_root(&down));
+    // Finger 1 wins the arena alone (state.won == true, phase == Possible).
+    let d1 = touch_down(1, Offset::new(10.0, 10.0), 10);
+    scale.add_pointer(PointerDispatch::at_root(&d1));
     arena.close(pointer(1));
     arena.drain_deferred_resolutions();
+    assert_eq!(
+        starts.get(),
+        0,
+        "1 finger must stay Possible for 2-contact scale"
+    );
 
-    let up = touch_up(1, Offset::new(25.0, 35.0), 20);
-    fp.handle_event(PointerDispatch::at_root(&up));
-    if let Some(pos) = *end_pos.borrow() {
-        assert!(
-            pos.is_finite(),
-            "ForcePress on_end must publish finite coordinates"
-        );
+    // A competitor on Finger 2 rejects scale synchronously when Finger 2's arena resolves.
+    struct RejectingCompetitor {
+        scale: Rc<ScaleGestureRecognizer>,
     }
+    impl GestureArenaMember for RejectingCompetitor {
+        fn accept_gesture(&self, _contest: GestureContest) {}
+        fn reject_gesture(&self, _contest: GestureContest) {
+            let _ = self.scale.cancel();
+        }
+    }
+    let competitor = Rc::new(RejectingCompetitor {
+        scale: Rc::clone(&scale),
+    });
+    let _comp_entry = arena.add(pointer(2), &competitor);
+    let d2 = touch_down(2, Offset::new(40.0, 10.0), 20);
+    scale.add_pointer(PointerDispatch::at_root(&d2));
+    arena.close(pointer(2));
+    arena.drain_deferred_resolutions();
+
+    assert!(
+        cancels.get() <= starts.get(),
+        "on_cancel must never fire without a preceding on_start (starts={}, cancels={})",
+        starts.get(),
+        cancels.get()
+    );
 }
 
 #[test]

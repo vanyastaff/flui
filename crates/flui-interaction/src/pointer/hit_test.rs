@@ -970,16 +970,17 @@ impl HitTestResult {
         &self,
         event: &PointerEvent,
     ) -> FirstPanic {
-        let first_handle = self.path.iter().find_map(|e| {
-            e.pointer_target
-                .as_ref()
-                .map(PointerTarget::lane_handle)
-                .or_else(|| {
+        let first_handle = self
+            .path
+            .iter()
+            .find_map(|e| e.pointer_target.as_ref().map(PointerTarget::lane_handle))
+            .or_else(|| {
+                self.path.iter().find_map(|e| {
                     e.mouse_annotation
                         .as_ref()
                         .and_then(|a| a.target.lane_handle().ok().map(Ok))
                 })
-        });
+            });
         let Some(first_handle) = first_handle else {
             return FirstPanic::new();
         };
