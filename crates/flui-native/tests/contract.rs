@@ -213,8 +213,10 @@ fn test_window_lifecycle_contract() {
 mod native_windows {
     use super::{extent, physical_of, scale_of};
     use crate::Opened;
+    use crate::hold::hold_for;
     use flui_foundation::geometry::Size;
     use flui_foundation::sync::CrossThreadMutex;
+    use flui_foundation::testing::{eventually, try_eventually};
     use flui_native::{HostWindow, OwnerPlatform, Platform, WindowsPlatform};
     use flui_platform::{DispatchEventResult, WindowFrame, WindowOptions};
     use flui_testing::window_commands::AdmitAndApply as _;
@@ -832,7 +834,7 @@ mod native_windows {
             if NEED_THE_INPUT_DESKTOP.contains(&name) && !crate::input_desktop_for(name) {
                 continue;
             }
-            let outcome = std::panic::catch_unwind(|| run_child(name, &before));
+            let outcome = flui_foundation::panic::catch(|| run_child(name, &before));
             end_touch_keyboard_hosts_except(&before);
             if outcome.is_err() {
                 failures.push(name);
@@ -862,17 +864,16 @@ mod native_windows {
             .stderr(Stdio::piped())
             .spawn()
             .expect("spawn native window child");
-        let start = Instant::now();
-        while child.try_wait().expect("query child").is_none() {
-            if start.elapsed() > Duration::from_secs(15) {
-                child.kill().expect("kill stalled native child");
-                let output = child.wait_with_output().expect("collect stalled child");
-                panic!(
-                    "{name} timed out: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-            }
-            std::thread::sleep(Duration::from_millis(10));
+        let ended = try_eventually(Duration::from_secs(15), || {
+            child.try_wait().expect("query child")
+        });
+        if ended.is_err() {
+            child.kill().expect("kill stalled native child");
+            let output = child.wait_with_output().expect("collect stalled child");
+            panic!(
+                "{name} timed out: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
         let output = child.wait_with_output().expect("collect native child");
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1003,10 +1004,7 @@ mod native_windows {
         // destroys it on failure as well. Pump activation before real input
         // so a first contact cannot be consumed merely to activate the target.
         let _ = unsafe { SetForegroundWindow(hwnd_of(&window)) };
-        for _ in 0..25 {
-            pump_pointer_thread();
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        pump_pointer_for(Duration::from_millis(50));
         // SAFETY: observes desktop activation without retaining a native handle.
         if unsafe { GetForegroundWindow() } != hwnd_of(&window) {
             eprintln!(
@@ -1154,7 +1152,7 @@ mod native_windows {
                 }
                 let watchdog = owner.proxy();
                 std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(300));
+                    hold_for(Duration::from_millis(300));
                     let _ = watchdog.request_quit();
                 });
                 let due = web_time::Instant::now() + Duration::from_millis(30);
@@ -1192,7 +1190,7 @@ mod native_windows {
                 let _ = unsafe { UpdateWindow(hwnd) };
                 let watchdog = owner.proxy();
                 std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(600));
+                    hold_for(Duration::from_millis(600));
                     let _ = watchdog.request_quit();
                 });
                 let due = web_time::Instant::now() + Duration::from_millis(60);
@@ -1229,7 +1227,7 @@ mod native_windows {
         // One hostile capture: a second panicking during that unwind aborts,
         // as in std (ADR-0281).
         let captures = Bomb(Arc::clone(&drops));
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             Box::new(WindowsPlatform::try_new().expect("native Windows platform"))
                 .run(crate::app::with_log(move |log, _| {
                     log.answer_deadline_with(move || {
@@ -1239,18 +1237,15 @@ mod native_windows {
                     Ok(())
                 }))
                 .expect("native query returns unless its handler panics");
-        }))
+        })
         .expect_err("the handler's panic propagates through the Rust run boundary");
-        assert_eq!(
-            failure.downcast_ref::<&'static str>().copied(),
-            Some("deadline query failure")
-        );
+        assert_eq!(failure.text(), Some("deadline query failure"));
         assert_eq!(
             drops.load(Ordering::SeqCst),
             1,
             "the failed handler's capture is destroyed, its panic contained"
         );
-        flui_foundation::panic::discard_payload(failure);
+        drop(failure);
         let platform =
             WindowsPlatform::try_new().expect("independent native owner after failed query");
         let window = open(&platform, true);
@@ -1313,7 +1308,7 @@ mod native_windows {
                 assert!(unpainted(hwnd, minimized), "window minimized or hidden");
                 let watchdog = owner.proxy();
                 std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_secs(3));
+                    hold_for(Duration::from_secs(3));
                     let _ = watchdog.request_quit();
                 });
                 let due = web_time::Instant::now() + Duration::from_millis(60);
@@ -3592,11 +3587,7 @@ mod native_windows {
             unsafe { InjectSyntheticPointerInput(device.handle(), &[packet]) }
         };
         let settle = || {
-            let limit = Instant::now() + Duration::from_millis(100);
-            while Instant::now() < limit {
-                pump_pointer_thread();
-                std::thread::sleep(Duration::from_millis(2));
-            }
+            pump_pointer_for(Duration::from_millis(100));
         };
         let inject = |flags: POINTER_FLAGS, dx: i32| {
             let injected = place(flags, dx);
@@ -3637,11 +3628,13 @@ mod native_windows {
         inject(POINTER_FLAG_UPDATE | held, 2).expect("inject the held touch's move");
         // A loaded runner delivers the press later than one settle: wait for
         // it under a deadline, so only a press that never comes fails.
-        let limit = Instant::now() + Duration::from_secs(3);
-        while touch().first() != Some(&"down") && Instant::now() < limit {
+        let _in_time = try_eventually(Duration::from_secs(3), || {
+            if touch().first() == Some(&"down") {
+                return Some(());
+            }
             pump_pointer_thread();
-            std::thread::sleep(Duration::from_millis(2));
-        }
+            None
+        });
         // One settle more, so a lift the system sends after the press is
         // read here.
         settle();
@@ -4035,11 +4028,7 @@ mod native_windows {
                     supported = false;
                     break;
                 }
-                let limit = Instant::now() + Duration::from_millis(500);
-                while Instant::now() < limit {
-                    pump_pointer_thread();
-                    std::thread::sleep(Duration::from_millis(2));
-                }
+                pump_pointer_for(Duration::from_millis(500));
                 assert_eq!(
                     // SAFETY: read the actual hit target after native queue pumping.
                     unsafe { WindowFromPoint(target) },
@@ -4262,11 +4251,7 @@ mod native_windows {
             // SAFETY: initialized union arms matching the device's type; the
             // packets outlive the synchronous copy.
             let injected = unsafe { InjectSyntheticPointerInput(device.handle(), &packets) };
-            let limit = Instant::now() + Duration::from_millis(200);
-            while Instant::now() < limit {
-                pump_pointer_thread();
-                std::thread::sleep(Duration::from_millis(2));
-            }
+            pump_pointer_for(Duration::from_millis(200));
             injected
         };
         let held = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
@@ -4442,11 +4427,7 @@ mod native_windows {
                         watches.push(device.retire());
                         return None;
                     }
-                    let limit = Instant::now() + Duration::from_millis(300);
-                    while Instant::now() < limit {
-                        pump_pointer_thread();
-                        std::thread::sleep(Duration::from_millis(2));
-                    }
+                    pump_pointer_for(Duration::from_millis(300));
                 }
                 // The touch device is gone before the pen's first contact, so
                 // the registry journals its removal there, as the golden has
@@ -4632,11 +4613,7 @@ mod native_windows {
                         return None;
                     }
                 }
-                let limit = Instant::now() + Duration::from_millis(40);
-                while Instant::now() < limit {
-                    pump_pointer_thread();
-                    std::thread::sleep(Duration::from_millis(2));
-                }
+                pump_pointer_for(Duration::from_millis(40));
             }
             let mut now = POINT::default();
             // SAFETY: an initialized point; nothing is retained.
@@ -4796,17 +4773,15 @@ mod native_windows {
                 .iter()
                 .any(|pid| self.spared.contains(pid));
             if !desktop_host {
-                loop {
-                    let started = touch_keyboard_hosts()
-                        .into_iter()
-                        .any(|pid| !self.spared.contains(&pid));
-                    if started || Instant::now() >= deadline {
-                        break;
-                    }
+                let left = deadline.saturating_duration_since(Instant::now());
+                let _in_time = try_eventually(left, || {
                     // The thread's windows keep answering while the host starts.
                     pump_pointer_thread();
-                    std::thread::sleep(Duration::from_millis(50));
-                }
+                    touch_keyboard_hosts()
+                        .into_iter()
+                        .any(|pid| !self.spared.contains(&pid))
+                        .then_some(())
+                });
             }
             end_touch_keyboard_hosts_except(&self.spared);
         }
@@ -4900,6 +4875,16 @@ mod native_windows {
             }
         }
         panic!("native pointer child queue did not drain");
+    }
+
+    /// Keeps this thread's windows answering for `length`: the input just injected arrives in
+    /// that time, or a wrong answer to it does.
+    fn pump_pointer_for(length: Duration) {
+        let started = Instant::now();
+        while started.elapsed() < length {
+            pump_pointer_thread();
+            hold_for(Duration::from_millis(2));
+        }
     }
 
     /// The cursor moved to the bottom-right corner of the virtual desktop for
@@ -5002,7 +4987,7 @@ mod native_windows {
         unsafe { SetCursorPos(target.x, target.y) }.expect("move cursor to owned target");
         for _ in 0..25 {
             pump_translated(hwnd);
-            std::thread::sleep(Duration::from_millis(2));
+            hold_for(Duration::from_millis(2));
         }
         let hover = events
             .lock()
@@ -5037,7 +5022,7 @@ mod native_windows {
             );
             for _ in 0..25 {
                 pump_translated(hwnd);
-                std::thread::sleep(Duration::from_millis(2));
+                hold_for(Duration::from_millis(2));
             }
         }
         let log = events.lock();
@@ -5176,11 +5161,7 @@ mod native_windows {
             // SAFETY: an initialized union arm matching its type; the
             // foreground window is this row's own target.
             let sent = unsafe { SendInput(&[input], size_of::<INPUT>() as i32) } == 1;
-            let limit = Instant::now() + Duration::from_millis(60);
-            while Instant::now() < limit {
-                pump_pointer_thread();
-                std::thread::sleep(Duration::from_millis(2));
-            }
+            pump_pointer_for(Duration::from_millis(60));
             let mut now = POINT::default();
             let want = expected.get();
             // SAFETY: an initialized point; nothing is retained.
@@ -5197,10 +5178,7 @@ mod native_windows {
         // The cursor starts beside the window, so it enters by input.
         // SAFETY: a point checked to be on the desktop and off the target.
         unsafe { SetCursorPos(outside.x, outside.y) }.expect("place the cursor beside the target");
-        for _ in 0..25 {
-            pump_pointer_thread();
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        pump_pointer_for(Duration::from_millis(50));
         let hovers = Arc::new(CrossThreadMutex::new(Vec::new()));
         let observed = Arc::clone(&hovers);
         let weak = Rc::downgrade(&window);
@@ -5280,11 +5258,13 @@ mod native_windows {
             return;
         }
         // The system's leave can trail the move that caused it.
-        let limit = Instant::now() + Duration::from_millis(500);
-        while window.state().hovered && Instant::now() < limit {
+        let _in_time = try_eventually(Duration::from_millis(500), || {
+            if !window.state().hovered {
+                return Some(());
+            }
             pump_pointer_thread();
-            std::thread::sleep(Duration::from_millis(2));
-        }
+            None
+        });
         assert!(
             !window.state().hovered,
             "the left window reports no hover: {:?}",
@@ -5508,11 +5488,7 @@ mod native_windows {
         };
         // SAFETY: an initialized union arm matching its type.
         let sent = unsafe { SendInput(&[input], size_of::<INPUT>() as i32) } == 1;
-        let limit = Instant::now() + Duration::from_millis(60);
-        while Instant::now() < limit {
-            pump_pointer_thread();
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        pump_pointer_for(Duration::from_millis(60));
         sent
     }
 
@@ -5561,10 +5537,7 @@ mod native_windows {
             )
         }
         .expect("move the pointer target away from the screen edge");
-        for _ in 0..25 {
-            pump_pointer_thread();
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        pump_pointer_for(Duration::from_millis(50));
         let screen = |x: i32, y: i32| {
             let mut point = POINT { x, y };
             // SAFETY: the live shown owner window and an initialized point.
@@ -5582,10 +5555,7 @@ mod native_windows {
         }
         // SAFETY: a point checked to be off the target.
         unsafe { SetCursorPos(outside.x, outside.y) }.expect("place the cursor beside the target");
-        for _ in 0..25 {
-            pump_pointer_thread();
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        pump_pointer_for(Duration::from_millis(50));
         let raw = hwnd.0 as isize;
         let came_back = Arc::new(AtomicUsize::new(0));
         let seen = Arc::clone(&came_back);
@@ -5616,11 +5586,13 @@ mod native_windows {
             return;
         }
         let _ = inject_mouse(MOUSE_EVENT_FLAGS(0), Some(outside));
-        let limit = Instant::now() + Duration::from_millis(500);
-        while came_back.load(Ordering::SeqCst) == 0 && Instant::now() < limit {
+        let _in_time = try_eventually(Duration::from_millis(500), || {
+            if came_back.load(Ordering::SeqCst) != 0 {
+                return Some(());
+            }
             pump_pointer_thread();
-            std::thread::sleep(Duration::from_millis(2));
-        }
+            None
+        });
         if came_back.load(Ordering::SeqCst) == 0 {
             eprintln!("CANNOT_VERIFY reentrant leave: no mouse leave arrived");
             return;
@@ -5651,11 +5623,11 @@ mod native_windows {
         // SAFETY: an owned live HWND, with only integer mouse coordinates.
         unsafe { PostMessageW(Some(hwnd), WM_MOUSEMOVE, WPARAM(0), mouse_lparam(5, 5)) }
             .expect("queue first sample");
-        std::thread::sleep(Duration::from_millis(40));
+        hold_for(Duration::from_millis(40));
         // SAFETY: same owned window and by-value message data.
         unsafe { PostMessageW(Some(hwnd), WM_MOUSEMOVE, WPARAM(0), mouse_lparam(6, 6)) }
             .expect("queue second sample");
-        std::thread::sleep(Duration::from_millis(40));
+        hold_for(Duration::from_millis(40));
         let mut ticks = Vec::new();
         for _ in 0..32 {
             let mut message = MSG::default();
@@ -5739,7 +5711,7 @@ mod native_windows {
         ] {
             // SAFETY: an owned live HWND, with by-value message data.
             unsafe { PostMessageW(Some(hwnd), message, wparam, lparam) }.expect("queue a message");
-            std::thread::sleep(Duration::from_millis(40));
+            hold_for(Duration::from_millis(40));
         }
         let mut ticks = Vec::new();
         for _ in 0..32 {
@@ -5882,15 +5854,10 @@ mod native_windows {
                 // Once the hook has vetoed, a worker lets the loop run on,
                 // then allows exit and asks for a fresh decision.
                 let worker = std::thread::spawn(move || {
-                    let start = Instant::now();
-                    while answers.lock().is_empty() {
-                        assert!(
-                            start.elapsed() < Duration::from_secs(10),
-                            "hook never consulted"
-                        );
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                    std::thread::sleep(Duration::from_millis(200));
+                    eventually("the hook is consulted", Duration::from_secs(10), || {
+                        (!answers.lock().is_empty()).then_some(())
+                    });
+                    hold_for(Duration::from_millis(200));
                     allow.store(true, Ordering::SeqCst);
                     shared
                         .request_exit_policy_reevaluation()
@@ -5920,7 +5887,7 @@ mod native_windows {
     fn panicking_exit_policy_ends_the_loop_and_resumes_after_it() {
         let platform = WindowsPlatform::try_new().expect("native Windows platform");
         let calls = Arc::new(AtomicUsize::new(0));
-        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let ran = flui_foundation::panic::catch(|| {
             run_loop(platform, {
                 let calls = Arc::clone(&calls);
                 move |log, owner| {
@@ -5931,12 +5898,9 @@ mod native_windows {
                     post_close(&open_owned(&owner));
                 }
             });
-        }));
+        });
         let payload = ran.expect_err("the exit policy's panic was lost");
-        assert_eq!(
-            payload.downcast_ref::<&str>(),
-            Some(&"the exit-policy answer panics")
-        );
+        assert_eq!(payload.text(), Some("the exit-policy answer panics"));
         assert_eq!(
             calls.load(Ordering::SeqCst),
             1,

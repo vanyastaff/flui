@@ -397,7 +397,7 @@ mod tests {
         accessibility.set_activation_listener(Arc::new(|_| panic!("activation listener")));
         accessibility.set_action_listener(Arc::new(|_| panic!("action listener")));
 
-        let contained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let contained = flui_foundation::panic::catch(|| {
             let initial = Activation(Arc::clone(&accessibility.shared)).request_initial_tree();
             Action(Arc::clone(&accessibility.shared)).do_action(ActionRequest {
                 action: accesskit::Action::Click,
@@ -407,7 +407,7 @@ mod tests {
             });
             Deactivation(Arc::clone(&accessibility.shared)).deactivate_accessibility();
             initial
-        }));
+        });
 
         let initial = contained.expect("a listener's panic unwound out of its handler");
         assert!(initial.is_none(), "a failed activation answers no tree");

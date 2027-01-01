@@ -288,7 +288,6 @@ pub(crate) mod teardown {
     #[cfg(test)]
     mod tests {
         use std::cell::RefCell;
-        use std::panic::{AssertUnwindSafe, catch_unwind};
 
         use super::take_apart;
 
@@ -302,9 +301,7 @@ pub(crate) mod teardown {
         }
 
         fn guarded(step: &mut dyn FnMut()) -> bool {
-            catch_unwind(AssertUnwindSafe(step))
-                .map_err(flui_foundation::panic::discard_payload)
-                .is_ok()
+            flui_foundation::panic::catch(step).is_ok()
         }
 
         fn take_apart_with(log: &RefCell<Vec<&'static str>>, accessibility_fails: bool) {

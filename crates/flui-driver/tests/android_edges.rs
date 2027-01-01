@@ -1,6 +1,7 @@
 //! The Android lane at its edges: the bounds of what it reads from the device, the exact lines it
 //! writes to it, and the orders of events its plan and its release must survive.
 
+use flui_foundation::testing::try_eventually;
 use std::time::{Duration, Instant};
 
 use flui_driver::coordinates::DevicePoint;
@@ -1074,9 +1075,9 @@ fn a_pause_is_cut_short_by_a_touch_of_the_persons() {
     let interrupted = std::thread::scope(|threads| {
         threads.spawn(|| {
             // The guard forgets what came before the run. The tap is out: the pause is left.
-            while inputs(&device).len() < 2 && started.elapsed() < Duration::from_secs(30) {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            let _in_time = try_eventually(Duration::from_secs(30), || {
+                (inputs(&device).len() >= 2).then_some(())
+            });
             device.push(
                 "shell -tt getevent",
                 "/dev/input/event5: EV_ABS       ABS_MT_TRACKING_ID   00000045",

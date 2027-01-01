@@ -49,9 +49,10 @@ impl Default for FrameAsked {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use crate::hold::hold_for;
 
     /// A frame asked for again keeps its first time until it starts.
     /// Red-check: keep the newest time, and a frame that a busy thread kept waiting seems
@@ -68,7 +69,7 @@ mod tests {
         let before = Instant::now();
         asked.ask();
         let after = Instant::now();
-        std::thread::sleep(Duration::from_millis(2));
+        hold_for(Duration::from_millis(2));
         asked.ask();
         let since = asked.since().expect("asked");
         assert!((before..=after).contains(&since));

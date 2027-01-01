@@ -1,7 +1,6 @@
 //! `zwp_text_input_v3`'s rules over a field's store, on the reference store.
 
 use std::cell::{Cell, RefCell};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -689,7 +688,7 @@ fn balking() -> (
 fn complete_against(balk: Balk, field: &Balking, client: &TextInputClient) {
     let served = MirrorHost::focused(client).expect("a field is served");
     field.next.set(Some(balk));
-    let end = catch_unwind(AssertUnwindSafe(|| client.complete_composition(&served)));
+    let end = flui_foundation::panic::catch(|| client.complete_composition(&served));
     match balk {
         Balk::Refuses => assert_eq!(end.expect("a refusal"), Ok(CompositionEnd::Abandoned)),
         Balk::Panics => assert!(end.is_err(), "the panic reaches the caller"),
@@ -1499,7 +1498,7 @@ fn a_status_a_query_panics_in_is_told_later() {
 
     *field.on_status.borrow_mut() = Some(Box::new(|| panic!("the status query fails")));
     client.commit_string(&*wire, Some("に".into()));
-    let done = catch_unwind(AssertUnwindSafe(|| client.done(&*wire, wire.commits())));
+    let done = flui_foundation::panic::catch(|| client.done(&*wire, wire.commits()));
     assert!(done.is_err(), "the panic reaches the caller");
     assert!(!wire.take().contains(&Sent::Enable));
     field.inner.app_select(caret(0));
@@ -1527,7 +1526,7 @@ fn a_reset_a_status_query_panics_in_is_sent_later() {
     let _ = wire.take();
 
     *field.on_status.borrow_mut() = Some(Box::new(|| panic!("the status query fails")));
-    let end = catch_unwind(AssertUnwindSafe(|| client.complete_composition(&served)));
+    let end = flui_foundation::panic::catch(|| client.complete_composition(&served));
     assert!(end.is_err(), "the panic reaches the caller");
     assert_eq!(wire.take(), []);
     field.inner.app_select(caret(0));
@@ -1579,7 +1578,7 @@ fn a_retirement_a_listener_panics_in_lets_go_of_the_wire() {
     client.preedit(&*wire, Some("に".into()), 3, 3);
     client.done(&*wire, wire.commits());
     field.next.set(Some(Balk::Panics));
-    let raised = catch_unwind(AssertUnwindSafe(|| client.retire()));
+    let raised = flui_foundation::panic::catch(|| client.retire());
     assert!(raised.is_err(), "the caller hears of it");
     assert_eq!(Rc::strong_count(&wire), 1);
 }
@@ -2065,9 +2064,9 @@ fn a_focus_a_panicking_status_query_accepted_never_overtakes_a_newer_one() {
         }))),
     });
     client.focus_store(Some(Rc::clone(&field) as Rc<dyn TextStore>));
-    let entered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let entered = flui_foundation::panic::catch(|| {
         client.entered(Rc::clone(&wire) as Rc<dyn TextInputWire>);
-    }));
+    });
     assert!(entered.is_err(), "the status query panicked");
 
     client.focus_store(Some(as_store(&newer)));

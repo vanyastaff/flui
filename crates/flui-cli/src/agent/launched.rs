@@ -329,6 +329,8 @@ fn did_not_start(why: Option<&str>, errors: &str) -> ErrorObject {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use flui_foundation::testing::{eventually, try_eventually};
     use std::mem;
 
     use super::*;
@@ -442,13 +444,7 @@ mod tests {
         let starts_a_child = format!("sleep 60 & echo $! > '{}';", pid.display());
         let is_gone = || {
             let pid = fs::read_to_string(&pid).expect("the child's id");
-            (0..100).any(|_| {
-                let gone = !is_alive(pid.trim());
-                if !gone {
-                    thread::sleep(LOOK);
-                }
-                gone
-            })
+            try_eventually(LOOK * 100, || (!is_alive(pid.trim())).then_some(())).is_ok()
         };
 
         let failed = LaunchedRun::start_as(
@@ -470,9 +466,11 @@ mod tests {
         let raised = interrupt.clone();
         let written = pid.clone();
         let raising = thread::spawn(move || {
-            while !fs::read_to_string(&written).is_ok_and(|pid| pid.ends_with('\n')) {
-                thread::sleep(LOOK / 5);
-            }
+            eventually("the child is started", Duration::from_secs(20), || {
+                fs::read_to_string(&written)
+                    .is_ok_and(|pid| pid.ends_with('\n'))
+                    .then_some(())
+            });
             raised.raise();
         });
         let withdrawn = LaunchedRun::start_as(

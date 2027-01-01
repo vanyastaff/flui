@@ -178,7 +178,7 @@ fn screen_rects_follow_scale_and_round_outwards() {
     ];
     let failed: Vec<&str> = rows
         .iter()
-        .filter(|(_, row)| std::panic::catch_unwind(row).is_err())
+        .filter(|(_, row)| flui_foundation::panic::catch(row).is_err())
         .map(|(name, _)| *name)
         .collect();
     assert!(failed.is_empty(), "failing rows: {failed:?}");
@@ -278,8 +278,10 @@ fn screen_points_map_to_logical_client_points() {
     let failed: Vec<&str> = rows
         .iter()
         .filter(|(_, at, origin, scale, expected)| {
-            std::panic::catch_unwind(|| Some(screen_point_to_client(*at, *origin, ratio(*scale))))
-                .map_or(true, |point| point != *expected)
+            flui_foundation::panic::catch(|| {
+                Some(screen_point_to_client(*at, *origin, ratio(*scale)))
+            })
+            .map_or(true, |point| point != *expected)
         })
         .map(|(name, ..)| *name)
         .collect();

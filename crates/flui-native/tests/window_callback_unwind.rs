@@ -49,9 +49,9 @@ fn a_request_queued_behind_a_failed_frame_is_delivered() {
         }
     });
 
-    let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let first = flui_foundation::panic::catch(|| {
         window.request_redraw();
-    }));
+    });
     assert!(first.is_err(), "the frame's panic resumes to its caller");
     assert_eq!(
         calls.get(),
@@ -105,14 +105,11 @@ fn a_close_from_a_failed_method_still_finishes() {
         panic!("the frame fails after closing");
     });
     let held = Rc::downgrade(&handler);
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let failure = flui_foundation::panic::catch(|| {
         window.request_redraw();
-    }))
+    })
     .expect_err("the frame's panic resumes");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("the frame fails after closing")
-    );
+    assert_eq!(failure.text(), Some("the frame fails after closing"));
     let calls = handler.take_calls();
     assert!(
         matches!(
@@ -186,13 +183,10 @@ fn a_retirement_notice_contains_its_capture_failure() {
             panic!("first failure");
         });
         drop(handler);
-        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let failure = flui_foundation::panic::catch(|| {
             window.request_redraw();
-        }))
+        })
         .expect_err("original failure");
-        assert_eq!(
-            flui_foundation::panic::payload_text(failure.as_ref()),
-            Some("first failure")
-        );
+        assert_eq!(failure.text(), Some("first failure"));
     });
 }

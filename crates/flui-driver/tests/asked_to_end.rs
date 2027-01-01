@@ -4,10 +4,15 @@
 //! The driver is the test in a process of its own ([`drive`]), with a lane that writes what is
 //! pressed and let go to a file: what a process does as a signal ends it is not seen from inside.
 
+#[cfg(windows)]
+use crate::hold::hold_for;
+use flui_foundation::testing::{eventually, try_eventually};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 use flui_driver::lane::{ActivityGuard, Lane, LaneCapabilities, PositionFidelity, send_guarded};
 use flui_driver::protocol::session::Isolation;
@@ -83,11 +88,10 @@ impl Lane for NotingLane {
 
 /// Waits until `file` is there.
 fn wait_for(file: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !file.exists() {
-        assert!(Instant::now() < deadline, "{} never came", file.display());
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let comes = format!("{} is there", file.display());
+    eventually(&comes, Duration::from_secs(30), || {
+        file.exists().then_some(())
+    });
 }
 
 /// A key held for `hold`.
@@ -119,17 +123,13 @@ struct Driving {
 impl Driving {
     /// How the process ended, and what it pressed, lifted and released.
     fn end(mut self) -> (ExitStatus, String) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        let status = loop {
-            if let Some(status) = self.process.try_wait().expect("the driver is waited for") {
-                break status;
-            }
-            if Instant::now() >= deadline {
-                self.process.kill().expect("the driver runs");
-                panic!("the driver did not end");
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        };
+        let status = try_eventually(Duration::from_secs(30), || {
+            self.process.try_wait().expect("the driver is waited for")
+        });
+        let status = status.unwrap_or_else(|late| {
+            self.process.kill().expect("the driver runs");
+            panic!("the driver did not end: {late}");
+        });
         let log = std::fs::read_to_string(self.folder.path().join("log")).expect("it pressed");
         (status, log.trim_end().to_owned())
     }
@@ -589,7 +589,7 @@ fn by_a_console_event_it_lets_go_first() {
             let ended = send_guarded(lane, &a_key_held(a_long_pause()));
             // The system ends the process on another thread: no sequence starts before it does.
             let again = send_guarded(lane, &a_key_held(a_long_pause()));
-            std::thread::sleep(Duration::from_secs(10));
+            hold_for(Duration::from_secs(10));
             panic!("the process outlived its console: {ended:?}, {again:?}");
         },
     ) else {

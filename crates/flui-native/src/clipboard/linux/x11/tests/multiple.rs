@@ -2,6 +2,8 @@
 //! property of its own (ICCCM §2.6.2): session clipboard managers read a copy
 //! that way.
 
+use crate::hold::hold_for;
+use flui_foundation::testing::eventually;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -97,25 +99,20 @@ impl<'a> ReadsMany<'a> {
             .convert_selection(self.window, self.selection, self.multiple, property, time)
             .expect("the request is sent");
         self.connection.flush().expect("the request is sent");
-        let deadline = Instant::now() + STEP;
-        loop {
+        eventually("the request is answered", STEP, || {
             turn();
-            match self
+            while let Some(event) = self
                 .connection
                 .poll_for_event()
                 .expect("the connection holds")
             {
-                Some(Event::SelectionNotify(notify)) => {
+                if let Event::SelectionNotify(notify) = event {
                     assert_eq!(notify.target, self.multiple, "one answer for the request");
-                    return (notify.property != NONE).then_some(());
-                }
-                Some(_) => {}
-                None => {
-                    assert!(Instant::now() < deadline, "the request was never answered");
-                    std::thread::sleep(Duration::from_millis(1));
+                    return Some((notify.property != NONE).then_some(()));
                 }
             }
-        }
+            None
+        })
     }
 
     /// Take each of `properties`, every `INCR` one a chunk at a time, waiting
@@ -139,7 +136,7 @@ impl<'a> ReadsMany<'a> {
                 .poll_for_event()
                 .expect("the connection holds")
             else {
-                std::thread::sleep(Duration::from_millis(1));
+                hold_for(Duration::from_millis(1));
                 continue;
             };
             let Event::PropertyNotify(changed) = event else {
@@ -155,7 +152,7 @@ impl<'a> ReadsMany<'a> {
             if *done || changed.state != xproto::Property::NEW_VALUE {
                 continue;
             }
-            std::thread::sleep(pace);
+            hold_for(pace);
             let (chunk_kind, chunk) = self.take_one(changed.atom);
             // The report of a value taken already, the `INCR` one among them.
             if chunk_kind == NONE {

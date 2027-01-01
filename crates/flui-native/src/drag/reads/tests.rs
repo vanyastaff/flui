@@ -3,6 +3,7 @@
 //! the last cases start for real.
 
 use crate::host::{MAX_TRANSFERS, MAX_WAITING_TRANSFERS, TRANSFER_TIMEOUT};
+use flui_foundation::testing::eventually;
 use std::future::Future;
 use std::num::NonZeroU64;
 use std::pin::Pin;
@@ -784,14 +785,12 @@ impl ReadSource for Told {
 
 /// Wait until `request` is answered, as its waker would tell.
 fn answered(mut request: TransferRequest) -> Result<TransferPayload, TransferError> {
-    let until = Instant::now() + TRANSFER_TIMEOUT * 2;
-    loop {
+    eventually("a request is answered", TRANSFER_TIMEOUT * 2, || {
         if let Poll::Ready(answer) = poll(&mut request) {
-            return answer;
+            return Some(answer);
         }
-        assert!(Instant::now() < until, "a request is never answered");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+        None
+    })
 }
 
 /// On real threads: asking returns while the source is still inside the read,
@@ -809,12 +808,8 @@ fn reads_run_on_threads_of_their_own() {
         run(&source, after);
         request
     };
-    let until = Instant::now() + TRANSFER_TIMEOUT;
     let wait = |what: &str, done: &dyn Fn() -> bool| {
-        while !done() {
-            assert!(Instant::now() < until, "never: {what}");
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        eventually(what, TRANSFER_TIMEOUT, || done().then_some(()));
     };
 
     let blocked: Vec<_> = (0..MAX_TRANSFERS)

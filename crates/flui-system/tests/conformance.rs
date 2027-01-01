@@ -147,15 +147,11 @@ fn land_dialog<T: 'static>(dialog: flui_system::dialog::Dialog<T>) -> Slot<T> {
 /// Turn the owner until `slot` lands, for an answer a provider's thread
 /// gives: ten seconds at most.
 fn settle<T>(bench: &mut Bench, slot: &Slot<T>) -> Result<T, Abandoned> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while slot.borrow().is_none() {
-        assert!(std::time::Instant::now() < deadline, "the answer came");
+    let limit = std::time::Duration::from_secs(10);
+    flui_testing::eventually("the answer comes", limit, || {
         turn(&mut bench.host);
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    slot.borrow_mut()
-        .take()
-        .expect("BUG: the loop above saw it land")
+        slot.borrow_mut().take()
+    })
 }
 
 /// Every service is provided, or refused for a lasting reason; on Windows

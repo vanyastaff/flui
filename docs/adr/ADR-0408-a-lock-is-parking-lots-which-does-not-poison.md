@@ -94,9 +94,7 @@ application, and no new public type.
 - clippy's `disallowed-methods` lists `std::sync::Mutex::lock`, `try_lock`,
   `std::sync::RwLock::read`, `write`, `try_read`, `try_write` and `std::sync::Condvar::wait`, so
   the workspace gate (`cargo clippy --workspace --all-targets -- -D warnings`) refuses a std lock
-  in production code.
-  A crate whose tests are not moved yet (ADR-0634 §3) is exempt from that lint in them: no std lock is left there,
-  and a reader of the review before a merge holds the rule in tests.
+  in production code and in tests (ADR-0634 §3).
 - AGENTS.md "Current forms" names `parking_lot` in its "Use" column and the std lock in "Not".
 
 ## Pros and cons of the options

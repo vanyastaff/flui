@@ -17,10 +17,11 @@ use flui_runtime::sink::{FrameSettlement, SubmitVerdict};
 
 use super::snapshot::KEPT_IMAGE_DEADLINE;
 use super::tests::{
-    AT, THREAD_WAIT, TestScene, address, attach_two, settle_threaded, submit_threaded,
-    threaded_host, window_frame, window_shown,
+    AT, THREAD_WAIT, TestScene, address, attach_two, on_the_thread, settle_threaded,
+    submit_threaded, threaded_host, window_frame, window_shown,
 };
 use super::{RasterFactory, SharedRasterHost};
+use crate::hold::hold_for;
 
 /// At most four snapshot requests may be pending per window; a fifth is
 /// refused `Busy` immediately before anything is sent (ADR-0472 §1).
@@ -306,23 +307,15 @@ fn an_idle_or_hidden_windows_pending_snapshot_completes_via_owner_turn_without_a
                 Box::new(move |answer| out.borrow_mut().push(answer)),
             );
         });
-        let started = std::time::Instant::now();
-        let ticket = loop {
-            if let Some(ticket) = slots.calls().into_iter().find_map(|call| {
+        let ticket = on_the_thread("the thread asks for the snapshot", || {
+            slots.calls().into_iter().find_map(|call| {
                 if let SlotCall::Snapshot(_, ticket, _) = call {
                     Some(ticket)
                 } else {
                     None
                 }
-            }) {
-                break ticket;
-            }
-            assert!(
-                started.elapsed() < THREAD_WAIT,
-                "threaded snapshot call did not arrive"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        };
+            })
+        });
         let stamp = FrameStamp::new(
             addr,
             FrameEpoch::ZERO.next(),
@@ -338,13 +331,10 @@ fn an_idle_or_hidden_windows_pending_snapshot_completes_via_owner_turn_without_a
                 stamp,
             )),
         ));
-        let wait = std::time::Instant::now();
-        while received.borrow().is_empty() && wait.elapsed() < THREAD_WAIT {
+        on_the_thread("the snapshot is answered", || {
             host.release_idle(web_time::Instant::now());
-            if received.borrow().is_empty() {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-        }
+            (!received.borrow().is_empty()).then_some(())
+        });
         assert_eq!(received.borrow().len(), 1);
         assert!(matches!(received.borrow()[0], SnapshotAnswer::Pixels(_)));
     }
@@ -473,11 +463,10 @@ fn a_frame_submitted_before_the_kept_one_does_not_answer_the_snapshot() {
 
     let _kept = submit_threaded(&host, &mut scene);
     assert_eq!(settle_threaded(&host, 1).len(), 1);
-    let waiting = std::time::Instant::now();
-    while received.borrow().is_empty() && waiting.elapsed() < THREAD_WAIT {
+    on_the_thread("the snapshot is answered", || {
         host.release_idle(web_time::Instant::now());
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+        (!received.borrow().is_empty()).then_some(())
+    });
     assert_eq!(snapshots(&slots), 2, "sent again once");
     assert!(
         matches!(received.borrow().as_slice(), [SnapshotAnswer::Pixels(_)]),
@@ -574,7 +563,8 @@ fn a_snapshot_waiting_for_a_frame_asks_for_the_frame_and_for_the_end_of_its_wait
         slots.script_snapshot(NO_IMAGE);
         assert!(request(&host, at, None, answers), "the loop takes a turn");
         ends = ends.or(wait_ends(&host));
-        std::thread::sleep(std::time::Duration::from_millis(2));
+        // The next wait begins later, so it would end later.
+        hold_for(std::time::Duration::from_millis(2));
     }
     assert_eq!(redraws.load(Ordering::SeqCst), asked + 2, "one a snapshot");
     let ends = ends.expect("the first snapshot waits");
@@ -641,12 +631,10 @@ fn a_waiting_snapshot_follows_the_frame_drawn_for_it_and_no_other() {
     let answers = Answers::default();
     slots.script_snapshot(NO_IMAGE);
     request(&host, at, None, &answers);
-    let started = std::time::Instant::now();
-    while !host.owes_kept_image(at) {
-        assert!(started.elapsed() < THREAD_WAIT, "the snapshot is refused");
+    on_the_thread("the snapshot is refused", || {
         host.try_with(|host| host.drain_snapshots(at));
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+        host.owes_kept_image(at).then_some(())
+    });
 
     let render = slots.hold_next_render();
     let (kept, _) = submit_threaded(&host, &mut scene);

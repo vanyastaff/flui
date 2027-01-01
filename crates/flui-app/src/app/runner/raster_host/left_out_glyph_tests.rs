@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use flui_engine::{RasterPlacement, testing::ScriptedSlots};
+use flui_foundation::testing::eventually;
 use flui_layer::DamageRegion;
 use flui_widgets::SizedBox;
 use web_time::Instant;
@@ -30,12 +31,13 @@ fn frames_until_rest(ui_runtime: &mut UiRuntime, slot: &mut RasterSlot, most: us
 /// Give `ui_runtime` what a raster thread settled of the window's frames; an inline executor
 /// settled each in its own frame.
 fn settle(ui_runtime: &mut UiRuntime, slot: &mut RasterSlot) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while slot.has_pending() {
-        assert!(Instant::now() < deadline, "the raster thread answers");
-        std::thread::sleep(Duration::from_millis(1));
+    eventually("the raster thread answers", Duration::from_secs(20), || {
+        if !slot.has_pending() {
+            return Some(());
+        }
         slot.settle(ui_runtime).1.resume();
-    }
+        None
+    });
 }
 
 fn full_draws(slots: &ScriptedSlots, from: usize) -> usize {

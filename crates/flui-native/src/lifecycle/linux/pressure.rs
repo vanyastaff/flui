@@ -193,8 +193,10 @@ fn run<F: AsFd>(mut triggers: Vec<(Trigger, F)>, stop: &OwnedFd, inbox: &Inbox) 
 
 #[cfg(all(test, linux_host))]
 mod tests {
+    use crate::hold::hold_for;
     use flui_foundation::memory::MemoryPressureLevel;
     use flui_foundation::sync::CrossThreadMutex;
+    use flui_foundation::testing::eventually;
 
     use super::*;
 
@@ -232,14 +234,9 @@ mod tests {
     }
 
     fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !check() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "timed out waiting for {what}"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        eventually(what, std::time::Duration::from_secs(5), || {
+            check().then_some(())
+        });
     }
 
     /// Take the out-of-band byte, as the kernel clears a trigger's event once
@@ -291,7 +288,7 @@ mod tests {
                 if raised[1] {
                     consume(&full_kept);
                 }
-                std::thread::sleep(std::time::Duration::from_millis(100));
+                hold_for(std::time::Duration::from_millis(100));
                 let heard = levels(&inbox);
                 assert_eq!(heard.first(), Some(&expected), "{case}: {heard:?}");
 

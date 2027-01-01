@@ -607,6 +607,7 @@ fn package_family_name() -> Option<std::ffi::OsString> {
 
 #[cfg(test)]
 mod tests {
+    use crate::hold::hold_for;
     use std::ffi::OsString;
     use std::path::PathBuf;
 
@@ -1140,7 +1141,7 @@ mod tests {
             second_migrates
                 .recv()
                 .expect("the second instance migrates");
-            std::thread::sleep(Duration::from_millis(200));
+            hold_for(Duration::from_millis(200));
             std::fs::create_dir(&theirs).expect("their root");
             std::fs::write(theirs.join("theirs"), b"theirs").expect("written");
             drop(first);

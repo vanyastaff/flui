@@ -1,6 +1,7 @@
 //! Markup, pictures and file lists on the selection: offered beside the text,
 //! and read by the formats an ask names.
 
+use flui_foundation::testing::eventually;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -498,17 +499,15 @@ fn settled(
     read: &mut Completion<ClipboardPayloadRead>,
     patience: Duration,
 ) -> ClipboardPayloadRead {
-    let deadline = Instant::now() + patience;
-    loop {
+    eventually("the read is answered", patience, || {
         let jobs = std::mem::take(&mut *answers.queue.lock());
         let scope = OwnerScope::new(&answers.pending);
         for job in jobs {
             job.run(&scope);
         }
         if let Some(outcome) = read.poll() {
-            return outcome.expect("the read is answered, not abandoned");
+            return Some(outcome.expect("the read is answered, not abandoned"));
         }
-        assert!(Instant::now() < deadline, "timed out waiting for the read");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+        None
+    })
 }

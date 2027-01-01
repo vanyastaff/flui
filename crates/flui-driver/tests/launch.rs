@@ -2,6 +2,8 @@
 //! or its driver ends, on Unix: nothing it started.
 
 #[cfg(unix)]
+use flui_foundation::testing::{eventually, try_eventually};
+#[cfg(unix)]
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -59,14 +61,10 @@ pub(crate) fn is_alive(pid: &str) -> bool {
 #[cfg(unix)]
 pub(crate) fn assert_ends(pid: &str) {
     assert!(!pid.is_empty(), "a process id was written");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while is_alive(pid) {
-        assert!(
-            Instant::now() < deadline,
-            "process {pid} outlived what started it"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let ends = format!("process {pid} ends with what started it");
+    eventually(&ends, Duration::from_secs(10), || {
+        (!is_alive(pid)).then_some(())
+    });
 }
 
 /// What the app started ends with the session, after the app itself exited too. The app here starts
@@ -128,14 +126,9 @@ fn what_a_killed_driver_launched_ends_with_it() {
         .stderr(Stdio::null())
         .spawn()
         .expect("the driver starts");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let started = loop {
-        match std::fs::read_to_string(&pids) {
-            Ok(started) => break started,
-            Err(_) => assert!(Instant::now() < deadline, "the app never started"),
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    let started = eventually("the app starts", Duration::from_secs(30), || {
+        std::fs::read_to_string(&pids).ok()
+    });
     driver.kill().expect("the driver runs");
     driver.wait().expect("the driver ends");
     assert_eq!(started.split_whitespace().count(), 2, "{started}");
@@ -155,11 +148,12 @@ fn an_interrupt_ends_the_wait_for_an_app_that_starts() {
     let started = Instant::now();
     let launched = std::thread::scope(|scope| {
         scope.spawn(|| {
-            let is_written =
-                || std::fs::read_to_string(&pid_file).is_ok_and(|pid| pid.ends_with('\n'));
-            while !is_written() && started.elapsed() < Duration::from_secs(30) {
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            // Raised even if it never is, so that the launch ends.
+            let _in_time = try_eventually(Duration::from_secs(30), || {
+                std::fs::read_to_string(&pid_file)
+                    .is_ok_and(|pid| pid.ends_with('\n'))
+                    .then_some(())
+            });
             interrupt.raise();
         });
         Driver::launch(

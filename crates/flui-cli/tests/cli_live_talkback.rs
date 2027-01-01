@@ -6,6 +6,8 @@
 //! TalkBack and lets `adb` be root, such as `google_apis`; without it the test is skipped. The
 //! test writes TalkBack's settings on that emulator and switches it on, so it is one nobody uses.
 
+use super::hold::hold_for;
+use flui_foundation::testing::eventually;
 use std::io::Write as _;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -119,11 +121,11 @@ fn prepare(adb: &Adb) {
     switch_on(adb);
     // Android writes them anew beside the old ones, which stay as `.bak` until the new are whole.
     let written = format!("[ -e {settings}.bak ] || cat {settings} || true");
-    let deadline = Instant::now() + START;
-    while !adb.shell(&written).contains("\"app_version\"") {
-        assert!(Instant::now() < deadline, "TalkBack does not start");
-        std::thread::sleep(Duration::from_millis(500));
-    }
+    eventually("TalkBack starts", START, || {
+        adb.shell(&written)
+            .contains("\"app_version\"")
+            .then_some(())
+    });
     adb.shell("settings delete secure enabled_accessibility_services");
     write(&format!(
         "[ ! -e {settings}.bak ] || mv {settings}.bak {settings}; \
@@ -177,11 +179,9 @@ impl<'a> TalkBack<'a> {
                 { "type": 101, "data": (1..=120).collect::<Vec<u16>>() },
             ],
         }));
-        let deadline = Instant::now() + START;
-        while !adb.shell("dumpsys input").contains(KEYBOARD) {
-            assert!(Instant::now() < deadline, "the emulator took no keyboard");
-            std::thread::sleep(Duration::from_millis(500));
-        }
+        eventually("the emulator takes the keyboard", START, || {
+            adb.shell("dumpsys input").contains(KEYBOARD).then_some(())
+        });
 
         switch_on(adb);
         let deadline = Instant::now() + START;
@@ -268,12 +268,12 @@ impl<'a> TalkBack<'a> {
         ] {
             // `EV_KEY`, then `EV_SYN`.
             self.tell(&json!({ "id": 1, "command": "inject", "events": [1, code, down, 0, 0, 0] }));
-            std::thread::sleep(Duration::from_millis(50));
+            hold_for(Duration::from_millis(50));
         }
         let mut said = Vec::new();
         let mut silent_at = Instant::now() + ANSWER;
         while Instant::now() < silent_at {
-            std::thread::sleep(LOOK);
+            hold_for(LOOK);
             let new = self.hears();
             if !new.is_empty() {
                 said.extend(new);

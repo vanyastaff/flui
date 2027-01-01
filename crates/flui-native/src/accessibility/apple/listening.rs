@@ -389,15 +389,6 @@ mod tests {
         drop(Activation(Arc::clone(shared)).request_initial_tree());
     }
 
-    /// The payload's text, for a panic raised with a literal or a format.
-    fn text(payload: &(dyn std::any::Any + Send)) -> &str {
-        payload
-            .downcast_ref::<&str>()
-            .copied()
-            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-            .unwrap_or("")
-    }
-
     /// The tree a client asked for ends when neither named technology runs,
     /// and the next client starts it again. Red-check: leave the asked adapter
     /// in place while the next is made (it goes after the next one).
@@ -488,11 +479,11 @@ mod tests {
             let (shared, slot, _) = bridge(&adapters);
             slot.set_focused(focused);
             ask(&shared);
-            let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let failed = flui_foundation::panic::catch(|| {
                 slot.listeners_changed(&shared, NamedListeners::NONE, |_| -> Recorded {
                     panic!("the view refused a subclass")
                 })
-            }));
+            });
             assert!(failed.is_err(), "focused {focused}");
             let end = slot.listeners_changed(&shared, NamedListeners::NONE, |focused| {
                 Adapters::make_focused(&adapters, focused)
@@ -890,11 +881,11 @@ mod tests {
             UnderTest::set(&slot, &adapters);
             ask(&shared);
             if refill {
-                let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let failed = flui_foundation::panic::catch(|| {
                     slot.listeners_changed(&shared, NamedListeners::NONE, |_| -> Recorded {
                         panic!("the view refused a subclass")
                     })
-                }));
+                });
                 assert!(failed.is_err());
             }
             let closing = |_| {
@@ -1094,14 +1085,14 @@ mod tests {
                 );
             }));
             ask(&shared);
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let outcome = flui_foundation::panic::catch(|| {
                 slot.listeners_changed(&shared, NamedListeners::NONE, |_| {
                     assert!(!case.factory_panics, "the view refused a subclass");
                     Adapters::make(&adapters)
                 })
-            }));
+            });
             let payload = outcome.expect_err("a panic reaches the caller");
-            assert_eq!(text(payload.as_ref()), case.resumed, "{name}");
+            assert_eq!(payload.text(), Some(case.resumed), "{name}");
             assert_eq!(
                 *heard.lock(),
                 [true, false],
@@ -1228,22 +1219,22 @@ mod tests {
             let adapters = Adapters::new();
             let (shared, slot, _) = bridge(&adapters);
             ask(&shared);
-            let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let failed = flui_foundation::panic::catch(|| {
                 slot.listeners_changed(&shared, NamedListeners::NONE, |_| -> Recorded {
                     panic!("the view refused a subclass")
                 })
-            }));
+            });
             assert!(failed.is_err(), "{next:?}");
             assert!(
                 slot.with(|_| ()).is_none(),
                 "{next:?}: no adapter answers a client"
             );
 
-            let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let refused = flui_foundation::panic::catch(|| {
                 slot.listeners_changed(&shared, next, |_| -> Recorded {
                     panic!("the view refused a subclass again")
                 })
-            }));
+            });
             assert!(
                 refused.is_err(),
                 "{next:?}: the refill resumes its factory's panic"

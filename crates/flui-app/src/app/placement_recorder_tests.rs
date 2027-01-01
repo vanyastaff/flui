@@ -17,6 +17,8 @@ use flui_platform::{
 };
 use flui_view::persist::StorageHandle;
 
+use crate::hold::hold_for;
+
 use super::{
     FlushState, HandOver, PlacementRecall, PlacementRecorder, RECALL_BOUND, Recalled,
     StoredPlacement, WRITE_ATTEMPTS, WRITE_INTERVAL, earliest_due, restore_into, settle,
@@ -1064,7 +1066,7 @@ fn a_flush_keeps_going_until_storage_holds_the_newest_placement() {
     fixture.observe(&at(100.0, 80.0), Duration::ZERO);
     fixture.observe(&at(250.0, 90.0), Duration::from_millis(10));
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(50));
+        hold_for(Duration::from_millis(50));
         barrier.commit();
     });
 

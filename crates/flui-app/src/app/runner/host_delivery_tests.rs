@@ -316,9 +316,9 @@ fn loop_frame_wake_reaches_all_open_windows_and_survives_closing_a_sibling() {
             a_calls.store(0, Ordering::SeqCst);
             b_calls.store(0, Ordering::SeqCst);
             panic_on_a.store(true, Ordering::SeqCst);
-            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let caught = flui_foundation::panic::catch(|| {
                 cross_thread_wake();
-            }));
+            });
             assert!(caught.is_err(), "first panic must propagate after fan-out");
             assert_eq!(
                 (

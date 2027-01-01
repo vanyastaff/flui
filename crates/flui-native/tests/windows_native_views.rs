@@ -11,6 +11,7 @@
     reason = "native Win32 calls against the real window system"
 )]
 
+use crate::hold::hold_for;
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroU64;
 use std::rc::Rc;
@@ -177,7 +178,7 @@ fn pump() {
                 DispatchMessageW(&raw const message);
             }
         }
-        std::thread::sleep(Duration::from_millis(5));
+        hold_for(Duration::from_millis(5));
     }
 }
 

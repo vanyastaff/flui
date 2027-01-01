@@ -14,6 +14,7 @@
 //! On the desktop another scenario drives the acceptance application
 //! (`tests/fixtures/acceptance_app/`) the same way: from its home page to
 //! Settings and back, through `flui mcp` alone.
+use flui_foundation::testing::try_eventually;
 use std::ffi::OsStr;
 use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
@@ -115,24 +116,21 @@ impl Mcp {
         what: &str,
         found: impl Fn(&Value) -> Option<T>,
     ) -> T {
-        let deadline = Instant::now() + SETTLE;
-        loop {
+        let mut last = Value::Null;
+        let read = try_eventually(SETTLE, || {
             assert_running(run, what);
-            let last = match self.tree() {
+            last = match self.tree() {
                 Ok(tree) => {
                     if let Some(found) = found(&tree) {
-                        return found;
+                        return Some(found);
                     }
                     tree
                 }
                 Err(error) => error,
             };
-            assert!(
-                Instant::now() < deadline,
-                "no {what} within {SETTLE:?}; the last read: {last}"
-            );
-            std::thread::sleep(Duration::from_millis(500));
-        }
+            None
+        });
+        read.unwrap_or_else(|late| panic!("no {what}: {late}; the last read: {last}"))
     }
 }
 
@@ -181,13 +179,10 @@ impl Session {
     /// Waits up to `within` for `flui run` to end.
     #[cfg(unix)]
     fn wait_up_to(&mut self, within: Duration) {
-        let deadline = Instant::now() + within;
-        while Instant::now() < deadline {
-            if !matches!(self.child.try_wait(), Ok(None)) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        // One that goes on is killed by the caller.
+        let _in_time = try_eventually(within, || {
+            (!matches!(self.child.try_wait(), Ok(None))).then_some(())
+        });
     }
 }
 
@@ -354,14 +349,17 @@ pub(crate) fn connect(
 ) -> Mcp {
     let mut mcp = Mcp::start(project, target_dir, &["--caps", "control"]);
     // The app builds and starts; it answers once it serves its agent.
-    let deadline = Instant::now() + LAUNCH;
-    while let Err(error) = mcp.call("window_list", json!({})) {
-        assert_running(run, "answer from the app's agent");
-        assert!(
-            Instant::now() < deadline,
-            "the app's agent did not answer within {LAUNCH:?}: {error}"
-        );
-        std::thread::sleep(Duration::from_secs(2));
+    let mut last = Value::Null;
+    let answers = try_eventually(LAUNCH, || match mcp.call("window_list", json!({})) {
+        Ok(_) => Some(()),
+        Err(error) => {
+            assert_running(run, "answer from the app's agent");
+            last = error;
+            None
+        }
+    });
+    if let Err(late) = answers {
+        panic!("the app's agent did not answer: {late}: {last}");
     }
     mcp
 }

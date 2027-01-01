@@ -8,6 +8,7 @@
 //! it could not run on a compositor that lacks it, and they run a second
 //! time under a headless sway, which has what Weston lacks.
 
+use crate::hold::hold_for;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -732,7 +733,7 @@ fn a_redraw_from_another_thread_reaches_the_window() {
     // before the run ends.
     let requester = fixture.window.redraw_requester();
     let asking = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(100));
+        hold_for(Duration::from_millis(100));
         requester.request_redraw();
     });
     run_for(&fixture.platform, Duration::from_millis(400)).expect("the loop turns");
@@ -836,7 +837,7 @@ fn a_due_deadline_no_frame_serves_leaves_the_loop_idle() {
         drop(window);
         let proxy = owner.proxy();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(500));
+            hold_for(Duration::from_millis(500));
             stopped.store(true, Ordering::SeqCst);
             let _ = proxy.request_quit();
         });
@@ -874,7 +875,7 @@ fn a_turn_deadline_gives_the_owner_a_turn_with_no_window() {
         // the turn fails the assertion below instead of hanging.
         let stop = owner.proxy();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(3));
+            hold_for(Duration::from_secs(3));
             let _ = stop.request_quit();
         });
         let quit = owner.proxy();
@@ -919,7 +920,7 @@ fn a_parked_exit_policy_panic_comes_out_ahead_of_a_later_one() {
         owner.request_exit_policy_reevaluation();
         let proxy = owner.proxy();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(10));
+            hold_for(Duration::from_secs(10));
             let _ = proxy.request_quit();
         });
         Ok(())
@@ -945,11 +946,9 @@ fn a_parked_exit_policy_panic_comes_out_ahead_of_a_later_one() {
             _ => {}
         }
     });
-    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        Box::new(platform).run(Rc::clone(&log) as _)
-    }));
+    let ran = flui_foundation::panic::catch(|| Box::new(platform).run(Rc::clone(&log) as _));
     let payload = ran.expect_err("the run returned");
-    assert_eq!(payload.downcast_ref::<&str>(), Some(&"the exit policy"));
+    assert_eq!(payload.text(), Some("the exit policy"));
     assert_eq!(log.count(AppCall::ExitPolicy), 1);
 }
 
@@ -992,7 +991,7 @@ fn a_deadline_its_frame_left_due_again_gets_another_frame() {
         let proxy = owner.proxy();
         std::thread::spawn(move || {
             // Room for three frames on a slow compositor.
-            std::thread::sleep(Duration::from_millis(1500));
+            hold_for(Duration::from_millis(1500));
             let _ = proxy.request_quit();
         });
         Ok(())

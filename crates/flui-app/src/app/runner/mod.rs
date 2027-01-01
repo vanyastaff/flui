@@ -887,14 +887,14 @@ mod tests {
     fn owner_platform_host_panic_in_on_ready_still_clears() {
         use flui_native::headless_platform;
 
-        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let unwind = flui_foundation::panic::catch(|| {
             let _clear_guard = OwnerHostClearGuard::arm();
             let platform = headless_platform();
             let _ = platform.run(crate::app::runner::app_handler(|owner| {
                 install_owner_platform(owner);
                 panic!("exercise on_ready panic cleanup");
             }));
-        }));
+        });
 
         assert!(
             unwind.is_ok(),

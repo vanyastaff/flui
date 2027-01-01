@@ -13,7 +13,9 @@
     reason = "zbus's `interface` expansion names std's `HashMap` for the `a{sv}` dictionaries it serializes"
 )]
 
+use crate::hold::hold_for;
 use flui_foundation::testing::capability::Capability;
+use flui_foundation::testing::eventually;
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
@@ -45,11 +47,7 @@ const PORTAL: &str = "org.freedesktop.portal.IBus";
 
 /// Wait until `done`, failing after five seconds.
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out: {what}");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    eventually(what, Duration::from_secs(5), || done().then_some(()));
 }
 
 fn services() -> tempfile::TempDir {
@@ -589,15 +587,13 @@ impl Rig {
 
     /// Run the owner's turns until `done`, failing after five seconds.
     fn settle(&self, what: &str, done: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
+        eventually(what, Duration::from_secs(5), || {
             self.ime.deliver(Instant::now());
             if done() {
-                return;
+                return Some(());
             }
-            assert!(Instant::now() < deadline, "timed out: {what}");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+            None
+        });
     }
 
     /// Leaves the owner's requests no room until what it answers drops.
@@ -755,7 +751,7 @@ fn a_key_unanswered_in_time_goes_as_typed_and_keeps_its_place() {
         [('c', String::new()), ('b', String::new())]
     );
     // The late answer that `c` was taken finds no key waiting.
-    std::thread::sleep(SLOW_ANSWER);
+    hold_for(SLOW_ANSWER);
     rig.ime.deliver(Instant::now());
     rig.press('b');
     rig.settle("the next key", || rig.delivered().len() == 3);
@@ -810,17 +806,15 @@ fn a_panic_delivering_a_key_leaves_the_next_delivered() {
         ..rig.key('b', false)
     });
     rig.press('b');
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let caught = loop {
-        let turn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let caught = eventually("the overdue keys go", Duration::from_secs(5), || {
+        let turn = flui_foundation::panic::catch(|| {
             rig.ime.deliver(Instant::now());
-        }));
+        });
         if turn.is_err() {
-            break true;
+            return Some(true);
         }
-        assert!(Instant::now() < deadline, "the overdue keys never went");
-        std::thread::sleep(Duration::from_millis(5));
-    };
+        None
+    });
     assert!(caught, "the handler's panic is raised again");
     assert_eq!(
         rig.delivered()
@@ -949,15 +943,10 @@ fn an_edit_sent_for_the_field_before_reaches_not_the_next() {
     rig.press('a');
     // The commit is heard, and waits for the owner's turn, as the
     // application moves the focus to another field.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !rig.heard_any("key 97") {
-        assert!(
-            Instant::now() < deadline,
-            "the stand-in never heard the key"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    std::thread::sleep(Duration::from_millis(100));
+    eventually("the stand-in hears the key", Duration::from_secs(5), || {
+        (rig.heard_any("key 97")).then_some(())
+    });
+    hold_for(Duration::from_millis(100));
     let next = InMemoryTextStore::new("");
     rig.text
         .client()
@@ -1200,18 +1189,17 @@ fn a_context_made_after_it_was_given_up_on_is_destroyed() {
     rig.settle("the old context destroyed", || {
         rig.heard_count("destroy") == 1 && rig.heard_count("context for") == 2
     });
-    let deadline = Instant::now() + late + Duration::from_secs(2);
-    loop {
-        rig.ime.deliver(Instant::now());
-        if rig.heard_count("destroy") == 2 {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the late context is never destroyed"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    eventually(
+        "the late context is destroyed",
+        late + Duration::from_secs(2),
+        || {
+            rig.ime.deliver(Instant::now());
+            if rig.heard_count("destroy") == 2 {
+                return Some(());
+            }
+            None
+        },
+    );
     let before = rig.delivered().len();
     rig.press('b');
     assert_eq!(
@@ -1334,23 +1322,18 @@ fn a_context_whose_edits_overflow_is_retired() {
     let pressed = Instant::now();
     rig.press('m');
     let wait = |what: &str| {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !rig.heard_any(what) {
-            assert!(Instant::now() < deadline, "timed out: {what}");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        std::thread::sleep(Duration::from_millis(30));
+        eventually(what, Duration::from_secs(5), || {
+            rig.heard_any(what).then_some(())
+        });
+        hold_for(Duration::from_millis(30));
     };
     wait("flooded");
-    let deadline = Instant::now() + Duration::from_secs(5);
     // Past the bound by the mark of what was dropped.
-    while rig.ime.bus.inbox().queued() <= MAX_HEARD {
-        assert!(
-            Instant::now() < deadline,
-            "timed out: the owner's queue overflowing"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    eventually(
+        "the owner's queue overflows",
+        Duration::from_secs(5),
+        || (rig.ime.bus.inbox().queued() > MAX_HEARD).then_some(()),
+    );
     rig.ime.deliver(pressed);
     wait("answered");
     rig.ime.deliver(pressed);
@@ -1398,15 +1381,10 @@ fn an_edit_for_the_field_before_an_unsent_focus_reaches_no_field() {
         return;
     };
     rig.press('a');
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !rig.heard_any("key 97") {
-        assert!(
-            Instant::now() < deadline,
-            "the stand-in never heard the key"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    std::thread::sleep(Duration::from_millis(100));
+    eventually("the stand-in hears the key", Duration::from_secs(5), || {
+        (rig.heard_any("key 97")).then_some(())
+    });
+    hold_for(Duration::from_millis(100));
     let room = rig.falls_behind();
     let resets = rig.heard_count("reset");
     let next = InMemoryTextStore::new("");
@@ -1665,15 +1643,10 @@ fn a_key_forwarded_as_the_field_moves_is_typed_once() {
     rig.press('f');
     // The forward and the answer are heard, and wait for the owner's turn,
     // as the application moves the focus to another field.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !rig.heard_any("key 102") {
-        assert!(
-            Instant::now() < deadline,
-            "the stand-in never heard the key"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    std::thread::sleep(Duration::from_millis(100));
+    eventually("the stand-in hears the key", Duration::from_secs(5), || {
+        (rig.heard_any("key 102")).then_some(())
+    });
+    hold_for(Duration::from_millis(100));
     let next = InMemoryTextStore::new("");
     rig.text
         .client()

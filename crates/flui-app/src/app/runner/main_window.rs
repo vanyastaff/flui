@@ -2185,14 +2185,14 @@ mod tests {
             panic!("never built when the platform's start unwinds");
         })
         .config(crate::app::AppConfig::default().executors(executors.host_executors()));
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let unwound = flui_foundation::panic::catch(|| {
             run_with_platform_factory(app, || {
                 APP_RUNTIME.with(|slot| {
                     slot.borrow_mut().ensure_execution();
                 });
                 panic!("the host's start unwinds");
             })
-        }));
+        });
         assert!(unwound.is_err(), "the start's panic resumes to the caller");
         assert!(
             APP_RUNTIME.with(|slot| slot.borrow().execution().is_none()),
@@ -2252,9 +2252,9 @@ mod tests {
             .startup_window(StartupWindow::None)
             .config(AppConfig::new().exit_policy(ExitPolicy::ExplicitQuit));
         let unwound = tracing::subscriber::with_default(PanicsWhenReady, || {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            flui_foundation::panic::catch(|| {
                 run_with_platform(app, Box::new(HeadlessPlatform::new()))
-            }))
+            })
         });
         assert!(unwound.is_err(), "the injected panic unwinds out of run");
         APP_RUNTIME.with(|slot| {

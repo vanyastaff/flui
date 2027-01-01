@@ -472,9 +472,9 @@ fn a_panic_while_applying_neither_wedges_the_walk_nor_loses_the_rest() {
     rig.handle.set_frame(WindowFrame::None).expect("accepted");
     rig.handle.set_title("last").expect("accepted");
 
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let outcome = flui_foundation::panic::catch(|| {
         rig.queues.apply_pending();
-    }));
+    });
     assert!(outcome.is_err(), "the first command panics");
     assert!(
         !rig.queues.applying.get(),
@@ -666,9 +666,9 @@ fn a_panic_in_one_window_still_applies_the_others_and_asks_for_a_turn() {
     b.handle().set_title("other").expect("accepted");
     let submitted = wakes.get();
 
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let outcome = flui_foundation::panic::catch(|| {
         queues.apply_pending();
-    }));
+    });
     assert!(
         outcome.is_err(),
         "the panic is raised once the walk is done"
@@ -734,11 +734,11 @@ fn rearm_panic_preserves_first_command_panic_and_serves_sibling_windows() {
     b.handle().set_title("sibling").expect("accepted");
     explode_rearm.set(true);
 
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let outcome = flui_foundation::panic::catch(|| {
         queues.apply_pending();
-    }));
+    });
     let payload = outcome.expect_err("first panic resumes");
-    let message = flui_foundation::panic::payload_text(payload.as_ref()).unwrap_or("");
+    let message = payload.text().unwrap_or("");
     assert_eq!(
         message, "command panic",
         "rearm panic must not replace the first command panic"

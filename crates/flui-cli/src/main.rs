@@ -24,13 +24,6 @@
 //! flui build android --release
 //! ```
 
-#![cfg_attr(
-    test,
-    allow(
-        clippy::disallowed_methods,
-        reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-    )
-)]
 use clap::builder::styling::{AnsiColor, Effects, Styles};
 use clap::{Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
@@ -60,6 +53,8 @@ mod declarations;
 mod dep_info;
 mod dependency_skills;
 mod error;
+#[cfg(test)]
+mod hold;
 mod https;
 mod interrupt;
 mod keys;

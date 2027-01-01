@@ -523,6 +523,7 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
+    use crate::hold::hold_for;
     use flui_foundation::FrameLatency::{Balanced, Low};
     use flui_foundation::{
         FrameEpoch, PresentationAddress, PresentationId, SurfaceGeneration, UiRuntimeId,
@@ -744,7 +745,7 @@ mod tests {
 
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(30));
+                hold_for(Duration::from_millis(30));
                 chain.shows_one();
             });
             let started = Instant::now();

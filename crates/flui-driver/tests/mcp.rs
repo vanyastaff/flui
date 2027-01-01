@@ -3,6 +3,8 @@
 //! test names the order they are opened in; the client is a person's harness, which writes lines
 //! and reads lines.
 
+use crate::hold::hold_for;
+use flui_foundation::testing::eventually;
 use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
 use std::io::{self, BufReader, Read, Write};
@@ -2809,7 +2811,7 @@ fn a_long_call_does_not_make_the_other_connection_idle() {
         _ => tapped(),
     });
     let reads = app(move |_, _| {
-        thread::sleep(idle_timeout + idle_timeout / 2);
+        hold_for(idle_timeout + idle_timeout / 2);
         read()
     });
     let mut client = Client::start(
@@ -3172,11 +3174,9 @@ fn a_cancelled_request_is_not_answered() {
 fn a_call_cancelled_while_no_app_answers_is_never_made() {
     let mut client = Client::start_on_one(whose_seat_is_taken());
     let id = client.send("tools/call", &log());
-    let since = Instant::now();
-    while client.agents.lock()[0].lines_written() == 0 {
-        assert!(since.elapsed() < LIMIT, "the server looks for the app");
-        thread::sleep(Duration::from_millis(5));
-    }
+    eventually("the server looks for the app", LIMIT, || {
+        (client.agents.lock()[0].lines_written() > 0).then_some(())
+    });
     client.write(cancelled(id));
     // Answered after the cancellation was read.
     client.request("ping", &json!({}));
@@ -3375,14 +3375,9 @@ fn a_panic_of_the_host_ends_the_server() {
             &Interrupt::new(),
         )
     });
-    let since = Instant::now();
-    while !server.is_finished() {
-        assert!(
-            since.elapsed() < LIMIT,
-            "the server waits for a call nobody makes"
-        );
-        thread::sleep(Duration::from_millis(5));
-    }
+    eventually("the server ends", LIMIT, || {
+        server.is_finished().then_some(())
+    });
     let payload = server.join().expect_err("the panic goes on");
     assert_eq!(payload.downcast_ref::<&str>(), Some(&"the host broke"));
     drop(lines);
@@ -3390,12 +3385,10 @@ fn a_panic_of_the_host_ends_the_server() {
 
 /// Waits until `count` is `expected`, and sees that it goes no further.
 fn stops_at(expected: usize, count: impl Fn() -> usize) {
-    let since = Instant::now();
-    while count() < expected {
-        assert!(since.elapsed() < LIMIT, "{} of {expected}", count());
-        thread::sleep(Duration::from_millis(5));
-    }
-    thread::sleep(Duration::from_millis(200));
+    eventually("the count gets there", LIMIT, || {
+        (count() >= expected).then_some(())
+    });
+    hold_for(Duration::from_millis(200));
     assert_eq!(count(), expected);
 }
 
@@ -3472,11 +3465,9 @@ fn a_panic_of_a_stream_ends_the_server() {
         thread::spawn(move || serve(asks, Broken, &grant(), host(), &Interrupt::new())),
     ];
     for server in servers {
-        let since = Instant::now();
-        while !server.is_finished() {
-            assert!(since.elapsed() < LIMIT, "the server waits for the stream");
-            thread::sleep(Duration::from_millis(5));
-        }
+        eventually("the server ends", LIMIT, || {
+            server.is_finished().then_some(())
+        });
         let payload = server.join().expect_err("the panic goes on");
         assert_eq!(payload.downcast_ref::<&str>(), Some(&"the stream broke"));
     }
@@ -3504,7 +3495,7 @@ fn each_answer_to_a_client_that_left_is_waited_for_anew() {
     let mut is_first = true;
     let slow = app(move |_, _| {
         if !std::mem::take(&mut is_first) {
-            thread::sleep(Duration::from_millis(700));
+            hold_for(Duration::from_millis(700));
         }
         read()
     });
@@ -3767,11 +3758,11 @@ fn a_launch_after_a_long_edit_keeps_its_connection() {
             "session.holds" => Reply::Result(json!({ "windows": [], "app_subscriptions": [] })),
             _ => read(),
         })));
-    std::thread::sleep(idle_timeout);
+    hold_for(idle_timeout);
     let launched = client.call("app_launch", json!({ "target": "desktop" }));
     assert_eq!(launched["isError"], false, "{launched}");
     // Time enough to close one taken for idle, and less than makes it so.
-    std::thread::sleep(idle_timeout / 4);
+    hold_for(idle_timeout / 4);
     let window = &launched["structuredContent"]["windows"][0];
     let log = client.call("window_log", json!({ "window": window }));
     assert_eq!(log["isError"], false, "{log}");

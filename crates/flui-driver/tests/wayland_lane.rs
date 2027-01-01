@@ -148,6 +148,7 @@ mod libei {
     use flui_driver::protocol::input::{PointerButton, PointerDevice};
     use flui_driver::protocol::session::Isolation;
     use flui_driver::steps::OsEvent;
+    use flui_foundation::testing::eventually;
     use reis::PendingRequestResult;
     use reis::eis;
     use reis::handshake::EisHandshaker;
@@ -174,16 +175,11 @@ mod libei {
         listener
             .set_nonblocking(true)
             .expect("a non-blocking listener");
-        let stream = loop {
-            match listener.accept() {
-                Ok((stream, _)) => break stream,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    assert!(Instant::now() < deadline, "the lane connected in time");
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(error) => panic!("accepting the lane: {error}"),
-            }
-        };
+        let accepted = eventually("the lane connects", within, || match listener.accept() {
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => None,
+            accepted => Some(accepted),
+        });
+        let (stream, _) = accepted.expect("accepting the lane");
         stream
             .set_nonblocking(false)
             .expect("the accepted stream blocks");

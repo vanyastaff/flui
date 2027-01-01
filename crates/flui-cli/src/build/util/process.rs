@@ -168,6 +168,7 @@ mod in_job {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
     use std::fs;
     use std::path::Path;
     use std::time::{Duration, Instant};
@@ -338,6 +339,7 @@ mod tests {
 #[cfg(all(test, any(unix, windows)))]
 mod tree {
     use super::*;
+    use crate::hold::hold_for;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
@@ -428,7 +430,7 @@ mod tree {
             let _ = fs::remove_file(&self.flag);
             // One beat interval: a grandchild between its check and its
             // write finishes that write before the directory is removed.
-            std::thread::sleep(Duration::from_millis(1_200));
+            hold_for(Duration::from_millis(1_200));
         }
     }
 

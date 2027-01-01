@@ -2,7 +2,6 @@
 //! positions, lock flags and answers, the session slot and error codes.
 
 use std::cell::Cell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use flui_foundation::geometry::Point;
@@ -27,7 +26,7 @@ const DOCUMENT: &str = "a\u{1F600}b\r\nc";
 fn run(rows: &[(&str, fn())]) {
     let failed: Vec<&str> = rows
         .iter()
-        .filter(|(_, row)| catch_unwind(*row).is_err())
+        .filter(|(_, row)| flui_foundation::panic::catch(*row).is_err())
         .map(|(name, _)| *name)
         .collect();
     assert!(failed.is_empty(), "failing rows: {failed:?}");
@@ -245,9 +244,9 @@ fn reads_outside_a_lock_answer_no_lock() {
         ("a read once the lock unwound", || {
             let answer = reading(|session| {
                 let slot = SessionSlot::default();
-                let unwound = catch_unwind(AssertUnwindSafe(|| {
+                let unwound = flui_foundation::panic::catch(|| {
                     slot.with_open(Session::Read(session), || panic!("the grant panics"));
-                }));
+                });
                 assert!(unwound.is_err());
                 read_now(&slot)
             });

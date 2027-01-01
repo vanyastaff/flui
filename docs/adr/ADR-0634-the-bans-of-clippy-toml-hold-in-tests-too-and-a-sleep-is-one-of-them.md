@@ -61,9 +61,9 @@ and why it tells nobody. Three kinds are right:
 That a wait is short, or that a loop bounds it, is no reason.
 
 **§3. Test code holds every entry.** What replaces each in a test: `flui_foundation::panic::catch` for `catch_unwind`,
-`CrossThreadMutex` for a lock of std, §1 for a sleep. A crate whose tests are not moved yet keeps its allowance, with a
-reason that cites this section, and [the list of them](../gaps.md#tests-of-most-crates-are-not-held-to-the-bans-of-clippytoml)
-only gets shorter: a crate that has none gets none, and its exceptions are those of §2.
+`CrossThreadMutex` for a lock of std, §1 for a sleep. No crate or test root allows the entries as a whole: an
+exception in a test is one of §2. A crate whose tests hold a thread up for a set time does it in one function of its own
+(`hold_for`), which carries the one reason.
 
 **§4. A second `clippy.toml` is the root's but for what a test names.** clippy reads the nearest file alone, so the one
 of `flui-painting`, whose text path bans FLUI's own lock too (ADR-0416 §3), repeats the root. A test of that crate
@@ -76,7 +76,6 @@ compares the two and names the entries that differ.
   an error until it is removed.
 - Good, because the end of a hot reload, of a spinner and of a check of the X11 guard waits out no interval.
 - Neutral, because a site that polls keeps polling: the reason records why, and does not make the wait better.
-- Bad, because the allowances stand until each crate is moved, and until then a new sleep in its tests is not refused.
 - Bad, because a pull request runs clippy for Linux alone: a site under another system's `cfg` is refused by the run
   over main.
 

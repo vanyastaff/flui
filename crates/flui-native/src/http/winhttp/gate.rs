@@ -226,6 +226,7 @@ impl Gate {
 
 #[cfg(test)]
 mod tests {
+    use crate::hold::hold_for;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, mpsc};
     use std::time::Duration;
@@ -316,7 +317,7 @@ mod tests {
         // the abort closes the handle once and ends the wait. The pause lets
         // the thread reach its wait, the case only a wake ends; the outcome
         // does not depend on it.
-        std::thread::sleep(Duration::from_millis(50));
+        hold_for(Duration::from_millis(50));
         gate.abort();
         assert_eq!(ended(&outcome), Outcome::Aborted);
         assert_eq!(closes(2), 1);

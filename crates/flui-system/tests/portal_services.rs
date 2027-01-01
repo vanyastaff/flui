@@ -176,6 +176,10 @@ fn a_binding_retried_after_its_first_attempt_failed_still_names_its_window() {
     let first_attempt = Instant::now() + Duration::from_millis(300);
     while Instant::now() < first_attempt {
         turn(&mut host);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ADR-0634: a first attempt that found no portal is not told to the caller"
+        )]
         std::thread::sleep(Duration::from_millis(5));
     }
     let portal = StandIn::serve_on(bus);
@@ -834,14 +838,9 @@ fn a_runtime_that_ends_closes_the_sessions_its_portal_still_holds() {
     let session = portal.sessions().remove(0);
     drop(shortcuts);
     drop(host);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while portal.sessions_closed().is_empty() {
-        assert!(
-            Instant::now() < deadline,
-            "the session was closed within 10 s"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    flui_testing::eventually("the session is closed", Duration::from_secs(10), || {
+        (!portal.sessions_closed().is_empty()).then_some(())
+    });
     assert_eq!(portal.sessions_closed(), [session]);
     drop(binding);
 }

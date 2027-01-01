@@ -13,7 +13,9 @@
     reason = "native Win32 calls against the real window system"
 )]
 
+use crate::hold::hold_for;
 use flui_foundation::sync::CrossThreadMutex;
+use flui_foundation::testing::try_eventually;
 use flui_platform::CommandRefusal;
 use flui_platform::WindowFrame;
 use flui_testing::window_commands::AdmitAndApply as _;
@@ -191,8 +193,7 @@ fn apply(window: &Rc<dyn HostWindow>, command: WindowCommand) {
 
 /// Run the thread's window messages for `limit` or until `done` holds.
 fn pump_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
-    let start = Instant::now();
-    while start.elapsed() < limit {
+    try_eventually(limit, || {
         let mut message = MSG::default();
         // SAFETY: `message` is a stack local out-parameter; the messages are
         // this thread's own.
@@ -202,12 +203,9 @@ fn pump_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
                 DispatchMessageW(&raw const message);
             }
         }
-        if done() {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    done()
+        done().then_some(())
+    })
+    .is_ok()
 }
 
 // --- the first show -------------------------------------------------------
@@ -2302,7 +2300,7 @@ fn deadlines_are_delivered_while_the_window_is_moved() {
             let moved = Arc::new(AtomicBool::new(false));
             let done = Arc::clone(&moved);
             let ender = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(300));
+                hold_for(Duration::from_millis(300));
                 while !done.load(Ordering::SeqCst) {
                     // SAFETY: a post to a window of this process; one that is
                     // gone fails the call.
@@ -2314,7 +2312,7 @@ fn deadlines_are_delivered_while_the_window_is_moved() {
                             LPARAM(0x0001_0001),
                         )
                     };
-                    std::thread::sleep(Duration::from_millis(50));
+                    hold_for(Duration::from_millis(50));
                 }
             });
             // The keyboard move loop, modal until the escape above ends it.
@@ -2367,17 +2365,16 @@ fn hold_an_idle_move_loop(
     span: Arc<CrossThreadMutex<Option<IdleSpan>>>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
-        let entered = Instant::now();
-        while !in_move_size(thread) && entered.elapsed() < Duration::from_secs(3) {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        let _in_time = try_eventually(Duration::from_secs(3), || {
+            in_move_size(thread).then_some(())
+        });
         // The loop's first delivery, and what the move itself ran, settle.
-        std::thread::sleep(Duration::from_millis(100));
+        hold_for(Duration::from_millis(100));
         let from = Instant::now();
         let started = in_move_size(thread);
-        std::thread::sleep(idle / 2);
+        hold_for(idle / 2);
         midway();
-        std::thread::sleep(idle / 2);
+        hold_for(idle / 2);
         let to = Instant::now();
         let in_loop = started && in_move_size(thread);
         *span.lock() = Some(IdleSpan { from, to, in_loop });
@@ -2393,7 +2390,7 @@ fn hold_an_idle_move_loop(
                     LPARAM(0x0001_0001),
                 )
             };
-            std::thread::sleep(Duration::from_millis(50));
+            hold_for(Duration::from_millis(50));
         }
         let _ = quit.request_quit();
     })
@@ -3986,7 +3983,7 @@ fn a_live_resize_publishes_inside_its_modal_loop() {
         // the size.
         let keys = std::iter::repeat_n(VK_RIGHT, 6).chain([VK_RETURN]);
         for key in keys {
-            std::thread::sleep(Duration::from_millis(60));
+            hold_for(Duration::from_millis(60));
             // SAFETY: a post to a window of this process; one that is gone
             // fails the call.
             let _ = unsafe {
@@ -3999,7 +3996,7 @@ fn a_live_resize_publishes_inside_its_modal_loop() {
             };
         }
         while !finished.load(Ordering::SeqCst) {
-            std::thread::sleep(Duration::from_millis(50));
+            hold_for(Duration::from_millis(50));
             // SAFETY: as above.
             let _ = unsafe {
                 PostMessageW(
@@ -4051,7 +4048,7 @@ fn post_keys(
     let address = hwnd_of(window).0 as isize;
     std::thread::spawn(move || {
         for key in keys {
-            std::thread::sleep(Duration::from_millis(60));
+            hold_for(Duration::from_millis(60));
             // SAFETY: a post to a window of this process; one that is gone
             // fails the call.
             let _ = unsafe {

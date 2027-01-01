@@ -10,10 +10,6 @@
 //! belongs to the thread that builds it, so each case builds its platform on
 //! the harness's one thread.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
 fn main() {
     #[cfg(target_os = "linux")]
     cases::main();
@@ -36,6 +32,9 @@ mod x11_presented;
 #[path = "support/desktop_session.rs"]
 mod desktop_session;
 #[cfg(target_os = "linux")]
+#[path = "../src/hold.rs"]
+mod hold;
+#[cfg(target_os = "linux")]
 #[path = "support/placement.rs"]
 mod placement;
 #[cfg(target_os = "linux")]
@@ -47,8 +46,10 @@ mod native_recording;
 
 #[cfg(target_os = "linux")]
 mod cases {
+    use crate::hold::hold_for;
     use flui_foundation::sync::CrossThreadMutex;
     use flui_foundation::testing::capability::Capability;
+    use flui_foundation::testing::{eventually, try_eventually};
     use std::cell::{Cell, RefCell};
     use std::process::{Child, Command, Stdio};
     use std::rc::Rc;
@@ -469,7 +470,7 @@ mod cases {
             // manager redirected the root's maps is not one it hears of.
             let _ = connection.map_window(probe);
             let _ = connection.flush();
-            std::thread::sleep(Duration::from_millis(20));
+            hold_for(Duration::from_millis(20));
             connection
                 .get_property(false, probe, wm_state, wm_state, 0, 2)
                 .ok()
@@ -522,11 +523,7 @@ mod cases {
 
     /// Wait, bounded at 10 s, until `done` holds.
     pub(crate) fn until(what: &str, done: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !done() {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        eventually(what, Duration::from_secs(10), || done().then_some(()));
     }
 
     pub(crate) fn atom(connection: &RustConnection, name: &str) -> u32 {
@@ -1499,18 +1496,18 @@ mod cases {
         drop(handler);
         run_for(&platform, Duration::from_millis(200)).expect("the loop turns");
 
-        let closing = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let closing = flui_foundation::panic::catch(|| {
             window
                 .admit_and_apply(WindowCommand::Close)
                 .expect("the window closes");
             run_for(&platform, Duration::from_millis(200)).expect("the loop turns");
-        }));
+        });
         let Err(payload) = closing else {
             panic!("the handler's panic reaches the caller");
         };
         assert_eq!(
-            payload.downcast_ref::<&str>(),
-            Some(&"a handler's `closed` panics"),
+            payload.text(),
+            Some("a handler's `closed` panics"),
             "the panic that reaches the caller is the handler's"
         );
         run_for(&platform, Duration::from_millis(200)).expect("the loop turns");
@@ -1735,12 +1732,12 @@ mod cases {
             });
             let requester = window.redraw_requester();
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(200));
+                hold_for(Duration::from_millis(200));
                 requester.request_redraw();
             });
             // The case fails rather than hangs if the frame never wakes it.
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_secs(10));
+                hold_for(Duration::from_secs(10));
                 let _ = proxy.request_quit();
             });
             // The window lives as long as the loop's table holds it.
@@ -1787,7 +1784,7 @@ mod cases {
                     .wait()
                     .map_err(|error| error.to_string());
                 *answer.lock() = Some(opened);
-                std::thread::sleep(Duration::from_millis(500));
+                hold_for(Duration::from_millis(500));
                 let _ = proxy.request_quit();
             });
             Ok(())
@@ -1814,7 +1811,7 @@ mod cases {
     /// fails on its own assertions instead.
     fn quit_after(proxy: flui_native::PlatformProxy, after: Duration) {
         std::thread::spawn(move || {
-            std::thread::sleep(after);
+            hold_for(after);
             let _ = proxy.request_quit();
         });
     }
@@ -1859,7 +1856,7 @@ mod cases {
                     .open_window(request)
                     .expect("the loop takes the open")
                     .wait();
-                std::thread::sleep(Duration::from_millis(500));
+                hold_for(Duration::from_millis(500));
                 let _ = proxy.request_quit();
             });
         });
@@ -2182,12 +2179,11 @@ mod cases {
                 _ => {}
             }
         });
-        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            platform.run(Rc::clone(&log) as Rc<dyn AppHandler>)
-        }));
+        let ran =
+            flui_foundation::panic::catch(|| platform.run(Rc::clone(&log) as Rc<dyn AppHandler>));
         drop(kept.borrow_mut().take());
         let payload = ran.expect_err("the run returned");
-        assert_eq!(payload.downcast_ref::<&str>(), Some(&"the exit policy"));
+        assert_eq!(payload.text(), Some("the exit policy"));
         assert_eq!(log.count(AppCall::ExitPolicy), 1);
     }
 
@@ -2546,14 +2542,11 @@ mod cases {
         );
 
         drop(platform);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while metrics.num_alive_tasks() > 0 {
-            assert!(
-                Instant::now() < deadline,
-                "the host's tasks end when the platform is dropped"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        eventually(
+            "the host's tasks end when the platform is dropped",
+            Duration::from_secs(5),
+            || (metrics.num_alive_tasks() == 0).then_some(()),
+        );
     }
 
     /// A window manager that is killed says nothing on the root window as it
@@ -3405,7 +3398,7 @@ mod cases {
                 let (proxy, requester) = (owner.proxy(), window.redraw_requester());
                 std::thread::spawn(move || {
                     for _ in 0..100 {
-                        std::thread::sleep(Duration::from_millis(50));
+                        hold_for(Duration::from_millis(50));
                         requester.request_redraw();
                     }
                     let _ = proxy.request_quit();
@@ -4307,7 +4300,7 @@ mod cases {
         };
 
         send_ping(0x0BAD_CAFE);
-        std::thread::sleep(Duration::from_millis(200));
+        hold_for(Duration::from_millis(200));
         assert_eq!(
             answers(),
             Vec::<[u32; 5]>::new(),
@@ -4327,12 +4320,11 @@ mod cases {
         handler.react_to_close_request({
             let asked = Rc::clone(&asked);
             move || {
-                let deadline = Instant::now() + Duration::from_millis(500);
-                let mut heard = answers();
-                while heard.is_empty() && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(10));
-                    heard = answers();
-                }
+                let heard = try_eventually(Duration::from_millis(500), || {
+                    let heard = answers();
+                    (!heard.is_empty()).then_some(heard)
+                })
+                .unwrap_or_default();
                 *asked.borrow_mut() = Some(heard);
                 CloseDecision::KeepOpen
             }
@@ -4484,11 +4476,11 @@ mod cases {
         }
 
         resize(50, 480);
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let unwound = flui_foundation::panic::catch(|| {
             turn_until(&fixture, "the panicking frame", || false);
-        }))
+        })
         .expect_err("the handler's panic goes on");
-        let text = flui_foundation::panic::payload_text(unwound.as_ref()).unwrap_or_default();
+        let text = unwound.text().unwrap_or_default();
         assert!(
             text.contains("a frame's handler panics"),
             "not a timeout: {text}"
@@ -4538,14 +4530,14 @@ mod cases {
         for (_, _, window) in &windows {
             window.request_redraw();
         }
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let unwound = flui_foundation::panic::catch(|| {
             run_for(&platform, Duration::from_millis(200)).expect("the loop turns");
-        }))
+        })
         .expect_err("a handler's panic goes on");
         let ran = ran.borrow().clone();
         assert_eq!(ran.len(), 2, "each window got its frame: {ran:?}");
         assert_eq!(
-            flui_foundation::panic::payload_text(unwound.as_ref()),
+            unwound.text(),
             Some(format!("{} panics", ran[0]).as_str()),
             "the first panic goes on"
         );

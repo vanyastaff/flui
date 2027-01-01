@@ -7,6 +7,7 @@ mod kept;
 mod limits;
 mod places;
 
+use crate::hold::hold_for;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::task::{Context, Poll, Waker};
@@ -47,18 +48,14 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
         if let Poll::Ready(output) = future.as_mut().poll(&mut ctx) {
             return output;
         }
-        assert!(Instant::now() < until, "timed out waiting for a future");
+        assert!(Instant::now() < until, "the future is still not ready");
         std::thread::park_timeout(Duration::from_millis(50));
     }
 }
 
 /// Waits up to five seconds for `done`.
 fn eventually(what: &str, done: impl Fn() -> bool) {
-    let until = Instant::now() + Duration::from_secs(5);
-    while !done() {
-        assert!(Instant::now() < until, "timed out waiting: {what}");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    flui_foundation::testing::eventually(what, Duration::from_secs(5), || done().then_some(()));
 }
 
 /// A caller's waker that panics whenever it is woken, and how often it was.
@@ -266,7 +263,7 @@ fn a_body_left_unread_holds_the_download_until_it_is_dropped() {
     eventually("the queue fills", || {
         counters.read.load(AtomicOrdering::SeqCst) == CHUNKS_IN_FLIGHT + 1
     });
-    std::thread::sleep(Duration::from_millis(50));
+    hold_for(Duration::from_millis(50));
     assert_eq!(
         counters.read.load(AtomicOrdering::SeqCst),
         CHUNKS_IN_FLIGHT + 1,

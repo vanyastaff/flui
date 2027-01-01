@@ -254,6 +254,7 @@ impl std::fmt::Debug for SourceWatcher {
 
 #[cfg(test)]
 mod tests {
+    use crate::hold::hold_for;
     use std::path::{Path, PathBuf};
     use std::sync::mpsc::RecvTimeoutError;
     use std::time::{Duration, Instant};
@@ -290,9 +291,9 @@ mod tests {
         let second = root.join("second.rs");
         std::fs::write(&first, "fn a() {}\n").expect("the first save");
         // Longer than the quiet window: two changes, had the caller asked.
-        std::thread::sleep(Duration::from_millis(400));
+        hold_for(Duration::from_millis(400));
         std::fs::write(&second, "fn b() {}\n").expect("the second save");
-        std::thread::sleep(Duration::from_millis(400));
+        hold_for(Duration::from_millis(400));
 
         let seen = changes(&watcher, Duration::from_secs(2));
         assert_eq!(seen.len(), 1, "one change: {seen:?}");

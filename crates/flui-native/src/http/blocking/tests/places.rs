@@ -1,6 +1,7 @@
 //! How many requests a server is sent at once, which request goes next, and
 //! the threads they run on.
 
+use crate::hold::hold_for;
 use std::collections::VecDeque;
 
 use super::super::workers::{MOST, MULTIPLEXED, SURE, Workers};
@@ -115,7 +116,7 @@ fn a_connection_that_carries_many_makes_room_for_more() {
             .map(|_| plain.send(get("https://plain.test/silent")))
             .collect();
         eventually("the origin's room is taken", || counters.opened() >= SURE);
-        std::thread::sleep(Duration::from_millis(30));
+        hold_for(Duration::from_millis(30));
         assert_eq!(counters.opened(), SURE, "one that carries one at a time");
     }
 
@@ -136,7 +137,7 @@ fn a_connection_that_carries_many_makes_room_for_more() {
         eventually("the origin's room is taken", || {
             counters.opened() >= before + room
         });
-        std::thread::sleep(Duration::from_millis(30));
+        hold_for(Duration::from_millis(30));
         assert_eq!(counters.opened(), before + room, "{origin}");
     }
 
@@ -172,7 +173,7 @@ fn the_next_place_goes_to_the_origin_with_the_fewest_under_way() {
     // One more than there are places for its origin, whose others are under way.
     let busy = http.send(get(&format!("https://{}.test/busy", MOST / SURE)));
     let new = http.send(get("https://new.test/a"));
-    std::thread::sleep(Duration::from_millis(30));
+    hold_for(Duration::from_millis(30));
     assert_eq!(counters.opened(), MOST);
 
     drop(silent.swap_remove(0));

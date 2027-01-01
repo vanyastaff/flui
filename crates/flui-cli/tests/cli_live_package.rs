@@ -5,10 +5,12 @@
 //! application. Each scenario is gated behind the variable that names its
 //! device, because it builds, installs and launches a real application;
 //! `.github/workflows/store-packages.yml` sets it on each runner.
+use super::hold::hold_for;
+use flui_foundation::testing::{eventually, try_eventually};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::Value;
 use tempfile::TempDir;
@@ -109,19 +111,19 @@ impl Device {
     /// The first node `wanted` accepts within [`SETTLE`]; a failure shows the
     /// last nodes read and what the application logged.
     fn wait_for(&self, what: &str, wanted: impl Fn(&Node) -> bool) -> Node {
-        let deadline = Instant::now() + SETTLE;
-        loop {
+        let mut last = None;
+        let node = try_eventually(SETTLE, || {
             let nodes = self.nodes();
-            if let Some(found) = nodes.iter().flatten().find(|node| wanted(node)) {
-                return found.clone();
-            }
-            assert!(
-                Instant::now() < deadline,
-                "no {what} within {SETTLE:?}; on screen: {nodes:#?}\n{}",
+            let found = nodes.iter().flatten().find(|node| wanted(node)).cloned();
+            last = nodes;
+            found
+        });
+        node.unwrap_or_else(|late| {
+            panic!(
+                "no {what}: {late}; on screen: {last:#?}\n{}",
                 self.adb(&["logcat", "-d", "-t", "2000", "AconfigPackage:S", "*:I"])
-            );
-            std::thread::sleep(Duration::from_secs(1));
-        }
+            )
+        })
     }
 }
 
@@ -383,23 +385,20 @@ struct Window {
 impl Window {
     /// The window whose class is `class`, once `application` shows it.
     fn of(class: &str, application: &mut Child) -> Self {
-        let deadline = Instant::now() + SETTLE;
-        loop {
+        let shows = format!("a window of {class} is shown");
+        let id = eventually(&shows, SETTLE, || {
             let found = Command::new("xdotool")
                 .args(["search", "--onlyvisible", "--class", class])
                 .output()
                 .expect("run xdotool");
             if let Some(id) = String::from_utf8_lossy(&found.stdout).lines().next() {
-                return Self { id: id.to_owned() };
+                return Some(id.to_owned());
             }
             let ended = application.try_wait().expect("the application's state");
             assert!(ended.is_none(), "it ended with no window: {ended:?}");
-            assert!(
-                Instant::now() < deadline,
-                "no window of {class} within {SETTLE:?}"
-            );
-            std::thread::sleep(Duration::from_millis(200));
-        }
+            None
+        });
+        Self { id }
     }
 
     fn pixels(&self) -> Vec<u8> {
@@ -414,20 +413,14 @@ impl Window {
     /// What the window shows once it draws something `wanted` takes and two
     /// captures half a second apart agree.
     fn settled(&self, what: &str, wanted: impl Fn(&[u8]) -> bool) -> Vec<u8> {
-        let deadline = Instant::now() + SETTLE;
         let mut last = self.pixels();
-        loop {
-            std::thread::sleep(Duration::from_millis(500));
+        eventually(&format!("the window settles on {what}"), SETTLE, || {
+            hold_for(Duration::from_millis(500));
             let now = self.pixels();
-            if now == last && wanted(&now) {
-                return now;
-            }
+            let settled = (now == last && wanted(&now)).then(|| now.clone());
             last = now;
-            assert!(
-                Instant::now() < deadline,
-                "the window did not settle on {what} within {SETTLE:?}"
-            );
-        }
+            settled
+        })
     }
 }
 
@@ -469,14 +462,9 @@ fn press_increment_and_close(package: &mut Command, class: &str) {
     window.settled("a count of two", |shot| shot != one && shot != focused);
     // The window manager's own chord, which asks the application to close.
     key("alt+F4");
-    let deadline = Instant::now() + SETTLE;
-    let ended = loop {
-        if let Some(status) = application.0.try_wait().expect("the application's state") {
-            break status;
-        }
-        assert!(Instant::now() < deadline, "it outlived its window");
-        std::thread::sleep(Duration::from_millis(200));
-    };
+    let ended = eventually("it ends with its window", SETTLE, || {
+        application.0.try_wait().expect("the application's state")
+    });
     assert!(ended.success(), "{package:?} ended with {ended}");
 }
 

@@ -1,6 +1,8 @@
 //! The traces an MCP server keeps: what a model did in an app, from its first call on, written as a
 //! test.
 
+use crate::hold::hold_for;
+use flui_foundation::testing::eventually;
 use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::{Arc, mpsc};
@@ -253,7 +255,7 @@ fn a_silence_does_not_end_a_trace() {
     });
     let mut client = Client::start(grant, vec![quiet]);
     client.call("element_tap", tap());
-    std::thread::sleep(Duration::from_millis(100));
+    hold_for(Duration::from_millis(100));
     let again = client.call("element_tap", tap());
     assert_eq!(again["isError"], false, "the connection is there: {again}");
     assert_eq!(leave(client).len(), 1);
@@ -459,19 +461,11 @@ fn a_trace_takes_what_the_app_sends_while_the_model_is_silent() {
     let mut client = Client::start(traces_in(dir.path()), vec![used]);
     client.call("element_tap", tap());
     let input = dir.path().join("mcp-1.flui-trace").join("input.jsonl");
-    let since = Instant::now();
-    loop {
+    eventually("every gap is recorded", Duration::from_secs(20), || {
         let rows = std::fs::read_to_string(&input).expect("the recording's file");
         let taken = rows.lines().filter(|row| row.contains("gap")).count();
-        if taken == ROWS {
-            break;
-        }
-        assert!(
-            since.elapsed() < Duration::from_secs(20),
-            "{taken} of {ROWS}"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+        (taken == ROWS).then_some(())
+    });
     drop(client);
 }
 
@@ -702,11 +696,9 @@ fn a_trace_ends_with_its_app_while_the_model_is_silent() {
     });
     let mut client = Client::start(traces_in(dir.path()), vec![goes]);
     client.call("element_tap", tap());
-    let since = Instant::now();
-    while client.kept.lock().is_empty() {
-        assert!(since.elapsed() < Duration::from_secs(20), "nobody looked");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    eventually("somebody looks", Duration::from_secs(20), || {
+        (!client.kept.lock().is_empty()).then_some(())
+    });
     assert_eq!(leave(client).len(), 1);
 }
 
@@ -734,7 +726,7 @@ fn a_trace_holds_a_wait_where_it_was_made() {
     assert_eq!(asked.recv_timeout(LIMIT).as_deref(), Ok("wait.until"));
     client.request("ping", &json!({}));
     // What the server had made of the second would have come by now.
-    std::thread::sleep(Duration::from_millis(100));
+    hold_for(Duration::from_millis(100));
     assert_eq!(asked.try_recv(), Err(mpsc::TryRecvError::Empty));
     lets_go.send(()).expect("the app waits");
     assert_eq!(

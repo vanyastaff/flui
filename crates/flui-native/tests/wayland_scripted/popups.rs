@@ -1,8 +1,8 @@
 //! A window's popups on surfaces of their own (ADR-0536): what the host asks of the compositor for
 //! each, and what of the compositor's answers reaches the window's handler.
 
+use crate::hold::hold_for;
 use std::num::NonZeroU64;
-use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -698,10 +698,6 @@ pub(crate) fn a_press_on_a_popup_outlives_it() {
 /// -failure.contain(|| self.settle_popups());
 /// +self.settle_popups();
 /// ```
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the case catches what the loop resumes"
-)]
 pub(crate) fn a_popup_that_panics_keeps_the_request_to_close() {
     let session = open(Offer::default());
     session
@@ -715,9 +711,9 @@ pub(crate) fn a_popup_that_panics_keeps_the_request_to_close() {
     // Both are read in one turn: the loop does not run until both were sent.
     session.compositor.play(Step::CloseToplevel);
     place(&session, 0, (20, 58, 100, 50));
-    std::thread::sleep(Duration::from_millis(50));
+    hold_for(Duration::from_millis(50));
     let turns = || run_for(&session.platform, Duration::from_millis(200));
-    std::panic::catch_unwind(AssertUnwindSafe(turns)).expect_err("the panic is raised");
+    drop(flui_foundation::panic::catch(turns).expect_err("the panic is raised"));
     let calls = session.handler.calls();
     assert!(calls.contains(&HandlerCall::CloseRequested), "{calls:?}");
     no_errors(&session);
@@ -1025,7 +1021,7 @@ pub(crate) fn a_popup_that_went_has_no_place() {
     // Both are read in one turn: the loop does not run until both were sent.
     place(&session, 1, (20, 58, 100, 50));
     place(&session, 2, (20, 58, 100, 50));
-    std::thread::sleep(Duration::from_millis(50));
+    hold_for(Duration::from_millis(50));
     session.heard_until("the end of the one below", |heard| heard.ended.len() == 2);
     no_errors(&session);
     let of: Vec<_> = events(&session).iter().map(|(id, _)| *id).collect();

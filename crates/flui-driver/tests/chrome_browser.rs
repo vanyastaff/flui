@@ -9,6 +9,7 @@
 //! A host without Chrome, or without the build, reports `cannot_verify`, never a pass (R33), and the
 //! test ends as `flui_foundation::testing::capability` says.
 
+use crate::hold::hold_for;
 use flui_driver::coordinates::DevicePoint;
 use flui_driver::lane::{Lane, send_guarded};
 use flui_driver::protocol::geometry::LogicalSize;
@@ -20,6 +21,7 @@ use flui_driver::steps::OsEvent;
 use flui_driver::testing::chrome::ChromePage;
 use flui_driver::{Artifact, Driver, InputPath, InputPolicy, Launch};
 use flui_foundation::testing::capability::Capability;
+use flui_foundation::testing::eventually;
 use serde_json::{Value, json};
 
 use crate::scenarios;
@@ -357,12 +359,9 @@ fn a_page_that_goes_takes_what_was_held() {
     let shift = OsEvent::KeyDown("Shift".into());
     let touch = down("finger", PointerDevice::Touch, at(10, 10));
     let letter = OsEvent::KeyDown("a".into());
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let wait_for = |what: &str, is_there: &dyn Fn() -> bool| {
-        while !is_there() {
-            assert!(std::time::Instant::now() < until, "{what}");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        let limit = std::time::Duration::from_secs(20);
+        eventually(what, limit, || is_there().then_some(()));
     };
 
     let events = [shift.clone(), touch.clone(), letter.clone()];
@@ -371,7 +370,7 @@ fn a_page_that_goes_takes_what_was_held() {
     lane.send(&touch).expect("a finger is down");
     page.call("() => { globalThis.isBefore = true; setTimeout(() => location.reload()); }")
         .expect("the page loads itself again");
-    wait_for("the page never came back", &|| {
+    wait_for("the page comes back", &|| {
         let is_new = "() => document.readyState === 'complete' && !globalThis.isBefore";
         page.call(is_new).is_ok_and(|is_new| is_new == true)
     });
@@ -402,10 +401,10 @@ fn a_page_that_goes_takes_what_was_held() {
     lane.send(&touch).expect("a finger is down");
     page.call("() => { setTimeout(() => { location.hostname = 'localhost'; }); }")
         .expect("the page leaves for another origin");
-    wait_for("a page of another origin is taken for the app", &|| {
+    wait_for("a page of another origin is not taken for the app", &|| {
         page.call("() => 1").is_err()
     });
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    hold_for(std::time::Duration::from_millis(300));
     page.call("() => 1").expect_err("it is not the app");
     lane.release_all().expect("nothing of the app is there");
     lane.check(&tap).expect("the lane takes them");
@@ -416,7 +415,7 @@ fn a_page_that_goes_takes_what_was_held() {
     );
     page.navigate(href.as_str().expect("a URL"))
         .expect("back to the app");
-    wait_for("the app never came back", &|| {
+    wait_for("the app comes back", &|| {
         page.call("() => document.readyState === 'complete'")
             .is_ok_and(|is_new| is_new == true)
     });
@@ -560,18 +559,12 @@ fn a_started_chrome_listens_on_nothing_and_leaves_nothing() {
     assert!(count > 2, "a browser is several processes: {count}");
     drop((page, lane));
     assert!(!PathBuf::from(&profile).exists(), "its profile is gone");
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        let left: Vec<String> = processes()
+    // Its crash handler, in a group of its own, sees it go and follows.
+    let limit = std::time::Duration::from_secs(5);
+    eventually("every process of the browser goes", limit, || {
+        let goes_on = processes()
             .into_iter()
-            .filter(|(_, _, of, line)| is_the_browsers(*of, line))
-            .map(|(.., line)| line)
-            .collect();
-        if left.is_empty() {
-            break;
-        }
-        // Its crash handler, in a group of its own, sees it go and follows.
-        assert!(std::time::Instant::now() < until, "{left:?}");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+            .any(|(_, _, of, line)| is_the_browsers(of, &line));
+        (!goes_on).then_some(())
+    });
 }

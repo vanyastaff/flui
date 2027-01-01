@@ -241,12 +241,12 @@ fn a_panic_on_the_snapshot_is_resumed() {
         );
         DispatchEventResult::default()
     });
-    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let payload = flui_foundation::panic::catch(|| {
         let _ = session.open(&handler);
-    }))
+    })
     .expect_err("the snapshot's panic reaches the caller of the open");
     assert_eq!(
-        flui_foundation::panic::payload_text(&*payload),
+        payload.text(),
         Some("the snapshot fails"),
         "the handler's own panic, not one of the platform's"
     );

@@ -574,7 +574,7 @@ pub(crate) mod refresh_estimate {
         fn run_table(table: &str, rows: &[(&str, fn())]) {
             let failed: Vec<&str> = rows
                 .iter()
-                .filter(|(_, row)| std::panic::catch_unwind(*row).is_err())
+                .filter(|(_, row)| flui_foundation::panic::catch(*row).is_err())
                 .map(|(name, _)| *name)
                 .collect();
             assert!(failed.is_empty(), "{table}: failing rows: {failed:?}");

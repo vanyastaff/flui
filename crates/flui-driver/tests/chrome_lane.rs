@@ -4,6 +4,7 @@
 //! input released or named, answers matched by id, a browser that stops reading or goes heard of in bounded
 //! time, the canvas located and captured.
 
+use crate::hold::hold_for;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -1151,7 +1152,7 @@ fn a_page_that_sends_more_lines_than_the_driver_reads_breaks_its_connection() {
     let mut driver = attach(&mut browser);
     driver.windows().expect("the answer came before the flood");
     // Give the session's thread time to hand the flood over.
-    std::thread::sleep(Duration::from_millis(500));
+    hold_for(Duration::from_millis(500));
     let broken = driver.windows();
     assert!(
         matches!(&broken, Err(Error::Gone { message, .. }) if message.contains(&format!("more than {PAGE_ROOM} lines"))),

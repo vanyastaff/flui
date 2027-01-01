@@ -2,6 +2,7 @@
 //! typed call, a wait, a performed sequence, its clock, the window the connection keeps, an answer
 //! the agent left unanswered and a host tool that hung, and the end of a test.
 
+use crate::hold::hold_for;
 use flui_foundation::sync::CrossThreadMutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -748,7 +749,7 @@ fn a_call_the_agent_answers_past_the_connection_s_budget_is_unanswered() {
                 "window.list" => Reply::Result(json!({ "windows": ["w1"] })),
                 "element.locate" => {
                     // Past the 15 s an attached driver waits for an agent's answer.
-                    std::thread::sleep(Duration::from_millis(15_500));
+                    hold_for(Duration::from_millis(15_500));
                     Reply::Result(json!({ "elements": [] }))
                 }
                 _ => released(),

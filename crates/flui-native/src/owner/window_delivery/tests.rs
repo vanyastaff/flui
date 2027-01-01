@@ -8,7 +8,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroU64;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
@@ -186,12 +185,9 @@ fn a_panicking_snapshot_resumes_after_the_input_it_precedes() {
         );
         DispatchEventResult::DEFERRED
     });
-    let payload = catch_unwind(AssertUnwindSafe(|| delivery.dispatch_input(ime())))
+    let payload = flui_foundation::panic::catch(|| delivery.dispatch_input(ime()))
         .expect_err("the snapshot's panic resumes");
-    assert_eq!(
-        flui_foundation::panic::payload_text(payload.as_ref()),
-        Some("the snapshot fails")
-    );
+    assert_eq!(payload.text(), Some("the snapshot fails"));
     assert_eq!(
         handler.take_calls(),
         [snapshot(), input()],
@@ -336,12 +332,9 @@ fn a_panic_on_a_devices_event_keeps_what_is_present() {
         DispatchEventResult::default()
     });
     let event = added(&registry);
-    let payload = catch_unwind(AssertUnwindSafe(|| delivery.dispatch_input(event)))
+    let payload = flui_foundation::panic::catch(|| delivery.dispatch_input(event))
         .expect_err("the event's panic resumes");
-    assert_eq!(
-        flui_foundation::panic::payload_text(payload.as_ref()),
-        Some("the event fails")
-    );
+    assert_eq!(payload.text(), Some("the event fails"));
     assert_eq!(
         heard(&handler),
         ["added".to_owned(), present(PointerKindSet::PEN)]
@@ -582,12 +575,9 @@ fn a_panicking_method_keeps_the_queue_and_its_payload() {
         panic!("the first failure");
     });
     handler.react_to_state_change(|| panic!("a later failure"));
-    let failure = catch_unwind(AssertUnwindSafe(|| delivery.dispatch_input(ime())))
+    let failure = flui_foundation::panic::catch(|| delivery.dispatch_input(ime()))
         .expect_err("the input's panic resumes");
-    assert_eq!(
-        flui_foundation::panic::payload_text(failure.as_ref()),
-        Some("the first failure")
-    );
+    assert_eq!(failure.text(), Some("the first failure"));
     let calls = handler.take_calls();
     assert!(
         matches!(
@@ -954,7 +944,7 @@ fn the_run_hook_follows_every_run_an_unwinding_one_too() {
     delivery.dispatch_request_frame();
     assert_eq!(runs(), 2, "a frame's run");
     handler.react_to_frame(|_| panic!("a frame that unwinds"));
-    let unwound = catch_unwind(AssertUnwindSafe(|| delivery.dispatch_request_frame()));
+    let unwound = flui_foundation::panic::catch(|| delivery.dispatch_request_frame());
     assert!(unwound.is_err(), "the frame's panic resumes");
     assert_eq!(runs(), 3, "a run that unwinds");
 }
@@ -1115,7 +1105,7 @@ fn the_run_hook_follows_each_run_whatever_it_delivered() {
     );
     assert_eq!(runs.get(), 5, "an input and its state change: one run");
     handler.react_to_frame(|_| panic!("a frame that unwinds"));
-    let unwound = catch_unwind(AssertUnwindSafe(|| delivery.dispatch_request_frame()));
+    let unwound = flui_foundation::panic::catch(|| delivery.dispatch_request_frame());
     assert!(unwound.is_err(), "the frame's panic resumes");
     assert_eq!(runs.get(), 6, "a run that unwinds");
 
@@ -1340,11 +1330,8 @@ fn window_handler_obligation_table() {
     ];
     let mut failures = Vec::new();
     for &(name, row) in rows {
-        if let Err(payload) = catch_unwind(row) {
-            failures.push(format!(
-                "{name}: {}",
-                flui_foundation::panic::payload_text(payload.as_ref()).unwrap_or("?")
-            ));
+        if let Err(payload) = flui_foundation::panic::catch(row) {
+            failures.push(format!("{name}: {}", payload.text().unwrap_or("?")));
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");

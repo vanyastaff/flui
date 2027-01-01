@@ -403,8 +403,8 @@ fn a_handler_that_fails_still_hears_of_every_popup_taken_away() {
         .react_to_state_change(|| std::panic::panic_any("the state"));
 
     let hide = std::panic::AssertUnwindSafe(|| do_it(&window, WindowCommand::Hide));
-    let raised = std::panic::catch_unwind(hide).expect_err("it is raised");
-    assert_eq!(raised.downcast_ref(), Some(&"the state"));
+    let raised = flui_foundation::panic::catch(hide).expect_err("it is raised");
+    assert_eq!(raised.text(), Some("the state"));
     assert_eq!(*heard.borrow(), [first, second]);
 }
 

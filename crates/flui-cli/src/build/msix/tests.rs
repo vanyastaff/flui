@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use crate::hold::hold_for;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -956,7 +958,7 @@ fn retrying_busy<T>(mut run: impl FnMut() -> BuildResult<T>) -> BuildResult<T> {
     for _ in 0..5 {
         match run() {
             Err(BuildError::CommandFailed { stderr, .. }) if stderr.contains("busy") => {
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                hold_for(std::time::Duration::from_millis(50));
             }
             result => return result,
         }

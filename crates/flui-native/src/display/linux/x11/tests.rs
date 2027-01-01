@@ -5,6 +5,7 @@
 //! screen: it turns the screen off and on again, which nobody wants done to
 //! their desktop.
 
+use crate::hold::hold_for;
 use flui_foundation::testing::capability::Capability;
 use std::os::fd::AsFd;
 use std::sync::Arc;
@@ -21,7 +22,7 @@ use super::*;
 fn watchdog(stop: &Arc<rustix::fd::OwnedFd>, after: Duration) {
     let stop = Arc::clone(stop);
     std::thread::spawn(move || {
-        std::thread::sleep(after);
+        hold_for(after);
         let _ = rustix::io::write(stop.as_fd(), &1_u64.to_ne_bytes());
     });
 }

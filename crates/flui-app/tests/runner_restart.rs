@@ -5,10 +5,12 @@
 //! hook.
 
 use flui_foundation::sync::CrossThreadMutex;
+use flui_foundation::testing::eventually;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use flui_app::testing::{
     HeadlessRun, HeadlessRunHandle, RestartReason, ScriptedOutcome, ScriptedReload,
@@ -464,9 +466,9 @@ fn a_restart_cancels_and_joins_the_earlier_applications_tasks() {
                     .spawner()
                     .spawn_compute("until cancelled", move |task| {
                         starts.send(()).expect("the test waits for it");
-                        while !task.is_cancelled() {
-                            std::thread::sleep(std::time::Duration::from_millis(1));
-                        }
+                        eventually("the task is cancelled", Duration::from_secs(20), || {
+                            task.is_cancelled().then_some(())
+                        });
                         ended.store(true, Ordering::SeqCst);
                     })
                     .expect("the compute lane admits the task");

@@ -1379,14 +1379,10 @@ mod loan_tests {
             .lend(&[OpenTarget::Application])
             .expect("the held URL is lent");
         let (unwound, log) = flui_testing::log_capture::capture(|| {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "the test unwinds through the loan on purpose"
-            )]
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            flui_foundation::panic::catch(move || {
                 let _loan = loan;
                 panic!("the installation panics while it holds the loan");
-            }))
+            })
         });
         assert!(unwound.is_err(), "the closure unwound");
         assert!(log.is_empty(), "the unwinding drop logged nothing: {log}");
@@ -1407,13 +1403,9 @@ mod loan_tests {
         let mut loan = routing
             .lend(&[OpenTarget::Application])
             .expect("the held URL is lent");
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the test unwinds out of the navigation on purpose"
-        )]
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let unwound = flui_foundation::panic::catch(move || {
             let _refused: Vec<()> = loan.open_each(|_| panic!("the navigation panics"));
-        }));
+        });
         assert!(unwound.is_err(), "the navigation's panic leaves the loan");
         assert_eq!(
             returned(&routing),

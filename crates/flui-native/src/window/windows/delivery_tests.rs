@@ -2,10 +2,12 @@
 //! handler in a turn of the window's own message queue, with nothing else to
 //! carry it.
 
+use crate::hold::hold_for;
+use flui_foundation::testing::try_eventually;
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use flui_platform::WindowOptions;
 use flui_testing::window_commands::AdmitAndApply as _;
@@ -26,8 +28,7 @@ use crate::platform::Platform;
     reason = "pumps the test thread's own Win32 message queue"
 )]
 fn pump_until(done: impl Fn() -> bool) -> bool {
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(2) {
+    try_eventually(Duration::from_secs(2), || {
         let mut message = MSG::default();
         // SAFETY: `message` is a stack-local out-parameter, and the messages
         // are this thread's own, for windows it created and still owns.
@@ -37,12 +38,9 @@ fn pump_until(done: impl Fn() -> bool) -> bool {
                 DispatchMessageW(&raw const message);
             }
         }
-        if done() {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    done()
+        done().then_some(())
+    })
+    .is_ok()
 }
 
 #[test]
@@ -239,7 +237,7 @@ fn refused_work_runs_from_the_owners_turn_and_the_loop_still_ends(close: Close) 
                 .send(std::thread::spawn(move || {
                     // Time for what the owner's turn runs, and for any frame
                     // past the one the burst asked for.
-                    std::thread::sleep(Duration::from_millis(300));
+                    hold_for(Duration::from_millis(300));
                     asking.store(true, Ordering::SeqCst);
                     proxy.wake().expect("the owner takes a wake");
                     if finished.recv_timeout(Duration::from_secs(3)).is_err() {
@@ -303,7 +301,6 @@ fn window_posts_under_a_full_queue() {
 #[test]
 fn a_panic_as_a_menu_goes_still_closes_the_window() {
     use std::num::NonZeroU64;
-    use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use flui_foundation::PopupId;
     use flui_foundation::geometry::{Point, Rect, Size};
@@ -347,7 +344,7 @@ fn a_panic_as_a_menu_goes_still_closes_the_window() {
         assert!(!panics.swap(false, Ordering::SeqCst), "queued before");
     });
     window.delivery().state_changed_after_read();
-    let closed = catch_unwind(AssertUnwindSafe(|| window.close_now()));
+    let closed = flui_foundation::panic::catch(|| window.close_now());
     assert!(closed.is_err(), "the panic goes on once the window closed");
     let calls = handler.take_calls();
     assert_eq!(calls.iter().filter(|call| is_release(call)).count(), 2);

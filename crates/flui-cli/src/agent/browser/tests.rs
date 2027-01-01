@@ -2,7 +2,9 @@
 //! against a real browser where one is installed (`FLUI_TEST_CHROMIUM` and `FLUI_TEST_FIREFOX`
 //! name one that is not on `PATH`).
 
+use crate::hold::hold_for;
 use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
+use flui_foundation::testing::{eventually, try_eventually};
 use std::collections::VecDeque;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -299,7 +301,7 @@ impl BrowserLink for Tab {
                 let blocks = page.abandon_blocks;
                 drop(page);
                 if blocks {
-                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                    hold_for(deadline.saturating_duration_since(Instant::now()));
                 }
                 return Err(LinkError::Timeout);
             }
@@ -401,7 +403,7 @@ impl BrowserLink for Tab {
         }
         page.turns += 1;
         drop(page);
-        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+        hold_for(deadline.saturating_duration_since(Instant::now()));
         Ok(None)
     }
 }
@@ -516,12 +518,11 @@ impl Client {
 }
 
 /// Waits until `done` holds of the page.
-fn eventually(page: &CrossThreadMutex<Page>, done: impl Fn(&Page) -> bool) {
-    let deadline = Instant::now() + WAIT;
-    while !done(&self::page(page)) {
-        assert!(Instant::now() < deadline, "the page never got there");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+#[track_caller]
+fn page_reaches(page: &CrossThreadMutex<Page>, done: impl Fn(&Page) -> bool) {
+    eventually("the page gets there", WAIT, || {
+        done(&self::page(page)).then_some(())
+    });
 }
 
 #[test]
@@ -567,7 +568,7 @@ fn a_page_connection_ends_with_its_client_and_every_one_with_a_reload() {
     assert_eq!(leaving.next().as_deref(), Some("echo:hello"));
     let leaving_id = page(&state).received[0].0.clone();
     drop(leaving);
-    eventually(&state, |page| page.closed == [leaving_id.clone()]);
+    page_reaches(&state, |page| page.closed == [leaving_id.clone()]);
 
     let mut staying = Client::connect(&session);
     staying.send("hello");
@@ -587,11 +588,11 @@ fn a_page_connection_ends_with_its_client_and_every_one_with_a_reload() {
     }
     assert_eq!(ended.next().as_deref(), Some("last"));
     assert_eq!(ended.next(), None);
-    eventually(&state, |page| page.released.contains(&ended_id));
+    page_reaches(&state, |page| page.released.contains(&ended_id));
 
     page(&state).events.push_back(LinkEvent::Navigated);
     assert_eq!(staying.next(), None, "a reload ends every connection");
-    eventually(&state, |page| {
+    page_reaches(&state, |page| {
         page.closed.contains(&staying_id) && page.released.contains(&staying_id)
     });
     assert!(
@@ -625,8 +626,8 @@ fn a_client_too_far_behind_is_closed_with_its_page_connection() {
     drop(flood);
     page(&state).events.push_back(LinkEvent::Report(report));
     assert_eq!(client.next(), None, "the client is closed");
-    eventually(&state, |page| page.closed == [id.clone()]);
-    eventually(&state, |page| page.released == [id.clone()]);
+    page_reaches(&state, |page| page.closed == [id.clone()]);
+    page_reaches(&state, |page| page.released == [id.clone()]);
 }
 
 /// A connection the page ended whose client the relay still holds when the page reloads is
@@ -656,7 +657,7 @@ fn a_reload_releases_a_connection_the_page_ended_without_closing_it() {
         "written across the reload"
     );
     assert_eq!(client.next(), None);
-    eventually(&state, |page| page.released == [id.clone()]);
+    page_reaches(&state, |page| page.released == [id.clone()]);
     assert!(
         page(&state).closed.is_empty(),
         "a connection the page ended is not closed again"
@@ -722,7 +723,7 @@ fn a_connect_the_page_does_not_answer_is_abandoned_by_its_id() {
     let mut client = Client::connect(&session);
     client.send_unless_closed("hello");
     assert_eq!(client.next(), None, "the client is closed at once");
-    eventually(&state, |page| page.abandoned == ["0"]);
+    page_reaches(&state, |page| page.abandoned == ["0"]);
     let seen = page(&state);
     assert_eq!(
         seen.abandon_tries.len(),
@@ -777,8 +778,8 @@ fn an_abandon_the_page_never_answers_blocks_no_client_past_its_deadline() {
         "served between the tries, after {:?}",
         asked.elapsed()
     );
-    eventually(&state, |page| tries_of(page, "0") == abandon_tries());
-    std::thread::sleep(BACKOFF * 2_u32.pow(super::relay::ABANDON_TRIES) + HOUSEKEEPING_TIMEOUT);
+    page_reaches(&state, |page| tries_of(page, "0") == abandon_tries());
+    hold_for(BACKOFF * 2_u32.pow(super::relay::ABANDON_TRIES) + HOUSEKEEPING_TIMEOUT);
     let seen = page(&state);
     assert_eq!(tries_of(&seen, "0"), abandon_tries(), "given up");
     assert!(
@@ -818,12 +819,12 @@ fn a_second_abandon_owed_mid_tries_keeps_its_own_count() {
     let mut first = Client::connect(&session);
     first.send_unless_closed("hello");
     assert_eq!(first.next(), None);
-    eventually(&state, |page| tries_of(page, "0") >= 2);
+    page_reaches(&state, |page| tries_of(page, "0") >= 2);
     let mut second = Client::connect(&session);
     second.send_unless_closed("hello");
     assert_eq!(second.next(), None);
-    eventually(&state, |page| tries_of(page, "1") == abandon_tries());
-    std::thread::sleep(Duration::from_millis(50) * 2_u32.pow(super::relay::ABANDON_TRIES));
+    page_reaches(&state, |page| tries_of(page, "1") == abandon_tries());
+    hold_for(Duration::from_millis(50) * 2_u32.pow(super::relay::ABANDON_TRIES));
     let seen = page(&state);
     assert_eq!(
         tries_of(&seen, "0"),
@@ -865,7 +866,7 @@ fn a_stopping_relay_tries_the_abandons_it_owes_once() {
     second.send_unless_closed("hello");
     assert_eq!(first.next(), None);
     assert_eq!(second.next(), None);
-    eventually(&state, |page| tries_of(page, "1") == 1);
+    page_reaches(&state, |page| tries_of(page, "1") == 1);
     let before = page(&state).abandon_tries.len();
     drop(relay);
     let seen = page(&state);
@@ -889,9 +890,9 @@ fn a_reload_drops_the_abandons_owed() {
     let mut client = Client::connect(&session);
     client.send_unless_closed("hello");
     assert_eq!(client.next(), None);
-    eventually(&state, |page| page.abandon_tries.len() == 1);
+    page_reaches(&state, |page| page.abandon_tries.len() == 1);
     page(&state).events.push_back(LinkEvent::Navigated);
-    eventually(&state, |page| page.events.is_empty());
+    page_reaches(&state, |page| page.events.is_empty());
     drop(relay);
     let seen = page(&state);
     assert_eq!(seen.abandon_tries.len(), 1, "no try after the reload");
@@ -916,8 +917,8 @@ fn an_abandon_the_page_answers_with_an_error_is_settled() {
     let mut client = Client::connect(&session);
     client.send_unless_closed("hello");
     assert_eq!(client.next(), None);
-    eventually(&state, |page| page.abandon_tries.len() == 1);
-    std::thread::sleep(Duration::from_millis(200));
+    page_reaches(&state, |page| page.abandon_tries.len() == 1);
+    hold_for(Duration::from_millis(200));
     drop(relay);
     assert_eq!(page(&state).abandon_tries.len(), 1, "settled by the answer");
 }
@@ -935,11 +936,9 @@ fn a_browser_gone_during_an_abandon_ends_the_relay() {
     let mut client = Client::connect(&session);
     client.send_unless_closed("hello");
     assert_eq!(client.next(), None);
-    let deadline = Instant::now() + WAIT;
-    while relay.is_serving() {
-        assert!(Instant::now() < deadline, "the relay outlived its browser");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    eventually("the relay ends with its browser", WAIT, || {
+        (!relay.is_serving()).then_some(())
+    });
     assert_eq!(page(&state).abandon_tries.len(), 1);
 }
 
@@ -964,7 +963,7 @@ fn a_client_that_stops_sending_is_written_what_the_page_sent_before_it_broke() {
     // the refusal reads that line and resolves the refusal in one, whatever the threads'
     // timing: released before the line is written, the relay can resolve the refusal, write the
     // client and close it first, and the line meets a closed connection.
-    eventually(&state, |page| page.refusals == 1);
+    page_reaches(&state, |page| page.refusals == 1);
     until_ready(WAIT, "room for the line", || {
         (&client.stream).write(b"\xff\n")
     })
@@ -974,7 +973,7 @@ fn a_client_that_stops_sending_is_written_what_the_page_sent_before_it_broke() {
         .expect("the relay waits in the refusal");
     assert_eq!(client.next().as_deref(), Some("before the refusal"));
     assert_eq!(client.next(), None);
-    eventually(&state, |page| page.released == [id.clone()]);
+    page_reaches(&state, |page| page.released == [id.clone()]);
     assert_eq!(page(&state).closed, [id], "closed as broken");
 }
 
@@ -993,7 +992,7 @@ fn a_refused_connection_whose_client_falls_too_far_behind_is_closed() {
     }
     client.send("again");
     assert_eq!(client.next(), None);
-    eventually(&state, |page| page.released == [id.clone()]);
+    page_reaches(&state, |page| page.released == [id.clone()]);
     assert_eq!(page(&state).closed, [id]);
 }
 
@@ -1012,7 +1011,7 @@ fn a_refused_connection_a_reload_lets_go_of_is_closed() {
     }
     client.send("again");
     assert_eq!(client.next(), None);
-    eventually(&state, |page| page.released == [id.clone()]);
+    page_reaches(&state, |page| page.released == [id.clone()]);
     assert_eq!(page(&state).closed, [id]);
 }
 
@@ -1028,7 +1027,7 @@ fn a_refused_connection_whose_client_goes_is_closed() {
     page(&state).broken.push(id.clone());
     client.send("again");
     drop(client);
-    eventually(&state, |page| page.released == [id.clone()]);
+    page_reaches(&state, |page| page.released == [id.clone()]);
     assert_eq!(page(&state).closed, [id]);
 }
 
@@ -1055,7 +1054,7 @@ fn a_client_that_stops_in_the_turn_of_a_refusal_is_written_what_the_page_sent_be
     assert_eq!(written, 8, "written at once");
     assert_eq!(client.next().as_deref(), Some("before the refusal"));
     assert_eq!(client.next(), None);
-    eventually(&state, |page| page.released == [id.clone()]);
+    page_reaches(&state, |page| page.released == [id.clone()]);
     assert_eq!(page(&state).closed, [id], "closed as broken");
 }
 
@@ -1068,7 +1067,7 @@ fn letting_go_of_a_connection_waits_no_longer_than_the_upkeep() {
     let (_project, session, _relay) = relayed(Box::new(Tab(Arc::clone(&state))));
     let (client, id) = carried(&state, &session);
     drop(client);
-    eventually(&state, |page| page.released == [id.clone()]);
+    page_reaches(&state, |page| page.released == [id.clone()]);
     let seen = page(&state);
     assert_eq!(seen.closed, [id], "closed and released");
     assert_eq!(seen.upkeep_given.len(), 2);
@@ -1096,15 +1095,15 @@ fn each_unanswered_connect_is_abandoned_before_the_next_clients_turn() {
     // without requiring two unaccepted pipe instances at once on Windows.
     let mut first = Client::connect(&session);
     let mut second = Client::connect(&session);
-    eventually(&state, |page| page.absent_for <= usize::MAX - 2);
+    page_reaches(&state, |page| page.absent_for <= usize::MAX - 2);
     {
         let mut page = page(&state);
         page.events_held = Some(held);
     }
-    eventually(&state, |page| page.events_held.is_none());
+    page_reaches(&state, |page| page.events_held.is_none());
     // Wait past `CONNECT_RETRY` while the relay is held between two turns so the next turn
     // retries both waiting clients in one batch.
-    std::thread::sleep(Duration::from_millis(120));
+    hold_for(Duration::from_millis(120));
     {
         let mut page = page(&state);
         page.absent_for = 0;
@@ -1113,7 +1112,7 @@ fn each_unanswered_connect_is_abandoned_before_the_next_clients_turn() {
     hold.send(()).expect("the relay waits for the tab's events");
     assert_eq!(first.next(), None);
     assert_eq!(second.next(), None);
-    eventually(&state, |page| page.abandoned.len() == 2);
+    page_reaches(&state, |page| page.abandoned.len() == 2);
     let tries = page(&state)
         .abandon_tries
         .iter()
@@ -1139,8 +1138,8 @@ fn an_abandon_the_browser_refuses_is_tried_again() {
     let mut client = Client::connect(&session);
     client.send_unless_closed("hello");
     assert_eq!(client.next(), None);
-    eventually(&state, |page| page.abandon_tries.len() == abandon_tries());
-    std::thread::sleep(Duration::from_millis(200));
+    page_reaches(&state, |page| page.abandon_tries.len() == abandon_tries());
+    hold_for(Duration::from_millis(200));
     drop(relay);
     assert_eq!(
         page(&state).abandon_tries.len(),
@@ -1168,9 +1167,9 @@ fn a_reload_keeps_an_abandon_the_browser_refused() {
     let mut client = Client::connect(&session);
     client.send_unless_closed("hello");
     assert_eq!(client.next(), None);
-    eventually(&state, |page| page.abandon_tries.len() == 1);
+    page_reaches(&state, |page| page.abandon_tries.len() == 1);
     page(&state).events.push_back(LinkEvent::Navigated);
-    eventually(&state, |page| page.abandon_tries.len() == 2);
+    page_reaches(&state, |page| page.abandon_tries.len() == 2);
 }
 
 /// A line the page does not answer in time closes its connection, which may still be open, and
@@ -1183,7 +1182,7 @@ fn a_line_the_page_does_not_answer_closes_its_connection() {
     page(&state).send_timeouts.push(id.clone());
     client.send("again");
     assert_eq!(client.next(), None);
-    eventually(&state, |page| page.released == [id.clone()]);
+    page_reaches(&state, |page| page.released == [id.clone()]);
     assert_eq!(page(&state).closed, [id]);
 }
 
@@ -1200,7 +1199,7 @@ fn a_line_refused_by_a_connection_the_page_ended_leaves_it_ended() {
     client.send("again");
     assert_eq!(client.next().as_deref(), Some("last"));
     assert_eq!(client.next(), None);
-    eventually(&state, |page| page.released == [id.clone()]);
+    page_reaches(&state, |page| page.released == [id.clone()]);
     assert!(page(&state).closed.is_empty(), "not closed again");
 }
 
@@ -1215,7 +1214,7 @@ fn a_line_refused_by_a_broken_connection_closes_it() {
     page(&state).broken.push(id.clone());
     client.send("again");
     assert_eq!(client.next(), None);
-    eventually(&state, |page| page.released == [id.clone()]);
+    page_reaches(&state, |page| page.released == [id.clone()]);
     assert_eq!(page(&state).closed, [id]);
 }
 
@@ -1305,7 +1304,7 @@ fn a_line_reported_after_the_end_is_dropped() {
     }
     assert_eq!(client.next().as_deref(), Some("last"));
     assert_eq!(client.next(), None);
-    eventually(&state, |page| page.released == [id.clone()]);
+    page_reaches(&state, |page| page.released == [id.clone()]);
     assert!(page(&state).closed.is_empty(), "not closed again");
 }
 
@@ -1318,11 +1317,9 @@ fn the_relay_ends_with_its_browser() {
     assert_eq!(client.next().as_deref(), Some("echo:hello"));
     page(&state).gone = true;
     assert_eq!(client.next(), None);
-    let deadline = Instant::now() + WAIT;
-    while relay.is_serving() {
-        assert!(Instant::now() < deadline, "the relay outlived its browser");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    eventually("the relay ends with its browser", WAIT, || {
+        (!relay.is_serving()).then_some(())
+    });
 }
 
 /// A page standing in for a FLUI app: it defines the page export a moment after it loads,
@@ -1387,17 +1384,10 @@ fn is_closed(link: &mut dyn BrowserLink, remote: &Remote) -> bool {
 fn the_relay_functions_run_in_the_page(link: &mut dyn BrowserLink, origin: &PageOrigin) {
     let connect = connect_function(origin);
     let by = || Instant::now() + WAIT;
-    let deadline = by();
-    let made_before = loop {
-        if let Some(remote) = link
-            .call(&connect, &[PAGE_EXPORT, "before"], by())
+    let made_before = eventually("the page defines its export", WAIT, || {
+        link.call(&connect, &[PAGE_EXPORT, "before"], by())
             .expect("the connect call runs")
-        {
-            break remote;
-        }
-        assert!(Instant::now() < deadline, "the page defined no export");
-        std::thread::sleep(Duration::from_millis(50));
-    };
+    });
     let throwing = link
         .call(&connect, &[PAGE_EXPORT, "throwing"], by())
         .expect("the connect call runs")
@@ -1480,11 +1470,14 @@ const SHOWS_FUNCTION: &str = "(origin, name) => { \
 fn shows(link: &mut dyn BrowserLink, url: &str) {
     let by = || Instant::now() + WAIT;
     let origin = PageOrigin::of(url).expect("a page's URL");
-    let deadline = by();
     // A call made while one document replaces the other goes with the one it reached.
-    while let Err(error) = link.call(SHOWS_FUNCTION, &[origin.as_str(), PAGE_EXPORT], by()) {
-        assert!(Instant::now() < deadline, "{url} was not shown: {error}");
-        std::thread::sleep(Duration::from_millis(50));
+    let mut last = None;
+    let shown = try_eventually(WAIT, || {
+        let asked = link.call(SHOWS_FUNCTION, &[origin.as_str(), PAGE_EXPORT], by());
+        asked.map_err(|error| last = Some(error)).ok().map(drop)
+    });
+    if let Err(late) = shown {
+        panic!("{url} was not shown: {late}: {last:?}");
     }
 }
 
@@ -1636,11 +1629,9 @@ fn drives_a_page(executable: &Path, dialect: Dialect) {
     // The relay held the pipes: a piped browser goes with them, as it does when the command dies.
     drop(relay);
     if cfg!(unix) && dialect == Dialect::Cdp {
-        let deadline = Instant::now() + WAIT;
-        while !browser.has_ended() {
-            assert!(Instant::now() < deadline, "the browser outlived its pipes");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        eventually("the browser ends with its pipes", WAIT, || {
+            browser.has_ended().then_some(())
+        });
     }
 
     let profile = browser.profile().to_path_buf();
@@ -1707,7 +1698,7 @@ fn relay_closes_clients_past_max_clients_and_admits_again_once_one_leaves() {
 
     let dropped = held.pop().expect("one held client");
     drop(dropped);
-    eventually(&state, |page| page.released.len() == 1);
+    page_reaches(&state, |page| page.released.len() == 1);
 
     let mut admitted = Client::connect(&session);
     admitted.send("after-drop");

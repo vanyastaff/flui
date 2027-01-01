@@ -958,12 +958,9 @@ mod tests {
         );
         assert!(!ingress.is_quit_pending(), "the quit is cancelled");
         assert!(ingress.is_opening(), "the held reopen asks for the window");
-        let resumed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| finished.resume()))
+        let resumed = flui_foundation::panic::catch(|| finished.resume())
             .expect_err("the consultation's panic resumes");
-        assert_eq!(
-            resumed.downcast_ref::<&str>().copied(),
-            Some("the handler's capture failed to drop")
-        );
+        assert_eq!(resumed.text(), Some("the handler's capture failed to drop"));
         ingress.close();
     }
 

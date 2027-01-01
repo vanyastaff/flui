@@ -15,11 +15,6 @@
 //! of the case, and libwayland-client and libxkbcommon are loaded as the host
 //! loads them.
 
-#![allow(
-    clippy::disallowed_methods,
-    reason = "tests of this crate that ask for what production may not are not moved yet (ADR-0634 §3)"
-)]
-
 fn main() {
     #[cfg(target_os = "linux")]
     cases::main();
@@ -30,6 +25,9 @@ fn main() {
 #[path = "support/desktop_session.rs"]
 mod desktop_session;
 #[cfg(target_os = "linux")]
+#[path = "../src/hold.rs"]
+mod hold;
+#[cfg(target_os = "linux")]
 #[path = "wayland_scripted/popups.rs"]
 mod popups;
 #[cfg(target_os = "linux")]
@@ -38,7 +36,9 @@ mod private_bus;
 
 #[cfg(target_os = "linux")]
 mod cases {
+    use crate::hold::hold_for;
     use flui_foundation::testing::capability::Capability;
+    use flui_foundation::testing::eventually;
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::sync::mpsc::{RecvTimeoutError, Sender};
@@ -1312,21 +1312,15 @@ mod cases {
                 .expect("the run ends");
             let bell = kept.take();
             assert_eq!(bell.is_some(), rings > 0, "the bell the compositor offers");
-            let deadline = Instant::now() + PATIENCE;
-            while compositor.heard().bells != rings {
-                assert!(Instant::now() < deadline, "{:?}", compositor.heard());
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            eventually("the compositor hears every ring", PATIENCE, || {
+                (compositor.heard().bells == rings).then_some(())
+            });
             if let Some(bell) = bell {
-                while compositor.heard().clients != 0 {
-                    assert!(
-                        Instant::now() < deadline,
-                        "the bell keeps a connection open"
-                    );
-                    std::thread::sleep(Duration::from_millis(5));
-                }
+                eventually("the bell keeps no connection open", PATIENCE, || {
+                    (compositor.heard().clients == 0).then_some(())
+                });
                 bell.ring();
-                std::thread::sleep(Duration::from_millis(50));
+                hold_for(Duration::from_millis(50));
                 assert_eq!(compositor.heard().bells, rings, "rung after the loop ended");
             }
             assert_eq!(compositor.heard().errors, []);
@@ -2233,7 +2227,7 @@ mod cases {
             shown.replace(Some(window));
             let proxy = owner.proxy();
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(3_000));
+                hold_for(Duration::from_millis(3_000));
                 let _ = proxy.request_quit();
             });
             Ok(())
@@ -2289,7 +2283,7 @@ mod cases {
                     return;
                 };
                 starts.borrow_mut().push((Instant::now(), request));
-                std::thread::sleep(WORK);
+                hold_for(WORK);
                 let epoch = u64::try_from(starts.borrow().len()).expect("a few frames");
                 window
                     .surface_target()
@@ -2695,14 +2689,10 @@ mod cases {
             ));
         }
         // The whole burst is on its way before the loop turns again.
-        let deadline = Instant::now() + PATIENCE;
-        while session.compositor.heard().configures.len() < before.configures.len() + STORM {
-            assert!(
-                Instant::now() < deadline,
-                "the compositor never sent the storm"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        eventually("the compositor sends the storm", PATIENCE, || {
+            (session.compositor.heard().configures.len() >= before.configures.len() + STORM)
+                .then_some(())
+        });
         let last = Size::new(f64::from(400 + storm), f64::from(300 + storm));
         session.turn_until("the last configure's size", |session| {
             session.window.state().content_size.get() == last
@@ -3018,21 +3008,20 @@ mod cases {
                 refused,
                 "{wrong:?}: the client's connection outlived its request"
             );
-            let deadline = Instant::now() + PATIENCE;
-            loop {
-                let errors = compositor.heard().errors;
-                if errors
-                    .iter()
-                    .any(|error| (error.interface, error.code) == expected)
-                {
-                    break;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "{wrong:?}: no {expected:?} was posted; posted {errors:?}"
-                );
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            eventually(
+                &format!("{wrong:?}: {expected:?} is posted"),
+                PATIENCE,
+                || {
+                    let errors = compositor.heard().errors;
+                    if errors
+                        .iter()
+                        .any(|error| (error.interface, error.code) == expected)
+                    {
+                        return Some(());
+                    }
+                    None
+                },
+            );
         }
     }
 

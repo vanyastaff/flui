@@ -1,6 +1,7 @@
 //! A trace's edges: events lost on the way, a start that fails half way, what a replay refuses
 //! and maps, and the bounds a reader holds a trace and its native recordings to.
 
+use flui_foundation::testing::eventually;
 use std::path::Path;
 use std::time::Duration;
 
@@ -437,7 +438,6 @@ mod scripted {
     use flui_foundation::sync::CrossThreadMutex;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Instant;
 
     use flui_driver::protocol::error::{ErrorCode, ErrorObject, HandleKind};
     use flui_driver::protocol::events::Event;
@@ -656,12 +656,10 @@ mod scripted {
             let input = std::fs::read_to_string(dir.join("input.jsonl")).expect("it reads");
             input.lines().count() - 1
         };
-        let until = Instant::now() + Duration::from_secs(20);
-        while taken() < LOOKED {
-            assert!(Instant::now() < until, "{} rows taken by looks", taken());
+        eventually("the looks take their rows", Duration::from_secs(20), || {
             assert!(driver.is_connected());
-            std::thread::sleep(Duration::from_millis(5));
-        }
+            (taken() >= LOOKED).then_some(())
+        });
         driver.windows().expect("the rows before an answer");
         let summary = driver.finish_trace(&mut Report::new()).expect("finished");
         assert_eq!(summary.gaps, 0);
