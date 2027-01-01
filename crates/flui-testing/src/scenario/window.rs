@@ -477,11 +477,6 @@ impl TestWindow {
         self.storage = WindowStorage::Absent;
         self
     }
-
-    /// The platform whose conventions the window follows, if fixed.
-    pub(crate) const fn target_platform(&self) -> Option<TargetPlatform> {
-        self.spec.platform
-    }
 }
 
 impl Default for TestWindow {

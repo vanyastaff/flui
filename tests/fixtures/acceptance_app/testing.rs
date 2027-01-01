@@ -22,7 +22,7 @@ use flui::prelude::*;
 use flui::testing::scenario::gesture::Keys;
 use flui::testing::scenario::{
     Find, Gesture, InspectLevel, InspectNode, InspectValue, Locator, MemoryStorage, Role,
-    TestWindow, Tester, TextMatch, WindowSpec, find, matcher,
+    TestWindow, Tester, TextMatch, WindowSpec, find,
 };
 use flui::view::CloseReason;
 
@@ -78,8 +78,7 @@ impl StatefulView for Controlled {
     type State = ControlledState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        // A restart mounts a new root over the same control; the root
-        // publishes its handles as it is born.
+        // The root publishes its handles as it is mounted.
         *self.control.rebuild.borrow_mut() = Some(ctx.rebuild_handle());
         *self.control.focus.borrow_mut() = Some(ctx.focus_manager());
         ControlledState
@@ -391,8 +390,8 @@ impl AppRun {
         self.settle();
     }
 
-    /// The window becomes hidden (`false`) or shown again, and the frames due
-    /// now run; the row settles when it is ready to.
+    /// The window becomes hidden (`false`) or shown again; no frame runs until
+    /// `pump` or `settle`.
     pub fn set_window_visible(&mut self, visible: bool) {
         self.tester.platform().set_window_visible(visible);
     }
@@ -491,11 +490,7 @@ impl AppRun {
     /// every clipping ancestor, so a row a list keeps past its viewport is not
     /// shown.
     fn any(&mut self, find: &Find) -> bool {
-        let all = find.clone().all();
-        if self.tester.find_all(&all).is_empty() {
-            return false;
-        }
-        self.tester.try_expect(&all, matcher::visible()).is_ok()
+        self.tester.is_visible(&find.clone().all())
     }
 
     /// The Title field's render-object field `name`.

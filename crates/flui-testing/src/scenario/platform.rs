@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use flui_animation::MotionOverride;
 use flui_foundation::geometry::DevicePixelRatio;
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{PopupId, PressId};
 use flui_interaction::focus::FocusManager;
 use flui_interaction::ids::InputSurface;
@@ -311,20 +312,22 @@ where
                 diagnosis: Box::new(self.tester.diagnosis(&step, Vec::new(), Vec::new())),
             });
         }
-        self.tester.connection_of_step().set_in_background(true);
+        let mut first = FirstPanic::new();
         let answer = match self.tester.connection_of_step().host_mut() {
             Ok(host) => {
                 let window = host.primary_window();
-                host.set_window_focused(false);
-                host.set_window_execution(window, WindowExecutionState::Suspended);
-                host.set_window_visible(false);
-                host.end_session(SessionEndPhase::Ending)
+                first.contain(|| host.set_window_focused(false));
+                first.contain(|| {
+                    host.set_window_execution(window, WindowExecutionState::Suspended);
+                });
+                first.contain(|| host.set_window_visible(false));
+                first.contain(|| host.end_session(SessionEndPhase::Ending))
             }
-            Err(error) => {
-                self.tester.connection_of_step().set_in_background(false);
-                return Err(self.tester.failed(&step, error));
-            }
+            Err(error) => return Err(self.tester.failed(&step, error)),
         };
+        self.tester.connection_of_step().set_in_background(true);
+        first.resume();
+        let answer = answer.expect("BUG: end_session returned when no step panicked");
         Ok(self.tester.returned(&step, answer))
     }
 
@@ -356,19 +359,20 @@ where
                 diagnosis: Box::new(self.tester.diagnosis(&step, Vec::new(), Vec::new())),
             });
         }
-        self.tester.connection_of_step().set_in_background(false);
+        let mut first = FirstPanic::new();
         match self.tester.connection_of_step().host_mut() {
             Ok(host) => {
                 let window = host.primary_window();
-                host.set_window_visible(true);
-                host.set_window_execution(window, WindowExecutionState::Running);
-                host.set_window_focused(true);
+                first.contain(|| host.set_window_visible(true));
+                first.contain(|| {
+                    host.set_window_execution(window, WindowExecutionState::Running);
+                });
+                first.contain(|| host.set_window_focused(true));
             }
-            Err(error) => {
-                self.tester.connection_of_step().set_in_background(true);
-                return Err(self.tester.failed(&step, error));
-            }
+            Err(error) => return Err(self.tester.failed(&step, error)),
         }
+        self.tester.connection_of_step().set_in_background(false);
+        first.resume();
         self.tester.returned(&step, ());
         Ok(())
     }

@@ -489,6 +489,42 @@ impl<C: Connection> Tester<C> {
         Ok(self.returned(&step, matches))
     }
 
+    /// Whether any element `find` matches is visible now: inside the window and every clipping
+    /// ancestor, read without waiting or advancing the clock.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::try_is_visible`] fails.
+    #[track_caller]
+    #[must_use]
+    pub fn is_visible<Q: Quantity>(&mut self, find: &Find<Q>) -> bool {
+        let result = self.try_is_visible(find);
+        self.raised(result)
+    }
+
+    /// Whether any element `find` matches is visible now, read without waiting or advancing the
+    /// clock.
+    ///
+    /// # Errors
+    ///
+    /// [`TestError::Agent`] when the window cannot answer.
+    #[track_caller]
+    pub fn try_is_visible<Q: Quantity>(&mut self, find: &Find<Q>) -> Result<bool, TestError> {
+        let step = self.step("is_visible", Location::caller());
+        let _running = self.report.guard(step.verb, step.caller);
+        let matches = self.locate(&step, find.locator(), None)?.matches;
+        for matched in &matches {
+            let facts = self
+                .connection
+                .call::<ElementActionability>(ActionabilityParams::new(matched.element))
+                .map_err(|error| self.call_error(&step, Some(find.locator()), error))?;
+            if facts.visible {
+                return Ok(self.returned(&step, true));
+            }
+        }
+        Ok(self.returned(&step, false))
+    }
+
     /// The bounds of the one element `find` names, in the window's logical pixels.
     ///
     /// # Panics
@@ -1594,7 +1630,9 @@ impl<C: Connection> Tester<C> {
     /// # Errors
     ///
     /// [`TestError::Unsatisfied`] when the condition did not hold within the limit, or the
-    /// application went idle with it false, naming what kept it busy.
+    /// application went idle with it false, naming what kept it busy;
+    /// [`TestError::UnpublishedIdentifier`] when nothing matched and `find` names a lifted
+    /// identifier.
     #[track_caller]
     pub fn try_expect<Q: Quantity>(
         &mut self,

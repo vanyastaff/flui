@@ -226,7 +226,7 @@ impl Headless<Observed> {
             per_frame: FrameReport::reserved(),
             ending: false,
             storage,
-            platform: window.target_platform(),
+            platform: window.platform(),
             in_browser: window.in_browser,
             in_background: false,
         }
@@ -281,7 +281,7 @@ impl Headless<Unobserved> {
             per_frame: FrameReport::reserved(),
             ending: false,
             storage,
-            platform: window.target_platform(),
+            platform: window.platform(),
             in_browser: window.in_browser,
             in_background: false,
         }
@@ -398,8 +398,10 @@ impl<S> Headless<S> {
             storage.kill_run(run);
             storage
         });
-        drop(self.root.release());
-        drop(self.host.take());
+        let mut first = FirstPanic::new();
+        first.retire(self.root.release());
+        first.retire(self.host.take());
+        first.resume();
         storage
     }
 

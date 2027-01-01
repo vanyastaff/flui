@@ -691,15 +691,34 @@ fn a_launch_url_the_application_does_not_declare_fails_the_mount() {
     );
 }
 
-/// `mount_in` and `mount_unobserved` accept a `WindowSpec` directly via `Into<TestWindow>`.
+/// `mount_in` and `mount_unobserved` accept a `WindowSpec` directly via `Into<TestWindow>` and
+/// apply its size and scale.
 #[test]
 fn mount_in_and_mount_unobserved_accept_window_spec_directly() {
-    let mut t = Tester::mount_in(SizedBox::shrink(), WindowSpec::new(320, 240));
+    let seen = Rc::new(RefCell::new(None));
+    let mut t = Tester::mount_in(
+        Reader {
+            seen: Rc::clone(&seen),
+        },
+        WindowSpec::new(320, 240),
+    );
     t.pump();
+    let (media, _) = seen.borrow().clone().expect("first build ran");
+    assert_eq!(media.size, Size::new(320.0, 240.0));
+    assert_eq!(media.device_pixel_ratio, 1.0);
     t.finish();
 
-    let mut unobserved = Tester::mount_unobserved(SizedBox::shrink(), WindowSpec::phone());
+    let seen_unobserved = Rc::new(RefCell::new(None));
+    let mut unobserved = Tester::mount_unobserved(
+        Reader {
+            seen: Rc::clone(&seen_unobserved),
+        },
+        WindowSpec::phone(),
+    );
     unobserved.pump();
+    let (media_phone, _) = seen_unobserved.borrow().clone().expect("first build ran");
+    assert_eq!(media_phone.size, Size::new(393.0, 852.0));
+    assert_eq!(media_phone.device_pixel_ratio, 3.0);
     unobserved.finish();
 }
 
@@ -1160,4 +1179,120 @@ fn unpublished_identifier_explains_lifted_nodes_and_controls() {
     // 4. `gone()` still passes for a lifted identifier (ADR-0240 §3).
     t.expect(&find::id("bare-lifted"), matcher::gone());
     t.finish();
+}
+
+/// `is_visible` returns true when at least one match is visible even if another match is
+/// clipped off-screen, returns false when all matches are hidden or absent, and advances no
+/// frames or virtual clock.
+#[test]
+fn is_visible_checks_any_match_without_advancing_clock() {
+    use flui_widgets::{Column, SingleChildScrollView, Text};
+
+    let view = SingleChildScrollView::new().child(Column::new(vec![
+        Text::new("Dup").boxed(),
+        SizedBox::new(100.0, 900.0).boxed(),
+        Text::new("Dup").boxed(),
+        Text::new("Offscreen").boxed(),
+    ]));
+    let mut t = Tester::mount_in(view, WindowSpec::new(300, 200));
+    let before = t.connection().now();
+
+    assert!(
+        t.is_visible(&find::text("Dup").all()),
+        "one visible match suffices even when a second match is off-screen"
+    );
+    assert!(
+        !t.is_visible(&find::text("Offscreen").all()),
+        "off-screen match is not visible"
+    );
+    assert!(
+        !t.is_visible(&find::text("Absent").all()),
+        "absent element is not visible"
+    );
+    assert_eq!(
+        t.connection().now(),
+        before,
+        "is_visible is an immediate read and advances neither frames nor clock"
+    );
+    t.finish();
+}
+
+/// A lifecycle subscriber that panics during `try_background` still lets the remaining
+/// background transitions complete and commits `in_background` so a retry is refused and
+/// `foreground` brings the window back.
+#[test]
+fn background_subscriber_panic_completes_transition_and_commits_state() {
+    use std::cell::Cell;
+
+    use flui_foundation::panic::catch;
+    use flui_view::AppLifecycleState::{Hidden, Inactive, Paused, Resumed};
+    use flui_view::{LifecycleContext, StatefulView, ViewState};
+
+    #[derive(Clone, StatefulView)]
+    struct PanickingLife {
+        events: Rc<RefCell<Vec<flui_view::AppLifecycleState>>>,
+        panic_once: Rc<Cell<bool>>,
+    }
+
+    struct PanickingLifeState {
+        _sub: Option<flui_view::LifecycleSubscription>,
+    }
+
+    impl StatefulView for PanickingLife {
+        type State = PanickingLifeState;
+        fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+            let events = Rc::clone(&self.events);
+            let panic_once = Rc::clone(&self.panic_once);
+            let (_, sub) = ctx
+                .lifecycle_handle()
+                .expect("hosted window has a lifecycle")
+                .subscribe(move |state| {
+                    events.borrow_mut().push(state);
+                    assert!(
+                        !(state == Inactive && panic_once.replace(false)),
+                        "subscriber panics on Inactive"
+                    );
+                })
+                .expect("window is open");
+            PanickingLifeState { _sub: Some(sub) }
+        }
+    }
+
+    impl ViewState<PanickingLife> for PanickingLifeState {
+        fn build(&self, _view: &PanickingLife, _ctx: &dyn BuildContext) -> impl IntoView {
+            SizedBox::new(20.0, 20.0)
+        }
+    }
+
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let mut t = Tester::mount_in(
+        PanickingLife {
+            events: Rc::clone(&events),
+            panic_once: Rc::new(Cell::new(true)),
+        },
+        WindowSpec::phone().platform(TargetPlatform::Android),
+    );
+    events.borrow_mut().clear();
+
+    let caught = catch(std::panic::AssertUnwindSafe(|| {
+        let _ = t.platform().try_background();
+    }));
+    assert!(caught.is_err(), "first panic must be re-raised");
+    assert_eq!(
+        events.borrow().as_slice(),
+        [Inactive, Hidden, Paused],
+        "remaining lifecycle transitions complete despite the first subscriber panic"
+    );
+
+    let retry = t.platform().try_background();
+    assert!(
+        matches!(retry, Err(TestError::InBackground { .. })),
+        "in_background must be committed after the completed transition: {retry:?}"
+    );
+    drop(retry);
+
+    events.borrow_mut().clear();
+    t.platform().foreground();
+    assert_eq!(events.borrow().as_slice(), [Hidden, Inactive, Resumed]);
+    // Do not call `finish()`: the caught panic poisoned the tester's report.
 }
