@@ -1,6 +1,5 @@
 //! A remainder that reaches an ancestor running motion of its own, and the
-//! settle the sequence owes every ancestor it moved: rows of the
-//! `nested_scroll_channel` table (ADR-0209 §6a).
+//! settle the sequence owes every ancestor it moved (ADR-0209 §6a).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -113,6 +112,7 @@ fn posts(probe: &Probe) -> usize {
 /// A remainder that moves an ancestor whose spring runs stops the spring:
 /// from then on the ancestor moves by the remainder alone, once, and holds
 /// still while the finger does.
+#[test]
 pub(crate) fn a_remainder_catches_a_springing_ancestor_and_moves_it_once() {
     for handoff in HANDOFFS {
         for device in DEVICES {
@@ -155,6 +155,7 @@ pub(crate) fn a_remainder_catches_a_springing_ancestor_and_moves_it_once() {
 /// A remainder an ancestor past its top cannot take, pointing farther out,
 /// leaves its spring running: it comes back to its top while the finger
 /// pulls the other way.
+#[test]
 pub(crate) fn an_outward_remainder_leaves_the_spring_running() {
     for handoff in HANDOFFS {
         for device in DEVICES {
@@ -192,6 +193,7 @@ pub(crate) fn an_outward_remainder_leaves_the_spring_running() {
 /// A press on the inner list holds a springing ancestor still until the
 /// inner list's drag takes the contact; then the ancestor settles from
 /// where it was held (ADR-0208 rule 4).
+#[test]
 pub(crate) fn a_new_contact_holds_a_springing_ancestor_until_the_inner_drag_takes_it() {
     for device in DEVICES {
         let mut scene = Springing::new(RemainderHandoff::NextSequence, 400.0);
@@ -276,6 +278,7 @@ fn on_a_page(pixels: f64) -> bool {
 /// the ancestor under the same sequence, with the release velocity on the
 /// axis it holds: a pager lands on a page, the next one for a fling, and a
 /// bouncing list caught past its top comes back to it.
+#[test]
 pub(crate) fn a_caught_ancestor_settles_at_release_with_the_latched_velocity() {
     for device in DEVICES {
         for flung in [false, true] {
@@ -419,6 +422,7 @@ pub(crate) fn a_caught_ancestor_settles_at_release_with_the_latched_velocity() {
 /// A sequence that moved an ancestor and ends without a release (cancelled,
 /// or its list unmounted mid-drag) settles the ancestor from rest before it
 /// ends, and every participant hears the end once.
+#[test]
 pub(crate) fn a_caught_ancestor_settles_when_the_sequence_ends_without_release() {
     for unmount in [false, true] {
         let (pager, inner, top) = (
@@ -472,6 +476,7 @@ pub(crate) fn a_caught_ancestor_settles_when_the_sequence_ends_without_release()
 /// A finger on the caught ancestor itself takes it over: the inner list's
 /// release leaves it to that finger, and that finger's release settles it.
 /// Touch only: one mouse has one contact.
+#[test]
 pub(crate) fn a_caught_ancestor_touched_directly_follows_its_own_contact() {
     let mut scene = Springing::new(RemainderHandoff::NextSequence, 800.0);
     scene.pull_past_the_top(Device::Touch);
@@ -522,6 +527,7 @@ pub(crate) fn a_caught_ancestor_touched_directly_follows_its_own_contact() {
 /// An ancestor a remainder moved and that a rebuild retires mid-drag hands
 /// what the sequence owes it to its successor: the drag goes on moving the
 /// successor, and the release settles it (ADR-0209 §8).
+#[test]
 pub(crate) fn a_caught_ancestor_retired_mid_drag_is_settled_by_its_successor() {
     for device in DEVICES {
         let (pager, inner) = (ScrollController::new(), ScrollController::new());

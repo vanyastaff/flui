@@ -59,6 +59,7 @@ enum AppRoute {
 
 /// `/:..catchall` and `#[redirect("...")]` parse, print canonical URLs, and
 /// obey specificity ordering inside a live `Router`.
+#[test]
 pub(crate) fn catchall_and_declarative_redirect_work_end_to_end() {
     let handle_cell: Rc<RefCell<Option<RouterHandle<AppRoute>>>> = Rc::default();
     let hc = Rc::clone(&handle_cell);
@@ -85,7 +86,7 @@ pub(crate) fn catchall_and_declarative_redirect_work_end_to_end() {
     assert_eq!(r.current(), Some(AppRoute::Article { id: 42 }));
     assert_eq!(
         r.location(),
-        Some(RoutePath::parse("/articles/42").unwrap())
+        Some(RoutePath::parse("/articles/42").expect("valid route path"))
     );
     t.expect(&find::text("Article 42"), exists());
 
@@ -93,13 +94,19 @@ pub(crate) fn catchall_and_declarative_redirect_work_end_to_end() {
     r.go("/legacy/article/9").expect("go via legacy redirect");
     t.wait_settled();
     assert_eq!(r.current(), Some(AppRoute::Article { id: 9 }));
-    assert_eq!(r.location(), Some(RoutePath::parse("/articles/9").unwrap()));
+    assert_eq!(
+        r.location(),
+        Some(RoutePath::parse("/articles/9").expect("valid route path"))
+    );
 
     // Prefixed catch-all `/docs/:..path` matches 0 and N segments.
     r.go("/docs").expect("go to empty docs catch-all");
     t.wait_settled();
     assert_eq!(r.current(), Some(AppRoute::Docs { path: vec![] }));
-    assert_eq!(r.location(), Some(RoutePath::parse("/docs").unwrap()));
+    assert_eq!(
+        r.location(),
+        Some(RoutePath::parse("/docs").expect("valid route path"))
+    );
 
     r.go("/docs/guides/routing/v4")
         .expect("go to nested docs catch-all");
@@ -112,7 +119,7 @@ pub(crate) fn catchall_and_declarative_redirect_work_end_to_end() {
     );
     assert_eq!(
         r.location(),
-        Some(RoutePath::parse("/docs/guides/routing/v4").unwrap())
+        Some(RoutePath::parse("/docs/guides/routing/v4").expect("valid route path"))
     );
 
     // Global catch-all `/:..segments` handles unknown paths without shadowing `/`.
@@ -134,6 +141,7 @@ pub(crate) fn catchall_and_declarative_redirect_work_end_to_end() {
 /// without remounting stateful widgets, rebuilds enclosing `#[nest]` shell
 /// pages that inspect the outer route, and keeps mixed `go` edits atomic when
 /// `prepare` fails or `__same_page` re-enters.
+#[test]
 pub(crate) fn query_only_go_updates_page_in_place_without_remounting() {
     use flui_foundation::Listenable;
 
@@ -418,6 +426,7 @@ pub(crate) fn query_only_go_updates_page_in_place_without_remounting() {
 /// Typed `RouteLink<R>` reports active state, navigates on tap in Push / Go /
 /// Replace modes, passes `&mut EventContext` to `on_refused` so signal writes
 /// work directly, and records an application handler in the window's trail.
+#[test]
 pub(crate) fn route_link_navigates_typed_routes_reports_active_and_refused() {
     #[derive(Clone, StatefulView)]
     struct HomeLinks {
@@ -500,7 +509,7 @@ pub(crate) fn route_link_navigates_typed_routes_reports_active_and_refused() {
     assert_eq!(
         *refused_seen.borrow(),
         Some(RouterError::Refused {
-            to: RoutePath::parse("/articles/99").unwrap()
+            to: RoutePath::parse("/articles/99").expect("valid route path")
         })
     );
     t.expect(
@@ -538,6 +547,7 @@ pub(crate) fn route_link_navigates_typed_routes_reports_active_and_refused() {
 /// all router edits (`push`, `replace`, `go`, `pop`, `pop_with`), passes
 /// `&mut EventContext` and `&BlockedNavigation` to `on_blocked` (allowing live
 /// `Signal` writes), supports dynamic `when_fn`, and cleans up on unmount.
+#[test]
 pub(crate) fn navigation_blocker_supports_multiple_blockers_and_cleans_up_on_unmount() {
     type BlockedEvent = (char, BlockerCause, Option<String>, Option<String>);
     type BlockedLog = Rc<RefCell<Vec<BlockedEvent>>>;
@@ -733,6 +743,7 @@ pub(crate) fn navigation_blocker_supports_multiple_blockers_and_cleans_up_on_unm
 /// narrow widths and side-by-side list-detail on wide widths, honours
 /// `pane_flex(primary, secondary)` width proportions, and adapts live on window
 /// resize across the breakpoint.
+#[test]
 pub(crate) fn adaptive_router_scene_switches_single_pane_and_list_detail_over_one_flat_stack() {
     #[derive(Routable, Debug, Clone, PartialEq)]
     enum MailRoute {
@@ -815,7 +826,7 @@ pub(crate) fn adaptive_router_scene_switches_single_pane_and_list_detail_over_on
     t.expect(&find::text("Mail List"), gone());
 
     // Resize live across the 600px breakpoint to 800px -> two-pane with 1:3 flex widths (200px / 600px).
-    t.resize(800, 400, NonZeroU32::new(2).unwrap());
+    t.resize(800, 400, NonZeroU32::new(2).expect("two resize steps"));
     t.wait_settled();
     t.expect(&find::text("Mail List"), exists());
     t.expect(&find::text("Detail 7"), exists());
@@ -845,7 +856,7 @@ pub(crate) fn adaptive_router_scene_switches_single_pane_and_list_detail_over_on
     );
 
     // Resize back below breakpoint to 450px -> returns to single-pane Detail 7.
-    t.resize(450, 400, NonZeroU32::new(2).unwrap());
+    t.resize(450, 400, NonZeroU32::new(2).expect("two resize steps"));
     t.wait_settled();
     t.expect(&find::text("Detail 7"), exists());
     t.expect(&find::text("Mail List"), gone());
@@ -857,6 +868,7 @@ pub(crate) fn adaptive_router_scene_switches_single_pane_and_list_detail_over_on
 /// - `RouteLink::is_active` updates reactively inside a persistent shell;
 /// - `RouteLink` exposes `Role::Link`, activates via `.go()` mode, semantic
 ///   click, and keyboard `Enter`.
+#[test]
 pub(crate) fn adaptive_router_scene_and_route_link_react_to_live_stack_changes_and_keyboard_activation()
  {
     #[derive(Routable, Debug, Clone, PartialEq)]
@@ -993,6 +1005,7 @@ pub(crate) fn adaptive_router_scene_and_route_link_react_to_live_stack_changes_a
 /// pages, `NestLevel` blocker registration (`BlockedNavigation::from/to` outer
 /// path consistency), `HiddenScope` (`Offstage`) filtering, and parked
 /// `branches` deep links with `root` child variants.
+#[test]
 pub(crate) fn navigation_blocker_guards_system_back_page_handle_ignores_covered_and_parked_and_preserves_target()
  {
     use flui_testing::host::{HeadlessHost, HeadlessWindow};
@@ -1081,10 +1094,12 @@ pub(crate) fn navigation_blocker_guards_system_back_page_handle_ignores_covered_
     assert_eq!(
         host.navigate(
             window,
-            NavigationIntent::new(NavigationOp::Go(RoutePath::parse("/articles/7").unwrap()))
+            NavigationIntent::new(NavigationOp::Go(
+                RoutePath::parse("/articles/7").expect("valid route path")
+            ))
         ),
         Err(NavigationRefused::Refused(
-            RoutePath::parse("/articles/7").unwrap()
+            RoutePath::parse("/articles/7").expect("valid route path")
         )),
     );
     assert_eq!(top_article.pop(), Ok(false));
@@ -1267,6 +1282,7 @@ pub(crate) fn navigation_blocker_guards_system_back_page_handle_ignores_covered_
 /// delivers typed `push_for_result` values from `PageHandle::dismiss_with`,
 /// enforces `Router::guard` locking on `PageHandle::dismiss`, and preserves
 /// caller values when a blocker callback panics in `maybe_pop_with`.
+#[test]
 pub(crate) fn popup_routes_preserve_active_blockers_adaptive_scene_and_typed_page_dismiss() {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Picked {
@@ -1427,6 +1443,7 @@ pub(crate) fn popup_routes_preserve_active_blockers_adaptive_scene_and_typed_pag
 
 /// `Routable::back_stack` never synthesizes catch-all (`/:..name`) routes as
 /// intermediate ancestors, even when marked `root`.
+#[test]
 pub(crate) fn catch_all_routes_are_excluded_from_synthesized_back_stacks() {
     #[derive(Routable, Debug, Clone, PartialEq)]
     enum WithCatchAll {
@@ -1438,11 +1455,13 @@ pub(crate) fn catch_all_routes_are_excluded_from_synthesized_back_stacks() {
         NotFound { segments: Vec<String> },
     }
     assert_eq!(
-        WithCatchAll::back_stack(&RoutePath::parse("/articles/42").unwrap()).unwrap(),
+        WithCatchAll::back_stack(&RoutePath::parse("/articles/42").expect("valid route path"))
+            .expect("back stack synthesizes"),
         vec![WithCatchAll::Home, WithCatchAll::Article { id: 42 }],
     );
     assert_eq!(
-        WithCatchAll::back_stack(&RoutePath::parse("/does/not/exist").unwrap()).unwrap(),
+        WithCatchAll::back_stack(&RoutePath::parse("/does/not/exist").expect("valid route path"))
+            .expect("catch-all back stack synthesizes"),
         vec![
             WithCatchAll::Home,
             WithCatchAll::NotFound {
@@ -1461,13 +1480,15 @@ pub(crate) fn catch_all_routes_are_excluded_from_synthesized_back_stacks() {
         NotFound { segments: Vec<String> },
     }
     assert_eq!(
-        WithRootCatchAll::back_stack(&RoutePath::parse("/articles/42").unwrap()).unwrap(),
+        WithRootCatchAll::back_stack(&RoutePath::parse("/articles/42").expect("valid route path"))
+            .expect("back stack synthesizes"),
         vec![WithRootCatchAll::Home, WithRootCatchAll::Article { id: 42 }],
     );
 }
 
 /// `AdaptiveRouterScene` inside a memoized `StatelessView` keeps its
 /// `stack_signal` subscription while covered and re-renders after `pop`.
+#[test]
 pub(crate) fn memoized_adaptive_router_scene_recovers_after_push_and_pop() {
     #[derive(Clone, PartialEq, StatelessView)]
     struct MemoizedScenePage;
@@ -1613,6 +1634,7 @@ pub(crate) fn memoized_adaptive_router_scene_recovers_after_push_and_pop() {
 /// `NavigationBlockerState` unregisters cleanly on `Drop` when a sibling panics
 /// during mount before `dispose` runs, and commits `hidden` / `mounted` state
 /// before dropping a replaced `PageHandle`.
+#[test]
 pub(crate) fn navigation_blocker_cleans_up_when_mount_or_dependency_drop_panics() {
     use flui_testing::host::{HeadlessHost, HeadlessWindow};
 
@@ -1806,6 +1828,7 @@ pub(crate) fn navigation_blocker_cleans_up_when_mount_or_dependency_drop_panics(
 /// navigator boundary and reaches popups opened from inside `Outlet`, and
 /// `PageHandle::{push_popup_with_handle, dismiss, dismiss_with}` target a
 /// specific popup (top, covered, wrong result type, already dismissed).
+#[test]
 pub(crate) fn local_shell_theme_reaches_outlet_popups_and_targeted_popup_dismiss() {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
     struct AccentToken(u8);
@@ -1940,6 +1963,7 @@ pub(crate) fn local_shell_theme_reaches_outlet_popups_and_targeted_popup_dismiss
 
 /// `RouteLink` exposes focusable semantics and declines Space (`ActivateIntent`)
 /// so Space neither activates the link nor bubbles to an enclosing control.
+#[test]
 pub(crate) fn route_link_exposes_focusable_semantics_and_declines_space() {
     let outer_activated = Rc::new(Cell::new(false));
     struct OuterActivate(Rc<Cell<bool>>);
@@ -1986,6 +2010,7 @@ pub(crate) fn route_link_exposes_focusable_semantics_and_declines_space() {
 /// Nested `#[nest]` shell dismissal, `Outlet`-hosted popup & `LocalHistoryEntry`
 /// pops above `NavigationBlocker`, same-location `branches` no-op `go`, and
 /// canonical `BlockedNavigation::to()` on `#[redirect]` aliases.
+#[test]
 pub(crate) fn nested_shell_dismiss_outlet_popups_branch_noop_and_redirect_blockers() {
     use crate::navigator::local_history::HandleProbe;
     use flui_widgets::__test_access::{
@@ -2130,8 +2155,8 @@ pub(crate) fn nested_shell_dismiss_outlet_popups_branch_noop_and_redirect_blocke
     assert_eq!(
         blocked_records.borrow().last().cloned(),
         Some((
-            Some(RoutePath::parse("/app/pick").unwrap()),
-            Some(RoutePath::parse("/logout").unwrap()),
+            Some(RoutePath::parse("/app/pick").expect("valid route path")),
+            Some(RoutePath::parse("/logout").expect("valid route path")),
         )),
         "outer go via #[redirect] must pass canonical route.to_path() to BlockedNavigation::to()"
     );
@@ -2188,7 +2213,10 @@ pub(crate) fn nested_shell_dismiss_outlet_popups_branch_noop_and_redirect_blocke
     assert_eq!(pick_page.dismiss(), Ok(false));
     assert_eq!(
         blocked_records.borrow().last().cloned(),
-        Some((Some(RoutePath::parse("/app/pick").unwrap()), None)),
+        Some((
+            Some(RoutePath::parse("/app/pick").expect("valid route path")),
+            None
+        )),
         "covered PageHandle::dismiss must attribute BlockedNavigation::from() to the dismissed route, not top_location()"
     );
 

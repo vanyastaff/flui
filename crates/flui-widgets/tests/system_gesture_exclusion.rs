@@ -43,6 +43,7 @@ fn mounted(content: impl IntoView) -> Tester {
     in_window(window(GREY, 10.0, 20.0, content), 200, 200)
 }
 
+#[test]
 pub(crate) fn input_regions_reach_the_os_only_when_changed() {
     let mut t = mounted(excluded(30.0, 40.0));
     assert_eq!(
@@ -81,6 +82,7 @@ pub(crate) fn input_regions_reach_the_os_only_when_changed() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn a_transformed_region_reports_its_bounding_box() {
     let mut t =
         mounted(Transform::rotation(std::f64::consts::FRAC_PI_4).child(excluded(20.0, 20.0)));
@@ -91,6 +93,7 @@ pub(crate) fn a_transformed_region_reports_its_bounding_box() {
     );
 }
 
+#[test]
 pub(crate) fn a_clipped_region_reports_the_intersection() {
     let clipped = ClipRect::new().child(SizedBox::new(40.0, 40.0).child(Stack::new((
         Positioned::new(excluded(100.0, 100.0)).left(20.0).top(20.0),
@@ -103,6 +106,7 @@ pub(crate) fn a_clipped_region_reports_the_intersection() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn a_region_beyond_the_window_is_clamped_to_it() {
     let mut t = in_window(window(GREY, 180.0, -10.0, excluded(50.0, 50.0)), 200, 200);
     assert_eq!(
@@ -114,6 +118,7 @@ pub(crate) fn a_region_beyond_the_window_is_clamped_to_it() {
 
 /// Regions from two branches of a stack come out in paint order, and the plain
 /// branches between them, which the walk does not enter, change nothing.
+#[test]
 pub(crate) fn regions_in_separate_branches_come_out_in_paint_order() {
     let plain = || SizedBox::new(10.0, 10.0).child(ColoredBox::new(GREY));
     // Sized so every branch lies inside it: a stack of positioned children
@@ -133,6 +138,7 @@ pub(crate) fn regions_in_separate_branches_come_out_in_paint_order() {
 }
 
 /// A tree whose nodes only paint has no region to hand the OS.
+#[test]
 pub(crate) fn a_tree_without_a_region_reports_none() {
     let mut t = mounted(SizedBox::new(40.0, 40.0).child(ColoredBox::new(GREY)));
     assert_eq!(
@@ -143,6 +149,7 @@ pub(crate) fn a_tree_without_a_region_reports_none() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn a_scale_change_resends_unchanged_logical_regions() {
     let mut t = mounted(excluded(30.0, 40.0));
     t.platform().set_scale_factor(
@@ -163,6 +170,7 @@ fn display(registry: &DisplayRegistry, key: u64) -> DisplayId {
         .expect("display id")
 }
 
+#[test]
 pub(crate) fn a_display_change_at_equal_scale_resends_regions() {
     let mut t = mounted(excluded(30.0, 40.0));
     let registry = DisplayRegistry::new();
@@ -178,6 +186,7 @@ pub(crate) fn a_display_change_at_equal_scale_resends_regions() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn a_display_appearing_or_vanishing_resends_regions() {
     let mut t = mounted(excluded(30.0, 40.0));
     t.platform()
@@ -192,6 +201,7 @@ pub(crate) fn a_display_appearing_or_vanishing_resends_regions() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn fractional_region_edges_round_outward() {
     let mut t = in_window(window(GREY, 10.1, 0.0, excluded(0.2, 7.0)), 200, 200);
     t.platform().set_scale_factor(
@@ -216,6 +226,7 @@ fn beside_a_sibling(content: impl IntoView) -> impl View {
     ))
 }
 
+#[test]
 pub(crate) fn a_degenerate_transform_drops_the_region_with_a_diagnostic() {
     let overflowing = Transform::new(Matrix4::scaling(1e200, 1e-200, 1.0))
         .child(Transform::new(Matrix4::scaling(1e200, 1e-200, 1.0)).child(excluded(10.0, 10.0)));
@@ -229,6 +240,7 @@ pub(crate) fn a_degenerate_transform_drops_the_region_with_a_diagnostic() {
     );
 }
 
+#[test]
 pub(crate) fn a_region_crossing_the_perspective_horizon_is_dropped() {
     // w = 1 - 0.02·x: positive at the region's left edge, -1 at its right edge, while
     // every corner quotient stays finite.
@@ -250,6 +262,7 @@ pub(crate) fn a_region_crossing_the_perspective_horizon_is_dropped() {
     );
 }
 
+#[test]
 pub(crate) fn a_region_in_a_scrolled_list_item_reports_the_scrolled_rect() {
     use flui_view::ViewExt;
     use flui_widgets::ListView;

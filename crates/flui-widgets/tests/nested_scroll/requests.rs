@@ -1,5 +1,5 @@
-//! Programmatic requests made while a pass of the channel runs: rows of the
-//! `nested_scroll_channel` table (ADR-0209 §3, §7).
+//! Programmatic requests made while a pass of the channel runs
+//! (ADR-0209 §3, §7).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -71,6 +71,7 @@ impl Callout {
 /// next delta moves from there, and the jump is a programmatic sequence of
 /// its own that starts only once the pass has made the same callout to the
 /// participant above the one that asked.
+#[test]
 pub(crate) fn a_jump_from_a_participant_lands_when_the_pass_returns() {
     for device in DEVICES {
         for callout in [
@@ -155,6 +156,7 @@ pub(crate) fn a_jump_from_a_participant_lands_when_the_pass_returns() {
 /// A position listener that jumps while a step publishes the offset does
 /// not run the jump inside that step: a listener after it first hears the
 /// offset the step published, then the jump's.
+#[test]
 pub(crate) fn a_jump_from_a_position_listener_never_nests_inside_a_step() {
     for device in DEVICES {
         let (controller, probe) = (ScrollController::new(), Probe::new());
@@ -210,6 +212,7 @@ enum Requests {
 /// Requests a participant makes in one pass share the controller's one
 /// slot: the latest wins, whether it is a jump or an animation, and none
 /// starts before the pass that asked for it has called every participant.
+#[test]
 pub(crate) fn requests_made_in_one_pass_keep_the_latest() {
     for device in DEVICES {
         for requests in [
@@ -302,6 +305,7 @@ pub(crate) fn requests_made_in_one_pass_keep_the_latest() {
 /// the jump's own sequence starts, and the run offers no residual; it never
 /// ends a contact or a key that is still held, which go on from the new
 /// offset.
+#[test]
 pub(crate) fn a_landing_jump_preempts_the_run_and_keeps_live_input() {
     for device in DEVICES {
         let (controller, probe) = (ScrollController::new(), Probe::new());
@@ -418,6 +422,7 @@ pub(crate) fn a_landing_jump_preempts_the_run_and_keeps_live_input() {
 /// A participant that asks for a jump and then panics loses neither: the
 /// jump lands, the first failure resumes once, and the next sequence
 /// includes the participant again (ADR-0127).
+#[test]
 pub(crate) fn a_jump_asked_before_a_participant_panics_still_lands() {
     for device in DEVICES {
         for competing in [false, true] {
@@ -516,6 +521,7 @@ impl JumpingOnEveryChange {
 /// A listener that jumps on every change cannot spin the pass: after a
 /// bounded number of jumps the dispatch returns, and the target asked for
 /// last waits and lands on the next notification.
+#[test]
 pub(crate) fn a_jump_feedback_loop_is_bounded_and_keeps_its_target() {
     let scene = JumpingOnEveryChange::new(50);
     scene
@@ -547,6 +553,7 @@ pub(crate) fn a_jump_feedback_loop_is_bounded_and_keeps_its_target() {
 
 /// A jump still waiting when its scrollable unmounts is not dropped: the
 /// controller writes it, clamped, with no owner left.
+#[test]
 pub(crate) fn a_jump_pending_across_an_unmount_writes_the_position() {
     let mut scene = JumpingOnEveryChange::new(50);
     scene

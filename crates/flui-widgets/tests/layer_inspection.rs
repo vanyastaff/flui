@@ -24,6 +24,7 @@ use flui_widgets::{ColoredBox, SizedBox, Transform};
 /// asserts `firstChild == lastChild` at every step, which a flattened list
 /// cannot express. This pins that the shape is reachable, so that helper is
 /// portable when the features it exercises land.
+#[test]
 pub(crate) fn the_composited_tree_exposes_parent_child_shape_not_just_a_flat_list() {
     let mut laid = lay_out(
         Transform::new(Matrix4::scaling(2.0, 2.0, 1.0))
@@ -64,6 +65,7 @@ pub(crate) fn the_composited_tree_exposes_parent_child_shape_not_just_a_flat_lis
 
 /// `ClipRSuperellipse` composites a superellipse clip of its laid-out box,
 /// and a new border radius reaches that layer on update.
+#[test]
 pub(crate) fn a_superellipse_clip_composites_and_updates_its_radius() {
     use flui_foundation::geometry::{RSuperellipse, Radius, Rect};
     use flui_painting::styling::BorderRadius;
@@ -106,6 +108,7 @@ pub(crate) fn a_superellipse_clip_composites_and_updates_its_radius() {
 }
 
 /// The lens of a `BackdropFilter` is that of its layer, and goes where the widget lets go of it.
+#[test]
 pub(crate) fn a_backdrop_filter_hands_its_lens_to_its_layer() {
     use flui_painting::paint::{FilterLength, GlassLens, ImageFilter};
     use flui_widgets::{BackdropFilter, SizedBox};
@@ -133,6 +136,7 @@ pub(crate) fn a_backdrop_filter_hands_its_lens_to_its_layer() {
 /// Grouped filters under one `BackdropGroup` share its identity, which stays
 /// the same across a rebuild; an ungrouped filter, or a grouped one with no
 /// group above it, samples the live backdrop.
+#[test]
 pub(crate) fn backdrop_filters_in_one_group_share_a_stable_identity() {
     use flui_painting::paint::{FilterLength, ImageFilter};
     use flui_view::ViewExt;
@@ -228,6 +232,7 @@ fn magnifier_layers(
 
 /// A magnifier shows the point its focal offset names at its centre,
 /// enlarged by its scale, wherever it is drawn; it clips that to its shape.
+#[test]
 pub(crate) fn a_magnifier_shows_its_focal_point_at_its_centre_enlarged() {
     use flui_foundation::geometry::{EdgeInsets, Offset, Rect, Size};
     use flui_widgets::{Align, MagnifierScale, MagnifierShape, Padding, RawMagnifier};
@@ -280,6 +285,7 @@ pub(crate) fn a_magnifier_shows_its_focal_point_at_its_centre_enlarged() {
 }
 
 /// A magnifier's scale is finite and above zero.
+#[test]
 pub(crate) fn a_magnifier_scale_is_finite_and_above_zero() {
     use flui_widgets::MagnifierScale;
 
@@ -314,6 +320,7 @@ pub(crate) fn a_magnifier_scale_is_finite_and_above_zero() {
 /// -        let mut layers = vec![self.clip(size, content)];
 /// +        let mut layers = vec![self.clip(self.size, content)];
 /// ```
+#[test]
 pub(crate) fn a_magnifier_casts_its_shadow_around_its_glass() {
     use flui_foundation::geometry::{Offset, RRect, Rect, Size};
     use flui_objects::{RenderClipOval, RenderClipRRect};
@@ -448,6 +455,7 @@ pub(crate) fn a_magnifier_casts_its_shadow_around_its_glass() {
 /// +                    RRect::from_rect_and_corners(rect, r, r, r, r)
 /// +                },
 /// ```
+#[test]
 pub(crate) fn a_round_magnifier_and_its_sharp_shadow_share_a_centre() {
     use flui_foundation::geometry::{Offset, Point, Rect, Size};
     use flui_painting::DrawOp;
@@ -503,6 +511,7 @@ pub(crate) fn a_round_magnifier_and_its_sharp_shadow_share_a_centre() {
 /// -        (old as &dyn Any).downcast_ref::<Self>() != Some(self)
 /// +        false
 /// ```
+#[test]
 pub(crate) fn a_rebuilt_magnifier_casts_its_new_shadow() {
     use flui_foundation::geometry::{Offset, Size};
     use flui_painting::DrawOp;

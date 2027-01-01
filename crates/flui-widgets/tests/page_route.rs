@@ -59,6 +59,7 @@ fn complete_entrance(transition: &TransitionHandle, harness: &mut Harness) {
 
 /// `PageRoute` is opaque: once the entrance transition
 /// completes, the route below is dropped from the widget tree.
+#[test]
 pub(crate) fn page_route_occludes_the_route_below_once_its_transition_completes() {
     let (navigator, mut harness, bottom) = navigator_with_seed();
     let bottom_entry = navigator
@@ -87,6 +88,7 @@ pub(crate) fn page_route_occludes_the_route_below_once_its_transition_completes(
 }
 
 /// Public route configuration controls both directions of the submitted fade.
+#[test]
 pub(crate) fn page_route_paints_its_separate_entrance_and_exit_durations() {
     use std::{rc::Rc, time::Duration};
 
@@ -184,6 +186,7 @@ pub(crate) fn page_route_paints_its_separate_entrance_and_exit_durations() {
 /// `secondaryAnimation` from the upper route's primary animation
 /// Popping it re-points the proxy at the popped route,
 /// so the lower page animates back in as the upper reverses away.
+#[test]
 pub(crate) fn secondary_animation_runs_on_the_previous_page_route_when_pushing_and_popping() {
     let (navigator, mut harness, _bottom) = navigator_with_seed();
 
@@ -277,6 +280,7 @@ pub(crate) fn secondary_animation_runs_on_the_previous_page_route_when_pushing_a
 /// +        let _ = width;
 /// +        BACK_GESTURE_WIDTH
 /// ```
+#[test]
 pub(crate) fn back_gesture_edge_drag_normalizes_against_the_routes_real_width_not_the_hit_strip() {
     let (navigator, mut harness, _bottom) = navigator_with_seed();
 
@@ -320,6 +324,7 @@ pub(crate) fn back_gesture_edge_drag_normalizes_against_the_routes_real_width_no
 /// rebuilds the route's scope, not its page, as Flutter's modal route keeps `_page` across
 /// `didPopNext` and clears it only when a dependency changes (`routes.dart`,
 /// `_ModalScopeState`).
+#[test]
 pub(crate) fn popping_the_route_above_keeps_the_page_below() {
     use std::cell::Cell;
     use std::rc::Rc;

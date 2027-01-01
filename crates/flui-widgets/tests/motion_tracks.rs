@@ -99,6 +99,7 @@ fn tap(t: &mut Tester, x: f64, y: f64) {
 /// A tap half way through the spring hits the button where the track draws it at the tap's
 /// tick, outside the box layout, coordinates and semantics already place it in; a tap inside
 /// that resting box misses, as does one inside the box it started from.
+#[test]
 pub(crate) fn a_tap_mid_flight_hits_the_button_where_its_track_draws_it() {
     let taps = Rc::new(Cell::new(0_u32));
     let mut t = Tester::mount(slid(0.0, &taps));
@@ -137,6 +138,7 @@ pub(crate) fn a_tap_mid_flight_hits_the_button_where_its_track_draws_it() {
 
 /// The raster side's report that the track came to rest reaches the render object that stated
 /// it: the layer drops the track, and the button is hit at its resting place.
+#[test]
 pub(crate) fn the_settle_report_reaches_the_render_object_that_stated_the_track() {
     let taps = Rc::new(Cell::new(0_u32));
     let mut t = Tester::mount(slid(0.0, &taps));
@@ -165,6 +167,7 @@ pub(crate) fn the_settle_report_reaches_the_render_object_that_stated_the_track(
 
 /// A new offset given mid-flight restates the track from the place and velocity the old one
 /// draws at that instant: the button neither jumps nor changes speed.
+#[test]
 pub(crate) fn a_retarget_mid_flight_keeps_the_drawn_place_and_velocity() {
     let taps = Rc::new(Cell::new(0_u32));
     let mut t = Tester::mount(slid(0.0, &taps));
@@ -313,6 +316,7 @@ fn tracks(t: &mut Tester) -> usize {
 /// -            Some(remaining) => Some(remaining),
 /// +            Some(_) => self.reversal.run_length(duration),
 /// ```
+#[test]
 pub(crate) fn a_curve_draws_the_same_as_a_track_and_as_an_animation() {
     // A tick of the raster side and a little: what it shows is the value of that moment.
     const REFRESH: Duration = Duration::from_micros(16_667);
@@ -428,6 +432,7 @@ pub(crate) fn a_curve_draws_the_same_as_a_track_and_as_an_animation() {
 
 /// Reduced motion and a muted subtree are the animation's to follow: a run that
 /// starts under one of them states no track.
+#[test]
 pub(crate) fn a_run_that_does_not_move_with_the_clock_states_no_track() {
     let curve = SharedCurve::new(curves::EASE_IN_OUT);
     let run = Duration::from_millis(300);
@@ -465,6 +470,7 @@ pub(crate) fn a_run_that_does_not_move_with_the_clock_states_no_track() {
 /// /crates/flui-rendering/src/pipeline/owner/cell.rs
 /// -            self.with_mut(PipelineOwner::tell_unheard_tracks);
 /// ```
+#[test]
 pub(crate) fn a_track_that_settled_out_of_view_leaves_the_scene_once_it_is_shown() {
     const RUN: Duration = Duration::from_millis(300);
     let fade = |opacity: f64| {
@@ -519,6 +525,7 @@ pub(crate) fn a_track_that_settled_out_of_view_leaves_the_scene_once_it_is_shown
 /// +                || shown.node.opacity.reading().track.is_some()
 /// +                || *shown.node.opacity.value() > 0.0
 /// ```
+#[test]
 pub(crate) fn a_fade_to_nothing_draws_its_child_until_the_track_rests() {
     const HALF: Duration = Duration::from_millis(150);
     let view = |opacity: f64| {
@@ -587,6 +594,7 @@ pub(crate) fn a_fade_to_nothing_draws_its_child_until_the_track_rests() {
 /// +                flui_rendering::testing::inspect::image_filters_at(tree, TrackTime::REST)
 /// +            })
 /// ```
+#[test]
 pub(crate) fn a_blur_that_clears_is_drawn_with_no_frame_of_the_tree() {
     const HALF: Duration = Duration::from_millis(150);
     let view = |sigma: f64| {
@@ -635,6 +643,7 @@ pub(crate) fn a_blur_that_clears_is_drawn_with_no_frame_of_the_tree() {
 /// -group: view.grouped.then(|| BackdropGroup::maybe_of(ctx)).flatten(),
 /// +group: None,
 /// ```
+#[test]
 pub(crate) fn glass_that_clears_is_drawn_with_no_frame_of_the_tree() {
     const HALF: Duration = Duration::from_millis(150);
     let view = |sigma: f64, grouped: bool| {
@@ -692,6 +701,7 @@ pub(crate) fn glass_that_clears_is_drawn_with_no_frame_of_the_tree() {
 /// -                layer.track().map(ClipTrack::settles_at)
 /// -            }
 /// ```
+#[test]
 pub(crate) fn a_clip_opens_with_no_frame_of_the_tree() {
     const HALF: Duration = Duration::from_millis(150);
     let view = |radius: f64, hidden: f64| {
@@ -750,6 +760,7 @@ pub(crate) fn a_clip_opens_with_no_frame_of_the_tree() {
 /// +        let _ = notifications;
 /// +        let relay = relay_to(&Rc::new(ChangeNotifier::new()), &motion.stream());
 /// ```
+#[test]
 pub(crate) fn a_container_changes_its_colour_with_no_frame_of_the_tree() {
     const HALF: Duration = Duration::from_millis(150);
     let view = |color: Option<Color>, told: bool| {
@@ -929,6 +940,7 @@ impl ViewState<Lamp> for LampState {
 /// -        if (self.run.as_ref()).is_some_and(|run| run.settles_at() <= at) {
 /// +        if self.run.is_some() {
 /// ```
+#[test]
 pub(crate) fn a_painters_colour_moves_with_no_frame_of_the_tree() {
     const HALF: Duration = Duration::from_millis(150);
     let switch = Rc::default();

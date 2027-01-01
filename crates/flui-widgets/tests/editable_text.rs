@@ -234,6 +234,7 @@ pub(crate) mod native_actions {
         }
     }
 
+    #[test]
     pub(crate) fn queued_focus_and_text_reach_the_current_field_and_event_context() {
         let mut fixture = Fixture::new();
         let tree = fixture.tree();
@@ -296,6 +297,7 @@ pub(crate) mod native_actions {
         fixture.t.finish();
     }
 
+    #[test]
     pub(crate) fn native_actions_follow_the_replacement_controller_and_focus_node() {
         let mut fixture = Fixture::new();
         let id = fixture.id();
@@ -341,6 +343,7 @@ pub(crate) mod native_actions {
         fixture.t.finish();
     }
 
+    #[test]
     pub(crate) fn disabled_unmounted_and_closed_fields_refuse_native_actions() {
         let mut fixture = Fixture::new();
         let id = fixture.id();
@@ -448,6 +451,7 @@ pub(crate) mod native_actions {
         assert_eq!(independent.controller.borrow().text(), "independent");
     }
 
+    #[test]
     pub(crate) fn a_deferred_focus_change_preserves_the_semantic_edit_that_follows_it() {
         use flui_platform::text::store::{LockOutcome, project_ime_event};
         let controller = TextEditingController::new();
@@ -532,6 +536,7 @@ pub(crate) mod native_actions {
         assert_eq!(*changes.borrow(), ["IME", "late", "healthy"]);
     }
 
+    #[test]
     pub(crate) fn re_adoption_before_queued_delivery_retires_the_old_field_authority() {
         let mut fixture = Fixture::new();
         let id = fixture.id();
@@ -585,6 +590,7 @@ pub(crate) mod native_actions {
         fixture.t.finish();
     }
 
+    #[test]
     pub(crate) fn re_adoption_during_a_deferred_grant_refuses_the_resumed_semantic_edit() {
         use flui_platform::text::store::{LockOutcome, project_ime_event};
         let controller = TextEditingController::new();
@@ -750,6 +756,7 @@ pub(crate) mod native_actions {
 
     /// A screen reader moving by word stops where Ctrl+→ does: the field
     /// publishes the word starts its controller steps between.
+    #[test]
     pub(crate) fn a_screen_reader_moves_by_word_where_the_caret_steps() {
         let text = "don't stop, café 42";
         let fixture = Fixture::with_field(text, false);
@@ -778,6 +785,7 @@ pub(crate) mod native_actions {
     /// An empty field still publishes a caret, and text a screen reader puts
     /// in place of the selection lands at it through the keyboard's edit
     /// path, `on_changed` included; a selection it sets is the controller's.
+    #[test]
     pub(crate) fn a_screen_reader_types_into_an_empty_field_and_selects_in_it() {
         let mut fixture = Fixture::with_field("", false);
         {
@@ -833,6 +841,7 @@ pub(crate) mod native_actions {
     /// NVDA takes the caret in one call and moves the range it got in the next. An edit published
     /// between the two leaves the range standing in the line it was taken in; were it gone, NVDA
     /// would get an error and say nothing of the letter erased.
+    #[test]
     pub(crate) fn a_position_a_screen_reader_holds_outlives_an_edit() {
         let mut fixture = Fixture::with_field("Ada", false);
         let controller = fixture.controller.borrow().clone();
@@ -876,6 +885,7 @@ pub(crate) mod native_actions {
 
     /// A cluster longer than a run's character may hold and a line longer
     /// than a run may hold are cut, and the field still reads whole.
+    #[test]
     pub(crate) fn a_long_cluster_and_a_long_line_read_whole() {
         let text = format!("e{}{}", "\u{301}".repeat(150), "a".repeat(300));
         let fixture = Fixture::with_field(&text, false);
@@ -890,6 +900,7 @@ pub(crate) mod native_actions {
     }
     /// A field that hides its input publishes the mask alone, and a selection
     /// made on the mask selects the characters behind it.
+    #[test]
     pub(crate) fn a_password_field_publishes_only_its_mask() {
         let mut fixture = Fixture::with_field("ñx", true);
         let selection = {
@@ -946,6 +957,7 @@ fn character_key_event(ch: char) -> KeyEvent {
 
 /// A normal post-mount focus edge attaches one IME client and routes
 /// composition to this field's controller.
+#[test]
 pub(crate) fn focus_gain_attaches_an_ime_client_and_routes_preedit_to_the_controller() {
     let controller = TextEditingController::new();
     let focus_node = FocusNode::with_debug_label("IME focus gain");
@@ -1041,6 +1053,7 @@ fn with_render_editable<T>(
 /// src/text/editable_text/pointer.rs
 /// -detector = detector.on_tap_up(move |_ctx, _details| keyboard.run());
 /// ```
+#[test]
 pub(crate) fn a_tap_on_the_focused_field_asks_for_the_keyboard() {
     use flui_testing::text_store_host::StoreHostCall;
     use std::time::Duration;
@@ -1077,6 +1090,7 @@ pub(crate) fn a_tap_on_the_focused_field_asks_for_the_keyboard() {
 /// hands the input method as the editor's area, are the box the field was
 /// given: with no text to cover it, and with text that runs past it, which
 /// is clipped there and must not draw a tap beside the field into it.
+#[test]
 pub(crate) fn a_fields_bounds_are_its_box() {
     use flui_view::ViewExt;
     use flui_widgets::SizedBox;
@@ -1112,6 +1126,7 @@ pub(crate) fn a_fields_bounds_are_its_box() {
 }
 
 /// Glyph geometry and the caret must use the same updated text sizing.
+#[test]
 pub(crate) fn inherited_text_sizing_updates_editable_glyphs_and_caret() {
     use flui_painting::typography::TextStyle;
     use flui_view::ViewExt;
@@ -1296,6 +1311,7 @@ pub(crate) fn inherited_text_sizing_updates_editable_glyphs_and_caret() {
 /// The assertion is on the ABSENCE of the plaintext, not merely on the
 /// presence of bullets: a mask built beside a still-forwarded original
 /// would satisfy the second and fail this.
+#[test]
 pub(crate) fn an_obscured_field_never_hands_its_real_text_to_the_render_object() {
     let controller = TextEditingController::with_text("hunter2");
     let focus_node = FocusNode::with_debug_label("obscured field");
@@ -1325,6 +1341,7 @@ pub(crate) fn an_obscured_field_never_hands_its_real_text_to_the_render_object()
 
 /// Every widget of a password field prints its controller, and none of them, nor the controller
 /// alone, prints what was typed, its length or its selection.
+#[test]
 pub(crate) fn no_debug_output_of_a_field_holds_what_was_typed() {
     use flui_widgets::{RawTextField, RawTextFormField};
 
@@ -1361,6 +1378,7 @@ pub(crate) fn no_debug_output_of_a_field_holds_what_was_typed() {
 /// src/text/editable_text/pointer.rs
 /// -ctrl.move_caret_to(to, false);
 /// ```
+#[test]
 pub(crate) fn a_tap_places_the_caret_where_it_landed() {
     let controller = TextEditingController::with_text("hello world");
     let focus_node = FocusNode::with_debug_label("tapped field");
@@ -1394,6 +1412,7 @@ pub(crate) fn a_tap_places_the_caret_where_it_landed() {
 /// same point, 1.4 scaled glyphs in, is one glyph in at twice the size and
 /// 2.8 glyphs in at the authored size, so a tap resolved against stale
 /// geometry lands on the wrong boundary in either direction.
+#[test]
 pub(crate) fn a_field_measures_and_hit_tests_the_current_text_scale() {
     use flui_painting::typography::TextStyle;
     use flui_platform::SystemPreferences;
@@ -1501,6 +1520,7 @@ pub(crate) fn a_field_measures_and_hit_tests_the_current_text_scale() {
 /// src/text/editable_text/clipboard.rs
 /// -self.commit.run(&mut calls);
 /// ```
+#[test]
 pub(crate) fn a_pointer_down_and_a_paste_commit_the_composition_first() {
     use flui_testing::text_store_host::StoreHostCall;
 
@@ -1572,6 +1592,7 @@ pub(crate) fn a_pointer_down_and_a_paste_commit_the_composition_first() {
 
 /// A program that selects takes the caret back from the input method that
 /// hid it, though the selection is where it was, and the field shows it.
+#[test]
 pub(crate) fn a_selection_set_while_composing_shows_the_caret_the_input_method_hid() {
     let controller = TextEditingController::with_text("ab");
     let node = FocusNode::with_debug_label("composing field");
@@ -1619,6 +1640,7 @@ pub(crate) fn a_selection_set_while_composing_shows_the_caret_the_input_method_h
 /// -.push_back(HostOp::Complete(Rc::clone(&replaced.client.store)));
 /// +.push_back(HostOp::Left(Rc::clone(&replaced.client.store)));
 /// ```
+#[test]
 pub(crate) fn moving_focus_off_a_composing_field_commits_it_in_either_mount_order() {
     use crate::common::harness::{Harness, mount_with_ime, mount_with_push_ime};
 
@@ -1698,6 +1720,7 @@ pub(crate) fn moving_focus_off_a_composing_field_commits_it_in_either_mount_orde
 /// -if pointer && self.press_commit.get() == Some(target_id) {
 /// +if false {
 /// ```
+#[test]
 pub(crate) fn a_press_reentered_by_its_commit_is_not_a_second_contact() {
     use std::cell::{Cell, RefCell};
     type Slot = Rc<RefCell<Option<&'static crate::common::harness::Harness>>>;
@@ -1748,6 +1771,7 @@ pub(crate) fn a_press_reentered_by_its_commit_is_not_a_second_contact() {
 /// src/text/editable_text/pointer.rs
 /// -self.select(drag.unit, anchor.0, end);
 /// ```
+#[test]
 pub(crate) fn a_drag_selects_from_its_start_to_the_pointer() {
     let controller = TextEditingController::with_text("hello world");
     let focus_node = FocusNode::with_debug_label("dragged field");
@@ -1795,6 +1819,7 @@ pub(crate) fn a_drag_selects_from_its_start_to_the_pointer() {
 /// -let field = self.wrap_double_tap_word_select(field, view, gestures, drag_anchor);
 /// +let field = field.boxed();
 /// ```
+#[test]
 pub(crate) fn a_double_tap_selects_the_word_under_it() {
     let controller = TextEditingController::with_text("hello world");
     let focus_node = FocusNode::with_debug_label("double-tapped field");
@@ -1834,6 +1859,7 @@ pub(crate) fn a_double_tap_selects_the_word_under_it() {
 
 /// A double tap in an obscured field selects all of it, as a long press does: the mask is one
 /// word, whose parts would show where the words of a password begin.
+#[test]
 pub(crate) fn a_double_tap_in_an_obscured_field_selects_all_of_it() {
     let controller = TextEditingController::with_text("hello world");
     let mut t = Tester::mount_in(
@@ -1860,6 +1886,7 @@ pub(crate) fn a_double_tap_in_an_obscured_field_selects_all_of_it() {
 /// The line breaks an input method writes go in as a paste's do: none in a field of one line,
 /// each a line feed in a field of many. The caret stays after what came before it, and the
 /// owner hears the text the field holds. A break the application set is the field's own.
+#[test]
 pub(crate) fn an_input_method_brings_only_the_breaks_the_field_takes() {
     use flui_platform::ImeEvent;
     use flui_widgets::FieldLines;
@@ -1972,6 +1999,7 @@ fn differing_clusters(text: &str) -> Option<String> {
 /// segmenter that splits any of them differently: then a caret can stop
 /// where a tap never lands, or a Backspace leaves part of what was drawn as
 /// one character.
+#[test]
 pub(crate) fn the_editor_steps_the_graphemes_the_painter_snaps_to() {
     use flui_painting::text_boundaries::graphemes;
 
@@ -2091,6 +2119,7 @@ pub(crate) mod text_store {
         store.edit_now(body).expect("a free store edits at once")
     }
 
+    #[test]
     pub(crate) fn rtl_scalar_rect_midpoints_resolve_to_the_source_scalar() {
         use flui_foundation::geometry::Point;
         use flui_platform::text::store::{PointMode, utf16::Utf16Range};
@@ -2126,6 +2155,7 @@ pub(crate) mod text_store {
 
     /// The store's UTF-16 offsets and the controller's UTF-8 bytes name the
     /// same positions, in both directions.
+    #[test]
     pub(crate) fn store_offsets_match_controller_bytes_across_surrogates_and_graphemes() {
         let controller = TextEditingController::with_text(CORPUS);
         let (harness, _focus) = focused(&controller);
@@ -2169,6 +2199,7 @@ pub(crate) mod text_store {
     /// src/text/editable_text.rs
     /// -calls.run(|| store.run_deferred_before_app_edit());
     /// ```
+    #[test]
     pub(crate) fn typing_after_a_deferred_commit_lands_after_the_commit() {
         let controller = TextEditingController::new();
         let (mut harness, _focus) = focused(&controller);
@@ -2243,6 +2274,7 @@ pub(crate) mod text_store {
     /// -.filter(|after| *after != original.committed())
     /// +.filter(|after| *after != original.text)
     /// ```
+    #[test]
     pub(crate) fn on_changed_runs_after_the_lock_is_released() {
         use flui_platform::text::store::{Composition, utf16::Utf16Range};
         type Seen = Result<(Utf16Offset, Option<Utf16Range>), TextStoreError>;
@@ -2318,6 +2350,7 @@ pub(crate) mod text_store {
     /// +pub(super) fn notify_changed(&self) {
     /// +    let _held = self.inner.borrow_mut();
     /// ```
+    #[test]
     pub(crate) fn the_owner_reads_the_controller_from_its_callbacks() {
         use flui_foundation::Listenable as _;
 
@@ -2379,6 +2412,7 @@ pub(crate) mod text_store {
     /// +};
     /// +let Some(op) = state.host_ops.pop_front() else {
     /// ```
+    #[test]
     pub(crate) fn focus_gain_and_loss_reach_the_store_host() {
         use flui_testing::text_store_host::StoreHostCall;
 
@@ -2405,6 +2439,7 @@ pub(crate) mod text_store {
 
     /// A field that lost the input from inside a grant of the input method, which then failed, owes its commit; the
     /// window that closes before the next turn still has the field write it (ADR-0142 item 6).
+    #[test]
     pub(crate) fn a_commit_left_waiting_is_written_as_the_window_closes() {
         let controller = TextEditingController::with_text("ab");
         let (harness, focus_node) = focused(&controller);
@@ -2429,6 +2464,7 @@ pub(crate) mod text_store {
 
     /// Application code that runs inside a call of the platform ends the composition, which the host puts off until
     /// that call returns, and closes the window there: the word is written, and the application hears of it.
+    #[test]
     pub(crate) fn a_word_put_off_as_the_window_closes_is_heard() {
         use flui_platform::text::store::{Composition, utf16::Utf16Range};
         type Open = (Harness, Rc<FocusNode>);
@@ -2478,6 +2514,7 @@ pub(crate) mod text_store {
     /// src/text/editable_text/view_state.rs
     /// -calls.run(|| controller.end_composition());
     /// ```
+    #[test]
     pub(crate) fn a_conversion_queued_for_an_unmounted_field_is_dropped() {
         let controller = TextEditingController::with_text("ab");
         let changed = Rc::new(RefCell::new(Vec::new()));
@@ -2548,6 +2585,7 @@ pub(crate) mod text_store {
     /// src/text/editable_text/view_state.rs
     /// -calls.run(|| controller.end_composition());
     /// ```
+    #[test]
     pub(crate) fn unmounting_a_composing_field_commits_the_preedit_once() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2714,6 +2752,7 @@ pub(crate) mod text_store {
     /// -}
     /// +let _ = generation;
     /// ```
+    #[test]
     pub(crate) fn an_app_edit_during_a_lock_is_not_overwritten() {
         use flui_platform::text::store::{TextChange, TextStoreObserver};
         struct Changes(Rc<RefCell<Vec<TextChange>>>);
@@ -2759,6 +2798,7 @@ pub(crate) mod text_store {
     /// src/text/editable_text/cursor_area.rs
     /// -calls.run(|| store.settle_owed_layout());
     /// ```
+    #[test]
     pub(crate) fn a_no_layout_answer_is_followed_by_a_layout_notification() {
         use flui_platform::text::store::{TextStoreError, TextStoreObserver, utf16::Utf16Range};
         struct Layouts(Rc<std::cell::Cell<usize>>);
@@ -2811,6 +2851,7 @@ pub(crate) mod text_store {
     /// -if !self.alive.get() || !self.controller.borrow().is_same_controller(controller) {
     /// +if !self.alive.get() {
     /// ```
+    #[test]
     pub(crate) fn swapping_the_controller_during_a_grant_drops_the_session() {
         let old = TextEditingController::with_text("old");
         let new = TextEditingController::with_text("new");
@@ -2907,6 +2948,7 @@ pub(crate) mod text_store {
     /// failure reaches the UI runtime's report exactly once, the first of two
     /// stays authoritative, the field keeps working, and the platform hears
     /// of an owner's edit before the next grant runs.
+    #[test]
     pub(crate) fn a_panicking_on_changed_is_reported_once_and_the_field_keeps_working() {
         crate::common::cases::run_cases(
             "panicking on_changed",
@@ -3049,6 +3091,7 @@ pub(crate) mod text_store {
 
     /// Text entered through the focus manager remains editable in a narrow
     /// viewport: geometry, candidate placement and pointer insertion agree.
+    #[test]
     pub(crate) fn long_input_reveals_the_caret_and_maps_visible_pointer_positions() {
         crate::common::cases::run_cases(
             "long input viewport",
@@ -3324,6 +3367,7 @@ pub(crate) mod text_store {
         );
     }
 
+    #[test]
     pub(crate) fn editable_paint_places_long_text_under_the_viewport_clip() {
         use flui_layer::Layer;
         use flui_painting::DrawOp;
@@ -3405,6 +3449,7 @@ pub(crate) mod event_context {
         (probe, harness, controller)
     }
 
+    #[test]
     pub(crate) fn typing_writes_through_on_changed_and_rebuilds_its_reader() {
         let (probe, mut harness, _controller) = mounted(|signals, controller, node| {
             let count = signals.count;
@@ -3425,6 +3470,7 @@ pub(crate) mod event_context {
         assert_eq!(probe.reads().last(), Some(&2), "the reader rebuilt");
     }
 
+    #[test]
     pub(crate) fn a_refused_write_in_on_changed_is_reported_not_panicked() {
         let (probe, harness, controller) = mounted(|signals, controller, node| {
             let released = signals.released;
@@ -3448,6 +3494,7 @@ pub(crate) mod event_context {
 }
 
 /// Inserting before an existing mark joins a cluster; Backspace removes it whole.
+#[test]
 pub(crate) fn insertion_keeps_the_caret_after_the_joined_combining_cluster() {
     let controller = TextEditingController::with_text("\u{301}");
     controller.set_caret_byte_offset(0);
@@ -3460,6 +3507,7 @@ pub(crate) fn insertion_keeps_the_caret_after_the_joined_combining_cluster() {
     assert_eq!(controller.caret_byte_offset(), 2);
 }
 
+#[test]
 pub(crate) fn deleting_a_separator_keeps_the_caret_after_the_joined_flag() {
     let controller = TextEditingController::with_text("🇦 🇧");
     controller.set_selection(4, 5);
@@ -3492,6 +3540,7 @@ fn selection_contact(id: &str) -> HeldPointer {
     HeldPointer::named(id, PointerDevice::Touch)
 }
 
+#[test]
 pub(crate) fn selection_drag_survives_a_same_controller_rebuild() {
     let (mut t, controller, focus) = selection_field();
     let contact = selection_contact("contact-41");
@@ -3553,9 +3602,11 @@ fn foreign_selection_terminal(cancel: bool) {
     t.finish();
 }
 
+#[test]
 pub(crate) fn foreign_release_preserves_the_selection_contact() {
     foreign_selection_terminal(false);
 }
+#[test]
 pub(crate) fn foreign_cancel_preserves_the_selection_contact() {
     foreign_selection_terminal(true);
 }
@@ -3600,9 +3651,11 @@ fn selection_retarget(replace: bool) {
     t.finish();
 }
 
+#[test]
 pub(crate) fn disabling_the_field_retires_its_selection_contact() {
     selection_retarget(false);
 }
+#[test]
 pub(crate) fn replacing_the_controller_retires_the_old_selection_contact() {
     selection_retarget(true);
 }
@@ -3621,6 +3674,7 @@ pub(crate) fn replacing_the_controller_retires_the_old_selection_contact() {
 /// -let was_text_input = self.text_input.replace(new_view.text_input);
 /// +let was_text_input = self.text_input.get();
 /// ```
+#[test]
 pub(crate) fn the_store_reports_the_text_input_the_field_was_built_with() {
     use flui_platform::text::store::{
         Autofill, Capitalization, Correction, EnterAction, TextInputOptions, TextInputPurpose,
@@ -3686,6 +3740,7 @@ pub(crate) fn the_store_reports_the_text_input_the_field_was_built_with() {
 /// -calls.run_parking(&self.gate, || store.set_observer(Some(observer)));
 /// +drop(observer);
 /// ```
+#[test]
 pub(crate) fn a_push_platform_is_told_the_focused_fields_status() {
     use flui_platform::text::store::{
         EnterAction, TextInputOptions, TextInputPurpose, TextStoreStatus,
@@ -3793,6 +3848,7 @@ pub(crate) fn a_push_platform_is_told_the_focused_fields_status() {
 /// -if event.state == KeyState::Down(KeyPress::AutoRepeat) {
 /// +if false {
 /// ```
+#[test]
 pub(crate) fn enter_moves_the_focus_as_the_fields_enter_key_says() {
     use std::cell::RefCell;
 
@@ -3940,6 +3996,7 @@ fn painted_rect_colors(t: &mut Tester) -> Vec<flui_painting::styling::Color> {
 /// A field highlights its selection with the nearest `DefaultSelectionStyle`:
 /// its active colour while focused, its inactive one after a blur, which
 /// keeps the selection; the field's own style wins over the inherited one.
+#[test]
 pub(crate) fn a_field_highlights_its_selection_with_the_inherited_style() {
     use flui_painting::styling::Color;
     use flui_widgets::{DefaultSelectionStyle, SelectionStyle, SizedBox};
@@ -3995,6 +4052,7 @@ pub(crate) fn a_field_highlights_its_selection_with_the_inherited_style() {
 /// -impact |= render_object.set_text_direction(crate::Directionality::of_render_object(ctx));
 /// +impact |= render_object.set_text_direction(TextDirection::Ltr);
 /// ```
+#[test]
 pub(crate) fn a_field_lays_its_line_out_in_the_ambient_direction() {
     use crate::media_query_fields::StaticChild;
     use flui_foundation::TextDirection;
@@ -4049,6 +4107,7 @@ pub(crate) fn a_field_lays_its_line_out_in_the_ambient_direction() {
 /// src/text/editable_text/field_view.rs
 /// -impact |= render_object.set_text_align(self.text_align);
 /// ```
+#[test]
 pub(crate) fn a_field_lays_its_line_out_at_the_alignment_it_is_given() {
     use flui_painting::typography::TextAlign;
 
@@ -4106,6 +4165,7 @@ pub(crate) fn a_field_lays_its_line_out_at_the_alignment_it_is_given() {
 /// src/form/raw_text_form_field.rs
 /// -.text_align(input.text_align)
 /// ```
+#[test]
 pub(crate) fn the_raw_fields_pass_their_alignment_on() {
     use flui_painting::typography::TextAlign;
     use flui_view::ViewExt;
@@ -4135,6 +4195,7 @@ pub(crate) fn the_raw_fields_pass_their_alignment_on() {
 /// A read-only field tells assistive technology that it is read-only and gives it no way
 /// to set its value or replace its selected text, while an editable one offers both; both
 /// can be focused.
+#[test]
 pub(crate) fn a_read_only_field_offers_no_value_to_assistive_technology() {
     use flui_testing::a11y::{Action, Role};
 
@@ -4187,6 +4248,7 @@ pub(crate) fn a_read_only_field_offers_no_value_to_assistive_technology() {
 /// -(true, true, true) => controller.extend_selection_word_left(),
 /// +(true, true, true) => controller.extend_selection_word_right(),
 /// ```
+#[test]
 pub(crate) fn arrow_keys_step_toward_the_side_of_the_line_they_name() {
     use flui_foundation::TextDirection;
     use flui_platform::input::keyboard::NamedKey;
@@ -4270,6 +4332,7 @@ pub(crate) fn arrow_keys_step_toward_the_side_of_the_line_they_name() {
 
 /// `RawTextField` and `RawTextFormField` pass `read_only` on to their field: the field is
 /// marked read-only for assistive technology and offers no way to set its value.
+#[test]
 pub(crate) fn the_raw_fields_pass_read_only_on() {
     use flui_testing::a11y::{Action, Role};
     use flui_view::ViewExt;
@@ -4313,6 +4376,7 @@ pub(crate) fn the_raw_fields_pass_read_only_on() {
 /// live `EditableText` must be refused without mutating the live owner's `can_request_focus` flag
 /// or wiping its key handler, and a focus listener panic during `EditableText` attach must retain
 /// its `FocusAttachment` so disposing the field detaches the node.
+#[test]
 pub(crate) fn editable_text_refused_attach_or_replace_preserves_live_owner_and_attach_panic_retains_attachment()
  {
     use std::cell::Cell;

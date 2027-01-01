@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-08)
 - **Date:** 2026-10-08
+- **Revised:** 2026-12-31: widget consumer confirmation tests are named directly in their topic files under `crates/flui-widgets/tests/`.
 - **Revised:** 2026-11-03 — the Windows winit transport and its witnesses left with the winit host (ADR-0151 §11); which hosts provide each preference is [`docs/platform-parity.md`](../platform-parity.md#system-preferences)'s.
 - **Supersedes:** the system-preferences section of the 2026-10-06 proposal of
   [ADR-0151](ADR-0151-platform-layer-boundary-and-names.md); the accepted ADR-0151 (2026-10-20)
@@ -218,8 +219,10 @@ The implemented projection reaches real recognizers and wheel/inertia consumers.
 [`admitted_gesture_settings_contract`](../../crates/flui-interaction/tests/recognizer_api/settings_admission.rs)
 and [`gesture_lifecycle_matrix`](../../crates/flui-interaction/tests/gesture_lifecycle.rs)
 pin immutable admission policy and selected estimators.
-The widget tables `pointer_and_gesture_recognition`, `scroll_physics_and_activity`
-and `navigator_and_overlay` in [consumer contracts](../../crates/flui-widgets/tests/contracts.rs)
+The widget scenarios in
+[`pointer_vocabulary.rs`](../../crates/flui-widgets/tests/pointer_vocabulary.rs),
+[`scroll.rs`](../../crates/flui-widgets/tests/scroll.rs) and
+[`back_gesture.rs`](../../crates/flui-widgets/tests/back_gesture.rs)
 exercise provider replacement, native Begin admission and admitted fling policy.
 [`owner_metrics_contract`](../../crates/flui-runtime/tests/contracts/owner_metrics.rs)
 checks ordered publication, mounted wheel/inertia delivery and independent

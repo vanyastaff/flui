@@ -191,10 +191,12 @@ mod registry_reentry {
     }
 }
 
+#[test]
 pub(crate) fn registry_key_callbacks_can_read_their_registry() {
     registry_reentry::run();
 }
 
+#[test]
 pub(crate) fn changing_a_mounted_hero_tag_moves_its_registration() {
     let registry = HeroRegistry::new();
     let tree = |name, width| {
@@ -226,6 +228,7 @@ pub(crate) fn changing_a_mounted_hero_tag_moves_its_registration() {
     );
 }
 
+#[test]
 pub(crate) fn retagging_to_a_duplicate_preserves_the_existing_winner() {
     let registry = HeroRegistry::new();
     let tree = |name: Option<&'static str>| {
@@ -266,6 +269,7 @@ pub(crate) fn retagging_to_a_duplicate_preserves_the_existing_winner() {
     assert!(winner.start_flight(true).is_some());
 }
 
+#[test]
 pub(crate) fn replacing_a_hero_scope_moves_the_existing_hero() {
     let old = HeroRegistry::new();
     let next = HeroRegistry::new();
@@ -294,14 +298,17 @@ pub(crate) fn replacing_a_hero_scope_moves_the_existing_hero() {
     );
 }
 
+#[test]
 pub(crate) fn reparenting_a_hero_moves_registration_without_recreating_it() {
     reparent_hero(true, false, false);
 }
 
+#[test]
 pub(crate) fn reparenting_an_unscoped_hero_adopts_its_first_route() {
     reparent_hero(false, false, false);
 }
 
+#[test]
 pub(crate) fn reparenting_refreshes_a_build_time_miss_but_prunes_an_unread_one() {
     for stop_reading in [false, true] {
         reparent_hero(false, true, stop_reading);
@@ -419,6 +426,7 @@ fn reparent_hero(initially_scoped: bool, read_scope: bool, stop_reading: bool) {
     );
 }
 
+#[test]
 pub(crate) fn a_retained_hero_handle_does_not_keep_its_presentation_alive() {
     for flying in [false, true] {
         let registry = HeroRegistry::new();
@@ -481,6 +489,7 @@ pub(crate) fn a_retained_hero_handle_does_not_keep_its_presentation_alive() {
     }
 }
 
+#[test]
 pub(crate) fn unmount_releases_hero_configuration_despite_a_retained_handle() {
     struct Capture {
         drops: std::rc::Rc<std::cell::Cell<usize>>,
@@ -591,6 +600,7 @@ pub(crate) fn unmount_releases_hero_configuration_despite_a_retained_handle() {
 ///          if let Some(size) = frozen
 ///              && !self.includes_child()
 /// ```
+#[test]
 pub(crate) fn a_hero_child_keeps_its_state_across_a_flight_without_a_global_key() {
     /// Counts how many times its state is created.
     #[derive(Clone)]

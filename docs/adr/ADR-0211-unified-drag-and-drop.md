@@ -6,6 +6,7 @@
   `FluiView.startDragAndDrop` (API 24) with the whole clip at the start; a drag from another app
   permits a copy; `OnReceiveContentListener` receives only pasted and keyboard text.
 - **Date:** 2026-10-13
+- **Revised:** 2026-12-31: widget verification scenarios run directly in `crates/flui-widgets/tests/{nested_scroll,drag_and_drop}.rs`.
 - **Amended:** 2026-10-22 — following [ADR-0151](ADR-0151-platform-layer-boundary-and-names.md)
   §4: a start that cannot reach the OS fails with `DragError::Unsupported`, which says why
   (`NotOnThisPlatform` with no drag source or for a contact the OS loop cannot carry,
@@ -234,18 +235,18 @@ at the drop, and winit 0.31 has no outgoing DnD on X11
   `a_receiver_panicking_in_spring_loading_is_contained`, `an_undated_hover_still_comes_due`,
   `a_repeated_offer_keeps_one_hover_and_concurrent_offers_stay_apart` and
   `autoscroll_frames_ask_innermost_first_until_one_scrolls`.
-  The `nested_scroll_channel` table in `crates/flui-widgets/tests/contracts.rs` holds
-  `drag_autoscroll_dispatches_side_effect_deltas`. Its `drag_and_drop` table holds the widget
-  rows `a_drag_drops_on_the_target_that_accepted_its_last_move`,
+  `crates/flui-widgets/tests/nested_scroll.rs` holds
+  `drag_autoscroll_dispatches_side_effect_deltas`. `crates/flui-widgets/tests/drag_and_drop.rs`
+  holds the widget scenarios `a_drag_drops_on_the_target_that_accepted_its_last_move`,
   `a_drag_leaving_the_window_escalates_to_the_os_when_it_may_reach_it`,
   `escape_cancels_a_drag_in_its_window`, `cut_and_paste_by_keyboard_drop_like_a_drag`,
   `a_target_removed_mid_drag_takes_no_drop`, `unmounting_the_source_mid_drag_cancels_it`,
   `a_panicking_drop_callback_ends_the_drag_cancelled_and_the_next_drops`,
   `a_paste_drops_at_the_targets_reading_start_corner`, `the_cursor_shows_what_a_drop_would_do`,
   `spring_loading_fires_once_per_hover`, `a_long_press_trigger_lifts_after_the_hold` and
-  `a_drag_reports_to_the_callbacks_it_started_with` and
-  `autoscroll_finds_the_target_scrolled_under_a_resting_pointer`, and its `gesture_alternatives` table the
-  input-path matrix row `draggable_and_drop_target_by_every_path`;
+  `a_drag_reports_to_the_callbacks_it_started_with`,
+  `autoscroll_finds_the_target_scrolled_under_a_resting_pointer`, and the
+  input-path matrix test `draggable_and_drop_target_by_every_path`;
   `reorder_never_mints_an_offer` comes with `ReorderableList`;
   `crates/flui-runtime/tests/` holds `drag_and_drop_reaches_the_runtime`, whose
   `a_drag_between_runtimes_delivers_serialized_representations_only` runs two runtimes of one

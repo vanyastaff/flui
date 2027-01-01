@@ -26,6 +26,7 @@ fn only_child(t: &mut Tester) -> (Option<Size>, Offset) {
     (child.size, child.offset)
 }
 
+#[test]
 pub(crate) fn positioned_places_child_at_explicit_edges() {
     // A 200×200 stack with a 50×50 child pinned 10 from the left, 20 from top.
     let mut t = mount_square(Stack::new((Positioned::new(SizedBox::new(50.0, 50.0))
@@ -43,6 +44,7 @@ pub(crate) fn positioned_places_child_at_explicit_edges() {
 
 /// `Positioned::directional`'s `start`/`end` resolve against the ambient `Directionality`:
 /// `start` is the left edge in LTR and the right edge in RTL.
+#[test]
 pub(crate) fn positioned_start_resolves_against_directionality() {
     let child = || {
         Positioned::directional(SizedBox::new(50.0, 50.0))
@@ -69,6 +71,7 @@ pub(crate) fn positioned_start_resolves_against_directionality() {
 /// are the `stack_*` tables of `flui-objects`' render-object harness). The fit
 /// rows lay the stack out under `[50, 200] × [40, 150]`, where loose, expand
 /// and passthrough each give the child a different size.
+#[test]
 pub(crate) fn stack_options_reach_the_render_stack() {
     use flui_objects::StackFit;
     use flui_painting::Alignment;
@@ -200,6 +203,7 @@ pub(crate) fn stack_options_reach_the_render_stack() {
 ///
 /// It stays on the widget harness: a frame's layer outline names each layer's kind, not a
 /// clip's behavior or rect, and the tester has no hit test at a point.
+#[test]
 pub(crate) fn a_stack_clips_overflow_unless_its_clip_behavior_is_none() {
     use crate::common::LaidOut;
     use flui_foundation::geometry::{Offset, Point, Rect};
@@ -289,6 +293,7 @@ pub(crate) fn a_stack_clips_overflow_unless_its_clip_behavior_is_none() {
 
 /// An indexed stack is heard only through the child it shows, and switching the index
 /// switches what is heard.
+#[test]
 pub(crate) fn an_indexed_stack_is_heard_only_through_its_shown_child() {
     use flui_testing::scenario::find;
     use flui_testing::scenario::matcher::{exists, gone};

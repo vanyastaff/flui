@@ -1026,7 +1026,7 @@ transition clears the marker, so an explicit request replaces the successor,
 and key dispatch and traversal settle before they read the primary. The runtime calls it once
 per frame after build and layout settle, before paint, so the edge lands in the
 frame that removed the node (`focus_transition_contracts`; through a mounted
-tree, `focus_survives_rebuild_and_moves_on_removal`).
+tree, `rebuild_with_the_same_keys_keeps_focus` and `removal_moves_focus_to_the_next_field` in `flui-widgets`).
 
 A node its widget created for itself is marked through
 `__runtime::mark_widget_owned`. Once that widget detaches it — through its own

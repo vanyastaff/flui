@@ -186,6 +186,7 @@ fn assert_hero_paint(laid: &LaidOut, color: Color, expected: Rect) {
     }
 }
 
+#[test]
 pub(crate) fn authored_cubic_hero_geometry_is_painted_and_retraced() {
     let source = Rect::from_ltwh(385.0, 290.0, 30.0, 20.0);
     let destination = Rect::from_ltwh(370.0, 277.5, 60.0, 45.0);
@@ -314,10 +315,10 @@ fn authored_easing_flight(spring: bool) {
     let destination = Rect::from_ltwh(370.0, 277.5, 60.0, 45.0);
     let (curve, duration, checkpoints) = if spring {
         let curve = SpringCurve::try_new(
-            SpringDescription::try_new(1.0, 100.0, 6.0).unwrap(),
+            SpringDescription::try_new(1.0, 100.0, 6.0).expect("valid spring parameters"),
             Tolerance::DEFAULT,
         )
-        .unwrap();
+        .expect("valid spring curve");
         let duration = curve.duration();
         (SharedCurve::new(curve), duration, [50, 100, 330])
     } else {
@@ -327,7 +328,7 @@ fn authored_easing_flight(spring: bool) {
             LinearStop::new(0.5).at(0.75),
             LinearStop::new(1.0),
         ])
-        .unwrap();
+        .expect("valid piecewise stops");
         (
             SharedCurve::new(curve),
             Duration::from_secs(1),
@@ -426,10 +427,12 @@ fn authored_easing_flight(spring: bool) {
     assert_eq!(painted_hero_bounds(&laid, Color::BLUE), []);
 }
 
+#[test]
 pub(crate) fn authored_piecewise_hero_geometry_is_painted_and_retraced() {
     authored_easing_flight(false);
 }
 
+#[test]
 pub(crate) fn authored_spring_hero_geometry_is_painted_and_retraced() {
     authored_easing_flight(true);
 }

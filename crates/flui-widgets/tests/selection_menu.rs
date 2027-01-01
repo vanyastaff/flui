@@ -399,6 +399,7 @@ fn strings(labels: &[&str]) -> Vec<String> {
 /// src/text/selection_menu/host.rs
 /// -            .filter(|item| item.is_enabled())
 /// ```
+#[test]
 pub(crate) fn the_toolbar_offers_only_what_the_field_can_do() {
     let mut scene = Scene::with(|field| field.obscure_text(true), None);
     let at = scene.along(20.0);
@@ -416,6 +417,7 @@ pub(crate) fn the_toolbar_offers_only_what_the_field_can_do() {
 /// src/text/selection_menu/host.rs
 /// -            .chain(scope_commands)
 /// ```
+#[test]
 pub(crate) fn added_commands_follow_the_editing_commands() {
     let mut scene = Scene::with(
         |field| field.menu_command(GestureCommand::new("Whisper", Whisper)),
@@ -443,6 +445,7 @@ pub(crate) fn added_commands_follow_the_editing_commands() {
 ///  failure.resume();
 ///  let grip = self.end_line(side).map(|(middle, _)| middle - global);
 /// ```
+#[test]
 pub(crate) fn a_handle_drag_hides_the_toolbar_until_it_lets_go() {
     let mut scene = Scene::plain();
     let at = scene.along(width_of("alpha be"));
@@ -492,6 +495,7 @@ pub(crate) fn a_handle_drag_hides_the_toolbar_until_it_lets_go() {
 /// -        if let Some(host) = self.owner_opens() {
 /// +        if let Some(host) = self.host.upgrade() {
 /// ```
+#[test]
 pub(crate) fn a_policy_or_no_menu_keeps_the_menu_away() {
     let mut scene = Scene::with(|field| field.menu_policy(SelectionMenuPolicy::NEVER), None);
     let at = scene.along(width_of("alpha be"));
@@ -524,6 +528,7 @@ pub(crate) fn a_policy_or_no_menu_keeps_the_menu_away() {
 /// src/text/editable_text/handles.rs
 /// -                    handles.caret_tapped();
 /// ```
+#[test]
 pub(crate) fn a_tap_on_the_caret_handle_toggles_the_toolbar() {
     let mut scene = Scene::with(
         |field| {
@@ -562,6 +567,7 @@ pub(crate) fn a_tap_on_the_caret_handle_toggles_the_toolbar() {
 /// -        if !self.menu.configured(post_frame.as_ref()) {
 /// +        if !self.menu.configured(post_frame.as_ref()) || true {
 /// ```
+#[test]
 pub(crate) fn a_rebuilt_field_refreshes_its_shown_toolbar() {
     let mut scene = Scene::app_handles();
     let at = scene.along(width_of("alpha be"));
@@ -617,6 +623,7 @@ pub(crate) fn a_rebuilt_field_refreshes_its_shown_toolbar() {
 /// -                    .map(|item| (item.label().to_owned(), item.intent_type()))
 /// +                    .map(|item| (String::new(), item.intent_type()))
 /// ```
+#[test]
 pub(crate) fn a_press_held_on_a_command_runs_no_other() {
     let offering = |command: GestureCommand| {
         move |field: EditableText| {
@@ -671,6 +678,7 @@ pub(crate) fn a_press_held_on_a_command_runs_no_other() {
 /// -            slot >= self.row_len
 /// +            true
 /// ```
+#[test]
 pub(crate) fn a_toolbar_wider_than_the_window_moves_its_last_commands_behind_more() {
     let mut scene = Scene::with(
         |field| {
@@ -747,6 +755,7 @@ pub(crate) fn a_toolbar_wider_than_the_window_moves_its_last_commands_behind_mor
 /// -    let direction = host.direction();
 /// +    let direction = TextDirection::Ltr;
 /// ```
+#[test]
 pub(crate) fn the_toolbar_reads_in_the_field_s_direction() {
     let mut scene = Scene::framed(
         |field| field.menu_policy(SelectionMenuPolicy::ALWAYS),
@@ -773,6 +782,7 @@ pub(crate) fn the_toolbar_reads_in_the_field_s_direction() {
 /// -        if self.has_retired()
 /// +        if false
 /// ```
+#[test]
 pub(crate) fn a_field_rebuilt_without_its_menu_closes_the_popup() {
     let mut scene = Scene::plain();
     let _ = scene.parts.field_focus.request_focus();
@@ -797,6 +807,7 @@ pub(crate) fn a_field_rebuilt_without_its_menu_closes_the_popup() {
 /// -        if gestures && self.touch_handles.menu().look().is_some() {
 /// +        if false {
 /// ```
+#[test]
 pub(crate) fn a_field_s_secondary_click_wins_over_an_enclosing_menu() {
     let mut scene = Scene::framed(
         |field| field,
@@ -838,6 +849,7 @@ pub(crate) fn a_field_s_secondary_click_wins_over_an_enclosing_menu() {
 /// -                Shown::CaretToolbar
 /// +                Shown::Caret
 /// ```
+#[test]
 pub(crate) fn a_caret_long_press_shows_the_toolbar_over_the_caret() {
     let caret = |handle: CaretHandle, policy: SelectionMenuPolicy| {
         let mut scene = Scene::with(
@@ -891,6 +903,7 @@ pub(crate) fn a_caret_long_press_shows_the_toolbar_over_the_caret() {
 /// -.is_some_and(|(selection, _, _)| selection.is_empty());
 /// +.is_none();
 /// ```
+#[test]
 pub(crate) fn a_word_long_press_in_an_empty_field_offers_paste() {
     for handle in [CaretHandle::NEVER, CaretHandle::on_tap()] {
         let mut scene = Scene::with(
@@ -1112,6 +1125,7 @@ impl Scene {
 /// -        .no_fit(NoFit::Overlap)
 /// +        .no_fit(NoFit::Shrink)
 /// ```
+#[test]
 pub(crate) fn the_toolbar_centres_over_the_selection_and_keeps_clear_of_the_safe_area() {
     // The middle of "beta", which a long press in it selects.
     let middle = f64::midpoint(start_of("alpha "), width_of("alpha beta"));
@@ -1176,6 +1190,7 @@ pub(crate) fn the_toolbar_centres_over_the_selection_and_keeps_clear_of_the_safe
 /// -                self.placement.clone(),
 /// +                PlacementMemory::new(),
 /// ```
+#[test]
 pub(crate) fn the_toolbar_goes_back_over_the_selection_once_it_has_room_to_spare() {
     type Controls = fn(DefaultSelectionControls) -> DefaultSelectionControls;
     let looks: [(&str, Controls); 2] = [
@@ -1404,6 +1419,7 @@ impl HarnessScene {
 /// -            direction == TextDirection::Ltr,
 /// -        );
 /// ```
+#[test]
 pub(crate) fn a_long_press_shows_the_toolbar_whose_copy_writes_the_clipboard() {
     let mut scene = HarnessScene::plain();
     scene.long_press(scene.along(width_of("alpha be")));
@@ -1448,6 +1464,7 @@ pub(crate) fn a_long_press_shows_the_toolbar_whose_copy_writes_the_clipboard() {
 /// -            return;
 /// +            self.handles.menu().secondary_down(position, at);
 /// ```
+#[test]
 pub(crate) fn a_secondary_click_opens_the_popup_on_the_selection() {
     let mut scene = HarnessScene::plain();
     let _ = scene.field_focus.request_focus();
@@ -1486,6 +1503,7 @@ pub(crate) fn a_secondary_click_opens_the_popup_on_the_selection() {
 /// -                    enclosing.as_ref(),
 /// -                )),
 /// ```
+#[test]
 pub(crate) fn the_menu_key_and_assistive_technology_open_the_popup() {
     let mut scene = HarnessScene::plain();
     let _ = scene.field_focus.request_focus();
@@ -1534,6 +1552,7 @@ pub(crate) fn the_menu_key_and_assistive_technology_open_the_popup() {
 
 /// The key each platform opens a context menu with opens the popup of the focused field: a Mac's
 /// keyboard has no Menu key, so Control+Enter does it there, and it types no line.
+#[test]
 pub(crate) fn each_platforms_key_opens_the_popup() {
     use flui_platform::TargetPlatform;
     use flui_view::environment::PlatformConvention;
@@ -1592,6 +1611,7 @@ pub(crate) fn each_platforms_key_opens_the_popup() {
 /// src/text/editable_text/field_view.rs
 /// -                focus.focus(ctx);
 /// ```
+#[test]
 pub(crate) fn assistive_technology_cuts_and_pastes_in_an_unfocused_field() {
     let mut scene = HarnessScene::plain();
     scene.controller.set_selection(0, 5);
@@ -1648,6 +1668,7 @@ pub(crate) fn assistive_technology_cuts_and_pastes_in_an_unfocused_field() {
 /// src/text/editable_text/clipboard.rs
 /// -            && (intent == CopySelectionTextIntent::Copy || self.admits_edit())
 /// ```
+#[test]
 pub(crate) fn a_toolbar_cut_at_a_field_without_the_focus_is_refused() {
     let mut scene = HarnessScene::plain();
     scene.long_press(scene.along(width_of("alpha be")));
@@ -1682,6 +1703,7 @@ pub(crate) fn a_toolbar_cut_at_a_field_without_the_focus_is_refused() {
 /// -        .map(|item| item.when_chosen(Rc::clone(&chosen)))
 /// +        .map(|item| item)
 /// ```
+#[test]
 pub(crate) fn an_assistive_click_on_the_toolbar_takes_it_away() {
     let mut scene = HarnessScene::plain();
     scene.long_press(scene.along(width_of("alpha be")));
@@ -1717,6 +1739,7 @@ pub(crate) fn an_assistive_click_on_the_toolbar_takes_it_away() {
 /// -                        let placed = rebuilt || (moved && handles.menu.toolbar_shown());
 /// +                        let placed = rebuilt;
 /// ```
+#[test]
 pub(crate) fn the_toolbar_follows_a_scroll() {
     let scroll = ScrollController::new();
     let page = scroll.clone();
@@ -1768,6 +1791,7 @@ pub(crate) fn the_toolbar_follows_a_scroll() {
 /// -        if changed && same_look {
 /// +        if false {
 /// ```
+#[test]
 pub(crate) fn a_field_rebuilt_with_other_commands_closes_the_popup() {
     let controller = TextEditingController::with_text(WORDS);
     let field_focus = FocusNode::with_debug_label("field");
@@ -1832,6 +1856,7 @@ pub(crate) fn a_field_rebuilt_with_other_commands_closes_the_popup() {
 /// -        self.hide_toolbar(&mut failure);
 ///  self.show_toolbar(&mut failure);
 /// ```
+#[test]
 pub(crate) fn a_field_rebuilt_without_its_menu_takes_its_toolbar_away() {
     let controller = TextEditingController::with_text(WORDS);
     let field_focus = FocusNode::with_debug_label("field");

@@ -9,6 +9,7 @@ use flui_testing::fixture::Constrain;
 use flui_testing::scenario::Tester;
 use flui_widgets::{Padding, SizedBox};
 
+#[test]
 pub(crate) fn nested_padding_accumulates_insets_through_levels() {
     // Padding(10) → Padding(5) → SizedBox(100): inner 110, outer 130.
     let mut t = Tester::mount(

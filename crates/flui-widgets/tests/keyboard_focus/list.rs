@@ -111,6 +111,7 @@ fn came(app: &mut Tester) -> Option<FocusCause> {
 /// Tab stops once at the list, on its first row; the arrows, Page Down, End
 /// and Home move between rows, building the ones out of the band; Tab leaves
 /// the list, and Tab back returns to the row it left.
+#[test]
 pub(crate) fn list_keyboard_navigation() {
     let scroll = ScrollController::new();
     let (mut app, outer) = list_app(10_000, &scroll, true);
@@ -229,6 +230,7 @@ pub(crate) fn list_keyboard_navigation() {
 
 /// The focused row stays focused, built and announced while the pointer
 /// scrolls it far away, and the next arrow key moves from it.
+#[test]
 pub(crate) fn focused_row_is_pinned_while_scrolled_away() {
     let scroll = ScrollController::new();
     let (mut app, _) = list_app(10_000, &scroll, true);
@@ -262,6 +264,7 @@ pub(crate) fn focused_row_is_pinned_while_scrolled_away() {
 /// A list that scrolls to reach a row it has not built moves through its
 /// scrollable's nested scroll chain: the connection around it is offered the
 /// whole move, as programmatic steps of a sequence of its own (ADR-0209 §3).
+#[test]
 pub(crate) fn reaching_an_unbuilt_row_scrolls_through_the_nested_scroll_chain() {
     use crate::nested_scroll::Probe;
     use flui_widgets::{NestedScroll, ScrollCause};
@@ -333,6 +336,7 @@ fn empty_app() -> Tester {
 
 /// An empty focusable list is still one Tab stop and announces its empty
 /// label.
+#[test]
 pub(crate) fn an_empty_list_is_a_tab_stop_with_its_empty_label() {
     let mut app = empty_app();
     tab_once(&mut app);
@@ -345,6 +349,7 @@ pub(crate) fn an_empty_list_is_a_tab_stop_with_its_empty_label() {
 
 /// The list's name is on its list node, with no separate label node beside
 /// it; an empty list's focus lands on that named list node.
+#[test]
 pub(crate) fn the_list_node_carries_the_list_name() {
     use flui_testing::a11y::Role;
 
@@ -422,6 +427,7 @@ fn sliver_app(count: usize, scroll: &ScrollController) -> (Tester, Rc<Cell<usize
 /// Tab stop after the header, and its rows move by the arrows, Page Down,
 /// End and Home, the unbuilt ones scrolled into the band through the scroll
 /// view.
+#[test]
 pub(crate) fn sliver_keyboard_navigation() {
     let scroll = ScrollController::new();
     let (mut app, outer) = sliver_app(1_000, &scroll);
@@ -517,6 +523,7 @@ fn grid_app(count: usize) -> Tester {
 /// tiles along the scroll axis, along the row across it, onto the last tile
 /// from a column past the end of a short last row; Page Down keeps the
 /// column and End reaches the last tile unbuilt.
+#[test]
 pub(crate) fn grid_keyboard_navigation() {
     let mut app = grid_app(3_001);
     tab_once(&mut app);
@@ -574,6 +581,7 @@ pub(crate) fn grid_keyboard_navigation() {
 
 /// Prepending or swapping keyed rows in a focusable list must keep `remembered` on the
 /// original row's identity instead of cascading to the last built row.
+#[test]
 pub(crate) fn prepending_rows_keeps_remembered_row_identity_instead_of_cascading() {
     use std::cell::RefCell;
 

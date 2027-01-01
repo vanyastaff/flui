@@ -55,6 +55,7 @@ fn walk(scene: &mut Scene, key: &str) -> Vec<f64> {
 /// -if !extend
 /// +if false
 /// ```
+#[test]
 pub(crate) fn an_arrow_moves_the_caret_to_its_side_of_the_screen() {
     for direction in [Ltr, Rtl] {
         let mut scene = field(Linux, direction, MIXED);
@@ -88,6 +89,7 @@ pub(crate) fn an_arrow_moves_the_caret_to_its_side_of_the_screen() {
 /// -painted.unwrap_or(TextPosition::downstream(end))
 /// +painted.filter(|_| false).unwrap_or(TextPosition::downstream(end))
 /// ```
+#[test]
 pub(crate) fn an_arrow_leaves_a_selection_at_its_painted_side() {
     // The last two Hebrew letters: painted on the left of the first, with ` def` after it.
     let selected = 6..10;
@@ -126,6 +128,7 @@ pub(crate) fn an_arrow_leaves_a_selection_at_its_painted_side() {
 /// -.then(|| self.line_keys.reading_direction(controller, extend))
 /// +.then(|| None)
 /// ```
+#[test]
 pub(crate) fn a_paragraph_reads_its_own_way_in_an_application_of_the_other() {
     for (platform, direction, text, key, (anchor, caret), selected) in [
         (Linux, Rtl, "one two", "Shift+ArrowLeft", (7, 7), 6..7),
@@ -180,6 +183,7 @@ pub(crate) fn a_paragraph_reads_its_own_way_in_an_application_of_the_other() {
 /// -let leaves = !selection.is_empty() && (apple || !by_word);
 /// +let leaves = !selection.is_empty() && !by_word;
 /// ```
+#[test]
 pub(crate) fn an_arrow_and_a_selection_over_turning_text() {
     let lines = "one\n\u{5D0}\u{5D1}\u{5D2}";
     for (platform, text, key, (anchor, caret), selected) in [
@@ -225,6 +229,7 @@ pub(crate) fn an_arrow_and_a_selection_over_turning_text() {
 /// -guard.selection = Selection::after_edit(guard.text.as_str(), caret, false);
 /// +guard.selection = Selection::collapsed(caret);
 /// ```
+#[test]
 pub(crate) fn an_edit_leaves_the_caret_beside_the_text_before_it() {
     let (line, lines) = ("\u{5D0}\u{5D1}", "\n\u{5D0}\u{5D1}");
     type Edit = fn(&mut Scene);
@@ -285,6 +290,7 @@ pub(crate) fn an_edit_leaves_the_caret_beside_the_text_before_it() {
 /// -let is_after = wrote || text[offset..].starts_with(is_line_break);
 /// +let is_after = true;
 /// ```
+#[test]
 pub(crate) fn a_deletion_at_the_start_of_a_line_keeps_the_caret_on_it() {
     let text = "wonderful ".repeat(15);
     type Deletion = fn(&mut Scene, usize);

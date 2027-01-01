@@ -99,6 +99,7 @@ fn glyph_middle(
 }
 
 /// An icon's authored sizing policy applies to its box and painted glyph once.
+#[test]
 pub(crate) fn icon_text_sizing_keeps_box_and_glyph_together() {
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
     use flui_painting::DrawOp;
@@ -253,6 +254,7 @@ pub(crate) fn icon_text_sizing_keeps_box_and_glyph_together() {
 }
 
 /// Only an authored icon description is exposed to assistive technology.
+#[test]
 pub(crate) fn icon_labels_reach_the_assembled_accessibility_tree() {
     use flui_protocol::tree::Node;
     use flui_protocol::wire::Role;
@@ -325,6 +327,7 @@ pub(crate) fn icon_labels_reach_the_assembled_accessibility_tree() {
 ///
 /// Stays on the widget harness: the scenario tester reads no intrinsic
 /// dimension of a render object.
+#[test]
 pub(crate) fn the_system_text_scale_grows_each_span_once() {
     use flui_foundation::TextSizingIntent;
     use flui_painting::DrawOp;
@@ -450,6 +453,7 @@ fn paragraph_size(side: f64, view: impl IntoView) -> Size {
 }
 
 /// A preference must reach paragraph layout, not merely a data-reader widget.
+#[test]
 pub(crate) fn media_text_scaling_changes_the_laid_out_text() {
     /// `view` under a `MediaQuery` that scales text by `factor`.
     fn scaled_by(factor: f64, view: impl IntoView) -> MediaQuery {
@@ -536,6 +540,7 @@ pub(crate) fn media_text_scaling_changes_the_laid_out_text() {
 /// A rich `Text` puts its span tree beneath the ambient style and passes the
 /// ambient weight adjustment on; a `RichText` keeps its spans as authored and
 /// the adjustment it is given, none by default.
+#[test]
 pub(crate) fn a_rich_text_reads_the_style_and_weight_around_it() {
     use flui_objects::RenderParagraph;
     use flui_painting::typography::{InlineSpan, TextSpan};
@@ -634,6 +639,7 @@ pub(crate) fn a_rich_text_reads_the_style_and_weight_around_it() {
 /// edge, flipping the ambient direction re-lays the same paragraph, and with no
 /// `Directionality` above it the run is left-to-right. A linked run and a run
 /// in a selection area follow it too.
+#[test]
 pub(crate) fn a_text_run_reads_the_ambient_direction_unless_it_names_one() {
     use flui_foundation::TextDirection;
     use flui_painting::typography::TextSpan;
@@ -721,6 +727,7 @@ pub(crate) fn a_text_run_reads_the_ambient_direction_unless_it_names_one() {
 
 /// An explicit direction wins over the ambient one, and a run with it is not built when the ambient
 /// one turns; a run with none is.
+#[test]
 pub(crate) fn a_named_direction_takes_no_dependency_on_the_ambient_one() {
     use flui_foundation::TextDirection;
     use flui_painting::typography::TextSpan;
@@ -775,6 +782,7 @@ pub(crate) fn a_named_direction_takes_no_dependency_on_the_ambient_one() {
 /// -.depend_on::<DefaultTextStyle, _>(DefaultTextStyle::ambient)
 /// +.depend_on::<DefaultTextStyle, _>(DefaultTextStyle::ambient).filter(|_| false)
 /// ```
+#[test]
 pub(crate) fn an_enclosing_default_text_style_styles_a_bare_run() {
     let bare = paragraph_size(1000.0, Text::new("ambient type"));
     let styled = paragraph_size(
@@ -877,6 +885,7 @@ fn scale_text(laid: &mut crate::common::LaidOut, scale: f64) {
 /// An icon theme's shadows paint under the glyph, and its opacity scales the
 /// icon colour's alpha: half of an explicit colour's, half of the default
 /// black's, none when out of range or not finite (ADR-0309 §1, §5).
+#[test]
 pub(crate) fn an_icon_theme_shadow_and_opacity_paint() {
     use flui_foundation::geometry::Offset;
     use flui_painting::DrawOp;
@@ -957,6 +966,7 @@ pub(crate) fn an_icon_theme_shadow_and_opacity_paint() {
 /// /crates/flui-objects/src/text/paragraph.rs
 /// -ctx.set_self_hit_pointer_target(route.pointer_target());
 /// ```
+#[test]
 pub(crate) fn a_tap_on_a_link_reaches_on_link_at_the_current_text_scale() {
     let opened = Rc::new(RefCell::new(Vec::new()));
     let mut t = Tester::mount(loose_space(10_000.0, linked_paragraph(&opened)));
@@ -1004,6 +1014,7 @@ pub(crate) fn a_tap_on_a_link_reaches_on_link_at_the_current_text_scale() {
 /// /crates/flui-objects/src/text/paragraph.rs
 /// -ctx.set_self_hit_cursor(CursorRequest::Show(Cursor::Icon(cursor)));
 /// ```
+#[test]
 pub(crate) fn a_link_shows_a_pointing_hand_and_a_span_its_own_cursor() {
     use flui_platform::{Cursor, CursorIcon};
 
@@ -1049,6 +1060,7 @@ pub(crate) fn a_link_shows_a_pointing_hand_and_a_span_its_own_cursor() {
 /// +        config.set_label(span.to_semantics_text());
 /// +    }
 /// ```
+#[test]
 pub(crate) fn a_handled_link_is_a_link_node_assistive_technology_clicks() {
     use flui_painting::typography::TextSpan;
     use flui_protocol::locator::Locator;
@@ -1165,6 +1177,7 @@ fn press_key(laid: &mut crate::common::LaidOut, pressed: flui_platform::input::k
 /// -.can_request_focus(self.shown)
 /// +.can_request_focus(false)
 /// ```
+#[test]
 pub(crate) fn tab_stops_on_each_link_and_enter_opens_it() {
     let opened = Rc::new(RefCell::new(Vec::new()));
     let after = Rc::new(std::cell::Cell::new(0));
@@ -1230,6 +1243,7 @@ const SECOND_LINK: std::ops::Range<usize> = 15..26;
 /// +let _ = text_box;
 /// +style.paint_around(ctx.canvas(), whole);
 /// ```
+#[test]
 pub(crate) fn a_focused_link_rings_each_line_of_its_glyphs() {
     use flui_objects::FocusRingStyle;
     use flui_painting::DrawOp;
@@ -1323,6 +1337,7 @@ pub(crate) fn a_focused_link_rings_each_line_of_its_glyphs() {
 /// /crates/flui-objects/src/text/paragraph/links.rs
 /// -config.add_action(SemanticsAction::Focus, handler.clone());
 /// ```
+#[test]
 pub(crate) fn assistive_technology_focuses_a_link() {
     use flui_platform::input::keyboard::{Key, NamedKey};
     use flui_testing::a11y::{Action, ActionRequest, Role, TreeId};
@@ -1388,6 +1403,7 @@ const BOTTOM_LINK: std::ops::Range<usize> = {
 /// -.and_then(|glyphs| glyphs.intersect(&own))
 /// +.filter(|_| false)
 /// ```
+#[test]
 pub(crate) fn tab_to_a_link_below_the_view_scrolls_it_into_view() {
     use flui_painting::typography::TextSpan;
     use flui_widgets::{SingleChildScrollView, SizedBox};
@@ -1444,6 +1460,7 @@ pub(crate) fn tab_to_a_link_below_the_view_scrolls_it_into_view() {
 /// /crates/flui-objects/src/text/paragraph/links.rs
 /// -None if range.is_empty() || (goes_on && is_shown) => bounds,
 /// ```
+#[test]
 pub(crate) fn a_shadowed_link_takes_no_stop_and_a_textless_label_is_still_read() {
     use flui_painting::typography::TextSpan;
     use flui_protocol::locator::Locator;
@@ -1510,6 +1527,7 @@ pub(crate) fn a_shadowed_link_takes_no_stop_and_a_textless_label_is_still_read()
 /// src/text/linked_text.rs
 /// -.action::<ActivateIntent>(DeclineActivation)
 /// ```
+#[test]
 pub(crate) fn select_opens_a_link_and_space_activates_nothing_around_it() {
     use flui_painting::typography::TextSpan;
     use flui_widgets::RawButton;
@@ -1566,6 +1584,7 @@ pub(crate) fn select_opens_a_link_and_space_activates_nothing_around_it() {
 ///  if links_changed {
 /// -self.interaction_mut().shown_links.clear();
 /// ```
+#[test]
 pub(crate) fn a_link_the_layout_cut_takes_no_focus() {
     use flui_painting::typography::TextSpan;
     use flui_view::ViewExt;
@@ -1631,6 +1650,7 @@ pub(crate) fn a_link_the_layout_cut_takes_no_focus() {
 ///  self.interaction_mut().shown_links.clear();
 /// -impact |= flui_rendering::RenderUpdateImpact::LAYOUT;
 /// ```
+#[test]
 pub(crate) fn a_link_is_a_stop_while_the_layout_shows_it() {
     use flui_painting::typography::TextSpan;
     use flui_widgets::SizedBox;
@@ -1741,6 +1761,7 @@ fn named_links(opened: &Rc<RefCell<Vec<String>>>, names: &[&str]) -> flui_widget
 /// +    slot
 /// +});
 /// ```
+#[test]
 pub(crate) fn links_keep_their_focus_when_links_before_them_change() {
     let opened = Rc::new(RefCell::new(Vec::new()));
     let mut t = Tester::mount(loose_space(
@@ -1780,6 +1801,7 @@ pub(crate) fn links_keep_their_focus_when_links_before_them_change() {
 /// -let held = routed.route.borrow().clone();
 /// +let held = existing.get(routes.len()).cloned();
 /// ```
+#[test]
 pub(crate) fn a_press_spanning_a_rebuild_opens_the_link_it_began_on() {
     let opened = Rc::new(RefCell::new(Vec::new()));
     let mut t = Tester::mount(loose_space(
@@ -1815,6 +1837,7 @@ pub(crate) fn a_press_spanning_a_rebuild_opens_the_link_it_began_on() {
 /// -}
 /// +let _ = (ctx, routes);
 /// ```
+#[test]
 pub(crate) fn unmounting_a_linked_paragraph_releases_its_links() {
     use flui_widgets::SizedBox;
 
@@ -1871,6 +1894,7 @@ pub(crate) fn unmounting_a_linked_paragraph_releases_its_links() {
 /// -region.hit_rects = Some(boxes);
 /// +drop(boxes);
 /// ```
+#[test]
 pub(crate) fn an_agent_taps_each_link_of_a_wrapped_paragraph() {
     use flui_painting::typography::TextSpan;
     use flui_protocol::locator::Locator;
@@ -1922,6 +1946,7 @@ pub(crate) fn an_agent_taps_each_link_of_a_wrapped_paragraph() {
 /// -if boxes.len() != 1 {
 /// +if boxes.len() > 1 {
 /// ```
+#[test]
 pub(crate) fn an_agent_taps_a_link_beside_a_textless_label() {
     use flui_painting::typography::TextSpan;
     use flui_protocol::input::{GestureOptions, InputPath, InputPolicy};
@@ -1949,6 +1974,7 @@ pub(crate) fn an_agent_taps_a_link_beside_a_textless_label() {
 
 /// The string an application gives a [`Text`] is the one its paragraph reads, with no copy on
 /// the way.
+#[test]
 pub(crate) fn a_text_and_its_paragraph_share_one_string() {
     use std::sync::Arc;
 

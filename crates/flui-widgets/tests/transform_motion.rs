@@ -94,6 +94,7 @@ fn viewer(controller: &TransformationController) -> Semantics {
 /// with it: `AnimatedContainer`'s run, the interactive viewer's contact released at no speed
 /// and its fling, and the reorderable list's lift. A translation at rest is an offset and
 /// states no motion.
+#[test]
 pub(crate) fn a_rebuilt_transform_comes_to_rest_with_its_run() {
     // AnimatedContainer: the run states the transform it animates.
     let mut t = Tester::mount(framed(200.0, 200.0, slid(0.0)));
@@ -199,6 +200,7 @@ pub(crate) fn a_rebuilt_transform_comes_to_rest_with_its_run() {
 /// -        if movers == 0 || self.leads {
 /// +        if self.leads {
 /// ```
+#[test]
 pub(crate) fn two_viewers_of_one_controller_move_and_rest_together() {
     let controller = TransformationController::new();
     let half = |name: &str| SizedBox::new(PAGE, PAGE).child(viewer(&controller).label(name));
@@ -226,6 +228,7 @@ pub(crate) fn two_viewers_of_one_controller_move_and_rest_together() {
 /// -            if let Some(hold) = core.hold.take() {
 /// +            if let Some(hold) = None::<super::controller::SceneMove<R::Place>> {
 /// ```
+#[test]
 pub(crate) fn a_viewer_given_another_controller_leaves_the_first_at_rest() {
     // A scale is stated at rest too, where a translation is an offset then: the two controllers
     // are told apart.
@@ -352,6 +355,7 @@ fn scaled_router(handle: &Rc<std::cell::RefCell<Option<RouterHandle<Screen>>>>) 
 /// `State` with the transition below it, a route with its page, and an implicit animation
 /// with its transition, each unmounted mid-run, leave no transform stating `Moving` and no
 /// reader of the source.
+#[test]
 pub(crate) fn a_source_disposed_mid_run_leaves_no_moving_layer() {
     let empty = || framed(PAGE, PAGE, SizedBox::shrink());
 

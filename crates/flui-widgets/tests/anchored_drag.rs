@@ -1,5 +1,5 @@
-//! `AnchoredDrag` (ADR-0209 §9): rows of the `nested_scroll_channel` table in
-//! `contracts.rs`, each pointer row driven by touch and mouse scripts.
+//! `AnchoredDrag` (ADR-0209 §9): each pointer scenario driven by touch and
+//! mouse scripts.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -135,6 +135,7 @@ fn near(value: f64, target: f64) -> bool {
 /// A drag settles on the nearest anchor, a fling on the next one in its
 /// direction; the child follows the offset and the drag clamps to the
 /// extreme anchors (ADR-0209 §9, W3).
+#[test]
 pub(crate) fn anchored_drag_settles_on_anchors_by_release_and_fling() {
     for device in ALL_DEVICES {
         let anchors = controller(three());
@@ -183,6 +184,7 @@ pub(crate) fn anchored_drag_settles_on_anchors_by_release_and_fling() {
 
 /// Offsets run toward the reading end: under right-to-left text a drag to
 /// the left opens the row and the child moves left (A5).
+#[test]
 pub(crate) fn anchored_drag_reads_offsets_toward_the_reading_end() {
     for device in ALL_DEVICES {
         for direction in [TextDirection::Ltr, TextDirection::Rtl] {
@@ -230,6 +232,7 @@ pub(crate) fn anchored_drag_reads_offsets_toward_the_reading_end() {
 /// A set without anchors, with a non-finite, out-of-range or coincident
 /// offset, or a repeated key is refused; a single anchor holds the child
 /// still and hands the whole drag to the scrollable around it.
+#[test]
 pub(crate) fn anchored_drag_refuses_degenerate_anchor_sets() {
     let built = |entries: &[(Stop, f64)]| {
         entries
@@ -285,7 +288,8 @@ pub(crate) fn anchored_drag_refuses_degenerate_anchor_sets() {
     }
     let one = stops(&[(Stop::Open, 40.0)]);
     assert_eq!(
-        AnchoredDragController::try_new(one.clone(), Stop::Closed).unwrap_err(),
+        AnchoredDragController::try_new(one.clone(), Stop::Closed)
+            .expect_err("missing initial anchor"),
         AnchorsError::Missing,
         "the initial key must be an anchor"
     );
@@ -334,6 +338,7 @@ pub(crate) fn anchored_drag_refuses_degenerate_anchor_sets() {
 /// A listener that replaces the anchors in the middle of the drag, or of
 /// the settle, is honoured at once: the drag goes on within the new
 /// extents and settles on the new anchors.
+#[test]
 pub(crate) fn anchored_drag_follows_anchors_replaced_mid_drag() {
     for device in ALL_DEVICES {
         let anchors = controller(stops(&[(Stop::Closed, 0.0), (Stop::Open, 120.0)]));
@@ -399,6 +404,7 @@ pub(crate) fn anchored_drag_follows_anchors_replaced_mid_drag() {
 
 /// Unmounting in the middle of a drag leaves the child on the nearest
 /// anchor; the controller drives the next drag that shows it.
+#[test]
 pub(crate) fn anchored_drag_unmount_mid_drag_rests_on_the_nearest_anchor() {
     let anchors = controller(three());
     let mut t = show_drag(drag_view(&anchors, Axis::Horizontal));
@@ -450,6 +456,7 @@ pub(crate) fn anchored_drag_unmount_mid_drag_rests_on_the_nearest_anchor() {
 /// Assistive technology steps to the next and the previous anchor through
 /// the channel, and a focused drag moves the way an arrow key points, in
 /// either reading direction (A1's direct path).
+#[test]
 pub(crate) fn anchored_drag_assistive_and_key_steps_move_between_anchors() {
     use flui_testing::a11y::{Action, ActionRequest, TreeId};
     let probe = Probe::new();
@@ -588,6 +595,7 @@ pub(crate) fn anchored_drag_assistive_and_key_steps_move_between_anchors() {
 /// Every arrival at another anchor, by a drag or its settle, plays one
 /// selection haptic with the frame that shows it; settling back where a
 /// drag already arrived and programmatic moves play none (ADR-0210).
+#[test]
 pub(crate) fn anchored_drag_plays_a_haptic_on_each_new_anchor() {
     for device in ALL_DEVICES {
         let anchors = controller(three());
@@ -631,6 +639,7 @@ pub(crate) fn anchored_drag_plays_a_haptic_on_each_new_anchor() {
 /// chain; as an ancestor it takes what a list inside leaves at its edge and
 /// the list's release settles it (ADR-0209 §9, the ownership table's
 /// anchored rows).
+#[test]
 pub(crate) fn anchored_drag_is_a_bounded_leaf_and_a_participant() {
     for device in DEVICES {
         let probe = Probe::new();
@@ -795,6 +804,7 @@ pub(crate) fn anchored_drag_is_a_bounded_leaf_and_a_participant() {
 
 /// A drag and drop session hovering near the drag's edges scrolls nothing:
 /// an anchored drag is no autoscroll target (ADR-0211 §8).
+#[test]
 pub(crate) fn anchored_drag_is_no_drop_autoscroll_target() {
     use std::sync::Arc;
 
@@ -849,6 +859,7 @@ pub(crate) fn anchored_drag_is_no_drop_autoscroll_target() {
 /// of its gesture alternatives, where the arrow keys move it. Named, its
 /// slider reads its label and its current anchor's description; unnamed, the
 /// slider has neither.
+#[test]
 pub(crate) fn anchored_drag_is_a_tab_stop_and_a_named_slider() {
     use flui_testing::a11y::Role;
     let right = Key::Named(NamedKey::ArrowRight);
@@ -899,6 +910,7 @@ pub(crate) fn anchored_drag_is_a_tab_stop_and_a_named_slider() {
 
 /// The offset's listenable hears every move as it happens: each step of a
 /// drag before any frame, and a programmatic move of a drag no longer shown.
+#[test]
 pub(crate) fn anchored_drag_offset_listenable_follows_every_move() {
     let anchors = controller(three());
     let heard = Rc::new(Cell::new(0_u32));
@@ -967,6 +979,7 @@ pub(crate) fn anchored_drag_offset_listenable_follows_every_move() {
 /// A drag past the outermost anchor stays on it under every platform
 /// convention: the leaf's bounds are its own, not the subtree's
 /// `ScrollBehavior`'s, which bounces on Apple platforms.
+#[test]
 pub(crate) fn anchored_drag_stays_bounded_under_every_platform_convention() {
     use flui_platform::TargetPlatform;
     use flui_view::environment::PlatformConvention;
@@ -1004,6 +1017,7 @@ pub(crate) fn anchored_drag_stays_bounded_under_every_platform_convention() {
 /// A contact released on an anchor writes no offset and still brings the drag to rest
 /// (ADR-0425 §2): its transform states `Moving` while the contact holds it and `AtRest` once
 /// released, through the drag's activity alone.
+#[test]
 pub(crate) fn a_drag_released_on_its_anchor_comes_to_rest_with_no_write() {
     use flui_rendering::traits::Motion;
 

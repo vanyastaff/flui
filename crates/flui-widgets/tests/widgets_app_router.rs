@@ -153,6 +153,7 @@ fn tap(laid: &mut LaidOut) {
     settle(laid);
 }
 
+#[test]
 pub(crate) fn widgets_app_router_navigates_by_handle_and_the_url_follows() {
     let probe = Probe::default();
     let vsync = Vsync::new();
@@ -237,6 +238,7 @@ fn first_focus_of_pushed_page() -> Option<String> {
 /// sibling subtree built first followed the heap's arrangement of
 /// everything else queued (hash-ordered inherited dependents among them) and
 /// changed between mounts and runs.
+#[test]
 pub(crate) fn a_pushed_route_focuses_its_first_control_in_every_mount() {
     let first = first_focus_of_pushed_page();
     // Process history: an unrelated app mounted, navigated and dropped
@@ -262,6 +264,7 @@ pub(crate) fn a_pushed_route_focuses_its_first_control_in_every_mount() {
 // The home and router forms are one view type, so the switch updates the
 // shell in place: its state lets go of the home page's navigator, and the
 // home form coming back makes a fresh one.
+#[test]
 pub(crate) fn switching_widgets_app_from_home_to_router_releases_the_navigator() {
     let vsync = Vsync::new();
     let first = OnNavigator(Rc::default());

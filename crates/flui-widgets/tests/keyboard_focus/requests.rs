@@ -39,6 +39,7 @@ fn captured(slot: &Slot) -> Rc<FocusNode> {
 /// The widget's node after the widget is gone, and after the widget switched
 /// to another node, answers `Stale`; the focus stays where it was. An app's
 /// own node outlives its host: a request waits for its next attachment.
+#[test]
 pub(crate) fn stale_focus_request_is_inert() {
     // Disposed with its widget.
     let slot: Slot = Rc::default();

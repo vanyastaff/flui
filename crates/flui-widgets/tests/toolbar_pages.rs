@@ -88,6 +88,7 @@ fn shown(t: &mut Tester) -> Vec<String> {
 /// -        .label(label)
 /// +        .label("page")
 /// ```
+#[test]
 pub(crate) fn a_toolbar_s_page_buttons_step_between_its_pages() {
     let looks: Rc<std::cell::RefCell<Vec<ToolbarPageStep>>> = Rc::default();
     let built = Rc::clone(&looks);
@@ -128,6 +129,7 @@ pub(crate) fn a_toolbar_s_page_buttons_step_between_its_pages() {
 /// src/text/selection_menu/toolbar_pages.rs
 /// -            self.pager.settle_on(0);
 /// ```
+#[test]
 pub(crate) fn a_toolbar_starts_from_its_first_page_when_its_items_change() {
     let mut t = mount(narrow_buttons(ToolbarPages::new(items(5))));
     t.tap(&find::button("More"));
@@ -155,6 +157,7 @@ pub(crate) fn a_toolbar_starts_from_its_first_page_when_its_items_change() {
 /// -        ExcludeFocus::new(row)
 /// +        row
 /// ```
+#[test]
 pub(crate) fn nothing_in_a_paged_toolbar_takes_the_focus() {
     let node = FocusNode::with_debug_label("item");
     let focusable = Focus::new(SizedBox::new(40.0, 20.0))
@@ -177,6 +180,7 @@ pub(crate) fn nothing_in_a_paged_toolbar_takes_the_focus() {
 /// -        let direction = Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr);
 /// +        let direction = TextDirection::Ltr;
 /// ```
+#[test]
 pub(crate) fn a_right_to_left_toolbar_mirrors_its_page() {
     let toolbar = narrow_buttons(ToolbarPages::new(items(5)));
     let mut t = Tester::mount_in(
@@ -209,6 +213,7 @@ pub(crate) fn a_right_to_left_toolbar_mirrors_its_page() {
 /// -        .child(Text::new(glyph));
 /// +    let glyph = Text::new(glyph);
 /// ```
+#[test]
 pub(crate) fn a_plain_page_button_centres_its_arrow_in_a_tall_toolbar() {
     let tall = (items(5).into_iter())
         .map(|item| SizedBox::height(48.0).child(item).boxed())
@@ -236,6 +241,7 @@ pub(crate) fn a_plain_page_button_centres_its_arrow_in_a_tall_toolbar() {
 /// -                .states(states.clone()),
 /// +                ,
 /// ```
+#[test]
 pub(crate) fn a_page_button_s_look_is_given_its_states() {
     let seen: Rc<RefCell<Vec<(ToolbarPageStep, WidgetStatesController)>>> = Rc::default();
     let built = Rc::clone(&seen);
@@ -309,6 +315,7 @@ fn stroke(t: &mut Tester, label: &str, by: f64, frames: u32) {
 /// -                let velocity = details.fling_velocity().pixels_per_second.dx;
 /// +                let velocity = details.velocity.pixels_per_second.dx;
 /// ```
+#[test]
 pub(crate) fn a_fling_over_a_toolbar_turns_its_page() {
     for (direction, on, back) in [
         (TextDirection::Ltr, -20.0, 20.0),
@@ -398,6 +405,7 @@ fn quick_tap(t: &mut Tester, label: &str) {
 /// -                        .duration(view.transition)
 /// +                        .duration(Duration::ZERO)
 /// ```
+#[test]
 pub(crate) fn a_toolbar_with_a_transition_fades_between_its_pages() {
     let mut t =
         mount(narrow_buttons(ToolbarPages::new(items(5))).transition(Duration::from_millis(100)));
@@ -454,6 +462,7 @@ pub(crate) fn a_toolbar_with_a_transition_fades_between_its_pages() {
 /// -            self.pager.settle_on(0);
 /// +            self.pager.turn_to(0, 0);
 /// ```
+#[test]
 pub(crate) fn steps_within_a_toolbar_s_fade_all_count() {
     let toolbar = |count| {
         narrow_buttons(ToolbarPages::new(items(count))).transition(Duration::from_millis(100))
@@ -500,6 +509,7 @@ pub(crate) fn steps_within_a_toolbar_s_fade_all_count() {
 /// -        let run = if page == self.shown.get().min(last) {
 /// +        let run = if page == self.shown.get() {
 /// ```
+#[test]
 pub(crate) fn a_widened_toolbar_keeps_the_page_two_steps_return_to() {
     let root = |width| {
         let toolbar =
@@ -543,6 +553,7 @@ pub(crate) fn a_widened_toolbar_keeps_the_page_two_steps_return_to() {
 /// -            !view.transition.is_zero() && MediaQuery::motion_of(ctx) != Some(MotionPolicy::Reduce);
 /// +            !view.transition.is_zero();
 /// ```
+#[test]
 pub(crate) fn under_reduced_motion_a_toolbar_turns_its_page_at_once() {
     let mut t =
         mount(narrow_buttons(ToolbarPages::new(items(5))).transition(Duration::from_millis(100)));
@@ -572,6 +583,7 @@ pub(crate) fn under_reduced_motion_a_toolbar_turns_its_page_at_once() {
 /// -const MIN_TARGET: f64 = 44.0;
 /// +const MIN_TARGET: f64 = 0.0;
 /// ```
+#[test]
 pub(crate) fn a_plain_button_is_as_large_as_a_finger_needs() {
     let mut pages = mount(ToolbarPages::new(items(5)));
     let mut row = Tester::mount_in(

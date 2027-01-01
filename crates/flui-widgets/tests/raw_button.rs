@@ -118,6 +118,7 @@ fn button_node(app: &mut Tester) -> (flui_testing::a11y::A11yTree, NodeId) {
     (tree, id)
 }
 
+#[test]
 pub(crate) fn raw_button_press_is_reachable_through_a_platform_click() {
     let (root, seen) = counter(Press::Add(1));
     let mut app = loosely(root, 400.0);
@@ -160,6 +161,7 @@ pub(crate) fn raw_button_press_is_reachable_through_a_platform_click() {
     app.finish();
 }
 
+#[test]
 pub(crate) fn a_refused_write_in_a_press_is_reported_not_panicked() {
     let (root, seen) = counter(Press::Released);
     let mut app = loosely(root, 400.0);
@@ -181,6 +183,7 @@ pub(crate) fn a_refused_write_in_a_press_is_reported_not_panicked() {
 /// The keyboard reaches an enabled button the way a tap does: Tab focuses it,
 /// Enter and Space activate it, and so does a shortcut bound to
 /// `ButtonActivateIntent`. A button without `on_pressed` takes no focus.
+#[test]
 pub(crate) fn raw_button_activates_from_the_keyboard() {
     use std::cell::Cell;
 
@@ -360,6 +363,7 @@ fn logging(log: &PressLog, name: &'static str) -> OnPress {
 /// -                actions = actions.on_click_with(self.tap.click_arguments(), self.tap.click());
 /// +                let _ = &mut actions;
 /// ```
+#[test]
 pub(crate) fn raw_button_a11y_tree_matches_wrappers() {
     for enabled in [true, false] {
         for focused in [false, true] {
@@ -475,6 +479,7 @@ fn outcome(app: &mut Tester, log: &PressLog) -> (Vec<&'static str>, String) {
 /// -            .recognizers(self.recognizers.recognizer_set(None));
 /// +            ;
 /// ```
+#[test]
 pub(crate) fn raw_button_in_scrollable_contests_like_gesture_detector() {
     for made_contact in CONTACTS {
         let run = |made: Made| {
@@ -508,6 +513,7 @@ pub(crate) fn raw_button_in_scrollable_contests_like_gesture_detector() {
 /// -        .hit(|node| Hit::behind_child(node.pointer.behavior()))
 /// +        .hit(|_| Hit::ABSORB)
 /// ```
+#[test]
 pub(crate) fn nested_raw_button_contests_like_gesture_detector() {
     use flui_widgets::SizedBox;
 
@@ -606,6 +612,7 @@ impl ViewState<Switched> for SwitchedState {
 /// -            .map(|described| described.build().enabled(view.enabled));
 /// +            .map(|described| described.build());
 /// ```
+#[test]
 pub(crate) fn disabled_raw_button_is_disabled_in_every_part() {
     use flui_platform::input::keyboard::{Key, NamedKey};
 
@@ -735,6 +742,7 @@ impl ViewState<UnderPolicy> for UnderPolicyState {
 /// -                .collect::<SmallVec<[FactoryEntry; 1]>>()
 /// +            SmallVec::<[FactoryEntry; 1]>::new()
 /// ```
+#[test]
 pub(crate) fn a_raw_button_presses_after_its_gesture_policy_changes() {
     let slow = flui_testing::widgets::SharedSignal::new(false);
     let log = PressLog::default();
@@ -848,6 +856,7 @@ impl ViewState<UnderSwitchedBinding> for UnderSwitchedBindingState {
 /// +            let _ = own;
 /// +            enclosing
 /// ```
+#[test]
 pub(crate) fn a_focused_raw_button_follows_the_bindings_above_it() {
     use flui_platform::input::keyboard::Key;
 
@@ -956,6 +965,7 @@ fn hover_raw(app: &mut Tester, id: u64, kind: PointerKind, x: f64, y: f64) {
 /// -            failure.contain(|| states.write(WRITTEN, WidgetStates::NONE));
 /// +            drop(states);
 /// ```
+#[test]
 pub(crate) fn raw_button_writes_its_states_to_the_controller() {
     use std::time::Duration;
 
@@ -1168,6 +1178,7 @@ impl flui_rendering::delegates::CustomPainter for StateReader {
 /// -                || part.painter.repaint(),
 /// +                || None,
 /// ```
+#[test]
 pub(crate) fn hover_repaints_without_rebuilding() {
     use std::time::Duration;
 
@@ -1231,6 +1242,7 @@ pub(crate) fn hover_repaints_without_rebuilding() {
 /// -failure.contain(|| {
 /// +Some(()).map(|()| {
 /// ```
+#[test]
 pub(crate) fn a_panicking_focus_edge_still_reports_the_shown_focus() {
     let shown = Rc::new(RefCell::new(Vec::<bool>::new()));
     let seen = Rc::clone(&shown);
@@ -1268,6 +1280,7 @@ pub(crate) fn a_panicking_focus_edge_still_reports_the_shown_focus() {
 /// -        self.shared.contact.get() || self.shared.holds.get() > 0
 /// +        self.shared.contact.get()
 /// ```
+#[test]
 pub(crate) fn a_press_hold_and_a_contact_give_one_pressed_edge() {
     use std::cell::RefCell;
 
@@ -1395,6 +1408,7 @@ impl ViewState<Toggled> for ToggledState {
 ///  };
 /// -self.publish_pressed();
 /// ```
+#[test]
 pub(crate) fn a_listener_panic_under_a_new_hold_leaves_no_hold_behind() {
     use flui_foundation::Listenable as _;
     use flui_foundation::panic::FirstPanic;
@@ -1529,6 +1543,7 @@ impl ViewState<KeptBindings> for KeptBindingsState {
 /// -        same_list && self.operable() == other.operable()
 /// +        same_list
 /// ```
+#[test]
 pub(crate) fn a_control_armed_with_its_kept_bindings_declares_them_live() {
     use flui_testing::scenario::Tester;
 

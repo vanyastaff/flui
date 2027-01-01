@@ -54,6 +54,7 @@ fn two_slot_delegate() -> TwoSlotDelegate {
     }
 }
 
+#[test]
 pub(crate) fn custom_multi_child_layout_mounts_render_object_and_positions_layout_id_children() {
     let space = Size::new(200.0, 200.0);
     let mut t = Tester::mount(Constrain::loose(space).child(CustomMultiChildLayout::new(

@@ -132,6 +132,7 @@ fn back_chord() -> (Key, Modifiers) {
 /// popup open it lands in the popup, not in the page the popup covers. The
 /// first Shift+Tab lands on the current route's last control, again never
 /// on the covered page.
+#[test]
 pub(crate) fn first_tab_enters_the_current_route() {
     let (home_count, popup_count) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
     let (navigator, mut t) = home(&home_count);
@@ -181,6 +182,7 @@ pub(crate) fn first_tab_enters_the_current_route() {
 /// A push moves the focus out of the page below into the new route: the first
 /// control by default, and the route's `autofocus` control when it has one,
 /// until the user moves the focus themselves.
+#[test]
 pub(crate) fn push_moves_focus_into_the_new_route() {
     let home_count = Rc::new(Cell::new(0));
     let (navigator, mut t) = home(&home_count);
@@ -292,6 +294,7 @@ impl LateAutofocus {
 
 /// Closing a route restores the focus its page had, and an `autofocus` control
 /// that appears in the page afterwards does not take it back.
+#[test]
 pub(crate) fn late_autofocus_does_not_override_the_restored_focus() {
     let counts = Rc::new(Cell::new(0));
     let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
@@ -322,6 +325,7 @@ pub(crate) fn late_autofocus_does_not_override_the_restored_focus() {
 
 /// Closing the top route returns the focus to the control that was focused
 /// when the route opened, not to the first control of the page.
+#[test]
 pub(crate) fn pop_restores_the_opening_element() {
     let counts = Rc::new(Cell::new(0));
     let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
@@ -411,6 +415,7 @@ impl NavigatorObserver for Removals {
 /// panics still closes it: the panic reaches the caller, and the observers
 /// hear the removal, the route leaves the overlay, and the keyboard reaches
 /// only the page below.
+#[test]
 pub(crate) fn a_panicking_restored_focus_listener_still_closes_the_route() {
     let counts = Rc::new(Cell::new(0));
     let armed = Rc::new(Cell::new(false));
@@ -508,6 +513,7 @@ impl NavigatorRoute for BombRoute {
 /// being retired: its overlay entry, the last owner of a capture whose
 /// destructor panics too, is retained rather than replacing the observer's
 /// failure, and the route is still disposed.
+#[test]
 pub(crate) fn a_panicking_observer_keeps_the_removal_failure_first() {
     struct PanicsOnRemove;
     impl NavigatorObserver for PanicsOnRemove {
@@ -544,6 +550,7 @@ pub(crate) fn a_panicking_observer_keeps_the_removal_failure_first() {
 /// A nested navigator whose top changed while a dialog covered its page does
 /// not take the focus when the dialog closes: it returns to the control that
 /// opened the dialog.
+#[test]
 pub(crate) fn a_covered_nested_navigator_does_not_take_the_restored_focus() {
     let counts = Rc::new(Cell::new(0));
     let outer = NavigatorHandle::new(flui_foundation::BuildPhase::default());
@@ -586,6 +593,7 @@ pub(crate) fn a_covered_nested_navigator_does_not_take_the_restored_focus() {
 
 /// While a route enters or leaves, a key reaches only the route on top: the
 /// page it covers or uncovers is neither focused nor activated by it.
+#[test]
 pub(crate) fn keys_during_transition_reach_only_the_top_route() {
     let (home_count, popup_count) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
     let (navigator, mut t) = home(&home_count);
@@ -657,6 +665,7 @@ pub(crate) fn keys_during_transition_reach_only_the_top_route() {
 
 /// Back pops the current page and nothing at the bottom of the stack;
 /// Escape pops a dismissible popup and never a page.
+#[test]
 pub(crate) fn back_keys_pop_only_the_current_page() {
     let counts = Rc::new(Cell::new(0));
     let (navigator, mut t) = home(&counts);
@@ -749,6 +758,7 @@ pub(crate) fn back_keys_pop_only_the_current_page() {
 /// Back from inside a nested navigator pops the nested navigator while it has
 /// a route to pop, then the enclosing navigator's route; with nothing to pop in
 /// either, the key reaches the host.
+#[test]
 pub(crate) fn back_keys_pop_the_enclosing_navigator_at_a_nested_root() {
     let counts = Rc::new(Cell::new(0));
     let (outer, mut t) = home(&counts);
@@ -819,6 +829,7 @@ impl flui_view::View for FailingPage {
 /// whose build failed, or a page of plain content), focus rests on the
 /// route's own scope, and the back key still pops the page and Escape a
 /// dismissible popup.
+#[test]
 pub(crate) fn back_keys_leave_a_page_with_nothing_focusable() {
     let counts = Rc::new(Cell::new(0));
     let (navigator, mut t) = home(&counts);
@@ -869,6 +880,7 @@ pub(crate) fn back_keys_leave_a_page_with_nothing_focusable() {
 
 /// `GoBack` pops a second page, invokes a root route's `PopScope(can_pop: false)`
 /// while consuming the key, and leaves the key to the host at an unguarded root.
+#[test]
 pub(crate) fn go_back_pops_and_honours_root_pop_scope() {
     use flui_foundation::ChangeNotifier;
     use flui_widgets::{PopOutcome, PopScope};
@@ -945,6 +957,7 @@ pub(crate) fn go_back_pops_and_honours_root_pop_scope() {
 /// A page a callback opens while another leaves keeps the keyboard: a scope of
 /// the leaving page, or a control of the page below as the focus returns to it.
 /// The route the pop uncovered takes no focus from it.
+#[test]
 pub(crate) fn a_page_pushed_as_another_leaves_takes_the_focus() {
     use flui_widgets::PopScope;
 
@@ -1017,6 +1030,7 @@ pub(crate) fn a_page_pushed_as_another_leaves_takes_the_focus() {
 
 /// A Back pressed while the scopes of a nested navigator's page hear a refusal
 /// is taken there: the page around the navigator is not popped in its place.
+#[test]
 pub(crate) fn a_back_during_a_refusal_goes_no_further() {
     use flui_widgets::{PopOutcome, PopScope};
 

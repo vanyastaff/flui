@@ -32,6 +32,7 @@ fn after(platform: TargetPlatform, content: BoxedView, fraction: f64, chords: &s
 /// -(anchor, moving) = (fixed, side);
 /// +let _ = (fixed, side);
 /// ```
+#[test]
 pub(crate) fn each_platform_has_its_keys_to_an_end_and_by_word() {
     use TargetPlatform::{Android, Linux, MacOS, Windows, iOS};
 
@@ -83,6 +84,7 @@ pub(crate) fn each_platform_has_its_keys_to_an_end_and_by_word() {
 /// -(memory.sides).unwrap_or_else(|| self.sides_direction(&ordered, selection.anchor()));
 /// +(memory.sides).unwrap_or(TextDirection::Ltr);
 /// ```
+#[test]
 pub(crate) fn an_arrow_goes_to_its_side_of_a_text_that_reads_from_the_right() {
     let text = || {
         Directionality::new(
@@ -116,6 +118,7 @@ pub(crate) fn an_arrow_goes_to_its_side_of_a_text_that_reads_from_the_right() {
 /// +(memory.sides.filter(|_| false))
 /// +.unwrap_or_else(|| self.sides_direction(&ordered, selection.focus()));
 /// ```
+#[test]
 pub(crate) fn an_arrow_goes_through_a_text_of_the_other_direction() {
     let texts = || {
         Column::new((
@@ -149,6 +152,7 @@ pub(crate) fn an_arrow_goes_through_a_text_of_the_other_direction() {
 /// -if moving != last_moved && focus == *moving {
 /// +if false {
 /// ```
+#[test]
 pub(crate) fn the_end_a_key_moved_to_its_side_moves_next() {
     let text = || Column::new((Text::new("one two three"),)).boxed();
     for (fraction, chords, selected) in [
@@ -169,6 +173,7 @@ pub(crate) fn the_end_a_key_moved_to_its_side_moves_next() {
 /// -upstream: forward,
 /// +upstream: false,
 /// ```
+#[test]
 pub(crate) fn an_end_at_a_wrap_stays_on_its_line() {
     let words = "one two three four five six seven eight nine";
     let text = || Column::new((SizedBox::width(120.0).child(Text::new(words)),)).boxed();
@@ -191,6 +196,7 @@ pub(crate) fn an_end_at_a_wrap_stays_on_its_line() {
 /// src/text/selection_area/input.rs
 /// -next_memory.sides = Some(direction);
 /// ```
+#[test]
 pub(crate) fn an_arrow_keeps_its_way_when_the_ends_change_places() {
     let texts = || {
         Column::new((
@@ -221,6 +227,7 @@ pub(crate) fn an_arrow_keeps_its_way_when_the_ends_change_places() {
 /// +let _ = at;
 /// +paragraph.painter().text_direction()
 /// ```
+#[test]
 pub(crate) fn an_arrow_follows_the_words_of_a_paragraph() {
     let text = || {
         Directionality::new(TextDirection::Rtl, Column::new((Text::new("one two six"),))).boxed()

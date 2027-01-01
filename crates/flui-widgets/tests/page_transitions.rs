@@ -136,6 +136,7 @@ fn ms(millis: u64) -> Duration {
 /// duration: half way through the hook's 1000 ms it is half faded, which
 /// neither the 300 ms default nor a jump cut would paint, and it settles at
 /// the hook's end.
+#[test]
 pub(crate) fn a_page_route_adopts_the_ambient_builder_and_its_duration() {
     let (fade, builds) = CountingFade::counting(1000);
     let (navigator, mut app, registry) =
@@ -157,6 +158,7 @@ pub(crate) fn a_page_route_adopts_the_ambient_builder_and_its_duration() {
 
 /// With no hook in scope a route keeps the jump cut: fully painted on its
 /// first frame.
+#[test]
 pub(crate) fn a_route_with_no_hook_in_scope_keeps_the_jump_cut() {
     let (navigator, mut app, _registry) = mount(|navigator| navigator.into_view().boxed());
     let _result = navigator.push(PageRoute::<()>::new(page));
@@ -168,6 +170,7 @@ pub(crate) fn a_route_with_no_hook_in_scope_keeps_the_jump_cut() {
 /// An explicit `.transitions(…)` wins: the hook's builder never runs. An
 /// explicit duration alone keeps the hook's builder but runs it over the
 /// route's own duration.
+#[test]
 pub(crate) fn an_explicit_transition_or_duration_wins_over_the_hook() {
     let (fade, builds) = CountingFade::counting(1000);
     let (navigator, mut app, _registry) =
@@ -193,6 +196,7 @@ pub(crate) fn an_explicit_transition_or_duration_wins_over_the_hook() {
 
 /// A popup adopts the popup slot and a page the page slot. A nested scope
 /// that fills only the popup slot keeps the enclosing page builder.
+#[test]
 pub(crate) fn each_route_kind_adopts_the_nearest_builder_of_its_kind() {
     let (outer_page, page_builds) = CountingFade::counting(1000);
     let (outer_popup, outer_popup_builds) = CountingFade::counting(400);
@@ -225,6 +229,7 @@ pub(crate) fn each_route_kind_adopts_the_nearest_builder_of_its_kind() {
 /// A route adopts its builder once, at install: replacing the hook while the
 /// route is entering leaves its running transition alone, and the next route
 /// pushed adopts the replacement.
+#[test]
 pub(crate) fn a_replaced_hook_does_not_swap_a_running_transition() {
     let (first, first_builds) = CountingFade::counting(1000);
     let (second, second_builds) = CountingFade::counting(100);
@@ -310,6 +315,7 @@ impl PageTransitionBuilder for NavigatorAwareFade {
 /// completes instead of deadlocking on the history lock.
 ///
 /// Runs in a child process: the failure mode is a hang.
+#[test]
 pub(crate) fn an_adopted_builder_may_query_its_navigator() {
     child::of_this_test().run(|| {
         let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
@@ -340,6 +346,7 @@ pub(crate) fn an_adopted_builder_may_query_its_navigator() {
 
 /// Under reduced motion the route animation settles on its first frame, and
 /// the adopted builder paints the settled page.
+#[test]
 pub(crate) fn an_adopted_transition_settles_on_the_first_reduced_motion_frame() {
     let (fade, builds) = CountingFade::counting(1000);
     let (navigator, mut app, registry) =
@@ -356,6 +363,7 @@ pub(crate) fn an_adopted_transition_settles_on_the_first_reduced_motion_frame() 
 /// A route pushed through a handle before its navigator mounts is installed
 /// with no hook resolved yet. It adopts the hook once the navigator mounts:
 /// its builder wraps the page and its exit runs the hook's duration.
+#[test]
 pub(crate) fn a_route_pushed_before_mount_adopts_the_hook_at_mount() {
     let (fade, builds) = CountingFade::counting(400);
     let registry = Vsync::new();
@@ -426,6 +434,7 @@ impl PageTransitionBuilder for PushingFade {
 /// hook being resolved: while mounting, not the empty hooks of a navigator
 /// that has none yet, and while replacing, not the outgoing ones. The exit
 /// runs the resolved builder's duration.
+#[test]
 pub(crate) fn a_route_pushed_while_durations_are_read_adopts_the_new_hooks() {
     let registry = Vsync::new();
     let navigator = NavigatorHandle::new(flui_foundation::BuildPhase::default());
@@ -560,6 +569,7 @@ fn push_and_swipe(
 /// src/navigator/modal_route.rs
 /// -        self.explicit.adopt_chrome(&self.inner, adopted.chrome);
 /// ```
+#[test]
 pub(crate) fn an_adopted_builder_brings_its_chrome_unless_the_route_sets_it() {
     use flui_animation::{Curve, curves};
     let hook = Color::GREEN;

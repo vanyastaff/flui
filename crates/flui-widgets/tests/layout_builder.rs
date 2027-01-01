@@ -44,6 +44,7 @@ fn recorder(
 /// Loose constraints throughout, so the child's size (`biggest / 2`) actually
 /// discriminates: under tight constraints the child would be stretched to fill
 /// and the assertion would hold for the wrong reason.
+#[test]
 pub(crate) fn layout_builder_constraint_change_rebuilds_in_the_same_frame() {
     let log = Rc::new(RefCell::new(Vec::new()));
 
@@ -140,6 +141,7 @@ pub(crate) fn inside_layout_builders(nesting: usize, make: Rc<dyn Fn() -> BoxedV
 /// counts against its bound (ADR-0308): sixteen nested builders settle on
 /// their first frame, and again in the frame a rebuild above them hands each
 /// level a new view, a level a pass.
+#[test]
 pub(crate) fn nested_layout_builders_settle_on_their_first_frame() {
     const DEPTH: usize = 16;
     let runs = Rc::new(Cell::new(0));
@@ -190,6 +192,7 @@ fn leaf_size(t: &mut Tester) -> Size {
 /// depth. Those repeats are explained by the level above rebuilding in the
 /// pass before, and are not charged (ADR-0308): fourteen levels take more
 /// passes than the bound on charged ones.
+#[test]
 pub(crate) fn nested_constraint_dependent_layout_builders_settle_after_a_resize() {
     const DEPTH: usize = 14;
     fn level(i: usize, widths: Rc<RefCell<Vec<f64>>>) -> BoxedView {
@@ -230,6 +233,7 @@ pub(crate) fn nested_constraint_dependent_layout_builders_settle_after_a_resize(
 /// frame stops after a bounded number of builds, logs one error and paints
 /// the last laid-out tree, in a debug build too: it is application content,
 /// not a FLUI invariant (ADR-0308, `docs/PANIC-POLICY.md`).
+#[test]
 pub(crate) fn a_layout_builder_feeding_its_own_constraints_paints_without_panicking() {
     /// Hands its one child loose constraints whose width alternates on
     /// every layout, so each rebuild of the child (which relays out this

@@ -121,6 +121,7 @@ fn assert_finite(controller: &TransformationController, case: &str) {
 /// follows the finger as it does for an upright photo. Latched in the
 /// screen's axes, the photo's motion would show on both and keep the whole
 /// contact.
+#[test]
 pub(crate) fn a_turned_photo_at_its_edge_frees_the_axis_it_cannot_pan() {
     let angle = std::f64::consts::FRAC_PI_6;
     let (sin, cos) = angle.sin_cos();
@@ -172,6 +173,7 @@ pub(crate) fn a_turned_photo_at_its_edge_frees_the_axis_it_cannot_pan() {
 /// pinching after the pager took the first one's motion, and back to rest
 /// when the contact is cancelled. Under the default remainder rule a photo
 /// that moved first keeps the whole contact, even at its edge.
+#[test]
 pub(crate) fn photo_in_pager_hands_pan_remainder_to_pager() {
     let paged = |pager: &PageController, transform: &TransformationController| {
         show(
@@ -295,6 +297,7 @@ pub(crate) fn photo_in_pager_hands_pan_remainder_to_pager() {
 
 /// In a right-to-left pager the next page is to the left: the photo's
 /// remainder moves the pager toward the reading end.
+#[test]
 pub(crate) fn photo_in_rtl_pager_turns_toward_the_reading_end() {
     for device in ALL_DEVICES {
         let (pager, transform) = (PageController::new(), TransformationController::new());
@@ -325,6 +328,7 @@ pub(crate) fn photo_in_rtl_pager_turns_toward_the_reading_end() {
 /// The viewer's inertia is the releasing sequence's motion: a probe above it
 /// sees the contact's user steps, then side-effect steps under the same
 /// sequence, and the sequence end once, after the run rests at the boundary.
+#[test]
 pub(crate) fn viewer_inertia_is_a_side_effect_of_the_releasing_sequence() {
     for device in ALL_DEVICES {
         let (transform, probe) = (TransformationController::new(), Probe::new());
@@ -390,6 +394,7 @@ pub(crate) fn viewer_inertia_is_a_side_effect_of_the_releasing_sequence() {
 /// at once and neither waits for the other to rest. A connection between the two hears the photo's
 /// run; one above the page hears both, under the same sequence id. Each hears one end.
 /// A table that scrolls across in a page that scrolls down stands on it (ADR-0560 §5).
+#[test]
 pub(crate) fn one_release_flings_a_viewer_and_its_page_on_an_axis_each() {
     for device in ALL_DEVICES {
         let (page, transform) = (ScrollController::new(), TransformationController::new());
@@ -465,6 +470,7 @@ pub(crate) fn one_release_flings_a_viewer_and_its_page_on_an_axis_each() {
 /// A participant that panics at the release costs the others nothing: the
 /// viewer's inertia still runs as the sequence's motion, the sequence ends
 /// once for every participant, and the failure resumes once.
+#[test]
 pub(crate) fn viewer_release_failure_still_ends_the_sequence() {
     for device in ALL_DEVICES {
         let (transform, near, far) = (TransformationController::new(), Probe::new(), Probe::new());
@@ -538,6 +544,7 @@ fn key(key: &str, held: bool) -> ActionSequence {
 /// Under the ctrl gate a plain wheel pans the viewer as a step of the
 /// binding's latch; the viewer at its edge leaves the next latch to the list
 /// around it, while Ctrl+wheel still zooms.
+#[test]
 pub(crate) fn plain_wheel_pans_the_viewer_then_leaves_its_edge_to_the_list() {
     let (transform, list) = (TransformationController::new(), ScrollController::new());
     let viewer = scene(
@@ -587,6 +594,7 @@ pub(crate) fn plain_wheel_pans_the_viewer_then_leaves_its_edge_to_the_list() {
 /// With focus in the viewer, the arrows pan it one step, an arrow that
 /// cannot move it bubbles to the list around it, and `+`, `=` and `-` zoom
 /// about the centre.
+#[test]
 pub(crate) fn viewer_keys_pan_and_zoom_from_the_focused_row() {
     let (transform, list) = (TransformationController::new(), ScrollController::new());
     let mut t = show(
@@ -638,6 +646,7 @@ pub(crate) fn viewer_keys_pan_and_zoom_from_the_focused_row() {
 /// with: `+`, `=`, `-` and the caret's arrows pressed in it neither zoom nor
 /// pan the viewer, whose own bindings for them answer only what bubbles past
 /// a field (a single-line field's ArrowDown does, as it does to a list).
+#[test]
 pub(crate) fn keys_typed_in_a_field_inside_the_viewer_stay_in_the_field() {
     use flui_interaction::focus::FocusNode;
     use flui_widgets::{EditableText, TextEditingController};
@@ -714,6 +723,7 @@ fn request(t: &mut Tester, action: Action, data: Option<ActionData>) {
 
 /// Assistive technology zooms the viewer by increment, decrement and an
 /// exact value within the scale bounds, and pans it with the scroll actions.
+#[test]
 pub(crate) fn viewer_assistive_actions_zoom_and_pan() {
     let transform = TransformationController::new();
     let mut t = in_window(
@@ -840,6 +850,7 @@ fn assert_zoomed_about(transform: &TransformationController, tapped: Offset<f64>
 /// A double tap zooms in one step about the tapped point, through the
 /// alternatives' first command; at the maximum it zooms back out to the
 /// minimum.
+#[test]
 pub(crate) fn viewer_double_tap_zooms_about_the_tap_and_back_out_at_the_maximum() {
     let tapped = at(90.0, 120.0);
     for device in ALL_DEVICES {
@@ -885,6 +896,7 @@ fn spread() -> ActionSequence {
 
 /// A trackpad's smart zoom zooms as a double tap does: one step in about the
 /// cursor, and back out to the minimum at the maximum.
+#[test]
 pub(crate) fn a_trackpad_smart_zoom_zooms_about_the_cursor_and_back_out_at_the_maximum() {
     let tapped = at(90.0, 120.0);
     let smart_zoom = PointerEvent::SmartZoom(SmartZoomEvent::new(
@@ -910,6 +922,7 @@ pub(crate) fn a_trackpad_smart_zoom_zooms_about_the_cursor_and_back_out_at_the_m
 /// Degenerate inputs publish no non-finite transform: a zero-size child
 /// moves nothing on any path, equal scale bounds fix the scale while the
 /// pan still works, and a not-a-number or huge zoom request clamps.
+#[test]
 pub(crate) fn viewer_degenerate_geometry_and_bounds_publish_finite_transforms() {
     // A zero-size child.
     let transform = TransformationController::new();
@@ -1071,6 +1084,7 @@ impl ViewState<Rebuilding> for RebuildingState {
 /// An update callback that rebuilds the viewer on every move does not cut
 /// the gesture: the pan reaches its full distance under one sequence, and
 /// each rebuilt configuration applies to the next move.
+#[test]
 pub(crate) fn viewer_rebuild_from_its_update_callback_keeps_the_gesture() {
     for device in ALL_DEVICES {
         let (transform, probe) = (TransformationController::new(), Probe::new());
@@ -1115,6 +1129,7 @@ pub(crate) fn viewer_rebuild_from_its_update_callback_keeps_the_gesture() {
 /// A photo holding its contact pulls past its edge through the rubber band,
 /// less far than the contact moves, without handing the pager anything,
 /// and comes back to the edge after it lifts.
+#[test]
 pub(crate) fn viewer_pan_past_its_boundary_stretches_and_snaps_back() {
     for device in ALL_DEVICES {
         let (pager, transform) = (PageController::new(), TransformationController::new());
@@ -1158,6 +1173,7 @@ fn fingers() -> (HeldPointer, HeldPointer) {
 
 /// A pinch past a scale bound shows the scene further with resistance,
 /// never half an octave past it, and comes back to the bound on release.
+#[test]
 pub(crate) fn viewer_pinch_past_the_scale_bounds_stretches_and_snaps_back() {
     for (from, to, bound) in [(40.0, 200.0, 2.0), (200.0, 40.0, 1.0)] {
         let transform = TransformationController::new();
@@ -1239,6 +1255,7 @@ fn rotation_of(controller: &TransformationController) -> f64 {
 /// A two-finger twist turns the scene about the fingers when rotation is
 /// enabled, and leaves it upright, at the same scale, when it is not (the
 /// default).
+#[test]
 pub(crate) fn viewer_touch_twist_rotates_only_when_rotation_is_enabled() {
     for enabled in [true, false] {
         let transform = TransformationController::new();
@@ -1274,6 +1291,7 @@ pub(crate) fn viewer_touch_twist_rotates_only_when_rotation_is_enabled() {
 
 /// A fling the boundary stops overshoots past it and settles on it, as the
 /// last motion of the releasing sequence.
+#[test]
 pub(crate) fn viewer_fling_into_its_boundary_overshoots_and_settles() {
     for device in ALL_DEVICES {
         let (transform, probe) = (TransformationController::new(), Probe::new());
@@ -1318,6 +1336,7 @@ pub(crate) fn viewer_fling_into_its_boundary_overshoots_and_settles() {
 
 /// An arrow held on the viewer whose release goes elsewhere, because focus
 /// moved meanwhile, still ends the keyboard sequence the press began.
+#[test]
 pub(crate) fn viewer_key_sequence_ends_when_focus_moves_before_the_release() {
     let (transform, probe) = (TransformationController::new(), Probe::new());
     let elsewhere = flui_interaction::focus::FocusNode::with_debug_label("elsewhere");
@@ -1355,6 +1374,7 @@ pub(crate) fn viewer_key_sequence_ends_when_focus_moves_before_the_release() {
 
 /// A contact on the viewer gives it the keys: an arrow pans it next,
 /// without moving focus there first.
+#[test]
 pub(crate) fn viewer_contact_gives_it_the_keys() {
     for device in ALL_DEVICES {
         let transform = TransformationController::new();
@@ -1382,6 +1402,7 @@ pub(crate) fn viewer_contact_gives_it_the_keys() {
 
 /// A surrounding `Semantics::label` stays attached to the viewer's zoom range
 /// node even after the scene is panned away from the viewport.
+#[test]
 pub(crate) fn viewer_preserves_surrounding_semantics_label_when_panned_away() {
     let transform = TransformationController::new();
     let mut t = in_window(
@@ -1424,6 +1445,7 @@ pub(crate) fn viewer_preserves_surrounding_semantics_label_when_panned_away() {
 /// -            if !is_read() {
 /// +            if !is_read() || true {
 /// ```
+#[test]
 pub(crate) fn a_pan_builds_nothing() {
     let controller = TransformationController::with_value(Matrix4::scaling(2.0, 2.0, 1.0));
     let mut t = in_window(scene(photo(&controller)), 300, 300);
@@ -1454,6 +1476,7 @@ pub(crate) fn a_pan_builds_nothing() {
 /// -        if away != Vec2::ZERO && core.input.get().pan_enabled {
 /// +        if away == Vec2::ZERO && core.input.get().pan_enabled {
 /// ```
+#[test]
 pub(crate) fn a_viewer_pans_to_what_takes_the_focus() {
     let controller = TransformationController::with_value(Matrix4::scaling(2.0, 2.0, 1.0));
     let button = |name: &'static str| Focus::new(SizedBox::new(40.0, 20.0).child(Text::new(name)));
@@ -1497,6 +1520,7 @@ pub(crate) fn a_viewer_pans_to_what_takes_the_focus() {
 ///          let mut travel = self.travel.get();
 ///          let carried = |axis: usize, value: f64| if held[axis] { value } else { 0.0 };
 /// ```
+#[test]
 pub(crate) fn a_place_written_during_a_gesture_ends_what_it_pulled() {
     let written = Matrix4::scaling(1.5, 1.5, 1.0);
 
@@ -1566,6 +1590,7 @@ pub(crate) fn a_place_written_during_a_gesture_ends_what_it_pulled() {
 /// -            self.retire();
 ///              self.move_to(place);
 /// ```
+#[test]
 pub(crate) fn a_place_written_past_the_bounds_stands_when_the_finger_lets_go() {
     let written = Matrix4::scaling(1.5, 1.5, 1.0);
     for lets_go_first in [false, true] {

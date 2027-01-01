@@ -25,6 +25,7 @@ fn traversal_field(node: &Rc<FocusNode>, x: f64, y: f64) -> BoxedView {
         .boxed()
 }
 
+#[test]
 pub(crate) fn traversal_groups_order_blocks_without_creating_focus_scopes() {
     use flui_interaction::focus::{
         FocusTraversalPolicy, ReadingOrderPolicy, TraversalEdgeBehavior,
@@ -77,6 +78,7 @@ pub(crate) fn traversal_groups_order_blocks_without_creating_focus_scopes() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn nested_scope_edges_visit_the_containing_group_and_reuse_policy_order() {
     use flui_interaction::focus::{
         FocusTraversalPolicy, KeyEventResult, ReadingOrderPolicy, TraversalEdgeBehavior,
@@ -140,6 +142,7 @@ pub(crate) fn nested_scope_edges_visit_the_containing_group_and_reuse_policy_ord
     }
 }
 
+#[test]
 pub(crate) fn typed_focus_overrides_fall_back_after_target_invalidation() {
     use flui_interaction::focus::FocusTraversalOverrides;
     let nodes = [FocusNode::new(), FocusNode::new(), FocusNode::new()];
@@ -195,6 +198,7 @@ pub(crate) fn typed_focus_overrides_fall_back_after_target_invalidation() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn arrow_traversal_prefers_the_beam_and_respects_group_edges() {
     use flui_interaction::focus::{KeyEventResult, TraversalEdgeBehavior};
     use flui_platform::{
@@ -248,6 +252,7 @@ pub(crate) fn arrow_traversal_prefers_the_beam_and_respects_group_edges() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn widget_scope_edge_configuration_reaches_the_tab_path() {
     use flui_interaction::focus::{KeyEventResult, TraversalEdgeBehavior};
     for edge in [
@@ -357,6 +362,7 @@ impl StatelessView for Host {
 /// -        .or_else(|| FocusTreeRoot::maybe_of(ctx))
 /// +    FocusTreeRoot::maybe_of(ctx)
 /// ```
+#[test]
 pub(crate) fn a_focus_widget_attaches_under_the_nearest_scope_and_unmount_releases() {
     let scope = FocusScopeNode::with_debug_label("host-scope");
     let node = FocusNode::with_debug_label("host-node");
@@ -493,12 +499,25 @@ fn focus_after_rebuild(
     (focused, edges)
 }
 
+#[test]
 pub(crate) fn rebuild_with_the_same_keys_keeps_focus() {
     let (focused, edges) = focus_after_rebuild(&["a", "b", "c"], "b", &["c", "a", "b"]);
     assert_eq!(focused.as_deref(), Some("b"));
     assert!(edges.is_empty(), "no edge for a kept field: {edges:?}");
 }
 
+/// A removed focused field hands focus, in the frame that removed it and
+/// without any input, to the next field in order in one edge that never
+/// passes through `None` while a field remains.
+///
+/// Red-check: drop the settling step from the runtime's frame: the removed
+/// field stays primary until the next input, and this test fails.
+/// ```diff
+/// /crates/flui-runtime/src/ui_runtime/frame.rs
+/// -        if Self::settle_orphaned_focus(presentation) {
+/// +        if false {
+/// ```
+#[test]
 pub(crate) fn removal_moves_focus_to_the_next_field() {
     let (focused, edges) = focus_after_rebuild(&["a", "b", "c"], "b", &["a", "c"]);
     assert_eq!(focused.as_deref(), Some("c"));
@@ -509,12 +528,14 @@ pub(crate) fn removal_moves_focus_to_the_next_field() {
     );
 }
 
+#[test]
 pub(crate) fn removing_the_last_field_moves_focus_to_the_first() {
     let (focused, edges) = focus_after_rebuild(&["a", "b", "c"], "c", &["a", "b"]);
     assert_eq!(focused.as_deref(), Some("a"));
     assert_eq!(edges, [(Some("c".to_owned()), Some("a".to_owned()))]);
 }
 
+#[test]
 pub(crate) fn reload_of_every_key_publishes_one_edge() {
     let (focused, edges) = focus_after_rebuild(&["a", "b", "c"], "b", &["d", "e", "f"]);
     assert!(
@@ -526,6 +547,7 @@ pub(crate) fn reload_of_every_key_publishes_one_edge() {
     assert_eq!(edges[0].1, focused);
 }
 
+#[test]
 pub(crate) fn removing_every_field_releases_focus() {
     let (focused, edges) = focus_after_rebuild(&["a", "b"], "a", &[]);
     assert_eq!(focused, None);
@@ -535,6 +557,7 @@ pub(crate) fn removing_every_field_releases_focus() {
 /// The successor's focus callback writes state; the frame that removed the
 /// focused field rebuilds that state's reader before it paints, once: when
 /// that rebuild removes the successor too, the next frame moves focus on.
+#[test]
 pub(crate) fn the_successor_rebuilds_in_the_frame_that_moved_focus() {
     use crate::common::{ProbeSignals, SignalProbe};
     use std::cell::Cell;
@@ -663,6 +686,7 @@ pub(crate) mod event_context {
     use crate::common::{ProbeSignals, SignalProbe};
     use flui_testing::scenario::Tester;
 
+    #[test]
     pub(crate) fn replacing_a_focused_node_delivers_a_writable_loss_and_new_gain() {
         let old_node = FocusNode::with_debug_label("old-signal-focus");
         let new_node = FocusNode::with_debug_label("new-signal-focus");
@@ -699,6 +723,7 @@ pub(crate) mod event_context {
         t.finish();
     }
 
+    #[test]
     pub(crate) fn a_refused_write_in_a_focus_edge_is_reported_not_panicked() {
         let node = FocusNode::with_debug_label("probe");
         let probe_node = Rc::clone(&node);
@@ -720,6 +745,7 @@ pub(crate) mod event_context {
 }
 
 /// An assistive focus request uses the actual mounted focus node, then publishes it.
+#[test]
 pub(crate) fn platform_focus_requests_the_mounted_node_and_rejects_disabled_focus() {
     use flui_testing::a11y::{Action, ActionRequest, TreeId};
     use flui_widgets::Semantics;
@@ -799,6 +825,7 @@ pub(crate) fn platform_focus_requests_the_mounted_node_and_rejects_disabled_focu
 /// same swap makes it: the caller's node leaves the tree then. `Focus` and
 /// `FocusScope` each host the node under test beside a trigger whose focus
 /// gain rebuilds the tree from inside the notification.
+#[test]
 pub(crate) fn a_refused_node_replacement_is_made_by_the_next_rebuild() {
     use std::cell::RefCell;
 
@@ -890,6 +917,7 @@ pub(crate) fn a_refused_node_replacement_is_made_by_the_next_rebuild() {
 /// A `Focus` whose external node another owner adopted no longer focuses it
 /// on an assistive request: the request reaches the old element, which no
 /// longer owns the attachment.
+#[test]
 pub(crate) fn an_adopted_external_node_ignores_the_old_elements_focus_action() {
     use flui_testing::a11y::{Action, ActionRequest, TreeId};
     use flui_widgets::Semantics;
@@ -937,6 +965,7 @@ pub(crate) fn an_adopted_external_node_ignores_the_old_elements_focus_action() {
 /// takes what it installed on the node with it: the node must not keep the
 /// old host's focus or key handler alive, and a `Shortcuts` above must not
 /// resolve through the old host's actions chain.
+#[test]
 pub(crate) fn a_superseded_focus_takes_its_record_and_callbacks_when_disposed() {
     use flui_interaction::focus::KeyEventResult;
     use flui_platform::{
@@ -1085,6 +1114,7 @@ impl ViewState<MountProbe> for MountProbeState {
 /// +    );
 ///  };
 /// ```
+#[test]
 pub(crate) fn a_focus_keeps_its_subtree_when_it_stops_being_focusable() {
     let own = FocusNode::with_debug_label("own flag");
     let page = FocusScopeNode::new();
@@ -1171,6 +1201,7 @@ impl StatelessView for ControllerInBuild {
 /// -    if new_ref.should_skip_rebuild(core.view()) {
 /// +    if false && new_ref.should_skip_rebuild(core.view()) {
 /// ```
+#[test]
 pub(crate) fn the_first_focus_gain_does_not_rebuild_the_app_under_a_drag() {
     let window = TestWindow::new(WindowSpec::new(400, 300));
     let mut t = Tester::mount_in(ControllerInBuild, window);
@@ -1215,6 +1246,7 @@ pub(crate) fn the_first_focus_gain_does_not_rebuild_the_app_under_a_drag() {
 /// -        wake.contain(|| self.request_frame_if_needed(has_fresh_work, request_frame));
 /// +        self.request_frame_if_needed(has_fresh_work, request_frame);
 /// ```
+#[test]
 pub(crate) fn a_failing_frame_request_still_delivers_every_focus_edge() {
     use std::cell::RefCell;
     use std::sync::Arc;
@@ -1311,6 +1343,7 @@ impl StatelessView for SettledField {
 /// +        if false
 /// +            && descendants
 /// ```
+#[test]
 pub(crate) fn a_scope_that_stops_taking_focus_withdraws_the_focus_action_below_it() {
     use flui_protocol::wire::ActionName;
 
@@ -1335,6 +1368,7 @@ pub(crate) fn a_scope_that_stops_taking_focus_withdraws_the_focus_action_below_i
 
 /// Refusing a duplicate `FocusNode` / `FocusScopeNode` attach or replacement must leave the
 /// existing live widget's flags and key/context/position registrations untouched.
+#[test]
 pub(crate) fn refused_focus_node_replacement_preserves_live_owners_flags_and_handlers() {
     use std::cell::Cell;
 
@@ -1650,6 +1684,7 @@ pub(crate) fn refused_focus_node_replacement_preserves_live_owners_flags_and_han
 /// A focus listener panic during `Focus` or `FocusScope` attach or node replacement must not
 /// discard the committed `FocusAttachment` or leave a `RefCell` borrow active; subsequent unmount
 /// must cleanly detach the node.
+#[test]
 pub(crate) fn focus_listener_panic_during_attach_or_replace_preserves_attachment() {
     use std::cell::Cell;
 

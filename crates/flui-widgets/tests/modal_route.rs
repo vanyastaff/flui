@@ -96,6 +96,7 @@ fn complete_entrance(transition: &TransitionHandle, harness: &mut Harness) {
 ///
 /// Previously this write had nowhere to go. Now it drops the route below out of
 /// the tree entirely, because that route has no `maintain_state`.
+#[test]
 pub(crate) fn modal_opaque_route_occludes_the_route_below_once_its_transition_completes() {
     let (navigator, mut harness, bottom) = navigator_with_seed();
     let bottom_entry = navigator
@@ -141,6 +142,7 @@ pub(crate) fn modal_opaque_route_occludes_the_route_below_once_its_transition_co
 /// FLUI has no `ModalBarrier` widget: the route builds its barrier from these
 /// primitives. What a dismissible one's tap pops and what it publishes for
 /// assistive technology are pinned in `modal_barrier.rs`. See the module docs.
+#[test]
 pub(crate) fn modal_barrier_absorbs_pointers_and_a_dismissible_one_adds_a_gesture_detector() {
     let (navigator, mut harness, _bottom) = navigator_with_seed();
     let _result = navigator.push(modal(&Built::default(), &Recording::new()));
@@ -180,6 +182,7 @@ pub(crate) fn modal_barrier_absorbs_pointers_and_a_dismissible_one_adds_a_gestur
 /// captures are released.
 ///
 /// Characterization: this holds on the code as it is.
+#[test]
 pub(crate) fn dropping_the_last_navigator_handle_after_push_clears_the_modal_registry() {
     let (navigator, mut harness, _bottom) = navigator_with_seed();
     let built = Built::default();

@@ -3,7 +3,7 @@
 - **Status:** Implemented (2026-11-04)
 - **Date:** 2026-10-28
 - **Revised:** 2026-12-23: §1, a copy takes its name by a hard link where there are any; §2, on Unix a
-  write that landed outlasts a loss of power.
+  write that landed outlasts a loss of power; 2026-12-31: §6 confirmation tests run directly in `crates/flui-widgets/tests/router.rs`.
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   §4's retention of the codec's panic payload only: the payload is dropped.
   [ADR-0443](ADR-0443-a-nested-router-is-a-run-of-one-typed-stack-a-guard-decides-an-edit-before-it-commits-and-a-pops-result-is-typed-by-its-route.md)
@@ -319,8 +319,7 @@ The rest is held where its code lives:
   `file_store_interruption_matrix` (the atomic replacement), `two_threads_interleave_and_exactly_one_conflicts`
   (the lock and `Conflict`), `os_error_classification_table`.
 - §6: `a_restored_stack_keeps_its_back_order`, `stack_reads_every_committed_edit` and
-  `an_empty_restore_changes_nothing` in `crates/flui-widgets/tests/router.rs`, rows of the
-  `router_and_widgets_app` table in `crates/flui-widgets/tests/contracts.rs`.
+  `an_empty_restore_changes_nothing` in `crates/flui-widgets/tests/router.rs`.
 - The whole decision through the facade: the acceptance app's restart, storage-failure and close
   rows (`tests/fixtures/acceptance_app/persistence.rs`, among them `close_during_a_save_waits_for_it`
   and `close_with_a_failed_write_requires_a_decision`) run as a consumer of `flui` alone in

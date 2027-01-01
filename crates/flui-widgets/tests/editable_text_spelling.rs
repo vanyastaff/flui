@@ -191,6 +191,7 @@ impl Scene {
 
 /// A word is marked once it is written: not while the caret stands at its end, but at the space
 /// after it, or as the caret or the focus leaves.
+#[test]
 pub(crate) fn a_word_is_marked_once_it_is_written() {
     let mut scene = Scene::new("", |field| field).focused();
     scene.typed("one twox");
@@ -218,6 +219,7 @@ pub(crate) fn a_word_is_marked_once_it_is_written() {
 }
 
 /// An edit asks about its own line alone, and the marks of the others go with their words.
+#[test]
 pub(crate) fn an_edit_asks_about_its_line_alone() {
     let mut scene = Scene::new("one twox\nrive\nfour", |field| field).focused();
     assert_eq!(scene.marked(), ["twox", "rive"]);
@@ -231,6 +233,7 @@ pub(crate) fn an_edit_asks_about_its_line_alone() {
 
 /// While an answer is on its way the field asks nothing more, and a mark found in a text that
 /// changed since stands where its word is now, or nowhere.
+#[test]
 pub(crate) fn an_answer_finds_its_words_in_the_text_as_it_is_now() {
     let mut scene = Scene::new("one\nrive", |field| field).focused();
     assert_eq!(scene.marked(), ["rive"]);
@@ -250,6 +253,7 @@ pub(crate) fn an_answer_finds_its_words_in_the_text_as_it_is_now() {
 /// A field of names, codes or secrets, and one the user does not write in, shows the checker
 /// nothing. One that becomes a field of words is checked then, and one that ceases loses its
 /// marks.
+#[test]
 pub(crate) fn only_a_field_the_user_writes_words_in_is_checked() {
     let quiet: [(&str, Configure); 4] = [
         ("a password that is shown", |field| {
@@ -281,6 +285,7 @@ pub(crate) fn only_a_field_the_user_writes_words_in_is_checked() {
 }
 
 /// A field that is edited again asks at once, whatever it still waited for as it was closed.
+#[test]
 pub(crate) fn a_field_edited_again_waits_for_no_old_answer() {
     let mut scene = Scene::new("one", |field| field);
     scene.checker.hold();
@@ -305,6 +310,7 @@ pub(crate) fn a_field_edited_again_waits_for_no_old_answer() {
 
 /// A text that is hidden is shown to no checker: not the one a field gets in the same update that
 /// hides it, and not one that a button shows for a moment.
+#[test]
 pub(crate) fn a_text_that_was_hidden_is_never_checked() {
     const HIDDEN: Configure = |field| field.lines(FieldLines::ONE).obscure_text(true);
     const SHOWN: Configure = |field| field.lines(FieldLines::ONE);
@@ -331,6 +337,7 @@ pub(crate) fn a_text_that_was_hidden_is_never_checked() {
 
 /// A checker that never answers is waited for a while, and asked again by the next edit. Its
 /// late answer is about nothing.
+#[test]
 pub(crate) fn a_checker_that_never_answers_is_asked_again() {
     let mut scene = Scene::new("", |field| field).focused();
     scene.checker.hold();
@@ -348,6 +355,7 @@ pub(crate) fn a_checker_that_never_answers_is_asked_again() {
 }
 
 /// Another controller is another text, whose last word nobody writes at the moment.
+#[test]
 pub(crate) fn another_controller_is_checked_as_it_comes() {
     let mut scene = Scene::new("twox", |field| field).focused();
     assert_eq!(scene.marked(), ["twox"]);
@@ -363,6 +371,7 @@ pub(crate) fn another_controller_is_checked_as_it_comes() {
 
 /// A word the user teaches the system, or says to ignore, loses its mark wherever it stands, and
 /// the others keep theirs.
+#[test]
 pub(crate) fn a_word_that_is_learned_is_marked_no_more() {
     let mut scene = Scene::new("twox rive\ntwox fou", |field| field);
     assert_eq!(scene.marked(), ["twox", "rive", "twox", "fou"]);
@@ -382,6 +391,7 @@ const EDITING: [&str; 2] = ["Paste", "Select all"];
 
 /// The menu of a misspelled word begins with its other spellings, and the one chosen is written
 /// over it as one edit, which undo takes back. The menu of another word is as ever.
+#[test]
 pub(crate) fn a_spelling_chosen_in_the_menu_replaces_the_word() {
     let mut scene = Scene::with("one twox", |field| field, Some(suggesting())).focused();
     scene.ask_for_menu(1);
@@ -402,6 +412,7 @@ pub(crate) fn a_spelling_chosen_in_the_menu_replaces_the_word() {
 
 /// "Add to dictionary" teaches the system the word, and is there only where the system learns.
 /// "Ignore" says it to the application alone.
+#[test]
 pub(crate) fn the_menu_teaches_or_ignores_the_word() {
     let mut scene = Scene::new("twox rive", |field| field).focused();
     scene.ask_for_menu(0);
@@ -429,6 +440,7 @@ pub(crate) fn the_menu_teaches_or_ignores_the_word() {
 
 /// The menu waits for the spellings a moment and no longer, opens once, and not at all where the
 /// caret went on meanwhile.
+#[test]
 pub(crate) fn a_menu_waits_for_the_spellings_a_moment() {
     let scene = || {
         let scene = Scene::with("one twox", |field| field, Some(suggesting())).focused();
@@ -503,6 +515,7 @@ pub(crate) fn a_menu_waits_for_the_spellings_a_moment() {
 
 /// A window system lets a menu take the pointer for the press that opened it, so one that waited
 /// names that press still.
+#[test]
 pub(crate) fn a_menu_that_waited_opens_for_the_press_that_asked_for_it() {
     let mut scene = Scene::mount("one twox", |field| field, Some(suggesting()), true).focused();
     scene.checker.hold();

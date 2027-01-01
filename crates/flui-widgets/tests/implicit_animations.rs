@@ -82,6 +82,7 @@ fn assert_target_and_curve_retarget_preserves_sample<V: flui_view::View, const N
     }
 }
 
+#[test]
 pub(crate) fn opacity_retarget_with_a_new_curve_keeps_the_displayed_sample() {
     assert_target_and_curve_retarget_preserves_sample(
         |target, curve| {
@@ -95,6 +96,7 @@ pub(crate) fn opacity_retarget_with_a_new_curve_keeps_the_displayed_sample() {
     );
 }
 
+#[test]
 pub(crate) fn opacity_retarget_preserves_the_painted_velocity() {
     let tree = |target, curve: SharedCurve| {
         AnimatedOpacity::new(target)
@@ -216,6 +218,7 @@ fn scale(t: &mut Tester) -> f64 {
     transform(t).m[0]
 }
 
+#[test]
 pub(crate) fn padding_retarget_preserves_the_laid_out_velocity() {
     let tree = |padding, curve: SharedCurve| {
         framed(
@@ -264,6 +267,7 @@ pub(crate) fn padding_retarget_preserves_the_laid_out_velocity() {
     }
 }
 
+#[test]
 pub(crate) fn padding_retarget_with_a_new_curve_keeps_the_displayed_sample() {
     assert_target_and_curve_retarget_preserves_sample(
         |target, curve| {
@@ -280,6 +284,7 @@ pub(crate) fn padding_retarget_with_a_new_curve_keeps_the_displayed_sample() {
     );
 }
 
+#[test]
 pub(crate) fn container_retarget_with_a_new_curve_keeps_the_displayed_sample() {
     assert_target_and_curve_retarget_preserves_sample(
         |target, curve| {
@@ -301,6 +306,7 @@ pub(crate) fn container_retarget_with_a_new_curve_keeps_the_displayed_sample() {
     );
 }
 
+#[test]
 pub(crate) fn container_retarget_preserves_the_laid_out_size_velocity() {
     let tree = |width, height, curve: SharedCurve| {
         framed(
@@ -351,6 +357,7 @@ pub(crate) fn container_retarget_preserves_the_laid_out_size_velocity() {
 }
 
 /// The animation is seen through curves no track can state: a track's run records its rest.
+#[test]
 pub(crate) fn container_color_retarget_preserves_painted_alpha_progress() {
     let alpha = |t: &mut Tester| {
         t.frame()
@@ -407,6 +414,7 @@ pub(crate) fn container_color_retarget_preserves_painted_alpha_progress() {
     );
 }
 
+#[test]
 pub(crate) fn container_property_motion_settles_and_unmounts_independently() {
     for spring in [false, true] {
         let registry = Vsync::new();
@@ -600,12 +608,14 @@ fn assert_refused_container_motion_preserves_the_admitted_run(accepted_slopes: u
     assert!(registry.is_empty());
 }
 
+#[test]
 pub(crate) fn container_refused_property_motion_preserves_the_admitted_goals() {
     // A scalar segment prepares its start and end slopes. Width prepares
     // successfully; the same curve then refuses height preparation.
     assert_refused_container_motion_preserves_the_admitted_run(2);
 }
 
+#[test]
 pub(crate) fn container_refused_transform_motion_preserves_the_admitted_matrix() {
     assert_refused_container_motion_preserves_the_admitted_run(0);
     // Both numeric segments prepare before matrix progress refuses its slope.
@@ -621,14 +631,17 @@ fn assert_refusing_a_property_preserves_the_admitted_run(before: Given, last: Gi
     }
 }
 
+#[test]
 pub(crate) fn container_refused_colour_motion_preserves_the_admitted_goals() {
     assert_refusing_a_property_preserves_the_admitted_run(Given::SizeAndTransform, Given::Color);
 }
 
+#[test]
 pub(crate) fn container_refused_decoration_motion_preserves_the_admitted_goals() {
     assert_refusing_a_property_preserves_the_admitted_run(Given::Color, Given::Decoration);
 }
 
+#[test]
 pub(crate) fn an_absent_container_transform_owns_no_frame_registration() {
     let registry = Vsync::new();
     let tree = |transform: Option<Matrix4>| {
@@ -678,8 +691,8 @@ fn assert_registry_migration_survives_a_wake_failure<V: flui_view::View>(
     let old = Vsync::new();
     let driver = VsyncDriver::new();
     let next = driver.vsync().clone();
-    outer.attach_child(&old).unwrap();
-    outer.attach_child(&next).unwrap();
+    outer.attach_child(&old).expect("old child attaches");
+    outer.attach_child(&next).expect("next child attaches");
     let mut laid = lay_out_animated(tree(old.clone(), false), loose(300.0), outer);
     laid.pump_widget(tree(old.clone(), true));
     laid.pump_for(Duration::from_millis(1));
@@ -725,6 +738,7 @@ fn assert_registry_migration_survives_a_wake_failure<V: flui_view::View>(
     assert!(old.is_empty() && next.is_empty());
 }
 
+#[test]
 pub(crate) fn container_registry_migration_finishes_before_a_wake_failure() {
     assert_registry_migration_survives_a_wake_failure(|registry, changed| {
         let size = if changed { 100.0 } else { 20.0 };
@@ -746,6 +760,7 @@ pub(crate) fn container_registry_migration_finishes_before_a_wake_failure() {
     });
 }
 
+#[test]
 pub(crate) fn align_registry_migration_finishes_before_a_wake_failure() {
     assert_registry_migration_survives_a_wake_failure(|registry, changed| {
         let (alignment, factor) = if changed {
@@ -765,6 +780,7 @@ pub(crate) fn align_registry_migration_finishes_before_a_wake_failure() {
     });
 }
 
+#[test]
 pub(crate) fn align_retarget_with_a_new_curve_keeps_the_displayed_sample() {
     assert_target_and_curve_retarget_preserves_sample(
         |target, curve| {
@@ -785,6 +801,7 @@ pub(crate) fn align_retarget_with_a_new_curve_keeps_the_displayed_sample() {
     );
 }
 
+#[test]
 pub(crate) fn align_retarget_preserves_the_laid_out_velocity() {
     let tree = |target, curve: SharedCurve| {
         framed(
@@ -838,6 +855,7 @@ pub(crate) fn align_retarget_preserves_the_laid_out_velocity() {
     }
 }
 
+#[test]
 pub(crate) fn align_changes_leave_an_unchanged_factor_on_its_original_deadline() {
     let curve = SharedCurve::new(curves::LINEAR);
     let tree = |alignment, factor| {
@@ -869,6 +887,7 @@ pub(crate) fn align_changes_leave_an_unchanged_factor_on_its_original_deadline()
     );
 }
 
+#[test]
 pub(crate) fn align_spring_settles_and_optional_factors_snap_independently() {
     let registry = Vsync::new();
     let tree = |alignment, width: Option<f64>| {
@@ -906,6 +925,7 @@ pub(crate) fn align_spring_settles_and_optional_factors_snap_independently() {
     assert!(registry.is_empty(), "unmount withdraws all property motion");
 }
 
+#[test]
 pub(crate) fn invalid_align_targets_preserve_all_running_layout_properties() {
     let curve = SharedCurve::new(curves::LINEAR);
     let tree = |alignment, factor| {
@@ -939,6 +959,7 @@ pub(crate) fn invalid_align_targets_preserve_all_running_layout_properties() {
 
 /// Along curves the raster side cannot evaluate, so that each frame shows the value of its own
 /// time; `motion_tracks` reads the same seams under a track.
+#[test]
 pub(crate) fn rotation_retarget_preserves_the_painted_velocity() {
     let straight = || SharedCurve::new(Untold(STRAIGHT));
     let tree = |target, curve: SharedCurve| {
@@ -971,6 +992,7 @@ pub(crate) fn rotation_retarget_preserves_the_painted_velocity() {
     );
 }
 
+#[test]
 pub(crate) fn rotation_retarget_with_a_new_curve_keeps_the_displayed_sample() {
     assert_target_and_curve_retarget_preserves_sample(
         |target, curve| {
@@ -985,6 +1007,7 @@ pub(crate) fn rotation_retarget_with_a_new_curve_keeps_the_displayed_sample() {
     );
 }
 
+#[test]
 pub(crate) fn changing_only_the_curve_keeps_the_existing_deadline() {
     let registry = Vsync::new();
     let tree = |target, curve: SharedCurve| {
@@ -1020,6 +1043,7 @@ pub(crate) fn changing_only_the_curve_keeps_the_existing_deadline() {
     );
 }
 
+#[test]
 pub(crate) fn changing_only_the_duration_preserves_motion_and_sets_a_new_deadline() {
     for duration in [Duration::from_millis(400), Duration::from_secs(2)] {
         let registry = Vsync::new();
@@ -1094,6 +1118,7 @@ pub(crate) fn changing_only_the_duration_preserves_motion_and_sets_a_new_deadlin
     }
 }
 
+#[test]
 pub(crate) fn swapping_the_scope_registry_preserves_an_implicit_run() {
     let old = Vsync::new();
     let new = Vsync::new();
@@ -1130,14 +1155,17 @@ pub(crate) fn swapping_the_scope_registry_preserves_an_implicit_run() {
     assert!(new.is_empty(), "unmount releases the owning handle");
 }
 
+#[test]
 pub(crate) fn switching_entries_migrate_their_incoming_and_outgoing_runs() {
     exercise_switching_registry(false);
 }
 
+#[test]
 pub(crate) fn switching_entries_finish_migration_before_a_wake_failure() {
     exercise_switching_registry(true);
 }
 
+#[test]
 pub(crate) fn outgoing_switcher_retirement_preserves_independent_captures() {
     child::of_this_test().run(|| {
         use flui_view::{BoxedView, StatelessView, ValueKey};
@@ -1356,6 +1384,7 @@ fn exercise_switching_registry(fail_wake: bool) {
     assert!(next.is_empty());
 }
 
+#[test]
 pub(crate) fn a_detached_ticker_mode_lands_an_implicit_run() {
     for closed_parent in [false, true] {
         let driver = VsyncDriver::new();
@@ -1425,6 +1454,7 @@ impl ViewState<KeyedOpacity> for KeyedOpacityState {
     }
 }
 
+#[test]
 pub(crate) fn reparenting_across_ticker_mode_moves_the_registration() {
     use flui_view::ViewExt;
     let root = Vsync::new();
@@ -1497,6 +1527,7 @@ pub(crate) fn reparenting_across_ticker_mode_moves_the_registration() {
 // AnimatedOpacity
 // ----------------------------------------------------------------------------
 
+#[test]
 pub(crate) fn animated_opacity_retargets_from_the_current_value_midflight() {
     let tree = |target| {
         framed(
@@ -1546,6 +1577,7 @@ pub(crate) fn animated_opacity_retargets_from_the_current_value_midflight() {
 // AnimatedContainer
 // ----------------------------------------------------------------------------
 
+#[test]
 pub(crate) fn animated_container_interpolates_size_over_frames() {
     let tree = |side| {
         framed(
@@ -1660,6 +1692,7 @@ fn container_sizes(t: &mut Tester) -> (Size, Size) {
 
 /// An overshooting padding (16 → 0 along a back-out curve) never pushes the
 /// child outside the container.
+#[test]
 pub(crate) fn overshooting_padding_stays_non_negative() {
     overshoot_to_zero(
         |container, value| container.padding(EdgeInsets::all(value)),
@@ -1675,6 +1708,7 @@ pub(crate) fn overshooting_padding_stays_non_negative() {
 }
 
 /// An overshooting margin never makes the box smaller than its decorated area.
+#[test]
 pub(crate) fn overshooting_margin_stays_non_negative() {
     overshoot_to_zero(
         |container, value| container.margin(EdgeInsets::all(value)),
@@ -1690,6 +1724,7 @@ pub(crate) fn overshooting_margin_stays_non_negative() {
 }
 
 /// An overshooting width and height never go negative.
+#[test]
 pub(crate) fn overshooting_size_stays_non_negative() {
     overshoot_to_zero(
         |container, value| container.width(value).height(value),
@@ -1705,6 +1740,7 @@ pub(crate) fn overshooting_size_stays_non_negative() {
 }
 
 /// Owning motion refuses non-finite components before changing live goals.
+#[test]
 pub(crate) fn non_finite_container_targets_preserve_the_last_admitted_layout() {
     let mut t = mount(
         probe(
@@ -1764,6 +1800,7 @@ fn transformed(transform: Matrix4, color: Color) -> Constrain {
 /// A scale-in from a collapsed transform: every intermediate layer matrix is the
 /// finite uniform scale `scaling(s, s, 1)`, with `s` growing strictly between the
 /// ends.
+#[test]
 pub(crate) fn animated_container_animates_its_transform() {
     let mut t = Tester::mount(transformed(Matrix4::scaling(0.0, 0.0, 1.0), Color::BLACK));
     t.replace_root(transformed(Matrix4::IDENTITY, Color::BLACK));
@@ -1801,6 +1838,7 @@ fn layer_scale(laid: &mut LaidOut) -> f64 {
 
 /// A change to another property restarts the shared controller; the running
 /// transform re-anchors at the scale shown now instead of snapping back to its start.
+#[test]
 pub(crate) fn animated_container_reanchors_unchanged_properties_on_restart() {
     let mut t = Tester::mount(transformed(Matrix4::scaling(0.0, 0.0, 1.0), Color::BLACK));
     t.replace_root(transformed(Matrix4::IDENTITY, Color::BLACK));
@@ -1821,6 +1859,7 @@ pub(crate) fn animated_container_reanchors_unchanged_properties_on_restart() {
 
 /// A colour change restarts the shared controller; an unchanged collapsed, rotated
 /// transform keeps its exact matrix on every frame instead of dropping its rotation.
+#[test]
 pub(crate) fn animated_container_keeps_an_unchanged_collapsed_transform_on_restart() {
     let collapsed = Matrix4::rotation_z(1.0) * Matrix4::scaling(0.0, 1.0, 1.0);
     let mut t = Tester::mount(transformed(collapsed, Color::BLACK));
@@ -1871,6 +1910,7 @@ fn rotation_at_half_way(path: RotationPath) -> f64 {
 }
 
 /// `Shorter` reaches ¾ turn by turning back: half way it shows −⅛ turn.
+#[test]
 pub(crate) fn animated_rotation_takes_the_shorter_arc() {
     let turns = rotation_at_half_way(RotationPath::Shorter);
     assert!(
@@ -1880,6 +1920,7 @@ pub(crate) fn animated_rotation_takes_the_shorter_arc() {
 }
 
 /// `Numeric` turns forward through the whole ¾: half way it shows ⅜ turn.
+#[test]
 pub(crate) fn animated_rotation_takes_the_numeric_arc() {
     let turns = rotation_at_half_way(RotationPath::Numeric);
     assert!(
@@ -1891,6 +1932,7 @@ pub(crate) fn animated_rotation_takes_the_numeric_arc() {
 /// Changing only the path mid-run re-anchors from the angle shown now: a
 /// `Numeric` 0 → ¾ turn switched to `Shorter` a quarter of the way brakes its
 /// incoming velocity before turning back to the nearest equivalent.
+#[test]
 pub(crate) fn animated_rotation_retargets_on_a_path_change() {
     let three_quarters = Angle::from_turns(0.75);
     let mut t = Tester::mount(rotated(Angle::ZERO, RotationPath::Numeric));
@@ -1928,6 +1970,7 @@ pub(crate) fn animated_rotation_retargets_on_a_path_change() {
 /// `motion` replaces whatever `duration`, `curve` or `spring` configured
 /// before it: a 10 s fade replaced by a 100 ms linear one is half way after
 /// 50 ms.
+#[test]
 pub(crate) fn motion_replaces_the_configured_motion() {
     let tree = |target| {
         framed(
@@ -1954,6 +1997,7 @@ pub(crate) fn motion_replaces_the_configured_motion() {
 
 /// Under reduced motion every implicit widget shows its new target on the
 /// first frame after the change.
+#[test]
 pub(crate) fn implicit_widgets_land_on_their_target_under_reduced_motion() {
     fn land<V: flui_view::View>(
         tree: impl Fn(bool) -> V,
@@ -2135,6 +2179,7 @@ pub(crate) fn implicit_widgets_land_on_their_target_under_reduced_motion() {
 
 /// Interpolation of finite values stays finite where the naive difference
 /// would overflow.
+#[test]
 pub(crate) fn translation_fractions_interpolate_finitely() {
     use flui_foundation::geometry::Lerp;
     let half = TranslationFraction::new(f64::MAX, -f64::MAX)
@@ -2144,6 +2189,7 @@ pub(crate) fn translation_fractions_interpolate_finitely() {
 
 /// `AnimatedLerp` passes overshoot through to the interpolation, and a
 /// motion change alone applies to the run in progress.
+#[test]
 pub(crate) fn animated_lerp_keeps_overshoot_and_applies_motion_changes() {
     let width = |t: &mut Tester| size_of(t, VIEW).width;
     let tree = |target: f64, motion: MotionSpec| {
@@ -2224,6 +2270,7 @@ fn linear_run() -> MotionSpec {
 
 /// Only the shown child is in the semantics tree, before, during and after a
 /// cross-fade.
+#[test]
 pub(crate) fn cross_fade_announces_only_the_shown_child() {
     let tree = |shown| {
         cross_fade(
@@ -2258,6 +2305,7 @@ pub(crate) fn cross_fade_announces_only_the_shown_child() {
 
 /// Only the shown cross-fade child can take focus: the one fading out or
 /// waiting is excluded, so keys and text cannot reach an invisible child.
+#[test]
 pub(crate) fn cross_fade_focuses_only_the_shown_child() {
     use flui_interaction::focus::FocusNode;
     use flui_widgets::Focus;
@@ -2294,6 +2342,7 @@ pub(crate) fn cross_fade_focuses_only_the_shown_child() {
 
 /// A retarget the motion refuses leaves the fade where it is, so layout and
 /// pointer routing stay with the child actually shown.
+#[test]
 pub(crate) fn cross_fade_keeps_its_selection_when_a_retarget_is_refused() {
     #[derive(Debug)]
     struct NonFiniteSlope;
@@ -2342,6 +2391,7 @@ pub(crate) fn cross_fade_keeps_its_selection_when_a_retarget_is_refused() {
 /// Half way through a 100 ms linear run, each new single-value implicit
 /// widget shows the half-way value: scale and slide paint it, `Animated`
 /// builds its subtree from it.
+#[test]
 pub(crate) fn single_value_implicit_widgets_show_the_half_way_value() {
     fn half_way<V: flui_view::View>(
         tree: impl Fn(bool) -> V,
@@ -2399,6 +2449,7 @@ pub(crate) fn single_value_implicit_widgets_show_the_half_way_value() {
 /// Inside a `Stack`, a changed edge moves from the value shown and a changed
 /// size grows with it: half way through a 100 ms linear run the child sits
 /// half way and is half grown.
+#[test]
 pub(crate) fn positioned_edges_and_size_move_half_way() {
     let tree = |on: bool| {
         framed(
@@ -2451,6 +2502,7 @@ fn faded(t: &mut Tester) -> Vec<f64> {
 /// A cross-fade moves both opacities and its size half way at half time,
 /// lands on the shown child's size, and routes pointers to the shown child
 /// even when the faded-out one lies over it.
+#[test]
 pub(crate) fn cross_fade_fades_resizes_and_routes_pointers_to_the_shown_child() {
     let taps = [Rc::new(Cell::new(0_u32)), Rc::new(Cell::new(0_u32))];
     let tree = |shown| {
@@ -2511,6 +2563,7 @@ fn styled_text(style: flui_painting::typography::TextStyle) -> Constrain {
 
 /// Text under an animated default style grows between the two font sizes,
 /// and a change mid-flight starts from the size shown instead of jumping.
+#[test]
 pub(crate) fn default_text_style_grows_between_sizes_and_restarts_from_the_shown_one() {
     use flui_painting::typography::TextStyle;
     let tree = |size: f64| styled_text(TextStyle::new().with_font_size(size));
@@ -2578,6 +2631,7 @@ fn assert_spring_retarget_keeps_velocity<V: flui_view::View>(
 /// Each new single-value implicit widget keeps its velocity when a spring
 /// is interrupted mid-flight; the springs of a slide, a scale and a rotation are motion tracks
 /// of one owner: `motion_tracks::a_retarget_mid_flight_keeps_the_drawn_place_and_velocity`.
+#[test]
 pub(crate) fn new_implicit_widgets_keep_velocity_across_a_spring_retarget() {
     let spring = || {
         flui_animation::SpringDescription::with_damping_ratio(1.0, 100.0, 1.0)
@@ -2643,6 +2697,7 @@ pub(crate) fn new_implicit_widgets_keep_velocity_across_a_spring_retarget() {
 
 /// A first placement with a non-finite value is refused as a whole, like a
 /// later one: no valid field from it is applied on its own.
+#[test]
 pub(crate) fn an_invalid_first_placement_is_refused_as_a_whole() {
     let mut t = mount(
         Stack::new(vec![
@@ -2665,6 +2720,7 @@ pub(crate) fn an_invalid_first_placement_is_refused_as_a_whole() {
 /// An unmounted `AnimatedLerp` destroys both anchors: the first anchor's
 /// destructor failure reaches the caller, and the second anchor is destroyed
 /// by that unwind (ADR-0281).
+#[test]
 pub(crate) fn animated_lerp_retires_each_anchor_on_unmount() {
     child::of_this_test().run(|| {
         use flui_foundation::geometry::Lerp;
@@ -2752,6 +2808,7 @@ pub(crate) fn animated_lerp_retires_each_anchor_on_unmount() {
 
 /// Two shapeable styles that trade a huge size against a huge relative line
 /// height still lay out half way between them.
+#[test]
 pub(crate) fn default_text_style_keeps_a_traded_line_height_shapeable() {
     use flui_painting::typography::TextStyle;
     let tree = |font_size: f64, height: f64| {
@@ -2778,6 +2835,7 @@ pub(crate) fn default_text_style_keeps_a_traded_line_height_shapeable() {
 /// An overshooting blend of two shapeable styles stays shapeable: spacing
 /// stays finite in `f32`, and a relative line height resolved against an
 /// inherited size is no taller than the taller end's.
+#[test]
 pub(crate) fn text_style_overshoot_stays_shapeable() {
     use flui_foundation::geometry::Lerp;
     use flui_painting::typography::TextStyle;

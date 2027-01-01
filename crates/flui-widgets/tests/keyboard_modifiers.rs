@@ -97,6 +97,7 @@ fn pressed_slider(on_changed: impl Fn(f64) + 'static) -> Tester {
     t
 }
 
+#[test]
 pub(crate) fn explicit_altgraph_character_reaches_text_instead_of_a_command() {
     let mut failures = Vec::new();
     let mut default_failures = Vec::new();
@@ -140,6 +141,7 @@ pub(crate) fn explicit_altgraph_character_reaches_text_instead_of_a_command() {
     );
 }
 
+#[test]
 pub(crate) fn altgraph_preserves_glyph_shortcuts_without_claiming_ctrl_alt_commands() {
     let mut failures = Vec::new();
     for (name, activator, modifiers) in [
@@ -174,6 +176,7 @@ pub(crate) fn altgraph_preserves_glyph_shortcuts_without_claiming_ctrl_alt_comma
     );
 }
 
+#[test]
 pub(crate) fn ctrl_alt_fallback_depends_on_whether_a_text_field_is_focused() {
     for field in [false, true] {
         let mut fixture = Fixture::new(field, SingleActivator::character("s").control().alt());
@@ -193,6 +196,7 @@ pub(crate) fn ctrl_alt_fallback_depends_on_whether_a_text_field_is_focused() {
     }
 }
 
+#[test]
 pub(crate) fn locks_release_repeat_and_next_operation_preserve_existing_behavior() {
     for locks in [
         Modifiers::NONE,
@@ -263,6 +267,7 @@ pub(crate) fn locks_release_repeat_and_next_operation_preserve_existing_behavior
     }
 }
 
+#[test]
 pub(crate) fn lock_states_do_not_disable_slider_navigation() {
     use flui_platform::input::keyboard::NamedKey;
     use std::cell::RefCell;
@@ -306,6 +311,7 @@ pub(crate) fn lock_states_do_not_disable_slider_navigation() {
     );
 }
 
+#[test]
 pub(crate) fn a_composing_key_does_not_fire_shortcuts() {
     let mut failures = Vec::new();
     for field in [false, true] {
@@ -389,6 +395,7 @@ pub(crate) fn a_composing_key_does_not_fire_shortcuts() {
     );
 }
 
+#[test]
 pub(crate) fn both_shortcut_boundaries_preserve_meta_shift_and_full_glyphs() {
     let aliases = Modifiers::ALT_GRAPH | Modifiers::CONTROL | Modifiers::ALT;
     for callback in [false, true] {
@@ -517,6 +524,7 @@ pub(crate) fn both_shortcut_boundaries_preserve_meta_shift_and_full_glyphs() {
     }
 }
 
+#[test]
 pub(crate) fn altgraph_word_aliases_preserve_character_movement() {
     for (key, modifiers, selection, text) in [
         (
@@ -582,6 +590,7 @@ pub(crate) fn altgraph_word_aliases_preserve_character_movement() {
     }
 }
 
+#[test]
 pub(crate) fn source_composition_preserves_editing_and_submit() {
     for key in [
         Key::character("का"),
@@ -669,6 +678,7 @@ pub(crate) fn source_composition_preserves_editing_and_submit() {
     t.finish();
 }
 
+#[test]
 pub(crate) fn source_composition_leaves_traversal_and_activation_unclaimed() {
     use flui_widgets::{ActivateIntent, Row};
     for key in [
@@ -724,6 +734,7 @@ pub(crate) fn source_composition_leaves_traversal_and_activation_unclaimed() {
     }
 }
 
+#[test]
 pub(crate) fn slider_glyph_and_composition_policy() {
     use std::cell::RefCell;
     let aliases = Modifiers::ALT_GRAPH | Modifiers::CONTROL | Modifiers::ALT;
@@ -819,6 +830,7 @@ pub(crate) fn slider_glyph_and_composition_policy() {
     }
 }
 
+#[test]
 pub(crate) fn extra_command_modifiers_are_ignored_on_text_editing_keys() {
     for (key, modifiers) in [
         (NamedKey::Backspace, Modifiers::META),

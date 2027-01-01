@@ -1,7 +1,6 @@
 //! Pull to refresh as a participant of the nested scroll channel
-//! (ADR-0209): rows of the `nested_scroll_channel` table in
-//! `contracts.rs`, each driven by touch and pen contacts where a contact
-//! pulls, and its input-path matrix row in `gesture_alternatives`.
+//! (ADR-0209): each scenario driven by touch and pen contacts where a contact
+//! pulls, and its input-path matrix scenario.
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -277,6 +276,7 @@ fn rest(t: &mut Tester) {
 /// A drag past the threshold at the top refreshes exactly once and leaves
 /// the list where it was; only the overlay rebuilds while it pulls, and the
 /// pull settles back after the release.
+#[test]
 pub(crate) fn pull_past_threshold_refreshes_once() {
     for device in DEVICES {
         let inbox = Inbox::new();
@@ -328,6 +328,7 @@ pub(crate) fn pull_past_threshold_refreshes_once() {
 
 /// Content smaller than the window on both axes is pulled from anywhere in the window: the room
 /// beside and below it belongs to the scroll view.
+#[test]
 pub(crate) fn a_pull_beside_short_content_refreshes() {
     for device in DEVICES {
         let inbox = Inbox::new();
@@ -370,6 +371,7 @@ pub(crate) fn a_pull_beside_short_content_refreshes() {
 /// phase: the pull's share of the threshold grows with the pull, capped at
 /// one, and the release that refreshes asks for the refreshing indicator.
 /// The content never rebuilds for it (ADR-0235).
+#[test]
 pub(crate) fn a_refresh_style_rebuilds_its_indicator_as_the_pull_grows() {
     let phases = Rc::new(RefCell::new(Vec::new()));
     let seen = Rc::clone(&phases);
@@ -418,6 +420,7 @@ pub(crate) fn a_refresh_style_rebuilds_its_indicator_as_the_pull_grows() {
 /// A drag released short of the threshold refreshes nothing and settles
 /// back over frames, not at once; a finger reversing its pull gives it back
 /// before the list moves.
+#[test]
 pub(crate) fn pull_released_short_settles_back() {
     for device in DEVICES {
         let inbox = Inbox::new();
@@ -477,6 +480,7 @@ pub(crate) fn pull_released_short_settles_back() {
 /// the threshold settles back without refreshing, and a press the arena
 /// gives to a pager pulls nothing and leaves the next pull its refresh. A
 /// trackpad pan and its momentum are `a_trackpad_pan_and_its_momentum_never_pull`.
+#[test]
 pub(crate) fn pull_to_refresh_ignores_wheel_and_fling_and_resets_on_loss() {
     let inbox = Inbox::new();
     let mut t = inbox.show(Axis::Vertical);
@@ -610,6 +614,7 @@ pub(crate) fn pull_to_refresh_ignores_wheel_and_fling_and_resets_on_loss() {
 
 /// A trackpad pan and its momentum toward the top never pull, though the same pan and the same
 /// momentum the other way scroll the list.
+#[test]
 pub(crate) fn a_trackpad_pan_and_its_momentum_never_pull() {
     let inbox = Inbox::new();
     let mut t = inbox.show(Axis::Vertical);
@@ -668,6 +673,7 @@ pub(crate) fn a_trackpad_pan_and_its_momentum_never_pull() {
 
 /// While a refresh runs, a pull reveals nothing and refreshes nothing, and
 /// so do assistive technology's action and the refresh key.
+#[test]
 pub(crate) fn refresh_during_refresh_is_refused() {
     let inbox = Inbox::new();
     let mut t = inbox.show(Axis::Vertical);
@@ -691,6 +697,7 @@ pub(crate) fn refresh_during_refresh_is_refused() {
 /// The future `on_refresh` returned completes between frames; the refresh
 /// ends when the next frame polls it, never inside the event that completed
 /// it, and the next pull refreshes again.
+#[test]
 pub(crate) fn refresh_completion_arrives_on_the_next_frame() {
     let inbox = Inbox::new();
     let mut t = inbox.show(Axis::Vertical);
@@ -716,6 +723,7 @@ pub(crate) fn refresh_completion_arrives_on_the_next_frame() {
 
 /// Unmounting the indicator mid-refresh drops its future unfinished and
 /// leaves its controller idle; a later completion reaches nothing.
+#[test]
 pub(crate) fn unmount_mid_refresh_cancels_it() {
     let inbox = Inbox::new();
     let mut t = inbox.show(Axis::Vertical);
@@ -742,6 +750,7 @@ pub(crate) fn unmount_mid_refresh_cancels_it() {
 
 /// A horizontal indicator pulls right from the left edge of a horizontal
 /// list, and a vertical drag on it pulls nothing.
+#[test]
 pub(crate) fn horizontal_pull_refreshes_from_the_left_edge() {
     for device in DEVICES {
         let inbox = Inbox::new();
@@ -770,6 +779,7 @@ pub(crate) fn horizontal_pull_refreshes_from_the_left_edge() {
 /// Under right-to-left text a horizontal list starts on the right: the
 /// indicator pulls left from there, shows itself along the right side, and
 /// an overscroll at the list's end, on the left, pulls nothing.
+#[test]
 pub(crate) fn horizontal_pull_refreshes_from_the_reading_start_under_rtl() {
     use flui_foundation::TextDirection;
     use flui_widgets::Directionality;
@@ -856,6 +866,7 @@ pub(crate) fn horizontal_pull_refreshes_from_the_reading_start_under_rtl() {
 /// A rebuild with another controller, `on_refresh` and threshold hands the
 /// running refresh to the new controller, leaves the old one idle, and the
 /// next pull answers to the new threshold and calls the new callback.
+#[test]
 pub(crate) fn a_replaced_configuration_takes_over_the_refresh() {
     let first = Inbox::new();
     let second = Inbox {
@@ -905,6 +916,7 @@ pub(crate) fn a_replaced_configuration_takes_over_the_refresh() {
 
 /// Alternatives whose first command does not perform `RefreshIntent` are
 /// reported: the pull would perform it without refreshing.
+#[test]
 pub(crate) fn a_first_command_without_the_refresh_intent_is_reported() {
     #[derive(Debug, Clone, Copy)]
     struct Reload;
@@ -943,6 +955,7 @@ pub(crate) fn a_first_command_without_the_refresh_intent_is_reported() {
 /// the custom action, F5 and the platform's reload chord in the row, and
 /// the control pressed with a mouse, a finger and a dwell pointer each start
 /// one refresh; Escape starts none.
+#[test]
 pub(crate) fn refresh_indicator_with_a_visible_control() {
     assert_gesture_alternatives(&GestureAlternativesCheck::new(
         "RefreshIndicator / visible control",

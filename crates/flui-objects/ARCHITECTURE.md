@@ -889,8 +889,8 @@ bounds itself, by the hook `clip`
 **Tests:** `harness_animated_align_tick_moves_the_child`,
 `harness_animated_inset_tick_places_the_child_at_the_rect`,
 `harness_animated_decorated_box_tick_repaints_without_layout`,
-`harness_animated_align_refuses_a_non_finite_sample`; the widgets' rows of
-`transitions_tick_without_rebuilding` assert zero element builds per tick.
+`harness_animated_align_refuses_a_non_finite_sample`; the widget tests in
+`flui-widgets/tests/transitions.rs` assert zero element builds per tick.
 
 ### Aligning boxes bound their child offset, not the whole subtree's geometry
 

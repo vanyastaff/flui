@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (2026-10-07)
 - **Date:** 2026-10-07
+- **Revised:** 2026-12-31: widget verification scenarios run directly in `crates/flui-widgets/tests/pointer_vocabulary.rs`.
 - **Superseded-by:** [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md),
   where native ticket callbacks and captures are retained after a failure: they are destroyed under containment.
 - **Related:** [ADR-0098](ADR-0098-owned-f64-geometry-values.md),
@@ -138,7 +139,7 @@ One actor owns contact pan, pinch, rotation and admitted native pan-zoom. The
 presentation binding owns native routing debt separately from fresh observation.
 This avoids a second widget resolver and preserves ownership across rebuilds.
 
-The public widget `pointer_and_gesture_recognition` table includes
+`crates/flui-widgets/tests/pointer_vocabulary.rs` includes
 `viewer_pan_transitions_to_pinch_without_contact_count_jumps`,
 `viewer_native_pan_moves_the_scene_under_the_focal_point`,
 `viewer_native_session_reports_one_start_and_one_terminal`,

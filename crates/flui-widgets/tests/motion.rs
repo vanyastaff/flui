@@ -126,6 +126,7 @@ fn close(actual: f64, expected: f64, tolerance: f64, what: &str) {
 /// Entries inherit delay, duration and curve; `then` moves the base to the
 /// previous end; the stagger shifts the whole timeline; the total is the
 /// latest end, not the last entry's.
+#[test]
 pub(crate) fn effects_timeline_places_each_entry() {
     let stagger = Stagger::new(ms(30), StaggerOrigin::First);
     // (case, timeline, expected spans in ms, expected total in ms)
@@ -206,6 +207,7 @@ pub(crate) fn effects_timeline_places_each_entry() {
 
 /// `a + b` keeps each slot from the right operand when it fills it, from the
 /// left otherwise.
+#[test]
 pub(crate) fn transition_merge_keeps_the_right_operand_per_slot() {
     let a = Transition::fade() + Transition::slide_in(TranslationFraction::new(0.0, 0.5));
     let b = Transition::effect(Effect::Fade { from: 0.5, to: 1.0 });
@@ -233,6 +235,7 @@ pub(crate) fn transition_merge_keeps_the_right_operand_per_slot() {
 }
 
 /// A scale about a corner keeps that corner fixed; the slide composes after it.
+#[test]
 pub(crate) fn a_scale_effect_keeps_its_alignment_fixed() {
     let scale = Effect::Scale {
         from: 0.5,
@@ -261,6 +264,7 @@ pub(crate) fn a_scale_effect_keeps_its_alignment_fixed() {
 
 /// Mounting plays the timeline once: the first entry, then the one after
 /// `then`, each from its start look to its rest.
+#[test]
 pub(crate) fn on_mount_plays_the_timeline_in_order() {
     let mut t = mount(child().animate(linear(100).fade_in().then().slide_y(1.0)));
     close(opacity(&mut t), 0.0, 1e-9, "mounted at the start");
@@ -289,6 +293,7 @@ pub(crate) fn on_mount_plays_the_timeline_in_order() {
 }
 
 /// `OnChange` replays from the start for a new value, and only then.
+#[test]
 pub(crate) fn on_change_replays_only_for_a_new_value() {
     let tree = |value| {
         shown(Animate::new(linear(100).fade_in(), child()).trigger(Trigger::OnChange(value)))
@@ -315,6 +320,7 @@ pub(crate) fn on_change_replays_only_for_a_new_value() {
 
 /// A target reached mid-run reverses from the displayed pose along the same
 /// side of an asymmetric transition; from rest, each direction plays its side.
+#[test]
 pub(crate) fn target_reverses_mid_flight_without_a_jump() {
     let transition = Transition::asymmetric(Transition::fade(), Transition::scale_in(0.5))
         .duration(ms(100))
@@ -374,6 +380,7 @@ pub(crate) fn target_reverses_mid_flight_without_a_jump() {
 }
 
 /// The same effects staggered by index start one step apart.
+#[test]
 pub(crate) fn staggered_effects_start_one_step_apart() {
     let stagger = Stagger::new(ms(100), StaggerOrigin::First);
     let children: Vec<BoxedView> = (0..3)
@@ -392,6 +399,7 @@ pub(crate) fn staggered_effects_start_one_step_apart() {
 }
 
 /// A caller's controller is the progress itself.
+#[test]
 pub(crate) fn a_controller_trigger_follows_its_animation() {
     let controller = AnimationController::builder(ms(100)).build();
     let progress: Rc<dyn Animation<f64>> = Rc::new(controller.clone());
@@ -408,6 +416,7 @@ pub(crate) fn a_controller_trigger_follows_its_animation() {
 
 /// Under reduced motion a mounting effect paints its end on the first frame;
 /// at full motion the same mount paints its start.
+#[test]
 pub(crate) fn reduced_motion_paints_the_end_on_the_first_frame() {
     for (policy, alpha, dy) in [
         (MotionOverride::Full, 0.0, SIDE),
@@ -449,6 +458,7 @@ pub(crate) fn reduced_motion_paints_the_end_on_the_first_frame() {
 
 /// Scales compose without intermediate overflow: a zero scale collapses the
 /// child whatever huge scales precede it.
+#[test]
 pub(crate) fn extreme_scales_compose_without_overflow() {
     let scale = |from| Effect::Scale {
         from,
@@ -489,6 +499,7 @@ pub(crate) fn extreme_scales_compose_without_overflow() {
 
 /// Handing progress to a caller's controller stops the owned run, so the
 /// presentation stops requesting frames for it.
+#[test]
 pub(crate) fn adopting_a_controller_stops_the_owned_run() {
     let idle: Rc<dyn Animation<f64>> = Rc::new(AnimationController::builder(ms(100)).build());
     let tree = |trigger| {
@@ -560,6 +571,7 @@ impl Animation<f64> for RemovalPanics {
 /// A panicking subscription removal while progress returns from a caller's
 /// controller still completes the handoff: the owned run takes over from the
 /// controller's value.
+#[test]
 pub(crate) fn a_panicking_controller_release_still_hands_progress_back() {
     let inner = AnimationController::builder(ms(100)).build();
     inner.set_value(0.5).expect("no build is running");
@@ -654,6 +666,7 @@ fn fade_in_scale_out() -> Transition {
 /// A switcher given a transition plays its entry on the incoming child and its
 /// exit on the outgoing one, over the transition's duration rather than the
 /// switcher's, and drops the outgoing child once the exit settles.
+#[test]
 pub(crate) fn a_switcher_plays_its_transition_on_both_sides() {
     let transition = fade_in_scale_out();
     let mut t = Tester::mount(switcher(&transition, first()));
@@ -688,6 +701,7 @@ pub(crate) fn a_switcher_plays_its_transition_on_both_sides() {
 /// Switching back to a child mid-exit takes that entry back: its exit reverses
 /// from the pose it reached, along the exit's effects, instead of a fresh
 /// entry fading in beside it.
+#[test]
 pub(crate) fn switching_back_mid_exit_reverses_from_current_progress() {
     let transition = fade_in_scale_out();
     let mut t = Tester::mount(switcher(&transition, first()));
@@ -721,6 +735,7 @@ pub(crate) fn switching_back_mid_exit_reverses_from_current_progress() {
 
 /// Under reduced motion a switch shows the new child in place on its first
 /// frame and drops the old one; at full motion the same switch has only begun.
+#[test]
 pub(crate) fn reduced_motion_switches_at_once() {
     let transition = Transition::fade() + Transition::slide_in(TranslationFraction::new(0.0, 1.0));
     for (policy, alpha, dy, remaining) in [
@@ -794,6 +809,7 @@ fn two_skeletons() -> Row {
 /// Every skeleton under one shimmer cuts its window out of one band: their
 /// gradients lie at one place of the window, frame after frame, and the band
 /// moves with the phase.
+#[test]
 pub(crate) fn skeletons_share_one_band() {
     let mut t = mount(Shimmer::new(two_skeletons()));
     let mut previous = None;
@@ -835,6 +851,7 @@ fn sweeps_on(t: &mut Tester, after: Duration) {
 /// One sweep takes 1.5 s by default: half way through, the band (two fifths
 /// of the 400 px shimmer) leads at 0.5 × 560 − 160 = 120 px, and a whole
 /// period later it is back where it started.
+#[test]
 pub(crate) fn a_shimmer_sweeps_once_per_default_period() {
     let mut t = mount(Shimmer::new(two_skeletons()));
     let lead = band_leads;
@@ -859,6 +876,7 @@ pub(crate) fn a_shimmer_sweeps_once_per_default_period() {
 /// -                    track: self.sweep.track().filter(|_| sweeping),
 /// +                    track: None,
 /// ```
+#[test]
 pub(crate) fn a_shimmer_sweeps_with_no_frame_of_the_tree() {
     let mut t = mount(Shimmer::new(two_skeletons()));
     for _ in 0..5 {
@@ -890,6 +908,7 @@ pub(crate) fn a_shimmer_sweeps_with_no_frame_of_the_tree() {
 /// -        drop(run.pace.replace(pace));
 /// +        drop(pace);
 /// ```
+#[test]
 pub(crate) fn a_shimmer_keeps_its_place_as_the_clock_changes_pace() {
     let driver = VsyncDriver::new();
     let mut clock = MotionClock::new();
@@ -960,6 +979,7 @@ pub(crate) fn a_shimmer_keeps_its_place_as_the_clock_changes_pace() {
 /// +            let _ = phase;
 /// +            self.run.sync(0.0, false);
 /// ```
+#[test]
 pub(crate) fn a_shimmer_keeps_its_place_over_a_new_period_and_a_stop() {
     let view = |seconds, enabled| {
         let period = Duration::from_secs(seconds);
@@ -1089,6 +1109,7 @@ impl ViewState<Turning> for TurningState {
 /// -        failure.contain(|| run.sync(run.phase(), false));
 /// +        run.sync(run.phase(), false);
 /// ```
+#[test]
 pub(crate) fn a_repeating_motion_outlives_a_listener_that_fails_as_it_changes_hands() {
     let driver = VsyncDriver::new();
     let mut clock = MotionClock::new();
@@ -1132,6 +1153,7 @@ pub(crate) fn a_repeating_motion_outlives_a_listener_that_fails_as_it_changes_ha
 /// -        let start = (self.runs.get() && self.raster_side_can_run())
 /// +        let start = self.runs.get()
 /// ```
+#[test]
 pub(crate) fn a_round_of_centuries_is_run_by_the_tree() {
     let driver = VsyncDriver::new();
     let mut clock = MotionClock::new();
@@ -1214,6 +1236,7 @@ fn flat_without_a_clock() {
 /// A shimmer that holds still paints every skeleton in its flat base
 /// colour: reduced motion (from the start and mid-sweep), `enabled(false)`,
 /// a disabled ticker mode and a missing clock.
+#[test]
 pub(crate) fn a_still_shimmer_paints_skeletons_flat() {
     crate::common::cases::run_cases(
         "still shimmer",
@@ -1229,6 +1252,7 @@ pub(crate) fn a_still_shimmer_paints_skeletons_flat() {
 
 /// Assistive technology hears one loading indicator for the whole
 /// placeholder region and none of the placeholders inside it.
+#[test]
 pub(crate) fn a_shimmer_announces_one_loading_region() {
     let mut t = mount(
         Shimmer::new(Column::new((Text::new("Inbox"), Skeleton::text(2)))).label("Loading mail"),
@@ -1247,6 +1271,7 @@ pub(crate) fn a_shimmer_announces_one_loading_region() {
 
 /// The shimmer effect sweeps a shader mask over arbitrary content once:
 /// masked mid-sweep, unmasked before and after.
+#[test]
 pub(crate) fn a_shimmer_effect_masks_the_child_mid_sweep() {
     let mut t = mount(Animate::new(
         linear(100).shimmer(ShimmerBand::new(Color::WHITE)),
@@ -1260,6 +1285,7 @@ pub(crate) fn a_shimmer_effect_masks_the_child_mid_sweep() {
     assert!(!masked(&mut t), "the band rests past the child");
 }
 /// A non-finite effect value is the identity; its siblings still apply.
+#[test]
 pub(crate) fn a_non_finite_effect_leaves_its_siblings_applied() {
     let effects = linear(100)
         .effect(Effect::Fade { from: 0.5, to: 1.0 })
@@ -1273,6 +1299,7 @@ pub(crate) fn a_non_finite_effect_leaves_its_siblings_applied() {
 }
 
 /// A transition with no effect settles at once and drives no frames.
+#[test]
 pub(crate) fn replacing_a_running_transition_with_none_stops_frames() {
     let tree = |transition: Transition, position| {
         shown(Animate::transition(transition, child()).trigger(Trigger::Target(position)))
@@ -1296,6 +1323,7 @@ pub(crate) fn replacing_a_running_transition_with_none_stops_frames() {
 
 /// Scales about a corner whose intermediate offset overflows `f64` still
 /// compose to the representable translation the last tiny scale brings back.
+#[test]
 pub(crate) fn a_scaled_alignment_offset_survives_intermediate_overflow() {
     let scale = |from| Effect::Scale {
         from,
@@ -1319,6 +1347,7 @@ pub(crate) fn a_scaled_alignment_offset_survives_intermediate_overflow() {
 
 /// A subnormal alignment is still non-centre: halving it must not underflow
 /// before later scales multiply it back into a visible translation.
+#[test]
 pub(crate) fn a_subnormal_alignment_is_not_treated_as_centre() {
     let corner = Effect::Scale {
         from: -1.0,
@@ -1345,6 +1374,7 @@ pub(crate) fn a_subnormal_alignment_is_not_treated_as_centre() {
     );
 }
 
+#[test]
 pub(crate) fn an_empty_transition_drives_no_frames() {
     let mut t = mount(Animate::transition(Transition::none(), child()));
     t.pump_for(ms(20));
@@ -1430,6 +1460,7 @@ impl Animation<f64> for StatusByHand {
 
 /// A caller's animation that leaves rest in reverse at an unchanged value
 /// switches an asymmetric transition to its exit effects on the next frame.
+#[test]
 pub(crate) fn a_side_switch_at_an_unchanged_value_repaints() {
     use flui_animation::AnimationStatus;
 
