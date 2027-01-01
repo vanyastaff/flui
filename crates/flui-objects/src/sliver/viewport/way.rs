@@ -1,5 +1,5 @@
 //! What a viewport lays out past its edges along the path of a run, and where its content stands
-//! meanwhile (ADR-0638 §3).
+//! meanwhile (ADR-0639 §3).
 
 use std::sync::Arc;
 

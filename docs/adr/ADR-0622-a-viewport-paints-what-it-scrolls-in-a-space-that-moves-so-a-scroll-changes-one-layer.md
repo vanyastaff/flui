@@ -87,7 +87,7 @@ child stands at the origin of that space wherever it moves, so §4 takes it over
 layer. It is taken over though it has no siblings, and what it slots is no reason to walk it while it stands still
 in the window: the layer spaces around it add up to the same place, within the rounding of §4. A child that is a
 repaint boundary is placed as before, since its slot is that layer already, but where the raster side scrolls the space
-by itself ([ADR-0638](ADR-0638-a-run-of-a-scroll-states-the-way-ahead-of-it-and-the-raster-side-drives-it.md)): the layer then holds the place over the offsets its `StaysWithin` names.
+by itself ([ADR-0639](ADR-0639-a-run-of-a-scroll-states-the-way-ahead-of-it-and-the-raster-side-drives-it.md)): the layer then holds the place over the offsets its `StaysWithin` names.
 
 The headers that pin or float paint their child so (`RenderPinnedHeaderSliver`, `RenderSliverFloatingHeader`,
 `RenderSliverResizingHeader` and the persistent ones but the scrolling one), and so does a list its stuck row, while
@@ -103,7 +103,7 @@ scene where it comes to a stop. One that an edge of the window cuts is painted a
   for 251 and take 1 541 000 instructions for 2 888 000.
 - Bad, because an application's sliver that keeps something at the edge has to ask for the space of §5: with
   `paint_child` it shows the same, is painted in each frame of a scroll, and leaves the edge while a late UI thread
-  lets the content go on (ADR-0638).
+  lets the content go on (ADR-0639).
 - Neutral, because a scroll by a whole window costs what it did: every row in it is new.
 - Bad, because a row that slots a boundary beside its own drawing, or whose reach has no bound (something under a
   transform, a leader, an annotated region), is painted in each frame of a scroll, as before.

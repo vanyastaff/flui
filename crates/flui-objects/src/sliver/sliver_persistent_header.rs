@@ -434,7 +434,7 @@ fn over_scroll(constraints: &SliverConstraints) -> f64 {
 }
 
 /// How much of a header of `max_extent` that takes no room in the layout the cache has: past the edge it
-/// is there for a scroll that brings it in (ADR-0638 §4).
+/// is there for a scroll that brings it in (ADR-0639 §4).
 fn cached_ahead(constraints: &SliverConstraints, max_extent: f64) -> f64 {
     if constraints.scroll_offset > 0.0 {
         0.0

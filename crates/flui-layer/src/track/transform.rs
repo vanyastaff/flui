@@ -8,7 +8,7 @@ use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
 use super::{MotionTrack, ScrollTrack, StaysWithin, TrackTime};
 
 /// The motion of a transform layer, in its parent's space: a translation, or a scale or a turn
-/// about a point that stands still (ADR-0439 §2), or a scroll along the path of a run (ADR-0638).
+/// about a point that stands still (ADR-0439 §2), or a scroll along the path of a run (ADR-0639).
 ///
 /// ```rust
 /// use flui_foundation::geometry::Point;

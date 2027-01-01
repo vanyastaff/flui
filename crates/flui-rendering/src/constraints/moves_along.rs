@@ -1,4 +1,4 @@
-//! How far a sliver is shown right by a move of the content alone (ADR-0638 §3).
+//! How far a sliver is shown right by a move of the content alone (ADR-0639 §3).
 
 use std::hash::{Hash, Hasher};
 

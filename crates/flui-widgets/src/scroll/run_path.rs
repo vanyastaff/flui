@@ -1,4 +1,4 @@
-//! The path a run states for the time its next frame is late (ADR-0638), and where the screen shows
+//! The path a run states for the time its next frame is late (ADR-0639), and where the screen shows
 //! the content on it.
 
 use std::time::Duration;

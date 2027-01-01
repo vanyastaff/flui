@@ -468,7 +468,7 @@ impl FlushState {
     }
 }
 
-/// Where the run that moves a position goes on, and what its viewport made of that (ADR-0638).
+/// Where the run that moves a position goes on, and what its viewport made of that (ADR-0639).
 #[derive(Default)]
 struct Ahead {
     /// From the offset written last.
@@ -1161,7 +1161,7 @@ impl ScrollOffsetWriter {
 
     /// Move the offset to `pixels` as a run does at each tick: as [`set_pixels`](Self::set_pixels)
     /// does, with the way the run goes on from there. The raster side moves the content along it
-    /// while the next tick is late (ADR-0638). `None` says that nobody can tell it.
+    /// while the next tick is late (ADR-0639). `None` says that nobody can tell it.
     ///
     /// # Panics
     ///

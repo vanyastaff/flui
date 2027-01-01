@@ -1,4 +1,4 @@
-//! Over which stretch of a scroll a header keeps its place in the window (ADR-0638 §4).
+//! Over which stretch of a scroll a header keeps its place in the window (ADR-0639 §4).
 
 use flui_layer::StaysWithin;
 use flui_rendering::constraints::{GrowthDirection, MovesAlong, SliverConstraints};

@@ -4,7 +4,7 @@
   application is busy, on Wayland, X11 and Windows: the raster thread moves the content, its pinned headers
   and the thumb of the scrollbar along the path of the run, with nothing to turn on. A scroll view under a
   `NestedScroll` of the application waits for it, as does a run with motion reduced
-  ([ADR-0638](/docs/adr/ADR-0638-a-run-of-a-scroll-states-the-way-ahead-of-it-and-the-raster-side-drives-it.md)).
+  ([ADR-0639](/docs/adr/ADR-0639-a-run-of-a-scroll-states-the-way-ahead-of-it-and-the-raster-side-drives-it.md)).
 - **`flui-animation`**: `AnimationController::samples_ahead` tells where a run will be (`MotionSample`), and
   `Vsync::screen_time` when the window draws motion between frames (`ScreenTime`).
 - **`flui-layer`**: `PathTrack`, `ScrollTrack`, `ScrollRange` and `TransformTrack::scrolled`, a motion in samples and the

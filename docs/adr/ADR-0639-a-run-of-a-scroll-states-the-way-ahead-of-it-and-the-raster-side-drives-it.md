@@ -1,4 +1,4 @@
-# ADR-0638: A run of a scroll states the way ahead of it, and the raster side drives the content along it
+# ADR-0639: A run of a scroll states the way ahead of it, and the raster side drives the content along it
 
 - **Status:** Implemented (2027-01-01)
 - **Date:** 2027-01-01

@@ -128,7 +128,7 @@ pub(crate) struct ScrollableHooks {
     pub(crate) in_pass: Box<dyn Fn() -> bool>,
     /// The offset the run the scrollable drives takes the position to, if it knows one.
     pub(crate) heading: Box<dyn Fn() -> Option<f64>>,
-    /// Where the window shows the content, which a late frame leaves behind it (ADR-0638 §6).
+    /// Where the window shows the content, which a late frame leaves behind it (ADR-0639 §6).
     pub(crate) on_screen: Box<dyn Fn() -> Option<f64>>,
     /// The build phase of the UI runtime the scrollable builds in: while it
     /// builds, `jump_to` and `animate_to` refuse (ADR-0074 §5.2).

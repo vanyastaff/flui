@@ -1,5 +1,5 @@
 //! A space the raster side scrolls by itself shows at each time what a frame of that time would
-//! (ADR-0638).
+//! (ADR-0639).
 
 use std::cell::Cell;
 use std::rc::Rc;

@@ -1003,7 +1003,7 @@ fn the_raster_thread_draws_a_spring_while_the_owner_is_blocked() {
 }
 
 /// The owner sends one frame of a list that coasts at 4000 px a second and does nothing for 200 ms:
-/// the thread shows the list at 24 or 25 places one refresh apart (ADR-0638 §3).
+/// the thread shows the list at 24 or 25 places one refresh apart (ADR-0639 §3).
 ///
 /// Red-check: have a scroll go nowhere.
 /// ```diff

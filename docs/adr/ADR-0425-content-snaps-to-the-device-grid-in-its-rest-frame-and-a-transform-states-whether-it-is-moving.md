@@ -748,7 +748,7 @@ that asks whether its alignment in layout is still needed beside it
 in one layer ([ADR-0622](ADR-0622-a-viewport-paints-what-it-scrolls-in-a-space-that-moves-so-a-scroll-changes-one-layer.md)),
 and the snap stays in layout all the same: slivers are laid out from the offset, so layout is its
 reader on the frame path, and the layer holds the offset that layout used. It asks the same rule itself
-only for a time the next frame is late for ([ADR-0638](ADR-0638-a-run-of-a-scroll-states-the-way-ahead-of-it-and-the-raster-side-drives-it.md) §3). Snapped in the layer
+only for a time the next frame is late for ([ADR-0639](ADR-0639-a-run-of-a-scroll-states-the-way-ahead-of-it-and-the-raster-side-drives-it.md) §3). Snapped in the layer
 alone, a sliver would answer hits, semantics and pinned edges for a place up to half a device pixel
 from the one it is drawn at.
 

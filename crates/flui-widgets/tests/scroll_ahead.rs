@@ -1,4 +1,4 @@
-//! A run of a scroll view goes on while the application is late for its frames (ADR-0638): the
+//! A run of a scroll view goes on while the application is late for its frames (ADR-0639): the
 //! window draws the content, the header and the bar along the path the run stated, with no frame of
 //! the tree, and the tree takes over from what the window shows.
 //!

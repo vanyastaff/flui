@@ -550,7 +550,7 @@ pub(super) struct Walked {
     /// paint panicked, or a run whose painter read back what it drew.
     pub(super) measurable: bool,
     /// Whether it holds a child that keeps its place while a track scrolls the space around the subtree
-    /// (ADR-0638 §4), whose layer follows that track, or a sliver past the edge that it may bring in:
+    /// (ADR-0639 §4), whose layer follows that track, or a sliver past the edge that it may bring in:
     /// the stretch of the subtree is then bound to the track.
     pub(super) follows_scroll: bool,
 }

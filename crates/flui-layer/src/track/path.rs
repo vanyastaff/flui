@@ -10,7 +10,7 @@ use super::{TrackError, TrackSample, TrackTime};
 /// Two refreshes of a 60 Hz display.
 const TWO_FRAMES: Duration = Duration::from_millis(34);
 
-/// How far a value goes from where it stands, in samples at even steps of time (ADR-0638 §1).
+/// How far a value goes from where it stands, in samples at even steps of time (ADR-0639 §1).
 ///
 /// Before its start and at [`TrackTime::REST`] the value has gone nowhere; after the last sample it
 /// stays there. Between two samples it follows the cubic that has their values and speeds, kept

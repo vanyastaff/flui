@@ -547,7 +547,7 @@ impl Bar {
     }
 
     /// How the thumb goes on while the run that scrolls the content is late for its frame: with the
-    /// content (ADR-0638 §5). Past an end the thumb shrinks, which only a frame draws.
+    /// content (ADR-0639 §5). Past an end the thumb shrinks, which only a frame draws.
     fn thumb_motion(&self, geometry: &BarGeometry) -> InkMotion {
         let Some(shown) = self.shown() else {
             return InkMotion::new();

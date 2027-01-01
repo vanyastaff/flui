@@ -57,7 +57,7 @@ impl ScrollRange {
     }
 }
 
-/// Where the content of a viewport stands along the path of a run (ADR-0638 §3): at each time where
+/// Where the content of a viewport stands along the path of a run (ADR-0639 §3): at each time where
 /// a layout of that time would put it, as far as the rows are there to be shown.
 ///
 /// Unlike another track it has no value it comes to rest at: past the end of the path the content
@@ -142,7 +142,7 @@ impl ScrollTrack {
 }
 
 /// How far the content may scroll, from where it is laid out, while something in it keeps its place
-/// in the window; past either end it goes with the content (ADR-0638 §4).
+/// in the window; past either end it goes with the content (ADR-0639 §4).
 ///
 /// A header held at the edge stays from as far back as its own place is, without an end ahead:
 /// `StaysWithin::new(-scrolled_past, f64::INFINITY)`. One that is yet to come to the edge stays from

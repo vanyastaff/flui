@@ -96,7 +96,7 @@ pub struct SliverGeometry {
     pub has_visual_overflow: bool,
 
     /// How far the content may scroll while a move of the picture shows this sliver as a layout would;
-    /// its viewport moves the content no farther while a frame is late (ADR-0638 §3).
+    /// its viewport moves the content no farther while a frame is late (ADR-0639 §3).
     pub moves_along: MovesAlong,
 
     /// If set, requests a scroll offset correction.
