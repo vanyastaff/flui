@@ -380,7 +380,7 @@ fn switch_suppresses_spurious_next_ticks_and_same_status_hop() {
 
 #[test]
 fn switch_runs_on_switched_and_value_listeners_when_new_current_status_panics() {
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
     use std::rc::Rc;
 
     #[derive(Debug)]
@@ -463,5 +463,5 @@ fn switch_runs_on_switched_and_value_listeners_when_new_current_status_panics() 
         value_notified.get(),
         "value listeners must still run when new_current.status panics"
     );
-    let _keep = RefCell::new(switch);
+    drop(switch);
 }

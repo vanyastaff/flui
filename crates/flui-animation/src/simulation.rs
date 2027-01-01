@@ -1653,10 +1653,16 @@ mod bouncing_handoff_tests {
 
     #[test]
     fn settle_two_exponentials_handles_neg_infinity_underflow() {
-        // When both log terms underflow to `-inf` (e.g. a very small amplitude
-        // or a large probe time), `ln_sum_exp` returns `-inf` instead of
-        // `(-inf) + ((-inf) - (-inf)).exp().ln_1p() == NaN`.
-        let rest = settle_two_exponentials((0.0, -10.0), (1e-300, -1e300), 1e-12);
+        // When both log terms underflow to `-inf`, `ln_sum_exp` must return
+        // `-inf` rather than `(-inf) + ((-inf) - (-inf)).exp().ln_1p() == NaN`.
+        assert_eq!(
+            ln_sum_exp(f64::NEG_INFINITY, f64::NEG_INFINITY),
+            f64::NEG_INFINITY
+        );
+        // Exercise `settle_two_exponentials` with an initial envelope above
+        // `limit` so `settle_monotone` enters bisection at `t > 0` where both
+        // terms underflow to `-inf`.
+        let rest = settle_two_exponentials((0.0, -1e-20), (1.0, -1e300), 1e-12);
         assert!(rest.is_finite(), "rest time must be finite, got {rest}");
         assert!(rest >= 0.0, "rest time must be non-negative, got {rest}");
     }

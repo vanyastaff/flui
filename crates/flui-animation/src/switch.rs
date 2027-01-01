@@ -354,10 +354,11 @@ impl AnimationSwitch {
                         cancel_status_subscription(old_status_subscription, recovery);
                         let mut subscription = None;
                         recovery.run(|| {
-                            subscription =
-                                Some(Terminal::new(new_current.listen_status_with_recovery(
-                                    Rc::clone(&status_callback_for_handler),
-                                )));
+                            subscription = Some(Terminal::new(
+                                new_current.listen_status_with_recovery(Rc::clone(
+                                    &status_callback_for_handler,
+                                )),
+                            ));
                         });
                         let admitted = if subscription.is_some() {
                             let mut inner = state.borrow_mut();
