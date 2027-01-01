@@ -1,22 +1,52 @@
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use flui::animation::{Animation, AnimationController, AnimationStatus, Vsync};
 use flui::foundation::ChangeNotifier;
-use flui::scheduler::{FrameWaker, PostFrameHandle};
+use flui::prelude::{BuildContext, IntoView, StatefulView, ViewState};
+use flui::scheduler::{FrameWaker, PostFrameHandle, UpdateScheduler};
+use flui::view::{LifecycleContext, environment::VsyncScope};
 use flui::widgets::SizedBox;
-use flui_testing::widgets::{lay_out, tight};
+use flui_testing::host::{HeadlessHost, HeadlessWindow};
 
 fn require_thread_spawnable<T: Send + Sync + 'static>(_: T) {}
 
+#[derive(Clone, StatefulView)]
+struct CaptureVsync(Rc<RefCell<Option<Vsync>>>);
+
+struct CaptureVsyncState;
+
+impl StatefulView for CaptureVsync {
+    type State = CaptureVsyncState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        *self.0.borrow_mut() = VsyncScope::maybe_of(ctx);
+        CaptureVsyncState
+    }
+}
+
+impl ViewState<CaptureVsync> for CaptureVsyncState {
+    fn build(&self, _view: &CaptureVsync, _ctx: &dyn BuildContext) -> impl IntoView {
+        SizedBox::new(10.0, 10.0)
+    }
+}
+
 fn main() {
-    let mut laid = lay_out(SizedBox::new(10.0, 10.0), tight(10.0, 10.0));
-    let scheduler = laid.scheduler();
+    let mut host = HeadlessHost::new(HeadlessWindow::new(10, 10));
+    let captured = Rc::new(RefCell::new(None));
+    host.attach(&CaptureVsync(Rc::clone(&captured)))
+        .expect("attach");
+    let _ = host.pump(Duration::ZERO);
     let calls = Rc::new(Cell::new(0));
     let observed = calls.clone();
-    PostFrameHandle::new(&scheduler)
+    host.post_frame_handle()
         .schedule(move |_| observed.set(observed.get() + 1))
         .expect("live owner");
-    laid.pump_for(Duration::from_millis(16));
+    host.request_frame();
+    let _ = host.pump(Duration::from_millis(16));
     assert_eq!(calls.get(), 1, "the UI runtime's next frame runs the post-frame callback");
 
     let notifier = ChangeNotifier::new();
@@ -24,7 +54,10 @@ fn main() {
     let _listening = notifier.listen(Rc::new(move || observed.set(observed.get() + 1)));
     notifier.notify_listeners();
 
-    let vsync = Vsync::new();
+    let vsync = captured
+        .borrow()
+        .clone()
+        .expect("the window provides a Vsync in LifecycleContext");
     let mut owner = AnimationController::builder(Duration::from_millis(100)).build_on(Some(&vsync));
     let controller = owner.controller().clone();
     let observed = calls.clone();
@@ -41,10 +74,8 @@ fn main() {
         assert!(result.is_ok());
         observed.set(observed.get() + 1);
     });
-    // An application never ticks a registry: the test window's frames drive the one it nests.
-    laid.adopt_vsync(vsync.clone()).expect("the registry nests under the window's");
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(100));
+    let _ = host.pump(Duration::ZERO);
+    let _ = host.pump(Duration::from_millis(100));
     assert_eq!(calls.get(), 4);
     owner.dispose();
     assert!(vsync.is_empty());
@@ -53,6 +84,8 @@ fn main() {
         Err(flui::animation::AnimationError::Disposed)
     ));
 
+    let scheduler = UpdateScheduler::new();
+    let _post_frame = PostFrameHandle::new(&scheduler);
     let wake: FrameWaker = scheduler.frame_waker();
     require_thread_spawnable(wake);
 }
